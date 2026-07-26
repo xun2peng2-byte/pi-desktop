@@ -1,0 +1,666 @@
+"use strict";
+
+const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const fs = require("fs");
+const path = require("path");
+
+const { resolvePiCli } = require("./pi-path");
+const { PiRpcClient } = require("./rpc-client");
+const { listSessions, readSessionCwd } = require("./sessions");
+
+const DEV = process.argv.includes("--dev");
+
+// Optional smoke-test logging: set PI_DESKTOP_SMOKE_LOG to a file path to
+// record milestones + renderer console output, PI_DESKTOP_SMOKE_QUIT_MS to
+// auto-quit after N ms (used by automated smoke tests without a display).
+const SMOKE_LOG = process.env.PI_DESKTOP_SMOKE_LOG;
+function smokeLog(msg) {
+  if (!SMOKE_LOG) return;
+  try {
+    fs.appendFileSync(SMOKE_LOG, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch {
+    // ignore
+  }
+}
+
+let win = null;
+
+// ---------------------------------------------------------------------------
+// Small persisted config (projects, pinned sessions, last cwd)
+// ---------------------------------------------------------------------------
+
+function configPath() {
+  return path.join(app.getPath("userData"), "pi-desktop-config.json");
+}
+
+function loadConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(configPath(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveConfig(cfg) {
+  try {
+    fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2));
+  } catch {
+    // ignore
+  }
+}
+
+function rememberCwd(cwd) {
+  const cfg = loadConfig();
+  cfg.lastCwd = cwd;
+  cfg.recentCwds = [cwd, ...(cfg.recentCwds || []).filter((c) => c !== cwd)].slice(0, 12);
+  cfg.projects = [cwd, ...(cfg.projects || []).filter((c) => c !== cwd)].slice(0, 20);
+  saveConfig(cfg);
+}
+
+function getPinned() {
+  const cfg = loadConfig();
+  return Array.isArray(cfg.pinned) ? cfg.pinned.filter(Boolean) : [];
+}
+
+function getProjects() {
+  const cfg = loadConfig();
+  let projects = Array.isArray(cfg.projects) ? cfg.projects.filter(Boolean) : [];
+  if (!projects.length) {
+    projects = [cfg.lastCwd || process.cwd()];
+    cfg.projects = projects;
+    saveConfig(cfg);
+  }
+  return projects;
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+function createWindow() {
+  const smokeHidden = !!process.env.PI_DESKTOP_SMOKE_HIDDEN;
+  win = new BrowserWindow({
+    width: 1400,
+    height: 880,
+    minWidth: 1000,
+    minHeight: 640,
+    backgroundColor: "#0c0c0e",
+    title: "pi desktop",
+    frame: false, // custom titlebar
+    show: !smokeHidden, // 隐藏窗口冒烟：离屏渲染截图，不打扰用户
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      paintWhenInitiallyHidden: true,
+      autoplayPolicy: "no-user-gesture-required", // 完成提示音无需用户手势
+    },
+  });
+
+  win.loadFile(path.join(__dirname, "..", "renderer", "index.html"), {
+    hash: process.env.PI_DESKTOP_SMOKE_PROMPT
+      ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
+      : "",
+  });
+  if (DEV) win.webContents.openDevTools({ mode: "detach" });
+
+  smokeLog("window created");
+  win.webContents.on("did-finish-load", () => {
+    smokeLog("did-finish-load");
+    const smokeTheme = process.env.PI_DESKTOP_SMOKE_THEME;
+    if (smokeTheme) {
+      win.webContents.executeJavaScript(
+        `document.documentElement.dataset.theme = ${JSON.stringify(smokeTheme)};`
+      );
+    }
+  });
+  win.webContents.on("did-fail-load", (_e, code, desc) => smokeLog(`did-fail-load ${code} ${desc}`));
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  win.webContents.on("console-message", (_e, level, message) => {
+    if (DEV) console.log("[renderer]", message);
+    if (SMOKE_LOG) smokeLog(`[renderer:${level}] ${message}`);
+  });
+  win.webContents.on("render-process-gone", (_e, details) => {
+    console.error("[renderer gone]", details);
+  });
+
+  win.on("focus", () => {
+    if (win && !win.isDestroyed()) win.flashFrame(false); // 聚焦后停止任务栏闪烁
+  });
+  win.on("closed", () => {
+    win = null;
+    killAllChannels();
+  });
+}
+
+function sendToRenderer(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+// ---------------------------------------------------------------------------
+// Session channel pool: one `pi --mode rpc` process per session.
+// Switching sessions never interrupts a running one — background channels
+// keep streaming and are re-attached when the user comes back.
+// ---------------------------------------------------------------------------
+
+/** @type {Map<string, {client: PiRpcClient, cwd: string, sessionFile: string, streaming: boolean, dead: boolean, lastActive: number}>} */
+const pool = new Map();
+/** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
+const lastByProject = new Map();
+let activeKey = null;
+let currentCwd = null;
+let channelSeq = 0;
+const MAX_POOL = 5; // 最多保留的后台进程数（含预热进程）
+
+function activeChannel() {
+  return activeKey ? pool.get(activeKey) : null;
+}
+
+function forwardChannelEvent(channel, msg) {
+  if (msg && msg.type === "agent_start") channel.streaming = true;
+  if (msg && msg.type === "agent_settled") {
+    channel.streaming = false;
+    reapPool();
+  }
+  // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
+  sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg });
+}
+
+async function spawnChannel(cwd) {
+  const cliPath = resolvePiCli();
+  if (!cliPath) {
+    throw new Error(
+      "找不到 pi CLI（dist/cli.js）。请先全局安装：npm i -g @earendil-works/pi-coding-agent"
+    );
+  }
+  const client = new PiRpcClient();
+  const channel = {
+    client,
+    cwd,
+    sessionFile: null,
+    streaming: false,
+    dead: false,
+    lastActive: Date.now(),
+    id: ++channelSeq,
+  };
+  client.on("event", (msg) => forwardChannelEvent(channel, msg));
+  client.on("exit", (info) => {
+    channel.dead = true;
+    channel.streaming = false;
+    if (channel.sessionFile && pool.get(channel.sessionFile) === channel) {
+      pool.delete(channel.sessionFile);
+    }
+    // 主动停止（切换项目/进程回收/删除会话）属于正常行为，不通知渲染进程
+    if (!info.intentional) {
+      sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
+    }
+  });
+  if (DEV) client.on("stderr", (text) => process.stderr.write(`[pi stderr] ${text}`));
+
+  client.start({ cwd, cliPath });
+  smokeLog(`rpc started cwd=${cwd}`);
+
+  const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
+  if (!stateRes.success) {
+    client.stop();
+    throw new Error(stateRes.error || "pi 启动失败");
+  }
+  channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
+  pool.set(channel.sessionFile, channel);
+  return channel;
+}
+
+function setActive(channel) {
+  activeKey = channel.sessionFile;
+  channel.lastActive = Date.now();
+  lastByProject.set(channel.cwd, channel.sessionFile);
+}
+
+/** 回收多余的空闲后台进程 */
+function reapPool() {
+  if (pool.size <= MAX_POOL) return;
+  const idle = [...pool.values()].filter((c) => c.sessionFile !== activeKey && !c.streaming && !c.dead);
+  idle.sort((a, b) => a.lastActive - b.lastActive);
+  while (pool.size > MAX_POOL && idle.length) {
+    const victim = idle.shift();
+    pool.delete(victim.sessionFile);
+    victim.client.stop();
+    smokeLog(`reaped channel ${victim.sessionFile}`);
+  }
+}
+
+function killAllChannels() {
+  for (const channel of pool.values()) channel.client.stop();
+  pool.clear();
+  activeKey = null;
+}
+
+/** 拉取一个会话的完整界面数据 */
+async function channelBundle(channel) {
+  const c = channel.client;
+  // 模型列表 / 思考级别 / 斜杠命令对同一进程是常量，按频道缓存：
+  // 重挂会话时省掉 3 条 RPC 往返（切换明显更快）
+  if (!channel.extrasPromise) {
+    channel.extrasPromise = Promise.all([
+      c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 }),
+      c.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 }),
+      c.sendCommand({ type: "get_commands" }, { timeoutMs: 30000 }),
+    ])
+      .then(([modelsRes, levelsRes, commandsRes]) => ({
+        models: modelsRes.success ? modelsRes.data.models : [],
+        thinkingLevels: levelsRes.success ? levelsRes.data.levels : ["off"],
+        commands: commandsRes.success ? commandsRes.data.commands : [],
+      }))
+      .catch(() => {
+        channel.extrasPromise = null; // 失败下次重试
+        return { models: [], thinkingLevels: ["off"], commands: [] };
+      });
+  }
+  const [stateRes, messagesRes, statsRes, extras] = await Promise.all([
+    c.sendCommand({ type: "get_state" }, { timeoutMs: 30000 }),
+    c.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 }),
+    c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
+    channel.extrasPromise,
+  ]);
+  return {
+    cwd: channel.cwd,
+    state: stateRes.success ? stateRes.data : null,
+    messages: messagesRes.success ? messagesRes.data.messages : [],
+    models: extras.models,
+    thinkingLevels: extras.thinkingLevels,
+    commands: extras.commands,
+    stats: statsRes.success ? statsRes.data : null,
+    errors: [stateRes, messagesRes]
+      .filter((r) => !r.success)
+      .map((r) => r.error || "unknown error"),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 预热进程：空闲时提前为当前项目起好一个待命 pi 进程，
+// 下次新建会话/切换项目/加载旧会话直接取用，消除 Node + pi 冷启动的卡顿。
+// （pi 在产生首条助手消息前不会写会话文件，预热不会在磁盘留垃圾会话）
+// ---------------------------------------------------------------------------
+
+const spareInflight = new Map(); // cwd -> Promise<channel|null>
+
+function findSpare(cwd) {
+  for (const ch of pool.values()) {
+    if (ch.spare && ch.cwd === cwd && !ch.dead && !ch.streaming) return ch;
+  }
+  return null;
+}
+
+function ensureSpare(cwd) {
+  if (!cwd || pool.size >= MAX_POOL) return;
+  if (findSpare(cwd) || spareInflight.has(cwd)) return;
+  const p = spawnChannel(cwd)
+    .then((ch) => {
+      ch.spare = true;
+      smokeLog(`spare ready cwd=${cwd}`);
+      return ch;
+    })
+    .catch(() => null)
+    .finally(() => spareInflight.delete(cwd));
+  spareInflight.set(cwd, p);
+}
+
+/** 延迟预热：避开前台切换的 CPU/磁盘竞争 */
+function ensureSpareSoon(cwd, delayMs = 1500) {
+  setTimeout(() => ensureSpare(cwd), delayMs);
+}
+
+/** 取走该项目已就绪（或在途）的预热进程 */
+async function takeSpare(cwd) {
+  const ready = findSpare(cwd);
+  if (ready) {
+    ready.spare = false;
+    return ready;
+  }
+  const p = spareInflight.get(cwd);
+  if (p) {
+    const ch = await p;
+    if (ch && !ch.dead && ch.spare) {
+      ch.spare = false;
+      return ch;
+    }
+  }
+  return null;
+}
+
+/** 启动/切换项目：优先重挂该项目最近的频道（后台会话一律不打断），
+ *  其次消费预热进程，最后才冷启动 */
+async function connectProject(cwd) {
+  currentCwd = cwd;
+  rememberCwd(cwd);
+
+  // 1) 该项目最近使用的频道还活着 → 直接重挂，秒开
+  const lastFile = lastByProject.get(cwd);
+  let channel = lastFile ? pool.get(lastFile) : null;
+  if (channel && channel.dead) channel = null;
+
+  // 2) 池子里该项目其他存活频道（优先非预热、最近使用的）
+  if (!channel) {
+    for (const ch of pool.values()) {
+      if (ch.cwd !== cwd || ch.dead) continue;
+      if (!channel) channel = ch;
+      else if (channel.spare && !ch.spare) channel = ch;
+      else if (!!channel.spare === !!ch.spare && ch.lastActive > channel.lastActive) channel = ch;
+    }
+  }
+
+  // 3) 预热进程 → 秒开；都没有才冷启动
+  if (!channel) {
+    channel = (await takeSpare(cwd)) || (await spawnChannel(cwd));
+  }
+
+  setActive(channel);
+  reapPool();
+  ensureSpareSoon(cwd);
+  return channelBundle(channel);
+}
+
+/** 切换到指定会话文件：
+ *  1) 进程池里已有 → 直接重挂（不打断后台运行）
+ *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
+ *  3) 否则用预热/新进程加载目标会话 */
+async function switchToSession(file) {
+  const pooled = pool.get(file);
+  if (pooled && !pooled.dead) {
+    setActive(pooled);
+    return channelBundle(pooled);
+  }
+
+  // 用会话自己的 cwd 起进程（跨项目重挂时工具才能在正确目录执行）
+  const sessionCwd = await readSessionCwd(file);
+  const targetCwd = sessionCwd || currentCwd;
+
+  // 热路径：当前频道空闲且同项目 → 进程内切换，不起新进程
+  const active = activeChannel();
+  if (active && !active.dead && !active.streaming && active.cwd === targetCwd) {
+    const res = await active.client.sendCommand({ type: "switch_session", sessionPath: file });
+    if (res.success && !(res.data && res.data.cancelled)) {
+      // 重新挂到目标会话文件
+      pool.delete(active.sessionFile);
+      active.sessionFile = file;
+      pool.set(file, active);
+      setActive(active);
+      return channelBundle(active);
+    }
+    if (res.data && res.data.cancelled) {
+      const err = new Error("切换被取消");
+      err.cancelled = true;
+      throw err;
+    }
+    // 失败则回退到独立进程路径（当前频道保持原会话不动）
+    smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
+  }
+
+  const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+  const res = await channel.client.sendCommand({ type: "switch_session", sessionPath: file });
+  if (!res.success) {
+    pool.delete(channel.sessionFile);
+    channel.client.stop();
+    throw new Error(res.error || "switch_session 失败");
+  }
+  if (res.data && res.data.cancelled) {
+    pool.delete(channel.sessionFile);
+    channel.client.stop();
+    const err = new Error("切换被取消");
+    err.cancelled = true;
+    throw err;
+  }
+  // 重新挂到目标会话文件
+  pool.delete(channel.sessionFile);
+  channel.sessionFile = file;
+  pool.set(file, channel);
+  setActive(channel);
+  ensureSpareSoon(targetCwd);
+  return channelBundle(channel);
+}
+
+/** 新建会话：当前会话空闲则复用其进程，否则另起进程（不中断运行中的会话） */
+async function newSession() {
+  const channel = activeChannel();
+  if (channel && !channel.streaming && !channel.dead) {
+    const res = await channel.client.sendCommand({ type: "new_session" });
+    if (!res.success) throw new Error(res.error || "new_session 失败");
+    if (res.data && res.data.cancelled) return { cancelled: true };
+    // 会话文件已更换，重新挂 key
+    const st = await channel.client.sendCommand({ type: "get_state" });
+    if (st.success && st.data.sessionFile && st.data.sessionFile !== channel.sessionFile) {
+      pool.delete(channel.sessionFile);
+      channel.sessionFile = st.data.sessionFile;
+      pool.set(channel.sessionFile, channel);
+    }
+    setActive(channel);
+    return { bundle: await channelBundle(channel) };
+  }
+  const fresh = (await takeSpare(currentCwd)) || (await spawnChannel(currentCwd));
+  setActive(fresh);
+  reapPool();
+  ensureSpareSoon(currentCwd);
+  return { bundle: await channelBundle(fresh) };
+}
+
+// ---------------------------------------------------------------------------
+// IPC
+// ---------------------------------------------------------------------------
+
+ipcMain.handle("app:init", () => {
+  const cfg = loadConfig();
+  const cliPath = resolvePiCli();
+  return {
+    piFound: !!cliPath,
+    cliPath,
+    cwd: cfg.lastCwd || process.cwd(),
+    recentCwds: cfg.recentCwds || [],
+    projects: getProjects(),
+    home: app.getPath("home"),
+    versions: { electron: process.versions.electron, node: process.versions.node },
+  };
+});
+
+ipcMain.handle("folder:pick", async () => {
+  const result = await dialog.showOpenDialog(win, {
+    title: "选择项目文件夹",
+    defaultPath: currentCwd || undefined,
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle("pi:connect", async (_e, cwd) => {
+  try {
+    return { ok: true, data: await connectProject(cwd) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("pi:switchSession", async (_e, file) => {
+  try {
+    return { ok: true, data: await switchToSession(file) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err), cancelled: !!err.cancelled };
+  }
+});
+
+ipcMain.handle("pi:newSession", async () => {
+  try {
+    return { ok: true, ...(await newSession()) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("pi:cmd", async (_e, cmd) => {
+  const channel = activeChannel();
+  if (!channel || channel.dead || !channel.client.running) {
+    return { type: "response", success: false, error: "pi 进程未运行" };
+  }
+  try {
+    return await channel.client.sendCommand(cmd);
+  } catch (err) {
+    return { type: "response", success: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("sessions:list", async () => {
+  try {
+    return { ok: true, sessions: await listSessions(), pinned: getPinned() };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err), sessions: [], pinned: [] };
+  }
+});
+
+ipcMain.handle("sessions:setPinned", (_e, file, pinned) => {
+  const cfg = loadConfig();
+  const set = new Set(Array.isArray(cfg.pinned) ? cfg.pinned : []);
+  if (pinned) set.add(file);
+  else set.delete(file);
+  cfg.pinned = [...set];
+  saveConfig(cfg);
+  return cfg.pinned;
+});
+
+ipcMain.handle("sessions:delete", async (_e, file) => {
+  try {
+    // 若在进程池中，先停掉对应进程
+    const channel = pool.get(file);
+    if (channel) {
+      pool.delete(file);
+      channel.client.stop();
+    }
+    await shell.trashItem(file);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("shell:openExternal", (_e, url) => {
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
+});
+
+ipcMain.handle("shell:showItem", (_e, p) => {
+  if (typeof p === "string") shell.showItemInFolder(p);
+});
+
+// ---------------------------------------------------------------------------
+// Window controls (custom titlebar)
+// ---------------------------------------------------------------------------
+
+ipcMain.handle("window:minimize", () => {
+  if (win) win.minimize();
+});
+ipcMain.handle("window:maximize", () => {
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+});
+ipcMain.handle("window:close", () => {
+  if (win) win.close();
+});
+ipcMain.handle("window:flash", () => {
+  // 任务完成时窗口不在前台 → 闪烁任务栏图标提醒
+  if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true);
+});
+
+// ---------------------------------------------------------------------------
+// Projects (Codex-style multi-project sidebar)
+// ---------------------------------------------------------------------------
+
+ipcMain.handle("projects:list", () => getProjects());
+
+ipcMain.handle("projects:add", (_e, p) => {
+  const cfg = loadConfig();
+  if (typeof p === "string" && p) {
+    cfg.projects = [p, ...(cfg.projects || []).filter((x) => x !== p)].slice(0, 20);
+    saveConfig(cfg);
+  }
+  return getProjects();
+});
+
+ipcMain.handle("projects:remove", (_e, p) => {
+  const cfg = loadConfig();
+  cfg.projects = (cfg.projects || []).filter((x) => x !== p);
+  saveConfig(cfg);
+  return getProjects();
+});
+
+// ---------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------
+
+app.whenReady().then(() => {
+  createWindow();
+  const quitMs = Number(process.env.PI_DESKTOP_SMOKE_QUIT_MS || 0);
+  const shotPath = process.env.PI_DESKTOP_SMOKE_SHOT;
+  if (quitMs > 0 && shotPath) {
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.capturePage().then((img) => {
+          try {
+            fs.writeFileSync(shotPath, img.toPNG());
+            smokeLog(`screenshot saved ${shotPath}`);
+          } catch (err) {
+            smokeLog(`screenshot failed ${err}`);
+          }
+        });
+      }
+    }, Math.max(quitMs - 6000, 5000));
+  }
+  const switchFile = process.env.PI_DESKTOP_SMOKE_SWITCH;
+  if (quitMs > 0 && switchFile) {
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        smokeLog(`smoke switch ${switchFile}`);
+        win.webContents.executeJavaScript(
+          `window.__piSmoke && window.__piSmoke.switchTo(${JSON.stringify(switchFile)})`
+        );
+      }
+    }, Math.max(quitMs - 55000, 20000));
+  }
+  const switchProject = process.env.PI_DESKTOP_SMOKE_PROJECT;
+  if (quitMs > 0 && switchProject) {
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        smokeLog(`smoke project ${switchProject}`);
+        win.webContents.executeJavaScript(
+          `window.__piSmoke && window.__piSmoke.connectTo(${JSON.stringify(switchProject)})`
+        );
+      }
+    }, Math.max(quitMs - 30000, 15000));
+  }
+  const smokeJs = process.env.PI_DESKTOP_SMOKE_JS;
+  if (quitMs > 0 && smokeJs) {
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) win.webContents.executeJavaScript(smokeJs);
+    }, Math.max(quitMs - 15000, 10000));
+  }
+  if (quitMs > 0) {
+    setTimeout(() => {
+      smokeLog("smoke quit");
+      app.quit();
+    }, quitMs);
+  }
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", () => {
+  killAllChannels();
+});

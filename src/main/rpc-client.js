@@ -1,0 +1,170 @@
+// PiRpcClient: manages a `pi --mode rpc` subprocess and speaks JSONL over
+// stdin/stdout. Responses are matched to commands by `id`; everything else is
+// emitted as an event.
+"use strict";
+
+const { spawn } = require("child_process");
+const { StringDecoder } = require("string_decoder");
+const EventEmitter = require("events");
+
+class PiRpcClient extends EventEmitter {
+  constructor() {
+    super();
+    this.proc = null;
+    this.pending = new Map();
+    this.nextId = 1;
+    this.cwd = null;
+    this.stderrTail = [];
+    this.intentionalStop = false; // 主动停止（切换项目/回收）不算崩溃
+  }
+
+  get running() {
+    return !!this.proc;
+  }
+
+  /**
+   * @param {object} opts
+   * @param {string} opts.cwd working directory for the agent
+   * @param {string} opts.cliPath absolute path to pi dist/cli.js
+   * @param {string} [opts.nodePath] runtime to execute the CLI (defaults to
+   *   the Electron binary with ELECTRON_RUN_AS_NODE=1)
+   */
+  start({ cwd, cliPath, nodePath }) {
+    this.stop();
+    this.intentionalStop = false;
+    this.cwd = cwd;
+
+    const env = { ...process.env };
+    let executable = nodePath;
+    if (!executable) {
+      executable = process.execPath;
+      env.ELECTRON_RUN_AS_NODE = "1";
+    }
+    env.PI_SKIP_VERSION_CHECK = "1";
+
+    this.proc = spawn(executable, [cliPath, "--mode", "rpc"], {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const decoder = new StringDecoder("utf8");
+    let buffer = "";
+
+    this.proc.stdout.on("data", (chunk) => {
+      buffer += decoder.write(chunk);
+      let idx;
+      // Strict JSONL framing: split on \n only, strip a trailing \r.
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        let line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (!line.trim()) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue; // not protocol JSON; ignore noise
+        }
+        this._dispatch(msg);
+      }
+    });
+
+    this.proc.stderr.on("data", (chunk) => {
+      const text = chunk.toString();
+      this.stderrTail.push(text);
+      if (this.stderrTail.length > 50) this.stderrTail.shift();
+      this.emit("stderr", text);
+    });
+
+    this.proc.on("error", (err) => {
+      this.emit("spawn_error", err);
+      this._rejectAll(err);
+    });
+
+    this.proc.on("exit", (code, signal) => {
+      const stderr = this.stderrTail.join("");
+      this.proc = null;
+      this._rejectAll(new Error(`pi rpc exited (code=${code}, signal=${signal})\n${stderr}`));
+      this.emit("exit", { code, signal, stderr, intentional: this.intentionalStop });
+    });
+
+    this.proc.on("close", () => {
+      buffer += decoder.end();
+    });
+  }
+
+  _dispatch(msg) {
+    if (msg && msg.type === "response" && msg.id && this.pending.has(msg.id)) {
+      const { resolve } = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      resolve(msg);
+      return;
+    }
+    this.emit("event", msg);
+  }
+
+  _rejectAll(err) {
+    for (const { reject } of this.pending.values()) reject(err);
+    this.pending.clear();
+  }
+
+  /** Send a command and wait for its response. */
+  sendCommand(cmd, { timeoutMs = 0 } = {}) {
+    if (!this.proc) return Promise.reject(new Error("pi rpc is not running"));
+    const id = `app-${this.nextId++}`;
+    const message = { ...cmd, id };
+    let line;
+    try {
+      line = JSON.stringify(message) + "\n";
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`timeout waiting for response to ${cmd.type || "command"}`));
+        }, timeoutMs);
+      }
+      this.pending.set(id, {
+        resolve: (msg) => {
+          if (timer) clearTimeout(timer);
+          resolve(msg);
+        },
+        reject: (err) => {
+          if (timer) clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.proc.stdin.write(line, (err) => {
+        if (err) {
+          this.pending.delete(id);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  stop() {
+    this.intentionalStop = true;
+    if (!this.proc) return;
+    const proc = this.proc;
+    this.proc = null;
+    try {
+      proc.stdin.end();
+    } catch {
+      // ignore
+    }
+    try {
+      proc.kill();
+    } catch {
+      // ignore
+    }
+    this._rejectAll(new Error("pi rpc stopped"));
+  }
+}
+
+module.exports = { PiRpcClient };

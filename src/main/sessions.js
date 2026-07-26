@@ -1,0 +1,163 @@
+// Lists pi sessions from the session storage directory, grouped by project
+// cwd. Reads only the head of each .jsonl file to extract the header, the
+// display name (session_info) and the first user message for a title.
+"use strict";
+
+const fs = require("fs");
+const fsp = require("fs/promises");
+const os = require("os");
+const path = require("path");
+const readline = require("readline");
+
+function getAgentDir() {
+  return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+}
+
+function getSessionsRoot() {
+  return process.env.PI_CODING_AGENT_SESSION_DIR || path.join(getAgentDir(), "sessions");
+}
+
+function messageText(message) {
+  if (!message) return "";
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c) => c && c.type === "text" && typeof c.text === "string")
+      .map((c) => c.text)
+      .join("\n");
+  }
+  return "";
+}
+
+async function readSessionMeta(file) {
+  const stream = fs.createReadStream(file, { encoding: "utf8" });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let header = null;
+  let name = null;
+  let title = null;
+  let lines = 0;
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      lines++;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!header) {
+        if (entry.type === "session") header = entry;
+        else continue; // header must be first
+      }
+      if (entry.type === "session_info" && entry.name) name = entry.name;
+      if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
+        const text = messageText(entry.message).trim();
+        if (text) title = text.split("\n")[0].slice(0, 120);
+      }
+      if (title && lines > 400) break; // good enough; don't scan huge files forever
+      if (lines > 2000) break;
+    }
+  } catch {
+    return null;
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  if (!header) return null;
+  return {
+    id: header.id || null,
+    cwd: header.cwd || null,
+    timestamp: header.timestamp || null,
+    name,
+    title: name || title || "(empty session)",
+  };
+}
+
+async function walkJsonlFiles(root) {
+  const out = [];
+  async function walk(dir, depth) {
+    if (depth > 3) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full, depth + 1);
+      else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(full);
+    }
+  }
+  await walk(root, 0);
+  return out;
+}
+
+// 元数据缓存：mtime+size 未变则不重读文件（大会话目录下刷新不再卡）
+const metaCache = new Map();
+
+/** Returns sessions sorted by recency (mtime desc). */
+async function listSessions() {
+  const root = getSessionsRoot();
+  const files = await walkJsonlFiles(root);
+  const seen = new Set(files);
+  for (const key of metaCache.keys()) {
+    if (!seen.has(key)) metaCache.delete(key);
+  }
+  const sessions = [];
+  for (const file of files) {
+    let stat;
+    try {
+      stat = await fsp.stat(file);
+    } catch {
+      continue;
+    }
+    const hit = metaCache.get(file);
+    let meta;
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+      meta = hit.meta;
+    } else {
+      meta = await readSessionMeta(file);
+      if (meta) metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
+    }
+    if (!meta) continue;
+    sessions.push({
+      file,
+      id: meta.id,
+      cwd: meta.cwd,
+      timestamp: meta.timestamp,
+      name: meta.name,
+      title: meta.title,
+      mtime: stat.mtimeMs,
+      size: stat.size,
+    });
+  }
+  sessions.sort((a, b) => b.mtime - a.mtime);
+  return sessions;
+}
+
+/** 只读文件头取会话的 cwd（跨项目重挂时用于起正确目录的进程） */
+async function readSessionCwd(file) {
+  const stream = fs.createReadStream(file, { encoding: "utf8", start: 0, end: 4096 });
+  let first = "";
+  try {
+    for await (const chunk of stream) {
+      first += chunk;
+      if (first.includes("\n")) break;
+    }
+  } catch {
+    return null;
+  } finally {
+    stream.destroy();
+  }
+  try {
+    const header = JSON.parse(first.split("\n")[0]);
+    return header && header.cwd ? header.cwd : null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { listSessions, readSessionCwd, getAgentDir, getSessionsRoot };

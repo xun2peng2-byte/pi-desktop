@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;" />
+  <title>pi desktop</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    // 首帧前应用主题，避免闪烁
+    (function () {
+      try {
+        var theme = localStorage.getItem("piDesktop.theme") || "dark";
+        document.documentElement.dataset.theme = theme;
+        var accent = JSON.parse(localStorage.getItem("piDesktop.accent") || "null");
+        if (accent && accent.color) {
+          var hex = accent.color.replace("#", "");
+          var r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+          var style = document.documentElement.style;
+          style.setProperty("--accent", accent.color);
+          style.setProperty("--accent-soft", "rgba(" + r + "," + g + "," + b + ",0.14)");
+          style.setProperty("--accent-border", "rgba(" + r + "," + g + "," + b + ",0.35)");
+          style.setProperty("--accent-glow", "rgba(" + r + "," + g + "," + b + ",0.12)");
+        }
+      } catch (e) { /* ignore */ }
+    })();
+  </script>
+</head>
+<body>
+  <!-- 自定义标题栏 -->
+  <div id="titlebar">
+    <div class="titlebar-drag" id="titlebar-drag">
+      <span class="brand-badge small">π</span>
+      <span class="titlebar-title">pi desktop</span>
+    </div>
+    <div class="titlebar-controls">
+      <button id="win-min" class="tb-btn" title="最小化">—</button>
+      <button id="win-max" class="tb-btn" title="最大化 / 还原">▢</button>
+      <button id="win-close" class="tb-btn close" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <div id="app">
+    <!-- 侧边栏 -->
+    <aside id="sidebar">
+      <div class="side-section">
+        <div class="side-section-head">
+          <span>项目</span>
+          <button id="btn-add-project" class="icon-btn" title="添加项目文件夹">＋</button>
+        </div>
+        <div id="project-list" class="project-list"></div>
+      </div>
+
+      <div class="side-section grow">
+        <div class="side-section-head">
+          <span>会话</span>
+          <button id="btn-new-session" class="icon-btn" title="新建会话（Ctrl+N）">＋</button>
+        </div>
+        <input id="session-filter" class="session-filter" type="text" placeholder="搜索会话…（Ctrl+F）" />
+        <div id="session-list" class="session-list"></div>
+      </div>
+
+      <div class="sidebar-footer" id="sidebar-footer"></div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main id="main">
+      <header id="topbar">
+        <div class="topbar-left">
+          <span id="conn-dot" class="conn-dot" title="连接状态"></span>
+          <input id="session-name" class="session-name" type="text" placeholder="会话名称…" spellcheck="false" />
+        </div>
+        <div class="topbar-right">
+          <div class="picker-anchor">
+            <button id="model-picker" class="picker-btn" title="选择模型">
+              <span class="picker-icon">◈</span><span class="picker-label" id="model-picker-label">…</span><span class="picker-caret">▾</span>
+            </button>
+            <div id="model-popover" class="picker-popover hidden"></div>
+          </div>
+          <div class="picker-anchor">
+            <button id="thinking-picker" class="picker-btn" title="思考强度">
+              <span class="picker-icon">🧠</span><span class="picker-label" id="thinking-picker-label">…</span><span class="picker-caret">▾</span>
+            </button>
+            <div id="thinking-popover" class="picker-popover hidden"></div>
+          </div>
+          <span id="stats" class="stats" title="上下文占用 · 会话成本"></span>
+          <button id="btn-sound" class="icon-btn" title="完成提示音">🔔</button>
+          <button id="btn-export" class="icon-btn" title="导出 HTML 会话">⤒</button>
+          <div class="theme-anchor">
+            <button id="btn-theme" class="icon-btn" title="主题与外观">🎨</button>
+            <div id="theme-popover" class="popover hidden">
+              <div class="popover-title">主题</div>
+              <div id="theme-list"></div>
+              <div class="popover-title">强调色</div>
+              <div id="accent-list" class="accent-row"></div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div id="chat" class="chat"></div>
+
+      <div id="chat-loading" class="chat-loading hidden">
+        <span class="spinner"></span><span class="chat-loading-text">正在加载…</span>
+      </div>
+
+      <div id="widget-area" class="widget-area hidden"></div>
+      <div id="queue-chips" class="queue-chips"></div>
+
+      <div id="composer">
+        <div id="slash-popup" class="slash-popup hidden"></div>
+        <textarea id="input" rows="1" placeholder="给 pi 发消息…（Enter 发送，Shift+Enter 换行，/ 命令，Esc 中断）"></textarea>
+        <div class="composer-actions">
+          <span id="streaming-indicator" class="streaming-indicator hidden" title="pi 正在工作">
+            <span class="braille">⠋</span><span>工作中 0.0s</span>
+          </span>
+          <button id="btn-stop" class="btn btn-stop hidden" title="中断当前任务（Esc）">■ 停止</button>
+          <button id="btn-send" class="btn btn-send" title="发送（Enter）">➤ 发送</button>
+        </div>
+      </div>
+
+      <footer id="statusbar">
+        <span id="status-text"></span>
+        <span id="status-right"></span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 扩展 UI 弹窗 -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div id="modal" class="modal"></div>
+  </div>
+
+  <!-- 应用内确认弹窗 -->
+  <div id="app-modal-overlay" class="modal-overlay hidden">
+    <div id="app-modal" class="modal"></div>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+
+  <div id="boot-screen" class="boot-screen">
+    <div class="boot-card">
+      <div class="boot-logo">π</div>
+      <div id="boot-message">正在启动 pi…</div>
+    </div>
+  </div>
+
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
