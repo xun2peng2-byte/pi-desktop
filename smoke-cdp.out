@@ -1,0 +1,17 @@
+npm warn Unknown env config "_jsr-registry". This will stop working in the next major version of npm.
+npm warn Unknown env config "electron-mirror". This will stop working in the next major version of npm.
+npm warn Unknown env config "npm-globalconfig". This will stop working in the next major version of npm.
+npm warn Unknown env config "verify-deps-before-run". This will stop working in the next major version of npm.
+npm warn Unknown project config "electron_mirror". This will stop working in the next major version of npm.
+
+
+DevTools listening on ws://127.0.0.1:9333/devtools/browser/f3fb0c9f-7784-45e2-ba73-fc53cbd4915d
+[9928:0727/002513.618:ERROR:net\disk_cache\cache_util_win.cc:25] Unable to move the cache: 拒绝访问。 (0x5)
+[9928:0727/002513.618:ERROR:net\disk_cache\cache_util_win.cc:25] Unable to move the cache: 拒绝访问。 (0x5)
+[9928:0727/002513.618:ERROR:net\disk_cache\cache_util_win.cc:25] Unable to move the cache: 拒绝访问。 (0x5)
+[9928:0727/002513.620:ERROR:net\disk_cache\disk_cache.cc:284] Unable to create cache
+[9928:0727/002513.620:ERROR:gpu\ipc\host\gpu_disk_cache.cc:737] Gpu Cache Creation failed: -2
+[9928:0727/002513.620:ERROR:net\disk_cache\disk_cache.cc:284] Unable to create cache
+[9928:0727/002513.620:ERROR:gpu\ipc\host\gpu_disk_cache.cc:737] Gpu Cache Creation failed: -2
+[9928:0727/002513.620:ERROR:net\disk_cache\disk_cache.cc:284] Unable to create cache
+[9928:0727/002513.620:ERROR:gpu\ipc\host\gpu_disk_cache.cc:737] Gpu Cache Creation failed: -2

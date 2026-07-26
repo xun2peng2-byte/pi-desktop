@@ -55,6 +55,9 @@ const els = {
   appModalOverlay: $("app-modal-overlay"),
   appModal: $("app-modal"),
   toasts: $("toasts"),
+  btnAttach: $("btn-attach"),
+  attachTray: $("attach-tray"),
+  dropOverlay: $("drop-overlay"),
 };
 
 // ---------------------------------------------------------------------------
@@ -79,9 +82,11 @@ const state = {
   currentAssistant: null, // 正在流式的助手块
   isStreaming: false,
   queue: { steering: [], followUp: [] },
+  sendQueues: new Map(), // sessionFile -> { items: [], paused }（本地发送队列，运行中发送的消息默认排队）
   statusEntries: new Map(),
   widgets: new Map(),
   stats: null,
+  pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
 };
 
 let blockSeq = 0;
@@ -127,6 +132,20 @@ function fmtTokens(n) {
   if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
   if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
   return String(n);
+}
+
+/** 时长单位换算：9.9s → 42s → 1m 5s → 1h 2m（不再只显示秒） */
+function fmtDuration(secs) {
+  if (secs == null || !isFinite(secs) || secs < 0) return "0s";
+  if (secs < 10) return secs.toFixed(1) + "s";
+  const total = Math.round(secs);
+  if (total < 60) return total + "s";
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return s ? `${m}m ${s}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm ? `${h}h ${rm}m` : `${h}h`;
 }
 
 function fmtPercent(p) {
@@ -221,8 +240,26 @@ function renderEmptyState() {
       <h2>开始新的对话</h2>
       <p>pi 已在 <b>${escapeHtml(state.cwd || "")}</b> 就绪。<br>
       可以让它读代码、修 bug、跑命令、做重构。</p>
-      <p class="hint-keys">Enter 发送 · Shift+Enter 换行 · / 命令 · Esc 中断 · Ctrl+N 新会话</p>
+      <div class="empty-suggestions">
+        <button class="suggestion-chip" data-q="介绍一下这个项目的整体结构、入口和核心模块">
+          <span class="suggestion-title">项目结构概览</span><span class="suggestion-sub">入口 · 核心模块</span>
+        </button>
+        <button class="suggestion-chip" data-q="检查最近的改动，找出潜在问题并给出修复建议">
+          <span class="suggestion-title">审查最近改动</span><span class="suggestion-sub">潜在问题 · 修复建议</span>
+        </button>
+        <button class="suggestion-chip" data-q="为核心逻辑补充单元测试，先分析现有测试覆盖情况">
+          <span class="suggestion-title">补充单元测试</span><span class="suggestion-sub">先分析覆盖情况</span>
+        </button>
+      </div>
+      <p class="hint-keys">Enter 发送 · Shift+Enter 换行 · 可粘贴 / 拖入图片与文件 · / 命令 · Esc 中断</p>
     </div>`;
+  els.chat.querySelectorAll(".suggestion-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      els.input.value = chip.dataset.q;
+      autogrow();
+      els.input.focus();
+    });
+  });
 }
 
 // 中文化动作标签（Codex 风格：动作 + 目标）
@@ -420,7 +457,7 @@ function renderAssistantBody(bodyEl, block) {
   const meta = [];
   // 纯工具调用的消息不显示耗时（工具行自带耗时），避免悬浮的孤立数字
   if (block.runDuration != null && visible.length > 0) {
-    meta.push(`${block.runDuration.toFixed(block.runDuration < 10 ? 1 : 0)}s`);
+    meta.push(fmtDuration(block.runDuration));
   }
   if (block.stopReason === "error") meta.push('<span class="assistant-error">出错了</span>');
   if (block.stopReason === "aborted") meta.push("已中断");
@@ -473,7 +510,7 @@ function renderToolCard(el, block) {
   if (block.status === "done" || block.status === "error") {
     const parts = [];
     if (block.output) parts.push(`${block.output.split("\n").length} 行`);
-    if (block.duration != null) parts.push(`${block.duration.toFixed(block.duration < 10 ? 1 : 0)}s`);
+    if (block.duration != null) parts.push(fmtDuration(block.duration));
     if (parts.length) metaHtml = `<span class="tool-meta">· ${parts.join(" · ")}</span>`;
   }
 
@@ -761,6 +798,12 @@ function handleEvent(raw) {
       state.connected = false;
       setConnDot("disconnected");
       setStreaming(false);
+      if (jumpPending) {
+        // 进程死在插队中断途中 → 消息放回队列，不丢
+        queueState().items.unshift(jumpPending);
+        jumpPending = null;
+        renderQueueChips();
+      }
       const code = event.code != null ? `code ${event.code}` : event.signal || "unknown";
       if (SMOKE) console.log(`[smoke] rpc exit event ${code}`);
       toast(`pi 进程意外退出（${code}），正在自动重连…`, "error", 8000);
@@ -783,9 +826,11 @@ function handleEvent(raw) {
       if (event.type === "agent_settled") {
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
+        const wasAborted = abortRequested;
         abortRequested = false;
         refreshStats();
         refreshSessionsDebounced();
+        handleQueueOnSettle(wasAborted, __sf);
         if (SMOKE) {
           const assistant = state.blocks.find((b) => b.kind === "assistant");
           console.log(`[smoke] settled, blocks=${state.blocks.length}, streamed=${JSON.stringify(messageText((assistant || {}).message || {}))}`);
@@ -931,7 +976,7 @@ function handleEvent(raw) {
     }
 
     case "auto_retry_start":
-      setStatusEntry("retry", `第 ${event.attempt}/${event.maxAttempts} 次重试（${Math.round((event.delayMs || 0) / 1000)} 秒后）…`);
+      setStatusEntry("retry", `第 ${event.attempt}/${event.maxAttempts} 次重试（${fmtDuration((event.delayMs || 0) / 1000)}后）…`);
       return;
 
     case "auto_retry_end":
@@ -977,9 +1022,13 @@ function soundOn() {
   return localStorage.getItem("piDesktop.sound") !== "off"; // 默认开
 }
 
+const ICON_BELL = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>';
+const ICON_BELL_OFF = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/><path d="M3 3l10 10" stroke-linecap="round"/></svg>';
+
 function updateSoundButton() {
   const on = soundOn();
-  els.btnSound.textContent = on ? "🔔" : "🔕";
+  els.btnSound.innerHTML = on ? ICON_BELL : ICON_BELL_OFF;
+  els.btnSound.classList.toggle("muted", !on);
   els.btnSound.title = on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）";
 }
 
@@ -1050,8 +1099,7 @@ function updateRunIndicator() {
   if (!state.isStreaming || !state.runStartedAt) return;
   const secs = (Date.now() - state.runStartedAt) / 1000;
   const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
-  const timeText = secs < 10 ? secs.toFixed(1) : String(Math.round(secs));
-  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>工作中 ${timeText}s</span>`;
+  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>工作中 ${fmtDuration(secs)}</span>`;
 }
 
 function setStreaming(on) {
@@ -1062,6 +1110,7 @@ function setStreaming(on) {
     runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
     startRunTimer();
   } else stopRunTimer();
+  renderQueueChips(); // 队列按钮文案随运行状态切换（插队/发送）
 }
 
 function setConnDot(status) {
@@ -1083,16 +1132,449 @@ function updateStatusRight() {
   els.statusRight.title = els.statusRight.textContent;
 }
 
+// --- 本地发送队列 --------------------------------------------------------------
+// 运行中发送的消息默认进入本地队列（不直接 steer 插队）：
+// 当前回复完成后自动依序发出；chip 上可「插队」（立即中断当前回复并发送）
+// 或「取回」（从队列移除并放回输入框）。队列按会话文件保存，切走再切回仍在。
+
+let queueSeq = 0;
+let jumpPending = null; // 已点「插队」、等待当前回复中断后立即发送的队列项
+
+function queueState() {
+  const key = state.activeFile || "__pending__";
+  let qs = state.sendQueues.get(key);
+  if (!qs) {
+    qs = { items: [], paused: false };
+    state.sendQueues.set(key, qs);
+  }
+  return qs;
+}
+
+function chipLabel(item) {
+  let label = item.rawText || "";
+  if (item.atts && item.atts.length) {
+    const names = item.atts.map((a) => a.name || "附件").join("、");
+    label = label ? `${label}（附件：${names}）` : `附件：${names}`;
+  }
+  return label || "[消息]";
+}
+
 function renderQueueChips() {
   const chips = [];
+  const qs = queueState();
+  for (const item of qs.items) {
+    const label = chipLabel(item);
+    const jumpText = state.isStreaming ? "插队" : "发送";
+    const jumpTitle = state.isStreaming ? "立即终止当前回复并发送此消息" : "立即发送";
+    chips.push(
+      `<div class="queue-chip local" data-qid="${item.id}">` +
+        `<span class="tag${qs.paused ? " paused" : ""}">${qs.paused ? "已暂停" : "排队"}</span>` +
+        `<span class="queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+        `<button class="queue-act jump" data-act="jump" title="${jumpTitle}">${jumpText}</button>` +
+        `<button class="queue-act" data-act="recall" title="从队列移除并放回输入框">取回</button>` +
+        `</div>`
+    );
+  }
+  // pi 原生队列（扩展等 steer/followUp 进去的消息）：只读展示
   for (const text of state.queue.steering) {
-    chips.push(`<div class="queue-chip"><span class="tag">插队</span>${escapeHtml(text)}</div>`);
+    chips.push(
+      `<div class="queue-chip"><span class="tag">插队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
+    );
   }
   for (const text of state.queue.followUp) {
-    chips.push(`<div class="queue-chip"><span class="tag">排队</span>${escapeHtml(text)}</div>`);
+    chips.push(
+      `<div class="queue-chip"><span class="tag">排队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
+    );
   }
   els.queueChips.innerHTML = chips.join("");
 }
+
+/** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
+async function sendQueueItem(item) {
+  const cmd = { type: "prompt", message: item.message };
+  if (item.images && item.images.length) cmd.images = item.images;
+  const res = await api.command(cmd);
+  if (!res || res.success === false) {
+    queueState().items.unshift(item);
+    renderQueueChips();
+    toast((res && res.error) || "消息被拒绝", "error");
+    return false;
+  }
+  // 若该消息未触发运行（如扩展命令被即时处理），稍候自动续发队列下一条；
+  // 正常触发运行时 isStreaming=true，此检查为空操作
+  setTimeout(() => maybeDrainQueue(), 800);
+  return true;
+}
+
+/** 空闲且队列未暂停时，发出队首消息 */
+function maybeDrainQueue() {
+  const qs = queueState();
+  if (state.isStreaming || qs.paused || !qs.items.length) return;
+  const item = qs.items.shift();
+  renderQueueChips();
+  sendQueueItem(item);
+}
+
+/** 一轮结束后的队列调度：插队待发 > 用户主动中断（暂停） > 自动发下一条 */
+function handleQueueOnSettle(wasAborted, sf) {
+  // 后台会话的结束不触发发送（主进程只把命令路由到前台频道）
+  if (sf && sf !== state.activeFile) return;
+  if (jumpPending) {
+    const item = jumpPending;
+    jumpPending = null;
+    queueState().paused = false;
+    sendQueueItem(item); // 插队：中断后立即发出
+    return;
+  }
+  const qs = queueState();
+  if (!qs.items.length) return;
+  if (wasAborted) {
+    // 用户主动中断（Esc/停止）：队列转为暂停，chip 保留，可手动发送/取回
+    qs.paused = true;
+    renderQueueChips();
+    return;
+  }
+  maybeDrainQueue();
+}
+
+/** 插队：立即终止当前回复并插入发送（空闲时直接发送） */
+function jumpQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  const [item] = qs.items.splice(idx, 1);
+  // 已有待发的插队项（连点）→ 放回队首，只保留最新的一次插队
+  if (jumpPending) {
+    qs.items.unshift(jumpPending);
+    jumpPending = null;
+  }
+  qs.paused = false;
+  renderQueueChips();
+  if (!state.isStreaming) {
+    sendQueueItem(item);
+    return;
+  }
+  jumpPending = item;
+  abortRequested = true; // 主动中断不播放完成提示音
+  api.command({ type: "abort" }).then((res) => {
+    // 中断失败（如进程已死）→ 消息放回队列，不丢
+    if (res && res.success === false && jumpPending === item) {
+      jumpPending = null;
+      queueState().items.unshift(item);
+      renderQueueChips();
+      toast(res.error || "中断失败", "error");
+    }
+  });
+}
+
+/** 取回：从队列移除，文本与附件放回输入区 */
+function recallQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  const [item] = qs.items.splice(idx, 1);
+  renderQueueChips();
+  if (item.rawText) {
+    els.input.value = item.rawText;
+    autogrow();
+  }
+  if (item.atts && item.atts.length) {
+    state.pendingAttachments = item.atts.concat(state.pendingAttachments);
+    renderAttachTray();
+  }
+  els.input.focus();
+}
+
+els.queueChips.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const chip = btn.closest("[data-qid]");
+  if (!chip) return;
+  const qid = Number(chip.dataset.qid);
+  if (btn.dataset.act === "jump") jumpQueuedItem(qid);
+  else if (btn.dataset.act === "recall") recallQueuedItem(qid);
+});
+
+// ---------------------------------------------------------------------------
+// 附件：图片（base64 直发）+ 文件（路径引用，pi 用工具读取）
+// ---------------------------------------------------------------------------
+
+let attachSeq = 0;
+
+const IMAGE_MIME_BY_EXT = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif",
+};
+
+// 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
+const FILE_KINDS = [
+  { exts: ["xls", "xlsx", "xlsm", "csv", "tsv", "ods"], label: "表格", cls: "excel" },
+  { exts: ["doc", "docx", "odt", "rtf", "pages"], label: "文档", cls: "word" },
+  { exts: ["ppt", "pptx", "key"], label: "演示", cls: "ppt" },
+  { exts: ["pdf"], label: "PDF", cls: "pdf" },
+  { exts: ["zip", "rar", "7z", "tar", "gz", "bz2"], label: "压缩包", cls: "archive" },
+  { exts: ["mp3", "wav", "flac", "aac", "ogg", "m4a"], label: "音频", cls: "media" },
+  { exts: ["mp4", "mov", "avi", "mkv", "webm"], label: "视频", cls: "media" },
+  { exts: ["txt", "md", "markdown", "log"], label: "文本", cls: "text" },
+];
+
+function extOf(name) {
+  const i = String(name || "").lastIndexOf(".");
+  return i >= 0 ? String(name).slice(i + 1).toLowerCase() : "";
+}
+
+function fileKind(ext) {
+  for (const k of FILE_KINDS) if (k.exts.includes(ext)) return k;
+  return { label: "文件", cls: "generic" };
+}
+
+function fmtSize(bytes) {
+  if (bytes == null || isNaN(bytes)) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GB";
+}
+
+function baseName(p) {
+  return String(p || "").split(/[\\/]/).pop() || p;
+}
+
+function timestampName() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function currentModelSupportsImages() {
+  const m = state.session && state.session.model;
+  if (!m || !Array.isArray(m.input)) return true; // 信息缺失时不阻止
+  return m.input.includes("image");
+}
+
+const MAX_IMAGE_DIM = 1568; // 模型视觉输入推荐的最大边长
+const MAX_IMAGE_B64 = 10 * 1024 * 1024; // base64 字符数上限（约 7.5MB 原始数据）
+
+function loadImageEl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+/** 缩放过大图片；体积仍过大时转 JPEG。返回 { data, mimeType, dataUrl } */
+async function normalizeImage(dataUrl) {
+  try {
+    const img = await loadImageEl(dataUrl);
+    let mime = dataUrl.slice(5, dataUrl.indexOf(";")) || "image/png";
+    let outUrl = dataUrl;
+    const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.naturalWidth, img.naturalHeight));
+    if (scale < 1 || dataUrl.length > MAX_IMAGE_B64) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      outUrl = canvas.toDataURL("image/png");
+      mime = "image/png";
+      if (outUrl.length > MAX_IMAGE_B64) {
+        outUrl = canvas.toDataURL("image/jpeg", 0.85);
+        mime = "image/jpeg";
+      }
+    }
+    return { data: outUrl.slice(outUrl.indexOf(",") + 1), mimeType: mime, dataUrl: outUrl };
+  } catch {
+    return null;
+  }
+}
+
+async function addImageAttachment(dataUrl, name) {
+  const norm = await normalizeImage(dataUrl);
+  if (!norm) {
+    toast("图片读取失败", "error");
+    return;
+  }
+  if (norm.data.length > MAX_IMAGE_B64) {
+    toast("图片过大，无法附加", "warning");
+    return;
+  }
+  if (!currentModelSupportsImages()) toast("当前模型可能不支持图片输入", "warning", 3500);
+  state.pendingAttachments.push({
+    id: ++attachSeq,
+    kind: "image",
+    name: name || `图片-${timestampName()}.png`,
+    size: Math.round((norm.data.length * 3) / 4),
+    data: norm.data,
+    mimeType: norm.mimeType,
+    previewUrl: norm.dataUrl,
+  });
+  renderAttachTray();
+}
+
+/** 按路径添加附件：图片文件转 base64（模型直接看图），其余文件以路径引用 */
+async function addPathAttachment(p) {
+  const name = baseName(p);
+  const ext = extOf(name);
+  const stat = await api.fileStat(p);
+  if (!stat) {
+    toast(`文件不存在：${name}`, "error");
+    return;
+  }
+  if (IMAGE_MIME_BY_EXT[ext]) {
+    const res = await api.readFileBase64(p);
+    if (res && res.ok) {
+      await addImageAttachment(`data:${IMAGE_MIME_BY_EXT[ext]};base64,${res.data}`, name);
+      return;
+    }
+    // 读取失败（如超过 30MB）→ 退化为路径引用
+  }
+  if (state.pendingAttachments.some((a) => a.kind === "file" && a.path === p)) return;
+  const kind = fileKind(ext);
+  state.pendingAttachments.push({
+    id: ++attachSeq,
+    kind: "file",
+    name,
+    path: p,
+    size: stat.size,
+    ext,
+    typeLabel: kind.label,
+    kindCls: kind.cls,
+  });
+  renderAttachTray();
+}
+
+const ICON_X_SM = '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>';
+
+function renderAttachTray() {
+  const atts = state.pendingAttachments;
+  els.attachTray.classList.toggle("hidden", !atts.length);
+  els.attachTray.innerHTML = "";
+  for (const att of atts) {
+    const chip = document.createElement("div");
+    chip.className = `attach-chip ${att.kind}`;
+    if (att.kind === "image") {
+      chip.innerHTML =
+        `<span class="attach-thumb"><img src="${att.previewUrl}" alt=""></span>` +
+        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-sub">${escapeHtml(fmtSize(att.size))}</span></span>`;
+    } else {
+      const badge = (att.ext || "file").slice(0, 4).toUpperCase();
+      chip.innerHTML =
+        `<span class="attach-badge ${att.kindCls}">${escapeHtml(badge)}</span>` +
+        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.path)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-sub">${escapeHtml(att.typeLabel)} · ${escapeHtml(fmtSize(att.size))}</span></span>`;
+    }
+    const rm = document.createElement("button");
+    rm.className = "attach-remove";
+    rm.title = "移除附件";
+    rm.innerHTML = ICON_X_SM;
+    rm.addEventListener("click", () => {
+      state.pendingAttachments = state.pendingAttachments.filter((a) => a.id !== att.id);
+      renderAttachTray();
+      els.input.focus();
+    });
+    chip.appendChild(rm);
+    els.attachTray.appendChild(chip);
+  }
+}
+
+function clearAttachments() {
+  state.pendingAttachments = [];
+  renderAttachTray();
+}
+
+// --- 粘贴：截图/复制的图片走 clipboardData；资源管理器复制的文件问主进程 ------
+
+els.input.addEventListener("paste", (e) => {
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const fileItems = [...(cd.items || [])].filter((i) => i.kind === "file");
+  if (fileItems.length) {
+    e.preventDefault();
+    for (const item of fileItems) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      const osPath = api.getPathForFile(file);
+      if (osPath) {
+        addPathAttachment(osPath);
+        continue;
+      }
+      if (item.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = () => addImageAttachment(reader.result, `截图-${timestampName()}.png`);
+        reader.readAsDataURL(file);
+      }
+    }
+    return;
+  }
+  // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）
+  if (!cd.getData("text")) {
+    e.preventDefault();
+    (async () => {
+      const paths = await api.readClipboardFiles();
+      if (paths && paths.length) {
+        for (const p of paths) await addPathAttachment(p);
+        return;
+      }
+      // 兜底：某些截图工具只写图像数据，渲染进程 paste 事件拿不到
+      const dataUrl = await api.readClipboardImage();
+      if (dataUrl) addImageAttachment(dataUrl, `截图-${timestampName()}.png`);
+    })();
+  }
+});
+
+// --- 拖拽：全窗口放置，虚线遮罩提示 --------------------------------------------
+
+let dragDepth = 0;
+
+function eventHasFiles(e) {
+  return e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+}
+
+window.addEventListener("dragenter", (e) => {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  els.dropOverlay.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => {
+  if (eventHasFiles(e)) e.preventDefault();
+});
+window.addEventListener("dragleave", (e) => {
+  if (!eventHasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) els.dropOverlay.classList.add("hidden");
+});
+window.addEventListener("drop", (e) => {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropOverlay.classList.add("hidden");
+  for (const file of [...(e.dataTransfer.files || [])]) {
+    const osPath = api.getPathForFile(file);
+    if (osPath) {
+      addPathAttachment(osPath);
+      continue;
+    }
+    if (file.type && file.type.startsWith("image/")) {
+      const reader = new FileReader();
+      reader.onload = () => addImageAttachment(reader.result, file.name || `图片-${timestampName()}.png`);
+      reader.readAsDataURL(file);
+    } else {
+      toast(`无法获取文件路径：${file.name}`, "warning");
+    }
+  }
+  els.input.focus();
+});
+
+// --- 回形针：系统文件选择器 -----------------------------------------------------
+
+els.btnAttach.addEventListener("click", async () => {
+  const paths = await api.pickFiles();
+  for (const p of paths || []) await addPathAttachment(p);
+  els.input.focus();
+});
 
 // ---------------------------------------------------------------------------
 // 输入区
@@ -1105,16 +1587,38 @@ function autogrow() {
 
 async function sendCurrentInput() {
   const text = els.input.value.trim();
-  if (!text) return;
+  const atts = state.pendingAttachments.slice();
+  if (!text && !atts.length) return;
   els.input.value = "";
   autogrow();
   hideSlashPopup();
-  const cmd = { type: "prompt", message: text };
-  if (state.isStreaming) cmd.streamingBehavior = "steer";
-  const res = await api.command(cmd);
-  if (!res || res.success === false) {
-    toast((res && res.error) || "消息被拒绝", "error");
+
+  // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
+  const images = atts
+    .filter((a) => a.kind === "image")
+    .map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
+  const files = atts.filter((a) => a.kind === "file");
+  clearAttachments();
+
+  let message = text;
+  if (files.length) {
+    const lines = files.map((f) => `- "${f.path}"（${f.typeLabel}，${fmtSize(f.size)}）`);
+    message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
   }
+  if (!message && images.length) message = "[图片]";
+
+  const item = { id: ++queueSeq, rawText: text, atts, message, images };
+
+  // 运行中：默认进入本地队列等待（chip 上可「插队」立即中断插入，或「取回」回到输入框）
+  if (state.isStreaming) {
+    const qs = queueState();
+    qs.items.push(item);
+    qs.paused = false;
+    renderQueueChips();
+    toast("已加入队列，当前回复完成后自动发送", "info", 2600);
+    return;
+  }
+  await sendQueueItem(item);
 }
 
 els.btnSend.addEventListener("click", sendCurrentInput);
@@ -1297,7 +1801,7 @@ function rebuildModelPicker() {
       const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
       html +=
         `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml((model.name || model.id).toLowerCase())}">` +
-        `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? ' <span class="reasoning-mark" title="支持思考">🧠</span>' : ""}</div></div>` +
+        `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" title="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
         (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
         `<span class="check">✓</span></div>`;
     }
@@ -1429,9 +1933,9 @@ function renderProjects() {
     const el = document.createElement("div");
     el.className = "project-item" + (p === state.cwd ? " active" : "");
     el.innerHTML =
-      `<span class="project-icon">📁</span>` +
+      `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>` +
       `<span class="project-name" title="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
-      `<button class="project-del" title="移除项目">✕</button>`;
+      `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`;
     el.addEventListener("click", () => switchProject(p));
     el.querySelector(".project-del").addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -1481,8 +1985,8 @@ function sessionItemEl(session) {
     `<div class="session-title">${escapeHtml(session.title)}</div>` +
     `<div class="session-meta"><span>${fmtTime(session.mtime)}</span><span>${fmtTokens(Math.round(session.size / 1024))}KB</span></div>` +
     `</div><div class="session-actions">` +
-    `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}">📌</button>` +
-    `<button class="session-del" title="删除会话">✕</button>` +
+    `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
+    `<button class="session-del" title="删除会话">${ICON_X_SM}</button>` +
     `</div>`;
   el.addEventListener("click", () => switchToSession(session.file));
   el.querySelector(".session-pin").addEventListener("click", async (e) => {
@@ -1886,6 +2390,11 @@ els.chat.addEventListener("click", (e) => {
 // ---------------------------------------------------------------------------
 
 function applyConnectData(data) {
+  if (jumpPending) {
+    // 切换前有点击「插队」待发的消息 → 放回原会话队列，不丢
+    queueState().items.unshift(jumpPending);
+    jumpPending = null;
+  }
   state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   state.models = data.models || [];
@@ -1894,6 +2403,16 @@ function applyConnectData(data) {
   if (data.stats) applyStats(data.stats);
   setStreaming(!!(data.state && data.state.isStreaming));
   state.queue = { steering: [], followUp: [] };
+  // 新会话首跑期间队列挂在 "__pending__" 下：会话文件生成后迁移过去
+  const pendingQ = state.sendQueues.get("__pending__");
+  if (state.activeFile && pendingQ && pendingQ.items.length) {
+    const qs = queueState();
+    if (!qs.items.length) {
+      qs.items = pendingQ.items;
+      qs.paused = pendingQ.paused;
+      state.sendQueues.delete("__pending__");
+    }
+  }
   renderQueueChips();
   buildBlocksFromMessages(data.messages || []);
   rebuildChat();
@@ -1901,6 +2420,8 @@ function applyConnectData(data) {
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   updateStatusRight();
   for (const err of data.errors || []) toast(err, "error", 8000);
+  // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
+  maybeDrainQueue();
 }
 
 // ---------------------------------------------------------------------------
