@@ -125,6 +125,9 @@
           <button id="btn-extensions" class="icon-btn" title="扩展与插件管理">
             <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z" stroke-linejoin="round"/></svg>
           </button>
+          <button id="btn-about" class="icon-btn" title="关于 pi desktop">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
+          </button>
           <div class="theme-anchor">
             <button id="btn-theme" class="icon-btn" title="主题与外观">
               <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
@@ -212,6 +215,11 @@
   <!-- 应用更新 -->
   <div id="update-overlay" class="modal-overlay hidden">
     <div id="update-modal" class="modal update-modal"></div>
+  </div>
+
+  <!-- 关于 -->
+  <div id="about-overlay" class="modal-overlay hidden">
+    <div id="about-modal" class="modal about-modal"></div>
   </div>
 
   <!-- 重启中遮罩 -->

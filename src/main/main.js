@@ -734,6 +734,70 @@ ipcMain.handle("git:relaunch", () => {
   }, 400);
 });
 
+// ---------------------------------------------------------------------------
+// 关于窗口：版本信息 + 主动检查更新（应用 git 更新 / pi 版本更新）
+// ---------------------------------------------------------------------------
+
+/** 读取 pi 包的版本号（cli 路径 → 包根 package.json） */
+function piCliVersion(cliPath) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(cliPath), "..", "package.json"), "utf8"));
+    return pkg.version || null;
+  } catch {
+    return null;
+  }
+}
+
+function piSourceLabel(cliPath) {
+  if (!cliPath) return null;
+  const normalized = cliPath.replace(/\\/g, "/");
+  if (normalized.includes("/vendor/pi/")) return "内置";
+  if (process.env.PI_CLI_PATH && cliPath === process.env.PI_CLI_PATH) return "自定义";
+  return "全局";
+}
+
+ipcMain.handle("app:versionInfo", () => {
+  const cliPath = resolvePiCli();
+  return {
+    appVersion: app.getVersion(),
+    electron: process.versions.electron,
+    node: process.versions.node,
+    chrome: process.versions.chrome,
+    platform: process.platform,
+    arch: process.arch,
+    pi: cliPath
+      ? { version: piCliVersion(cliPath), source: piSourceLabel(cliPath), cliPath }
+      : null,
+  };
+});
+
+/** 检查 pi 最新版本（npm registry / 镜像） */
+ipcMain.handle("pi:checkUpdate", async () => {
+  try {
+    const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
+    const latest = await pr.latestVersion();
+    const cliPath = resolvePiCli();
+    const current = cliPath ? piCliVersion(cliPath) : null;
+    return { ok: true, latest, current, hasUpdate: !!(latest && current && latest !== current) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+/** 立即更新 pi（装到 vendor/pi 并热重启空闲频道） */
+ipcMain.handle("pi:update", async () => {
+  try {
+    const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
+    const r = await pr.installOrUpdatePi();
+    if (r.updated) {
+      await restartIdleChannels();
+    }
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
 ipcMain.handle("modelsConfig:read", () => {
   try {
     return { ok: true, ...readModelsConfig() };

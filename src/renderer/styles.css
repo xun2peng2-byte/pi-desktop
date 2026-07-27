@@ -1264,6 +1264,45 @@ button { font-family: var(--sans); }
 /* 确认弹窗需压在供应商管理弹窗之上 */
 #app-modal-overlay { z-index: 140; }
 
+/* --- 关于窗口 -------------------------------------------------------- */
+
+.about-modal { width: min(400px, 90vw); }
+.about-head { text-align: center; padding: 6px 0 14px; }
+.about-logo {
+  width: 52px; height: 52px; margin: 0 auto 10px; border-radius: 14px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 28px; color: var(--accent); background: var(--accent-soft);
+  border: 1px solid var(--accent-border); font-family: var(--sans);
+}
+.about-name { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.about-version { font-size: 12px; color: var(--text-faint); margin-top: 2px; font-family: var(--mono); }
+.about-rows {
+  border: 1px solid var(--border); border-radius: var(--r-lg);
+  background: var(--tint); padding: 4px 0; margin-bottom: 12px;
+}
+.about-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 13px; font-size: 12px;
+}
+.about-row span:first-child { color: var(--text-faint); }
+.about-src {
+  font-size: 10px; font-weight: 600; color: var(--accent);
+  background: var(--accent-soft); border-radius: 999px; padding: 1px 7px; margin-left: 6px;
+}
+.about-src-warn { font-size: 11px; color: var(--red); }
+.about-check { margin-bottom: 4px; min-height: 20px; }
+.about-check-results { display: flex; flex-direction: column; gap: 6px; }
+.about-check-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12px; padding: 7px 11px; border-radius: var(--r-md);
+}
+.about-check-row.ok { color: var(--green, #7ec87e); background: var(--tint); }
+.about-check-row.has-update { color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border); }
+.about-check-row.dim { color: var(--text-faint); background: var(--tint); }
+.about-check-row .btn { padding: 3px 10px; font-size: 11.5px; flex-shrink: 0; }
+.about-check-row b { font-weight: 700; }
+.about-check-at { font-size: 10.5px; color: var(--text-faint); margin-top: 7px; text-align: center; }
+
 /* --- 应用自更新 ------------------------------------------------------ */
 
 .update-chip {

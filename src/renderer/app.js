@@ -67,6 +67,9 @@ const els = {
   updateOverlay: $("update-overlay"),
   updateModal: $("update-modal"),
   relaunchOverlay: $("relaunch-overlay"),
+  btnAbout: $("btn-about"),
+  aboutOverlay: $("about-overlay"),
+  aboutModal: $("about-modal"),
   toasts: $("toasts"),
   btnAttach: $("btn-attach"),
   attachTray: $("attach-tray"),
@@ -3654,6 +3657,178 @@ async function performUpdate() {
 }
 
 // ---------------------------------------------------------------------------
+// 关于窗口：版本信息 + 主动检查更新（应用 git / pi 版本）
+// ---------------------------------------------------------------------------
+
+let aboutInfo = null; // versionInfo 缓存
+let aboutChecking = false;
+let aboutPiUpdating = false;
+let aboutCheckResult = null; // { git: {...}|{error}, pi: {...}|{error}, at }
+
+function openAboutDialog() {
+  els.aboutOverlay.classList.remove("hidden");
+  renderAboutDialog();
+  if (!aboutInfo) {
+    api.versionInfo().then((info) => {
+      aboutInfo = info;
+      if (!els.aboutOverlay.classList.contains("hidden")) renderAboutDialog();
+    });
+  }
+}
+
+function closeAboutDialog() {
+  if (aboutPiUpdating) return;
+  els.aboutOverlay.classList.add("hidden");
+  els.input.focus();
+}
+
+els.btnAbout.addEventListener("click", openAboutDialog);
+els.aboutOverlay.addEventListener("click", (e) => {
+  if (e.target === els.aboutOverlay) closeAboutDialog();
+});
+
+function renderAboutDialog() {
+  const m = els.aboutModal;
+  const v = aboutInfo;
+  let html =
+    `<div class="about-head">` +
+    `<div class="about-logo">π</div>` +
+    `<div class="about-name">pi desktop</div>` +
+    `<div class="about-version">${v ? "v" + escapeHtml(v.appVersion) : "…"}</div>` +
+    `</div>`;
+
+  if (v) {
+    html += `<div class="about-rows">`;
+    html += `<div class="about-row"><span>Electron</span><span class="mono">${escapeHtml(v.electron || "?")}</span></div>`;
+    html += `<div class="about-row"><span>Node</span><span class="mono">${escapeHtml(v.node || "?")}</span></div>`;
+    html += `<div class="about-row"><span>Chromium</span><span class="mono">${escapeHtml(v.chrome || "?")}</span></div>`;
+    if (v.pi) {
+      html +=
+        `<div class="about-row"><span>pi CLI</span>` +
+        `<span class="mono">${v.pi.version ? "v" + escapeHtml(v.pi.version) : "未知"}` +
+        (v.pi.source ? `<span class="about-src">${escapeHtml(v.pi.source)}</span>` : "") +
+        `</span></div>`;
+    } else {
+      html += `<div class="about-row"><span>pi CLI</span><span class="about-src-warn">未找到</span></div>`;
+    }
+    html += `</div>`;
+  }
+
+  // 检查更新区域
+  html += `<div class="about-check">`;
+  if (aboutPiUpdating) {
+    html += `<div class="pv-loading" style="padding:8px 0"><span class="spinner"></span><span>正在更新 pi…</span></div>`;
+  } else if (aboutChecking) {
+    html += `<div class="pv-loading" style="padding:8px 0"><span class="spinner"></span><span>正在检查更新…</span></div>`;
+  } else if (aboutCheckResult) {
+    const r = aboutCheckResult;
+    html += `<div class="about-check-results">`;
+    // 应用（git）
+    if (r.git && r.git.behind > 0) {
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>⬆ 应用有 <b>${r.git.behind}</b> 个新提交（main）</span>` +
+        `<button class="btn" id="about-goto-update">去更新</button></div>`;
+    } else if (r.git && r.git.error) {
+      html += `<div class="about-check-row dim"><span>应用更新检查失败：${escapeHtml(r.git.error)}</span></div>`;
+    } else {
+      html += `<div class="about-check-row ok"><span>✓ 应用已是最新</span></div>`;
+    }
+    // pi
+    if (r.pi && r.pi.error) {
+      html += `<div class="about-check-row dim"><span>pi 更新检查失败：${escapeHtml(r.pi.error)}</span></div>`;
+    } else if (r.pi && r.pi.hasUpdate) {
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>⬆ pi 有新版本 <b>v${escapeHtml(r.pi.latest)}</b>（当前 v${escapeHtml(r.pi.current || "?")}）</span>` +
+        `<button class="btn" id="about-pi-update">立即更新</button></div>`;
+    } else if (r.pi && r.pi.updated) {
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>✓ pi 已更新到 <b>v${escapeHtml(r.pi.version)}</b>，重启应用后完全生效</span>` +
+        `<button class="btn" id="about-relaunch">立即重启</button></div>`;
+    } else if (r.pi) {
+      html += `<div class="about-check-row ok"><span>✓ pi 已是最新（v${escapeHtml(r.pi.current || r.pi.latest || "?")}）</span></div>`;
+    }
+    html += `</div>`;
+    html += `<div class="about-check-at">检查时间：${new Date(r.at).toLocaleTimeString("zh-CN")}</div>`;
+  }
+  html += `</div>`;
+
+  html +=
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="about-close">关闭</button>` +
+    `<button class="btn btn-send" id="about-check" ${aboutChecking || aboutPiUpdating ? "disabled" : ""}>检查更新</button>` +
+    `</div>`;
+  m.innerHTML = html;
+
+  m.querySelector("#about-close").addEventListener("click", closeAboutDialog);
+  m.querySelector("#about-check").addEventListener("click", runAboutCheck);
+  const gotoBtn = m.querySelector("#about-goto-update");
+  if (gotoBtn) {
+    gotoBtn.addEventListener("click", () => {
+      closeAboutDialog();
+      openUpdateDialog();
+    });
+  }
+  const piUpdateBtn = m.querySelector("#about-pi-update");
+  if (piUpdateBtn) piUpdateBtn.addEventListener("click", runPiUpdate);
+  const relaunchBtn = m.querySelector("#about-relaunch");
+  if (relaunchBtn) {
+    relaunchBtn.addEventListener("click", () => {
+      els.relaunchOverlay.classList.remove("hidden");
+      setTimeout(() => api.gitRelaunch(), 600);
+    });
+  }
+}
+
+/** 主动检查更新：git（应用）+ pi 版本，并行 */
+async function runAboutCheck() {
+  if (aboutChecking) return;
+  aboutChecking = true;
+  aboutCheckResult = null;
+  renderAboutDialog();
+  const [gitRes, piRes] = await Promise.all([
+    api.gitCheckUpdates().catch((e) => ({ error: String(e && e.message ? e.message : e) })),
+    api.piCheckUpdate().then(
+      (r) => (r && r.ok ? r : { error: (r && r.error) || "检查失败" }),
+      (e) => ({ error: String(e && e.message ? e.message : e) })
+    ),
+  ]);
+  gitStatus = gitRes;
+  renderUpdateChip();
+  aboutCheckResult = { git: gitRes, pi: piRes, at: Date.now() };
+  aboutChecking = false;
+  renderAboutDialog();
+}
+
+/** 立即更新 pi（装到 vendor/pi，主进程热重启空闲频道） */
+async function runPiUpdate() {
+  if (aboutPiUpdating) return;
+  aboutPiUpdating = true;
+  renderAboutDialog();
+  const res = await api.piUpdate();
+  aboutPiUpdating = false;
+  if (!res || !res.ok) {
+    showErrorToast((res && res.error) || "pi 更新失败", null);
+    renderAboutDialog();
+    return;
+  }
+  aboutCheckResult = {
+    ...(aboutCheckResult || {}),
+    pi: res.updated ? { updated: true, version: res.version } : { current: res.version, latest: res.version, hasUpdate: false },
+    at: Date.now(),
+  };
+  if (res.updated) {
+    aboutInfo = await api.versionInfo();
+    toast(`pi 已更新到 v${res.version}`, "info", 4000);
+  } else {
+    toast("pi 已是最新版本", "info", 3000);
+  }
+  renderAboutDialog();
+}
+
+// ---------------------------------------------------------------------------
 // 窗口控制 & 快捷键
 // ---------------------------------------------------------------------------
 
@@ -3674,6 +3849,7 @@ document.addEventListener("keydown", (e) => {
     if (!els.providersOverlay.classList.contains("hidden")) closeProviderManager();
     if (!els.extensionsOverlay.classList.contains("hidden")) closeExtensionManager();
     if (!els.updateOverlay.classList.contains("hidden")) closeUpdateDialog();
+    if (!els.aboutOverlay.classList.contains("hidden")) closeAboutDialog();
   }
 });
 

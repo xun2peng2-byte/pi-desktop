@@ -45,6 +45,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("ext:pkgOutput", listener);
   },
 
+  // 关于窗口：版本信息 + pi 更新
+  versionInfo: () => ipcRenderer.invoke("app:versionInfo"),
+  piCheckUpdate: () => ipcRenderer.invoke("pi:checkUpdate"),
+  piUpdate: () => ipcRenderer.invoke("pi:update"),
+
   // 应用自更新（git main 分支）
   gitCheckUpdates: () => ipcRenderer.invoke("git:checkUpdates"),
   gitGetStatus: () => ipcRenderer.invoke("git:getStatus"),
