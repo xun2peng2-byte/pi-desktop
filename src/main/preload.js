@@ -23,6 +23,43 @@ contextBridge.exposeInMainWorld("piDesktop", {
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   deleteSession: (file) => ipcRenderer.invoke("sessions:delete", file),
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
+  poolStatus: () => ipcRenderer.invoke("pool:status"),
+
+  // 自定义供应商与模型（models.json）
+  readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
+  saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
+  deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
+
+  // 扩展与插件管理（extensions / skills / prompts / themes / packages）
+  extScan: () => ipcRenderer.invoke("ext:scan"),
+  extSetEnabled: (type, filePath, enabled) => ipcRenderer.invoke("ext:setEnabled", type, filePath, enabled),
+  extDelete: (deletePath) => ipcRenderer.invoke("ext:delete", deletePath),
+  extCreate: (name) => ipcRenderer.invoke("ext:create", name),
+  extDiagnose: () => ipcRenderer.invoke("ext:diagnose"),
+  extReveal: (p) => ipcRenderer.invoke("ext:reveal", p),
+  extOpenDir: (p) => ipcRenderer.invoke("ext:openDir", p),
+  pkgRun: (action, source, opId) => ipcRenderer.invoke("pkg:run", action, source, opId),
+  onPkgOutput: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("ext:pkgOutput", listener);
+    return () => ipcRenderer.removeListener("ext:pkgOutput", listener);
+  },
+
+  // 应用自更新（git main 分支）
+  gitCheckUpdates: () => ipcRenderer.invoke("git:checkUpdates"),
+  gitGetStatus: () => ipcRenderer.invoke("git:getStatus"),
+  gitUpdate: () => ipcRenderer.invoke("git:update"),
+  gitRelaunch: () => ipcRenderer.invoke("git:relaunch"),
+  onGitStatus: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("git:updateStatus", listener);
+    return () => ipcRenderer.removeListener("git:updateStatus", listener);
+  },
+  onGitUpdateToast: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("git:updateToast", listener);
+    return () => ipcRenderer.removeListener("git:updateToast", listener);
+  },
 
   // shell
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),

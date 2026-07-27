@@ -29,6 +29,17 @@
 - 🧩 扩展 UI 协议：select/confirm/input/editor 弹窗、notify toast、状态栏、widget
 - 🔔 完成提示音：任务完成（含后台会话）播放「叮—咚」双音提醒，窗口失焦时同时闪烁任务栏；顶栏一键开关，选择持久保存，Esc 主动中断时不响
 
+**扩展与插件管理（pi 本体之外的一切）**
+- 🧩 顶栏一键打开管理器：扩展 / 技能 / 提示词模板 / 主题 / pi 包 五个分类，实时计数
+- 🔛 每项资源带启用开关：与 `pi config` 完全相同的 pattern 规则写入 `settings.json`（`-path` 禁用、`+path` 强制启用），pi 原生认可
+- 📂 自动扫描 `~/.pi/agent/` 约定目录与 `settings.json` 显式路径，识别目录型扩展/技能（含 `index.ts` / `SKILL.md`），解析文件头/frontmatter 显示描述
+- ➕ 一键新建扩展：生成可运行的 .ts 模板（注册示例命令），创建后自动打开所在文件夹
+- 🗑️ 删除移入回收站（仅限配置目录内文件，防误删）；settings 显式路径条目标注来源
+- 📦 pi 包管理：安装（`npm:` / `git:` / URL / 本地路径）、单个更新、全部更新、移除，实时流式输出日志；显示安装路径与「未安装」状态
+- 🩺 加载错误诊断：打开管理器自动起探测进程检查扩展加载，坏扩展行内红色「加载失败」徽标 + 点击展开完整报错（语法错误带行号），tab 红点提醒
+- 🔍 错误全部可展开：包操作失败后日志区保留、「展开完整错误」查看原始输出；操作失败 toast 带「查看详情」弹出完整错误弹窗（可复制）
+- ♨️ 任何改动后自动热重启空闲 pi 进程（运行中的会话不受影响），新配置即刻生效
+
 **外观**
 - 🎨 6 套主题：深色 / 浅色 / 墨黑 / 海洋 / 森林 / 暖沙
 - 🌈 6 种强调色自由组合，首帧前应用避免闪烁，选择持久保存
@@ -50,6 +61,15 @@
 - 模型切换（按 provider 分组）、思考级别切换
 - 🔔 完成提示音开关（默认开启）
 - 上下文占用 % / token 数 / 会话成本实时统计
+- ⬆️ main 分支更新提示：启动与每 10 分钟自动 `git fetch`，远端有新提交时顶栏出现呼吸蓝点徽标（含数量）与 toast；点击打开更新弹窗（新提交列表：hash / 消息 / 作者 / 时间），一键 `git pull --ff-only` 并自动重启；未提交改动自动 stash 暂存、更新后自动恢复（冲突时保留 stash 并明确提示），失败自动回退 ORIG_HEAD 恢复现场，完整 git 输出可展开查看
+
+**自定义供应商与模型（models.json，全图形化编辑）**
+- 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
+- 🧠 模型子表单全图形化：思考开关、图片输入开关、上下文窗口与最大输出（支持 `258k` / `1m` 简写自动换算）
+- 🎚️ 思考强度映射（thinkingLevelMap）：7 个级别（off/minimal/low/medium/high/xhigh/max）逐级别填写映射值，`null` 显式关闭；仅思考模型可编辑
+- 💰 价格管理：输入 / 输出 / 缓存读取 / 缓存写入 四宫格（USD / 百万 tokens），驱动会话成本统计；全空则不记录
+- 🛡️ 全量保真：模型以原对象为基础编辑，`api` / `baseUrl` / `headers` / 单模型 `compat` 等未暴露字段保存后不丢失；ID 查重、数字格式校验
+- ♨️ 保存后自动热重启空闲 pi 进程，新模型与定价即刻生效
 
 ## 架构
 
@@ -70,13 +90,33 @@
 
 ## 运行
 
-前置：已全局安装 pi（`npm i -g @earendil-works/pi-coding-agent`）并配置好模型凭据。
+前置：仅需安装 [Node.js](https://nodejs.org/)（>=18）或什么都不装（会自动下载便携 Node）。**无需手动安装 pi**。
+
+**clone 后直接启动**：
 
 ```bash
-npm install     # 安装 electron（如二进制下载慢：ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/）
-npm start       # 启动应用
-npm run dev     # 启动 + DevTools
+pnpm start      # 首次自动解压内置 Electron（约 10 秒），之后秒启；无需 pnpm install
+pnpm dev        # 启动 + DevTools
 ```
+
+启动脚本 `tools/start.js` 会自动完成一切：
+
+| 依赖 | 处理策略 |
+|------|---------|
+| **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
+| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.82.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
+| **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
+
+**pi 版本自动更新**：每次 `pnpm start` 后台静默检查 npm 最新版（每天最多一次），有新版自动下载到 `vendor/pi/`，**下次启动生效**；更新失败不影响当前使用。
+
+**打包绿色版（免安装、免 Node）：**
+
+```bash
+pnpm pack       # → release/pi-desktop-win32-x64/pi-desktop.exe（348M 完整运行时，双击即用）
+pnpm pack:zip   # 同时产出 release/pi-desktop-win32-x64.zip 用于分发
+```
+
+`pnpm pack` 把 `vendor/electron` 与 `src/` 组装成标准 Electron 目录结构（`resources/app`），重命名可执行文件，零依赖、可拷贝到任意 Windows 机器运行。
 
 ## 冒烟测试
 
@@ -96,11 +136,16 @@ PI_DESKTOP_SMOKE_QUIT_MS=40000 npx electron .
 
 ```
 src/main/     main.js（窗口/IPC/RPC 生命周期/项目配置）、rpc-client.js、sessions.js、pi-path.js、preload.js
+              extensions.js（扩展/技能/提示词/主题/包管理 + 加载诊断）、updater.js（git 自更新）
 src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态机 + 主题系统）、markdown.js
+tools/        start.js（免安装智能启动 + pi 自动更新）、pi-runtime.js、node-runtime.js、
+              prepare-electron.js、pack.js（绿色版打包）
+assets/       electron-v43.2.0-win32-x64.zip（Electron 官方运行时）
+              pi-runtime-v0.82.1-win32-x64.tar.gz（pi CLI 离线运行时，含依赖）
 test/         rpc-smoke.js
 ```
 
 ## 已知边界 / Roadmap
 
-- 暂未做：fork/tree 视图、多窗口并行项目、electron-builder 打包、超大会话消息分页加载（当前 `get_messages` 为全量传输）
+- 暂未做：fork/tree 视图、多窗口并行项目、超大会话消息分页加载（当前 `get_messages` 为全量传输）
 - 扩展的 `ctx.ui.custom()` 等 TUI 专属能力在 RPC 模式下本身不可用（pi 限制）

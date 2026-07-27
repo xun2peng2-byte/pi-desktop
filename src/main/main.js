@@ -6,7 +6,9 @@ const path = require("path");
 
 const { resolvePiCli } = require("./pi-path");
 const { PiRpcClient } = require("./rpc-client");
-const { listSessions, readSessionCwd } = require("./sessions");
+const { listSessions, readSessionCwd, getAgentDir } = require("./sessions");
+const extManager = require("./extensions");
+const updater = require("./updater");
 
 const DEV = process.argv.includes("--dev");
 
@@ -163,13 +165,31 @@ function activeChannel() {
 }
 
 function forwardChannelEvent(channel, msg) {
-  if (msg && msg.type === "agent_start") channel.streaming = true;
+  if (msg && msg.type === "agent_start") {
+    channel.streaming = true;
+    pushPoolStatus();
+  }
   if (msg && msg.type === "agent_settled") {
     channel.streaming = false;
+    pushPoolStatus();
     reapPool();
   }
   // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
   sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg });
+}
+
+/** 正在运行的会话（供侧边栏指示器）：[{ file, cwd }] */
+function poolStatus() {
+  const out = [];
+  for (const ch of pool.values()) {
+    if (ch.dead || !ch.streaming || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
+    out.push({ file: ch.sessionFile, cwd: ch.cwd });
+  }
+  return out;
+}
+
+function pushPoolStatus() {
+  sendToRenderer("pi:event", { type: "__pool_status__", running: poolStatus() });
 }
 
 async function spawnChannel(cwd) {
@@ -200,6 +220,7 @@ async function spawnChannel(cwd) {
     if (!info.intentional) {
       sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
     }
+    pushPoolStatus();
   });
   if (DEV) client.on("stderr", (text) => process.stderr.write(`[pi stderr] ${text}`));
 
@@ -521,6 +542,231 @@ ipcMain.handle("sessions:list", async () => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// 自定义供应商与模型（~/.pi/agent/models.json）
+// pi 进程只在启动时读取 models.json，因此保存后热重启空闲频道让配置立即生效
+// ---------------------------------------------------------------------------
+
+function modelsConfigPath() {
+  return path.join(getAgentDir(), "models.json");
+}
+
+function readModelsConfig() {
+  const file = modelsConfigPath();
+  try {
+    const json = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { providers: json.providers || {}, path: file, error: null };
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { providers: {}, path: file, error: null };
+    return { providers: {}, path: file, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+function writeModelsConfig(providers) {
+  const file = modelsConfigPath();
+  let json = {};
+  try {
+    json = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    // 文件不存在或损坏 → 重建
+  }
+  if (providers && Object.keys(providers).length) json.providers = providers;
+  else delete json.providers;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+}
+
+/** 配置（models.json / settings.json 资源开关 / 包）变更后：
+ *  停掉所有空闲频道（它们持有旧的资源快照），运行中的不动；
+ *  当前频道被停掉时自动重挂同一会话并返回新 bundle。 */
+async function restartIdleChannels() {
+  const active = activeChannel();
+  const activeRestarted = !!(active && !active.streaming && !active.dead);
+  const activeFile = activeRestarted ? active.sessionFile : null;
+
+  for (const ch of [...pool.values()]) {
+    if (ch.streaming || ch.dead) continue;
+    pool.delete(ch.sessionFile);
+    ch.client.stop();
+  }
+  // 在途预热进程可能已读过旧配置 → 就绪后丢弃
+  for (const p of [...spareInflight.values()]) {
+    p.then((ch) => {
+      if (ch && ch.spare && !ch.dead && pool.get(ch.sessionFile) === ch) {
+        pool.delete(ch.sessionFile);
+        ch.client.stop();
+      }
+    }).catch(() => {});
+  }
+
+  if (activeFile && !activeFile.startsWith("ephemeral-")) {
+    return { restarted: true, bundle: await switchToSession(activeFile) };
+  }
+  if (activeFile) {
+    return { restarted: true, bundle: await connectProject(currentCwd) };
+  }
+  return { restarted: false, bundle: null };
+}
+
+ipcMain.handle("pool:status", () => poolStatus());
+
+// ---------------------------------------------------------------------------
+// 扩展与插件管理（extensions / skills / prompts / themes / packages）
+// 变更资源开关或包后热重启空闲频道，让 pi 进程重新加载资源
+// ---------------------------------------------------------------------------
+
+ipcMain.handle("ext:scan", () => {
+  try {
+    return { ok: true, ...extManager.scanAll() };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("ext:setEnabled", async (_e, type, filePath, enabled) => {
+  try {
+    extManager.setResourceEnabled(type, filePath, !!enabled);
+    const r = await restartIdleChannels();
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("ext:delete", async (_e, deletePath) => {
+  try {
+    await extManager.deleteResource(deletePath);
+    const r = await restartIdleChannels();
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("ext:create", async (_e, name) => {
+  try {
+    const file = extManager.createExtension(name);
+    const r = await restartIdleChannels();
+    return { ok: true, file, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+/** 诊断扩展加载错误（短命 RPC 探测进程，几秒） */
+ipcMain.handle("ext:diagnose", async () => {
+  try {
+    const r = await extManager.diagnoseExtensions();
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("ext:reveal", (_e, p) => {
+  if (typeof p === "string" && p) shell.showItemInFolder(p);
+});
+
+ipcMain.handle("ext:openDir", (_e, p) => {
+  if (typeof p === "string" && p) shell.openPath(p);
+});
+
+ipcMain.handle("pkg:run", async (_e, action, source, opId) => {
+  try {
+    await extManager.runPackageCommand(action, source || null, (line) => {
+      sendToRenderer("ext:pkgOutput", { opId, action, source, line });
+    });
+    const r = await restartIdleChannels();
+    return { ok: true, ...r };
+  } catch (err) {
+    return {
+      ok: false,
+      error: String(err && err.message ? err.message : err),
+      detail: err && err.detail ? String(err.detail) : null,
+    };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 应用自更新：检测 main 分支远端推送 → 提示 → 一键拉取并重启
+// ---------------------------------------------------------------------------
+
+let lastUpdateStatus = { isRepo: false, behind: 0, ahead: 0, commits: [] };
+let updateCheckRunning = false;
+
+async function checkForUpdatesAndNotify({ manual = false } = {}) {
+  if (updateCheckRunning) return lastUpdateStatus;
+  updateCheckRunning = true;
+  try {
+    const status = await updater.checkForUpdates(app.getAppPath());
+    status.checkedAt = Date.now();
+    const isNew = status.behind > 0 && status.behind !== (lastUpdateStatus.behind || 0);
+    lastUpdateStatus = status;
+    sendToRenderer("git:updateStatus", status);
+    // 定时检查发现新提交 → toast 提醒（手动检查由弹窗自己展示）
+    if (!manual && isNew) {
+      sendToRenderer("git:updateToast", status);
+    }
+    return status;
+  } finally {
+    updateCheckRunning = false;
+  }
+}
+
+ipcMain.handle("git:checkUpdates", () => checkForUpdatesAndNotify({ manual: true }));
+ipcMain.handle("git:getStatus", () => lastUpdateStatus);
+
+ipcMain.handle("git:update", async () => {
+  try {
+    const result = await updater.pullAndUpdate(app.getAppPath());
+    return result;
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err), detail: err && err.stack ? String(err.stack) : null, steps: [] };
+  }
+});
+
+ipcMain.handle("git:relaunch", () => {
+  // 延迟一点让渲染进程先渲染「正在重启」提示
+  setTimeout(() => {
+    killAllChannels();
+    app.relaunch();
+    app.exit(0);
+  }, 400);
+});
+
+ipcMain.handle("modelsConfig:read", () => {
+  try {
+    return { ok: true, ...readModelsConfig() };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("modelsConfig:saveProvider", async (_e, id, prevId, cfg) => {
+  try {
+    const { providers } = readModelsConfig();
+    if (prevId && prevId !== id) delete providers[prevId];
+    providers[id] = cfg;
+    writeModelsConfig(providers);
+    const r = await restartIdleChannels();
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("modelsConfig:deleteProvider", async (_e, id) => {
+  try {
+    const { providers } = readModelsConfig();
+    delete providers[id];
+    writeModelsConfig(providers);
+    const r = await restartIdleChannels();
+    return { ok: true, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
 ipcMain.handle("sessions:setPinned", (_e, file, pinned) => {
   const cfg = loadConfig();
   const set = new Set(Array.isArray(cfg.pinned) ? cfg.pinned : []);
@@ -728,6 +974,9 @@ ipcMain.handle("projects:remove", (_e, p) => {
 
 app.whenReady().then(() => {
   createWindow();
+  // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
+  setTimeout(() => checkForUpdatesAndNotify(), 8000);
+  setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
   const quitMs = Number(process.env.PI_DESKTOP_SMOKE_QUIT_MS || 0);
   const shotPath = process.env.PI_DESKTOP_SMOKE_SHOT;
   if (quitMs > 0 && shotPath) {

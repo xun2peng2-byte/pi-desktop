@@ -49,7 +49,16 @@
   <div id="app">
     <!-- 侧边栏 -->
     <aside id="sidebar">
-      <div class="side-section">
+      <!-- 置顶会话：跨项目，位于项目之上 -->
+      <div class="side-section pinned-section" id="pinned-section" hidden>
+        <div class="side-section-head">
+          <span>置顶</span>
+          <svg class="head-deco" viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg>
+        </div>
+        <div id="pinned-list" class="pinned-list"></div>
+      </div>
+
+      <div class="side-section projects-section">
         <div class="side-section-head">
           <span>项目</span>
           <button id="btn-add-project" class="icon-btn" title="添加项目文件夹">
@@ -59,7 +68,7 @@
         <div id="project-list" class="project-list"></div>
       </div>
 
-      <div class="side-section grow">
+      <div class="side-section grow sessions-section">
         <div class="side-section-head">
           <span>会话</span>
           <button id="btn-new-session" class="icon-btn" title="新建会话（Ctrl+N）">
@@ -100,10 +109,21 @@
             </button>
             <div id="thinking-popover" class="picker-popover hidden"></div>
           </div>
-          <span id="stats" class="stats" title="上下文占用 · 会话成本"></span>
+          <button id="update-chip" class="update-chip hidden" title="main 分支有新提交，点击查看更新">
+            <span class="update-chip-dot"></span>
+            <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
+            <span id="update-chip-label">1</span>
+          </button>
+          <div class="picker-anchor">
+            <button id="stats" class="stats stats-btn" title="Token 使用统计（点击查看）"></button>
+            <div id="stats-popover" class="popover stats-popover hidden"></div>
+          </div>
           <button id="btn-sound" class="icon-btn" title="完成提示音"></button>
           <button id="btn-export" class="icon-btn" title="导出 HTML 会话">
             <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>
+          </button>
+          <button id="btn-extensions" class="icon-btn" title="扩展与插件管理">
+            <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z" stroke-linejoin="round"/></svg>
           </button>
           <div class="theme-anchor">
             <button id="btn-theme" class="icon-btn" title="主题与外观">
@@ -177,6 +197,30 @@
   <!-- 应用内确认弹窗 -->
   <div id="app-modal-overlay" class="modal-overlay hidden">
     <div id="app-modal" class="modal"></div>
+  </div>
+
+  <!-- 自定义供应商与模型管理 -->
+  <div id="providers-overlay" class="modal-overlay hidden">
+    <div id="providers-modal" class="modal providers-modal"></div>
+  </div>
+
+  <!-- 扩展与插件管理 -->
+  <div id="extensions-overlay" class="modal-overlay hidden">
+    <div id="extensions-modal" class="modal extensions-modal"></div>
+  </div>
+
+  <!-- 应用更新 -->
+  <div id="update-overlay" class="modal-overlay hidden">
+    <div id="update-modal" class="modal update-modal"></div>
+  </div>
+
+  <!-- 重启中遮罩 -->
+  <div id="relaunch-overlay" class="relaunch-overlay hidden">
+    <div class="boot-card">
+      <div class="boot-logo">π</div>
+      <div>正在重启 pi desktop…</div>
+      <div class="boot-bar"><span></span></div>
+    </div>
   </div>
 
   <div id="toasts" class="toasts"></div>

@@ -1,3 +1,7 @@
 node_modules/
 dist/
+release/
+vendor/
 *.log
+
+# Electron 运行时 zip 有意提交到仓库（assets/*.zip），供 pnpm start 免安装解压使用
