@@ -48,6 +48,9 @@ const els = {
   sessionFilter: $("session-filter"),
   btnNewSession: $("btn-new-session"),
   connDot: $("conn-dot"),
+  sidebar: $("sidebar"),
+  sidebarResizer: $("sidebar-resizer"),
+  btnSidebar: $("btn-sidebar"),
   statusText: $("status-text"),
   statusRight: $("status-right"),
   sidebarFooter: $("sidebar-footer"),
@@ -86,6 +89,7 @@ const state = {
   connected: false,
   session: null, // get_state 数据
   activeFile: null, // 当前展示的会话文件（事件按此区分前台/后台）
+  activeMsgCount: 0, // 当前会话消息数（0 = 空会话，离开时自动清理）
   renderStart: 0, // 懒加载：DOM 中已渲染的起始块下标
   models: [],
   thinkingLevels: ["off"],
@@ -95,6 +99,7 @@ const state = {
   runningSessions: new Map(), // 正在运行的会话：file -> cwd
   runStarts: new Map(), // 各会话本次运行的开始时间：file -> ms（切换重挂时计时不重置）
   sessionFilter: "",
+  sidebarCollapsed: false, // 侧边栏折叠状态
   blocks: [], // 聊天块（按展示顺序）
   toolBlocks: new Map(), // toolCallId -> block
   currentAssistant: null, // 正在流式的助手块
@@ -197,6 +202,18 @@ function fmtTime(ms) {
   if (diff < 86400e3) return `${Math.floor(diff / 3600e3)} 小时前`;
   if (diff < 7 * 86400e3) return `${Math.floor(diff / 86400e3)} 天前`;
   return new Date(ms).toLocaleDateString("zh-CN");
+}
+
+/** 会话列表按日期分组：今天 / 昨天 / 本周 / 更早 */
+function sessionDayGroup(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const dayStart = (t) => { const x = new Date(t); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  const days = Math.floor((dayStart(now) - dayStart(d)) / 86400e3);
+  if (days <= 0) return "今天";
+  if (days === 1) return "昨天";
+  if (days < 7) return "本周";
+  return "更早";
 }
 
 function fmtTokens(n) {
@@ -931,12 +948,16 @@ function handleEvent(raw) {
       const message = event.message;
       if (!message) return;
       if (message.role === "user") {
+        state.activeMsgCount++;
         const text = messageText(message).trim();
         const images = messageImages(message);
         if (text || images.length) {
           appendBlock({ kind: "user", text, images });
         }
       } else if (message.role === "assistant") {
+        state.activeMsgCount++;
+        // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
+        if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
         const block = { kind: "assistant", message, streaming: true };
         state.currentAssistant = block;
         appendBlock(block);
@@ -1296,7 +1317,10 @@ async function sendQueueItem(item) {
     toast((res && res.error) || "消息被拒绝", "error");
     return false;
   }
-  // 若该消息未触发运行（如扩展命令被即时处理），稍候自动续发队列下一条；
+  // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
+  state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
+  upsertCurrentSessionEntry((item.rawText || "").split("\n")[0].slice(0, 120) || null);
+  refreshSessionsDebounced(); // 会话文件落盘后尽快与磁盘扫描对齐（如扩展命令被即时处理），稍候自动续发队列下一条；
   // 正常触发运行时 isStreaming=true，此检查为空操作
   setTimeout(() => maybeDrainQueue(), 800);
   return true;
@@ -2156,8 +2180,8 @@ function sessionItemEl(session, opts) {
   if (running) el.classList.add("running");
   el.innerHTML =
     `<div class="session-main">` +
-    `<div class="session-title-row"><div class="session-title">${escapeHtml(session.title)}</div>` +
-    (running ? `<span class="run-spin" title="正在运行"></span>` : "") +
+    `<div class="session-title-row"><div class="session-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
+    (running ? `<span class="session-live" title="正在运行"></span>` : "") +
     `</div>` +
     `<div class="session-meta">${projHtml}<span>${fmtTime(session.mtime)}</span><span>${fmtTokens(Math.round(session.size / 1024))}KB</span></div>` +
     `</div><div class="session-actions">` +
@@ -2209,7 +2233,18 @@ function renderSessionList() {
 
   els.sessionList.innerHTML = "";
   const frag = document.createDocumentFragment();
-  for (const s of items.slice(0, 200)) frag.appendChild(sessionItemEl(s));
+  let lastGroup = null;
+  for (const s of items.slice(0, 200)) {
+    const g = sessionDayGroup(s.mtime);
+    if (g !== lastGroup) {
+      lastGroup = g;
+      const head = document.createElement("div");
+      head.className = "session-group-head";
+      head.textContent = g;
+      frag.appendChild(head);
+    }
+    frag.appendChild(sessionItemEl(s));
+  }
   els.sessionList.appendChild(frag);
 
   if (!items.length) {
@@ -2251,10 +2286,87 @@ async function deleteSession(session) {
   }
 }
 
+// --- 新会话即时可见 -----------------------------------------------------------
+// pi 要等到首条助手消息才把会话文件写入磁盘，而会话列表来自磁盘扫描，
+// 导致「新会话发完消息要等一轮回复结束才出现在左侧」。
+// 这里在发送首条消息时先把会话以占位条目插入列表，磁盘上出现后再由扫描数据覆盖。
+// （新建空会话不插占位条目：没发消息的会话不入列表，离开时自动清理。）
+const pendingStubs = new Map(); // sessionFile -> { entry, addedAt }
+const STUB_TTL = 10 * 60 * 1000;
+
+function upsertCurrentSessionEntry(title) {
+  const file = state.activeFile;
+  if (!file || file.startsWith("ephemeral-")) return;
+  const now = Date.now();
+  const existing = state.sessions.find((s) => s.file === file);
+  if (existing) {
+    existing.mtime = now;
+    if (title && !existing.name && (!existing.title || existing.title === "(empty session)")) {
+      existing.title = title;
+    }
+    // 列表按最近使用排序：提到最前
+    state.sessions = [existing, ...state.sessions.filter((s) => s !== existing)];
+  } else {
+    const entry = {
+      file,
+      id: null,
+      cwd: state.cwd,
+      timestamp: new Date(now).toISOString(),
+      name: null,
+      title: title || "(empty session)",
+      mtime: now,
+      size: 0,
+    };
+    pendingStubs.set(file, { entry, addedAt: now });
+    state.sessions.unshift(entry);
+  }
+  renderSessionList();
+}
+
+/** 离开当前会话前快照：之后据此判断是否需要「空会话自动清理」 */
+function snapshotActiveSession() {
+  return {
+    file: state.activeFile,
+    empty:
+      !state.isStreaming &&
+      (state.activeMsgCount || 0) === 0 &&
+      !state.runningSessions.has(state.activeFile),
+  };
+}
+
+/** 空会话（没发过任何消息）离开后自动删除：清占位条目/列表项，磁盘文件由主进程复核后删除 */
+async function cleanupEmptySession(prev) {
+  try {
+    if (!prev || !prev.empty || !prev.file || prev.file.startsWith("ephemeral-")) return;
+    if (prev.file === state.activeFile) return; // 断线重连等场景：仍是当前会话
+    pendingStubs.delete(prev.file);
+    if (state.sessions.some((s) => s.file === prev.file)) {
+      state.sessions = state.sessions.filter((s) => s.file !== prev.file);
+      renderSessionList();
+    }
+    if (state.pinned.has(prev.file)) {
+      const list = await api.setSessionPinned(prev.file, false);
+      if (Array.isArray(list)) state.pinned = new Set(list);
+    }
+    // 主进程复核：文件不存在 / 已有消息 / 仍是活动会话时不删
+    await api.deleteSessionIfEmpty(prev.file);
+  } catch {
+    // 清理失败不影响主流程
+  }
+}
+
 async function refreshSessions() {
   const res = await api.listSessions();
   if (res && res.ok) {
-    state.sessions = res.sessions;
+    const now = Date.now();
+    // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
+    for (const [file, stub] of pendingStubs) {
+      if (now - stub.addedAt > STUB_TTL || res.sessions.some((s) => s.file === file)) {
+        pendingStubs.delete(file);
+      }
+    }
+    const stubs = [...pendingStubs.values()].map((s) => s.entry);
+    state.sessions = [...stubs, ...res.sessions];
     if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
     renderSessionList();
   }
@@ -2272,12 +2384,14 @@ els.sessionFilter.addEventListener("input", () => {
 });
 
 els.btnNewSession.addEventListener("click", async () => {
+  const prev = snapshotActiveSession();
   showChatLoading("正在新建会话…");
   const res = await api.newSession();
   hideChatLoading();
   if (res && res.ok) {
     if (res.cancelled) return;
     applyConnectData(res.bundle);
+    cleanupEmptySession(prev); // 被替换掉的空会话自动删除
     refreshSessions();
   } else {
     toast((res && res.error) || "新建会话失败", "error");
@@ -2288,6 +2402,7 @@ let sessionSwitching = false; // 防止快速连点造成并发切换
 async function switchToSession(file) {
   if (state.activeFile === file || sessionSwitching) return;
   sessionSwitching = true;
+  const prev = snapshotActiveSession();
   try {
     // 进程池：若该会话在后台运行中则直接重挂，不会打断它
     showChatLoading("正在加载会话…");
@@ -2295,6 +2410,7 @@ async function switchToSession(file) {
     hideChatLoading();
     if (res && res.ok) {
       applyConnectData(res.data);
+      cleanupEmptySession(prev); // 离开的空会话自动删除
       renderSessionList();
     } else if (res && res.cancelled) {
       return; // 扩展取消了切换
@@ -3069,7 +3185,10 @@ async function runEmDiagnose() {
   const active = document.activeElement;
   const busy =
     !!emPkgOp ||
-    (active && (active.id === "em-pkg-source" || active.id === "em-name"));
+    (active &&
+      (active.id === "em-pkg-source" ||
+        active.id === "em-name" ||
+        (active.id || "").startsWith("em-prompt-")));
   if (busy) {
     const tabBtn = els.extensionsModal.querySelector('.em-tab[data-tab="extensions"]');
     if (tabBtn && emDiagErrors.length && !tabBtn.querySelector(".em-dot-err")) {
@@ -3148,6 +3267,7 @@ async function renderExtensionManager() {
     `<button class="btn" id="em-refresh">刷新</button>` +
     `<button class="btn" id="em-open-dir">打开配置目录</button>` +
     (emTab === "extensions" ? `<button class="btn" id="em-new">新建扩展</button>` : "") +
+    (emTab === "prompts" ? `<button class="btn" id="em-new-prompt">新建提示词</button>` : "") +
     `<button class="btn btn-send" id="em-close">关闭</button>` +
     `</div>`;
   m.innerHTML = html;
@@ -3166,6 +3286,8 @@ async function renderExtensionManager() {
   m.querySelector("#em-open-dir").addEventListener("click", () => api.extOpenDir(res.agentDir));
   const newBtn = m.querySelector("#em-new");
   if (newBtn) newBtn.addEventListener("click", renderCreateExtensionForm);
+  const newPromptBtn = m.querySelector("#em-new-prompt");
+  if (newPromptBtn) newPromptBtn.addEventListener("click", renderCreatePromptForm);
 
   renderEmContent();
 }
@@ -3180,7 +3302,7 @@ function renderEmContent() {
 const EM_TYPE_HINT = {
   extensions: "放置 .ts/.js 文件（或含 index.ts 的目录），可注册工具、命令与事件钩子",
   skills: "放置含 SKILL.md 的目录（或单个 .md），模型通过 /skill:名称 调用",
-  prompts: "放置 .md 提示词模板，输入 /名称 快速展开",
+  prompts: "放置 .md 提示词模板，输入 /名称 快速展开；也可点下方「新建提示词」手动编写",
   themes: "放置 .json 主题文件，pi config 或 settings.json 中启用",
 };
 
@@ -3314,6 +3436,58 @@ function renderCreateExtensionForm() {
     if (e.key === "Enter") submit();
     e.stopPropagation();
   });
+}
+
+function renderCreatePromptForm() {
+  const m = els.extensionsModal;
+  m.innerHTML =
+    `<h3>新建提示词</h3>` +
+    `<div class="modal-message">在 <span class="mono">${escapeHtml(emData.agentDir)}/prompts/</span> 下生成 .md 提示词模板，会话中输入 <span class="mono">/名称</span> 即可展开调用。内容支持 <span class="mono">$1</span>、<span class="mono">$@</span> 等参数占位。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">名称（作为 /命令 与文件名，不含空格）</span>` +
+    `<input type="text" id="em-prompt-name" placeholder="如 review"></label>` +
+    `<label class="pv-field"><span class="pv-label">描述（可选，补全列表中显示）</span>` +
+    `<input type="text" id="em-prompt-desc" placeholder="如 审查暂存的 git 改动"></label>` +
+    `<label class="pv-field"><span class="pv-label">提示词内容（需要 argument-hint 等高级字段时，可直接在内容顶部编写 frontmatter）</span>` +
+    `<textarea id="em-prompt-content" placeholder="提示词正文，例如：\n审查暂存的改动（git diff --cached），重点关注：\n- Bug 与逻辑错误\n- 安全问题"></textarea></label>` +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="em-back">返回</button>` +
+    `<button class="btn btn-send" id="em-create">创建</button>` +
+    `</div>`;
+  const nameInput = m.querySelector("#em-prompt-name");
+  const descInput = m.querySelector("#em-prompt-desc");
+  const contentInput = m.querySelector("#em-prompt-content");
+  nameInput.focus();
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  const submit = async () => {
+    const name = nameInput.value.trim();
+    const description = descInput.value.trim();
+    const content = contentInput.value;
+    if (!name) {
+      toast("请输入提示词名称", "warning");
+      return;
+    }
+    if (!content.trim()) {
+      toast("请输入提示词内容", "warning");
+      return;
+    }
+    m.querySelector("#em-create").disabled = true;
+    const res = await api.extCreatePrompt(name, { description, content });
+    if (!res || !res.ok) {
+      m.querySelector("#em-create").disabled = false;
+      showErrorToast((res && res.error) || "创建失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, `已创建提示词「${name.replace(/\.md$/i, "")}」`);
+  };
+  m.querySelector("#em-create").addEventListener("click", submit);
+  [nameInput, descInput, contentInput].forEach((el) =>
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && el !== contentInput) submit();
+      e.stopPropagation();
+    })
+  );
 }
 
 const PKG_KIND_LABEL = { npm: "npm", git: "git", local: "本地", unknown: "未知" };
@@ -3470,7 +3644,10 @@ function renderUpdateChip() {
   els.updateChip.classList.toggle("hidden", behind === 0);
   if (behind > 0) {
     els.updateChipLabel.textContent = behind > 99 ? "99+" : String(behind);
-    els.updateChip.title = `main 分支有 ${behind} 个新提交，点击查看更新`;
+    els.updateChip.title =
+      gitStatus.mode === "http"
+        ? `有新版本 v${gitStatus.latestVersion || ""}，点击查看更新`
+        : `main 分支有 ${behind} 个新提交，点击查看更新`;
   }
 }
 
@@ -3485,7 +3662,10 @@ api.onGitStatus((status) => {
 api.onGitUpdateToast((status) => {
   const el = document.createElement("div");
   el.className = "toast info";
-  el.textContent = `pi desktop 有更新：main 分支新增 ${status.behind} 个提交 `;
+  el.textContent =
+    status.mode === "http"
+      ? `pi desktop 有新版本 v${status.latestVersion || ""} `
+      : `pi desktop 有更新：main 分支新增 ${status.behind} 个提交 `;
   const link = document.createElement("button");
   link.className = "toast-detail-link";
   link.textContent = "查看并更新";
@@ -3539,9 +3719,10 @@ function renderUpdateDialog() {
 
   // ---- 更新中 ----
   if (updateRunning) {
+    const busyText = gitStatus && gitStatus.mode === "http" ? "正在下载并安装更新包…" : "拉取最新代码中…";
     m.innerHTML =
       `<h3>正在更新</h3>` +
-      `<div class="pv-loading"><span class="spinner"></span><span>拉取最新代码中…</span></div>`;
+      `<div class="pv-loading"><span class="spinner"></span><span>${busyText}</span></div>`;
     return;
   }
 
@@ -3574,7 +3755,22 @@ function renderUpdateDialog() {
     return;
   }
   let html = `<h3>应用更新</h3>`;
-  if (!s.isRepo) {
+  if (s.mode === "http") {
+    // 绿色版（打包后）：latest.json 清单 + zip 增量包
+    if (s.error) {
+      html +=
+        `<div class="modal-message">检查更新失败：${escapeHtml(s.error)}</div>` +
+        (s.detail ? `<pre class="err-detail-pre" style="max-height:20vh">${escapeHtml(s.detail)}</pre>` : "");
+    } else if (s.behind > 0) {
+      html +=
+        `<div class="upd-summary"><span class="upd-badge">新版本 v${escapeHtml(s.latestVersion)}</span>` +
+        `<span class="upd-branch mono">当前 v${escapeHtml(s.currentVersion || "?")}</span></div>`;
+      if (s.notes) html += `<div class="modal-message" style="white-space:pre-wrap">${escapeHtml(s.notes)}</div>`;
+      html += `<div class="modal-message" style="margin:8px 0 0">更新将下载安装包并自动重启应用。</div>`;
+    } else {
+      html += `<div class="modal-message">已是最新版本（v${escapeHtml(s.currentVersion || "?")}）。</div>`;
+    }
+  } else if (!s.isRepo) {
     html += `<div class="modal-message">当前安装不是 git 仓库，无法自动更新。${escapeHtml(s.error || "")}</div>`;
   } else if (s.error) {
     html +=
@@ -3602,10 +3798,12 @@ function renderUpdateDialog() {
       `<div class="modal-message">已是最新版本，main 分支没有新提交。</div>` +
       (s.ahead > 0 ? `<div class="modal-message">本地有 ${s.ahead} 个提交尚未推送。</div>` : "");
   }
+  const canApply =
+    !s.error && s.behind > 0 && (s.mode === "http" || s.isRepo);
   html += `<div class="modal-buttons">`;
   html += `<button class="btn" id="upd-refresh">检查更新</button>`;
   html += `<button class="btn" id="upd-close">关闭</button>`;
-  if (s.isRepo && !s.error && s.behind > 0) {
+  if (canApply) {
     html += `<button class="btn btn-send" id="upd-apply">更新并重启</button>`;
   }
   html += `</div>`;
@@ -3723,11 +3921,15 @@ function renderAboutDialog() {
   } else if (aboutCheckResult) {
     const r = aboutCheckResult;
     html += `<div class="about-check-results">`;
-    // 应用（git）
+    // 应用（git / http 绿色版）
     if (r.git && r.git.behind > 0) {
+      const appUpdateText =
+        r.git.mode === "http"
+          ? `⬆ 应用有新版本 <b>v${escapeHtml(r.git.latestVersion || "?")}</b>（当前 v${escapeHtml(r.git.currentVersion || "?")}）`
+          : `⬆ 应用有 <b>${r.git.behind}</b> 个新提交（main）`;
       html +=
         `<div class="about-check-row has-update">` +
-        `<span>⬆ 应用有 <b>${r.git.behind}</b> 个新提交（main）</span>` +
+        `<span>${appUpdateText}</span>` +
         `<button class="btn" id="about-goto-update">去更新</button></div>`;
     } else if (r.git && r.git.error) {
       html += `<div class="about-check-row dim"><span>应用更新检查失败：${escapeHtml(r.git.error)}</span></div>`;
@@ -3837,10 +4039,91 @@ els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
 els.titlebarDrag.addEventListener("dblclick", () => api.maximize());
 
+// ---------------------------------------------------------------------------
+// 侧边栏：折叠 / 展开 + 自定义宽度拖拽
+// ---------------------------------------------------------------------------
+
+const SIDEBAR_DEFAULT_W = 280;
+const SIDEBAR_MIN_W = 200;
+const SIDEBAR_MAX_W = 480;
+const SIDEBAR_SNAP_COLLAPSE = 140; // 拖到该宽度以下松手 → 自动折叠
+
+function applySidebarWidth(w, save) {
+  const width = Math.round(Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, w)));
+  els.sidebar.style.width = width + "px";
+  if (save) {
+    try { localStorage.setItem("piDesktop.sidebarWidth", String(width)); } catch (e) { /* ignore */ }
+  }
+}
+
+function setSidebarCollapsed(collapsed, save = true) {
+  state.sidebarCollapsed = collapsed;
+  els.sidebar.classList.toggle("collapsed", collapsed);
+  els.btnSidebar.classList.toggle("active", collapsed);
+  els.btnSidebar.title = collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）";
+  if (save) {
+    try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
+  }
+}
+
+(function initSidebar() {
+  let savedW = SIDEBAR_DEFAULT_W;
+  let collapsed = false;
+  try {
+    savedW = parseInt(localStorage.getItem("piDesktop.sidebarWidth"), 10) || SIDEBAR_DEFAULT_W;
+    collapsed = localStorage.getItem("piDesktop.sidebarCollapsed") === "1";
+  } catch (e) { /* ignore */ }
+  els.sidebar.classList.add("no-anim"); // 初始化时跳过过渡动画
+  applySidebarWidth(savedW, false);
+  setSidebarCollapsed(collapsed, false);
+  requestAnimationFrame(() => requestAnimationFrame(() => els.sidebar.classList.remove("no-anim")));
+})();
+
+els.btnSidebar.addEventListener("click", () => setSidebarCollapsed(!state.sidebarCollapsed));
+
+// 拖拽手柄：pointer capture 保证拖出窗口也不丢事件
+els.sidebarResizer.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const startX = e.clientX;
+  const resizer = els.sidebarResizer;
+  els.sidebar.classList.add("no-anim"); // 先禁用过渡，保证下面量到真实宽度
+  if (state.sidebarCollapsed) setSidebarCollapsed(false); // 折叠态拖开
+  const startW = els.sidebar.getBoundingClientRect().width;
+  resizer.setPointerCapture(e.pointerId);
+  resizer.classList.add("dragging");
+  document.body.classList.add("col-resizing");
+
+  const onMove = (ev) => applySidebarWidth(startW + ev.clientX - startX, false);
+  const onUp = (ev) => {
+    resizer.removeEventListener("pointermove", onMove);
+    resizer.removeEventListener("pointerup", onUp);
+    resizer.removeEventListener("pointercancel", onUp);
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("col-resizing");
+    els.sidebar.classList.remove("no-anim");
+    const w = startW + ev.clientX - startX;
+    if (w < SIDEBAR_SNAP_COLLAPSE) setSidebarCollapsed(true);
+    else applySidebarWidth(w, true);
+  };
+  resizer.addEventListener("pointermove", onMove);
+  resizer.addEventListener("pointerup", onUp);
+  resizer.addEventListener("pointercancel", onUp);
+});
+
+// 双击手柄恢复默认宽度
+els.sidebarResizer.addEventListener("dblclick", () => {
+  setSidebarCollapsed(false);
+  applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+});
+
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
     els.btnNewSession.click();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    setSidebarCollapsed(!state.sidebarCollapsed);
   } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     els.sessionFilter.focus();
@@ -3891,6 +4174,7 @@ function applyConnectData(data) {
   }
   state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
+  state.activeMsgCount = (data.messages || []).length;
   state.models = data.models || [];
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
@@ -3928,6 +4212,7 @@ function bootError(message) {
 }
 
 async function connectTo(cwd) {
+  const prev = snapshotActiveSession();
   state.cwd = cwd;
   updateStatusRight();
   setConnDot("connecting");
@@ -3945,6 +4230,7 @@ async function connectTo(cwd) {
   state.connected = true;
   setConnDot("connected");
   applyConnectData(res.data);
+  cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
   await Promise.all([refreshSessions(), reloadProjects(), refreshPoolStatus()]);
   renderSessionList();
   renderProjects();

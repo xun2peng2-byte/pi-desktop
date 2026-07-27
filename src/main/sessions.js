@@ -138,6 +138,36 @@ async function listSessions() {
   return sessions;
 }
 
+/** 会话文件里是否已有任何消息（user/assistant）。
+ *  pi 在首条助手消息前不落盘，但保险起见落盘后也以内容为准确认「空会话」，
+ *  读取失败按「有消息」处理，避免误删。 */
+async function sessionHasMessages(file) {
+  let stream;
+  try {
+    stream = fs.createReadStream(file, { encoding: "utf8" });
+  } catch {
+    return true;
+  }
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry && entry.type === "message") return true;
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  } catch {
+    return true; // 读不出内容时不删
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+}
+
 /** 只读文件头取会话的 cwd（跨项目重挂时用于起正确目录的进程） */
 async function readSessionCwd(file) {
   const stream = fs.createReadStream(file, { encoding: "utf8", start: 0, end: 4096 });
@@ -160,4 +190,4 @@ async function readSessionCwd(file) {
   }
 }
 
-module.exports = { listSessions, readSessionCwd, getAgentDir, getSessionsRoot };
+module.exports = { listSessions, readSessionCwd, sessionHasMessages, getAgentDir, getSessionsRoot };

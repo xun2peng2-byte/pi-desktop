@@ -13,6 +13,9 @@ function resolvePiCli() {
 
   const candidates = [];
 
+  // 打包后的绿色版：resources/app/vendor/pi 内置副本（用户机器上可能没有 Node/npm）
+  candidates.push(path.join(__dirname, "..", "..", "vendor", "pi", "dist", "cli.js"));
+
   // Global npm root (most common: pi installed via `npm i -g`)
   try {
     const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

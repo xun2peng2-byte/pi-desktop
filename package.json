@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Desktop app for the pi coding agent (Codex-desktop style), built on pi RPC mode",
   "main": "src/main/main.js",
@@ -10,9 +10,11 @@
     "prepare-electron": "node tools/prepare-electron.js",
     "pack": "node tools/pack.js",
     "pack:zip": "node tools/pack.js --zip",
+    "pack:update": "node tools/pack.js --update",
     "smoke": "node test/rpc-smoke.js"
   },
   "license": "MIT",
+  "updateUrl": "",
   "devDependencies": {
     "electron": "43.2.0"
   }

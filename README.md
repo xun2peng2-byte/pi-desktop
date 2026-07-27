@@ -61,7 +61,7 @@
 - 模型切换（按 provider 分组）、思考级别切换
 - 🔔 完成提示音开关（默认开启）
 - 上下文占用 % / token 数 / 会话成本实时统计
-- ⬆️ main 分支更新提示：启动与每 10 分钟自动 `git fetch`，远端有新提交时顶栏出现呼吸蓝点徽标（含数量）与 toast；点击打开更新弹窗（新提交列表：hash / 消息 / 作者 / 时间），一键 `git pull --ff-only` 并自动重启；未提交改动自动 stash 暂存、更新后自动恢复（冲突时保留 stash 并明确提示），失败自动回退 ORIG_HEAD 恢复现场，完整 git 输出可展开查看
+- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时顶栏出现呼吸蓝点徽标与 toast；点击打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD；绿色版模式下载增量包校验后退出，由辅助脚本覆盖文件并拉起新版本（robocopy /MIR，大二进制文件自动保留）
 
 **自定义供应商与模型（models.json，全图形化编辑）**
 - 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
@@ -112,16 +112,50 @@ pnpm dev        # 启动 + DevTools
 **打包绿色版（免安装、免 Node）：**
 
 ```bash
-pnpm pack       # → release/pi-desktop-win32-x64/pi-desktop.exe（348M 完整运行时，双击即用）
-pnpm pack:zip   # 同时产出 release/pi-desktop-win32-x64.zip 用于分发
+pnpm pack       # → release/pi-desktop-win32-x64/pi-desktop.exe（约 525M 完整运行时，双击即用）
+pnpm pack:zip   # 同时产出 release/pi-desktop-win32-x64.zip（约 200M）用于分发
 ```
 
 `pnpm pack` 把 `vendor/electron` 与 `src/` 组装成标准 Electron 目录结构（`resources/app`），重命名可执行文件，零依赖、可拷贝到任意 Windows 机器运行。
+
+绿色版自包含所有运行时，**目标机器不需要安装 Node / npm / git**：
+
+| 组件 | 打包内容 | 说明 |
+|------|---------|------|
+| Electron | `vendor/electron`（解压态） | 应用壳，同时通过 `ELECTRON_RUN_AS_NODE` 兼职当 Node 用 |
+| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 内置副本，启动自检缺失时自动重装（在线 npm / 离线 `assets/pi-runtime-*.tar.gz` 兼容） |
+| pi 离线包 | `assets/pi-runtime-*.tar.gz` | 断网环境的 pi 安装兼底 |
+| Node | 不打包 | pi CLI 由 Electron 内置 Node 执行；仅「更新 pi」（npm 安装）时才需要，会自动下载便携 Node 到 vendor/node |
+| tools | `tools/pi-runtime.js`、`node-runtime.js` | 主进程 pi 更新/便携 Node 下载逻辑 |
+
+**发布增量更新（绿色版自更新）：**
+
+```bash
+# 1. 打包并生成增量更新产物（更新服务器地址随包写入 update.json）
+node tools/pack.js --update --update-url=https://你的服务器/pi-desktop/latest.json
+
+# 2. 把 release/update/ 下的两个文件上传到该地址所在目录：
+#    latest.json        更新清单（版本号 / 包地址 / 更新说明）
+#    app-<版本>.zip     增量包（resources/app 内容，~100KB，不含大二进制）
+```
+
+应用自更新按运行环境自动选路（开发 = git 拉取，绿色版 = http 增量）：
+
+| 环境 | 机制 |
+|------|------|
+| 开发环境（仓库内运行） | `git fetch` 检测 main 分支 → `git pull --ff-only` → `app.relaunch()` |
+| 绿色版（打包后） | 轮询 `latest.json` 比版本 → 下载 zip → 解压校验 → 退出后由辅助脚本 robocopy 覆盖并重启 |
+
+说明：
+- 增量包排除 `assets/electron-*.zip` / `assets/pi-runtime-*.tar.gz`（大体积离线负载）与 `vendor/`（内置 pi 走自己的更新通道：关于窗口 → 检查更新 → 更新 pi），客户端替换时同名排除、不会误删
+- 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
+- 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
 
 ## 冒烟测试
 
 ```bash
 npm run smoke   # 无界面验证 RPC 后端链路
+node test/http-update-smoke.js   # 绿色版 http 更新链路（检查/下载/解压/替换/保留策略）
 ```
 
 带界面的自动化冒烟（自动发 prompt、写日志、截图、定时退出、指定主题）：

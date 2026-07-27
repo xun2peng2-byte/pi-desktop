@@ -23,6 +23,9 @@ function log(msg) {
   process.stdout.write(`[pi-runtime] ${msg}\n`);
 }
 
+// stdio inherit 仅在真正有控制台时可用（Electron 主进程是 GUI 进程，inherit 会让子进程拿到无效句柄）
+const STDIO = process.stdout && process.stdout.isTTY ? "inherit" : "pipe";
+
 function piCliAt(dir) {
   const p = path.join(dir, "dist", "cli.js");
   return fs.existsSync(p) ? p : null;
@@ -121,10 +124,39 @@ async function latestVersion() {
   return null;
 }
 
+/** 离线兜底：解压 assets 的完整运行时压缩包（含 node_modules，解压即用） */
+function installFromOfflineTgz(current) {
+  const plat = `${process.platform}-${process.arch}`;
+  const assets = fs
+    .readdirSync(path.join(ROOT, "assets"))
+    .filter((f) => f.startsWith("pi-runtime-v") && f.includes(`-${plat}.tar.gz`));
+  if (!assets.length) {
+    throw new Error("在线安装失败，且 assets/ 无匹配的离线运行时包");
+  }
+  const tgz = path.join(ROOT, "assets", assets.sort().reverse()[0]);
+  log(`改用离线运行时包：${path.basename(tgz)}`);
+  fs.rmSync(PI_DIR, { recursive: true, force: true });
+  fs.mkdirSync(PI_DIR, { recursive: true });
+  // 显式 System32 bsdtar + 正斜杠路径：PATH 里的 GNU tar 会把 C: 路径当远程主机，
+  // 且 bsdtar 不支持 GNU 的 --force-local 选项
+  const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  const tar = fs.existsSync(sysTar) ? sysTar : "tar";
+  const untar = spawnSync(
+    tar,
+    ["-xzf", tgz.replace(/\\/g, "/"), "-C", PI_DIR.replace(/\\/g, "/"), "--strip-components=1"],
+    { stdio: STDIO }
+  );
+  if (untar.status !== 0) throw new Error("解压离线 pi 运行时失败");
+  if (!piCliAt(PI_DIR)) throw new Error("离线运行时包结构异常（缺少 dist/cli.js）");
+  const version = vendoredVersion();
+  log(`pi-coding-agent ${version} 就绪（离线包）`);
+  return { updated: true, version, source: "vendored-offline", previous: current };
+}
+
 /**
  * 安装/更新 pi 到 vendor/pi：
  *  - 优先 npm 安装（版本最新、依赖正确）
- *  - 失败且 assets 有 tgz → 解压 tgz 兜底
+ *  - 在线路径任何一步不可用（无 Node/下载失败/npm 失败）→ 解压 assets tgz 兜底
  */
 async function installOrUpdatePi() {
   const current = vendoredVersion();
@@ -133,68 +165,50 @@ async function installOrUpdatePi() {
     return { updated: false, version: current, source: "vendored" };
   }
   log(`安装 pi-coding-agent ${latest || ""} …`);
-  const nodeExe = await ensureNode();
-  const npmCli = npmCliPath(nodeExe);
-  if (!npmCli) throw new Error("未找到 npm（Node 安装不完整）");
 
-  fs.rmSync(PI_PACKAGE_DIR, { recursive: true, force: true });
-  fs.mkdirSync(PI_PACKAGE_DIR, { recursive: true });
-  fs.writeFileSync(
-    path.join(PI_PACKAGE_DIR, "package.json"),
-    JSON.stringify({ name: "pi-runtime", private: true, dependencies: { [PKG_NAME]: latest || "latest" } }, null, 2)
-  );
+  try {
+    const nodeExe = await ensureNode();
+    const npmCli = npmCliPath(nodeExe);
+    if (!npmCli) throw new Error("未找到 npm（Node 安装不完整）");
 
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  // 让 npm 忽略项目 .npmrc 之外的用户全局代理配置干扰，统一走镜像
-  env.npm_config_registry = MIRROR_REGISTRY;
-  env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
-
-  // 统一走 node + npm-cli.js（Windows 的 npm 是 .cmd，无法直接 spawn）
-  let r = spawnSync(nodeExe, [npmCli, "install", "--omit=dev", "--no-audit", "--no-fund"], {
-    cwd: PI_PACKAGE_DIR,
-    env,
-    stdio: "inherit",
-    timeout: 180000,
-    windowsHide: true,
-  });
-  if (r.status !== 0) {
-    // 离线/网络失败兜底：解压 assets 的完整运行时压缩包（含 node_modules，解压即用）
-    const plat = `${process.platform}-${process.arch}`;
-    const assets = fs
-      .readdirSync(path.join(ROOT, "assets"))
-      .filter((f) => f.startsWith("pi-runtime-v") && f.includes(`-${plat}.tar.gz`));
-    if (!assets.length) {
-      throw new Error("npm install pi-coding-agent 失败，且 assets/ 无匹配的离线运行时包");
-    }
-    const tgz = path.join(ROOT, "assets", assets.sort().reverse()[0]);
-    log(`npm 安装失败，改用离线运行时包：${path.basename(tgz)}`);
-    fs.rmSync(PI_DIR, { recursive: true, force: true });
-    fs.mkdirSync(PI_DIR, { recursive: true });
-    // Windows bsdtar 对反斜杠路径解析有坑，统一用正斜杠
-    const untar = spawnSync(
-      "tar",
-      ["--force-local", "-xzf", tgz.replace(/\\/g, "/"), "-C", PI_DIR.replace(/\\/g, "/"), "--strip-components=1"],
-      { stdio: "inherit" }
+    fs.rmSync(PI_PACKAGE_DIR, { recursive: true, force: true });
+    fs.mkdirSync(PI_PACKAGE_DIR, { recursive: true });
+    fs.writeFileSync(
+      path.join(PI_PACKAGE_DIR, "package.json"),
+      JSON.stringify({ name: "pi-runtime", private: true, dependencies: { [PKG_NAME]: latest || "latest" } }, null, 2)
     );
-    if (untar.status !== 0) throw new Error("解压离线 pi 运行时失败");
-    if (!piCliAt(PI_DIR)) throw new Error("离线运行时包结构异常（缺少 dist/cli.js）");
+
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    // 让 npm 忽略项目 .npmrc 之外的用户全局代理配置干扰，统一走镜像
+    env.npm_config_registry = MIRROR_REGISTRY;
+    env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
+
+    // 统一走 node + npm-cli.js（Windows 的 npm 是 .cmd，无法直接 spawn）
+    const r = spawnSync(nodeExe, [npmCli, "install", "--omit=dev", "--no-audit", "--no-fund"], {
+      cwd: PI_PACKAGE_DIR,
+      env,
+      stdio: STDIO,
+      timeout: 180000,
+      windowsHide: true,
+    });
+    if (r.status !== 0) throw new Error(`npm install 退出码 ${r.status}`);
+
+    const installedDir = path.join(PI_PACKAGE_DIR, "node_modules", "@earendil-works", "pi-coding-agent");
+    if (!fs.existsSync(installedDir)) throw new Error("安装后未找到 pi 包目录");
+
+    // 用 vendor/pi 做稳定路径：整体替换
+    fs.rmSync(PI_DIR, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(PI_DIR), { recursive: true });
+    fs.cpSync(installedDir, PI_DIR, { recursive: true });
+
     const version = vendoredVersion();
-    log(`pi-coding-agent ${version} 就绪（离线包）`);
-    return { updated: true, version, source: "vendored-offline", previous: current };
+    log(`pi-coding-agent ${version} 就绪`);
+    return { updated: true, version, source: "vendored", previous: current };
+  } catch (err) {
+    log(`在线安装不可用：${err.message}`);
+    return installFromOfflineTgz(current); // 离线包也没有时会携错抛出
   }
-
-  const installedDir = path.join(PI_PACKAGE_DIR, "node_modules", "@earendil-works", "pi-coding-agent");
-  if (!fs.existsSync(installedDir)) throw new Error("安装后未找到 pi 包目录");
-
-  // 用 vendor/pi 做稳定路径：整体替换
-  fs.rmSync(PI_DIR, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(PI_DIR), { recursive: true });
-  fs.cpSync(installedDir, PI_DIR, { recursive: true });
-
-  const version = vendoredVersion();
-  log(`pi-coding-agent ${version} 就绪`);
-  return { updated: true, version, source: "vendored", previous: current };
 }
 
 /** 仅做「每天一次」的后台静默更新；失败不阻塞。 */

@@ -34,12 +34,15 @@ let _version = null;
 function resolvedVersion() {
   if (_version) return _version;
   const vFile = path.join(NODE_DIR, "version.txt");
+  let v;
   try {
-    _version = fs.readFileSync(vFile, "utf8").trim();
+    v = fs.readFileSync(vFile, "utf8").trim();
   } catch {
-    _version = FALLBACK_NODE_VERSION;
+    v = FALLBACK_NODE_VERSION;
   }
-  return _version.replace(/^v/, "");
+  // 缓存的必须是去掉 v 前缀的值（否则第二次调用返回带 v 的版本号，拼出 vv24.x 的下载地址）
+  _version = v.replace(/^v/, "");
+  return _version;
 }
 
 /** 是否已有可用的便携 Node */
@@ -83,7 +86,12 @@ function download(url, dest) {
 }
 
 function extractTar(tarPath, destDir) {
-  const r = spawnSync("tar", ["-xzf", tarPath, "-C", destDir], { stdio: "inherit" });
+  // 显式 System32 bsdtar + 正斜杠路径：PATH 里的 GNU tar 会把 C: 路径当远程主机；
+  // stdio 仅在有控制台时 inherit（Electron 主进程是 GUI 进程）
+  const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  const tar = fs.existsSync(sysTar) ? sysTar : "tar";
+  const stdio = process.stdout && process.stdout.isTTY ? "inherit" : "pipe";
+  const r = spawnSync(tar, ["-xzf", tarPath.replace(/\\/g, "/"), "-C", destDir.replace(/\\/g, "/")], { stdio });
   if (r.status !== 0) throw new Error("tar 解压 Node 失败");
 }
 

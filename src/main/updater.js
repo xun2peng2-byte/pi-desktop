@@ -1,9 +1,19 @@
-// 应用自更新：检测 main 分支远端推送（git fetch + 比较 HEAD 与 upstream），
-// 一键 git pull（工作区脏时先自动 stash，成功后尽量 pop 恢复），
-// 完成后由 main.js 调 app.relaunch() 重启。
+// 应用自更新，两种模式按运行环境自动切换：
+//  - git 模式（开发环境，appPath 本身是 git 仓库根）：
+//    git fetch + 比较 HEAD 与 upstream，一键 git pull（工作区脏时先自动 stash，
+//    成功后尽量 pop 恢复），完成后由 main.js 调 app.relaunch() 重启。
+//  - http 模式（绿色版/打包后，resources/app 不是 git 仓库）：
+//    GET latest.json 清单 → 版本比较 → 下载 app-<ver>.zip → 解压校验 →
+//    生成辅助 bat（等待主进程退出 → robocopy 覆盖 → 重启 exe），
+//    应用退出后由辅助脚本完成文件替换并重新拉起。
 "use strict";
 
-const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const http = require("http");
+const https = require("https");
+const { spawn, spawnSync } = require("child_process");
 
 const FETCH_TIMEOUT_MS = 20000;
 const PULL_TIMEOUT_MS = 120000;
@@ -41,13 +51,28 @@ function shortErr(r) {
   return r.error ? String(r.error.message || r.error) : `git 退出码 ${r.code}`;
 }
 
-/** 检查更新状态：fetch 并比较 HEAD 与 upstream */
-async function checkForUpdates(appPath) {
-  const base = { isRepo: false, behind: 0, ahead: 0, commits: [], branch: "", upstream: "", error: null, detail: null };
+function sameDir(a, b) {
+  const norm = (p) => path.resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+  return norm(a) === norm(b);
+}
 
+/** appPath 本身必须是 git 仓库根（git rev-parse 会向上查找，
+ *  防止绿色版恰好放在某个仓库目录内时误操作外层仓库） */
+async function isGitRepoRoot(appPath) {
   const head = await runGit(["rev-parse", "--verify", "HEAD"], appPath);
-  if (head.code !== 0) return { ...base, error: "不是 git 仓库", detail: head.stderr || null };
-  base.isRepo = true;
+  if (head.code !== 0) return false;
+  const top = await runGit(["rev-parse", "--show-toplevel"], appPath);
+  if (top.code !== 0) return false;
+  return sameDir(top.stdout.trim(), appPath);
+}
+
+/** 检查更新状态：git 仓库走 git 模式，否则走 http 模式（打包后的绿色版） */
+async function checkForUpdates(appPath, opts = {}) {
+  if (!(await isGitRepoRoot(appPath))) {
+    return checkHttpUpdate(appPath, opts.currentVersion || readPkgVersion(appPath));
+  }
+
+  const base = { mode: "git", isRepo: true, behind: 0, ahead: 0, commits: [], branch: "", upstream: "", error: null, detail: null };
 
   const branch = (await runGit(["branch", "--show-current"], appPath)).stdout.trim();
   base.branch = branch;
@@ -88,7 +113,17 @@ async function checkForUpdates(appPath) {
 }
 
 /**
- * 执行更新：工作区脏 → stash → checkout main（若不在 main）→ pull --ff-only → stash pop。
+ * 执行更新（按 checkForUpdates 返回的 mode 自动选择路径）：
+ *  - git 模式：stash（脏时）→ checkout main → pull --ff-only → stash pop
+ *  - http 模式：下载 zip → 解压校验 → 安排辅助脚本在退出后替换文件并重启
+ */
+async function applyUpdate(appPath, status, opts = {}) {
+  if (status && status.mode === "http") return applyHttpUpdate(appPath, status, opts);
+  return pullAndUpdate(appPath);
+}
+
+/**
+ * git 模式更新：工作区脏 → stash → checkout main（若不在 main）→ pull --ff-only → stash pop。
  * @returns {Promise<{ok: boolean, error?: string, detail?: string|null, steps: string[], stashed: boolean, stashRestored?: boolean}>}
  */
 async function pullAndUpdate(appPath) {
@@ -154,4 +189,296 @@ async function pullAndUpdate(appPath) {
   return { ok: true, steps, stashed, stashRestored };
 }
 
-module.exports = { checkForUpdates, pullAndUpdate };
+// ---------------------------------------------------------------------------
+// http 模式（绿色版）：latest.json 清单 + zip 增量包
+//
+// 发布侧（node tools/pack.js --update --update-url=<manifestUrl>）产出：
+//   release/update/latest.json      { version, url, notes, publishedAt }
+//   release/update/app-<ver>.zip    resources/app 内容（排除大二进制，见下）
+// 两者上传到同一静态目录即可；url 支持相对路径（相对 latest.json 解析）。
+//
+// 大体积离线负载不随增量更新分发（只完整安装包带）：
+//   assets/electron-*.zip（开发期 Electron 缓存，运行时用不到）
+//   assets/pi-runtime-*.tar.gz（pi 离线兜底，保留旧版即可）
+// 辅助脚本 robocopy /XF 同名排除，保证 /MIR 不删这些文件。
+// ---------------------------------------------------------------------------
+
+const UPDATE_EXCLUDES = ["electron-*.zip", "pi-runtime-*.tar.gz"];
+// 不随应用增量包替换的目录（robocopy /XD，不复制也不删除）：
+// vendor/ 是内置 pi CLI 等运行时，走 pi 自己的更新通道（关于窗口 → 更新 pi）
+const UPDATE_EXCLUDE_DIRS = ["vendor"];
+
+function readPkgVersion(appPath) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(appPath, "package.json"), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+/** 版本号比较：a<b → -1，a==b → 0，a>b → 1（忽略前导 v，按数字段比较） */
+function compareVersions(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function httpGet(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith("https:") ? https : http;
+    const req = mod.get(url, { timeout: FETCH_TIMEOUT_MS }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirects <= 0) return reject(new Error("重定向次数过多"));
+        return resolve(httpGet(new URL(res.headers.location, url).toString(), redirects - 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      resolve(res);
+    });
+    req.on("timeout", () => req.destroy(new Error("请求超时")));
+    req.on("error", reject);
+  });
+}
+
+async function fetchJson(url) {
+  const res = await httpGet(url);
+  let data = "";
+  for await (const chunk of res) data += chunk;
+  return JSON.parse(data);
+}
+
+function downloadFile(url, dest) {
+  return httpGet(url).then(
+    (res) =>
+      new Promise((resolve, reject) => {
+        const file = fs.createWriteStream(dest);
+        res.pipe(file);
+        file.on("finish", () => file.close(resolve));
+        file.on("error", reject);
+        res.on("error", reject);
+      })
+  );
+}
+
+/** 更新服务器地址：环境变量 > resources/app/update.json > package.json updateUrl */
+function readUpdateConfig(appPath) {
+  if (process.env.PI_DESKTOP_UPDATE_URL) return { manifestUrl: process.env.PI_DESKTOP_UPDATE_URL };
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(appPath, "update.json"), "utf8"));
+    if (j && j.manifestUrl) return j;
+  } catch {
+    // ignore
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(appPath, "package.json"), "utf8"));
+    if (pkg.updateUrl) return { manifestUrl: pkg.updateUrl };
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/** http 模式检查：GET latest.json，与当前版本比较 */
+async function checkHttpUpdate(appPath, currentVersion) {
+  const base = {
+    mode: "http",
+    isRepo: false,
+    behind: 0,
+    ahead: 0,
+    commits: [],
+    currentVersion: currentVersion || "0.0.0",
+    latestVersion: null,
+    notes: "",
+    url: null,
+    manifestUrl: null,
+    error: null,
+    detail: null,
+  };
+  const cfg = readUpdateConfig(appPath);
+  if (!cfg || !cfg.manifestUrl) {
+    return {
+      ...base,
+      error: "未配置更新服务器地址",
+      detail:
+        "打包时用 node tools/pack.js --update --update-url=<latest.json 地址> 写入 update.json，" +
+        "或设置环境变量 PI_DESKTOP_UPDATE_URL。",
+    };
+  }
+  base.manifestUrl = cfg.manifestUrl;
+
+  let manifest;
+  try {
+    manifest = await fetchJson(cfg.manifestUrl);
+  } catch (err) {
+    return { ...base, error: `获取更新信息失败：${err.message}`, detail: cfg.manifestUrl };
+  }
+  if (!manifest || !manifest.version || !manifest.url) {
+    return { ...base, error: "更新清单格式不正确（缺少 version 或 url 字段）" };
+  }
+  base.latestVersion = manifest.version;
+  base.notes = typeof manifest.notes === "string" ? manifest.notes : "";
+  base.url = new URL(manifest.url, cfg.manifestUrl).toString();
+  if (compareVersions(manifest.version, base.currentVersion) > 0) base.behind = 1;
+  return base;
+}
+
+function extractZip(zipPath, destDir) {
+  // 显式用 System32 的 bsdtar（能解 zip），避免 PATH 里的 GNU tar（不支持 zip，且冒号路径被当远程主机）
+  // 注意：bsdtar 不支持 GNU 的 --force-local，正斜杠路径可直接解析
+  const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  const fwd = (p) => p.replace(/\\/g, "/");
+  const tryTar = () =>
+    new Promise((resolve, reject) => {
+      if (!fs.existsSync(sysTar)) return reject(new Error("无系统 tar"));
+      const proc = spawn(sysTar, ["-xf", fwd(zipPath), "-C", fwd(destDir)], { windowsHide: true });
+      let stderr = "";
+      if (proc.stderr) proc.stderr.on("data", (c) => (stderr += c.toString()));
+      proc.on("error", reject);
+      proc.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tar 退出码 ${code}`))));
+    });
+  return tryTar().catch(() => extractZipPs(zipPath, destDir));
+}
+
+function extractZipPs(zipPath, destDir) {
+  return new Promise((resolve, reject) => {
+    const q = (p) => `'${p.replace(/'/g, "''")}'`;
+    const proc = spawn(
+      "powershell",
+      ["-NoProfile", "-Command", `Expand-Archive -LiteralPath ${q(zipPath)} -DestinationPath ${q(destDir)} -Force`],
+      { windowsHide: true }
+    );
+    let stderr = "";
+    proc.stderr.on("data", (c) => (stderr += c.toString()));
+    proc.on("error", reject);
+    proc.on("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error("解压失败：" + (stderr.trim() || `退出码 ${code}`).slice(0, 300)))
+    );
+  });
+}
+
+/** 辅助脚本：等主进程退出 → robocopy 覆盖 app 目录 → 重新启动 exe。
+ *  参数直接焈进脚本（自包含），避免 cmd /c 嵌套引号经 libuv 转义后的解析问题。
+ *  /MIR 镜像替换；/XF 排除大二进制（不复制也不删除，保留安装包自带的旧文件）。
+ *  注意：
+ *  - 等待主进程退出用 PowerShell 轮询——detached（无控制台）的 cmd 里 cmd 管道会挂起，
+ *    tasklist | findstr 的管道写法不可用（已实测复现）。
+ *  - 替换前再次 taskkill 目标 PID：Electron 应用退出后 GUI 子进程可能滞留并锁文件。 */
+function writeHelperScript(scriptPath, { src, dst, exe, pid }) {
+  const excludes = UPDATE_EXCLUDES.map((p) => `"${p}"`).join(" ");
+  const excludeDirs = UPDATE_EXCLUDE_DIRS.map((p) => `"${p}"`).join(" ");
+  const bat = [
+    "@echo off",
+    "setlocal",
+    `set "SRC=${src}"`,
+    `set "DST=${dst}"`,
+    `set "EXE=${exe}"`,
+    `set "TARGETPID=${pid}"`,
+    'powershell -NoProfile -Command "while (Get-Process -Id %TARGETPID% -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }" <nul',
+    "taskkill /F /PID %TARGETPID% >nul 2>&1",
+    `robocopy "%SRC%" "%DST%" /MIR /XF ${excludes} /XD ${excludeDirs} /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >nul`,
+    "if errorlevel 8 exit /b 1",
+    'start "" /b "%EXE%"',
+    "endlocal",
+    "",
+  ].join("\r\n");
+  fs.writeFileSync(scriptPath, bat);
+}
+
+/** 启动器 PID（供辅助脚本等待/清理）：打包后是 exe 自身；开发模式是 electron 父进程 */
+function launcherPid() {
+  return process.defaultApp && process.ppid ? process.ppid : process.pid;
+}
+
+function spawnHelper(scriptPath, { sync = false } = {}) {
+  if (sync) {
+    return spawnSync("cmd.exe", ["/c", scriptPath], { windowsHide: true, timeout: 300000, encoding: "utf8" });
+  }
+  const child = spawn("cmd.exe", ["/c", scriptPath], { detached: true, stdio: "ignore", windowsHide: true });
+  child.unref();
+  return child;
+}
+
+/**
+ * http 模式更新：下载 → 解压 → 校验 → 安排辅助脚本。
+ * 返回后由 main.js 退出进程（不 relaunch），辅助脚本完成替换并拉起新实例。
+ */
+async function applyHttpUpdate(appPath, status, opts = {}) {
+  const steps = [];
+  if (!status || !status.url) {
+    return { ok: false, error: "缺少更新包下载地址", detail: null, steps, stashed: false };
+  }
+  const stagingRoot = opts.stagingRoot || path.join(os.tmpdir(), `pi-desktop-update-${Date.now()}`);
+  const extractDir = path.join(stagingRoot, "app");
+  fs.rmSync(stagingRoot, { recursive: true, force: true });
+  fs.mkdirSync(extractDir, { recursive: true });
+
+  const zipPath = path.join(stagingRoot, "update.zip");
+  try {
+    await downloadFile(status.url, zipPath);
+  } catch (err) {
+    return { ok: false, error: `下载更新包失败：${err.message}`, detail: status.url, steps, stashed: false };
+  }
+  steps.push(`已下载更新包 v${status.latestVersion}`);
+
+  try {
+    await extractZip(zipPath, extractDir);
+  } catch (err) {
+    return { ok: false, error: `解压更新包失败：${err.message}`, detail: null, steps, stashed: false };
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(extractDir, "package.json"), "utf8"));
+    if (status.latestVersion && pkg.version && compareVersions(pkg.version, status.latestVersion) !== 0) {
+      return {
+        ok: false,
+        error: `更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version}）`,
+        detail: null,
+        steps,
+        stashed: false,
+      };
+    }
+  } catch {
+    return { ok: false, error: "更新包内容异常（缺少 package.json）", detail: null, steps, stashed: false };
+  }
+  steps.push("更新包已解压并校验");
+
+  const scriptPath = path.join(stagingRoot, "apply-update.bat");
+  const exePath = opts.exePath || process.execPath;
+  const pid = String(opts.pid || launcherPid());
+  writeHelperScript(scriptPath, { src: extractDir, dst: appPath, exe: exePath, pid });
+  const r = spawnHelper(scriptPath, { sync: !!opts.syncHelper });
+  if (opts.syncHelper) {
+    const okCopy = r && r.status === 0 && verifyApplied(appPath, status.latestVersion);
+    if (!okCopy) {
+      return {
+        ok: false,
+        error: `文件替换失败（辅助脚本退出码 ${r ? r.status : "?"}）`,
+        detail: r ? (r.stderr || r.stdout || "").trim() || null : null,
+        steps,
+        stashed: false,
+      };
+    }
+    steps.push("文件已替换");
+  } else {
+    steps.push("已安排后台替换：应用退出后自动覆盖文件并重新启动");
+  }
+
+  return { ok: true, http: true, steps, stashed: false, stagingRoot };
+}
+
+/** 校验替换结果：目标目录的 package.json 版本应等于新版本 */
+function verifyApplied(appPath, expectedVersion) {
+  if (!expectedVersion) return true;
+  const v = readPkgVersion(appPath);
+  return compareVersions(v, expectedVersion) === 0;
+}
+
+module.exports = { checkForUpdates, pullAndUpdate, applyUpdate, compareVersions, UPDATE_EXCLUDES, UPDATE_EXCLUDE_DIRS };

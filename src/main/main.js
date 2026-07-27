@@ -6,7 +6,7 @@ const path = require("path");
 
 const { resolvePiCli } = require("./pi-path");
 const { PiRpcClient } = require("./rpc-client");
-const { listSessions, readSessionCwd, getAgentDir } = require("./sessions");
+const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const extManager = require("./extensions");
 const updater = require("./updater");
 
@@ -88,6 +88,7 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: "#0c0c0e",
     title: "pi desktop",
+    icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     frame: false, // custom titlebar
     show: !smokeHidden, // 隐藏窗口冒烟：离屏渲染截图，不打扰用户
     webPreferences: {
@@ -653,6 +654,16 @@ ipcMain.handle("ext:create", async (_e, name) => {
   }
 });
 
+ipcMain.handle("ext:createPrompt", async (_e, name, payload) => {
+  try {
+    const file = extManager.createPrompt(name, payload || {});
+    const r = await restartIdleChannels();
+    return { ok: true, file, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
 /** 诊断扩展加载错误（短命 RPC 探测进程，几秒） */
 ipcMain.handle("ext:diagnose", async () => {
   try {
@@ -688,17 +699,18 @@ ipcMain.handle("pkg:run", async (_e, action, source, opId) => {
 });
 
 // ---------------------------------------------------------------------------
-// 应用自更新：检测 main 分支远端推送 → 提示 → 一键拉取并重启
+// 应用自更新：开发环境走 git（main 分支拉取），绿色版走 http（latest.json + zip）
 // ---------------------------------------------------------------------------
 
 let lastUpdateStatus = { isRepo: false, behind: 0, ahead: 0, commits: [] };
 let updateCheckRunning = false;
+let pendingHttpRestart = false; // http 更新已就绪：退出后由辅助脚本替换文件并重启
 
 async function checkForUpdatesAndNotify({ manual = false } = {}) {
   if (updateCheckRunning) return lastUpdateStatus;
   updateCheckRunning = true;
   try {
-    const status = await updater.checkForUpdates(app.getAppPath());
+    const status = await updater.checkForUpdates(app.getAppPath(), { currentVersion: app.getVersion() });
     status.checkedAt = Date.now();
     const isNew = status.behind > 0 && status.behind !== (lastUpdateStatus.behind || 0);
     lastUpdateStatus = status;
@@ -718,7 +730,8 @@ ipcMain.handle("git:getStatus", () => lastUpdateStatus);
 
 ipcMain.handle("git:update", async () => {
   try {
-    const result = await updater.pullAndUpdate(app.getAppPath());
+    const result = await updater.applyUpdate(app.getAppPath(), lastUpdateStatus, { currentVersion: app.getVersion() });
+    if (result && result.ok && result.http) pendingHttpRestart = true;
     return result;
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err), detail: err && err.stack ? String(err.stack) : null, steps: [] };
@@ -729,7 +742,8 @@ ipcMain.handle("git:relaunch", () => {
   // 延迟一点让渲染进程先渲染「正在重启」提示
   setTimeout(() => {
     killAllChannels();
-    app.relaunch();
+    // http 更新：辅助脚本在进程退出后替换文件并负责拉起新实例，不能再 relaunch
+    if (!pendingHttpRestart) app.relaunch();
     app.exit(0);
   }, 400);
 });
@@ -784,15 +798,36 @@ ipcMain.handle("pi:checkUpdate", async () => {
   }
 });
 
-/** 立即更新 pi（装到 vendor/pi 并热重启空闲频道） */
+/** 立即更新 pi（装到 vendor/pi 并热重启空闲频道）。
+ *  注意顺序：先停空闲频道释放 vendor/pi 文件锁（Windows 上 .node 模块被进程占用时无法删除），
+ *  装完再重挂当前会话；运行中的频道不动（更新对新进程生效）。 */
 ipcMain.handle("pi:update", async () => {
   try {
     const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
-    const r = await pr.installOrUpdatePi();
-    if (r.updated) {
-      await restartIdleChannels();
+    const active = activeChannel();
+    const activeFile =
+      active && !active.streaming && !active.dead && active.sessionFile && !active.sessionFile.startsWith("ephemeral-")
+        ? active.sessionFile
+        : null;
+    for (const ch of [...pool.values()]) {
+      if (ch.streaming || ch.dead) continue;
+      pool.delete(ch.sessionFile);
+      ch.client.stop();
     }
-    return { ok: true, ...r };
+    const r = await pr.installOrUpdatePi();
+    let restarted = false;
+    let bundle = null;
+    if (r.updated) {
+      if (activeFile) {
+        bundle = await switchToSession(activeFile);
+        restarted = true;
+      } else {
+        const rr = await restartIdleChannels();
+        restarted = rr.restarted;
+        bundle = rr.bundle;
+      }
+    }
+    return { ok: true, ...r, restarted, bundle };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -849,8 +884,30 @@ ipcMain.handle("sessions:delete", async (_e, file) => {
       pool.delete(file);
       channel.client.stop();
     }
-    await shell.trashItem(file);
+    // 文件可能从未落盘（pi 首条助手消息才写盘），不存在时视为已删除
+    if (fs.existsSync(file)) await shell.trashItem(file);
     return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+// 空会话自动清理：仅当会话没有任何消息时才删除（文件未落盘则只清池子）
+ipcMain.handle("sessions:deleteIfEmpty", async (_e, file) => {
+  try {
+    if (typeof file !== "string" || !file) return { ok: false, error: "bad file" };
+    // 当前活动频道正在使用的会话绝不删（如断线重连后 prev == current）
+    const active = activeChannel();
+    if (active && active.sessionFile === file) return { ok: true, deleted: false };
+    if (!fs.existsSync(file)) return { ok: true, deleted: false }; // 从未落盘：磁盘上本就不存在
+    if (await sessionHasMessages(file)) return { ok: true, deleted: false };
+    const channel = pool.get(file);
+    if (channel) {
+      pool.delete(file);
+      channel.client.stop();
+    }
+    await shell.trashItem(file);
+    return { ok: true, deleted: true };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -1038,6 +1095,21 @@ ipcMain.handle("projects:remove", (_e, p) => {
 
 app.whenReady().then(() => {
   createWindow();
+  // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
+  // vendor/pi 缺失时自动安装（无系统 Node 会自动下载便携 Node，离线回退 assets tgz）
+  setTimeout(async () => {
+    try {
+      const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
+      if (!pr.resolvePiCli({ preferVendored: true })) {
+        smokeLog("vendored pi missing, installing…");
+        await pr.installOrUpdatePi();
+      }
+      const r = await pr.backgroundUpdate();
+      if (r && r.updated) smokeLog(`pi background-updated to v${r.version}`);
+    } catch (err) {
+      smokeLog(`pi bootstrap failed: ${err && err.message}`);
+    }
+  }, 3000);
   // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
   setTimeout(() => checkForUpdatesAndNotify(), 8000);
   setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);

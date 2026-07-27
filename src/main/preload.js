@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   deleteSession: (file) => ipcRenderer.invoke("sessions:delete", file),
+  deleteSessionIfEmpty: (file) => ipcRenderer.invoke("sessions:deleteIfEmpty", file),
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
   poolStatus: () => ipcRenderer.invoke("pool:status"),
 
@@ -35,6 +36,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   extSetEnabled: (type, filePath, enabled) => ipcRenderer.invoke("ext:setEnabled", type, filePath, enabled),
   extDelete: (deletePath) => ipcRenderer.invoke("ext:delete", deletePath),
   extCreate: (name) => ipcRenderer.invoke("ext:create", name),
+  extCreatePrompt: (name, payload) => ipcRenderer.invoke("ext:createPrompt", name, payload),
   extDiagnose: () => ipcRenderer.invoke("ext:diagnose"),
   extReveal: (p) => ipcRenderer.invoke("ext:reveal", p),
   extOpenDir: (p) => ipcRenderer.invoke("ext:openDir", p),

@@ -391,7 +391,8 @@ function parsePackageSource(source) {
 /** 包安装目录（user scope，对齐 pi 的 getInstalledPath 主路径） */
 function packageInstallPath(source, agentDir) {
   const parsed = parsePackageSource(source);
-  if (parsed.type === "npm") return path.join(agentDir, "npm", ...parsed.name.split("/"));
+  // pi 的 getManagedNpmInstallPath: <agentDir>/npm/node_modules/<name>
+  if (parsed.type === "npm") return path.join(agentDir, "npm", "node_modules", ...parsed.name.split("/"));
   if (parsed.type === "git") return path.join(agentDir, "git", parsed.host, ...parsed.path.split("/"));
   if (parsed.type === "local") {
     return path.isAbsolute(parsed.path) ? parsed.path : path.join(agentDir, parsed.path);
@@ -523,6 +524,44 @@ export default function (pi: ExtensionAPI) {
   });
 }
 `;
+
+/** YAML 单行标量：含特殊字符时包成双引号字符串（JSON 转义与 YAML 双引号兼容） */
+function yamlScalar(s) {
+  return /[:#\[\]{},&*!|>'"%@`]/.test(s) ? JSON.stringify(s) : s;
+}
+
+/**
+ * 新建提示词：在 ~/.pi/agent/prompts/ 下生成 .md 模板，会话中输入 /名称 展开
+ * @param {string} name 模板名（即 /命令 与文件名，可带 .md 后缀，会被剥掉）
+ * @param {{description?: string, content?: string}} payload
+ */
+function createPrompt(name, payload = {}) {
+  const clean = String(name || "").trim().replace(/\.md$/i, "");
+  if (!clean) throw new Error("请输入提示词名称");
+  if (clean.startsWith(".") || /[\s\\/:*?"<>|]/.test(clean)) {
+    throw new Error('名称不能包含空白与 \\ / : * ? " < > | 字符，且不能以 . 开头');
+  }
+  const body = String((payload && payload.content) || "").replace(/\r\n/g, "\n");
+  if (!body.trim()) throw new Error("请输入提示词内容");
+  const dir = path.join(getAgentDir(), "prompts");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${clean}.md`);
+  if (statSafe(file)) throw new Error(`已存在同名提示词：${clean}.md`);
+  const desc = String((payload && payload.description) || "").trim();
+  // 内容自带 frontmatter 时原样写入（用户可自行配置 argument-hint 等高级字段）；
+  // 否则按需补 description frontmatter
+  let text;
+  if (/^---\r?\n/.test(body)) {
+    text = body;
+  } else if (desc) {
+    text = `---\ndescription: ${yamlScalar(desc)}\n---\n\n${body.replace(/^\n+/, "")}`;
+  } else {
+    text = body;
+  }
+  if (!text.endsWith("\n")) text += "\n";
+  fs.writeFileSync(file, text);
+  return file;
+}
 
 /** 新建扩展：在 ~/.pi/agent/extensions/ 下生成模板文件 */
 function createExtension(name) {
@@ -677,6 +716,7 @@ module.exports = {
   scanAll,
   setResourceEnabled,
   deleteResource,
+  createPrompt,
   createExtension,
   runPackageCommand,
   diagnoseExtensions,

@@ -85,10 +85,16 @@
       <div class="sidebar-footer" id="sidebar-footer"></div>
     </aside>
 
+    <!-- 侧边栏宽度拖拽手柄（拖拽调宽 · 双击恢复默认 · 拖到很窄松手即折叠） -->
+    <div id="sidebar-resizer" title="拖拽调整宽度 · 双击恢复默认"></div>
+
     <!-- 主区域 -->
     <main id="main">
       <header id="topbar">
         <div class="topbar-left">
+          <button id="btn-sidebar" class="icon-btn" title="折叠侧边栏（Ctrl+B）">
+            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2.4"/><path d="M6.1 3v10"/></svg>
+          </button>
           <span id="conn-dot" class="conn-dot" title="连接状态"></span>
           <input id="session-name" class="session-name" type="text" placeholder="会话名称…" spellcheck="false" />
         </div>
