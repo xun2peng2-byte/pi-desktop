@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
@@ -9,6 +9,8 @@ const { PiRpcClient } = require("./rpc-client");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const extManager = require("./extensions");
 const updater = require("./updater");
+const git = require("./git");
+const gitOps = require("./git-ops");
 
 const DEV = process.argv.includes("--dev");
 
@@ -664,6 +666,16 @@ ipcMain.handle("ext:createPrompt", async (_e, name, payload) => {
   }
 });
 
+ipcMain.handle("ext:saveContext", async (_e, name, content) => {
+  try {
+    const file = extManager.saveContextFile(name, content);
+    const r = await restartIdleChannels();
+    return { ok: true, file, ...r };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
 /** 诊断扩展加载错误（短命 RPC 探测进程，几秒） */
 ipcMain.handle("ext:diagnose", async () => {
   try {
@@ -697,6 +709,39 @@ ipcMain.handle("pkg:run", async (_e, action, source, opId) => {
     };
   }
 });
+
+// ---------------------------------------------------------------------------
+// 项目 git 管理（当前项目 cwd 的仓库）：状态/分支/历史/暂存/提交/合并 + AI 提交信息
+// 所有写操作包装统一返回 { ok, error?, detail?, ... }，失败原样透传 git 错误
+// ---------------------------------------------------------------------------
+
+async function gitQuery(fn, args = []) {
+  try {
+    return await fn(currentCwd || process.cwd(), ...args);
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}
+
+ipcMain.handle("gitproj:status", () => gitQuery(git.status));
+ipcMain.handle("gitproj:branches", () => gitQuery(git.branches));
+ipcMain.handle("gitproj:log", (_e, opts) => gitQuery(git.log, [opts || {}]));
+ipcMain.handle("gitproj:diff", (_e, opts) => gitQuery(git.diff, [opts || {}]));
+ipcMain.handle("gitproj:stage", (_e, files) => gitQuery(gitOps.stage, [files]));
+ipcMain.handle("gitproj:unstage", (_e, files) => gitQuery(gitOps.unstage, [files]));
+ipcMain.handle("gitproj:discard", (_e, files) => gitQuery(gitOps.discard, [files]));
+ipcMain.handle("gitproj:commit", (_e, payload) => gitQuery(gitOps.commit, [payload || {}]));
+ipcMain.handle("gitproj:checkout", (_e, name) => gitQuery(gitOps.checkout, [name]));
+ipcMain.handle("gitproj:checkoutWithStash", (_e, name) => gitQuery(gitOps.checkoutWithStash, [name]));
+ipcMain.handle("gitproj:checkoutRemote", (_e, name) => gitQuery(gitOps.checkoutRemote, [name]));
+ipcMain.handle("gitproj:createBranch", (_e, payload) => gitQuery(gitOps.createBranch, [payload || {}]));
+ipcMain.handle("gitproj:deleteBranch", (_e, payload) => gitQuery(gitOps.deleteBranch, [payload || {}]));
+ipcMain.handle("gitproj:merge", (_e, name) => gitQuery(gitOps.merge, [name]));
+ipcMain.handle("gitproj:fetch", () => gitQuery(gitOps.fetchAll));
+ipcMain.handle("gitproj:pull", () => gitQuery(gitOps.pull));
+ipcMain.handle("gitproj:push", () => gitQuery(gitOps.push));
+ipcMain.handle("gitproj:genCommitMsg", (_e, opts) => gitQuery(gitOps.generateCommitMessage, [opts || {}]));
+ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: gitOps.COMMIT_MSG_PROMPT }));
 
 // ---------------------------------------------------------------------------
 // 应用自更新：开发环境走 git（main 分支拉取），绿色版走 http（latest.json + zip）
@@ -1094,6 +1139,12 @@ ipcMain.handle("projects:remove", (_e, p) => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(() => {
+  // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
+  // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
+  if (process.platform === "darwin") {
+    const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
+    if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+  }
   createWindow();
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
   // vendor/pi 缺失时自动安装（无系统 Node 会自动下载便携 Node，离线回退 assets tgz）

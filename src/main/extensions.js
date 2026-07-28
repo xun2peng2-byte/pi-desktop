@@ -15,6 +15,20 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { spawn } = require("child_process");
+
+// 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
+// 被注册成 GUI 应用（Dock 多出“exec”图标）；找不到则回退 Electron-as-Node。
+function nodeRuntimeEnv() {
+  const env = { ...process.env };
+  const { resolveNodeForSpawn } = require("../../tools/node-runtime");
+  const sys = resolveNodeForSpawn();
+  if (sys) {
+    delete env.ELECTRON_RUN_AS_NODE;
+    return { runtimeEnv: env, nodeExecutable: () => sys };
+  }
+  env.ELECTRON_RUN_AS_NODE = "1";
+  return { runtimeEnv: env, nodeExecutable: () => process.execPath };
+}
 const { shell } = require("electron");
 const { getAgentDir } = require("./sessions");
 const { resolvePiCli } = require("./pi-path");
@@ -27,6 +41,12 @@ const TYPE_LABEL = {
   prompts: "提示词",
   themes: "主题",
 };
+
+// pi 上下文文件：每个目录按此候选顺序只取第一个存在的文件（CLAUDE.md 为备选），
+// 全局 = agentDir 下，项目级 = 从会话 cwd 逐级向上（本面板只管理全局）。
+// 与 pi resource-loader.js 的 loadContextFileFromDir 保持一致。
+const CONTEXT_CANDIDATES = ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+const CONTEXT_CREATABLE = ["AGENTS.md", "CLAUDE.md"];
 
 // ---------------------------------------------------------------------------
 // settings.json 读写（保留未知字段）
@@ -452,7 +472,77 @@ function scanAll() {
     settingsPath: settingsPath(),
     resources,
     packages: scanPackages(settings, agentDir),
+    context: scanContextFiles(agentDir),
   };
+}
+
+// ---------------------------------------------------------------------------
+// 上下文文件（AGENTS.md / CLAUDE.md，全局 = agentDir 直下）
+// ---------------------------------------------------------------------------
+
+function readFileSafe(p) {
+  try {
+    return fs.readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** 扫描全局上下文文件；files 按 pi 候选优先级排序，首个为生效文件 */
+function scanContextFiles(agentDir) {
+  const found = [];
+  // macOS/Windows 大小写不敏感：AGENTS.md 与 AGENTS.MD 是同一文件，stat 会互相命中。
+  // 用 dev+ino 判物理同一文件（realpath 在 macOS 不做大小写归一化，不可靠）；
+  // ino 不可用（个别 FS 返回 0）时回退 realpath 去重。
+  const seenReal = new Set();
+  for (const name of CONTEXT_CANDIDATES) {
+    const p = path.join(agentDir, name);
+    const st = statSafe(p);
+    if (!st || !st.isFile()) continue;
+    let key = st.ino ? `${st.dev}:${st.ino}` : null;
+    if (!key) {
+      try {
+        key = fs.realpathSync(p);
+      } catch {
+        key = p;
+      }
+    }
+    if (seenReal.has(key)) continue;
+    seenReal.add(key);
+    found.push({ name, path: p, mtime: st.mtimeMs, size: st.size });
+  }
+  const activeName = found.length ? found[0].name : null;
+  return {
+    activeName,
+    files: found.map((f, i) => ({
+      id: toPosix(f.path),
+      name: f.name,
+      path: f.path,
+      desc: describeMarkdown(f.path),
+      active: i === 0,
+      overriddenBy: i === 0 ? null : activeName,
+      mtime: f.mtime,
+      size: f.size,
+      content: readFileSafe(f.path),
+    })),
+    // 尚可创建的规范文件名（精确名未占用即可创建）
+    creatable: CONTEXT_CREATABLE.filter((n) => !found.some((f) => f.name === n)),
+  };
+}
+
+/**
+ * 新建 / 保存全局上下文文件（~/.pi/agent/<name>）
+ * @param {string} name 仅限 CONTEXT_CANDIDATES 白名单（防渲染进程路径穿越）
+ * @param {string} content 全文内容
+ */
+function saveContextFile(name, content) {
+  if (!CONTEXT_CANDIDATES.includes(name)) throw new Error("非法上下文文件名：" + name);
+  const text = String(content == null ? "" : content).replace(/\r\n/g, "\n");
+  if (!text.trim()) throw new Error("内容不能为空（如需清空请删除该文件）");
+  const file = path.join(getAgentDir(), name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text.endsWith("\n") ? text : text + "\n");
+  return file;
 }
 
 // ---------------------------------------------------------------------------
@@ -595,8 +685,9 @@ function diagnoseExtensions() {
       resolve({ errors: [], diagError: "找不到 pi CLI" });
       return;
     }
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", PI_SKIP_VERSION_CHECK: "1" };
-    const proc = spawn(process.execPath, [cliPath, "--mode", "rpc"], {
+    const { runtimeEnv, nodeExecutable } = nodeRuntimeEnv();
+    const env = { ...runtimeEnv, PI_SKIP_VERSION_CHECK: "1" };
+    const proc = spawn(nodeExecutable(), [cliPath, "--mode", "rpc"], {
       cwd: getAgentDir(),
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -675,8 +766,9 @@ function runPackageCommand(action, source, onOutput) {
       return;
     }
 
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", PI_SKIP_VERSION_CHECK: "1" };
-    const proc = spawn(process.execPath, args, {
+    const { runtimeEnv, nodeExecutable } = nodeRuntimeEnv();
+    const env = { ...runtimeEnv, PI_SKIP_VERSION_CHECK: "1" };
+    const proc = spawn(nodeExecutable(), args, {
       cwd: getAgentDir(),
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -713,7 +805,10 @@ function runPackageCommand(action, source, onOutput) {
 module.exports = {
   RESOURCE_TYPES,
   TYPE_LABEL,
+  CONTEXT_CANDIDATES,
   scanAll,
+  scanContextFiles,
+  saveContextFile,
   setResourceEnabled,
   deleteResource,
   createPrompt,

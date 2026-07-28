@@ -77,6 +77,7 @@ const els = {
   btnAttach: $("btn-attach"),
   attachTray: $("attach-tray"),
   dropOverlay: $("drop-overlay"),
+  btnGit: $("btn-git"),
 };
 
 // ---------------------------------------------------------------------------
@@ -1747,7 +1748,21 @@ els.btnStop.addEventListener("click", () => {
   api.command({ type: "abort" });
 });
 
+// --- 输入法（IME）组合保护 --------------------------------------------------
+// 中文输入法里按 Enter 是「上屏候选」而不是「发送」：组合期间的按键要放给输入法。
+let imeActive = false; // 组合进行中或刚结束（覆盖 compositionend 先于 Enter 的时序）
+document.addEventListener("compositionstart", () => { imeActive = true; });
+document.addEventListener("compositionend", () => {
+  // 个别输入法 compositionend 先于 Enter 的 keydown 触发：延迟一个宏任务再解除，
+  // 挡住紧随其后的那个 Enter
+  setTimeout(() => { imeActive = false; }, 0);
+});
+function isImeKey(e) {
+  return e.isComposing || e.keyCode === 229 || imeActive;
+}
+
 els.input.addEventListener("keydown", (e) => {
+  if (isImeKey(e)) return; // 输入法组合中：Enter/方向键/Esc 均交给输入法处理
   if (slashVisible()) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -2534,6 +2549,7 @@ function pumpModal() {
     buttons.querySelector('[data-v="cancel"]').addEventListener("click", () => close({ cancelled: true }));
     buttons.querySelector('[data-v="ok"]').addEventListener("click", () => close({ value: field.value }));
     field.addEventListener("keydown", (e) => {
+      if (isImeKey(e)) return; // 输入法组合中不触发确定/取消
       if (e.key === "Enter" && req.method === "input") close({ value: field.value });
       if (e.key === "Escape") close({ cancelled: true });
     });
@@ -3147,6 +3163,7 @@ function applyModelsChangeResult(res, msg) {
 // ---------------------------------------------------------------------------
 
 const EM_TABS = [
+  { id: "context", label: "上下文" },
   { id: "extensions", label: "扩展" },
   { id: "skills", label: "技能" },
   { id: "prompts", label: "提示词" },
@@ -3154,7 +3171,7 @@ const EM_TABS = [
   { id: "packages", label: "包" },
 ];
 
-let emTab = "extensions";
+let emTab = "context";
 let emData = null; // 最近一次扫描结果
 let emPkgOp = null; // 进行中的包操作 { opId, label }
 let emPkgOpSeq = 0;
@@ -3188,7 +3205,8 @@ async function runEmDiagnose() {
     (active &&
       (active.id === "em-pkg-source" ||
         active.id === "em-name" ||
-        (active.id || "").startsWith("em-prompt-")));
+        (active.id || "").startsWith("em-prompt-") ||
+        (active.id || "").startsWith("em-context-")));
   if (busy) {
     const tabBtn = els.extensionsModal.querySelector('.em-tab[data-tab="extensions"]');
     if (tabBtn && emDiagErrors.length && !tabBtn.querySelector(".em-dot-err")) {
@@ -3250,7 +3268,12 @@ async function renderExtensionManager() {
 
   const counts = {};
   for (const t of EM_TABS) {
-    counts[t.id] = t.id === "packages" ? (res.packages || []).length : ((res.resources && res.resources[t.id]) || []).length;
+    counts[t.id] =
+      t.id === "packages"
+        ? (res.packages || []).length
+        : t.id === "context"
+          ? ((res.context && res.context.files) || []).length
+          : ((res.resources && res.resources[t.id]) || []).length;
   }
 
   let html = `<h3>扩展与插件</h3>`;
@@ -3296,6 +3319,7 @@ function renderEmContent() {
   const container = els.extensionsModal.querySelector("#em-content");
   if (!container || !emData) return;
   if (emTab === "packages") renderEmPackages(container);
+  else if (emTab === "context") renderEmContext(container);
   else renderEmResources(container, emTab);
 }
 
@@ -3399,6 +3423,122 @@ function renderEmResources(container, type) {
   );
 }
 
+/** 「上下文」标签页：全局上下文文件（~/.pi/agent/AGENTS.md 等）的查看 / 编辑 / 创建 / 删除 */
+function renderEmContext(container) {
+  const ctxData = (emData && emData.context) || { files: [], creatable: ["AGENTS.md", "CLAUDE.md"] };
+  const files = ctxData.files || [];
+  let html =
+    `<div class="em-hint">pi 启动时自动加载上下文文件并注入每次会话：全局为 <span class="mono">${escapeHtml(emData.agentDir)}/</span> 下的 <span class="mono">AGENTS.md</span>，另有项目级（会话目录及其上级）由 pi 自动发现。每个目录按 <span class="mono">AGENTS.md → AGENTS.MD → CLAUDE.md → CLAUDE.MD</span> 顺序只取第一个。保存后 pi 热重启生效。</div>`;
+  html += '<div class="em-list">';
+  for (const f of files) {
+    const badge = f.active
+      ? '<span class="pv-badge" title="pi 当前实际加载的全局上下文文件">生效中</span>'
+      : `<span class="em-badge-warn" title="同目录下优先级更高的 ${escapeHtml(f.overriddenBy)} 存在，pi 不会加载本文件">未生效 · 被 ${escapeHtml(f.overriddenBy)} 覆盖</span>`;
+    html +=
+      `<div class="em-row" data-id="${escapeHtml(f.id)}">` +
+      `<div class="em-row-main">` +
+      `<div class="em-row-title">${escapeHtml(f.name)}${badge}</div>` +
+      (f.desc ? `<div class="em-row-desc">${escapeHtml(f.desc)}</div>` : "") +
+      `<div class="em-row-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</div>` +
+      `</div>` +
+      `<button class="btn em-edit-ctx" data-name="${escapeHtml(f.name)}">编辑</button>` +
+      `<button class="icon-btn em-reveal" data-path="${escapeHtml(f.path)}" title="打开所在文件夹">` +
+      `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>` +
+      `<button class="icon-btn em-del-ctx" data-path="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}" title="删除（移入回收站）">` +
+      `<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 01.7-.7h1.6a.7.7 0 01.7.7v1.3M5 4.5l.5 8a1.2 1.2 0 001.2 1.1h2.6a1.2 1.2 0 001.2-1.1l.5-8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+      `</div>`;
+  }
+  for (const name of ctxData.creatable || []) {
+    const tip =
+      name === "AGENTS.md"
+        ? "全局行为规则，每次会话自动注入（推荐）"
+        : "备选文件名：仅当同目录没有 AGENTS.md 时才会被加载";
+    html +=
+      `<div class="em-row off">` +
+      `<div class="em-row-main">` +
+      `<div class="em-row-title">${name}<span class="em-badge-off">未创建</span></div>` +
+      `<div class="em-row-desc">${tip}</div>` +
+      `</div>` +
+      `<button class="btn em-create-ctx" data-name="${name}">创建</button>` +
+      `</div>`;
+  }
+  html += "</div>";
+  container.innerHTML = html;
+
+  container.querySelectorAll(".em-edit-ctx").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const f = files.find((x) => x.name === btn.dataset.name);
+      if (f) renderContextEditor(f.name, f.content, false);
+    })
+  );
+  container.querySelectorAll(".em-create-ctx").forEach((btn) =>
+    btn.addEventListener("click", () => renderContextEditor(btn.dataset.name, contextTemplate(btn.dataset.name), true))
+  );
+  container.querySelectorAll(".em-reveal").forEach((btn) =>
+    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+  );
+  container.querySelectorAll(".em-del-ctx").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "删除上下文文件",
+        message: `确定删除「${btn.dataset.name}」吗？文件将移入回收站，之后会话不再注入该全局规则。`,
+        okText: "删除",
+        danger: true,
+      });
+      if (!ok) return;
+      const res = await api.extDelete(btn.dataset.path);
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "删除失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已删除「${btn.dataset.name}」`);
+    })
+  );
+}
+
+/** 新建上下文文件的初始骨架 */
+function contextTemplate(name) {
+  return (
+    `# 全局规则（${name}）\n\n` +
+    `pi 每次会话启动时自动注入本文件内容，适合写全局行为约定。\n\n` +
+    `## 语言与风格\n\n` +
+    `- 默认中文回复。\n\n` +
+    `## 行为约定\n\n` +
+    `- \n`
+  );
+}
+
+/** 上下文文件编辑器（新建 / 编辑共用） */
+function renderContextEditor(name, content, isNew) {
+  const m = els.extensionsModal;
+  m.innerHTML =
+    `<h3>${isNew ? "新建" : "编辑"} ${escapeHtml(name)}</h3>` +
+    `<div class="modal-message">路径：<span class="mono">${escapeHtml(emData.agentDir)}/${escapeHtml(name)}</span>。保存后 pi 热重启，新会话自动注入本文件。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">文件内容（Markdown）</span>` +
+    `<textarea id="em-context-content" spellcheck="false"></textarea></label>` +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="em-back">返回</button>` +
+    `<button class="btn btn-send" id="em-save-ctx">保存</button>` +
+    `</div>`;
+  const ta = m.querySelector("#em-context-content");
+  ta.value = typeof content === "string" ? content : "";
+  ta.focus();
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  m.querySelector("#em-save-ctx").addEventListener("click", async () => {
+    const saveBtn = m.querySelector("#em-save-ctx");
+    saveBtn.disabled = true;
+    const res = await api.extSaveContext(name, ta.value);
+    if (!res || !res.ok) {
+      saveBtn.disabled = false;
+      showErrorToast((res && res.error) || "保存失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, `已保存 ${name}`);
+  });
+}
+
 function renderCreateExtensionForm() {
   const m = els.extensionsModal;
   m.innerHTML =
@@ -3433,7 +3573,7 @@ function renderCreateExtensionForm() {
   };
   m.querySelector("#em-create").addEventListener("click", submit);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") submit();
+    if (e.key === "Enter" && !isImeKey(e)) submit();
     e.stopPropagation();
   });
 }
@@ -3484,7 +3624,7 @@ function renderCreatePromptForm() {
   m.querySelector("#em-create").addEventListener("click", submit);
   [nameInput, descInput, contentInput].forEach((el) =>
     el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && el !== contentInput) submit();
+      if (e.key === "Enter" && el !== contentInput && !isImeKey(e)) submit();
       e.stopPropagation();
     })
   );
@@ -4127,6 +4267,9 @@ document.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     els.sessionFilter.focus();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
+    e.preventDefault();
+    if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
   } else if (e.key === "Escape") {
     closeAllPopovers();
     if (!els.providersOverlay.classList.contains("hidden")) closeProviderManager();
@@ -4200,6 +4343,8 @@ function applyConnectData(data) {
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
   maybeDrainQueue();
+  // 项目 / 会话切换后同步 Git 面板（分支名按钮 + 面板开着时整体刷新）
+  if (window.GitPanel) window.GitPanel.onProjectChanged();
 }
 
 // ---------------------------------------------------------------------------
@@ -4236,6 +4381,9 @@ async function connectTo(cwd) {
   renderProjects();
   return true;
 }
+
+// Git 管理面板上下文注入（git-panel.js 于本脚本之后加载并自初始化）
+window.__gitPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 
 // 冒烟测试钩子：以 #smoke[:<urlencoded prompt>] 打开时自动发送一条消息
 const SMOKE = location.hash.startsWith("#smoke");

@@ -50,16 +50,58 @@ function hasLocalNode() {
   return fs.existsSync(nodeExePath());
 }
 
+/** 校验某个 node 可执行文件是否可用（主版本 >= 18） */
+function nodeVersionOk(exe) {
+  try {
+    const r = spawnSync(exe, ["--version"], { encoding: "utf8" });
+    if (r.status !== 0) return false;
+    const m = /^v(\d+)/.exec((r.stdout || "").trim());
+    return !!m && Number(m[1]) >= 18;
+  } catch {
+    return false;
+  }
+}
+
 /** 当前系统是否已有 node（且主版本 >= 18）；返回 node 可执行文件完整路径 */
 function systemNode() {
   const r = spawnSync("node", ["--version"], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const m = /^v(\d+)/.exec((r.stdout || "").trim());
-  if (!m || Number(m[1]) < 18) return null;
-  // 解析 node 完整路径（Windows 的 npm 是 .cmd 无法直接 spawn，统一走 node+npm-cli.js）
-  const where = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8" });
-  const first = (where.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
-  return first && fs.existsSync(first) ? first : null;
+  if (r.status === 0) {
+    const m = /^v(\d+)/.exec((r.stdout || "").trim());
+    if (m && Number(m[1]) >= 18) {
+      // 解析 node 完整路径（Windows 的 npm 是 .cmd 无法直接 spawn，统一走 node+npm-cli.js）
+      const where = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8" });
+      const first = (where.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+      if (first && fs.existsSync(first)) return first;
+    }
+  }
+  // GUI 方式启动（双击 .app / electron .）时 PATH 很简，探一下常见安装位置
+  if (process.platform !== "win32") {
+    for (const p of ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]) {
+      if (fs.existsSync(p) && nodeVersionOk(p)) return p;
+    }
+  }
+  return null;
+}
+
+// resolveNodeForSpawn 的结果缓存：找到后不再重复探测（spawnSync 会阻塞主进程）
+let _resolvedNode;
+
+/**
+ * 解析一个可直接 spawn 的真实 Node 可执行文件：便携 Node（vendor/node）优先，
+ * 其次系统 Node；都找不到返回 null（调用方可回退到 Electron 二进制 +
+ * ELECTRON_RUN_AS_NODE=1）。
+ *
+ * 为什么不用 Electron 二进制跑 pi 子进程：即使带 ELECTRON_RUN_AS_NODE=1，
+ * macOS 上 Electron 二进制仍会作为 GUI 应用向 LaunchServices 注册，Dock 与
+ * 活动监视器会多出图标；真实 node 是纯后台进程，无此问题。
+ */
+function resolveNodeForSpawn() {
+  if (_resolvedNode) return _resolvedNode;
+  let found = null;
+  if (hasLocalNode()) found = nodeExePath();
+  else found = systemNode();
+  if (found) _resolvedNode = found; // 只缓存成功结果，便携 Node 下载完成后仍能被后续探测到
+  return found;
 }
 
 function download(url, dest) {
@@ -156,4 +198,4 @@ function npmCliPath(nodeExe) {
   return null;
 }
 
-module.exports = { ensureNode, hasLocalNode, nodeExePath, npmCliPath, ROOT };
+module.exports = { ensureNode, hasLocalNode, systemNode, resolveNodeForSpawn, nodeExePath, npmCliPath, ROOT };

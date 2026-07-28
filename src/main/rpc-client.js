@@ -37,8 +37,17 @@ class PiRpcClient extends EventEmitter {
     const env = { ...process.env };
     let executable = nodePath;
     if (!executable) {
-      executable = process.execPath;
-      env.ELECTRON_RUN_AS_NODE = "1";
+      // 优先真实 Node：Electron 二进制即使带 ELECTRON_RUN_AS_NODE=1，在 macOS
+      // 上仍会作为 GUI 应用向 LaunchServices 注册（Dock 多出“exec”图标）；
+      // 真实 node 是纯后台进程。找不到时回退 Electron-as-Node（绿色版兜底）。
+      const { resolveNodeForSpawn } = require("../../tools/node-runtime");
+      executable = resolveNodeForSpawn();
+      if (executable) {
+        delete env.ELECTRON_RUN_AS_NODE;
+      } else {
+        executable = process.execPath;
+        env.ELECTRON_RUN_AS_NODE = "1";
+      }
     }
     env.PI_SKIP_VERSION_CHECK = "1";
 

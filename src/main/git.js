@@ -1,0 +1,268 @@
+// 项目 git 仓库管理 —— 查询层（status / branches / log / diff）
+// 变更操作（commit / checkout / merge / AI 提交信息）在 git-ops.js。
+// 注意：git status --porcelain 输出的路径恒为「仓库根目录」相对路径，
+// 因此所有命令统一在 repoRoot 下执行，避免项目目录是仓库子目录时路径错乱。
+"use strict";
+
+const { spawn } = require("child_process");
+
+const GIT_TIMEOUT_MS = 30000;
+const MAX_DIFF_OUTPUT = 400 * 1024;
+const DEFAULT_LOG_LIMIT = 300;
+
+// ---------------------------------------------------------------------------
+// 进程执行
+// ---------------------------------------------------------------------------
+
+function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShell = false } = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const proc = spawn("git", args, { cwd, windowsHide: true, timeout: timeoutMs, shell: useShell });
+    let stdout = "";
+    let stderr = "";
+    let outLen = 0;
+    let truncated = false;
+    proc.stdout.on("data", (c) => {
+      outLen += c.length;
+      if (outLen <= MAX_DIFF_OUTPUT) stdout += c.toString();
+      else truncated = true;
+    });
+    proc.stderr.on("data", (c) => (stderr += c.toString()));
+    const done = (code, error) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code: code ?? -1, stdout, stderr, error, truncated });
+    };
+    proc.on("error", (err) => done(-1, err));
+    proc.on("exit", (code) => done(code));
+    if (input != null) proc.stdin.write(input);
+    proc.stdin.end();
+  });
+}
+
+/** 直接 spawn git；ENOENT（如 Windows cmd shim 环境）时回退 shell 模式 */
+async function runGit(args, cwd, opts = {}) {
+  const r = await spawnGit(args, cwd, { ...opts, useShell: false });
+  if (r.code === -1 && r.error && /ENOENT/i.test(String(r.error.message || r.error))) {
+    return spawnGit(args, cwd, { ...opts, useShell: true });
+  }
+  return r;
+}
+
+function shortErr(r) {
+  const text = (r.stderr || r.stdout || "").trim();
+  if (text) return text.split("\n").slice(-2).join("\n").slice(0, 400);
+  return r.error ? String(r.error.message || r.error) : `git 退出码 ${r.code}`;
+}
+
+// ---------------------------------------------------------------------------
+// 仓库根目录解析（带缓存；项目目录可以是仓库子目录）
+// ---------------------------------------------------------------------------
+
+const rootCache = new Map(); // cwd -> { root, at }
+const ROOT_CACHE_TTL = 60000;
+
+async function repoRoot(cwd) {
+  const hit = rootCache.get(cwd);
+  if (hit && Date.now() - hit.at < ROOT_CACHE_TTL) return hit.root;
+  const r = await runGit(["rev-parse", "--show-toplevel"], cwd);
+  if (r.code !== 0) return null;
+  const root = r.stdout.trim();
+  if (root) rootCache.set(cwd, { root, at: Date.now() });
+  return root || null;
+}
+
+/** 失效缓存（clone/ init 等结构变化后调用） */
+function invalidateRoot(cwd) {
+  rootCache.delete(cwd);
+}
+
+// ---------------------------------------------------------------------------
+// porcelain 解析
+// ---------------------------------------------------------------------------
+
+/** 解析 `git status --porcelain=v1 -z --branch` 输出 */
+function parsePorcelain(out) {
+  const fields = out.split("\0");
+  const result = { branch: "", upstream: "", ahead: 0, behind: 0, entries: [] };
+  let i = 0;
+  for (; i < fields.length; i++) {
+    const f = fields[i];
+    if (!f) continue;
+    if (f.startsWith("## ")) {
+      parseBranchHeader(f.slice(3), result);
+      continue;
+    }
+    if (f.length < 4) continue;
+    const x = f[0]; // 暂存区状态
+    const y = f[1]; // 工作区状态
+    const filePath = f.slice(3);
+    if (x === "R" || x === "C") i++; // 重命名/复制多占一个 NUL 字段（原始名），跳过
+    result.entries.push({ path: filePath, x, y });
+  }
+  return result;
+}
+
+/** 解析 `## main...origin/main [ahead 1, behind 2]` / `## No commits yet on main` */
+function parseBranchHeader(header, result) {
+  const noCommits = header.match(/^No commits yet on (.+)$/);
+  if (noCommits) {
+    result.branch = noCommits[1];
+    result.detached = false;
+    return;
+  }
+  const m = header.match(/^([^\s.]+(?:\.\.\.[^\s]+)?)(?:\s+\[(.*)\])?$/);
+  const refPart = header.split(" ")[0];
+  if (refPart.startsWith("HEAD")) {
+    result.detached = true;
+    result.branch = refPart;
+  } else {
+    const dots = refPart.indexOf("...");
+    result.branch = dots === -1 ? refPart : refPart.slice(0, dots);
+    if (dots !== -1) result.upstream = refPart.slice(dots + 3);
+  }
+  const track = m && m[2];
+  if (track) {
+    const ahead = track.match(/ahead (\d+)/);
+    const behind = track.match(/behind (\d+)/);
+    if (ahead) result.ahead = parseInt(ahead[1], 10);
+    if (behind) result.behind = parseInt(behind[1], 10);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 查询 API
+// ---------------------------------------------------------------------------
+
+/** 仓库状态总览：分支 / upstream / 领先落后 / 变更文件分组 */
+async function status(cwd) {
+  const root = await repoRoot(cwd);
+  if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  const r = await runGit(["status", "--porcelain=v1", "-z", "--branch"], root);
+  if (r.code !== 0) return { ok: false, error: shortErr(r) };
+  const p = parsePorcelain(r.stdout);
+  const staged = [];
+  const unstaged = [];
+  const untracked = [];
+  for (const e of p.entries) {
+    if (e.x === "?" && e.y === "?") {
+      untracked.push(e.path);
+      continue;
+    }
+    if (e.x !== " " && e.x !== "?") staged.push({ path: e.path, status: e.x });
+    if (e.y !== " " && e.y !== "?") unstaged.push({ path: e.path, status: e.y });
+  }
+  return {
+    ok: true,
+    root,
+    branch: p.branch,
+    upstream: p.upstream,
+    detached: !!p.detached,
+    ahead: p.ahead,
+    behind: p.behind,
+    staged,
+    unstaged,
+    untracked,
+  };
+}
+
+/** 分支列表：本地（含 upstream / ahead-behind / 最后提交）+ 远端 */
+async function branches(cwd) {
+  const root = await repoRoot(cwd);
+  if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  const fmt = "%(refname)%00%(upstream)%00%(upstream:track)%00%(objectname:short)%00%(subject)%00%(committerdate:relative)";
+  const [localRes, remoteRes] = await Promise.all([
+    runGit(["for-each-ref", `--format=${fmt}`, "refs/heads/"], root),
+    runGit(["for-each-ref", `--format=${fmt}`, "refs/remotes/"], root),
+  ]);
+  if (localRes.code !== 0) return { ok: false, error: shortErr(localRes) };
+  const parseRefLine = (line, isRemote) => {
+    const [ref, upstream, track, hash, subject, date] = line.split("\0");
+    const name = ref.replace(/^refs\/(heads|remotes)\//, "");
+    if (isRemote && name.endsWith("/HEAD")) return null; // origin/HEAD 符号引用
+    const t = (track || "").trim();
+    return {
+      name,
+      upstream: upstream ? upstream.replace(/^refs\/remotes\//, "") : "",
+      ahead: parseInt((t.match(/ahead (\d+)/) || [])[1] || "0", 10),
+      behind: parseInt((t.match(/behind (\d+)/) || [])[1] || "0", 10),
+      gone: t.includes("gone"),
+      hash: hash || "",
+      subject: subject || "",
+      date: date || "",
+    };
+  };
+  return {
+    ok: true,
+    root,
+    local: localRes.stdout.split("\n").filter(Boolean).map((l) => parseRefLine(l, false)).filter(Boolean),
+    remote: (remoteRes.code === 0 ? remoteRes.stdout : "")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => parseRefLine(l, true))
+      .filter(Boolean),
+  };
+}
+
+/** 提交历史 */
+async function log(cwd, { limit = DEFAULT_LOG_LIMIT, branch = "" } = {}) {
+  const root = await repoRoot(cwd);
+  if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  const args = [
+    "log",
+    `--max-count=${Math.min(Math.max(limit, 1), 1000)}`,
+    "--date=relative",
+    "--pretty=format:%H%x00%h%x00%an%x00%ad%x00%s%x00%D",
+  ];
+  if (branch) args.push(branch);
+  const r = await runGit(args, root);
+  if (r.code !== 0) {
+    // 空仓库（尚无提交）不视为错误
+    if (/does not have any commits|bad default revision/i.test(r.stderr)) {
+      return { ok: true, root, commits: [] };
+    }
+    return { ok: false, error: shortErr(r) };
+  }
+  const commits = r.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [hash, short, author, date, subject, refs] = line.split("\0");
+      return { hash, short, author, date, subject, refs: refs || "" };
+    });
+  return { ok: true, root, commits };
+}
+
+/** 单文件 diff；untracked 文件用 --no-index 与空设备对比 */
+async function diff(cwd, { file, staged = false, untracked = false } = {}) {
+  const root = await repoRoot(cwd);
+  if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  if (typeof file !== "string" || !file) return { ok: false, error: "无效文件路径" };
+  let args;
+  if (untracked) {
+    args = ["diff", "--no-index", "--", require("os").devNull, file];
+  } else {
+    args = staged ? ["diff", "--cached", "--", file] : ["diff", "--", file];
+  }
+  const r = await runGit(args, root);
+  // --no-index 有差异时退出码为 1，属正常
+  if (r.code !== 0 && !(untracked && r.code === 1)) {
+    return { ok: false, error: shortErr(r) };
+  }
+  return { ok: true, root, diff: r.stdout, truncated: !!r.truncated };
+}
+
+module.exports = {
+  runGit,
+  shortErr,
+  repoRoot,
+  invalidateRoot,
+  status,
+  branches,
+  log,
+  diff,
+  GIT_TIMEOUT_MS,
+  MAX_DIFF_CHARS: 16000,
+  AI_TIMEOUT_MS: 120000,
+  NETWORK_TIMEOUT_MS: 120000,
+};

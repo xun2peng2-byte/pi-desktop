@@ -1,10 +1,11 @@
 {
   "name": "pi-desktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Desktop app for the pi coding agent (Codex-desktop style), built on pi RPC mode",
   "main": "src/main/main.js",
   "scripts": {
+    "postinstall": "install-electron",
     "start": "node tools/start.js",
     "dev": "node tools/start.js --dev",
     "prepare-electron": "node tools/prepare-electron.js",
@@ -17,5 +18,6 @@
   "updateUrl": "",
   "devDependencies": {
     "electron": "43.2.0"
-  }
+  },
+  "packageManager": "pnpm@10.32.1+sha512.a706938f0e89ac1456b6563eab4edf1d1faf3368d1191fc5c59790e96dc918e4456ab2e67d613de1043d2e8c81f87303e6b40d4ffeca9df15ef1ad567348f2be"
 }
