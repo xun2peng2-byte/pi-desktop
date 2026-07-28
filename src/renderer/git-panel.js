@@ -16,7 +16,12 @@ window.GitPanel = (() => {
     loadError: null,
     branches: null,
     log: null,
-    diffTarget: null, // { file, staged, untracked }
+    histRef: "", // 历史过滤：分支 / 标签
+    histQuery: "", // 历史过滤：搜索词
+    detailHash: "",
+    detail: null,
+    detailLoading: false,
+    diffTarget: null, // { file, staged, untracked, commit, commitShort }
     diffData: null,
     diffLoading: false,
     checked: new Set(), // 勾选的提交项 key（"staged:p" / "unstaged:p" / "?? p"）
@@ -33,8 +38,22 @@ window.GitPanel = (() => {
   const REFRESH_DEBOUNCE_MS = 250;
   const AI_SAVE_DEBOUNCE_MS = 400;
   const AI_STORAGE_KEY = "piDesktop.gitAi";
+  const HIST_STORAGE_KEY = "piDesktop.gitHist";
   let refreshTimer = null;
   let aiSaveTimer = null;
+  let detailSeq = 0;
+
+  function loadHistFilters() {
+    try {
+      return JSON.parse(localStorage.getItem(HIST_STORAGE_KEY)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveHistFilters() {
+    localStorage.setItem(HIST_STORAGE_KEY, JSON.stringify({ ref: gp.histRef, q: gp.histQuery }));
+  }
 
   // ---------------------------------------------------------------------------
   // 初始化与上下文
@@ -78,6 +97,9 @@ window.GitPanel = (() => {
     gp.open = true;
     gp.checked.clear();
     gp.checkedTouched = false;
+    const f = loadHistFilters();
+    gp.histRef = f.ref || "";
+    gp.histQuery = f.q || "";
     panelEl().classList.remove("hidden");
     renderShell();
     refreshAll();
@@ -102,6 +124,9 @@ window.GitPanel = (() => {
     gp.branches = null;
     gp.diffTarget = null;
     gp.diffData = null;
+    gp.detailHash = "";
+    gp.detail = null;
+    gp.histRef = ""; // 新项目重置分支过滤（旧项目的分支可能不存在）
     scheduleRefresh();
   }
 
@@ -166,12 +191,24 @@ window.GitPanel = (() => {
   }
 
   async function loadRightPane() {
-    const [logRes, brRes] = await Promise.all([ctx.api.gitProjLog({}), ctx.api.gitProjBranches()]);
+    const [logRes, brRes] = await Promise.all([ctx.api.gitProjLog({ branch: gp.histRef }), ctx.api.gitProjBranches()]);
     if (!gp.open) return;
     gp.log = logRes && logRes.ok ? logRes.commits : [];
-    gp.branches = brRes && brRes.ok ? brRes : { local: [], remote: [] };
+    gp.branches = brRes && brRes.ok ? brRes : { local: [], remote: [], tags: [] };
     renderTabContent();
     if (gp.branchPopOpen) renderBranchPop();
+  }
+
+  /** 历史搜索：本地按 subject / hash / author 过滤 */
+  function filteredLog() {
+    const q = gp.histQuery.trim().toLowerCase();
+    if (!q || !gp.log) return gp.log || [];
+    return gp.log.filter(
+      (c) =>
+        c.subject.toLowerCase().includes(q) ||
+        c.hash.toLowerCase().startsWith(q) ||
+        c.author.toLowerCase().includes(q)
+    );
   }
 
   /** 勾选集与当前状态对齐：清掉已不存在的项；未手动改过则按默认规则勾选 */
@@ -327,8 +364,10 @@ window.GitPanel = (() => {
     document.querySelectorAll("#gp-tabs .gp-tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === gp.tab));
     const box = document.getElementById("gp-tab-content");
     if (!box) return;
+    box.classList.toggle("split", gp.tab === "history" && !!gp.detailHash);
     if (gp.tab === "history") {
-      box.innerHTML = gp.log ? GitViews.historyHtml(gp.log) : loadingHtml("正在加载提交历史…");
+      renderHistory();
+      renderDetailPane();
     } else if (gp.tab === "branches") {
       box.innerHTML = gp.branches
         ? GitViews.branchesHtml({ local: gp.branches.local, remote: gp.branches.remote, current: gp.status ? gp.status.branch : "" })
@@ -338,11 +377,83 @@ window.GitPanel = (() => {
     }
   }
 
+  function renderHistory() {
+    const box = document.getElementById("gp-tab-content");
+    if (!box) return;
+    const listHtml = gp.log
+      ? GitViews.historyHtml(filteredLog(), { selectedHash: gp.detailHash })
+      : loadingHtml("正在加载提交历史…");
+    box.innerHTML =
+      `<div class="gp-hist-list">` +
+      GitViews.historyBarHtml({ branches: gp.branches, refValue: gp.histRef, query: gp.histQuery }) +
+      `<div class="gp-hist-rows" id="gp-hist-rows">${listHtml}</div></div>` +
+      `<div class="gp-hist-detail" id="gp-hist-detail"></div>`;
+  }
+
+  function renderDetailPane() {
+    const pane = document.getElementById("gp-hist-detail");
+    if (!pane) return;
+    if (!gp.detailHash) {
+      pane.innerHTML = "";
+      return;
+    }
+    if (gp.detailLoading) {
+      pane.innerHTML = loadingHtml("正在加载提交详情…");
+      return;
+    }
+    pane.innerHTML = GitViews.commitDetailHtml(gp.detail || { error: "加载详情失败" });
+  }
+
   function diffTabHtml() {
-    if (!gp.diffTarget) return `<div class="gp-empty">在左侧「更改」列表中点击文件查看差异</div>`;
+    if (!gp.diffTarget) {
+      return `<div class="gp-empty">在左侧「更改」列表或提交详情的文件列表中点击文件查看差异</div>`;
+    }
     if (gp.diffLoading) return loadingHtml("正在加载差异…");
     if (!gp.diffData) return `<div class="gp-empty">加载差异失败</div>`;
     return GitViews.diffHtml({ ...gp.diffTarget, diff: gp.diffData.diff, truncated: gp.diffData.truncated });
+  }
+
+  /** 仅更新选中行高亮与详情面板（不重建搜索框，避免丢失输入焦点） */
+  function updateHistorySelection() {
+    document.querySelectorAll("#gp-hist-rows .gp-commit-row").forEach((r) =>
+      r.classList.toggle("sel", r.dataset.hash === gp.detailHash)
+    );
+    const box = document.getElementById("gp-tab-content");
+    if (box) box.classList.toggle("split", gp.tab === "history" && !!gp.detailHash);
+    renderDetailPane();
+  }
+
+  /** 选中提交 → 右侧详情；再次点击同一行取消选中 */
+  async function selectCommit(hash) {
+    if (gp.detailHash === hash) {
+      gp.detailHash = "";
+      gp.detail = null;
+      updateHistorySelection();
+      return;
+    }
+    gp.detailHash = hash;
+    gp.detail = null;
+    gp.detailLoading = true;
+    const seq = ++detailSeq;
+    updateHistorySelection();
+    const d = await ctx.api.gitProjCommitDetail(hash);
+    if (seq !== detailSeq) return; // 期间已切换选择
+    gp.detailLoading = false;
+    gp.detail = d && d.ok ? d : { error: (d && d.error) || "加载详情失败" };
+    renderDetailPane();
+  }
+
+  /** 详情中的文件 → 该提交对该文件的 diff */
+  async function showCommitFileDiff(file, hash, short) {
+    gp.diffTarget = { file, commit: hash, commitShort: short };
+    gp.tab = "diff";
+    gp.diffLoading = true;
+    renderTabContent();
+    const r = await ctx.api.gitProjDiff({ file, commit: hash });
+    if (!gp.diffTarget || gp.diffTarget.commit !== hash || gp.diffTarget.file !== file) return;
+    gp.diffLoading = false;
+    gp.diffData = r && r.ok ? { diff: r.diff, truncated: r.truncated } : null;
+    renderTabContent();
   }
 
   function loadingHtml(text) {
@@ -514,6 +625,19 @@ window.GitPanel = (() => {
     if (id === "gp-ai-reset") return resetAiPrompt();
     if (id === "gp-commit") return GitPanelOps.doCommit(ctx, gp, afterOp, { push: false });
     if (id === "gp-commit-push") return GitPanelOps.doCommit(ctx, gp, afterOp, { push: true });
+    if (id === "gp-cd-close") {
+      gp.detailHash = "";
+      gp.detail = null;
+      updateHistorySelection();
+      return;
+    }
+    if (id === "gp-cd-copy") {
+      if (gp.detail) {
+        navigator.clipboard.writeText(gp.detail.full);
+        ctx.toast(`已复制 ${gp.detail.short}`, "info", 1500);
+      }
+      return;
+    }
 
     const popRow = t.closest(".gp-pop-row");
     if (popRow) {
@@ -535,10 +659,15 @@ window.GitPanel = (() => {
     const gact = t.closest("[data-act]");
     if (gact) return dispatchGroupAction(gact.dataset.act, gact.closest(".gp-group-head").dataset.group);
 
+    const cdFile = t.closest(".gp-cd-file");
+    if (cdFile && gp.detail) {
+      showCommitFileDiff(cdFile.dataset.file, gp.detail.full, gp.detail.short);
+      return;
+    }
+
     const commitRow = t.closest(".gp-commit-row");
     if (commitRow) {
-      navigator.clipboard.writeText(commitRow.dataset.hash);
-      ctx.toast(`已复制 ${commitRow.dataset.hash.slice(0, 7)}`, "info", 1500);
+      selectCommit(commitRow.dataset.hash);
       return;
     }
 
@@ -556,6 +685,14 @@ window.GitPanel = (() => {
     }
     if (t.id === "gp-ai-model") {
       saveAiSettings({ model: t.value });
+      return;
+    }
+    if (t.id === "gp-hist-ref") {
+      gp.histRef = t.value;
+      gp.detailHash = "";
+      gp.detail = null;
+      saveHistFilters();
+      reloadLog();
       return;
     }
     if (t.classList.contains("gp-file-check")) {
@@ -579,7 +716,23 @@ window.GitPanel = (() => {
 
   function onPanelInput(e) {
     if (e.target.id === "gp-msg") return autoGrowMsg(e.target);
-    if (e.target.id === "gp-ai-prompt") scheduleAiPromptSave(e.target.value);
+    if (e.target.id === "gp-ai-prompt") return scheduleAiPromptSave(e.target.value);
+    if (e.target.id === "gp-hist-q") {
+      gp.histQuery = e.target.value;
+      saveHistFilters();
+      const rows = document.getElementById("gp-hist-rows");
+      if (rows && gp.log) rows.innerHTML = GitViews.historyHtml(filteredLog(), { selectedHash: gp.detailHash });
+    }
+  }
+
+  /** 按当前过滤条件重载历史（切换分支 / 标签时） */
+  async function reloadLog() {
+    gp.log = null;
+    renderTabContent();
+    const r = await ctx.api.gitProjLog({ branch: gp.histRef });
+    if (!gp.open) return;
+    gp.log = r && r.ok ? r.commits : [];
+    renderTabContent();
   }
 
   function onPanelKeydown(e) {

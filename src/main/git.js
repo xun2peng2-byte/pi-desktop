@@ -192,6 +192,7 @@ async function branches(cwd) {
       date: date || "",
     };
   };
+  const tagRes = await runGit(["for-each-ref", "--format=%(refname:short)", "refs/tags/"], root);
   return {
     ok: true,
     root,
@@ -201,6 +202,48 @@ async function branches(cwd) {
       .filter(Boolean)
       .map((l) => parseRefLine(l, true))
       .filter(Boolean),
+    tags: tagRes.code === 0 ? tagRes.stdout.split("\n").filter(Boolean) : [],
+  };
+}
+
+/** 单个提交详情：元信息 + 更改的文件列表（--first-parent 让合并提交也有文件清单） */
+async function commitDetail(cwd, hash) {
+  const root = await repoRoot(cwd);
+  if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  if (typeof hash !== "string" || !/^[0-9a-f]{4,40}$/i.test(hash)) return { ok: false, error: "无效提交 hash" };
+  const fmt = "%H%x00%h%x00%an%x00%ae%x00%ad%x00%ar%x00%s%x00%b%x00%D%x00%P";
+  const [metaRes, filesRes] = await Promise.all([
+    runGit(["show", "-s", `--format=${fmt}`, "--date=format-local:%Y-%m-%d %H:%M", hash], root),
+    runGit(["show", "--first-parent", "--name-status", "--format=", hash], root),
+  ]);
+  if (metaRes.code !== 0) return { ok: false, error: shortErr(metaRes) };
+  const f = metaRes.stdout.replace(/\n$/, "").split("\x00");
+  const files = (filesRes.stdout || "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split("\t");
+      const status = parts[0];
+      if (status.startsWith("R") || status.startsWith("C")) {
+        return { status: status[0], path: parts[2], oldPath: parts[1] };
+      }
+      return { status: status[0], path: parts[1] };
+    })
+    .filter((x) => x.path);
+  return {
+    ok: true,
+    root,
+    full: f[0] || "",
+    short: f[1] || "",
+    author: f[2] || "",
+    email: f[3] || "",
+    date: f[4] || "",
+    rel: f[5] || "",
+    subject: f[6] || "",
+    body: (f[7] || "").trim(),
+    refs: f[8] || "",
+    merge: (f[9] || "").trim().split(" ").filter(Boolean).length > 1,
+    files,
   };
 }
 
@@ -233,13 +276,16 @@ async function log(cwd, { limit = DEFAULT_LOG_LIMIT, branch = "" } = {}) {
   return { ok: true, root, commits };
 }
 
-/** 单文件 diff；untracked 文件用 --no-index 与空设备对比 */
-async function diff(cwd, { file, staged = false, untracked = false } = {}) {
+/** 单文件 diff；untracked 文件用 --no-index 与空设备对比；commit 模式看该提交对该文件的改动 */
+async function diff(cwd, { file, staged = false, untracked = false, commit = "" } = {}) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
   if (typeof file !== "string" || !file) return { ok: false, error: "无效文件路径" };
   let args;
-  if (untracked) {
+  if (commit) {
+    if (!/^[0-9a-f]{4,40}$/i.test(commit)) return { ok: false, error: "无效提交 hash" };
+    args = ["show", "--first-parent", "--format=", commit, "--", file];
+  } else if (untracked) {
     args = ["diff", "--no-index", "--", require("os").devNull, file];
   } else {
     args = staged ? ["diff", "--cached", "--", file] : ["diff", "--", file];
@@ -260,6 +306,7 @@ module.exports = {
   status,
   branches,
   log,
+  commitDetail,
   diff,
   GIT_TIMEOUT_MS,
   MAX_DIFF_CHARS: 16000,

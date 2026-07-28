@@ -195,6 +195,23 @@ function npmCliPath(nodeExe) {
   for (const cli of candidates) {
     if (fs.existsSync(cli)) return cli;
   }
+  // Homebrew 等布局：bin/node 是符号链接，npm 装在独立前缀（如 /opt/homebrew/lib/node_modules/npm）。
+  // 最可靠的定位方式是 realpath PATH 上的 npm shim——它本身就是指向 npm-cli.js 的符号链接。
+  const npmShim = npmShimOnPath();
+  if (npmShim) return npmShim;
+  return null;
+}
+
+function npmShimOnPath() {
+  const where = spawnSync(process.platform === "win32" ? "where" : "which", ["npm"], { encoding: "utf8" });
+  const first = (where.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+  if (!first) return null;
+  try {
+    const real = fs.realpathSync(first);
+    if (/npm-cli\.js$/i.test(real) && fs.existsSync(real)) return real;
+  } catch {
+    // shim 解析失败按未找到处理
+  }
   return null;
 }
 

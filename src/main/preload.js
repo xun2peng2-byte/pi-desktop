@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjStatus: () => ipcRenderer.invoke("gitproj:status"),
   gitProjBranches: () => ipcRenderer.invoke("gitproj:branches"),
   gitProjLog: (opts) => ipcRenderer.invoke("gitproj:log", opts),
+  gitProjCommitDetail: (hash) => ipcRenderer.invoke("gitproj:commitDetail", hash),
   gitProjDiff: (opts) => ipcRenderer.invoke("gitproj:diff", opts),
   gitProjStage: (files) => ipcRenderer.invoke("gitproj:stage", files),
   gitProjUnstage: (files) => ipcRenderer.invoke("gitproj:unstage", files),

@@ -93,11 +93,18 @@ function resolveElectron() {
 
 async function ensurePi() {
   const piRuntime = require("./pi-runtime");
-  const vendored = piRuntime.resolvePiCli({ preferVendored: true });
-  if (vendored) return vendored;
-
-  log("未检测到 pi CLI，正在自动安装（首次约 30 秒）…");
-  await piRuntime.installOrUpdatePi();
+  const resolved = piRuntime.resolvePiCli({ preferVendored: true });
+  // 内置副本要做冒烟校验：更新中断/并发会让 vendor/pi 变成新旧混杂，一启动就崩
+  if (resolved && resolved.source === "vendored") {
+    if (piRuntime.smokeCheckVendored()) return resolved;
+    log("内置 pi 已损坏（冒烟启动失败），正在强制重装…");
+    await piRuntime.installOrUpdatePi({ force: true });
+  } else if (resolved) {
+    return resolved; // 全局/env 的 pi 可用时不动 vendor（维持既有行为）
+  } else {
+    log("未检测到 pi CLI，正在自动安装（首次约 30 秒）…");
+    await piRuntime.installOrUpdatePi();
+  }
   const again = piRuntime.resolvePiCli({ preferVendored: true });
   if (!again) throw new Error("pi CLI 安装后仍不可用");
   return again;

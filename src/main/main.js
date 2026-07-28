@@ -726,6 +726,7 @@ async function gitQuery(fn, args = []) {
 ipcMain.handle("gitproj:status", () => gitQuery(git.status));
 ipcMain.handle("gitproj:branches", () => gitQuery(git.branches));
 ipcMain.handle("gitproj:log", (_e, opts) => gitQuery(git.log, [opts || {}]));
+ipcMain.handle("gitproj:commitDetail", (_e, hash) => gitQuery(git.commitDetail, [hash]));
 ipcMain.handle("gitproj:diff", (_e, opts) => gitQuery(git.diff, [opts || {}]));
 ipcMain.handle("gitproj:stage", (_e, files) => gitQuery(gitOps.stage, [files]));
 ipcMain.handle("gitproj:unstage", (_e, files) => gitQuery(gitOps.unstage, [files]));
@@ -1151,10 +1152,9 @@ app.whenReady().then(() => {
   setTimeout(async () => {
     try {
       const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
-      if (!pr.resolvePiCli({ preferVendored: true })) {
-        smokeLog("vendored pi missing, installing…");
-        await pr.installOrUpdatePi();
-      }
+      // 自愈：vendor/pi 缺失或冒烟失败（更新中断/并发导致的新旧混杂）→ 强制重装
+      const h = await pr.ensureHealthyVendored();
+      if (h.action && h.action !== "none") smokeLog(`vendored pi ${h.action}: v${h.version || "?"}`);
       const r = await pr.backgroundUpdate();
       if (r && r.updated) smokeLog(`pi background-updated to v${r.version}`);
     } catch (err) {
