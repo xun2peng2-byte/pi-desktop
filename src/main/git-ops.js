@@ -4,6 +4,8 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const fsp = require("fs/promises");
+const path = require("path");
 const git = require("./git");
 const { resolvePiCli } = require("./pi-path");
 
@@ -254,22 +256,46 @@ async function push(cwd) {
 // （一次性问答，不写会话文件、不占用工具，不污染当前聊天会话）
 // ---------------------------------------------------------------------------
 
-const COMMIT_MSG_PROMPT = `你是 git 提交信息生成器。根据下面的变更 diff 生成一条规范的提交信息。
+const COMMIT_MSG_PROMPT = `你是 git 提交信息生成器，运行在非交互环境：没有工具可用，无法提问，你的输出会被直接用作提交信息。
+根据下面的上下文与变更 diff 生成一条规范的提交信息。
 要求：
 - 第一行是简洁的标题（中文，不超过 72 个字符，祈使句，说明"做了什么"而非"怎么做"）
 - 改动较多时，空一行后用 "- " 列出 2-5 个要点
-- 只输出提交信息本身：不要解释、不要引号、不要代码块标记、不要 "commit message:" 之类的前缀
-
-变更 diff：
+- 只输出提交信息本身：不要解释、不要提问、不要引号、不要代码块标记、不要 "commit message:" 之类的前缀
+- diff 可能不完整：也必须基于现有内容直接给出最佳提交信息，不要说明局限或要求补充内容
 `;
 
 const MAX_PROMPT_CHARS = 8000;
 const MAX_MODEL_CHARS = 200;
 
+/** 生成上下文：最近提交标题（对齐风格）与当前版本（如需版本号前缀可推断），取不到则留空。 */
+async function collectContextForMessage(root) {
+  const parts = [];
+  const r = await git.runGit(["log", "-8", "--format=%s"], root);
+  const subjects = (r.stdout || "").trim();
+  if (r.code === 0 && subjects) {
+    parts.push(`最近提交（用于对齐风格，不要照抄）：\n${subjects}`);
+  }
+  try {
+    const pkg = JSON.parse(await fsp.readFile(path.join(root, "package.json"), "utf8"));
+    if (pkg && typeof pkg.version === "string" && pkg.version) {
+      parts.push(`当前版本：${pkg.version}（如需版本号前缀，在此基础上合理推断，不要编造大版本）`);
+    }
+  } catch {
+    // 非 Node 项目没有 package.json：跳过版本上下文
+  }
+  return parts.join("\n\n");
+}
+
 /** 组装最终提示词：自定义模板含 {{diff}} 则原位替换，否则将 diff 追加在末尾 */
-function buildPrompt(customPrompt, diffBody) {
+function buildPrompt(customPrompt, contextBlock, diffBody) {
   const custom = typeof customPrompt === "string" ? customPrompt.trim() : "";
-  if (!custom) return COMMIT_MSG_PROMPT + diffBody;
+  if (!custom) {
+    const parts = [COMMIT_MSG_PROMPT];
+    if (contextBlock) parts.push(contextBlock);
+    parts.push(`变更 diff：\n${diffBody}`);
+    return parts.join("\n\n");
+  }
   const capped = custom.slice(0, MAX_PROMPT_CHARS);
   if (capped.includes("{{diff}}")) return capped.replaceAll("{{diff}}", diffBody);
   return `${capped}\n\n变更 diff：\n${diffBody}`;
@@ -311,7 +337,9 @@ async function generateCommitMessage(cwd, { model = "", prompt = "" } = {}) {
   const { diff, hint } = await collectDiffForMessage(root);
   if (!diff.trim()) return { ok: false, error: "没有可用于生成提交信息的改动" };
   const truncated = diff.length > git.MAX_DIFF_CHARS;
-  const body = truncated ? diff.slice(0, git.MAX_DIFF_CHARS) + "\n\n（diff 过长，已截断）" : diff;
+  // 截断说明保持中性：「已截断」曾诱导模型拒绝生成并反问完整 diff
+  const body = truncated ? diff.slice(0, git.MAX_DIFF_CHARS) + "\n\n（注：diff 过长，此处为截断后的部分内容）" : diff;
+  const contextBlock = await collectContextForMessage(root);
   const modelArg = typeof model === "string" ? model.trim().slice(0, MAX_MODEL_CHARS) : "";
 
   const env = { ...process.env, PI_SKIP_VERSION_CHECK: "1" };
@@ -326,9 +354,12 @@ async function generateCommitMessage(cwd, { model = "", prompt = "" } = {}) {
   return new Promise((resolve) => {
     // stdio: stdin 必须 ignore —— pi 检测到非 TTY stdin 会等待读取管道输入直到 EOF，
     // 默认 pipe 永不关闭会让进程一直挂起（已实测复现）
-    const args = [cliPath, "-p", "--no-session", "--no-tools"];
+    // 提速：关思考（否则会继承 settings.json 的 defaultThinkingLevel，如 max）
+    // + 跳过扩展/上下文/技能/主题加载（写提交信息不需要，且避免扩展拖慢或报错）
+    // 实测同一 diff：13.4s → 6.4s
+    const args = [cliPath, "-p", "--no-session", "--no-tools", "--thinking", "off", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"];
     if (modelArg) args.push("--model", modelArg);
-    args.push(buildPrompt(prompt, body));
+    args.push(buildPrompt(prompt, contextBlock, body));
     const proc = spawn(executable, args, {
       cwd: root,
       env,

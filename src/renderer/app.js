@@ -56,6 +56,7 @@ const els = {
   sidebarFooter: $("sidebar-footer"),
   queueChips: $("queue-chips"),
   widgetArea: $("widget-area"),
+  todoPanel: $("todo-panel"),
   modalOverlay: $("modal-overlay"),
   modal: $("modal"),
   appModalOverlay: $("app-modal-overlay"),
@@ -111,6 +112,7 @@ const state = {
   sendQueues: new Map(), // sessionFile -> { items: [], paused }（本地发送队列，运行中发送的消息默认排队）
   statusEntries: new Map(),
   widgets: new Map(),
+  todo: null, // todo 扩展最新任务快照 { tasks: [...], nextId }（rpiv-todo details 格式）
   stats: null,
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
 };
@@ -362,6 +364,7 @@ const TOOL_LABELS = {
   grep: "搜索",
   find: "查找",
   ls: "列表",
+  todo: "任务",
 };
 
 // 从 unified diff 统计增删行数
@@ -397,6 +400,125 @@ function resultText(result) {
       .join("\n");
   }
   return "";
+}
+
+// --- todo 面板（rpiv-todo 扩展支持） --------------------------------------------
+//
+// rpiv-todo 的 TUI 面板用组件工厂注册 setWidget，RPC 模式会丢弃工厂（仅支持字符串
+// 数组），因此桌面端收不到任何面板数据。但每次 todo 工具调用的 result.details 都带
+// 完整任务快照 { tasks, nextId }，历史消息中也持久化了 details —— 这里直接解析快照，
+// 自己渲染面板。与扩展本体一致的规则：
+//   - 错误结果（details.error / isError）不改状态；
+//   - 重放 = 取最后一条合法快照（last-write-wins）；
+//   - status === "deleted" 不显示；clear 后快照为空 → 面板隐藏。
+
+const TODO_TOOL_NAME = "todo";
+const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]);
+const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空" };
+
+/** 归一化单条任务（rpiv-todo v2 格式）；非法条目返回 null。 */
+function normalizeTodoTask(t) {
+  if (!t || typeof t.id !== "number") return null;
+  return {
+    id: t.id,
+    subject: typeof t.subject === "string" ? t.subject : "",
+    status: TODO_STATUSES.has(t.status) ? t.status : "pending",
+    activeForm: typeof t.activeForm === "string" ? t.activeForm : "",
+    blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.filter((n) => typeof n === "number") : [],
+  };
+}
+
+/** 归一化 todo 工具 details 为面板快照；不是合法快照时返回 null。 */
+function normalizeTodoDetails(details) {
+  if (!details || typeof details !== "object" || typeof details.nextId !== "number") return null;
+  if (Array.isArray(details.tasks)) {
+    return { tasks: details.tasks.map(normalizeTodoTask).filter(Boolean), nextId: details.nextId };
+  }
+  // 兼容 pi 官方示例扩展 todo.ts 的旧快照格式（details.todos + done 布尔）
+  if (Array.isArray(details.todos)) {
+    const tasks = details.todos
+      .map((t) => (t && typeof t.id === "number"
+        ? { id: t.id, subject: typeof t.text === "string" ? t.text : "", status: t.done ? "completed" : "pending", activeForm: "", blockedBy: [] }
+        : null))
+      .filter(Boolean);
+    return { tasks, nextId: details.nextId };
+  }
+  return null;
+}
+
+/** 实时通道：todo 工具成功执行后用其 details 快照刷新面板。 */
+function applyTodoDetails(details) {
+  const snapshot = normalizeTodoDetails(details);
+  if (!snapshot) return;
+  state.todo = snapshot;
+  renderTodoPanel();
+}
+
+/**
+ * 重放通道：从一页历史消息中按顺序应用 todo 快照。
+ * reset 用于会话整体加载（先清空再重放）；翻前页（更早的消息）时 state.todo 为 null
+ * 说明首屏页没有任何快照，用更早页的最后一条做种子，否则不动（更早的快照必然更旧）。
+ */
+function replayTodoFromMessages(messages, { reset = false } = {}) {
+  if (reset) state.todo = null;
+  for (const message of messages || []) {
+    if (!message || message.role !== "toolResult" || message.toolName !== TODO_TOOL_NAME) continue;
+    const snapshot = normalizeTodoDetails(message.details);
+    if (snapshot) state.todo = snapshot;
+  }
+  renderTodoPanel();
+}
+
+function todoCollapsed() {
+  return localStorage.getItem("piDesktop.todoCollapsed") === "1";
+}
+
+function setTodoCollapsed(collapsed) {
+  try { localStorage.setItem("piDesktop.todoCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
+}
+
+/** 单条任务行 HTML（面板与 todo 工具卡正文共用）。 */
+function todoRowHtml(task) {
+  const terminal = task.status === "completed" || task.status === "deleted";
+  const glyph = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : "○";
+  const cls = task.status === "completed" ? "done" : task.status === "in_progress" ? "active" : "pending";
+  let subject = escapeHtml(task.subject);
+  if (task.status === "in_progress" && task.activeForm) {
+    subject += ` <span class="todo-af">${escapeHtml(task.activeForm)}</span>`;
+  }
+  const blocked = !terminal && task.blockedBy.length > 0;
+  const blockedHtml = blocked
+    ? `<span class="todo-blocked" title="被这些任务阻塞">⛔ ${task.blockedBy.map((id) => "#" + id).join(" ")}</span>`
+    : "";
+  return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span><span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
+}
+
+function renderTodoPanel() {
+  const root = els.todoPanel;
+  if (!root) return;
+  const tasks = state.todo ? state.todo.tasks.filter((t) => t.status !== "deleted") : [];
+  if (!tasks.length) {
+    root.classList.add("hidden");
+    root.replaceChildren();
+    return;
+  }
+  const done = tasks.filter((t) => t.status === "completed").length;
+  const collapsed = todoCollapsed();
+  root.classList.remove("hidden");
+  root.classList.toggle("collapsed", collapsed);
+  root.innerHTML =
+    `<div class="todo-header"><span class="todo-chevron">▶</span>` +
+    `<span class="todo-title">任务 (${done}/${tasks.length})</span></div>` +
+    (collapsed ? "" : `<div class="todo-rows">${tasks.map(todoRowHtml).join("")}</div>`);
+}
+
+/** todo 工具卡的标题关键参数：动作 · 主题/#id。 */
+function todoKeyArg(args) {
+  if (!args || typeof args.action !== "string") return "";
+  const parts = [TODO_ACTION_LABELS[args.action] || args.action];
+  if (typeof args.subject === "string" && args.subject) parts.push(args.subject);
+  else if (typeof args.id === "number") parts.push(`#${args.id}`);
+  return parts.join(" · ");
 }
 
 function renderDiff(patch) {
@@ -610,7 +732,7 @@ function appendTurnSummary(lastBlock, aborted) {
 
 function renderToolCard(el, block, expanded) {
   el.className = `tool-card st-${block.status || "waiting"}`;
-  const keyArg = toolKeyArg(block.args);
+  const keyArg = block.name === TODO_TOOL_NAME ? todoKeyArg(block.args) : toolKeyArg(block.args);
 
   const details = block.details || {};
   const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
@@ -687,6 +809,20 @@ function renderToolBody(body, block) {
     outputHtml = `<div class="diff">${renderDiff(patch)}</div>`;
   } else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
     outputHtml = `<div class="tool-output">${escapeHtml(block.args.content)}</div>`;
+  } else if (block.name === TODO_TOOL_NAME) {
+    // todo：正文直接渲染该次调用后的任务列表快照，不给原始 JSON
+    const snapshot = normalizeTodoDetails(block.details);
+    const errorText = block.details && typeof block.details.error === "string" ? block.details.error : null;
+    if (errorText) {
+      outputHtml = `<div class="tool-output error">${escapeHtml(errorText)}</div>`;
+    } else if (snapshot) {
+      const visible = snapshot.tasks.filter((t) => t.status !== "deleted");
+      outputHtml = visible.length
+        ? `<div class="tool-todo">${visible.map(todoRowHtml).join("")}</div>`
+        : '<div class="tool-output">（列表已清空）</div>';
+    } else if (block.output) {
+      outputHtml = `<div class="tool-output ${block.status === "error" ? "error" : ""}">${escapeHtml(block.output)}</div>`;
+    }
   } else {
     if (block.name !== "bash" && block.args && Object.keys(block.args).length) {
       argsHtml = escapeHtml(JSON.stringify(block.args, null, 2));
@@ -716,6 +852,12 @@ async function toggleToolBlock(el, block) {
     return;
   }
   if (!block.lazyEntryId || block.lazyLoading) {
+    renderToolBody(body, block);
+    return;
+  }
+  // todo 的历史卡正文不读取工具输出全文：details 快照已在懒加载消息里保留
+  if (block.name === TODO_TOOL_NAME && normalizeTodoDetails(block.details)) {
+    block.lazyEntryId = null;
     renderToolBody(body, block);
     return;
   }
@@ -859,6 +1001,8 @@ function prependHistoryMessages(messages, page) {
   state.blocks.unshift(...built.blocks);
   for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
   inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
+  // 首屏页没有 todo 快照时，用更早页的快照做种子（更早页的快照不会更新）
+  if (!state.todo) replayTodoFromMessages(messages);
 }
 
 /** @param {{blocks: object[], toolBlocks: Map<string, object>}} built 新页块集合。 */
@@ -1069,6 +1213,7 @@ function buildBlocksFromMessages(messages, options) {
   const built = createBlocksFromMessages(messages, options);
   state.blocks = built.blocks;
   state.toolBlocks = built.toolBlocks;
+  replayTodoFromMessages(messages, { reset: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1274,6 +1419,9 @@ function handleEvent(raw) {
     }
 
     case "tool_execution_end": {
+      if (event.toolName === TODO_TOOL_NAME && !event.isError) {
+        applyTodoDetails(event.result && event.result.details);
+      }
       const block = state.toolBlocks.get(event.toolCallId);
       if (!block) return;
       block.status = event.isError ? "error" : "done";
@@ -1638,6 +1786,13 @@ els.queueChips.addEventListener("click", (e) => {
   const qid = Number(chip.dataset.qid);
   if (btn.dataset.act === "jump") jumpQueuedItem(qid);
   else if (btn.dataset.act === "recall") recallQueuedItem(qid);
+});
+
+// todo 面板：点标题折叠/展开（状态持久化）
+els.todoPanel.addEventListener("click", (e) => {
+  if (!e.target.closest(".todo-header")) return;
+  setTodoCollapsed(!todoCollapsed());
+  renderTodoPanel();
 });
 
 // ---------------------------------------------------------------------------

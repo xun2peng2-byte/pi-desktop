@@ -272,12 +272,14 @@ window.GitPanelOps = (() => {
     }
     gp.committing = true;
     GitPanel._ui.updateCommitControls();
-    const r = await ctx.api.gitProjCommit({ message, files, amend: gp.amend });
-    gp.committing = false;
-    if (!r || !r.ok) {
+    let r;
+    try {
+      r = await ctx.api.gitProjCommit({ message, files, amend: gp.amend });
+    } finally {
+      gp.committing = false;
       GitPanel._ui.updateCommitControls();
-      return fail(ctx, "提交失败", r);
     }
+    if (!r || !r.ok) return fail(ctx, "提交失败", r);
     if (ta) ta.value = "";
     gp.commitMsg = "";
     gp.amend = false;
@@ -296,21 +298,25 @@ window.GitPanelOps = (() => {
     if (gp.generating || gp.committing) return;
     gp.generating = true;
     GitPanel._ui.updateCommitControls();
-    // 未指定模型时跟随当前聊天会话的模型；提示词为空走后端默认模板
-    const settings = GitPanel._ui.aiSettings();
-    const model = settings.model || GitPanel._ui.sessionModelKey();
-    const r = await ctx.api.gitProjGenCommitMsg({ model, prompt: settings.prompt || "" });
-    gp.generating = false;
-    GitPanel._ui.updateCommitControls();
-    if (!r || !r.ok) return fail(ctx, "AI 生成提交信息失败", r);
-    const ta = GitPanel._ui.msgEl();
-    if (ta) {
-      ta.value = r.message;
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-      ta.focus();
+    // finally 保证忙碌标记必复位：任何环节抛错都不会把按钮永久卡在「生成中…」
+    try {
+      // 未指定模型时跟随当前聊天会话的模型；提示词为空走后端默认模板
+      const settings = GitPanel._ui.aiSettings();
+      const model = settings.model || GitPanel._ui.sessionModelKey();
+      const r = await ctx.api.gitProjGenCommitMsg({ model, prompt: settings.prompt || "" });
+      if (!r || !r.ok) return fail(ctx, "AI 生成提交信息失败", r);
+      const ta = GitPanel._ui.msgEl();
+      if (ta) {
+        ta.value = r.message;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.focus();
+      }
+      if (r.hint) ctx.toast(r.hint, "info", 5000);
+      if (r.truncated) ctx.toast("改动内容较大，AI 仅基于部分 diff 生成", "info", 5000);
+    } finally {
+      gp.generating = false;
+      GitPanel._ui.updateCommitControls();
     }
-    if (r.hint) ctx.toast(r.hint, "info", 5000);
-    if (r.truncated) ctx.toast("改动内容较大，AI 仅基于部分 diff 生成", "info", 5000);
   }
 
   return {

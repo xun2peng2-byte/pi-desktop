@@ -683,7 +683,10 @@ window.GitPanel = (() => {
 
   function onPanelClick(e) {
     const t = e.target;
-    const id = t.closest("[id]") ? t.closest("[id]").id : "";
+    // 只派发到按钮自身：closest("[id]") 会先命中按钮内部带 id 的子元素
+    //（如 gp-ai-gen 里的 span#gp-ai-label），导致点击文字区域静默失效
+    const btn = t.closest("button[id]");
+    const id = btn ? btn.id : "";
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-refresh") return refreshAll();
     if (id === "gp-fetch") return GitPanelOps.doFetch(ctx, gp, afterOp);
