@@ -122,6 +122,22 @@ async function applyUpdate(appPath, status, opts = {}) {
   return pullAndUpdate(appPath);
 }
 
+/** 解析当前分支的 pull 目标（remote 名 + 分支名）。
+ *  pull 必须显式携带这两个参数：裸 git pull 由 branch.<name>.merge 配置挑选合并候选，
+ *  该配置异常出现多个值时 FETCH_HEAD 会有多个候选，ff 报
+ *  "Cannot fast-forward to multiple branches"；显式单分支则只有一个候选。 */
+async function resolvePullTarget(appPath, branch) {
+  const remote = (await runGit(["config", `branch.${branch}.remote`], appPath)).stdout.trim() || "origin";
+  const mergeRefs = (await runGit(["config", "--get-all", `branch.${branch}.merge`], appPath)).stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((s) => s.startsWith("refs/heads/"))
+    .map((s) => s.slice("refs/heads/".length));
+  // 多值配置（异常）时优先与当前分支同名的 ref，其次第一个，最后回退当前分支名
+  const targetBranch = mergeRefs.find((b) => b === branch) || mergeRefs[0] || branch;
+  return { remote, branch: targetBranch };
+}
+
 /**
  * git 模式更新：工作区脏 → stash → checkout main（若不在 main）→ pull --ff-only → stash pop。
  * @returns {Promise<{ok: boolean, error?: string, detail?: string|null, steps: string[], stashed: boolean, stashRestored?: boolean}>}
@@ -166,7 +182,9 @@ async function pullAndUpdate(appPath) {
     steps.push("已切换到 main 分支");
   }
 
-  const pull = await runGit(["pull", "--ff-only"], appPath, PULL_TIMEOUT_MS);
+  const curBranch = (await runGit(["branch", "--show-current"], appPath)).stdout.trim() || "main";
+  const target = await resolvePullTarget(appPath, curBranch);
+  const pull = await runGit(["pull", "--ff-only", target.remote, target.branch], appPath, PULL_TIMEOUT_MS);
   if (pull.code !== 0) {
     steps.push(`更新失败：${shortErr(pull)}`);
     await restore();
