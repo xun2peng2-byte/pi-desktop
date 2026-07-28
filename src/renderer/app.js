@@ -93,6 +93,7 @@ const state = {
   activeFile: null, // 当前展示的会话文件（事件按此区分前台/后台）
   activeMsgCount: 0, // 当前会话消息数（0 = 空会话，离开时自动清理）
   renderStart: 0, // 懒加载：DOM 中已渲染的起始块下标
+  history: { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false },
   models: [],
   thinkingLevels: ["off"],
   commands: [],
@@ -439,12 +440,11 @@ function buildBlockEl(block) {
 
     case "tool": {
       const el = document.createElement("div");
-      renderToolCard(el, block);
+      renderToolCard(el, block, false);
       // 事件委托到卡片本身：renderToolCard 重建 innerHTML 后监听依然有效
       el.addEventListener("click", (e) => {
         if (e.target.closest(".tool-header")) {
-          block.userToggled = true;
-          el.classList.toggle("expanded");
+          toggleToolBlock(el, block);
         }
       });
       return el;
@@ -608,7 +608,7 @@ function appendTurnSummary(lastBlock, aborted) {
   appendBlock(block);
 }
 
-function renderToolCard(el, block) {
+function renderToolCard(el, block, expanded) {
   el.className = `tool-card st-${block.status || "waiting"}`;
   const keyArg = toolKeyArg(block.args);
 
@@ -648,7 +648,8 @@ function renderToolCard(el, block) {
   let metaHtml = "";
   if (block.status === "done" || block.status === "error") {
     const parts = [];
-    if (block.output) parts.push(`${block.output.split("\n").length} 行`);
+    const lineCount = block.outputLineCount || (block.output ? block.output.split("\n").length : 0);
+    if (lineCount) parts.push(`${lineCount} 行`);
     if (block.duration != null) parts.push(fmtDuration(block.duration));
     if (parts.length) metaHtml = `<span class="tool-meta">· ${parts.join(" · ")}</span>`;
   }
@@ -663,8 +664,21 @@ function renderToolCard(el, block) {
     `<span class="tool-chevron">▶</span>` +
     `</div><div class="tool-body"></div>`;
 
-  const body = el.querySelector(".tool-body");
+  if (expanded) renderToolBody(el.querySelector(".tool-body"), block);
+}
 
+/**
+ * 按需构建工具正文；折叠历史卡片不持有大段输出 DOM。
+ * @param {HTMLElement} body 工具正文容器。
+ * @param {object} block 工具块数据。
+ */
+function renderToolBody(body, block) {
+  if (block.lazyEntryId) {
+    body.innerHTML = `<div class="tool-output">${block.lazyLoading ? "正在读取工具输出…" : "展开后读取工具输出"}</div>`;
+    return;
+  }
+  const details = block.details || {};
+  const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
   // 正文规则：命令只留输出；编辑/新文件显示 diff（增绿删红）；
   // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
   let argsHtml = "";
@@ -685,6 +699,41 @@ function renderToolCard(el, block) {
   body.innerHTML =
     (argsHtml ? `<div class="tool-args">${argsHtml}</div>` : "") +
     (outputHtml || (block.status === "running" ? '<div class="tool-output">执行中…</div>' : ""));
+}
+
+/**
+ * 展开或收起工具卡；历史工具正文仅在首次展开时经 IPC 单条读取。
+ * @param {HTMLElement} el 工具卡元素。
+ * @param {object} block 工具块状态。
+ */
+async function toggleToolBlock(el, block) {
+  block.userToggled = true;
+  const expanding = !el.classList.contains("expanded");
+  el.classList.toggle("expanded", expanding);
+  const body = el.querySelector(".tool-body");
+  if (!expanding) {
+    body.replaceChildren();
+    return;
+  }
+  if (!block.lazyEntryId || block.lazyLoading) {
+    renderToolBody(body, block);
+    return;
+  }
+  const file = state.activeFile;
+  const entryId = block.lazyEntryId;
+  block.lazyLoading = true;
+  renderToolBody(body, block);
+  const response = await api.loadHistoryMessage(file, entryId);
+  block.lazyLoading = false;
+  if (file !== state.activeFile) return;
+  if (!response || !response.ok) {
+    body.innerHTML = `<div class="tool-output error">${escapeHtml((response && response.error) || "工具输出读取失败")}</div>`;
+    return;
+  }
+  block.output = resultText(response.message);
+  block.details = response.message.details || null;
+  block.lazyEntryId = null;
+  if (el.classList.contains("expanded")) renderToolBody(body, block);
 }
 
 // --- 块列表操作 -------------------------------------------------------------
@@ -708,7 +757,7 @@ let sentinelEl = null;
 const sentinelObserver = new IntersectionObserver(
   (entries) => {
     for (const en of entries) {
-      if (en.isIntersecting && state.renderStart > 0) insertEarlierBlocks();
+      if (en.isIntersecting) loadEarlierBlocks();
     }
   },
   { root: els.chat, rootMargin: "400px" }
@@ -716,19 +765,23 @@ const sentinelObserver = new IntersectionObserver(
 
 function updateSentinel() {
   if (!sentinelEl) return;
-  if (state.renderStart <= 0) {
+  const hasLocal = state.renderStart > 0;
+  if (!hasLocal && !state.history.hasMore) {
     sentinelEl.classList.add("hidden");
     return;
   }
   sentinelEl.classList.remove("hidden");
-  sentinelEl.querySelector(".pill").textContent = `↑ 加载更早的消息（还有 ${state.renderStart} 条）`;
+  const remaining = hasLocal ? state.renderStart : state.history.remaining;
+  sentinelEl.querySelector(".pill").textContent = state.history.loading
+    ? "正在加载更早的消息…"
+    : `↑ 加载更早的消息（还有 ${remaining} 条）`;
 }
 
 function ensureSentinel(inner) {
   sentinelEl = document.createElement("div");
   sentinelEl.className = "chat-sentinel";
   sentinelEl.innerHTML = '<span class="pill"></span>';
-  sentinelEl.querySelector(".pill").addEventListener("click", insertEarlierBlocks);
+  sentinelEl.querySelector(".pill").addEventListener("click", loadEarlierBlocks);
   inner.appendChild(sentinelEl);
   sentinelObserver.disconnect();
   sentinelObserver.observe(sentinelEl);
@@ -751,6 +804,77 @@ function insertEarlierBlocks() {
   updateSentinel();
   // 保持滚动位置，不跳屏
   els.chat.scrollTop += els.chat.scrollHeight - heightBefore;
+}
+
+/**
+ * 加载并前插上一页历史，保持用户当前看到的内容不跳动。
+ * 本地尚有未挂载块时优先挂载，避免不必要的 IPC。
+ */
+async function loadEarlierBlocks() {
+  if (state.renderStart > 0) {
+    insertEarlierBlocks();
+    return;
+  }
+  if (!state.history.hasMore || state.history.loading || !state.activeFile) return;
+  const file = state.activeFile;
+  const cursor = state.history.cursor;
+  state.history.loading = true;
+  updateSentinel();
+  const heightBefore = els.chat.scrollHeight;
+  const topBefore = els.chat.scrollTop;
+  const response = await api.loadEarlierHistory(file, cursor);
+  if (file !== state.activeFile) return;
+  state.history.loading = false;
+  if (!response || !response.ok) {
+    updateSentinel();
+    toast((response && response.error) || "加载更早消息失败", "error");
+    return;
+  }
+  prependHistoryMessages(response.page.messages || [], response.page);
+  applyHistoryPage(response.page);
+  updateSentinel();
+  els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
+}
+
+/** @param {object} page 主进程返回的历史分页元数据。 */
+function applyHistoryPage(page) {
+  state.history.cursor = page.cursor || 0;
+  state.history.hasMore = !!page.hasMore;
+  state.history.total = page.total || 0;
+  state.history.remaining = page.remaining || 0;
+  state.history.partialStart = !!page.partialStart;
+  state.history.partialEnd = !!page.partialEnd;
+}
+
+/** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
+function prependHistoryMessages(messages, page) {
+  const built = createBlocksFromMessages(messages, page);
+  mergeToolBlocksAtBoundary(built);
+  const inner = chatInner();
+  const fragment = document.createDocumentFragment();
+  for (const block of built.blocks) {
+    block.el = buildBlockEl(block);
+    fragment.appendChild(block.el);
+  }
+  state.blocks.unshift(...built.blocks);
+  for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
+  inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
+}
+
+/** @param {{blocks: object[], toolBlocks: Map<string, object>}} built 新页块集合。 */
+function mergeToolBlocksAtBoundary(built) {
+  for (const [id, older] of built.toolBlocks) {
+    const newer = state.toolBlocks.get(id);
+    if (!newer || newer === older) continue;
+    older.status = newer.status;
+    older.output = newer.output;
+    older.details = newer.details;
+    older.outputLineCount = newer.outputLineCount;
+    older.lazyEntryId = newer.lazyEntryId;
+    const index = state.blocks.indexOf(newer);
+    if (index >= 0) state.blocks.splice(index, 1);
+    if (newer.el) newer.el.remove();
+  }
 }
 
 function showChatLoading(text) {
@@ -779,7 +903,7 @@ function rerenderBlock(block) {
     renderAssistantBody(block.el.querySelector(".assistant-body"), block);
   } else if (block.kind === "tool") {
     const expanded = block.el.classList.contains("expanded");
-    renderToolCard(block.el, block);
+    renderToolCard(block.el, block, expanded);
     block.el.classList.toggle("expanded", expanded);
   }
   scrollToBottom();
@@ -837,29 +961,33 @@ function toolBlockFromCall(toolCall) {
   };
 }
 
-function buildBlocksFromMessages(messages) {
-  clearChat();
+function createBlocksFromMessages(messages, options = {}) {
+  const blocks = [];
+  const toolBlocks = new Map();
+  let sawUser = false;
   // 按用户消息切段：每轮（提问 → 最终回答）结束后补一个耗时/成本汇总块
   let turn = null; // { cost, startTs, lastTs, hasAssistant }
   const flushTurn = () => {
     if (!turn || !turn.hasAssistant) return;
+    if (options.partialStart && !sawUser) return;
     const parts = ["本轮"];
     if (turn.startTs && turn.lastTs > turn.startTs) {
       parts.push(fmtDuration((turn.lastTs - turn.startTs) / 1000));
     }
     if (turn.cost) parts.push(`$${turn.cost.toFixed(4)}`);
-    state.blocks.push({ id: nextBlockId(), kind: "turnSummary", text: parts.join(" · ") });
+    blocks.push({ id: nextBlockId(), kind: "turnSummary", text: parts.join(" · ") });
   };
   for (const message of messages || []) {
     if (!message || !message.role) continue;
 
     if (message.role === "user") {
       flushTurn();
+      sawUser = true;
       turn = null;
       const text = messageText(message).trim();
       const images = messageImages(message);
       if (!text && !images.length) continue;
-      state.blocks.push({ id: nextBlockId(), kind: "user", text, images });
+      blocks.push({ id: nextBlockId(), kind: "user", text, images });
       turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
       continue;
     }
@@ -873,7 +1001,7 @@ function buildBlocksFromMessages(messages) {
         stopReason: message.stopReason,
         usage: message.usage,
       };
-      state.blocks.push(block);
+      blocks.push(block);
       // 累计本轮成本与起止时间，切段时统一补汇总块（单步不显示）
       if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
       turn.hasAssistant = true;
@@ -883,15 +1011,15 @@ function buildBlocksFromMessages(messages) {
       for (const part of message.content || []) {
         if (part.type === "toolCall") {
           const toolBlock = toolBlockFromCall(part);
-          state.blocks.push(toolBlock);
-          if (toolBlock.toolCallId) state.toolBlocks.set(toolBlock.toolCallId, toolBlock);
+          blocks.push(toolBlock);
+          if (toolBlock.toolCallId) toolBlocks.set(toolBlock.toolCallId, toolBlock);
         }
       }
       continue;
     }
 
     if (message.role === "toolResult") {
-      let toolBlock = state.toolBlocks.get(message.toolCallId);
+      let toolBlock = toolBlocks.get(message.toolCallId);
       if (!toolBlock) {
         toolBlock = {
           id: nextBlockId(),
@@ -903,17 +1031,19 @@ function buildBlocksFromMessages(messages) {
           output: "",
           details: null,
         };
-        state.blocks.push(toolBlock);
-        if (message.toolCallId) state.toolBlocks.set(message.toolCallId, toolBlock);
+        blocks.push(toolBlock);
+        if (message.toolCallId) toolBlocks.set(message.toolCallId, toolBlock);
       }
       toolBlock.status = message.isError ? "error" : "done";
       toolBlock.output = resultText(message);
       toolBlock.details = message.details || null;
+      toolBlock.outputLineCount = message.__outputLineCount || 0;
+      toolBlock.lazyEntryId = message.__historyEntryId || null;
       continue;
     }
 
     if (message.role === "bashExecution") {
-      state.blocks.push({
+      blocks.push({
         id: nextBlockId(),
         kind: "bash",
         command: message.command,
@@ -927,9 +1057,18 @@ function buildBlocksFromMessages(messages) {
 
     // 扩展 / 自定义消息
     const text = messageText(message).trim();
-    if (text) state.blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
+    if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
-  flushTurn();
+  if (!options.partialEnd) flushTurn();
+  return { blocks, toolBlocks };
+}
+
+/** @param {object[]} messages 当前首屏消息；替换聊天块状态。 */
+function buildBlocksFromMessages(messages, options) {
+  clearChat();
+  const built = createBlocksFromMessages(messages, options);
+  state.blocks = built.blocks;
+  state.toolBlocks = built.toolBlocks;
 }
 
 // ---------------------------------------------------------------------------
@@ -1106,7 +1245,10 @@ function handleEvent(raw) {
       block.details = null;
       if (!block.el) appendBlock(block);
       else rerenderBlock(block);
-      if (!block.userToggled && block.el) block.el.classList.add("expanded");
+      if (!block.userToggled && block.el) {
+        block.el.classList.add("expanded");
+        renderToolBody(block.el.querySelector(".tool-body"), block);
+      }
       scrollToBottom();
       return;
     }
@@ -1138,6 +1280,7 @@ function handleEvent(raw) {
       rerenderBlock(block);
       if (!block.userToggled && block.el) {
         block.el.classList.toggle("expanded", !!event.isError);
+        if (!event.isError) block.el.querySelector(".tool-body").replaceChildren();
       }
       scrollToBottom();
       return;
@@ -4395,7 +4538,14 @@ function applyConnectData(data) {
   }
   state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
-  state.activeMsgCount = (data.messages || []).length;
+  const history = data.history || {
+    cursor: 0,
+    hasMore: false,
+    total: (data.messages || []).length,
+    remaining: 0,
+  };
+  state.activeMsgCount = history.total;
+  state.history = { ...history, loading: false };
   state.models = data.models || [];
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
@@ -4413,7 +4563,7 @@ function applyConnectData(data) {
     }
   }
   renderQueueChips();
-  buildBlocksFromMessages(data.messages || []);
+  buildBlocksFromMessages(data.messages || [], history);
   rebuildChat();
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   els.sessionName.value = (data.state && data.state.sessionName) || "";

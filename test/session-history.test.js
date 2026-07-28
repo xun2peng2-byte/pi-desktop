@@ -1,0 +1,78 @@
+// 会话历史分页读取器单元测试：覆盖分页、分支选择与 compaction 语义。
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("fs/promises");
+const os = require("os");
+const path = require("path");
+const test = require("node:test");
+
+const { SessionHistoryStore } = require("../src/main/session-history");
+
+/** @param {string} dir 临时目录；@param {object[]} entries 会话条目。 */
+async function writeSession(dir, entries) {
+  const file = path.join(dir, "session.jsonl");
+  await fs.writeFile(file, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  return file;
+}
+
+/** @param {string} id 条目 ID；@param {string|null} parentId 父条目；@param {string} text 文本。 */
+function messageEntry(id, parentId, text) {
+  return { type: "message", id, parentId, timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: text } };
+}
+
+test("按页读取当前叶子分支，不返回废弃分支", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("a", null, "a"),
+    messageEntry("discarded", "a", "discarded"),
+    messageEntry("b", "a", "b"),
+    messageEntry("c", "b", "c"),
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 2 });
+  const latest = await store.readInitialPage(file);
+  assert.deepEqual(latest.messages.map((message) => message.content), ["b", "c"]);
+  assert.equal(latest.total, 3);
+  const older = await store.readOlderPage(file, latest.cursor);
+  assert.deepEqual(older.messages.map((message) => message.content), ["a"]);
+  assert.equal(older.hasMore, false);
+});
+
+test("compaction 后只返回摘要、保留段和后续消息", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("old", null, "old"),
+    messageEntry("kept", "old", "kept"),
+    { type: "compaction", id: "compact", parentId: "kept", firstKeptEntryId: "kept", summary: "summary", tokensBefore: 100, timestamp: "2026-01-01T00:00:01.000Z" },
+    messageEntry("new", "compact", "new"),
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 10 });
+  const page = await store.readInitialPage(file);
+  assert.deepEqual(page.messages.map((message) => message.role), ["compactionSummary", "user", "user"]);
+  assert.deepEqual(page.messages.map((message) => message.summary || message.content), ["summary", "kept", "new"]);
+});
+
+test("工具结果正文延迟到单条读取", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const toolResult = {
+    type: "message",
+    id: "result",
+    parentId: "prompt",
+    timestamp: "2026-01-01T00:00:00.000Z",
+    message: { role: "toolResult", toolCallId: "call", toolName: "read", content: [{ type: "text", text: "one\ntwo" }], isError: false },
+  };
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("prompt", null, "run"),
+    toolResult,
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 1 });
+  const page = await store.readInitialPage(file);
+  assert.deepEqual(page.messages[0].content, []);
+  assert.equal(page.messages[0].__outputLineCount, 2);
+  assert.equal(page.partialStart, true);
+  const full = await store.readMessage(file, page.messages[0].__historyEntryId);
+  assert.deepEqual(full.content, toolResult.message.content);
+});

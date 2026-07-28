@@ -7,6 +7,7 @@ const path = require("path");
 const { resolvePiCli } = require("./pi-path");
 const { PiRpcClient } = require("./rpc-client");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
+const { SessionHistoryStore } = require("./session-history");
 const extManager = require("./extensions");
 const updater = require("./updater");
 const git = require("./git");
@@ -166,6 +167,8 @@ let activeKey = null;
 let currentCwd = null;
 let channelSeq = 0;
 const MAX_POOL = 5; // 最多保留的后台进程数（含预热进程）
+const MAX_IDLE_CHANNELS = 2; // 活动/运行中频道之外，仅保留最近两个空闲进程
+const historyStore = new SessionHistoryStore();
 
 function activeChannel() {
   return activeKey ? pool.get(activeKey) : null;
@@ -252,10 +255,10 @@ function setActive(channel) {
 
 /** 回收多余的空闲后台进程 */
 function reapPool() {
-  if (pool.size <= MAX_POOL) return;
   const idle = [...pool.values()].filter((c) => c.sessionFile !== activeKey && !c.streaming && !c.dead);
+  if (pool.size <= MAX_POOL && idle.length <= MAX_IDLE_CHANNELS) return;
   idle.sort((a, b) => a.lastActive - b.lastActive);
-  while (pool.size > MAX_POOL && idle.length) {
+  while ((pool.size > MAX_POOL || idle.length > MAX_IDLE_CHANNELS) && idle.length) {
     const victim = idle.shift();
     pool.delete(victim.sessionFile);
     victim.client.stop();
@@ -269,7 +272,22 @@ function killAllChannels() {
   activeKey = null;
 }
 
-/** 拉取一个会话的完整界面数据 */
+/**
+ * 读取会话首屏历史。
+ * 已落盘会话走文件分页；尚未落盘的新会话读取 RPC 内存消息。
+ */
+async function initialChannelHistory(channel) {
+  const file = channel.sessionFile;
+  if (file && file.endsWith(".jsonl") && fs.existsSync(file)) {
+    return historyStore.readInitialPage(file);
+  }
+  const response = await channel.client.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 });
+  if (!response.success) throw new Error(response.error || "读取会话消息失败");
+  const messages = response.data.messages || [];
+  return { messages, cursor: 0, hasMore: false, total: messages.length, remaining: 0 };
+}
+
+/** 拉取一个会话的首屏界面数据。 */
 async function channelBundle(channel) {
   const c = channel.client;
   // 模型列表 / 思考级别 / 斜杠命令对同一进程是常量，按频道缓存：
@@ -290,21 +308,29 @@ async function channelBundle(channel) {
         return { models: [], thinkingLevels: ["off"], commands: [] };
       });
   }
-  const [stateRes, messagesRes, statsRes, extras] = await Promise.all([
+  const [stateRes, history, statsRes, extras] = await Promise.all([
     c.sendCommand({ type: "get_state" }, { timeoutMs: 30000 }),
-    c.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 }),
+    initialChannelHistory(channel),
     c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
     channel.extrasPromise,
   ]);
   return {
     cwd: channel.cwd,
     state: stateRes.success ? stateRes.data : null,
-    messages: messagesRes.success ? messagesRes.data.messages : [],
+    messages: history.messages,
+    history: {
+      cursor: history.cursor,
+      hasMore: history.hasMore,
+      total: history.total,
+      remaining: history.remaining,
+      partialStart: history.partialStart,
+      partialEnd: history.partialEnd,
+    },
     models: extras.models,
     thinkingLevels: extras.thinkingLevels,
     commands: extras.commands,
     stats: statsRes.success ? statsRes.data : null,
-    errors: [stateRes, messagesRes]
+    errors: [stateRes]
       .filter((r) => !r.success)
       .map((r) => r.error || "unknown error"),
   };
@@ -332,6 +358,7 @@ function ensureSpare(cwd) {
     .then((ch) => {
       ch.spare = true;
       smokeLog(`spare ready cwd=${cwd}`);
+      reapPool();
       return ch;
     })
     .catch(() => null)
@@ -546,6 +573,30 @@ ipcMain.handle("sessions:list", async () => {
     return { ok: true, sessions: await listSessions(), pinned: getPinned() };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err), sessions: [], pinned: [] };
+  }
+});
+
+ipcMain.handle("sessions:historyPage", async (_e, file, cursor) => {
+  const active = activeChannel();
+  if (!active || active.dead || active.sessionFile !== file) {
+    return { ok: false, error: "会话已切换，历史分页请求已失效" };
+  }
+  try {
+    return { ok: true, page: await historyStore.readOlderPage(file, cursor) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("sessions:historyMessage", async (_e, file, entryId) => {
+  const active = activeChannel();
+  if (!active || active.dead || active.sessionFile !== file) {
+    return { ok: false, error: "会话已切换，工具输出请求已失效" };
+  }
+  try {
+    return { ok: true, message: await historyStore.readMessage(file, entryId) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 });
 

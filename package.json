@@ -12,6 +12,7 @@
     "pack": "node tools/pack.js",
     "pack:zip": "node tools/pack.js --zip",
     "pack:update": "node tools/pack.js --update",
+    "test:unit": "node --test test/session-history.test.js",
     "smoke": "node test/rpc-smoke.js"
   },
   "license": "MIT",

@@ -1,0 +1,300 @@
+// 会话历史分页读取器：流式建立轻量索引，只把当前页正文送入渲染进程。
+"use strict";
+
+const fs = require("fs");
+const fsp = require("fs/promises");
+
+const DEFAULT_PAGE_SIZE = 40;
+const HISTORY_CACHE_LIMIT = 8;
+const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
+/**
+ * 管理会话文件索引和分页读取。
+ * 索引只保留条目关系及字节位置；消息正文按页读取，不缓存完整历史。
+ */
+class SessionHistoryStore {
+  /** @param {{pageSize?: number, cacheLimit?: number}} [options] 分页与索引缓存配置。 */
+  constructor(options = {}) {
+    this.pageSize = options.pageSize || DEFAULT_PAGE_SIZE;
+    this.cacheLimit = options.cacheLimit || HISTORY_CACHE_LIMIT;
+    this.cache = new Map();
+  }
+
+  /**
+   * 读取最近一页并刷新文件索引。
+   * @param {string} file 会话 JSONL 的绝对路径。
+   * @returns {Promise<object>} 消息页、游标和总数。
+   */
+  async readInitialPage(file) {
+    validateFile(file);
+    const stat = await fsp.stat(file);
+    let snapshot = this.cache.get(file);
+    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
+      snapshot = await buildSnapshot(file, stat);
+      this.cache.set(file, snapshot);
+    }
+    this.touch(file, snapshot);
+    return readPage(snapshot, snapshot.entries.length, this.pageSize);
+  }
+
+  /**
+   * 从稳定索引继续读取更早一页。
+   * @param {string} file 会话文件路径。
+   * @param {number} cursor 上一页返回的起始游标。
+   * @returns {Promise<object>} 更早的消息页。
+   */
+  async readOlderPage(file, cursor) {
+    validateFile(file);
+    validateCursor(cursor);
+    let snapshot = this.cache.get(file);
+    if (!snapshot) {
+      const stat = await fsp.stat(file);
+      snapshot = await buildSnapshot(file, stat);
+      this.cache.set(file, snapshot);
+    }
+    this.touch(file, snapshot);
+    return readPage(snapshot, Math.min(cursor, snapshot.entries.length), this.pageSize);
+  }
+
+  /**
+   * 读取单条历史消息，用于展开被延迟的工具输出。
+   * @param {string} file 会话文件路径。
+   * @param {string} entryId 历史条目 ID。
+   * @returns {Promise<object>} 完整消息。
+   */
+  async readMessage(file, entryId) {
+    validateFile(file);
+    if (typeof entryId !== "string" || !entryId) throw new TypeError("会话历史条目 ID 无效");
+    let snapshot = this.cache.get(file);
+    if (!snapshot) {
+      const stat = await fsp.stat(file);
+      snapshot = await buildSnapshot(file, stat);
+      this.cache.set(file, snapshot);
+    }
+    const descriptor = snapshot.entryById.get(entryId);
+    if (!descriptor) throw new Error("会话历史条目不存在");
+    this.touch(file, snapshot);
+    return readMessage(file, descriptor, false);
+  }
+
+  /** @param {string} file 会话文件路径；清除其索引缓存。 */
+  invalidate(file) {
+    this.cache.delete(file);
+  }
+  /** @private 保持最近使用顺序，并回收不活跃索引。 */
+  touch(file, snapshot) {
+    this.cache.delete(file);
+    this.cache.set(file, snapshot);
+    while (this.cache.size > this.cacheLimit) {
+      this.cache.delete(this.cache.keys().next().value);
+    }
+  }
+}
+
+/** @param {string} file 待验证的会话文件路径。 */
+function validateFile(file) {
+  if (typeof file !== "string" || !file.endsWith(".jsonl")) {
+    throw new TypeError("会话历史路径必须是 .jsonl 文件");
+  }
+}
+
+/** @param {number} cursor 待验证的分页游标。 */
+function validateCursor(cursor) {
+  if (!Number.isSafeInteger(cursor) || cursor < 0) {
+    throw new TypeError("会话历史游标无效");
+  }
+}
+/**
+ * 流式扫描 JSONL，构建当前叶子分支的显示条目索引。
+ * @param {string} file 会话文件路径。
+ * @param {import("fs").Stats} stat 文件状态。
+ */
+async function buildSnapshot(file, stat) {
+  const all = [];
+  const byId = new Map();
+  let leafId = null;
+  await scanLines(file, (line, offset, length) => {
+    if (!line.length) return;
+    const entry = JSON.parse(line.toString("utf8"));
+    if (!entry || entry.type === "session") return;
+    const descriptor = describeEntry(entry, offset, length);
+    all.push(descriptor);
+    if (descriptor.id) byId.set(descriptor.id, descriptor);
+    leafId = descriptor.id || leafId;
+  });
+  const branch = buildBranch(byId, leafId);
+  return {
+    file,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+    entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
+  };
+}
+
+/** @param {object} entry 原始条目；返回不含正文的索引描述。 */
+function describeEntry(entry, offset, length) {
+  const message = entry.type === "message" ? entry.message : null;
+  return {
+    id: entry.id || null,
+    parentId: entry.parentId || null,
+    type: entry.type,
+    role: message ? message.role : null,
+    outputLineCount: message && message.role === "toolResult" ? messageLineCount(message) : 0,
+    firstKeptEntryId: entry.firstKeptEntryId || null,
+    offset,
+    length,
+  };
+}
+
+/** @param {Map<string, object>} byId 条目索引；@param {string|null} leafId 当前叶子。 */
+function buildBranch(byId, leafId) {
+  const reversed = [];
+  const seen = new Set();
+  let current = leafId ? byId.get(leafId) : null;
+  while (current) {
+    if (seen.has(current.id)) throw new Error("会话历史包含循环 parentId");
+    seen.add(current.id);
+    reversed.push(current);
+    current = current.parentId ? byId.get(current.parentId) : null;
+  }
+  return reversed.reverse();
+}
+
+/** @param {object[]} branch 当前分支；返回与 pi 一致的 compaction 上下文条目。 */
+function contextEntries(branch) {
+  let compaction = null;
+  for (const entry of branch) {
+    if (entry.type === "compaction") compaction = entry;
+  }
+  if (!compaction) return branch;
+  const compactionIndex = branch.indexOf(compaction);
+  const kept = [];
+  let keeping = false;
+  for (let index = 0; index < compactionIndex; index++) {
+    if (branch[index].id === compaction.firstKeptEntryId) keeping = true;
+    if (keeping) kept.push(branch[index]);
+  }
+  return [compaction, ...kept, ...branch.slice(compactionIndex + 1)];
+}
+
+/**
+ * 读取一个消息页。
+ * @param {object} snapshot 稳定索引快照。
+ * @param {number} endExclusive 当前页结束游标。
+ * @param {number} pageSize 每页最大条目数。
+ */
+async function readPage(snapshot, endExclusive, pageSize) {
+  const start = Math.max(0, endExclusive - pageSize);
+  const descriptors = snapshot.entries.slice(start, endExclusive);
+  const messages = await readMessages(snapshot.file, descriptors);
+  const nextEntry = snapshot.entries[endExclusive];
+  return {
+    messages,
+    cursor: start,
+    hasMore: start > 0,
+    total: snapshot.entries.length,
+    remaining: start,
+    partialStart: start > 0 && descriptors[0] && descriptors[0].role !== "user",
+    partialEnd: endExclusive < snapshot.entries.length && nextEntry && nextEntry.role !== "user",
+  };
+}
+
+/** @param {string} file 会话文件；@param {object[]} descriptors 当前页字节范围。 */
+async function readMessages(file, descriptors) {
+  const handle = await fsp.open(file, "r");
+  try {
+    return await Promise.all(descriptors.map((descriptor) => readMessageFromHandle(handle, descriptor, true)));
+  } finally {
+    await handle.close();
+  }
+}
+
+/** @param {string} file 文件；@param {object} descriptor 条目索引；@param {boolean} lazyTools 是否延迟工具正文。 */
+async function readMessage(file, descriptor, lazyTools) {
+  const handle = await fsp.open(file, "r");
+  try {
+    return await readMessageFromHandle(handle, descriptor, lazyTools);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** @param {import("fs/promises").FileHandle} handle 文件句柄；@param {object} descriptor 条目索引；@param {boolean} lazyTools 是否延迟工具正文。 */
+async function readMessageFromHandle(handle, descriptor, lazyTools) {
+  const buffer = Buffer.allocUnsafe(descriptor.length);
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, descriptor.offset);
+  if (bytesRead !== buffer.length) throw new Error("会话历史读取不完整");
+  return entryToMessage(JSON.parse(buffer.toString("utf8")), descriptor, lazyTools);
+}
+
+/** @param {object} entry 会话条目；@param {object} descriptor 索引描述；@param {boolean} lazyTools 是否延迟工具正文。 */
+function entryToMessage(entry, descriptor, lazyTools) {
+  if (entry.type === "message") {
+    const message = entry.message;
+    if (lazyTools && message && message.role === "toolResult") {
+      return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
+    }
+    if (message && ["user", "assistant", "toolResult"].includes(message.role) && message.content == null) {
+      return { ...message, content: [] };
+    }
+    return message;
+  }
+  const timestamp = new Date(entry.timestamp).getTime();
+  if (entry.type === "custom_message") {
+    return { role: "custom", customType: entry.customType, content: entry.content || [], display: entry.display, details: entry.details, timestamp };
+  }
+  if (entry.type === "branch_summary") {
+    return { role: "branchSummary", summary: entry.summary, fromId: entry.fromId, timestamp };
+  }
+  return { role: "compactionSummary", summary: entry.summary, tokensBefore: entry.tokensBefore, timestamp };
+}
+
+/** @param {object} message 工具结果消息；返回与展示文本一致的行数。 */
+function messageLineCount(message) {
+  if (!message || !Array.isArray(message.content)) return 0;
+  const texts = message.content.filter((part) => part && part.type === "text").map((part) => part.text || "");
+  if (!texts.length) return 0;
+  const text = texts.join("\n");
+  return text ? text.split("\n").length : 0;
+}
+
+/**
+ * 以 Buffer 为单位切分 JSONL，避免一次性读取整个大会话文件。
+ * @param {string} file 文件路径。
+ * @param {(line: Buffer, offset: number, length: number) => void} visit 行处理函数。
+ */
+async function scanLines(file, visit) {
+  const stream = fs.createReadStream(file);
+  let parts = [];
+  let pendingLength = 0;
+  let lineStart = 0;
+  let chunkStart = 0;
+  for await (const chunk of stream) {
+    let cursor = 0;
+    let newline = chunk.indexOf(10, cursor);
+    while (newline !== -1) {
+      const segment = chunk.subarray(cursor, newline);
+      const line = pendingLength ? Buffer.concat([...parts, segment], pendingLength + segment.length) : segment;
+      visit(stripCarriageReturn(line), lineStart, chunkStart + newline - lineStart);
+      parts = [];
+      pendingLength = 0;
+      cursor = newline + 1;
+      lineStart = chunkStart + cursor;
+      newline = chunk.indexOf(10, cursor);
+    }
+    if (cursor < chunk.length) {
+      const remainder = chunk.subarray(cursor);
+      parts.push(remainder);
+      pendingLength += remainder.length;
+    }
+    chunkStart += chunk.length;
+  }
+  if (pendingLength) visit(stripCarriageReturn(Buffer.concat(parts, pendingLength)), lineStart, pendingLength);
+}
+
+/** @param {Buffer} line JSONL 行；移除 CRLF 中的 CR。 */
+function stripCarriageReturn(line) {
+  return line.length && line[line.length - 1] === 13 ? line.subarray(0, -1) : line;
+}
+
+module.exports = { SessionHistoryStore };

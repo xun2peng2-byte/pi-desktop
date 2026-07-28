@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   removeProject: (p) => ipcRenderer.invoke("projects:remove", p),
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
+  loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),
+  loadHistoryMessage: (file, entryId) => ipcRenderer.invoke("sessions:historyMessage", file, entryId),
   deleteSession: (file) => ipcRenderer.invoke("sessions:delete", file),
   deleteSessionIfEmpty: (file) => ipcRenderer.invoke("sessions:deleteIfEmpty", file),
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),

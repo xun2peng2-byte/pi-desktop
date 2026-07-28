@@ -9,6 +9,8 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 
+const SESSION_SCAN_CONCURRENCY = 8;
+
 function getAgentDir() {
   return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 }
@@ -98,6 +100,53 @@ async function walkJsonlFiles(root) {
 // 元数据缓存：mtime+size 未变则不重读文件（大会话目录下刷新不再卡）
 const metaCache = new Map();
 
+/** @param {string} file 会话文件；读取并缓存列表所需元数据。 */
+async function sessionListEntry(file) {
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return null;
+  }
+  const hit = metaCache.get(file);
+  let meta = hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.meta : null;
+  if (!meta) {
+    meta = await readSessionMeta(file);
+    if (meta) metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
+  }
+  if (!meta) return null;
+  return {
+    file,
+    id: meta.id,
+    cwd: meta.cwd,
+    timestamp: meta.timestamp,
+    name: meta.name,
+    title: meta.title,
+    mtime: stat.mtimeMs,
+    size: stat.size,
+  };
+}
+
+/**
+ * 以固定并发执行异步映射，减少会话首次扫描的串行等待和磁盘争用。
+ * @param {object[]} items 输入项。
+ * @param {number} concurrency 并发工作数。
+ * @param {(item: object) => Promise<object>} mapper 映射函数。
+ */
+async function mapConcurrent(items, concurrency, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  async function worker() {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await mapper(items[index]);
+    }
+  }
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 /** Returns sessions sorted by recency (mtime desc). */
 async function listSessions() {
   const root = getSessionsRoot();
@@ -106,34 +155,8 @@ async function listSessions() {
   for (const key of metaCache.keys()) {
     if (!seen.has(key)) metaCache.delete(key);
   }
-  const sessions = [];
-  for (const file of files) {
-    let stat;
-    try {
-      stat = await fsp.stat(file);
-    } catch {
-      continue;
-    }
-    const hit = metaCache.get(file);
-    let meta;
-    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      meta = hit.meta;
-    } else {
-      meta = await readSessionMeta(file);
-      if (meta) metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
-    }
-    if (!meta) continue;
-    sessions.push({
-      file,
-      id: meta.id,
-      cwd: meta.cwd,
-      timestamp: meta.timestamp,
-      name: meta.name,
-      title: meta.title,
-      mtime: stat.mtimeMs,
-      size: stat.size,
-    });
-  }
+  const entries = await mapConcurrent(files, SESSION_SCAN_CONCURRENCY, sessionListEntry);
+  const sessions = entries.filter(Boolean);
   sessions.sort((a, b) => b.mtime - a.mtime);
   return sessions;
 }
