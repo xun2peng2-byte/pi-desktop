@@ -11,6 +11,7 @@ const extManager = require("./extensions");
 const updater = require("./updater");
 const git = require("./git");
 const gitOps = require("./git-ops");
+const dbManager = require("./db");
 
 const DEV = process.argv.includes("--dev");
 
@@ -147,6 +148,9 @@ function createWindow() {
 function sendToRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
+
+// 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
+dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer });
 
 // ---------------------------------------------------------------------------
 // Session channel pool: one `pi --mode rpc` process per session.
@@ -736,6 +740,9 @@ ipcMain.handle("gitproj:checkout", (_e, name) => gitQuery(gitOps.checkout, [name
 ipcMain.handle("gitproj:checkoutWithStash", (_e, name) => gitQuery(gitOps.checkoutWithStash, [name]));
 ipcMain.handle("gitproj:checkoutRemote", (_e, name) => gitQuery(gitOps.checkoutRemote, [name]));
 ipcMain.handle("gitproj:createBranch", (_e, payload) => gitQuery(gitOps.createBranch, [payload || {}]));
+ipcMain.handle("gitproj:renameBranch", (_e, payload) => gitQuery(gitOps.renameBranch, [payload || {}]));
+ipcMain.handle("gitproj:createTag", (_e, payload) => gitQuery(gitOps.createTag, [payload || {}]));
+ipcMain.handle("gitproj:pushTag", (_e, name) => gitQuery(gitOps.pushTag, [name]));
 ipcMain.handle("gitproj:deleteBranch", (_e, payload) => gitQuery(gitOps.deleteBranch, [payload || {}]));
 ipcMain.handle("gitproj:merge", (_e, name) => gitQuery(gitOps.merge, [name]));
 ipcMain.handle("gitproj:fetch", () => gitQuery(gitOps.fetchAll));
@@ -812,8 +819,7 @@ function piSourceLabel(cliPath) {
   if (!cliPath) return null;
   const normalized = cliPath.replace(/\\/g, "/");
   if (normalized.includes("/vendor/pi/")) return "内置";
-  if (process.env.PI_CLI_PATH && cliPath === process.env.PI_CLI_PATH) return "自定义";
-  return "全局";
+  return "自定义"; // resolvePiCli 只返回内置或 PI_CLI_PATH 显式指定
 }
 
 ipcMain.handle("app:versionInfo", () => {
@@ -1224,5 +1230,6 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  dbManager.shutdown();
   killAllChannels();
 });

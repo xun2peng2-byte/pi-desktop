@@ -1,0 +1,205 @@
+// SQL 引擎：词法高亮 / 语句拆分 / 补全上下文 / 轻量格式化
+"use strict";
+
+window.DbSql = (() => {
+  const KEYWORDS_COMMON = [
+    "SELECT", "FROM", "WHERE", "GROUP", "BY", "ORDER", "HAVING", "LIMIT", "OFFSET", "INSERT", "INTO",
+    "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "ALTER", "DROP", "TABLE", "VIEW", "INDEX", "JOIN",
+    "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "ON", "AS", "AND", "OR", "NOT", "NULL", "IN",
+    "EXISTS", "BETWEEN", "LIKE", "ILIKE", "CASE", "WHEN", "THEN", "ELSE", "END", "DISTINCT", "UNION",
+    "ALL", "ANY", "ASC", "DESC", "IS", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "UNIQUE",
+    "CHECK", "CONSTRAINT", "RETURNING", "WITH", "RECURSIVE", "EXPLAIN", "ANALYZE", "BEGIN", "COMMIT",
+    "ROLLBACK", "GRANT", "REVOKE", "TRUNCATE", "REPLACE", "CASCADE", "ADD", "COLUMN", "RENAME", "TO",
+    "IF", "TEMPORARY", "TEMP", "TRUE", "FALSE", "INTERVAL", "CAST", "COALESCE", "NULLIF", "COUNT",
+    "SUM", "AVG", "MIN", "MAX", "OVER", "PARTITION", "ROW_NUMBER", "RANK", "DENSE_RANK", "LATERAL",
+    "FETCH", "FIRST", "NEXT", "ONLY", "USING", "NATURAL", "EXCEPT", "INTERSECT", "ESCAPE",
+  ];
+  const KEYWORDS_MYSQL = ["AUTO_INCREMENT", "UNSIGNED", "ZEROFILL", "ENGINE", "CHARSET", "COLLATE", "DUAL", "STRAIGHT_JOIN", "SQL_CALC_FOUND_ROWS", "SHOW", "DESCRIBE", "USE"];
+  const KEYWORDS_PG = ["SERIAL", "BIGSERIAL", "RETURNING", "MATERIALIZED", "SEQUENCE", "SCHEMA", "VACUUM", "ILIKE", "SIMILAR", "NOWAIT", "CONFLICT", "DO", "NOTHING", "ARRAY", "JSONB"];
+  const KEYWORDS_ORACLE = ["DUAL", "SYSDATE", "ROWNUM", "ROWID", "MINUS", "CONNECT", "START", "PRIOR", "NOCYCLE", "SIBLINGS", "NVL", "NVL2", "DECODE", "TRUNC", "VARCHAR2", "NVARCHAR2", "NUMBER", "CLOB", "NCLOB", "BLOB", "BFILE", "TIMESTAMP", "MERGE", "DIRECTORY", "SYNONYM", "SEQUENCE", "CURSOR", "FETCH", "BULK", "COLLECT", "PIPELINED", "PRAGMA"];
+  const KEYWORDS_CH = ["FINAL", "SAMPLE", "PREWHERE", "ARRAY", "JOIN", "LIMIT", "SETTINGS", "FORMAT", "JSON", "JSONEachRow", "TabSeparated", "TTL", "ENGINE", "MergeTree", "ReplacingMergeTree", "SummingMergeTree", "AggregatingMergeTree", "PARTITION", "ORDER", "PRIMARY", "MATERIALIZED", "ALIAS", "CODEC", "LowCardinality", "Nullable", "DateTime", "UInt8", "UInt16", "UInt32", "UInt64", "Int8", "Int16", "Int32", "Int64", "Float32", "Float64", "String", "FixedString", "UUID", "Enum", "Tuple", "Nested", "AggregateFunction", "SimpleAggregateFunction", "toDate", "toDateTime", "toYYYYMM", "now", "today", "yesterday", "groupArray", "argMax", "uniq", "uniqExact", "quantile", "quantiles", "dictGet", "IN", "GLOBAL", "LOCAL", "DISTRIBUTED", "REPLICATED", "SHARD"];
+
+  const kwSet = new Set(KEYWORDS_COMMON);
+  const kwSetMysql = new Set([...KEYWORDS_COMMON, ...KEYWORDS_MYSQL]);
+  const kwSetPg = new Set([...KEYWORDS_COMMON, ...KEYWORDS_PG]);
+  const kwSetOracle = new Set([...KEYWORDS_COMMON, ...KEYWORDS_ORACLE]);
+  const kwSetCh = new Set([...KEYWORDS_COMMON, ...KEYWORDS_CH]);
+
+  function keywordsFor(dialect) {
+    if (dialect === "mysql") return kwSetMysql;
+    if (dialect === "postgres" || dialect === "pglite") return kwSetPg;
+    if (dialect === "oracle") return kwSetOracle;
+    if (dialect === "clickhouse") return kwSetCh;
+    return kwSet;
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // 单遍词法：注释 / 字符串 / 引号标识符 / 数字 / 关键字 / 函数
+  const TOKEN_RE = new RegExp(
+    [
+      /(?<comment>--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)/,
+      /(?<str>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")/,
+      /(?<qident>`[^`]*`)/,
+      /(?<num>\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/,
+      /(?<word>[A-Za-z_][A-Za-z0-9_$]*)/,
+      /(?<op><>|!=|>=|<=|::|:=|[-+*/%<>=~!@#&|^?:;,.()])/,
+    ]
+      .map((r) => r.source)
+      .join("|"),
+    "g"
+  );
+
+  function highlight(sql, dialect) {
+    const kws = keywordsFor(dialect);
+    let html = "";
+    let last = 0;
+    TOKEN_RE.lastIndex = 0;
+    for (const m of sql.matchAll(TOKEN_RE)) {
+      if (m.index > last) html += esc(sql.slice(last, m.index));
+      const g = m.groups || {};
+      if (g.comment != null) html += `<span class="sql-cm">${esc(g.comment)}</span>`;
+      else if (g.str != null) html += `<span class="sql-st">${esc(g.str)}</span>`;
+      else if (g.qident != null) html += `<span class="sql-id">${esc(g.qident)}</span>`;
+      else if (g.num != null) html += `<span class="sql-nm">${esc(g.num)}</span>`;
+      else if (g.word != null) {
+        const up = g.word.toUpperCase();
+        if (kws.has(up)) html += `<span class="sql-kw">${esc(g.word)}</span>`;
+        else if (sql[m.index + m[0].length] === "(") html += `<span class="sql-fn">${esc(g.word)}</span>`;
+        else html += esc(g.word);
+      } else if (g.op != null) {
+        html += g.op === ";" ? `<span class="sql-punc">${esc(g.op)}</span>` : esc(g.op);
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < sql.length) html += esc(sql.slice(last));
+    return html;
+  }
+
+  /** 去掉字符串/注释，便于语句边界识别（保留位置：用空格等长替换） */
+  function mask(sql) {
+    return sql.replace(TOKEN_RE, (m, ...rest) => {
+      const g = rest[rest.length - 1] || {};
+      if (g.comment != null || g.str != null) return " ".repeat(m.length);
+      return m;
+    });
+  }
+
+  /** 语句拆分：分号分隔（字符串/注释内的分号已被 mask 屏蔽） */
+  function splitStatements(sql) {
+    const masked = mask(sql);
+    const out = [];
+    let start = 0;
+    for (let i = 0; i < masked.length; i++) {
+      if (masked[i] === ";") {
+        pushStmt(out, sql, start, i);
+        start = i + 1;
+      }
+    }
+    pushStmt(out, sql, start, sql.length);
+    return out;
+  }
+
+  function pushStmt(out, sql, start, end) {
+    const text = sql.slice(start, end).trim();
+    if (text) out.push({ text, start, end });
+  }
+
+  /** 光标所在语句（落在空白/分号间隙时取上一条未结束的语句） */
+  function statementAt(sql, pos) {
+    const stmts = splitStatements(sql);
+    if (!stmts.length) return null;
+    for (const s of stmts) {
+      if (pos >= s.start && pos <= s.end) return s;
+    }
+    let nearest = stmts[0];
+    for (const s of stmts) {
+      if (s.start <= pos) nearest = s;
+    }
+    return nearest;
+  }
+
+  /**
+   * 补全上下文：光标前最近 token 决定模式。
+   * 返回 { mode: "table"|"column"|"any", prefix, table? }
+   */
+  function completionContext(sql, pos) {
+    const before = sql.slice(0, pos);
+    const masked = mask(before);
+    const dotMatch = /([A-Za-z_][A-Za-z0-9_$]*)\.$/.exec(masked);
+    if (dotMatch) return { mode: "column", table: dotMatch[1], prefix: "" };
+    const wordMatch = /([A-Za-z_][A-Za-z0-9_$]*)$/.exec(masked);
+    const prefix = wordMatch ? wordMatch[1] : "";
+    const head = masked.slice(0, masked.length - prefix.length).trimEnd();
+    const prevWord = /([A-Za-z]+)$/.exec(head);
+    const prev = prevWord ? prevWord[1].toUpperCase() : "";
+    if (["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "DESC", "DESCRIBE"].includes(prev)) {
+      return { mode: "table", prefix };
+    }
+    return { mode: "any", prefix };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 轻量格式化：关键字大写 + 主句换行缩进（不重排表达式，保守不破坏语义）
+  // ---------------------------------------------------------------------------
+
+  const CLAUSE_BREAKS = ["SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "VALUES", "SET", "RETURNING", "UNION", "EXCEPT", "INTERSECT"];
+  const JOIN_BREAKS = ["LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN", "LEFT OUTER JOIN", "RIGHT OUTER JOIN", "JOIN"];
+
+  function format(sql, dialect) {
+    const kws = keywordsFor(dialect);
+    const tokens = [];
+    TOKEN_RE.lastIndex = 0;
+    for (const m of sql.matchAll(TOKEN_RE)) {
+      const g = m.groups || {};
+      if (g.comment != null) continue;
+      if (g.word != null && kws.has(g.word.toUpperCase())) tokens.push({ t: "kw", v: g.word.toUpperCase() });
+      else if (g.op === ",") tokens.push({ t: "comma", v: "," });
+      else if (g.op === "(") tokens.push({ t: "open", v: "(" });
+      else if (g.op === ")") tokens.push({ t: "close", v: ")" });
+      else if (g.op === ";") tokens.push({ t: "semi", v: ";" });
+      else tokens.push({ t: "raw", v: m[0] });
+    }
+    // 合并相邻词判断两词子句（GROUP BY / LEFT JOIN 等）
+    const lines = [];
+    let line = "";
+    const emit = () => {
+      // 收尾标点间距：token 间统一空格，再在行级修正 , . ( ) :: 的多余空格
+      const fixed = line
+        .replace(/ ([,.;:)])/g, "$1")
+        .replace(/(?<=[A-Za-z0-9_]) \(/g, "(") // 函数调用不留空格：COUNT(*)
+        .replace(/\( /g, "(")
+        .replace(/ :: /g, "::")
+        .trimEnd();
+      if (fixed.trim()) lines.push(fixed);
+      line = "";
+    };
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      const two = tk.t === "kw" && tokens[i + 1] && tokens[i + 1].t === "kw" ? tk.v + " " + tokens[i + 1].v : null;
+      if (two && (CLAUSE_BREAKS.includes(two) || JOIN_BREAKS.includes(two))) {
+        emit();
+        line = (JOIN_BREAKS.includes(two) ? "  " : "") + two + " ";
+        i++;
+        continue;
+      }
+      if (tk.t === "kw" && (CLAUSE_BREAKS.includes(tk.v) || JOIN_BREAKS.includes(tk.v))) {
+        emit();
+        line = (JOIN_BREAKS.includes(tk.v) ? "  " : "") + tk.v + " ";
+        continue;
+      }
+      if (tk.t === "semi") {
+        line += ";";
+        emit();
+        continue;
+      }
+      line += tk.v + " ";
+    }
+    emit();
+    return lines.join("\n");
+  }
+
+  return { highlight, splitStatements, statementAt, completionContext, format, keywordsFor, KEYWORDS_COMMON };
+})();

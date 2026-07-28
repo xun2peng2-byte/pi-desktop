@@ -150,12 +150,44 @@ async function createBranch(cwd, { name, startPoint = "", checkout = true }) {
   return { ok: true };
 }
 
+async function renameBranch(cwd, { oldName, newName }) {
+  assertBranchName(oldName);
+  assertBranchName(newName);
+  const root = await mustRoot(cwd);
+  const r = await git.runGit(["branch", "-m", oldName, newName], root);
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  return { ok: true };
+}
+
 async function deleteBranch(cwd, { name, force = false }) {
   assertBranchName(name);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["branch", force ? "-D" : "-d", name], root);
   if (r.code !== 0) return { ok: false, error: git.shortErr(r), notFullyMerged: /not fully merged/i.test(r.stderr) };
   return { ok: true };
+}
+
+/** 在指定提交上创建标签；push 为 true 时创建后立即推送远端 */
+async function createTag(cwd, { name, hash = "", push = false }) {
+  assertBranchName(name); // 标签名与分支名同规则
+  const root = await mustRoot(cwd);
+  if (hash && !/^[0-9a-f]{4,40}$/i.test(hash)) return { ok: false, error: "无效提交 hash" };
+  const args = ["tag", name];
+  if (hash) args.push(hash);
+  const r = await git.runGit(args, root);
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (!push) return { ok: true };
+  const pushed = await pushTag(cwd, name);
+  return { ok: true, pushed };
+}
+
+async function pushTag(cwd, name) {
+  assertBranchName(name);
+  const root = await mustRoot(cwd);
+  const r = await git.runGit(["push", "origin", `refs/tags/${name}`], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || "").trim() || null };
+  const upToDate = /Everything up-to-date/i.test(r.stderr + r.stdout);
+  return { ok: true, upToDate };
 }
 
 async function merge(cwd, name) {
@@ -342,7 +374,10 @@ module.exports = {
   checkout,
   checkoutWithStash,
   createBranch,
+  renameBranch,
   deleteBranch,
+  createTag,
+  pushTag,
   merge,
   checkoutRemote,
   fetchAll,

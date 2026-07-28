@@ -192,7 +192,7 @@ async function branches(cwd) {
       date: date || "",
     };
   };
-  const tagRes = await runGit(["for-each-ref", "--format=%(refname:short)", "refs/tags/"], root);
+  const tagRes = await runGit(["for-each-ref", "--format=%(refname:short)", "--sort=-creatordate", "refs/tags/"], root);
   return {
     ok: true,
     root,

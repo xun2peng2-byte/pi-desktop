@@ -107,19 +107,59 @@ window.GitPanelOps = (() => {
     });
   }
 
-  async function doCreateBranch(ctx, gp, done) {
-    const input = document.getElementById("gp-new-branch");
-    const name = (input && input.value.trim()) || "";
+  async function doCreateBranch(ctx, gp, done, { name, startPoint = "" } = {}) {
     if (!name) {
       ctx.toast("请输入新分支名称", "warning", 2500);
-      if (input) input.focus();
       return;
     }
+    const from = startPoint || (gp.status && gp.status.branch) || "";
     await run(ctx, gp, done, `正在创建 ${name}…`, async () => {
-      const r = await ctx.api.gitProjCreateBranch({ name, checkout: true });
+      const r = await ctx.api.gitProjCreateBranch({ name, startPoint, checkout: true });
       if (!r || !r.ok) return fail(ctx, "创建分支失败", r);
-      ctx.toast(`已创建并切换到 ${name}`, "info", 3000);
+      ctx.toast(`已基于 ${from || "当前提交"} 创建并切换到 ${name}`, "info", 3500);
     });
+  }
+
+  async function doRenameBranch(ctx, gp, done, { oldName, newName }) {
+    if (!newName || newName === oldName) return;
+    await run(ctx, gp, done, `正在重命名 ${oldName}…`, async () => {
+      const r = await ctx.api.gitProjRenameBranch({ oldName, newName });
+      if (!r || !r.ok) return fail(ctx, "重命名分支失败", r);
+      ctx.toast(`已将 ${oldName} 重命名为 ${newName}`, "info", 3000);
+    });
+  }
+
+  /** 在指定提交上创建标签（可选立即推送） */
+  async function doCreateTag(ctx, gp, done, { name, hash, push }) {
+    await run(ctx, gp, done, `正在创建标签 ${name}…`, async () => {
+      const r = await ctx.api.gitProjCreateTag({ name, hash, push });
+      if (!r || !r.ok) return fail(ctx, "创建标签失败", r);
+      if (!push) {
+        ctx.toast(`已创建标签 ${name}`, "info", 3000);
+        return;
+      }
+      const p = r.pushed;
+      if (p && p.ok) {
+        ctx.toast(p.upToDate ? `标签 ${name} 已创建，远端已存在` : `已创建并推送标签 ${name}`, "info", 3500);
+      } else {
+        fail(ctx, `标签 ${name} 已创建，但推送失败`, p || { error: "未知错误" });
+      }
+    });
+  }
+
+  /** 推送已有标签到 origin（不关闭分支弹窗，可连续推送多个） */
+  async function doPushTag(ctx, gp, done, name) {
+    if (gp.busy) return;
+    gp.busy = `正在推送标签 ${name}…`;
+    GitPanel._ui.renderHeader();
+    try {
+      const r = await ctx.api.gitProjPushTag(name);
+      if (!r || !r.ok) return fail(ctx, "推送标签失败", r);
+      ctx.toast(r.upToDate ? `标签 ${name} 远端已是最新` : `已推送标签 ${name} 到 origin`, "info", 3000);
+    } finally {
+      gp.busy = null;
+      GitPanel._ui.renderHeader();
+    }
   }
 
   async function doMerge(ctx, gp, done, name) {
@@ -280,6 +320,9 @@ window.GitPanelOps = (() => {
     doCheckout,
     doCheckoutRemote,
     doCreateBranch,
+    doRenameBranch,
+    doCreateTag,
+    doPushTag,
     doMerge,
     doDeleteBranch,
     doStage,

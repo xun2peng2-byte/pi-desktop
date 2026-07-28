@@ -103,6 +103,10 @@
             <svg class="picker-icon" viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>
             <span class="picker-label" id="btn-git-label">Git</span>
           </button>
+          <button id="btn-db" class="picker-btn" title="数据库（Ctrl+Shift+D）">
+            <svg class="picker-icon" viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6" /><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
+            <span class="picker-label" id="btn-db-label">数据库</span>
+          </button>
           <div class="picker-anchor">
             <button id="model-picker" class="picker-btn" title="选择模型">
               <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z" stroke-linejoin="round"/></svg>
@@ -156,6 +160,9 @@
 
       <!-- Git 管理面板（覆盖聊天区，PyCharm Commit 工具窗风格） -->
       <section id="git-panel" class="git-panel hidden"></section>
+
+      <!-- 数据库面板（覆盖聊天区） -->
+      <section id="db-panel" class="db-panel hidden"></section>
 
       <div id="chat-loading" class="chat-loading hidden">
         <span class="spinner"></span><span class="chat-loading-text">正在加载…</span>
@@ -259,5 +266,11 @@
   <script src="git-panel-views.js"></script>
   <script src="git-panel.js"></script>
   <script src="git-panel-ops.js"></script>
+  <script src="db-sql.js"></script>
+  <script src="db-panel-views.js"></script>
+  <script src="db-panel-grid.js"></script>
+  <script src="db-panel-console.js"></script>
+  <script src="db-panel-ai.js"></script>
+  <script src="db-panel.js"></script>
 </body>
 </html>

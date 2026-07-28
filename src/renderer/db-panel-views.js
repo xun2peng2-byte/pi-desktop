@@ -1,0 +1,553 @@
+// 数据库面板 —— HTML 构建（纯视图，无状态；交互在 db-panel*.js 经 data-action 分发）
+"use strict";
+
+/* global escapeHtml */
+
+window.DbViews = (() => {
+  const e = (s) => escapeHtml(s == null ? "" : String(s));
+
+  // ---------------------------------------------------------------------------
+  // 图标
+  // ---------------------------------------------------------------------------
+
+  const ICONS = {
+    plus: '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>',
+    minus: '<svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>',
+    close: '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>',
+    refresh: '<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.2v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    db: '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>',
+    table: '<svg viewBox="0 0 16 16"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><path d="M2.2 6.2h11.6M6 6.2v7"/></svg>',
+    view: '<svg viewBox="0 0 16 16"><path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/></svg>',
+    column: '<svg viewBox="0 0 16 16"><path d="M3 3.5h10M3 8h10M3 12.5h6" stroke-linecap="round"/></svg>',
+    pk: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="8" r="2.8"/><path d="M8.3 8h5.2M11.5 8v2.4" stroke-linecap="round"/></svg>',
+    schema: '<svg viewBox="0 0 16 16"><path d="M8 2.2v3.6M8 5.8L3.5 9M8 5.8l4.5 3.2" stroke-linecap="round"/><circle cx="8" cy="3.4" r="1.4"/><circle cx="3" cy="10.5" r="1.4"/><circle cx="13" cy="10.5" r="1.4"/></svg>',
+    play: '<svg viewBox="0 0 16 16"><path d="M4.5 3.2v9.6l8-4.8-8-4.8z" stroke-linejoin="round"/></svg>',
+    spark: '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/></svg>',
+    history: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 115.2 5.2c-1.5 0-2.8-.6-3.8-1.6M2.8 8V5.4M2.8 8h2.4M8 5.4V8l2 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    export: '<svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>',
+    check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    revert: '<svg viewBox="0 0 16 16"><path d="M3 7a5.5 5.5 0 109.4-3.6M3 2.6V7h4.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    console: '<svg viewBox="0 0 16 16"><rect x="2" y="2.6" width="12" height="10.8" rx="1.8"/><path d="M5 6.5l2.4 2-2.4 2M8 10.8h3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    filter: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11l-4 4.8v3.4l-3 1.6v-5L2.5 4z" stroke-linejoin="round"/></svg>',
+    sort: '<svg viewBox="0 0 16 16"><path d="M6 3.5v9M6 12.5l-2.4-2.4M6 12.5l2.4-2.4M10 12.5v-9M10 3.5L7.6 5.9M10 3.5l2.4 2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    eye: '<svg viewBox="0 0 16 16"><path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8"/></svg>',
+    gear: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="1.8"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke-linecap="round"/></svg>',
+    ddl: '<svg viewBox="0 0 16 16"><path d="M5.5 4.5L2.8 8l2.7 3.5M10.5 4.5L13.2 8l-2.7 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    explain: '<svg viewBox="0 0 16 16"><path d="M8 14.5v-4M8 10.5c-2.8 0-4.5-1.6-4.5-4.5v-2.5M8 10.5c2.8 0 4.5-1.6 4.5-4.5V3.5M8 6V2" stroke-linecap="round"/></svg>',
+    format: '<svg viewBox="0 0 16 16"><path d="M3 4h10M3 7.5h7M3 11h10M3 14h4" stroke-linecap="round"/></svg>',
+    folder: '<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.4 1.8H12.5A1.5 1.5 0 0114 6.3v5.2a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg>',
+    edit: '<svg viewBox="0 0 16 16"><path d="M9.8 3.4l2.8 2.8L5.8 13H3v-2.8l6.8-6.8zM8.8 4.4l2.8 2.8" stroke-linejoin="round"/></svg>',
+    trash: '<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4V3a1 1 0 011-1h1a1 1 0 011 1v1M4.5 4.5l.5 8a1.5 1.5 0 001.5 1.5h3a1.5 1.5 0 001.5-1.5l.5-8" stroke-linecap="round"/></svg>',
+    plug: '<svg viewBox="0 0 16 16"><path d="M6 2.5V6M10 2.5V6M4.5 6h7v2a3.5 3.5 0 01-7 0V6zM8 11.5v2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>',
+    warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2L14.5 13.5H1.5L8 2.2z" stroke-linejoin="round"/><path d="M8 6.5v3.2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="0.7" fill="currentColor" stroke="none"/></svg>',
+    copy: '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.4a1.6 1.6 0 00-1.6-1.6H4.1a1.6 1.6 0 00-1.6 1.6v8.8a1.6 1.6 0 001.6 1.6h.4"/></svg>',
+    null: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M4.2 11.8L11.8 4.2" stroke-linecap="round"/></svg>',
+  };
+
+  function icon(name, cls) {
+    return `<span class="db-ic${cls ? " " + cls : ""}">${ICONS[name] || ""}</span>`;
+  }
+
+  const TYPE_META = {
+    mysql: { label: "MySQL / MariaDB", hint: "3306", glyph: "My", color: "#00758f" },
+    postgres: { label: "PostgreSQL", hint: "5432", glyph: "Pg", color: "#336791" },
+    oracle: { label: "Oracle", hint: "1521", glyph: "Or", color: "#c74634" },
+    clickhouse: { label: "ClickHouse", hint: "8123 · 只读 OLAP", glyph: "Ch", color: "#c9a227" },
+    sqlite: { label: "SQLite", hint: "本地文件", glyph: "Li", color: "#0f80cc" },
+    pglite: { label: "PGlite 沙箱", hint: "应用内置", glyph: "πg", color: "#8e6cc9" },
+  };
+
+  function typeBadge(type, size) {
+    const m = TYPE_META[type] || { glyph: "?", color: "#888", label: type };
+    return `<span class="db-type-badge${size ? " " + size : ""}" style="--tbc:${m.color}">${e(m.glyph)}</span>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 面板骨架
+  // ---------------------------------------------------------------------------
+
+  function shell() {
+    return `
+    <div class="dbp-top">
+      <div class="dbp-top-left">
+        ${icon("db", "dbp-logo")}
+        <span class="dbp-title">数据库</span>
+        <span class="dbp-top-hint">PyCharm Database 的超集 · SQL 控制台 · AI 生成</span>
+      </div>
+      <div class="dbp-top-right">
+        <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
+        <button class="db-btn" data-action="new-console" title="为当前选中数据源新建 SQL 控制台">${icon("console")}<span>SQL 控制台</span></button>
+        <button class="db-icon-btn" data-action="refresh-sources" title="刷新数据源列表">${icon("refresh")}</button>
+        <button class="db-icon-btn danger-hover" data-action="close" title="关闭（Esc）">${icon("close")}</button>
+      </div>
+    </div>
+    <div class="dbp-body">
+      <aside class="dbp-side">
+        <div class="dbp-side-search">
+          ${icon("search")}
+          <input class="dbp-tree-filter" type="text" placeholder="搜索表、视图、列…" spellcheck="false" />
+        </div>
+        <div class="dbp-tree" id="dbp-tree"></div>
+        <div class="dbp-side-foot" id="dbp-side-foot"></div>
+      </aside>
+      <div class="dbp-side-resizer" title="拖拽调整宽度"></div>
+      <div class="dbp-main">
+        <div class="dbp-tabs" id="dbp-tabs"></div>
+        <div class="dbp-content" id="dbp-content"></div>
+      </div>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 空状态（欢迎页）：赏心悦目 + 快速上手
+  // ---------------------------------------------------------------------------
+
+  function welcome(sources, drivers) {
+    if (sources.length) {
+      return `
+      <div class="db-welcome">
+        <div class="db-welcome-hero">
+          <div class="db-welcome-mark">π</div>
+          <div class="db-welcome-title">选择一个数据源开始</div>
+          <div class="db-welcome-sub">双击左侧树中的表查看数据，或为选中的数据源打开一个 SQL 控制台</div>
+        </div>
+        <div class="db-welcome-tips">
+          ${tipCard("console", "SQL 控制台", "Ctrl+Enter 运行当前语句，支持补全、多结果集与执行计划")}
+          ${tipCard("spark", "AI 写 SQL", "用自然语言描述需求，由 pi 生成可执行的 SQL")}
+          ${tipCard("table", "表编辑器", "双击单元格直接编辑，待定更改手动 / 自动提交")}
+        </div>
+      </div>`;
+    }
+    const driverMap = {};
+    for (const d of drivers) driverMap[d.id] = d;
+    return `
+    <div class="db-welcome">
+      <div class="db-welcome-hero">
+        <div class="db-welcome-mark">π</div>
+        <div class="db-welcome-title">连接你的第一个数据库</div>
+        <div class="db-welcome-sub">支持 MySQL · PostgreSQL · SQLite · 内置沙箱；驱动按需一键安装</div>
+      </div>
+      <div class="db-source-cards">
+        ${Object.entries(TYPE_META)
+          .map(([type, m]) => sourceCard(type, m, driverMap[driverKeyFor(type)]))
+          .join("")}
+      </div>
+      <div class="db-welcome-tips">
+        ${tipCard("spark", "AI 写 SQL", "自然语言 → SQL，报错一键修复")}
+        ${tipCard("plug", "SSH 隧道", "经跳板机安全访问内网数据库")}
+        ${tipCard("db", "PGlite 沙箱", "应用内置 PostgreSQL，随玩随弃")}
+      </div>
+    </div>`;
+  }
+
+  function tipCard(ic, title, sub) {
+    return `<div class="db-tip-card">${icon(ic)}<div><div class="db-tip-title">${e(title)}</div><div class="db-tip-sub">${e(sub)}</div></div></div>`;
+  }
+
+  function driverKeyFor(type) {
+    return type; // 驱动 id 与数据源类型一一对应
+  }
+
+  function sourceCard(type, m, driver) {
+    const needInstall = driver && !driver.installed;
+    return `
+    <button class="db-source-card" data-action="new-source-of" data-type="${type}">
+      ${typeBadge(type, "lg")}
+      <div class="db-source-card-body">
+        <div class="db-source-card-title">${e(m.label)}</div>
+        <div class="db-source-card-sub">${e(m.hint)}</div>
+      </div>
+      ${needInstall ? `<span class="db-pill warn">${icon("warn")}需装驱动</span>` : ""}
+    </button>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 资源树
+  // ---------------------------------------------------------------------------
+
+  function treeNode({ kind, depth, label, comment, meta, expanded, loading, attrs, iconName, actions, badge }) {
+    const caret = kind === "column" || kind === "empty"
+      ? `<span class="dbt-caret empty"></span>`
+      : `<span class="dbt-caret${expanded ? " open" : ""}${loading ? " loading" : ""}" data-action="toggle-node">${loading ? '<span class="db-mini-spinner"></span>' : '<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</span>`;
+    return `
+    <div class="dbt-node dbt-${kind}" style="--depth:${depth}" ${attrs || ""}>
+      ${caret}
+      ${badge || icon(iconName || "table")}
+      <span class="dbt-label" title="${e(label)}${comment ? " — " + e(comment) : ""}">${e(label)}</span>
+      ${comment ? `<span class="dbt-comment">${e(comment)}</span>` : ""}
+      ${meta != null && meta !== "" ? `<span class="dbt-meta">${e(meta)}</span>` : ""}
+      ${actions ? `<span class="dbt-actions">${actions}</span>` : ""}
+    </div>`;
+  }
+
+  function sourceNode(src, node, depth) {
+    const rt = src.runtime || {};
+    const dot = rt.connected ? "ok" : rt.status === "error" ? "err" : "idle";
+    const actions = [
+      rt.connected
+        ? `<button class="dbt-act" data-action="disconnect-source" title="断开">${icon("close")}</button>`
+        : `<button class="dbt-act" data-action="connect-source" title="连接">${icon("plug")}</button>`,
+      `<button class="dbt-act" data-action="edit-source" title="编辑">${icon("edit")}</button>`,
+      `<button class="dbt-act" data-action="new-console" title="SQL 控制台">${icon("console")}</button>`,
+    ].join("");
+    const meta = rt.connected && src.runtime.serverVersion ? src.runtime.serverVersion.split(" ")[0] : TYPE_META[src.type] ? TYPE_META[src.type].hint : "";
+    return treeNode({
+      kind: "source", depth, label: src.name, comment: "",
+      meta, expanded: node.expanded, loading: node.loading,
+      attrs: `data-kind="source" data-source="${e(src.id)}"`,
+      badge: `<span class="dbt-src-badge">${typeBadge(src.type)}<span class="db-conn-dot ${dot}"></span></span>`,
+      actions,
+    });
+  }
+
+  function emptyNode(depth, text) {
+    return `<div class="dbt-node dbt-empty" style="--depth:${depth}"><span class="dbt-caret empty"></span><span class="dbt-comment">${e(text)}</span></div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 数据源编辑对话框
+  // ---------------------------------------------------------------------------
+
+  function sourceDialog(src, drivers) {
+    const isNew = !src.id;
+    const type = src.type || "mysql";
+    const ssh = src.ssh || {};
+    const driver = drivers.find((d) => d.id === driverKeyFor(type));
+    return `
+    <div class="db-dialog" data-dialog="source">
+      <div class="db-dialog-head">
+        ${typeBadge(type)}
+        <span class="db-dialog-title">${isNew ? "新建" : "编辑"} ${e(TYPE_META[type] ? TYPE_META[type].label : type)} 数据源</span>
+        <button class="db-icon-btn" data-action="dialog-cancel">${icon("close")}</button>
+      </div>
+      <div class="db-dialog-body">
+        <label class="db-field"><span>名称</span>
+          <input class="db-input" data-field="name" value="${e(src.name || defaultName(type))}" spellcheck="false" />
+        </label>
+        ${type === "sqlite" ? sqliteFields(src) : ""}
+        ${type === "pglite" ? `<div class="db-note">${icon("db")}沙箱数据保存在应用数据目录（按数据源隔离），无需外部服务，删除数据源即清空。</div>` : ""}
+        ${type === "clickhouse" ? `<div class="db-note">${icon("warn")}ClickHouse 是 OLAP 数据库：表数据只读浏览，修改请用 SQL 控制台执行 ALTER … UPDATE/DELETE。</div>` : ""}
+        ${NET_TYPES.has(type) ? hostFields(src) : ""}
+        ${NET_TYPES.has(type) && type !== "clickhouse" ? sshFields(ssh) : ""}
+        ${driver && !driver.installed ? `
+        <div class="db-driver-callout">
+          ${icon("warn")}<span>${e(driver.label)} 驱动未安装</span>
+          <button class="db-btn sm accent" data-action="install-driver" data-driver="${driver.id}">一键安装</button>
+        </div>` : ""}
+        <div class="db-test-result" hidden></div>
+      </div>
+      <div class="db-dialog-foot">
+        <button class="db-btn" data-action="test-connection">${icon("plug")}<span>测试连接</span></button>
+        <span class="db-flex-spacer"></span>
+        <button class="db-btn" data-action="dialog-cancel">取消</button>
+        <button class="db-btn accent" data-action="save-source">${icon("check")}<span>保存</span></button>
+      </div>
+    </div>`;
+  }
+
+  const NET_TYPES = new Set(["mysql", "postgres", "oracle", "clickhouse"]);
+
+  function defaultName(type) {
+    return (TYPE_META[type] ? TYPE_META[type].label : type) || "数据源";
+  }
+
+  function defaultPort(type) {
+    return { mysql: 3306, postgres: 5432, oracle: 1521, clickhouse: 8123 }[type] || 3306;
+  }
+
+  function hostFields(src) {
+    const port = src.port || defaultPort(src.type);
+    const dbLabel = src.type === "mysql" ? "数据库（可空，默认全库）" : src.type === "clickhouse" ? "数据库（默认 default）" : "数据库";
+    const dbPlaceholder = src.type === "postgres" ? "postgres" : src.type === "clickhouse" ? "default" : "";
+    const dbField = src.type === "oracle"
+      ? `<label class="db-field grow"><span>服务名（Service Name）</span>
+          <input class="db-input" data-field="serviceName" value="${e(src.serviceName || "")}" placeholder="ORCL / XEPDB1" spellcheck="false" /></label>`
+      : `<label class="db-field grow"><span>${dbLabel}</span>
+          <input class="db-input" data-field="database" value="${e(src.database || "")}" spellcheck="false" placeholder="${dbPlaceholder}" /></label>`;
+    const userPlaceholder = src.type === "clickhouse" ? "default" : "";
+    return `
+    <div class="db-field-row">
+      <label class="db-field grow"><span>主机</span>
+        <input class="db-input" data-field="host" value="${e(src.host || "127.0.0.1")}" spellcheck="false" /></label>
+      <label class="db-field w-port"><span>端口</span>
+        <input class="db-input" data-field="port" type="number" value="${e(port)}" /></label>
+    </div>
+    <div class="db-field-row">
+      ${dbField}
+      <label class="db-field grow"><span>用户</span>
+        <input class="db-input" data-field="user" value="${e(src.user || "")}" spellcheck="false" placeholder="${userPlaceholder}" /></label>
+    </div>
+    <div class="db-field-row">
+      <label class="db-field grow"><span>密码</span>
+        <input class="db-input" data-field="password" type="password" placeholder="${src.hasPassword ? "（已保存，留空不变）" : ""}" value="" /></label>
+      <label class="db-check"><input type="checkbox" data-field="savePassword" ${src.hasPassword !== false ? "checked" : ""} /><span>保存密码</span></label>
+    </div>`;
+  }
+
+  function sqliteFields(src) {
+    return `
+    <label class="db-field"><span>数据库文件</span>
+      <div class="db-input-group">
+        <input class="db-input grow" data-field="filePath" value="${e(src.filePath || "")}" placeholder="/path/to/app.db" spellcheck="false" />
+        <button class="db-btn" data-action="pick-db-file">浏览…</button>
+      </div>
+    </label>`;
+  }
+
+  function sshFields(ssh) {
+    const on = !!ssh.enabled;
+    return `
+    <div class="db-ssh-block">
+      <label class="db-check db-ssh-toggle"><input type="checkbox" data-field="ssh.enabled" ${on ? "checked" : ""} /><span>使用 SSH 隧道（经跳板机连接）</span></label>
+      <div class="db-ssh-body" ${on ? "" : "hidden"}>
+        <div class="db-field-row">
+          <label class="db-field grow"><span>SSH 主机</span>
+            <input class="db-input" data-field="ssh.host" value="${e(ssh.host || "")}" spellcheck="false" /></label>
+          <label class="db-field w-port"><span>端口</span>
+            <input class="db-input" data-field="ssh.port" type="number" value="${e(ssh.port || 22)}" /></label>
+          <label class="db-field grow"><span>SSH 用户</span>
+            <input class="db-input" data-field="ssh.username" value="${e(ssh.username || "")}" spellcheck="false" /></label>
+        </div>
+        <div class="db-field-row">
+          <label class="db-field"><span>认证</span>
+            <select class="db-input" data-field="ssh.authType">
+              <option value="password" ${ssh.authType !== "key" ? "selected" : ""}>密码</option>
+              <option value="key" ${ssh.authType === "key" ? "selected" : ""}>私钥</option>
+            </select>
+          </label>
+          <label class="db-field grow db-ssh-pw" ${ssh.authType === "key" ? "hidden" : ""}><span>SSH 密码</span>
+            <input class="db-input" data-field="ssh.password" type="password" value="${e(ssh.password || "")}" /></label>
+          <label class="db-field grow db-ssh-key" ${ssh.authType === "key" ? "" : "hidden"}><span>私钥路径</span>
+            <input class="db-input" data-field="ssh.keyPath" value="${e(ssh.keyPath || "")}" placeholder="~/.ssh/id_rsa" spellcheck="false" /></label>
+          <label class="db-field db-ssh-key" ${ssh.authType === "key" ? "" : "hidden"}><span>私钥口令</span>
+            <input class="db-input" data-field="ssh.passphrase" type="password" value="${e(ssh.passphrase || "")}" /></label>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 驱动安装进度卡
+  // ---------------------------------------------------------------------------
+
+  function driverProgress(label, lines, phase) {
+    const done = phase === "done";
+    const err = phase === "error";
+    return `
+    <div class="db-driver-progress ${done ? "done" : err ? "error" : ""}">
+      <div class="db-driver-progress-head">
+        ${done ? icon("check") : err ? icon("warn") : '<span class="db-mini-spinner"></span>'}
+        <span>${e(label)}</span>
+      </div>
+      <div class="db-driver-log">${lines.slice(-40).map((l) => `<div>${e(l)}</div>`).join("")}</div>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 标签条
+  // ---------------------------------------------------------------------------
+
+  function tabStrip(tabs, activeId) {
+    if (!tabs.length) return `<div class="dbp-tabs-empty"></div>`;
+    return tabs
+      .map(
+        (t) => `
+      <div class="dbp-tab${t.id === activeId ? " active" : ""}" data-tab="${t.id}" title="${e(t.tooltip || t.title)}">
+        ${t.kind === "console" ? icon("console") : t.tableKind === "view" ? icon("view") : icon("table")}
+        <span class="dbp-tab-label">${e(t.title)}</span>
+        ${t.dirty ? '<span class="dbp-tab-dirty" title="有待提交更改"></span>' : ""}
+        <button class="dbp-tab-close" data-action="close-tab" data-tab="${t.id}">${icon("close")}</button>
+      </div>`
+      )
+      .join("");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 表网格（DbGrid 用）
+  // ---------------------------------------------------------------------------
+
+  function gridShell(tab) {
+    return `
+    <div class="dbg-wrap">
+      <div class="dbg-toolbar">
+        <div class="dbg-filter">
+          ${icon("filter")}
+          <input class="dbg-where" placeholder="WHERE 条件，回车应用（如 status = 1 AND type = 'a'）" value="${e(tab.where || "")}" spellcheck="false" />
+          <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" title="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
+        </div>
+        <button class="db-btn sm dbg-order-btn" data-gaction="order-by" title="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
+        <span class="db-flex-spacer"></span>
+        <button class="db-icon-btn" data-gaction="refresh" title="刷新（Ctrl+R）">${icon("refresh")}</button>
+        <button class="db-icon-btn" data-gaction="ddl" title="查看 DDL">${icon("ddl")}</button>
+        <button class="db-icon-btn" data-gaction="columns" title="列显示">${icon("eye")}</button>
+        <button class="db-btn sm" data-gaction="export" title="导出当前结果">${icon("export")}<span>导出</span></button>
+      </div>
+      <div class="dbg-editbar" hidden>
+        <span class="dbg-pending-label"></span>
+        <span class="db-flex-spacer"></span>
+        <button class="db-btn sm" data-gaction="add-row">${icon("plus")}<span>行</span></button>
+        <button class="db-btn sm" data-gaction="delete-row" disabled>${icon("minus")}<span>行</span></button>
+        <button class="db-btn sm accent" data-gaction="submit" disabled>${icon("check")}<span>提交</span></button>
+        <button class="db-btn sm" data-gaction="revert" disabled>${icon("revert")}<span>回滚</span></button>
+      </div>
+      <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
+      <div class="dbg-footer">
+        <span class="dbg-status"></span>
+        <span class="db-flex-spacer"></span>
+        <div class="dbg-pager">
+          <button class="db-icon-btn sm" data-gaction="page-prev" title="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <span class="dbg-page-info"></span>
+          <button class="db-icon-btn sm" data-gaction="page-next" title="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <select class="db-input dbg-page-size" data-gaction="page-size">
+            <option value="100">100 / 页</option>
+            <option value="500" selected>500 / 页</option>
+            <option value="1000">1000 / 页</option>
+          </select>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function orderLabel(orderBy) {
+    if (!orderBy || !orderBy.length) return "排序";
+    return orderBy.map((o) => `${o.column} ${o.dir === "desc" ? "↓" : "↑"}`).join(", ");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 控制台（DbConsole 用）
+  // ---------------------------------------------------------------------------
+
+  function consoleShell(tab) {
+    return `
+    <div class="dbc-wrap">
+      <div class="dbc-toolbar">
+        <button class="db-btn sm accent" data-caction="run" title="运行当前语句（Ctrl+Enter）">${icon("play")}<span>运行</span></button>
+        <button class="db-btn sm" data-caction="run-all" title="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
+        <button class="db-btn sm" data-caction="explain" title="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
+        <button class="db-btn sm" data-caction="format" title="格式化 SQL">${icon("format")}</button>
+        <button class="db-btn sm" data-caction="history" title="历史记录">${icon("history")}</button>
+        <span class="db-flex-spacer"></span>
+        <button class="db-btn sm ai" data-caction="ai" title="用自然语言生成 SQL">${icon("spark")}<span>AI 写 SQL</span></button>
+      </div>
+      <div class="dbc-editor">
+        <pre class="dbc-hl" aria-hidden="true"><code></code></pre>
+        <textarea class="dbc-input" spellcheck="false" placeholder="-- 输入 SQL，Ctrl+Enter 运行当前语句
+-- 输入表名/关键字会有补全；试试「AI 写 SQL」"></textarea>
+        <div class="dbc-completion" hidden></div>
+      </div>
+      <div class="dbc-results"></div>
+      <div class="dbc-statusbar">
+        <span class="dbc-dialect"></span>
+        <span class="dbc-caret-pos"></span>
+        <span class="db-flex-spacer"></span>
+        <span class="dbc-hint">Ctrl+Enter 运行 · Ctrl+Space 补全</span>
+      </div>
+    </div>`;
+  }
+
+  function resultCard(res, idx) {
+    if (res.error) {
+      return `
+      <div class="dbr-card error" data-card="${idx}">
+        <div class="dbr-head">
+          ${icon("warn", "dbr-err-ic")}
+          <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
+          <span class="dbr-time">${res.durationMs} ms</span>
+          <button class="db-btn sm ai" data-caction="ai-fix" data-card="${idx}">${icon("spark")}<span>AI 修复</span></button>
+        </div>
+        <div class="dbr-error">${e(res.error)}</div>
+      </div>`;
+    }
+    const isRows = res.columns && res.columns.length;
+    return `
+    <div class="dbr-card" data-card="${idx}">
+      <div class="dbr-head">
+        <span class="dbr-ok-dot"></span>
+        <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
+        <span class="db-flex-spacer"></span>
+        <span class="dbr-count">${isRows ? `${res.rows.length} 行${res.truncated ? "（截断）" : ""}` : `影响 ${res.affectedRows} 行`}</span>
+        <span class="dbr-time">${res.durationMs} ms</span>
+        ${isRows ? `<button class="db-icon-btn sm" data-caction="export-result" data-card="${idx}" title="导出结果">${icon("export")}</button>` : ""}
+      </div>
+      <div class="dbr-body"></div>
+    </div>`;
+  }
+
+  function oneLine(sql) {
+    return sql.replace(/\s+/g, " ").slice(0, 120);
+  }
+
+  // ---------------------------------------------------------------------------
+  // AI 对话框
+  // ---------------------------------------------------------------------------
+
+  function aiDialog(mode) {
+    return `
+    <div class="db-ai" data-dialog="ai">
+      <div class="db-ai-head">
+        ${icon("spark", "db-ai-ic")}
+        <span>${mode === "fix" ? "AI 修复 SQL" : "AI 写 SQL"}</span>
+        <button class="db-icon-btn" data-aiaction="close">${icon("close")}</button>
+      </div>
+      <div class="db-ai-body">
+        ${mode === "fix"
+          ? `<div class="db-ai-fix-note">将把报错的 SQL 与错误信息发给 pi，返回修复后的语句。</div>`
+          : `<textarea class="db-ai-input" placeholder="例如：统计每个用户最近 30 天的订单总额，按金额降序取前 20" rows="3"></textarea>`}
+        <div class="db-ai-result" hidden></div>
+      </div>
+      <div class="db-ai-foot">
+        <span class="db-ai-status"></span>
+        <span class="db-flex-spacer"></span>
+        <button class="db-btn sm accent" data-aiaction="send">${icon("spark")}<span>${mode === "fix" ? "修复" : "生成"}</span></button>
+      </div>
+    </div>`;
+  }
+
+  function aiResult(sql, raw) {
+    return `
+    <div class="db-ai-sql">${e(sql)}</div>
+    ${raw && raw.trim() !== sql.trim() ? `<details class="db-ai-raw"><summary>原始回复</summary><pre>${e(raw)}</pre></details>` : ""}
+    <div class="db-ai-actions">
+      <button class="db-btn sm accent" data-aiaction="insert">${icon("check")}<span>插入编辑器</span></button>
+      <button class="db-btn sm" data-aiaction="copy">${icon("copy")}<span>复制</span></button>
+      <button class="db-btn sm" data-aiaction="regen">${icon("refresh")}<span>重新生成</span></button>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 通用小件
+  // ---------------------------------------------------------------------------
+
+  function contextMenu(items) {
+    return `<div class="db-ctx">${items
+      .map(
+        (it) =>
+          it === "-"
+            ? `<div class="db-ctx-sep"></div>`
+            : `<button class="db-ctx-item${it.danger ? " danger" : ""}" data-ctx="${it.id}">${it.icon ? icon(it.icon) : ""}<span>${e(it.label)}</span></button>`
+      )
+      .join("")}</div>`;
+  }
+
+  function ddlDrawer(title, ddl) {
+    return `
+    <div class="db-ddl">
+      <div class="db-ddl-head">
+        ${icon("ddl")}<span>${e(title)}</span>
+        <span class="db-flex-spacer"></span>
+        <button class="db-btn sm" data-gaction="copy-ddl">${icon("copy")}<span>复制</span></button>
+        <button class="db-icon-btn" data-gaction="close-ddl">${icon("close")}</button>
+      </div>
+      <pre class="db-ddl-body">${e(ddl || "-- 无 DDL")}</pre>
+    </div>`;
+  }
+
+  return {
+    icon, typeBadge, TYPE_META, driverKeyFor,
+    shell, welcome, treeNode, sourceNode, emptyNode,
+    sourceDialog, driverProgress, tabStrip,
+    gridShell, orderLabel, consoleShell, resultCard,
+    aiDialog, aiResult, contextMenu, ddlDrawer,
+  };
+})();

@@ -1,0 +1,258 @@
+// Oracle 适配器（oracledb 6+ Thin 模式，纯 JS 无需 Instant Client，支持 SSH 隧道）
+"use strict";
+
+const { requireDriver } = require("./drivers");
+const { openTunnel } = require("./ssh-tunnel");
+
+const CONNECT_TIMEOUT_SEC = 15;
+
+function qi(name) {
+  return '"' + String(name).replace(/"/g, '""') + '"';
+}
+
+function qualified(schema, table) {
+  return schema ? `${qi(schema)}.${qi(table)}` : qi(table);
+}
+
+/** config: { host, port, serviceName, user, password, ssh? } */
+async function createRaw(config) {
+  const oracledb = requireDriver("oracle");
+  let host = config.host || "127.0.0.1";
+  let port = Number(config.port) || 1521;
+  let tunnel = null;
+  if (config.ssh && config.ssh.enabled) {
+    tunnel = await openTunnel({ ...config.ssh, targetHost: host, targetPort: port });
+    host = "127.0.0.1";
+    port = tunnel.port;
+  }
+  const service = config.serviceName || "ORCL";
+  try {
+    const conn = await oracledb.getConnection({
+      user: config.user || "",
+      password: config.password || "",
+      connectString: `${host}:${port}/${service}`,
+      connectTimeout: CONNECT_TIMEOUT_SEC,
+    });
+    return { conn, tunnel, oracledb };
+  } catch (err) {
+    if (tunnel) tunnel.close();
+    throw err;
+  }
+}
+
+function closeRaw(raw) {
+  if (!raw) return;
+  try { raw.conn.close(); } catch { /* ignore */ }
+  if (raw.tunnel) raw.tunnel.close();
+}
+
+async function testConnection(config) {
+  const started = Date.now();
+  const raw = await createRaw(config);
+  try {
+    const r = await execute(raw, "SELECT banner AS v FROM v$version FETCH FIRST 1 ROWS ONLY").catch(() =>
+      execute(raw, "SELECT USER || '@' || SYS_CONTEXT('USERENV','CON_NAME') AS v FROM DUAL")
+    );
+    return { serverVersion: r.rows[0] ? String(r.rows[0].V || r.rows[0].v || "") : "", latencyMs: Date.now() - started };
+  } finally {
+    closeRaw(raw);
+  }
+}
+
+function normalizeValue(v) {
+  if (v === null || v === undefined) return null;
+  if (Buffer.isBuffer(v)) return `0x${v.toString("hex").slice(0, 64)}${v.length > 32 ? "…" : ""} (${v.length}B)`;
+  if (typeof v === "bigint") return v.toString();
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === "object") return JSON.stringify(v); // LOB 句柄等兜底
+  return v;
+}
+
+/** 统一查询出口：oracledb execute → { columns, rows, affectedRows } */
+async function execute(raw, sql, binds = []) {
+  // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
+  const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: 10000, autoCommit: true };
+  const r = await raw.conn.execute(sql, binds, opts);
+  if (r.metaData && r.metaData.length) {
+    const columns = r.metaData.map((m) => ({ name: m.name, type: m.dbTypeName || "" }));
+    const rows = (r.rows || []).map((row) => {
+      const out = {};
+      for (const [k, v] of Object.entries(row)) out[k] = normalizeValue(v);
+      return out;
+    });
+    return { columns, rows };
+  }
+  return { columns: [], rows: [], affectedRows: r.rowsAffected != null ? r.rowsAffected : 0 };
+}
+
+const run = execute;
+
+// ---------------------------------------------------------------------------
+// 元数据（Oracle 以 schema（用户）组织；系统 schema 沉底）
+// ---------------------------------------------------------------------------
+
+async function listDatabases(raw) {
+  const cur = await execute(raw, "SELECT SYS_CONTEXT('USERENV','SESSION_USER') AS u FROM DUAL");
+  const me = cur.rows[0] ? cur.rows[0].U || cur.rows[0].u : null;
+  const r = await execute(
+    raw,
+    `SELECT username AS name FROM all_users
+     WHERE oracle_maintained = 'N' OR username = :me
+     ORDER BY CASE WHEN username = :me THEN 0 ELSE 1 END, username ASC`,
+    [me, me]
+  ).catch(() =>
+    execute(raw, `SELECT username AS name FROM all_users ORDER BY username`)
+  );
+  return { databases: me ? [{ name: me, comment: "当前用户" }] : [], schemas: r.rows.map((s) => s.NAME ?? s.name) };
+}
+
+async function listTables(raw, schema) {
+  const r = await execute(
+    raw,
+    `SELECT t.table_name AS "name", 'table' AS "kind", c.comments AS "comment", t.num_rows AS "rows"
+     FROM all_tables t
+     LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name
+     WHERE t.owner = :s
+     UNION ALL
+     SELECT v.view_name AS "name", 'view' AS "kind", c.comments AS "comment", NULL AS "rows"
+     FROM all_views v
+     LEFT JOIN all_tab_comments c ON c.owner = v.owner AND c.table_name = v.view_name
+     WHERE v.owner = :s
+     ORDER BY 2, 1`,
+    [schema, schema]
+  );
+  return r.rows.map((t) => ({
+    name: t.NAME ?? t.name,
+    kind: (t.KIND ?? t.kind),
+    comment: (t.COMMENT ?? t.comment) || "",
+    rows: (t.rows != null ? Number(t.rows) : null),
+  }));
+}
+
+async function listColumns(raw, schema, table) {
+  const r = await execute(
+    raw,
+    `SELECT col.column_name AS "name",
+            col.data_type ||
+              CASE WHEN col.data_type IN ('VARCHAR2','CHAR','NVARCHAR2','NCHAR') THEN '(' || col.char_length || ')'
+                   WHEN col.data_type = 'NUMBER' AND col.data_precision IS NOT NULL THEN '(' || col.data_precision || NVL2(col.data_scale, ',' || col.data_scale, '') || ')'
+                   ELSE '' END AS "type",
+            col.nullable AS "nullable",
+            CASE WHEN pk.column_name IS NOT NULL THEN 1 ELSE 0 END AS "isPk",
+            cm.comments AS "comment"
+     FROM all_tab_columns col
+     LEFT JOIN all_col_comments cm ON cm.owner = col.owner AND cm.table_name = col.table_name AND cm.column_name = col.column_name
+     LEFT JOIN (
+       SELECT acc.column_name
+       FROM all_constraints ac JOIN all_cons_columns acc
+         ON acc.owner = ac.owner AND acc.constraint_name = ac.constraint_name AND acc.table_name = ac.table_name
+       WHERE ac.constraint_type = 'P' AND ac.owner = :s AND ac.table_name = :t
+     ) pk ON pk.column_name = col.column_name
+     WHERE col.owner = :s AND col.table_name = :t
+     ORDER BY col.column_id`,
+    [schema, table, schema, table]
+  );
+  return r.rows.map((c) => ({
+    name: c.NAME ?? c.name,
+    type: c.TYPE ?? c.type,
+    nullable: (c.NULLABLE ?? c.nullable) === "Y",
+    isPk: Number(c.isPk) === 1,
+    defaultValue: null, // DATA_DEFAULT 是 LONG，驱动兼容性差，省略
+    comment: (c.comment) || "",
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// 数据浏览与编辑
+// ---------------------------------------------------------------------------
+
+async function pkColumns(raw, schema, table) {
+  const cols = await listColumns(raw, schema, table);
+  return cols.filter((c) => c.isPk).map((c) => c.name);
+}
+
+async function openTable(raw, { schema, table, where, orderBy, offset, limit }) {
+  const from = `FROM ${qualified(schema, table)}`;
+  const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
+  const orderSql = orderBy && orderBy.length
+    ? " ORDER BY " + orderBy.map((o) => `${qi(o.column)} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ")
+    : "";
+  const dataSql = `SELECT * ${from}${whereSql}${orderSql} OFFSET ${Number(offset)} ROWS FETCH NEXT ${Number(limit)} ROWS ONLY`;
+  const countSql = `SELECT COUNT(*) AS n ${from}${whereSql}`;
+  const data = await execute(raw, dataSql);
+  const count = await execute(raw, countSql);
+  const pk = await pkColumns(raw, schema, table);
+  const n = count.rows[0] ? count.rows[0].N ?? count.rows[0].n : 0;
+  return { columns: data.columns, rows: data.rows, total: Number(n), pk };
+}
+
+function rowMatcher(pk, pkValues, snapshot, startIdx) {
+  const usePk = pk.length && pkValues && pk.every((c) => pkValues[c] !== undefined);
+  const source = usePk ? pick(pkValues, pk) : snapshot;
+  const parts = [];
+  const binds = [];
+  let i = startIdx;
+  for (const [col, val] of Object.entries(source)) {
+    if (val === null || val === undefined) parts.push(`${qi(col)} IS NULL`);
+    else {
+      parts.push(`${qi(col)} = :${i++}`);
+      binds.push(val);
+    }
+  }
+  return { clause: parts.join(" AND ") || "1=0", binds, nextIdx: i };
+}
+
+function pick(obj, keys) {
+  const out = {};
+  for (const k of keys) out[k] = obj[k];
+  return out;
+}
+
+async function updateCell(raw, { schema, table, column, value, isNull, pk, pkValues, snapshot }) {
+  const setSql = isNull ? `${qi(column)} = NULL` : `${qi(column)} = :1`;
+  const m = rowMatcher(pk, pkValues, snapshot, isNull ? 1 : 2);
+  const binds = isNull ? m.binds : [value, ...m.binds];
+  const r = await execute(raw, `UPDATE ${qualified(schema, table)} SET ${setSql} WHERE ${m.clause} AND ROWNUM <= 1`, binds);
+  return { affectedRows: r.affectedRows };
+}
+
+async function insertRow(raw, { schema, table, values }) {
+  const cols = Object.keys(values);
+  const sql = cols.length
+    ? `INSERT INTO ${qualified(schema, table)} (${cols.map(qi).join(", ")}) VALUES (${cols.map((_, i) => `:${i + 1}`).join(", ")})`
+    : `INSERT INTO ${qualified(schema, table)} DEFAULT VALUES`;
+  const r = await execute(raw, sql, cols.map((c) => (values[c] === undefined ? null : values[c])));
+  return { affectedRows: r.affectedRows };
+}
+
+async function deleteRow(raw, { schema, table, pk, pkValues, snapshot }) {
+  const m = rowMatcher(pk, pkValues, snapshot, 1);
+  const r = await execute(raw, `DELETE FROM ${qualified(schema, table)} WHERE ${m.clause} AND ROWNUM <= 1`, m.binds);
+  return { affectedRows: r.affectedRows };
+}
+
+/** 优先 DBMS_METADATA；无权限时按目录拼建表语句 */
+async function ddl(raw, { schema, table }) {
+  const r = await execute(raw, `SELECT DBMS_METADATA.GET_DDL('TABLE', :t, :s) AS ddl FROM DUAL`, [table, schema]).catch(() => null);
+  if (r && r.rows[0] && r.rows[0].ddl) return { ddl: String(r.rows[0].ddl) };
+  const cols = await listColumns(raw, schema, table);
+  const lines = cols.map((c) => {
+    let line = `  ${qi(c.name)} ${c.type}`;
+    if (!c.nullable) line += " NOT NULL";
+    return line + (c.comment ? ` -- ${c.comment}` : "");
+  });
+  const pk = cols.filter((c) => c.isPk).map((c) => qi(c.name));
+  if (pk.length) lines.push(`  PRIMARY KEY (${pk.join(", ")})`);
+  return { ddl: `CREATE TABLE ${qualified(schema, table)} (\n${lines.join(",\n")}\n);` };
+}
+
+async function explain(raw, sql) {
+  await execute(raw, `EXPLAIN PLAN FOR ${sql}`);
+  return execute(raw, `SELECT plan_table_output AS "Plan" FROM TABLE(DBMS_XPLAN.DISPLAY())`);
+}
+
+module.exports = {
+  createRaw, closeRaw, testConnection, run,
+  listDatabases, listTables, listColumns, pkColumns,
+  openTable, updateCell, insertRow, deleteRow, ddl, explain,
+};

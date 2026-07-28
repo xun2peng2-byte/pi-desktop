@@ -78,6 +78,7 @@ const els = {
   attachTray: $("attach-tray"),
   dropOverlay: $("drop-overlay"),
   btnGit: $("btn-git"),
+  btnDb: $("btn-db"),
 };
 
 // ---------------------------------------------------------------------------
@@ -471,6 +472,13 @@ function buildBlockEl(block) {
       return el;
     }
 
+    case "turnSummary": {
+      const el = document.createElement("div");
+      el.className = "turn-summary";
+      el.textContent = block.text;
+      return el;
+    }
+
     default:
       return document.createElement("div");
   }
@@ -480,6 +488,14 @@ function buildBlockEl(block) {
 // 每个文本 part 对应一个 DOM 元素，仅在该 part 内容变化时重渲染，
 // 流式期间避免整条消息反复 innerHTML（长消息下是 O(n²) 的 Markdown 解析）。
 // 思考过程不展示（Codex 风格）：流式时仅显示「思考中」动效。
+
+// 部分模型把思考过程以 <think>…</think> 内联在文本里（含流式未闭合的）：折叠不展示
+const RE_THINK = /<think>[\s\S]*?(<\/think>|$)/g;
+
+function stripThink(text) {
+  if (!text || text.indexOf("<think>") === -1) return text || "";
+  return text.replace(RE_THINK, "");
+}
 
 function createTextEl() {
   const el = document.createElement("div");
@@ -525,15 +541,19 @@ function renderAssistantBody(bodyEl, block) {
       rec.rendered = undefined;
       bodyEl.insertBefore(rec.el, block.metaEl);
     }
-    // 文本：仅内容变化时重渲染（Markdown 解析开销大）
+    // 文本：仅内容变化时重渲染（Markdown 解析开销大）；<think> 段折叠不展示
     if (rec.rendered !== part.text) {
-      rec.el.innerHTML = Markdown.render(part.text || "");
+      const text = stripThink(part.text);
+      rec.empty = !text.trim();
+      rec.el.innerHTML = Markdown.render(text);
+      rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = part.text;
     }
   }
 
-  // 流式占位符：还没有文本输出时显示「思考中」动效（不展示思考内容）
-  if (visible.length === 0 && block.streaming) {
+  // 流式占位符：还没有可见文本输出时显示「思考中」动效（不展示思考内容）
+  const anyText = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
+  if (!anyText && block.streaming) {
     if (!block.phEl) {
       block.phEl = document.createElement("span");
       block.phEl.className = "streaming-thought";
@@ -545,18 +565,47 @@ function renderAssistantBody(bodyEl, block) {
   }
 
   const meta = [];
-  // 纯工具调用的消息不显示耗时（工具行自带耗时），避免悬浮的孤立数字
-  if (block.runDuration != null && visible.length > 0) {
-    meta.push(fmtDuration(block.runDuration));
-  }
   if (block.stopReason === "error") meta.push('<span class="assistant-error">出错了</span>');
   if (block.stopReason === "aborted") meta.push("已中断");
-  if (block.usage && block.usage.cost && block.usage.cost.total) {
-    meta.push(`$${block.usage.cost.total.toFixed(4)}`);
-  }
   const metaHtml = meta.join(" · ");
   if (block.metaEl.innerHTML !== metaHtml) block.metaEl.innerHTML = metaHtml;
   block.metaEl.style.display = meta.length ? "" : "none";
+}
+
+// --- 整轮汇总（一轮问答的总耗时与成本） -----------------------------------------
+// 单个助手步骤（每条 assistant 消息）不显示耗时/成本；每轮结束后在最后一条助手
+// 消息下挂一个汇总块。跨多条用户消息的连续运行算同一轮（排队消息依次属于各轮）。
+
+let runSummary = null; // 本轮运行状态（仅一个活跃运行，后台会话事件已被过滤）
+
+function newAssistantBlock(message, streaming) {
+  const block = { kind: "assistant", message, streaming };
+  if (runSummary) {
+    if (!runSummary.firstTs && message.timestamp) runSummary.firstTs = message.timestamp;
+    runSummary.lastAssistant = block;
+  }
+  return block;
+}
+
+function appendTurnSummary(lastBlock, aborted) {
+  if (!runSummary) return;
+  if (!lastBlock && !runSummary.cost) return; // 没跑过任何助手消息，无汇总价值
+  const secs = (Date.now() - runSummary.startedAt) / 1000;
+  const parts = [aborted ? "本轮已中断" : "本轮"];
+  if (secs) parts.push(fmtDuration(secs));
+  if (runSummary.cost) parts.push(`$${runSummary.cost.toFixed(4)}`);
+  const block = { kind: "turnSummary", text: parts.join(" · ") };
+  // 正常情况最后一条助手消息就是末尾块；若其后已有新一轮的用户消息
+  //（中断/插队），则插到该消息之后，避免汇总落错位置
+  if (lastBlock && state.blocks[state.blocks.length - 1] !== lastBlock) {
+    const idx = state.blocks.indexOf(lastBlock);
+    if (idx >= 0) {
+      state.blocks.splice(idx + 1, 0, block);
+      rebuildChat();
+      return;
+    }
+  }
+  appendBlock(block);
 }
 
 function renderToolCard(el, block) {
@@ -790,14 +839,28 @@ function toolBlockFromCall(toolCall) {
 
 function buildBlocksFromMessages(messages) {
   clearChat();
+  // 按用户消息切段：每轮（提问 → 最终回答）结束后补一个耗时/成本汇总块
+  let turn = null; // { cost, startTs, lastTs, hasAssistant }
+  const flushTurn = () => {
+    if (!turn || !turn.hasAssistant) return;
+    const parts = ["本轮"];
+    if (turn.startTs && turn.lastTs > turn.startTs) {
+      parts.push(fmtDuration((turn.lastTs - turn.startTs) / 1000));
+    }
+    if (turn.cost) parts.push(`$${turn.cost.toFixed(4)}`);
+    state.blocks.push({ id: nextBlockId(), kind: "turnSummary", text: parts.join(" · ") });
+  };
   for (const message of messages || []) {
     if (!message || !message.role) continue;
 
     if (message.role === "user") {
+      flushTurn();
+      turn = null;
       const text = messageText(message).trim();
       const images = messageImages(message);
       if (!text && !images.length) continue;
       state.blocks.push({ id: nextBlockId(), kind: "user", text, images });
+      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
       continue;
     }
 
@@ -811,6 +874,12 @@ function buildBlocksFromMessages(messages) {
         usage: message.usage,
       };
       state.blocks.push(block);
+      // 累计本轮成本与起止时间，切段时统一补汇总块（单步不显示）
+      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
+      turn.hasAssistant = true;
+      if (message.timestamp) turn.lastTs = message.timestamp;
+      const total = message.usage && message.usage.cost && message.usage.cost.total;
+      if (total) turn.cost += total;
       for (const part of message.content || []) {
         if (part.type === "toolCall") {
           const toolBlock = toolBlockFromCall(part);
@@ -860,6 +929,7 @@ function buildBlocksFromMessages(messages) {
     const text = messageText(message).trim();
     if (text) state.blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
+  flushTurn();
 }
 
 // ---------------------------------------------------------------------------
@@ -924,12 +994,17 @@ function handleEvent(raw) {
       setStreaming(true);
       setStatusEntry("agent", "运行中…");
       abortRequested = false;
+      if (!runSummary) runSummary = { startedAt: Date.now(), cost: 0, firstTs: 0, lastAssistant: null };
       return;
 
     case "agent_end":
     case "agent_settled":
       setStreaming(false);
       setStatusEntry("agent", null);
+      if (runSummary) {
+        appendTurnSummary(runSummary.lastAssistant, abortRequested);
+        runSummary = null;
+      }
       if (event.type === "agent_settled") {
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
@@ -959,7 +1034,7 @@ function handleEvent(raw) {
         state.activeMsgCount++;
         // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
         if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
-        const block = { kind: "assistant", message, streaming: true };
+        const block = newAssistantBlock(message, true);
         state.currentAssistant = block;
         appendBlock(block);
       }
@@ -971,7 +1046,7 @@ function handleEvent(raw) {
       if (!message || message.role !== "assistant") return;
       let block = state.currentAssistant;
       if (!block) {
-        block = { kind: "assistant", message, streaming: true };
+        block = newAssistantBlock(message, true);
         state.currentAssistant = block;
         appendBlock(block);
         return;
@@ -991,8 +1066,11 @@ function handleEvent(raw) {
           block.streaming = false;
           block.stopReason = message.stopReason;
           block.usage = message.usage;
-          // 本条回复耗时
-          if (state.runStartedAt) block.runDuration = (Date.now() - state.runStartedAt) / 1000;
+          // 累计本轮各步骤成本（整轮汇总用，单步不显示）
+          if (runSummary) {
+            const total = message.usage && message.usage.cost && message.usage.cost.total;
+            if (total) runSummary.cost += total;
+          }
           rerenderBlock(block);
           state.currentAssistant = null;
           // 迟连接时补齐未收到 start 事件的工具卡片
@@ -4384,6 +4462,8 @@ async function connectTo(cwd) {
 
 // Git 管理面板上下文注入（git-panel.js 于本脚本之后加载并自初始化）
 window.__gitPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
+// 数据库面板上下文注入（db-panel.js 于本脚本之后加载并自初始化）
+window.__dbPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 
 // 冒烟测试钩子：以 #smoke[:<urlencoded prompt>] 打开时自动发送一条消息
 const SMOKE = location.hash.startsWith("#smoke");

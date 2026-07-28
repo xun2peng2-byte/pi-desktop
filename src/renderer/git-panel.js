@@ -30,6 +30,11 @@ window.GitPanel = (() => {
     generating: false,
     committing: false,
     branchPopOpen: false,
+    popQuery: "", // 分支弹窗搜索词
+    popCollapsed: new Set(["remote", "tags"]), // 弹窗分区折叠（默认折叠远程/标签）
+    popForm: null, // 内联表单：{ mode: "create", startPoint } | { mode: "rename", target }
+    popExpanded: "", // 弹窗中已展开操作条的分支名（手风琴，同时只展开一行）
+    ctxMenu: null, // 提交历史右键菜单：{ hash, short, subject, x, y }（相对面板坐标）
     aiPopOpen: false,
     aiDefaultPrompt: "",
     commitMsg: "",
@@ -70,9 +75,15 @@ window.GitPanel = (() => {
     panel.addEventListener("change", onPanelChange);
     panel.addEventListener("input", onPanelInput);
     panel.addEventListener("keydown", onPanelKeydown);
+    panel.addEventListener("contextmenu", onPanelContextMenu);
     document.addEventListener("click", onDocumentClick);
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && gp.open && !document.querySelector(".modal-overlay:not(.hidden)")) close();
+      if (e.key !== "Escape" || !gp.open) return;
+      if (document.querySelector(".modal-overlay:not(.hidden)")) return;
+      if (gp.ctxMenu) return closeCtxMenu();
+      if (gp.branchPopOpen) return closeBranchPop();
+      if (gp.aiPopOpen) return closeAiPop();
+      close();
     });
     refreshButton();
   }
@@ -489,54 +500,102 @@ window.GitPanel = (() => {
   // 分支弹出层
   // ---------------------------------------------------------------------------
 
+  /** 弹窗整体渲染（保留搜索框焦点与光标） */
   function renderBranchPop() {
     const pop = document.getElementById("gp-branch-pop");
     if (!pop) return;
-    const s = gp.status;
-    const br = gp.branches;
+    const active = document.activeElement;
+    const focusQ = active && active.id === "gp-pop-q";
+    const caret = focusQ ? active.selectionStart : 0;
     pop.classList.remove("hidden");
-    let html =
-      `<div class="gp-pop-new">` +
-      `<input type="text" id="gp-new-branch" placeholder="新分支名称…" spellcheck="false" />` +
-      `<button class="btn" id="gp-create-branch">创建并切换</button>` +
-      `</div>`;
-    if (!br) {
-      html += loadingHtml("加载分支…");
-    } else {
-      const localNames = new Set(br.local.map((b) => b.name));
-      html += `<div class="gp-pop-section">本地分支</div>`;
-      html += br.local
-        .map((b) => {
-          const cur = s && b.name === s.branch;
-          return (
-            `<div class="gp-pop-row ${cur ? "cur" : ""}" data-pop="checkout" data-name="${escapeHtml(b.name)}">` +
-            `<span class="gp-pop-check">${cur ? "✓" : ""}</span><span class="gp-pop-name">${escapeHtml(b.name)}</span>` +
-            (b.behind ? `<span class="gp-sync behind">↓${b.behind}</span>` : "") +
-            (b.ahead ? `<span class="gp-sync ahead">↑${b.ahead}</span>` : "") +
-            `</div>`
-          );
-        })
-        .join("");
-      const remotes = br.remote.filter((b) => !localNames.has(b.name.split("/").slice(1).join("/")));
-      if (remotes.length) {
-        html += `<div class="gp-pop-section">远端分支</div>`;
-        html += remotes
-          .map(
-            (b) =>
-              `<div class="gp-pop-row" data-pop="checkout-remote" data-name="${escapeHtml(b.name)}">` +
-              `<span class="gp-pop-check"></span><span class="gp-pop-name">${escapeHtml(b.name)}</span>` +
-              `</div>`
-          )
-          .join("");
-      }
+    pop.innerHTML =
+      `<div class="gp-pop-search">` +
+      `<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>` +
+      `<input id="gp-pop-q" type="text" placeholder="搜索分支和操作…" value="${escapeHtml(gp.popQuery)}" spellcheck="false" autocomplete="off" />` +
+      `</div>` +
+      `<div class="gp-pop-body" id="gp-pop-body"></div>`;
+    renderBranchPopBody();
+    if (focusQ) {
+      const q = document.getElementById("gp-pop-q");
+      q.focus();
+      q.setSelectionRange(caret, caret);
     }
-    pop.innerHTML = html;
+  }
+
+  function renderBranchPopBody() {
+    const body = document.getElementById("gp-pop-body");
+    if (!body) return;
+    if (!gp.branches) {
+      body.innerHTML = loadingHtml("加载分支…");
+      return;
+    }
+    body.innerHTML = GitViews.branchPopBodyHtml({
+      current: gp.status ? gp.status.branch : "",
+      branches: gp.branches,
+      query: gp.popQuery,
+      collapsed: gp.popCollapsed,
+      form: gp.popForm,
+      expandedName: gp.popExpanded,
+    });
   }
 
   function closeBranchPop() {
     gp.branchPopOpen = false;
+    gp.popForm = null;
     const pop = document.getElementById("gp-branch-pop");
     if (pop) pop.classList.add("hidden");
+  }
+
+  /** 打开内联表单（新建分支 / 重命名） */
+  function openPopForm(form) {
+    gp.popForm = form;
+    renderBranchPopBody();
+    const input = document.getElementById("gp-pop-form-input");
+    if (input) {
+      input.focus();
+      if (form.mode === "rename") input.select();
+    }
+  }
+
+  function submitPopForm() {
+    const input = document.getElementById("gp-pop-form-input");
+    const name = (input && input.value.trim()) || "";
+    if (!name) {
+      ctx.toast("请输入分支名称", "warning", 2500);
+      if (input) input.focus();
+      return;
+    }
+    const form = gp.popForm;
+    closeBranchPop();
+    if (form.mode === "create") {
+      GitPanelOps.doCreateBranch(ctx, gp, afterOp, { name, startPoint: form.startPoint });
+    } else {
+      GitPanelOps.doRenameBranch(ctx, gp, afterOp, { oldName: form.target, newName: name });
+    }
+  }
+
+  /** 弹窗顶部操作：fetch / pull / push / 新建分支 / 快捷新建 */
+  function dispatchPopAction(id) {
+    if (id === "fetch") {
+      closeBranchPop();
+      return GitPanelOps.doFetch(ctx, gp, afterOp);
+    }
+    if (id === "pull") {
+      closeBranchPop();
+      return GitPanelOps.doPull(ctx, gp, afterOp);
+    }
+    if (id === "push") {
+      closeBranchPop();
+      return GitPanelOps.doPush(ctx, gp, afterOp);
+    }
+    if (id === "new-branch") {
+      return openPopForm({ mode: "create", startPoint: gp.status ? gp.status.branch : "" });
+    }
+    if (id === "new-query") {
+      const name = gp.popQuery.trim();
+      closeBranchPop();
+      return GitPanelOps.doCreateBranch(ctx, gp, afterOp, { name, startPoint: "" });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -619,7 +678,12 @@ window.GitPanel = (() => {
     if (id === "gp-pull") return GitPanelOps.doPull(ctx, gp, afterOp);
     if (id === "gp-push") return GitPanelOps.doPush(ctx, gp, afterOp);
     if (id === "gp-branch-btn") return toggleBranchPop();
-    if (id === "gp-create-branch") return GitPanelOps.doCreateBranch(ctx, gp, afterOp);
+    if (id === "gp-pop-form-submit") return submitPopForm();
+    if (id === "gp-pop-form-cancel") {
+      gp.popForm = null;
+      renderBranchPopBody();
+      return;
+    }
     if (id === "gp-ai-gen") return GitPanelOps.doGenerate(ctx, gp, afterOp);
     if (id === "gp-ai-settings") return toggleAiPop();
     if (id === "gp-ai-reset") return resetAiPrompt();
@@ -639,11 +703,45 @@ window.GitPanel = (() => {
       return;
     }
 
-    const popRow = t.closest(".gp-pop-row");
-    if (popRow) {
+    const ctxItem = t.closest("[data-ctx]");
+    if (ctxItem) {
+      const menu = gp.ctxMenu;
+      const act = ctxItem.dataset.ctx;
+      closeCtxMenu();
+      if (act === "tag" && menu) return openTagDialog(menu);
+      if (act === "copy" && menu) {
+        navigator.clipboard.writeText(menu.hash);
+        ctx.toast(`已复制 ${menu.short}`, "info", 1500);
+        return;
+      }
+      return;
+    }
+
+    const tq = t.closest("[data-tqco]");
+    if (tq) {
       closeBranchPop();
-      if (popRow.dataset.pop === "checkout") return GitPanelOps.doCheckout(ctx, gp, afterOp, popRow.dataset.name);
-      return GitPanelOps.doCheckoutRemote(ctx, gp, afterOp, popRow.dataset.name);
+      return checkoutTagFlow(tq.dataset.tqco);
+    }
+
+    const pact = t.closest("[data-pact]");
+    if (pact) return dispatchPopAction(pact.dataset.pact);
+
+    const secToggle = t.closest("[data-toggle]");
+    if (secToggle) {
+      const key = secToggle.dataset.toggle;
+      if (gp.popCollapsed.has(key)) gp.popCollapsed.delete(key);
+      else gp.popCollapsed.add(key);
+      renderBranchPopBody();
+      return;
+    }
+
+    // 点击分支行主体：展开 / 收起操作条（不再直接切换分支，避免误触）
+    const brow = t.closest(".gp-pop-brow");
+    if (brow && !t.closest("[data-bact]")) {
+      const name = brow.dataset.name;
+      gp.popExpanded = gp.popExpanded === name ? "" : name;
+      renderBranchPopBody();
+      return;
     }
 
     const tab = t.closest(".gp-tab");
@@ -717,6 +815,11 @@ window.GitPanel = (() => {
   function onPanelInput(e) {
     if (e.target.id === "gp-msg") return autoGrowMsg(e.target);
     if (e.target.id === "gp-ai-prompt") return scheduleAiPromptSave(e.target.value);
+    if (e.target.id === "gp-pop-q") {
+      gp.popQuery = e.target.value;
+      renderBranchPopBody();
+      return;
+    }
     if (e.target.id === "gp-hist-q") {
       gp.histQuery = e.target.value;
       saveHistFilters();
@@ -741,30 +844,142 @@ window.GitPanel = (() => {
       GitPanelOps.doCommit(ctx, gp, afterOp, { push: false });
       return;
     }
-    if (e.target.id === "gp-new-branch" && e.key === "Enter") {
+    if (e.target.id === "gp-pop-form-input" && e.key === "Enter") {
       e.preventDefault();
-      GitPanelOps.doCreateBranch(ctx, gp, afterOp);
+      submitPopForm();
+      return;
+    }
+    if (e.target.id === "gp-pop-q" && e.key === "Enter") {
+      e.preventDefault();
+      const pop = document.getElementById("gp-branch-pop");
+      const first = pop && pop.querySelector(".gp-pop-brow:not(.cur)");
+      if (first) {
+        if (first.dataset.kind === "tag") return checkoutTagFlow(first.dataset.name);
+        closeBranchPop();
+        if (first.dataset.kind === "remote") GitPanelOps.doCheckoutRemote(ctx, gp, afterOp, first.dataset.name);
+        else GitPanelOps.doCheckout(ctx, gp, afterOp, first.dataset.name);
+        return;
+      }
+      const quick = pop && pop.querySelector('[data-pact="new-query"]');
+      if (quick) dispatchPopAction("new-query");
     }
   }
 
   function onDocumentClick(e) {
-    if (gp.branchPopOpen && !e.target.closest("#gp-branch-pop") && !e.target.closest("#gp-branch-btn")) {
-      closeBranchPop();
-    }
-    if (gp.aiPopOpen && !e.target.closest("#gp-ai-pop") && !e.target.closest("#gp-ai-settings")) {
-      closeAiPop();
-    }
+    // 用 composedPath 而非 target.closest：弹窗内点击触发的重渲染会把 target 从文档移除，
+    // 导致 closest 查不到弹窗而误判为「外部点击」；composedPath 在事件分发时已定格祖先链
+    const path = e.composedPath ? e.composedPath() : [];
+    const hits = (id) => path.some((el) => el && el.id === id);
+    if (gp.branchPopOpen && !hits("gp-branch-pop") && !hits("gp-branch-btn")) closeBranchPop();
+    if (gp.aiPopOpen && !hits("gp-ai-pop") && !hits("gp-ai-settings")) closeAiPop();
+    if (gp.ctxMenu && !hits("gp-ctx")) closeCtxMenu();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 提交历史右键菜单：创建标签 / 复制 hash
+  // ---------------------------------------------------------------------------
+
+  function onPanelContextMenu(e) {
+    const row = e.target.closest(".gp-commit-row");
+    if (!row) return;
+    e.preventDefault();
+    const rect = panelEl().getBoundingClientRect();
+    gp.ctxMenu = {
+      hash: row.dataset.hash,
+      short: row.dataset.hash.slice(0, 7),
+      subject: (row.querySelector(".gp-commit-subject") || {}).textContent || "",
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+    renderCtxMenu();
+  }
+
+  function renderCtxMenu() {
+    const data = gp.ctxMenu;
+    const old = document.getElementById("gp-ctx");
+    if (old) old.remove();
+    if (!data) return;
+    const wrap = document.createElement("div");
+    wrap.innerHTML = GitViews.ctxMenuHtml(data);
+    const menu = wrap.firstElementChild;
+    panelEl().appendChild(menu);
+    // 边缘翻转：超出面板右 / 下边界时改为向左 / 上展开
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    const pw = panelEl().clientWidth;
+    const ph = panelEl().clientHeight;
+    if (data.x + mw > pw - 8) menu.style.left = Math.max(data.x - mw, 8) + "px";
+    if (data.y + mh > ph - 8) menu.style.top = Math.max(data.y - mh, 8) + "px";
+  }
+
+  function closeCtxMenu() {
+    gp.ctxMenu = null;
+    const old = document.getElementById("gp-ctx");
+    if (old) old.remove();
+  }
+
+  /** 创建标签弹窗（复用应用内 app-modal）：输入标签名 + 可选立即推送 */
+  function openTagDialog(menu) {
+    const m = ctx.els.appModal;
+    const overlay = ctx.els.appModalOverlay;
+    m.innerHTML =
+      `<h3>创建标签</h3>` +
+      `<div class="modal-message">在提交 <span class="mono">${escapeHtml(menu.short)}</span>（${escapeHtml(menu.subject.slice(0, 50))}）上创建标签。</div>` +
+      `<input type="text" id="gp-tag-name" placeholder="标签名，如 v1.3.0 或 v1.3.0-dev.1" spellcheck="false" />` +
+      `<label class="gp-tag-push"><input type="checkbox" id="gp-tag-push" /> 创建后立即推送到远端</label>` +
+      `<div class="modal-buttons">` +
+      `<button class="btn" id="gp-tag-cancel">取消</button>` +
+      `<button class="btn btn-send" id="gp-tag-ok">创建</button>` +
+      `</div>`;
+    const done = () => overlay.classList.add("hidden");
+    m.querySelector("#gp-tag-cancel").addEventListener("click", done);
+    m.querySelector("#gp-tag-ok").addEventListener("click", () => {
+      const name = m.querySelector("#gp-tag-name").value.trim();
+      const push = m.querySelector("#gp-tag-push").checked;
+      if (!name) {
+        ctx.toast("请输入标签名", "warning", 2500);
+        m.querySelector("#gp-tag-name").focus();
+        return;
+      }
+      done();
+      GitPanelOps.doCreateTag(ctx, gp, afterOp, { name, hash: menu.hash, push });
+    });
+    m.querySelector("#gp-tag-name").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) m.querySelector("#gp-tag-ok").click();
+    });
+    overlay.onclick = (e) => {
+      if (e.target === overlay) done();
+    };
+    overlay.classList.remove("hidden");
+    setTimeout(() => m.querySelector("#gp-tag-name").focus(), 30);
   }
 
   // ---------------------------------------------------------------------------
   // 分发辅助
   // ---------------------------------------------------------------------------
 
+  /** 分支行内操作（分支弹窗与「分支」标签页共用） */
   function dispatchBranchAction(action, name) {
+    if (action === "new-from") return openPopForm({ mode: "create", startPoint: name });
+    if (action === "rename") return openPopForm({ mode: "rename", target: name });
+    if (action === "push-tag") return GitPanelOps.doPushTag(ctx, gp, afterOp, name); // 推送标签不关弹窗，可连续操作
+    closeBranchPop();
     if (action === "checkout") return GitPanelOps.doCheckout(ctx, gp, afterOp, name);
     if (action === "checkout-remote") return GitPanelOps.doCheckoutRemote(ctx, gp, afterOp, name);
+    if (action === "checkout-tag") return checkoutTagFlow(name);
     if (action === "merge") return GitPanelOps.doMerge(ctx, gp, afterOp, name);
     if (action === "delete") return GitPanelOps.doDeleteBranch(ctx, gp, afterOp, name);
+  }
+
+  /** 签出标签 → 游离 HEAD，需用户确认 */
+  async function checkoutTagFlow(tag) {
+    const yes = await ctx.confirmDialog({
+      title: "签出标签",
+      message: `签出「${tag}」将进入「游离 HEAD」状态：不在任何分支上，新提交不属于任何分支。\n确定继续吗？`,
+      okText: "签出",
+    });
+    if (!yes) return;
+    GitPanelOps.doCheckout(ctx, gp, afterOp, tag);
   }
 
   function dispatchGroupAction(action, group) {
@@ -791,9 +1006,12 @@ window.GitPanel = (() => {
   function toggleBranchPop() {
     gp.branchPopOpen = !gp.branchPopOpen;
     if (!gp.branchPopOpen) return closeBranchPop();
+    gp.popQuery = "";
+    gp.popForm = null;
+    gp.popExpanded = "";
     renderBranchPop();
-    const input = document.getElementById("gp-new-branch");
-    if (input) input.focus();
+    const q = document.getElementById("gp-pop-q");
+    if (q) q.focus();
   }
 
   async function showDiff(row) {

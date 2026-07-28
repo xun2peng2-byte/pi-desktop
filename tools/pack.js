@@ -35,7 +35,7 @@ function psCompress(srcPath, zipPath) {
   execFileSync("powershell", ["-NoProfile", "-Command", cmd], { stdio: "inherit" });
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   const updateMode = args.includes("--update");
   const urlArg = args.find((a) => a.startsWith("--update-url="));
@@ -84,6 +84,21 @@ function main() {
 
   // 2.2) 主进程运行时需要 tools/pi-runtime.js + node-runtime.js（pi 更新/便携 Node 下载）
   cp(path.join(ROOT, "tools"), path.join(appDir, "tools"));
+
+  // 2.3) 便携 Node 运行时：pi 子进程只跑打包的 Node（用户系统 Node 版本不可控，
+  // Node 20 跑要求 >=22 的新版 pi 会直接崩）。打包机缺失时自动下载。
+  // 只带当前平台子目录；增量更新不动 vendor/，Node 版本随完整包发布。
+  log("准备便携 Node 运行时…");
+  const nodeRuntime = require("./node-runtime");
+  await nodeRuntime.ensureNode();
+  const nodeSrc = path.join(ROOT, "vendor", "node");
+  const nodeDst = path.join(appDir, "vendor", "node");
+  fs.mkdirSync(nodeDst, { recursive: true });
+  const versionTxt = path.join(nodeSrc, "version.txt");
+  if (fs.existsSync(versionTxt)) fs.copyFileSync(versionTxt, path.join(nodeDst, "version.txt"));
+  const platDir = nodeRuntime.platformDirName();
+  cp(path.join(nodeSrc, platDir), path.join(nodeDst, platDir));
+  log(`已内置便携 Node（${platDir}）`);
 
   // 2.5) 更新模式：把更新服务器地址打进包里（后续增量更新包也包含它，换机不丢配置）
   if (updateMode) {
@@ -148,4 +163,7 @@ function main() {
   log("完成。目录：" + path.relative(ROOT, outDir));
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -67,6 +67,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjCheckoutWithStash: (name) => ipcRenderer.invoke("gitproj:checkoutWithStash", name),
   gitProjCheckoutRemote: (name) => ipcRenderer.invoke("gitproj:checkoutRemote", name),
   gitProjCreateBranch: (payload) => ipcRenderer.invoke("gitproj:createBranch", payload),
+  gitProjRenameBranch: (payload) => ipcRenderer.invoke("gitproj:renameBranch", payload),
+  gitProjCreateTag: (payload) => ipcRenderer.invoke("gitproj:createTag", payload),
+  gitProjPushTag: (name) => ipcRenderer.invoke("gitproj:pushTag", name),
   gitProjDeleteBranch: (payload) => ipcRenderer.invoke("gitproj:deleteBranch", payload),
   gitProjMerge: (name) => ipcRenderer.invoke("gitproj:merge", name),
   gitProjFetch: () => ipcRenderer.invoke("gitproj:fetch"),
@@ -107,6 +110,33 @@ contextBridge.exposeInMainWorld("piDesktop", {
     } catch {
       return "";
     }
+  },
+
+  // 数据库管理（数据源 / 驱动 / 查询 / 编辑 / AI SQL）
+  dbListSources: () => ipcRenderer.invoke("db:listSources"),
+  dbSaveSource: (source, prevId) => ipcRenderer.invoke("db:saveSource", source, prevId),
+  dbDeleteSource: (id) => ipcRenderer.invoke("db:deleteSource", id),
+  dbDriverStatus: () => ipcRenderer.invoke("db:driverStatus"),
+  dbInstallDriver: (id, opId) => ipcRenderer.invoke("db:installDriver", id, opId),
+  dbTestConnection: (source) => ipcRenderer.invoke("db:testConnection", source),
+  dbConnect: (id) => ipcRenderer.invoke("db:connect", id),
+  dbDisconnect: (id) => ipcRenderer.invoke("db:disconnect", id),
+  dbListDatabases: (id) => ipcRenderer.invoke("db:listDatabases", id),
+  dbListTables: (id, db, schema) => ipcRenderer.invoke("db:listTables", id, db, schema),
+  dbListColumns: (id, db, schema, table) => ipcRenderer.invoke("db:listColumns", id, db, schema, table),
+  dbOpenTable: (id, req) => ipcRenderer.invoke("db:openTable", id, req),
+  dbQuery: (id, sql, maxRows) => ipcRenderer.invoke("db:query", id, sql, maxRows),
+  dbExplain: (id, sql) => ipcRenderer.invoke("db:explain", id, sql),
+  dbUpdateCell: (id, req) => ipcRenderer.invoke("db:updateCell", id, req),
+  dbInsertRow: (id, req) => ipcRenderer.invoke("db:insertRow", id, req),
+  dbDeleteRow: (id, req) => ipcRenderer.invoke("db:deleteRow", id, req),
+  dbDdl: (id, req) => ipcRenderer.invoke("db:ddl", id, req),
+  dbAiSql: (req) => ipcRenderer.invoke("db:aiSql", req),
+  dbSaveExport: (payload) => ipcRenderer.invoke("db:saveExport", payload),
+  onDbDriverProgress: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("db:driverProgress", listener);
+    return () => ipcRenderer.removeListener("db:driverProgress", listener);
   },
 
   // window controls (custom titlebar)

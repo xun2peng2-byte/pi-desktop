@@ -10,7 +10,7 @@ const fs = require("fs");
 const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
-const { ensureNode, npmCliPath } = require("./node-runtime");
+const { ensureNode, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 
 const ROOT = path.join(__dirname, "..");
 const PKG_NAME = "@earendil-works/pi-coding-agent";
@@ -43,15 +43,16 @@ function vendoredCli() {
 }
 
 /** 冒烟校验内置 pi 能否真正启动：文件存在 ≠ 可用。
- *  新旧混杂的 vendor/pi（如 undici 一半新一半旧）一启动就崩，
- *  仅靠 package.json 版本号判断会把损坏状态当“已是最新”而永不修复。
- *  ELECTRON_RUN_AS_NODE=1 让 Electron 主进程里 process.execPath 退化为 Node；
- *  在真实 Node（start.js 启动器）下该变量被忽略，无副作用。 */
-function smokeCheckVendored() {
+ *  新旧混杂的 vendor/pi、或与 Node 运行时版本不兼容（Node 20 跑要求 >=22 的
+ *  新版 pi），一启动就崩；仅靠 package.json 版本号判断会把这些状态当
+ *  “已是最新”而永不修复。解释器必须与实际运行 pi 的一致（打包的便携 Node），
+ *  由调用方传入。 */
+function smokeCheckVendored(nodeExe) {
   const cli = vendoredCli();
-  if (!cli) return false;
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-  const r = spawnSync(process.execPath, [cli, "--version"], {
+  if (!cli || !nodeExe) return false;
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const r = spawnSync(nodeExe, [cli, "--version"], {
     env,
     stdio: "pipe",
     timeout: SMOKE_TIMEOUT_MS,
@@ -154,17 +155,8 @@ function vendoredVersion() {
   }
 }
 
-/** 全局安装的 pi（复用现有 pi-path.js 的解析逻辑） */
-function globalCli() {
-  try {
-    const { resolvePiCli } = require("../src/main/pi-path");
-    return resolvePiCli();
-  } catch {
-    return null;
-  }
-}
-
-/** 解析最终应使用的 pi CLI；preferVendored=true 时优先 vendor。 */
+/** 解析最终应使用的 pi CLI：只用打包的 vendor/pi（PI_CLI_PATH 为开发显式指定）。
+ *  刻意不回退用户全局安装的 pi——其自带的运行时要求与本应用打包的 Node 不一定匹配。 */
 function resolvePiCli({ preferVendored = true } = {}) {
   if (preferVendored) {
     const v = vendoredCli();
@@ -173,32 +165,7 @@ function resolvePiCli({ preferVendored = true } = {}) {
   if (process.env.PI_CLI_PATH && fs.existsSync(process.env.PI_CLI_PATH)) {
     return { cli: process.env.PI_CLI_PATH, source: "env" };
   }
-  const g = globalCli();
-  if (g) return { cli: g, source: "global" };
   return null;
-}
-
-function download(url, dest) {
-  return new Promise((resolve, reject) => {
-    const file = fs.createWriteStream(dest);
-    https
-      .get(url, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          file.close(() => fs.unlink(dest, () => {}));
-          return download(new URL(res.headers.location, url).toString(), dest).then(resolve, reject);
-        }
-        if (res.statusCode !== 200) {
-          file.close(() => fs.unlink(dest, () => {}));
-          return reject(new Error(`HTTP ${res.statusCode}: ${url}`));
-        }
-        res.pipe(file);
-        file.on("finish", () => file.close(resolve));
-      })
-      .on("error", (err) => {
-        file.close(() => fs.unlink(dest, () => {}));
-        reject(err);
-      });
-  });
 }
 
 async function fetchJson(url) {
@@ -331,16 +298,18 @@ async function doInstallOrUpdatePi(force) {
   }
 }
 
-/** 引导自愈：vendor/pi 缺失或冒烟失败（新旧混杂等损坏）→ 强制重装；
- *  全局/env 有可用的 pi 且 vendor 缺失时不动 vendor（维持既有行为）。 */
+/** 引导自愈：vendor/pi 缺失或冒烟失败（损坏 / 与打包 Node 不兼容）→ 强制重装。
+ *  冒烟与实际运行统一使用打包的便携 Node（缺失时先下载），全程不碰用户系统环境。
+ *  PI_CLI_PATH 显式指定时不管理 vendor（开发调试出口）。 */
 async function ensureHealthyVendored() {
+  const nodeExe = resolveNodeForSpawn() || (await ensureNode());
   if (vendoredCli()) {
-    if (smokeCheckVendored()) return { action: "none" };
-    log("vendor/pi 已损坏（冒烟启动失败），正在强制重装…");
+    if (smokeCheckVendored(nodeExe)) return { action: "none" };
+    log("vendor/pi 已损坏或与打包 Node 不兼容（冒烟启动失败），正在强制重装…");
     return { action: "repaired", ...(await installOrUpdatePi({ force: true })) };
   }
-  if (resolvePiCli({ preferVendored: false })) return { action: "none" };
-  log("未检测到 pi CLI，正在安装…");
+  if (process.env.PI_CLI_PATH && fs.existsSync(process.env.PI_CLI_PATH)) return { action: "none" };
+  log("未检测到内置 pi CLI，正在安装…");
   return { action: "installed", ...(await installOrUpdatePi({ force: true })) };
 }
 

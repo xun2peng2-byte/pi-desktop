@@ -253,5 +253,206 @@ window.GitViews = (() => {
     );
   }
 
-  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, diffHtml, statusMeta };
+  // ---------------------------------------------------------------------------
+  // PyCharm 风格分支弹窗：搜索 + 快捷操作 + 本地/远程/标签分区
+  // ---------------------------------------------------------------------------
+
+  const POP_ACTIONS = [
+    { id: "fetch", label: "获取", sub: "git fetch --all --prune", kws: "fetch 获取 origin",
+      icon: '<path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2M3 12.8h10" stroke-linecap="round" stroke-linejoin="round"/>' },
+    { id: "pull", label: "拉取", sub: "git pull", kws: "pull 拉取 更新 update",
+      icon: '<path d="M8 3.5v8M4.8 8.3L8 11.5l3.2-3.2M3 13.5h10" stroke-linecap="round" stroke-linejoin="round"/>' },
+    { id: "push", label: "推送", sub: "git push", kws: "push 推送",
+      icon: '<path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/>' },
+    { id: "new-branch", label: "新建分支…", sub: "从当前分支创建", kws: "new branch create 新建 分支",
+      icon: '<path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/>' },
+  ];
+
+  function popActionRowHtml(a) {
+    return (
+      `<div class="gp-pop-act" data-pact="${a.id}">` +
+      `<svg viewBox="0 0 16 16">${a.icon}</svg>` +
+      `<span class="gp-pop-act-label">${a.label}</span>` +
+      (a.sub ? `<span class="gp-pop-act-sub">${escapeHtml(a.sub)}</span>` : "") +
+      `</div>`
+    );
+  }
+
+  /** 内联表单（新建分支 / 重命名）：替换弹窗 body */
+  function popFormHtml(form) {
+    const isCreate = form.mode === "create";
+    return (
+      `<div class="gp-pop-form">` +
+      `<div class="gp-pop-form-title">${isCreate ? `新建分支` : `重命名分支`}</div>` +
+      `<div class="gp-pop-form-sub">${
+        isCreate ? `基于：<span class="mono">${escapeHtml(form.startPoint)}</span>` : `将 <span class="mono">${escapeHtml(form.target)}</span> 重命名为：`
+      }</div>` +
+      `<input type="text" id="gp-pop-form-input" placeholder="分支名称…" value="${isCreate ? "" : escapeHtml(form.target)}" spellcheck="false" />` +
+      `<div class="gp-pop-form-btns">` +
+      `<button class="btn" id="gp-pop-form-cancel">取消</button>` +
+      `<button class="btn btn-send" id="gp-pop-form-submit">${isCreate ? "创建并切换" : "重命名"}</button>` +
+      `</div></div>`
+    );
+  }
+
+  /** 分支行：点击行主体展开操作条（手风琴）；操作全部平铺，不再依赖 hover 发现 */
+  function popBranchRowHtml({ name, current, upstream, acts, kind, expanded }) {
+    const btns = acts
+      .map(
+        ([act, label, cls, title]) =>
+          `<button class="gp-pop-actbtn ${cls || ""}" data-bact="${act}" data-name="${escapeHtml(name)}" ${title ? `title="${escapeHtml(title)}"` : ""}>${label}</button>`
+      )
+      .join("");
+    return (
+      `<div class="gp-pop-brow ${current ? "cur" : ""} ${expanded ? "exp" : ""}" data-name="${escapeHtml(name)}" data-kind="${kind}" title="${escapeHtml(name)}">` +
+      `<span class="gp-pop-check">${current ? "✓" : ""}</span>` +
+      `<span class="gp-pop-name">${escapeHtml(name)}</span>` +
+      (upstream ? `<span class="gp-pop-upstream mono">→ ${escapeHtml(upstream)}</span>` : "") +
+      `<svg class="gp-pop-bchev" viewBox="0 0 16 16"><path d="M6 4.5L10 8l-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
+      `</div>` +
+      (expanded ? `<div class="gp-pop-bacts">${btns}</div>` : "")
+    );
+  }
+
+  function popSectionHtml({ id, title, count, collapsed, rows }) {
+    if (!count && !rows.length) return "";
+    return (
+      `<div class="gp-pop-sec" data-toggle="${id}">` +
+      `<svg class="gp-pop-chev ${collapsed ? "" : "open"}" viewBox="0 0 16 16"><path d="M6 4.5L10 8l-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
+      `${title}<span class="gp-pop-sec-count">${count}</span>` +
+      `</div>` +
+      (collapsed ? "" : rows.join(""))
+    );
+  }
+
+  /** 从标签列表计算「最新正式版」与「最新 dev 版」（semver 比较，预发布后缀识别 dev） */
+  function latestTags(tags) {
+    const parsed = [];
+    for (const t of tags || []) {
+      const m = String(t).replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?$/);
+      if (!m) continue;
+      parsed.push({ name: t, major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] || "" });
+    }
+    const cmp = (a, b) =>
+      a.major - b.major || a.minor - b.minor || a.patch - b.patch ||
+      (a.pre === b.pre ? 0 : a.pre === "" ? 1 : b.pre === "" ? -1 : a.pre < b.pre ? -1 : 1);
+    const release = parsed.filter((p) => !p.pre).sort(cmp).pop();
+    const dev = parsed.filter((p) => /dev|alpha|beta|rc|pre|test|snapshot|canary|next/i.test(p.pre)).sort(cmp).pop();
+    return { release: release ? release.name : "", dev: dev ? dev.name : "" };
+  }
+
+  /** 标签分区顶部的快捷签出块：一键签出最新正式 / 最新 dev 标签 */
+  function tagQuickHtml(tags) {
+    const { release, dev } = latestTags(tags);
+    if (!release && !dev) return "";
+    const row = (kind, cls, label, tag) =>
+      `<div class="gp-pop-tq-row">` +
+      `<span class="gp-pop-tq-badge ${cls}">${label}</span>` +
+      `<span class="gp-pop-tq-name mono" title="${escapeHtml(tag)}">${escapeHtml(tag)}</span>` +
+      `<button class="gp-pop-actbtn" data-tqco="${escapeHtml(tag)}" title="签出 ${escapeHtml(tag)}（游离 HEAD）">签出</button>` +
+      `</div>`;
+    return (
+      `<div class="gp-pop-tq">` +
+      (release ? row("release", "rel", "最新正式", release) : "") +
+      (dev ? row("dev", "dev", "最新 dev", dev) : "") +
+      `</div>`
+    );
+  }
+
+  /** 提交历史右键菜单 */
+  function ctxMenuHtml({ x, y }) {
+    return (
+      `<div class="gp-ctx" id="gp-ctx" style="left:${x}px;top:${y}px">` +
+      `<div class="gp-ctx-item" data-ctx="tag">` +
+      `<svg viewBox="0 0 16 16"><path d="M2.5 2.5h5.2l5.8 5.8a1.5 1.5 0 010 2.1l-3.1 3.1a1.5 1.5 0 01-2.1 0L2.5 7.7V2.5z" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor" stroke="none"/></svg>` +
+      `创建标签…</div>` +
+      `<div class="gp-ctx-item" data-ctx="copy">` +
+      `<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1.5 1.5 0 00-1.5-1.5H4a1.5 1.5 0 00-1.5 1.5v7A1.5 1.5 0 004 12h1.5" stroke-linecap="round"/></svg>` +
+      `复制完整 hash</div>` +
+      `</div>`
+    );
+  }
+
+  /** 弹窗 body：操作区 + 分区列表（query 过滤分支与操作；无精确匹配时提供快捷新建） */
+  function branchPopBodyHtml({ current, branches, query, collapsed, form, expandedName }) {
+    if (form) return popFormHtml(form);
+    const q = (query || "").trim().toLowerCase();
+    const searching = q.length > 0;
+    const match = (s) => !searching || s.toLowerCase().includes(q);
+    const html = [];
+
+    const actions = POP_ACTIONS.filter((a) => !searching || `${a.label} ${a.kws}`.toLowerCase().includes(q));
+    const exactLocal = branches.local.some((b) => b.name.toLowerCase() === q);
+    html.push(`<div class="gp-pop-group">`);
+    if (searching && !exactLocal) {
+      html.push(
+        `<div class="gp-pop-act accent" data-pact="new-query">` +
+        `<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>` +
+        `<span class="gp-pop-act-label">新建分支「${escapeHtml(query.trim())}」</span>` +
+        `<span class="gp-pop-act-sub">基于 ${escapeHtml(current)}</span></div>`
+      );
+    }
+    html.push(actions.map(popActionRowHtml).join(""));
+    html.push(`</div>`);
+
+    const localRows = branches.local
+      .filter((b) => match(b.name))
+      .map((b) =>
+        popBranchRowHtml({
+          name: b.name,
+          current: b.name === current,
+          upstream: b.upstream,
+          kind: "local",
+          expanded: expandedName === b.name,
+          acts:
+            b.name === current
+              ? [["new-from", "新建分支"], ["rename", "重命名"]]
+              : [["checkout", "切换"], ["new-from", "从它新建"], ["merge", "合并到当前", "", `将 ${b.name} 合并到 ${current}`], ["rename", "重命名"], ["delete", "删除", "danger"]],
+        })
+      );
+    const localNames = new Set(branches.local.map((b) => b.name));
+    const remoteRows = branches.remote
+      .filter((b) => !localNames.has(b.name.split("/").slice(1).join("/")))
+      .filter((b) => match(b.name))
+      .map((b) =>
+        popBranchRowHtml({
+          name: b.name,
+          current: false,
+          upstream: "",
+          kind: "remote",
+          expanded: expandedName === b.name,
+          acts: [["checkout-remote", "检出"], ["new-from", "从它新建"], ["merge", "合并到当前", "", `将 ${b.name} 合并到 ${current}`]],
+        })
+      );
+    const tagRows = (branches.tags || [])
+      .filter((t) => match(t))
+      .map((t) =>
+        popBranchRowHtml({
+          name: t,
+          current: false,
+          upstream: "",
+          kind: "tag",
+          expanded: expandedName === t,
+          acts: [["checkout-tag", "签出", "", "签出为游离 HEAD"], ["push-tag", "推送", "", `推送 ${t} 到 origin`]],
+        })
+      );
+
+    html.push(popSectionHtml({ id: "local", title: "本地", count: localRows.length, collapsed: !searching && collapsed.has("local"), rows: localRows }));
+    html.push(popSectionHtml({ id: "remote", title: "远程", count: remoteRows.length, collapsed: !searching && collapsed.has("remote"), rows: remoteRows }));
+    // 标签：展开时顶部显示「最新正式 / 最新 dev」快捷签出；数量多且未搜索时只列前 60 个
+    const TAGS_PREVIEW = 60;
+    const tagSectionRows = searching || tagRows.length <= TAGS_PREVIEW ? tagRows : tagRows.slice(0, TAGS_PREVIEW);
+    const tagExtra =
+      !searching && tagRows.length > TAGS_PREVIEW
+        ? [`<div class="gp-pop-more">还有 ${tagRows.length - TAGS_PREVIEW} 个标签，输入以搜索…</div>`]
+        : [];
+    const tagQuick = searching || collapsed.has("tags") ? "" : tagQuickHtml(branches.tags || []);
+    html.push(
+      popSectionHtml({ id: "tags", title: "标签", count: tagRows.length, collapsed: !searching && collapsed.has("tags"), rows: [] }) +
+      (searching || !collapsed.has("tags") ? tagQuick + tagSectionRows.join("") + tagExtra.join("") : "")
+    );
+    return html.join("");
+  }
+
+  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta };
 })();
