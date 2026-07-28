@@ -1,0 +1,60 @@
+// ============================================================================
+// pi desktop — 工作区标签栏展示层（纯函数，无状态）
+// 由 tabs.js 调用：图标集、标签元素构建、转义。
+// ============================================================================
+
+window.TabsView = (() => {
+  "use strict";
+
+  const SVGS = {
+    session:
+      '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>',
+    git:
+      '<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>',
+    db:
+      '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>',
+    close:
+      '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>',
+  };
+
+  function icon(kind) {
+    return `<span class="wtab-icon">${SVGS[kind] || SVGS.session}</span>`;
+  }
+
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ESC[c]);
+  }
+
+  /** 构建一个标签元素。opts: {id, kind, title, tooltip, active, running, done} */
+  function tabEl(opts) {
+    const el = document.createElement("div");
+    el.className = "wtab" + (opts.active ? " active" : "");
+    el.dataset.id = opts.id;
+    el.title = opts.tooltip || opts.title;
+    el.innerHTML =
+      icon(opts.kind) +
+      `<span class="wtab-title">${esc(opts.title)}</span>` +
+      (opts.running
+        ? `<span class="wtab-spin" title="正在运行"></span>`
+        : opts.done
+          ? `<span class="wtab-dot" title="已完成，点击查看"></span>`
+          : "") +
+      `<button class="wtab-close" title="关闭标签页">${SVGS.close}</button>`;
+    return el;
+  }
+
+  /** 「＋」菜单内容。items: [{kind, label, kbd}] */
+  function addMenuHtml(items) {
+    return items
+      .map(
+        (it) =>
+          `<button class="wtab-add-menu" data-kind="${it.kind}">${icon(it.kind)}` +
+          `<span>${esc(it.label)}</span>` +
+          (it.kbd ? `<span class="wtab-add-kbd">${esc(it.kbd)}</span>` : "")
+      )
+      .join("");
+  }
+
+  return { icon, esc, tabEl, addMenuHtml };
+})();

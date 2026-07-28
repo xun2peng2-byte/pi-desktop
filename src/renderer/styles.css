@@ -548,6 +548,115 @@ body.col-resizing * { cursor: col-resize !important; }
 
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
 
+/* --- 工作区标签栏（会话 / Git / 数据库标签页） --- */
+#tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  flex: none;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: no-drag;
+}
+.wtabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wtabs::-webkit-scrollbar { display: none; }
+.wtabs-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-left: 1px solid var(--border);
+}
+.wtabs-right .picker-popover { top: calc(100% + 6px); right: 0; left: auto; width: 200px; padding: 5px; }
+.wtab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+  max-width: 190px;
+  min-width: 0;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-dim);
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.wtab:hover { background: var(--accent-glow); color: var(--text); }
+.wtab.active { background: var(--bg); color: var(--text); }
+.wtab.active::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+}
+.wtab-icon { width: 13px; height: 13px; flex: none; display: inline-flex; }
+.wtab-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.3; }
+.wtab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtab-spin {
+  width: 10px; height: 10px; flex: none;
+  border: 1.5px solid var(--accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: wtab-rot 0.7s linear infinite;
+}
+@keyframes wtab-rot { to { transform: rotate(360deg); } }
+.wtab-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.wtab-close {
+  width: 16px; height: 16px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 4px;
+  background: transparent; color: var(--text-dim);
+  cursor: pointer; padding: 0;
+  opacity: 0;
+  transition: opacity 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
+}
+.wtab:hover .wtab-close, .wtab.active .wtab-close { opacity: 1; }
+.wtab-close:hover { background: var(--accent-soft); color: var(--text); }
+.wtab-close svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.wtab-add-menu {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 7px 12px;
+  border: none; background: transparent;
+  color: var(--text); font-size: 12.5px; text-align: left;
+  cursor: pointer; border-radius: var(--r-md);
+}
+.wtab-add-menu:hover { background: var(--accent-soft); }
+.wtab-add-menu .wtab-icon { width: 14px; height: 14px; }
+.wtab-add-kbd { margin-left: auto; font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+
+/* --- 视图栈与会话视图 --- */
+#view-stack { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#session-view { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#session-view.hidden { display: none; }
+
+/* --- 空工作区 --- */
+.workspace-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--bg);
+  color: var(--text-dim);
+}
+.workspace-empty.hidden { display: none; }
+.we-logo { font-size: 40px; color: var(--accent); opacity: 0.5; margin-bottom: 4px; }
+.we-title { font-size: 15px; color: var(--text); }
+.we-sub { font-size: 12.5px; margin-bottom: 10px; }
+
 .chat-loading {
   position: absolute;
   inset: 0;

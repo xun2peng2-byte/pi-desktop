@@ -66,7 +66,11 @@ window.GitPanel = (() => {
 
   function init(context) {
     ctx = context;
-    ctx.els.btnGit.addEventListener("click", () => (gp.open ? close() : open()));
+    ctx.els.btnGit.addEventListener("click", () => {
+      // 标签页模式：交给标签管理器开/关 Git 标签
+      if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("git");
+      gp.open ? close() : open();
+    });
     ctx.api.gitProjAiDefaults().then((d) => {
       if (d && d.ok) gp.aiDefaultPrompt = d.prompt;
     });
@@ -79,11 +83,13 @@ window.GitPanel = (() => {
     document.addEventListener("click", onDocumentClick);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || !gp.open) return;
+      // 标签页模式：Git 标签不是当前标签时不响应
+      if (window.WorkspaceTabs && !WorkspaceTabs.isActive("git")) return;
       if (document.querySelector(".modal-overlay:not(.hidden)")) return;
       if (gp.ctxMenu) return closeCtxMenu();
       if (gp.branchPopOpen) return closeBranchPop();
       if (gp.aiPopOpen) return closeAiPop();
-      close();
+      requestClose();
     });
     refreshButton();
   }
@@ -116,13 +122,19 @@ window.GitPanel = (() => {
     refreshAll();
   }
 
-  function close() {
+  function close(opts) {
     gp.open = false;
     gp.branchPopOpen = false;
     const ta = msgEl();
     if (ta) gp.commitMsg = ta.value; // 保留草稿，下次打开恢复（PyCharm 同行为）
     panelEl().classList.add("hidden");
-    ctx.els.input.focus();
+    if (!opts || opts.focusInput !== false) ctx.els.input.focus();
+  }
+
+  /** 面板内的关闭入口：标签页模式下由标签管理器关掉 Git 标签 */
+  function requestClose() {
+    if (window.WorkspaceTabs) WorkspaceTabs.closeTab("git");
+    else close();
   }
 
   /** 项目 / 会话切换后：更新顶栏按钮；面板开着则整体刷新 */
@@ -672,7 +684,7 @@ window.GitPanel = (() => {
   function onPanelClick(e) {
     const t = e.target;
     const id = t.closest("[id]") ? t.closest("[id]").id : "";
-    if (id === "gp-close" || id === "gp-close-err") return close();
+    if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-refresh") return refreshAll();
     if (id === "gp-fetch") return GitPanelOps.doFetch(ctx, gp, afterOp);
     if (id === "gp-pull") return GitPanelOps.doPull(ctx, gp, afterOp);
@@ -1048,6 +1060,7 @@ window.GitPanel = (() => {
     close,
     isOpen,
     onProjectChanged,
+    refresh: refreshAll, // 标签重新激活时同步最新状态
     // 供 ops 模块使用
     _ui: { renderHeader, renderChanges, renderTabContent, updateCommitControls, checkedPaths, msgEl, aiSettings: loadAiSettings, sessionModelKey },
   };

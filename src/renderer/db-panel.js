@@ -34,16 +34,23 @@ window.DbPanel = (() => {
 
   function init(context) {
     ctx = context;
-    ctx.els.btnDb.addEventListener("click", () => (dp.open ? close() : open()));
+    ctx.els.btnDb.addEventListener("click", () => {
+      // 标签页模式：交给标签管理器开/关数据库标签
+      if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("db");
+      dp.open ? close() : open();
+    });
     ctx.api.onDbDriverProgress(onDriverProgress);
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "D" || e.key === "d")) {
         e.preventDefault();
+        if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("db");
         dp.open ? close() : open();
       } else if (e.key === "Escape" && dp.open && !document.querySelector(".modal-overlay:not(.hidden)")) {
+        // 标签页模式：数据库标签不是当前标签时不响应
+        if (window.WorkspaceTabs && !WorkspaceTabs.isActive("db")) return;
         if (dp.ctxMenu) return closeCtxMenu();
         if (dp.dialog) return closeDialog();
-        close();
+        requestClose();
       }
     });
     panelEl().addEventListener("click", onPanelClick);
@@ -75,12 +82,18 @@ window.DbPanel = (() => {
     refreshSources();
   }
 
-  function close() {
+  function close(opts) {
     dp.open = false;
     closeDialog();
     closeCtxMenu();
     panelEl().classList.add("hidden");
-    ctx.els.input.focus();
+    if (!opts || opts.focusInput !== false) ctx.els.input.focus();
+  }
+
+  /** 面板内的关闭入口：标签页模式下由标签管理器关掉数据库标签 */
+  function requestClose() {
+    if (window.WorkspaceTabs) WorkspaceTabs.closeTab("db");
+    else close();
   }
 
   // ---------------------------------------------------------------------------
@@ -788,7 +801,7 @@ window.DbPanel = (() => {
 
   function routeAction(action, act, nodeEl, src, e) {
     switch (action) {
-      case "close": close(); break;
+      case "close": requestClose(); break;
       case "new-source": showNewSourceMenu(act); break;
       case "new-source-of":
         openSourceDialog({ type: act.dataset.type, port: { mysql: 3306, postgres: 5432, oracle: 1521, clickhouse: 8123 }[act.dataset.type] });

@@ -90,6 +90,20 @@
 
     <!-- 主区域 -->
     <main id="main">
+      <!-- 工作区标签栏：会话 / Git / 数据库标签页来回切换 -->
+      <div id="tabbar">
+        <div id="wtabs" class="wtabs"></div>
+        <div class="wtabs-right picker-anchor">
+          <button id="wtab-add" class="icon-btn" title="打开…">
+            <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
+          </button>
+          <div id="wtab-add-pop" class="picker-popover hidden"></div>
+        </div>
+      </div>
+
+      <!-- 视图栈：会话视图 / Git 面板 / 数据库面板 互斥显示，标签栏始终可见 -->
+      <div id="view-stack">
+      <section id="session-view">
       <header id="topbar">
         <div class="topbar-left">
           <button id="btn-sidebar" class="icon-btn" title="折叠侧边栏（Ctrl+B）">
@@ -158,12 +172,6 @@
 
       <div id="chat" class="chat"></div>
 
-      <!-- Git 管理面板（覆盖聊天区，PyCharm Commit 工具窗风格） -->
-      <section id="git-panel" class="git-panel hidden"></section>
-
-      <!-- 数据库面板（覆盖聊天区） -->
-      <section id="db-panel" class="db-panel hidden"></section>
-
       <div id="chat-loading" class="chat-loading hidden">
         <span class="spinner"></span><span class="chat-loading-text">正在加载…</span>
       </div>
@@ -194,6 +202,22 @@
             </button>
           </div>
         </div>
+      </div>
+      </section>
+
+      <!-- Git 管理面板（标签页，PyCharm Commit 工具窗风格） -->
+      <section id="git-panel" class="git-panel hidden"></section>
+
+      <!-- 数据库面板（标签页） -->
+      <section id="db-panel" class="db-panel hidden"></section>
+
+      <!-- 空工作区：所有标签页都关闭后显示 -->
+      <div id="workspace-empty" class="workspace-empty hidden">
+        <div class="we-logo">π</div>
+        <div class="we-title">没有打开的标签页</div>
+        <div class="we-sub">从左侧选择一个会话，或点击右上角「＋」新建</div>
+        <button class="btn" id="we-new-session">新建会话</button>
+      </div>
       </div>
 
       <footer id="statusbar">
@@ -272,5 +296,7 @@
   <script src="db-panel-console.js"></script>
   <script src="db-panel-ai.js"></script>
   <script src="db-panel.js"></script>
+  <script src="tabs-view.js"></script>
+  <script src="tabs.js"></script>
 </body>
 </html>

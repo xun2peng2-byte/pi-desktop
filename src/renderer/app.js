@@ -1095,6 +1095,7 @@ function handleEvent(raw) {
       toast(`后台会话${s ? `「${s.title}」` : ""}已完成`, "info", 4000);
       notifyDone();
       refreshSessions();
+      if (window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
     }
     return;
   }
@@ -1152,6 +1153,8 @@ function handleEvent(raw) {
         refreshStats();
         refreshSessionsDebounced();
         handleQueueOnSettle(wasAborted, __sf);
+        // 当前会话完成但其标签未激活（正在看 Git/数据库页）→ 标签打未读点
+        if (__sf && window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
         if (SMOKE) {
           const assistant = state.blocks.find((b) => b.kind === "assistant");
           console.log(`[smoke] settled, blocks=${state.blocks.length}, streamed=${JSON.stringify(messageText((assistant || {}).message || {}))}`);
@@ -2256,7 +2259,10 @@ els.sessionName.addEventListener("input", () => {
   nameTimer = setTimeout(async () => {
     const name = els.sessionName.value.trim();
     const res = await api.command({ type: "set_session_name", name });
-    if (res && res.success) refreshSessionsDebounced();
+    if (res && res.success) {
+      refreshSessionsDebounced();
+      if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题即时更新
+    }
   }, 700);
 });
 
@@ -2424,7 +2430,11 @@ function sessionItemEl(session, opts) {
     `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
     `<button class="session-del" title="删除会话">${ICON_X_SM}</button>` +
     `</div>`;
-  el.addEventListener("click", () => switchToSession(session.file));
+  el.addEventListener("click", () => {
+    // 标签页模式：打开/激活对应会话标签；无标签管理器时退化为单视图切换
+    if (window.WorkspaceTabs) WorkspaceTabs.openSession(session.file);
+    else switchToSession(session.file);
+  });
   el.querySelector(".session-pin").addEventListener("click", async (e) => {
     e.stopPropagation();
     await togglePin(session);
@@ -2489,6 +2499,7 @@ function renderSessionList() {
   const runningCount = state.runningSessions.size;
   els.sidebarFooter.textContent =
     `共 ${items.length} 个会话` + (runningCount ? ` · ${runningCount} 个运行中` : "");
+  if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }
 
 /** 启动/切换项目后拉取一次运行状态（之后由主进程推送增量更新） */
@@ -2515,6 +2526,7 @@ async function deleteSession(session) {
   const res = await api.deleteSession(session.file);
   if (res && res.ok) {
     state.sessions = state.sessions.filter((s) => s.file !== session.file);
+    if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(session.file);
     renderSessionList();
     toast("会话已删除", "info", 2500);
   } else {
@@ -2580,6 +2592,7 @@ async function cleanupEmptySession(prev) {
       state.sessions = state.sessions.filter((s) => s.file !== prev.file);
       renderSessionList();
     }
+    if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(prev.file); // 空会话的标签一并关闭
     if (state.pinned.has(prev.file)) {
       const list = await api.setSessionPinned(prev.file, false);
       if (Array.isArray(list)) state.pinned = new Set(list);
@@ -2635,8 +2648,10 @@ els.btnNewSession.addEventListener("click", async () => {
 });
 
 let sessionSwitching = false; // 防止快速连点造成并发切换
+/** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
-  if (state.activeFile === file || sessionSwitching) return;
+  if (state.activeFile === file) return true;
+  if (sessionSwitching) return false;
   sessionSwitching = true;
   const prev = snapshotActiveSession();
   try {
@@ -2648,11 +2663,10 @@ async function switchToSession(file) {
       applyConnectData(res.data);
       cleanupEmptySession(prev); // 离开的空会话自动删除
       renderSessionList();
-    } else if (res && res.cancelled) {
-      return; // 扩展取消了切换
-    } else {
-      toast((res && res.error) || "会话加载失败", "error");
+      return true;
     }
+    if (!res || !res.cancelled) toast((res && res.error) || "会话加载失败", "error");
+    return false;
   } finally {
     sessionSwitching = false;
   }
@@ -4490,7 +4504,8 @@ document.addEventListener("keydown", (e) => {
     els.sessionFilter.focus();
   } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
-    if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
+    if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
+    else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
   } else if (e.key === "Escape") {
     closeAllPopovers();
     if (!els.providersOverlay.classList.contains("hidden")) closeProviderManager();
@@ -4573,6 +4588,8 @@ function applyConnectData(data) {
   maybeDrainQueue();
   // 项目 / 会话切换后同步 Git 面板（分支名按钮 + 面板开着时整体刷新）
   if (window.GitPanel) window.GitPanel.onProjectChanged();
+  // 工作区标签栏：活动会话对齐标签（新建/切换/重命名落盘后都会走到这里）
+  if (window.WorkspaceTabs) WorkspaceTabs.sync();
 }
 
 // ---------------------------------------------------------------------------
@@ -4614,6 +4631,8 @@ async function connectTo(cwd) {
 window.__gitPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 // 数据库面板上下文注入（db-panel.js 于本脚本之后加载并自初始化）
 window.__dbPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
+// 工作区标签栏上下文注入（tabs.js 于本脚本之后加载并自初始化）
+window.__tabsCtx = { api, state, els, toast, switchToSession, newSession: () => els.btnNewSession.click() };
 
 // 冒烟测试钩子：以 #smoke[:<urlencoded prompt>] 打开时自动发送一条消息
 const SMOKE = location.hash.startsWith("#smoke");
@@ -4641,6 +4660,7 @@ async function boot() {
   state.projects = info.projects || [];
   renderProjects();
   await connectTo(info.cwd);
+  if (window.WorkspaceTabs) WorkspaceTabs.restore(); // 恢复上次打开的标签页
   els.boot.classList.add("hidden");
   els.input.focus();
   if (SMOKE) {
