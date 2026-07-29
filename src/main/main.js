@@ -158,6 +158,13 @@ function createWindow() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Git 标签的仓库上下文：主窗口同一时刻只展示一个 Git 标签，渲染层切换标签时
+// 经 gitproj:setContext 绑定该标签的仓库目录；未绑定则回落到当前项目 cwd。
+// ---------------------------------------------------------------------------
+
+const contextCwds = new Map(); // webContents.id -> Git 标签绑定的仓库目录
+
 function sendToRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -620,8 +627,9 @@ ipcMain.handle("app:init", () => {
   };
 });
 
-ipcMain.handle("folder:pick", async () => {
-  const result = await dialog.showOpenDialog(win, {
+ipcMain.handle("folder:pick", async (e) => {
+  const parent = BrowserWindow.fromWebContents(e.sender) || win;
+  const result = await dialog.showOpenDialog(parent, {
     title: "选择项目文件夹",
     defaultPath: currentCwd || undefined,
     properties: ["openDirectory", "createDirectory"],
@@ -629,6 +637,8 @@ ipcMain.handle("folder:pick", async () => {
   if (result.canceled || !result.filePaths[0]) return null;
   return result.filePaths[0];
 });
+
+
 
 ipcMain.handle("pi:connect", async (_e, cwd) => {
   try {
@@ -870,37 +880,52 @@ ipcMain.handle("pkg:run", async (_e, action, source, opId) => {
 // 所有写操作包装统一返回 { ok, error?, detail?, ... }，失败原样透传 git 错误
 // ---------------------------------------------------------------------------
 
-async function gitQuery(fn, args = []) {
+// cwd 路由：Git 标签绑定的仓库目录优先，否则用当前项目
+function gitCwdFor(webContents) {
+  return contextCwds.get(webContents.id) || currentCwd || process.cwd();
+}
+
+// 渲染层切换 Git 标签时绑定/解绑仓库目录（null = 回到当前项目）
+ipcMain.handle("gitproj:setContext", (e, cwd) => {
+  if (typeof cwd === "string" && cwd.trim()) contextCwds.set(e.sender.id, cwd.trim());
+  else contextCwds.delete(e.sender.id);
+  return { ok: true };
+});
+
+async function gitQuery(event, fn, args = []) {
   try {
-    return await fn(currentCwd || process.cwd(), ...args);
+    return await fn(gitCwdFor(event.sender), ...args);
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 }
 
-ipcMain.handle("gitproj:status", () => gitQuery(git.status));
-ipcMain.handle("gitproj:branches", () => gitQuery(git.branches));
-ipcMain.handle("gitproj:log", (_e, opts) => gitQuery(git.log, [opts || {}]));
-ipcMain.handle("gitproj:commitDetail", (_e, hash) => gitQuery(git.commitDetail, [hash]));
-ipcMain.handle("gitproj:diff", (_e, opts) => gitQuery(git.diff, [opts || {}]));
-ipcMain.handle("gitproj:stage", (_e, files) => gitQuery(gitOps.stage, [files]));
-ipcMain.handle("gitproj:unstage", (_e, files) => gitQuery(gitOps.unstage, [files]));
-ipcMain.handle("gitproj:discard", (_e, files) => gitQuery(gitOps.discard, [files]));
-ipcMain.handle("gitproj:commit", (_e, payload) => gitQuery(gitOps.commit, [payload || {}]));
-ipcMain.handle("gitproj:checkout", (_e, name) => gitQuery(gitOps.checkout, [name]));
-ipcMain.handle("gitproj:checkoutWithStash", (_e, name) => gitQuery(gitOps.checkoutWithStash, [name]));
-ipcMain.handle("gitproj:checkoutRemote", (_e, name) => gitQuery(gitOps.checkoutRemote, [name]));
-ipcMain.handle("gitproj:createBranch", (_e, payload) => gitQuery(gitOps.createBranch, [payload || {}]));
-ipcMain.handle("gitproj:renameBranch", (_e, payload) => gitQuery(gitOps.renameBranch, [payload || {}]));
-ipcMain.handle("gitproj:createTag", (_e, payload) => gitQuery(gitOps.createTag, [payload || {}]));
-ipcMain.handle("gitproj:pushTag", (_e, name) => gitQuery(gitOps.pushTag, [name]));
-ipcMain.handle("gitproj:deleteBranch", (_e, payload) => gitQuery(gitOps.deleteBranch, [payload || {}]));
-ipcMain.handle("gitproj:merge", (_e, name) => gitQuery(gitOps.merge, [name]));
-ipcMain.handle("gitproj:fetch", () => gitQuery(gitOps.fetchAll));
-ipcMain.handle("gitproj:pull", () => gitQuery(gitOps.pull));
-ipcMain.handle("gitproj:push", () => gitQuery(gitOps.push));
-ipcMain.handle("gitproj:genCommitMsg", (_e, opts) => gitQuery(gitOps.generateCommitMessage, [opts || {}]));
+ipcMain.handle("gitproj:status", (e) => gitQuery(e, git.status));
+ipcMain.handle("gitproj:branches", (e) => gitQuery(e, git.branches));
+ipcMain.handle("gitproj:log", (e, opts) => gitQuery(e, git.log, [opts || {}]));
+ipcMain.handle("gitproj:commitDetail", (e, hash) => gitQuery(e, git.commitDetail, [hash]));
+ipcMain.handle("gitproj:diff", (e, opts) => gitQuery(e, git.diff, [opts || {}]));
+ipcMain.handle("gitproj:stage", (e, files) => gitQuery(e, gitOps.stage, [files]));
+ipcMain.handle("gitproj:unstage", (e, files) => gitQuery(e, gitOps.unstage, [files]));
+ipcMain.handle("gitproj:discard", (e, files) => gitQuery(e, gitOps.discard, [files]));
+ipcMain.handle("gitproj:commit", (e, payload) => gitQuery(e, gitOps.commit, [payload || {}]));
+ipcMain.handle("gitproj:checkout", (e, name) => gitQuery(e, gitOps.checkout, [name]));
+ipcMain.handle("gitproj:checkoutWithStash", (e, name) => gitQuery(e, gitOps.checkoutWithStash, [name]));
+ipcMain.handle("gitproj:checkoutRemote", (e, name) => gitQuery(e, gitOps.checkoutRemote, [name]));
+ipcMain.handle("gitproj:createBranch", (e, payload) => gitQuery(e, gitOps.createBranch, [payload || {}]));
+ipcMain.handle("gitproj:renameBranch", (e, payload) => gitQuery(e, gitOps.renameBranch, [payload || {}]));
+ipcMain.handle("gitproj:createTag", (e, payload) => gitQuery(e, gitOps.createTag, [payload || {}]));
+ipcMain.handle("gitproj:pushTag", (e, name) => gitQuery(e, gitOps.pushTag, [name]));
+ipcMain.handle("gitproj:deleteBranch", (e, payload) => gitQuery(e, gitOps.deleteBranch, [payload || {}]));
+ipcMain.handle("gitproj:merge", (e, name) => gitQuery(e, gitOps.merge, [name]));
+ipcMain.handle("gitproj:fetch", (e) => gitQuery(e, gitOps.fetchAll));
+ipcMain.handle("gitproj:pull", (e) => gitQuery(e, gitOps.pull));
+ipcMain.handle("gitproj:push", (e) => gitQuery(e, gitOps.push));
+ipcMain.handle("gitproj:genCommitMsg", (e, opts) => gitQuery(e, gitOps.generateCommitMessage, [opts || {}]));
 ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: gitOps.COMMIT_MSG_PROMPT }));
+
+// 渲染进程销毁时顺带清理其 Git 上下文绑定
+app.on("web-contents-destroyed", (_e, contents) => contextCwds.delete(contents.id));
 
 // ---------------------------------------------------------------------------
 // 应用自更新：开发环境走 git（main 分支拉取），绿色版走 http（latest.json + zip）
@@ -1293,8 +1318,9 @@ ipcMain.handle("files:stat", (_e, filePath) => {
   }
 });
 
-ipcMain.handle("files:pick", async () => {
-  const result = await dialog.showOpenDialog(win, {
+ipcMain.handle("files:pick", async (e) => {
+  const parent = BrowserWindow.fromWebContents(e.sender) || win;
+  const result = await dialog.showOpenDialog(parent, {
     title: "添加附件",
     defaultPath: currentCwd || undefined,
     properties: ["openFile", "multiSelections"],

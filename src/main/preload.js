@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   addProject: (p) => ipcRenderer.invoke("projects:add", p),
   removeProject: (p) => ipcRenderer.invoke("projects:remove", p),
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
+  gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),
   loadHistoryMessage: (file, entryId) => ipcRenderer.invoke("sessions:historyMessage", file, entryId),

@@ -65,6 +65,10 @@ async function main() {
   };
   await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "应用启动");
+  // 起点归零：Git 标签按仓库持久化，上次运行可能留下已失效仓库的标签
+  await evaluate(`localStorage.removeItem("piDesktop.workspaceTabs")`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "应用重启");
   await sleep(800);
 
   // 打开 Git 面板

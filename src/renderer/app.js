@@ -5021,12 +5021,55 @@ async function connectTo(cwd) {
   return true;
 }
 
+/** Git 标签：项目选择弹窗（项目列表 + 浏览目录，选中后打开/激活该仓库的 Git 标签） */
+async function openGitTabPicker() {
+  const projects = await api.listProjects();
+  const m = els.appModal;
+  const overlay = els.appModalOverlay;
+  m.innerHTML =
+    `<h3>打开 Git 标签</h3>` +
+    `<div class="modal-message">选择要打开的项目（每个项目一个 Git 标签）：</div>` +
+    `<div class="gitwin-list">` +
+    projects
+      .map(
+        (p) =>
+          `<button class="gitwin-item" data-cwd="${escapeHtml(p)}">` +
+          `<span class="gitwin-name">${escapeHtml(projectName(p))}</span>` +
+          `<span class="gitwin-path">${escapeHtml(p)}</span></button>`
+      )
+      .join("") +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="gitwin-cancel">取消</button>` +
+    `<button class="btn" id="gitwin-browse">浏览其他目录…</button>` +
+    `</div>`;
+  const done = () => overlay.classList.add("hidden");
+  m.querySelectorAll(".gitwin-item").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      done();
+      window.WorkspaceTabs.openGitTab(btn.dataset.cwd);
+    })
+  );
+  m.querySelector("#gitwin-cancel").addEventListener("click", done);
+  m.querySelector("#gitwin-browse").addEventListener("click", async () => {
+    done();
+    const dir = await api.pickFolder();
+    if (!dir) return;
+    await api.addProject(dir); // 浏览选中的目录顺手记入项目列表
+    window.WorkspaceTabs.openGitTab(dir);
+  });
+  overlay.onclick = (e) => {
+    if (e.target === overlay) done();
+  };
+  overlay.classList.remove("hidden");
+}
+
 // Git 管理面板上下文注入（git-panel.js 于本脚本之后加载并自初始化）
 window.__gitPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 // 数据库面板上下文注入（db-panel.js 于本脚本之后加载并自初始化）
 window.__dbPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 // 工作区标签栏上下文注入（tabs.js 于本脚本之后加载并自初始化）
-window.__tabsCtx = { api, state, els, toast, switchToSession, newSession: () => els.btnNewSession.click() };
+window.__tabsCtx = { api, state, els, toast, switchToSession, newSession: () => els.btnNewSession.click(), openGitTabPicker, projectName };
 
 // 冒烟测试钩子：以 #smoke[:<urlencoded prompt>] 打开时自动发送一条消息
 const SMOKE = location.hash.startsWith("#smoke");
@@ -5054,6 +5097,9 @@ async function boot() {
   state.projects = info.projects || [];
   renderProjects();
   await connectTo(info.cwd);
+  // bootReady：标签页恢复的双重触发点之一（另一个在 tabs.js 解析时）。
+  // connect 快于 tabs.js 解析时这里等不到 WorkspaceTabs，需两侧互补触发。
+  state.bootReady = true;
   if (window.WorkspaceTabs) WorkspaceTabs.restore(); // 恢复上次打开的标签页
   els.boot.classList.add("hidden");
   els.input.focus();

@@ -22,7 +22,27 @@ window.DbPanel = (() => {
     schemaCache: new Map(), // `${id}|${db}|${schema}` -> { tables, at }
     tabSeq: 0,
     treeScroll: 0,
+    ctxId: null, // 当前上下文（= 工作区标签 id）；多数据库标签各自持有视图状态
   };
+
+  // 每个数据库标签一份的视图状态（数据源/连接是全局的，只有视图状态按标签隔离）
+  const dbCtxStore = new Map(); // ctxId -> { tabs, activeTab, selectedSourceId, selectedTableKey, filter, treeScroll }
+  const VIEW_KEYS = ["tabs", "activeTab", "selectedSourceId", "selectedTableKey", "filter", "treeScroll"];
+
+  function snapshotView() {
+    const s = {};
+    for (const k of VIEW_KEYS) s[k] = dp[k];
+    return s;
+  }
+
+  function freshView() {
+    return { tabs: [], activeTab: null, selectedSourceId: null, selectedTableKey: null, filter: "", treeScroll: 0 };
+  }
+
+  function applyView(snap) {
+    const v = snap || freshView();
+    for (const k of VIEW_KEYS) dp[k] = v[k];
+  }
 
   const SCHEMA_CACHE_TTL = 5 * 60 * 1000;
   const AI_MAX_TABLES = 12;
@@ -73,13 +93,43 @@ window.DbPanel = (() => {
   }
 
   function open() {
+    openContext("db"); // 旧入口：单标签
+  }
+
+  /** 标签页模式入口：切换到指定标签的视图上下文（同标签重激活 = 同步数据源列表） */
+  function openContext(id) {
+    if (dp.open && dp.ctxId === id) return refreshSources();
+    if (dp.open && dp.ctxId != null) dbCtxStore.set(dp.ctxId, snapshotView());
+    closeDialog();
+    closeCtxMenu();
+    applyView(dbCtxStore.get(id));
+    dp.ctxId = id;
     dp.open = true;
     panelEl().classList.remove("hidden");
     panelEl().innerHTML = DbViews.shell();
+    const filterInput = panelEl().querySelector(".dbp-tree-filter");
+    if (filterInput) filterInput.value = dp.filter;
     renderTree();
     renderTabs();
     renderContent();
     refreshSources();
+  }
+
+  /** 标签关闭：丢弃该标签的视图快照；若是当前展示的上下文则收起面板 */
+  function closeContext(id) {
+    dbCtxStore.delete(id);
+    if (dp.ctxId !== id) return;
+    dp.open = false;
+    closeDialog();
+    closeCtxMenu();
+    panelEl().classList.add("hidden");
+  }
+
+  /** 工作区标签标题（PyCharm 逻辑）：该上下文活动的内页（SQL 控制台 / 表），无内页返回 null */
+  function contextActiveTab(id) {
+    const view = dp.ctxId === id ? dp : dbCtxStore.get(id);
+    if (!view || !view.tabs) return null;
+    return view.tabs.find((t) => t.id === view.activeTab) || null;
   }
 
   function close(opts) {
@@ -90,10 +140,10 @@ window.DbPanel = (() => {
     if (!opts || opts.focusInput !== false) ctx.els.input.focus();
   }
 
-  /** 面板内的关闭入口：标签页模式下由标签管理器关掉数据库标签 */
+  /** 面板内的关闭入口：标签页模式下由标签管理器关掉当前数据库标签 */
   function requestClose() {
-    if (window.WorkspaceTabs) WorkspaceTabs.closeTab("db");
-    else close();
+    if (window.WorkspaceTabs) return WorkspaceTabs.closeTab(dp.ctxId || "db");
+    close();
   }
 
   // ---------------------------------------------------------------------------
@@ -354,6 +404,8 @@ window.DbPanel = (() => {
   function renderTabs() {
     const tabsEl = document.getElementById("dbp-tabs");
     if (tabsEl) tabsEl.innerHTML = DbViews.tabStrip(dp.tabs, dp.activeTab);
+    // 工作区标签名跟随活动内页（PyCharm 逻辑），内页变化时刷新标签栏
+    if (window.WorkspaceTabs) window.WorkspaceTabs.render();
   }
 
   function renderContent() {
@@ -1094,7 +1146,7 @@ window.DbPanel = (() => {
   // ---------------------------------------------------------------------------
 
   const api = {
-    init, open, close, isOpen, updateTabDirty, schemaContext,
+    init, open, openContext, closeContext, close, isOpen, updateTabDirty, schemaContext, contextActiveTab,
   };
 
   return api;

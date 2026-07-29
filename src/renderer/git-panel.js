@@ -7,38 +7,81 @@
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
 
-  const gp = {
-    open: false,
-    tab: "history", // history | branches | diff
-    busy: null, // 正在执行的耗时操作标签
-    status: null,
-    notRepo: false,
-    loadError: null,
-    branches: null,
-    log: null,
-    histRef: "", // 历史过滤：分支 / 标签
-    histQuery: "", // 历史过滤：搜索词
-    detailHash: "",
-    detail: null,
-    detailLoading: false,
-    diffTarget: null, // { file, staged, untracked, commit, commitShort }
-    diffData: null,
-    diffLoading: false,
-    checked: new Set(), // 勾选的提交项 key（"staged:p" / "unstaged:p" / "?? p"）
-    checkedTouched: false, // 用户手动改过勾选后不再自动重置
-    amend: false,
-    generating: false,
-    committing: false,
-    branchPopOpen: false,
-    popQuery: "", // 分支弹窗搜索词
-    popCollapsed: new Set(["remote", "tags"]), // 弹窗分区折叠（默认折叠远程/标签）
-    popForm: null, // 内联表单：{ mode: "create", startPoint } | { mode: "rename", target }
-    popExpanded: "", // 弹窗中已展开操作条的分支名（手风琴，同时只展开一行）
-    ctxMenu: null, // 提交历史右键菜单：{ hash, short, subject, x, y }（相对面板坐标）
-    aiPopOpen: false,
-    aiDefaultPrompt: "",
-    commitMsg: "",
-  };
+  /** 每个仓库标签一份的上下文状态（切标签时快照/恢复） */
+  function freshCtxState() {
+    return {
+      tab: "history", // history | branches | diff
+      busy: null, // 正在执行的耗时操作标签
+      status: null,
+      notRepo: false,
+      loadError: null,
+      branches: null,
+      log: null,
+      histRef: "", // 历史过滤：分支 / 标签
+      histQuery: "", // 历史过滤：搜索词
+      detailHash: "",
+      detail: null,
+      detailLoading: false,
+      diffTarget: null, // { file, staged, untracked, commit, commitShort }
+      diffData: null,
+      diffLoading: false,
+      checked: new Set(), // 勾选的提交项 key（"staged:p" / "unstaged:p" / "?? p"）
+      checkedTouched: false, // 用户手动改过勾选后不再自动重置
+      amend: false,
+      generating: false,
+      committing: false,
+      branchPopOpen: false,
+      popQuery: "", // 分支弹窗搜索词
+      popCollapsed: new Set(["remote", "tags"]), // 弹窗分区折叠（默认折叠远程/标签）
+      popForm: null, // 内联表单：{ mode: "create", startPoint } | { mode: "rename", target }
+      popExpanded: "", // 弹窗中已展开操作条的分支名（手风琴，同时只展开一行）
+      ctxMenu: null, // 提交历史右键菜单：{ hash, short, subject, x, y }（相对面板坐标）
+      aiPopOpen: false,
+      commitMsg: "",
+    };
+  }
+
+  const CTX_KEYS = Object.keys(freshCtxState());
+
+  const gp = Object.assign(
+    {
+      open: false,
+      cwd: null, // 当前上下文绑定的仓库目录（null = 跟随当前项目）
+      aiDefaultPrompt: "",
+    },
+    freshCtxState()
+  );
+
+  const contextStore = new Map(); // cwd -> 上下文快照（切回标签时恢复视图状态）
+  let contextEpoch = 0; // 每次切换上下文 +1：作废在途的异步响应，防止 A 仓库数据渲染到 B 标签
+
+  function snapshotCtx() {
+    const s = {};
+    for (const k of CTX_KEYS) {
+      const v = gp[k];
+      s[k] = v instanceof Set ? new Set(v) : v;
+    }
+    const ta = msgEl();
+    if (ta) s.commitMsg = ta.value; // 提交草稿只在 close() 时落 gp，切标签先从 DOM 现取
+    return s;
+  }
+
+  function applyCtx(snap) {
+    for (const k of CTX_KEYS) {
+      const v = snap[k];
+      gp[k] = v instanceof Set ? new Set(v) : v;
+    }
+    // 跨仓库无意义的易失状态一律复位
+    gp.busy = null;
+    gp.generating = false;
+    gp.committing = false;
+    gp.detailLoading = false;
+    gp.diffLoading = false;
+    gp.branchPopOpen = false;
+    gp.aiPopOpen = false;
+    gp.ctxMenu = null;
+    gp.popForm = null;
+  }
 
   const REFRESH_DEBOUNCE_MS = 250;
   const AI_SAVE_DEBOUNCE_MS = 400;
@@ -48,16 +91,21 @@ window.GitPanel = (() => {
   let aiSaveTimer = null;
   let detailSeq = 0;
 
+  /** 历史过滤按仓库记忆：有绑定 cwd 用仓库级 key，否则用全局 key（旧版数据兼容） */
+  function histKey() {
+    return gp.cwd ? `${HIST_STORAGE_KEY}:${gp.cwd}` : HIST_STORAGE_KEY;
+  }
+
   function loadHistFilters() {
     try {
-      return JSON.parse(localStorage.getItem(HIST_STORAGE_KEY)) || {};
+      return JSON.parse(localStorage.getItem(histKey())) || {};
     } catch {
       return {};
     }
   }
 
   function saveHistFilters() {
-    localStorage.setItem(HIST_STORAGE_KEY, JSON.stringify({ ref: gp.histRef, q: gp.histQuery }));
+    localStorage.setItem(histKey(), JSON.stringify({ ref: gp.histRef, q: gp.histQuery }));
   }
 
   // ---------------------------------------------------------------------------
@@ -98,6 +146,12 @@ window.GitPanel = (() => {
     return document.getElementById("git-panel");
   }
 
+  /** 非仓库提示：标签绑定了仓库时附上路径，便于确认是哪个项目 */
+  function notRepoHint() {
+    const base = "在项目目录中初始化 git 仓库后即可使用版本管理功能。";
+    return gp.cwd ? `${escapeHtml(gp.cwd)} — ${base}` : base;
+  }
+
   function msgEl() {
     return document.getElementById("gp-msg");
   }
@@ -111,15 +165,48 @@ window.GitPanel = (() => {
   // ---------------------------------------------------------------------------
 
   function open() {
+    openContext(null); // 旧入口：跟随当前项目
+  }
+
+  /** 标签页模式入口：切换到指定仓库的上下文（同仓库重激活 = 重绑路由并刷新） */
+  async function openContext(cwd) {
+    if (gp.open && gp.cwd === cwd) {
+      await ctx.api.gitSetContext(cwd); // 切换到非 Git 视图时路由被解绑，回来需重绑
+      return refreshAll();
+    }
+    if (gp.open) contextStore.set(gp.cwd, snapshotCtx());
+    const snap = contextStore.get(cwd);
+    applyCtx(snap || freshCtxState());
+    if (!snap) {
+      const f = loadHistFilters();
+      gp.histRef = f.ref || "";
+      gp.histQuery = f.q || "";
+    }
+    gp.cwd = cwd;
     gp.open = true;
-    gp.checked.clear();
-    gp.checkedTouched = false;
-    const f = loadHistFilters();
-    gp.histRef = f.ref || "";
-    gp.histQuery = f.q || "";
+    contextEpoch++;
+    detailSeq++; // 作废在途的详情请求
+    await ctx.api.gitSetContext(cwd);
     panelEl().classList.remove("hidden");
     renderShell();
     refreshAll();
+  }
+
+  /** 标签关闭：丢弃该仓库快照；若是当前展示的上下文则收起面板并解绑路由 */
+  function closeContext(cwd) {
+    contextStore.delete(cwd);
+    if (gp.cwd !== cwd) return;
+    gp.open = false;
+    contextEpoch++;
+    ctx.api.gitSetContext(null);
+    panelEl().classList.add("hidden");
+  }
+
+  /** 切到非 Git 视图：路由解绑回当前项目，顶栏按钮恢复本仓库分支 */
+  function clearContext() {
+    if (!gp.open) return;
+    ctx.api.gitSetContext(null);
+    refreshButton();
   }
 
   function close(opts) {
@@ -131,26 +218,15 @@ window.GitPanel = (() => {
     if (!opts || opts.focusInput !== false) ctx.els.input.focus();
   }
 
-  /** 面板内的关闭入口：标签页模式下由标签管理器关掉 Git 标签 */
+  /** 面板内的关闭入口：标签页模式下由标签管理器关掉当前 Git 标签 */
   function requestClose() {
-    if (window.WorkspaceTabs) WorkspaceTabs.closeTab("git");
-    else close();
+    if (window.WorkspaceTabs) return WorkspaceTabs.closeTab(gp.cwd ? `git:${gp.cwd}` : "git");
+    close();
   }
 
-  /** 项目 / 会话切换后：更新顶栏按钮；面板开着则整体刷新 */
+  /** 项目切换后：只更新顶栏按钮（Git 标签各自绑定仓库，不随当前项目变化） */
   function onProjectChanged() {
     refreshButton();
-    if (!gp.open) return;
-    gp.checked.clear();
-    gp.checkedTouched = false;
-    gp.log = null;
-    gp.branches = null;
-    gp.diffTarget = null;
-    gp.diffData = null;
-    gp.detailHash = "";
-    gp.detail = null;
-    gp.histRef = ""; // 新项目重置分支过滤（旧项目的分支可能不存在）
-    scheduleRefresh();
   }
 
   /** 顶栏分支按钮：轻量 status 查询（本地 git，毫秒级） */
@@ -180,8 +256,9 @@ window.GitPanel = (() => {
 
   async function refreshAll() {
     if (!gp.open) return;
+    const epoch = contextEpoch;
     const st = await ctx.api.gitProjStatus();
-    if (!gp.open) return;
+    if (!gp.open || epoch !== contextEpoch) return; // 期间切换了仓库上下文
     if (!st || !st.ok) {
       gp.status = null;
       gp.notRepo = !!(st && st.notRepo);
@@ -203,8 +280,9 @@ window.GitPanel = (() => {
 
   /** 仅刷新状态（暂存/丢弃等轻量操作后；不重载历史与分支） */
   async function refreshStatus() {
+    const epoch = contextEpoch;
     const st = await ctx.api.gitProjStatus();
-    if (!gp.open || !st || !st.ok) return;
+    if (!gp.open || epoch !== contextEpoch || !st || !st.ok) return;
     gp.status = st;
     syncChecked();
     renderHeader();
@@ -214,8 +292,9 @@ window.GitPanel = (() => {
   }
 
   async function loadRightPane() {
+    const epoch = contextEpoch;
     const [logRes, brRes] = await Promise.all([ctx.api.gitProjLog({ branch: gp.histRef }), ctx.api.gitProjBranches()]);
-    if (!gp.open) return;
+    if (!gp.open || epoch !== contextEpoch) return;
     gp.log = logRes && logRes.ok ? logRes.commits : [];
     gp.branches = brRes && brRes.ok ? brRes : { local: [], remote: [], tags: [] };
     renderTabContent();
@@ -282,7 +361,7 @@ window.GitPanel = (() => {
         `<div class="gp-error-state">` +
         `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
         `<div class="gp-error-title">${gp.notRepo ? "当前项目不是 git 仓库" : "加载失败"}</div>` +
-        `<div class="gp-error-sub">${gp.notRepo ? "在项目目录中初始化 git 仓库后即可使用版本管理功能。" : escapeHtml(gp.loadError || "")}</div>` +
+        `<div class="gp-error-sub">${gp.notRepo ? notRepoHint() : escapeHtml(gp.loadError || "")}</div>` +
         `<button class="btn" id="gp-close-err">关闭</button>` +
         `</div>`;
       return;
@@ -847,8 +926,9 @@ window.GitPanel = (() => {
   async function reloadLog() {
     gp.log = null;
     renderTabContent();
+    const epoch = contextEpoch;
     const r = await ctx.api.gitProjLog({ branch: gp.histRef });
-    if (!gp.open) return;
+    if (!gp.open || epoch !== contextEpoch) return;
     gp.log = r && r.ok ? r.commits : [];
     renderTabContent();
   }
@@ -1060,6 +1140,9 @@ window.GitPanel = (() => {
   return {
     init,
     open,
+    openContext,
+    closeContext,
+    clearContext,
     close,
     isOpen,
     onProjectChanged,

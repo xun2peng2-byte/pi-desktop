@@ -3294,3 +3294,20 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
   margin-left: auto; font-size: 10.5px; color: var(--text-faint);
   max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* Git 窗口项目选择弹窗（app.js openGitWindowPicker） */
+.gitwin-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 320px; overflow-y: auto; margin: 4px 0 12px;
+}
+.gitwin-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--tint); color: var(--text); cursor: pointer; text-align: left;
+}
+.gitwin-item:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.gitwin-name { font-size: 13px; font-weight: 600; }
+.gitwin-path {
+  font-size: 11px; color: var(--text-faint); font-family: "SF Mono", Menlo, Consolas, monospace;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
