@@ -296,7 +296,7 @@ window.DbConsole = (() => {
     c.el.classList.add("running");
     for (const sql of sqlList) {
       const started = Date.now();
-      const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, 1000);
+      const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000);
       const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
       c.results.unshift(rec);
       appendResultCard(c, rec);
@@ -353,7 +353,7 @@ window.DbConsole = (() => {
   }
 
   async function explainSql(c, sql) {
-    const res = await c.ctx.api.dbExplain(c.tab.sourceId, sql);
+    const res = await c.ctx.api.dbExplain(c.tab.sourceId, sql, c.tab.db, c.tab.schema);
     const rec = res.ok
       ? { sql: "EXPLAIN " + sql, columns: res.data.columns, rows: res.data.rows, durationMs: 0 }
       : { sql: "EXPLAIN " + sql, error: res.error, durationMs: 0 };

@@ -251,8 +251,13 @@ async function explain(raw, sql) {
   return execute(raw, `SELECT plan_table_output AS "Plan" FROM TABLE(DBMS_XPLAN.DISPLAY())`);
 }
 
+/** 切换会话当前 schema（连接级 ALTER SESSION；由调用方串行化） */
+async function setCurrentSchema(raw, schema) {
+  await execute(raw, `ALTER SESSION SET CURRENT_SCHEMA = ${qi(schema)}`);
+}
+
 module.exports = {
-  createRaw, closeRaw, testConnection, run,
+  createRaw, closeRaw, testConnection, run, setCurrentSchema,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

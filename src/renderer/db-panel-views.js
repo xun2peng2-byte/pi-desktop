@@ -205,6 +205,45 @@ window.DbViews = (() => {
     return `<div class="dbt-node dbt-empty" style="--depth:${depth}"><span class="dbt-caret empty"></span><span class="dbt-comment">${e(text)}</span></div>`;
   }
 
+  /** 数据源下的「激活库/schema」过滤行：点开选择器勾选可见子集 */
+  function scopeRow(src, node) {
+    const all = node.children || [];
+    const active = Array.isArray(src.activeGroups) ? src.activeGroups : null; // null = 全部显示
+    const shown = active ? all.filter((g) => active.includes(g.name)).length : all.length;
+    const kindLabel = all[0] && all[0].kind === "schema" ? "Schema" : "库";
+    const label = active ? `${kindLabel}：已选 ${shown}/${all.length}` : `${kindLabel}：全部 ${all.length} 个`;
+    return `<div class="dbt-node dbt-scope" style="--depth:1" data-kind="scope" data-source="${e(src.id)}" title="选择要在树中显示的${kindLabel}（仅影响显示与加载，不影响连接）">
+      <span class="dbt-caret empty"></span>
+      ${icon("filter")}
+      <span class="dbt-label">${e(label)}</span>
+      <span class="dbt-actions">
+        <button class="dbt-act" data-action="pick-groups" title="选择显示的${kindLabel}">${icon("edit")}</button>
+      </span>
+    </div>`;
+  }
+
+  /** 库/schema 选择器弹层内容（全选/清空在头部按钮） */
+  function groupPicker(src, node) {
+    const all = node.children || [];
+    const active = Array.isArray(src.activeGroups) ? new Set(src.activeGroups) : null;
+    const checked = (name) => (active ? active.has(name) : true);
+    const rows = all
+      .map(
+        (g) => `<label class="db-pop-check" title="${e(g.name)}">
+          <input type="checkbox" data-grp-name="${e(g.name)}" ${checked(g.name) ? "checked" : ""} />
+          <span>${e(g.name)}</span>
+          <span class="db-pop-dim">${g.kind === "schema" ? "schema" : "db"}</span>
+        </label>`
+      )
+      .join("");
+    return `<div class="db-pop-title">显示的${all[0] && all[0].kind === "schema" ? " Schema" : "库"}（未勾选则不在树中加载）</div>
+      <div class="db-scope-tools">
+        <button class="db-btn sm" data-scope="all">全选</button>
+        <button class="db-btn sm" data-scope="none">清空</button>
+      </div>
+      <div class="db-scope-list">${rows}</div>`;
+  }
+
   // ---------------------------------------------------------------------------
   // 数据源编辑对话框
   // ---------------------------------------------------------------------------
@@ -545,7 +584,7 @@ window.DbViews = (() => {
 
   return {
     icon, typeBadge, TYPE_META, driverKeyFor,
-    shell, welcome, treeNode, sourceNode, emptyNode,
+    shell, welcome, treeNode, sourceNode, emptyNode, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
     gridShell, orderLabel, consoleShell, resultCard,
     aiDialog, aiResult, contextMenu, ddlDrawer,

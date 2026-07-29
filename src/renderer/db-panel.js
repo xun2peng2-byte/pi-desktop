@@ -17,7 +17,7 @@ window.DbPanel = (() => {
     selectedSourceId: null,
     selectedTableKey: null,
     filter: "",
-    dialog: null, // { type: "source", source, el }
+    dialog: null, // { type: "source" | "groups", source, el }
     ctxMenu: null,
     schemaCache: new Map(), // `${id}|${db}|${schema}` -> { tables, at }
     tabSeq: 0,
@@ -145,8 +145,19 @@ window.DbPanel = (() => {
     if (node.error) return html + DbViews.emptyNode(depth + 1, node.error);
     if (!node.children) return html;
     if (!node.children.length) return html + DbViews.emptyNode(depth + 1, "（空）");
-    for (const child of node.children) html += groupTreeHtml(src, child, depth + 1);
+    if (node.children.length > 1) html += DbViews.scopeRow(src, node);
+    const groups = visibleGroups(src, node);
+    if (!groups.length) return html + DbViews.emptyNode(depth + 1, "（未选中任何库/schema，点上方行选择）");
+    for (const child of groups) html += groupTreeHtml(src, child, depth + 1);
     return html;
+  }
+
+  /** 数据源当前可见的库/schema 分组：activeGroups 缺省 = 全部；数组 = 白名单 */
+  function visibleGroups(src, node) {
+    const all = (node && node.children) || [];
+    if (!Array.isArray(src.activeGroups)) return all;
+    const allow = new Set(src.activeGroups);
+    return all.filter((g) => allow.has(g.name));
   }
 
   /** 库 / schema 分组节点（children 为表列表） */
@@ -206,7 +217,7 @@ window.DbPanel = (() => {
     for (const src of dp.sources) {
       const node = dp.nodes.get(src.id);
       if (!node || !node.children) continue;
-      for (const grp of node.children) {
+      for (const grp of visibleGroups(src, node)) {
         for (const t of grp.children || []) {
           const hit = t.name.toLowerCase().includes(filter) || (t.comment || "").toLowerCase().includes(filter);
           if (!hit) continue;
@@ -240,6 +251,7 @@ window.DbPanel = (() => {
     const node = dp.nodes.get(src.id);
     if (node.expanded) {
       node.expanded = false;
+      closeDialog();
       return renderTree();
     }
     node.expanded = true;
@@ -419,8 +431,7 @@ window.DbPanel = (() => {
     // MySQL 未指定库时：用树上第一个已加载的库兜底，保证补全有上下文
     let db = grp && grp.kind === "db" ? grp.name : src.database || null;
     if (!db && src.type === "mysql") {
-      const node = dp.nodes.get(src.id);
-      const first = node && node.children ? node.children[0] : null;
+      const first = visibleGroups(src, dp.nodes.get(src.id))[0];
       if (first && first.kind === "db") db = first.name;
     }
     if (!db && src.type === "clickhouse") db = "default";
@@ -498,6 +509,75 @@ window.DbPanel = (() => {
     if (dp.dialog) {
       dp.dialog.el.remove();
       dp.dialog = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 库/schema 可见性选择器（激活子集，性能与排版）
+  // ---------------------------------------------------------------------------
+
+  /** 开/关选择器弹层；anchor 为 scope 行元素 */
+  function toggleGroupPicker(src, anchor) {
+    if (dp.dialog && dp.dialog.type === "groups" && dp.dialog.source.id === src.id) return closeDialog();
+    closeDialog();
+    const node = dp.nodes.get(src.id);
+    if (!node || !node.children) return;
+    const el = document.createElement("div");
+    el.className = "db-pop db-scope-pop";
+    el.innerHTML = DbViews.groupPicker(src, node);
+    panelEl().appendChild(el);
+    dp.dialog = { type: "groups", source: src, el };
+    positionGroupPicker(anchor, el);
+    el.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    el.addEventListener("change", onGroupPickerChange);
+    el.addEventListener("click", onGroupPickerClick);
+    setTimeout(() => document.addEventListener("pointerdown", () => closeDialog(), { once: true }), 0);
+  }
+
+  function positionGroupPicker(anchor, el) {
+    const r = anchor.getBoundingClientRect();
+    const pr = panelEl().getBoundingClientRect();
+    el.style.top = Math.max(8, Math.min(r.bottom - pr.top + 4, pr.height - 330)) + "px";
+    el.style.left = Math.max(8, r.left - pr.left) + "px";
+  }
+
+  function onGroupPickerChange(e) {
+    const input = e.target.closest("input[data-grp-name]");
+    if (!input || !dp.dialog) return;
+    const src = dp.dialog.source;
+    const node = dp.nodes.get(src.id);
+    const all = (node && node.children ? node.children : []).map((g) => g.name);
+    const selected = new Set(Array.isArray(src.activeGroups) ? src.activeGroups : all);
+    if (input.checked) selected.add(input.dataset.grpName);
+    else selected.delete(input.dataset.grpName);
+    applyGroupSelection(src, all, selected);
+  }
+
+  function onGroupPickerClick(e) {
+    const btn = e.target.closest("[data-scope]");
+    if (!btn || !dp.dialog) return;
+    const src = dp.dialog.source;
+    const node = dp.nodes.get(src.id);
+    const all = (node && node.children ? node.children : []).map((g) => g.name);
+    applyGroupSelection(src, all, btn.dataset.scope === "all" ? new Set(all) : new Set());
+    syncGroupPickerChecks(src);
+  }
+
+  function syncGroupPickerChecks(src) {
+    const active = Array.isArray(src.activeGroups) ? new Set(src.activeGroups) : null;
+    for (const input of dp.dialog.el.querySelectorAll("input[data-grp-name]")) {
+      input.checked = active ? active.has(input.dataset.grpName) : true;
+    }
+  }
+
+  /** 提交选择：全选 → 存 null（后续新增库自动可见）；子集/空集 → 存数组。乐观渲染 + 持久化 */
+  async function applyGroupSelection(src, all, selected) {
+    src.activeGroups = selected.size >= all.length ? null : all.filter((n) => selected.has(n));
+    renderTree();
+    const res = await ctx.api.dbSetActiveGroups(src.id, src.activeGroups);
+    if (!res.ok) {
+      ctx.showErrorToast(`保存库/schema 选择失败：${res.error}`);
+      refreshSources(); // 回滚到持久化状态
     }
   }
 
@@ -828,6 +908,9 @@ window.DbPanel = (() => {
         if (src && nodeEl) showTableDdl(src, findNode(src.id, nodeEl.dataset.grp), nodeEl.dataset.table);
         break;
       case "connect-source": if (src) toggleSourceNode(src); break;
+      case "pick-groups":
+        if (src && nodeEl) toggleGroupPicker(src, nodeEl);
+        break;
       case "disconnect-source":
         if (src) {
           ctx.api.dbDisconnect(src.id);
@@ -861,6 +944,8 @@ window.DbPanel = (() => {
       renderTree();
     } else if (nodeEl.dataset.kind === "source") {
       toggleSourceNode(src);
+    } else if (nodeEl.dataset.kind === "scope") {
+      toggleGroupPicker(src, nodeEl);
     } else if (nodeEl.dataset.kind === "db" || nodeEl.dataset.kind === "schema") {
       const grp = findNode(src.id, nodeEl.dataset.grp);
       if (grp) toggleGroupNode(src, grp);

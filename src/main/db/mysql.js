@@ -229,8 +229,13 @@ async function explain(raw, sql) {
   return run(raw, `EXPLAIN ${sql}`);
 }
 
+/** 切换会话当前库（连接级 USE；连接池共享同一连接，由调用方串行化） */
+async function setDatabase(raw, db) {
+  await raw.conn.query(`USE ${qi(db)}`);
+}
+
 module.exports = {
-  createRaw, closeRaw, testConnection, run,
+  createRaw, closeRaw, testConnection, run, setDatabase,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

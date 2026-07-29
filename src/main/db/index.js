@@ -95,6 +95,8 @@ async function connect(id) {
     conns.set(id, {
       adapter, raw, status: "ready", error: null,
       serverVersion: info, connectedAt: Date.now(), latencyMs: Date.now() - t,
+      // 会话级上下文：mysql 的默认库在建连时生效，其余视为未设置
+      sessionDb: src.database || null, sessionSchema: null,
     });
     return { serverVersion: info };
   } catch (err) {
@@ -137,6 +139,37 @@ async function requireConn(id) {
   const again = conns.get(id);
   if (!again || again.status !== "ready") throw new Error((again && again.error) || "连接失败");
   return again;
+}
+
+// ---- 控制台会话上下文（USE / search_path / current_schema） ----
+// 连接池里同一数据源只有一条连接，控制台的库/schema 是会话级状态：
+// 执行前按需切换并记住当前值，同一连接串行执行防并发交叉。
+const queryQueues = new Map(); // sourceId -> Promise
+
+function enqueueQuery(id, task) {
+  const prev = queryQueues.get(id) || Promise.resolve();
+  const run = () => task();
+  const next = prev.then(run, run);
+  queryQueues.set(
+    id,
+    next.catch(() => {})
+  );
+  return next;
+}
+
+/** 把连接会话切到目标库 / schema（幂等：已是目标值则跳过） */
+async function applySessionScope(entry, db, schema) {
+  const { adapter, raw } = entry;
+  if (adapter === mysql && db && entry.sessionDb !== db) {
+    await adapter.setDatabase(raw, db);
+    entry.sessionDb = db;
+  } else if ((adapter === postgres || adapter === pglite) && schema && entry.sessionSchema !== schema) {
+    await adapter.setSearchPath(raw, schema);
+    entry.sessionSchema = schema;
+  } else if (adapter === oracle && schema && entry.sessionSchema !== schema) {
+    await adapter.setCurrentSchema(raw, schema);
+    entry.sessionSchema = schema;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -277,6 +310,19 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
     return { source: { ...toClient(record), runtime: connStatus(id) } };
   });
 
+  // 激活的库 / schema 子集（可见性过滤）：null = 全部；数组 = 白名单。仅改配置，不断开连接。
+  handle("db:setActiveGroups", (id, groups) => {
+    const sources = loadSources();
+    const prev = sources[id];
+    if (!prev) throw new Error("数据源不存在");
+    const record = { ...prev };
+    if (Array.isArray(groups)) record.activeGroups = groups.map(String);
+    else delete record.activeGroups;
+    sources[id] = record;
+    persistSources(sources);
+    return { source: { ...toClient(record), runtime: connStatus(id) } };
+  });
+
   handle("db:deleteSource", async (id) => {
     await disconnect(id);
     const sources = loadSources();
@@ -338,9 +384,12 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
     return { data: await adapter.openTable(raw, req) };
   });
 
-  handle("db:query", async (id, sql, maxRows) => {
-    const { adapter, raw } = await requireConn(id);
-    const r = await adapter.run(raw, sql);
+  handle("db:query", async (id, sql, db, schema, maxRows) => {
+    const entry = await requireConn(id);
+    const r = await enqueueQuery(id, async () => {
+      await applySessionScope(entry, db, schema);
+      return entry.adapter.run(entry.raw, sql);
+    });
     const limit = Math.min(Number(maxRows) || 1000, MAX_ROWS_HARD_LIMIT);
     if (r.rows.length > limit) {
       return { ...r, rows: r.rows.slice(0, limit), truncated: true };
@@ -348,9 +397,13 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
     return r;
   });
 
-  handle("db:explain", async (id, sql) => {
-    const { adapter, raw } = await requireConn(id);
-    return { data: await adapter.explain(raw, sql) };
+  handle("db:explain", async (id, sql, db, schema) => {
+    const entry = await requireConn(id);
+    const data = await enqueueQuery(id, async () => {
+      await applySessionScope(entry, db, schema);
+      return entry.adapter.explain(entry.raw, sql);
+    });
+    return { data };
   });
 
   handle("db:updateCell", async (id, req) => {

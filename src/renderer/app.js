@@ -598,10 +598,10 @@ function buildBlockEl(block) {
       return el;
     }
 
-    case "turnSummary": {
+    case "runStats": {
       const el = document.createElement("div");
-      el.className = "turn-summary";
-      el.textContent = block.text;
+      el.className = "run-stats";
+      renderRunStatsEl(el, block);
       return el;
     }
 
@@ -698,40 +698,144 @@ function renderAssistantBody(bodyEl, block) {
   block.metaEl.style.display = meta.length ? "" : "none";
 }
 
-// --- 整轮汇总（一轮问答的总耗时与成本） -----------------------------------------
-// 单个助手步骤（每条 assistant 消息）不显示耗时/成本；每轮结束后在最后一条助手
-// 消息下挂一个汇总块。跨多条用户消息的连续运行算同一轮（排队消息依次属于各轮）。
+// --- 本轮运行状态（挂在用户消息下的实时耗时/成本行） ---------------------------
+// 一次用户提问 → agent 完成回答 算「一轮」。runStats 块从 message_start(user) 起
+// 就挂在该轮问题下方并持续跳动（脉动圆点 + 递增耗时 + 随步骤累加的成本）；
+// 轮次结束时定格为最终值（中断/出错带标签），保持原位不消失——
+// Codex 风格：完成信息作为该轮提问的状态头留在原地，不打断阅读流。
+// steer 插队提问会先定格上一段再另起一段；自动重试（willRetry）不算轮次结束。
 
-let runSummary = null; // 本轮运行状态（仅一个活跃运行，后台会话事件已被过滤）
+let runSummary = null; // 本轮运行状态 { startedAt, statsBlock, lastStopReason }（仅一个活跃运行，后台会话事件已被过滤）
+let runStatsTimer = null;
 
-function newAssistantBlock(message, streaming) {
-  const block = { kind: "assistant", message, streaming };
-  if (runSummary) {
-    if (!runSummary.firstTs && message.timestamp) runSummary.firstTs = message.timestamp;
-    runSummary.lastAssistant = block;
+function ensureRunSummary() {
+  if (!runSummary) runSummary = { startedAt: Date.now(), statsBlock: null, lastStopReason: null };
+  return runSummary;
+}
+
+function stopRunStatsTimer() {
+  if (runStatsTimer) {
+    clearInterval(runStatsTimer);
+    runStatsTimer = null;
   }
+}
+
+/** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
+function renderRunStatsEl(el, block) {
+  const end = block.endedAt || Date.now();
+  const secs = (end - block.startedAt) / 1000;
+  const parts = [`<span class="rs-time">${fmtDuration(secs)}</span>`];
+  if (block.cost) parts.push(`<span class="rs-cost">$${block.cost.toFixed(4)}</span>`);
+  if (block.finalized && block.aborted) parts.push('<span class="rs-stop">已中断</span>');
+  else if (block.finalized && block.error) parts.push('<span class="rs-stop rs-error">出错</span>');
+  const dot = block.finalized ? "" : '<span class="rs-dot"></span>';
+  const html = dot + parts.join(' <span class="rs-sep">·</span> ');
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+/** 轮次进行中每 100ms 刷新一次耗时显示（成本由 message_end 事件驱动累加）。 */
+function tickRunStats() {
+  const block = runSummary && runSummary.statsBlock;
+  if (block && block.el && !block.finalized) renderRunStatsEl(block.el, block);
+}
+
+function startRunStatsTimer() {
+  stopRunStatsTimer();
+  runStatsTimer = setInterval(tickRunStats, 100);
+}
+
+/** 新建本轮的 runStats 块并插入到指定位置（用户消息之后）。 */
+function newRunStatsBlock(afterBlock, { startedAt } = {}) {
+  const rs = ensureRunSummary();
+  const block = {
+    id: nextBlockId(),
+    kind: "runStats",
+    startedAt: startedAt || rs.startedAt,
+    cost: 0,
+    endedAt: null,
+    finalized: false,
+    aborted: false,
+    error: false,
+  };
+  insertBlockAfter(block, afterBlock);
+  rs.statsBlock = block;
+  startRunStatsTimer();
   return block;
 }
 
-function appendTurnSummary(lastBlock, aborted) {
+/** 每条助手消息落地：成本累计到本轮统计块（实时刷新），并记录停止原因供定格时判定。 */
+function trackAssistantEnd(message) {
   if (!runSummary) return;
-  if (!lastBlock && !runSummary.cost) return; // 没跑过任何助手消息，无汇总价值
-  const secs = (Date.now() - runSummary.startedAt) / 1000;
-  const parts = [aborted ? "本轮已中断" : "本轮"];
-  if (secs) parts.push(fmtDuration(secs));
-  if (runSummary.cost) parts.push(`$${runSummary.cost.toFixed(4)}`);
-  const block = { kind: "turnSummary", text: parts.join(" · ") };
-  // 正常情况最后一条助手消息就是末尾块；若其后已有新一轮的用户消息
-  //（中断/插队），则插到该消息之后，避免汇总落错位置
-  if (lastBlock && state.blocks[state.blocks.length - 1] !== lastBlock) {
-    const idx = state.blocks.indexOf(lastBlock);
-    if (idx >= 0) {
-      state.blocks.splice(idx + 1, 0, block);
-      rebuildChat();
+  runSummary.lastStopReason = message.stopReason || null;
+  const total = message.usage && message.usage.cost && message.usage.cost.total;
+  if (total && runSummary.statsBlock) {
+    runSummary.statsBlock.cost += total;
+    if (runSummary.statsBlock.el) renderRunStatsEl(runSummary.statsBlock.el, runSummary.statsBlock);
+  }
+}
+
+function finalizeRunStats({ aborted = false, error = false } = {}) {
+  if (!runSummary) return;
+  const block = runSummary.statsBlock;
+  stopRunStatsTimer();
+  if (block) {
+    block.finalized = true;
+    block.aborted = aborted;
+    block.error = error;
+    block.endedAt = Date.now();
+    if (block.el) renderRunStatsEl(block.el, block);
+  }
+  runSummary = null;
+}
+
+/** 把块插入到 afterBlock 之后（DOM 与 state.blocks 同步插入）。 */
+function insertBlockAfter(block, afterBlock) {
+  block.id = block.id || nextBlockId();
+  const idx = state.blocks.indexOf(afterBlock);
+  if (idx < 0) {
+    appendBlock(block);
+    return;
+  }
+  state.blocks.splice(idx + 1, 0, block);
+  block.el = buildBlockEl(block);
+  let anchor = null; // 之后第一个已挂载的块；都没有则追加到末尾
+  for (let i = idx + 2; i < state.blocks.length; i++) {
+    if (state.blocks[i].el) {
+      anchor = state.blocks[i].el;
+      break;
+    }
+  }
+  chatInner().insertBefore(block.el, anchor);
+  scrollToBottom();
+}
+
+/**
+ * 重连/切换到正在运行的会话后，接管历史回放出的最后一轮统计块继续实时跳动
+ * （计时从该轮用户消息的真实时间戳继续，而不是从 0 重来）；若最后一轮还只有
+ * 用户消息（assistant 尚未产出），则补挂一个新的实时统计块。
+ */
+function adoptLiveRunStats() {
+  if (!state.isStreaming) return;
+  for (let i = state.blocks.length - 1; i >= 0; i--) {
+    const b = state.blocks[i];
+    if (b.kind === "runStats") {
+      b.finalized = false;
+      b.aborted = false;
+      b.error = false;
+      b.endedAt = null;
+      runSummary = { startedAt: b.startedAt, statsBlock: b, lastStopReason: null };
+      startRunStatsTimer();
+      return;
+    }
+    if (b.kind === "user") {
+      newRunStatsBlock(b, { startedAt: b.ts || Date.now() });
       return;
     }
   }
-  appendBlock(block);
+}
+
+function newAssistantBlock(message, streaming) {
+  return { kind: "assistant", message, streaming };
 }
 
 function renderToolCard(el, block, expanded) {
@@ -889,6 +993,8 @@ function clearChat() {
   state.toolBlocks.clear();
   state.currentAssistant = null;
   state.renderStart = 0;
+  stopRunStatsTimer(); // 切换会话：旧会话的统计块随 DOM 一起卸载
+  runSummary = null;
   sentinelObserver.disconnect();
   sentinelEl = null;
   els.chat.innerHTML = "";
@@ -1113,17 +1219,23 @@ function createBlocksFromMessages(messages, options = {}) {
   const blocks = [];
   const toolBlocks = new Map();
   let sawUser = false;
-  // 按用户消息切段：每轮（提问 → 最终回答）结束后补一个耗时/成本汇总块
-  let turn = null; // { cost, startTs, lastTs, hasAssistant }
+  // 按用户消息切段：每轮（提问 → 最终回答）的耗时/成本统计块锚在该轮用户消息之后，
+  // 与实时路径的 runStats 位置一致（历史块以消息时间戳直接定格）
+  let turn = null; // { cost, startTs, lastTs, hasAssistant, anchorBlock, lastStopReason }
   const flushTurn = () => {
-    if (!turn || !turn.hasAssistant) return;
+    if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
     if (options.partialStart && !sawUser) return;
-    const parts = ["本轮"];
-    if (turn.startTs && turn.lastTs > turn.startTs) {
-      parts.push(fmtDuration((turn.lastTs - turn.startTs) / 1000));
-    }
-    if (turn.cost) parts.push(`$${turn.cost.toFixed(4)}`);
-    blocks.push({ id: nextBlockId(), kind: "turnSummary", text: parts.join(" · ") });
+    const statsBlock = {
+      id: nextBlockId(),
+      kind: "runStats",
+      startedAt: turn.startTs || turn.lastTs || Date.now(),
+      cost: turn.cost,
+      endedAt: turn.lastTs || turn.startTs || Date.now(),
+      finalized: true,
+      aborted: turn.lastStopReason === "aborted",
+      error: turn.lastStopReason === "error",
+    };
+    blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
   };
   for (const message of messages || []) {
     if (!message || !message.role) continue;
@@ -1138,10 +1250,12 @@ function createBlocksFromMessages(messages, options = {}) {
       if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
         // 主进程自动补发的续跑消息：渲染为系统提示，不伪装成用户输入
         blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
+        turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: null, lastStopReason: null };
       } else {
-        blocks.push({ id: nextBlockId(), kind: "user", text, images });
+        const userBlock = { id: nextBlockId(), kind: "user", text, images, ts: message.timestamp || null };
+        blocks.push(userBlock);
+        turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
       }
-      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
       continue;
     }
 
@@ -1155,9 +1269,10 @@ function createBlocksFromMessages(messages, options = {}) {
         usage: message.usage,
       };
       blocks.push(block);
-      // 累计本轮成本与起止时间，切段时统一补汇总块（单步不显示）
-      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
+      // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
+      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, lastStopReason: null };
       turn.hasAssistant = true;
+      turn.lastStopReason = message.stopReason || null;
       if (message.timestamp) turn.lastTs = message.timestamp;
       const total = message.usage && message.usage.cost && message.usage.cost.total;
       if (total) turn.cost += total;
@@ -1269,6 +1384,7 @@ function handleEvent(raw) {
       state.connected = false;
       setConnDot("disconnected");
       setStreaming(false);
+      finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
       if (jumpPending) {
         // 进程死在插队中断途中 → 消息放回队列，不丢
         queueState().items.unshift(jumpPending);
@@ -1288,16 +1404,19 @@ function handleEvent(raw) {
       setStreaming(true);
       setStatusEntry("agent", "运行中…");
       abortRequested = false;
-      if (!runSummary) runSummary = { startedAt: Date.now(), cost: 0, firstTs: 0, lastAssistant: null };
+      ensureRunSummary();
       return;
 
     case "agent_end":
     case "agent_settled":
       setStreaming(false);
       setStatusEntry("agent", null);
-      if (runSummary) {
-        appendTurnSummary(runSummary.lastAssistant, abortRequested);
-        runSummary = null;
+      // willRetry 的 agent_end 只是自动重试的中继：运行未结束，统计块保持跳动
+      if (!event.willRetry) {
+        finalizeRunStats({
+          aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
+          error: !!(runSummary && runSummary.lastStopReason === "error"),
+        });
       }
       if (event.type === "agent_settled") {
         if (runHadActivity && !abortRequested) notifyDone();
@@ -1325,9 +1444,14 @@ function handleEvent(raw) {
         const images = messageImages(message);
         if (text || images.length) {
           if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
+            // 自动续跑：系统提示药丸，不打断当前统计段（续跑仍属本轮）
             appendBlock({ kind: "notice", text, level: "" });
           } else {
-            appendBlock({ kind: "user", text, images });
+            const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
+            appendBlock(userBlock);
+            // steer 插队提问：上一段统计先定格，再为本问题另起一段
+            if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
+            newRunStatsBlock(userBlock);
           }
         }
       } else if (message.role === "assistant") {
@@ -1361,16 +1485,12 @@ function handleEvent(raw) {
       if (!message) return;
       if (message.role === "assistant") {
         const block = state.currentAssistant;
+        trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
         if (block) {
           block.message = message;
           block.streaming = false;
           block.stopReason = message.stopReason;
           block.usage = message.usage;
-          // 累计本轮各步骤成本（整轮汇总用，单步不显示）
-          if (runSummary) {
-            const total = message.usage && message.usage.cost && message.usage.cost.total;
-            if (total) runSummary.cost += total;
-          }
           rerenderBlock(block);
           state.currentAssistant = null;
           // 迟连接时补齐未收到 start 事件的工具卡片
@@ -4748,6 +4868,7 @@ function applyConnectData(data) {
   renderQueueChips();
   buildBlocksFromMessages(data.messages || [], history);
   rebuildChat();
+  adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   updateStatusRight();

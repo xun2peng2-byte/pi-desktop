@@ -263,8 +263,13 @@ async function explain(raw, sql) {
   return run(raw, `EXPLAIN (FORMAT TEXT) ${sql}`);
 }
 
+/** 切换会话 search_path（连接级；连接池共享同一连接，由调用方串行化） */
+async function setSearchPath(raw, schema) {
+  await raw.conn.query(`SET search_path TO ${qi(schema)}`);
+}
+
 module.exports = {
-  createRaw, closeRaw, testConnection, run,
+  createRaw, closeRaw, testConnection, run, setSearchPath,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

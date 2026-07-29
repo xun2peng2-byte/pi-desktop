@@ -84,6 +84,7 @@ function delegate(name) {
 
 module.exports = {
   createRaw, closeRaw, testConnection, run, listDatabases,
+  setSearchPath: delegate("setSearchPath"),
   listTables: delegate("listTables"),
   listColumns: delegate("listColumns"),
   pkColumns: delegate("pkColumns"),
