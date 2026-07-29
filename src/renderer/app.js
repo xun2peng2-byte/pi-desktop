@@ -677,6 +677,7 @@ function renderAssistantBody(bodyEl, block) {
       rec.el.innerHTML = Markdown.render(text);
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = part.text;
+      processFileChips(rec.el);
     }
   }
 
@@ -1526,6 +1527,9 @@ function handleEvent(raw) {
         // 每条助手消息落地即刷新右上角 token/上下文统计，
         // 不必等整轮 agent_settled（一轮可能跑很久，期间一直显示旧值）
         refreshStats();
+        // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
+        // 之前降级为普通样式的引用可升级为可点击 chip
+        processFileChips(els.chat, { recheck: true });
       } else if (message.role === "toolResult" && message.usage) {
         refreshStats();
       }
@@ -4825,7 +4829,63 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// 聊天区点击委托（复制按钮、外链）
+// 文件 chip（Codex 风格）：消息中引用的文件渲染为可点击 chip，一键打开。
+// Markdown 渲染出 chip 后异步向主进程校验存在性：存在 → 高亮可点；
+// 不存在 → 降级为普通 code 样式（误报兜底），点击仍会重试打开。
+// ---------------------------------------------------------------------------
+
+const filePathCache = new Map(); // cwd + "\n" + raw → { t, exists, resolved, isDir }
+const FILE_MISS_TTL = 8000; // 「不存在」结果短期缓存，文件可能随后被生成
+
+function applyChipInfo(chip, info) {
+  if (info.exists) {
+    chip.classList.remove("file-chip--missing");
+    chip.dataset.resolved = info.resolved || "";
+    chip.classList.toggle("file-chip--dir", !!info.isDir);
+    chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
+  } else {
+    chip.classList.add("file-chip--missing");
+    chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n文件不存在";
+  }
+}
+
+function processFileChips(root, { recheck = false } = {}) {
+  if (!root || !root.querySelectorAll) return;
+  const chips = root.querySelectorAll("a.file-chip[data-file-path]");
+  if (!chips.length) return;
+  const cwd = state.cwd || "";
+  const pending = [];
+  chips.forEach((chip) => {
+    const raw = chip.getAttribute("data-file-path");
+    const key = cwd + "\n" + raw;
+    const hit = filePathCache.get(key);
+    if (hit && (hit.exists || (!recheck && Date.now() - hit.t < FILE_MISS_TTL))) {
+      applyChipInfo(chip, hit);
+      return;
+    }
+    pending.push({ chip, raw, key });
+  });
+  if (!pending.length) return;
+  const raws = [...new Set(pending.map((p) => p.raw))];
+  api
+    .resolvePaths(raws, cwd)
+    .then((results) => {
+      if (!Array.isArray(results)) return;
+      const byRaw = new Map(results.map((r) => [r.input, r]));
+      const now = Date.now();
+      for (const { chip, raw, key } of pending) {
+        const r = byRaw.get(raw);
+        if (!r) continue;
+        const info = { t: now, exists: !!r.exists, resolved: r.resolved, isDir: !!r.isDir };
+        filePathCache.set(key, info);
+        if (chip.isConnected) applyChipInfo(chip, info);
+      }
+    })
+    .catch(() => {});
+}
+
+// ---------------------------------------------------------------------------
+// 聊天区点击委托（复制按钮、外链、文件 chip）
 // ---------------------------------------------------------------------------
 
 els.chat.addEventListener("click", (e) => {
@@ -4835,6 +4895,30 @@ els.chat.addEventListener("click", (e) => {
     navigator.clipboard.writeText(code ? code.textContent : "");
     copyBtn.textContent = "已复制";
     setTimeout(() => (copyBtn.textContent = "复制"), 1200);
+    return;
+  }
+  const chip = e.target.closest("a.file-chip");
+  if (chip) {
+    e.preventDefault();
+    const raw = chip.getAttribute("data-file-path");
+    api
+      .openPath(raw, state.cwd)
+      .then((res) => {
+        if (res && res.ok) {
+          // 打开成功：即使之前校验为不存在也立即纠正显示
+          const info = { t: Date.now(), exists: true, resolved: res.resolved, isDir: false };
+          filePathCache.set((state.cwd || "") + "\n" + raw, info);
+          applyChipInfo(chip, info);
+          return;
+        }
+        toast(
+          res && res.exists === false
+            ? "文件不存在（可能已被移动或删除）"
+            : (res && res.error) || "打开文件失败",
+          "error"
+        );
+      })
+      .catch(() => toast("打开文件失败", "error"));
     return;
   }
   const link = e.target.closest("a[href]");

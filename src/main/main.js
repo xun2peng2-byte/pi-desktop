@@ -3,6 +3,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const { fileURLToPath } = require("url");
 
 const { resolvePiCli } = require("./pi-path");
 const { PiRpcClient } = require("./rpc-client");
@@ -1121,6 +1122,59 @@ ipcMain.handle("shell:openExternal", (_e, url) => {
 
 ipcMain.handle("shell:showItem", (_e, p) => {
   if (typeof p === "string") shell.showItemInFolder(p);
+});
+
+// ---------------------------------------------------------------------------
+// 聊天文件引用（Codex 风格文件 chip）：解析相对会话目录的路径并打开/校验
+// ---------------------------------------------------------------------------
+
+/** 把助手消息里的文件引用解析为绝对路径：支持 file://、绝对路径、相对会话 cwd */
+function resolveChatPath(p, cwd) {
+  if (typeof p !== "string" || !p.trim()) return null;
+  let s = p.trim();
+  if (/^file:\/\//i.test(s)) {
+    try {
+      s = fileURLToPath(s);
+    } catch {
+      return null;
+    }
+  }
+  if (path.isAbsolute(s) || /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\")) return path.normalize(s);
+  if (typeof cwd === "string" && cwd) return path.resolve(cwd, s);
+  return null;
+}
+
+ipcMain.handle("files:openPath", async (_e, payload) => {
+  try {
+    const resolved = resolveChatPath(payload && payload.path, payload && payload.cwd);
+    if (!resolved) return { ok: false, error: "无法解析路径" };
+    if (!fs.existsSync(resolved)) return { ok: false, exists: false, resolved };
+    const err = await shell.openPath(resolved);
+    return err ? { ok: false, error: err, resolved } : { ok: true, resolved };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+/** 批量校验文件引用是否存在（渲染进程据此把 chip 降级为普通 code） */
+ipcMain.handle("files:resolvePaths", (_e, payload) => {
+  const list = (payload && payload.paths) || [];
+  const cwd = payload && payload.cwd;
+  return list.map((p) => {
+    const resolved = resolveChatPath(p, cwd);
+    let exists = false;
+    let isDir = false;
+    if (resolved) {
+      try {
+        const st = fs.statSync(resolved);
+        exists = true;
+        isDir = st.isDirectory();
+      } catch {
+        // 不存在
+      }
+    }
+    return { input: p, resolved, exists, isDir };
+  });
 });
 
 // ---------------------------------------------------------------------------

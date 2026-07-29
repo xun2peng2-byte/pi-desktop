@@ -81,7 +81,8 @@ window.DbConsole = (() => {
       runAll(c);
     } else if (mod && ev.key === "Enter") {
       ev.preventDefault();
-      runCurrent(c);
+      if (c.input.selectionStart !== c.input.selectionEnd) runSelected(c);
+      else runCurrent(c);
     } else if (mod && ev.key === " " ) {
       ev.preventDefault();
       openCompletion(c, true);
@@ -254,6 +255,7 @@ window.DbConsole = (() => {
       if (!btn) return;
       const action = btn.dataset.caction;
       if (action === "run") runCurrent(c);
+      else if (action === "run-selected") runSelected(c);
       else if (action === "run-all") runAll(c);
       else if (action === "explain") explainCurrent(c);
       else if (action === "format") formatSql(c);
@@ -282,6 +284,15 @@ window.DbConsole = (() => {
     const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart);
     if (!stmt) return c.ctx.toast("没有可运行的语句", "warning", 2000);
     runStatements(c, [stmt.text]);
+  }
+
+  /** 运行选中文本（可含多条语句，出错即停） */
+  function runSelected(c) {
+    const ta = c.input;
+    const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    const stmts = DbSql.splitStatements(sel).map((s) => s.text);
+    if (!stmts.length) return c.ctx.toast("请先选中要运行的 SQL", "warning", 2000);
+    runStatements(c, stmts);
   }
 
   function runAll(c) {

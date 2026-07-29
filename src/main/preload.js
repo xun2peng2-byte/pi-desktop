@@ -99,6 +99,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // shell
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   showItem: (p) => ipcRenderer.invoke("shell:showItem", p),
+  // 聊天文件引用：打开（相对路径按会话目录解析）/ 批量校验存在性
+  openPath: (p, cwd) => ipcRenderer.invoke("files:openPath", { path: p, cwd }),
+  resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
 
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
   readClipboardFiles: () => ipcRenderer.invoke("clipboard:readFiles"),

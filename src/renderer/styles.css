@@ -923,6 +923,38 @@ body.col-resizing * { cursor: col-resize !important; }
 .md blockquote { border-left: 2.5px solid var(--accent-border); background: var(--tint); border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 7px 14px; margin: 9px 0; color: var(--text-dim); }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+/* 文件引用 chip（Codex 风格）：可点击打开文件；校验不通过时降级为普通 code 观感 */
+.md a.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 0.87em;
+  line-height: 1.5;
+  background: var(--tint);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 7px;
+  color: var(--accent);
+  text-decoration: none;
+  cursor: pointer;
+  vertical-align: -2px;
+  transition: background 0.14s var(--ease), border-color 0.14s, color 0.14s;
+}
+.md a.file-chip:hover { background: var(--accent-soft); border-color: var(--accent-border); text-decoration: none; }
+.md a.file-chip:active { transform: translateY(0.5px); }
+.md a.file-chip svg { flex: none; opacity: 0.75; }
+.md a.file-chip .file-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md a.file-chip.file-chip--dir svg { opacity: 1; }
+.md a.file-chip.file-chip--missing {
+  color: inherit;
+  cursor: default;
+  background: var(--tint);
+  border-color: var(--border);
+}
+.md a.file-chip.file-chip--missing:hover { background: var(--tint); border-color: var(--border); }
+.md a.file-chip.file-chip--missing svg { display: none; }
 .md hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 .md table { border-collapse: collapse; margin: 9px 0 13px; font-size: 13px; }
 .md th, .md td { border: 1px solid var(--border); padding: 6px 12px; }
@@ -3173,6 +3205,7 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
 }
 .db-ai-input:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-glow); }
 .db-ai-fix-note { font-size: 12px; color: var(--text-dim); line-height: 1.6; }
+.db-ai-privacy { font-size: 11px; color: var(--text-dim); line-height: 1.5; opacity: .8; }
 .db-ai-sql {
   padding: 11px 13px; border-radius: 9px; background: var(--code-bg);
   font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7;

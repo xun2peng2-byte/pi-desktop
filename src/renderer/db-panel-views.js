@@ -22,6 +22,7 @@ window.DbViews = (() => {
     pk: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="8" r="2.8"/><path d="M8.3 8h5.2M11.5 8v2.4" stroke-linecap="round"/></svg>',
     schema: '<svg viewBox="0 0 16 16"><path d="M8 2.2v3.6M8 5.8L3.5 9M8 5.8l4.5 3.2" stroke-linecap="round"/><circle cx="8" cy="3.4" r="1.4"/><circle cx="3" cy="10.5" r="1.4"/><circle cx="13" cy="10.5" r="1.4"/></svg>',
     play: '<svg viewBox="0 0 16 16"><path d="M4.5 3.2v9.6l8-4.8-8-4.8z" stroke-linejoin="round"/></svg>',
+    playSel: '<svg viewBox="0 0 16 16"><path d="M5 2.6v8l6.8-4L5 2.6z" stroke-linejoin="round"/><path d="M3 13.4h10" stroke-linecap="round"/></svg>',
     spark: '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/></svg>',
     history: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 115.2 5.2c-1.5 0-2.8-.6-3.8-1.6M2.8 8V5.4M2.8 8h2.4M8 5.4V8l2 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     export: '<svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>',
@@ -461,7 +462,8 @@ window.DbViews = (() => {
     return `
     <div class="dbc-wrap">
       <div class="dbc-toolbar">
-        <button class="db-btn sm accent" data-caction="run" title="运行当前语句（Ctrl+Enter）">${icon("play")}<span>运行</span></button>
+        <button class="db-btn sm accent" data-caction="run" title="运行当前语句（Ctrl+Enter，有选中时运行选中）">${icon("play")}<span>运行</span></button>
+        <button class="db-btn sm" data-caction="run-selected" title="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
         <button class="db-btn sm" data-caction="run-all" title="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
         <button class="db-btn sm" data-caction="explain" title="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
         <button class="db-btn sm" data-caction="format" title="格式化 SQL">${icon("format")}</button>
@@ -471,7 +473,7 @@ window.DbViews = (() => {
       </div>
       <div class="dbc-editor">
         <pre class="dbc-hl" aria-hidden="true"><code></code></pre>
-        <textarea class="dbc-input" spellcheck="false" placeholder="-- 输入 SQL，Ctrl+Enter 运行当前语句
+        <textarea class="dbc-input" spellcheck="false" placeholder="-- 输入 SQL，Ctrl+Enter 运行选中/当前语句
 -- 输入表名/关键字会有补全；试试「AI 写 SQL」"></textarea>
         <div class="dbc-completion" hidden></div>
       </div>
@@ -480,7 +482,7 @@ window.DbViews = (() => {
         <span class="dbc-dialect"></span>
         <span class="dbc-caret-pos"></span>
         <span class="db-flex-spacer"></span>
-        <span class="dbc-hint">Ctrl+Enter 运行 · Ctrl+Space 补全</span>
+        <span class="dbc-hint">Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全</span>
       </div>
     </div>`;
   }
@@ -533,6 +535,7 @@ window.DbViews = (() => {
         ${mode === "fix"
           ? `<div class="db-ai-fix-note">将把报错的 SQL 与错误信息发给 pi，返回修复后的语句。</div>`
           : `<textarea class="db-ai-input" placeholder="例如：统计每个用户最近 30 天的订单总额，按金额降序取前 20" rows="3"></textarea>`}
+        <div class="db-ai-privacy">仅发送表结构（表名 / 列名 / 类型 / 注释）与上述文字，不发送任何数据行。</div>
         <div class="db-ai-result" hidden></div>
       </div>
       <div class="db-ai-foot">
