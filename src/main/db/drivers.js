@@ -109,10 +109,13 @@ function resolveNpm() {
       if (cli) return { cmd: nodeExe, argsPrefix: [cli] };
     }
   } catch { /* 便携 Node 不可用时落系统 npm */ }
-  const candidates = process.platform === "win32" ? ["npm.cmd", "npm"] : ["npm"];
+  // Windows 上 Node ≥18.20.2/20.12.2（CVE-2024-27980）禁止不经 shell 直接
+  // spawn .cmd/.bat（抛 EINVAL），必须 shell:true 走 cmd.exe 解释
+  const win = process.platform === "win32";
+  const candidates = win ? ["npm.cmd", "npm"] : ["npm"];
   for (const cmd of candidates) {
-    const r = spawnSync(cmd, ["--version"], { windowsHide: true, timeout: 8000 });
-    if (!r.error && r.status === 0) return { cmd, argsPrefix: [] };
+    const r = spawnSync(cmd, ["--version"], { windowsHide: true, timeout: 8000, shell: win });
+    if (!r.error && r.status === 0) return { cmd, argsPrefix: [], shell: win };
   }
   return null;
 }
@@ -154,6 +157,7 @@ function install(id, opId, send) {
       cwd: driversDir(),
       windowsHide: true,
       env,
+      shell: !!npm.shell, // 系统 npm.cmd 回退时必须经 shell（见 resolveNpm 注释）
       stdio: ["ignore", "pipe", "pipe"], // 忽略 stdin，防 npm 交互式等待挂起
     });
     let errTail = "";

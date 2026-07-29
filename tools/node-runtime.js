@@ -11,7 +11,7 @@ const { spawnSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
 const NODE_DIR = path.join(ROOT, "vendor", "node");
-const NODE_MIRROR = "https://npmmirror.com/mirrors/node";
+const NODE_DOWNLOAD_BASES = ["https://npmmirror.com/mirrors/node", "https://nodejs.org/dist"];
 // 与 Electron 43 内置 Node 同代，保证稳定；如需升级改这里即可
 const FALLBACK_NODE_VERSION = "v24.11.0";
 
@@ -124,14 +124,19 @@ function download(url, dest, redirects = 5) {
   });
 }
 
-function extractTar(tarPath, destDir) {
+function extractArchive(archivePath, destDir, archiveType) {
   // 显式 System32 bsdtar + 正斜杠路径：PATH 里的 GNU tar 会把 C: 路径当远程主机；
   // stdio 仅在有控制台时 inherit（Electron 主进程是 GUI 进程）
   const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
   const tar = fs.existsSync(sysTar) ? sysTar : "tar";
   const stdio = process.stdout && process.stdout.isTTY ? "inherit" : "pipe";
-  const r = spawnSync(tar, ["-xzf", tarPath.replace(/\\/g, "/"), "-C", destDir.replace(/\\/g, "/")], { stdio });
-  if (r.status !== 0) throw new Error("tar 解压 Node 失败");
+  const extractFlag = archiveType === "zip" ? "-xf" : "-xzf";
+  const r = spawnSync(
+    tar,
+    [extractFlag, archivePath.replace(/\\/g, "/"), "-C", destDir.replace(/\\/g, "/")],
+    { stdio }
+  );
+  if (r.status !== 0) throw new Error(`${archiveType} 解压 Node 失败`);
 }
 
 /** 确保打包的便携 Node 可用（没有就下载）；返回 node 可执行路径。
@@ -143,18 +148,31 @@ async function ensureNode() {
   const ver = resolvedVersion();
   const plat = platformDirName();
   const distName = `node-v${ver}-${plat}`;
-  const url = `${NODE_MIRROR}/v${ver}/${distName}.tar.gz`;
+  // Node 的 Windows 发行包是 zip；macOS/Linux 才提供 tar.gz。
+  const archiveType = process.platform === "win32" ? "zip" : "tar.gz";
+  const urls = NODE_DOWNLOAD_BASES.map((base) => `${base}/v${ver}/${distName}.${archiveType}`);
   const tmpDir = path.join(NODE_DIR, "tmp");
-  const tarPath = path.join(tmpDir, `${distName}.tar.gz`);
+  const archivePath = path.join(tmpDir, `${distName}.${archiveType}`);
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   fs.mkdirSync(path.join(NODE_DIR, plat), { recursive: true });
 
   log(`下载便携 Node v${ver}（${plat}）…`);
-  log(url);
-  await download(url, tarPath);
+  let downloadError;
+  for (const url of urls) {
+    log(url);
+    try {
+      await download(url, archivePath);
+      downloadError = null;
+      break;
+    } catch (err) {
+      downloadError = err;
+      log(`下载源不可用：${err.message}`);
+    }
+  }
+  if (downloadError) throw downloadError;
   log("解压中…");
-  extractTar(tarPath, path.join(NODE_DIR, plat));
+  extractArchive(archivePath, path.join(NODE_DIR, plat), archiveType);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 
   // 布局探测由 nodeExePath() 统一处理（Windows 根布局 / 官方 tar.gz 的 bin/ 布局）
