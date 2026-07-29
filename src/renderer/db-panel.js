@@ -462,11 +462,13 @@ window.DbPanel = (() => {
       return;
     }
     const id = `tab-${++dp.tabSeq}`;
+    const qual = db || schema; // 同名表跨库可区分：bi_service.users vs death_service.users
     const tab = {
       id, kind: "table", sourceId: src.id, dialect: src.type,
       db, schema,
       table: tableName, tableKind: kind,
-      title: tableName, tooltip: `${src.name} · ${grpName} · ${tableName}`,
+      title: qual ? `${qual}.${tableName}` : tableName,
+      tooltip: `${src.name} · ${grpName} · ${tableName}`,
       where: "", orderBy: [], page: 0,
     };
     if (src.type === "clickhouse") tab.readonly = true; // OLAP：网格只读
@@ -491,12 +493,17 @@ window.DbPanel = (() => {
     let schema = grp && grp.kind === "schema" ? grp.name : null;
     if (!schema && (src.type === "postgres" || src.type === "pglite")) schema = "public";
     if (!schema && src.type === "oracle") schema = (src.user || "").toUpperCase();
+    // 标题带库/schema 名，不同库的控制台不再同名；同源同库多开时编号区分
+    const dbName = db || schema;
+    let title = dbName ? `${src.name} · ${dbName} · 控制台` : `${src.name} · 控制台`;
+    const dupCount = dp.tabs.filter((t) => t.kind === "console" && t.sourceId === src.id && t.db === db && t.schema === schema).length;
+    if (dupCount) title += ` (${dupCount + 1})`;
     const tab = {
       id, kind: "console", sourceId: src.id, dialect: src.type,
       db,
       schema,
-      title: `${src.name} · 控制台`,
-      tooltip: `SQL 控制台 — ${src.name}`,
+      title,
+      tooltip: `SQL 控制台 — ${src.name}${dbName ? " · " + dbName : ""}`,
     };
     tab.controller = DbConsole.create({ ctx, panel: api, tab });
     dp.tabs.push(tab);

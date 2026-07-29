@@ -337,9 +337,12 @@ window.GitViews = (() => {
   function latestTags(tags) {
     const parsed = [];
     for (const t of tags || []) {
-      const m = String(t).replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?$/);
+      // 支持三种命名：v1.1.8（正式）、v1.1.8-dev.1（预发布后缀）、dev1.1.8（dev 前缀）
+      const m = String(t).trim().match(/^(?:(v|dev)-?)?(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?$/i);
       if (!m) continue;
-      parsed.push({ name: t, major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] || "" });
+      const prefixDev = m[1] && m[1].toLowerCase() === "dev";
+      const pre = ((m[5] || "") + (prefixDev ? (m[5] ? "." : "") + "dev" : "")).toLowerCase();
+      parsed.push({ name: t, major: +m[2], minor: +m[3], patch: +m[4], pre });
     }
     const cmp = (a, b) =>
       a.major - b.major || a.minor - b.minor || a.patch - b.patch ||
@@ -368,7 +371,9 @@ window.GitViews = (() => {
   }
 
   /** 提交历史右键菜单 */
-  function ctxMenuHtml({ x, y }) {
+  function ctxMenuHtml(data) {
+    if (data.type === "file") return fileCtxMenuHtml(data);
+    const { x, y } = data;
     return (
       `<div class="gp-ctx" id="gp-ctx" style="left:${x}px;top:${y}px">` +
       `<div class="gp-ctx-item" data-ctx="tag">` +
@@ -379,6 +384,46 @@ window.GitViews = (() => {
       `复制完整 hash</div>` +
       `</div>`
     );
+  }
+
+  // 文件菜单图标（16×16 线性，与面板其余图标同风格）
+  const FILE_CTX_ICONS = {
+    commit: '<circle cx="8" cy="8" r="2.4" fill="currentColor" stroke="none"/><path d="M8 1.8v3.4M8 10.8v3.4" stroke-linecap="round"/>',
+    rollback: '<path d="M6.5 3.5L3.5 6.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 6.5h5.7a3.5 3.5 0 010 7H7.5" stroke-linecap="round"/>',
+    diff: '<path d="M5 2.5v11M5 2.5L2.8 4.7M5 2.5l2.2 2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 13.5v-11M11 13.5l2.2-2.2M11 13.5l-2.2-2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    stage: '<path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/>',
+    unstage: '<path d="M3.5 8h9" stroke-linecap="round"/>',
+    ignore: '<path d="M3 3.5l10 9" stroke-linecap="round"/><path d="M6.6 5.1A5.7 5.7 0 018 4.8c3 0 4.7 2.2 5.2 3.2-.2.5-.7 1.3-1.6 2M9.4 10.9a5.7 5.7 0 01-1.4.3c-3 0-4.7-2.2-5.2-3.2.2-.5.7-1.3 1.6-2" stroke-linecap="round"/><path d="M6.6 6.7a1.9 1.9 0 002.7 2.7" stroke-linecap="round"/>',
+    open: '<path d="M6.5 3.5h-3v9h9V9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 3.5h3v3M12.3 3.7L7.8 8.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    folder: '<path d="M2.5 4.6A1.6 1.6 0 014.1 3h2l1.4 1.9h4.4a1.6 1.6 0 011.6 1.6v4.9a1.6 1.6 0 01-1.6 1.6H4.1a1.6 1.6 0 01-1.6-1.6V4.6z" stroke-linejoin="round"/>',
+    copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1.5 1.5 0 00-1.5-1.5H4a1.5 1.5 0 00-1.5 1.5v7A1.5 1.5 0 004 12h1.5" stroke-linecap="round"/>',
+    trash: '<path d="M3 4.5h10M6.3 4.5V3.4a.9.9 0 01.9-.9h1.6a.9.9 0 01.9.9v1.1M4.3 4.5l.5 7.8A1.7 1.7 0 006.5 14h3a1.7 1.7 0 001.7-1.7l.5-7.8M6.7 7v4M9.3 7v4" stroke-linecap="round" stroke-linejoin="round"/>',
+  };
+
+  /**
+   * 更改列表文件右键菜单（参考 PyCharm）：
+   * 提交 / 回滚 / 差异为高频动作置顶；暂存类随分组动态出项；
+   * 未跟踪文件没有「回滚」（无历史可回），补「添加到 .gitignore」；删除恒置底并标危险色。
+   */
+  function fileCtxMenuHtml({ x, y, kind }) {
+    const item = (act, icon, label, cls) =>
+      `<div class="gp-ctx-item${cls ? " " + cls : ""}" data-fctx="${act}"><svg viewBox="0 0 16 16">${icon}</svg>${label}</div>`;
+    const sep = '<div class="gp-ctx-sep"></div>';
+    const rows = [item("commit", FILE_CTX_ICONS.commit, "提交此文件…")];
+    if (kind !== "untracked") rows.push(item("rollback", FILE_CTX_ICONS.rollback, "回滚…"));
+    rows.push(item("diff", FILE_CTX_ICONS.diff, "显示差异"), sep);
+    if (kind === "staged") rows.push(item("unstage", FILE_CTX_ICONS.unstage, "取消暂存"));
+    else rows.push(item("stage", FILE_CTX_ICONS.stage, kind === "untracked" ? "暂存（git add）" : "暂存"));
+    if (kind === "untracked") rows.push(item("ignore", FILE_CTX_ICONS.ignore, "添加到 .gitignore"));
+    rows.push(
+      sep,
+      item("open", FILE_CTX_ICONS.open, "打开文件"),
+      item("reveal", FILE_CTX_ICONS.folder, "在文件夹中显示"),
+      item("copy", FILE_CTX_ICONS.copy, "复制相对路径"),
+      sep,
+      item("delete", FILE_CTX_ICONS.trash, "删除…", "danger")
+    );
+    return `<div class="gp-ctx" id="gp-ctx" style="left:${x}px;top:${y}px">${rows.join("")}</div>`;
   }
 
   /** 弹窗 body：操作区 + 分区列表（query 过滤分支与操作；无精确匹配时提供快捷新建） */
@@ -462,5 +507,5 @@ window.GitViews = (() => {
     return html.join("");
   }
 
-  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta };
+  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta, latestTags };
 })();

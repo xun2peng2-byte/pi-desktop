@@ -15,6 +15,8 @@ window.TabsView = (() => {
       '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>',
     close:
       '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>',
+    pin:
+      '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>',
   };
 
   function icon(kind) {
@@ -26,12 +28,13 @@ window.TabsView = (() => {
     return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ESC[c]);
   }
 
-  /** 构建一个标签元素。opts: {id, kind, title, tooltip, active, running, done} */
+  /** 构建一个标签元素。opts: {id, kind, title, tooltip, active, running, done, pinned} */
   function tabEl(opts) {
     const el = document.createElement("div");
-    el.className = "wtab" + (opts.active ? " active" : "");
+    el.className = "wtab" + (opts.active ? " active" : "") + (opts.pinned ? " pinned" : "");
     el.dataset.id = opts.id;
     el.title = opts.tooltip || opts.title;
+    el.draggable = true; // 拖拽调整顺序（tabs.js 处理 drag* 事件）
     el.innerHTML =
       icon(opts.kind) +
       `<span class="wtab-title">${esc(opts.title)}</span>` +
@@ -40,8 +43,23 @@ window.TabsView = (() => {
         : opts.done
           ? `<span class="wtab-dot" title="已完成，点击查看"></span>`
           : "") +
-      `<button class="wtab-close" title="关闭标签页">${SVGS.close}</button>`;
+      (opts.pinned
+        ? `<span class="wtab-pin" title="已固定">${SVGS.pin}</span>`
+        : `<button class="wtab-close" title="关闭标签页">${SVGS.close}</button>`);
     return el;
+  }
+
+  /** 标签右键菜单。items: [{act, label, icon?, disabled?} | {sep: true}] */
+  function ctxMenuHtml(items) {
+    return items
+      .map((it) =>
+        it.sep
+          ? `<div class="wtab-menu-sep"></div>`
+          : `<button class="wtab-menu-item${it.disabled ? " disabled" : ""}" data-act="${esc(it.act)}"${it.disabled ? " disabled" : ""}>` +
+            (it.icon ? `<span class="wtab-menu-ic">${it.icon}</span>` : "") +
+            `<span>${esc(it.label)}</span></button>`
+      )
+      .join("");
   }
 
   /** 「＋」菜单内容。items: [{kind, label, kbd}] */
@@ -56,5 +74,5 @@ window.TabsView = (() => {
       .join("");
   }
 
-  return { icon, esc, tabEl, addMenuHtml };
+  return { icon, esc, tabEl, addMenuHtml, ctxMenuHtml, SVGS };
 })();

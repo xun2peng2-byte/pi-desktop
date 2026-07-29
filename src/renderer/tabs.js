@@ -15,6 +15,9 @@ window.WorkspaceTabs = (() => {
   let dbTabSeq = 0; // 数据库标签序号（多开，各自独立视图状态）
   let restored = false; // restore() 完成前禁止 persist：启动时 sync 先于 restore 运行，提前持久化会冲掉保存的布局
   const doneSet = new Set(); // 后台运行完成的会话文件（标签上显示未读圆点）
+  let renamingId = null; // 正在内联重命名的标签 id（期间暂停 render，避免输入框被重建）
+  let menuEl = null; // 右键菜单元素（全局唯一）
+  let dragId = null; // 正在拖拽的标签 id
 
   const $ = (id) => document.getElementById(id);
   const sessionId = (file) => `session:${file}`;
@@ -28,7 +31,11 @@ window.WorkspaceTabs = (() => {
   function persist() {
     if (!restored) return;
     try {
-      const data = { tabs: tabs.map((t) => ({ kind: t.kind, file: t.file, cwd: t.cwd })), active: activeId };
+      // id 一并保存：数据库标签恢复时会重新编号，active 需按旧 id → 新 id 映射找回
+      const data = {
+        tabs: tabs.map((t) => ({ id: t.id, kind: t.kind, file: t.file, cwd: t.cwd, title: t.customTitle || undefined, pinned: t.pinned || undefined })),
+        active: activeId,
+      };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch (e) {
       /* 隐私模式等场景下忽略 */
@@ -115,6 +122,7 @@ window.WorkspaceTabs = (() => {
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const tab = tabs[idx];
+    if (tab.pinned) return; // 固定标签不可关闭，先取消固定
     tabs.splice(idx, 1);
     doneSet.delete(tab.file || id);
     closePanelContext(tab);
@@ -236,7 +244,7 @@ window.WorkspaceTabs = (() => {
 
   function render() {
     const box = $("wtabs");
-    if (!box) return;
+    if (!box || renamingId) return; // 重命名输入框打开期间不重建标签栏
     box.innerHTML = "";
     for (const t of tabs) box.appendChild(tabElFor(t));
   }
@@ -251,11 +259,16 @@ window.WorkspaceTabs = (() => {
       active: t.id === activeId,
       running,
       done: !running && t.kind === "session" && doneSet.has(t.file),
+      pinned: !!t.pinned,
     });
   }
 
   function titleFor(t) {
-    if (t.kind === "git") return t.cwd ? `Git — ${ctx.projectName(t.cwd)}` : "Git";
+    if (t.customTitle) return t.customTitle; // 用户自定义名称优先
+    if (t.kind === "git") {
+      const cwd = t.cwd || ctx.state.cwd; // 无绑定仓库的标签跟随当前项目，标题同步显示
+      return cwd ? `Git — ${ctx.projectName(cwd)}` : "Git";
+    }
     if (t.kind === "db") {
       // PyCharm 逻辑：标签名跟随该标签内活动的 SQL 控制台 / 表页
       const inner = window.DbPanel && window.DbPanel.contextActiveTab ? window.DbPanel.contextActiveTab(t.id) : null;
@@ -272,7 +285,10 @@ window.WorkspaceTabs = (() => {
   }
 
   function tooltipFor(t) {
-    if (t.kind === "git") return t.cwd ? `Git — ${t.cwd}` : "Git 管理（Ctrl+G）";
+    if (t.kind === "git") {
+      const cwd = t.cwd || ctx.state.cwd;
+      return cwd ? `Git — ${cwd}` : "Git 管理（Ctrl+G）";
+    }
     if (t.kind === "db") {
       const inner = window.DbPanel && window.DbPanel.contextActiveTab ? window.DbPanel.contextActiveTab(t.id) : null;
       return inner && inner.tooltip ? inner.tooltip : "数据库（Ctrl+Shift+D）";
@@ -291,9 +307,9 @@ window.WorkspaceTabs = (() => {
       restored = true;
       return render();
     }
-    mergeSavedTabs(saved.tabs);
+    const idMap = mergeSavedTabs(saved.tabs);
     ensureCurrentSessionTab();
-    const target = byId(saved.active) || tabs.find((t) => t.kind === "session") || tabs[0];
+    const target = byId(idMap.get(saved.active) || saved.active) || tabs.find((t) => t.kind === "session") || tabs[0];
     restored = true; // 先放行 persist，activate 会带着合并后的布局落盘
     if (target) activate(target.id);
     else {
@@ -302,19 +318,33 @@ window.WorkspaceTabs = (() => {
     }
   }
 
+  /** 按保存顺序重建标签栏（sync 先建的当前会话标签会被复用并挪到保存位置），返回旧 id → 新 id 映射（数据库标签恢复时重新编号） */
   function mergeSavedTabs(savedTabs) {
     const known = new Set(ctx.state.sessions.map((s) => s.file));
+    const idMap = new Map();
+    const merged = [];
     for (const st of savedTabs) {
+      let tab = null;
       if (st.kind === "session") {
-        if (!st.file || st.file.startsWith("ephemeral-") || !known.has(st.file)) continue;
-        if (!byId(sessionId(st.file))) tabs.push({ id: sessionId(st.file), kind: "session", file: st.file });
+        if (!st.file || st.file.startsWith("ephemeral-")) continue;
+        // 已删除的会话不恢复；但当前活动会话即使不在列表（空会话被列表过滤）也要保住它的保存位置
+        if (!known.has(st.file) && st.file !== ctx.state.activeFile) continue;
+        tab = byId(sessionId(st.file)) || { id: sessionId(st.file), kind: "session", file: st.file };
       } else if (st.kind === "git") {
         const cwd = st.cwd || null;
-        if (!byId(gitTabId(cwd))) tabs.push({ id: gitTabId(cwd), kind: "git", cwd });
+        tab = byId(gitTabId(cwd)) || { id: gitTabId(cwd), kind: "git", cwd };
       } else if (st.kind === "db") {
-        tabs.push({ id: `db:${++dbTabSeq}`, kind: "db" });
+        tab = { id: `db:${++dbTabSeq}`, kind: "db" };
       }
+      if (!tab || merged.includes(tab)) continue;
+      if (st.title) tab.customTitle = st.title;
+      if (st.pinned) tab.pinned = true;
+      merged.push(tab);
+      if (st.id) idMap.set(st.id, tab.id);
     }
+    for (const t of tabs) if (!merged.includes(t)) merged.push(t); // 保存布局之外的标签（如未持久化的新标签）追加末尾
+    tabs = merged;
+    return idMap;
   }
 
   function ensureCurrentSessionTab() {
@@ -322,6 +352,164 @@ window.WorkspaceTabs = (() => {
     if (!file || file.startsWith("ephemeral-")) return;
     if (byId(sessionId(file))) return;
     tabs.unshift({ id: sessionId(file), kind: "session", file });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 重命名（双击 / 右键菜单）：内联输入框，Enter/失焦提交，Esc 取消，清空恢复默认名
+  // ---------------------------------------------------------------------------
+
+  function startRename(id) {
+    const t = byId(id);
+    const box = $("wtabs");
+    // id 含 Windows 路径反斜杠，不能用属性选择器，改按 dataset 匹配
+    const el = box && [...box.querySelectorAll(".wtab")].find((n) => n.dataset.id === id);
+    const titleEl = el && el.querySelector(".wtab-title");
+    if (!t || !titleEl) return;
+    renamingId = id;
+    const input = document.createElement("input");
+    input.className = "wtab-rename";
+    input.value = titleFor(t);
+    input.spellcheck = false;
+    input.maxLength = 60;
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = (commit) => {
+      if (done) return;
+      done = true;
+      if (commit) {
+        const v = input.value.trim();
+        if (v) t.customTitle = v;
+        else delete t.customTitle;
+      }
+      renamingId = null;
+      render();
+      persist();
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(true));
+    // 输入框上的点击/双击/拖拽不冒泡到标签（避免触发激活/重命名/拖走）
+    for (const ev of ["click", "dblclick", "mousedown"]) input.addEventListener(ev, (e) => e.stopPropagation());
+  }
+
+  // ---------------------------------------------------------------------------
+  // 固定：固定标签排到左侧固定区末尾，无关闭按钮，中键/右键关闭均被拒
+  // ---------------------------------------------------------------------------
+
+  function togglePin(id) {
+    const t = byId(id);
+    if (!t) return;
+    t.pinned = !t.pinned;
+    if (t.pinned) {
+      tabs.splice(tabs.indexOf(t), 1);
+      let lastPinned = -1;
+      for (let i = 0; i < tabs.length; i++) if (tabs[i].pinned) lastPinned = i;
+      tabs.splice(lastPinned + 1, 0, t);
+    }
+    render();
+    persist();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 右键菜单：固定 / 重命名 / 关闭
+  // ---------------------------------------------------------------------------
+
+  function openTabMenu(id, x, y) {
+    closeTabMenu();
+    const t = byId(id);
+    if (!t) return;
+    menuEl = document.createElement("div");
+    menuEl.className = "wtab-menu";
+    menuEl.innerHTML = TabsView.ctxMenuHtml([
+      { act: "pin", label: t.pinned ? "取消固定" : "固定标签页", icon: TabsView.SVGS.pin },
+      { act: "rename", label: "重命名…" },
+      { sep: true },
+      { act: "close", label: "关闭标签页", icon: TabsView.SVGS.close, disabled: !!t.pinned },
+    ]);
+    document.body.appendChild(menuEl);
+    const mw = menuEl.offsetWidth;
+    const mh = menuEl.offsetHeight;
+    menuEl.style.left = Math.max(4, Math.min(x, window.innerWidth - mw - 4)) + "px";
+    menuEl.style.top = Math.max(4, Math.min(y, window.innerHeight - mh - 4)) + "px";
+    menuEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-act]");
+      if (!btn || btn.disabled) return;
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      closeTabMenu();
+      if (act === "pin") togglePin(id);
+      else if (act === "rename") startRename(id);
+      else if (act === "close") closeTab(id);
+    });
+  }
+
+  function closeTabMenu() {
+    if (menuEl) { menuEl.remove(); menuEl = null; }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 拖拽排序：dragover 标记插入位置（前/后半区），drop 时重排并持久化
+  // ---------------------------------------------------------------------------
+
+  function bindDragDrop(box) {
+    box.addEventListener("dragstart", (e) => {
+      const tabEl = e.target.closest(".wtab");
+      if (!tabEl || renamingId) return e.preventDefault();
+      dragId = tabEl.dataset.id;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", dragId);
+      requestAnimationFrame(() => tabEl.classList.add("dragging"));
+    });
+    box.addEventListener("dragover", (e) => {
+      if (!dragId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      clearDropMarks();
+      const over = e.target.closest(".wtab");
+      if (!over || over.dataset.id === dragId) return;
+      const rect = over.getBoundingClientRect();
+      over.classList.add(e.clientX < rect.left + rect.width / 2 ? "drop-before" : "drop-after");
+    });
+    box.addEventListener("drop", (e) => {
+      if (!dragId) return;
+      e.preventDefault();
+      const over = e.target.closest(".wtab");
+      if (over && over.dataset.id !== dragId) {
+        const rect = over.getBoundingClientRect();
+        moveTab(dragId, over.dataset.id, e.clientX < rect.left + rect.width / 2);
+      }
+      endDrag();
+    });
+    box.addEventListener("dragend", endDrag);
+  }
+
+  function moveTab(srcId, targetId, before) {
+    const src = byId(srcId);
+    if (!src) return;
+    tabs.splice(tabs.indexOf(src), 1);
+    let idx = tabs.findIndex((t) => t.id === targetId);
+    if (idx === -1) idx = tabs.length;
+    else if (!before) idx += 1;
+    tabs.splice(idx, 0, src);
+    render();
+    persist();
+  }
+
+  function endDrag() {
+    dragId = null;
+    clearDropMarks();
+    const box = $("wtabs");
+    if (box) box.querySelectorAll(".wtab.dragging").forEach((n) => n.classList.remove("dragging"));
+  }
+
+  function clearDropMarks() {
+    const box = $("wtabs");
+    if (box) box.querySelectorAll(".drop-before,.drop-after").forEach((n) => n.classList.remove("drop-before", "drop-after"));
   }
 
   // ---------------------------------------------------------------------------
@@ -349,6 +537,26 @@ window.WorkspaceTabs = (() => {
       e.preventDefault();
       closeTab(tabEl.dataset.id);
     });
+    box.addEventListener("dblclick", (e) => {
+      const tabEl = e.target.closest(".wtab");
+      if (!tabEl || e.target.closest(".wtab-close")) return;
+      e.preventDefault();
+      startRename(tabEl.dataset.id);
+    });
+    box.addEventListener("contextmenu", (e) => {
+      const tabEl = e.target.closest(".wtab");
+      if (!tabEl) return;
+      e.preventDefault();
+      openTabMenu(tabEl.dataset.id, e.clientX, e.clientY);
+    });
+    bindDragDrop(box);
+    document.addEventListener("click", (e) => {
+      if (menuEl && !e.target.closest(".wtab-menu")) closeTabMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && menuEl) closeTabMenu();
+    });
+    window.addEventListener("blur", closeTabMenu);
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     document.addEventListener("keydown", onKeydown);
     bindAddMenu();

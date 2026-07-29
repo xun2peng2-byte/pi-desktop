@@ -4830,8 +4830,8 @@ document.addEventListener("keydown", (e) => {
 
 // ---------------------------------------------------------------------------
 // 文件 chip（Codex 风格）：消息中引用的文件渲染为可点击 chip，一键打开。
-// Markdown 渲染出 chip 后异步向主进程校验存在性：存在 → 高亮可点；
-// 不存在 → 降级为普通 code 样式（误报兜底），点击仍会重试打开。
+// Markdown 渲染出 chip 后异步向主进程校验存在性：存在 → 高亮可点，点击打开；
+// 不存在 → 降级为普通 code 样式（误报兜底），点击直接复制原文并提示「复制成功」。
 // ---------------------------------------------------------------------------
 
 const filePathCache = new Map(); // cwd + "\n" + raw → { t, exists, resolved, isDir }
@@ -4845,7 +4845,7 @@ function applyChipInfo(chip, info) {
     chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
   } else {
     chip.classList.add("file-chip--missing");
-    chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n文件不存在";
+    chip.title = chip.getAttribute("data-file-path") + "\n点击复制";
   }
 }
 
@@ -4901,22 +4901,36 @@ els.chat.addEventListener("click", (e) => {
   if (chip) {
     e.preventDefault();
     const raw = chip.getAttribute("data-file-path");
+    const key = (state.cwd || "") + "\n" + raw;
+    const copyRaw = () =>
+      navigator.clipboard.writeText(raw).then(
+        () => toast("复制成功", "success"),
+        () => toast("复制失败", "error")
+      );
+    // 已校验不存在（多半是字段名/代码片段被误判为路径）→ 点击直接复制原文
+    if (chip.classList.contains("file-chip--missing")) {
+      copyRaw();
+      return;
+    }
     api
       .openPath(raw, state.cwd)
       .then((res) => {
         if (res && res.ok) {
           // 打开成功：即使之前校验为不存在也立即纠正显示
           const info = { t: Date.now(), exists: true, resolved: res.resolved, isDir: false };
-          filePathCache.set((state.cwd || "") + "\n" + raw, info);
+          filePathCache.set(key, info);
           applyChipInfo(chip, info);
           return;
         }
-        toast(
-          res && res.exists === false
-            ? "文件不存在（可能已被移动或删除）"
-            : (res && res.error) || "打开文件失败",
-          "error"
-        );
+        if (res && res.exists === false) {
+          // 确认不是文件：更新缓存并降级，点击语义转为复制
+          const info = { t: Date.now(), exists: false, resolved: res.resolved, isDir: false };
+          filePathCache.set(key, info);
+          applyChipInfo(chip, info);
+          copyRaw();
+          return;
+        }
+        toast((res && res.error) || "打开文件失败", "error");
       })
       .catch(() => toast("打开文件失败", "error"));
     return;

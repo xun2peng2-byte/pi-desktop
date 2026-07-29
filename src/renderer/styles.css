@@ -633,6 +633,64 @@ body.col-resizing * { cursor: col-resize !important; }
 .wtab:hover .wtab-close, .wtab.active .wtab-close { opacity: 1; }
 .wtab-close:hover { background: var(--accent-soft); color: var(--text); }
 .wtab-close svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+/* 固定标签：图钉替代关闭按钮，左侧聚拢 */
+.wtab.pinned { padding-right: 10px; }
+.wtab-pin { width: 11px; height: 11px; flex: none; display: inline-flex; color: var(--text-dim); }
+.wtab.active .wtab-pin { color: var(--accent); }
+.wtab-pin svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
+/* 拖拽排序：源标签半透明，目标左右半区画插入指示线 */
+.wtab.dragging { opacity: 0.45; }
+.wtab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.wtab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+.wtab.active.drop-before { box-shadow: inset 2px 0 0 var(--accent), var(--shadow-sm); }
+.wtab.active.drop-after { box-shadow: inset -2px 0 0 var(--accent), var(--shadow-sm); }
+/* 双击重命名：内联输入框 */
+.wtab-rename {
+  flex: 1;
+  min-width: 0;
+  width: 60px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 1px 6px;
+  outline: none;
+}
+/* 标签右键菜单 */
+.wtab-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 152px;
+  padding: 5px;
+  background: var(--popover-bg, var(--bg-elevated));
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg, var(--shadow-md));
+  animation: pop 0.18s var(--ease-spring, ease);
+}
+.wtab-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r-md);
+}
+.wtab-menu-item:hover:not(.disabled) { background: var(--accent-soft); }
+.wtab-menu-item.disabled { opacity: 0.4; cursor: default; }
+.wtab-menu-ic { width: 13px; height: 13px; flex: none; display: inline-flex; color: var(--text-dim); }
+.wtab-menu-ic svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.wtab-menu-sep { height: 1px; margin: 4px 8px; background: var(--border); }
 .wtab-add-menu {
   display: flex; align-items: center; gap: 8px;
   width: 100%; padding: 7px 12px;
@@ -949,7 +1007,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .md a.file-chip.file-chip--dir svg { opacity: 1; }
 .md a.file-chip.file-chip--missing {
   color: inherit;
-  cursor: default;
+  cursor: pointer;
   background: var(--tint);
   border-color: var(--border);
 }
@@ -1332,6 +1390,7 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .toast.warning { border-left-color: var(--yellow); }
 .toast.error { border-left-color: var(--red); }
+.toast.success { border-left-color: var(--green); }
 @keyframes slide-in { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* ---------------- 启动画面 ---------------- */
@@ -2448,8 +2507,21 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .gp-ctx-item:hover { background: var(--accent-soft); color: var(--accent); }
 .gp-ctx-item svg { width: 13px; height: 13px; flex-shrink: 0; }
+.gp-ctx-sep { height: 1px; margin: 4px 8px; background: var(--border); }
+.gp-ctx-item.danger { color: var(--red); }
+.gp-ctx-item.danger:hover { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+.gp-file.ctx-hl { background: var(--bg-hover); }
 
 /* --- 创建标签弹窗 --- */
+.gp-tag-latest { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: -2px 0 10px; }
+.gp-tag-latest-item { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.gp-tag-latest-name {
+  border: none; background: none; padding: 0; margin: 0;
+  font-size: 12px; color: var(--accent); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-radius: 4px;
+}
+.gp-tag-latest-name:hover { text-decoration: underline; }
 .gp-tag-push { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-dim); cursor: pointer; margin: -4px 0 12px; }
 .gp-tag-push input { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; cursor: pointer; }
 

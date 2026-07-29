@@ -132,9 +132,10 @@ async function main() {
   s = await evaluate(SNAP);
   check("关闭 DB 标签后剩下 2 个", s.tabs.length === 2, s.tabs);
   check("DbPanel.isOpen() 复位", s.dbOpen === false);
-  await evaluate(`document.querySelector('#wtabs .wtab[data-id="${gitId}"]').click()`);
+  // gitId 含 Windows 路径反斜杠，属性选择器会被 CSS 转义吃掉，按 dataset 匹配
+  await evaluate(`[...document.querySelectorAll('#wtabs .wtab')].find((t) => t.dataset.id === ${JSON.stringify(gitId)}).click()`);
   await sleep(300);
-  await evaluate(`document.querySelector('#wtabs .wtab[data-id="${gitId}"] .wtab-close').click()`);
+  await evaluate(`[...document.querySelectorAll('#wtabs .wtab')].find((t) => t.dataset.id === ${JSON.stringify(gitId)}).querySelector('.wtab-close').click()`);
   await sleep(300);
   s = await evaluate(SNAP);
   check("× 关闭活动的 Git 标签 → 回落到会话标签", s.tabs.length === 1 && s.tabs[0].active && s.tabs[0].id.startsWith("session:"), s.tabs);

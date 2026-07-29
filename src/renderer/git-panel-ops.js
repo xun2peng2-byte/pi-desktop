@@ -252,6 +252,30 @@ window.GitPanelOps = (() => {
     done({ full: false });
   }
 
+  /** 回滚文件到 HEAD（确认在面板层完成；主进程区分 tracked / 新增未提交） */
+  async function doRollbackFile(ctx, gp, done, path) {
+    const r = await ctx.api.gitProjRollback([path]);
+    if (!r || !r.ok) return fail(ctx, "回滚失败", r);
+    ctx.toast(`已回滚 ${path}`, "info", 2500);
+    done({ full: false });
+  }
+
+  /** 从磁盘删除文件（tracked 删除后可再回滚恢复；untracked 不可恢复，确认在面板层完成） */
+  async function doDeleteFile(ctx, gp, done, path) {
+    const r = await ctx.api.gitProjDeleteFiles([path]);
+    if (!r || !r.ok) return fail(ctx, "删除失败", r);
+    ctx.toast(`已删除 ${path}`, "info", 2500);
+    done({ full: false });
+  }
+
+  /** 把未跟踪文件写入根 .gitignore */
+  async function doIgnoreFile(ctx, gp, done, path) {
+    const r = await ctx.api.gitProjAddToGitignore(path);
+    if (!r || !r.ok) return fail(ctx, "写入 .gitignore 失败", r);
+    ctx.toast(r.already ? `.gitignore 已包含 ${path}` : `已将 ${path} 加入 .gitignore`, "info", 3000);
+    done({ full: false });
+  }
+
   // ---------------------------------------------------------------------------
   // 提交（含提交并推送）
   // ---------------------------------------------------------------------------
@@ -334,6 +358,9 @@ window.GitPanelOps = (() => {
     doStage,
     doUnstage,
     doDiscard,
+    doRollbackFile,
+    doDeleteFile,
+    doIgnoreFile,
     doCommit,
     doGenerate,
   };

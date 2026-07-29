@@ -54,7 +54,9 @@ async function shot(file) {
 }
 
 const TAB_SNAP = `[...document.querySelectorAll("#wtabs .wtab")].map((t) => ({ id: t.dataset.id, title: t.querySelector(".wtab-title").textContent.trim(), active: t.classList.contains("active") }))`;
-const activateTab = (id) => `(() => { const el = document.querySelector('#wtabs .wtab[data-id="${id}"]'); el.click(); })()`;
+// 注意：id 含 Windows 路径反斜杠，属性选择器会被 CSS 转义吃掉，一律按 dataset 匹配
+const activateTab = (id) => `(() => { const el = [...document.querySelectorAll('#wtabs .wtab')].find((t) => t.dataset.id === ${JSON.stringify(id)}); el.click(); })()`;
+const hasTab = (id) => `[...document.querySelectorAll('#wtabs .wtab')].some((t) => t.dataset.id === ${JSON.stringify(id)})`;
 const branchOfActiveGitPanel = `document.querySelector("#gp-header .gp-branch-name") ? document.querySelector("#gp-header .gp-branch-name").textContent.trim() : null`;
 
 function makeRepo(dir, branch) {
@@ -109,7 +111,7 @@ async function main() {
   const items = await evaluate(`[...document.querySelectorAll(".gitwin-item")].map((b) => b.dataset.cwd)`);
   check("选择器列出项目（含 repo-a/repo-b）", items.includes(repoA) && items.includes(repoB), items);
   await evaluate(`[...document.querySelectorAll(".gitwin-item")].find((b) => b.dataset.cwd === ${JSON.stringify(repoB)}).click()`);
-  await waitFor(`!!document.querySelector('#wtabs .wtab[data-id="git:${repoB}"]')`);
+  await waitFor(hasTab(`git:${repoB}`));
   let tabs = await evaluate(TAB_SNAP);
   const repoBTab = tabs.find((t) => t.id === `git:${repoB}`);
   check("repo-b Git 标签标题带项目名", repoBTab && repoBTab.title === "Git — repo-b", tabs);
@@ -213,7 +215,8 @@ async function main() {
   await evaluate(`WorkspaceTabs.closeTab(${JSON.stringify(dbTab2Id)})`);
   tabs = await evaluate(TAB_SNAP);
   check("关闭后剩 1 个数据库标签", tabs.filter((t) => t.id.startsWith("db:")).length === 1, tabs);
-  await evaluate(`WorkspaceTabs.closeTab("git:${repoB}")`);
+  // repoB 含反斜杠，直接拼进 evaluate 源码会被 JS 字符串转义吃掉，必须 JSON.stringify
+  await evaluate(`WorkspaceTabs.closeTab(${JSON.stringify(`git:${repoB}`)})`);
   tabs = await evaluate(TAB_SNAP);
   check("关闭 repo-b Git 标签", !tabs.some((t) => t.id === `git:${repoB}`), tabs);
 

@@ -65,6 +65,72 @@ async function discard(cwd, files) {
 }
 
 /**
+ * 回滚文件到 HEAD 状态（PyCharm Rollback）：
+ * - HEAD 中存在的文件：索引 + 工作区都恢复（--staged --worktree）；
+ * - HEAD 中不存在的文件（新增未提交）：仅移出索引（内容保留为未跟踪，不丢数据）。
+ */
+async function rollback(cwd, files) {
+  assertFiles(files);
+  const root = await mustRoot(cwd);
+  const inHead = [];
+  const notInHead = [];
+  for (const f of files) {
+    // HEAD:path 对路径中的特殊字符安全（走 argv 不走 shell）
+    const probe = await git.runGit(["cat-file", "-e", `HEAD:${f}`], root);
+    (probe.code === 0 ? inHead : notInHead).push(f);
+  }
+  if (inHead.length) {
+    const r = await git.runGit(["restore", "--source=HEAD", "--staged", "--worktree", "--", ...inHead], root);
+    if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  }
+  if (notInHead.length) {
+    const r = await git.runGit(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ...notInHead], root);
+    if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  }
+  return { ok: true };
+}
+
+/** 从磁盘删除文件（tracked 删除后显示为「已删除」变更，可再回滚恢复；untracked 不可恢复）。 */
+async function deleteFiles(cwd, files) {
+  assertFiles(files);
+  const root = await mustRoot(cwd);
+  // git 返回的根路径是正斜杠风格（E:/...），先归一化再做包含判断
+  const rootN = path.normalize(root);
+  for (const f of files) {
+    const resolved = path.resolve(rootN, f);
+    if (resolved !== rootN && !resolved.startsWith(rootN + path.sep)) {
+      return { ok: false, error: `非法路径：${f}` };
+    }
+    await fsp.rm(resolved, { recursive: true, force: true });
+  }
+  return { ok: true };
+}
+
+/** 把路径追加到仓库根 .gitignore（幂等：已存在则返回 already）。 */
+async function addToGitignore(cwd, file) {
+  if (typeof file !== "string" || !file.trim()) return { ok: false, error: "路径为空" };
+  const root = await mustRoot(cwd);
+  const rootN = path.normalize(root);
+  const resolved = path.resolve(rootN, file);
+  if (resolved !== rootN && !resolved.startsWith(rootN + path.sep)) {
+    return { ok: false, error: `非法路径：${file}` };
+  }
+  const line = "/" + file.replace(/\\/g, "/").replace(/^\/+/, "");
+  const giPath = path.join(root, ".gitignore");
+  let content = "";
+  try {
+    content = await fsp.readFile(giPath, "utf8");
+  } catch {
+    // 文件不存在 → 直接新建
+  }
+  const lines = content.split(/\r?\n/).map((l) => l.trim());
+  if (lines.includes(line) || lines.includes(line.slice(1))) return { ok: true, already: true };
+  const prefix = content && !content.endsWith("\n") ? "\n" : "";
+  await fsp.appendFile(giPath, `${prefix}${line}\n`);
+  return { ok: true };
+}
+
+/**
  * 提交勾选的文件：`git commit -F - -- <paths>`（消息走 stdin，避免转义问题）。
  * pathspec 语义：只提交这些路径的工作区内容，其余已暂存改动保持不动 —— 与勾选语义一致。
  * 未跟踪文件需先 add 才能进入 pathspec 提交。
@@ -401,6 +467,9 @@ module.exports = {
   stage,
   unstage,
   discard,
+  rollback,
+  deleteFiles,
+  addToGitignore,
   commit,
   checkout,
   checkoutWithStash,

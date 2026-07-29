@@ -908,6 +908,9 @@ ipcMain.handle("gitproj:diff", (e, opts) => gitQuery(e, git.diff, [opts || {}]))
 ipcMain.handle("gitproj:stage", (e, files) => gitQuery(e, gitOps.stage, [files]));
 ipcMain.handle("gitproj:unstage", (e, files) => gitQuery(e, gitOps.unstage, [files]));
 ipcMain.handle("gitproj:discard", (e, files) => gitQuery(e, gitOps.discard, [files]));
+ipcMain.handle("gitproj:rollback", (e, files) => gitQuery(e, gitOps.rollback, [files]));
+ipcMain.handle("gitproj:deleteFiles", (e, files) => gitQuery(e, gitOps.deleteFiles, [files]));
+ipcMain.handle("gitproj:addToGitignore", (e, file) => gitQuery(e, gitOps.addToGitignore, [file]));
 ipcMain.handle("gitproj:commit", (e, payload) => gitQuery(e, gitOps.commit, [payload || {}]));
 ipcMain.handle("gitproj:checkout", (e, name) => gitQuery(e, gitOps.checkout, [name]));
 ipcMain.handle("gitproj:checkoutWithStash", (e, name) => gitQuery(e, gitOps.checkoutWithStash, [name]));
@@ -1146,7 +1149,8 @@ ipcMain.handle("shell:openExternal", (_e, url) => {
 });
 
 ipcMain.handle("shell:showItem", (_e, p) => {
-  if (typeof p === "string") shell.showItemInFolder(p);
+  // 渲染层可能拼接 root/相对路径（混用斜杠），先归一化再交给系统
+  if (typeof p === "string") shell.showItemInFolder(path.normalize(p));
 });
 
 // ---------------------------------------------------------------------------

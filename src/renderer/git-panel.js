@@ -35,7 +35,7 @@ window.GitPanel = (() => {
       popCollapsed: new Set(["remote", "tags"]), // 弹窗分区折叠（默认折叠远程/标签）
       popForm: null, // 内联表单：{ mode: "create", startPoint } | { mode: "rename", target }
       popExpanded: "", // 弹窗中已展开操作条的分支名（手风琴，同时只展开一行）
-      ctxMenu: null, // 提交历史右键菜单：{ hash, short, subject, x, y }（相对面板坐标）
+      ctxMenu: null, // 右键菜单：{ type:"commit", hash… } | { type:"file", key, kind, path, status… }（坐标相对面板）
       aiPopOpen: false,
       commitMsg: "",
     };
@@ -448,6 +448,11 @@ window.GitPanel = (() => {
       checkedKeys: gp.checked,
     });
     syncGroupChecks();
+    // 右键菜单打开期间列表刷新会重建 DOM：把来源行高亮贴回去
+    if (gp.ctxMenu && gp.ctxMenu.type === "file") {
+      const row = box.querySelector(`.gp-file[data-key="${CSS.escape(gp.ctxMenu.key)}"]`);
+      if (row) row.classList.add("ctx-hl");
+    }
   }
 
   /** 分组全选框状态：全选 / 半选 / 未选 */
@@ -811,6 +816,15 @@ window.GitPanel = (() => {
       return;
     }
 
+    const fctxItem = t.closest("[data-fctx]");
+    if (fctxItem) {
+      const menu = gp.ctxMenu;
+      const act = fctxItem.dataset.fctx;
+      closeCtxMenu();
+      if (menu && menu.type === "file") dispatchFileAction(act, menu);
+      return;
+    }
+
     const tq = t.closest("[data-tqco]");
     if (tq) {
       closeBranchPop();
@@ -975,14 +989,42 @@ window.GitPanel = (() => {
   // ---------------------------------------------------------------------------
 
   function onPanelContextMenu(e) {
+    const fileRow = e.target.closest(".gp-file");
+    if (fileRow) {
+      e.preventDefault();
+      openFileMenu(fileRow, e);
+      return;
+    }
     const row = e.target.closest(".gp-commit-row");
     if (!row) return;
     e.preventDefault();
     const rect = panelEl().getBoundingClientRect();
     gp.ctxMenu = {
+      type: "commit",
       hash: row.dataset.hash,
       short: row.dataset.hash.slice(0, 7),
       subject: (row.querySelector(".gp-commit-subject") || {}).textContent || "",
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+    renderCtxMenu();
+  }
+
+  /** 更改列表文件右键菜单：记录 key / kind / 状态字母，供动作分发判断语义 */
+  function openFileMenu(row, e) {
+    const rect = panelEl().getBoundingClientRect();
+    const key = row.dataset.key;
+    const kind = row.dataset.kind;
+    const path = stripKind(key);
+    let status = "?";
+    const list = kind === "staged" ? gp.status && gp.status.staged : kind === "unstaged" ? gp.status && gp.status.unstaged : null;
+    if (list) status = ((list.find((f) => f.path === path) || {}).status) || "M";
+    gp.ctxMenu = {
+      type: "file",
+      key,
+      kind,
+      path,
+      status,
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
     };
@@ -1005,21 +1047,113 @@ window.GitPanel = (() => {
     const ph = panelEl().clientHeight;
     if (data.x + mw > pw - 8) menu.style.left = Math.max(data.x - mw, 8) + "px";
     if (data.y + mh > ph - 8) menu.style.top = Math.max(data.y - mh, 8) + "px";
+    // 菜单展开期间高亮来源文件行（PyCharm 的选中态反馈）；列表重绘时由 renderChanges 贴回
+    if (data.type === "file") {
+      const row = panelEl().querySelector(`.gp-file[data-key="${CSS.escape(data.key)}"]`);
+      if (row) row.classList.add("ctx-hl");
+    }
   }
 
   function closeCtxMenu() {
     gp.ctxMenu = null;
     const old = document.getElementById("gp-ctx");
     if (old) old.remove();
+    document.querySelectorAll(".gp-file.ctx-hl").forEach((r) => r.classList.remove("ctx-hl"));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 文件右键菜单动作（PyCharm 风格）
+  // ---------------------------------------------------------------------------
+
+  function dispatchFileAction(act, m) {
+    if (act === "commit") return focusCommitFor(m.key);
+    if (act === "diff") {
+      const row = panelEl().querySelector(`.gp-file[data-key="${CSS.escape(m.key)}"]`);
+      if (row) showDiff(row);
+      return;
+    }
+    if (act === "stage") return GitPanelOps.doStage(ctx, gp, afterOp, [m.path]);
+    if (act === "unstage") return GitPanelOps.doUnstage(ctx, gp, afterOp, [m.path]);
+    if (act === "rollback") return rollbackFileFlow(m);
+    if (act === "ignore") return GitPanelOps.doIgnoreFile(ctx, gp, afterOp, m.path);
+    if (act === "open") return ctx.api.openPath(m.path, gp.status && gp.status.root);
+    if (act === "reveal") {
+      const root = gp.status && gp.status.root;
+      if (root) ctx.api.showItem(`${root}/${m.path}`);
+      return;
+    }
+    if (act === "copy") {
+      navigator.clipboard.writeText(m.path);
+      ctx.toast("已复制相对路径", "info", 1500);
+      return;
+    }
+    if (act === "delete") return deleteFileFlow(m);
+  }
+
+  /** 回滚确认：新增未提交的文件只取消暂存（保留内容），其余恢复到 HEAD */
+  async function rollbackFileFlow(m) {
+    const name = m.path.split("/").pop();
+    const isNew = m.status === "A";
+    const yes = await ctx.confirmDialog({
+      title: "回滚文件",
+      message: isNew
+        ? `「${name}」是新增文件，回滚将取消其暂存状态，文件内容保留为未跟踪。\n确定继续吗？`
+        : `将「${name}」恢复到上次提交时的状态，本地的修改会永久丢失。\n确定回滚吗？`,
+      okText: "回滚",
+      danger: true,
+    });
+    if (!yes) return;
+    GitPanelOps.doRollbackFile(ctx, gp, afterOp, m.path);
+  }
+
+  /** 删除确认：tracked 提示可经版本控制恢复；untracked 提示不可恢复 */
+  async function deleteFileFlow(m) {
+    const name = m.path.split("/").pop();
+    const tracked = m.kind !== "untracked";
+    const yes = await ctx.confirmDialog({
+      title: "删除文件",
+      message: tracked
+        ? `将从磁盘删除「${name}」。该文件受版本管理，删除后可通过「回滚」恢复。\n确定删除吗？`
+        : `将从磁盘永久删除未跟踪文件「${name}」，删除后不可恢复。\n确定删除吗？`,
+      okText: "删除",
+      danger: true,
+    });
+    if (!yes) return;
+    GitPanelOps.doDeleteFile(ctx, gp, afterOp, m.path);
+  }
+
+  /** 「提交此文件…」：勾选集收窄为该文件并聚焦提交框（PyCharm Commit File 行为） */
+  function focusCommitFor(key) {
+    gp.checked.clear();
+    gp.checked.add(key);
+    gp.checkedTouched = true;
+    renderChanges();
+    updateCommitControls();
+    const ta = msgEl();
+    if (ta) ta.focus();
+    ctx.toast("已勾选该文件，填写提交信息后 Ctrl+Enter 提交", "info", 2500);
   }
 
   /** 创建标签弹窗（复用应用内 app-modal）：输入标签名 + 可选立即推送 */
   function openTagDialog(menu) {
     const m = ctx.els.appModal;
     const overlay = ctx.els.appModalOverlay;
+    // 展示当前最新正式 / dev 标签（semver 比较得出），点击可直接填入输入框
+    const latest = GitViews.latestTags(gp.branches && gp.branches.tags);
+    const latestItem = (cls, label, tag) =>
+      `<span class="gp-tag-latest-item"><span class="gp-pop-tq-badge ${cls}">${label}</span>` +
+      `<button type="button" class="gp-tag-latest-name mono" data-tag="${escapeHtml(tag)}" title="点击填入输入框">${escapeHtml(tag)}</button></span>`;
+    const latestHtml =
+      latest.release || latest.dev
+        ? `<div class="gp-tag-latest">` +
+          (latest.release ? latestItem("rel", "最新正式", latest.release) : "") +
+          (latest.dev ? latestItem("dev", "最新 dev", latest.dev) : "") +
+          `</div>`
+        : "";
     m.innerHTML =
       `<h3>创建标签</h3>` +
       `<div class="modal-message">在提交 <span class="mono">${escapeHtml(menu.short)}</span>（${escapeHtml(menu.subject.slice(0, 50))}）上创建标签。</div>` +
+      latestHtml +
       `<input type="text" id="gp-tag-name" placeholder="标签名，如 v1.3.0 或 v1.3.0-dev.1" spellcheck="false" />` +
       `<label class="gp-tag-push"><input type="checkbox" id="gp-tag-push" /> 创建后立即推送到远端</label>` +
       `<div class="modal-buttons">` +
@@ -1041,6 +1175,13 @@ window.GitPanel = (() => {
     });
     m.querySelector("#gp-tag-name").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.isComposing) m.querySelector("#gp-tag-ok").click();
+    });
+    m.querySelectorAll(".gp-tag-latest-name").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const input = m.querySelector("#gp-tag-name");
+        input.value = btn.dataset.tag;
+        input.focus();
+      });
     });
     overlay.onclick = (e) => {
       if (e.target === overlay) done();
