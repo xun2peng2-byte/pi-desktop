@@ -12,6 +12,7 @@ window.DbConsole = (() => {
       ctx, panel, tab,
       el: document.createElement("div"),
       results: [],
+      activeResult: 0,
       running: false,
       completion: null, // { items, index, mode }
       tables: [], // 上下文表（补全用）
@@ -251,6 +252,10 @@ window.DbConsole = (() => {
         acceptCompletion(c);
         return;
       }
+      const closeBtn = ev.target.closest('[data-caction="close-result"]');
+      if (closeBtn) return closeResult(c, Number(closeBtn.dataset.card));
+      const tabNode = ev.target.closest(".dbr-tab");
+      if (tabNode) return activateResult(c, Number(tabNode.dataset.card));
       const btn = ev.target.closest("[data-caction]");
       if (!btn) return;
       const action = btn.dataset.caction;
@@ -309,9 +314,7 @@ window.DbConsole = (() => {
       const started = Date.now();
       const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000);
       const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
-      c.results.unshift(rec);
-      appendResultCard(c, rec);
-      renumberCards(c);
+      addResult(c, rec);
       recordHistory(c, sql, !res.ok);
       if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
     }
@@ -319,23 +322,71 @@ window.DbConsole = (() => {
     c.el.classList.remove("running");
   }
 
-  function appendResultCard(c, rec) {
-    const card = document.createElement("div");
-    card.innerHTML = DbViews.resultCard(rec, 0);
-    const node = card.firstElementChild;
-    c.resultsEl.prepend(node);
-    const body = node.querySelector(".dbr-body");
+  // ---------------------------------------------------------------------------
+  // 结果标签页：新结果插到最左并激活；可切换 / 关闭
+  // ---------------------------------------------------------------------------
+
+  function addResult(c, rec) {
+    c.results.unshift(rec);
+    c.activeResult = 0;
+    c.resultsEl.hidden = false;
+    const tab = document.createElement("div");
+    tab.innerHTML = DbViews.resultTab(rec, 0, false);
+    tabsEl(c).prepend(tab.firstElementChild);
+    const pane = document.createElement("div");
+    pane.innerHTML = DbViews.resultPane(rec, 0, false);
+    const pnode = pane.firstElementChild;
+    panesEl(c).prepend(pnode);
+    const body = pnode.querySelector(".dbr-body");
     if (body && rec.columns && rec.columns.length) {
       body.innerHTML = miniGrid(rec);
     }
+    renumberResults(c);
+    activateResult(c, 0);
   }
 
-  function renumberCards(c) {
-    [...c.resultsEl.querySelectorAll(".dbr-card")].forEach((node, i) => {
+  function activateResult(c, idx) {
+    if (idx < 0 || idx >= c.results.length) return;
+    c.activeResult = idx;
+    tabsEl(c).querySelectorAll(".dbr-tab").forEach((n) => n.classList.toggle("active", Number(n.dataset.card) === idx));
+    panesEl(c).querySelectorAll(".dbr-pane").forEach((n) => n.classList.toggle("active", Number(n.dataset.pane) === idx));
+    scrollTabIntoView(c);
+  }
+
+  function closeResult(c, idx) {
+    if (idx < 0 || idx >= c.results.length) return;
+    c.results.splice(idx, 1);
+    tabsEl(c).querySelectorAll(".dbr-tab").forEach((n) => { if (Number(n.dataset.card) === idx) n.remove(); });
+    panesEl(c).querySelectorAll(".dbr-pane").forEach((n) => { if (Number(n.dataset.pane) === idx) n.remove(); });
+    if (!c.results.length) {
+      c.resultsEl.hidden = true;
+      c.activeResult = 0;
+      return;
+    }
+    if (c.activeResult > idx) c.activeResult -= 1;
+    else if (c.activeResult === idx) c.activeResult = Math.min(idx, c.results.length - 1);
+    renumberResults(c);
+    activateResult(c, c.activeResult);
+  }
+
+  function renumberResults(c) {
+    tabsEl(c).querySelectorAll(".dbr-tab").forEach((node, i) => {
       node.dataset.card = i;
       node.querySelectorAll("[data-card]").forEach((b) => (b.dataset.card = i));
     });
+    panesEl(c).querySelectorAll(".dbr-pane").forEach((node, i) => {
+      node.dataset.pane = i;
+      node.querySelectorAll("[data-card]").forEach((b) => (b.dataset.card = i));
+    });
   }
+
+  function scrollTabIntoView(c) {
+    const active = tabsEl(c).querySelector(".dbr-tab.active");
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function tabsEl(c) { return c.resultsEl.querySelector(".dbr-tabs"); }
+  function panesEl(c) { return c.resultsEl.querySelector(".dbr-panes"); }
 
   /** 结果小表格（只读，行数 ≤ 1000 由主进程截断） */
   function miniGrid(res) {
@@ -368,9 +419,7 @@ window.DbConsole = (() => {
     const rec = res.ok
       ? { sql: "EXPLAIN " + sql, columns: res.data.columns, rows: res.data.rows, durationMs: 0 }
       : { sql: "EXPLAIN " + sql, error: res.error, durationMs: 0 };
-    c.results.unshift(rec);
-    appendResultCard(c, rec);
-    renumberCards(c);
+    addResult(c, rec);
   }
 
   // ---------------------------------------------------------------------------

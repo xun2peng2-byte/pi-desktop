@@ -477,7 +477,10 @@ window.DbViews = (() => {
 -- 输入表名/关键字会有补全；试试「AI 写 SQL」"></textarea>
         <div class="dbc-completion" hidden></div>
       </div>
-      <div class="dbc-results"></div>
+      <div class="dbc-results" hidden>
+        <div class="dbr-tabs"></div>
+        <div class="dbr-panes"></div>
+      </div>
       <div class="dbc-statusbar">
         <span class="dbc-dialect"></span>
         <span class="dbc-caret-pos"></span>
@@ -487,13 +490,28 @@ window.DbViews = (() => {
     </div>`;
   }
 
-  function resultCard(res, idx) {
+  /** 结果标签（标签条中的一项）：状态点 + 短 SQL + 行数徽标 + 关闭 */
+  function resultTab(res, idx, active) {
+    const err = !!res.error;
+    const isRows = res.columns && res.columns.length;
+    const meta = err ? "错误" : isRows ? `${res.rows.length} 行` : `${res.affectedRows} 行`;
+    return `
+    <div class="dbr-tab${active ? " active" : ""}${err ? " error" : ""}" data-card="${idx}" title="${e(res.sql)}">
+      ${err ? icon("warn", "dbr-err-ic") : '<span class="dbr-ok-dot"></span>'}
+      <span class="dbr-tab-sql">${e(shortSql(res.sql))}</span>
+      <span class="dbr-tab-meta">${e(meta)}</span>
+      <button class="dbr-tab-close" data-caction="close-result" data-card="${idx}" title="关闭结果">${icon("close")}</button>
+    </div>`;
+  }
+
+  /** 结果面板（标签页内容）：头部信息行 + 网格 / 错误体 */
+  function resultPane(res, idx, active) {
     if (res.error) {
       return `
-      <div class="dbr-card error" data-card="${idx}">
+      <div class="dbr-pane error${active ? " active" : ""}" data-pane="${idx}">
         <div class="dbr-head">
-          ${icon("warn", "dbr-err-ic")}
           <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
+          <span class="db-flex-spacer"></span>
           <span class="dbr-time">${res.durationMs} ms</span>
           <button class="db-btn sm ai" data-caction="ai-fix" data-card="${idx}">${icon("spark")}<span>AI 修复</span></button>
         </div>
@@ -502,9 +520,8 @@ window.DbViews = (() => {
     }
     const isRows = res.columns && res.columns.length;
     return `
-    <div class="dbr-card" data-card="${idx}">
+    <div class="dbr-pane${active ? " active" : ""}" data-pane="${idx}">
       <div class="dbr-head">
-        <span class="dbr-ok-dot"></span>
         <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
         <span class="db-flex-spacer"></span>
         <span class="dbr-count">${isRows ? `${res.rows.length} 行${res.truncated ? "（截断）" : ""}` : `影响 ${res.affectedRows} 行`}</span>
@@ -517,6 +534,17 @@ window.DbViews = (() => {
 
   function oneLine(sql) {
     return sql.replace(/\s+/g, " ").slice(0, 120);
+  }
+
+  /** 标签上的短 SQL：去掉行注释与前导空白 */
+  function shortSql(sql) {
+    const s = sql
+      .split("\n")
+      .filter((l) => !/^\s*--/.test(l))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return s.length > 42 ? s.slice(0, 42) + "…" : s;
   }
 
   // ---------------------------------------------------------------------------
@@ -589,7 +617,7 @@ window.DbViews = (() => {
     icon, typeBadge, TYPE_META, driverKeyFor,
     shell, welcome, treeNode, sourceNode, emptyNode, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
-    gridShell, orderLabel, consoleShell, resultCard,
+    gridShell, orderLabel, consoleShell, resultTab, resultPane,
     aiDialog, aiResult, contextMenu, ddlDrawer,
   };
 })();
