@@ -21,6 +21,12 @@ const {
 
 const DEV = process.argv.includes("--dev");
 
+// V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
+// 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
+if (!process.env.NODE_COMPILE_CACHE) {
+  process.env.NODE_COMPILE_CACHE = path.join(app.getPath("userData"), "compile-cache");
+}
+
 // Optional smoke-test logging: set PI_DESKTOP_SMOKE_LOG to a file path to
 // record milestones + renderer console output, PI_DESKTOP_SMOKE_QUIT_MS to
 // auto-quit after N ms (used by automated smoke tests without a display).
