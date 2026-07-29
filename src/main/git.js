@@ -247,13 +247,26 @@ async function commitDetail(cwd, hash) {
   };
 }
 
+/** 标注每个提交的推送状态；仓库无任何远端时不标注（pushed 字段保持 undefined） */
+async function markPushedState(root, commits, { limit, branch }) {
+  if (!commits.length) return;
+  const remotes = await runGit(["remote"], root);
+  if (remotes.code !== 0 || !remotes.stdout.trim()) return;
+  // 窗口内未推送的提交一定是 rev-list 前 limit 条未推送提交的子集，同序截取不会漏标
+  const r = await runGit(["rev-list", `--max-count=${limit}`, branch || "HEAD", "--not", "--remotes"], root);
+  if (r.code !== 0) return;
+  const unpushed = new Set(r.stdout.split("\n").filter(Boolean));
+  for (const c of commits) c.pushed = !unpushed.has(c.hash);
+}
+
 /** 提交历史 */
 async function log(cwd, { limit = DEFAULT_LOG_LIMIT, branch = "" } = {}) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  const maxCount = Math.min(Math.max(limit, 1), 1000);
   const args = [
     "log",
-    `--max-count=${Math.min(Math.max(limit, 1), 1000)}`,
+    `--max-count=${maxCount}`,
     "--date=relative",
     "--pretty=format:%H%x00%h%x00%an%x00%ad%x00%s%x00%D",
   ];
@@ -273,6 +286,7 @@ async function log(cwd, { limit = DEFAULT_LOG_LIMIT, branch = "" } = {}) {
       const [hash, short, author, date, subject, refs] = line.split("\0");
       return { hash, short, author, date, subject, refs: refs || "" };
     });
+  await markPushedState(root, commits, { limit: maxCount, branch });
   return { ok: true, root, commits };
 }
 

@@ -2040,7 +2040,10 @@ body.col-resizing * { cursor: col-resize !important; }
 .gp-ref.cur { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
 .gp-ref.remote { color: var(--text-faint); }
 .gp-ref.tag { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); border-color: transparent; }
-.gp-commit-meta { display: flex; gap: 9px; font-size: 11px; color: var(--text-faint); margin-top: 3px; }
+.gp-commit-meta { display: flex; align-items: center; gap: 9px; font-size: 11px; color: var(--text-faint); margin-top: 3px; }
+.gp-push { margin-left: auto; font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 999px; line-height: 15px; white-space: nowrap; }
+.gp-push.pushed { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.gp-push.unpushed { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 14%, transparent); }
 .gp-commit-hash { color: var(--accent); }
 
 /* --- 分支列表 --- */

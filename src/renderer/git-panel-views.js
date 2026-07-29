@@ -128,6 +128,13 @@ window.GitViews = (() => {
     );
   }
 
+  /** 提交推送状态徽章；无远端时主进程不标注 pushed 字段，不显示 */
+  function pushStateBadgeHtml(c) {
+    if (c.pushed === true) return `<span class="gp-push pushed" title="已提交并推送到远端">已推送</span>`;
+    if (c.pushed === false) return `<span class="gp-push unpushed" title="已提交到本地，尚未推送到任何远端">未推送</span>`;
+    return "";
+  }
+
   /** 提交历史列表 */
   function historyHtml(commits, { selectedHash = "" } = {}) {
     if (!commits.length) {
@@ -144,6 +151,7 @@ window.GitViews = (() => {
           `<span class="mono gp-commit-hash">${escapeHtml(c.short)}</span>` +
           `<span class="gp-commit-author">${escapeHtml(c.author)}</span>` +
           `<span>${escapeHtml(c.date)}</span>` +
+          pushStateBadgeHtml(c) +
           `</div></div></div>`
       )
       .join("");
