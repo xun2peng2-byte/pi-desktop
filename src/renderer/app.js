@@ -416,9 +416,12 @@ const TODO_TOOL_NAME = "todo";
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]);
 const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空" };
 
-// 与 src/main/auto-continue.js 的 NOTICE_PREFIX 保持一致：主进程自动补发的
-// 续跑 prompt 以此为前缀，渲染为系统提示（药丸）而非用户气泡。
-const AUTO_CONTINUE_PREFIX = "（系统自动发送：";
+// 自动重试是传输层恢复动作：新旧标记都不渲染，也不另起一轮统计。
+const AUTO_CONTINUE_PREFIXES = ["[[pi-desktop:auto-retry]]", "（系统自动发送："];
+
+function isAutoContinueMessage(text) {
+  return AUTO_CONTINUE_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
 
 /** 归一化单条任务（rpiv-todo v2 格式）；非法条目返回 null。 */
 function normalizeTodoTask(t) {
@@ -1241,21 +1244,21 @@ function createBlocksFromMessages(messages, options = {}) {
     if (!message || !message.role) continue;
 
     if (message.role === "user") {
+      const text = messageText(message).trim();
+      if (isAutoContinueMessage(text)) {
+        // 历史回放时同时移除被判定为无效的短前言/空回复，让重试保持为同一轮。
+        const previous = blocks[blocks.length - 1];
+        if (previous && previous.kind === "assistant") blocks.pop();
+        continue;
+      }
       flushTurn();
       sawUser = true;
       turn = null;
-      const text = messageText(message).trim();
       const images = messageImages(message);
       if (!text && !images.length) continue;
-      if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
-        // 主进程自动补发的续跑消息：渲染为系统提示，不伪装成用户输入
-        blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
-        turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: null, lastStopReason: null };
-      } else {
-        const userBlock = { id: nextBlockId(), kind: "user", text, images, ts: message.timestamp || null };
-        blocks.push(userBlock);
-        turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
-      }
+      const userBlock = { id: nextBlockId(), kind: "user", text, images, ts: message.timestamp || null };
+      blocks.push(userBlock);
+      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
       continue;
     }
 
@@ -1409,16 +1412,19 @@ function handleEvent(raw) {
 
     case "agent_end":
     case "agent_settled":
-      setStreaming(false);
-      setStatusEntry("agent", null);
+      if (!event.autoRetryPending) {
+        setStreaming(false);
+        setStatusEntry("agent", null);
+      }
       // willRetry 的 agent_end 只是自动重试的中继：运行未结束，统计块保持跳动
-      if (!event.willRetry) {
+      if (!event.willRetry && !event.autoRetryPending) {
         finalizeRunStats({
           aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
           error: !!(runSummary && runSummary.lastStopReason === "error"),
         });
       }
       if (event.type === "agent_settled") {
+        if (event.autoRetryPending) return;
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
         const wasAborted = abortRequested;
@@ -1435,24 +1441,39 @@ function handleEvent(raw) {
       }
       return;
 
+    case "auto_retry_failed":
+      setStreaming(false);
+      setStatusEntry("agent", null);
+      finalizeRunStats({ error: true });
+      runHadActivity = false;
+      refreshStats();
+      refreshSessionsDebounced();
+      return;
+
     case "message_start": {
       const message = event.message;
       if (!message) return;
       if (message.role === "user") {
-        state.activeMsgCount++;
         const text = messageText(message).trim();
+        if (isAutoContinueMessage(text)) {
+          // 移除刚才被网关截断的无效助手块；重试结果继续挂在原用户问题下。
+          for (let i = state.blocks.length - 1; i >= 0; i--) {
+            const block = state.blocks[i];
+            if (block.kind !== "assistant") continue;
+            state.blocks.splice(i, 1);
+            if (block.el) block.el.remove();
+            break;
+          }
+          return;
+        }
+        state.activeMsgCount++;
         const images = messageImages(message);
         if (text || images.length) {
-          if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
-            // 自动续跑：系统提示药丸，不打断当前统计段（续跑仍属本轮）
-            appendBlock({ kind: "notice", text, level: "" });
-          } else {
-            const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
-            appendBlock(userBlock);
-            // steer 插队提问：上一段统计先定格，再为本问题另起一段
-            if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
-            newRunStatsBlock(userBlock);
-          }
+          const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
+          appendBlock(userBlock);
+          // steer 插队提问：上一段统计先定格，再为本问题另起一段
+          if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
+          newRunStatsBlock(userBlock);
         }
       } else if (message.role === "assistant") {
         state.activeMsgCount++;

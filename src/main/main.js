@@ -199,21 +199,37 @@ function resetAutoContinue(channel) {
 function scheduleAutoContinue(channel) {
   const verdict = channel.pendingContinue;
   channel.pendingContinue = null;
-  if (!verdict || channel.dead) return;
+  if (!verdict || channel.dead) return false;
   if (channel.autoContinueCount >= AUTO_CONTINUE_MAX) {
     smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
-    return;
+    return false;
   }
   const attempt = channel.autoContinueCount;
   channel.autoContinueCount += 1;
   smokeLog(`auto-continue scheduled (${verdict.reason}, attempt ${attempt + 1}) sf=${channel.sessionFile}`);
+  const fail = (err) => {
+    smokeLog(`auto-continue prompt failed: ${err && err.message ? err.message : err}`);
+    if (channel.dead) return;
+    channel.streaming = false;
+    pushPoolStatus();
+    reapPool();
+    sendToRenderer("pi:event", { __sf: channel.sessionFile, type: "auto_retry_failed" });
+  };
   channel.autoContinueTimer = setTimeout(() => {
     channel.autoContinueTimer = null;
-    if (channel.dead || !channel.client.running) return;
+    if (channel.dead) return;
+    if (!channel.client.running) {
+      fail(new Error("pi process is not running"));
+      return;
+    }
     channel.client
       .sendCommand({ type: "prompt", message: continuePrompt(verdict.reason, attempt) })
-      .catch((err) => smokeLog(`auto-continue prompt failed: ${err && err.message}`));
-  }, 1200);
+      .then((res) => {
+        if (!res || res.success === false) fail(new Error((res && res.error) || "prompt rejected"));
+      })
+      .catch(fail);
+  }, 350);
+  return true;
 }
 
 function forwardChannelEvent(channel, msg) {
@@ -236,14 +252,20 @@ function forwardChannelEvent(channel, msg) {
       if (!verdict.trigger) channel.autoContinueCount = 0; // 健康结束 → 连续计数清零
     }
   }
+  let autoRetryPending = false;
   if (msg && msg.type === "agent_settled") {
-    channel.streaming = false;
+    autoRetryPending = scheduleAutoContinue(channel);
+    channel.streaming = autoRetryPending;
     pushPoolStatus();
-    reapPool();
-    scheduleAutoContinue(channel);
+    if (!autoRetryPending) reapPool();
   }
   // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
-  sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg });
+  sendToRenderer("pi:event", {
+    __sf: channel.sessionFile,
+    ...msg,
+    ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
+    ...(autoRetryPending ? { autoRetryPending: true } : {}),
+  });
 }
 
 /** 正在运行的会话（供侧边栏指示器）：[{ file, cwd }] */

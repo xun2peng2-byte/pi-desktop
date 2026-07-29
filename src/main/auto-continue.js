@@ -13,19 +13,25 @@
 /** 连续自动续跑上限：超过后放弃（网关持续异常时避免死循环刷 API）。 */
 const MAX_CONSECUTIVE = 2;
 
-/** 自动续跑 prompt 的统一前缀；渲染进程据此把它渲染成系统提示而非用户气泡。 */
-const NOTICE_PREFIX = "（系统自动发送：";
+/**
+ * 自动重试 prompt 的内部标记。它会写入 Pi 会话上下文，但渲染进程必须隐藏，
+ * 避免把传输层恢复动作伪装成用户消息或系统提示。
+ */
+const NOTICE_PREFIX = "[[pi-desktop:auto-retry]]";
+
+/** 兼容 1.4.4 已经写入历史会话的旧标记。 */
+const LEGACY_NOTICE_PREFIX = "（系统自动发送：";
 
 const CONTINUE_PROMPTS = {
   empty:
     NOTICE_PREFIX +
-    "你的上一条回复内容完全为空，可能是网络波动导致输出丢失。请继续完成刚才的工作，直接调用工具执行，不要只回复文字。）",
+    " The previous provider response lost its content. Retry the interrupted turn now and continue the work. Do not merely restate the plan.",
   preamble:
     NOTICE_PREFIX +
-    "你的上一条回复只描述了计划就中断了（工具调用可能在网关传输中丢失）。请立即开始实际执行，直接调用工具，不要再只描述计划。）",
+    " The previous provider response lost the action after its preamble. Retry the interrupted turn now and perform the promised work.",
   retry:
     NOTICE_PREFIX +
-    "回复再次中断。请直接调用工具开始执行，全程不要只输出文字计划；如果上一条回复实际已完成，请明确说明「任务已完成」并总结结果。）",
+    " The provider response was interrupted again. Retry the same turn and continue from the unfinished work.",
 };
 
 /**
@@ -57,6 +63,11 @@ function textOf(msg) {
 /** 消息是否带工具调用。 */
 function hasToolCall(msg) {
   return ((msg && msg.content) || []).some((p) => p && p.type === "toolCall");
+}
+
+/** Responses API 风格 ID 经 Chat Completions 兼容层返回，是本次网关异常的高置信信号。 */
+function hasResponsesId(msg) {
+  return !!(msg && typeof msg.responseId === "string" && msg.responseId.startsWith("resp_"));
 }
 
 /** 消息是否完全无内容（无文本/无思考/无工具调用）。 */
@@ -97,7 +108,10 @@ function detectPrematureEnd(messages) {
   // A. 完全空响应：几乎必然是传输/转换丢内容，无误判风险
   if (isEmptyAssistant(lastAssistant)) return { trigger: true, reason: "empty" };
 
-  // B. 前言型伪结束：整轮零工具调用 + 短文本 + 宣告要做某事 + 无结论措辞
+  // B. 前言型伪结束：只在 resp_ 异常路由上启用，避免对正常短回复做语言学猜测。
+  if (!hasResponsesId(lastAssistant)) return { trigger: false };
+
+  // 整轮零工具调用 + 短文本 + 宣告要做某事 + 无结论措辞
   const runHasToolCalls = messages.some(
     (m) => m && (m.role === "toolResult" || (m.role === "assistant" && hasToolCall(m)))
   );
@@ -125,6 +139,7 @@ function continuePrompt(reason, attempt) {
 module.exports = {
   MAX_CONSECUTIVE,
   NOTICE_PREFIX,
+  LEGACY_NOTICE_PREFIX,
   CONTINUE_PROMPTS,
   detectPrematureEnd,
   continuePrompt,

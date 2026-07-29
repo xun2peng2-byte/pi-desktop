@@ -8,6 +8,7 @@ const test = require("node:test");
 const {
   MAX_CONSECUTIVE,
   NOTICE_PREFIX,
+  LEGACY_NOTICE_PREFIX,
   detectPrematureEnd,
   continuePrompt,
 } = require("../src/main/auto-continue");
@@ -59,6 +60,14 @@ test("前言型伪结束触发 preamble（本次事故原文）", () => {
   ]);
   assert.equal(r.trigger, true);
   assert.equal(r.reason, "preamble");
+});
+
+test("chatcmpl 正常通道上的短行动前言不做语言学猜测", () => {
+  const r = detectPrematureEnd([
+    userMsg("检查一下"),
+    assistantMsg("我先来了解一下现有的前端和后端代码结构。", { responseId: "chatcmpl-ok" }),
+  ]);
+  assert.equal(r.trigger, false);
 });
 
 test("正常收尾不触发（有实质内容的总结）", () => {
@@ -123,9 +132,15 @@ test("空消息列表 / 无助手消息不触发", () => {
   assert.equal(detectPrematureEnd(null).trigger, false);
 });
 
-test("续跑 prompt：首次按原因区分，重试统一加压，且都带系统前缀", () => {
-  assert.ok(continuePrompt("empty", 0).startsWith(NOTICE_PREFIX));
-  assert.ok(continuePrompt("preamble", 0).includes("计划"));
-  assert.ok(continuePrompt("empty", 1).includes("再次中断"));
+test("续跑 prompt：首次按原因区分，重试统一加压，且都带内部标记", () => {
+  const empty = continuePrompt("empty", 0);
+  const preamble = continuePrompt("preamble", 0);
+  const retry = continuePrompt("empty", 1);
+  assert.ok(empty.startsWith(NOTICE_PREFIX));
+  assert.ok(preamble.startsWith(NOTICE_PREFIX));
+  assert.ok(retry.startsWith(NOTICE_PREFIX));
+  assert.notEqual(empty, preamble);
+  assert.notEqual(empty, retry);
   assert.ok(MAX_CONSECUTIVE >= 1);
+  assert.ok(LEGACY_NOTICE_PREFIX.length > 0);
 });
