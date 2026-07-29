@@ -1,0 +1,131 @@
+// 自动续跑判定（src/main/auto-continue.js）单元测试。
+// 背景：网关丢工具调用导致「伪结束」——模型输出 preamble 或空内容后 stop。
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const {
+  MAX_CONSECUTIVE,
+  NOTICE_PREFIX,
+  detectPrematureEnd,
+  continuePrompt,
+} = require("../src/main/auto-continue");
+
+function userMsg(text) {
+  return { role: "user", content: [{ type: "text", text }] };
+}
+
+function assistantMsg(text, opts = {}) {
+  return {
+    role: "assistant",
+    stopReason: opts.stopReason || "stop",
+    responseId: opts.responseId,
+    content: text == null ? [] : [{ type: "text", text }],
+  };
+}
+
+function assistantWithTool(text) {
+  return {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text },
+      { type: "toolCall", id: "bash_1", name: "bash", arguments: { command: "ls" } },
+    ],
+  };
+}
+
+function toolResult() {
+  return { role: "toolResult", toolCallId: "bash_1", toolName: "bash", content: [{ type: "text", text: "ok" }] };
+}
+
+test("空响应（content 为空数组）触发 empty", () => {
+  const r = detectPrematureEnd([userMsg("改一下页面"), assistantMsg(null, { responseId: "resp_x" })]);
+  assert.equal(r.trigger, true);
+  assert.equal(r.reason, "empty");
+});
+
+test("空响应（只有空白文本）触发 empty", () => {
+  const r = detectPrematureEnd([userMsg("改一下页面"), assistantMsg("  \n ")]);
+  assert.equal(r.trigger, true);
+  assert.equal(r.reason, "empty");
+});
+
+test("前言型伪结束触发 preamble（本次事故原文）", () => {
+  const r = detectPrematureEnd([
+    userMsg("耗材系统的目标值录入是否可以更加智能化一点"),
+    assistantMsg("我先来了解一下现有的前端和后端代码结构。", { responseId: "resp_7a4a" }),
+  ]);
+  assert.equal(r.trigger, true);
+  assert.equal(r.reason, "preamble");
+});
+
+test("正常收尾不触发（有实质内容的总结）", () => {
+  const r = detectPrematureEnd([
+    userMsg("这个配置什么意思？"),
+    assistantMsg("确认了：death_service 是 Pydantic Settings，按 ENVIRONMENT 环境变量读 .env.dev"),
+  ]);
+  assert.equal(r.trigger, false);
+});
+
+test("干过活之后的短收尾不触发", () => {
+  const r = detectPrematureEnd([
+    userMsg("修复它"),
+    assistantWithTool("我看看"),
+    toolResult(),
+    assistantMsg("改完了。"),
+  ]);
+  assert.equal(r.trigger, false);
+});
+
+test("整轮有工具调用时不触发前言判定", () => {
+  const r = detectPrematureEnd([
+    userMsg("修复它"),
+    assistantWithTool("先检查"),
+    toolResult(),
+    assistantMsg("接下来我会继续观察"),
+  ]);
+  assert.equal(r.trigger, false);
+});
+
+test("结论性措辞优先于前言措辞", () => {
+  const r = detectPrematureEnd([userMsg("看下吧"), assistantMsg("我看过了，无需修改，如果还有问题随时说")]);
+  assert.equal(r.trigger, false);
+});
+
+test("aborted / error / length 不触发", () => {
+  for (const stopReason of ["aborted", "error", "length"]) {
+    const r = detectPrematureEnd([userMsg("干活"), assistantMsg("我先来了解一下", { stopReason })]);
+    assert.equal(r.trigger, false, stopReason);
+  }
+});
+
+test("最后一条助手消息带工具调用不触发", () => {
+  const r = detectPrematureEnd([userMsg("干活"), assistantWithTool("我先看")]);
+  assert.equal(r.trigger, false);
+});
+
+test("超长文本不触发（有实质内容）", () => {
+  const long = "我先解释一下这个系统的结构。" + "这是一段很长的说明文字。".repeat(20);
+  const r = detectPrematureEnd([userMsg("讲讲架构"), assistantMsg(long)]);
+  assert.equal(r.trigger, false);
+});
+
+test("向用户提问澄清不触发", () => {
+  const r = detectPrematureEnd([userMsg("改一下吧"), assistantMsg("我先确认一下：要改 A 还是 B？")]);
+  assert.equal(r.trigger, false);
+});
+
+test("空消息列表 / 无助手消息不触发", () => {
+  assert.equal(detectPrematureEnd([]).trigger, false);
+  assert.equal(detectPrematureEnd([userMsg("hi")]).trigger, false);
+  assert.equal(detectPrematureEnd(null).trigger, false);
+});
+
+test("续跑 prompt：首次按原因区分，重试统一加压，且都带系统前缀", () => {
+  assert.ok(continuePrompt("empty", 0).startsWith(NOTICE_PREFIX));
+  assert.ok(continuePrompt("preamble", 0).includes("计划"));
+  assert.ok(continuePrompt("empty", 1).includes("再次中断"));
+  assert.ok(MAX_CONSECUTIVE >= 1);
+});

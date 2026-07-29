@@ -13,6 +13,11 @@ const updater = require("./updater");
 const git = require("./git");
 const gitOps = require("./git-ops");
 const dbManager = require("./db");
+const {
+  MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
+  detectPrematureEnd,
+  continuePrompt,
+} = require("./auto-continue");
 
 const DEV = process.argv.includes("--dev");
 
@@ -174,15 +179,68 @@ function activeChannel() {
   return activeKey ? pool.get(activeKey) : null;
 }
 
+// ---------------------------------------------------------------------------
+// 自动续跑：识别「网关丢工具调用导致的伪结束」（详见 auto-continue.js），
+// agent_settled 后自动补发一条续跑 prompt，让中断的任务接着跑。
+// ---------------------------------------------------------------------------
+
+/** 重置频道的自动续跑状态（用户发消息/新建/切换会话/健康结束时调用）。 */
+function resetAutoContinue(channel) {
+  if (!channel) return;
+  if (channel.autoContinueTimer) {
+    clearTimeout(channel.autoContinueTimer);
+    channel.autoContinueTimer = null;
+  }
+  channel.pendingContinue = null;
+  channel.autoContinueCount = 0;
+}
+
+/** agent_settled 后如判定为伪结束，延时补发续跑 prompt（延时内若有新 run 启动则取消）。 */
+function scheduleAutoContinue(channel) {
+  const verdict = channel.pendingContinue;
+  channel.pendingContinue = null;
+  if (!verdict || channel.dead) return;
+  if (channel.autoContinueCount >= AUTO_CONTINUE_MAX) {
+    smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
+    return;
+  }
+  const attempt = channel.autoContinueCount;
+  channel.autoContinueCount += 1;
+  smokeLog(`auto-continue scheduled (${verdict.reason}, attempt ${attempt + 1}) sf=${channel.sessionFile}`);
+  channel.autoContinueTimer = setTimeout(() => {
+    channel.autoContinueTimer = null;
+    if (channel.dead || !channel.client.running) return;
+    channel.client
+      .sendCommand({ type: "prompt", message: continuePrompt(verdict.reason, attempt) })
+      .catch((err) => smokeLog(`auto-continue prompt failed: ${err && err.message}`));
+  }, 1200);
+}
+
 function forwardChannelEvent(channel, msg) {
   if (msg && msg.type === "agent_start") {
     channel.streaming = true;
+    // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
+    if (channel.autoContinueTimer) {
+      clearTimeout(channel.autoContinueTimer);
+      channel.autoContinueTimer = null;
+      channel.pendingContinue = null;
+    }
     pushPoolStatus();
+  }
+  if (msg && msg.type === "agent_end") {
+    if (msg.willRetry) {
+      channel.pendingContinue = null; // pi 自己会重试，不插手
+    } else {
+      const verdict = detectPrematureEnd(msg.messages);
+      channel.pendingContinue = verdict.trigger ? verdict : null;
+      if (!verdict.trigger) channel.autoContinueCount = 0; // 健康结束 → 连续计数清零
+    }
   }
   if (msg && msg.type === "agent_settled") {
     channel.streaming = false;
     pushPoolStatus();
     reapPool();
+    scheduleAutoContinue(channel);
   }
   // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
   sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg });
@@ -218,11 +276,19 @@ async function spawnChannel(cwd) {
     dead: false,
     lastActive: Date.now(),
     id: ++channelSeq,
+    autoContinueCount: 0, // 连续自动续跑次数（健康结束/用户干预时清零）
+    pendingContinue: null, // agent_end 判定出的伪结束结论，settled 时消费
+    autoContinueTimer: null, // 延时发射的续跑定时器
   };
   client.on("event", (msg) => forwardChannelEvent(channel, msg));
   client.on("exit", (info) => {
     channel.dead = true;
     channel.streaming = false;
+    if (channel.autoContinueTimer) {
+      clearTimeout(channel.autoContinueTimer);
+      channel.autoContinueTimer = null;
+    }
+    channel.pendingContinue = null;
     if (channel.sessionFile && pool.get(channel.sessionFile) === channel) {
       pool.delete(channel.sessionFile);
     }
@@ -445,6 +511,7 @@ async function switchToSession(file) {
       pool.delete(active.sessionFile);
       active.sessionFile = file;
       pool.set(file, active);
+      resetAutoContinue(active);
       setActive(active);
       return channelBundle(active);
     }
@@ -475,6 +542,7 @@ async function switchToSession(file) {
   pool.delete(channel.sessionFile);
   channel.sessionFile = file;
   pool.set(file, channel);
+  resetAutoContinue(channel);
   setActive(channel);
   ensureSpareSoon(targetCwd);
   return channelBundle(channel);
@@ -487,6 +555,7 @@ async function newSession() {
     const res = await channel.client.sendCommand({ type: "new_session" });
     if (!res.success) throw new Error(res.error || "new_session 失败");
     if (res.data && res.data.cancelled) return { cancelled: true };
+    resetAutoContinue(channel);
     // 会话文件已更换，重新挂 key
     const st = await channel.client.sendCommand({ type: "get_state" });
     if (st.success && st.data.sessionFile && st.data.sessionFile !== channel.sessionFile) {
@@ -562,6 +631,8 @@ ipcMain.handle("pi:cmd", async (_e, cmd) => {
     return { type: "response", success: false, error: "pi 进程未运行" };
   }
   try {
+    // 用户主动发消息：重置自动续跑计数（给新一轮满额预算），并取消待发续跑
+    if (cmd && cmd.type === "prompt") resetAutoContinue(channel);
     return await channel.client.sendCommand(cmd);
   } catch (err) {
     return { type: "response", success: false, error: String(err && err.message ? err.message : err) };

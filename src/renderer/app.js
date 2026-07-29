@@ -416,6 +416,10 @@ const TODO_TOOL_NAME = "todo";
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]);
 const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空" };
 
+// 与 src/main/auto-continue.js 的 NOTICE_PREFIX 保持一致：主进程自动补发的
+// 续跑 prompt 以此为前缀，渲染为系统提示（药丸）而非用户气泡。
+const AUTO_CONTINUE_PREFIX = "（系统自动发送：";
+
 /** 归一化单条任务（rpiv-todo v2 格式）；非法条目返回 null。 */
 function normalizeTodoTask(t) {
   if (!t || typeof t.id !== "number") return null;
@@ -1131,7 +1135,12 @@ function createBlocksFromMessages(messages, options = {}) {
       const text = messageText(message).trim();
       const images = messageImages(message);
       if (!text && !images.length) continue;
-      blocks.push({ id: nextBlockId(), kind: "user", text, images });
+      if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
+        // 主进程自动补发的续跑消息：渲染为系统提示，不伪装成用户输入
+        blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
+      } else {
+        blocks.push({ id: nextBlockId(), kind: "user", text, images });
+      }
       turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false };
       continue;
     }
@@ -1315,7 +1324,11 @@ function handleEvent(raw) {
         const text = messageText(message).trim();
         const images = messageImages(message);
         if (text || images.length) {
-          appendBlock({ kind: "user", text, images });
+          if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
+            appendBlock({ kind: "notice", text, level: "" });
+          } else {
+            appendBlock({ kind: "user", text, images });
+          }
         }
       } else if (message.role === "assistant") {
         state.activeMsgCount++;
