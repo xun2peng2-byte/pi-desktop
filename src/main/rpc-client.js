@@ -6,6 +6,7 @@
 const { spawn } = require("child_process");
 const { StringDecoder } = require("string_decoder");
 const EventEmitter = require("events");
+const { AGENT_GUIDANCE } = require("./agent-guidance");
 
 class PiRpcClient extends EventEmitter {
   constructor() {
@@ -51,7 +52,11 @@ class PiRpcClient extends EventEmitter {
     }
     env.PI_SKIP_VERSION_CHECK = "1";
 
-    this.proc = spawn(executable, [cliPath, "--mode", "rpc"], {
+    // 注入桌面端产品行为规则（任务面板生命周期等），对本应用派生的所有会话生效
+    const args = [cliPath, "--mode", "rpc"];
+    for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
+
+    this.proc = spawn(executable, args, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],

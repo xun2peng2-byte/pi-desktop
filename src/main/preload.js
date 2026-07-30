@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
   addProject: (p) => ipcRenderer.invoke("projects:add", p),
   removeProject: (p) => ipcRenderer.invoke("projects:remove", p),
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
+  // 项目右键菜单：已检测到的 IDE/终端列表 + 用其打开项目目录
+  listProjectOpeners: (force) => ipcRenderer.invoke("projects:listOpeners", { force: !!force }),
+  openProjectWith: (id, dir) => ipcRenderer.invoke("projects:openWith", { id, dir }),
+  writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),

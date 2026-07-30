@@ -2683,6 +2683,10 @@ function renderProjects() {
       (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
       `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`;
     el.addEventListener("click", () => switchProject(p));
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openProjectMenu(p, e.clientX, e.clientY);
+    });
     el.querySelector(".project-del").addEventListener("click", async (e) => {
       e.stopPropagation();
       await removeProject(p);
@@ -2690,6 +2694,114 @@ function renderProjects() {
     els.projectList.appendChild(el);
   }
 }
+
+// --- 项目右键菜单：新建会话 / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
+
+const PROJ_MENU_SVGS = {
+  chat:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>',
+  code:
+    '<svg viewBox="0 0 16 16"><path d="M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  terminal:
+    '<svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5l2 2-2 2M8.5 10.5H11" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  folder:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>',
+  copy:
+    '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.3a1.2 1.2 0 00-1.2-1.2H3.7a1.2 1.2 0 00-1.2 1.2v5.6a1.2 1.2 0 001.2 1.2h.3" stroke-linejoin="round"/></svg>',
+  trash:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6.5 4V2.8a.8.8 0 01.8-.8h1.4a.8.8 0 01.8.8V4M4 4l.6 8.2a1.5 1.5 0 001.5 1.3h3.8a1.5 1.5 0 001.5-1.3L12 4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+let projectMenuEl = null;
+let projectMenuSeq = 0;
+let openersCachePromise = null; // 预热：首次右键前已在后台拉取
+
+function closeProjectMenu() {
+  projectMenuSeq++; // 使正在 await 的打开流程失效
+  if (projectMenuEl) {
+    projectMenuEl.remove();
+    projectMenuEl = null;
+  }
+}
+
+function loadProjectOpeners(force) {
+  if (force || !openersCachePromise) {
+    openersCachePromise = api.listProjectOpeners(!!force).catch(() => []);
+  }
+  return openersCachePromise;
+}
+
+async function openProjectMenu(p, x, y) {
+  closeProjectMenu();
+  const seq = ++projectMenuSeq;
+  const openers = await loadProjectOpeners(false);
+  if (seq !== projectMenuSeq) return; // 等待期间菜单已被关闭/重开
+
+  const ides = (openers || []).filter((o) => o.group === "ide");
+  const terms = (openers || []).filter((o) => o.group === "terminal");
+  const isActive = p === state.cwd;
+
+  const items = [
+    { act: "new-session", label: "新建会话", icon: PROJ_MENU_SVGS.chat },
+    { sep: true },
+    ...ides.map((o) => ({ act: "ide:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.code })),
+    ...(ides.length ? [{ sep: true }] : []),
+    ...terms.map((o) => ({ act: "term:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.terminal })),
+    { act: "reveal", label: "在文件管理器中显示", icon: PROJ_MENU_SVGS.folder },
+    { sep: true },
+    { act: "copy-path", label: "复制绝对路径", icon: PROJ_MENU_SVGS.copy },
+    { act: "copy-name", label: "复制项目名", icon: PROJ_MENU_SVGS.copy },
+    { sep: true },
+    { act: "remove", label: "从列表中移除", icon: PROJ_MENU_SVGS.trash, danger: true, disabled: isActive },
+  ];
+
+  const menu = document.createElement("div");
+  menu.className = "wtab-menu project-ctx-menu";
+  menu.innerHTML = TabsView.ctxMenuHtml(items);
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  menu.style.left = Math.max(4, Math.min(x, window.innerWidth - mw - 4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y, window.innerHeight - mh - 4)) + "px";
+  projectMenuEl = menu;
+
+  menu.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    e.stopPropagation();
+    const act = btn.dataset.act;
+    closeProjectMenu();
+
+    if (act === "new-session") {
+      if (!isActive) await switchProject(p);
+      els.btnNewSession.click();
+    } else if (act === "reveal") {
+      api.showItem(p);
+    } else if (act === "copy-path") {
+      await api.writeClipboardText(p);
+      toast("已复制绝对路径");
+    } else if (act === "copy-name") {
+      await api.writeClipboardText(projectName(p));
+      toast("已复制项目名");
+    } else if (act === "remove") {
+      await removeProject(p);
+    } else if (act.startsWith("ide:") || act.startsWith("term:")) {
+      const id = act.slice(act.indexOf(":") + 1);
+      const res = await api.openProjectWith(id, p);
+      if (!res || !res.ok) toast((res && res.error) || "打开失败", "error");
+    }
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (projectMenuEl && !e.target.closest(".project-ctx-menu")) closeProjectMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && projectMenuEl) closeProjectMenu();
+});
+window.addEventListener("blur", closeProjectMenu);
+// 应用启动后后台预热 opener 探测，首次右键无需等待
+setTimeout(() => loadProjectOpeners(false), 1500);
 
 async function reloadProjects() {
   state.projects = await api.listProjects();

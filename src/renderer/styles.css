@@ -216,6 +216,9 @@ svg {
 
 button { font-family: var(--sans); }
 .hidden { display: none !important; }
+/* hidden 属性必须始终生效：组件类选择器（如 .dbg-empty/.db-icon-btn 设置 display）
+   会覆盖 UA 的 [hidden]{display:none}，导致透明元素残留遮挡点击 */
+[hidden] { display: none !important; }
 
 ::selection { background: var(--accent-soft); }
 
@@ -688,6 +691,10 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .wtab-menu-item:hover:not(.disabled) { background: var(--accent-soft); }
 .wtab-menu-item.disabled { opacity: 0.4; cursor: default; }
+.wtab-menu-item.danger { color: var(--red); }
+.wtab-menu-item.danger .wtab-menu-ic { color: var(--red); }
+.wtab-menu-item.danger:hover:not(.disabled) { background: var(--diff-del-bg, rgba(255, 59, 48, 0.12)); }
+.wtab-menu-hint { margin-left: auto; padding-left: 16px; color: var(--text-dim); font-size: 11px; }
 .wtab-menu-ic { width: 13px; height: 13px; flex: none; display: inline-flex; color: var(--text-dim); }
 .wtab-menu-ic svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .wtab-menu-sep { height: 1px; margin: 4px 8px; background: var(--border); }
@@ -2985,6 +2992,8 @@ body.col-resizing * { cursor: col-resize !important; }
   content: ""; position: absolute; inset: 0;
   background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
   backdrop-filter: blur(1px);
+  /* 加载遮罩仅作视觉提示，不拦截点击（loading 卡住时表格仍可操作） */
+  pointer-events: none;
 }
 
 .dbg-toolbar {
@@ -3023,6 +3032,8 @@ body.col-resizing * { cursor: col-resize !important; }
 .dbg-empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--text-faint); font-size: 12.5px;
+  /* 空态提示不可点击：它是整面覆盖层，吃掉事件会让用户以为表格无响应 */
+  pointer-events: none;
 }
 
 .dbg-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }

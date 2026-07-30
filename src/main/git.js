@@ -300,13 +300,17 @@ async function diff(cwd, { file, staged = false, untracked = false, commit = "" 
     if (!/^[0-9a-f]{4,40}$/i.test(commit)) return { ok: false, error: "无效提交 hash" };
     args = ["show", "--first-parent", "--format=", commit, "--", file];
   } else if (untracked) {
-    args = ["diff", "--no-index", "--", require("os").devNull, file];
+    // 注意不能用 os.devNull：Windows 下它是 \\\.\nul 设备路径，git 无法访问；
+    // Git for Windows 能正确翻译 /dev/null，且 macOS/Linux 本就是真实路径
+    args = ["diff", "--no-index", "--", "/dev/null", file];
   } else {
     args = staged ? ["diff", "--cached", "--", file] : ["diff", "--", file];
   }
   const r = await runGit(args, root);
-  // --no-index 有差异时退出码为 1，属正常
-  if (r.code !== 0 && !(untracked && r.code === 1)) {
+  // --no-index 有差异时退出码为 1 属正常，但此时 stdout 必非空；
+  // 若为空则是命令本身失败（如设备路径不可访问），不能静默当成“无差异”
+  const noIndexOk = untracked && r.code === 1 && r.stdout.trim().length > 0;
+  if (r.code !== 0 && !noIndexOk) {
     return { ok: false, error: shortErr(r) };
   }
   return { ok: true, root, diff: r.stdout, truncated: !!r.truncated };

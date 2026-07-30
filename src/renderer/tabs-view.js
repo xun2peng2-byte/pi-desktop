@@ -49,15 +49,17 @@ window.TabsView = (() => {
     return el;
   }
 
-  /** 标签右键菜单。items: [{act, label, icon?, disabled?} | {sep: true}] */
+  /** 标签右键菜单。items: [{act, label, icon?, disabled?, danger?, hint?} | {sep: true}] */
   function ctxMenuHtml(items) {
     return items
       .map((it) =>
         it.sep
           ? `<div class="wtab-menu-sep"></div>`
-          : `<button class="wtab-menu-item${it.disabled ? " disabled" : ""}" data-act="${esc(it.act)}"${it.disabled ? " disabled" : ""}>` +
+          : `<button class="wtab-menu-item${it.disabled ? " disabled" : ""}${it.danger ? " danger" : ""}" data-act="${esc(it.act)}"${it.disabled ? " disabled" : ""}>` +
             (it.icon ? `<span class="wtab-menu-ic">${it.icon}</span>` : "") +
-            `<span>${esc(it.label)}</span></button>`
+            `<span>${esc(it.label)}</span>` +
+            (it.hint ? `<span class="wtab-menu-hint">${esc(it.hint)}</span>` : "") +
+            `</button>`
       )
       .join("");
   }

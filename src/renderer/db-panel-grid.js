@@ -119,6 +119,8 @@ window.DbGrid = (() => {
     empty.hidden = !!(tab.rows && tab.rows.length);
     if (!tab.rows || !tab.rows.length) {
       empty.textContent = tab.loadError ? "" : "没有数据 —— 调整过滤条件或添加一行";
+    } else {
+      empty.textContent = "";
     }
     table.querySelectorAll("th[data-col]").forEach((th) => {
       th.addEventListener("click", () => toggleSort(g, th.dataset.col));
