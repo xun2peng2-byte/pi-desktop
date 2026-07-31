@@ -2,6 +2,7 @@ node_modules/
 dist/
 release/
 vendor/
+tools/release.config.json
 *.log
 
 # E2E 临时数据与截图产物（测试每次运行都会重新生成）

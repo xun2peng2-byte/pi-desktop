@@ -1,0 +1,5 @@
+{
+  "gateway": "https://your-gateway.example.com",
+  "opsToken": "set-the-same-value-as-pi-service-OPS_UPLOAD_TOKEN",
+  "updateUrl": "https://your-gateway.example.com/pi/pi-desktop/update/latest.json"
+}

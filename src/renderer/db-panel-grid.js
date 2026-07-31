@@ -219,11 +219,16 @@ window.DbGrid = (() => {
       return;
     }
     const total = tab.total != null ? tab.total : "?";
-    const pages = Math.max(1, Math.ceil((tab.total || 0) / tab.pageSize));
+    const pages = pageCount(tab);
     status.innerHTML = `${tab.pk && tab.pk.length ? "" : '<span class="dbg-nopk" title="无主键：编辑将按整行快照匹配">无声明主键</span>'}<span class="dbg-rows-label">${total} 行</span>`;
     pageInfo.textContent = `${tab.page + 1} / ${pages}`;
     g.el.querySelector('[data-gaction="page-prev"]').disabled = tab.page <= 0;
     g.el.querySelector('[data-gaction="page-next"]').disabled = tab.page >= pages - 1;
+    g.el.querySelector('[data-gaction="page-last"]').disabled = tab.page >= pages - 1;
+  }
+
+  function pageCount(tab) {
+    return Math.max(1, Math.ceil((tab.total || 0) / tab.pageSize));
   }
 
   function renderEditBar(g) {
@@ -895,6 +900,7 @@ window.DbGrid = (() => {
       case "tx-toggle": toggleTxMode(g); break;
       case "page-prev": tab.page = Math.max(0, tab.page - 1); load(g); break;
       case "page-next": tab.page++; load(g); break;
+      case "page-last": tab.page = pageCount(tab) - 1; load(g); break;
       case "page-size": break; // change 事件处理
       case "add-row": addRow(g); break;
       case "delete-row": deleteRow(g); break;
