@@ -58,6 +58,8 @@ function stripThinkingParts(parts) {
   return (parts || []).map((part) => stripThinking(part, state));
 }
 
-const api = { stripThinking, stripThinkingParts };
-if (typeof module !== "undefined" && module.exports) module.exports = api;
-if (typeof window !== "undefined") window.PiThinkingFilter = api;
+// Keep the browser global lexical scope collision-free: app.js also exposes a
+// top-level `api` handle for the Electron preload bridge.
+const thinkingFilterApi = { stripThinking, stripThinkingParts };
+if (typeof module !== "undefined" && module.exports) module.exports = thinkingFilterApi;
+if (typeof window !== "undefined") window.PiThinkingFilter = thinkingFilterApi;
