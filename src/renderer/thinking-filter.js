@@ -1,0 +1,63 @@
+// Remove reasoning emitted inline by providers as text tags.
+"use strict";
+
+const THINKING_TAG_NAMES = ["think", "thinking", "analysis", "reasoning", "thought"];
+const THINKING_TAG_RE = /<\s*(\/?)\s*(think|thinking|analysis|reasoning|thought)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+
+function isThinkingTagNamePrefix(fragment) {
+  const match = fragment.match(/^<\s*\/?\s*([a-z]+)/i);
+  if (!match) return fragment === "<" || /^<\s*\/?\s*$/i.test(fragment);
+  const name = match[1].toLowerCase();
+  return THINKING_TAG_NAMES.some((tag) => tag.startsWith(name));
+}
+
+/** Return the start offset of an incomplete inline thinking tag, if any. */
+function incompleteTagStart(text) {
+  const start = text.lastIndexOf("<");
+  if (start < 0 || text.indexOf(">", start) !== -1) return -1;
+  const fragment = text.slice(start);
+  if (!/^<\s*\/?\s*[a-z][^<>]*$/i.test(fragment) && !/^<\s*\/?\s*$/i.test(fragment)) return -1;
+  return isThinkingTagNamePrefix(fragment) ? start : -1;
+}
+
+/**
+ * Strip inline reasoning tags while carrying an open tag across text parts.
+ * The state object is intentionally caller-owned so streamed text parts can be
+ * sanitized in order without exposing a partial reasoning block.
+ */
+function stripThinking(text, state = { depth: 0, pending: "" }) {
+  const source = `${state.pending || ""}${text == null ? "" : String(text)}`;
+  state.pending = "";
+
+  const pendingStart = incompleteTagStart(source);
+  const completeSource = pendingStart >= 0 ? source.slice(0, pendingStart) : source;
+  if (pendingStart >= 0) state.pending = source.slice(pendingStart);
+
+  let output = "";
+  let cursor = 0;
+  THINKING_TAG_RE.lastIndex = 0;
+  let match;
+  while ((match = THINKING_TAG_RE.exec(completeSource))) {
+    if (state.depth === 0) output += completeSource.slice(cursor, match.index);
+    cursor = match.index + match[0].length;
+
+    if (/^<\s*\//.test(match[0])) {
+      state.depth = Math.max(0, state.depth - 1);
+    } else if (!/\/\s*>$/.test(match[0])) {
+      state.depth += 1;
+    }
+  }
+
+  if (state.depth === 0) output += completeSource.slice(cursor);
+  return output;
+}
+
+/** Sanitize all text parts in order, preserving the original part boundaries. */
+function stripThinkingParts(parts) {
+  const state = { depth: 0, pending: "" };
+  return (parts || []).map((part) => stripThinking(part, state));
+}
+
+const api = { stripThinking, stripThinkingParts };
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (typeof window !== "undefined") window.PiThinkingFilter = api;

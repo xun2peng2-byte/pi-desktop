@@ -46,6 +46,18 @@ function closeRaw(raw) {
   if (raw.tunnel) raw.tunnel.close();
 }
 
+/** 空闲探活（Oracle 无轻量 ping，用 SELECT 1 FROM DUAL） */
+async function ping(raw) {
+  await raw.conn.execute("SELECT 1 FROM DUAL");
+}
+
+/** 版本探测（保持原管理器的展示逻辑） */
+async function probeVersion(raw) {
+  const r = await execute(raw, 'SELECT banner AS "v" FROM v$version FETCH FIRST 1 ROWS ONLY');
+  const v = r.rows[0] ? String(r.rows[0].v ?? "") : "";
+  return v.replace(/^Oracle Database \w+ /, "Oracle ").split(" ").slice(0, 2).join(" ");
+}
+
 async function testConnection(config) {
   const started = Date.now();
   const raw = await createRaw(config);
@@ -257,7 +269,7 @@ async function setCurrentSchema(raw, schema) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run, setCurrentSchema,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run, setCurrentSchema,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

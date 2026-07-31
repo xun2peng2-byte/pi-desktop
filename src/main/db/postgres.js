@@ -58,6 +58,26 @@ function closeRaw(raw) {
   if (raw.tunnel) raw.tunnel.close();
 }
 
+/**
+ * 注册驱动 error 监听。pg 客户端在连接被服务器/网络静默关闭时会 emit 'error'，
+ * 若不监听会作为 uncaughtException 直接崩溃主进程（经典坑），必须注册。
+ */
+function attachErrorHandler(raw, cb) {
+  if (raw && raw.conn && typeof raw.conn.on === "function") raw.conn.on("error", cb);
+}
+
+/** 空闲探活 */
+async function ping(raw) {
+  await raw.conn.query("SELECT 1");
+}
+
+/** 版本探测 */
+async function probeVersion(raw) {
+  const r = await raw.conn.query("SELECT version() AS v");
+  const v = r.rows[0] ? String(r.rows[0].v) : "";
+  return v.split(" ").slice(0, 2).join(" ");
+}
+
 async function testConnection(config) {
   const started = Date.now();
   const raw = await createRaw(config);
@@ -269,7 +289,7 @@ async function setSearchPath(raw, schema) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run, setSearchPath,
+  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, setSearchPath,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

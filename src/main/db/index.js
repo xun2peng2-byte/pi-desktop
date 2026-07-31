@@ -14,12 +14,16 @@ const oracle = require("./oracle");
 const clickhouse = require("./clickhouse");
 const { resolvePiCli } = require("../pi-path");
 const { PiRpcClient } = require("../rpc-client");
+const { createPool, isReadSql } = require("./pool");
 
 const ADAPTERS = { mysql, postgres, sqlite, pglite, oracle, clickhouse };
 // 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
 const DB_SCOPED = new Set([mysql, sqlite, clickhouse]);
 const AI_TIMEOUT_MS = 120000;
 const MAX_ROWS_HARD_LIMIT = 10000;
+
+// 连接守卫池：空闲探活 + 连接失效自动重连（见 pool.js）
+const pool = createPool({ loadSources, effectiveConfig, adapters: ADAPTERS });
 
 // ---------------------------------------------------------------------------
 // 数据源持久化（沿用应用 config 文件）
@@ -59,15 +63,11 @@ function toClient(src) {
 }
 
 // ---------------------------------------------------------------------------
-// 连接池：sourceId -> { adapter, raw, status, error, serverVersion, dbMeta }
+// 连接池：由 pool.js 守卫（空闲探活 / 失效自动重连），此处仅转发状态
 // ---------------------------------------------------------------------------
 
-const conns = new Map();
-
 function connStatus(id) {
-  const c = conns.get(id);
-  if (!c) return { connected: false };
-  return { connected: c.status === "ready", status: c.status, error: c.error || null, serverVersion: c.serverVersion || "" };
+  return pool.status(id);
 }
 
 /** 连接配置（合并保存的密码；沙箱补数据目录） */
@@ -77,68 +77,6 @@ function effectiveConfig(src) {
   if (src.type === "pglite") cfg.filePath = path.join(app.getPath("userData"), "pglite", src.id);
   delete cfg.passwordEnc;
   return cfg;
-}
-
-async function connect(id) {
-  const src = loadSources()[id];
-  if (!src) throw new Error("数据源不存在");
-  const adapter = ADAPTERS[src.type];
-  if (!adapter) throw new Error(`未知数据源类型：${src.type}`);
-  const existing = conns.get(id);
-  if (existing && existing.status === "ready") return { already: true };
-
-  conns.set(id, { adapter, raw: null, status: "connecting", error: null });
-  try {
-    const raw = await adapter.createRaw(effectiveConfig(src));
-    const t = Date.now();
-    const info = await probeVersion(adapter, raw);
-    conns.set(id, {
-      adapter, raw, status: "ready", error: null,
-      serverVersion: info, connectedAt: Date.now(), latencyMs: Date.now() - t,
-      // 会话级上下文：mysql 的默认库在建连时生效，其余视为未设置
-      sessionDb: src.database || null, sessionSchema: null,
-    });
-    return { serverVersion: info };
-  } catch (err) {
-    conns.set(id, { adapter, raw: null, status: "error", error: err.message });
-    throw err;
-  }
-}
-
-async function probeVersion(adapter, raw) {
-  try {
-    if (adapter === mysql) {
-      const r = await adapter.run(raw, "SELECT VERSION() AS v");
-      return r.rows[0] ? String(r.rows[0].v) : "";
-    }
-    if (adapter === oracle) {
-      const r = await adapter.run(raw, 'SELECT banner AS "v" FROM v$version FETCH FIRST 1 ROWS ONLY');
-      const v = r.rows[0] ? String(r.rows[0].v ?? "") : "";
-      return v.replace(/^Oracle Database \w+ /, "Oracle ").split(" ").slice(0, 2).join(" ");
-    }
-    const r = await adapter.run(raw, "SELECT version() AS v");
-    const v = r.rows[0] ? String(r.rows[0].v) : "";
-    return v.split(" ").slice(0, 2).join(" ");
-  } catch {
-    return "";
-  }
-}
-
-async function disconnect(id) {
-  const c = conns.get(id);
-  if (c && c.raw) c.adapter.closeRaw(c.raw);
-  conns.delete(id);
-  return { ok: true };
-}
-
-/** 取已就绪连接；未连接时自动重连一次 */
-async function requireConn(id) {
-  const c = conns.get(id);
-  if (c && c.status === "ready" && c.raw) return c;
-  await connect(id);
-  const again = conns.get(id);
-  if (!again || again.status !== "ready") throw new Error((again && again.error) || "连接失败");
-  return again;
 }
 
 // ---- 控制台会话上下文（USE / search_path / current_schema） ----
@@ -306,7 +244,7 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
     // 关键字段变化 → 旧连接作废
     sources[id] = record;
     persistSources(sources);
-    disconnect(id);
+    pool.disconnect(id);
     return { source: { ...toClient(record), runtime: connStatus(id) } };
   });
 
@@ -324,7 +262,7 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
   });
 
   handle("db:deleteSource", async (id) => {
-    await disconnect(id);
+    await pool.disconnect(id);
     const sources = loadSources();
     delete sources[id];
     persistSources(sources);
@@ -353,43 +291,48 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
     return adapter.testConnection(merged);
   });
 
-  handle("db:connect", (id) => connect(id));
-  handle("db:disconnect", (id) => disconnect(id));
+  handle("db:connect", (id) => pool.connect(id));
+  handle("db:disconnect", (id) => pool.disconnect(id));
 
   // ---- 元数据 ----
   handle("db:listDatabases", async (id) => {
-    const { adapter, raw } = await requireConn(id);
-    return { data: await adapter.listDatabases(raw) };
+    const data = await pool.withRaw(id, "read", (e) => e.adapter.listDatabases(e.raw));
+    return { data };
   });
 
   handle("db:listTables", async (id, db, schema) => {
-    const { adapter, raw } = await requireConn(id);
-    const arg = DB_SCOPED.has(adapter) ? db : schema;
-    return { tables: await adapter.listTables(raw, arg) };
+    const tables = await pool.withRaw(id, "read", (e) => {
+      const arg = DB_SCOPED.has(e.adapter) ? db : schema;
+      return e.adapter.listTables(e.raw, arg);
+    });
+    return { tables };
   });
 
   handle("db:listColumns", async (id, db, schema, table) => {
-    const { adapter, raw } = await requireConn(id);
-    // 各适配器签名不同：mysql/clickhouse(raw, db, table) / sqlite(raw, _, table) / pg+oracle(raw, schema, table)
-    const columns = DB_SCOPED.has(adapter)
-      ? await adapter.listColumns(raw, adapter === sqlite ? null : db, table)
-      : await adapter.listColumns(raw, schema, table);
+    const columns = await pool.withRaw(id, "read", (e) => {
+      // 各适配器签名不同：mysql/clickhouse(raw, db, table) / sqlite(raw, _, table) / pg+oracle(raw, schema, table)
+      return DB_SCOPED.has(e.adapter)
+        ? e.adapter.listColumns(e.raw, e.adapter === sqlite ? null : db, table)
+        : e.adapter.listColumns(e.raw, schema, table);
+    });
     return { columns };
   });
 
   // ---- 数据 ----
   handle("db:openTable", async (id, req) => {
-    const { adapter, raw } = await requireConn(id);
     req.limit = Math.min(Number(req.limit) || 500, MAX_ROWS_HARD_LIMIT);
-    return { data: await adapter.openTable(raw, req) };
+    const data = await pool.withRaw(id, "read", (e) => e.adapter.openTable(e.raw, req));
+    return { data };
   });
 
   handle("db:query", async (id, sql, db, schema, maxRows) => {
-    const entry = await requireConn(id);
-    const r = await enqueueQuery(id, async () => {
-      await applySessionScope(entry, db, schema);
-      return entry.adapter.run(entry.raw, sql);
-    });
+    const mode = isReadSql(sql) ? "read" : "write";
+    const r = await enqueueQuery(id, () =>
+      pool.withRaw(id, mode, async (entry) => {
+        await applySessionScope(entry, db, schema);
+        return entry.adapter.run(entry.raw, sql);
+      })
+    );
     const limit = Math.min(Number(maxRows) || 1000, MAX_ROWS_HARD_LIMIT);
     if (r.rows.length > limit) {
       return { ...r, rows: r.rows.slice(0, limit), truncated: true };
@@ -398,32 +341,33 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
   });
 
   handle("db:explain", async (id, sql, db, schema) => {
-    const entry = await requireConn(id);
-    const data = await enqueueQuery(id, async () => {
-      await applySessionScope(entry, db, schema);
-      return entry.adapter.explain(entry.raw, sql);
-    });
+    const data = await enqueueQuery(id, () =>
+      pool.withRaw(id, "read", async (entry) => {
+        await applySessionScope(entry, db, schema);
+        return entry.adapter.explain(entry.raw, sql);
+      })
+    );
     return { data };
   });
 
   handle("db:updateCell", async (id, req) => {
-    const { adapter, raw } = await requireConn(id);
-    return adapter.updateCell(raw, req);
+    const r = await pool.withRaw(id, "write", (e) => e.adapter.updateCell(e.raw, req));
+    return r;
   });
 
   handle("db:insertRow", async (id, req) => {
-    const { adapter, raw } = await requireConn(id);
-    return adapter.insertRow(raw, req);
+    const r = await pool.withRaw(id, "write", (e) => e.adapter.insertRow(e.raw, req));
+    return r;
   });
 
   handle("db:deleteRow", async (id, req) => {
-    const { adapter, raw } = await requireConn(id);
-    return adapter.deleteRow(raw, req);
+    const r = await pool.withRaw(id, "write", (e) => e.adapter.deleteRow(e.raw, req));
+    return r;
   });
 
   handle("db:ddl", async (id, req) => {
-    const { adapter, raw } = await requireConn(id);
-    return adapter.ddl(raw, req);
+    const r = await pool.withRaw(id, "read", (e) => e.adapter.ddl(e.raw, req));
+    return r;
   });
 
   // ---- AI SQL ----
@@ -440,11 +384,7 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
 }
 
 function shutdown() {
-  for (const [id] of conns) {
-    try {
-      disconnect(id);
-    } catch { /* ignore */ }
-  }
+  pool.shutdown();
   if (aiChannel) {
     try { aiChannel.client.stop(); } catch { /* ignore */ }
     aiChannel = null;

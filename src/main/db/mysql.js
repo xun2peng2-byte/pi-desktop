@@ -48,8 +48,26 @@ async function createRaw(config) {
 
 function closeRaw(raw) {
   if (!raw) return;
+  // 先 destroy 立即释放 socket（end() 在已断开的 socket 上可能挂起），end() 兜底
+  try { raw.conn.destroy(); } catch { /* ignore */ }
   try { raw.conn.end(); } catch { /* ignore */ }
   if (raw.tunnel) raw.tunnel.close();
+}
+
+/** 注册驱动 error 监听：服务器/网络静默关闭空闲连接时触发；不监听可能 uncaught */
+function attachErrorHandler(raw, cb) {
+  if (raw && raw.conn && typeof raw.conn.on === "function") raw.conn.on("error", cb);
+}
+
+/** 空闲探活：COM_PING 比 SELECT 1 更轻量 */
+async function ping(raw) {
+  await raw.conn.ping();
+}
+
+/** 版本探测（连接池建连后调用） */
+async function probeVersion(raw) {
+  const r = await run(raw, "SELECT VERSION() AS v");
+  return r.rows[0] ? String(r.rows[0].v) : "";
 }
 
 async function testConnection(config) {
@@ -235,7 +253,7 @@ async function setDatabase(raw, db) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run, setDatabase,
+  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, setDatabase,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

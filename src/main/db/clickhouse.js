@@ -32,6 +32,18 @@ function closeRaw(raw) {
   try { raw.conn.close(); } catch { /* ignore */ }
 }
 
+/** 空闲探活：HTTP 协议下轻量 SELECT 1 */
+async function ping(raw) {
+  await run(raw, "SELECT 1");
+}
+
+/** 版本探测 */
+async function probeVersion(raw) {
+  const r = await run(raw, "SELECT version() AS v");
+  const v = r.rows[0] ? String(r.rows[0].v) : "";
+  return v.split(" ").slice(0, 2).join(" ");
+}
+
 async function testConnection(config) {
   const started = Date.now();
   const raw = await createRaw(config);
@@ -170,7 +182,7 @@ async function explain(raw, sql) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

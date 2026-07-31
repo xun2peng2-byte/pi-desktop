@@ -18,6 +18,10 @@ jobs:
     interpreter: !PowerShellInterpreter
       commands: |
         $ErrorActionPreference = "Stop"
+        $env:PI_RELEASE_GATEWAY = "@property:PI_RELEASE_GATEWAY@"
+        $env:PI_UPDATE_URL = "@property:PI_UPDATE_URL@"
+        $env:PI_RELEASE_OPS_TOKEN = "@secret:PI_RELEASE_OPS_TOKEN@"
+        $env:PI_RELEASE_WITH_INSTALLER = "@property:PI_RELEASE_WITH_INSTALLER@"
         corepack enable
         pnpm.cmd install --frozen-lockfile
         node tools/prepare-electron.js

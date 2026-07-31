@@ -158,13 +158,17 @@ OneDev 通过 `.onedev-buildspec.yml` 监听 `main` 分支上的 semver tag（�
 流水线在 Windows 构建机上准备 Electron/pi 运行时，执行单元测试，生成完整绿色包和跨版本增量包，
 然后通过 `X-OPS-TOKEN` 调用 `pi_service` 上传接口并校验 `latest.json`。
 
-在 OneDev 项目变量中配置以下环境变量，`PI_RELEASE_OPS_TOKEN` 必须使用 Secret：
+在 OneDev 项目的 **设置 → 构建 → Job Properties** 中配置以下属性：
 
 ```text
 PI_RELEASE_GATEWAY=http://<gateway>:9000
-PI_RELEASE_OPS_TOKEN=<与 pi_service 的 OPS_UPLOAD_TOKEN 相同>
 PI_UPDATE_URL=http://<gateway>:9000/pi/pi-desktop/update/latest.json
+PI_RELEASE_WITH_INSTALLER=0
 ```
+
+在 **设置 → 构建 → Job Secrets** 中新增 `PI_RELEASE_OPS_TOKEN`，值填写与
+`pi_service` 的 `OPS_UPLOAD_TOKEN` 完全相同。`.onedev-buildspec.yml` 会通过
+`@property:...@` 和 `@secret:...@` 将这些值注入 Windows PowerShell 环境变量。
 
 发布前先在 `package.json` 更新版本号，再创建匹配的 tag 并推送：
 

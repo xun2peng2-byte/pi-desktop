@@ -1,7 +1,7 @@
 // pi desktop 渲染进程 —— 基于 pi RPC 事件的聊天界面
 "use strict";
 
-/* global Markdown */
+/* global Markdown, PiThinkingFilter */
 
 const api = window.piDesktop;
 
@@ -618,13 +618,8 @@ function buildBlockEl(block) {
 // 流式期间避免整条消息反复 innerHTML（长消息下是 O(n²) 的 Markdown 解析）。
 // 思考过程不展示（Codex 风格）：流式时仅显示「思考中」动效。
 
-// 部分模型把思考过程以 <think>…</think> 内联在文本里（含流式未闭合的）：折叠不展示
-const RE_THINK = /<think>[\s\S]*?(<\/think>|$)/g;
-
-function stripThink(text) {
-  if (!text || text.indexOf("<think>") === -1) return text || "";
-  return text.replace(RE_THINK, "");
-}
+// 部分模型把思考过程以内联标签放在文本里：统一折叠不展示。
+const stripThinkParts = (parts) => PiThinkingFilter.stripThinkingParts(parts);
 
 function createTextEl() {
   const el = document.createElement("div");
@@ -635,6 +630,7 @@ function createTextEl() {
 function renderAssistantBody(bodyEl, block) {
   const content = (block.message && block.message.content) || [];
   const visible = content.filter((p) => p.type === "text");
+  const visibleTexts = stripThinkParts(visible.map((p) => p.text));
   if (!block.partEls) block.partEls = [];
 
   // meta 元素始终在最后（bodyEl 重建后需重新挂载）
@@ -670,13 +666,13 @@ function renderAssistantBody(bodyEl, block) {
       rec.rendered = undefined;
       bodyEl.insertBefore(rec.el, block.metaEl);
     }
-    // 文本：仅内容变化时重渲染（Markdown 解析开销大）；<think> 段折叠不展示
-    if (rec.rendered !== part.text) {
-      const text = stripThink(part.text);
+    // 文本：仅可见内容变化时重渲染；内联 reasoning 段已在上面统一过滤。
+    const text = visibleTexts[i];
+    if (rec.rendered !== text) {
       rec.empty = !text.trim();
       rec.el.innerHTML = Markdown.render(text);
       rec.el.style.display = rec.empty ? "none" : "";
-      rec.rendered = part.text;
+      rec.rendered = text;
       processFileChips(rec.el);
     }
   }

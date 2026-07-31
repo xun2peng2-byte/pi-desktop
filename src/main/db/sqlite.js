@@ -41,6 +41,12 @@ async function testConnection(config) {
   }
 }
 
+/** 版本探测（本地文件无超时问题，但保持版本展示一致） */
+async function probeVersion(raw) {
+  const row = raw.conn.prepare("SELECT sqlite_version() AS v").get();
+  return `SQLite ${row ? row.v : ""}`;
+}
+
 /** 统一查询出口；node:sqlite 全同步，包成 async 与其他适配器对齐 */
 async function run(raw, sql) {
   const trimmed = sql.trim();
@@ -184,7 +190,7 @@ async function explain(raw, sql) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run,
+  createRaw, closeRaw, probeVersion, testConnection, run,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };
