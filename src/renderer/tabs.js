@@ -10,7 +10,7 @@ window.WorkspaceTabs = (() => {
   const STORAGE_KEY = "piDesktop.workspaceTabs";
 
   let ctx = null; // { api, state, els, toast, switchToSession, newSession, openGitTabPicker, projectName }
-  let tabs = []; // [{id, kind: 'session'|'git'|'db', file?, cwd?, proj?}]
+  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage', file?, cwd?, proj?}]
   let activeId = null;
   let dbTabSeq = 0; // 数据库标签序号（多开，各自独立视图状态）
   let restored = false; // restore() 完成前禁止 persist：启动时 sync 先于 restore 运行，提前持久化会冲掉保存的布局
@@ -59,11 +59,13 @@ window.WorkspaceTabs = (() => {
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
+    $("usage-panel").classList.toggle("hidden", kind !== "usage");
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
     if (kind === "git") openGitPanel(tab);
     else {
       if (window.GitPanel) window.GitPanel.clearContext(); // 离开 Git 视图（含数据库）：路由回当前项目
       if (kind === "db") openDbPanel(tab);
+      else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
       else if (kind === "session") ctx.els.input.focus();
     }
   }
@@ -142,6 +144,7 @@ window.WorkspaceTabs = (() => {
   function closePanelContext(tab) {
     if (tab.kind === "git" && window.GitPanel) window.GitPanel.closeContext(tab.cwd || null);
     if (tab.kind === "db" && window.DbPanel) window.DbPanel.closeContext(tab.id);
+    if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
   }
 
   /** 顶栏按钮 / 快捷键：Git = 当前项目标签开关；数据库 = 关当前/回最近/新建 */
@@ -153,6 +156,11 @@ window.WorkspaceTabs = (() => {
       const existing = [...tabs].reverse().find((t) => t.kind === "db");
       if (existing) return activate(existing.id);
       return newDbTab();
+    }
+    if (kind === "usage") {
+      const existing = tabs.find((t) => t.kind === "usage");
+      if (existing) return activeId === existing.id ? closeTab(existing.id) : activate(existing.id);
+      return newUsageTab();
     }
   }
 
@@ -176,6 +184,12 @@ window.WorkspaceTabs = (() => {
   function newDbTab() {
     const id = `db:${++dbTabSeq}`;
     tabs.push({ id, kind: "db" });
+    activate(id);
+  }
+
+  function newUsageTab() {
+    const id = "usage:dashboard";
+    if (!byId(id)) tabs.push({ id, kind: "usage" });
     activate(id);
   }
 
@@ -274,6 +288,7 @@ window.WorkspaceTabs = (() => {
       const inner = window.DbPanel && window.DbPanel.contextActiveTab ? window.DbPanel.contextActiveTab(t.id) : null;
       return inner ? inner.title : "数据库";
     }
+    if (t.kind === "usage") return "Token 用量";
     const entry = ctx.state.sessions.find((s) => s.file === t.file);
     let title = entry && entry.title;
     if (t.file === ctx.state.activeFile) {
@@ -293,6 +308,7 @@ window.WorkspaceTabs = (() => {
       const inner = window.DbPanel && window.DbPanel.contextActiveTab ? window.DbPanel.contextActiveTab(t.id) : null;
       return inner && inner.tooltip ? inner.tooltip : "数据库（Ctrl+Shift+D）";
     }
+    if (t.kind === "usage") return "Token 使用看板";
     return t.file;
   }
 
@@ -335,6 +351,8 @@ window.WorkspaceTabs = (() => {
         tab = byId(gitTabId(cwd)) || { id: gitTabId(cwd), kind: "git", cwd };
       } else if (st.kind === "db") {
         tab = { id: `db:${++dbTabSeq}`, kind: "db" };
+      } else if (st.kind === "usage") {
+        tab = byId("usage:dashboard") || { id: "usage:dashboard", kind: "usage" };
       }
       if (!tab || merged.includes(tab)) continue;
       if (st.title) tab.customTitle = st.title;
@@ -520,6 +538,7 @@ window.WorkspaceTabs = (() => {
     { kind: "session", label: "新建会话", kbd: "Ctrl+N" },
     { kind: "git", label: "Git…", kbd: "Ctrl+G" },
     { kind: "db", label: "数据库", kbd: "Ctrl+Shift+D" },
+    { kind: "usage", label: "Token 用量" },
   ];
 
   function bindEvents() {
@@ -587,6 +606,7 @@ window.WorkspaceTabs = (() => {
       if (kind === "session") return ctx.newSession();
       if (kind === "git") return ctx.openGitTabPicker(); // 选项目后打开/激活该仓库的 Git 标签
       if (kind === "db") return newDbTab(); // 「+」菜单每次都新开一个数据库标签
+      if (kind === "usage") return newUsageTab();
       togglePanel(kind);
     });
     document.addEventListener("click", (e) => {
@@ -608,7 +628,7 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, togglePanel, closeTab, closeSessionTab,
-    isActive, sync, render, markDone, restore, openGitTab, newDbTab,
+    isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab,
   };
 })();
 

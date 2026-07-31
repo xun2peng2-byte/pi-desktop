@@ -33,6 +33,8 @@ const els = {
   thinkingPopover: $("thinking-popover"),
   stats: $("stats"),
   statsPopover: $("stats-popover"),
+  btnUsageDashboard: $("btn-usage-dashboard"),
+  usagePanel: $("usage-panel"),
   btnSound: $("btn-sound"),
   btnExport: $("btn-export"),
   btnTheme: $("btn-theme"),
@@ -1355,6 +1357,12 @@ function handleEvent(raw) {
     else if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "__rpc_exit__") {
       state.runStarts.delete(__sf);
     }
+  }
+
+  // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
+  if (event.type === "__usage_updated__") {
+    if (window.UsagePanel) window.UsagePanel.onUsageUpdated(event);
+    return;
   }
 
   // 后台会话事件：不干扰当前视图；完成时提醒并刷新会话列表
@@ -5190,6 +5198,8 @@ async function openGitTabPicker() {
 window.__gitPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
 // 数据库面板上下文注入（db-panel.js 于本脚本之后加载并自初始化）
 window.__dbPanelCtx = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
+// Token 用量看板上下文注入（usage-panel.js 于本脚本之后加载并自初始化）
+window.__usagePanelCtx = { api, state, els, toast, confirmDialog, showErrorToast };
 // 工作区标签栏上下文注入（tabs.js 于本脚本之后加载并自初始化）
 window.__tabsCtx = { api, state, els, toast, switchToSession, newSession: () => els.btnNewSession.click(), openGitTabPicker, projectName };
 

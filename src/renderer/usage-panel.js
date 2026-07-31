@@ -1,0 +1,385 @@
+// Token 使用看板：请求日志、Provider 统计、模型统计。
+"use strict";
+
+/* global escapeHtml, fmtTokens */
+
+window.UsagePanel = (() => {
+  "use strict";
+
+  let ctx = null;
+  const up = {
+    open: false,
+    tab: "requests",
+    from: "today",
+    customFrom: "",
+    customTo: "",
+    provider: "all",
+    model: "all",
+    data: null,
+    loading: false,
+    timer: null,
+    pollTimer: null,
+    refreshQueued: false,
+  };
+  const panel = () => document.getElementById("usage-panel");
+  const now = () => new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const isoDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const dateStart = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dateEnd = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - 1;
+
+  function range() {
+    const end = now();
+    if (up.from === "custom") {
+      let start = up.customFrom ? new Date(`${up.customFrom}T00:00:00`) : end;
+      let finish = up.customTo ? new Date(`${up.customTo}T23:59:59.999`) : end;
+      if (start > finish) [start, finish] = [finish, start];
+      return { from: dateStart(start), to: dateEnd(finish) };
+    }
+    const days = up.from === "7d" ? 7 : up.from === "30d" ? 30 : 1;
+    const start = new Date(end);
+    start.setDate(start.getDate() - days + 1);
+    return { from: dateStart(start), to: dateEnd(end) };
+  }
+
+  function fmtExactTokens(n) {
+    return Math.round(Number(n) || 0).toLocaleString("en-US");
+  }
+
+  function fmtMoney(n) {
+    return `$${(Number(n) || 0).toFixed(4)}`;
+  }
+
+  function fmtRate(n) {
+    return `${(Number(n) || 0).toFixed(1)}%`;
+  }
+
+  function fmtLatency(n) {
+    const value = Number(n) || 0;
+    if (value < 1000) return `${Math.round(value)}ms`;
+    return `${(value / 1000).toFixed(1)}s`;
+  }
+
+  function fmtDateTime(ms) {
+    if (!ms) return "未知时间";
+    const d = new Date(ms);
+    return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function icon(kind) {
+    const icons = {
+      requests: '<svg viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h11" stroke-linecap="round"/><circle cx="12" cy="8" r="1.5"/></svg>',
+      provider: '<svg viewBox="0 0 16 16"><path d="M2.5 10.5V6M5.25 12.5v-7M8 10V3.5M10.75 12.5V6M13.5 9V4" stroke-linecap="round"/></svg>',
+      model: '<svg viewBox="0 0 16 16"><path d="M2.5 12.5V8.7M6.2 12.5V5.5M9.8 12.5V3.5M13.5 12.5V6.8" stroke-linecap="round"/><path d="M2 13.5h12" stroke-linecap="round"/></svg>',
+      refresh: '<svg viewBox="0 0 16 16"><path d="M13 6a5.2 5.2 0 10.3 4.8" stroke-linecap="round"/><path d="M13 2.8v3.7H9.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      calendar: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="10" rx="1.8"/><path d="M5 2.5v2M11 2.5v2M2.5 6.5h11" stroke-linecap="round"/></svg>',
+    };
+    return icons[kind] || "";
+  }
+
+  function emptyState(text) {
+    return `<div class="usage-empty"><div class="usage-empty-icon">${icon("provider")}</div><div>${escapeHtml(text)}</div></div>`;
+  }
+
+  function metricCard(label, value, hint, tone) {
+    return `<div class="usage-metric-card ${tone || ""}">
+      <div class="usage-metric-label">${escapeHtml(label)}</div>
+      <div class="usage-metric-value">${escapeHtml(value)}</div>
+      <div class="usage-metric-hint">${escapeHtml(hint || "")}</div>
+    </div>`;
+  }
+
+  function totals() {
+    return (up.data && up.data.summary) || {
+      total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
+      requests: 0, cost: 0, cacheRate: 0, successRate: 0, avgLatencyMs: 0,
+    };
+  }
+
+  function renderSummary() {
+    const d = totals();
+    const cacheBase = d.input + d.cacheRead + d.cacheWrite;
+    const cacheReadPct = d.cacheRate || 0;
+    return `<div class="usage-summary">
+      <div class="usage-summary-head">
+        <div>
+          <div class="usage-kicker">Token 使用总览</div>
+          <div class="usage-total">${fmtExactTokens(d.total)} <span>tokens</span></div>
+          <div class="usage-range">${escapeHtml(rangeLabel())}</div>
+        </div>
+        <div class="usage-summary-side">
+          <div><span>请求数</span><strong>${fmtExactTokens(d.requests)}</strong></div>
+          <div><span>总成本</span><strong class="money">${fmtMoney(d.cost)}</strong></div>
+        </div>
+      </div>
+      <div class="usage-metric-grid">
+        ${metricCard("新增输入", fmtExactTokens(d.input), `${fmtRate(cacheBase ? d.input / cacheBase * 100 : 0)} 计费输入`, "input")}
+        ${metricCard("Output", fmtExactTokens(d.output), "生成与推理输出", "output")}
+        ${metricCard("缓存读取", fmtExactTokens(d.cacheRead), `命中率 ${fmtRate(cacheReadPct)}`, "cache")}
+        ${metricCard("缓存写入", fmtExactTokens(d.cacheWrite), "写入缓存 tokens", "write")}
+      </div>
+      <div class="usage-cache-row">
+        <div class="usage-cache-label"><span>缓存命中率</span><strong>${fmtRate(cacheReadPct)}</strong></div>
+        <div class="usage-cache-track"><span style="width:${Math.min(100, Math.max(0, cacheReadPct))}%"></span></div>
+        <div class="usage-cache-foot"><span>${fmtExactTokens(d.cacheRead)} cache read</span><span>${fmtExactTokens(cacheBase)} 输入缓存基数</span></div>
+      </div>
+      <div class="usage-secondary-grid">
+        ${metricCard("成功率", fmtRate(d.successRate), `${fmtExactTokens(d.success)} / ${fmtExactTokens(d.requests)} 成功`, "success")}
+        ${metricCard("平均延迟", fmtLatency(d.avgLatencyMs), "上一条消息到响应（含思考）", "latency")}
+      </div>
+    </div>`;
+  }
+
+  function rangeLabel() {
+    if (up.from === "today") return `今天 · ${isoDate(now())}`;
+    if (up.from === "7d") return "最近 7 天";
+    if (up.from === "30d") return "最近 30 天";
+    return `${up.customFrom || "开始"} 至 ${up.customTo || "今天"}`;
+  }
+
+  function renderFilters() {
+    const d = up.data || {};
+    const providers = (d.filters && d.filters.providers) || [];
+    const models = (d.filters && d.filters.models) || [];
+    const modelOptions = models
+      .filter((m) => up.provider === "all" || m.provider === up.provider)
+      .map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === up.model ? "selected" : ""}>${escapeHtml(m.providerName || m.provider)} / ${escapeHtml(m.model)}</option>`)
+      .join("");
+    return `<div class="usage-filterbar">
+      <div class="usage-filter-group">
+        <label class="usage-filter-label">时间</label>
+        <select data-usage-field="range" aria-label="时间范围">
+          <option value="today" ${up.from === "today" ? "selected" : ""}>今天</option>
+          <option value="7d" ${up.from === "7d" ? "selected" : ""}>最近 7 天</option>
+          <option value="30d" ${up.from === "30d" ? "selected" : ""}>最近 30 天</option>
+          <option value="custom" ${up.from === "custom" ? "selected" : ""}>自定义</option>
+        </select>
+      </div>
+      ${up.from === "custom" ? `<div class="usage-date-fields">
+        <input type="date" data-usage-field="custom-from" value="${escapeHtml(up.customFrom)}" aria-label="开始日期">
+        <span>至</span>
+        <input type="date" data-usage-field="custom-to" value="${escapeHtml(up.customTo)}" aria-label="结束日期">
+      </div>` : ""}
+      <div class="usage-filter-group">
+        <label class="usage-filter-label">Provider</label>
+        <select data-usage-field="provider" aria-label="Provider">
+          <option value="all">全部 Provider</option>
+          ${providers.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === up.provider ? "selected" : ""}>${escapeHtml(p.name || p.id)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="usage-filter-group usage-model-filter">
+        <label class="usage-filter-label">模型</label>
+        <select data-usage-field="model" aria-label="模型">
+          <option value="all">全部模型</option>${modelOptions}
+        </select>
+      </div>
+      <button class="icon-btn usage-refresh" data-usage-action="refresh" title="刷新用量数据">${icon("refresh")}</button>
+    </div>`;
+  }
+
+  function renderTabs() {
+    const tabs = [
+      ["requests", "请求日志", "requests"],
+      ["providers", "Provider 统计", "provider"],
+      ["models", "模型统计", "model"],
+    ];
+    return `<div class="usage-view-tabs">${tabs.map(([id, label, ico]) =>
+      `<button class="usage-view-tab ${up.tab === id ? "active" : ""}" data-usage-tab="${id}">${icon(ico)}<span>${label}</span></button>`).join("")}</div>`;
+  }
+
+  function renderRequests() {
+    const rows = (up.data && up.data.requests) || [];
+    if (!rows.length) return emptyState("当前时间范围暂无请求记录");
+    return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
+      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th>输入</th><th>输出</th><th>缓存</th><th>总成本</th><th>延迟</th><th>状态</th><th>来源</th></tr></thead>
+      <tbody>${rows.map((r) => {
+        const u = r.usage || {};
+        const status = r.success ? "成功" : "失败";
+        return `<tr>
+          <td class="mono">${fmtDateTime(r.timestamp)}</td>
+          <td>${escapeHtml(r.providerName || r.provider)}</td>
+          <td class="mono">${escapeHtml(r.model)}</td>
+          <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
+          <td class="num">${fmtExactTokens(u.output)}</td>
+          <td class="num cache-num">${fmtExactTokens(u.cacheRead)}</td>
+          <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
+          <td class="num">${fmtLatency(r.latencyMs)}</td>
+          <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>
+          <td><span class="usage-source">${escapeHtml(r.sourceLabel || r.sourceType || "请求")}</span></td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div><div class="usage-table-foot">显示 ${rows.length} / ${fmtExactTokens(up.data.totalRequests || rows.length)} 条请求</div>`;
+  }
+
+  function renderProviders() {
+    const rows = (up.data && up.data.providers) || [];
+    if (!rows.length) return emptyState("当前时间范围暂无 Provider 数据");
+    return `<div class="usage-table-wrap"><table class="usage-table">
+      <thead><tr><th>Provider</th><th>请求数</th><th>Tokens</th><th>输入 / 输出</th><th>缓存命中率</th><th>成本</th><th>成功率</th><th>平均延迟</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr>
+        <td class="usage-primary">${escapeHtml(r.providerName || r.provider)}</td>
+        <td class="num">${fmtExactTokens(r.requests)}</td>
+        <td class="num strong-num">${fmtExactTokens(r.total)}</td>
+        <td class="num">${fmtExactTokens(r.input)} / ${fmtExactTokens(r.output)}</td>
+        <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
+        <td class="num money">${fmtMoney(r.cost)}</td>
+        <td class="num">${fmtRate(r.successRate)}</td>
+        <td class="num">${fmtLatency(r.avgLatencyMs)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderModels() {
+    const rows = (up.data && up.data.models) || [];
+    if (!rows.length) return emptyState("当前时间范围暂无模型数据");
+    return `<div class="usage-table-wrap"><table class="usage-table">
+      <thead><tr><th>模型</th><th>Provider</th><th>请求数</th><th>Tokens</th><th>输入</th><th>Output</th><th>缓存命中率</th><th>总成本</th><th>平均成本</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr>
+        <td class="usage-primary mono">${escapeHtml(r.model)}</td>
+        <td>${escapeHtml(r.providerName || r.provider)}</td>
+        <td class="num">${fmtExactTokens(r.requests)}</td>
+        <td class="num strong-num">${fmtExactTokens(r.total)}</td>
+        <td class="num">${fmtExactTokens(r.input)}</td>
+        <td class="num">${fmtExactTokens(r.output)}</td>
+        <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
+        <td class="num money">${fmtMoney(r.cost)}</td>
+        <td class="num money">${fmtMoney(r.requests ? r.cost / r.requests : 0)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function render() {
+    const el = panel();
+    if (!el || !up.open) return;
+    const body = up.loading ? '<div class="usage-loading"><span class="spinner"></span><span>正在读取用量数据…</span></div>' :
+      up.tab === "requests" ? renderRequests() : up.tab === "providers" ? renderProviders() : renderModels();
+    el.innerHTML = `<div class="usage-panel-inner">
+      <div class="usage-panel-head"><div><div class="usage-eyebrow">ANALYTICS</div><h1>Token 使用看板</h1><p>统一查看所有会话的请求、缓存与成本。</p></div><div class="usage-live"><span></span>实时同步</div></div>
+      ${renderFilters()}
+      ${renderSummary()}
+      ${renderTabs()}
+      <div class="usage-content">${body}</div>
+    </div>`;
+  }
+
+  async function refresh() {
+    if (!up.open) return;
+    if (up.loading) {
+      up.refreshQueued = true;
+      return;
+    }
+    up.loading = true;
+    up.refreshQueued = false;
+    render();
+    const current = range();
+    try {
+      const res = await ctx.api.usageQuery({
+        from: current.from,
+        to: current.to,
+        provider: up.provider,
+        model: up.model,
+        limit: up.tab === "requests" ? 300 : 1,
+      });
+      if (res && res.ok) {
+        up.data = res.data;
+        // If a live record introduced a new dimension, preserve current filters;
+        // otherwise selections remain stable while the option list is refreshed.
+        if (up.provider !== "all" && !(res.data.filters.providers || []).some((p) => p.id === up.provider)) up.provider = "all";
+        if (up.model !== "all" && !(res.data.filters.models || []).some((m) => m.id === up.model)) up.model = "all";
+      } else if (ctx && ctx.toast) {
+        ctx.toast((res && res.error) || "读取用量数据失败", "error");
+      }
+    } catch (err) {
+      if (ctx && ctx.toast) ctx.toast(String(err && err.message ? err.message : err), "error");
+    } finally {
+      up.loading = false;
+      if (up.open) render();
+      if (up.open && up.refreshQueued) {
+        up.refreshQueued = false;
+        setTimeout(refresh, 0);
+      }
+    }
+  }
+
+  function scheduleRefresh() {
+    clearTimeout(up.timer);
+    up.timer = setTimeout(refresh, 180);
+  }
+
+  function onClick(e) {
+    const tab = e.target.closest("[data-usage-tab]");
+    if (tab) {
+      up.tab = tab.dataset.usageTab;
+      refresh();
+      return;
+    }
+    const action = e.target.closest("[data-usage-action]");
+    if (action && action.dataset.usageAction === "refresh") refresh();
+  }
+
+  function onChange(e) {
+    const field = e.target.dataset.usageField;
+    if (!field) return;
+    if (field === "range") {
+      up.from = e.target.value;
+      if (up.from === "custom" && !up.customFrom) {
+        up.customFrom = isoDate(now());
+        up.customTo = isoDate(now());
+      }
+    } else if (field === "custom-from") up.customFrom = e.target.value;
+    else if (field === "custom-to") up.customTo = e.target.value;
+    else if (field === "provider") {
+      up.provider = e.target.value;
+      up.model = "all";
+    } else if (field === "model") up.model = e.target.value;
+    scheduleRefresh();
+  }
+
+  function init(context) {
+    ctx = context;
+    const el = panel();
+    if (!el) return;
+    el.addEventListener("click", onClick);
+    el.addEventListener("change", onChange);
+    if (ctx.els.btnUsageDashboard) {
+      ctx.els.btnUsageDashboard.addEventListener("click", () => {
+        if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("usage");
+        else openContext("usage");
+      });
+    }
+  }
+
+  function openContext() {
+    up.open = true;
+    clearTimeout(up.timer);
+    clearInterval(up.pollTimer);
+    panel().classList.remove("hidden");
+    render();
+    refresh();
+    // Other pi processes can write session files without emitting renderer events.
+    up.pollTimer = setInterval(() => {
+      if (up.open) refresh();
+    }, 10000);
+  }
+
+  function closeContext() {
+    up.open = false;
+    up.refreshQueued = false;
+    clearTimeout(up.timer);
+    clearInterval(up.pollTimer);
+    up.pollTimer = null;
+    panel().classList.add("hidden");
+  }
+
+  function onUsageUpdated() {
+    if (up.open) scheduleRefresh();
+  }
+
+  function contextActiveTab() {
+    return null;
+  }
+
+  return { init, openContext, closeContext, onUsageUpdated, contextActiveTab, refresh };
+})();
+
+if (window.__usagePanelCtx) window.UsagePanel.init(window.__usagePanelCtx);

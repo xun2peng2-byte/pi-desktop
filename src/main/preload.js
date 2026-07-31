@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   deleteSessionIfEmpty: (file) => ipcRenderer.invoke("sessions:deleteIfEmpty", file),
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
   poolStatus: () => ipcRenderer.invoke("pool:status"),
+  usageQuery: (filters) => ipcRenderer.invoke("usage:query", filters || {}),
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),

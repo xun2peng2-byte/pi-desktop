@@ -10,6 +10,7 @@ const { resolvePiCli } = require("./pi-path");
 const { PiRpcClient } = require("./rpc-client");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
+const { UsageStore } = require("./usage");
 const extManager = require("./extensions");
 const updater = require("./updater");
 const git = require("./git");
@@ -189,6 +190,14 @@ let channelSeq = 0;
 const MAX_POOL = 5; // 最多保留的后台进程数（含预热进程）
 const MAX_IDLE_CHANNELS = 2; // 活动/运行中频道之外，仅保留最近两个空闲进程
 const historyStore = new SessionHistoryStore();
+const usageStore = new UsageStore({
+  getRoot: () => require("./sessions").getSessionsRoot(),
+  getProviderName: (provider) => {
+    const config = readModelsConfig();
+    const entry = config.providers && config.providers[provider];
+    return (entry && entry.name) || provider;
+  },
+});
 
 function activeChannel() {
   return activeKey ? pool.get(activeKey) : null;
@@ -248,6 +257,16 @@ function scheduleAutoContinue(channel) {
 }
 
 function forwardChannelEvent(channel, msg) {
+  if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
+    usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+    sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+  } else if (msg && msg.type === "compaction_end" && msg.result && msg.result.usage) {
+    usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+    sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+  } else if (msg && msg.type === "session_tree" && msg.summaryEntry && msg.summaryEntry.usage) {
+    usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+    sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+  }
   if (msg && msg.type === "agent_start") {
     channel.streaming = true;
     // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
@@ -778,6 +797,14 @@ async function restartIdleChannels() {
 }
 
 ipcMain.handle("pool:status", () => poolStatus());
+
+ipcMain.handle("usage:query", async (_e, filters) => {
+  try {
+    return { ok: true, data: await usageStore.query(filters || {}) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
 
 // ---------------------------------------------------------------------------
 // 扩展与插件管理（extensions / skills / prompts / themes / packages）
