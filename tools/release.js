@@ -130,6 +130,29 @@ function request(method, urlStr, { headers = {}, body = null, timeout = 30000 } 
   });
 }
 
+async function verifyLatestManifest(cfg, version) {
+  const res = await request("GET", cfg.updateUrl, { timeout: 30000 });
+  if (res.status !== 200) {
+    fail(`上传后清单校验失败（HTTP ${res.status}）：${cfg.updateUrl}`);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(res.text);
+  } catch {
+    fail(`上传后清单不是有效 JSON：${cfg.updateUrl}`);
+  }
+  if (!manifest || manifest.version !== version) {
+    fail(
+      `上传后清单版本不一致：期望 v${version}，实际 v${manifest?.version || "?"}`
+    );
+  }
+  const packageUrl = manifest.url && new URL(manifest.url, cfg.updateUrl);
+  if (!packageUrl || path.basename(packageUrl.pathname) !== `app-${version}.zip`) {
+    fail(`上传后清单未指向 v${version} 增量包`);
+  }
+  log(`已校验 latest.json：v${version} / ${path.basename(packageUrl.pathname)}`);
+}
+
 /** multipart 流式上传（大文件不读入内存），带进度输出 */
 function uploadMultipart(urlStr, { headers = {}, fields, files, timeout = 0 }) {
   return new Promise((resolve, reject) => {
@@ -442,6 +465,10 @@ async function main() {
   }
   if (res.status !== 200 || (json && json.code && json.code !== 200 && json.code !== 0)) {
     fail(`上传失败（HTTP ${res.status}）：${json?.message || res.text.slice(0, 300)}`);
+  }
+
+  if (opt.setLatest) {
+    await verifyLatestManifest(CFG, version);
   }
 
   log(`发布成功：v${version}${opt.setLatest ? "（已设为当前版本，客户端将检查到更新）" : ""}`);

@@ -152,6 +152,31 @@ node tools/pack.js --update --update-url=https://你的服务器/pi-desktop/late
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
 
+## 推送自动发布
+
+OneDev 通过 `.onedev-buildspec.yml` 监听 `main` 分支上的 semver tag（例如 `v1.5.3`）。
+流水线在 Windows 构建机上准备 Electron/pi 运行时，执行单元测试，生成完整绿色包和跨版本增量包，
+然后通过 `X-OPS-TOKEN` 调用 `pi_service` 上传接口并校验 `latest.json`。
+
+在 OneDev 项目变量中配置以下环境变量，`PI_RELEASE_OPS_TOKEN` 必须使用 Secret：
+
+```text
+PI_RELEASE_GATEWAY=http://<gateway>:9000
+PI_RELEASE_OPS_TOKEN=<与 pi_service 的 OPS_UPLOAD_TOKEN 相同>
+PI_UPDATE_URL=http://<gateway>:9000/pi/pi-desktop/update/latest.json
+```
+
+发布前先在 `package.json` 更新版本号，再创建匹配的 tag 并推送：
+
+```powershell
+git tag v1.5.3
+git push origin v1.5.3
+```
+
+流水线默认跳过 Inno Setup（仍上传完整绿色包和增量包）；配置 `PI_RELEASE_WITH_INSTALLER=1` 且在 Windows 构建机安装 Inno Setup 后会一并上传安装程序。
+增量包是当前 `resources/app` 的完整快照，客户端从任意旧版本都可以直接跳到清单中的最新版本。
+服务端在清单写入成功后清理旧版本产物，只保留当前版本文件和 `latest.json`；历史版本记录保留但不再提供已清理文件的下载链接。
+
 ## 冒烟测试
 
 ```bash
