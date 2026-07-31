@@ -223,6 +223,7 @@ window.DbGrid = (() => {
     status.innerHTML = `${tab.pk && tab.pk.length ? "" : '<span class="dbg-nopk" title="无主键：编辑将按整行快照匹配">无声明主键</span>'}<span class="dbg-rows-label">${total} 行</span>`;
     pageInfo.textContent = `${tab.page + 1} / ${pages}`;
     g.el.querySelector('[data-gaction="page-prev"]').disabled = tab.page <= 0;
+    g.el.querySelector('[data-gaction="page-first"]').disabled = tab.page <= 0;
     g.el.querySelector('[data-gaction="page-next"]').disabled = tab.page >= pages - 1;
     g.el.querySelector('[data-gaction="page-last"]').disabled = tab.page >= pages - 1;
   }
@@ -899,6 +900,7 @@ window.DbGrid = (() => {
       case "order-by": showSortPopover(g); break;
       case "tx-toggle": toggleTxMode(g); break;
       case "page-prev": tab.page = Math.max(0, tab.page - 1); load(g); break;
+      case "page-first": tab.page = 0; load(g); break;
       case "page-next": tab.page++; load(g); break;
       case "page-last": tab.page = pageCount(tab) - 1; load(g); break;
       case "page-size": break; // change 事件处理

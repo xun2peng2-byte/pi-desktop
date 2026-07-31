@@ -44,6 +44,7 @@ window.DbViews = (() => {
     warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2L14.5 13.5H1.5L8 2.2z" stroke-linejoin="round"/><path d="M8 6.5v3.2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="0.7" fill="currentColor" stroke="none"/></svg>',
     copy: '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.4a1.6 1.6 0 00-1.6-1.6H4.1a1.6 1.6 0 00-1.6 1.6v8.8a1.6 1.6 0 001.6 1.6h.4"/></svg>',
     null: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M4.2 11.8L11.8 4.2" stroke-linecap="round"/></svg>',
+    first: '<svg viewBox="0 0 16 16"><path d="M11 4.5L7 8l4 3.5M4.5 3.5v9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     last: '<svg viewBox="0 0 16 16"><path d="M5 4.5L9 8l-4 3.5M11.5 3.5v9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
 
@@ -438,6 +439,7 @@ window.DbViews = (() => {
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-prev" title="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <button class="db-icon-btn sm" data-gaction="page-first" title="第一页" aria-label="第一页">${icon("first")}</button>
           <span class="dbg-page-info"></span>
           <button class="db-icon-btn sm" data-gaction="page-next" title="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
           <button class="db-icon-btn sm" data-gaction="page-last" title="最后一页" aria-label="最后一页">${icon("last")}</button>
