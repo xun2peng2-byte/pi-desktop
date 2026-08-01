@@ -78,5 +78,24 @@ window.TabsView = (() => {
       .join("");
   }
 
-  return { icon, esc, tabEl, addMenuHtml, ctxMenuHtml, SVGS };
+  /** 溢出标签菜单。items: [{id, kind, title, tooltip, running, done, pinned}] */
+  function overflowMenuHtml(items) {
+    return items
+      .map(
+        (it) =>
+          `<button class="wtab-overflow-item" data-id="${esc(it.id)}" role="menuitem" title="${esc(it.tooltip || it.title)}">` +
+          icon(it.kind) +
+          `<span class="wtab-overflow-title">${esc(it.title)}</span>` +
+          (it.running
+            ? `<span class="wtab-spin" title="正在运行"></span>`
+            : it.done
+              ? `<span class="wtab-dot" title="已完成，点击查看"></span>`
+              : "") +
+          (it.pinned ? `<span class="wtab-overflow-pin" title="已固定">${SVGS.pin}</span>` : "") +
+          `</button>`
+      )
+      .join("");
+  }
+
+  return { icon, esc, tabEl, addMenuHtml, overflowMenuHtml, ctxMenuHtml, SVGS };
 })();

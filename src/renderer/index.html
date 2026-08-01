@@ -34,6 +34,9 @@
       <span class="titlebar-title">pi desktop</span>
     </div>
     <div class="titlebar-controls">
+      <button id="app-relaunch" class="tb-btn restart" title="一键重启应用" aria-label="一键重启应用">
+        <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10" stroke-linecap="round"/><path d="M13.2 2.6v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <button id="win-min" class="tb-btn" title="最小化">
         <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
       </button>
@@ -93,11 +96,19 @@
       <!-- 工作区标签栏：会话 / Git / 数据库标签页来回切换 -->
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
-        <div class="wtabs-right picker-anchor">
-          <button id="wtab-add" class="icon-btn" title="打开…">
-            <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
-          </button>
-          <div id="wtab-add-pop" class="picker-popover hidden"></div>
+        <div class="wtabs-right">
+          <div class="picker-anchor">
+            <button id="wtab-add" class="icon-btn" title="打开…">
+              <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
+            </button>
+            <div id="wtab-add-pop" class="picker-popover hidden"></div>
+          </div>
+          <div class="picker-anchor wtab-overflow-anchor">
+            <button id="wtab-overflow" class="icon-btn" title="更多标签页" aria-label="更多标签页" aria-haspopup="menu" aria-expanded="false" hidden>
+              <svg viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div id="wtab-overflow-pop" class="picker-popover wtab-overflow-pop" role="menu" hidden></div>
+          </div>
         </div>
       </div>
 

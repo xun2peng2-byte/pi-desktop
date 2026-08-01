@@ -93,7 +93,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitCheckUpdates: () => ipcRenderer.invoke("git:checkUpdates"),
   gitGetStatus: () => ipcRenderer.invoke("git:getStatus"),
   gitUpdate: () => ipcRenderer.invoke("git:update"),
-  gitRelaunch: () => ipcRenderer.invoke("git:relaunch"),
   onGitStatus: (callback) => {
     const listener = (_event, msg) => callback(msg);
     ipcRenderer.on("git:updateStatus", listener);
@@ -108,8 +107,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // shell
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   showItem: (p) => ipcRenderer.invoke("shell:showItem", p),
-  // 聊天文件引用：打开（相对路径按会话目录解析）/ 批量校验存在性
-  openPath: (p, cwd) => ipcRenderer.invoke("files:openPath", { path: p, cwd }),
+  // Chat file references: context helps resolve a displayed basename against an explicit directory in the message.
+  openPath: (p, cwd, context) => ipcRenderer.invoke("files:openPath", { path: p, cwd, context }),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
 
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
@@ -155,6 +154,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   },
 
   // window controls (custom titlebar)
+  relaunch: () => ipcRenderer.invoke("app:relaunch"),
   minimize: () => ipcRenderer.invoke("window:minimize"),
   maximize: () => ipcRenderer.invoke("window:maximize"),
   closeWindow: () => ipcRenderer.invoke("window:close"),

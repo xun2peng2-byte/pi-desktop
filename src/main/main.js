@@ -4,9 +4,9 @@ const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage } = r
 const fs = require("fs");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
-const { fileURLToPath } = require("url");
 
 const { resolvePiCli } = require("./pi-path");
+const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
@@ -965,6 +965,20 @@ app.on("web-contents-destroyed", (_e, contents) => contextCwds.delete(contents.i
 let lastUpdateStatus = { isRepo: false, behind: 0, ahead: 0, commits: [] };
 let updateCheckRunning = false;
 let pendingHttpRestart = false; // http 更新已就绪：退出后由辅助脚本替换文件并重启
+let relaunchScheduled = false;
+
+function scheduleAppRelaunch() {
+  if (relaunchScheduled) return { ok: true, alreadyScheduled: true };
+  relaunchScheduled = true;
+  // 给渲染进程一帧时间显示重启遮罩，同时阻止连点启动多个实例。
+  setTimeout(() => {
+    killAllChannels();
+    // http 更新：辅助脚本在进程退出后替换文件并负责拉起新实例，不能再 relaunch
+    if (!pendingHttpRestart) app.relaunch();
+    app.exit(0);
+  }, 400);
+  return { ok: true, alreadyScheduled: false };
+}
 
 async function checkForUpdatesAndNotify({ manual = false } = {}) {
   if (updateCheckRunning) return lastUpdateStatus;
@@ -998,15 +1012,9 @@ ipcMain.handle("git:update", async () => {
   }
 });
 
-ipcMain.handle("git:relaunch", () => {
-  // 延迟一点让渲染进程先渲染「正在重启」提示
-  setTimeout(() => {
-    killAllChannels();
-    // http 更新：辅助脚本在进程退出后替换文件并负责拉起新实例，不能再 relaunch
-    if (!pendingHttpRestart) app.relaunch();
-    app.exit(0);
-  }, 400);
-});
+ipcMain.handle("app:relaunch", scheduleAppRelaunch);
+// 兼容旧版渲染进程在热更新期间发出的重启请求。
+ipcMain.handle("git:relaunch", scheduleAppRelaunch);
 
 // ---------------------------------------------------------------------------
 // 关于窗口：版本信息 + 主动检查更新（应用 git 更新 / pi 版本更新）
@@ -1185,52 +1193,39 @@ ipcMain.handle("shell:showItem", (_e, p) => {
 // 聊天文件引用（Codex 风格文件 chip）：解析相对会话目录的路径并打开/校验
 // ---------------------------------------------------------------------------
 
-/** 把助手消息里的文件引用解析为绝对路径：支持 file://、绝对路径、相对会话 cwd */
-function resolveChatPath(p, cwd) {
-  if (typeof p !== "string" || !p.trim()) return null;
-  let s = p.trim();
-  if (/^file:\/\//i.test(s)) {
-    try {
-      s = fileURLToPath(s);
-    } catch {
-      return null;
-    }
-  }
-  if (path.isAbsolute(s) || /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\")) return path.normalize(s);
-  if (typeof cwd === "string" && cwd) return path.resolve(cwd, s);
-  return null;
-}
-
+/** Open only a path that resolves to one exact, existing filesystem entry. */
 ipcMain.handle("files:openPath", async (_e, payload) => {
   try {
-    const resolved = resolveChatPath(payload && payload.path, payload && payload.cwd);
-    if (!resolved) return { ok: false, error: "无法解析路径" };
-    if (!fs.existsSync(resolved)) return { ok: false, exists: false, resolved };
-    const err = await shell.openPath(resolved);
-    return err ? { ok: false, error: err, resolved } : { ok: true, resolved };
+    const info = resolveChatFile(
+      payload && payload.path,
+      payload && payload.cwd,
+      payload && payload.context
+    );
+    if (!info.exists) {
+      return {
+        ok: false,
+        exists: false,
+        resolved: info.resolved,
+        ambiguous: !!info.ambiguous,
+      };
+    }
+    const err = await shell.openPath(info.resolved);
+    return err
+      ? { ok: false, error: err, resolved: info.resolved }
+      : { ok: true, resolved: info.resolved, isDir: info.isDir };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 });
 
-/** 批量校验文件引用是否存在（渲染进程据此把 chip 降级为普通 code） */
+/** Resolve each candidate independently so identical names in different messages cannot collide. */
 ipcMain.handle("files:resolvePaths", (_e, payload) => {
   const list = (payload && payload.paths) || [];
   const cwd = payload && payload.cwd;
-  return list.map((p) => {
-    const resolved = resolveChatPath(p, cwd);
-    let exists = false;
-    let isDir = false;
-    if (resolved) {
-      try {
-        const st = fs.statSync(resolved);
-        exists = true;
-        isDir = st.isDirectory();
-      } catch {
-        // 不存在
-      }
-    }
-    return { input: p, resolved, exists, isDir };
+  return list.map((reference) => {
+    const input = typeof reference === "string" ? reference : reference && reference.path;
+    const context = typeof reference === "object" && reference ? reference.context : "";
+    return { input, ...resolveChatFile(input, cwd, context) };
   });
 });
 

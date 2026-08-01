@@ -18,6 +18,8 @@ window.WorkspaceTabs = (() => {
   let renamingId = null; // 正在内联重命名的标签 id（期间暂停 render，避免输入框被重建）
   let menuEl = null; // 右键菜单元素（全局唯一）
   let dragId = null; // 正在拖拽的标签 id
+  let overflowIds = []; // 当前因宽度不足被收进「更多标签页」菜单的标签
+  let tabResizeObserver = null;
 
   const $ = (id) => document.getElementById(id);
   const sessionId = (file) => `session:${file}`;
@@ -261,6 +263,7 @@ window.WorkspaceTabs = (() => {
     if (!box || renamingId) return; // 重命名输入框打开期间不重建标签栏
     box.innerHTML = "";
     for (const t of tabs) box.appendChild(tabElFor(t));
+    layoutOverflow();
   }
 
   function tabElFor(t) {
@@ -310,6 +313,70 @@ window.WorkspaceTabs = (() => {
     }
     if (t.kind === "usage") return "Token 使用看板";
     return t.file;
+  }
+
+  /**
+   * 标签栏空间不足时，从右向左收起普通标签；固定标签和活动标签最后收起。
+   * DOM 仍保留完整标签，已有的排序、重命名和测试选择器不受影响。
+   */
+  function layoutOverflow() {
+    const box = $("wtabs");
+    const btn = $("wtab-overflow");
+    const pop = $("wtab-overflow-pop");
+    if (!box || !btn || !pop || renamingId) return;
+
+    const els = [...box.querySelectorAll(".wtab")];
+    for (const el of els) el.hidden = false;
+    btn.hidden = true;
+    overflowIds = [];
+
+    if (box.scrollWidth <= box.clientWidth + 1) {
+      pop.innerHTML = "";
+      closeOverflowMenu();
+      return;
+    }
+
+    // 箭头出现后可用宽度会再次缩小，基于最终宽度决定收起数量。
+    btn.hidden = false;
+    const ordinary = els.filter((el) => el.dataset.id !== activeId && !byId(el.dataset.id).pinned).reverse();
+    const pinned = els.filter((el) => el.dataset.id !== activeId && byId(el.dataset.id).pinned).reverse();
+    for (const el of [...ordinary, ...pinned]) {
+      if (box.scrollWidth <= box.clientWidth + 1) break;
+      el.hidden = true;
+    }
+
+    overflowIds = els.filter((el) => el.hidden).map((el) => el.dataset.id);
+    if (!overflowIds.length) {
+      btn.hidden = true;
+      closeOverflowMenu();
+      return;
+    }
+
+    const items = overflowIds.map((id) => {
+      const t = byId(id);
+      const running = t.kind === "session" && ctx.state.runningSessions.has(t.file);
+      return {
+        id: t.id,
+        kind: t.kind,
+        title: titleFor(t),
+        tooltip: tooltipFor(t),
+        running,
+        done: !running && t.kind === "session" && doneSet.has(t.file),
+        pinned: !!t.pinned,
+      };
+    });
+    pop.innerHTML = TabsView.overflowMenuHtml(items);
+    btn.title = `${overflowIds.length} 个更多标签页`;
+    btn.setAttribute("aria-label", btn.title);
+  }
+
+  function closeOverflowMenu() {
+    const btn = $("wtab-overflow");
+    const pop = $("wtab-overflow-pop");
+    if (!btn || !pop) return;
+    pop.hidden = true;
+    btn.classList.remove("active");
+    btn.setAttribute("aria-expanded", "false");
   }
 
   // ---------------------------------------------------------------------------
@@ -578,7 +645,9 @@ window.WorkspaceTabs = (() => {
     window.addEventListener("blur", closeTabMenu);
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     document.addEventListener("keydown", onKeydown);
+    bindOverflowMenu();
     bindAddMenu();
+    bindOverflowResize();
   }
 
   /** Ctrl+Tab / Ctrl+Shift+Tab 在标签间循环 */
@@ -596,6 +665,7 @@ window.WorkspaceTabs = (() => {
     pop.innerHTML = TabsView.addMenuHtml(ADD_ITEMS);
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      closeOverflowMenu();
       pop.classList.toggle("hidden");
     });
     pop.addEventListener("click", (e) => {
@@ -612,6 +682,43 @@ window.WorkspaceTabs = (() => {
     document.addEventListener("click", (e) => {
       if (!pop.classList.contains("hidden") && !e.target.closest(".wtabs-right")) pop.classList.add("hidden");
     });
+  }
+
+  function bindOverflowMenu() {
+    const btn = $("wtab-overflow");
+    const pop = $("wtab-overflow-pop");
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const opening = pop.hidden;
+      $("wtab-add-pop").classList.add("hidden");
+      closeOverflowMenu();
+      if (!opening) return;
+      pop.hidden = false;
+      btn.classList.add("active");
+      btn.setAttribute("aria-expanded", "true");
+    });
+    pop.addEventListener("click", (e) => {
+      const item = e.target.closest(".wtab-overflow-item");
+      if (!item) return;
+      closeOverflowMenu();
+      activate(item.dataset.id);
+    });
+    document.addEventListener("click", (e) => {
+      if (!pop.hidden && !e.target.closest(".wtab-overflow-anchor")) closeOverflowMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !pop.hidden) closeOverflowMenu();
+    });
+  }
+
+  function bindOverflowResize() {
+    if (window.ResizeObserver) {
+      tabResizeObserver = new ResizeObserver(layoutOverflow);
+      tabResizeObserver.observe($("tabbar"));
+    } else {
+      window.addEventListener("resize", layoutOverflow);
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutOverflow);
   }
 
   // ---------------------------------------------------------------------------

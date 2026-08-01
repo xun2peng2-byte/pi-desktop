@@ -73,6 +73,8 @@ window.UsagePanel = (() => {
       model: '<svg viewBox="0 0 16 16"><path d="M2.5 12.5V8.7M6.2 12.5V5.5M9.8 12.5V3.5M13.5 12.5V6.8" stroke-linecap="round"/><path d="M2 13.5h12" stroke-linecap="round"/></svg>',
       refresh: '<svg viewBox="0 0 16 16"><path d="M13 6a5.2 5.2 0 10.3 4.8" stroke-linecap="round"/><path d="M13 2.8v3.7H9.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       calendar: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="10" rx="1.8"/><path d="M5 2.5v2M11 2.5v2M2.5 6.5h11" stroke-linecap="round"/></svg>',
+      chevron: '<svg viewBox="0 0 16 16"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>',
+      check: '<svg viewBox="0 0 16 16"><path d="m3.5 8.25 2.8 2.8 6.2-6.2"/></svg>',
     };
     return icons[kind] || "";
   }
@@ -137,41 +139,63 @@ window.UsagePanel = (() => {
     return `${up.customFrom || "开始"} 至 ${up.customTo || "今天"}`;
   }
 
+  function renderDropdown(field, label, value, options) {
+    const selected = options.find((option) => option.value === value) || options[0];
+    const menuId = `usage-select-menu-${field}`;
+    return `<div class="usage-select" data-usage-select-root>
+      <button type="button" class="usage-select-trigger" data-usage-select="${field}" aria-label="${escapeHtml(label)}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${menuId}">
+        <span class="usage-select-value" title="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>
+        <span class="usage-select-caret">${icon("chevron")}</span>
+      </button>
+      <div id="${menuId}" class="usage-select-menu hidden" role="listbox" aria-label="${escapeHtml(label)}">
+        ${options.map((option) => `<button type="button" tabindex="-1" class="usage-select-option ${option.value === selected.value ? "active" : ""}" data-usage-option="${field}" data-usage-value="${escapeHtml(option.value)}" role="option" aria-selected="${option.value === selected.value}">
+          <span title="${escapeHtml(option.label)}">${escapeHtml(option.label)}</span>
+          <span class="usage-select-check">${icon("check")}</span>
+        </button>`).join("")}
+      </div>
+    </div>`;
+  }
+
   function renderFilters() {
     const d = up.data || {};
     const providers = (d.filters && d.filters.providers) || [];
     const models = (d.filters && d.filters.models) || [];
-    const modelOptions = models
-      .filter((m) => up.provider === "all" || m.provider === up.provider)
-      .map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === up.model ? "selected" : ""}>${escapeHtml(m.providerName || m.provider)} / ${escapeHtml(m.model)}</option>`)
-      .join("");
+    const rangeOptions = [
+      { value: "today", label: "今天" },
+      { value: "7d", label: "最近 7 天" },
+      { value: "30d", label: "最近 30 天" },
+      { value: "custom", label: "自定义" },
+    ];
+    const providerOptions = [
+      { value: "all", label: "全部 Provider" },
+      ...providers.map((provider) => ({ value: provider.id, label: provider.name || provider.id })),
+    ];
+    const modelOptions = [
+      { value: "all", label: "全部模型" },
+      ...models
+        .filter((model) => up.provider === "all" || model.provider === up.provider)
+        .map((model) => ({
+          value: model.id,
+          label: `${model.providerName || model.provider} / ${model.model}`,
+        })),
+    ];
     return `<div class="usage-filterbar">
-      <div class="usage-filter-group">
+      <div class="usage-filter-group usage-range-filter">
         <label class="usage-filter-label">时间</label>
-        <select data-usage-field="range" aria-label="时间范围">
-          <option value="today" ${up.from === "today" ? "selected" : ""}>今天</option>
-          <option value="7d" ${up.from === "7d" ? "selected" : ""}>最近 7 天</option>
-          <option value="30d" ${up.from === "30d" ? "selected" : ""}>最近 30 天</option>
-          <option value="custom" ${up.from === "custom" ? "selected" : ""}>自定义</option>
-        </select>
+        ${renderDropdown("range", "时间范围", up.from, rangeOptions)}
       </div>
       ${up.from === "custom" ? `<div class="usage-date-fields">
         <input type="date" data-usage-field="custom-from" value="${escapeHtml(up.customFrom)}" aria-label="开始日期">
         <span>至</span>
         <input type="date" data-usage-field="custom-to" value="${escapeHtml(up.customTo)}" aria-label="结束日期">
       </div>` : ""}
-      <div class="usage-filter-group">
+      <div class="usage-filter-group usage-provider-filter">
         <label class="usage-filter-label">Provider</label>
-        <select data-usage-field="provider" aria-label="Provider">
-          <option value="all">全部 Provider</option>
-          ${providers.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === up.provider ? "selected" : ""}>${escapeHtml(p.name || p.id)}</option>`).join("")}
-        </select>
+        ${renderDropdown("provider", "Provider", up.provider, providerOptions)}
       </div>
       <div class="usage-filter-group usage-model-filter">
         <label class="usage-filter-label">模型</label>
-        <select data-usage-field="model" aria-label="模型">
-          <option value="all">全部模型</option>${modelOptions}
-        </select>
+        ${renderDropdown("model", "模型", up.model, modelOptions)}
       </div>
       <button class="icon-btn usage-refresh" data-usage-action="refresh" title="刷新用量数据">${icon("refresh")}</button>
     </div>`;
@@ -251,6 +275,11 @@ window.UsagePanel = (() => {
   function render() {
     const el = panel();
     if (!el || !up.open) return;
+    const openTrigger = el.querySelector('.usage-select-trigger[aria-expanded="true"]');
+    const openField = openTrigger && openTrigger.dataset.usageSelect;
+    const activeOption = document.activeElement && document.activeElement.closest && document.activeElement.closest("[data-usage-option]");
+    const focusedValue = activeOption && activeOption.dataset.usageValue;
+    const restoreTriggerFocus = document.activeElement === openTrigger;
     const body = up.loading ? '<div class="usage-loading"><span class="spinner"></span><span>正在读取用量数据…</span></div>' :
       up.tab === "requests" ? renderRequests() : up.tab === "providers" ? renderProviders() : renderModels();
     el.innerHTML = `<div class="usage-panel-inner">
@@ -260,6 +289,16 @@ window.UsagePanel = (() => {
       ${renderTabs()}
       <div class="usage-content">${body}</div>
     </div>`;
+    if (openField) {
+      const nextTrigger = el.querySelector(`[data-usage-select="${openField}"]`);
+      if (nextTrigger) {
+        openDropdown(nextTrigger);
+        const nextOption = focusedValue && [...nextTrigger.closest(".usage-select").querySelectorAll("[data-usage-option]")]
+          .find((option) => option.dataset.usageValue === focusedValue);
+        if (nextOption) nextOption.focus();
+        else if (restoreTriggerFocus) nextTrigger.focus();
+      }
+    }
   }
 
   async function refresh() {
@@ -306,7 +345,59 @@ window.UsagePanel = (() => {
     up.timer = setTimeout(refresh, 180);
   }
 
+  function closeDropdown({ restoreFocus = false } = {}) {
+    const el = panel();
+    const trigger = el && el.querySelector('.usage-select-trigger[aria-expanded="true"]');
+    if (!trigger) return;
+    trigger.setAttribute("aria-expanded", "false");
+    const menu = trigger.closest(".usage-select").querySelector(".usage-select-menu");
+    menu.classList.add("hidden");
+    if (restoreFocus) trigger.focus();
+  }
+
+  function openDropdown(trigger, focusTarget) {
+    closeDropdown();
+    const menu = trigger.closest(".usage-select").querySelector(".usage-select-menu");
+    trigger.setAttribute("aria-expanded", "true");
+    menu.classList.remove("hidden");
+    if (focusTarget) {
+      const options = [...menu.querySelectorAll(".usage-select-option")];
+      const target = focusTarget === "last" ? options.at(-1) : menu.querySelector(".usage-select-option.active") || options[0];
+      if (target) target.focus();
+    }
+  }
+
+  function applyFilter(field, value) {
+    if (field === "range") {
+      up.from = value;
+      if (up.from === "custom" && !up.customFrom) {
+        up.customFrom = isoDate(now());
+        up.customTo = isoDate(now());
+      }
+    } else if (field === "provider") {
+      up.provider = value;
+      up.model = "all";
+    } else if (field === "model") {
+      up.model = value;
+    }
+    closeDropdown();
+    render();
+    scheduleRefresh();
+  }
+
   function onClick(e) {
+    const option = e.target.closest("[data-usage-option]");
+    if (option) {
+      applyFilter(option.dataset.usageOption, option.dataset.usageValue);
+      return;
+    }
+    const trigger = e.target.closest("[data-usage-select]");
+    if (trigger) {
+      if (trigger.getAttribute("aria-expanded") === "true") closeDropdown();
+      else openDropdown(trigger);
+      return;
+    }
+    closeDropdown();
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;
@@ -317,21 +408,49 @@ window.UsagePanel = (() => {
     if (action && action.dataset.usageAction === "refresh") refresh();
   }
 
+  function onKeydown(e) {
+    const trigger = e.target.closest("[data-usage-select]");
+    if (trigger) {
+      if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(e.key)) {
+        e.preventDefault();
+        if (trigger.getAttribute("aria-expanded") === "true") closeDropdown();
+        else openDropdown(trigger, e.key === "ArrowUp" ? "last" : "selected");
+      } else if (e.key === "Escape") {
+        closeDropdown({ restoreFocus: true });
+      }
+      return;
+    }
+
+    const option = e.target.closest("[data-usage-option]");
+    if (!option) return;
+    const options = [...option.closest(".usage-select-menu").querySelectorAll(".usage-select-option")];
+    const index = options.indexOf(option);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      options[(index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      options[e.key === "Home" ? 0 : options.length - 1].focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      applyFilter(option.dataset.usageOption, option.dataset.usageValue);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeDropdown({ restoreFocus: true });
+    } else if (e.key === "Tab") {
+      closeDropdown();
+    }
+  }
+
+  function onDocumentClick(e) {
+    if (up.open && !e.target.closest(".usage-select")) closeDropdown();
+  }
+
   function onChange(e) {
     const field = e.target.dataset.usageField;
     if (!field) return;
-    if (field === "range") {
-      up.from = e.target.value;
-      if (up.from === "custom" && !up.customFrom) {
-        up.customFrom = isoDate(now());
-        up.customTo = isoDate(now());
-      }
-    } else if (field === "custom-from") up.customFrom = e.target.value;
+    if (field === "custom-from") up.customFrom = e.target.value;
     else if (field === "custom-to") up.customTo = e.target.value;
-    else if (field === "provider") {
-      up.provider = e.target.value;
-      up.model = "all";
-    } else if (field === "model") up.model = e.target.value;
     scheduleRefresh();
   }
 
@@ -340,7 +459,9 @@ window.UsagePanel = (() => {
     const el = panel();
     if (!el) return;
     el.addEventListener("click", onClick);
+    el.addEventListener("keydown", onKeydown);
     el.addEventListener("change", onChange);
+    document.addEventListener("click", onDocumentClick);
     if (ctx.els.btnUsageDashboard) {
       ctx.els.btnUsageDashboard.addEventListener("click", () => {
         if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("usage");

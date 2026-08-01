@@ -1,0 +1,39 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+function loadMarkdown() {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "markdown.js"), "utf8");
+  const context = { window: {} };
+  vm.runInNewContext(source, context, { filename: "markdown.js" });
+  return context.window.Markdown;
+}
+
+test("file-like inline code starts as inert code pending disk validation", () => {
+  const html = loadMarkdown().render("Open `hospital-quote.docx` and `E:\\\\output\\preview.customext`.");
+
+  assert.match(html, /<code class="file-ref-candidate" data-file-path="hospital-quote\.docx">/);
+  assert.match(html, /data-file-path="E:\\\\output\\preview\.customext"/);
+  assert.doesNotMatch(html, /<a class="file-chip"/);
+});
+
+test("field names and versions remain ordinary non-clickable inline code", () => {
+  const html = loadMarkdown().render("Fields: `customer.status`, `user.permissions`, `release.1.5.2`.");
+
+  assert.match(html, /<code>customer\.status<\/code>/);
+  assert.match(html, /<code>user\.permissions<\/code>/);
+  assert.match(html, /<code>release\.1\.5\.2<\/code>/);
+  assert.doesNotMatch(html, /data-file-path=/);
+  assert.doesNotMatch(html, /file-chip/);
+});
+
+test("explicit local markdown links remain inert until validation", () => {
+  const html = loadMarkdown().render("[Preview](output/preview.pdf)");
+
+  assert.match(html, /<code class="file-ref-candidate" data-file-path="output\/preview\.pdf">/);
+  assert.doesNotMatch(html, /<a class="file-chip"/);
+});

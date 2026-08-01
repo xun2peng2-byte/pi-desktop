@@ -1,0 +1,194 @@
+// Token usage dashboard custom dropdown regression check.
+// Prerequisite: isolated app instance on port 9555, never the user's running instance:
+//   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/usage-select-e2e
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+
+const PORT = process.env.CDP_PORT || 9555;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let ws;
+let messageId = 0;
+let failures = 0;
+const pending = new Map();
+
+function check(name, condition, detail) {
+  if (condition) console.log(`  OK ${name}`);
+  else {
+    failures++;
+    console.log(`  FAIL ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 500)}` : ""}`);
+  }
+}
+
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++messageId;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function evaluate(expression) {
+  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (response.exceptionDetails) {
+    throw new Error(`${JSON.stringify(response.exceptionDetails).slice(0, 500)}\nExpression: ${expression.slice(0, 300)}`);
+  }
+  return response.result ? response.result.value : undefined;
+}
+
+async function waitFor(expression, timeoutMs = 30000) {
+  const started = Date.now();
+  while (!(await evaluate(expression))) {
+    if (Date.now() - started > timeoutMs) throw new Error(`waitFor timed out: ${expression}`);
+    await sleep(200);
+  }
+}
+
+async function screenshot(name, options = {}) {
+  const response = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, ...options });
+  const file = path.join(os.tmpdir(), name);
+  fs.writeFileSync(file, Buffer.from(response.data, "base64"));
+  return file;
+}
+
+async function main() {
+  const targets = await fetch(`http://127.0.0.1:${PORT}/json`).then((response) => response.json());
+  const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
+  if (!target) throw new Error("index.html page not found");
+
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+  ws.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    const request = pending.get(message.id);
+    if (!request) return;
+    pending.delete(message.id);
+    request.resolve(message.result || {});
+  };
+
+  await send("Runtime.enable");
+  await send("Page.enable");
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
+  await evaluate(`WorkspaceTabs.newUsageTab()`);
+  await waitFor(`!document.getElementById("usage-panel").classList.contains("hidden") && document.querySelectorAll(".usage-select-trigger").length === 3`);
+  await sleep(500);
+
+  console.log("Desktop dropdown");
+  check("native selects are removed", await evaluate(`document.querySelectorAll(".usage-filterbar select").length === 0`));
+  check("three themed triggers render", await evaluate(`document.querySelectorAll(".usage-select-trigger").length === 3`));
+  check("trigger dimensions stay stable", await evaluate(`[...document.querySelectorAll(".usage-select-trigger")].every((el) => Math.round(el.getBoundingClientRect().height) === 34)`));
+
+  await evaluate(`document.querySelector('[data-usage-select="range"]').click()`);
+  check("range menu opens with selected state", await evaluate(`(() => {
+    const trigger = document.querySelector('[data-usage-select="range"]');
+    const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+    return trigger.getAttribute("aria-expanded") === "true" && !menu.classList.contains("hidden") && menu.querySelectorAll('[role="option"]').length === 4 && menu.querySelectorAll('[aria-selected="true"]').length === 1;
+  })()`));
+  check("menu stays above dashboard content", await evaluate(`(() => {
+    const menu = document.querySelector('[data-usage-select="range"]').closest(".usage-select").querySelector(".usage-select-menu");
+    const rect = menu.getBoundingClientRect();
+    const topElement = document.elementFromPoint(rect.left + 18, rect.bottom - 14);
+    return !!topElement && topElement.closest(".usage-select-menu") === menu;
+  })()`));
+  const desktopShot = await screenshot("pi-desktop-usage-dropdown-desktop.png");
+  const originalTheme = await evaluate(`getTheme()`);
+  await evaluate(`applyTheme("light")`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
+  await evaluate(`WorkspaceTabs.newUsageTab()`);
+  await waitFor(`document.querySelectorAll(".usage-select-trigger").length === 3`);
+  await evaluate(`document.querySelector('[data-usage-select="range"]').click()`);
+  const lightColors = await evaluate(`(() => ({
+    theme: document.documentElement.dataset.theme,
+    rootBg: getComputedStyle(document.documentElement).getPropertyValue("--bg").trim(),
+    rootText: getComputedStyle(document.documentElement).getPropertyValue("--text").trim(),
+    body: getComputedStyle(document.body).color,
+    heading: getComputedStyle(document.querySelector(".usage-panel-head h1")).color,
+    trigger: getComputedStyle(document.querySelector(".usage-select-trigger")).backgroundColor,
+  }))()`);
+  check("light theme colors render after reload", lightColors.heading === "rgb(29, 29, 31)" && lightColors.trigger === "rgb(255, 255, 255)", lightColors);
+  const lightShot = await screenshot("pi-desktop-usage-dropdown-light.png");
+
+  await evaluate(`applyTheme(${JSON.stringify(originalTheme)})`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
+  await evaluate(`WorkspaceTabs.newUsageTab()`);
+  await waitFor(`document.querySelectorAll(".usage-select-trigger").length === 3`);
+  await evaluate(`document.querySelector('[data-usage-select="range"]').click()`);
+  await evaluate(`document.querySelector(".usage-panel-head h1").click()`);
+  check("outside click closes menu", await evaluate(`document.querySelector('[data-usage-select="range"]').getAttribute("aria-expanded") === "false"`));
+
+  await evaluate(`document.querySelector('[data-usage-select="provider"]').click()`);
+  await evaluate(`UsagePanel.refresh()`);
+  check("live refresh preserves the open menu", await evaluate(`document.querySelector('[data-usage-select="provider"]').getAttribute("aria-expanded") === "true"`));
+  await evaluate(`document.querySelector(".usage-panel-head h1").click()`);
+
+  await evaluate(`(() => {
+    const trigger = document.querySelector('[data-usage-select="range"]');
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  })()`);
+  await waitFor(`document.querySelector('[data-usage-select="range"] .usage-select-value').textContent.trim() === "最近 7 天"`);
+  check("arrow keys and Enter select an option", true);
+
+  await evaluate(`(() => {
+    document.querySelector('[data-usage-select="range"]').click();
+    document.querySelector('[data-usage-option="range"][data-usage-value="custom"]').click();
+  })()`);
+  check("custom range reveals two date fields", await evaluate(`document.querySelectorAll('.usage-date-fields input[type="date"]').length === 2`));
+  await evaluate(`(() => {
+    document.querySelector('[data-usage-select="range"]').click();
+    document.querySelector('[data-usage-option="range"][data-usage-value="today"]').click();
+  })()`);
+
+  console.log("Narrow viewport");
+  await send("Emulation.setDeviceMetricsOverride", { width: 540, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`if (!document.getElementById("sidebar").classList.contains("collapsed")) document.getElementById("btn-sidebar").click()`);
+  await sleep(300);
+  await evaluate(`document.querySelector('[data-usage-select="model"]').click()`);
+  const narrowLayout = await evaluate(`(() => {
+    const panel = document.getElementById("usage-panel");
+    const menu = document.querySelector('[data-usage-select="model"]').closest(".usage-select").querySelector(".usage-select-menu");
+    const rect = menu.getBoundingClientRect();
+    const filterbar = document.querySelector(".usage-filterbar").getBoundingClientRect();
+    const groups = [...document.querySelectorAll(".usage-filter-group")].map((el) => el.getBoundingClientRect());
+    const topElement = document.elementFromPoint(rect.left + 18, Math.min(rect.top + 18, rect.bottom - 2));
+    return {
+      panelFits: panel.scrollWidth <= panel.clientWidth + 1,
+      menuFits: rect.left >= 0 && rect.right <= innerWidth + 1,
+      menuVisible: getComputedStyle(menu).display !== "none" && getComputedStyle(menu).visibility === "visible" && rect.width > 0 && rect.height > 0,
+      menuOnTop: !!topElement && topElement.closest(".usage-select-menu") === menu,
+      fullWidthGroups: groups.every((item) => item.width >= filterbar.width - 34),
+      viewport: innerWidth,
+      panel: [panel.clientWidth, panel.scrollWidth],
+      filterbar: [filterbar.left, filterbar.top, filterbar.right, filterbar.bottom],
+      menu: [rect.left, rect.top, rect.right, rect.bottom],
+      groups: groups.map((item) => item.width),
+    };
+  })()`);
+  check("narrow layout has no horizontal overflow", narrowLayout.panelFits, narrowLayout);
+  check("open menu stays inside viewport", narrowLayout.menuFits, narrowLayout);
+  check("open menu is visible and topmost", narrowLayout.menuVisible && narrowLayout.menuOnTop, narrowLayout);
+  check("filters become full-width rows", narrowLayout.fullWidthGroups, narrowLayout);
+  const narrowShot = await screenshot("pi-desktop-usage-dropdown-narrow.png", { fromSurface: false });
+
+  console.log(`Desktop screenshot: ${desktopShot}`);
+  console.log(`Light screenshot: ${lightShot}`);
+  console.log(`Narrow screenshot: ${narrowShot}`);
+  console.log(failures ? `${failures} check(s) failed` : "All checks passed");
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

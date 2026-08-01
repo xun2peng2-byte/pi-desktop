@@ -15,6 +15,7 @@ const els = {
   bootMessage: $("boot-message"),
   bootCard: document.querySelector(".boot-card"),
   titlebarDrag: $("titlebar-drag"),
+  btnRelaunch: $("app-relaunch"),
   winMin: $("win-min"),
   winMax: $("win-max"),
   winClose: $("win-close"),
@@ -633,6 +634,7 @@ function renderAssistantBody(bodyEl, block) {
   const content = (block.message && block.message.content) || [];
   const visible = content.filter((p) => p.type === "text");
   const visibleTexts = stripThinkParts(visible.map((p) => p.text));
+  const fileContext = visibleTexts.join("\n");
   if (!block.partEls) block.partEls = [];
 
   // meta 元素始终在最后（bodyEl 重建后需重新挂载）
@@ -675,7 +677,11 @@ function renderAssistantBody(bodyEl, block) {
       rec.el.innerHTML = Markdown.render(text);
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
-      processFileChips(rec.el);
+      processFileChips(rec.el, { sourceText: fileContext });
+    } else {
+      rec.el
+        .querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")
+        .forEach((ref) => (ref.__fileContext = fileContext));
     }
   }
 
@@ -4654,8 +4660,7 @@ async function performUpdate() {
   }
   updateDone = res;
   renderUpdateDialog();
-  els.relaunchOverlay.classList.remove("hidden");
-  setTimeout(() => api.gitRelaunch(), 900);
+  requestAppRelaunch(900);
 }
 
 // ---------------------------------------------------------------------------
@@ -4781,10 +4786,7 @@ function renderAboutDialog() {
   if (piUpdateBtn) piUpdateBtn.addEventListener("click", runPiUpdate);
   const relaunchBtn = m.querySelector("#about-relaunch");
   if (relaunchBtn) {
-    relaunchBtn.addEventListener("click", () => {
-      els.relaunchOverlay.classList.remove("hidden");
-      setTimeout(() => api.gitRelaunch(), 600);
-    });
+    relaunchBtn.addEventListener("click", () => requestAppRelaunch(600));
   }
 }
 
@@ -4838,6 +4840,26 @@ async function runPiUpdate() {
 // 窗口控制 & 快捷键
 // ---------------------------------------------------------------------------
 
+let appRelaunchRequested = false;
+
+function requestAppRelaunch(delay = 0) {
+  if (appRelaunchRequested) return;
+  appRelaunchRequested = true;
+  els.btnRelaunch.disabled = true;
+  els.relaunchOverlay.classList.remove("hidden");
+  setTimeout(async () => {
+    try {
+      await api.relaunch();
+    } catch (err) {
+      appRelaunchRequested = false;
+      els.btnRelaunch.disabled = false;
+      els.relaunchOverlay.classList.add("hidden");
+      toast(`重启失败：${err && err.message ? err.message : String(err)}`, "error", 5000);
+    }
+  }, Math.max(0, delay));
+}
+
+els.btnRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
@@ -4945,57 +4967,81 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// 文件 chip（Codex 风格）：消息中引用的文件渲染为可点击 chip，一键打开。
-// Markdown 渲染出 chip 后异步向主进程校验存在性：存在 → 高亮可点，点击打开；
-// 不存在 → 降级为普通 code 样式（误报兜底），点击直接复制原文并提示「复制成功」。
+// Chat file references stay as inert inline code until the main process confirms
+// one exact on-disk target. Missing or ambiguous references never get click behavior.
 // ---------------------------------------------------------------------------
 
-const filePathCache = new Map(); // cwd + "\n" + raw → { t, exists, resolved, isDir }
-const FILE_MISS_TTL = 8000; // 「不存在」结果短期缓存，文件可能随后被生成
+const filePathCache = new Map(); // cwd + raw + message context -> validation result
+const FILE_MISS_TTL = 8000; // Missing results are short-lived because a file may be created later.
 
-function applyChipInfo(chip, info) {
+function fileRefCacheKey(cwd, raw, context) {
+  return cwd + "\n" + raw + "\n" + context;
+}
+
+function replaceFileRefElement(ref, tagName) {
+  if (ref.tagName.toLowerCase() === tagName) return ref;
+  const replacement = document.createElement(tagName);
+  replacement.className = tagName === "a" ? "file-chip" : "file-ref-candidate";
+  replacement.setAttribute("data-file-path", ref.getAttribute("data-file-path") || "");
+  replacement.__fileContext = ref.__fileContext || "";
+  while (ref.firstChild) replacement.appendChild(ref.firstChild);
+  ref.replaceWith(replacement);
+  return replacement;
+}
+
+function applyFileRefInfo(ref, info) {
   if (info.exists) {
-    chip.classList.remove("file-chip--missing");
+    const chip = replaceFileRefElement(ref, "a");
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
     chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
-  } else {
-    chip.classList.add("file-chip--missing");
-    chip.title = chip.getAttribute("data-file-path") + "\n点击复制";
+    return chip;
   }
+  const candidate = replaceFileRefElement(ref, "code");
+  candidate.removeAttribute("title");
+  delete candidate.dataset.resolved;
+  return candidate;
 }
 
-function processFileChips(root, { recheck = false } = {}) {
+function processFileChips(root, { recheck = false, sourceText } = {}) {
   if (!root || !root.querySelectorAll) return;
-  const chips = root.querySelectorAll("a.file-chip[data-file-path]");
-  if (!chips.length) return;
+  const refs = root.querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]");
+  if (!refs.length) return;
   const cwd = state.cwd || "";
   const pending = [];
-  chips.forEach((chip) => {
-    const raw = chip.getAttribute("data-file-path");
-    const key = cwd + "\n" + raw;
+  refs.forEach((ref) => {
+    if (typeof sourceText === "string") ref.__fileContext = sourceText;
+    const raw = ref.getAttribute("data-file-path");
+    const context = ref.__fileContext || "";
+    const key = fileRefCacheKey(cwd, raw, context);
     const hit = filePathCache.get(key);
     if (hit && (hit.exists || (!recheck && Date.now() - hit.t < FILE_MISS_TTL))) {
-      applyChipInfo(chip, hit);
+      applyFileRefInfo(ref, hit);
       return;
     }
-    pending.push({ chip, raw, key });
+    pending.push({ ref, raw, context, key });
   });
   if (!pending.length) return;
-  const raws = [...new Set(pending.map((p) => p.raw))];
   api
-    .resolvePaths(raws, cwd)
+    .resolvePaths(
+      pending.map((item) => ({ path: item.raw, context: item.context })),
+      cwd
+    )
     .then((results) => {
       if (!Array.isArray(results)) return;
-      const byRaw = new Map(results.map((r) => [r.input, r]));
       const now = Date.now();
-      for (const { chip, raw, key } of pending) {
-        const r = byRaw.get(raw);
-        if (!r) continue;
-        const info = { t: now, exists: !!r.exists, resolved: r.resolved, isDir: !!r.isDir };
+      pending.forEach(({ ref, key }, index) => {
+        const result = results[index];
+        if (!result) return;
+        const info = {
+          t: now,
+          exists: !!result.exists,
+          resolved: result.resolved,
+          isDir: !!result.isDir,
+        };
         filePathCache.set(key, info);
-        if (chip.isConnected) applyChipInfo(chip, info);
-      }
+        if (ref.isConnected) applyFileRefInfo(ref, info);
+      });
     })
     .catch(() => {});
 }
@@ -5017,33 +5063,26 @@ els.chat.addEventListener("click", (e) => {
   if (chip) {
     e.preventDefault();
     const raw = chip.getAttribute("data-file-path");
-    const key = (state.cwd || "") + "\n" + raw;
-    const copyRaw = () =>
-      navigator.clipboard.writeText(raw).then(
-        () => toast("复制成功", "success"),
-        () => toast("复制失败", "error")
-      );
-    // 已校验不存在（多半是字段名/代码片段被误判为路径）→ 点击直接复制原文
-    if (chip.classList.contains("file-chip--missing")) {
-      copyRaw();
-      return;
-    }
+    const context = chip.__fileContext || "";
+    const key = fileRefCacheKey(state.cwd || "", raw, context);
     api
-      .openPath(raw, state.cwd)
+      .openPath(raw, state.cwd, context)
       .then((res) => {
         if (res && res.ok) {
-          // 打开成功：即使之前校验为不存在也立即纠正显示
-          const info = { t: Date.now(), exists: true, resolved: res.resolved, isDir: false };
+          const info = {
+            t: Date.now(),
+            exists: true,
+            resolved: res.resolved,
+            isDir: !!res.isDir,
+          };
           filePathCache.set(key, info);
-          applyChipInfo(chip, info);
+          applyFileRefInfo(chip, info);
           return;
         }
         if (res && res.exists === false) {
-          // 确认不是文件：更新缓存并降级，点击语义转为复制
           const info = { t: Date.now(), exists: false, resolved: res.resolved, isDir: false };
           filePathCache.set(key, info);
-          applyChipInfo(chip, info);
-          copyRaw();
+          applyFileRefInfo(chip, info);
           return;
         }
         toast((res && res.error) || "打开文件失败", "error");
