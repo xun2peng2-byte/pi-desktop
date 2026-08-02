@@ -1,6 +1,6 @@
 // 分段执行记录与命令分级折叠端到端验证：
 //   [1] 可见助手说明切分工具批次，连续纯工具消息仍合并
-//   [2] 展开分段记录后，命令与编辑提供第二层折叠且正文按需加载
+//   [2] 展开分段记录后，命令、编辑与写入提供第二层折叠且正文按需加载
 //   [3] 流式工具追加到当前批次，并保留命令层折叠状态
 //   [4] 新的可见说明让后续失败命令进入新的执行记录
 //   [5] toolCall / toolResult 跨历史分页边界时仍合成一个分级执行组
@@ -84,11 +84,13 @@ function writeFixture() {
     { type: "text", text: "先检查渲染层中的工具实现。" },
     { type: "toolCall", id: "bash_ok", name: "bash", arguments: { command: longCommand } },
     { type: "toolCall", id: "edit_ok", name: "edit", arguments: { path: "src/renderer/tool-activity.js", edits: [{ oldText: "const before = true;", newText: "const after = true;" }] } },
+    { type: "toolCall", id: "write_ok", name: "write", arguments: { path: "C:/tmp/generated.js", content: "generated-one\ngenerated-two\n" } },
   ]);
   toolResult("bash_ok", "bash", "src/renderer/app.js:1\nsrc/renderer/app.js:2\nsrc/renderer/app.js:3");
   toolResult("edit_ok", "edit", "Successfully replaced 1 block", false, {
     patch: "--- src/renderer/tool-activity.js\n+++ src/renderer/tool-activity.js\n@@ -1,1 +1,1 @@\n-const before = true;\n+const after = true;",
   });
+  toolResult("write_ok", "write", "Wrote 2 lines to C:/tmp/generated.js");
   assistant([{ type: "toolCall", id: "read_ok", name: "read", arguments: { path: "src/renderer/app.js" } }]);
   toolResult("read_ok", "read", "line one\nline two\nline three\nline four");
   assistant([
@@ -291,17 +293,17 @@ async function main() {
       panelExists: !!document.getElementById("todo-panel"),
     };
   })()`);
-  const privateFragments = ["rg -n tool", "src/renderer/app.js", "missing-script", "printf", "检查聚合", "验证折叠"];
+  const privateFragments = ["rg -n tool", "src/renderer/app.js", "generated-one", "missing-script", "printf", "检查聚合", "验证折叠"];
   check("三段说明后各有一条执行记录", collapsedGroups.groups === 3 && collapsedGroups.tools === 0 && collapsedGroups.sequence.join(",") === "assistant,activity,assistant,activity,assistant,activity,assistant", collapsedGroups);
-  check("连续纯工具消息合并为 3/2/1 三个批次", collapsedGroups.summaries.join("|") === "已执行 3 项操作|已执行 2 项操作 · 1 项失败|已执行 1 项操作" && collapsedGroups.tasks[2] === "任务 0/2", collapsedGroups);
+  check("连续纯工具消息合并为 4/2/1 三个批次", collapsedGroups.summaries.join("|") === "已执行 4 项操作|已执行 2 项操作 · 1 项失败|已执行 1 项操作" && collapsedGroups.tasks[2] === "任务 0/2", collapsedGroups);
   check("三组均使用原生收起按钮", collapsedGroups.headerTags.every((tag) => tag === "BUTTON") && collapsedGroups.arias.every((aria) => aria === "false"), collapsedGroups);
   check("收起 DOM 不含任何工具详情", collapsedGroups.texts.every((text) => privateFragments.every((fragment) => !text.includes(fragment))), collapsedGroups);
   check("独立任务面板已移除", collapsedGroups.panelExists === false, collapsedGroups);
   check("旧 bash 大卡片已消失", await evaluate(`document.querySelectorAll(".bash-card").length === 0`));
 
-  console.log("[2] 展开分段记录后，命令与编辑正文保持第二层收起");
+  console.log("[2] 展开分段记录后，命令、编辑与写入正文保持第二层收起");
   await evaluate(`[...document.querySelectorAll(".activity-header")].forEach((header) => header.click())`);
-  await waitFor(`document.querySelectorAll(".activity-body > .tool-card").length === 6`, 10000, "六项工具详情挂载");
+  await waitFor(`document.querySelectorAll(".activity-body > .tool-card").length === 7`, 10000, "七项工具详情挂载");
   const history = await evaluate(`(() => [...document.querySelectorAll(".activity-body > .tool-card")].map((card) => ({
     id: card.dataset.toolCallId || "",
     isCommand: card.classList.contains("tool-card-command"),
@@ -318,14 +320,17 @@ async function main() {
     commandTitle: card.querySelector(".tool-command-detail code")?.title || "",
     editAria: card.querySelector(".tool-edit-header")?.getAttribute("aria-expanded") || "",
     editButtons: card.querySelectorAll(".tool-edit-header").length,
+    badge: (card.querySelector(".diff-badge") || {}).textContent || "",
     taskRows: card.querySelectorAll(".todo-row").length,
   })))()`);
   const commandHistory = history.filter((item) => item.isCommand);
   const editHistory = history.find((item) => item.id === "edit_ok");
-  check("六项工具分布在三段执行记录中", history.length === 6 && history.every((item) => item.inline), history);
+  const writeHistory = history.find((item) => item.id === "write_ok");
+  check("七项工具分布在三段执行记录中", history.length === 7 && history.every((item) => item.inline), history);
   check("三条命令提供独立的收起按钮", commandHistory.length === 3 && commandHistory.every((item) => item.commandButtons === 1 && item.commandAria === "false"), commandHistory);
   check("长命令收起时仅显示单行开头摘要", commandHistory.some((item) => item.id === "bash_ok" && item.commandClipped && item.commandTitle.includes("very-long-command-segment") && item.command.includes(item.commandTitle)), commandHistory);
-  check("编辑详情默认收起且 diff 不进入 DOM", editHistory && editHistory.editButtons === 1 && editHistory.editAria === "false" && editHistory.header.includes("tool-activity.js") && editHistory.body === "", editHistory);
+  check("编辑详情默认收起且显示增删行数", editHistory && editHistory.editButtons === 1 && editHistory.editAria === "false" && editHistory.header.includes("tool-activity.js") && editHistory.badge.includes("+1") && editHistory.badge.includes("−1") && editHistory.body === "", editHistory);
+  check("写入详情默认收起且显示准确新增行数", writeHistory && writeHistory.editButtons === 1 && writeHistory.editAria === "false" && writeHistory.header.includes("C:/tmp/generated.js") && writeHistory.badge.includes("+2") && !writeHistory.badge.includes("−") && writeHistory.body === "", writeHistory);
   check("收起的命令行可见但输出不进入 DOM", ["rg -n tool", "missing-script", "printf"].every((fragment) => commandHistory.some((item) => item.command.includes(fragment))) && commandHistory.every((item) => item.body === ""), commandHistory);
   check("读取操作直接保留摘要且不倾倒全文", history.some((item) => item.id === "read_ok" && item.header.includes("src/renderer/app.js") && item.body === ""), history);
   check("任务直接显示两行且无二次折叠", history.some((item) => item.id === "todo_batch" && item.taskRows === 2 && item.body.includes("检查聚合") && item.body.includes("验证折叠") && !item.body.includes('"tasks"')), history);
@@ -341,6 +346,18 @@ async function main() {
     };
   })()`);
   check("点击编辑行后才显示 diff", editExpanded.aria === "true" && editExpanded.expanded && editExpanded.body.includes("const before") && editExpanded.body.includes("const after"), editExpanded);
+
+  await evaluate(`document.querySelector('[data-tool-call-id="write_ok"] .tool-edit-header').click()`);
+  await waitFor(`document.querySelector('[data-tool-call-id="write_ok"] .tool-body').textContent.includes("generated-one")`, 10000, "写入内容按需懒加载");
+  const writeExpanded = await evaluate(`(() => {
+    const card = document.querySelector('[data-tool-call-id="write_ok"]');
+    return {
+      aria: card.querySelector(".tool-edit-header").getAttribute("aria-expanded"),
+      body: card.querySelector(".tool-body").textContent,
+      expanded: card.classList.contains("expanded"),
+    };
+  })()`);
+  check("点击写入行后才显示写入内容", writeExpanded.aria === "true" && writeExpanded.expanded && writeExpanded.body.includes("generated-one") && writeExpanded.body.includes("generated-two"), writeExpanded);
 
   await evaluate(`document.querySelector('[data-tool-call-id="bash_ok"] .tool-command-header').click()`);
   await waitFor(`document.querySelector('[data-tool-call-id="bash_ok"] .tool-body').textContent.includes("src/renderer/app.js:3")`, 10000, "单条历史命令输出懒加载");
@@ -359,7 +376,7 @@ async function main() {
   await pressEnter();
   await waitFor(`document.querySelector(".activity-header").getAttribute("aria-expanded") === "false" && document.querySelectorAll(".tool-card").length === 3`, 3000, "Enter 收起第一段");
   await pressEnter();
-  await waitFor(`document.querySelector(".activity-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".activity-body > .tool-card").length === 6`, 3000, "Enter 展开第一段");
+  await waitFor(`document.querySelector(".activity-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".activity-body > .tool-card").length === 7`, 3000, "Enter 展开第一段");
   await evaluate(`document.querySelector('[data-tool-call-id="bash_ok"] .tool-command-header').focus()`);
   await pressEnter();
   check("键盘可独立收起第二层", await evaluate(`document.activeElement.classList.contains("tool-command-header") && document.activeElement.getAttribute("aria-expanded") === "false"`));
@@ -447,6 +464,33 @@ async function main() {
   check("最外层收起时更新不创建子 DOM", stream.whileCollapsed.tools === 0 && !stream.whileCollapsed.header.includes("streaming-command"), stream);
   check("重新展开后恢复最新命令输出", stream.reopened.command.includes("streaming-command") && stream.reopened.body.includes("partial-two"), stream);
   check("完成后仍在总结后的执行组内", stream.groupCount === 4 && stream.operationCount === 1 && stream.finalStatus.includes("st-done") && stream.finalBody.includes("partial-two"), stream);
+
+  const liveWrite = await evaluate(`(() => {
+    const id = "collapse_write_test";
+    handleEvent({ type: "tool_execution_start", toolCallId: id, toolName: "write", args: { path: "C:/tmp/live-write.js", content: "live-one\\nlive-two\\n" } });
+    handleEvent({
+      type: "tool_execution_end",
+      toolCallId: id,
+      toolName: "write",
+      isError: false,
+      result: { content: [{ type: "text", text: "Wrote 2 lines" }] },
+    });
+    const card = state.toolBlocks.get(id).el;
+    const collapsed = {
+      aria: card.querySelector(".tool-edit-header").getAttribute("aria-expanded"),
+      body: card.querySelector(".tool-body").textContent,
+      header: card.querySelector(".tool-edit-header").textContent,
+      title: card.querySelector(".tool-edit-header").title,
+    };
+    card.querySelector(".tool-edit-header").click();
+    return {
+      collapsed,
+      aria: card.querySelector(".tool-edit-header").getAttribute("aria-expanded"),
+      body: card.querySelector(".tool-body").textContent,
+    };
+  })()`);
+  check("实时写入完成后仍保持单行收起", liveWrite.collapsed.aria === "false" && liveWrite.collapsed.body === "" && liveWrite.collapsed.header.includes("C:/tmp/live-write.js") && liveWrite.collapsed.header.includes("+2") && liveWrite.collapsed.title === "展开写入详情", liveWrite);
+  check("实时写入点击后显示内容", liveWrite.aria === "true" && liveWrite.body.includes("live-one") && liveWrite.body.includes("live-two"), liveWrite);
 
   console.log("[4] 新说明让失败命令进入新的执行记录");
   await evaluate(`[...document.querySelectorAll(".activity-header")].at(-1).click()`);

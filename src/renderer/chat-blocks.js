@@ -73,6 +73,13 @@ function diffStats(patch) {
   return { add, del };
 }
 
+// 写入内容以实际文件行数计数，尾随换行不额外产生一行。
+function textLineCount(text) {
+  if (typeof text !== "string" || !text) return 0;
+  const lines = text.split(/\r?\n/).length;
+  return text.endsWith("\n") ? lines - 1 : lines;
+}
+
 function toolKeyArg(args) {
   if (!args || typeof args !== "object") return "";
   const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];

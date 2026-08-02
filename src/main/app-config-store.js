@@ -11,14 +11,17 @@ class AppConfigStore {
   read() {
     try {
       return JSON.parse(fs.readFileSync(this.file, "utf8"));
-    } catch (error) {
-      if (error && error.code === "ENOENT") return {};
-      throw new Error(`无法读取应用配置 ${this.file}: ${error.message}`);
+    } catch {
+      return {};
     }
   }
 
   write(config) {
-    fs.writeFileSync(this.file, JSON.stringify(config, null, 2));
+    try {
+      fs.writeFileSync(this.file, JSON.stringify(config, null, 2));
+    } catch {
+      // Persisted navigation state is best-effort; the app must remain usable.
+    }
   }
 
   update(mutator) {

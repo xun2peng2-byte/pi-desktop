@@ -71,6 +71,9 @@ async function main() {
   await waitFor(`!!document.querySelector("#extensions-modal .em-tabs")`, 20000, "面板加载");
   await waitFor(`!document.querySelector("#extensions-modal .pv-loading")`, 20000, "扫描完成");
 
+  const diagnosis = await evaluate(`api.extDiagnose()`);
+  check("扩展诊断 IPC 成功", diagnosis && diagnosis.ok && Array.isArray(diagnosis.errors), diagnosis);
+
   console.log("[1] 标签页与默认选中");
   const tabs = await evaluate(`[...document.querySelectorAll("#extensions-modal .em-tab")].map(b => ({
     id: b.dataset.tab, active: b.classList.contains("active"),

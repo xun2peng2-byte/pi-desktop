@@ -14,6 +14,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const { shell } = require("electron");
 
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
 // 被注册成 GUI 应用（Dock 多出“exec”图标）；找不到则回退 Electron-as-Node。

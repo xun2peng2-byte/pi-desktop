@@ -1,0 +1,165 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const sourceFile = path.join(__dirname, "..", "src", "renderer", "db-panel-sources.js");
+const sourceCode = fs.readFileSync(sourceFile, "utf8");
+
+function loadDbPanelSources(document) {
+  const sandbox = {
+    document,
+    navigator: { clipboard: { writeText() {} } },
+    DbViews: {
+      contextMenu: () => "<div></div>",
+      sourceDialog: () => "",
+      groupPicker: () => "",
+      driverProgress: () => "",
+      icon: () => "",
+    },
+    DbConsole: { create: () => ({}) },
+    escapeHtml: (value) => String(value),
+    Event: class Event {},
+    setTimeout,
+    clearTimeout,
+    innerWidth: 1200,
+    innerHeight: 800,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(sourceCode, sandbox, { filename: sourceFile });
+  return sandbox.DbPanelSources;
+}
+
+function createEnv(overrides = {}) {
+  const dp = overrides.dp || { dialog: null, drivers: [], nodes: new Map(), tabs: [], tabSeq: 0 };
+  return {
+    dp,
+    panelEl: () => ({ appendChild() {}, getBoundingClientRect: () => ({ width: 800, height: 600 }) }),
+    renderTree() {},
+    refreshSources() {},
+    sourceById: () => null,
+    toggleSourceNode() {},
+    renderSideFoot() {},
+    findNode: () => null,
+    openConsoleTab() {},
+    reloadSource() {},
+    reloadGroup() {},
+    openTableTab() {},
+    renderTabs() {},
+    renderContent() {},
+    ctx: {
+      api: {},
+      toast() {},
+      showErrorToast() {},
+      confirmDialog: async () => true,
+    },
+    api: {},
+    ...overrides,
+  };
+}
+
+test("database source actions use the injected desktop API directly", async () => {
+  assert.doesNotMatch(sourceCode, /env\.ctx\.env\.api|data-env\.ctx|db-env\.ctx/);
+
+  const document = { body: { appendChild() {} }, createElement: () => ({}) };
+  const DbPanelSources = loadDbPanelSources(document);
+  const calls = [];
+  let refreshed = 0;
+  let removed = false;
+  const dp = {
+    dialog: {
+      type: "source",
+      source: { name: "Primary", type: "mysql" },
+      el: {
+        querySelectorAll: () => [],
+        remove: () => { removed = true; },
+      },
+    },
+    drivers: [],
+    nodes: new Map(),
+    tabs: [],
+    tabSeq: 0,
+  };
+  const env = createEnv({
+    dp,
+    refreshSources: () => { refreshed += 1; },
+  });
+  env.ctx.api.dbSaveSource = async (payload, id) => {
+    calls.push({ payload, id });
+    return { ok: true };
+  };
+
+  const sources = DbPanelSources.create(env);
+  await sources.saveSourceFromDialog();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].payload.name, "Primary");
+  assert.equal(calls[0].id, undefined);
+  assert.equal(dp.dialog, null);
+  assert.equal(removed, true);
+  assert.equal(refreshed, 1);
+});
+
+test("database context menu dispatches data-ctx actions", async () => {
+  let clickHandler = null;
+  const menu = {
+    className: "",
+    innerHTML: "",
+    style: {},
+    firstElementChild: { getBoundingClientRect: () => ({ width: 180, height: 120 }) },
+    addEventListener(type, handler) {
+      if (type === "click") clickHandler = handler;
+    },
+    remove() {},
+  };
+  const document = {
+    body: { appendChild() {} },
+    createElement: () => menu,
+  };
+  const DbPanelSources = loadDbPanelSources(document);
+  const source = { id: "source-1", name: "Primary", type: "mysql", runtime: { connected: true } };
+  const treeNode = { dataset: { source: source.id, kind: "source" } };
+  const dp = {
+    dialog: null,
+    drivers: [],
+    nodes: new Map([[source.id, { children: ["table"] }]]),
+    tabs: [],
+    tabSeq: 0,
+    ctxMenu: null,
+  };
+  let disconnected = null;
+  let rendered = 0;
+  const env = createEnv({
+    dp,
+    sourceById: (id) => id === source.id ? source : null,
+    renderTree: () => { rendered += 1; },
+  });
+  env.ctx.api.dbDisconnect = async (id) => { disconnected = id; };
+
+  const sources = DbPanelSources.create(env);
+  sources.onPanelContextMenu({
+    target: { closest: (selector) => selector === ".dbt-node" ? treeNode : null },
+    preventDefault() {},
+    clientX: 20,
+    clientY: 30,
+  });
+
+  assert.equal(menu.className, "db-ctx-wrap");
+  assert.equal(typeof clickHandler, "function");
+  await clickHandler({
+    target: {
+      closest(selector) {
+        assert.equal(selector, "[data-ctx]");
+        return { dataset: { ctx: "connect" } };
+      },
+    },
+  });
+
+  assert.equal(disconnected, source.id);
+  assert.equal(source.runtime.connected, false);
+  assert.equal(dp.nodes.get(source.id).children, null);
+  assert.equal(rendered, 1);
+});

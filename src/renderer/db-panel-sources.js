@@ -109,7 +109,7 @@ window.DbPanelSources = {
   async function applyGroupSelection(src, all, selected) {
     src.activeGroups = selected.size >= all.length ? null : all.filter((n) => selected.has(n));
     renderTree();
-    const res = await env.ctx.env.api.dbSetActiveGroups(src.id, src.activeGroups);
+    const res = await env.ctx.api.dbSetActiveGroups(src.id, src.activeGroups);
     if (!res.ok) {
       env.ctx.showErrorToast(`保存库/schema 选择失败：${res.error}`);
       refreshSources(); // 回滚到持久化状态
@@ -146,7 +146,7 @@ window.DbPanelSources = {
     if (!payload) return;
     if (!payload.name || !payload.name.trim()) return env.ctx.toast("请填写名称", "warning");
     if (payload.type === "sqlite" && !payload.filePath) return env.ctx.toast("请选择 SQLite 文件", "warning");
-    const res = await env.ctx.env.api.dbSaveSource(payload, payload.id);
+    const res = await env.ctx.api.dbSaveSource(payload, payload.id);
     if (!res.ok) return env.ctx.showErrorToast(`保存失败：${res.error}`);
     closeDialog();
     env.ctx.toast("数据源已保存", "info", 1800);
@@ -166,7 +166,7 @@ window.DbPanelSources = {
     const resultEl = dp.dialog.el.querySelector(".db-test-result");
     resultEl.hidden = false;
     resultEl.innerHTML = `<span class="db-mini-spinner"></span><span>连接中…</span>`;
-    const res = await env.ctx.env.api.dbTestConnection(payload);
+    const res = await env.ctx.api.dbTestConnection(payload);
     if (res.ok) {
       resultEl.className = "db-test-result ok";
       resultEl.innerHTML = `${DbViews.icon("check")}<span>连接成功 · ${escapeHtml(res.serverVersion || "")} · ${res.latencyMs} ms</span>`;
@@ -209,7 +209,7 @@ window.DbPanelSources = {
     showDriverProgress(driverId);
     // UI 级兜底超时：主进程异常未回包时也不能让安装状态卡死
     inst.timer = setTimeout(() => finishInstall(driverId, { ok: false, error: "安装超时" }), DRIVER_UI_TIMEOUT_MS);
-    env.ctx.env.api.dbInstallDriver(driverId, opId).then((res) => finishInstall(driverId, res));
+    env.ctx.api.dbInstallDriver(driverId, opId).then((res) => finishInstall(driverId, res));
     return promise;
   }
 
@@ -226,7 +226,7 @@ window.DbPanelSources = {
         const holder = document.getElementById("db-driver-holder");
         if (holder) holder.remove();
       }
-      const lst = await env.ctx.env.api.dbDriverStatus();
+      const lst = await env.ctx.api.dbDriverStatus();
       if (lst.ok) {
         dp.drivers = lst.drivers;
         renderSideFoot();
@@ -304,7 +304,7 @@ window.DbPanelSources = {
   function renderCtxMenu(x, y) {
     closeCtxMenu(true);
     const menu = document.createElement("div");
-    menu.className = "db-env.ctx-wrap";
+    menu.className = "db-ctx-wrap";
     menu.innerHTML = DbViews.contextMenu(dp.ctxMenu.items);
     document.body.appendChild(menu);
     const rect = menu.firstElementChild.getBoundingClientRect();
@@ -320,10 +320,10 @@ window.DbPanelSources = {
   }
 
   async function onCtxMenuClick(e) {
-    const btn = e.target.closest("[data-env.ctx]");
+    const btn = e.target.closest("[data-ctx]");
     if (!btn) return;
     const { node, src } = dp.ctxMenu;
-    const id = btn.dataset.env.ctx;
+    const id = btn.dataset.ctx;
     closeCtxMenu();
     const grpName = node.dataset.grp;
     const tableName = node.dataset.table;
@@ -331,7 +331,7 @@ window.DbPanelSources = {
     switch (id) {
       case "connect":
         if (src.runtime && src.runtime.connected) {
-          await env.ctx.env.api.dbDisconnect(src.id);
+          await env.ctx.api.dbDisconnect(src.id);
           src.runtime = { connected: false };
           const n = dp.nodes.get(src.id);
           if (n) n.children = null;
@@ -364,7 +364,7 @@ window.DbPanelSources = {
       danger: true,
     });
     if (!ok) return;
-    await env.ctx.env.api.dbDeleteSource(src.id);
+    await env.ctx.api.dbDeleteSource(src.id);
     dp.nodes.delete(src.id);
     dp.tabs = dp.tabs.filter((t) => t.sourceId !== src.id);
     if (!dp.tabs.some((t) => t.id === dp.activeTab)) dp.activeTab = dp.tabs.length ? dp.tabs[0].id : null;
@@ -376,7 +376,7 @@ window.DbPanelSources = {
   async function showTableDdl(src, grp, tableName) {
     const db = grp && grp.kind === "db" ? grp.name : null;
     const schema = grp && grp.kind === "schema" ? grp.name : null;
-    const res = await env.ctx.env.api.dbDdl(src.id, { db, schema, table: tableName });
+    const res = await env.ctx.api.dbDdl(src.id, { db, schema, table: tableName });
     if (!res.ok) return env.ctx.showErrorToast(`获取 DDL 失败：${res.error}`);
     const id = `tab-${++dp.tabSeq}`;
     const tab = {

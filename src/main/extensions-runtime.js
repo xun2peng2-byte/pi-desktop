@@ -1,9 +1,9 @@
 "use strict";
 
-const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { resolvePiCli } = require("./pi-path");
+const { getAgentDir } = require("./sessions");
 
 function nodeRuntimeEnv() {
   const env = { ...process.env };
@@ -16,7 +16,6 @@ function nodeRuntimeEnv() {
   env.ELECTRON_RUN_AS_NODE = "1";
   return { runtimeEnv: env, nodeExecutable: () => process.execPath };
 }
-const { shell } = require("electron");
 // ---------------------------------------------------------------------------
 // 包操作：spawn pi CLI（install / remove / update）
 // ---------------------------------------------------------------------------

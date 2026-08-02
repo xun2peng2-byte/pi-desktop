@@ -374,9 +374,9 @@ function renderToolCard(el, block) {
     return;
   }
   const isCommand = block.name === "bash";
-  const isEditDisclosure = block.name === "edit";
-  const hasInlineDisclosure = isCommand || isEditDisclosure;
-  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isEditDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${hasInlineDisclosure && block.expanded ? " expanded" : ""}`;
+  const isChangeDisclosure = block.name === "edit" || block.name === "write";
+  const hasInlineDisclosure = isCommand || isChangeDisclosure;
+  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${hasInlineDisclosure && block.expanded ? " expanded" : ""}`;
   const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args);
 
   const details = block.details || {};
@@ -386,7 +386,7 @@ function renderToolCard(el, block) {
   let stats = null;
   if (patch) stats = diffStats(patch);
   else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
-    stats = { add: block.args.content.split("\n").length, del: 0 };
+    stats = { add: textLineCount(block.args.content), del: 0 };
   }
   const badgeHtml =
     stats && (stats.add || stats.del)
@@ -452,11 +452,12 @@ function renderToolCard(el, block) {
     return;
   }
 
-  if (isEditDisclosure) {
+  if (isChangeDisclosure) {
     el.classList.add("tool-card-inline-edit");
     const expanded = !!block.expanded;
+    const detailLabel = block.name === "write" ? "写入" : "编辑";
     el.innerHTML =
-      `<button type="button" class="tool-edit-header tool-inline-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起编辑详情" : "展开编辑详情"}">` +
+      `<button type="button" class="tool-edit-header tool-inline-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${detailLabel}详情">` +
       statusHtml +
       nameHtml +
       `<span class="tool-keyarg">${escapeHtml(keyArg)}</span>` +
@@ -575,7 +576,7 @@ function renderToolBody(body, block, options = {}) {
 function inlineToolNeedsHydration(block) {
   if (!block || !block.lazyEntryId || block.name === "subagent") return false;
   if (block.name === "bash" && !block.expanded) return false;
-  if (block.name === "edit" && !block.expanded) return false;
+  if ((block.name === "edit" || block.name === "write") && !block.expanded) return false;
   if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) return false;
   if (INLINE_SUMMARY_ONLY_TOOLS.has(block.name) && block.status !== "error") return false;
   return true;

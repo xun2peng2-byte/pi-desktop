@@ -32,6 +32,24 @@ test("AppConfigStore owns recent projects and pinned sessions", (t) => {
   assert.deepEqual(store.setPinned("session.jsonl", false), []);
 });
 
+test("AppConfigStore keeps navigation usable with corrupt or unwritable state", (t) => {
+  const dir = tempDir(t);
+  const corruptFile = path.join(dir, "corrupt.json");
+  fs.writeFileSync(corruptFile, "{not-json");
+  const recovering = new AppConfigStore(corruptFile, "fallback-project");
+
+  assert.deepEqual(recovering.read(), {});
+  assert.deepEqual(recovering.getProjects(), ["fallback-project"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(corruptFile, "utf8")).projects, ["fallback-project"]);
+
+  const unwritableTarget = path.join(dir, "config-as-directory");
+  fs.mkdirSync(unwritableTarget);
+  const bestEffort = new AppConfigStore(unwritableTarget, "fallback-project");
+  assert.deepEqual(bestEffort.read(), {});
+  assert.doesNotThrow(() => bestEffort.rememberCwd("another-project"));
+  assert.deepEqual(bestEffort.getProjects(), ["fallback-project"]);
+});
+
 test("source modules stay below the architecture size limit", () => {
   const sourceRoot = path.join(__dirname, "..", "src");
   const oversized = [];
