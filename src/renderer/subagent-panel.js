@@ -1,0 +1,477 @@
+// 独立子代理工作区：把 subagent 的结构化 details 还原成可切换、实时刷新的执行视图。
+"use strict";
+
+window.SubagentPanel = (() => {
+  const api = window.piDesktop;
+  const contexts = new Map();
+  let activeId = null;
+  let clockTimer = null;
+  let renderQueued = false;
+
+  const root = () => document.getElementById("subagent-panel");
+  const esc = (value) => String(value == null ? "" : value).replace(/[&<>\"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
+  const textOf = (value) => {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    if (!Array.isArray(value.content)) return "";
+    return value.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n");
+  };
+  const short = (value, max = 36) => {
+    const clean = String(value || "").replace(/\s+/g, " ").trim();
+    return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
+  };
+  const tabId = (toolCallId) => `subagent:${toolCallId}`;
+
+  const ICONS = {
+    agent: '<svg viewBox="0 0 16 16"><circle cx="8" cy="4.2" r="2.2"/><path d="M3.7 13c.4-2.7 2-4.1 4.3-4.1s3.9 1.4 4.3 4.1" stroke-linecap="round"/><path d="M2.2 5.8v4.4M13.8 5.8v4.4" stroke-linecap="round"/></svg>',
+    branch: '<svg viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg>',
+    parent: '<svg viewBox="0 0 16 16"><path d="M9.5 3.2L4.7 8l4.8 4.8M5 8h7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    copy: '<svg viewBox="0 0 16 16"><rect x="5.2" y="5.2" width="7.5" height="7.5" rx="1.5"/><path d="M10.8 5.2V4.1a1.5 1.5 0 00-1.5-1.5H4.1a1.5 1.5 0 00-1.5 1.5v5.2a1.5 1.5 0 001.5 1.5h1.1"/></svg>',
+    tool: '<svg viewBox="0 0 16 16"><path d="M9.7 2.5a3.2 3.2 0 00-3.8 4.1l-3.3 3.3a1.6 1.6 0 002.3 2.3l3.3-3.3a3.2 3.2 0 004.1-3.8l-2 2-1.8-.4-.4-1.8 2-2z" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    retry: '<svg viewBox="0 0 16 16"><path d="M13 6a5.3 5.3 0 10.2 3.4" stroke-linecap="round"/><path d="M13 3v3h-3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+
+  function modeOf(args) {
+    if (Array.isArray(args && args.tasks) && args.tasks.length) return "parallel";
+    if (Array.isArray(args && args.chain) && args.chain.length) return "chain";
+    return "single";
+  }
+
+  function modeLabel(mode) {
+    return mode === "parallel" ? "并行任务" : mode === "chain" ? "链式任务" : "独立任务";
+  }
+
+  function titleFromArgs(args) {
+    const mode = modeOf(args);
+    if (mode === "single") {
+      const agent = short(args && args.agent, 18) || "子代理";
+      const task = short(args && args.task, 18);
+      return task ? `${agent} · ${task}` : agent;
+    }
+    const source = mode === "parallel" ? args.tasks : args.chain;
+    const agents = [...new Set(source.map((item) => item && item.agent).filter(Boolean))];
+    const names = short(agents.join(" + "), 24);
+    return `${mode === "parallel" ? "并行" : "代理链"} · ${names || source.length + " 个代理"}`;
+  }
+
+  function copyBlock(parentFile, block) {
+    const id = tabId(block.toolCallId);
+    const previous = contexts.get(id) || { id, toolCallId: block.toolCallId, parentFile, selectedKey: null };
+    previous.parentFile = parentFile || previous.parentFile;
+    previous.args = block.args && Object.keys(block.args).length ? block.args : previous.args || {};
+    previous.status = block.status || previous.status || "waiting";
+    previous.output = typeof block.output === "string" ? block.output : previous.output || "";
+    if (block.details) previous.details = block.details;
+    previous.startedAt = block.startedAt || previous.startedAt || null;
+    previous.duration = block.duration != null ? block.duration : previous.duration;
+    previous.error = null;
+    previous.loading = false;
+    contexts.set(id, previous);
+    scheduleRender();
+    syncClock();
+    return previous;
+  }
+
+  function registerBlock(parentFile, block) {
+    return copyBlock(parentFile, block);
+  }
+
+  function resultFailed(result) {
+    return !!result && (
+      (typeof result.exitCode === "number" && result.exitCode !== 0 && result.exitCode !== -1) ||
+      result.timedOut === true || ["error", "aborted", "timeout"].includes(result.stopReason)
+    );
+  }
+
+  function placeholderResults(args) {
+    const mode = modeOf(args);
+    if (mode === "parallel") return args.tasks.map((item) => ({ ...item, exitCode: -1, messages: [], usage: {} }));
+    if (mode === "chain") return args.chain.map((item, index) => ({ ...item, step: index + 1, exitCode: -1, messages: [], usage: {} }));
+    return [{ agent: args.agent || "子代理", task: args.task || "", exitCode: -1, messages: [], usage: {} }];
+  }
+
+  function resultItems(context) {
+    const args = context.args || {};
+    const details = context.details && typeof context.details === "object" ? context.details : null;
+    const base = placeholderResults(args);
+    const actual = details && Array.isArray(details.results) ? details.results : [];
+    const count = Math.max(base.length, actual.length);
+    const items = [];
+    for (let index = 0; index < count; index++) {
+      items.push({ key: `result:${index}`, role: modeOf(args) === "chain" ? `步骤 ${index + 1}` : "子代理", result: { ...(base[index] || {}), ...(actual[index] || {}) }, index });
+    }
+    const aggArgs = args.aggregator;
+    const agg = details && details.aggregator;
+    if ((aggArgs && aggArgs.agent && aggArgs.task) || agg) {
+      items.push({ key: "aggregator", role: "汇总代理", result: { ...(aggArgs || {}), exitCode: -1, messages: [], usage: {}, ...(agg || {}) }, index: count });
+    }
+    return items;
+  }
+
+  function itemStatus(context, item, items) {
+    const result = item.result;
+    if (resultFailed(result)) return "error";
+    if (context.status !== "running" && context.status !== "waiting") return "done";
+    const mode = modeOf(context.args || {});
+    if (item.key === "aggregator") {
+      const actualAggregator = context.details && context.details.aggregator;
+      return actualAggregator ? (actualAggregator.exitCode === -1 ? "running" : "done") : items.slice(0, -1).every((entry) => entry.result.exitCode !== -1) ? "running" : "waiting";
+    }
+    if (mode === "parallel") return result.exitCode === -1 ? "running" : "done";
+    if (mode === "chain") {
+      const actualCount = context.details && Array.isArray(context.details.results) ? context.details.results.length : 0;
+      if (item.index < Math.max(0, actualCount - 1)) return "done";
+      if (item.index === Math.max(0, actualCount - 1)) return "running";
+      return "waiting";
+    }
+    return "running";
+  }
+
+  function statusLabel(status) {
+    return status === "running" ? "运行中" : status === "done" ? "已完成" : status === "error" ? "失败" : "等待中";
+  }
+
+  function statusGlyph(status) {
+    if (status === "done") return "✓";
+    if (status === "error") return "×";
+    if (status === "waiting") return "·";
+    return "";
+  }
+
+  function finalOutput(result) {
+    if (typeof result.finalOutput === "string" && result.finalOutput) return result.finalOutput;
+    const messages = Array.isArray(result.messages) ? result.messages : [];
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (!message || message.role !== "assistant") continue;
+      const text = textOf(message);
+      if (text) return text;
+    }
+    return "";
+  }
+
+  function formatTokens(value) {
+    const count = Number(value) || 0;
+    if (count < 1000) return String(count);
+    if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
+    if (count < 1000000) return `${Math.round(count / 1000)}k`;
+    return `${(count / 1000000).toFixed(1)}M`;
+  }
+
+  function formatDuration(seconds) {
+    const value = Math.max(0, Number(seconds) || 0);
+    if (value < 60) return `${value.toFixed(value < 10 ? 1 : 0)}s`;
+    const minutes = Math.floor(value / 60);
+    const rest = Math.floor(value % 60);
+    return `${minutes}m ${rest}s`;
+  }
+
+  function elapsed(context) {
+    if (context.duration != null) return context.duration;
+    return context.startedAt ? (Date.now() - context.startedAt) / 1000 : 0;
+  }
+
+  function toolSummary(name, args) {
+    args = args && typeof args === "object" ? args : {};
+    if (name === "bash") return { label: "$", value: args.command || "" };
+    const labels = { read: "读取", edit: "编辑", write: "写入", grep: "搜索", find: "查找", ls: "列表", todo: "任务" };
+    const keys = ["path", "file_path", "filePath", "command", "pattern", "query", "url"];
+    let value = "";
+    for (const key of keys) {
+      if (typeof args[key] === "string") { value = args[key]; break; }
+    }
+    return { label: labels[name] || name || "工具", value };
+  }
+
+  function renderActivity(result) {
+    const messages = Array.isArray(result.messages) ? result.messages : [];
+    const final = finalOutput(result).trim();
+    const chunks = [];
+    for (const message of messages) {
+      if (!message) continue;
+      if (message.role === "assistant") {
+        for (const part of message.content || []) {
+          if (part.type === "toolCall") {
+            const summary = toolSummary(part.name, part.arguments);
+            chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${esc(summary.label)}</span><span class="sa-tool-value">${esc(short(summary.value, 160))}</span></div>`);
+          } else if (part.type === "text" && part.text && part.text.trim() !== final) {
+            chunks.push(`<div class="sa-activity sa-agent-message md">${window.Markdown.render(part.text)}</div>`);
+          }
+        }
+      } else if (message.role === "toolResult") {
+        const output = textOf(message).trim();
+        if (output) {
+          const summary = toolSummary(message.toolName, {});
+          chunks.push(`<details class="sa-tool-result"><summary>${esc(summary.label)} 输出</summary><pre>${esc(output)}</pre></details>`);
+        }
+      }
+    }
+    if (!chunks.length && Array.isArray(result.recentActivity)) {
+      for (const activity of result.recentActivity) {
+        if (!activity) continue;
+        if (activity.type === "toolCall") {
+          const summary = toolSummary(activity.name, activity.args);
+          chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${esc(summary.label)}</span><span class="sa-tool-value">${esc(short(summary.value, 160))}</span></div>`);
+        } else if (activity.type === "text" && activity.text && activity.text.trim() !== final) {
+          chunks.push(`<div class="sa-activity sa-agent-message md">${window.Markdown.render(activity.text)}</div>`);
+        }
+      }
+    }
+    return chunks.join("") || '<div class="sa-quiet">尚未产生执行记录</div>';
+  }
+
+  function renderUsage(result) {
+    const usage = result.usage || {};
+    const model = result.actualProvider && result.actualModel
+      ? `${result.actualProvider}/${result.actualModel}`
+      : result.actualModel || result.model || "";
+    const metrics = [
+      ["轮次", usage.turns || 0],
+      ["输入", formatTokens(usage.input)],
+      ["输出", formatTokens(usage.output)],
+      ["缓存", formatTokens(usage.cacheRead)],
+      ["成本", usage.cost ? `$${Number(usage.cost).toFixed(4)}` : "$0"],
+    ];
+    return `<div class="sa-usage">${metrics.map(([label, value]) => `<div class="sa-metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>` +
+      (model || result.thinkingLevel ? `<div class="sa-runtime-meta">${model ? `<span>${esc(model)}</span>` : ""}${result.thinkingLevel ? `<span>思考强度 ${esc(result.thinkingLevel)}</span>` : ""}</div>` : "");
+  }
+
+  function selectedItem(context, items) {
+    let selected = items.find((item) => item.key === context.selectedKey);
+    if (!selected) selected = items.find((item) => itemStatus(context, item, items) === "running") || items[0];
+    if (selected) context.selectedKey = selected.key;
+    return selected;
+  }
+
+  function renderContext(context) {
+    const items = resultItems(context);
+    const selected = selectedItem(context, items);
+    const statuses = items.map((item) => itemStatus(context, item, items));
+    const running = statuses.filter((status) => status === "running").length;
+    const failed = statuses.filter((status) => status === "error").length;
+    const done = statuses.filter((status) => status === "done").length;
+    const overall = running ? "running" : failed ? "error" : context.status === "waiting" ? "waiting" : "done";
+    const mode = (context.details && context.details.mode) || modeOf(context.args || {});
+    const scope = (context.details && context.details.agentScope) || (context.args && context.args.agentScope) || "user";
+    const result = selected ? selected.result : { agent: "子代理", task: "", usage: {}, messages: [] };
+    const currentStatus = selected ? itemStatus(context, selected, items) : overall;
+    const output = finalOutput(result) || (items.length === 1 ? context.output : "");
+    const error = result.errorMessage || (resultFailed(result) && result.stderr) || "";
+
+    return `<div class="sa-shell">
+      <header class="sa-header">
+        <div class="sa-header-mark">${ICONS.branch}</div>
+        <div class="sa-header-copy">
+          <div class="sa-eyebrow">子代理工作区</div>
+          <div class="sa-heading-row"><h1>${esc(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
+          <div class="sa-summary"><span>${esc(modeLabel(mode))}</span><span>${esc(scope)} 范围</span><span>${done}/${items.length} 完成</span>${elapsed(context) ? `<span>${formatDuration(elapsed(context))}</span>` : ""}</div>
+        </div>
+        <button class="sa-icon-button sa-parent-link" title="打开所属会话" aria-label="打开所属会话">${ICONS.parent}</button>
+      </header>
+      <div class="sa-body">
+        <aside class="sa-agent-list">
+          <div class="sa-list-title">代理</div>
+          ${items.map((item) => {
+            const status = itemStatus(context, item, items);
+            return `<button class="sa-agent-item${item.key === (selected && selected.key) ? " active" : ""}" data-key="${esc(item.key)}">
+              <span class="sa-agent-state ${status}">${status === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(status)}</span>
+              <span class="sa-agent-copy"><strong>${esc(item.result.agent || "子代理")}</strong><span>${esc(item.role)} · ${esc(short(item.result.task, 36) || statusLabel(status))}</span></span>
+            </button>`;
+          }).join("")}
+        </aside>
+        <main class="sa-detail">
+          <section class="sa-agent-head">
+            <div class="sa-agent-avatar">${ICONS.agent}</div>
+            <div><div class="sa-role">${esc(selected ? selected.role : "子代理")}</div><h2>${esc(result.agent || "子代理")}</h2></div>
+            <span class="sa-status ${currentStatus}">${currentStatus === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(currentStatus)} ${statusLabel(currentStatus)}</span>
+          </section>
+          <section class="sa-section sa-task-section">
+            <div class="sa-section-title"><span>任务</span><button class="sa-inline-icon sa-copy-task" title="复制任务" aria-label="复制任务">${ICONS.copy}</button></div>
+            <div class="sa-task">${esc(result.task || "未记录任务内容")}</div>
+          </section>
+          ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${esc(error)}</span></div>` : ""}
+          <section class="sa-section">
+            <div class="sa-section-title"><span>执行过程</span><span class="sa-count">${result.recentActivityTotal || (result.messages || []).length || 0}</span></div>
+            <div class="sa-timeline">${renderActivity(result)}</div>
+          </section>
+          <section class="sa-section sa-result-section">
+            <div class="sa-section-title"><span>交付结果</span></div>
+            ${output ? `<div class="sa-final md">${window.Markdown.render(output)}</div>` : `<div class="sa-running-empty">${currentStatus === "running" ? '<span class="sa-mini-spin"></span> 子代理正在处理…' : "未产生文本结果"}</div>`}
+          </section>
+          ${renderUsage(result)}
+        </main>
+      </div>
+    </div>`;
+  }
+
+  function render() {
+    renderQueued = false;
+    const element = root();
+    if (!element || !activeId) return;
+    const context = contexts.get(activeId);
+    if (!context) {
+      element.innerHTML = '<div class="sa-center"><span class="sa-mini-spin"></span><span>正在读取子代理记录…</span></div>';
+      return;
+    }
+    if (context.loading) {
+      element.innerHTML = '<div class="sa-center"><span class="sa-mini-spin"></span><span>正在读取子代理记录…</span></div>';
+      return;
+    }
+    if (context.error) {
+      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${esc(context.error)}</span><button class="sa-retry" title="重试" aria-label="重试">${ICONS.retry}</button></div>`;
+      return;
+    }
+    try {
+      element.innerHTML = renderContext(context);
+    } catch (error) {
+      context.error = String(error && error.message ? error.message : error);
+      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>子代理记录渲染失败</strong><span>${esc(context.error)}</span></div>`;
+    }
+  }
+
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      if (renderQueued) render();
+    });
+    // Electron 后台节流时 rAF 可能暂停；短定时器保证子代理状态仍会落到 UI。
+    setTimeout(() => {
+      if (renderQueued) render();
+    }, 80);
+  }
+
+  function syncClock() {
+    const context = activeId && contexts.get(activeId);
+    const running = context && (context.status === "running" || context.status === "waiting");
+    if (running && !clockTimer) clockTimer = setInterval(scheduleRender, 1000);
+    else if (!running && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  }
+
+  function updateFromEvent(parentFile, event) {
+    if (!event || !event.toolCallId) return false;
+    const id = tabId(event.toolCallId);
+    const context = contexts.get(id);
+    if (!context) return false;
+    const previousStatus = context.status;
+    context.parentFile = parentFile || context.parentFile;
+    if (event.type === "tool_execution_start") {
+      if (event.toolName !== "subagent") return false;
+      context.args = event.args || context.args || {};
+      context.status = "running";
+      context.startedAt = context.startedAt || Date.now();
+      context.duration = null;
+      context.error = null;
+    } else if (event.type === "tool_execution_update") {
+      const partial = event.partialResult || {};
+      context.status = "running";
+      context.output = textOf(partial);
+      if (partial.details) context.details = partial.details;
+    } else if (event.type === "tool_execution_end") {
+      const result = event.result || {};
+      context.status = event.isError ? "error" : "done";
+      context.output = textOf(result);
+      if (result.details) context.details = result.details;
+      if (context.startedAt) context.duration = (Date.now() - context.startedAt) / 1000;
+    } else {
+      return false;
+    }
+    if (activeId === id) render();
+    else scheduleRender();
+    syncClock();
+    if (previousStatus !== context.status && window.WorkspaceTabs) window.WorkspaceTabs.render();
+    return true;
+  }
+
+  async function loadContext(tab) {
+    const context = contexts.get(tab.id) || { id: tab.id, toolCallId: tab.toolCallId, parentFile: tab.file, args: {}, status: "waiting" };
+    context.loading = true;
+    context.error = null;
+    contexts.set(tab.id, context);
+    render();
+    let response;
+    try {
+      response = await api.loadSubagent(tab.file, tab.toolCallId);
+    } catch (error) {
+      context.loading = false;
+      context.error = String(error && error.message ? error.message : error);
+      render();
+      return;
+    }
+    if (!response || !response.ok) {
+      context.loading = false;
+      context.error = (response && response.error) || "读取失败";
+      render();
+      return;
+    }
+    const exchange = response.exchange || {};
+    const call = exchange.call || {};
+    const result = exchange.result || null;
+    copyBlock(tab.file, {
+      toolCallId: tab.toolCallId,
+      args: call.arguments || {},
+      status: result ? (result.isError ? "error" : "done") : "waiting",
+      output: textOf(result),
+      details: result && result.details,
+    });
+    render();
+  }
+
+  function openContext(tab) {
+    activeId = tab && tab.id;
+    if (!activeId) return;
+    if (contexts.has(activeId)) {
+      render();
+      syncClock();
+    } else {
+      loadContext(tab);
+    }
+  }
+
+  function closeContext(id) {
+    contexts.delete(id);
+    if (activeId === id) {
+      activeId = null;
+      if (root()) root().replaceChildren();
+    }
+    syncClock();
+  }
+
+  function isRunning(id) {
+    const context = contexts.get(id);
+    return !!context && (context.status === "running" || context.status === "waiting");
+  }
+
+  function bindEvents() {
+    const element = root();
+    if (!element) return;
+    element.addEventListener("click", (event) => {
+      const item = event.target.closest(".sa-agent-item");
+      const context = activeId && contexts.get(activeId);
+      if (item && context) {
+        context.selectedKey = item.dataset.key;
+        render();
+        return;
+      }
+      if (event.target.closest(".sa-parent-link") && context && context.parentFile && window.WorkspaceTabs) {
+        window.WorkspaceTabs.openSession(context.parentFile);
+        return;
+      }
+      if (event.target.closest(".sa-copy-task") && context) {
+        const selected = selectedItem(context, resultItems(context));
+        if (selected) navigator.clipboard.writeText(selected.result.task || "");
+        return;
+      }
+      if (event.target.closest(".sa-retry") && context) {
+        loadContext({ id: context.id, file: context.parentFile, toolCallId: context.toolCallId });
+      }
+    });
+  }
+
+  bindEvents();
+
+  return { registerBlock, updateFromEvent, openContext, closeContext, isRunning, titleFromArgs, tabId };
+})();

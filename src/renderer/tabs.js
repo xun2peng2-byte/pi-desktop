@@ -10,7 +10,7 @@ window.WorkspaceTabs = (() => {
   const STORAGE_KEY = "piDesktop.workspaceTabs";
 
   let ctx = null; // { api, state, els, toast, switchToSession, newSession, openGitTabPicker, projectName }
-  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage', file?, cwd?, proj?}]
+  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage'|'subagent', file?, cwd?, toolCallId?}]
   let activeId = null;
   let dbTabSeq = 0; // 数据库标签序号（多开，各自独立视图状态）
   let restored = false; // restore() 完成前禁止 persist：启动时 sync 先于 restore 运行，提前持久化会冲掉保存的布局
@@ -35,7 +35,11 @@ window.WorkspaceTabs = (() => {
     try {
       // id 一并保存：数据库标签恢复时会重新编号，active 需按旧 id → 新 id 映射找回
       const data = {
-        tabs: tabs.map((t) => ({ id: t.id, kind: t.kind, file: t.file, cwd: t.cwd, title: t.customTitle || undefined, pinned: t.pinned || undefined })),
+        tabs: tabs.map((t) => ({
+          id: t.id, kind: t.kind, file: t.file, cwd: t.cwd,
+          toolCallId: t.toolCallId, label: t.label,
+          title: t.customTitle || undefined, pinned: t.pinned || undefined,
+        })),
         active: activeId,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -62,12 +66,14 @@ window.WorkspaceTabs = (() => {
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
+    $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
     if (kind === "git") openGitPanel(tab);
     else {
       if (window.GitPanel) window.GitPanel.clearContext(); // 离开 Git 视图（含数据库）：路由回当前项目
       if (kind === "db") openDbPanel(tab);
       else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
+      else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
       else if (kind === "session") ctx.els.input.focus();
     }
   }
@@ -147,6 +153,7 @@ window.WorkspaceTabs = (() => {
     if (tab.kind === "git" && window.GitPanel) window.GitPanel.closeContext(tab.cwd || null);
     if (tab.kind === "db" && window.DbPanel) window.DbPanel.closeContext(tab.id);
     if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
+    if (tab.kind === "subagent" && window.SubagentPanel) window.SubagentPanel.closeContext(tab.id);
   }
 
   /** 顶栏按钮 / 快捷键：Git = 当前项目标签开关；数据库 = 关当前/回最近/新建 */
@@ -195,6 +202,32 @@ window.WorkspaceTabs = (() => {
     activate(id);
   }
 
+  function uniqueSubagentLabel(base, id) {
+    const used = new Set(tabs.filter((tab) => tab.kind === "subagent" && tab.id !== id).map((tab) => titleFor(tab)));
+    if (!used.has(base)) return base;
+    let index = 2;
+    while (used.has(`${base} (${index})`)) index++;
+    return `${base} (${index})`;
+  }
+
+  /** 聊天中的 subagent 调用：注册实时快照并在工作区打开独立标签。 */
+  function openSubagentTab(file, block) {
+    if (!block || !block.toolCallId || !window.SubagentPanel) return;
+    const id = window.SubagentPanel.tabId(block.toolCallId);
+    window.SubagentPanel.registerBlock(file, block);
+    let tab = byId(id);
+    if (!tab) {
+      const base = window.SubagentPanel.titleFromArgs(block.args || {});
+      tab = { id, kind: "subagent", file, toolCallId: block.toolCallId, label: uniqueSubagentLabel(base, id) };
+      tabs.push(tab);
+    } else {
+      tab.file = file;
+      tab.toolCallId = block.toolCallId;
+      if (!tab.customTitle) tab.label = uniqueSubagentLabel(window.SubagentPanel.titleFromArgs(block.args || {}), id);
+    }
+    activate(id);
+  }
+
   /** 侧栏点击会话：没有标签则补一个，再激活（切换由 switchToSession 完成） */
   function openSession(file) {
     let tab = tabs.find((t) => t.kind === "session" && t.file === file);
@@ -227,6 +260,13 @@ window.WorkspaceTabs = (() => {
     if (!tab) {
       tab = { id: sessionId(file), kind: "session", file };
       tabs.push(tab);
+    }
+    // 会话数据在后台刷新时只同步其标签，不抢占用户正在查看的工具/子代理面板。
+    const visible = byId(activeId);
+    if (visible && visible.kind !== "session") {
+      render();
+      persist();
+      return;
     }
     activeId = tab.id;
     doneSet.delete(file);
@@ -266,8 +306,13 @@ window.WorkspaceTabs = (() => {
     layoutOverflow();
   }
 
+  function tabRunning(t) {
+    if (t.kind === "session") return ctx.state.runningSessions.has(t.file);
+    return t.kind === "subagent" && window.SubagentPanel && window.SubagentPanel.isRunning(t.id);
+  }
+
   function tabElFor(t) {
-    const running = t.kind === "session" && ctx.state.runningSessions.has(t.file);
+    const running = tabRunning(t);
     return TabsView.tabEl({
       id: t.id,
       kind: t.kind,
@@ -292,6 +337,7 @@ window.WorkspaceTabs = (() => {
       return inner ? inner.title : "数据库";
     }
     if (t.kind === "usage") return "Token 用量";
+    if (t.kind === "subagent") return t.label || "子代理";
     const entry = ctx.state.sessions.find((s) => s.file === t.file);
     let title = entry && entry.title;
     if (t.file === ctx.state.activeFile) {
@@ -312,6 +358,7 @@ window.WorkspaceTabs = (() => {
       return inner && inner.tooltip ? inner.tooltip : "数据库（Ctrl+Shift+D）";
     }
     if (t.kind === "usage") return "Token 使用看板";
+    if (t.kind === "subagent") return `${t.label || "子代理"} · 所属会话 ${t.file || "未知"}`;
     return t.file;
   }
 
@@ -354,7 +401,7 @@ window.WorkspaceTabs = (() => {
 
     const items = overflowIds.map((id) => {
       const t = byId(id);
-      const running = t.kind === "session" && ctx.state.runningSessions.has(t.file);
+      const running = tabRunning(t);
       return {
         id: t.id,
         kind: t.kind,
@@ -420,6 +467,9 @@ window.WorkspaceTabs = (() => {
         tab = { id: `db:${++dbTabSeq}`, kind: "db" };
       } else if (st.kind === "usage") {
         tab = byId("usage:dashboard") || { id: "usage:dashboard", kind: "usage" };
+      } else if (st.kind === "subagent") {
+        if (!st.id || !st.toolCallId || !st.file || (!known.has(st.file) && st.file !== ctx.state.activeFile)) continue;
+        tab = byId(st.id) || { id: st.id, kind: "subagent", file: st.file, toolCallId: st.toolCallId, label: st.label || "子代理" };
       }
       if (!tab || merged.includes(tab)) continue;
       if (st.title) tab.customTitle = st.title;
@@ -735,7 +785,7 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, togglePanel, closeTab, closeSessionTab,
-    isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab,
+    isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
   };
 })();
 

@@ -76,3 +76,56 @@ test("工具结果正文延迟到单条读取", async () => {
   const full = await store.readMessage(file, page.messages[0].__historyEntryId);
   assert.deepEqual(full.content, toolResult.message.content);
 });
+
+test("直接命令输出也延迟到首次展开读取", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const bashMessage = {
+    role: "bashExecution",
+    command: "rg -n tool src",
+    output: "first\nsecond\nthird",
+    exitCode: 0,
+    cancelled: false,
+    truncated: false,
+  };
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("prompt", null, "run"),
+    { type: "message", id: "bash", parentId: "prompt", timestamp: "2026-01-01T00:00:01.000Z", message: bashMessage },
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 1 });
+  const page = await store.readInitialPage(file);
+  const summary = page.messages[0];
+  assert.equal(summary.role, "bashExecution");
+  assert.equal(summary.output, "");
+  assert.equal(summary.__outputLineCount, 3);
+  const full = await store.readMessage(file, summary.__historyEntryId);
+  assert.equal(full.output, bashMessage.output);
+  assert.equal(full.exitCode, 0);
+});
+
+test("按 toolCallId 恢复 compaction 前的子代理调用和完整结果", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const call = { type: "toolCall", id: "sub-call", name: "subagent", arguments: { agent: "reviewer", task: "审查当前改动" } };
+  const result = {
+    role: "toolResult",
+    toolCallId: "sub-call",
+    toolName: "subagent",
+    content: [{ type: "text", text: "审查完成" }],
+    details: { mode: "single", results: [{ agent: "reviewer", task: "审查当前改动", finalOutput: "没有发现问题", exitCode: 0 }] },
+    isError: false,
+  };
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("prompt", null, "run"),
+    { type: "message", id: "assistant", parentId: "prompt", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "assistant", content: [call] } },
+    { type: "message", id: "result", parentId: "assistant", timestamp: "2026-01-01T00:00:02.000Z", message: result },
+    { type: "compaction", id: "compact", parentId: "result", firstKeptEntryId: null, summary: "summary", tokensBefore: 100, timestamp: "2026-01-01T00:00:03.000Z" },
+    messageEntry("after", "compact", "continue"),
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 2 });
+  await store.readInitialPage(file);
+  const exchange = await store.readToolExchange(file, "sub-call");
+  assert.deepEqual(exchange.call, call);
+  assert.deepEqual(exchange.result.content, result.content);
+  assert.equal(exchange.result.details.results[0].finalOutput, "没有发现问题");
+});

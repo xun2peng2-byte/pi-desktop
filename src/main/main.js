@@ -8,9 +8,11 @@ const { execFile, spawn } = require("child_process");
 const { resolvePiCli } = require("./pi-path");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
+const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
 const { UsageStore } = require("./usage");
+const { launchProjectOpener, selectProjectOpenerCommand } = require("./project-openers");
 const extManager = require("./extensions");
 const updater = require("./updater");
 const git = require("./git");
@@ -23,6 +25,7 @@ const {
 } = require("./auto-continue");
 
 const DEV = process.argv.includes("--dev");
+const PROMPT_START_GRACE_MS = 10000;
 
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
@@ -187,8 +190,8 @@ const lastByProject = new Map();
 let activeKey = null;
 let currentCwd = null;
 let channelSeq = 0;
-const MAX_POOL = 5; // 最多保留的后台进程数（含预热进程）
-const MAX_IDLE_CHANNELS = 2; // 活动/运行中频道之外，仅保留最近两个空闲进程
+const MAX_POOL = 5; // 活动频道、运行中后台频道与最近空闲频道的总上限
+const MAX_IDLE_CHANNELS = 1; // 仅保留一个最近空闲频道，避免每条 pi RPC 常驻约 180MB
 const historyStore = new SessionHistoryStore();
 const usageStore = new UsageStore({
   getRoot: () => require("./sessions").getSessionsRoot(),
@@ -207,6 +210,26 @@ function activeChannel() {
 // 自动续跑：识别「网关丢工具调用导致的伪结束」（详见 auto-continue.js），
 // agent_settled 后自动补发一条续跑 prompt，让中断的任务接着跑。
 // ---------------------------------------------------------------------------
+
+function clearPromptPending(channel) {
+  if (!channel) return;
+  channel.promptPending = false;
+  if (channel.promptPendingTimer) {
+    clearTimeout(channel.promptPendingTimer);
+    channel.promptPendingTimer = null;
+  }
+}
+
+function markPromptPending(channel) {
+  clearPromptPending(channel);
+  channel.promptPending = true;
+  channel.promptPendingTimer = setTimeout(() => {
+    channel.promptPendingTimer = null;
+    channel.promptPending = false;
+    pushPoolStatus();
+    reapPool();
+  }, PROMPT_START_GRACE_MS);
+}
 
 /** 重置频道的自动续跑状态（用户发消息/新建/切换会话/健康结束时调用）。 */
 function resetAutoContinue(channel) {
@@ -268,6 +291,7 @@ function forwardChannelEvent(channel, msg) {
     sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
   }
   if (msg && msg.type === "agent_start") {
+    clearPromptPending(channel);
     channel.streaming = true;
     // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
     if (channel.autoContinueTimer) {
@@ -288,6 +312,7 @@ function forwardChannelEvent(channel, msg) {
   }
   let autoRetryPending = false;
   if (msg && msg.type === "agent_settled") {
+    clearPromptPending(channel);
     autoRetryPending = scheduleAutoContinue(channel);
     channel.streaming = autoRetryPending;
     pushPoolStatus();
@@ -306,7 +331,7 @@ function forwardChannelEvent(channel, msg) {
 function poolStatus() {
   const out = [];
   for (const ch of pool.values()) {
-    if (ch.dead || !ch.streaming || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
+    if (!isChannelBusy(ch) || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
     out.push({ file: ch.sessionFile, cwd: ch.cwd });
   }
   return out;
@@ -329,6 +354,8 @@ async function spawnChannel(cwd) {
     cwd,
     sessionFile: null,
     streaming: false,
+    promptPending: false,
+    promptPendingTimer: null,
     dead: false,
     lastActive: Date.now(),
     id: ++channelSeq,
@@ -340,6 +367,7 @@ async function spawnChannel(cwd) {
   client.on("exit", (info) => {
     channel.dead = true;
     channel.streaming = false;
+    clearPromptPending(channel);
     if (channel.autoContinueTimer) {
       clearTimeout(channel.autoContinueTimer);
       channel.autoContinueTimer = null;
@@ -377,7 +405,9 @@ function setActive(channel) {
 
 /** 回收多余的空闲后台进程 */
 function reapPool() {
-  const idle = [...pool.values()].filter((c) => c.sessionFile !== activeKey && !c.streaming && !c.dead);
+  const idle = [...pool.values()].filter(
+    (channel) => channel.sessionFile !== activeKey && isChannelIdle(channel)
+  );
   if (pool.size <= MAX_POOL && idle.length <= MAX_IDLE_CHANNELS) return;
   idle.sort((a, b) => a.lastActive - b.lastActive);
   while ((pool.size > MAX_POOL || idle.length > MAX_IDLE_CHANNELS) && idle.length) {
@@ -458,99 +488,38 @@ async function channelBundle(channel) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// 预热进程：空闲时提前为当前项目起好一个待命 pi 进程，
-// 下次新建会话/切换项目/加载旧会话直接取用，消除 Node + pi 冷启动的卡顿。
-// （pi 在产生首条助手消息前不会写会话文件，预热不会在磁盘留垃圾会话）
-// ---------------------------------------------------------------------------
-
-const spareInflight = new Map(); // cwd -> Promise<channel|null>
-
-function findSpare(cwd) {
-  for (const ch of pool.values()) {
-    if (ch.spare && ch.cwd === cwd && !ch.dead && !ch.streaming) return ch;
-  }
-  return null;
-}
-
-function ensureSpare(cwd) {
-  if (!cwd || pool.size >= MAX_POOL) return;
-  if (findSpare(cwd) || spareInflight.has(cwd)) return;
-  const p = spawnChannel(cwd)
-    .then((ch) => {
-      ch.spare = true;
-      smokeLog(`spare ready cwd=${cwd}`);
-      reapPool();
-      return ch;
-    })
-    .catch(() => null)
-    .finally(() => spareInflight.delete(cwd));
-  spareInflight.set(cwd, p);
-}
-
-/** 延迟预热：避开前台切换的 CPU/磁盘竞争 */
-function ensureSpareSoon(cwd, delayMs = 1500) {
-  setTimeout(() => ensureSpare(cwd), delayMs);
-}
-
-/** 取走该项目已就绪（或在途）的预热进程 */
-async function takeSpare(cwd) {
-  const ready = findSpare(cwd);
-  if (ready) {
-    ready.spare = false;
-    return ready;
-  }
-  const p = spareInflight.get(cwd);
-  if (p) {
-    const ch = await p;
-    if (ch && !ch.dead && ch.spare) {
-      ch.spare = false;
-      return ch;
-    }
-  }
-  return null;
-}
-
-/** 启动/切换项目：优先重挂该项目最近的频道（后台会话一律不打断），
- *  其次消费预热进程，最后才冷启动 */
+/** 启动/切换项目：优先重挂该项目最近的频道；没有可复用频道时才启动进程。 */
 async function connectProject(cwd) {
   currentCwd = cwd;
   rememberCwd(cwd);
 
-  // 1) 该项目最近使用的频道还活着 → 直接重挂，秒开
   const lastFile = lastByProject.get(cwd);
   let channel = lastFile ? pool.get(lastFile) : null;
   if (channel && channel.dead) channel = null;
 
-  // 2) 池子里该项目其他存活频道（优先非预热、最近使用的）
   if (!channel) {
-    for (const ch of pool.values()) {
-      if (ch.cwd !== cwd || ch.dead) continue;
-      if (!channel) channel = ch;
-      else if (channel.spare && !ch.spare) channel = ch;
-      else if (!!channel.spare === !!ch.spare && ch.lastActive > channel.lastActive) channel = ch;
+    for (const candidate of pool.values()) {
+      if (candidate.cwd !== cwd || candidate.dead) continue;
+      if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
   }
 
-  // 3) 预热进程 → 秒开；都没有才冷启动
-  if (!channel) {
-    channel = (await takeSpare(cwd)) || (await spawnChannel(cwd));
-  }
+  if (!channel) channel = await spawnChannel(cwd);
 
   setActive(channel);
   reapPool();
-  ensureSpareSoon(cwd);
   return channelBundle(channel);
 }
 
 /** 切换到指定会话文件：
  *  1) 进程池里已有 → 直接重挂（不打断后台运行）
  *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
- *  3) 否则用预热/新进程加载目标会话 */
+ *  3) 否则按需启动一个新进程加载目标会话 */
 async function switchToSession(file) {
   const pooled = pool.get(file);
   if (pooled && !pooled.dead) {
     setActive(pooled);
+    reapPool();
     return channelBundle(pooled);
   }
 
@@ -560,7 +529,7 @@ async function switchToSession(file) {
 
   // 热路径：当前频道空闲且同项目 → 进程内切换，不起新进程
   const active = activeChannel();
-  if (active && !active.dead && !active.streaming && active.cwd === targetCwd) {
+  if (isChannelIdle(active) && active.cwd === targetCwd) {
     const res = await active.client.sendCommand({ type: "switch_session", sessionPath: file });
     if (res.success && !(res.data && res.data.cancelled)) {
       // 重新挂到目标会话文件
@@ -580,7 +549,7 @@ async function switchToSession(file) {
     smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
   }
 
-  const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+  const channel = await spawnChannel(targetCwd);
   const res = await channel.client.sendCommand({ type: "switch_session", sessionPath: file });
   if (!res.success) {
     pool.delete(channel.sessionFile);
@@ -600,14 +569,14 @@ async function switchToSession(file) {
   pool.set(file, channel);
   resetAutoContinue(channel);
   setActive(channel);
-  ensureSpareSoon(targetCwd);
+  reapPool();
   return channelBundle(channel);
 }
 
 /** 新建会话：当前会话空闲则复用其进程，否则另起进程（不中断运行中的会话） */
 async function newSession() {
   const channel = activeChannel();
-  if (channel && !channel.streaming && !channel.dead) {
+  if (isChannelIdle(channel)) {
     const res = await channel.client.sendCommand({ type: "new_session" });
     if (!res.success) throw new Error(res.error || "new_session 失败");
     if (res.data && res.data.cancelled) return { cancelled: true };
@@ -622,10 +591,9 @@ async function newSession() {
     setActive(channel);
     return { bundle: await channelBundle(channel) };
   }
-  const fresh = (await takeSpare(currentCwd)) || (await spawnChannel(currentCwd));
+  const fresh = await spawnChannel(currentCwd);
   setActive(fresh);
   reapPool();
-  ensureSpareSoon(currentCwd);
   return { bundle: await channelBundle(fresh) };
 }
 
@@ -689,11 +657,27 @@ ipcMain.handle("pi:cmd", async (_e, cmd) => {
   if (!channel || channel.dead || !channel.client.running) {
     return { type: "response", success: false, error: "pi 进程未运行" };
   }
+  const isPrompt = !!(cmd && cmd.type === "prompt");
   try {
-    // 用户主动发消息：重置自动续跑计数（给新一轮满额预算），并取消待发续跑
-    if (cmd && cmd.type === "prompt") resetAutoContinue(channel);
-    return await channel.client.sendCommand(cmd);
+    // prompt 写入到 agent_start 之间也视为运行中，防止快速切换时被空闲回收。
+    if (isPrompt) {
+      resetAutoContinue(channel);
+      markPromptPending(channel);
+      pushPoolStatus();
+    }
+    const response = await channel.client.sendCommand(cmd);
+    if (isPrompt && (!response || response.success === false)) {
+      clearPromptPending(channel);
+      pushPoolStatus();
+      reapPool();
+    }
+    return response;
   } catch (err) {
+    if (isPrompt) {
+      clearPromptPending(channel);
+      pushPoolStatus();
+      reapPool();
+    }
     return { type: "response", success: false, error: String(err && err.message ? err.message : err) };
   }
 });
@@ -725,6 +709,20 @@ ipcMain.handle("sessions:historyMessage", async (_e, file, entryId) => {
   }
   try {
     return { ok: true, message: await historyStore.readMessage(file, entryId) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("sessions:subagent", async (_e, file, toolCallId) => {
+  try {
+    if (typeof file !== "string" || typeof toolCallId !== "string") throw new TypeError("子代理请求无效");
+    const known = await listSessions();
+    const normalized = path.resolve(file);
+    if (!known.some((session) => path.resolve(session.file) === normalized)) {
+      throw new Error("子代理所属会话不存在");
+    }
+    return { ok: true, exchange: await historyStore.readToolExchange(file, toolCallId) };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -769,22 +767,13 @@ function writeModelsConfig(providers) {
  *  当前频道被停掉时自动重挂同一会话并返回新 bundle。 */
 async function restartIdleChannels() {
   const active = activeChannel();
-  const activeRestarted = !!(active && !active.streaming && !active.dead);
+  const activeRestarted = isChannelIdle(active);
   const activeFile = activeRestarted ? active.sessionFile : null;
 
   for (const ch of [...pool.values()]) {
-    if (ch.streaming || ch.dead) continue;
+    if (!isChannelIdle(ch)) continue;
     pool.delete(ch.sessionFile);
     ch.client.stop();
-  }
-  // 在途预热进程可能已读过旧配置 → 就绪后丢弃
-  for (const p of [...spareInflight.values()]) {
-    p.then((ch) => {
-      if (ch && ch.spare && !ch.dead && pool.get(ch.sessionFile) === ch) {
-        pool.delete(ch.sessionFile);
-        ch.client.stop();
-      }
-    }).catch(() => {});
   }
 
   if (activeFile && !activeFile.startsWith("ephemeral-")) {
@@ -1073,11 +1062,11 @@ ipcMain.handle("pi:update", async () => {
     const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
     const active = activeChannel();
     const activeFile =
-      active && !active.streaming && !active.dead && active.sessionFile && !active.sessionFile.startsWith("ephemeral-")
+      isChannelIdle(active) && active.sessionFile && !active.sessionFile.startsWith("ephemeral-")
         ? active.sessionFile
         : null;
     for (const ch of [...pool.values()]) {
-      if (ch.streaming || ch.dead) continue;
+      if (!isChannelIdle(ch)) continue;
       pool.delete(ch.sessionFile);
       ch.client.stop();
     }
@@ -1430,29 +1419,32 @@ const PROJECT_TERMINAL_DEFS =
       ? [{ id: "iterm", label: "iTerm", bins: ["iterm"] }]
       : [];
 
-function whichOnPath(bin) {
+function commandsOnPath(bin) {
   return new Promise((resolve) => {
     const cmd = process.platform === "win32" ? "where" : "which";
     execFile(cmd, [bin], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
-      if (err || !stdout) return resolve(null);
-      const first = stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-      resolve(first || null);
+      if (err || !stdout) return resolve([]);
+      resolve(stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
     });
   });
 }
 
-/** Windows: JetBrains Toolbox 会为每个 IDE 生成 %LOCALAPPDATA%\\JetBrains\\Toolbox\\scripts\\*.cmd 启动脚本 */
+/** Windows: JetBrains Toolbox 会在 %LOCALAPPDATA%\\JetBrains\\Toolbox\\scripts 下生成启动脚本。 */
 function toolboxScriptFor(pattern) {
   if (process.platform !== "win32" || !pattern) return null;
-  try {
-    const dir = path.join(app.getPath("appData"), "JetBrains", "Toolbox", "scripts");
-    const names = fs.readdirSync(dir).filter((n) => pattern.test(n) && n.toLowerCase().endsWith(".cmd"));
-    // 多版本共存时取排序靠后的（通常是较新版本）
-    names.sort();
-    return names.length ? path.join(dir, names[names.length - 1]) : null;
-  } catch {
-    return null;
+  const roots = [process.env.LOCALAPPDATA, app.getPath("appData")].filter(Boolean);
+  for (const root of [...new Set(roots)]) {
+    try {
+      const dir = path.join(root, "JetBrains", "Toolbox", "scripts");
+      const names = fs.readdirSync(dir).filter((n) => pattern.test(n) && n.toLowerCase().endsWith(".cmd"));
+      // 多版本共存时取排序靠后的（通常是较新版本）
+      names.sort();
+      if (names.length) return path.join(dir, names[names.length - 1]);
+    } catch {
+      // 继续检查兼容目录
+    }
   }
+  return null;
 }
 
 /** 探测一次并缓存（OpenFileInfo 很少变化）；force 可强制重扫 */
@@ -1465,12 +1457,14 @@ async function detectProjectOpeners(force) {
   ];
   const found = await Promise.all(
     defs.map(async (d) => {
-      let bin = null;
+      const candidates = [];
       for (const b of d.bins) {
+        // Windows 要检查全部别名，以便让 pycharm64.exe 优先于 pycharm.bat。
         // eslint-disable-next-line no-await-in-loop
-        bin = await whichOnPath(b);
-        if (bin) break;
+        candidates.push(...(await commandsOnPath(b)));
+        if (process.platform !== "win32" && candidates.length) break;
       }
+      let bin = selectProjectOpenerCommand(candidates);
       if (!bin && d.toolboxScript) bin = toolboxScriptFor(d.toolboxScript);
       return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
     })
@@ -1538,7 +1532,7 @@ ipcMain.handle("projects:openWith", async (_e, payload) => {
   if (!opener) return { ok: false, error: "该程序未检测到或已被移除" };
   try {
     if (opener.group === "terminal") openTerminalIn(opener.id, resolved);
-    else spawn(opener.bin, [resolved], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    else await launchProjectOpener(opener.bin, resolved);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };

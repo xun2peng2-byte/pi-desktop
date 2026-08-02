@@ -92,6 +92,25 @@ window.DbPanel = (() => {
     return dp.open;
   }
 
+  /** Ctrl/Cmd+F：活动数据库视图优先搜索当前打开的选择器，否则搜索表树。 */
+  function focusSearch() {
+    const panel = panelEl();
+    if (!dp.open || !panel || panel.classList.contains("hidden")) return false;
+    if (window.WorkspaceTabs && !window.WorkspaceTabs.isActive("db")) return false;
+
+    let input = null;
+    if (dp.dialog && dp.dialog.type === "groups") {
+      input = dp.dialog.el.querySelector(".db-scope-filter");
+    } else if (!dp.dialog) {
+      input = panel.querySelector(".dbp-tree-filter");
+    }
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.select();
+    }
+    return true;
+  }
+
   function open() {
     openContext("db"); // 旧入口：单标签
   }
@@ -596,8 +615,25 @@ window.DbPanel = (() => {
   function positionGroupPicker(anchor, el) {
     const r = anchor.getBoundingClientRect();
     const pr = panelEl().getBoundingClientRect();
-    el.style.top = Math.max(8, Math.min(r.bottom - pr.top + 4, pr.height - 330)) + "px";
-    el.style.left = Math.max(8, r.left - pr.left) + "px";
+    const er = el.getBoundingClientRect();
+    const maxTop = Math.max(8, pr.height - er.height - 8);
+    const maxLeft = Math.max(8, pr.width - er.width - 8);
+    el.style.top = Math.max(8, Math.min(r.bottom - pr.top + 4, maxTop)) + "px";
+    el.style.left = Math.max(8, Math.min(r.left - pr.left, maxLeft)) + "px";
+  }
+
+  function filterGroupPicker(value) {
+    if (!dp.dialog || dp.dialog.type !== "groups") return;
+    const needle = String(value || "").trim().toLowerCase();
+    let visible = 0;
+    for (const input of dp.dialog.el.querySelectorAll("input[data-grp-name]")) {
+      const row = input.closest(".db-pop-check");
+      const matches = !needle || String(input.dataset.grpName || "").toLowerCase().includes(needle);
+      if (row) row.hidden = !matches;
+      if (matches) visible++;
+    }
+    const empty = dp.dialog.el.querySelector(".db-scope-empty");
+    if (empty) empty.hidden = visible > 0;
   }
 
   function onGroupPickerChange(e) {
@@ -1040,6 +1076,8 @@ window.DbPanel = (() => {
     if (e.target.classList.contains("dbp-tree-filter")) {
       dp.filter = e.target.value;
       renderTree();
+    } else if (e.target.classList.contains("db-scope-filter")) {
+      filterGroupPicker(e.target.value);
     }
   }
 
@@ -1153,7 +1191,8 @@ window.DbPanel = (() => {
   // ---------------------------------------------------------------------------
 
   const api = {
-    init, open, openContext, closeContext, close, isOpen, updateTabDirty, schemaContext, contextActiveTab,
+    init, open, openContext, closeContext, close, isOpen, focusSearch,
+    updateTabDirty, schemaContext, contextActiveTab,
   };
 
   return api;

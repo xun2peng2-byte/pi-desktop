@@ -87,6 +87,24 @@ async function main() {
   check("包含「在文件管理器中显示」", labels.some((l) => l.includes("文件管理器")), labels);
   check("检测到至少一个 IDE/终端打开项", labels.some((l) => /在 .+ 中打开/.test(l)), labels);
 
+  const openerMarker = process.env.PROJECT_OPENER_E2E_MARKER;
+  if (openerMarker) {
+    console.log("== 调用 IDE 打开 IPC（受控 cursor.cmd） ==");
+    try { fs.rmSync(openerMarker, { force: true }); } catch { /* ignore */ }
+    const projectPath = await evaluate(
+      `document.querySelector("#project-list .project-item .project-name").title`
+    );
+    const openResult = await evaluate(
+      `window.piDesktop.openProjectWith("cursor", ${JSON.stringify(projectPath)})`
+    );
+    check("IDE 打开 IPC 返回成功", !!(openResult && openResult.ok), openResult);
+
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(openerMarker) && Date.now() < deadline) await sleep(50);
+    const openedPath = fs.existsSync(openerMarker) ? fs.readFileSync(openerMarker, "utf8") : null;
+    check("启动脚本收到完整项目路径", openedPath === projectPath, { openedPath, projectPath });
+  }
+
   // 当前项目（右键的第一个项目即 active 项）「移除」应禁用
   const removeDisabled = await evaluate(`(() => {
     const items = [...document.querySelectorAll(".project-ctx-menu .wtab-menu-item")];

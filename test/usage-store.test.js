@@ -13,6 +13,7 @@ const {
   UsageStore,
   aggregateRecords,
   parseSessionLines,
+  parseSessionFile,
   recordKey,
   recordFingerprint,
 } = require("../src/main/usage");
@@ -137,6 +138,18 @@ test("parseSessionLines 归类消息/工具/压缩/分支摘要并按时间线�
   assert.equal(r5.latencyMs, T6 - T5);
 });
 
+test("parseSessionFile 流式解析与内存行解析结果一致", async () => {
+  const root = await tmpRoot();
+  const file = path.join(root, "stream.jsonl");
+  await fsp.writeFile(file, SAMPLE_JSONL());
+
+  const streamed = await parseSessionFile(file);
+  const inMemory = parseSessionLines(SAMPLE_JSONL().split("\n"), file);
+  assert.deepEqual(streamed, inMemory);
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
 test("assistant 无显式模型时按 model_change 时间线归属", () => {
   const lines = [
     sessionEntry(),
@@ -244,6 +257,25 @@ test("UsageStore.query 聚合落盘会话并提供 providerName", async () => {
   assert.equal(result.filters.providers.length, 1);
   assert.equal(result.filters.providers[0].name, "智算网关");
   assert.equal(result.filters.models[0].model, "kimi-k3");
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("UsageStore.query 在单次查询内复用 providerName", async () => {
+  const root = await tmpRoot();
+  await fsp.writeFile(path.join(root, "s1.jsonl"), SAMPLE_JSONL());
+  let lookups = 0;
+  const store = new UsageStore({
+    getRoot: () => root,
+    getProviderName: (provider) => {
+      lookups++;
+      return provider;
+    },
+  });
+
+  const result = await store.query({});
+  assert.equal(result.summary.requests, 5);
+  assert.equal(lookups, 1);
 
   await fsp.rm(root, { recursive: true, force: true });
 });

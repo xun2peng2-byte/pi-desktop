@@ -76,6 +76,44 @@ class SessionHistoryStore {
     return readMessage(file, descriptor, false);
   }
 
+  /** 按 toolCallId 恢复一次子代理调用及结果，供独立子代理标签跨重启加载。 */
+  async readToolExchange(file, toolCallId) {
+    validateFile(file);
+    if (typeof toolCallId !== "string" || !toolCallId) throw new TypeError("工具调用 ID 无效");
+    const stat = await fsp.stat(file);
+    let snapshot = this.cache.get(file);
+    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
+      snapshot = await buildSnapshot(file, stat);
+      this.cache.set(file, snapshot);
+    }
+    this.touch(file, snapshot);
+
+    let callDescriptor = null;
+    let resultDescriptor = null;
+    for (let index = snapshot.branchEntries.length - 1; index >= 0; index--) {
+      const descriptor = snapshot.branchEntries[index];
+      if (!resultDescriptor && descriptor.toolCallId === toolCallId) resultDescriptor = descriptor;
+      if (!callDescriptor && descriptor.toolCallIds.includes(toolCallId)) callDescriptor = descriptor;
+      if (callDescriptor && resultDescriptor) break;
+    }
+    if (!callDescriptor && !resultDescriptor) throw new Error("子代理调用不存在或已不在当前分支");
+
+    const messages = await readMessages(file, [callDescriptor, resultDescriptor].filter(Boolean), false);
+    let call = null;
+    let result = null;
+    for (const message of messages) {
+      if (message && message.role === "assistant") {
+        call = (message.content || []).find((part) => part && part.type === "toolCall" && part.id === toolCallId) || null;
+      } else if (message && message.role === "toolResult" && message.toolCallId === toolCallId) {
+        result = message;
+      }
+    }
+    if ((call && call.name !== "subagent") || (result && result.toolName && result.toolName !== "subagent")) {
+      throw new Error("该工具调用不是子代理");
+    }
+    return { call, result };
+  }
+
   /** @param {string} file 会话文件路径；清除其索引缓存。 */
   invalidate(file) {
     this.cache.delete(file);
@@ -127,6 +165,7 @@ async function buildSnapshot(file, stat) {
     size: stat.size,
     mtimeMs: stat.mtimeMs,
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+    branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
     entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
   };
 }
@@ -134,12 +173,17 @@ async function buildSnapshot(file, stat) {
 /** @param {object} entry 原始条目；返回不含正文的索引描述。 */
 function describeEntry(entry, offset, length) {
   const message = entry.type === "message" ? entry.message : null;
+  const toolCalls = message && message.role === "assistant" && Array.isArray(message.content)
+    ? message.content.filter((part) => part && part.type === "toolCall" && typeof part.id === "string")
+    : [];
   return {
     id: entry.id || null,
     parentId: entry.parentId || null,
     type: entry.type,
     role: message ? message.role : null,
-    outputLineCount: message && message.role === "toolResult" ? messageLineCount(message) : 0,
+    toolCallId: message && message.role === "toolResult" && typeof message.toolCallId === "string" ? message.toolCallId : null,
+    toolCallIds: toolCalls.map((part) => part.id),
+    outputLineCount: message && ["toolResult", "bashExecution"].includes(message.role) ? messageLineCount(message) : 0,
     firstKeptEntryId: entry.firstKeptEntryId || null,
     offset,
     length,
@@ -200,10 +244,10 @@ async function readPage(snapshot, endExclusive, pageSize) {
 }
 
 /** @param {string} file 会话文件；@param {object[]} descriptors 当前页字节范围。 */
-async function readMessages(file, descriptors) {
+async function readMessages(file, descriptors, lazyTools = true) {
   const handle = await fsp.open(file, "r");
   try {
-    return await Promise.all(descriptors.map((descriptor) => readMessageFromHandle(handle, descriptor, true)));
+    return await Promise.all(descriptors.map((descriptor) => readMessageFromHandle(handle, descriptor, lazyTools)));
   } finally {
     await handle.close();
   }
@@ -231,8 +275,13 @@ async function readMessageFromHandle(handle, descriptor, lazyTools) {
 function entryToMessage(entry, descriptor, lazyTools) {
   if (entry.type === "message") {
     const message = entry.message;
-    if (lazyTools && message && message.role === "toolResult") {
-      return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
+    if (lazyTools && message) {
+      if (message.role === "toolResult") {
+        return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
+      }
+      if (message.role === "bashExecution") {
+        return { ...message, output: "", __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
+      }
     }
     if (message && ["user", "assistant", "toolResult"].includes(message.role) && message.content == null) {
       return { ...message, content: [] };
@@ -249,12 +298,16 @@ function entryToMessage(entry, descriptor, lazyTools) {
   return { role: "compactionSummary", summary: entry.summary, tokensBefore: entry.tokensBefore, timestamp };
 }
 
-/** @param {object} message 工具结果消息；返回与展示文本一致的行数。 */
+/** @param {object} message 工具或直接命令结果；返回与展示文本一致的行数。 */
 function messageLineCount(message) {
-  if (!message || !Array.isArray(message.content)) return 0;
-  const texts = message.content.filter((part) => part && part.type === "text").map((part) => part.text || "");
-  if (!texts.length) return 0;
-  const text = texts.join("\n");
+  if (!message) return 0;
+  let text = "";
+  if (message.role === "bashExecution") {
+    text = typeof message.output === "string" ? message.output : "";
+  } else if (Array.isArray(message.content)) {
+    const texts = message.content.filter((part) => part && part.type === "text").map((part) => part.text || "");
+    text = texts.join("\n");
+  }
   return text ? text.split("\n").length : 0;
 }
 

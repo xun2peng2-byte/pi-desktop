@@ -1,9 +1,9 @@
 // 数据库「激活库/schema 子集」端到端验证：
 // PGlite 沙箱造 4 schema（public + app_a/b/c）→ 选择器出现 → 取消勾选 app_b 树中消失且持久化 →
 // 树搜索遵守可见性 → 清空 = 0/4 → 全选回归 null（后续新增自动可见）→ 截图。
-// 前置：node tools/start.js --remote-debugging-port=9333 --user-data-dir=/tmp/db-groups-e2e
+// 前置：node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/db-groups-e2e（独立实例！）
 "use strict";
-const PORT = process.env.CDP_PORT || 9333;
+const PORT = process.env.CDP_PORT || 9555;
 const fs = require("fs");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

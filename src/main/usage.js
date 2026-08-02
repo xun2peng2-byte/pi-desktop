@@ -165,122 +165,150 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
   };
 }
 
-function parseSessionLines(lines, file) {
-  let cwd = null;
-  let sessionName = null;
-  let lastPromptAt = 0; // 最近一次 user / toolResult 消息时间（下一次请求的发起点）
-  let lastEventAt = 0;
-  const timeline = [];
-  const records = [];
+function createSessionParser(file) {
+  return {
+    file,
+    cwd: null,
+    sessionName: null,
+    lastPromptAt: 0,
+    lastEventAt: 0,
+    timeline: [],
+    records: [],
+  };
+}
 
-  for (const raw of lines) {
-    if (!raw || !raw.trim()) continue;
-    let entry;
-    try {
-      entry = JSON.parse(raw);
-    } catch {
-      continue;
+function parseSessionLine(parser, raw) {
+  if (!raw || !raw.trim()) return;
+  let entry;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!entry || typeof entry !== "object") return;
+  if (entry.type === "session") {
+    parser.cwd = entry.cwd || parser.cwd;
+    return;
+  }
+  const entryAt = timestampMs(entry.timestamp);
+  const previousEventAt = parser.lastEventAt;
+  if (entry.type === "session_info") {
+    if (entry.name) parser.sessionName = entry.name;
+    return;
+  }
+  if (entry.type === "model_change") {
+    parser.timeline.push({
+      timestamp: entryAt,
+      provider: entry.provider || "unknown",
+      model: entry.modelId || entry.model || "unknown",
+    });
+    return;
+  }
+  if (entry.type === "message") {
+    const message = entry.message || {};
+    const at = timestampMs(message.timestamp) || entryAt || parser.lastEventAt;
+    parser.lastEventAt = Math.max(parser.lastEventAt, at);
+    if (message.role === "user") {
+      parser.lastPromptAt = at;
+      return;
     }
-    if (!entry || typeof entry !== "object") continue;
-    if (entry.type === "session") {
-      cwd = entry.cwd || cwd;
-      continue;
-    }
-    const entryAt = timestampMs(entry.timestamp);
-    const previousEventAt = lastEventAt;
-    if (entry.type === "session_info") {
-      if (entry.name) sessionName = entry.name;
-      continue;
-    }
-    if (entry.type === "model_change") {
-      timeline.push({
-        timestamp: entryAt,
-        provider: entry.provider || "unknown",
-        model: entry.modelId || entry.model || "unknown",
-      });
-      continue;
-    }
-    if (entry.type === "message") {
-      const message = entry.message || {};
-      const at = timestampMs(message.timestamp) || entryAt || lastEventAt;
-      lastEventAt = Math.max(lastEventAt, at);
-      if (message.role === "user") {
-        lastPromptAt = at;
-        continue;
-      }
-      if (message.role === "assistant" && message.usage) {
-        const identity = inferProviderModel(timeline, at, message.provider, message.model);
-        records.push(
-          buildRecord({
-            file,
-            cwd,
-            sessionName,
-            entryId: entry.id,
-            timestamp: at,
-            provider: identity.provider,
-            model: identity.model,
-            usage: message.usage,
-            sourceType: "assistant",
-            success: message.stopReason !== "error" && message.stopReason !== "aborted",
-            stopReason: message.stopReason,
-            latencyMs: lastPromptAt && at >= lastPromptAt ? at - lastPromptAt : 0,
-          })
-        );
-        continue;
-      }
-      if (message.role === "toolResult" && message.usage) {
-        const identity = inferProviderModel(timeline, at, message.provider, message.model);
-        records.push(
-          buildRecord({
-            file,
-            cwd,
-            sessionName,
-            entryId: entry.id,
-            timestamp: at,
-            provider: identity.provider,
-            model: identity.model,
-            usage: message.usage,
-            sourceType: "tool",
-            success: !message.isError,
-            stopReason: message.isError ? "error" : "stop",
-            latencyMs: previousEventAt && at >= previousEventAt ? at - previousEventAt : 0,
-          })
-        );
-        // 工具结果本身就是下一次请求的上下文起点
-        lastPromptAt = at;
-      }
-      continue;
-    }
-    if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
-      const at = entryAt || lastEventAt;
-      const identity = inferProviderModel(timeline, at, entry.provider, entry.model || entry.modelId);
-      records.push(
+    if (message.role === "assistant" && message.usage) {
+      const identity = inferProviderModel(parser.timeline, at, message.provider, message.model);
+      parser.records.push(
         buildRecord({
-          file,
-          cwd,
-          sessionName,
+          file: parser.file,
+          cwd: parser.cwd,
+          sessionName: parser.sessionName,
           entryId: entry.id,
           timestamp: at,
           provider: identity.provider,
           model: identity.model,
-          usage: entry.usage,
-          sourceType: entry.type === "compaction" ? "compaction" : "branchSummary",
-          summary: entry.summary,
-          tokensBefore: entry.tokensBefore,
-          success: true,
-          stopReason: "stop",
+          usage: message.usage,
+          sourceType: "assistant",
+          success: message.stopReason !== "error" && message.stopReason !== "aborted",
+          stopReason: message.stopReason,
+          latencyMs: parser.lastPromptAt && at >= parser.lastPromptAt ? at - parser.lastPromptAt : 0,
+        })
+      );
+      return;
+    }
+    if (message.role === "toolResult" && message.usage) {
+      const identity = inferProviderModel(parser.timeline, at, message.provider, message.model);
+      parser.records.push(
+        buildRecord({
+          file: parser.file,
+          cwd: parser.cwd,
+          sessionName: parser.sessionName,
+          entryId: entry.id,
+          timestamp: at,
+          provider: identity.provider,
+          model: identity.model,
+          usage: message.usage,
+          sourceType: "tool",
+          success: !message.isError,
+          stopReason: message.isError ? "error" : "stop",
           latencyMs: previousEventAt && at >= previousEventAt ? at - previousEventAt : 0,
         })
       );
-      lastEventAt = Math.max(lastEventAt, at);
+      parser.lastPromptAt = at;
     }
+    return;
   }
+  if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) {
+    const at = entryAt || parser.lastEventAt;
+    const identity = inferProviderModel(parser.timeline, at, entry.provider, entry.model || entry.modelId);
+    parser.records.push(
+      buildRecord({
+        file: parser.file,
+        cwd: parser.cwd,
+        sessionName: parser.sessionName,
+        entryId: entry.id,
+        timestamp: at,
+        provider: identity.provider,
+        model: identity.model,
+        usage: entry.usage,
+        sourceType: entry.type === "compaction" ? "compaction" : "branchSummary",
+        summary: entry.summary,
+        tokensBefore: entry.tokensBefore,
+        success: true,
+        stopReason: "stop",
+        latencyMs: previousEventAt && at >= previousEventAt ? at - previousEventAt : 0,
+      })
+    );
+    parser.lastEventAt = Math.max(parser.lastEventAt, at);
+  }
+}
 
-  for (const record of records) {
-    record.cwd = cwd || record.cwd || null;
-    record.sessionName = sessionName || record.sessionName || null;
+function finishSessionParser(parser) {
+  for (const record of parser.records) {
+    record.cwd = parser.cwd || record.cwd || null;
+    record.sessionName = parser.sessionName || record.sessionName || null;
   }
-  return { file, cwd, sessionName, records };
+  return {
+    file: parser.file,
+    cwd: parser.cwd,
+    sessionName: parser.sessionName,
+    records: parser.records,
+  };
+}
+
+function parseSessionLines(lines, file) {
+  const parser = createSessionParser(file);
+  for (const line of lines) parseSessionLine(parser, line);
+  return finishSessionParser(parser);
+}
+
+async function parseSessionFile(file) {
+  const parser = createSessionParser(file);
+  const stream = fs.createReadStream(file, { encoding: "utf8" });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) parseSessionLine(parser, line);
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  return finishSessionParser(parser);
 }
 
 function aggregateRecords(records, filters = {}) {
@@ -458,17 +486,12 @@ class UsageStore {
         }
         const hit = this.cache.get(file);
         if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.data;
-        let lines = [];
+        let data;
         try {
-          const stream = fs.createReadStream(file, { encoding: "utf8" });
-          const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-          for await (const line of rl) lines.push(line);
-          rl.close();
-          stream.destroy();
+          data = await parseSessionFile(file);
         } catch {
           return null;
         }
-        const data = parseSessionLines(lines, file);
         this.cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, data });
         return data;
       });
@@ -496,7 +519,11 @@ class UsageStore {
       }
     }
     const result = aggregateRecords(records, filters);
-    const providerName = (id) => this.getProviderName(id) || id;
+    const providerNames = new Map();
+    const providerName = (id) => {
+      if (!providerNames.has(id)) providerNames.set(id, this.getProviderName(id) || id);
+      return providerNames.get(id);
+    };
     result.requests = result.requests.map((record) => ({ ...record, providerName: providerName(record.provider) }));
     result.providers = result.providers.map((item) => ({ ...item, providerName: providerName(item.provider) }));
     result.models = result.models.map((item) => ({ ...item, providerName: providerName(item.provider) }));
@@ -528,6 +555,7 @@ module.exports = {
   UsageStore,
   aggregateRecords,
   parseSessionLines,
+  parseSessionFile,
   usageShape,
   finalizeTotals,
   recordKey,

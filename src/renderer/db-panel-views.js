@@ -230,6 +230,8 @@ window.DbViews = (() => {
     const all = node.children || [];
     const active = Array.isArray(src.activeGroups) ? new Set(src.activeGroups) : null;
     const checked = (name) => (active ? active.has(name) : true);
+    const kindLabel = all[0] && all[0].kind === "schema" ? "Schema" : "库";
+    const titleKind = kindLabel === "Schema" ? " Schema" : kindLabel;
     const rows = all
       .map(
         (g) => `<label class="db-pop-check" title="${e(g.name)}">
@@ -239,12 +241,16 @@ window.DbViews = (() => {
         </label>`
       )
       .join("");
-    return `<div class="db-pop-title">显示的${all[0] && all[0].kind === "schema" ? " Schema" : "库"}（未勾选则不在树中加载）</div>
+    return `<div class="db-pop-title">显示的${titleKind}（未勾选则不在树中加载）</div>
+      <div class="db-scope-search">
+        ${icon("search")}
+        <input class="db-scope-filter" type="text" placeholder="搜索${kindLabel}…" aria-label="搜索${kindLabel}" spellcheck="false" />
+      </div>
       <div class="db-scope-tools">
         <button class="db-btn sm" data-scope="all">全选</button>
         <button class="db-btn sm" data-scope="none">清空</button>
       </div>
-      <div class="db-scope-list">${rows}</div>`;
+      <div class="db-scope-list">${rows}<div class="db-scope-empty" hidden>未找到匹配的${kindLabel}</div></div>`;
   }
 
   // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 // pi desktop 渲染进程 —— 基于 pi RPC 事件的聊天界面
 "use strict";
 
-/* global Markdown, PiThinkingFilter */
+/* global Markdown, PiThinkingFilter, PiMemoryCache, PiMessageErrors */
 
 const api = window.piDesktop;
 
@@ -368,6 +368,7 @@ const TOOL_LABELS = {
   find: "查找",
   ls: "列表",
   todo: "任务",
+  subagent: "子代理",
 };
 
 // 从 unified diff 统计增删行数
@@ -396,6 +397,7 @@ function toolKeyArg(args) {
 function resultText(result) {
   if (!result) return "";
   if (typeof result === "string") return result;
+  if (typeof result.output === "string") return result.output;
   if (Array.isArray(result.content)) {
     return result.content
       .filter((c) => c && c.type === "text")
@@ -575,25 +577,10 @@ function buildBlockEl(block) {
       renderToolCard(el, block, false);
       // 事件委托到卡片本身：renderToolCard 重建 innerHTML 后监听依然有效
       el.addEventListener("click", (e) => {
-        if (e.target.closest(".tool-header")) {
-          toggleToolBlock(el, block);
-        }
+        if (!e.target.closest(".tool-header")) return;
+        if (block.name === "subagent") openSubagentBlock(block);
+        else toggleToolBlock(el, block);
       });
-      return el;
-    }
-
-    case "bash": {
-      const el = document.createElement("div");
-      el.className = "bash-card";
-      const exit = block.cancelled
-        ? "已取消"
-        : block.exitCode != null
-          ? `退出码 ${block.exitCode}`
-          : "";
-      el.innerHTML =
-        `<div class="bash-command">${escapeHtml(block.command)}</div>` +
-        (block.output ? `<div class="bash-output">${escapeHtml(block.output)}</div>` : "") +
-        (exit ? `<div class="bash-exit ${block.exitCode ? "error" : ""}">${escapeHtml(exit)}${block.truncated ? " · 输出被截断" : ""}</div>` : "");
       return el;
     }
 
@@ -681,7 +668,7 @@ function renderAssistantBody(bodyEl, block) {
     } else {
       rec.el
         .querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")
-        .forEach((ref) => (ref.__fileContext = fileContext));
+        .forEach((ref) => setFileRefContext(ref, fileContext));
     }
   }
 
@@ -699,7 +686,15 @@ function renderAssistantBody(bodyEl, block) {
   }
 
   const meta = [];
-  if (block.stopReason === "error") meta.push('<span class="assistant-error">出错了</span>');
+  if (block.stopReason === "error") {
+    const errorText = PiMessageErrors.getAssistantErrorText(block.message);
+    meta.push(
+      '<span class="assistant-error" role="alert">' +
+        '<span class="assistant-error-label">出错</span>' +
+        `<span class="assistant-error-message">${escapeHtml(errorText)}</span>` +
+      "</span>"
+    );
+  }
   if (block.stopReason === "aborted") meta.push("已中断");
   const metaHtml = meta.join(" · ");
   if (block.metaEl.innerHTML !== metaHtml) block.metaEl.innerHTML = metaHtml;
@@ -714,19 +709,49 @@ function renderAssistantBody(bodyEl, block) {
 // steer 插队提问会先定格上一段再另起一段；自动重试（willRetry）不算轮次结束。
 
 let runSummary = null; // 本轮运行状态 { startedAt, statsBlock, lastStopReason }（仅一个活跃运行，后台会话事件已被过滤）
-let runStatsTimer = null;
+let runUiTimer = null;
 
 function ensureRunSummary() {
   if (!runSummary) runSummary = { startedAt: Date.now(), statsBlock: null, lastStopReason: null };
   return runSummary;
 }
 
-function stopRunStatsTimer() {
-  if (runStatsTimer) {
-    clearInterval(runStatsTimer);
-    runStatsTimer = null;
-  }
+function hasActiveRunUi() {
+  const block = runSummary && runSummary.statsBlock;
+  return state.isStreaming || !!(block && !block.finalized);
 }
+
+function runUiDelay() {
+  if (document.hidden) return 1000;
+  const now = Date.now();
+  const block = runSummary && runSummary.statsBlock;
+  const starts = [];
+  if (state.isStreaming && state.runStartedAt) starts.push(state.runStartedAt);
+  if (block && !block.finalized) starts.push(block.startedAt);
+  return starts.some((startedAt) => now - startedAt < 10000) ? 100 : 1000;
+}
+
+function syncRunUiTimer(restart = false) {
+  if (restart && runUiTimer) {
+    clearTimeout(runUiTimer);
+    runUiTimer = null;
+  }
+  if (!hasActiveRunUi()) {
+    if (runUiTimer) clearTimeout(runUiTimer);
+    runUiTimer = null;
+    return;
+  }
+  if (!runUiTimer) runUiTimer = setTimeout(tickRunUi, runUiDelay());
+}
+
+function tickRunUi() {
+  runUiTimer = null;
+  tickRunStats();
+  updateRunIndicator();
+  syncRunUiTimer();
+}
+
+document.addEventListener("visibilitychange", () => syncRunUiTimer(true));
 
 /** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
 function renderRunStatsEl(el, block) {
@@ -741,15 +766,10 @@ function renderRunStatsEl(el, block) {
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
-/** 轮次进行中每 100ms 刷新一次耗时显示（成本由 message_end 事件驱动累加）。 */
+/** 更新本轮耗时；统一调度器在前 10 秒按 100ms、之后按 1s 触发。 */
 function tickRunStats() {
   const block = runSummary && runSummary.statsBlock;
   if (block && block.el && !block.finalized) renderRunStatsEl(block.el, block);
-}
-
-function startRunStatsTimer() {
-  stopRunStatsTimer();
-  runStatsTimer = setInterval(tickRunStats, 100);
 }
 
 /** 新建本轮的 runStats 块并插入到指定位置（用户消息之后）。 */
@@ -767,7 +787,8 @@ function newRunStatsBlock(afterBlock, { startedAt } = {}) {
   };
   insertBlockAfter(block, afterBlock);
   rs.statsBlock = block;
-  startRunStatsTimer();
+  tickRunStats();
+  syncRunUiTimer(true);
   return block;
 }
 
@@ -785,7 +806,6 @@ function trackAssistantEnd(message) {
 function finalizeRunStats({ aborted = false, error = false } = {}) {
   if (!runSummary) return;
   const block = runSummary.statsBlock;
-  stopRunStatsTimer();
   if (block) {
     block.finalized = true;
     block.aborted = aborted;
@@ -794,6 +814,7 @@ function finalizeRunStats({ aborted = false, error = false } = {}) {
     if (block.el) renderRunStatsEl(block.el, block);
   }
   runSummary = null;
+  syncRunUiTimer();
 }
 
 /** 把块插入到 afterBlock 之后（DOM 与 state.blocks 同步插入）。 */
@@ -832,7 +853,8 @@ function adoptLiveRunStats() {
       b.error = false;
       b.endedAt = null;
       runSummary = { startedAt: b.startedAt, statsBlock: b, lastStopReason: null };
-      startRunStatsTimer();
+      tickRunStats();
+      syncRunUiTimer(true);
       return;
     }
     if (b.kind === "user") {
@@ -846,7 +868,62 @@ function newAssistantBlock(message, streaming) {
   return { kind: "assistant", message, streaming };
 }
 
+function syncToolExpandedState(el, block, expanded) {
+  el.classList.toggle("expanded", expanded);
+  const header = el.querySelector(".tool-header");
+  if (!header) return;
+  const subject = block.name === "bash" ? "命令输出" : "工具详情";
+  header.setAttribute("aria-expanded", expanded ? "true" : "false");
+  header.title = `${expanded ? "收起" : "展开"}${subject}`;
+}
+
+function renderSubagentCard(el, block) {
+  const args = block.args || {};
+  const mode = Array.isArray(args.tasks) && args.tasks.length ? "parallel" : Array.isArray(args.chain) && args.chain.length ? "chain" : "single";
+  const jobs = mode === "parallel" ? args.tasks : mode === "chain" ? args.chain : [{ agent: args.agent, task: args.task }];
+  const agents = [...new Set(jobs.map((job) => job && job.agent).filter(Boolean))];
+  const task = jobs.map((job) => job && job.task).find(Boolean) || "";
+  const details = block.details && typeof block.details === "object" ? block.details : null;
+  const results = details && Array.isArray(details.results) ? details.results : [];
+  const failed = results.filter((result) => result && ((result.exitCode !== 0 && result.exitCode !== -1) || ["error", "aborted", "timeout"].includes(result.stopReason))).length;
+  const done = results.filter((result) => result && result.exitCode !== -1).length;
+  const status = block.status || "waiting";
+  const stateHtml = status === "running"
+    ? '<span class="tool-status running"><span class="spinner"></span></span>'
+    : status === "error" || failed
+      ? '<span class="tool-status error">✗</span>'
+      : status === "done"
+        ? '<span class="tool-status done">✓</span>'
+        : '<span class="tool-status">…</span>';
+  const modeText = mode === "parallel" ? `${jobs.length} 个并行代理` : mode === "chain" ? `${jobs.length} 步代理链` : (agents[0] || "子代理");
+  let progress = status === "running" ? "运行中" : status === "error" ? "失败" : status === "done" ? "已完成" : "等待中";
+  if (jobs.length > 1 && results.length) progress = `${done}/${jobs.length} 完成${failed ? ` · ${failed} 失败` : ""}`;
+  if ((status === "done" || status === "error") && block.duration != null) progress += ` · ${fmtDuration(block.duration)}`;
+  el.className = `tool-card subagent-launch st-${status}`;
+  el.removeAttribute("role");
+  el.removeAttribute("tabindex");
+  el.removeAttribute("aria-label");
+  el.innerHTML = `<button type="button" class="tool-header subagent-open" aria-label="打开子代理窗口：${escapeHtml(modeText)}">
+    ${stateHtml}
+    <span class="subagent-tool-icon"><svg viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg></span>
+    <span class="tool-name">子代理</span>
+    <span class="subagent-mode">${escapeHtml(modeText)}</span>
+    <span class="tool-keyarg">${escapeHtml(task)}</span>
+    <span class="tool-meta">${escapeHtml(progress)}</span>
+    <span class="subagent-open-icon"><svg viewBox="0 0 16 16"><path d="M5 3.5h7.5V11M12.3 3.7L4 12" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+  </button>`;
+}
+
+function openSubagentBlock(block) {
+  if (!window.WorkspaceTabs || !window.SubagentPanel || !block || !block.toolCallId) return;
+  window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
+}
+
 function renderToolCard(el, block, expanded) {
+  if (block.name === "subagent") {
+    renderSubagentCard(el, block);
+    return;
+  }
   el.className = `tool-card st-${block.status || "waiting"}`;
   const keyArg = block.name === TODO_TOOL_NAME ? todoKeyArg(block.args) : toolKeyArg(block.args);
 
@@ -892,17 +969,19 @@ function renderToolCard(el, block, expanded) {
     if (parts.length) metaHtml = `<span class="tool-meta">· ${parts.join(" · ")}</span>`;
   }
 
+  const disclosureTitle = `${expanded ? "收起" : "展开"}${block.name === "bash" ? "命令输出" : "工具详情"}`;
   el.innerHTML =
-    `<div class="tool-header">` +
+    `<button type="button" class="tool-header" aria-expanded="${expanded ? "true" : "false"}" title="${disclosureTitle}">` +
     statusHtml +
     nameHtml +
     `<span class="tool-keyarg ${block.name === "bash" ? "mono" : ""}">${escapeHtml(keyArg)}</span>` +
     badgeHtml +
     metaHtml +
-    `<span class="tool-chevron">▶</span>` +
-    `</div><div class="tool-body"></div>`;
+    `<span class="tool-chevron" aria-hidden="true">▶</span>` +
+    `</button><div class="tool-body"></div>`;
 
   if (expanded) renderToolBody(el.querySelector(".tool-body"), block);
+  syncToolExpandedState(el, block, expanded);
 }
 
 /**
@@ -921,6 +1000,7 @@ function renderToolBody(body, block) {
   // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
   let argsHtml = "";
   let outputHtml = "";
+  let exitHtml = "";
   if (patch) {
     outputHtml = `<div class="diff">${renderDiff(patch)}</div>`;
   } else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
@@ -948,9 +1028,21 @@ function renderToolBody(body, block) {
     }
   }
 
+  if (block.name === "bash") {
+    const exitParts = [];
+    if (block.cancelled) exitParts.push("已取消");
+    else if (block.exitCode != null) exitParts.push(`退出码 ${block.exitCode}`);
+    if (block.truncated) exitParts.push("输出被截断");
+    if (exitParts.length) {
+      const exitError = block.cancelled || (block.exitCode != null && block.exitCode !== 0);
+      exitHtml = `<div class="tool-exit${exitError ? " error" : ""}">${escapeHtml(exitParts.join(" · "))}</div>`;
+    }
+  }
+
   body.innerHTML =
     (argsHtml ? `<div class="tool-args">${argsHtml}</div>` : "") +
-    (outputHtml || (block.status === "running" ? '<div class="tool-output">执行中…</div>' : ""));
+    (outputHtml || (block.status === "running" ? '<div class="tool-output">执行中…</div>' : "")) +
+    exitHtml;
 }
 
 /**
@@ -961,7 +1053,7 @@ function renderToolBody(body, block) {
 async function toggleToolBlock(el, block) {
   block.userToggled = true;
   const expanding = !el.classList.contains("expanded");
-  el.classList.toggle("expanded", expanding);
+  syncToolExpandedState(el, block, expanding);
   const body = el.querySelector(".tool-body");
   if (!expanding) {
     body.replaceChildren();
@@ -1001,8 +1093,9 @@ function clearChat() {
   state.toolBlocks.clear();
   state.currentAssistant = null;
   state.renderStart = 0;
-  stopRunStatsTimer(); // 切换会话：旧会话的统计块随 DOM 一起卸载
+  unresolvedFileRefs.clear();
   runSummary = null;
+  syncRunUiTimer(); // 切换会话：旧会话的统计块随 DOM 一起卸载
   sentinelObserver.disconnect();
   sentinelEl = null;
   els.chat.innerHTML = "";
@@ -1166,7 +1259,6 @@ function rerenderBlock(block) {
   } else if (block.kind === "tool") {
     const expanded = block.el.classList.contains("expanded");
     renderToolCard(block.el, block, expanded);
-    block.el.classList.toggle("expanded", expanded);
   }
   scrollToBottom();
 }
@@ -1319,14 +1411,21 @@ function createBlocksFromMessages(messages, options = {}) {
     }
 
     if (message.role === "bashExecution") {
+      const failed = !!message.cancelled || (message.exitCode != null && message.exitCode !== 0);
       blocks.push({
         id: nextBlockId(),
-        kind: "bash",
-        command: message.command,
+        kind: "tool",
+        name: "bash",
+        args: { command: message.command || "" },
+        status: failed ? "error" : "done",
         output: message.output || "",
+        outputLineCount: message.__outputLineCount || (message.output ? message.output.split("\n").length : 0),
+        lazyEntryId: message.__historyEntryId || null,
         exitCode: message.exitCode,
-        cancelled: message.cancelled,
-        truncated: message.truncated,
+        cancelled: !!message.cancelled,
+        truncated: !!message.truncated,
+        fullOutputPath: message.fullOutputPath || null,
+        details: null,
       });
       continue;
     }
@@ -1371,6 +1470,11 @@ function handleEvent(raw) {
     return;
   }
 
+  // 已打开的子代理标签先接收结构化工具事件，后台父会话同样实时更新。
+  if (["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type) && window.SubagentPanel) {
+    window.SubagentPanel.updateFromEvent(__sf || state.activeFile, event);
+  }
+
   // 后台会话事件：不干扰当前视图；完成时提醒并刷新会话列表
   if (__sf && state.activeFile && __sf !== state.activeFile) {
     if (event.type === "agent_settled") {
@@ -1386,9 +1490,10 @@ function handleEvent(raw) {
   switch (event.type) {
     case "__pool_status__": {
       // 运行指示：主进程推送的运行中会话清单（跨项目）
-      state.runningSessions = new Map((event.running || []).map((r) => [r.file, r.cwd]));
-      renderSessionList();
-      renderProjects();
+      if (applyRunningSessions(event.running || [])) {
+        renderSessionList();
+        renderProjects();
+      }
       return;
     }
 
@@ -1539,7 +1644,7 @@ function handleEvent(raw) {
         refreshStats();
         // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
         // 之前降级为普通样式的引用可升级为可点击 chip
-        processFileChips(els.chat, { recheck: true });
+        recheckUnresolvedFileChips();
       } else if (message.role === "toolResult" && message.usage) {
         refreshStats();
       }
@@ -1561,8 +1666,8 @@ function handleEvent(raw) {
       block.details = null;
       if (!block.el) appendBlock(block);
       else rerenderBlock(block);
-      if (!block.userToggled && block.el) {
-        block.el.classList.add("expanded");
+      if (block.name !== "subagent" && !block.userToggled && block.el) {
+        syncToolExpandedState(block.el, block, true);
         renderToolBody(block.el.querySelector(".tool-body"), block);
       }
       scrollToBottom();
@@ -1597,8 +1702,8 @@ function handleEvent(raw) {
       block.output = resultText(event.result);
       block.details = (event.result && event.result.details) || null;
       rerenderBlock(block);
-      if (!block.userToggled && block.el) {
-        block.el.classList.toggle("expanded", !!event.isError);
+      if (block.name !== "subagent" && !block.userToggled && block.el) {
+        syncToolExpandedState(block.el, block, !!event.isError);
         if (!event.isError) block.el.querySelector(".tool-body").replaceChildren();
       }
       scrollToBottom();
@@ -1735,22 +1840,17 @@ els.btnSound.addEventListener("click", () => {
 // --- 运行计时（pi CLI 的 Working... + 秒数） ---
 
 const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-let runTimer = null;
 
 function startRunTimer() {
   // 优先用该会话真实的运行开始时间：进程池重挂到正在运行的会话时，
   // 计时从原始起点继续，而不是重置为 0（消息耗时 runDuration 同理受益）
   state.runStartedAt = (state.activeFile && state.runStarts.get(state.activeFile)) || Date.now();
-  stopRunTimer();
-  runTimer = setInterval(updateRunIndicator, 120);
   updateRunIndicator();
+  syncRunUiTimer(true);
 }
 
 function stopRunTimer() {
-  if (runTimer) {
-    clearInterval(runTimer);
-    runTimer = null;
-  }
+  syncRunUiTimer();
 }
 
 function updateRunIndicator() {
@@ -1806,6 +1906,13 @@ function queueState() {
     state.sendQueues.set(key, qs);
   }
   return qs;
+}
+
+function pruneEmptySendQueues() {
+  const activeKey = state.activeFile || "__pending__";
+  for (const [key, queue] of state.sendQueues) {
+    if (key !== activeKey && !queue.items.length) state.sendQueues.delete(key);
+  }
 }
 
 function chipLabel(item) {
@@ -2599,13 +2706,30 @@ els.btnExport.addEventListener("click", async () => {
   }
 });
 
-async function refreshStats() {
+let statsRefreshPromise = null;
+let statsRefreshQueued = false;
+
+function refreshStats() {
+  if (statsRefreshPromise) {
+    statsRefreshQueued = true;
+    return statsRefreshPromise;
+  }
   const cwd = state.cwd;
-  const res = await api.command({ type: "get_session_stats" });
-  if (!res || !res.success) return;
-  if (cwd !== state.cwd) return; // 等待响应期间切换了项目 → 丢弃过期统计
-  applyStats(res.data);
-  if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
+  const file = state.activeFile;
+  statsRefreshPromise = (async () => {
+    const res = await api.command({ type: "get_session_stats" });
+    if (!res || !res.success) return;
+    if (cwd !== state.cwd || file !== state.activeFile) return;
+    applyStats(res.data);
+    if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
+  })().finally(() => {
+    statsRefreshPromise = null;
+    if (statsRefreshQueued) {
+      statsRefreshQueued = false;
+      refreshStats();
+    }
+  });
+  return statsRefreshPromise;
 }
 
 // --- Token 使用统计弹层 -------------------------------------------------------
@@ -2813,9 +2937,9 @@ window.addEventListener("blur", closeProjectMenu);
 // 应用启动后后台预热 opener 探测，首次右键无需等待
 setTimeout(() => loadProjectOpeners(false), 1500);
 
-async function reloadProjects() {
+async function reloadProjects(render = true) {
   state.projects = await api.listProjects();
-  renderProjects();
+  if (render) renderProjects();
 }
 
 async function switchProject(p) {
@@ -2937,13 +3061,31 @@ function renderSessionList() {
   if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }
 
+function applyRunningSessions(running) {
+  const next = new Map(running.map((item) => [item.file, item.cwd]));
+  if (next.size === state.runningSessions.size) {
+    let unchanged = true;
+    for (const [file, cwd] of next) {
+      if (state.runningSessions.get(file) !== cwd) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return false;
+  }
+  state.runningSessions = next;
+  return true;
+}
+
 /** 启动/切换项目后拉取一次运行状态（之后由主进程推送增量更新） */
-async function refreshPoolStatus() {
+async function refreshPoolStatus(render = true) {
   const running = await api.poolStatus();
   if (!Array.isArray(running)) return;
-  state.runningSessions = new Map(running.map((r) => [r.file, r.cwd]));
-  renderSessionList();
-  renderProjects();
+  const changed = applyRunningSessions(running);
+  if (render && changed) {
+    renderSessionList();
+    renderProjects();
+  }
 }
 
 async function deleteSession(session) {
@@ -3039,7 +3181,7 @@ async function cleanupEmptySession(prev) {
   }
 }
 
-async function refreshSessions() {
+async function refreshSessions(render = true) {
   const res = await api.listSessions();
   if (res && res.ok) {
     const now = Date.now();
@@ -3052,7 +3194,7 @@ async function refreshSessions() {
     const stubs = [...pendingStubs.values()].map((s) => s.entry);
     state.sessions = [...stubs, ...res.sessions];
     if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
-    renderSessionList();
+    if (render) renderSessionList();
   }
 }
 
@@ -4950,9 +5092,11 @@ document.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     setSidebarCollapsed(!state.sidebarCollapsed);
-  } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
     e.preventDefault();
-    els.sessionFilter.focus();
+    const dbHandled =
+      window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
+    if (!dbHandled) els.sessionFilter.focus();
   } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
@@ -4971,11 +5115,18 @@ document.addEventListener("keydown", (e) => {
 // one exact on-disk target. Missing or ambiguous references never get click behavior.
 // ---------------------------------------------------------------------------
 
-const filePathCache = new Map(); // cwd + raw + message context -> validation result
+const FILE_REF_CACHE_LIMIT = 512;
+const filePathCache = new PiMemoryCache.LruCache(FILE_REF_CACHE_LIMIT);
+const unresolvedFileRefs = new PiMemoryCache.LruCache(FILE_REF_CACHE_LIMIT);
 const FILE_MISS_TTL = 8000; // Missing results are short-lived because a file may be created later.
 
-function fileRefCacheKey(cwd, raw, context) {
-  return cwd + "\n" + raw + "\n" + context;
+function setFileRefContext(ref, context) {
+  ref.__fileContext = context || "";
+  ref.__fileContextKey = PiMemoryCache.textFingerprint(ref.__fileContext);
+}
+
+function fileRefCacheKey(cwd, raw, contextKey) {
+  return cwd + "\n" + raw + "\n" + contextKey;
 }
 
 function replaceFileRefElement(ref, tagName) {
@@ -4984,14 +5135,17 @@ function replaceFileRefElement(ref, tagName) {
   replacement.className = tagName === "a" ? "file-chip" : "file-ref-candidate";
   replacement.setAttribute("data-file-path", ref.getAttribute("data-file-path") || "");
   replacement.__fileContext = ref.__fileContext || "";
+  replacement.__fileContextKey = ref.__fileContextKey || PiMemoryCache.textFingerprint(replacement.__fileContext);
   while (ref.firstChild) replacement.appendChild(ref.firstChild);
   ref.replaceWith(replacement);
   return replacement;
 }
 
 function applyFileRefInfo(ref, info) {
+  unresolvedFileRefs.delete(ref);
   if (info.exists) {
     const chip = replaceFileRefElement(ref, "a");
+    unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
     chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
@@ -5000,20 +5154,25 @@ function applyFileRefInfo(ref, info) {
   const candidate = replaceFileRefElement(ref, "code");
   candidate.removeAttribute("title");
   delete candidate.dataset.resolved;
+  unresolvedFileRefs.set(candidate, true);
   return candidate;
 }
 
-function processFileChips(root, { recheck = false, sourceText } = {}) {
-  if (!root || !root.querySelectorAll) return;
-  const refs = root.querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]");
-  if (!refs.length) return;
+function resolveFileRefs(refs, { recheck = false, sourceText } = {}) {
+  if (!refs || !refs.length) return;
   const cwd = state.cwd || "";
   const pending = [];
+  const sourceKey = typeof sourceText === "string" ? PiMemoryCache.textFingerprint(sourceText) : null;
   refs.forEach((ref) => {
-    if (typeof sourceText === "string") ref.__fileContext = sourceText;
+    if (typeof sourceText === "string") {
+      ref.__fileContext = sourceText;
+      ref.__fileContextKey = sourceKey;
+    }
     const raw = ref.getAttribute("data-file-path");
     const context = ref.__fileContext || "";
-    const key = fileRefCacheKey(cwd, raw, context);
+    const contextKey = ref.__fileContextKey || PiMemoryCache.textFingerprint(context);
+    ref.__fileContextKey = contextKey;
+    const key = fileRefCacheKey(cwd, raw, contextKey);
     const hit = filePathCache.get(key);
     if (hit && (hit.exists || (!recheck && Date.now() - hit.t < FILE_MISS_TTL))) {
       applyFileRefInfo(ref, hit);
@@ -5046,6 +5205,21 @@ function processFileChips(root, { recheck = false, sourceText } = {}) {
     .catch(() => {});
 }
 
+function processFileChips(root, options = {}) {
+  if (!root || !root.querySelectorAll) return;
+  const refs = [...root.querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")];
+  resolveFileRefs(refs, options);
+}
+
+function recheckUnresolvedFileChips() {
+  const refs = [];
+  for (const ref of unresolvedFileRefs.keys()) {
+    if (ref.isConnected) refs.push(ref);
+    else unresolvedFileRefs.delete(ref);
+  }
+  resolveFileRefs(refs, { recheck: true });
+}
+
 // ---------------------------------------------------------------------------
 // 聊天区点击委托（复制按钮、外链、文件 chip）
 // ---------------------------------------------------------------------------
@@ -5064,7 +5238,8 @@ els.chat.addEventListener("click", (e) => {
     e.preventDefault();
     const raw = chip.getAttribute("data-file-path");
     const context = chip.__fileContext || "";
-    const key = fileRefCacheKey(state.cwd || "", raw, context);
+    const contextKey = chip.__fileContextKey || PiMemoryCache.textFingerprint(context);
+    const key = fileRefCacheKey(state.cwd || "", raw, contextKey);
     api
       .openPath(raw, state.cwd, context)
       .then((res) => {
@@ -5139,6 +5314,7 @@ function applyConnectData(data) {
       state.sendQueues.delete("__pending__");
     }
   }
+  pruneEmptySendQueues();
   renderQueueChips();
   buildBlocksFromMessages(data.messages || [], history);
   rebuildChat();
@@ -5184,7 +5360,7 @@ async function connectTo(cwd) {
   setConnDot("connected");
   applyConnectData(res.data);
   cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
-  await Promise.all([refreshSessions(), reloadProjects(), refreshPoolStatus()]);
+  await Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)]);
   renderSessionList();
   renderProjects();
   return true;
