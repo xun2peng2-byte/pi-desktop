@@ -8,25 +8,39 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-chat.css" />
   <link rel="stylesheet" href="styles-overlays.css" />
+  <link rel="stylesheet" href="styles-appearance.css" />
   <link rel="stylesheet" href="styles-git.css" />
   <link rel="stylesheet" href="styles-db.css" />
   <link rel="stylesheet" href="styles-usage.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
   <script>
-    // 首帧前应用主题，避免闪烁
+    // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
     (function () {
       try {
-        var theme = localStorage.getItem("piDesktop.theme") || "dark";
-        document.documentElement.dataset.theme = theme;
-        var accent = JSON.parse(localStorage.getItem("piDesktop.accent") || "null");
-        if (accent && accent.color) {
-          var hex = accent.color.replace("#", "");
+        var root = document.documentElement;
+        var saved = JSON.parse(localStorage.getItem("piDesktop.appearance") || "null");
+        var legacyTheme = localStorage.getItem("piDesktop.theme") || "dark";
+        var activeId = saved && saved.activeTheme || legacyTheme;
+        var custom = saved && Array.isArray(saved.customThemes)
+          ? saved.customThemes.find(function (item) { return item && item.id === activeId; })
+          : null;
+        root.dataset.theme = custom && custom.base === "light" ? "light" : custom ? "dark" : activeId;
+        if (custom && custom.colors) {
+          Object.keys(custom.colors).forEach(function (name) {
+            var color = custom.colors[name];
+            if (/^--[a-z-]+$/.test(name) && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) {
+              root.style.setProperty(name, color);
+            }
+          });
+        }
+        var accent = saved && saved.accent || JSON.parse(localStorage.getItem("piDesktop.accent") || "null");
+        if (accent && /^#[0-9a-f]{6}$/i.test(accent.color || "")) {
+          var hex = accent.color.slice(1);
           var r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
-          var style = document.documentElement.style;
-          style.setProperty("--accent", accent.color);
-          style.setProperty("--accent-soft", "rgba(" + r + "," + g + "," + b + ",0.13)");
-          style.setProperty("--accent-border", "rgba(" + r + "," + g + "," + b + ",0.38)");
-          style.setProperty("--accent-glow", "rgba(" + r + "," + g + "," + b + ",0.10)");
+          root.style.setProperty("--accent", accent.color);
+          root.style.setProperty("--accent-soft", "rgba(" + r + "," + g + "," + b + ",0.14)");
+          root.style.setProperty("--accent-border", "rgba(" + r + "," + g + "," + b + ",0.35)");
+          root.style.setProperty("--accent-glow", "rgba(" + r + "," + g + "," + b + ",0.12)");
         }
       } catch (e) { /* ignore */ }
     })();
@@ -186,6 +200,11 @@
               <div id="theme-list"></div>
               <div class="popover-title">强调色</div>
               <div id="accent-list" class="accent-row"></div>
+              <button id="appearance-manage" class="theme-manage" type="button">
+                <svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z"/><path d="M8 2.2v11.6M2.2 8h11.6"/></svg>
+                <span>自定义外观</span>
+                <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+              </button>
             </div>
           </div>
         </div>
@@ -283,6 +302,11 @@
   <!-- 扩展与插件管理 -->
   <div id="extensions-overlay" class="modal-overlay hidden">
     <div id="extensions-modal" class="modal extensions-modal"></div>
+  </div>
+
+  <!-- 桌面主题与背景 -->
+  <div id="appearance-overlay" class="modal-overlay hidden">
+    <div id="appearance-modal" class="modal appearance-modal"></div>
   </div>
 
   <!-- 应用更新 -->

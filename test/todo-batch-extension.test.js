@@ -157,7 +157,16 @@ test("desktop RPC loads the bundled batch tool and excludes only legacy todo", (
   assert.ok(extensionIndex > 0);
   assert.equal(args[extensionIndex + 1], EXTENSION_PATH);
   assert.ok(guidanceIndex > extensionIndex);
-  assert.match(AGENT_GUIDANCE.join("\n"), /todo_batch action=batch/);
+  const guidanceText = AGENT_GUIDANCE.join("\n");
+  assert.match(guidanceText, /todo_batch action=batch/);
+  assert.match(guidanceText, /禁止调用 `subagent` 工具/);
+  assert.match(guidanceText, /当前代理直接完成/);
+  assert.equal(args.filter((arg) => arg === "--append-system-prompt").length, AGENT_GUIDANCE.length);
+  for (const guidance of AGENT_GUIDANCE) {
+    const index = args.indexOf(guidance);
+    assert.ok(index > 0);
+    assert.equal(args[index - 1], "--append-system-prompt");
+  }
   const excludeIndex = args.indexOf("--exclude-tools");
   assert.ok(excludeIndex > extensionIndex);
   assert.equal(args[excludeIndex + 1], "todo");

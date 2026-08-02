@@ -22,7 +22,12 @@ const TASK_PANEL_LIFECYCLE = `## 任务面板（todo_batch 工具）生命周期
 5. 同一需求内被取消、被替代或过期的任务也要及时 delete，并与同一工作边界上的其他变更合并进一次 batch。任何时刻任务列表只反映当前业务。
 6. 任务状态从对话中的工具结果快照重放；清理必须由 todo_batch 真实执行，不能依赖界面隐藏。`;
 
+// 当前桌面会话必须由主代理直接执行，不能把工作转交给子代理。
+const DIRECT_AGENT_EXECUTION = `## 代理执行规则
+
+禁止调用 \`subagent\` 工具，包括 single、parallel 和 chain 模式；也禁止通过其他工具、扩展或命令启动或委派子代理。分析、实现、审查、检索和测试均必须由当前代理直接完成，不因任务复杂、可并行或上下文较长而例外。`;
+
 /** 依次以多个 --append-system-prompt 传给 pi 的规则文本列表。 */
-const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE];
+const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION];
 
 module.exports = { AGENT_GUIDANCE };

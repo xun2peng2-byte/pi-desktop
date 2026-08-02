@@ -7,6 +7,7 @@ const path = require("path");
 const { execFile, spawn } = require("child_process");
 
 const { AppConfigStore } = require("./app-config-store");
+const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ResourceReloader } = require("./resource-reloader");
 const { resolvePiCli } = require("./pi-path");
@@ -73,6 +74,10 @@ const configStore = new AppConfigStore(
   path.join(app.getPath("userData"), "pi-desktop-config.json"),
   process.cwd()
 );
+const appearanceStore = new AppearanceStore({
+  configStore,
+  assetDir: path.join(app.getPath("userData"), "appearance"),
+});
 const loadConfig = () => configStore.read();
 const saveConfig = (config) => configStore.write(config);
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
@@ -209,6 +214,9 @@ const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 // IPC
 // ---------------------------------------------------------------------------
 
+const { registerAppearanceIpc } = require("./appearance-ipc");
+registerAppearanceIpc({ ipcMain, store: appearanceStore });
+
 ipcMain.handle("app:init", () => {
   const cfg = loadConfig();
   const cliPath = resolvePiCli();
@@ -218,6 +226,7 @@ ipcMain.handle("app:init", () => {
     cwd: cfg.lastCwd || process.cwd(),
     recentCwds: cfg.recentCwds || [],
     projects: getProjects(),
+    appearance: appearanceStore.getState(),
     home: app.getPath("home"),
     versions: { electron: process.versions.electron, node: process.versions.node },
   };

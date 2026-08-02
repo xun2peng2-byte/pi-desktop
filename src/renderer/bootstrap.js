@@ -40,6 +40,7 @@ async function boot() {
     }
   });
   const info = await api.init();
+  await initializeAppearance(info.appearance);
   if (!info.piFound) {
     bootError(
       "找不到 pi CLI。\n\n请先全局安装：\n  npm i -g @earendil-works/pi-coding-agent\n\n然后重新打开 pi desktop。"

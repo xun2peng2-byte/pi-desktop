@@ -16,6 +16,14 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("pi:event", listener);
   },
 
+  // 桌面主题与背景
+  getAppearance: () => ipcRenderer.invoke("appearance:get"),
+  saveAppearance: (preferences) => ipcRenderer.invoke("appearance:save", preferences),
+  importAppearanceTheme: (filePath) => ipcRenderer.invoke("appearance:importTheme", filePath),
+  deleteAppearanceTheme: (id) => ipcRenderer.invoke("appearance:deleteTheme", id),
+  importBackgroundImage: (filePath) => ipcRenderer.invoke("appearance:importBackground", filePath),
+  clearBackgroundImage: () => ipcRenderer.invoke("appearance:clearBackground"),
+
   // projects & sessions
   listProjects: () => ipcRenderer.invoke("projects:list"),
   addProject: (p) => ipcRenderer.invoke("projects:add", p),
