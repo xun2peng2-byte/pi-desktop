@@ -1,0 +1,559 @@
+"use strict";
+
+function createChannelManager(deps) {
+  const {
+    fs,
+    os,
+    resolvePiCli,
+    PiRpcClient,
+    AsyncRevisionCache,
+    isChannelBusy,
+    isChannelIdle,
+    readSessionCwd,
+    getSessionsRoot,
+    SessionHistoryStore,
+    UsageStore,
+    readModelsConfig,
+    rememberCwd,
+    detectPrematureEnd,
+    continuePrompt,
+    canScheduleRecovery,
+    autoContinueMax,
+    sendToRenderer,
+    smokeLog,
+    dev,
+  } = deps;
+  const DEV = dev;
+  const AUTO_CONTINUE_MAX = autoContinueMax;
+  const PROMPT_START_GRACE_MS = 10000;
+
+  // ---------------------------------------------------------------------------
+  // Session channel pool: one `pi --mode rpc` process per session.
+  // Switching sessions never interrupts a running one — background channels
+  // keep streaming and are re-attached when the user comes back.
+  // ---------------------------------------------------------------------------
+  
+  /** @type {Map<string, {client: PiRpcClient, cwd: string, sessionFile: string, streaming: boolean, dead: boolean, lastActive: number}>} */
+  const pool = new Map();
+  const startingChannels = new Set();
+  const projectStartInflight = new Map();
+  /** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
+  const lastByProject = new Map();
+  let activeKey = null;
+  const runtimeState = { currentCwd: null };
+  let channelSeq = 0;
+  let projectConnectSeq = 0;
+  const MAX_POOL = 5; // 活动频道、运行中后台频道与最近空闲频道的总上限
+  const configuredIdleChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_IDLE_CHANNELS || "", 10);
+  const memoryBasedIdleChannels = os.totalmem() >= 32 * 1024 ** 3 ? 3 : os.totalmem() >= 16 * 1024 ** 3 ? 2 : 1;
+  // pi RPC 实测常驻约 300MB；高内存机器多留几个热项目，低内存机器仍保持克制。
+  const MAX_IDLE_CHANNELS = Number.isSafeInteger(configuredIdleChannels)
+    ? Math.max(1, Math.min(MAX_POOL - 1, configuredIdleChannels))
+    : memoryBasedIdleChannels;
+  const historyStore = new SessionHistoryStore();
+  const usageStore = new UsageStore({
+    getRoot: getSessionsRoot,
+    getProviderName: (provider) => {
+      const config = readModelsConfig();
+      const entry = config.providers && config.providers[provider];
+      return (entry && entry.name) || provider;
+    },
+  });
+  
+  function activeChannel() {
+    return activeKey ? pool.get(activeKey) : null;
+  }
+  
+  // ---------------------------------------------------------------------------
+  // 自动续跑：识别「网关丢工具调用导致的伪结束」（详见 auto-continue.js），
+  // agent_settled 后自动补发一条续跑 prompt，让中断的任务接着跑。
+  // ---------------------------------------------------------------------------
+  
+  function clearPromptPending(channel) {
+    if (!channel) return;
+    channel.promptPending = false;
+    if (channel.promptPendingTimer) {
+      clearTimeout(channel.promptPendingTimer);
+      channel.promptPendingTimer = null;
+    }
+  }
+  
+  function markPromptPending(channel) {
+    clearPromptPending(channel);
+    channel.bundleCache.invalidate();
+    channel.promptPending = true;
+    channel.promptPendingTimer = setTimeout(() => {
+      channel.promptPendingTimer = null;
+      channel.promptPending = false;
+      pushPoolStatus();
+      reapPool();
+    }, PROMPT_START_GRACE_MS);
+  }
+  
+  /** 重置频道的自动续跑状态（用户发消息/新建/切换会话/健康结束时调用）。 */
+  function resetAutoContinue(channel) {
+    if (!channel) return;
+    if (channel.autoContinueTimer) {
+      clearTimeout(channel.autoContinueTimer);
+      channel.autoContinueTimer = null;
+    }
+    channel.pendingContinue = null;
+    channel.autoContinueCount = 0;
+  }
+  
+  /** agent_settled 后如判定需要恢复，延时补发 prompt（延时内若有新 run 启动则取消）。 */
+  function scheduleAutoContinue(channel) {
+    const verdict = channel.pendingContinue;
+    channel.pendingContinue = null;
+    if (!verdict || channel.dead) return false;
+    if (channel.autoContinueCount >= AUTO_CONTINUE_MAX) {
+      smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
+      return false;
+    }
+    const attempt = channel.autoContinueCount;
+    channel.autoContinueCount += 1;
+    smokeLog(`auto-continue scheduled (${verdict.reason}, attempt ${attempt + 1}) sf=${channel.sessionFile}`);
+    const fail = (err) => {
+      smokeLog(`auto-continue prompt failed: ${err && err.message ? err.message : err}`);
+      if (channel.dead) return;
+      channel.streaming = false;
+      pushPoolStatus();
+      reapPool();
+      sendToRenderer("pi:event", { __sf: channel.sessionFile, type: "auto_retry_failed" });
+    };
+    channel.autoContinueTimer = setTimeout(() => {
+      channel.autoContinueTimer = null;
+      if (channel.dead) return;
+      if (!channel.client.running) {
+        fail(new Error("pi process is not running"));
+        return;
+      }
+      channel.client
+        .sendCommand({ type: "prompt", message: continuePrompt(verdict.reason, attempt) })
+        .then((res) => {
+          if (!res || res.success === false) fail(new Error((res && res.error) || "prompt rejected"));
+        })
+        .catch(fail);
+    }, 350);
+    return true;
+  }
+  
+  function forwardChannelEvent(channel, msg) {
+    // 任何会话事件都可能改变消息、统计或 get_state；下次重挂必须重新取一次。
+    channel.bundleCache.invalidate();
+    if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+    } else if (msg && msg.type === "compaction_end" && msg.result && msg.result.usage) {
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+    } else if (msg && msg.type === "session_tree" && msg.summaryEntry && msg.summaryEntry.usage) {
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+    }
+    if (msg && msg.type === "agent_start") {
+      clearPromptPending(channel);
+      channel.streaming = true;
+      // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
+      if (channel.autoContinueTimer) {
+        clearTimeout(channel.autoContinueTimer);
+        channel.autoContinueTimer = null;
+        channel.pendingContinue = null;
+      }
+      pushPoolStatus();
+    }
+    if (msg && msg.type === "agent_end") {
+      if (msg.willRetry) {
+        channel.pendingContinue = null; // pi 自己会重试，不插手
+      } else {
+        const verdict = detectPrematureEnd(msg.messages);
+        const hasRecoveryBudget = canScheduleRecovery(verdict, channel.autoContinueCount, AUTO_CONTINUE_MAX);
+        channel.pendingContinue = hasRecoveryBudget ? verdict : null;
+        if (!verdict.trigger) channel.autoContinueCount = 0; // 健康结束 → 连续计数清零
+        else if (!hasRecoveryBudget) {
+          smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
+        }
+      }
+    }
+    let autoRetryPending = false;
+    if (msg && msg.type === "agent_settled") {
+      clearPromptPending(channel);
+      autoRetryPending = scheduleAutoContinue(channel);
+      channel.streaming = autoRetryPending;
+      pushPoolStatus();
+      if (!autoRetryPending) reapPool();
+    }
+    // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
+    sendToRenderer("pi:event", {
+      __sf: channel.sessionFile,
+      ...msg,
+      ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
+      ...(autoRetryPending ? { autoRetryPending: true } : {}),
+    });
+    // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
+    if (msg && msg.type === "agent_settled" && !autoRetryPending) {
+      setTimeout(() => {
+        if (!channel.dead && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
+          channelBundle(channel).catch(() => {});
+        }
+      }, 120);
+    }
+  }
+  
+  /** 正在运行的会话（供侧边栏指示器）：[{ file, cwd }] */
+  function poolStatus() {
+    const out = [];
+    for (const ch of pool.values()) {
+      if (!isChannelBusy(ch) || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
+      out.push({ file: ch.sessionFile, cwd: ch.cwd });
+    }
+    return out;
+  }
+  
+  function pushPoolStatus() {
+    sendToRenderer("pi:event", { type: "__pool_status__", running: poolStatus() });
+  }
+  
+  async function spawnChannel(cwd) {
+    const cliPath = resolvePiCli();
+    if (!cliPath) {
+      throw new Error(
+        "找不到 pi CLI（dist/cli.js）。请先全局安装：npm i -g @earendil-works/pi-coding-agent"
+      );
+    }
+    const client = new PiRpcClient();
+    const channel = {
+      client,
+      cwd,
+      sessionFile: null,
+      streaming: false,
+      promptPending: false,
+      promptPendingTimer: null,
+      dead: false,
+      lastActive: Date.now(),
+      id: ++channelSeq,
+      bundleCache: new AsyncRevisionCache({ maxAgeMs: 30000 }),
+      autoContinueCount: 0, // 连续自动续跑次数（健康结束/用户干预时清零）
+      pendingContinue: null, // agent_end 判定出的伪结束结论，settled 时消费
+      autoContinueTimer: null, // 延时发射的续跑定时器
+    };
+    client.on("event", (msg) => forwardChannelEvent(channel, msg));
+    client.on("exit", (info) => {
+      startingChannels.delete(channel);
+      channel.dead = true;
+      channel.streaming = false;
+      clearPromptPending(channel);
+      if (channel.autoContinueTimer) {
+        clearTimeout(channel.autoContinueTimer);
+        channel.autoContinueTimer = null;
+      }
+      channel.pendingContinue = null;
+      if (channel.sessionFile && pool.get(channel.sessionFile) === channel) {
+        pool.delete(channel.sessionFile);
+      }
+      // 主动停止（切换项目/进程回收/删除会话）属于正常行为，不通知渲染进程
+      if (!info.intentional) {
+        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
+      }
+      pushPoolStatus();
+    });
+    if (DEV) client.on("stderr", (text) => process.stderr.write(`[pi stderr] ${text}`));
+  
+    startingChannels.add(channel);
+    try {
+      client.start({ cwd, cliPath });
+      smokeLog(`rpc started cwd=${cwd}`);
+  
+      const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
+      if (!stateRes.success) throw new Error(stateRes.error || "pi 启动失败");
+      channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
+      pool.set(channel.sessionFile, channel);
+      return channel;
+    } catch (err) {
+      client.stop();
+      throw err;
+    } finally {
+      startingChannels.delete(channel);
+    }
+  }
+  
+  function setActive(channel) {
+    activeKey = channel.sessionFile;
+    runtimeState.currentCwd = channel.cwd;
+    channel.lastActive = Date.now();
+    lastByProject.set(channel.cwd, channel.sessionFile);
+  }
+  
+  /** 回收多余的空闲后台进程 */
+  function reapPool() {
+    const idle = [...pool.values()].filter(
+      (channel) => channel.sessionFile !== activeKey && isChannelIdle(channel)
+    );
+    if (pool.size <= MAX_POOL && idle.length <= MAX_IDLE_CHANNELS) return;
+    idle.sort((a, b) => a.lastActive - b.lastActive);
+    while ((pool.size > MAX_POOL || idle.length > MAX_IDLE_CHANNELS) && idle.length) {
+      const victim = idle.shift();
+      pool.delete(victim.sessionFile);
+      victim.client.stop();
+      smokeLog(`reaped channel ${victim.sessionFile}`);
+    }
+  }
+  
+  function stopStartingChannels() {
+    for (const channel of startingChannels) channel.client.stop();
+    startingChannels.clear();
+    projectStartInflight.clear();
+  }
+  
+  function killAllChannels() {
+    for (const channel of pool.values()) channel.client.stop();
+    stopStartingChannels();
+    pool.clear();
+    activeKey = null;
+  }
+  
+  /**
+   * 读取会话首屏历史。
+   * 已落盘会话走文件分页；尚未落盘的新会话读取 RPC 内存消息。
+   */
+  async function initialChannelHistory(channel) {
+    const file = channel.sessionFile;
+    if (file && file.endsWith(".jsonl") && fs.existsSync(file)) {
+      return historyStore.readInitialPage(file);
+    }
+    const response = await channel.client.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 });
+    if (!response.success) throw new Error(response.error || "读取会话消息失败");
+    const messages = response.data.messages || [];
+    return { messages, cursor: 0, hasMore: false, total: messages.length, remaining: 0 };
+  }
+  
+  /** 实际拉取一个会话的首屏界面数据。 */
+  async function buildChannelBundle(channel) {
+    const c = channel.client;
+    // 模型列表 / 思考级别 / 斜杠命令对同一进程是常量，按频道缓存：
+    // 重挂会话时省掉 3 条 RPC 往返（切换明显更快）
+    if (!channel.extrasPromise) {
+      channel.extrasPromise = Promise.all([
+        c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 }),
+        c.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 }),
+        c.sendCommand({ type: "get_commands" }, { timeoutMs: 30000 }),
+      ])
+        .then(([modelsRes, levelsRes, commandsRes]) => ({
+          models: modelsRes.success ? modelsRes.data.models : [],
+          thinkingLevels: levelsRes.success ? levelsRes.data.levels : ["off"],
+          commands: commandsRes.success ? commandsRes.data.commands : [],
+        }))
+        .catch(() => {
+          channel.extrasPromise = null; // 失败下次重试
+          return { models: [], thinkingLevels: ["off"], commands: [] };
+        });
+    }
+    const [stateRes, history, statsRes, extras] = await Promise.all([
+      c.sendCommand({ type: "get_state" }, { timeoutMs: 30000 }),
+      initialChannelHistory(channel),
+      c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
+      channel.extrasPromise,
+    ]);
+    return {
+      cwd: channel.cwd,
+      state: stateRes.success ? stateRes.data : null,
+      messages: history.messages,
+      history: {
+        cursor: history.cursor,
+        hasMore: history.hasMore,
+        total: history.total,
+        remaining: history.remaining,
+        partialStart: history.partialStart,
+        partialEnd: history.partialEnd,
+      },
+      models: extras.models,
+      thinkingLevels: extras.thinkingLevels,
+      commands: extras.commands,
+      stats: statsRes.success ? statsRes.data : null,
+      errors: [stateRes]
+        .filter((r) => !r.success)
+        .map((r) => r.error || "unknown error"),
+    };
+  }
+  
+  /** 命中缓存时不再重复读历史和发送状态 RPC；并发调用共享同一次构建。 */
+  function channelBundle(channel) {
+    const cached = channel.bundleCache.hasValue();
+    const startedAt = Date.now();
+    return channel.bundleCache.get(() => buildChannelBundle(channel)).then((bundle) => {
+      smokeLog(`channel bundle ${cached ? "hit" : "miss"} ${Date.now() - startedAt}ms sf=${channel.sessionFile}`);
+      return bundle;
+    });
+  }
+  
+  function findProjectChannel(cwd) {
+    const lastFile = lastByProject.get(cwd);
+    let channel = lastFile ? pool.get(lastFile) : null;
+    if (channel && channel.dead) channel = null;
+    for (const candidate of pool.values()) {
+      if (candidate.cwd !== cwd || candidate.dead) continue;
+      if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
+    }
+    return channel;
+  }
+  
+  /** 同一项目的 hover 预备与正式切换共享冷启动，避免重复起两个大进程。 */
+  function getOrStartProjectChannel(cwd) {
+    const existing = findProjectChannel(cwd);
+    if (existing) return Promise.resolve(existing);
+    const inflight = projectStartInflight.get(cwd);
+    if (inflight) return inflight;
+    const pending = spawnChannel(cwd).finally(() => {
+      if (projectStartInflight.get(cwd) === pending) projectStartInflight.delete(cwd);
+    });
+    projectStartInflight.set(cwd, pending);
+    return pending;
+  }
+  
+  /** 鼠标移入项目时后台准备频道和首屏；不改变当前活动项目。 */
+  async function prepareProject(cwd) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    const channel = await getOrStartProjectChannel(cwd);
+    channel.lastActive = Date.now();
+    await channelBundle(channel);
+    reapPool();
+    return { ready: true, sessionFile: channel.sessionFile };
+  }
+  
+  /** 启动/切换项目：优先重挂该项目最近的频道；没有可复用频道时才启动进程。 */
+  async function connectProject(cwd) {
+    const requestSeq = ++projectConnectSeq;
+    runtimeState.currentCwd = cwd;
+    rememberCwd(cwd);
+  
+    const channel = await getOrStartProjectChannel(cwd);
+    if (requestSeq !== projectConnectSeq) {
+      reapPool();
+      const err = new Error("项目切换请求已过期");
+      err.stale = true;
+      throw err;
+    }
+  
+    setActive(channel);
+    reapPool();
+    const bundle = await channelBundle(channel);
+    if (requestSeq !== projectConnectSeq) {
+      reapPool();
+      const err = new Error("项目切换请求已过期");
+      err.stale = true;
+      throw err;
+    }
+    return bundle;
+  }
+  
+  /** 切换到指定会话文件：
+   *  1) 进程池里已有 → 直接重挂（不打断后台运行）
+   *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
+   *  3) 否则按需启动一个新进程加载目标会话 */
+  async function switchToSession(file) {
+    const pooled = pool.get(file);
+    if (pooled && !pooled.dead) {
+      setActive(pooled);
+      reapPool();
+      return channelBundle(pooled);
+    }
+  
+    // 用会话自己的 cwd 起进程（跨项目重挂时工具才能在正确目录执行）
+    const sessionCwd = await readSessionCwd(file);
+    const targetCwd = sessionCwd || runtimeState.currentCwd;
+  
+    // 热路径：当前频道空闲且同项目 → 进程内切换，不起新进程
+    const active = activeChannel();
+    if (isChannelIdle(active) && active.cwd === targetCwd) {
+      const res = await active.client.sendCommand({ type: "switch_session", sessionPath: file });
+      if (res.success && !(res.data && res.data.cancelled)) {
+        // 重新挂到目标会话文件
+        pool.delete(active.sessionFile);
+        active.sessionFile = file;
+        pool.set(file, active);
+        active.bundleCache.invalidate();
+        resetAutoContinue(active);
+        setActive(active);
+        return channelBundle(active);
+      }
+      if (res.data && res.data.cancelled) {
+        const err = new Error("切换被取消");
+        err.cancelled = true;
+        throw err;
+      }
+      // 失败则回退到独立进程路径（当前频道保持原会话不动）
+      smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
+    }
+  
+    const channel = await spawnChannel(targetCwd);
+    const res = await channel.client.sendCommand({ type: "switch_session", sessionPath: file });
+    if (!res.success) {
+      pool.delete(channel.sessionFile);
+      channel.client.stop();
+      throw new Error(res.error || "switch_session 失败");
+    }
+    if (res.data && res.data.cancelled) {
+      pool.delete(channel.sessionFile);
+      channel.client.stop();
+      const err = new Error("切换被取消");
+      err.cancelled = true;
+      throw err;
+    }
+    // 重新挂到目标会话文件
+    pool.delete(channel.sessionFile);
+    channel.sessionFile = file;
+    pool.set(file, channel);
+    channel.bundleCache.invalidate();
+    resetAutoContinue(channel);
+    setActive(channel);
+    reapPool();
+    return channelBundle(channel);
+  }
+  
+  /** 新建会话：当前会话空闲则复用其进程，否则另起进程（不中断运行中的会话） */
+  async function newSession() {
+    const channel = activeChannel();
+    if (isChannelIdle(channel)) {
+      const res = await channel.client.sendCommand({ type: "new_session" });
+      if (!res.success) throw new Error(res.error || "new_session 失败");
+      if (res.data && res.data.cancelled) return { cancelled: true };
+      resetAutoContinue(channel);
+      // 会话文件已更换，重新挂 key
+      const st = await channel.client.sendCommand({ type: "get_state" });
+      if (st.success && st.data.sessionFile && st.data.sessionFile !== channel.sessionFile) {
+        pool.delete(channel.sessionFile);
+        channel.sessionFile = st.data.sessionFile;
+        pool.set(channel.sessionFile, channel);
+      }
+      channel.bundleCache.invalidate();
+      setActive(channel);
+      return { bundle: await channelBundle(channel) };
+    }
+    const fresh = await spawnChannel(runtimeState.currentCwd);
+    setActive(fresh);
+    reapPool();
+    return { bundle: await channelBundle(fresh) };
+  }
+
+  return {
+    activeChannel,
+    clearPromptPending,
+    markPromptPending,
+    resetAutoContinue,
+    pushPoolStatus,
+    poolStatus,
+    reapPool,
+    stopStartingChannels,
+    killAllChannels,
+    prepareProject,
+    connectProject,
+    switchToSession,
+    newSession,
+    historyStore,
+    usageStore,
+    pool,
+    getCurrentCwd: () => runtimeState.currentCwd,
+  };
+}
+
+module.exports = { createChannelManager };

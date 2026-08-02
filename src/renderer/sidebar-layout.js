@@ -1,0 +1,214 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 侧边栏：折叠 / 展开 + 自定义宽度拖拽
+// ---------------------------------------------------------------------------
+
+const SIDEBAR_DEFAULT_W = 280;
+const SIDEBAR_MIN_W = 200;
+const SIDEBAR_MAX_W = 480;
+const SIDEBAR_SNAP_COLLAPSE = 140; // 拖到该宽度以下松手 → 自动折叠
+
+function applySidebarWidth(w, save) {
+  const width = Math.round(Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, w)));
+  els.sidebar.style.width = width + "px";
+  if (save) {
+    try { localStorage.setItem("piDesktop.sidebarWidth", String(width)); } catch (e) { /* ignore */ }
+  }
+}
+
+function setSidebarCollapsed(collapsed, save = true) {
+  state.sidebarCollapsed = collapsed;
+  els.sidebar.classList.toggle("collapsed", collapsed);
+  els.btnSidebar.classList.toggle("active", collapsed);
+  els.btnSidebar.title = collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）";
+  if (save) {
+    try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
+  }
+}
+
+(function initSidebar() {
+  let savedW = SIDEBAR_DEFAULT_W;
+  let collapsed = false;
+  try {
+    savedW = parseInt(localStorage.getItem("piDesktop.sidebarWidth"), 10) || SIDEBAR_DEFAULT_W;
+    collapsed = localStorage.getItem("piDesktop.sidebarCollapsed") === "1";
+  } catch (e) { /* ignore */ }
+  els.sidebar.classList.add("no-anim"); // 初始化时跳过过渡动画
+  applySidebarWidth(savedW, false);
+  setSidebarCollapsed(collapsed, false);
+  requestAnimationFrame(() => requestAnimationFrame(() => els.sidebar.classList.remove("no-anim")));
+})();
+
+els.btnSidebar.addEventListener("click", () => setSidebarCollapsed(!state.sidebarCollapsed));
+
+// 拖拽手柄：pointer capture 保证拖出窗口也不丢事件
+els.sidebarResizer.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const startX = e.clientX;
+  const resizer = els.sidebarResizer;
+  els.sidebar.classList.add("no-anim"); // 先禁用过渡，保证下面量到真实宽度
+  if (state.sidebarCollapsed) setSidebarCollapsed(false); // 折叠态拖开
+  const startW = els.sidebar.getBoundingClientRect().width;
+  resizer.setPointerCapture(e.pointerId);
+  resizer.classList.add("dragging");
+  document.body.classList.add("col-resizing");
+
+  const onMove = (ev) => applySidebarWidth(startW + ev.clientX - startX, false);
+  const onUp = (ev) => {
+    resizer.removeEventListener("pointermove", onMove);
+    resizer.removeEventListener("pointerup", onUp);
+    resizer.removeEventListener("pointercancel", onUp);
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("col-resizing");
+    els.sidebar.classList.remove("no-anim");
+    const w = startW + ev.clientX - startX;
+    if (w < SIDEBAR_SNAP_COLLAPSE) setSidebarCollapsed(true);
+    else applySidebarWidth(w, true);
+  };
+  resizer.addEventListener("pointermove", onMove);
+  resizer.addEventListener("pointerup", onUp);
+  resizer.addEventListener("pointercancel", onUp);
+});
+
+// 双击手柄恢复默认宽度
+els.sidebarResizer.addEventListener("dblclick", () => {
+  setSidebarCollapsed(false);
+  applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    els.btnNewSession.click();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    setSidebarCollapsed(!state.sidebarCollapsed);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    const dbHandled =
+      window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
+    if (!dbHandled) els.sessionFilter.focus();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
+    e.preventDefault();
+    if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
+    else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
+  } else if (e.key === "Escape") {
+    closeAllPopovers();
+    if (!els.providersOverlay.classList.contains("hidden")) closeProviderManager();
+    if (!els.extensionsOverlay.classList.contains("hidden")) closeExtensionManager();
+    if (!els.updateOverlay.classList.contains("hidden")) closeUpdateDialog();
+    if (!els.aboutOverlay.classList.contains("hidden")) closeAboutDialog();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Chat file references stay as inert inline code until the main process confirms
+// one exact on-disk target. Missing or ambiguous references never get click behavior.
+// ---------------------------------------------------------------------------
+
+const FILE_REF_CACHE_LIMIT = 512;
+const filePathCache = new PiMemoryCache.LruCache(FILE_REF_CACHE_LIMIT);
+const unresolvedFileRefs = new PiMemoryCache.LruCache(FILE_REF_CACHE_LIMIT);
+const FILE_MISS_TTL = 8000; // Missing results are short-lived because a file may be created later.
+
+function setFileRefContext(ref, context) {
+  ref.__fileContext = context || "";
+  ref.__fileContextKey = PiMemoryCache.textFingerprint(ref.__fileContext);
+}
+
+function fileRefCacheKey(cwd, raw, contextKey) {
+  return cwd + "\n" + raw + "\n" + contextKey;
+}
+
+function replaceFileRefElement(ref, tagName) {
+  if (ref.tagName.toLowerCase() === tagName) return ref;
+  const replacement = document.createElement(tagName);
+  replacement.className = tagName === "a" ? "file-chip" : "file-ref-candidate";
+  replacement.setAttribute("data-file-path", ref.getAttribute("data-file-path") || "");
+  replacement.__fileContext = ref.__fileContext || "";
+  replacement.__fileContextKey = ref.__fileContextKey || PiMemoryCache.textFingerprint(replacement.__fileContext);
+  while (ref.firstChild) replacement.appendChild(ref.firstChild);
+  ref.replaceWith(replacement);
+  return replacement;
+}
+
+function applyFileRefInfo(ref, info) {
+  unresolvedFileRefs.delete(ref);
+  if (info.exists) {
+    const chip = replaceFileRefElement(ref, "a");
+    unresolvedFileRefs.delete(chip);
+    chip.dataset.resolved = info.resolved || "";
+    chip.classList.toggle("file-chip--dir", !!info.isDir);
+    chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
+    return chip;
+  }
+  const candidate = replaceFileRefElement(ref, "code");
+  candidate.removeAttribute("title");
+  delete candidate.dataset.resolved;
+  unresolvedFileRefs.set(candidate, true);
+  return candidate;
+}
+
+function resolveFileRefs(refs, { recheck = false, sourceText } = {}) {
+  if (!refs || !refs.length) return;
+  const cwd = state.cwd || "";
+  const pending = [];
+  const sourceKey = typeof sourceText === "string" ? PiMemoryCache.textFingerprint(sourceText) : null;
+  refs.forEach((ref) => {
+    if (typeof sourceText === "string") {
+      ref.__fileContext = sourceText;
+      ref.__fileContextKey = sourceKey;
+    }
+    const raw = ref.getAttribute("data-file-path");
+    const context = ref.__fileContext || "";
+    const contextKey = ref.__fileContextKey || PiMemoryCache.textFingerprint(context);
+    ref.__fileContextKey = contextKey;
+    const key = fileRefCacheKey(cwd, raw, contextKey);
+    const hit = filePathCache.get(key);
+    if (hit && (hit.exists || (!recheck && Date.now() - hit.t < FILE_MISS_TTL))) {
+      applyFileRefInfo(ref, hit);
+      return;
+    }
+    pending.push({ ref, raw, context, key });
+  });
+  if (!pending.length) return;
+  api
+    .resolvePaths(
+      pending.map((item) => ({ path: item.raw, context: item.context })),
+      cwd
+    )
+    .then((results) => {
+      if (!Array.isArray(results)) return;
+      const now = Date.now();
+      pending.forEach(({ ref, key }, index) => {
+        const result = results[index];
+        if (!result) return;
+        const info = {
+          t: now,
+          exists: !!result.exists,
+          resolved: result.resolved,
+          isDir: !!result.isDir,
+        };
+        filePathCache.set(key, info);
+        if (ref.isConnected) applyFileRefInfo(ref, info);
+      });
+    })
+    .catch(() => {});
+}
+
+function processFileChips(root, options = {}) {
+  if (!root || !root.querySelectorAll) return;
+  const refs = [...root.querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")];
+  resolveFileRefs(refs, options);
+}
+
+function recheckUnresolvedFileChips() {
+  const refs = [];
+  for (const ref of unresolvedFileRefs.keys()) {
+    if (ref.isConnected) refs.push(ref);
+    else unresolvedFileRefs.delete(ref);
+  }
+  resolveFileRefs(refs, { recheck: true });
+}

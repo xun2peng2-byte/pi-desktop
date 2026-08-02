@@ -1,0 +1,614 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 扩展与插件管理（extensions / skills / prompts / themes / packages）
+// 管理除原始 pi 之外的一切附加内容；改动后主进程热重启空闲 pi 进程生效
+// ---------------------------------------------------------------------------
+
+const EM_TABS = [
+  { id: "context", label: "上下文" },
+  { id: "extensions", label: "扩展" },
+  { id: "skills", label: "技能" },
+  { id: "prompts", label: "提示词" },
+  { id: "themes", label: "主题" },
+  { id: "packages", label: "包" },
+];
+
+let emTab = "context";
+let emData = null; // 最近一次扫描结果
+let emPkgOp = null; // 进行中的包操作 { opId, label }
+let emPkgOpSeq = 0;
+let emDiagErrors = []; // 扩展加载错误诊断 [{ path, message }]
+let emDiagRunning = false;
+let emPkgLog = null; // 上一次包操作日志 { lines: [], error: {message, detail} | null }
+
+async function openExtensionManager() {
+  els.extensionsOverlay.classList.remove("hidden");
+  await renderExtensionManager();
+  runEmDiagnose(); // 异步诊断扩展加载错误，不阻塞界面
+}
+
+/** 起短命 RPC 进程诊断扩展加载错误（坏扩展会导致 pi 直接退出） */
+async function runEmDiagnose() {
+  if (emDiagRunning) return;
+  emDiagRunning = true;
+  try {
+    const res = await api.extDiagnose();
+    emDiagErrors = (res && res.errors) || [];
+  } catch {
+    emDiagErrors = [];
+  } finally {
+    emDiagRunning = false;
+  }
+  if (els.extensionsOverlay.classList.contains("hidden")) return;
+  // 用户正在输入 / 包操作进行中 → 不整体重绘（会丢输入），只补 tab 红点与扩展页徽标
+  const active = document.activeElement;
+  const busy =
+    !!emPkgOp ||
+    (active &&
+      (active.id === "em-pkg-source" ||
+        active.id === "em-name" ||
+        (active.id || "").startsWith("em-prompt-") ||
+        (active.id || "").startsWith("em-context-")));
+  if (busy) {
+    const tabBtn = els.extensionsModal.querySelector('.em-tab[data-tab="extensions"]');
+    if (tabBtn && emDiagErrors.length && !tabBtn.querySelector(".em-dot-err")) {
+      const dot = document.createElement("span");
+      dot.className = "em-dot-err";
+      dot.title = "有扩展加载失败";
+      tabBtn.insertBefore(dot, tabBtn.querySelector(".em-count"));
+    }
+    if (emTab === "extensions") renderEmContent();
+    return;
+  }
+  renderExtensionManager();
+}
+
+function closeExtensionManager() {
+  els.extensionsOverlay.classList.add("hidden");
+  els.input.focus();
+}
+
+els.btnExtensions.addEventListener("click", () => openExtensionManager());
+els.extensionsOverlay.addEventListener("click", (e) => {
+  if (e.target === els.extensionsOverlay) closeExtensionManager();
+});
+
+api.onPkgOutput((msg) => {
+  if (!emPkgOp || msg.opId !== emPkgOp.opId || !emPkgLog) return;
+  emPkgLog.lines.push(msg.line);
+  const log = els.extensionsModal.querySelector("#em-log");
+  if (!log) return;
+  log.classList.remove("hidden");
+  const line = document.createElement("div");
+  line.textContent = msg.line;
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+});
+
+/** 改动后统一处理：应用热重启返回的 bundle + 提示 + 重扫 */
+function applyExtChangeResult(res, msg) {
+  if (res && res.bundle) {
+    applyConnectData(res.bundle);
+    toast(`${msg}，pi 已热重启`, "info", 3500);
+  } else {
+    toast(`${msg}；运行中的会话结束后生效`, "info", 4000);
+  }
+  renderExtensionManager();
+}
+
+async function renderExtensionManager() {
+  const m = els.extensionsModal;
+  m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
+  const res = await api.extScan();
+  if (!res || !res.ok) {
+    m.innerHTML = `<h3>扩展与插件</h3><div class="modal-message">扫描失败：${escapeHtml((res && res.error) || "未知错误")}</div>` +
+      `<div class="modal-buttons"><button class="btn" id="em-close">关闭</button></div>`;
+    m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
+    return;
+  }
+  emData = res;
+
+  const counts = {};
+  for (const t of EM_TABS) {
+    counts[t.id] =
+      t.id === "packages"
+        ? (res.packages || []).length
+        : t.id === "context"
+          ? ((res.context && res.context.files) || []).length
+          : ((res.resources && res.resources[t.id]) || []).length;
+  }
+
+  let html = `<h3>扩展与插件</h3>`;
+  html += `<div class="modal-message">管理 pi 本体之外的所有附加内容（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。改动保存后 pi 自动热重启生效。</div>`;
+  html += `<div class="em-body"><div class="em-tabs">`;
+  for (const t of EM_TABS) {
+    const errDot =
+      t.id === "extensions" && emDiagErrors.length ? '<span class="em-dot-err" title="有扩展加载失败"></span>' : "";
+    html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" data-tab="${t.id}">${t.label}${errDot}<span class="em-count">${counts[t.id]}</span></button>`;
+  }
+  html += `</div><div class="em-content" id="em-content"></div></div>`;
+  html +=
+    `<div class="modal-buttons em-footer">` +
+    `<button class="btn" id="em-refresh">刷新</button>` +
+    `<button class="btn" id="em-open-dir">打开配置目录</button>` +
+    (emTab === "extensions" ? `<button class="btn" id="em-new">新建扩展</button>` : "") +
+    (emTab === "prompts" ? `<button class="btn" id="em-new-prompt">新建提示词</button>` : "") +
+    `<button class="btn btn-send" id="em-close">关闭</button>` +
+    `</div>`;
+  m.innerHTML = html;
+
+  m.querySelectorAll(".em-tab").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      emTab = btn.dataset.tab;
+      renderExtensionManager();
+    })
+  );
+  m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
+  m.querySelector("#em-refresh").addEventListener("click", async () => {
+    await renderExtensionManager();
+    runEmDiagnose();
+  });
+  m.querySelector("#em-open-dir").addEventListener("click", () => api.extOpenDir(res.agentDir));
+  const newBtn = m.querySelector("#em-new");
+  if (newBtn) newBtn.addEventListener("click", renderCreateExtensionForm);
+  const newPromptBtn = m.querySelector("#em-new-prompt");
+  if (newPromptBtn) newPromptBtn.addEventListener("click", renderCreatePromptForm);
+
+  renderEmContent();
+}
+
+function renderEmContent() {
+  const container = els.extensionsModal.querySelector("#em-content");
+  if (!container || !emData) return;
+  if (emTab === "packages") renderEmPackages(container);
+  else if (emTab === "context") renderEmContext(container);
+  else renderEmResources(container, emTab);
+}
+
+const EM_TYPE_HINT = {
+  extensions: "放置 .ts/.js 文件（或含 index.ts 的目录），可注册工具、命令与事件钩子",
+  skills: "放置含 SKILL.md 的目录（或单个 .md），模型通过 /skill:名称 调用",
+  prompts: "放置 .md 提示词模板，输入 /名称 快速展开；也可点下方「新建提示词」手动编写",
+  themes: "放置 .json 主题文件，pi config 或 settings.json 中启用",
+};
+
+function renderEmResources(container, type) {
+  const items = (emData.resources && emData.resources[type]) || [];
+  const label = EM_TABS.find((t) => t.id === type).label;
+  const norm = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+  const errFor = (r) => emDiagErrors.find((e) => norm(e.path) === norm(r.path));
+  let html = `<div class="em-hint">${EM_TYPE_HINT[type]}；目录：<span class="mono">${escapeHtml(emData.agentDir)}/${type}/</span></div>`;
+  if (type === "extensions" && emDiagErrors.length) {
+    html += `<div class="em-err-banner">有 ${emDiagErrors.length} 个扩展加载失败，pi 启动时会报错退出。点击行内「加载失败」徽标可展开具体错误，修复或禁用后重启生效。</div>`;
+  }
+  if (!items.length) {
+    html += `<div class="pv-empty">还没有${label}。</div>`;
+  } else {
+    html += '<div class="em-list">';
+    for (const r of items) {
+      const loadErr = type === "extensions" ? errFor(r) : null;
+      const badges = [];
+      if (r.origin === "settings") badges.push('<span class="pv-badge" title="来自 settings.json 显式路径">settings</span>');
+      if (r.isDir) badges.push('<span class="pv-badge" title="目录型资源">目录</span>');
+      if (r.missing) badges.push('<span class="em-badge-warn">路径不存在</span>');
+      if (!r.enabled) badges.push('<span class="em-badge-off">已禁用</span>');
+      if (loadErr) {
+        badges.push(`<button class="em-badge-err" data-errfor="${escapeHtml(r.id)}" title="点击展开 / 收起错误详情">加载失败</button>`);
+      }
+      html +=
+        `<div class="em-row ${r.enabled ? "" : "off"}" data-id="${escapeHtml(r.id)}">` +
+        (r.missing
+          ? `<span class="em-switch-placeholder"></span>`
+          : `<label class="em-switch" title="${r.enabled ? "点击禁用" : "点击启用"}"><input type="checkbox" class="em-toggle" data-path="${escapeHtml(r.path)}" ${r.enabled ? "checked" : ""}><span></span></label>`) +
+        `<div class="em-row-main">` +
+        `<div class="em-row-title">${escapeHtml(r.name)}${badges.join("")}</div>` +
+        (r.desc ? `<div class="em-row-desc">${escapeHtml(r.desc)}</div>` : "") +
+        `<div class="em-row-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>` +
+        `</div>` +
+        `<button class="icon-btn em-reveal" data-path="${escapeHtml(r.deletePath || r.path)}" title="打开所在文件夹">` +
+        `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>` +
+        (r.deletePath
+          ? `<button class="icon-btn em-del" data-path="${escapeHtml(r.deletePath)}" data-name="${escapeHtml(r.name)}" title="删除（移入回收站）">` +
+            `<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 01.7-.7h1.6a.7.7 0 01.7.7v1.3M5 4.5l.5 8a1.2 1.2 0 001.2 1.1h2.6a1.2 1.2 0 001.2-1.1l.5-8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`
+          : "") +
+        `</div>` +
+        (loadErr
+          ? `<div class="em-err-box hidden" data-errbox="${escapeHtml(r.id)}">` +
+            `<div class="em-err-box-title">pi 加载该扩展时报错：</div>` +
+            `<pre>${escapeHtml(loadErr.message)}</pre>` +
+            `</div>`
+          : "");
+    }
+    html += "</div>";
+  }
+  container.innerHTML = html;
+
+  container.querySelectorAll(".em-badge-err").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const box = container.querySelector(`[data-errbox="${CSS.escape(btn.dataset.errfor)}"]`);
+      if (box) box.classList.toggle("hidden");
+    })
+  );
+  container.querySelectorAll(".em-toggle").forEach((input) =>
+    input.addEventListener("change", async () => {
+      const filePath = input.dataset.path;
+      const enabled = input.checked;
+      input.disabled = true;
+      const res = await api.extSetEnabled(type, filePath, enabled);
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "操作失败", res && res.detail);
+        renderExtensionManager();
+        return;
+      }
+      applyExtChangeResult(res, enabled ? "已启用" : "已禁用");
+    })
+  );
+  container.querySelectorAll(".em-reveal").forEach((btn) =>
+    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+  );
+  container.querySelectorAll(".em-del").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "删除资源",
+        message: `确定删除「${btn.dataset.name}」吗？文件将移入回收站。`,
+        okText: "删除",
+        danger: true,
+      });
+      if (!ok) return;
+      const res = await api.extDelete(btn.dataset.path);
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "删除失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已删除「${btn.dataset.name}」`);
+    })
+  );
+}
+
+/** 「上下文」标签页：全局上下文文件（~/.pi/agent/AGENTS.md 等）的查看 / 编辑 / 创建 / 删除 */
+function renderEmContext(container) {
+  const ctxData = (emData && emData.context) || { files: [], creatable: ["AGENTS.md", "CLAUDE.md"] };
+  const files = ctxData.files || [];
+  let html =
+    `<div class="em-hint">pi 启动时自动加载上下文文件并注入每次会话：全局为 <span class="mono">${escapeHtml(emData.agentDir)}/</span> 下的 <span class="mono">AGENTS.md</span>，另有项目级（会话目录及其上级）由 pi 自动发现。每个目录按 <span class="mono">AGENTS.md → AGENTS.MD → CLAUDE.md → CLAUDE.MD</span> 顺序只取第一个。保存后 pi 热重启生效。</div>`;
+  html += '<div class="em-list">';
+  for (const f of files) {
+    const badge = f.active
+      ? '<span class="pv-badge" title="pi 当前实际加载的全局上下文文件">生效中</span>'
+      : `<span class="em-badge-warn" title="同目录下优先级更高的 ${escapeHtml(f.overriddenBy)} 存在，pi 不会加载本文件">未生效 · 被 ${escapeHtml(f.overriddenBy)} 覆盖</span>`;
+    html +=
+      `<div class="em-row" data-id="${escapeHtml(f.id)}">` +
+      `<div class="em-row-main">` +
+      `<div class="em-row-title">${escapeHtml(f.name)}${badge}</div>` +
+      (f.desc ? `<div class="em-row-desc">${escapeHtml(f.desc)}</div>` : "") +
+      `<div class="em-row-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</div>` +
+      `</div>` +
+      `<button class="btn em-edit-ctx" data-name="${escapeHtml(f.name)}">编辑</button>` +
+      `<button class="icon-btn em-reveal" data-path="${escapeHtml(f.path)}" title="打开所在文件夹">` +
+      `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>` +
+      `<button class="icon-btn em-del-ctx" data-path="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}" title="删除（移入回收站）">` +
+      `<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 01.7-.7h1.6a.7.7 0 01.7.7v1.3M5 4.5l.5 8a1.2 1.2 0 001.2 1.1h2.6a1.2 1.2 0 001.2-1.1l.5-8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+      `</div>`;
+  }
+  for (const name of ctxData.creatable || []) {
+    const tip =
+      name === "AGENTS.md"
+        ? "全局行为规则，每次会话自动注入（推荐）"
+        : "备选文件名：仅当同目录没有 AGENTS.md 时才会被加载";
+    html +=
+      `<div class="em-row off">` +
+      `<div class="em-row-main">` +
+      `<div class="em-row-title">${name}<span class="em-badge-off">未创建</span></div>` +
+      `<div class="em-row-desc">${tip}</div>` +
+      `</div>` +
+      `<button class="btn em-create-ctx" data-name="${name}">创建</button>` +
+      `</div>`;
+  }
+  html += "</div>";
+  container.innerHTML = html;
+
+  container.querySelectorAll(".em-edit-ctx").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const f = files.find((x) => x.name === btn.dataset.name);
+      if (f) renderContextEditor(f.name, f.content, false);
+    })
+  );
+  container.querySelectorAll(".em-create-ctx").forEach((btn) =>
+    btn.addEventListener("click", () => renderContextEditor(btn.dataset.name, contextTemplate(btn.dataset.name), true))
+  );
+  container.querySelectorAll(".em-reveal").forEach((btn) =>
+    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+  );
+  container.querySelectorAll(".em-del-ctx").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "删除上下文文件",
+        message: `确定删除「${btn.dataset.name}」吗？文件将移入回收站，之后会话不再注入该全局规则。`,
+        okText: "删除",
+        danger: true,
+      });
+      if (!ok) return;
+      const res = await api.extDelete(btn.dataset.path);
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "删除失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已删除「${btn.dataset.name}」`);
+    })
+  );
+}
+
+/** 新建上下文文件的初始骨架 */
+function contextTemplate(name) {
+  return (
+    `# 全局规则（${name}）\n\n` +
+    `pi 每次会话启动时自动注入本文件内容，适合写全局行为约定。\n\n` +
+    `## 语言与风格\n\n` +
+    `- 默认中文回复。\n\n` +
+    `## 行为约定\n\n` +
+    `- \n`
+  );
+}
+
+/** 上下文文件编辑器（新建 / 编辑共用） */
+function renderContextEditor(name, content, isNew) {
+  const m = els.extensionsModal;
+  m.innerHTML =
+    `<h3>${isNew ? "新建" : "编辑"} ${escapeHtml(name)}</h3>` +
+    `<div class="modal-message">路径：<span class="mono">${escapeHtml(emData.agentDir)}/${escapeHtml(name)}</span>。保存后 pi 热重启，新会话自动注入本文件。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">文件内容（Markdown）</span>` +
+    `<textarea id="em-context-content" spellcheck="false"></textarea></label>` +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="em-back">返回</button>` +
+    `<button class="btn btn-send" id="em-save-ctx">保存</button>` +
+    `</div>`;
+  const ta = m.querySelector("#em-context-content");
+  ta.value = typeof content === "string" ? content : "";
+  ta.focus();
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  m.querySelector("#em-save-ctx").addEventListener("click", async () => {
+    const saveBtn = m.querySelector("#em-save-ctx");
+    saveBtn.disabled = true;
+    const res = await api.extSaveContext(name, ta.value);
+    if (!res || !res.ok) {
+      saveBtn.disabled = false;
+      showErrorToast((res && res.error) || "保存失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, `已保存 ${name}`);
+  });
+}
+
+function renderCreateExtensionForm() {
+  const m = els.extensionsModal;
+  m.innerHTML =
+    `<h3>新建扩展</h3>` +
+    `<div class="modal-message">在 <span class="mono">${escapeHtml(emData.agentDir)}/extensions/</span> 下生成一个可运行的 .ts 扩展模板（注册示例命令，会话启动时提示）。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">扩展名称（小写字母 / 数字 / 连字符）</span>` +
+    `<input type="text" id="em-name" placeholder="如 my-tools"></label>` +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="em-back">返回</button>` +
+    `<button class="btn btn-send" id="em-create">创建</button>` +
+    `</div>`;
+  const input = m.querySelector("#em-name");
+  input.focus();
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  const submit = async () => {
+    const name = input.value.trim();
+    if (!name) {
+      toast("请输入扩展名称", "warning");
+      return;
+    }
+    m.querySelector("#em-create").disabled = true;
+    const res = await api.extCreate(name);
+    if (!res || !res.ok) {
+      m.querySelector("#em-create").disabled = false;
+      showErrorToast((res && res.error) || "创建失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, `已创建扩展「${name}」`);
+    api.extReveal(res.file);
+  };
+  m.querySelector("#em-create").addEventListener("click", submit);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !isImeKey(e)) submit();
+    e.stopPropagation();
+  });
+}
+
+function renderCreatePromptForm() {
+  const m = els.extensionsModal;
+  m.innerHTML =
+    `<h3>新建提示词</h3>` +
+    `<div class="modal-message">在 <span class="mono">${escapeHtml(emData.agentDir)}/prompts/</span> 下生成 .md 提示词模板，会话中输入 <span class="mono">/名称</span> 即可展开调用。内容支持 <span class="mono">$1</span>、<span class="mono">$@</span> 等参数占位。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">名称（作为 /命令 与文件名，不含空格）</span>` +
+    `<input type="text" id="em-prompt-name" placeholder="如 review"></label>` +
+    `<label class="pv-field"><span class="pv-label">描述（可选，补全列表中显示）</span>` +
+    `<input type="text" id="em-prompt-desc" placeholder="如 审查暂存的 git 改动"></label>` +
+    `<label class="pv-field"><span class="pv-label">提示词内容（需要 argument-hint 等高级字段时，可直接在内容顶部编写 frontmatter）</span>` +
+    `<textarea id="em-prompt-content" placeholder="提示词正文，例如：\n审查暂存的改动（git diff --cached），重点关注：\n- Bug 与逻辑错误\n- 安全问题"></textarea></label>` +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="em-back">返回</button>` +
+    `<button class="btn btn-send" id="em-create">创建</button>` +
+    `</div>`;
+  const nameInput = m.querySelector("#em-prompt-name");
+  const descInput = m.querySelector("#em-prompt-desc");
+  const contentInput = m.querySelector("#em-prompt-content");
+  nameInput.focus();
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  const submit = async () => {
+    const name = nameInput.value.trim();
+    const description = descInput.value.trim();
+    const content = contentInput.value;
+    if (!name) {
+      toast("请输入提示词名称", "warning");
+      return;
+    }
+    if (!content.trim()) {
+      toast("请输入提示词内容", "warning");
+      return;
+    }
+    m.querySelector("#em-create").disabled = true;
+    const res = await api.extCreatePrompt(name, { description, content });
+    if (!res || !res.ok) {
+      m.querySelector("#em-create").disabled = false;
+      showErrorToast((res && res.error) || "创建失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, `已创建提示词「${name.replace(/\.md$/i, "")}」`);
+  };
+  m.querySelector("#em-create").addEventListener("click", submit);
+  [nameInput, descInput, contentInput].forEach((el) =>
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && el !== contentInput && !isImeKey(e)) submit();
+      e.stopPropagation();
+    })
+  );
+}
+
+const PKG_KIND_LABEL = { npm: "npm", git: "git", local: "本地", unknown: "未知" };
+
+function renderEmPackages(container) {
+  const pkgs = emData.packages || [];
+  let html = `<div class="em-hint">pi 包可打包扩展 / 技能 / 提示词 / 主题，通过 npm、git 或本地路径分发。安装后自动加载。</div>`;
+  if (!pkgs.length) {
+    html += `<div class="pv-empty">还没有安装任何 pi 包。</div>`;
+  } else {
+    html += '<div class="em-list">';
+    for (const p of pkgs) {
+      const badges = [`<span class="pv-badge">${PKG_KIND_LABEL[p.kind] || p.kind}</span>`];
+      if (p.ref) badges.push(`<span class="pv-badge" title="固定版本 / 引用">${escapeHtml(p.ref)}</span>`);
+      if (p.filtered) badges.push(`<span class="pv-badge" title="仅加载部分资源：${escapeHtml(p.filters.join(", "))}">已过滤</span>`);
+      if (!p.installed) badges.push('<span class="em-badge-warn">未安装</span>');
+      html +=
+        `<div class="em-row">` +
+        `<div class="em-row-main">` +
+        `<div class="em-row-title mono">${escapeHtml(p.source)}${badges.join("")}</div>` +
+        (p.installPath ? `<div class="em-row-path" title="${escapeHtml(p.installPath)}">${escapeHtml(p.installPath)}</div>` : "") +
+        `</div>` +
+        (p.installed && p.installPath
+          ? `<button class="icon-btn em-reveal" data-path="${escapeHtml(p.installPath)}" title="打开安装目录">` +
+            `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>`
+          : "") +
+        `<button class="btn em-pkg-update" data-source="${escapeHtml(p.source)}" ${emPkgOp ? "disabled" : ""}>更新</button>` +
+        `<button class="btn em-pkg-remove" data-source="${escapeHtml(p.source)}" ${emPkgOp ? "disabled" : ""}>移除</button>` +
+        `</div>`;
+    }
+    html += "</div>";
+  }
+  html +=
+    `<div class="em-install">` +
+    `<input type="text" id="em-pkg-source" placeholder="npm:包名[@版本] · git:github.com/user/repo[@ref] · https://… · 本地路径" ${emPkgOp ? "disabled" : ""}>` +
+    `<button class="btn btn-send" id="em-pkg-install" ${emPkgOp ? "disabled" : ""}>安装</button>` +
+    `<button class="btn" id="em-pkg-update-all" ${emPkgOp || !pkgs.length ? "disabled" : ""}>全部更新</button>` +
+    `</div>`;
+  // 日志区：进行中实时追加；结束后保留（含失败详情展开），可手动清除
+  if (emPkgOp || emPkgLog) {
+    html += `<div class="em-log-head"><span>${emPkgOp ? "正在执行…" : "上次操作日志"}</span>`;
+    if (!emPkgOp) html += `<button class="em-log-clear" id="em-log-clear" title="清除日志">✕</button>`;
+    html += `</div><div class="em-log" id="em-log"></div>`;
+  }
+  container.innerHTML = html;
+
+  // 恢复已有日志（重绘后保留），失败时末尾附可展开的完整错误
+  const logEl = container.querySelector("#em-log");
+  if (logEl && emPkgLog) {
+    for (const line of emPkgLog.lines) {
+      const div = document.createElement("div");
+      div.textContent = line;
+      logEl.appendChild(div);
+    }
+    if (emPkgLog.error) appendPkgError(logEl, emPkgLog.error);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  const clearBtn = container.querySelector("#em-log-clear");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      emPkgLog = null;
+      renderEmContent();
+    });
+  }
+  container.querySelectorAll(".em-reveal").forEach((btn) =>
+    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+  );
+  container.querySelector("#em-pkg-install").addEventListener("click", () => {
+    const source = container.querySelector("#em-pkg-source").value.trim();
+    if (!source) {
+      toast("请输入包来源", "warning");
+      return;
+    }
+    runPkgOp("install", source, `安装 ${source}`);
+  });
+  container.querySelector("#em-pkg-source").addEventListener("keydown", (e) => e.stopPropagation());
+  const updateAllBtn = container.querySelector("#em-pkg-update-all");
+  if (updateAllBtn) updateAllBtn.addEventListener("click", () => runPkgOp("update", null, "更新全部包"));
+  container.querySelectorAll(".em-pkg-update").forEach((btn) =>
+    btn.addEventListener("click", () => runPkgOp("update", btn.dataset.source, `更新 ${btn.dataset.source}`))
+  );
+  container.querySelectorAll(".em-pkg-remove").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "移除包",
+        message: `确定移除「${btn.dataset.source}」吗？将从 settings.json 移除并删除其安装文件。`,
+        okText: "移除",
+        danger: true,
+      });
+      if (!ok) return;
+      runPkgOp("remove", btn.dataset.source, `移除 ${btn.dataset.source}`);
+    })
+  );
+}
+
+/** 在日志区追加错误行 + 可展开的完整错误详情 */
+function appendPkgError(logEl, error) {
+  const errLine = document.createElement("div");
+  errLine.className = "em-log-err";
+  errLine.textContent = `✗ ${error.message}`;
+  logEl.appendChild(errLine);
+  if (error.detail) {
+    const toggle = document.createElement("button");
+    toggle.className = "em-log-expand";
+    toggle.textContent = "▸ 展开完整错误";
+    const pre = document.createElement("pre");
+    pre.className = "em-log-detail hidden";
+    pre.textContent = error.detail;
+    toggle.addEventListener("click", () => {
+      const open = pre.classList.toggle("hidden");
+      toggle.textContent = open ? "▸ 展开完整错误" : "▾ 收起完整错误";
+    });
+    logEl.appendChild(toggle);
+    logEl.appendChild(pre);
+  }
+}
+
+/** 执行包操作：锁定 UI + 流式日志 + 结束后重扫（日志保留可回看） */
+async function runPkgOp(action, source, label) {
+  if (emPkgOp) return;
+  emPkgOp = { opId: ++emPkgOpSeq, label };
+  emPkgLog = { lines: [`$ pi ${action}${source ? " " + source : " --extensions"}`], error: null };
+  renderEmContent(); // 重新渲染以禁用按钮、显示日志框
+  const res = await api.pkgRun(action, source, emPkgOp.opId);
+  const failed = !res || !res.ok;
+  if (failed) {
+    emPkgLog.error = {
+      message: (res && res.error) || "操作失败",
+      detail: (res && res.detail) || null,
+    };
+  } else {
+    emPkgLog.lines.push("✓ 完成");
+  }
+  emPkgOp = null;
+  if (failed) {
+    renderExtensionManager(); // 重扫数据并恢复日志（含可展开错误）
+    showErrorToast(`${label}失败`, emPkgLog.error.detail || emPkgLog.error.message);
+    return;
+  }
+  applyExtChangeResult(res, `${label}完成`);
+}

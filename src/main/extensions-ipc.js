@@ -1,0 +1,50 @@
+"use strict";
+
+const { registerResultHandler } = require("./ipc-result");
+
+function registerExtensionsIpc({ ipcMain, shell, extensions, reloadResources, sendToRenderer }) {
+  registerResultHandler(ipcMain, "ext:scan", () => extensions.scanAll());
+
+  registerResultHandler(ipcMain, "ext:setEnabled", async (_event, type, file, enabled) => {
+    extensions.setResourceEnabled(type, file, Boolean(enabled));
+    return reloadResources();
+  });
+
+  registerResultHandler(ipcMain, "ext:delete", async (_event, file) => {
+    await extensions.deleteResource(file);
+    return reloadResources();
+  });
+
+  registerResultHandler(ipcMain, "ext:create", async (_event, name) => {
+    const file = extensions.createExtension(name);
+    return { file, ...(await reloadResources()) };
+  });
+
+  registerResultHandler(ipcMain, "ext:createPrompt", async (_event, name, payload) => {
+    const file = extensions.createPrompt(name, payload || {});
+    return { file, ...(await reloadResources()) };
+  });
+
+  registerResultHandler(ipcMain, "ext:saveContext", async (_event, name, content) => {
+    const file = extensions.saveContextFile(name, content);
+    return { file, ...(await reloadResources()) };
+  });
+
+  registerResultHandler(ipcMain, "ext:diagnose", () => extensions.diagnoseExtensions());
+
+  ipcMain.handle("ext:reveal", (_event, file) => {
+    if (typeof file === "string" && file) shell.showItemInFolder(file);
+  });
+  ipcMain.handle("ext:openDir", (_event, file) => {
+    if (typeof file === "string" && file) shell.openPath(file);
+  });
+
+  registerResultHandler(ipcMain, "pkg:run", async (_event, action, source, operationId) => {
+    await extensions.runPackageCommand(action, source || null, (line) => {
+      sendToRenderer("ext:pkgOutput", { opId: operationId, action, source, line });
+    });
+    return reloadResources();
+  });
+}
+
+module.exports = { registerExtensionsIpc };

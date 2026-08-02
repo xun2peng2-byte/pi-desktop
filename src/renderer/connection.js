@@ -1,0 +1,210 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 会话数据加载
+// ---------------------------------------------------------------------------
+
+function applyConnectData(data) {
+  state.connected = true;
+  state.projectConnecting = false;
+  if (jumpPending) {
+    // 切换前有点击「插队」待发的消息 → 放回原会话队列，不丢
+    queueState().items.unshift(jumpPending);
+    jumpPending = null;
+  }
+  // 跨项目加载会话（如点击其他项目的置顶会话）→ 跟随会话所属项目
+  if (data.cwd && data.cwd !== state.cwd) {
+    state.cwd = data.cwd;
+    renderProjects();
+    renderSessionList();
+  }
+  state.session = data.state;
+  state.activeFile = (data.state && data.state.sessionFile) || null;
+  const history = data.history || {
+    cursor: 0,
+    hasMore: false,
+    total: (data.messages || []).length,
+    remaining: 0,
+  };
+  state.activeMsgCount = history.total;
+  state.history = { ...history, loading: false };
+  state.models = data.models || [];
+  state.thinkingLevels = data.thinkingLevels || ["off"];
+  state.commands = data.commands || [];
+  state.stats = null;
+  els.stats.textContent = "";
+  if (data.stats) applyStats(data.stats);
+  const connectedStreaming = !!(data.state && data.state.isStreaming);
+  setStreaming(connectedStreaming);
+  setStatusEntry("agent", connectedStreaming ? "运行中…" : null);
+  setStatusEntry("compaction", null);
+  setStatusEntry("retry", null);
+  state.queue = { steering: [], followUp: [] };
+  // 新会话首跑期间队列挂在 "__pending__" 下：会话文件生成后迁移过去
+  const pendingQ = state.sendQueues.get("__pending__");
+  if (state.activeFile && pendingQ && pendingQ.items.length) {
+    const qs = queueState();
+    if (!qs.items.length) {
+      qs.items = pendingQ.items;
+      qs.paused = pendingQ.paused;
+      state.sendQueues.delete("__pending__");
+    }
+  }
+  pruneEmptySendQueues();
+  renderQueueChips();
+  buildBlocksFromMessages(data.messages || [], history);
+  rebuildChat();
+  adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
+  updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
+  els.sessionName.value = (data.state && data.state.sessionName) || "";
+  updateStatusRight();
+  for (const err of data.errors || []) toast(err, "error", 8000);
+  // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
+  maybeDrainQueue();
+  // 项目 / 会话切换后同步 Git 面板（分支名按钮 + 面板开着时整体刷新）
+  if (window.GitPanel) window.GitPanel.onProjectChanged();
+  // 工作区标签栏：活动会话对齐标签（新建/切换/重命名落盘后都会走到这里）
+  if (window.WorkspaceTabs) WorkspaceTabs.sync();
+}
+
+// ---------------------------------------------------------------------------
+// 启动
+// ---------------------------------------------------------------------------
+
+function bootError(message) {
+  els.bootCard.classList.add("error");
+  els.bootMessage.textContent = message;
+}
+
+let projectConnectSeq = 0;
+let projectConnectPromise = null;
+let projectPendingTimer = null;
+
+function renderProjectPending(cwd, seq) {
+  if (seq !== projectConnectSeq || cwd !== state.cwd || !state.projectConnecting) return;
+  clearTimeout(nameTimer);
+  state.session = null;
+  state.activeFile = null;
+  state.activeMsgCount = 0;
+  state.history = { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false };
+  state.models = [];
+  state.thinkingLevels = ["off"];
+  state.commands = [];
+  state.queue = { steering: [], followUp: [] };
+  state.stats = null;
+  state.todo = null;
+  els.stats.textContent = "";
+  els.sessionName.value = "";
+  setStreaming(false);
+  setStatusEntry("agent", null);
+  setStatusEntry("compaction", null);
+  setStatusEntry("retry", null);
+  buildBlocksFromMessages([], state.history);
+  rebuildChat();
+  renderQueueChips();
+  updatePickerLabels();
+  updateStatusRight();
+}
+
+/** 等待当前项目连接完成；输入内容保留，失败时不会误发给上一个项目。 */
+function ensureProjectReady() {
+  if (state.projectConnecting && projectConnectPromise) return projectConnectPromise;
+  return Promise.resolve(!!state.connected);
+}
+
+async function connectTo(cwd) {
+  const prev = snapshotActiveSession();
+  const seq = ++projectConnectSeq;
+  const isProjectSwitch = els.boot.classList.contains("hidden");
+  clearTimeout(projectPendingTimer);
+  hideChatLoading();
+  state.cwd = cwd;
+  state.connected = false;
+  state.projectConnecting = true;
+  updateStatusRight();
+  renderProjects();
+  renderSessionList();
+  setConnDot("connecting");
+  setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
+
+  // 热频道通常在一帧内返回，不清空聊天区；冷路径超过阈值后切到轻量项目空白页。
+  if (isProjectSwitch) {
+    projectPendingTimer = setTimeout(() => renderProjectPending(cwd, seq), 120);
+  }
+
+  const operation = (async () => {
+    const res = await api.connect(cwd);
+    if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
+    clearTimeout(projectPendingTimer);
+    projectPendingTimer = null;
+    setStatusEntry("boot", null);
+    if (!res || !res.ok) {
+      // 无论 120ms 占位计时器是否触发，都清掉上一项目的聊天，避免错误页残留旧内容。
+      renderProjectPending(cwd, seq);
+      state.projectConnecting = false;
+      rebuildChat();
+      setConnDot("disconnected");
+      if (!(res && res.stale)) toast(`pi 启动失败：${res && res.error}`, "error", 12000);
+      return false;
+    }
+    state.connected = true;
+    state.projectConnecting = false;
+    setConnDot("connected");
+    applyConnectData(res.data);
+    cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
+    await Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)]);
+    if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
+    renderSessionList();
+    renderProjects();
+    return true;
+  })();
+  projectConnectPromise = operation;
+  try {
+    return await operation;
+  } finally {
+    if (projectConnectPromise === operation) projectConnectPromise = null;
+  }
+}
+
+/** Git 标签：项目选择弹窗（项目列表 + 浏览目录，选中后打开/激活该仓库的 Git 标签） */
+async function openGitTabPicker() {
+  const projects = await api.listProjects();
+  const m = els.appModal;
+  const overlay = els.appModalOverlay;
+  m.innerHTML =
+    `<h3>打开 Git 标签</h3>` +
+    `<div class="modal-message">选择要打开的项目（每个项目一个 Git 标签）：</div>` +
+    `<div class="gitwin-list">` +
+    projects
+      .map(
+        (p) =>
+          `<button class="gitwin-item" data-cwd="${escapeHtml(p)}">` +
+          `<span class="gitwin-name">${escapeHtml(projectName(p))}</span>` +
+          `<span class="gitwin-path">${escapeHtml(p)}</span></button>`
+      )
+      .join("") +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="gitwin-cancel">取消</button>` +
+    `<button class="btn" id="gitwin-browse">浏览其他目录…</button>` +
+    `</div>`;
+  const done = () => overlay.classList.add("hidden");
+  m.querySelectorAll(".gitwin-item").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      done();
+      window.WorkspaceTabs.openGitTab(btn.dataset.cwd);
+    })
+  );
+  m.querySelector("#gitwin-cancel").addEventListener("click", done);
+  m.querySelector("#gitwin-browse").addEventListener("click", async () => {
+    done();
+    const dir = await api.pickFolder();
+    if (!dir) return;
+    await api.addProject(dir); // 浏览选中的目录顺手记入项目列表
+    window.WorkspaceTabs.openGitTab(dir);
+  });
+  overlay.onclick = (e) => {
+    if (e.target === overlay) done();
+  };
+  overlay.classList.remove("hidden");
+}

@@ -1,0 +1,351 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// RPC 事件处理
+// ---------------------------------------------------------------------------
+
+function handleEvent(raw) {
+  if (!raw || typeof raw !== "object") return;
+  const { __sf, ...event } = raw;
+
+  // 按会话记录运行开始时间（先于前/后台过滤：后台会话的起止也要记账，
+  // 这样切换到正在运行的会话时，「工作中」计时接着走而不是从 0 重来）
+  if (__sf) {
+    if (event.type === "agent_start") state.runStarts.set(__sf, Date.now());
+    else if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "__rpc_exit__") {
+      state.runStarts.delete(__sf);
+    }
+  }
+
+  // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
+  if (event.type === "__usage_updated__") {
+    if (window.UsagePanel) window.UsagePanel.onUsageUpdated(event);
+    return;
+  }
+
+  // 已打开的子代理标签先接收结构化工具事件，后台父会话同样实时更新。
+  if (["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type) && window.SubagentPanel) {
+    window.SubagentPanel.updateFromEvent(__sf || state.activeFile, event);
+  }
+
+  // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
+  // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
+  if (__sf && __sf !== state.activeFile) {
+    if (event.type === "agent_settled") {
+      const s = state.sessions.find((x) => x.file === __sf);
+      toast(`后台会话${s ? `「${s.title}」` : ""}已完成`, "info", 4000);
+      notifyDone();
+      refreshSessions();
+      if (window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
+    }
+    return;
+  }
+
+  switch (event.type) {
+    case "__pool_status__": {
+      // 运行指示：主进程推送的运行中会话清单（跨项目）
+      if (applyRunningSessions(event.running || [])) {
+        renderSessionList();
+        renderProjects();
+      }
+      return;
+    }
+
+    case "__rpc_exit__": {
+      // 只有当前活动会话的意外退出才提示（主动停止已被主进程过滤）
+      if (!state.connected) return;
+      state.connected = false;
+      setConnDot("disconnected");
+      setStreaming(false);
+      finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
+      if (jumpPending) {
+        // 进程死在插队中断途中 → 消息放回队列，不丢
+        queueState().items.unshift(jumpPending);
+        jumpPending = null;
+        renderQueueChips();
+      }
+      const code = event.code != null ? `code ${event.code}` : event.signal || "unknown";
+      if (SMOKE) console.log(`[smoke] rpc exit event ${code}`);
+      toast(`pi 进程意外退出（${code}），正在自动重连…`, "error", 8000);
+      setTimeout(() => {
+        if (!state.connected && state.cwd) connectTo(state.cwd);
+      }, 1500);
+      return;
+    }
+
+    case "agent_start":
+      setStreaming(true);
+      setStatusEntry("agent", "运行中…");
+      abortRequested = false;
+      ensureRunSummary();
+      return;
+
+    case "agent_end":
+    case "agent_settled":
+      if (event.type === "agent_end") {
+        if (event.willRetry || event.autoRetryPending) {
+          // 中间失败不是本轮最终结果。立即移除，避免在下一次尝试开始前闪出红框。
+          state.retryArtifact = removeLastAssistantBlock(state.blocks);
+          state.retryArtifactHandled = true;
+        } else {
+          state.retryArtifact = null;
+          state.retryArtifactHandled = false;
+        }
+      }
+      if (!event.autoRetryPending && !event.willRetry) {
+        setStreaming(false);
+        setStatusEntry("agent", null);
+      }
+      // willRetry 的 agent_end 只是自动重试的中继：运行未结束，统计块保持跳动
+      if (!event.willRetry && !event.autoRetryPending) {
+        finalizeRunStats({
+          aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
+          error: !!(runSummary && runSummary.lastStopReason === "error"),
+        });
+      }
+      if (event.type === "agent_settled") {
+        if (event.autoRetryPending) return;
+        if (runHadActivity && !abortRequested) notifyDone();
+        runHadActivity = false;
+        const wasAborted = abortRequested;
+        abortRequested = false;
+        refreshStats();
+        refreshSessionsDebounced();
+        handleQueueOnSettle(wasAborted, __sf);
+        // 当前会话完成但其标签未激活（正在看 Git/数据库页）→ 标签打未读点
+        if (__sf && window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
+        if (SMOKE) {
+          const assistant = state.blocks.find((b) => b.kind === "assistant");
+          console.log(`[smoke] settled, blocks=${state.blocks.length}, streamed=${JSON.stringify(messageText((assistant || {}).message || {}))}`);
+        }
+      }
+      return;
+
+    case "auto_retry_failed":
+      // 恢复 prompt 未能发出时，刚才的错误就是最终结果，必须重新展示。
+      if (state.retryArtifact && !state.blocks.includes(state.retryArtifact)) appendBlock(state.retryArtifact);
+      state.retryArtifact = null;
+      state.retryArtifactHandled = false;
+      setStreaming(false);
+      setStatusEntry("agent", null);
+      finalizeRunStats({ error: true });
+      runHadActivity = false;
+      refreshStats();
+      refreshSessionsDebounced();
+      return;
+
+    case "message_start": {
+      const message = event.message;
+      if (!message) return;
+      if (message.role === "user") {
+        const text = messageText(message).trim();
+        if (isAutoContinueMessage(text)) {
+          // agent_end 已经处理过当前无效块；重连等丢事件场景再走兜底移除。
+          if (state.retryArtifactHandled) {
+            state.retryArtifact = null;
+            state.retryArtifactHandled = false;
+          } else removeLastAssistantBlock(state.blocks);
+          return;
+        }
+        state.retryArtifact = null;
+        state.retryArtifactHandled = false;
+        state.activeMsgCount++;
+        state.currentActivityGroup = null;
+        const images = messageImages(message);
+        if (text || images.length) {
+          const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
+          appendBlock(userBlock);
+          // steer 插队提问：上一段统计先定格，再为本问题另起一段
+          if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
+          newRunStatsBlock(userBlock);
+        }
+      } else if (message.role === "assistant") {
+        // 已收到下一次模型消息，说明恢复 prompt 确实启动；旧错误不再需要回滚。
+        state.retryArtifact = null;
+        state.retryArtifactHandled = false;
+        state.activeMsgCount++;
+        // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
+        if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
+        const block = newAssistantBlock(message, true);
+        state.currentAssistant = block;
+        appendBlock(block);
+      }
+      return;
+    }
+
+    case "message_update": {
+      const message = event.message;
+      if (!message || message.role !== "assistant") return;
+      let block = state.currentAssistant;
+      if (!block) {
+        block = newAssistantBlock(message, true);
+        state.currentAssistant = block;
+        appendBlock(block);
+      } else {
+        block.message = message;
+      }
+      if (!block.activityBoundaryApplied && assistantMessageVisible(message)) {
+        state.currentActivityGroup = null;
+        block.activityBoundaryApplied = true;
+      }
+      scheduleRender(block);
+      return;
+    }
+
+    case "message_end": {
+      const message = event.message;
+      if (!message) return;
+      if (message.role === "assistant") {
+        const block = state.currentAssistant;
+        trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
+        if (block) {
+          block.message = message;
+          block.streaming = false;
+          block.stopReason = message.stopReason;
+          block.usage = message.usage;
+          if (assistantMessageVisible(message)) {
+            rerenderBlock(block);
+          } else {
+            const index = state.blocks.indexOf(block);
+            if (index >= 0) state.blocks.splice(index, 1);
+            if (block.el) block.el.remove();
+          }
+          state.currentAssistant = null;
+        }
+        const visible = assistantMessageVisible(message);
+        if (visible && (!block || !block.activityBoundaryApplied)) {
+          state.currentActivityGroup = null;
+          if (block) block.activityBoundaryApplied = true;
+        }
+        // 迟连接时补齐未收到 start 事件的工具记录；可见文本后的调用归入新批次。
+        for (const part of message.content || []) {
+          if (part.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
+            const toolBlock = toolBlockFromCall(part);
+            state.toolBlocks.set(part.id, toolBlock);
+            appendToolBlock(toolBlock, { startedAt: message.timestamp });
+          }
+        }
+        // 每条助手消息落地即刷新右上角 token/上下文统计，
+        // 不必等整轮 agent_settled（一轮可能跑很久，期间一直显示旧值）
+        refreshStats();
+        // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
+        // 之前降级为普通样式的引用可升级为可点击 chip
+        recheckUnresolvedFileChips();
+      } else if (message.role === "toolResult" && message.usage) {
+        refreshStats();
+      }
+      return;
+    }
+
+    case "tool_execution_start": {
+      let block = state.toolBlocks.get(event.toolCallId);
+      if (!block) {
+        block = { kind: "tool", toolCallId: event.toolCallId, expanded: false };
+        state.toolBlocks.set(event.toolCallId, block);
+      }
+      block.name = event.toolName;
+      block.args = event.args || {};
+      block.status = "running";
+      block.startedAt = Date.now(); // 计时
+      block.duration = null;
+      block.output = "";
+      block.details = null;
+      if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
+      else rerenderBlock(block);
+      scrollToBottom();
+      return;
+    }
+
+    case "tool_execution_update": {
+      const block = state.toolBlocks.get(event.toolCallId);
+      if (!block) return;
+      block.output = resultText(event.partialResult);
+      block.details = (event.partialResult && event.partialResult.details) || block.details;
+      // 快速路径：直接更新输出文本（textContent 天然防注入且零解析开销）
+      const outEl = block.el && block.el.querySelector(".tool-output");
+      if (outEl) {
+        const text = block.output || "执行中…";
+        if (outEl.textContent !== text) outEl.textContent = text;
+        scrollToBottom();
+      } else {
+        scheduleRender(block);
+      }
+      return;
+    }
+
+    case "tool_execution_end": {
+      const block = state.toolBlocks.get(event.toolCallId);
+      if (!block) return;
+      const endedAt = Date.now();
+      if (block.startedAt) block.duration = (endedAt - block.startedAt) / 1000;
+      block.output = resultText(event.result);
+      block.details = (event.result && event.result.details) || null;
+      const logicalError = !!event.isError || !!(block.details && block.details.error);
+      block.status = logicalError ? "error" : "done";
+      if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
+      if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
+      rerenderBlock(block);
+      scrollToBottom();
+      return;
+    }
+
+    case "queue_update":
+      state.queue = { steering: event.steering || [], followUp: event.followUp || [] };
+      renderQueueChips();
+      return;
+
+    case "compaction_start":
+      setStatusEntry("compaction", "正在压缩上下文…");
+      return;
+
+    case "compaction_end": {
+      setStatusEntry("compaction", null);
+      if (event.result) {
+        appendBlock({
+          kind: "notice",
+          text: `上下文已压缩 · ${fmtTokens(event.result.tokensBefore)} → ${fmtTokens(event.result.estimatedTokensAfter)} tokens`,
+          level: "",
+        });
+      } else if (event.aborted) {
+        appendBlock({ kind: "notice", text: "上下文压缩已取消", level: "warn" });
+      } else if (event.errorMessage) {
+        appendBlock({ kind: "notice", text: `上下文压缩失败：${event.errorMessage}`, level: "error" });
+      }
+      refreshStats();
+      return;
+    }
+
+    case "auto_retry_start":
+      setStatusEntry("retry", `第 ${event.attempt}/${event.maxAttempts} 次重试（${fmtDuration((event.delayMs || 0) / 1000)}后）…`);
+      return;
+
+    case "auto_retry_end":
+      setStatusEntry("retry", null);
+      if (event.success === false && event.finalError) {
+        toast(`多次重试后仍失败：${event.finalError}`, "error", 9000);
+      }
+      return;
+
+    case "summarization_retry_scheduled":
+      setStatusEntry("retry", `摘要重试 ${event.attempt}/${event.maxAttempts}…`);
+      return;
+
+    case "summarization_retry_finished":
+      setStatusEntry("retry", null);
+      return;
+
+    case "extension_error":
+      toast(`扩展出错：${event.error || "未知错误"}`, "error", 8000);
+      return;
+
+    case "extension_ui_request":
+      handleExtensionUi(event);
+      return;
+
+    case "bash_execution_update":
+      return; // v1 无内置终端
+
+    default:
+      return;
+  }
+}

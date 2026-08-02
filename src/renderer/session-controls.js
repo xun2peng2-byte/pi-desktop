@@ -1,0 +1,293 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 顶栏：模型 / 思考强度选择器（Codex 风格自定义下拉）
+// ---------------------------------------------------------------------------
+
+const LEVEL_LABELS = { off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
+const LEVEL_DESCS = {
+  off: "不思考，直接回答",
+  minimal: "极少量推理",
+  low: "适合简单任务",
+  medium: "速度与质量平衡",
+  high: "适合复杂任务",
+  xhigh: "更深入的推理",
+  max: "最深的推理强度",
+};
+
+let openPopoverEl = null;
+
+function closeAllPopovers() {
+  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover]) {
+    pop.classList.add("hidden");
+  }
+  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats]) {
+    btn.classList.remove("open");
+  }
+  openPopoverEl = null;
+}
+
+function togglePopover(pop, btn) {
+  const willOpen = pop.classList.contains("hidden");
+  closeAllPopovers();
+  if (willOpen) {
+    pop.classList.remove("hidden");
+    btn.classList.add("open");
+    openPopoverEl = pop;
+    const search = pop.querySelector(".picker-search");
+    if (search) setTimeout(() => search.focus(), 30);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (openPopoverEl && !e.target.closest(".picker-anchor") && !e.target.closest(".theme-anchor")) {
+    closeAllPopovers();
+  }
+});
+
+function currentModelKey() {
+  const m = state.session && state.session.model;
+  return m ? `${m.provider}/${m.id}` : "";
+}
+
+/** 只刷新选择器标签（轻量）；弹层 DOM 在点击时才重建 */
+function updatePickerLabels() {
+  const key = currentModelKey();
+  const current =
+    state.models.find((m) => `${m.provider}/${m.id}` === key) ||
+    (state.session && state.session.model);
+  els.modelPickerLabel.textContent = current ? current.name || current.id : "无模型";
+  const cur = (state.session && state.session.thinkingLevel) || "off";
+  els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
+}
+
+function rebuildModelPicker() {
+  updatePickerLabels();
+
+  const key = currentModelKey();
+  const byProvider = new Map();
+  for (const model of state.models) {
+    if (!byProvider.has(model.provider)) byProvider.set(model.provider, []);
+    byProvider.get(model.provider).push(model);
+  }
+  let html = '<input class="picker-search" type="text" placeholder="搜索模型…">';
+  for (const [provider, models] of byProvider) {
+    html += `<div class="picker-group"><div class="picker-group-label">${escapeHtml(provider)}</div>`;
+    for (const model of models) {
+      const k = `${model.provider}/${model.id}`;
+      const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
+      html +=
+        `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml((model.name || model.id).toLowerCase())}">` +
+        `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" title="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
+        (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
+        `<span class="check">✓</span></div>`;
+    }
+    html += "</div>";
+  }
+  html +=
+    `<div class="picker-manage" id="picker-manage">` +
+    `<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>` +
+    `<span>管理自定义供应商与模型…</span></div>`;
+  els.modelPopover.innerHTML = html;
+
+  els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
+    row.addEventListener("click", () => chooseModel(row.dataset.provider, row.dataset.id));
+  });
+  els.modelPopover.querySelector("#picker-manage").addEventListener("click", () => {
+    closeAllPopovers();
+    openProviderManager();
+  });
+  const search = els.modelPopover.querySelector(".picker-search");
+  search.addEventListener("input", () => {
+    const q = search.value.trim().toLowerCase();
+    els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
+      row.style.display = !q || row.dataset.name.includes(q) ? "" : "none";
+    });
+    els.modelPopover.querySelectorAll(".picker-group").forEach((group) => {
+      const anyVisible = [...group.querySelectorAll(".picker-row")].some((r) => r.style.display !== "none");
+      group.style.display = anyVisible ? "" : "none";
+    });
+  });
+  search.addEventListener("keydown", (e) => e.stopPropagation());
+}
+
+async function chooseModel(provider, modelId) {
+  closeAllPopovers();
+  if (!(await ensureProjectReady())) return;
+  setStatusEntry("model", "正在切换模型…");
+  const res = await api.command({ type: "set_model", provider, modelId });
+  setStatusEntry("model", null);
+  if (res && res.success) {
+    state.session = { ...state.session, model: res.data };
+    const levels = await api.command({ type: "get_available_thinking_levels" });
+    if (levels && levels.success) {
+      state.thinkingLevels = levels.data.levels;
+      rebuildThinkingPicker();
+    }
+    rebuildModelPicker();
+    updateStatusRight();
+    refreshStats();
+    toast(`已切换模型：${res.data.name || res.data.id}`, "info", 2500);
+  } else {
+    toast((res && res.error) || "模型切换失败", "error");
+  }
+}
+
+function rebuildThinkingPicker() {
+  const cur = (state.session && state.session.thinkingLevel) || "off";
+  els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
+  els.thinkingPopover.innerHTML = state.thinkingLevels
+    .map(
+      (level) =>
+        `<div class="picker-row ${level === cur ? "active" : ""}" data-level="${level}">` +
+        `<div class="row-main"><div class="row-title">${LEVEL_LABELS[level] || level} <span class="row-meta">${level}</span></div>` +
+        `<div class="row-desc">${LEVEL_DESCS[level] || ""}</div></div>` +
+        `<span class="check">✓</span></div>`
+    )
+    .join("");
+  els.thinkingPopover.querySelectorAll(".picker-row").forEach((row) => {
+    row.addEventListener("click", () => chooseThinkingLevel(row.dataset.level));
+  });
+}
+
+async function chooseThinkingLevel(level) {
+  closeAllPopovers();
+  if (!(await ensureProjectReady())) return;
+  const res = await api.command({ type: "set_thinking_level", level });
+  if (res && res.success) {
+    state.session = { ...state.session, thinkingLevel: level };
+    rebuildThinkingPicker();
+  } else {
+    toast((res && res.error) || "思考强度设置失败", "error");
+  }
+}
+
+els.modelPicker.addEventListener("click", (e) => {
+  e.stopPropagation();
+  rebuildModelPicker();
+  togglePopover(els.modelPopover, els.modelPicker);
+});
+els.thinkingPicker.addEventListener("click", (e) => {
+  e.stopPropagation();
+  rebuildThinkingPicker();
+  togglePopover(els.thinkingPopover, els.thinkingPicker);
+});
+
+let nameTimer = null;
+els.sessionName.addEventListener("input", () => {
+  clearTimeout(nameTimer);
+  nameTimer = setTimeout(async () => {
+    const name = els.sessionName.value.trim();
+    if (!(await ensureProjectReady())) return;
+    const res = await api.command({ type: "set_session_name", name });
+    if (res && res.success) {
+      refreshSessionsDebounced();
+      if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题即时更新
+    }
+  }, 700);
+});
+
+els.btnExport.addEventListener("click", async () => {
+  if (!(await ensureProjectReady())) return;
+  const res = await api.command({ type: "export_html" });
+  if (res && res.success && res.data && res.data.path) {
+    toast("已导出 HTML 会话文件", "info", 4000);
+    api.showItem(res.data.path);
+  } else {
+    toast((res && res.error) || "导出失败", "error");
+  }
+});
+
+let statsRefreshPromise = null;
+let statsRefreshQueued = false;
+
+function refreshStats() {
+  if (statsRefreshPromise) {
+    statsRefreshQueued = true;
+    return statsRefreshPromise;
+  }
+  const cwd = state.cwd;
+  const file = state.activeFile;
+  statsRefreshPromise = (async () => {
+    const res = await api.command({ type: "get_session_stats" });
+    if (!res || !res.success) return;
+    if (cwd !== state.cwd || file !== state.activeFile) return;
+    applyStats(res.data);
+    if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
+  })().finally(() => {
+    statsRefreshPromise = null;
+    if (statsRefreshQueued) {
+      statsRefreshQueued = false;
+      refreshStats();
+    }
+  });
+  return statsRefreshPromise;
+}
+
+// --- Token 使用统计弹层 -------------------------------------------------------
+
+function statsRow(label, value, strong) {
+  return `<div class="stats-row"><span class="stats-label">${escapeHtml(label)}</span>` +
+    `<span class="stats-value${strong ? " strong" : ""}">${escapeHtml(value)}</span></div>`;
+}
+
+function renderStatsPopover() {
+  const d = state.stats;
+  if (!d) {
+    els.statsPopover.innerHTML = '<div class="stats-empty">暂无统计数据</div>';
+    return;
+  }
+  const t = d.tokens || {};
+  const cu = d.contextUsage || {};
+  const pct = cu.percent != null && isFinite(cu.percent) ? cu.percent : null;
+  const barCls = pct != null && pct >= 90 ? "danger" : pct != null && pct >= 70 ? "warn" : "";
+
+  let html = '<div class="popover-title">上下文占用</div>';
+  if (pct != null) {
+    html +=
+      `<div class="usage-head"><span class="usage-pct">${fmtPercent(pct)}%</span>` +
+      `<span class="usage-frac">${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)} tok</span></div>` +
+      `<div class="usage-bar"><span class="usage-fill ${barCls}" style="width:${Math.min(100, pct)}%"></span></div>`;
+  } else {
+    html += '<div class="stats-empty">压缩后暂无占用数据</div>';
+  }
+
+  html += '<div class="popover-title">Token 明细</div><div class="stats-grid">';
+  html += statsRow("输入", fmtTokens(t.input));
+  html += statsRow("输出", fmtTokens(t.output));
+  html += statsRow("缓存读取", fmtTokens(t.cacheRead));
+  html += statsRow("缓存写入", fmtTokens(t.cacheWrite));
+  html += statsRow("总计", fmtTokens(t.total), true);
+  html += "</div>";
+
+  html += '<div class="popover-title">会话</div><div class="stats-grid">';
+  html += statsRow("用户消息", String(d.userMessages ?? 0));
+  html += statsRow("助手消息", String(d.assistantMessages ?? 0));
+  html += statsRow("工具调用", String(d.toolCalls ?? 0));
+  html += statsRow("总消息数", String(d.totalMessages ?? 0));
+  html += "</div>";
+
+  if (typeof d.cost === "number") {
+    html += '<div class="popover-title">成本</div>';
+    html += `<div class="stats-cost">$${d.cost.toFixed(4)}</div>`;
+  }
+  els.statsPopover.innerHTML = html;
+}
+
+els.stats.addEventListener("click", (e) => {
+  e.stopPropagation();
+  renderStatsPopover();
+  togglePopover(els.statsPopover, els.stats);
+  if (!els.statsPopover.classList.contains("hidden")) refreshStats();
+});
+
+function applyStats(data) {
+  state.stats = data;
+  const parts = [];
+  if (data.contextUsage && data.contextUsage.percent != null) {
+    parts.push(`上下文 ${fmtPercent(data.contextUsage.percent)}%`);
+  }
+  if (data.tokens) parts.push(`${fmtTokens(data.tokens.total)} tok`);
+  if (typeof data.cost === "number") parts.push(`$${data.cost.toFixed(4)}`);
+  els.stats.textContent = parts.join(" · ");
+}

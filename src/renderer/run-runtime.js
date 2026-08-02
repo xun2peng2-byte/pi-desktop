@@ -1,0 +1,293 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 完成提示音（WebAudio 合成双音，无需音频文件）
+// ---------------------------------------------------------------------------
+
+let audioCtx = null;
+let runHadActivity = false; // 本次运行产生过活动（区分加载回放，避免误响）
+let abortRequested = false; // 用户主动中断时不播放提示音
+
+function soundOn() {
+  return localStorage.getItem("piDesktop.sound") !== "off"; // 默认开
+}
+
+const ICON_BELL = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>';
+const ICON_BELL_OFF = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/><path d="M3 3l10 10" stroke-linecap="round"/></svg>';
+
+function updateSoundButton() {
+  const on = soundOn();
+  els.btnSound.innerHTML = on ? ICON_BELL : ICON_BELL_OFF;
+  els.btnSound.classList.toggle("muted", !on);
+  els.btnSound.title = on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）";
+}
+
+function playDoneChime() {
+  if (!soundOn()) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const t0 = audioCtx.currentTime + 0.02;
+    // 两音上行「叮—咚」：A5 → D6
+    [880, 1174.66].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const t = t0 + i * 0.13;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.5);
+    });
+  } catch {
+    // 音频设备不可用时静默
+  }
+}
+
+/** 任务完成提醒：提示音 + 窗口失焦时闪烁任务栏 */
+function notifyDone() {
+  playDoneChime();
+  if (!document.hasFocus()) api.flashFrame();
+}
+
+els.btnSound.addEventListener("click", () => {
+  localStorage.setItem("piDesktop.sound", soundOn() ? "off" : "on");
+  updateSoundButton();
+  if (soundOn()) playDoneChime(); // 开启时试听
+});
+
+// ---------------------------------------------------------------------------
+// 流式 / 状态 UI
+// ---------------------------------------------------------------------------
+
+// --- 运行计时（pi CLI 的 Working... + 秒数） ---
+
+const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+function startRunTimer() {
+  // 优先用该会话真实的运行开始时间：进程池重挂到正在运行的会话时，
+  // 计时从原始起点继续，而不是重置为 0（消息耗时 runDuration 同理受益）
+  state.runStartedAt = (state.activeFile && state.runStarts.get(state.activeFile)) || Date.now();
+  updateRunIndicator();
+  syncRunUiTimer(true);
+}
+
+function stopRunTimer() {
+  syncRunUiTimer();
+}
+
+function updateRunIndicator() {
+  if (!state.isStreaming || !state.runStartedAt) return;
+  const secs = (Date.now() - state.runStartedAt) / 1000;
+  const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
+  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>工作中 ${fmtDuration(secs)}</span>`;
+}
+
+function setStreaming(on) {
+  state.isStreaming = on;
+  els.streamingIndicator.classList.toggle("hidden", !on);
+  els.btnStop.classList.toggle("hidden", !on);
+  if (on) {
+    runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
+    startRunTimer();
+  } else stopRunTimer();
+  renderQueueChips(); // 队列按钮文案随运行状态切换（插队/发送）
+}
+
+function setConnDot(status) {
+  els.connDot.classList.toggle("connected", status === "connected");
+  els.connDot.classList.toggle("disconnected", status === "disconnected");
+  els.connDot.title = status === "connected" ? "已连接" : status === "disconnected" ? "已断开" : "连接中…";
+}
+
+function setStatusEntry(key, text) {
+  if (text == null) state.statusEntries.delete(key);
+  else state.statusEntries.set(key, text);
+  els.statusText.textContent = [...state.statusEntries.values()].join("  ·  ");
+}
+
+function updateStatusRight() {
+  const model = state.session && state.session.model;
+  const modelLabel = model ? `${model.provider}/${model.id}` : "无模型";
+  els.statusRight.textContent = `${state.cwd || ""}  ·  ${modelLabel}`;
+  els.statusRight.title = els.statusRight.textContent;
+}
+
+// --- 本地发送队列 --------------------------------------------------------------
+// 运行中发送的消息默认进入本地队列（不直接 steer 插队）：
+// 当前回复完成后自动依序发出；chip 上可「插队」（立即中断当前回复并发送）
+// 或「取回」（从队列移除并放回输入框）。队列按会话文件保存，切走再切回仍在。
+
+let queueSeq = 0;
+let jumpPending = null; // 已点「插队」、等待当前回复中断后立即发送的队列项
+
+function queueState() {
+  const key = state.activeFile || "__pending__";
+  let qs = state.sendQueues.get(key);
+  if (!qs) {
+    qs = { items: [], paused: false };
+    state.sendQueues.set(key, qs);
+  }
+  return qs;
+}
+
+function pruneEmptySendQueues() {
+  const activeKey = state.activeFile || "__pending__";
+  for (const [key, queue] of state.sendQueues) {
+    if (key !== activeKey && !queue.items.length) state.sendQueues.delete(key);
+  }
+}
+
+function chipLabel(item) {
+  let label = item.rawText || "";
+  if (item.atts && item.atts.length) {
+    const names = item.atts.map((a) => a.name || "附件").join("、");
+    label = label ? `${label}（附件：${names}）` : `附件：${names}`;
+  }
+  return label || "[消息]";
+}
+
+function renderQueueChips() {
+  const chips = [];
+  const qs = queueState();
+  for (const item of qs.items) {
+    const label = chipLabel(item);
+    const jumpText = state.isStreaming ? "插队" : "发送";
+    const jumpTitle = state.isStreaming ? "立即终止当前回复并发送此消息" : "立即发送";
+    chips.push(
+      `<div class="queue-chip local" data-qid="${item.id}">` +
+        `<span class="tag${qs.paused ? " paused" : ""}">${qs.paused ? "已暂停" : "排队"}</span>` +
+        `<span class="queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+        `<button class="queue-act jump" data-act="jump" title="${jumpTitle}">${jumpText}</button>` +
+        `<button class="queue-act" data-act="recall" title="从队列移除并放回输入框">取回</button>` +
+        `</div>`
+    );
+  }
+  // pi 原生队列（扩展等 steer/followUp 进去的消息）：只读展示
+  for (const text of state.queue.steering) {
+    chips.push(
+      `<div class="queue-chip"><span class="tag">插队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
+    );
+  }
+  for (const text of state.queue.followUp) {
+    chips.push(
+      `<div class="queue-chip"><span class="tag">排队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
+    );
+  }
+  els.queueChips.innerHTML = chips.join("");
+}
+
+/** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
+async function sendQueueItem(item) {
+  const cmd = { type: "prompt", message: item.message };
+  if (item.images && item.images.length) cmd.images = item.images;
+  const res = await api.command(cmd);
+  if (!res || res.success === false) {
+    queueState().items.unshift(item);
+    renderQueueChips();
+    toast((res && res.error) || "消息被拒绝", "error");
+    return false;
+  }
+  // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
+  state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
+  upsertCurrentSessionEntry((item.rawText || "").split("\n")[0].slice(0, 120) || null);
+  refreshSessionsDebounced(); // 会话文件落盘后尽快与磁盘扫描对齐（如扩展命令被即时处理），稍候自动续发队列下一条；
+  // 正常触发运行时 isStreaming=true，此检查为空操作
+  setTimeout(() => maybeDrainQueue(), 800);
+  return true;
+}
+
+/** 空闲且队列未暂停时，发出队首消息 */
+function maybeDrainQueue() {
+  const qs = queueState();
+  if (state.isStreaming || qs.paused || !qs.items.length) return;
+  const item = qs.items.shift();
+  renderQueueChips();
+  sendQueueItem(item);
+}
+
+/** 一轮结束后的队列调度：插队待发 > 用户主动中断（暂停） > 自动发下一条 */
+function handleQueueOnSettle(wasAborted, sf) {
+  // 后台会话的结束不触发发送（主进程只把命令路由到前台频道）
+  if (sf && sf !== state.activeFile) return;
+  if (jumpPending) {
+    const item = jumpPending;
+    jumpPending = null;
+    queueState().paused = false;
+    sendQueueItem(item); // 插队：中断后立即发出
+    return;
+  }
+  const qs = queueState();
+  if (!qs.items.length) return;
+  if (wasAborted) {
+    // 用户主动中断（Esc/停止）：队列转为暂停，chip 保留，可手动发送/取回
+    qs.paused = true;
+    renderQueueChips();
+    return;
+  }
+  maybeDrainQueue();
+}
+
+/** 插队：立即终止当前回复并插入发送（空闲时直接发送） */
+function jumpQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  const [item] = qs.items.splice(idx, 1);
+  // 已有待发的插队项（连点）→ 放回队首，只保留最新的一次插队
+  if (jumpPending) {
+    qs.items.unshift(jumpPending);
+    jumpPending = null;
+  }
+  qs.paused = false;
+  renderQueueChips();
+  if (!state.isStreaming) {
+    sendQueueItem(item);
+    return;
+  }
+  jumpPending = item;
+  abortRequested = true; // 主动中断不播放完成提示音
+  api.command({ type: "abort" }).then((res) => {
+    // 中断失败（如进程已死）→ 消息放回队列，不丢
+    if (res && res.success === false && jumpPending === item) {
+      jumpPending = null;
+      queueState().items.unshift(item);
+      renderQueueChips();
+      toast(res.error || "中断失败", "error");
+    }
+  });
+}
+
+/** 取回：从队列移除，文本与附件放回输入区 */
+function recallQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  const [item] = qs.items.splice(idx, 1);
+  renderQueueChips();
+  if (item.rawText) {
+    els.input.value = item.rawText;
+    autogrow();
+  }
+  if (item.atts && item.atts.length) {
+    state.pendingAttachments = item.atts.concat(state.pendingAttachments);
+    renderAttachTray();
+  }
+  els.input.focus();
+}
+
+els.queueChips.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const chip = btn.closest("[data-qid]");
+  if (!chip) return;
+  const qid = Number(chip.dataset.qid);
+  if (btn.dataset.act === "jump") jumpQueuedItem(qid);
+  else if (btn.dataset.act === "recall") recallQueuedItem(qid);
+});

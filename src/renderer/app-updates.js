@@ -1,0 +1,426 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 应用自更新：main 分支远端推送 → 顶栏 chip → 一键拉取并重启
+// ---------------------------------------------------------------------------
+
+let gitStatus = null; // { isRepo, behind, ahead, commits, branch, upstream, error, checkedAt }
+let updateRunning = false;
+let updateDone = null; // 成功后的步骤日志
+let updateFailed = null; // { error, detail, steps }
+
+function renderUpdateChip() {
+  const behind = gitStatus && gitStatus.behind > 0 ? gitStatus.behind : 0;
+  els.updateChip.classList.toggle("hidden", behind === 0);
+  if (behind > 0) {
+    els.updateChipLabel.textContent = behind > 99 ? "99+" : String(behind);
+    els.updateChip.title =
+      gitStatus.mode === "http"
+        ? `有新版本 v${gitStatus.latestVersion || ""}，点击查看更新`
+        : `main 分支有 ${behind} 个新提交，点击查看更新`;
+  }
+}
+
+api.onGitStatus((status) => {
+  gitStatus = status;
+  renderUpdateChip();
+  if (!els.updateOverlay.classList.contains("hidden") && !updateRunning && !updateDone) {
+    renderUpdateDialog();
+  }
+});
+
+api.onGitUpdateToast((status) => {
+  const el = document.createElement("div");
+  el.className = "toast info";
+  el.textContent =
+    status.mode === "http"
+      ? `pi desktop 有新版本 v${status.latestVersion || ""} `
+      : `pi desktop 有更新：main 分支新增 ${status.behind} 个提交 `;
+  const link = document.createElement("button");
+  link.className = "toast-detail-link";
+  link.textContent = "查看并更新";
+  link.addEventListener("click", () => {
+    el.remove();
+    openUpdateDialog();
+  });
+  el.appendChild(link);
+  els.toasts.appendChild(el);
+  setTimeout(() => el.remove(), 15000);
+});
+
+function openUpdateDialog() {
+  els.updateOverlay.classList.remove("hidden");
+  renderUpdateDialog();
+  // 打开时静默刷新一次状态（手动检查不触发 toast）
+  api.gitCheckUpdates().then((status) => {
+    gitStatus = status;
+    renderUpdateChip();
+    if (!updateRunning && !updateDone && !updateFailed) renderUpdateDialog();
+  });
+}
+
+function closeUpdateDialog() {
+  if (updateRunning) return; // 更新中不允许关闭（避免状态错乱）
+  els.updateOverlay.classList.add("hidden");
+  if (!updateRunning && !updateDone) updateFailed = null;
+  els.input.focus();
+}
+
+els.updateChip.addEventListener("click", openUpdateDialog);
+els.updateOverlay.addEventListener("click", (e) => {
+  if (e.target === els.updateOverlay) closeUpdateDialog();
+});
+
+function renderUpdateDialog() {
+  const m = els.updateModal;
+  const s = gitStatus;
+
+  // ---- 更新完成：等待重启 ----
+  if (updateDone) {
+    m.innerHTML =
+      `<h3>更新完成</h3>` +
+      `<div class="modal-message">代码已更新到最新，应用即将重启。</div>` +
+      `<div class="upd-steps">${updateDone.steps.map((t) => `<div>✓ ${escapeHtml(t)}</div>`).join("")}</div>` +
+      (updateDone.stashed && updateDone.stashRestored === false
+        ? `<div class="upd-warn">注意：本地改动恢复时发生冲突，已保留在 stash 中。重启后在终端执行 <span class="mono">git stash pop</span> 手动恢复。</div>`
+        : "");
+    return;
+  }
+
+  // ---- 更新中 ----
+  if (updateRunning) {
+    const busyText = gitStatus && gitStatus.mode === "http" ? "正在下载并安装更新包…" : "拉取最新代码中…";
+    m.innerHTML =
+      `<h3>正在更新</h3>` +
+      `<div class="pv-loading"><span class="spinner"></span><span>${busyText}</span></div>`;
+    return;
+  }
+
+  // ---- 更新失败 ----
+  if (updateFailed) {
+    m.innerHTML =
+      `<h3>更新失败</h3>` +
+      `<div class="modal-message">${escapeHtml(updateFailed.error)}</div>` +
+      (updateFailed.steps && updateFailed.steps.length
+        ? `<div class="upd-steps">${updateFailed.steps.map((t) => `<div>${escapeHtml(t)}</div>`).join("")}</div>`
+        : "") +
+      (updateFailed.detail
+        ? `<pre class="err-detail-pre" style="max-height:24vh">${escapeHtml(updateFailed.detail)}</pre>`
+        : "") +
+      `<div class="modal-buttons">` +
+      `<button class="btn" id="upd-close">关闭</button>` +
+      `<button class="btn btn-send" id="upd-retry">重试</button>` +
+      `</div>`;
+    m.querySelector("#upd-close").addEventListener("click", closeUpdateDialog);
+    m.querySelector("#upd-retry").addEventListener("click", () => {
+      updateFailed = null;
+      performUpdate();
+    });
+    return;
+  }
+
+  // ---- 正常状态展示 ----
+  if (!s) {
+    m.innerHTML = `<h3>应用更新</h3><div class="pv-loading"><span class="spinner"></span><span>正在检查更新…</span></div>`;
+    return;
+  }
+  let html = `<h3>应用更新</h3>`;
+  if (s.mode === "http") {
+    // 绿色版（打包后）：latest.json 清单 + zip 增量包
+    if (s.error) {
+      html +=
+        `<div class="modal-message">检查更新失败：${escapeHtml(s.error)}</div>` +
+        (s.detail ? `<pre class="err-detail-pre" style="max-height:20vh">${escapeHtml(s.detail)}</pre>` : "");
+    } else if (s.behind > 0) {
+      html +=
+        `<div class="upd-summary"><span class="upd-badge">新版本 v${escapeHtml(s.latestVersion)}</span>` +
+        `<span class="upd-branch mono">当前 v${escapeHtml(s.currentVersion || "?")}</span></div>`;
+      if (s.notes) html += `<div class="modal-message" style="white-space:pre-wrap">${escapeHtml(s.notes)}</div>`;
+      html += `<div class="modal-message" style="margin:8px 0 0">更新将下载安装包并自动重启应用。</div>`;
+    } else {
+      html += `<div class="modal-message">已是最新版本（v${escapeHtml(s.currentVersion || "?")}）。</div>`;
+    }
+  } else if (!s.isRepo) {
+    html += `<div class="modal-message">当前安装不是 git 仓库，无法自动更新。${escapeHtml(s.error || "")}</div>`;
+  } else if (s.error) {
+    html +=
+      `<div class="modal-message">检查更新失败：${escapeHtml(s.error)}</div>` +
+      (s.detail ? `<pre class="err-detail-pre" style="max-height:20vh">${escapeHtml(s.detail)}</pre>` : "");
+  } else if (s.behind > 0) {
+    html +=
+      `<div class="upd-summary"><span class="upd-badge">${s.behind} 个新提交</span>` +
+      `<span class="upd-branch mono">${escapeHtml(s.branch || "main")} → ${escapeHtml(s.upstream || "origin/main")}</span></div>`;
+    html += `<div class="upd-commits">`;
+    for (const c of s.commits) {
+      html +=
+        `<div class="upd-commit"><span class="upd-commit-hash mono">${escapeHtml(c.hash)}</span>` +
+        `<span class="upd-commit-msg" title="${escapeHtml(c.subject)}">${escapeHtml(c.subject)}</span>` +
+        `<span class="upd-commit-meta">${escapeHtml(c.author)} · ${escapeHtml(c.ago)}</span></div>`;
+    }
+    html += `</div>`;
+    if (s.ahead > 0) {
+      html += `<div class="upd-warn">本地有 ${s.ahead} 个未推送提交；更新为 fast-forward 合并，若有冲突会自动回退并恢复现场。</div>`;
+    } else {
+      html += `<div class="modal-message" style="margin:8px 0 0">更新将拉取最新代码并自动重启应用；未提交的本地改动会自动暂存并在更新后恢复。</div>`;
+    }
+  } else {
+    html +=
+      `<div class="modal-message">已是最新版本，main 分支没有新提交。</div>` +
+      (s.ahead > 0 ? `<div class="modal-message">本地有 ${s.ahead} 个提交尚未推送。</div>` : "");
+  }
+  const canApply =
+    !s.error && s.behind > 0 && (s.mode === "http" || s.isRepo);
+  html += `<div class="modal-buttons">`;
+  html += `<button class="btn" id="upd-refresh">检查更新</button>`;
+  html += `<button class="btn" id="upd-close">关闭</button>`;
+  if (canApply) {
+    html += `<button class="btn btn-send" id="upd-apply">更新并重启</button>`;
+  }
+  html += `</div>`;
+  m.innerHTML = html;
+
+  m.querySelector("#upd-close").addEventListener("click", closeUpdateDialog);
+  m.querySelector("#upd-refresh").addEventListener("click", async () => {
+    const btn = m.querySelector("#upd-refresh");
+    btn.disabled = true;
+    btn.textContent = "检查中…";
+    gitStatus = await api.gitCheckUpdates();
+    renderUpdateChip();
+    renderUpdateDialog();
+  });
+  const applyBtn = m.querySelector("#upd-apply");
+  if (applyBtn) applyBtn.addEventListener("click", performUpdate);
+}
+
+/** 一键更新：确认（运行中会话会被中断）→ pull → 重启 */
+async function performUpdate() {
+  if (updateRunning) return;
+  const running = state.runningSessions.size + (state.isStreaming ? 1 : 0);
+  if (running > 0) {
+    const ok = await confirmDialog({
+      title: "更新并重启",
+      message: `当前有 ${running} 个会话正在运行，重启应用将中断它们。确定继续吗？`,
+      okText: "更新并重启",
+    });
+    if (!ok) return;
+  }
+  updateRunning = true;
+  updateFailed = null;
+  renderUpdateDialog();
+  const res = await api.gitUpdate();
+  updateRunning = false;
+  if (!res || !res.ok) {
+    updateFailed = {
+      error: (res && res.error) || "更新失败",
+      detail: (res && res.detail) || null,
+      steps: (res && res.steps) || [],
+    };
+    renderUpdateDialog();
+    return;
+  }
+  updateDone = res;
+  renderUpdateDialog();
+  requestAppRelaunch(900);
+}
+
+// ---------------------------------------------------------------------------
+// 关于窗口：版本信息 + 主动检查更新（应用 git / pi 版本）
+// ---------------------------------------------------------------------------
+
+let aboutInfo = null; // versionInfo 缓存
+let aboutChecking = false;
+let aboutPiUpdating = false;
+let aboutCheckResult = null; // { git: {...}|{error}, pi: {...}|{error}, at }
+
+function openAboutDialog() {
+  els.aboutOverlay.classList.remove("hidden");
+  renderAboutDialog();
+  if (!aboutInfo) {
+    api.versionInfo().then((info) => {
+      aboutInfo = info;
+      if (!els.aboutOverlay.classList.contains("hidden")) renderAboutDialog();
+    });
+  }
+}
+
+function closeAboutDialog() {
+  if (aboutPiUpdating) return;
+  els.aboutOverlay.classList.add("hidden");
+  els.input.focus();
+}
+
+els.btnAbout.addEventListener("click", openAboutDialog);
+els.aboutOverlay.addEventListener("click", (e) => {
+  if (e.target === els.aboutOverlay) closeAboutDialog();
+});
+
+function renderAboutDialog() {
+  const m = els.aboutModal;
+  const v = aboutInfo;
+  let html =
+    `<div class="about-head">` +
+    `<div class="about-logo">π</div>` +
+    `<div class="about-name">pi desktop</div>` +
+    `<div class="about-version">${v ? "v" + escapeHtml(v.appVersion) : "…"}</div>` +
+    `</div>`;
+
+  if (v) {
+    html += `<div class="about-rows">`;
+    html += `<div class="about-row"><span>Electron</span><span class="mono">${escapeHtml(v.electron || "?")}</span></div>`;
+    html += `<div class="about-row"><span>Node</span><span class="mono">${escapeHtml(v.node || "?")}</span></div>`;
+    html += `<div class="about-row"><span>Chromium</span><span class="mono">${escapeHtml(v.chrome || "?")}</span></div>`;
+    if (v.pi) {
+      html +=
+        `<div class="about-row"><span>pi CLI</span>` +
+        `<span class="mono">${v.pi.version ? "v" + escapeHtml(v.pi.version) : "未知"}` +
+        (v.pi.source ? `<span class="about-src">${escapeHtml(v.pi.source)}</span>` : "") +
+        `</span></div>`;
+    } else {
+      html += `<div class="about-row"><span>pi CLI</span><span class="about-src-warn">未找到</span></div>`;
+    }
+    html += `</div>`;
+  }
+
+  // 检查更新区域
+  html += `<div class="about-check">`;
+  if (aboutPiUpdating) {
+    html += `<div class="pv-loading" style="padding:8px 0"><span class="spinner"></span><span>正在更新 pi…</span></div>`;
+  } else if (aboutChecking) {
+    html += `<div class="pv-loading" style="padding:8px 0"><span class="spinner"></span><span>正在检查更新…</span></div>`;
+  } else if (aboutCheckResult) {
+    const r = aboutCheckResult;
+    html += `<div class="about-check-results">`;
+    // 应用（git / http 绿色版）
+    if (r.git && r.git.behind > 0) {
+      const appUpdateText =
+        r.git.mode === "http"
+          ? `⬆ 应用有新版本 <b>v${escapeHtml(r.git.latestVersion || "?")}</b>（当前 v${escapeHtml(r.git.currentVersion || "?")}）`
+          : `⬆ 应用有 <b>${r.git.behind}</b> 个新提交（main）`;
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>${appUpdateText}</span>` +
+        `<button class="btn" id="about-goto-update">去更新</button></div>`;
+    } else if (r.git && r.git.error) {
+      html += `<div class="about-check-row dim"><span>应用更新检查失败：${escapeHtml(r.git.error)}</span></div>`;
+    } else {
+      html += `<div class="about-check-row ok"><span>✓ 应用已是最新</span></div>`;
+    }
+    // pi
+    if (r.pi && r.pi.error) {
+      html += `<div class="about-check-row dim"><span>pi 更新检查失败：${escapeHtml(r.pi.error)}</span></div>`;
+    } else if (r.pi && r.pi.hasUpdate) {
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>⬆ pi 有新版本 <b>v${escapeHtml(r.pi.latest)}</b>（当前 v${escapeHtml(r.pi.current || "?")}）</span>` +
+        `<button class="btn" id="about-pi-update">立即更新</button></div>`;
+    } else if (r.pi && r.pi.updated) {
+      html +=
+        `<div class="about-check-row has-update">` +
+        `<span>✓ pi 已更新到 <b>v${escapeHtml(r.pi.version)}</b>，重启应用后完全生效</span>` +
+        `<button class="btn" id="about-relaunch">立即重启</button></div>`;
+    } else if (r.pi) {
+      html += `<div class="about-check-row ok"><span>✓ pi 已是最新（v${escapeHtml(r.pi.current || r.pi.latest || "?")}）</span></div>`;
+    }
+    html += `</div>`;
+    html += `<div class="about-check-at">检查时间：${new Date(r.at).toLocaleTimeString("zh-CN")}</div>`;
+  }
+  html += `</div>`;
+
+  html +=
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="about-close">关闭</button>` +
+    `<button class="btn btn-send" id="about-check" ${aboutChecking || aboutPiUpdating ? "disabled" : ""}>检查更新</button>` +
+    `</div>`;
+  m.innerHTML = html;
+
+  m.querySelector("#about-close").addEventListener("click", closeAboutDialog);
+  m.querySelector("#about-check").addEventListener("click", runAboutCheck);
+  const gotoBtn = m.querySelector("#about-goto-update");
+  if (gotoBtn) {
+    gotoBtn.addEventListener("click", () => {
+      closeAboutDialog();
+      openUpdateDialog();
+    });
+  }
+  const piUpdateBtn = m.querySelector("#about-pi-update");
+  if (piUpdateBtn) piUpdateBtn.addEventListener("click", runPiUpdate);
+  const relaunchBtn = m.querySelector("#about-relaunch");
+  if (relaunchBtn) {
+    relaunchBtn.addEventListener("click", () => requestAppRelaunch(600));
+  }
+}
+
+/** 主动检查更新：git（应用）+ pi 版本，并行 */
+async function runAboutCheck() {
+  if (aboutChecking) return;
+  aboutChecking = true;
+  aboutCheckResult = null;
+  renderAboutDialog();
+  const [gitRes, piRes] = await Promise.all([
+    api.gitCheckUpdates().catch((e) => ({ error: String(e && e.message ? e.message : e) })),
+    api.piCheckUpdate().then(
+      (r) => (r && r.ok ? r : { error: (r && r.error) || "检查失败" }),
+      (e) => ({ error: String(e && e.message ? e.message : e) })
+    ),
+  ]);
+  gitStatus = gitRes;
+  renderUpdateChip();
+  aboutCheckResult = { git: gitRes, pi: piRes, at: Date.now() };
+  aboutChecking = false;
+  renderAboutDialog();
+}
+
+/** 立即更新 pi（装到 vendor/pi，主进程热重启空闲频道） */
+async function runPiUpdate() {
+  if (aboutPiUpdating) return;
+  aboutPiUpdating = true;
+  renderAboutDialog();
+  const res = await api.piUpdate();
+  aboutPiUpdating = false;
+  if (!res || !res.ok) {
+    showErrorToast((res && res.error) || "pi 更新失败", null);
+    renderAboutDialog();
+    return;
+  }
+  aboutCheckResult = {
+    ...(aboutCheckResult || {}),
+    pi: res.updated ? { updated: true, version: res.version } : { current: res.version, latest: res.version, hasUpdate: false },
+    at: Date.now(),
+  };
+  if (res.updated) {
+    aboutInfo = await api.versionInfo();
+    toast(`pi 已更新到 v${res.version}`, "info", 4000);
+  } else {
+    toast("pi 已是最新版本", "info", 3000);
+  }
+  renderAboutDialog();
+}
+
+// ---------------------------------------------------------------------------
+// 窗口控制 & 快捷键
+// ---------------------------------------------------------------------------
+
+let appRelaunchRequested = false;
+
+function requestAppRelaunch(delay = 0) {
+  if (appRelaunchRequested) return;
+  appRelaunchRequested = true;
+  els.btnRelaunch.disabled = true;
+  els.relaunchOverlay.classList.remove("hidden");
+  setTimeout(async () => {
+    try {
+      await api.relaunch();
+    } catch (err) {
+      appRelaunchRequested = false;
+      els.btnRelaunch.disabled = false;
+      els.relaunchOverlay.classList.add("hidden");
+      toast(`重启失败：${err && err.message ? err.message : String(err)}`, "error", 5000);
+    }
+  }, Math.max(0, delay));
+}
+
+els.btnRelaunch.addEventListener("click", () => requestAppRelaunch());
+els.winMin.addEventListener("click", () => api.minimize());
+els.winMax.addEventListener("click", () => api.maximize());
+els.winClose.addEventListener("click", () => api.closeWindow());
+els.titlebarDrag.addEventListener("dblclick", () => api.maximize());

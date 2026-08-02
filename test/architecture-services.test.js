@@ -1,0 +1,116 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const { AppConfigStore } = require("../src/main/app-config-store");
+const { ModelsStore } = require("../src/main/models-store");
+const { ResourceReloader } = require("../src/main/resource-reloader");
+const { UpdateController } = require("../src/main/update-controller");
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-services-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("AppConfigStore owns recent projects and pinned sessions", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+
+  assert.deepEqual(store.read(), {});
+  const project = path.join(dir, "one");
+  store.rememberCwd(project);
+  store.addProject(project);
+  store.setPinned("session.jsonl", true);
+
+  assert.deepEqual(store.getProjects(), [project]);
+  assert.deepEqual(store.getPinned(), ["session.jsonl"]);
+  assert.deepEqual(store.setPinned("session.jsonl", false), []);
+});
+
+test("source modules stay below the architecture size limit", () => {
+  const sourceRoot = path.join(__dirname, "..", "src");
+  const oversized = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (/\.(?:js|css)$/.test(entry.name)) {
+        const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).length;
+        if (lines > 1000) oversized.push(`${path.relative(sourceRoot, file)} (${lines})`);
+      }
+    }
+  };
+  visit(sourceRoot);
+  assert.deepEqual(oversized, []);
+});
+
+
+test("ModelsStore preserves unrelated model configuration", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "models.json");
+  fs.writeFileSync(file, JSON.stringify({ defaultModel: "existing", providers: { old: { name: "Old" } } }));
+  const store = new ModelsStore(dir);
+
+  store.saveProvider("new", "old", { name: "New" });
+  let json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(json.defaultModel, "existing");
+  assert.deepEqual(Object.keys(json.providers), ["new"]);
+
+  store.deleteProvider("new");
+  json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(json.defaultModel, "existing");
+  assert.equal("providers" in json, false);
+});
+
+test("ResourceReloader stops only idle channels and restores the active session", async () => {
+  const stopped = [];
+  const idleActive = { sessionFile: "active.jsonl", idle: true, client: { stop: () => stopped.push("active") } };
+  const busy = { sessionFile: "busy.jsonl", idle: false, client: { stop: () => stopped.push("busy") } };
+  const pool = new Map([[idleActive.sessionFile, idleActive], [busy.sessionFile, busy]]);
+  const channels = {
+    pool,
+    activeChannel: () => idleActive,
+    stopStartingChannels() {},
+    switchToSession: async (file) => ({ file }),
+    connectProject: async (cwd) => ({ cwd }),
+    getCurrentCwd: () => "project",
+  };
+  const reloader = new ResourceReloader(channels, (channel) => Boolean(channel && channel.idle));
+
+  const result = await reloader.restartIdleChannels();
+  assert.deepEqual(stopped, ["active"]);
+  assert.deepEqual([...pool.keys()], ["busy.jsonl"]);
+  assert.deepEqual(result, { restarted: true, bundle: { file: "active.jsonl" } });
+});
+
+test("UpdateController deduplicates concurrent checks and emits status", async () => {
+  let resolveCheck;
+  let checks = 0;
+  const sent = [];
+  const updater = {
+    checkForUpdates: () => {
+      checks += 1;
+      return new Promise((resolve) => { resolveCheck = resolve; });
+    },
+  };
+  const controller = new UpdateController({
+    app: { getAppPath: () => "app", getVersion: () => "1.0.0" },
+    ipcMain: { handle() {} },
+    updater,
+    sendToRenderer: (channel, payload) => sent.push([channel, payload]),
+    killAllChannels() {},
+  });
+
+  const first = controller.check();
+  const second = controller.check();
+  assert.equal(checks, 1);
+  resolveCheck({ behind: 1, ahead: 0, commits: [] });
+  assert.deepEqual(await first, await second);
+  assert.equal(sent[0][0], "git:updateStatus");
+  assert.equal(sent[1][0], "git:updateToast");
+});

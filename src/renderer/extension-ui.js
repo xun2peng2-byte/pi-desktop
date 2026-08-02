@@ -1,0 +1,132 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 扩展 UI 弹窗
+// ---------------------------------------------------------------------------
+
+const modalQueue = [];
+let modalOpen = false;
+
+function handleExtensionUi(req) {
+  switch (req.method) {
+    case "select":
+    case "confirm":
+    case "input":
+    case "editor":
+      modalQueue.push(req);
+      pumpModal();
+      break;
+    case "notify":
+      toast(req.message || "", req.notifyType || "info");
+      break;
+    case "setStatus":
+      setStatusEntry(req.statusKey, req.statusText == null ? null : req.statusText);
+      break;
+    case "setTitle":
+      document.title = req.title || "pi desktop";
+      break;
+    case "setWidget": {
+      if (req.widgetLines == null) state.widgets.delete(req.widgetKey);
+      else state.widgets.set(req.widgetKey, req.widgetLines);
+      const lines = [...state.widgets.values()].flat();
+      els.widgetArea.classList.toggle("hidden", !lines.length);
+      els.widgetArea.textContent = (lines || []).join("\n");
+      break;
+    }
+    case "set_editor_text":
+      els.input.value = req.text || "";
+      autogrow();
+      els.input.focus();
+      break;
+    default:
+      break;
+  }
+}
+
+function respondExtUi(id, payload) {
+  api.command({ type: "extension_ui_response", id, ...payload });
+}
+
+function pumpModal() {
+  if (modalOpen || !modalQueue.length) return;
+  modalOpen = true;
+  const req = modalQueue.shift();
+  const m = els.modal;
+  m.innerHTML = "";
+
+  const close = (payload) => {
+    respondExtUi(req.id, payload);
+    els.modalOverlay.classList.add("hidden");
+    modalOpen = false;
+    els.input.focus();
+    pumpModal();
+  };
+
+  const title = document.createElement("h3");
+  title.textContent = req.title || "";
+  m.appendChild(title);
+
+  if (req.message) {
+    const msg = document.createElement("div");
+    msg.className = "modal-message";
+    msg.textContent = req.message;
+    m.appendChild(msg);
+  }
+
+  if (req.method === "select") {
+    const list = document.createElement("div");
+    list.className = "modal-options";
+    for (const option of req.options || []) {
+      const btn = document.createElement("button");
+      btn.textContent = option;
+      btn.addEventListener("click", () => close({ value: option }));
+      list.appendChild(btn);
+    }
+    m.appendChild(list);
+    const cancel = document.createElement("div");
+    cancel.className = "modal-buttons";
+    cancel.innerHTML = '<button class="btn">取消</button>';
+    cancel.querySelector("button").addEventListener("click", () => close({ cancelled: true }));
+    m.appendChild(cancel);
+  } else if (req.method === "confirm") {
+    const buttons = document.createElement("div");
+    buttons.className = "modal-buttons";
+    buttons.innerHTML = '<button class="btn" data-v="no">否</button><button class="btn btn-send" data-v="yes">是</button>';
+    buttons.querySelector('[data-v="no"]').addEventListener("click", () => close({ confirmed: false }));
+    buttons.querySelector('[data-v="yes"]').addEventListener("click", () => close({ confirmed: true }));
+    m.appendChild(buttons);
+  } else if (req.method === "input" || req.method === "editor") {
+    let field;
+    if (req.method === "input") {
+      field = document.createElement("input");
+      field.type = "text";
+      field.placeholder = req.placeholder || "";
+    } else {
+      field = document.createElement("textarea");
+      field.value = req.prefill || "";
+    }
+    m.appendChild(field);
+    const buttons = document.createElement("div");
+    buttons.className = "modal-buttons";
+    buttons.innerHTML = '<button class="btn" data-v="cancel">取消</button><button class="btn btn-send" data-v="ok">确定</button>';
+    buttons.querySelector('[data-v="cancel"]').addEventListener("click", () => close({ cancelled: true }));
+    buttons.querySelector('[data-v="ok"]').addEventListener("click", () => close({ value: field.value }));
+    field.addEventListener("keydown", (e) => {
+      if (isImeKey(e)) return; // 输入法组合中不触发确定/取消
+      if (e.key === "Enter" && req.method === "input") close({ value: field.value });
+      if (e.key === "Escape") close({ cancelled: true });
+    });
+    m.appendChild(buttons);
+    setTimeout(() => field.focus(), 30);
+  }
+
+  els.modalOverlay.classList.remove("hidden");
+}
+
+els.modalOverlay.addEventListener("click", (e) => {
+  if (e.target === els.modalOverlay) {
+    els.modalOverlay.classList.add("hidden");
+    modalOpen = false;
+    pumpModal();
+  }
+});

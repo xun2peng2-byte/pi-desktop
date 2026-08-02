@@ -779,8 +779,6 @@ window.WorkspaceTabs = (() => {
     ctx = context;
     bindEvents();
     render();
-    // boot 先于此解析完成（connect 快于脚本解析）时，在这里补上恢复
-    if (ctx.state.bootReady) restore();
   }
 
   return {
@@ -788,6 +786,3 @@ window.WorkspaceTabs = (() => {
     isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
   };
 })();
-
-// app.js 先于此脚本加载并注入上下文，此处完成自初始化
-if (window.__tabsCtx) window.WorkspaceTabs.init(window.__tabsCtx);

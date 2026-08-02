@@ -1,0 +1,482 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 侧边栏：项目 + 会话
+// ---------------------------------------------------------------------------
+
+let projectPrepareTimer = null;
+let projectPrepareTarget = null;
+
+function scheduleProjectPrepare(cwd) {
+  clearTimeout(projectPrepareTimer);
+  projectPrepareTarget = cwd;
+  projectPrepareTimer = setTimeout(() => {
+    projectPrepareTimer = null;
+    api.prepareProject(cwd).catch(() => {});
+  }, 80);
+}
+
+function cancelProjectPrepare(cwd) {
+  if (projectPrepareTarget !== cwd || !projectPrepareTimer) return;
+  clearTimeout(projectPrepareTimer);
+  projectPrepareTimer = null;
+  projectPrepareTarget = null;
+}
+
+function renderProjects() {
+  const runningCwds = new Set(state.runningSessions.values());
+  els.projectList.innerHTML = "";
+  for (const p of state.projects) {
+    const running = runningCwds.has(p);
+    const el = document.createElement("div");
+    el.className = "project-item" + (p === state.cwd ? " active" : "") + (running ? " running" : "");
+    el.innerHTML =
+      `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>` +
+      `<span class="project-name" title="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
+      (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
+      `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`;
+    el.addEventListener("click", () => switchProject(p));
+    el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
+    el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest(".project-del")) {
+        cancelProjectPrepare(p);
+        return;
+      }
+      cancelProjectPrepare(p);
+      api.prepareProject(p).catch(() => {});
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openProjectMenu(p, e.clientX, e.clientY);
+    });
+    el.querySelector(".project-del").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await removeProject(p);
+    });
+    els.projectList.appendChild(el);
+  }
+}
+
+// --- 项目右键菜单：新建会话 / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
+
+const PROJ_MENU_SVGS = {
+  chat:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>',
+  code:
+    '<svg viewBox="0 0 16 16"><path d="M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  terminal:
+    '<svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5l2 2-2 2M8.5 10.5H11" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  folder:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>',
+  copy:
+    '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.3a1.2 1.2 0 00-1.2-1.2H3.7a1.2 1.2 0 00-1.2 1.2v5.6a1.2 1.2 0 001.2 1.2h.3" stroke-linejoin="round"/></svg>',
+  trash:
+    '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6.5 4V2.8a.8.8 0 01.8-.8h1.4a.8.8 0 01.8.8V4M4 4l.6 8.2a1.5 1.5 0 001.5 1.3h3.8a1.5 1.5 0 001.5-1.3L12 4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+let projectMenuEl = null;
+let projectMenuSeq = 0;
+let openersCachePromise = null; // 预热：首次右键前已在后台拉取
+
+function closeProjectMenu() {
+  projectMenuSeq++; // 使正在 await 的打开流程失效
+  if (projectMenuEl) {
+    projectMenuEl.remove();
+    projectMenuEl = null;
+  }
+}
+
+function loadProjectOpeners(force) {
+  if (force || !openersCachePromise) {
+    openersCachePromise = api.listProjectOpeners(!!force).catch(() => []);
+  }
+  return openersCachePromise;
+}
+
+async function openProjectMenu(p, x, y) {
+  closeProjectMenu();
+  const seq = ++projectMenuSeq;
+  const openers = await loadProjectOpeners(false);
+  if (seq !== projectMenuSeq) return; // 等待期间菜单已被关闭/重开
+
+  const ides = (openers || []).filter((o) => o.group === "ide");
+  const terms = (openers || []).filter((o) => o.group === "terminal");
+  const isActive = p === state.cwd;
+
+  const items = [
+    { act: "new-session", label: "新建会话", icon: PROJ_MENU_SVGS.chat },
+    { sep: true },
+    ...ides.map((o) => ({ act: "ide:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.code })),
+    ...(ides.length ? [{ sep: true }] : []),
+    ...terms.map((o) => ({ act: "term:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.terminal })),
+    { act: "reveal", label: "在文件管理器中显示", icon: PROJ_MENU_SVGS.folder },
+    { sep: true },
+    { act: "copy-path", label: "复制绝对路径", icon: PROJ_MENU_SVGS.copy },
+    { act: "copy-name", label: "复制项目名", icon: PROJ_MENU_SVGS.copy },
+    { sep: true },
+    { act: "remove", label: "从列表中移除", icon: PROJ_MENU_SVGS.trash, danger: true, disabled: isActive },
+  ];
+
+  const menu = document.createElement("div");
+  menu.className = "wtab-menu project-ctx-menu";
+  menu.innerHTML = TabsView.ctxMenuHtml(items);
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  menu.style.left = Math.max(4, Math.min(x, window.innerWidth - mw - 4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y, window.innerHeight - mh - 4)) + "px";
+  projectMenuEl = menu;
+
+  menu.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    e.stopPropagation();
+    const act = btn.dataset.act;
+    closeProjectMenu();
+
+    if (act === "new-session") {
+      if (!isActive) await switchProject(p);
+      els.btnNewSession.click();
+    } else if (act === "reveal") {
+      api.showItem(p);
+    } else if (act === "copy-path") {
+      await api.writeClipboardText(p);
+      toast("已复制绝对路径");
+    } else if (act === "copy-name") {
+      await api.writeClipboardText(projectName(p));
+      toast("已复制项目名");
+    } else if (act === "remove") {
+      await removeProject(p);
+    } else if (act.startsWith("ide:") || act.startsWith("term:")) {
+      const id = act.slice(act.indexOf(":") + 1);
+      const res = await api.openProjectWith(id, p);
+      if (!res || !res.ok) toast((res && res.error) || "打开失败", "error");
+    }
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (projectMenuEl && !e.target.closest(".project-ctx-menu")) closeProjectMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && projectMenuEl) closeProjectMenu();
+});
+window.addEventListener("blur", closeProjectMenu);
+// 应用启动后后台预热 opener 探测，首次右键无需等待
+setTimeout(() => loadProjectOpeners(false), 1500);
+
+async function reloadProjects(render = true) {
+  state.projects = await api.listProjects();
+  if (render) renderProjects();
+}
+
+async function switchProject(p) {
+  if (p === state.cwd && !state.projectConnecting) return true;
+  // 项目导航先在本地立即生效；目标频道在后台连接，发送时会等待它就绪。
+  return connectTo(p);
+}
+
+async function removeProject(p) {
+  state.projects = await api.removeProject(p);
+  if (p === state.cwd && state.projects.length) {
+    await connectTo(state.projects[0]);
+    return;
+  }
+  renderProjects();
+}
+
+els.btnAddProject.addEventListener("click", async () => {
+  const folder = await api.pickFolder();
+  if (!folder) return;
+  state.projects = await api.addProject(folder);
+  renderProjects();
+  if (folder !== state.cwd) await connectTo(folder);
+});
+
+// --- 会话列表 ---
+
+function sessionItemEl(session, opts) {
+  const showProject = !!(opts && opts.showProject);
+  const currentFile = state.session && state.session.sessionFile;
+  const pinned = state.pinned.has(session.file);
+  const el = document.createElement("div");
+  el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "");
+  const projHtml =
+    showProject && session.cwd
+      ? `<span class="session-proj" title="${escapeHtml(session.cwd)}">${escapeHtml(projectName(session.cwd))}</span>`
+      : "";
+  const running = state.runningSessions.has(session.file);
+  if (running) el.classList.add("running");
+  el.innerHTML =
+    `<div class="session-main">` +
+    `<div class="session-title-row"><div class="session-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
+    (running ? `<span class="session-live" title="正在运行"></span>` : "") +
+    `</div>` +
+    `<div class="session-meta">${projHtml}<span>${fmtTime(session.mtime)}</span><span>${fmtTokens(Math.round(session.size / 1024))}KB</span></div>` +
+    `</div><div class="session-actions">` +
+    `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
+    `<button class="session-del" title="删除会话">${ICON_X_SM}</button>` +
+    `</div>`;
+  el.addEventListener("click", () => {
+    // 标签页模式：打开/激活对应会话标签；无标签管理器时退化为单视图切换
+    if (window.WorkspaceTabs) WorkspaceTabs.openSession(session.file);
+    else switchToSession(session.file);
+  });
+  el.querySelector(".session-pin").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await togglePin(session);
+  });
+  el.querySelector(".session-del").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await deleteSession(session);
+  });
+  return el;
+}
+
+async function togglePin(session) {
+  const pinned = !state.pinned.has(session.file);
+  const list = await api.setSessionPinned(session.file, pinned);
+  if (Array.isArray(list)) state.pinned = new Set(list);
+  renderSessionList();
+}
+
+/** 置顶区：跨项目，固定位于侧边栏顶部（项目之上）。
+ *  点击其他项目的置顶会话时，主进程会用会话自己的 cwd 起/重挂进程。 */
+function renderPinnedList() {
+  const pinnedItems = state.sessions.filter((s) => state.pinned.has(s.file));
+  els.pinnedSection.hidden = !pinnedItems.length;
+  els.pinnedList.innerHTML = "";
+  if (!pinnedItems.length) return;
+  const frag = document.createDocumentFragment();
+  for (const s of pinnedItems.slice(0, 30)) {
+    frag.appendChild(sessionItemEl(s, { showProject: true }));
+  }
+  els.pinnedList.appendChild(frag);
+}
+
+function renderSessionList() {
+  renderPinnedList();
+  const filter = state.sessionFilter.toLowerCase();
+  const items = state.sessions.filter((s) => {
+    if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
+    if (state.cwd && s.cwd && s.cwd !== state.cwd) return false;
+    if (filter && !(s.title || "").toLowerCase().includes(filter)) return false;
+    return true;
+  });
+
+  els.sessionList.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  let lastGroup = null;
+  for (const s of items.slice(0, 200)) {
+    const g = sessionDayGroup(s.mtime);
+    if (g !== lastGroup) {
+      lastGroup = g;
+      const head = document.createElement("div");
+      head.className = "session-group-head";
+      head.textContent = g;
+      frag.appendChild(head);
+    }
+    frag.appendChild(sessionItemEl(s));
+  }
+  els.sessionList.appendChild(frag);
+
+  if (!items.length) {
+    els.sessionList.innerHTML = '<div class="notice" style="padding:14px 8px"><span class="pill">该项目还没有会话</span></div>';
+  }
+  const runningCount = state.runningSessions.size;
+  els.sidebarFooter.textContent =
+    `共 ${items.length} 个会话` + (runningCount ? ` · ${runningCount} 个运行中` : "");
+  if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
+}
+
+function applyRunningSessions(running) {
+  const next = new Map(running.map((item) => [item.file, item.cwd]));
+  if (next.size === state.runningSessions.size) {
+    let unchanged = true;
+    for (const [file, cwd] of next) {
+      if (state.runningSessions.get(file) !== cwd) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return false;
+  }
+  state.runningSessions = next;
+  return true;
+}
+
+/** 启动/切换项目后拉取一次运行状态（之后由主进程推送增量更新） */
+async function refreshPoolStatus(render = true) {
+  const running = await api.poolStatus();
+  if (!Array.isArray(running)) return;
+  const changed = applyRunningSessions(running);
+  if (render && changed) {
+    renderSessionList();
+    renderProjects();
+  }
+}
+
+async function deleteSession(session) {
+  if (state.session && state.session.sessionFile === session.file) {
+    toast("不能删除当前正在进行的会话", "warning");
+    return;
+  }
+  const ok = await confirmDialog({
+    title: "删除会话",
+    message: `确定删除「${session.title}」吗？会话文件将移入回收站。`,
+    okText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
+  const res = await api.deleteSession(session.file);
+  if (res && res.ok) {
+    state.sessions = state.sessions.filter((s) => s.file !== session.file);
+    if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(session.file);
+    renderSessionList();
+    toast("会话已删除", "info", 2500);
+  } else {
+    toast((res && res.error) || "删除失败", "error");
+  }
+}
+
+// --- 新会话即时可见 -----------------------------------------------------------
+// pi 要等到首条助手消息才把会话文件写入磁盘，而会话列表来自磁盘扫描，
+// 导致「新会话发完消息要等一轮回复结束才出现在左侧」。
+// 这里在发送首条消息时先把会话以占位条目插入列表，磁盘上出现后再由扫描数据覆盖。
+// （新建空会话不插占位条目：没发消息的会话不入列表，离开时自动清理。）
+const pendingStubs = new Map(); // sessionFile -> { entry, addedAt }
+const STUB_TTL = 10 * 60 * 1000;
+
+function upsertCurrentSessionEntry(title) {
+  const file = state.activeFile;
+  if (!file || file.startsWith("ephemeral-")) return;
+  const now = Date.now();
+  const existing = state.sessions.find((s) => s.file === file);
+  if (existing) {
+    existing.mtime = now;
+    if (title && !existing.name && (!existing.title || existing.title === "(empty session)")) {
+      existing.title = title;
+    }
+    // 列表按最近使用排序：提到最前
+    state.sessions = [existing, ...state.sessions.filter((s) => s !== existing)];
+  } else {
+    const entry = {
+      file,
+      id: null,
+      cwd: state.cwd,
+      timestamp: new Date(now).toISOString(),
+      name: null,
+      title: title || "(empty session)",
+      mtime: now,
+      size: 0,
+    };
+    pendingStubs.set(file, { entry, addedAt: now });
+    state.sessions.unshift(entry);
+  }
+  renderSessionList();
+}
+
+/** 离开当前会话前快照：之后据此判断是否需要「空会话自动清理」 */
+function snapshotActiveSession() {
+  return {
+    file: state.activeFile,
+    empty:
+      !state.isStreaming &&
+      (state.activeMsgCount || 0) === 0 &&
+      !state.runningSessions.has(state.activeFile),
+  };
+}
+
+/** 空会话（没发过任何消息）离开后自动删除：清占位条目/列表项，磁盘文件由主进程复核后删除 */
+async function cleanupEmptySession(prev) {
+  try {
+    if (!prev || !prev.empty || !prev.file || prev.file.startsWith("ephemeral-")) return;
+    if (prev.file === state.activeFile) return; // 断线重连等场景：仍是当前会话
+    pendingStubs.delete(prev.file);
+    if (state.sessions.some((s) => s.file === prev.file)) {
+      state.sessions = state.sessions.filter((s) => s.file !== prev.file);
+      renderSessionList();
+    }
+    if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(prev.file); // 空会话的标签一并关闭
+    if (state.pinned.has(prev.file)) {
+      const list = await api.setSessionPinned(prev.file, false);
+      if (Array.isArray(list)) state.pinned = new Set(list);
+    }
+    // 主进程复核：文件不存在 / 已有消息 / 仍是活动会话时不删
+    await api.deleteSessionIfEmpty(prev.file);
+  } catch {
+    // 清理失败不影响主流程
+  }
+}
+
+async function refreshSessions(render = true) {
+  const res = await api.listSessions();
+  if (res && res.ok) {
+    const now = Date.now();
+    // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
+    for (const [file, stub] of pendingStubs) {
+      if (now - stub.addedAt > STUB_TTL || res.sessions.some((s) => s.file === file)) {
+        pendingStubs.delete(file);
+      }
+    }
+    const stubs = [...pendingStubs.values()].map((s) => s.entry);
+    state.sessions = [...stubs, ...res.sessions];
+    if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
+    if (render) renderSessionList();
+  }
+}
+
+let sessionsTimer = null;
+function refreshSessionsDebounced() {
+  clearTimeout(sessionsTimer);
+  sessionsTimer = setTimeout(refreshSessions, 1200);
+}
+
+els.sessionFilter.addEventListener("input", () => {
+  state.sessionFilter = els.sessionFilter.value;
+  renderSessionList();
+});
+
+els.btnNewSession.addEventListener("click", async () => {
+  if (!(await ensureProjectReady())) return;
+  const prev = snapshotActiveSession();
+  showChatLoading("正在新建会话…");
+  const res = await api.newSession();
+  hideChatLoading();
+  if (res && res.ok) {
+    if (res.cancelled) return;
+    applyConnectData(res.bundle);
+    cleanupEmptySession(prev); // 被替换掉的空会话自动删除
+    refreshSessions();
+  } else {
+    toast((res && res.error) || "新建会话失败", "error");
+  }
+});
+
+let sessionSwitching = false; // 防止快速连点造成并发切换
+/** 切换到指定会话；返回是否成功（已在该会话也算成功） */
+async function switchToSession(file) {
+  if (state.activeFile === file && !state.projectConnecting) return true;
+  if (sessionSwitching) return false;
+  sessionSwitching = true;
+  try {
+    if (!(await ensureProjectReady())) return false;
+    const prev = snapshotActiveSession();
+    // 进程池：若该会话在后台运行中则直接重挂，不会打断它
+    showChatLoading("正在加载会话…");
+    const res = await api.switchSession(file);
+    hideChatLoading();
+    if (res && res.ok) {
+      applyConnectData(res.data);
+      cleanupEmptySession(prev); // 离开的空会话自动删除
+      renderSessionList();
+      return true;
+    }
+    if (!res || !res.cancelled) toast((res && res.error) || "会话加载失败", "error");
+    return false;
+  } finally {
+    hideChatLoading();
+    sessionSwitching = false;
+  }
+}

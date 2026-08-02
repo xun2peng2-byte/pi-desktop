@@ -215,7 +215,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.requests) || [];
     if (!rows.length) return emptyState("当前时间范围暂无请求记录");
     return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
-      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th>输入</th><th>输出</th><th>缓存</th><th>总成本</th><th>延迟</th><th>状态</th><th>来源</th></tr></thead>
+      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟</th><th>状态</th><th>来源</th></tr></thead>
       <tbody>${rows.map((r) => {
         const u = r.usage || {};
         const status = r.success ? "成功" : "失败";
@@ -239,7 +239,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.providers) || [];
     if (!rows.length) return emptyState("当前时间范围暂无 Provider 数据");
     return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>Provider</th><th>请求数</th><th>Tokens</th><th>输入 / 输出</th><th>缓存命中率</th><th>成本</th><th>成功率</th><th>平均延迟</th></tr></thead>
+      <thead><tr><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入 / 输出</th><th class="num">缓存命中率</th><th class="num">成本</th><th class="num">成功率</th><th class="num">平均延迟</th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
         <td class="usage-primary">${escapeHtml(r.providerName || r.provider)}</td>
         <td class="num">${fmtExactTokens(r.requests)}</td>
@@ -257,7 +257,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.models) || [];
     if (!rows.length) return emptyState("当前时间范围暂无模型数据");
     return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>模型</th><th>Provider</th><th>请求数</th><th>Tokens</th><th>输入</th><th>Output</th><th>缓存命中率</th><th>总成本</th><th>平均成本</th></tr></thead>
+      <thead><tr><th>模型</th><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入</th><th class="num">Output</th><th class="num">缓存命中率</th><th class="num">总成本</th><th class="num">平均成本</th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
         <td class="usage-primary mono">${escapeHtml(r.model)}</td>
         <td>${escapeHtml(r.providerName || r.provider)}</td>
@@ -502,5 +502,3 @@ window.UsagePanel = (() => {
 
   return { init, openContext, closeContext, onUsageUpdated, contextActiveTab, refresh };
 })();
-
-if (window.__usagePanelCtx) window.UsagePanel.init(window.__usagePanelCtx);

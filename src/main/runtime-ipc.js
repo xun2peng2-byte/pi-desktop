@@ -1,0 +1,61 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { registerResultHandler } = require("./ipc-result");
+
+function piCliVersion(cliPath) {
+  try {
+    const packageJson = path.join(path.dirname(cliPath), "..", "package.json");
+    return JSON.parse(fs.readFileSync(packageJson, "utf8")).version || null;
+  } catch {
+    return null;
+  }
+}
+
+function piSourceLabel(cliPath) {
+  if (!cliPath) return null;
+  return cliPath.replace(/\\/g, "/").includes("/vendor/pi/") ? "内置" : "自定义";
+}
+
+function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader }) {
+  ipcMain.handle("app:versionInfo", () => {
+    const cliPath = resolvePiCli();
+    return {
+      appVersion: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      chrome: process.versions.chrome,
+      platform: process.platform,
+      arch: process.arch,
+      pi: cliPath
+        ? { version: piCliVersion(cliPath), source: piSourceLabel(cliPath), cliPath }
+        : null,
+    };
+  });
+
+  registerResultHandler(ipcMain, "pi:checkUpdate", async () => {
+    const runtime = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
+    const latest = await runtime.latestVersion();
+    const cliPath = resolvePiCli();
+    const current = cliPath ? piCliVersion(cliPath) : null;
+    return { latest, current, hasUpdate: Boolean(latest && current && latest !== current) };
+  });
+
+  registerResultHandler(ipcMain, "pi:update", async () => {
+    const runtime = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
+    return resourceReloader.installPi(runtime);
+  });
+
+  registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
+  registerResultHandler(ipcMain, "modelsConfig:saveProvider", async (_event, id, previousId, config) => {
+    modelsStore.saveProvider(id, previousId, config);
+    return resourceReloader.restartIdleChannels();
+  });
+  registerResultHandler(ipcMain, "modelsConfig:deleteProvider", async (_event, id) => {
+    modelsStore.deleteProvider(id);
+    return resourceReloader.restartIdleChannels();
+  });
+}
+
+module.exports = { piCliVersion, piSourceLabel, registerRuntimeIpc };
