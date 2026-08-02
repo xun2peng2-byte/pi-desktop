@@ -1,8 +1,10 @@
-// 创建标签弹窗「最新正式 / 最新 dev」展示端到端验证：
-//   [1] 提交行右键 → 创建标签 弹窗打开
-//   [2] 弹窗展示最新正式版标签（v1.1.8）
-//   [3] 弹窗展示最新 dev 标签（dev1.1.10，且 dev 前缀命名也被识别）
-//   [4] 点击标签名可填入输入框
+// Git 面板点击与创建标签弹窗端到端验证：
+//   [1] 点击「分支」标签 → 分支列表出现
+//   [2] 点击提交行 → 选中态与提交详情出现
+//   [3] 提交行右键 → 创建标签 弹窗打开
+//   [4] 弹窗展示最新正式版标签（v1.1.8）
+//   [5] 弹窗展示最新 dev 标签（dev1.1.10，且 dev 前缀命名也被识别）
+//   [6] 点击标签名可填入输入框
 // 前置：隔离实例（连接到一个带标签的临时 git 仓库）：
 //   node tools/start.js --remote-debugging-port=9333 --user-data-dir=/tmp/tag-dlg-e2e/udd
 // 注意：只读验证 —— 不会真的创建标签。
@@ -95,11 +97,23 @@ async function main() {
   check("连接临时仓库", conn === true, conn);
   await sleep(1200);
 
-  // 打开 Git 面板，等待提交历史加载
-  await evaluate(`document.getElementById("btn-git").click()`);
+  // 显式打开绑定临时仓库的 Git 标签，避免复用启动时恢复的当前项目标签。
+  await evaluate(`WorkspaceTabs.openGitTab(${JSON.stringify(repo)})`);
   await waitFor(`document.querySelector(".gp-commit-row")`, 20000, "提交历史行出现");
 
-  console.log("[1] 右键提交行 → 创建标签");
+  console.log("[1] 点击分支标签 → 分支列表");
+  await evaluate(`document.querySelector('.gp-tab[data-tab="branches"]').click()`);
+  await waitFor(`document.querySelector('.gp-tab[data-tab="branches"].active') && document.querySelector(".gp-branch-row")`, 5000, "分支列表出现");
+  check("分支标签已激活", true);
+
+  console.log("[2] 点击提交行 → 提交详情");
+  await evaluate(`document.querySelector('.gp-tab[data-tab="history"]').click()`);
+  await waitFor(`document.querySelector(".gp-commit-row")`, 5000, "返回提交历史");
+  await evaluate(`document.querySelector(".gp-commit-row").click()`);
+  await waitFor(`document.querySelector(".gp-commit-row.sel") && document.querySelector("#gp-hist-detail .gp-cd-subject")`, 5000, "提交详情出现");
+  check("提交行已选中且详情已打开", true);
+
+  console.log("[3] 右键提交行 → 创建标签");
   await evaluate(`
     (() => {
       const row = document.querySelector(".gp-commit-row");
@@ -112,15 +126,15 @@ async function main() {
   await waitFor(`document.getElementById("gp-tag-name") && !document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "创建标签弹窗打开");
   check("弹窗打开", true);
 
-  console.log("[2] 最新正式版标签展示");
+  console.log("[4] 最新正式版标签展示");
   const latestHtml = await evaluate(`(document.querySelector(".gp-tag-latest") || {}).innerText || ""`);
   check("存在最新标签区域", !!latestHtml, latestHtml);
   check("展示最新正式 v1.1.8", await evaluate(`[...document.querySelectorAll(".gp-tag-latest-item")].some(el => el.innerText.includes("最新正式") && el.innerText.includes("v1.1.8"))`), latestHtml);
 
-  console.log("[3] 最新 dev 标签展示（dev 前缀命名）");
+  console.log("[5] 最新 dev 标签展示（dev 前缀命名）");
   check("展示最新 dev dev1.1.10", await evaluate(`[...document.querySelectorAll(".gp-tag-latest-item")].some(el => el.innerText.includes("最新 dev") && el.innerText.includes("dev1.1.10"))`), latestHtml);
 
-  console.log("[4] 点击标签名填入输入框");
+  console.log("[6] 点击标签名填入输入框");
   await evaluate(`[...document.querySelectorAll(".gp-tag-latest-name")].find(b => b.dataset.tag === "dev1.1.10").click()`);
   const filled = await evaluate(`document.getElementById("gp-tag-name").value`);
   check("输入框已填入 dev1.1.10", filled === "dev1.1.10", filled);

@@ -52,10 +52,10 @@ window.GitPanelEvents = {
       return;
     }
 
-    const ctxItem = t.closest("[data-env.ctx]");
+    const ctxItem = t.closest("[data-ctx]");
     if (ctxItem) {
       const menu = gp.ctxMenu;
-      const act = ctxItem.dataset.env.ctx;
+      const act = ctxItem.dataset.ctx;
       closeCtxMenu();
       if (act === "tag" && menu) return openTagDialog(menu);
       if (act === "copy" && menu) {
@@ -231,7 +231,7 @@ window.GitPanelEvents = {
     const hits = (id) => path.some((el) => el && el.id === id);
     if (gp.branchPopOpen && !hits("gp-branch-pop") && !hits("gp-branch-btn")) closeBranchPop();
     if (gp.aiPopOpen && !hits("gp-ai-pop") && !hits("gp-ai-settings")) closeAiPop();
-    if (gp.ctxMenu && !hits("gp-env.ctx")) closeCtxMenu();
+    if (gp.ctxMenu && !hits("gp-ctx")) closeCtxMenu();
   }
 
   // ---------------------------------------------------------------------------
@@ -283,7 +283,7 @@ window.GitPanelEvents = {
 
   function renderCtxMenu() {
     const data = gp.ctxMenu;
-    const old = document.getElementById("gp-env.ctx");
+    const old = document.getElementById("gp-ctx");
     if (old) old.remove();
     if (!data) return;
     const wrap = document.createElement("div");
@@ -300,15 +300,15 @@ window.GitPanelEvents = {
     // 菜单展开期间高亮来源文件行（PyCharm 的选中态反馈）；列表重绘时由 renderChanges 贴回
     if (data.type === "file") {
       const row = panelEl().querySelector(`.gp-file[data-key="${CSS.escape(data.key)}"]`);
-      if (row) row.classList.add("env.ctx-hl");
+      if (row) row.classList.add("ctx-hl");
     }
   }
 
   function closeCtxMenu() {
     gp.ctxMenu = null;
-    const old = document.getElementById("gp-env.ctx");
+    const old = document.getElementById("gp-ctx");
     if (old) old.remove();
-    document.querySelectorAll(".gp-file.env.ctx-hl").forEach((r) => r.classList.remove("env.ctx-hl"));
+    document.querySelectorAll(".gp-file.ctx-hl").forEach((r) => r.classList.remove("ctx-hl"));
   }
 
   // ---------------------------------------------------------------------------
