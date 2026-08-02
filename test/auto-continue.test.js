@@ -11,6 +11,7 @@ const {
   LEGACY_NOTICE_PREFIX,
   detectPrematureEnd,
   continuePrompt,
+  canScheduleRecovery,
 } = require("../src/main/auto-continue");
 
 function userMsg(text) {
@@ -22,6 +23,8 @@ function assistantMsg(text, opts = {}) {
     role: "assistant",
     stopReason: opts.stopReason || "stop",
     responseId: opts.responseId,
+    api: opts.api,
+    errorMessage: opts.errorMessage,
     content: text == null ? [] : [{ type: "text", text }],
   };
 }
@@ -103,7 +106,48 @@ test("结论性措辞优先于前言措辞", () => {
   assert.equal(r.trigger, false);
 });
 
-test("aborted / error / length 不触发", () => {
+test("Responses SSE 截断产生的 JSON SyntaxError 触发 stream 恢复", () => {
+  const r = detectPrematureEnd([
+    userMsg("继续"),
+    assistantMsg("", {
+      stopReason: "error",
+      api: "openai-responses",
+      responseId: "resp_truncated",
+      errorMessage: "Unexpected end of JSON input",
+    }),
+  ]);
+  assert.deepEqual(r, { trigger: true, reason: "stream" });
+});
+
+test("带 SyntaxError 前缀的 Responses 截断错误同样触发恢复", () => {
+  const r = detectPrematureEnd([
+    assistantMsg("", {
+      stopReason: "error",
+      api: "azure-openai-responses",
+      errorMessage: "SyntaxError: Unexpected end of JSON input",
+    }),
+  ]);
+  assert.equal(r.trigger, true);
+  assert.equal(r.reason, "stream");
+});
+
+test("非 Responses API 或无关 error 不触发桌面端恢复", () => {
+  const cases = [
+    assistantMsg("", {
+      stopReason: "error",
+      api: "openai-completions",
+      errorMessage: "Unexpected end of JSON input",
+    }),
+    assistantMsg("", {
+      stopReason: "error",
+      api: "openai-responses",
+      errorMessage: "401 invalid_api_key",
+    }),
+  ];
+  for (const message of cases) assert.equal(detectPrematureEnd([message]).trigger, false);
+});
+
+test("普通 aborted / error / length 不触发", () => {
   for (const stopReason of ["aborted", "error", "length"]) {
     const r = detectPrematureEnd([userMsg("干活"), assistantMsg("我先来了解一下", { stopReason })]);
     assert.equal(r.trigger, false, stopReason);
@@ -132,14 +176,25 @@ test("空消息列表 / 无助手消息不触发", () => {
   assert.equal(detectPrematureEnd(null).trigger, false);
 });
 
+test("恢复额度耗尽时不再通知 UI 隐藏最终错误", () => {
+  const verdict = { trigger: true, reason: "stream" };
+  assert.equal(canScheduleRecovery(verdict, 0, 2), true);
+  assert.equal(canScheduleRecovery(verdict, 1, 2), true);
+  assert.equal(canScheduleRecovery(verdict, 2, 2), false);
+  assert.equal(canScheduleRecovery({ trigger: false }, 0, 2), false);
+});
+
 test("续跑 prompt：首次按原因区分，重试统一加压，且都带内部标记", () => {
   const empty = continuePrompt("empty", 0);
   const preamble = continuePrompt("preamble", 0);
+  const stream = continuePrompt("stream", 0);
   const retry = continuePrompt("empty", 1);
   assert.ok(empty.startsWith(NOTICE_PREFIX));
   assert.ok(preamble.startsWith(NOTICE_PREFIX));
+  assert.ok(stream.startsWith(NOTICE_PREFIX));
   assert.ok(retry.startsWith(NOTICE_PREFIX));
   assert.notEqual(empty, preamble);
+  assert.notEqual(preamble, stream);
   assert.notEqual(empty, retry);
   assert.ok(MAX_CONSECUTIVE >= 1);
   assert.ok(LEGACY_NOTICE_PREFIX.length > 0);

@@ -1,13 +1,17 @@
-// 自动续跑判定：识别「模型/网关假装结束」的伪收尾。
+// 自动恢复判定：识别「模型/网关假装结束」以及 Responses SSE 被截断。
 //
-// 背景：某些网关（ctaigw 电信网关为代表）对 openai-completions 请求偶发返回
+// 背景一：某些网关（ctaigw 电信网关为代表）对 openai-completions 请求偶发返回
 // Responses API 格式转换来的结果（responseId 以 resp_ 开头），转换过程会丢失
 // 工具调用——模型实际输出了 tool_call，传到 pi 时只剩一句「我先来了解一下…」
-// 甚至完全为空。pi 内核看到 stopReason=stop 且无工具调用，认为任务正常完成，
-// 于是 agent_settled，用户看到的就是「对话毫无预兆地中断」。
+// 甚至完全为空。pi 内核看到 stopReason=stop 且无工具调用，认为任务正常完成。
+//
+// 背景二：OpenAI SDK 会在 SSE 连接结束时继续解析最后一个未闭合事件。网关截断
+// data 行后，JSON.parse 抛出 Unexpected end of JSON input。Pi 0.83.0 的重试
+// 分类器识别 terminated，却漏掉了这个同源错误，导致第一次断流自动重试、第二次
+// 解析失败却直接结束。
 //
 // 本模块是纯判定逻辑（无依赖、可单测）：输入一次 agent_end 的 messages，
-// 判断这是不是一次「伪结束」。触发后主进程会自动补发一条续跑 prompt。
+// 判断桌面端是否需要补发一条隐藏的恢复 prompt。
 "use strict";
 
 /** 连续自动续跑上限：超过后放弃（网关持续异常时避免死循环刷 API）。 */
@@ -29,6 +33,9 @@ const CONTINUE_PROMPTS = {
   preamble:
     NOTICE_PREFIX +
     " The previous provider response lost the action after its preamble. Retry the interrupted turn now and perform the promised work.",
+  stream:
+    NOTICE_PREFIX +
+    " The previous OpenAI Responses stream was truncated while decoding JSON. Retry the interrupted turn now and continue the unfinished work.",
   retry:
     NOTICE_PREFIX +
     " The provider response was interrupted again. Retry the same turn and continue from the unfinished work.",
@@ -47,6 +54,7 @@ const CONCLUSION_RE =
 
 /** 前言上限长度：超过即认为是有实质内容的回答，不干预。 */
 const PREAMBLE_MAX_LEN = 80;
+const TRUNCATED_RESPONSES_JSON_RE = /(?:^|:\s*)unexpected end of json input$/i;
 
 // 注意：结尾带问号的短文本是在向用户提问（如「我先确认一下：要 A 还是 B？」），
 // 此时停下来是正确行为，绝不能自动续跑。
@@ -83,10 +91,19 @@ function isEmptyAssistant(msg) {
   );
 }
 
+/** OpenAI Responses 的 SSE data 被截断后，SDK 暴露的是普通 SyntaxError。 */
+function isRecoverableStreamError(message) {
+  if (!message || message.stopReason !== "error") return false;
+  if (message.api !== "openai-responses" && message.api !== "azure-openai-responses") return false;
+  const value = message.errorMessage;
+  const text = typeof value === "string" ? value : value && typeof value.message === "string" ? value.message : "";
+  return TRUNCATED_RESPONSES_JSON_RE.test(text.trim());
+}
+
 /**
- * 判定一次 agent_end 是否为伪结束。
+ * 判定一次 agent_end 是否需要桌面端自动恢复。
  * @param {object[]} messages agent_end 事件携带的本轮全部消息
- * @returns {{trigger: boolean, reason?: "empty"|"preamble"}}
+ * @returns {{trigger: boolean, reason?: "empty"|"preamble"|"stream"}}
  */
 function detectPrematureEnd(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return { trigger: false };
@@ -100,7 +117,15 @@ function detectPrematureEnd(messages) {
   }
   if (!lastAssistant) return { trigger: false };
 
-  // 只兜底「干净停止」：error/aborted/length 都有各自的既有处理或用户意图
+  // Pi 自身会重试 terminated 等传输错误，但 0.83.0 漏判了 SDK 的截断 JSON
+  // SyntaxError。桌面端只对 Responses API 上这个高置信错误补齐恢复。
+  if (lastAssistant.stopReason === "error") {
+    return isRecoverableStreamError(lastAssistant)
+      ? { trigger: true, reason: "stream" }
+      : { trigger: false };
+  }
+
+  // aborted/length 都有明确语义，不自动干预；下面只处理「干净停止」。
   if (lastAssistant.stopReason !== "stop") return { trigger: false };
   // 最后一条带工具调用 = 正常工作流，绝不干预
   if (hasToolCall(lastAssistant)) return { trigger: false };
@@ -128,7 +153,7 @@ function detectPrematureEnd(messages) {
 
 /**
  * 取本次应发送的续跑 prompt。
- * @param {"empty"|"preamble"} reason
+ * @param {"empty"|"preamble"|"stream"} reason
  * @param {number} attempt 已连续续跑次数（本次为第 attempt+1 次）
  */
 function continuePrompt(reason, attempt) {
@@ -136,11 +161,18 @@ function continuePrompt(reason, attempt) {
   return CONTINUE_PROMPTS[reason] || CONTINUE_PROMPTS.preamble;
 }
 
+/** 只有确实还有额度时才通知渲染层隐藏当前错误。 */
+function canScheduleRecovery(verdict, attemptCount, maxAttempts = MAX_CONSECUTIVE) {
+  return !!(verdict && verdict.trigger) && attemptCount < maxAttempts;
+}
+
 module.exports = {
   MAX_CONSECUTIVE,
   NOTICE_PREFIX,
   LEGACY_NOTICE_PREFIX,
   CONTINUE_PROMPTS,
+  isRecoverableStreamError,
   detectPrematureEnd,
   continuePrompt,
+  canScheduleRecovery,
 };

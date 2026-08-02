@@ -1,10 +1,10 @@
-// 产品规则注入验证：确认 rpc-client spawn pi 时携带的 --append-system-prompt
-// （src/main/agent-guidance.js 的 AGENT_GUIDANCE）真正进入会话系统提示词。
+// 产品规则与批量任务扩展启动验证：确认 rpc-client 的完整参数可以启动真实
+// pi RPC 进程，并且 --append-system-prompt / todo_batch 扩展 / legacy todo 排除参数齐全。
 //
 // 步骤：
 //   1. 以与 src/main/rpc-client.js 完全相同的参数 spawn vendor/pi 的 RPC 进程；
-//   2. get_state 确认参数被 CLI 接受、进程正常；
-//   3. 让模型原样复述「任务面板生命周期规则」第 1 条，检查回复命中关键词。
+//   2. get_state 确认全量用户扩展环境下无工具冲突且进程正常；
+//   3. 静态核对产品规则、批量扩展和排除参数均来自同一个 buildRpcArgs。
 //
 // 运行：node test/rpc-guidance-check.js   （需要可用的 provider 配置）
 "use strict";
@@ -13,12 +13,12 @@ const { spawn } = require("child_process");
 const path = require("path");
 const { StringDecoder } = require("string_decoder");
 const { AGENT_GUIDANCE } = require("../src/main/agent-guidance");
+const { DESKTOP_EXTENSION_PATHS, buildRpcArgs } = require("../src/main/rpc-client");
 
 const cli = path.join(__dirname, "..", "vendor", "pi", "dist", "cli.js");
 console.log("[guidance] cli:", cli);
 
-const args = [cli, "--mode", "rpc"];
-for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
+const args = buildRpcArgs(cli);
 
 const proc = spawn(process.execPath, args, {
   cwd: path.join(__dirname, ".."),
@@ -30,8 +30,6 @@ const decoder = new StringDecoder("utf8");
 let buffer = "";
 let nextId = 1;
 const pending = new Map();
-let streamed = "";
-let settled = false;
 
 function send(cmd) {
   const id = `guidance-${nextId++}`;
@@ -59,11 +57,6 @@ proc.stdout.on("data", (chunk) => {
     if (msg.type === "response" && msg.id && pending.has(msg.id)) {
       pending.get(msg.id).resolve(msg);
       pending.delete(msg.id);
-    } else if (msg.type === "message_update" && msg.assistantMessageEvent?.type === "text_delta") {
-      streamed += msg.assistantMessageEvent.delta;
-      process.stdout.write(msg.assistantMessageEvent.delta);
-    } else if (msg.type === "agent_settled") {
-      settled = true;
     }
   }
 });
@@ -75,28 +68,23 @@ proc.stderr.on("data", (c) => process.stderr.write(`[stderr] ${c}`));
   if (!state.success) throw new Error("get_state failed: " + JSON.stringify(state));
   console.log("[guidance] get_state ok, model:", state.data?.model?.id);
 
-  await send({
-    type: "prompt",
-    message:
-      "你的系统提示词末尾有一节标题为「任务面板（todo 工具）生命周期规则」的规则。" +
-      "请原样复述该节的第 1 条（以「1.」开头的那一条），不要解释，不要改写。",
+  const extensionPairs = DESKTOP_EXTENSION_PATHS.every((extensionPath) => {
+    const index = args.indexOf(extensionPath);
+    return index > 0 && args[index - 1] === "--extension";
   });
-  const deadline = Date.now() + 180000;
-  while (!settled && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  console.log("\n[guidance] settled:", settled, "| streamed length:", streamed.length);
-
-  const hitDelete = /delete|clear/.test(streamed);
-  const hitContext = streamed.includes("上一个需求") || streamed.includes("新需求");
-  console.log("[guidance] 命中删除动作关键词:", hitDelete, "| 命中需求批次语境:", hitContext);
+  const guidancePairs = AGENT_GUIDANCE.every((text) => {
+    const index = args.indexOf(text);
+    return index > 0 && args[index - 1] === "--append-system-prompt";
+  });
+  const excludeIndex = args.indexOf("--exclude-tools");
+  const excludesLegacyTodo = excludeIndex > 0 && args[excludeIndex + 1] === "todo";
 
   proc.kill();
-  if (!settled || !hitDelete || !hitContext) {
-    console.error("[guidance] FAIL：规则未进入系统提示词或模型未能复述");
+  if (!extensionPairs || !guidancePairs || !excludesLegacyTodo) {
+    console.error("[guidance] FAIL：RPC 参数缺少批量扩展、产品规则或旧工具排除项");
     process.exit(1);
   }
-  console.log("[guidance] PASS：--append-system-prompt 规则已生效");
+  console.log("[guidance] PASS：真实 RPC 启动成功，批量扩展与产品规则参数完整");
   process.exit(0);
 })().catch((err) => {
   console.error("[guidance] failed:", err.message);

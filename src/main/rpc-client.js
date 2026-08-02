@@ -6,7 +6,22 @@
 const { spawn } = require("child_process");
 const { StringDecoder } = require("string_decoder");
 const EventEmitter = require("events");
+const path = require("path");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
+
+// 桌面端显式加载原子批处理工具；旧 todo 仅从 RPC 可用工具中排除，其他
+// 用户扩展仍按 settings.json 正常加载，普通 pi TUI 也不受影响。
+const DESKTOP_EXTENSION_PATHS = Object.freeze([
+  path.join(__dirname, "extensions", "todo-batch.ts"),
+]);
+
+function buildRpcArgs(cliPath) {
+  const args = [cliPath, "--mode", "rpc"];
+  for (const extensionPath of DESKTOP_EXTENSION_PATHS) args.push("--extension", extensionPath);
+  args.push("--exclude-tools", "todo");
+  for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
+  return args;
+}
 
 class PiRpcClient extends EventEmitter {
   constructor() {
@@ -52,9 +67,8 @@ class PiRpcClient extends EventEmitter {
     }
     env.PI_SKIP_VERSION_CHECK = "1";
 
-    // 注入桌面端产品行为规则（任务面板生命周期等），对本应用派生的所有会话生效
-    const args = [cliPath, "--mode", "rpc"];
-    for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
+    // 加载桌面端内置扩展，并注入产品行为规则。
+    const args = buildRpcArgs(cliPath);
 
     this.proc = spawn(executable, args, {
       cwd,
@@ -181,4 +195,4 @@ class PiRpcClient extends EventEmitter {
   }
 }
 
-module.exports = { PiRpcClient };
+module.exports = { PiRpcClient, DESKTOP_EXTENSION_PATHS, buildRpcArgs };

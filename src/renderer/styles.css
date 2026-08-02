@@ -743,8 +743,28 @@ body.col-resizing * { cursor: col-resize !important; }
 
 /* --- 视图栈与会话视图 --- */
 #view-stack { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#session-view { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#session-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg-panel);
+}
 #session-view.hidden { display: none; }
+.chat-surface {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-sm);
+}
 
 /* --- 空工作区 --- */
 .workspace-empty {
@@ -1057,7 +1077,53 @@ body.col-resizing * { cursor: col-resize !important; }
 .md th, .md td { border: 1px solid var(--border); padding: 6px 12px; }
 .md th { background: var(--tint); font-weight: 600; }
 
-/* 工具行 */
+/* 一次用户请求只保留一条顶层执行记录；工具详情按需挂载在内部。 */
+.activity-group { max-width: var(--content-w); margin: 0 auto; width: 100%; }
+.activity-header {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 6px 10px; border: 0; border-radius: var(--r-md);
+  background: transparent; color: var(--text-faint); text-align: left; font: inherit;
+  cursor: pointer; user-select: none; font-size: 13px; font-weight: 500;
+  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease), color 0.15s var(--ease);
+}
+.activity-header:hover { background: var(--bg-hover); color: var(--text-dim); }
+.activity-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.activity-icon { display: inline-flex; width: 17px; height: 17px; flex: none; }
+.activity-icon svg { display: block; width: 17px; height: 17px; }
+.activity-summary { white-space: nowrap; }
+.activity-todo-meta { color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
+.activity-todo-meta::before { content: "· "; }
+.activity-chevron { display: inline-flex; width: 14px; height: 14px; color: var(--text-faint); transition: transform 0.22s var(--ease); flex: none; }
+.activity-chevron svg { display: block; width: 14px; height: 14px; }
+.activity-group.expanded .activity-chevron { transform: rotate(90deg); }
+.activity-group.st-running .activity-icon,
+.activity-group.st-running .activity-summary { animation: command-breathe 1.65s ease-in-out infinite; }
+.activity-group.st-error .activity-icon,
+.activity-group.st-error .activity-summary { color: color-mix(in srgb, var(--red) 72%, var(--text-faint)); }
+.activity-body { display: none; margin: 2px 0 5px 17px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); }
+.activity-group.expanded .activity-body { display: flex; flex-direction: column; gap: 1px; }
+.activity-body > .tool-card { max-width: none; margin: 0; }
+
+/* 组内没有第二层 disclosure：展开执行记录后直接展示工具详情。 */
+.tool-card-inline { min-width: 0; }
+.tool-inline-header {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 5.5px 10px; color: inherit; font-size: 12.5px;
+}
+.tool-card-inline .tool-body {
+  display: block; margin: 0 10px 5px 34px; padding: 0; border-left: 0;
+}
+.tool-card-inline-command > .tool-command-detail {
+  padding: 6px 10px 5px; color: var(--text-dim);
+}
+.tool-card-inline-command > .tool-body {
+  margin: 0 10px 7px 34px; padding: 0; border-left: 0; border-top: 1px solid var(--border);
+}
+.tool-card-inline-command.st-error > .tool-command-detail,
+.tool-card-inline-command.st-error .tool-command-prompt { color: color-mix(in srgb, var(--red) 72%, var(--text-dim)); }
+.tool-card-inline .tool-todo { padding-top: 3px; }
+
+/* 执行记录内部的单项工具行 */
 .tool-card { max-width: var(--content-w); margin: 0 auto; width: 100%; }
 
 .tool-header {
@@ -1071,19 +1137,23 @@ body.col-resizing * { cursor: col-resize !important; }
 .tool-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .tool-name { font-weight: 650; font-family: var(--mono); font-size: 12px; }
 .tool-keyarg { color: var(--text-dim); font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+@keyframes command-breathe { 0%, 100% { opacity: 0.48; } 50% { opacity: 0.92; } }
+@media (prefers-reduced-motion: reduce) {
+  .activity-group.st-running .activity-icon,
+  .activity-group.st-running .activity-summary { animation: none; opacity: 0.75; }
+}
 .tool-meta { color: var(--text-faint); font-family: var(--mono); font-size: 11px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.tool-chevron { color: var(--text-faint); font-size: 9px; transition: transform 0.22s var(--ease); flex-shrink: 0; }
-.tool-card.expanded .tool-chevron { transform: rotate(90deg); }
-
 .tool-status { flex-shrink: 0; font-size: 12px; width: 16px; text-align: center; font-weight: 700; }
 .tool-status.running { color: var(--yellow); }
 .tool-status.done { color: var(--green); }
 .tool-status.error { color: var(--red); }
 
-.tool-body { display: none; margin: 2px 0 4px 17px; padding-left: 14px; border-left: 2px solid var(--border); }
-.tool-card.expanded .tool-body { display: block; }
+.tool-body { display: none; }
 
 .tool-args { padding: 6px 0; font-family: var(--mono); font-size: 12px; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
+.tool-command-detail { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0 9px; color: var(--text-dim); font-family: var(--mono); font-size: 12px; line-height: 1.58; }
+.tool-command-prompt { flex: none; color: var(--text-faint); user-select: none; }
+.tool-command-detail code { min-width: 0; color: inherit; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-output { padding: 6px 0; font-family: var(--mono); font-size: 12px; line-height: 1.58; white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow-y: auto; color: var(--text-dim); }
 .tool-output.error { color: var(--red); }
 .tool-exit { padding: 5px 0 6px; border-top: 1px solid var(--border); color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
@@ -1096,8 +1166,6 @@ body.col-resizing * { cursor: col-resize !important; }
 .diff-badge .add { color: var(--green); }
 .diff-badge .del { color: var(--red); }
 
-.tool-cmd { color: var(--green); }
-.tool-keyarg.mono { font-family: var(--mono); }
 
 .diff { font-family: var(--mono); font-size: 12px; line-height: 1.6; padding: 7px 0; overflow-x: auto; }
 .diff > div { padding: 0 13px; white-space: pre; }
@@ -1143,13 +1211,7 @@ body.col-resizing * { cursor: col-resize !important; }
 /* widget / 队列 */
 .widget-area { max-width: var(--content-w); margin: 4px auto 0; width: calc(100% - 48px); border: 1px solid var(--border); border-radius: 13px; background: var(--bg-panel); padding: 10px 14px; font-family: var(--mono); font-size: 12px; color: var(--text-dim); white-space: pre-wrap; }
 
-/* todo 任务面板（rpiv-todo 扩展快照渲染） */
-.todo-panel { max-width: var(--content-w); margin: 6px auto 0; width: calc(100% - 48px); border: 1px solid var(--border); border-radius: 13px; background: var(--bg-panel); padding: 8px 14px; font-size: 12px; color: var(--text-dim); }
-.todo-panel .todo-header { display: flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; padding: 2px 0; }
-.todo-panel .todo-title { font-weight: 600; color: var(--text); }
-.todo-panel .todo-chevron { font-size: 9px; color: var(--text-faint); transform: rotate(90deg); transition: transform 0.15s var(--ease); }
-.todo-panel.collapsed .todo-chevron { transform: rotate(0deg); }
-.todo-panel .todo-rows { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+/* todo 任务快照（折叠在执行记录的工具正文中） */
 .todo-row { display: flex; align-items: baseline; gap: 7px; line-height: 1.55; }
 .todo-row .todo-glyph { flex: none; width: 12px; text-align: center; }
 .todo-row.pending .todo-glyph { color: var(--text-faint); }

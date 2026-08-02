@@ -59,7 +59,6 @@ const els = {
   sidebarFooter: $("sidebar-footer"),
   queueChips: $("queue-chips"),
   widgetArea: $("widget-area"),
-  todoPanel: $("todo-panel"),
   modalOverlay: $("modal-overlay"),
   modal: $("modal"),
   appModalOverlay: $("app-modal-overlay"),
@@ -93,6 +92,7 @@ const state = {
   cwd: null,
   projects: [],
   connected: false,
+  projectConnecting: false,
   session: null, // get_state 数据
   activeFile: null, // 当前展示的会话文件（事件按此区分前台/后台）
   activeMsgCount: 0, // 当前会话消息数（0 = 空会话，离开时自动清理）
@@ -108,14 +108,17 @@ const state = {
   sessionFilter: "",
   sidebarCollapsed: false, // 侧边栏折叠状态
   blocks: [], // 聊天块（按展示顺序）
-  toolBlocks: new Map(), // toolCallId -> block
+  toolBlocks: new Map(), // toolCallId -> activityGroup 内的工具块
+  currentActivityGroup: null, // 当前用户请求唯一的执行记录组
   currentAssistant: null, // 正在流式的助手块
+  retryArtifact: null, // 已隐藏但在恢复 prompt 失败时需要重新显示的助手块
+  retryArtifactHandled: false, // 已在 agent_end 移除中间失败，避免隐藏重试消息时重复删块
   isStreaming: false,
   queue: { steering: [], followUp: [] },
   sendQueues: new Map(), // sessionFile -> { items: [], paused }（本地发送队列，运行中发送的消息默认排队）
   statusEntries: new Map(),
   widgets: new Map(),
-  todo: null, // todo 扩展最新任务快照 { tasks: [...], nextId }（rpiv-todo details 格式）
+  todo: null, // todo/todo_batch 最新任务快照 { tasks: [...], nextId }
   stats: null,
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
 };
@@ -331,13 +334,18 @@ function chatInner() {
 }
 
 function renderEmptyState() {
+  const pending = state.projectConnecting;
+  const unavailable = !pending && !state.connected;
   els.chat.innerHTML = `
     <div class="chat-empty">
       <span class="empty-logo">π</span>
-      <h2>开始新的对话</h2>
-      <p>pi 已在 <b>${escapeHtml(state.cwd || "")}</b> 就绪。<br>
-      可以让它读代码、修 bug、跑命令、做重构。</p>
-      <div class="empty-suggestions">
+      <h2>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</h2>
+      <p>${pending
+        ? `正在准备 <b>${escapeHtml(state.cwd || "")}</b> 的项目环境…`
+        : unavailable
+          ? `暂时无法连接 <b>${escapeHtml(state.cwd || "")}</b>。`
+          : `pi 已在 <b>${escapeHtml(state.cwd || "")}</b> 就绪。<br>可以让它读代码、修 bug、跑命令、做重构。`}</p>
+      <div class="empty-suggestions" ${pending || unavailable ? "hidden" : ""}>
         <button class="suggestion-chip" data-q="介绍一下这个项目的整体结构、入口和核心模块">
           <span class="suggestion-title">项目结构概览</span><span class="suggestion-sub">入口 · 核心模块</span>
         </button>
@@ -368,6 +376,7 @@ const TOOL_LABELS = {
   find: "查找",
   ls: "列表",
   todo: "任务",
+  todo_batch: "任务",
   subagent: "子代理",
 };
 
@@ -418,8 +427,14 @@ function resultText(result) {
 //   - status === "deleted" 不显示；clear 后快照为空 → 面板隐藏。
 
 const TODO_TOOL_NAME = "todo";
+const TODO_BATCH_TOOL_NAME = "todo_batch";
+const TODO_TOOL_NAMES = new Set([TODO_TOOL_NAME, TODO_BATCH_TOOL_NAME]);
+
+function isTodoTool(name) {
+  return TODO_TOOL_NAMES.has(name);
+}
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]);
-const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空" };
+const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空", batch: "批量" };
 
 // 自动重试是传输层恢复动作：新旧标记都不渲染，也不另起一轮统计。
 const AUTO_CONTINUE_PREFIXES = ["[[pi-desktop:auto-retry]]", "（系统自动发送："];
@@ -458,12 +473,10 @@ function normalizeTodoDetails(details) {
   return null;
 }
 
-/** 实时通道：todo 工具成功执行后用其 details 快照刷新面板。 */
+/** 实时通道：todo 工具成功执行后记录最新任务快照。 */
 function applyTodoDetails(details) {
   const snapshot = normalizeTodoDetails(details);
-  if (!snapshot) return;
-  state.todo = snapshot;
-  renderTodoPanel();
+  if (snapshot) state.todo = snapshot;
 }
 
 /**
@@ -474,22 +487,13 @@ function applyTodoDetails(details) {
 function replayTodoFromMessages(messages, { reset = false } = {}) {
   if (reset) state.todo = null;
   for (const message of messages || []) {
-    if (!message || message.role !== "toolResult" || message.toolName !== TODO_TOOL_NAME) continue;
+    if (!message || message.role !== "toolResult" || !isTodoTool(message.toolName)) continue;
     const snapshot = normalizeTodoDetails(message.details);
     if (snapshot) state.todo = snapshot;
   }
-  renderTodoPanel();
 }
 
-function todoCollapsed() {
-  return localStorage.getItem("piDesktop.todoCollapsed") === "1";
-}
-
-function setTodoCollapsed(collapsed) {
-  try { localStorage.setItem("piDesktop.todoCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
-}
-
-/** 单条任务行 HTML（面板与 todo 工具卡正文共用）。 */
+/** 单条任务行 HTML（执行记录中的 todo 工具正文使用）。 */
 function todoRowHtml(task) {
   const terminal = task.status === "completed" || task.status === "deleted";
   const glyph = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : "○";
@@ -503,25 +507,6 @@ function todoRowHtml(task) {
     ? `<span class="todo-blocked" title="被这些任务阻塞">⛔ ${task.blockedBy.map((id) => "#" + id).join(" ")}</span>`
     : "";
   return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span><span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
-}
-
-function renderTodoPanel() {
-  const root = els.todoPanel;
-  if (!root) return;
-  const tasks = state.todo ? state.todo.tasks.filter((t) => t.status !== "deleted") : [];
-  if (!tasks.length) {
-    root.classList.add("hidden");
-    root.replaceChildren();
-    return;
-  }
-  const done = tasks.filter((t) => t.status === "completed").length;
-  const collapsed = todoCollapsed();
-  root.classList.remove("hidden");
-  root.classList.toggle("collapsed", collapsed);
-  root.innerHTML =
-    `<div class="todo-header"><span class="todo-chevron">▶</span>` +
-    `<span class="todo-title">任务 (${done}/${tasks.length})</span></div>` +
-    (collapsed ? "" : `<div class="todo-rows">${tasks.map(todoRowHtml).join("")}</div>`);
 }
 
 /** todo 工具卡的标题关键参数：动作 · 主题/#id。 */
@@ -572,15 +557,20 @@ function buildBlockEl(block) {
       return el;
     }
 
+    case "activity": {
+      const el = document.createElement("div");
+      renderActivityGroup(el, block);
+      return el;
+    }
+
     case "tool": {
       const el = document.createElement("div");
-      renderToolCard(el, block, false);
-      // 事件委托到卡片本身：renderToolCard 重建 innerHTML 后监听依然有效
-      el.addEventListener("click", (e) => {
-        if (!e.target.closest(".tool-header")) return;
-        if (block.name === "subagent") openSubagentBlock(block);
-        else toggleToolBlock(el, block);
-      });
+      renderToolCard(el, block);
+      if (block.name === "subagent") {
+        el.addEventListener("click", (e) => {
+          if (e.target.closest(".tool-header")) openSubagentBlock(block);
+        });
+      }
       return el;
     }
 
@@ -868,13 +858,149 @@ function newAssistantBlock(message, streaming) {
   return { kind: "assistant", message, streaming };
 }
 
-function syncToolExpandedState(el, block, expanded) {
-  el.classList.toggle("expanded", expanded);
-  const header = el.querySelector(".tool-header");
-  if (!header) return;
-  const subject = block.name === "bash" ? "命令输出" : "工具详情";
-  header.setAttribute("aria-expanded", expanded ? "true" : "false");
-  header.title = `${expanded ? "收起" : "展开"}${subject}`;
+const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
+const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+
+function timestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function createActivityGroup(startedAt = null) {
+  return {
+    id: nextBlockId(),
+    kind: "activity",
+    items: [],
+    expanded: false,
+    startedAt: timestampMs(startedAt),
+    endedAt: null,
+  };
+}
+
+function activityGroupMetrics(group) {
+  const items = Array.isArray(group.items) ? group.items : [];
+  const active = items.some((item) => item.status === "running" || item.status === "waiting");
+  const failed = items.filter((item) => item.status === "error").length;
+  return {
+    count: items.length,
+    failed,
+    status: active ? "running" : failed ? "error" : "done",
+  };
+}
+
+function activityTodoProgress(group) {
+  for (let i = group.items.length - 1; i >= 0; i--) {
+    const item = group.items[i];
+    if (!isTodoTool(item.name)) continue;
+    const snapshot = normalizeTodoDetails(item.details);
+    if (!snapshot) continue;
+    const tasks = snapshot.tasks.filter((task) => task.status !== "deleted");
+    return { done: tasks.filter((task) => task.status === "completed").length, total: tasks.length };
+  }
+  return null;
+}
+
+function activityGroupSummary(group, metrics) {
+  if (metrics.status === "running") return `正在执行 ${metrics.count} 项操作`;
+  if (metrics.failed) return `已执行 ${metrics.count} 项操作 · ${metrics.failed} 项失败`;
+  return `已执行 ${metrics.count} 项操作`;
+}
+
+function refreshActivityGroup(group) {
+  const el = group && group.el;
+  if (!el) return;
+  const metrics = activityGroupMetrics(group);
+  el.className = `activity-group st-${metrics.status}${group.expanded ? " expanded" : ""}`;
+  const summary = el.querySelector(".activity-summary");
+  if (summary) summary.textContent = activityGroupSummary(group, metrics);
+  const todo = activityTodoProgress(group);
+  const todoMeta = el.querySelector(".activity-todo-meta");
+  if (todoMeta) {
+    todoMeta.hidden = !todo;
+    todoMeta.textContent = todo ? `任务 ${todo.done}/${todo.total}` : "";
+  }
+  const header = el.querySelector(".activity-header");
+  if (header) {
+    header.setAttribute("aria-expanded", group.expanded ? "true" : "false");
+    header.title = group.expanded ? "收起执行记录" : "展开执行记录";
+  }
+}
+
+function mountActivityItems(group) {
+  const body = group.el && group.el.querySelector(".activity-body");
+  if (!body) return;
+  body.replaceChildren();
+  for (const item of group.items) {
+    item.el = buildBlockEl(item);
+    body.appendChild(item.el);
+    hydrateInlineToolBlock(item);
+  }
+}
+
+function renderActivityGroup(el, group) {
+  group.el = el;
+  el.innerHTML =
+    `<button type="button" class="activity-header" aria-expanded="${group.expanded ? "true" : "false"}">` +
+    `<span class="activity-icon">${COMMAND_TERMINAL_ICON}</span>` +
+    '<span class="activity-summary"></span>' +
+    '<span class="activity-todo-meta" hidden></span>' +
+    `<span class="activity-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+    '</button><div class="activity-body"></div>';
+  if (!el.dataset.bound) {
+    el.dataset.bound = "1";
+    el.addEventListener("click", (event) => {
+      if (!event.target.closest(".activity-header")) return;
+      group.expanded = !group.expanded;
+      if (group.expanded) mountActivityItems(group);
+      else {
+        el.querySelector(".activity-body").replaceChildren();
+        for (const item of group.items) item.el = null;
+      }
+      refreshActivityGroup(group);
+    });
+  }
+  if (group.expanded) mountActivityItems(group);
+  else for (const item of group.items) item.el = null;
+  refreshActivityGroup(group);
+}
+
+function attachToolToActivityGroup(group, toolBlock, timing = {}) {
+  if (toolBlock.group === group && group.items.includes(toolBlock)) return;
+  toolBlock.group = group;
+  group.items.push(toolBlock);
+  const startedAt = timestampMs(timing.startedAt ?? toolBlock.startedAt);
+  const endedAt = timestampMs(timing.endedAt);
+  if (startedAt != null && (group.startedAt == null || startedAt < group.startedAt)) group.startedAt = startedAt;
+  if (endedAt != null && (group.endedAt == null || endedAt > group.endedAt)) group.endedAt = endedAt;
+  if (group.el && group.expanded) {
+    const body = group.el.querySelector(".activity-body");
+    toolBlock.el = buildBlockEl(toolBlock);
+    body.appendChild(toolBlock.el);
+    hydrateInlineToolBlock(toolBlock);
+  }
+  refreshActivityGroup(group);
+}
+
+function ensureCurrentActivityGroup(startedAt = Date.now()) {
+  const current = state.currentActivityGroup;
+  if (current && state.blocks.includes(current)) return current;
+  const group = createActivityGroup(startedAt);
+  state.currentActivityGroup = group;
+  appendBlock(group);
+  return group;
+}
+
+function appendToolBlock(toolBlock, timing) {
+  attachToolToActivityGroup(ensureCurrentActivityGroup(timing && timing.startedAt), toolBlock, timing);
+}
+
+function commandDetailHtml(block) {
+  const command = block.args && typeof block.args.command === "string" ? block.args.command : "";
+  return `<div class="tool-command-detail"><span class="tool-command-prompt" aria-hidden="true">$</span><code>${escapeHtml(command || "（命令内容不可用）")}</code></div>`;
 }
 
 function renderSubagentCard(el, block) {
@@ -914,18 +1040,31 @@ function renderSubagentCard(el, block) {
   </button>`;
 }
 
+const INLINE_SUMMARY_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
+
+function inlineToolShowsBody(block, patch) {
+  if (block.name === "bash" || isTodoTool(block.name)) return true;
+  if (patch || block.name === "write") return true;
+  if (block.status === "error") return true;
+  if (INLINE_SUMMARY_ONLY_TOOLS.has(block.name)) return false;
+  return !!block.output || block.status === "running" || !!block.lazyEntryId;
+}
+
 function openSubagentBlock(block) {
   if (!window.WorkspaceTabs || !window.SubagentPanel || !block || !block.toolCallId) return;
   window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
 }
 
-function renderToolCard(el, block, expanded) {
+function renderToolCard(el, block) {
+  if (block.toolCallId) el.dataset.toolCallId = block.toolCallId;
+  else delete el.dataset.toolCallId;
   if (block.name === "subagent") {
     renderSubagentCard(el, block);
     return;
   }
-  el.className = `tool-card st-${block.status || "waiting"}`;
-  const keyArg = block.name === TODO_TOOL_NAME ? todoKeyArg(block.args) : toolKeyArg(block.args);
+  const isCommand = block.name === "bash";
+  el.className = `tool-card${isCommand ? " tool-card-command" : ""} st-${block.status || "waiting"}`;
+  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args);
 
   const details = block.details || {};
   const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
@@ -944,24 +1083,19 @@ function renderToolCard(el, block, expanded) {
         `</span>`
       : "";
 
-  const statusHtml =
-    block.status === "running"
-      ? '<span class="tool-status running"><span class="spinner"></span></span>'
-      : block.status === "done"
-        ? '<span class="tool-status done">✓</span>'
-        : block.status === "error"
-          ? '<span class="tool-status error">✗</span>'
-          : '<span class="tool-status">…</span>';
+  const statusHtml = block.status === "running"
+    ? '<span class="tool-status running"><span class="spinner"></span></span>'
+    : block.status === "done"
+      ? '<span class="tool-status done">✓</span>'
+      : block.status === "error"
+        ? '<span class="tool-status error">✗</span>'
+        : '<span class="tool-status">…</span>';
 
-  // pi CLI 风格标题：命令显示为 `$ command`，其余为「动作 + 目标」
-  const nameHtml =
-    block.name === "bash"
-      ? '<span class="tool-name tool-cmd">$</span>'
-      : `<span class="tool-name">${escapeHtml(TOOL_LABELS[block.name] || block.name)}</span>`;
+  const nameHtml = `<span class="tool-name">${escapeHtml(TOOL_LABELS[block.name] || block.name)}</span>`;
 
-  // 耗时与行数（pi CLI：`· N lines · 50.9s`）
+  // 非命令工具保留行数与耗时；命令详情直接显示具体命令与输出。
   let metaHtml = "";
-  if (block.status === "done" || block.status === "error") {
+  if (!isCommand && (block.status === "done" || block.status === "error")) {
     const parts = [];
     const lineCount = block.outputLineCount || (block.output ? block.output.split("\n").length : 0);
     if (lineCount) parts.push(`${lineCount} 行`);
@@ -969,19 +1103,27 @@ function renderToolCard(el, block, expanded) {
     if (parts.length) metaHtml = `<span class="tool-meta">· ${parts.join(" · ")}</span>`;
   }
 
-  const disclosureTitle = `${expanded ? "收起" : "展开"}${block.name === "bash" ? "命令输出" : "工具详情"}`;
-  el.innerHTML =
-    `<button type="button" class="tool-header" aria-expanded="${expanded ? "true" : "false"}" title="${disclosureTitle}">` +
-    statusHtml +
-    nameHtml +
-    `<span class="tool-keyarg ${block.name === "bash" ? "mono" : ""}">${escapeHtml(keyArg)}</span>` +
-    badgeHtml +
-    metaHtml +
-    `<span class="tool-chevron" aria-hidden="true">▶</span>` +
-    `</button><div class="tool-body"></div>`;
-
-  if (expanded) renderToolBody(el.querySelector(".tool-body"), block);
-  syncToolExpandedState(el, block, expanded);
+  el.classList.add("tool-card-inline");
+  if (isCommand) {
+    el.classList.add("tool-card-inline-command");
+    el.innerHTML = `${commandDetailHtml(block)}<div class="tool-body"></div>`;
+  } else {
+    el.innerHTML =
+      '<div class="tool-inline-header">' +
+      statusHtml +
+      nameHtml +
+      `<span class="tool-keyarg">${escapeHtml(keyArg)}</span>` +
+      badgeHtml +
+      metaHtml +
+      '</div><div class="tool-body"></div>';
+  }
+  const body = el.querySelector(".tool-body");
+  const showBody = inlineToolShowsBody(block, patch);
+  body.hidden = !showBody;
+  if (showBody) {
+    renderToolBody(body, block, { includeCommand: !isCommand });
+    if (!body.childElementCount) body.hidden = true;
+  }
 }
 
 /**
@@ -989,23 +1131,27 @@ function renderToolCard(el, block, expanded) {
  * @param {HTMLElement} body 工具正文容器。
  * @param {object} block 工具块数据。
  */
-function renderToolBody(body, block) {
-  if (block.lazyEntryId) {
-    body.innerHTML = `<div class="tool-output">${block.lazyLoading ? "正在读取工具输出…" : "展开后读取工具输出"}</div>`;
+function renderToolBody(body, block, options = {}) {
+  const includeCommand = options.includeCommand !== false;
+  const hasTodoSnapshot = isTodoTool(block.name) && normalizeTodoDetails(block.details);
+  if (block.lazyEntryId && !hasTodoSnapshot) {
+    body.innerHTML =
+      (block.name === "bash" && includeCommand ? commandDetailHtml(block) : "") +
+      `<div class="tool-output">${block.lazyLoading ? "正在读取工具输出…" : "工具输出尚未读取"}</div>`;
     return;
   }
   const details = block.details || {};
   const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
-  // 正文规则：命令只留输出；编辑/新文件显示 diff（增绿删红）；
+  // 正文规则：命令显示完整命令与输出；编辑/新文件显示 diff（增绿删红）；
   // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
-  let argsHtml = "";
+  let argsHtml = block.name === "bash" && includeCommand ? commandDetailHtml(block) : "";
   let outputHtml = "";
   let exitHtml = "";
   if (patch) {
     outputHtml = `<div class="diff">${renderDiff(patch)}</div>`;
   } else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
     outputHtml = `<div class="tool-output">${escapeHtml(block.args.content)}</div>`;
-  } else if (block.name === TODO_TOOL_NAME) {
+  } else if (isTodoTool(block.name)) {
     // todo：正文直接渲染该次调用后的任务列表快照，不给原始 JSON
     const snapshot = normalizeTodoDetails(block.details);
     const errorText = block.details && typeof block.details.error === "string" ? block.details.error : null;
@@ -1024,7 +1170,7 @@ function renderToolBody(body, block) {
       argsHtml = escapeHtml(JSON.stringify(block.args, null, 2));
     }
     if (block.output) {
-      outputHtml = `<div class="tool-output ${block.status === "error" ? "error" : ""}">${escapeHtml(block.output)}</div>`;
+      outputHtml = `<div class="tool-output ${block.status === "error" || block.outputLoadError ? "error" : ""}">${escapeHtml(block.output)}</div>`;
     }
   }
 
@@ -1040,50 +1186,64 @@ function renderToolBody(body, block) {
   }
 
   body.innerHTML =
-    (argsHtml ? `<div class="tool-args">${argsHtml}</div>` : "") +
+    (argsHtml ? (block.name === "bash" ? argsHtml : `<div class="tool-args">${argsHtml}</div>`) : "") +
     (outputHtml || (block.status === "running" ? '<div class="tool-output">执行中…</div>' : "")) +
     exitHtml;
 }
 
-/**
- * 展开或收起工具卡；历史工具正文仅在首次展开时经 IPC 单条读取。
- * @param {HTMLElement} el 工具卡元素。
- * @param {object} block 工具块状态。
- */
-async function toggleToolBlock(el, block) {
-  block.userToggled = true;
-  const expanding = !el.classList.contains("expanded");
-  syncToolExpandedState(el, block, expanding);
-  const body = el.querySelector(".tool-body");
-  if (!expanding) {
-    body.replaceChildren();
-    return;
-  }
-  if (!block.lazyEntryId || block.lazyLoading) {
-    renderToolBody(body, block);
-    return;
-  }
-  // todo 的历史卡正文不读取工具输出全文：details 快照已在懒加载消息里保留
-  if (block.name === TODO_TOOL_NAME && normalizeTodoDetails(block.details)) {
+function inlineToolNeedsHydration(block) {
+  if (!block || !block.lazyEntryId || block.name === "subagent") return false;
+  if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) return false;
+  if (INLINE_SUMMARY_ONLY_TOOLS.has(block.name) && block.status !== "error") return false;
+  return true;
+}
+
+async function hydrateToolBlock(block) {
+  if (!block || !block.lazyEntryId) return;
+  if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) {
     block.lazyEntryId = null;
-    renderToolBody(body, block);
     return;
   }
+  if (block.lazyPromise) return block.lazyPromise;
+
   const file = state.activeFile;
   const entryId = block.lazyEntryId;
   block.lazyLoading = true;
-  renderToolBody(body, block);
-  const response = await api.loadHistoryMessage(file, entryId);
-  block.lazyLoading = false;
-  if (file !== state.activeFile) return;
-  if (!response || !response.ok) {
-    body.innerHTML = `<div class="tool-output error">${escapeHtml((response && response.error) || "工具输出读取失败")}</div>`;
-    return;
+  block.lazyPromise = (async () => {
+    let response;
+    try {
+      response = await api.loadHistoryMessage(file, entryId);
+    } catch (error) {
+      response = { ok: false, error: error && error.message ? error.message : "工具输出读取失败" };
+    }
+    if (file !== state.activeFile) return;
+    if (!response || !response.ok) {
+      block.output = (response && response.error) || "工具输出读取失败";
+      block.lazyEntryId = null;
+      block.outputLoadError = true;
+      return;
+    }
+    block.output = resultText(response.message);
+    block.details = response.message.details || null;
+    block.lazyEntryId = null;
+    block.outputLoadError = false;
+  })();
+  try {
+    await block.lazyPromise;
+  } finally {
+    block.lazyLoading = false;
+    block.lazyPromise = null;
   }
-  block.output = resultText(response.message);
-  block.details = response.message.details || null;
-  block.lazyEntryId = null;
-  if (el.classList.contains("expanded")) renderToolBody(body, block);
+}
+
+function hydrateInlineToolBlock(block) {
+  if (!inlineToolNeedsHydration(block) || block.lazyLoading) return;
+  const loading = hydrateToolBlock(block);
+  const rerender = () => {
+    if (block.el && block.el.isConnected && block.group && block.group.expanded) renderToolCard(block.el, block);
+  };
+  rerender();
+  loading.then(rerender, rerender);
 }
 
 // --- 块列表操作 -------------------------------------------------------------
@@ -1091,7 +1251,10 @@ async function toggleToolBlock(el, block) {
 function clearChat() {
   state.blocks = [];
   state.toolBlocks.clear();
+  state.currentActivityGroup = null;
   state.currentAssistant = null;
+  state.retryArtifact = null;
+  state.retryArtifactHandled = false;
   state.renderStart = 0;
   unresolvedFileRefs.clear();
   runSummary = null;
@@ -1203,6 +1366,7 @@ function applyHistoryPage(page) {
 function prependHistoryMessages(messages, page) {
   const built = createBlocksFromMessages(messages, page);
   mergeToolBlocksAtBoundary(built);
+  mergeActivityGroupsAtBoundary(built, page);
   const inner = chatInner();
   const fragment = document.createDocumentFragment();
   for (const block of built.blocks) {
@@ -1216,6 +1380,29 @@ function prependHistoryMessages(messages, page) {
   if (!state.todo) replayTodoFromMessages(messages);
 }
 
+/** 从当前页移除边界处被较早页完整版本替代的工具块。 */
+function detachCurrentToolBlock(block, replacementGroup) {
+  const group = block.group;
+  if (group) {
+    const itemIndex = group.items.indexOf(block);
+    if (itemIndex >= 0) group.items.splice(itemIndex, 1);
+    if (block.el) block.el.remove();
+    block.el = null;
+    if (!group.items.length) {
+      const groupIndex = state.blocks.indexOf(group);
+      if (groupIndex >= 0) state.blocks.splice(groupIndex, 1);
+      if (group.el) group.el.remove();
+      if (state.currentActivityGroup === group) state.currentActivityGroup = replacementGroup || null;
+    } else {
+      refreshActivityGroup(group);
+    }
+    return;
+  }
+  const index = state.blocks.indexOf(block);
+  if (index >= 0) state.blocks.splice(index, 1);
+  if (block.el) block.el.remove();
+}
+
 /** @param {{blocks: object[], toolBlocks: Map<string, object>}} built 新页块集合。 */
 function mergeToolBlocksAtBoundary(built) {
   for (const [id, older] of built.toolBlocks) {
@@ -1226,10 +1413,37 @@ function mergeToolBlocksAtBoundary(built) {
     older.details = newer.details;
     older.outputLineCount = newer.outputLineCount;
     older.lazyEntryId = newer.lazyEntryId;
-    const index = state.blocks.indexOf(newer);
-    if (index >= 0) state.blocks.splice(index, 1);
-    if (newer.el) newer.el.remove();
+    older.duration = newer.duration;
+    older.exitCode = newer.exitCode;
+    older.cancelled = newer.cancelled;
+    older.truncated = newer.truncated;
+    detachCurrentToolBlock(newer, older.group);
   }
+}
+
+/** 分页恰好切在同一用户请求中间时，把两页的执行记录继续合成一个。 */
+function mergeActivityGroupsAtBoundary(built, page) {
+  if (!page || !page.partialEnd || !state.history.partialStart) return;
+  const older = built.lastActivityGroup;
+  if (!older || !older.items.length) return;
+  const firstUser = state.blocks.findIndex((block) => block.kind === "user");
+  const prefix = firstUser < 0 ? state.blocks : state.blocks.slice(0, firstUser);
+  const newer = prefix.find((block) => block.kind === "activity");
+  if (!newer || newer === older) return;
+
+  for (const item of newer.items) {
+    if (older.items.includes(item)) continue;
+    item.group = older;
+    item.el = null;
+    older.items.push(item);
+  }
+  if (newer.startedAt != null && (older.startedAt == null || newer.startedAt < older.startedAt)) older.startedAt = newer.startedAt;
+  if (newer.endedAt != null && (older.endedAt == null || newer.endedAt > older.endedAt)) older.endedAt = newer.endedAt;
+  older.expanded = older.expanded || newer.expanded;
+  const index = state.blocks.indexOf(newer);
+  if (index >= 0) state.blocks.splice(index, 1);
+  if (newer.el) newer.el.remove();
+  if (state.currentActivityGroup === newer) state.currentActivityGroup = older;
 }
 
 function showChatLoading(text) {
@@ -1253,12 +1467,14 @@ function appendBlock(block) {
 }
 
 function rerenderBlock(block) {
+  if (block.kind === "tool" && block.group) refreshActivityGroup(block.group);
   if (!block.el) return;
   if (block.kind === "assistant") {
     renderAssistantBody(block.el.querySelector(".assistant-body"), block);
+  } else if (block.kind === "activity") {
+    refreshActivityGroup(block);
   } else if (block.kind === "tool") {
-    const expanded = block.el.classList.contains("expanded");
-    renderToolCard(block.el, block, expanded);
+    renderToolCard(block.el, block);
   }
   scrollToBottom();
 }
@@ -1312,16 +1528,45 @@ function toolBlockFromCall(toolCall) {
     status: "waiting",
     output: "",
     details: null,
+    expanded: false,
   };
+}
+
+function assistantMessageVisible(message) {
+  const content = Array.isArray(message && message.content) ? message.content : [];
+  const texts = content.filter((part) => part && part.type === "text").map((part) => part.text || "");
+  return stripThinkParts(texts).some((text) => text.trim()) || ["error", "aborted"].includes(message && message.stopReason);
+}
+
+/** 移除当前用户轮次里最后一个助手块；返回被移除的块。 */
+function removeLastAssistantBlock(blocks) {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (block.kind === "user") break;
+    if (block.kind !== "assistant") continue;
+    blocks.splice(i, 1);
+    if (block.el) block.el.remove();
+    if (state.currentAssistant === block) state.currentAssistant = null;
+    return block;
+  }
+  return null;
 }
 
 function createBlocksFromMessages(messages, options = {}) {
   const blocks = [];
   const toolBlocks = new Map();
   let sawUser = false;
+  let activityGroup = null;
   // 按用户消息切段：每轮（提问 → 最终回答）的耗时/成本统计块锚在该轮用户消息之后，
   // 与实时路径的 runStats 位置一致（历史块以消息时间戳直接定格）
   let turn = null; // { cost, startTs, lastTs, hasAssistant, anchorBlock, lastStopReason }
+  const ensureActivityGroup = (startedAt) => {
+    if (activityGroup) return activityGroup;
+    activityGroup = createActivityGroup(startedAt);
+    blocks.push(activityGroup);
+    if (turn && !turn.anchorBlock) turn.anchorBlock = activityGroup;
+    return activityGroup;
+  };
   const flushTurn = () => {
     if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
     if (options.partialStart && !sawUser) return;
@@ -1337,20 +1582,23 @@ function createBlocksFromMessages(messages, options = {}) {
     };
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
   };
-  for (const message of messages || []) {
+  const historyMessages = messages || [];
+  for (let messageIndex = 0; messageIndex < historyMessages.length; messageIndex++) {
+    const message = historyMessages[messageIndex];
+    const previousMessage = messageIndex > 0 ? historyMessages[messageIndex - 1] : null;
     if (!message || !message.role) continue;
 
     if (message.role === "user") {
       const text = messageText(message).trim();
       if (isAutoContinueMessage(text)) {
         // 历史回放时同时移除被判定为无效的短前言/空回复，让重试保持为同一轮。
-        const previous = blocks[blocks.length - 1];
-        if (previous && previous.kind === "assistant") blocks.pop();
+        removeLastAssistantBlock(blocks);
         continue;
       }
       flushTurn();
       sawUser = true;
       turn = null;
+      activityGroup = null;
       const images = messageImages(message);
       if (!text && !images.length) continue;
       const userBlock = { id: nextBlockId(), kind: "user", text, images, ts: message.timestamp || null };
@@ -1360,28 +1608,36 @@ function createBlocksFromMessages(messages, options = {}) {
     }
 
     if (message.role === "assistant") {
-      const block = {
-        id: nextBlockId(),
-        kind: "assistant",
-        message,
-        streaming: false,
-        stopReason: message.stopReason,
-        usage: message.usage,
-      };
-      blocks.push(block);
+      // Pi 的内部重试不会写入用户消息：两个相邻 assistant 中，前一个 error
+      // 就是已经被下一次尝试取代的传输层中间失败。最后一次失败没有后继，仍保留。
+      if (previousMessage && previousMessage.role === "assistant" && previousMessage.stopReason === "error") {
+        removeLastAssistantBlock(blocks);
+      }
+      const visible = assistantMessageVisible(message);
+      const block = visible
+        ? {
+            id: nextBlockId(),
+            kind: "assistant",
+            message,
+            streaming: false,
+            stopReason: message.stopReason,
+            usage: message.usage,
+          }
+        : null;
+      if (block) blocks.push(block);
       // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
       if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, lastStopReason: null };
+      if (!turn.anchorBlock && block) turn.anchorBlock = block;
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;
       if (message.timestamp) turn.lastTs = message.timestamp;
       const total = message.usage && message.usage.cost && message.usage.cost.total;
       if (total) turn.cost += total;
       for (const part of message.content || []) {
-        if (part.type === "toolCall") {
-          const toolBlock = toolBlockFromCall(part);
-          blocks.push(toolBlock);
-          if (toolBlock.toolCallId) toolBlocks.set(toolBlock.toolCallId, toolBlock);
-        }
+        if (part.type !== "toolCall") continue;
+        const toolBlock = toolBlockFromCall(part);
+        attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, { startedAt: message.timestamp });
+        if (toolBlock.toolCallId) toolBlocks.set(toolBlock.toolCallId, toolBlock);
       }
       continue;
     }
@@ -1398,21 +1654,24 @@ function createBlocksFromMessages(messages, options = {}) {
           status: "done",
           output: "",
           details: null,
+          expanded: false,
         };
-        blocks.push(toolBlock);
+        attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, { startedAt: message.timestamp });
         if (message.toolCallId) toolBlocks.set(message.toolCallId, toolBlock);
       }
-      toolBlock.status = message.isError ? "error" : "done";
       toolBlock.output = resultText(message);
       toolBlock.details = message.details || null;
+      toolBlock.status = message.isError || (toolBlock.details && toolBlock.details.error) ? "error" : "done";
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
+      const endedAt = timestampMs(message.timestamp);
+      if (endedAt != null && (toolBlock.group.endedAt == null || endedAt > toolBlock.group.endedAt)) toolBlock.group.endedAt = endedAt;
       continue;
     }
 
     if (message.role === "bashExecution") {
       const failed = !!message.cancelled || (message.exitCode != null && message.exitCode !== 0);
-      blocks.push({
+      const toolBlock = {
         id: nextBlockId(),
         kind: "tool",
         name: "bash",
@@ -1426,6 +1685,11 @@ function createBlocksFromMessages(messages, options = {}) {
         truncated: !!message.truncated,
         fullOutputPath: message.fullOutputPath || null,
         details: null,
+        expanded: false,
+      };
+      attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, {
+        startedAt: message.timestamp,
+        endedAt: message.timestamp,
       });
       continue;
     }
@@ -1435,7 +1699,7 @@ function createBlocksFromMessages(messages, options = {}) {
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
   if (!options.partialEnd) flushTurn();
-  return { blocks, toolBlocks };
+  return { blocks, toolBlocks, lastActivityGroup: activityGroup };
 }
 
 /** @param {object[]} messages 当前首屏消息；替换聊天块状态。 */
@@ -1444,6 +1708,7 @@ function buildBlocksFromMessages(messages, options) {
   const built = createBlocksFromMessages(messages, options);
   state.blocks = built.blocks;
   state.toolBlocks = built.toolBlocks;
+  state.currentActivityGroup = built.lastActivityGroup;
   replayTodoFromMessages(messages, { reset: true });
 }
 
@@ -1475,8 +1740,9 @@ function handleEvent(raw) {
     window.SubagentPanel.updateFromEvent(__sf || state.activeFile, event);
   }
 
-  // 后台会话事件：不干扰当前视图；完成时提醒并刷新会话列表
-  if (__sf && state.activeFile && __sf !== state.activeFile) {
+  // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
+  // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
+  if (__sf && __sf !== state.activeFile) {
     if (event.type === "agent_settled") {
       const s = state.sessions.find((x) => x.file === __sf);
       toast(`后台会话${s ? `「${s.title}」` : ""}已完成`, "info", 4000);
@@ -1528,7 +1794,17 @@ function handleEvent(raw) {
 
     case "agent_end":
     case "agent_settled":
-      if (!event.autoRetryPending) {
+      if (event.type === "agent_end") {
+        if (event.willRetry || event.autoRetryPending) {
+          // 中间失败不是本轮最终结果。立即移除，避免在下一次尝试开始前闪出红框。
+          state.retryArtifact = removeLastAssistantBlock(state.blocks);
+          state.retryArtifactHandled = true;
+        } else {
+          state.retryArtifact = null;
+          state.retryArtifactHandled = false;
+        }
+      }
+      if (!event.autoRetryPending && !event.willRetry) {
         setStreaming(false);
         setStatusEntry("agent", null);
       }
@@ -1558,6 +1834,10 @@ function handleEvent(raw) {
       return;
 
     case "auto_retry_failed":
+      // 恢复 prompt 未能发出时，刚才的错误就是最终结果，必须重新展示。
+      if (state.retryArtifact && !state.blocks.includes(state.retryArtifact)) appendBlock(state.retryArtifact);
+      state.retryArtifact = null;
+      state.retryArtifactHandled = false;
       setStreaming(false);
       setStatusEntry("agent", null);
       finalizeRunStats({ error: true });
@@ -1572,17 +1852,17 @@ function handleEvent(raw) {
       if (message.role === "user") {
         const text = messageText(message).trim();
         if (isAutoContinueMessage(text)) {
-          // 移除刚才被网关截断的无效助手块；重试结果继续挂在原用户问题下。
-          for (let i = state.blocks.length - 1; i >= 0; i--) {
-            const block = state.blocks[i];
-            if (block.kind !== "assistant") continue;
-            state.blocks.splice(i, 1);
-            if (block.el) block.el.remove();
-            break;
-          }
+          // agent_end 已经处理过当前无效块；重连等丢事件场景再走兜底移除。
+          if (state.retryArtifactHandled) {
+            state.retryArtifact = null;
+            state.retryArtifactHandled = false;
+          } else removeLastAssistantBlock(state.blocks);
           return;
         }
+        state.retryArtifact = null;
+        state.retryArtifactHandled = false;
         state.activeMsgCount++;
+        state.currentActivityGroup = null;
         const images = messageImages(message);
         if (text || images.length) {
           const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
@@ -1592,6 +1872,9 @@ function handleEvent(raw) {
           newRunStatsBlock(userBlock);
         }
       } else if (message.role === "assistant") {
+        // 已收到下一次模型消息，说明恢复 prompt 确实启动；旧错误不再需要回滚。
+        state.retryArtifact = null;
+        state.retryArtifactHandled = false;
         state.activeMsgCount++;
         // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
         if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
@@ -1628,15 +1911,21 @@ function handleEvent(raw) {
           block.streaming = false;
           block.stopReason = message.stopReason;
           block.usage = message.usage;
-          rerenderBlock(block);
+          if (assistantMessageVisible(message)) {
+            rerenderBlock(block);
+          } else {
+            const index = state.blocks.indexOf(block);
+            if (index >= 0) state.blocks.splice(index, 1);
+            if (block.el) block.el.remove();
+          }
           state.currentAssistant = null;
-          // 迟连接时补齐未收到 start 事件的工具卡片
-          for (const part of message.content || []) {
-            if (part.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
-              const toolBlock = toolBlockFromCall(part);
-              state.toolBlocks.set(part.id, toolBlock);
-              appendBlock(toolBlock);
-            }
+        }
+        // 迟连接时补齐未收到 start 事件的工具记录；仍归入本次用户请求的唯一执行组。
+        for (const part of message.content || []) {
+          if (part.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
+            const toolBlock = toolBlockFromCall(part);
+            state.toolBlocks.set(part.id, toolBlock);
+            appendToolBlock(toolBlock, { startedAt: message.timestamp });
           }
         }
         // 每条助手消息落地即刷新右上角 token/上下文统计，
@@ -1654,7 +1943,7 @@ function handleEvent(raw) {
     case "tool_execution_start": {
       let block = state.toolBlocks.get(event.toolCallId);
       if (!block) {
-        block = { kind: "tool", toolCallId: event.toolCallId };
+        block = { kind: "tool", toolCallId: event.toolCallId, expanded: false };
         state.toolBlocks.set(event.toolCallId, block);
       }
       block.name = event.toolName;
@@ -1664,12 +1953,8 @@ function handleEvent(raw) {
       block.duration = null;
       block.output = "";
       block.details = null;
-      if (!block.el) appendBlock(block);
+      if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
       else rerenderBlock(block);
-      if (block.name !== "subagent" && !block.userToggled && block.el) {
-        syncToolExpandedState(block.el, block, true);
-        renderToolBody(block.el.querySelector(".tool-body"), block);
-      }
       scrollToBottom();
       return;
     }
@@ -1692,20 +1977,17 @@ function handleEvent(raw) {
     }
 
     case "tool_execution_end": {
-      if (event.toolName === TODO_TOOL_NAME && !event.isError) {
-        applyTodoDetails(event.result && event.result.details);
-      }
       const block = state.toolBlocks.get(event.toolCallId);
       if (!block) return;
-      block.status = event.isError ? "error" : "done";
-      if (block.startedAt) block.duration = (Date.now() - block.startedAt) / 1000;
+      const endedAt = Date.now();
+      if (block.startedAt) block.duration = (endedAt - block.startedAt) / 1000;
       block.output = resultText(event.result);
       block.details = (event.result && event.result.details) || null;
+      const logicalError = !!event.isError || !!(block.details && block.details.error);
+      block.status = logicalError ? "error" : "done";
+      if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
+      if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
       rerenderBlock(block);
-      if (block.name !== "subagent" && !block.userToggled && block.el) {
-        syncToolExpandedState(block.el, block, !!event.isError);
-        if (!event.isError) block.el.querySelector(".tool-body").replaceChildren();
-      }
       scrollToBottom();
       return;
     }
@@ -2063,13 +2345,6 @@ els.queueChips.addEventListener("click", (e) => {
   else if (btn.dataset.act === "recall") recallQueuedItem(qid);
 });
 
-// todo 面板：点标题折叠/展开（状态持久化）
-els.todoPanel.addEventListener("click", (e) => {
-  if (!e.target.closest(".todo-header")) return;
-  setTodoCollapsed(!todoCollapsed());
-  renderTodoPanel();
-});
-
 // ---------------------------------------------------------------------------
 // 附件：图片（base64 直发）+ 文件（路径引用，pi 用工具读取）
 // ---------------------------------------------------------------------------
@@ -2361,6 +2636,8 @@ function autogrow() {
 }
 
 async function sendCurrentInput() {
+  if (!els.input.value.trim() && !state.pendingAttachments.length) return;
+  if (!(await ensureProjectReady())) return;
   const text = els.input.value.trim();
   const atts = state.pendingAttachments.slice();
   if (!text && !atts.length) return;
@@ -2625,6 +2902,7 @@ function rebuildModelPicker() {
 
 async function chooseModel(provider, modelId) {
   closeAllPopovers();
+  if (!(await ensureProjectReady())) return;
   setStatusEntry("model", "正在切换模型…");
   const res = await api.command({ type: "set_model", provider, modelId });
   setStatusEntry("model", null);
@@ -2663,6 +2941,7 @@ function rebuildThinkingPicker() {
 
 async function chooseThinkingLevel(level) {
   closeAllPopovers();
+  if (!(await ensureProjectReady())) return;
   const res = await api.command({ type: "set_thinking_level", level });
   if (res && res.success) {
     state.session = { ...state.session, thinkingLevel: level };
@@ -2688,6 +2967,7 @@ els.sessionName.addEventListener("input", () => {
   clearTimeout(nameTimer);
   nameTimer = setTimeout(async () => {
     const name = els.sessionName.value.trim();
+    if (!(await ensureProjectReady())) return;
     const res = await api.command({ type: "set_session_name", name });
     if (res && res.success) {
       refreshSessionsDebounced();
@@ -2697,6 +2977,7 @@ els.sessionName.addEventListener("input", () => {
 });
 
 els.btnExport.addEventListener("click", async () => {
+  if (!(await ensureProjectReady())) return;
   const res = await api.command({ type: "export_html" });
   if (res && res.success && res.data && res.data.path) {
     toast("已导出 HTML 会话文件", "info", 4000);
@@ -2804,6 +3085,25 @@ function applyStats(data) {
 // 侧边栏：项目 + 会话
 // ---------------------------------------------------------------------------
 
+let projectPrepareTimer = null;
+let projectPrepareTarget = null;
+
+function scheduleProjectPrepare(cwd) {
+  clearTimeout(projectPrepareTimer);
+  projectPrepareTarget = cwd;
+  projectPrepareTimer = setTimeout(() => {
+    projectPrepareTimer = null;
+    api.prepareProject(cwd).catch(() => {});
+  }, 80);
+}
+
+function cancelProjectPrepare(cwd) {
+  if (projectPrepareTarget !== cwd || !projectPrepareTimer) return;
+  clearTimeout(projectPrepareTimer);
+  projectPrepareTimer = null;
+  projectPrepareTarget = null;
+}
+
 function renderProjects() {
   const runningCwds = new Set(state.runningSessions.values());
   els.projectList.innerHTML = "";
@@ -2817,6 +3117,16 @@ function renderProjects() {
       (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
       `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`;
     el.addEventListener("click", () => switchProject(p));
+    el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
+    el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest(".project-del")) {
+        cancelProjectPrepare(p);
+        return;
+      }
+      cancelProjectPrepare(p);
+      api.prepareProject(p).catch(() => {});
+    });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       openProjectMenu(p, e.clientX, e.clientY);
@@ -2943,9 +3253,9 @@ async function reloadProjects(render = true) {
 }
 
 async function switchProject(p) {
-  if (p === state.cwd) return;
-  // 进程池保留各项目频道：切换不再中断后台运行中的会话，切回时直接重挂
-  await connectTo(p);
+  if (p === state.cwd && !state.projectConnecting) return true;
+  // 项目导航先在本地立即生效；目标频道在后台连接，发送时会等待它就绪。
+  return connectTo(p);
 }
 
 async function removeProject(p) {
@@ -3210,6 +3520,7 @@ els.sessionFilter.addEventListener("input", () => {
 });
 
 els.btnNewSession.addEventListener("click", async () => {
+  if (!(await ensureProjectReady())) return;
   const prev = snapshotActiveSession();
   showChatLoading("正在新建会话…");
   const res = await api.newSession();
@@ -3227,11 +3538,12 @@ els.btnNewSession.addEventListener("click", async () => {
 let sessionSwitching = false; // 防止快速连点造成并发切换
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
-  if (state.activeFile === file) return true;
+  if (state.activeFile === file && !state.projectConnecting) return true;
   if (sessionSwitching) return false;
   sessionSwitching = true;
-  const prev = snapshotActiveSession();
   try {
+    if (!(await ensureProjectReady())) return false;
+    const prev = snapshotActiveSession();
     // 进程池：若该会话在后台运行中则直接重挂，不会打断它
     showChatLoading("正在加载会话…");
     const res = await api.switchSession(file);
@@ -3245,6 +3557,7 @@ async function switchToSession(file) {
     if (!res || !res.cancelled) toast((res && res.error) || "会话加载失败", "error");
     return false;
   } finally {
+    hideChatLoading();
     sessionSwitching = false;
   }
 }
@@ -5277,6 +5590,8 @@ els.chat.addEventListener("click", (e) => {
 // ---------------------------------------------------------------------------
 
 function applyConnectData(data) {
+  state.connected = true;
+  state.projectConnecting = false;
   if (jumpPending) {
     // 切换前有点击「插队」待发的消息 → 放回原会话队列，不丢
     queueState().items.unshift(jumpPending);
@@ -5301,8 +5616,14 @@ function applyConnectData(data) {
   state.models = data.models || [];
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
+  state.stats = null;
+  els.stats.textContent = "";
   if (data.stats) applyStats(data.stats);
-  setStreaming(!!(data.state && data.state.isStreaming));
+  const connectedStreaming = !!(data.state && data.state.isStreaming);
+  setStreaming(connectedStreaming);
+  setStatusEntry("agent", connectedStreaming ? "运行中…" : null);
+  setStatusEntry("compaction", null);
+  setStatusEntry("retry", null);
   state.queue = { steering: [], followUp: [] };
   // 新会话首跑期间队列挂在 "__pending__" 下：会话文件生成后迁移过去
   const pendingQ = state.sendQueues.get("__pending__");
@@ -5340,30 +5661,94 @@ function bootError(message) {
   els.bootMessage.textContent = message;
 }
 
+let projectConnectSeq = 0;
+let projectConnectPromise = null;
+let projectPendingTimer = null;
+
+function renderProjectPending(cwd, seq) {
+  if (seq !== projectConnectSeq || cwd !== state.cwd || !state.projectConnecting) return;
+  clearTimeout(nameTimer);
+  state.session = null;
+  state.activeFile = null;
+  state.activeMsgCount = 0;
+  state.history = { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false };
+  state.models = [];
+  state.thinkingLevels = ["off"];
+  state.commands = [];
+  state.queue = { steering: [], followUp: [] };
+  state.stats = null;
+  state.todo = null;
+  els.stats.textContent = "";
+  els.sessionName.value = "";
+  setStreaming(false);
+  setStatusEntry("agent", null);
+  setStatusEntry("compaction", null);
+  setStatusEntry("retry", null);
+  buildBlocksFromMessages([], state.history);
+  rebuildChat();
+  renderQueueChips();
+  updatePickerLabels();
+  updateStatusRight();
+}
+
+/** 等待当前项目连接完成；输入内容保留，失败时不会误发给上一个项目。 */
+function ensureProjectReady() {
+  if (state.projectConnecting && projectConnectPromise) return projectConnectPromise;
+  return Promise.resolve(!!state.connected);
+}
+
 async function connectTo(cwd) {
   const prev = snapshotActiveSession();
-  state.cwd = cwd;
-  updateStatusRight();
-  setConnDot("connecting");
-  setStatusEntry("boot", "正在启动 pi…");
-  // 非首次启动（切换项目）时显示加载遮罩
-  if (els.boot.classList.contains("hidden")) showChatLoading("正在连接项目…");
-  const res = await api.connect(cwd);
+  const seq = ++projectConnectSeq;
+  const isProjectSwitch = els.boot.classList.contains("hidden");
+  clearTimeout(projectPendingTimer);
   hideChatLoading();
-  setStatusEntry("boot", null);
-  if (!res || !res.ok) {
-    setConnDot("disconnected");
-    toast(`pi 启动失败：${res && res.error}`, "error", 12000);
-    return false;
-  }
-  state.connected = true;
-  setConnDot("connected");
-  applyConnectData(res.data);
-  cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
-  await Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)]);
-  renderSessionList();
+  state.cwd = cwd;
+  state.connected = false;
+  state.projectConnecting = true;
+  updateStatusRight();
   renderProjects();
-  return true;
+  renderSessionList();
+  setConnDot("connecting");
+  setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
+
+  // 热频道通常在一帧内返回，不清空聊天区；冷路径超过阈值后切到轻量项目空白页。
+  if (isProjectSwitch) {
+    projectPendingTimer = setTimeout(() => renderProjectPending(cwd, seq), 120);
+  }
+
+  const operation = (async () => {
+    const res = await api.connect(cwd);
+    if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
+    clearTimeout(projectPendingTimer);
+    projectPendingTimer = null;
+    setStatusEntry("boot", null);
+    if (!res || !res.ok) {
+      // 无论 120ms 占位计时器是否触发，都清掉上一项目的聊天，避免错误页残留旧内容。
+      renderProjectPending(cwd, seq);
+      state.projectConnecting = false;
+      rebuildChat();
+      setConnDot("disconnected");
+      if (!(res && res.stale)) toast(`pi 启动失败：${res && res.error}`, "error", 12000);
+      return false;
+    }
+    state.connected = true;
+    state.projectConnecting = false;
+    setConnDot("connected");
+    applyConnectData(res.data);
+    cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
+    await Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)]);
+    if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
+    renderSessionList();
+    renderProjects();
+    return true;
+  })();
+  projectConnectPromise = operation;
+  try {
+    return await operation;
+  } finally {
+    if (projectConnectPromise === operation) projectConnectPromise = null;
+  }
 }
 
 /** Git 标签：项目选择弹窗（项目列表 + 浏览目录，选中后打开/激活该仓库的 Git 标签） */

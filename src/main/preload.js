@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
   connect: (cwd) => ipcRenderer.invoke("pi:connect", cwd),
+  prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   switchSession: (file) => ipcRenderer.invoke("pi:switchSession", file),
   newSession: () => ipcRenderer.invoke("pi:newSession"),
   command: (cmd) => ipcRenderer.invoke("pi:cmd", cmd),

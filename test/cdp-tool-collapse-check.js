@@ -1,8 +1,9 @@
-// 可折叠命令行端到端验证：
-//   [1] 历史 bash 工具与直接 bashExecution 都默认收起并显示摘要
-//   [2] 直接命令正文首次展开时懒加载，按钮 aria-expanded 同步
-//   [3] 流式命令自动展开；用户手动收起后，后续更新不强制展开
-//   [4] 未手动干预的失败命令自动展开并显示错误
+// 统一执行记录端到端验证：
+//   [1] 同一用户请求中的命令、读取和任务只出现一个顶层折叠入口
+//   [2] 展开执行记录后直接显示命令、输出和任务，不生成子级 disclosure
+//   [3] 流式追加只更新同一执行组，收起时不保留子 DOM
+//   [4] 失败命令与任务快照均直接留在执行组详情，收起 DOM 不泄露内容
+//   [5] toolCall / toolResult 跨历史分页边界时仍只合成一个单层执行组
 // 前置（必须使用隔离实例，禁止连接用户实例）：
 //   PI_CODING_AGENT_DIR=C:/tmp/tool-collapse-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9555 --user-data-dir=C:/tmp/tool-collapse-e2e/udd
@@ -16,7 +17,8 @@ const path = require("path");
 const PORT = process.env.CDP_PORT || 9555;
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 const FIXTURE_CWD = "/private/tmp/tool-collapse-e2e/proj";
-const SCREENSHOT_PATH = process.env.TOOL_COLLAPSE_SCREENSHOT || path.join(os.tmpdir(), "pi-tool-collapse-e2e.png");
+const SCREENSHOT_PATH = process.env.TOOL_COLLAPSE_SCREENSHOT || null;
+const EXPANDED_SCREENSHOT_PATH = process.env.TOOL_COLLAPSE_EXPANDED_SCREENSHOT || (SCREENSHOT_PATH ? SCREENSHOT_PATH.replace(/(\.png)?$/i, "-expanded.png") : null);
 const USAGE = {
   input: 100,
   output: 20,
@@ -62,11 +64,12 @@ function writeFixture() {
     usage: USAGE,
     timestamp: Date.UTC(2026, 7, 1, 10, 0, tick + 1),
   });
-  const toolResult = (id, name, text, isError = false) => pushMessage({
+  const toolResult = (id, name, text, isError = false, details = null) => pushMessage({
     role: "toolResult",
     toolCallId: id,
     toolName: name,
     content: [{ type: "text", text }],
+    ...(details ? { details } : {}),
     isError,
     timestamp: Date.UTC(2026, 7, 1, 10, 0, tick + 1),
   });
@@ -91,11 +94,87 @@ function writeFixture() {
     truncated: false,
     timestamp: Date.UTC(2026, 7, 1, 10, 0, tick + 1),
   });
+  const todoArgs = {
+    action: "batch",
+    operations: [
+      { action: "create", subject: "检查聚合", status: "in_progress", activeForm: "正在检查聚合" },
+      { action: "create", subject: "验证折叠", blockedBy: [1] },
+    ],
+  };
+  const todoDetails = {
+    action: "batch",
+    params: todoArgs,
+    tasks: [
+      { id: 1, subject: "检查聚合", status: "in_progress", activeForm: "正在检查聚合" },
+      { id: 2, subject: "验证折叠", status: "pending", blockedBy: [1] },
+    ],
+    nextId: 3,
+  };
+  assistant([{ type: "toolCall", id: "todo_batch", name: "todo_batch", arguments: todoArgs }]);
+  toolResult("todo_batch", "todo_batch", "Applied 2 task operations", false, todoDetails);
   assistant([{ type: "text", text: "命令检查完成。" }], "stop");
 
   const file = path.join(dir, `2026-08-01T10-00-00-000Z_${sessionId}.jsonl`);
   fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   console.log("  fixture ->", file);
+
+  // 44 个可显示条目让首屏 40 条恰好从 read 的 toolResult 开始，
+  // 用于验证 assistant toolCall / toolResult 跨页时仍合成同一个执行组。
+  const paginatedSessionId = crypto.randomUUID();
+  const paginatedEntries = [{
+    type: "session",
+    version: 3,
+    id: paginatedSessionId,
+    timestamp: "2026-08-02T10:00:00.000Z",
+    cwd: FIXTURE_CWD,
+  }];
+  let paginatedParentId = null;
+  let paginatedTick = 0;
+  const pushPaginatedMessage = (message) => {
+    paginatedTick++;
+    const id = crypto.randomUUID().slice(0, 8);
+    paginatedEntries.push({
+      type: "message",
+      id,
+      parentId: paginatedParentId,
+      timestamp: new Date(Date.UTC(2026, 7, 2, 10, 0, paginatedTick)).toISOString(),
+      message,
+    });
+    paginatedParentId = id;
+  };
+  const paginatedAssistant = (content, stopReason = "toolUse") => pushPaginatedMessage({
+    role: "assistant",
+    content,
+    stopReason,
+    usage: USAGE,
+    timestamp: Date.UTC(2026, 7, 2, 10, 0, paginatedTick + 1),
+  });
+  pushPaginatedMessage({ role: "user", content: [{ type: "text", text: "验证分页执行记录" }] });
+  paginatedAssistant([{ type: "toolCall", id: "page_command", name: "bash", arguments: { command: "printf 'page-one\\npage-two\\n'" } }]);
+  pushPaginatedMessage({
+    role: "toolResult",
+    toolCallId: "page_command",
+    toolName: "bash",
+    content: [{ type: "text", text: "page-one\npage-two" }],
+    isError: false,
+  });
+  paginatedAssistant([{ type: "toolCall", id: "page_read", name: "read", arguments: { path: "src/main/session-history.js" } }]);
+  pushPaginatedMessage({
+    role: "toolResult",
+    toolCallId: "page_read",
+    toolName: "read",
+    content: [{ type: "text", text: "history line one\nhistory line two" }],
+    isError: false,
+  });
+  paginatedAssistant([{ type: "text", text: "分页检查完成。" }], "stop");
+  for (let index = 0; index < 19; index++) {
+    pushPaginatedMessage({ role: "user", content: [{ type: "text", text: `填充分页 ${index + 1}` }] });
+    paginatedAssistant([{ type: "text", text: `填充回复 ${index + 1}` }], "stop");
+  }
+  const paginatedFile = path.join(dir, `2026-08-02T10-00-00-000Z_${paginatedSessionId}.jsonl`);
+  fs.writeFileSync(paginatedFile, paginatedEntries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  console.log("  paginated fixture ->", paginatedFile);
+  return { fixtureFile: file, paginatedFile };
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -147,7 +226,7 @@ async function pressEnter() {
 }
 
 async function main() {
-  writeFixture();
+  const { fixtureFile, paginatedFile } = writeFixture();
   const response = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await response.json()).find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("index.html target not found");
@@ -172,75 +251,100 @@ async function main() {
   }
   await send("Page.reload");
   await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "重载完成");
-  await evaluate(`(() => {
-    const item = [...document.querySelectorAll(".project-item .project-name")]
-      .find((el) => (el.title || "").includes("tool-collapse-e2e"));
-    if (item) item.closest(".project-item").click();
-  })()`);
-  await waitFor(`[...document.querySelectorAll(".session-item .session-title")].some((el) => el.textContent.includes("验证命令输出折叠"))`, 20000, "夹具会话出现");
-  await evaluate(`(() => {
-    const item = [...document.querySelectorAll(".session-item")]
-      .find((el) => (el.querySelector(".session-title") || {}).textContent.includes("验证命令输出折叠"));
-    if (item) item.click();
-  })()`);
-  await waitFor(`document.querySelectorAll(".tool-card").length === 4`, 20000, "四条工具记录出现");
+  const projectReady = await evaluate(`switchProject(${JSON.stringify(FIXTURE_CWD)})`);
+  if (!projectReady) throw new Error("夹具项目连接失败");
+  await waitFor(`state.connected && !state.projectConnecting && state.cwd === ${JSON.stringify(FIXTURE_CWD)}`, 30000, "夹具项目连接稳定");
+  const sessionReady = await evaluate(`switchToSession(${JSON.stringify(fixtureFile)})`);
+  if (!sessionReady) throw new Error("夹具会话切换失败");
+  await waitFor(`state.activeFile === ${JSON.stringify(fixtureFile)} && !sessionSwitching && document.querySelectorAll(".activity-group").length === 1 && document.querySelectorAll(".tool-card").length === 0`, 30000, "单条执行记录稳定出现");
+  await sleep(250);
 
-  console.log("[1] 历史命令默认折叠");
-  const history = await evaluate(`(() => [...document.querySelectorAll(".tool-card")].map((card) => ({
-    command: (card.querySelector(".tool-keyarg") || {}).textContent,
-    name: (card.querySelector(".tool-name") || {}).textContent,
-    meta: (card.querySelector(".tool-meta") || {}).textContent,
-    status: card.className,
-    expanded: card.classList.contains("expanded"),
-    aria: (card.querySelector(".tool-header") || {}).getAttribute("aria-expanded"),
-    headerTag: (card.querySelector(".tool-header") || {}).tagName,
-    body: (card.querySelector(".tool-body") || {}).textContent,
-  })))()`);
-  check("历史工具全部默认收起", history.every((item) => !item.expanded && item.aria === "false"), history);
-  check("标题使用原生按钮", history.every((item) => item.headerTag === "BUTTON"), history);
-  check("bash 摘要使用 $ 前缀", history.filter((item) => item.command.includes("rg -n") || item.command.includes("printf")).every((item) => item.name === "$"), history);
-  check("成功命令显示输出行数", history.some((item) => item.command.includes("rg -n") && item.meta.includes("3 行")), history);
-  check("直接命令显示输出行数但不预载正文", history.some((item) => item.command.includes("printf") && item.meta.includes("2 行") && item.body === ""), history);
-  check("失败命令保留错误状态", history.some((item) => item.command.includes("missing-script") && item.status.includes("st-error")), history);
-  check("旧 bash 大卡片已消失", await evaluate(`document.querySelectorAll(".bash-card").length === 0`));
-
-  console.log("[2] 首次展开懒加载与键盘操作");
-  await send("Page.bringToFront");
-  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  await evaluate(`(() => {
-    window.focus();
-    const card = [...document.querySelectorAll(".tool-card")]
-      .find((item) => item.querySelector(".tool-keyarg").textContent.includes("printf"));
-    card.querySelector(".tool-header").focus();
-  })()`);
-  await pressEnter();
-  await waitFor(`(() => {
-    const card = [...document.querySelectorAll(".tool-card")]
-      .find((item) => item.querySelector(".tool-keyarg").textContent.includes("printf"));
-    return card.classList.contains("expanded") && card.querySelector(".tool-body").textContent.includes("direct-two");
-  })()`, 10000, "直接命令展开并读取正文");
-  const direct = await evaluate(`(() => {
-    const card = [...document.querySelectorAll(".tool-card")]
-      .find((item) => item.querySelector(".tool-keyarg").textContent.includes("printf"));
+  console.log("[1] 同一用户请求只有一个顶层执行记录");
+  const collapsedGroup = await evaluate(`(() => {
+    const group = document.querySelector(".activity-group");
     return {
-      aria: card.querySelector(".tool-header").getAttribute("aria-expanded"),
-      body: card.querySelector(".tool-body").textContent,
-      title: card.querySelector(".tool-header").title,
+      groups: document.querySelectorAll(".activity-group").length,
+      tools: document.querySelectorAll(".tool-card").length,
+      summary: (group.querySelector(".activity-summary") || {}).textContent || "",
+      task: (group.querySelector(".activity-todo-meta") || {}).textContent || "",
+      header: (group.querySelector(".activity-header") || {}).textContent || "",
+      aria: group.querySelector(".activity-header").getAttribute("aria-expanded"),
+      headerTag: group.querySelector(".activity-header").tagName,
+      panelExists: !!document.getElementById("todo-panel"),
+      text: group.textContent,
     };
   })()`);
-  check("Enter 可展开且 aria 同步", direct.aria === "true" && direct.title === "收起命令输出", direct);
-  check("展开后显示输出与退出码", direct.body.includes("direct-one") && direct.body.includes("退出码 0"), direct);
-  await pressEnter();
-  await waitFor(`document.activeElement && document.activeElement.getAttribute("aria-expanded") === "false"`, 3000, "Enter 收起");
+  const privateFragments = ["rg -n tool", "src/renderer/app.js", "missing-script", "printf", "检查聚合", "验证折叠"];
+  check("只出现一个执行记录", collapsedGroup.groups === 1 && collapsedGroup.tools === 0, collapsedGroup);
+  check("执行记录使用原生折叠按钮", collapsedGroup.headerTag === "BUTTON" && collapsedGroup.aria === "false", collapsedGroup);
+  check("组标题汇总操作与任务进度", collapsedGroup.summary.startsWith("已执行 5 项操作") && collapsedGroup.summary.includes("1 项失败") && collapsedGroup.task === "任务 0/2", collapsedGroup);
+  check("收起 DOM 不含任何工具详情", privateFragments.every((fragment) => !collapsedGroup.text.includes(fragment)), collapsedGroup);
+  check("独立任务面板已移除", collapsedGroup.panelExists === false, collapsedGroup);
+  check("旧 bash 大卡片已消失", await evaluate(`document.querySelectorAll(".bash-card").length === 0`));
 
-  console.log("[3] 流式更新尊重用户折叠");
-  const stream = await evaluate(`(() => {
+  console.log("[2] 展开最外层后直接显示命令、输出和任务");
+  await evaluate(`document.querySelector(".activity-header").click()`);
+  await waitFor(`(() => {
+    const cards = [...document.querySelectorAll(".activity-body > .tool-card")];
+    const direct = cards.find((card) => card.querySelector(".tool-command-detail")?.textContent.includes("printf"));
+    return cards.length === 5 && direct && direct.querySelector(".tool-body").textContent.includes("direct-two");
+  })()`, 10000, "五项单层详情与历史命令输出挂载");
+  const history = await evaluate(`(() => [...document.querySelectorAll(".activity-body > .tool-card")].map((card) => ({
+    id: card.dataset.toolCallId || "",
+    isCommand: card.classList.contains("tool-card-command"),
+    inline: card.classList.contains("tool-card-inline"),
+    command: (card.querySelector(".tool-command-detail") || {}).textContent || "",
+    header: (card.querySelector(".tool-inline-header") || {}).textContent || "",
+    body: (card.querySelector(".tool-body") || {}).textContent || "",
+    nestedDisclosures: card.querySelectorAll("[aria-expanded], .tool-chevron, .command-summary").length,
+    taskRows: card.querySelectorAll(".todo-row").length,
+  })))()`);
+  const commandHistory = history.filter((item) => item.isCommand);
+  check("五项工具全部使用单层详情", history.length === 5 && history.every((item) => item.inline && item.nestedDisclosures === 0), history);
+  check("三条命令直接显示具体命令", commandHistory.length === 3 && ["rg -n tool", "missing-script", "printf"].every((fragment) => commandHistory.some((item) => item.command.includes(fragment))), commandHistory);
+  check("命令输出随最外层一次展开加载", commandHistory.some((item) => item.body.includes("src/renderer/app.js:3")) && commandHistory.some((item) => item.body.includes("missing-script.js")) && commandHistory.some((item) => item.body.includes("direct-two") && item.body.includes("退出码 0")), commandHistory);
+  check("不再出现‘命令已运行’子标题", commandHistory.every((item) => !item.command.includes("命令已运行") && !item.body.includes("命令已运行")), commandHistory);
+  check("读取操作直接保留摘要且不倾倒全文", history.some((item) => item.id === "read_ok" && item.header.includes("src/renderer/app.js") && item.body === ""), history);
+  check("任务直接显示两行且无二次折叠", history.some((item) => item.id === "todo_batch" && item.taskRows === 2 && item.body.includes("检查聚合") && item.body.includes("验证折叠") && !item.body.includes('"tasks"')), history);
+
+  await send("Page.bringToFront");
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await evaluate(`(() => { window.focus(); document.querySelector(".activity-header").focus(); })()`);
+  await pressEnter();
+  await waitFor(`document.querySelector(".activity-header").getAttribute("aria-expanded") === "false" && document.querySelectorAll(".tool-card").length === 0`, 3000, "Enter 收起唯一 disclosure");
+  await pressEnter();
+  await waitFor(`document.querySelector(".activity-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".activity-body > .tool-card").length === 5`, 3000, "Enter 展开唯一 disclosure");
+  check("键盘只操作最外层 disclosure", await evaluate(`document.activeElement === document.querySelector(".activity-header") && document.querySelectorAll(".activity-body [aria-expanded]").length === 0`));
+
+  console.log("[3] 流式命令在最外层展开后直接更新");
+  await evaluate(`document.querySelector(".activity-header").click()`);
+  await waitFor(`document.querySelectorAll(".tool-card").length === 0`, 3000, "执行组收起");
+  const streamStarted = await evaluate(`(() => {
     const id = "collapse_stream_test";
     handleEvent({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command: "streaming-command" } });
+    const group = document.querySelector(".activity-group");
+    const summary = group.querySelector(".activity-summary");
+    return {
+      groups: document.querySelectorAll(".activity-group").length,
+      tools: document.querySelectorAll(".tool-card").length,
+      expanded: group.classList.contains("expanded"),
+      aria: group.querySelector(".activity-header").getAttribute("aria-expanded"),
+      summary: summary.textContent,
+      header: group.querySelector(".activity-header").textContent,
+      animation: getComputedStyle(summary).animationName,
+    };
+  })()`);
+  check("运行中收起态仍只有一条弱化摘要", streamStarted.groups === 1 && streamStarted.tools === 0 && !streamStarted.expanded && streamStarted.aria === "false" && streamStarted.summary === "正在执行 6 项操作" && !streamStarted.header.includes("streaming-command") && streamStarted.animation.includes("command-breathe"), streamStarted);
+
+  const stream = await evaluate(`(() => {
+    const groupHeader = document.querySelector(".activity-header");
+    groupHeader.click();
+    const id = "collapse_stream_test";
     let card = state.toolBlocks.get(id).el;
     const started = {
-      expanded: card.classList.contains("expanded"),
-      aria: card.querySelector(".tool-header").getAttribute("aria-expanded"),
+      command: card.querySelector(".tool-command-detail").textContent,
+      body: card.querySelector(".tool-body").textContent,
+      nested: card.querySelectorAll("[aria-expanded], .tool-chevron, .command-summary").length,
     };
     handleEvent({
       type: "tool_execution_update",
@@ -248,16 +352,21 @@ async function main() {
       partialResult: { content: [{ type: "text", text: "partial-one" }] },
     });
     const partial = card.querySelector(".tool-body").textContent;
-    card.querySelector(".tool-header").click();
+    groupHeader.click();
     handleEvent({
       type: "tool_execution_update",
       toolCallId: id,
       partialResult: { content: [{ type: "text", text: "partial-one\\npartial-two" }] },
     });
-    const afterUpdate = {
-      expanded: card.classList.contains("expanded"),
-      aria: card.querySelector(".tool-header").getAttribute("aria-expanded"),
-      bodyChildren: card.querySelector(".tool-body").childElementCount,
+    const whileCollapsed = {
+      tools: document.querySelectorAll(".tool-card").length,
+      header: groupHeader.textContent,
+    };
+    groupHeader.click();
+    card = state.toolBlocks.get(id).el;
+    const reopened = {
+      command: card.querySelector(".tool-command-detail").textContent,
+      body: card.querySelector(".tool-body").textContent,
     };
     handleEvent({
       type: "tool_execution_end",
@@ -269,22 +378,23 @@ async function main() {
     return {
       started,
       partial,
-      afterUpdate,
-      finalExpanded: card.classList.contains("expanded"),
-      finalAria: card.querySelector(".tool-header").getAttribute("aria-expanded"),
+      whileCollapsed,
+      reopened,
       finalStatus: card.className,
-      finalMeta: (card.querySelector(".tool-meta") || {}).textContent || "",
-      connected: card.isConnected,
+      finalBody: card.querySelector(".tool-body").textContent,
+      groupCount: document.querySelectorAll(".activity-group").length,
+      operationCount: document.querySelectorAll(".activity-body > .tool-card").length,
     };
   })()`);
-  check("流式开始自动展开", stream.started.expanded && stream.started.aria === "true", stream);
-  check("展开态实时显示部分输出", stream.partial.includes("partial-one"), stream);
-  check("手动收起后更新不重开", !stream.afterUpdate.expanded && stream.afterUpdate.aria === "false" && stream.afterUpdate.bodyChildren === 0, stream);
-  check("完成后仍保持用户选择", !stream.finalExpanded && stream.finalAria === "false" && stream.finalStatus.includes("st-done"), stream);
-  check("完成摘要显示实时输出行数", stream.finalMeta.includes("2 行"), stream);
+  check("最外层展开后立即显示流式命令", stream.started.command.includes("streaming-command") && stream.started.body.includes("执行中") && stream.started.nested === 0, stream);
+  check("流式输出直接更新", stream.partial.includes("partial-one"), stream);
+  check("最外层收起时更新不创建子 DOM", stream.whileCollapsed.tools === 0 && !stream.whileCollapsed.header.includes("streaming-command"), stream);
+  check("重新展开后恢复最新命令输出", stream.reopened.command.includes("streaming-command") && stream.reopened.body.includes("partial-two"), stream);
+  check("完成后仍在原执行组内", stream.groupCount === 1 && stream.operationCount === 6 && stream.finalStatus.includes("st-done") && stream.finalBody.includes("partial-two"), stream);
 
-  console.log("[4] 失败命令自动展开");
-  const failed = await evaluate(`(() => {
+  console.log("[4] 失败命令与任务都直接留在外层详情中");
+  await evaluate(`document.querySelector(".activity-header").click()`);
+  const failedCollapsed = await evaluate(`(() => {
     const id = "collapse_error_test";
     handleEvent({ type: "tool_execution_start", toolCallId: id, toolName: "bash", args: { command: "failing-command" } });
     handleEvent({
@@ -294,22 +404,109 @@ async function main() {
       isError: true,
       result: { content: [{ type: "text", text: "synthetic failure" }] },
     });
-    const card = state.toolBlocks.get(id).el;
+    const group = document.querySelector(".activity-group");
     return {
-      expanded: card.classList.contains("expanded"),
-      aria: card.querySelector(".tool-header").getAttribute("aria-expanded"),
-      status: card.className,
+      groups: document.querySelectorAll(".activity-group").length,
+      tools: document.querySelectorAll(".tool-card").length,
+      summary: group.querySelector(".activity-summary").textContent,
+      header: group.querySelector(".activity-header").textContent,
+      status: group.className,
+    };
+  })()`);
+  check("失败后收起态仍只有一条汇总", failedCollapsed.groups === 1 && failedCollapsed.tools === 0 && failedCollapsed.summary.startsWith("已执行 7 项操作") && failedCollapsed.summary.includes("2 项失败") && !failedCollapsed.header.includes("failing-command") && failedCollapsed.status.includes("st-error"), failedCollapsed);
+
+  const failed = await evaluate(`(() => {
+    document.querySelector(".activity-header").click();
+    const card = state.toolBlocks.get("collapse_error_test").el;
+    return {
+      command: card.querySelector(".tool-command-detail").textContent,
       body: card.querySelector(".tool-body").textContent,
+      nested: card.querySelectorAll("[aria-expanded], .tool-chevron, .command-summary").length,
+      status: card.className,
       widthOk: card.scrollWidth <= card.clientWidth + 1,
     };
   })()`);
-  check("未干预的失败命令自动展开", failed.expanded && failed.aria === "true", failed);
-  check("失败正文可见", failed.status.includes("st-error") && failed.body.includes("synthetic failure"), failed);
-  check("命令行没有横向溢出", failed.widthOk, failed);
+  check("失败命令无需二次点击即可看到详情", failed.command.includes("failing-command") && failed.body.includes("synthetic failure") && failed.nested === 0 && failed.status.includes("st-error"), failed);
+  check("执行记录内部没有横向溢出", failed.widthOk, failed);
 
-  const screenshot = await send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync(SCREENSHOT_PATH, Buffer.from(screenshot.data, "base64"));
-  console.log("  screenshot ->", SCREENSHOT_PATH);
+  await evaluate(`(() => { applyTheme("dark"); if (document.activeElement) document.activeElement.blur(); })()`);
+  await sleep(100);
+  if (EXPANDED_SCREENSHOT_PATH) {
+    const expandedScreenshot = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(EXPANDED_SCREENSHOT_PATH, Buffer.from(expandedScreenshot.data, "base64"));
+    console.log("  expanded screenshot ->", EXPANDED_SCREENSHOT_PATH);
+  }
+
+  await evaluate(`document.querySelector(".activity-header").click()`);
+  await waitFor(`document.querySelectorAll(".tool-card").length === 0`, 3000, "最终收起");
+  const finalCollapsed = await evaluate(`document.querySelector(".activity-group").textContent`);
+  check("最终收起 DOM 再次清除所有具体内容", ["streaming-command", "failing-command", "synthetic failure", "检查聚合"].every((fragment) => !finalCollapsed.includes(fragment)), finalCollapsed);
+
+  await evaluate(`applyTheme("light")`);
+  await send("Emulation.setDeviceMetricsOverride", { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(100);
+  const narrow = await evaluate(`(() => {
+    const group = document.querySelector(".activity-group");
+    const header = group.querySelector(".activity-header");
+    return {
+      groupOverflow: group.scrollWidth - group.clientWidth,
+      headerOverflow: header.scrollWidth - header.clientWidth,
+      summaryWidth: group.querySelector(".activity-summary").getBoundingClientRect().width,
+      viewport: document.documentElement.clientWidth,
+    };
+  })()`);
+  check("浅色窄窗口下汇总行无横向溢出", narrow.groupOverflow <= 1 && narrow.headerOverflow <= 1 && narrow.summaryWidth > 0, narrow);
+  await send("Emulation.clearDeviceMetricsOverride");
+  await sleep(100);
+
+  console.log("[5] 分页边界仍合成一个单层执行记录");
+  const paginationReady = await evaluate(`switchToSession(${JSON.stringify(paginatedFile)})`);
+  if (!paginationReady) throw new Error("分页夹具会话切换失败");
+  await waitFor(`state.activeFile === ${JSON.stringify(paginatedFile)} && !sessionSwitching && state.history.partialStart`, 30000, "分页首屏稳定");
+  await evaluate(`(() => { while (state.renderStart > 0) insertEarlierBlocks(); })()`);
+  await waitFor(`document.querySelectorAll(".activity-group").length === 1`, 5000, "首屏半组挂载");
+  const pageBefore = await evaluate(`(() => {
+    const group = document.querySelector(".activity-group");
+    return {
+      groups: document.querySelectorAll(".activity-group").length,
+      stateItems: state.blocks.find((block) => block.kind === "activity").items.length,
+      tools: state.toolBlocks.size,
+      partialStart: state.history.partialStart,
+      text: group.textContent,
+    };
+  })()`);
+  check("分页首屏只有结果侧的半个执行组", pageBefore.groups === 1 && pageBefore.stateItems === 1 && pageBefore.tools === 1 && pageBefore.partialStart && !pageBefore.text.includes("page-one"), pageBefore);
+
+  await evaluate(`loadEarlierBlocks()`);
+  await waitFor(`!state.history.loading && !state.history.hasMore && state.toolBlocks.has("page_command") && state.toolBlocks.has("page_read") && state.blocks.filter((block) => block.kind === "activity").length === 1 && state.blocks.find((block) => block.kind === "activity").items.length === 2`, 10000, "跨页执行组合并");
+  const pageCollapsed = await evaluate(`(() => {
+    const group = document.querySelector(".activity-group");
+    return {
+      groups: document.querySelectorAll(".activity-group").length,
+      summary: group.querySelector(".activity-summary").textContent,
+      tools: document.querySelectorAll(".tool-card").length,
+      text: group.textContent,
+    };
+  })()`);
+  check("跨页后仍只有一个收起入口", pageCollapsed.groups === 1 && pageCollapsed.summary === "已执行 2 项操作" && pageCollapsed.tools === 0 && !pageCollapsed.text.includes("printf"), pageCollapsed);
+  await evaluate(`document.querySelector(".activity-header").click()`);
+  await waitFor(`(() => {
+    const card = document.querySelector('[data-tool-call-id="page_command"]');
+    return card && card.querySelector(".tool-body").textContent.includes("page-two");
+  })()`, 10000, "跨页命令懒加载");
+  const pageExpanded = await evaluate(`(() => {
+    const command = document.querySelector('[data-tool-call-id="page_command"]');
+    const read = document.querySelector('[data-tool-call-id="page_read"]');
+    return {
+      cards: document.querySelectorAll(".activity-body > .tool-card").length,
+      command: command.querySelector(".tool-command-detail").textContent,
+      output: command.querySelector(".tool-body").textContent,
+      read: read.querySelector(".tool-inline-header").textContent,
+      nested: document.querySelectorAll(".activity-body [aria-expanded], .activity-body .tool-chevron").length,
+    };
+  })()`);
+  check("跨页调用与结果恢复为单层完整详情", pageExpanded.cards === 2 && pageExpanded.command.includes("printf") && pageExpanded.output.includes("page-two") && pageExpanded.read.includes("src/main/session-history.js") && pageExpanded.nested === 0, pageExpanded);
+
   console.log(failures ? `\n${failures} checks failed` : "\nAll checks passed");
   process.exitCode = failures ? 1 : 0;
 }

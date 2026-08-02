@@ -118,8 +118,10 @@ const errorStateExpression = `(() => {
   const message = document.querySelector(".assistant-error-message");
   return {
     alert: !!alert,
+    count: document.querySelectorAll(".assistant-error").length,
     label: (document.querySelector(".assistant-error-label") || {}).textContent || "",
     text: message ? message.textContent : "",
+    chatText: document.getElementById("chat") ? document.getElementById("chat").textContent : "",
     scripts: alert ? alert.querySelectorAll("script").length : -1,
     fits: !!alert && alert.scrollWidth <= alert.clientWidth + 1,
   };
@@ -157,7 +159,59 @@ async function main() {
   const liveError = "Unexpected end of JSON input";
   await evaluate(fixtureExpression("live", liveError));
   const live = await evaluate(errorStateExpression);
-  check("live message_end shows the error", live.alert && live.label === "出错" && live.text === liveError, live);
+  check("live message_end shows the final error", live.alert && live.label === "出错" && live.text === liveError, live);
+
+  await evaluate(`handleEvent({ type: "agent_end", willRetry: true })`);
+  const internalRetry = await evaluate(errorStateExpression);
+  check("Pi internal retry removes the transient error", !internalRetry.alert, internalRetry);
+
+  await evaluate(`(() => {
+    clearChat();
+    const failed = {
+      role: "assistant",
+      content: [],
+      api: "openai-responses",
+      stopReason: "error",
+      errorMessage: "Unexpected end of JSON input",
+      timestamp: Date.now() - 100,
+    };
+    const recovered = {
+      role: "assistant",
+      content: [{ type: "text", text: "恢复后的最终回答" }],
+      api: "openai-responses",
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    buildBlocksFromMessages([
+      { role: "user", content: [{ type: "text", text: "继续" }], timestamp: failed.timestamp - 100 },
+      failed,
+      recovered,
+    ]);
+    rebuildChat();
+  })()`);
+  const replayedRetry = await evaluate(errorStateExpression);
+  check(
+    "history hides only an error followed by an internal retry",
+    !replayedRetry.alert && replayedRetry.chatText.includes("恢复后的最终回答"),
+    replayedRetry
+  );
+
+  await evaluate(fixtureExpression("live", liveError));
+  await evaluate(`handleEvent({ type: "agent_end", autoRetryPending: true })`);
+  const desktopRetry = await evaluate(errorStateExpression);
+  check("desktop recovery removes the transient error immediately", !desktopRetry.alert, desktopRetry);
+  await evaluate(`handleEvent({ type: "auto_retry_failed" })`);
+  const failedRecovery = await evaluate(errorStateExpression);
+  check("failed recovery prompt restores the final error", failedRecovery.text === liveError, failedRecovery);
+
+  await evaluate(fixtureExpression("live", liveError));
+  await evaluate(`handleEvent({ type: "agent_end", autoRetryPending: true })`);
+  await evaluate(`handleEvent({
+    type: "message_start",
+    message: { role: "user", content: [{ type: "text", text: "[[pi-desktop:auto-retry]] retry" }] }
+  })`);
+  const hiddenNotice = await evaluate(errorStateExpression);
+  check("hidden recovery prompt does not remove another assistant block", !hiddenNotice.alert, hiddenNotice);
 
   await evaluate(fixtureExpression("history", ""));
   const fallback = await evaluate(errorStateExpression);
@@ -165,6 +219,37 @@ async function main() {
 
   await evaluate(fixtureExpression("history", historicalError));
   await capture("pi-desktop-assistant-error.png");
+
+  const realStreamCwd = process.env.CDP_REAL_STREAM_CWD;
+  if (realStreamCwd) {
+    fs.mkdirSync(realStreamCwd, { recursive: true });
+    const marker = "REAL_STREAM_OK_42";
+    const started = await evaluate(`(async () => {
+      const connected = await connectTo(${JSON.stringify(realStreamCwd)});
+      if (!connected) return { connected: false };
+      await api.command({ type: "set_thinking_level", level: "off" });
+      clearChat();
+      els.input.value = ${JSON.stringify("只回复 REAL_STREAM_OK_42，不要调用工具。")};
+      await sendCurrentInput();
+      return { connected: true };
+    })()`);
+    check("real stream test connects to the temporary project", started && started.connected, started);
+    if (started && started.connected) {
+      await waitFor(
+        `!state.isStreaming && !!(document.querySelector(".assistant-error") || document.getElementById("chat").textContent.includes(${JSON.stringify(marker)}))`,
+        240000,
+        "real provider stream"
+      );
+      const realStream = await evaluate(`(() => ({
+        error: (document.querySelector(".assistant-error-message") || {}).textContent || "",
+        marker: document.getElementById("chat").textContent.includes(${JSON.stringify(marker)}),
+        sessionFile: state.activeFile || "",
+      }))()`);
+      check("real pro20x stream reaches the renderer without an error", realStream.marker && !realStream.error, realStream);
+      console.log(`  real session ${realStream.sessionFile || "(unknown)"}`);
+    }
+  }
+
   console.log(failures ? `${failures} check(s) failed` : "All assistant error checks passed");
   if (socket) socket.close();
   process.exit(failures ? 1 : 0);
