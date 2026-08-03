@@ -10,10 +10,18 @@ const readline = require("readline");
 
 const SCAN_CONCURRENCY = 8;
 const MAX_REQUESTS = 10000;
+const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
+const FIRST_OUTPUT_EVENT_TYPES = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
 
 function finiteNumber(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
+}
+
+function optionalDuration(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 function usageShape(usage) {
@@ -83,11 +91,14 @@ function emptyTotals() {
     cost: 0,
     requests: 0,
     success: 0,
-    latencyMs: 0,
+    firstTokenMs: 0,
+    firstTokenSamples: 0,
+    totalDurationMs: 0,
+    totalDurationSamples: 0,
   };
 }
 
-function addUsage(target, usage, latencyMs, success) {
+function addUsage(target, usage, firstTokenMs, totalDurationMs, success) {
   const u = usageShape(usage);
   target.input += u.input;
   target.output += u.output;
@@ -97,11 +108,22 @@ function addUsage(target, usage, latencyMs, success) {
   target.cost += u.cost.total;
   target.requests += 1;
   if (success) target.success += 1;
-  target.latencyMs += finiteNumber(latencyMs);
+  const first = optionalDuration(firstTokenMs);
+  if (first != null) {
+    target.firstTokenMs += first;
+    target.firstTokenSamples += 1;
+  }
+  const total = optionalDuration(totalDurationMs);
+  if (total != null) {
+    target.totalDurationMs += total;
+    target.totalDurationSamples += 1;
+  }
 }
 
 function finalizeTotals(total) {
   const billableInput = total.input + total.cacheRead + total.cacheWrite;
+  const avgFirstTokenMs = total.firstTokenSamples ? total.firstTokenMs / total.firstTokenSamples : null;
+  const avgTotalDurationMs = total.totalDurationSamples ? total.totalDurationMs / total.totalDurationSamples : null;
   return {
     input: total.input,
     output: total.output,
@@ -113,7 +135,12 @@ function finalizeTotals(total) {
     success: total.success,
     successRate: total.requests ? (total.success / total.requests) * 100 : 0,
     cacheRate: billableInput ? (total.cacheRead / billableInput) * 100 : 0,
-    avgLatencyMs: total.requests ? total.latencyMs / total.requests : 0,
+    firstTokenSamples: total.firstTokenSamples,
+    totalDurationSamples: total.totalDurationSamples,
+    avgFirstTokenMs,
+    avgTotalDurationMs,
+    // Keep the original field as a total-duration compatibility alias.
+    avgLatencyMs: avgTotalDurationMs == null ? 0 : avgTotalDurationMs,
   };
 }
 
@@ -143,8 +170,9 @@ function inferProviderModel(timeline, at, explicitProvider, explicitModel) {
     : { provider: "unknown", model: "unknown" };
 }
 
-function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, latencyMs, sessionName, summary, tokensBefore }) {
+function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore }) {
   const u = usageShape(usage);
+  const total = optionalDuration(totalDurationMs === undefined ? latencyMs : totalDurationMs);
   return {
     id: recordKey({ file, entryId, timestamp, provider, model, usage: u, sourceType, summary, tokensBefore }),
     file,
@@ -161,7 +189,9 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     status: status || (success ? 200 : 500),
     success: !!success,
     stopReason: stopReason || null,
-    latencyMs: finiteNumber(latencyMs),
+    firstTokenMs: optionalDuration(firstTokenMs),
+    totalDurationMs: total,
+    latencyMs: total == null ? 0 : total,
   };
 }
 
@@ -170,7 +200,6 @@ function createSessionParser(file) {
     file,
     cwd: null,
     sessionName: null,
-    lastPromptAt: 0,
     lastEventAt: 0,
     timeline: [],
     records: [],
@@ -207,11 +236,9 @@ function parseSessionLine(parser, raw) {
   if (entry.type === "message") {
     const message = entry.message || {};
     const at = timestampMs(message.timestamp) || entryAt || parser.lastEventAt;
-    parser.lastEventAt = Math.max(parser.lastEventAt, at);
-    if (message.role === "user") {
-      parser.lastPromptAt = at;
-      return;
-    }
+    const completedAt = entryAt || at;
+    parser.lastEventAt = Math.max(parser.lastEventAt, at, completedAt);
+    if (message.role === "user") return;
     if (message.role === "assistant" && message.usage) {
       const identity = inferProviderModel(parser.timeline, at, message.provider, message.model);
       parser.records.push(
@@ -227,7 +254,7 @@ function parseSessionLine(parser, raw) {
           sourceType: "assistant",
           success: message.stopReason !== "error" && message.stopReason !== "aborted",
           stopReason: message.stopReason,
-          latencyMs: parser.lastPromptAt && at >= parser.lastPromptAt ? at - parser.lastPromptAt : 0,
+          totalDurationMs: entryAt && entryAt >= at ? entryAt - at : null,
         })
       );
       return;
@@ -247,10 +274,9 @@ function parseSessionLine(parser, raw) {
           sourceType: "tool",
           success: !message.isError,
           stopReason: message.isError ? "error" : "stop",
-          latencyMs: previousEventAt && at >= previousEventAt ? at - previousEventAt : 0,
+          totalDurationMs: previousEventAt && completedAt >= previousEventAt ? completedAt - previousEventAt : null,
         })
       );
-      parser.lastPromptAt = at;
     }
     return;
   }
@@ -272,7 +298,6 @@ function parseSessionLine(parser, raw) {
         tokensBefore: entry.tokensBefore,
         success: true,
         stopReason: "stop",
-        latencyMs: previousEventAt && at >= previousEventAt ? at - previousEventAt : 0,
       })
     );
     parser.lastEventAt = Math.max(parser.lastEventAt, at);
@@ -326,7 +351,7 @@ function aggregateRecords(records, filters = {}) {
   const providers = new Map();
   const models = new Map();
   for (const record of filtered) {
-    addUsage(total, record.usage, record.latencyMs, record.success);
+    addUsage(total, record.usage, record.firstTokenMs, record.totalDurationMs, record.success);
     if (!providers.has(record.provider)) providers.set(record.provider, { provider: record.provider, ...emptyTotals() });
     if (!models.has(modelKey(record.provider, record.model))) {
       models.set(modelKey(record.provider, record.model), {
@@ -335,8 +360,8 @@ function aggregateRecords(records, filters = {}) {
         ...emptyTotals(),
       });
     }
-    addUsage(providers.get(record.provider), record.usage, record.latencyMs, record.success);
-    addUsage(models.get(modelKey(record.provider, record.model)), record.usage, record.latencyMs, record.success);
+    addUsage(providers.get(record.provider), record.usage, record.firstTokenMs, record.totalDurationMs, record.success);
+    addUsage(models.get(modelKey(record.provider, record.model)), record.usage, record.firstTokenMs, record.totalDurationMs, record.success);
   }
 
   const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), MAX_REQUESTS);
@@ -391,6 +416,15 @@ async function mapConcurrent(items, mapper) {
   return results;
 }
 
+function assistantHasOutput(message) {
+  return (message && Array.isArray(message.content) ? message.content : []).some((part) => {
+    if (!part || typeof part !== "object") return false;
+    if (part.type === "text") return !!part.text;
+    if (part.type === "thinking") return !!part.thinking;
+    return part.type === "toolCall";
+  });
+}
+
 class UsageStore {
   constructor({ getRoot, getProviderName } = {}) {
     this.getRoot = getRoot || (() => "");
@@ -398,6 +432,11 @@ class UsageStore {
     this.cache = new Map();
     this.live = new Map();
     this.lastIdentity = new Map();
+    this.pendingAssistant = new Map();
+    this.timings = new Map();
+    this.timingStat = null;
+    this.timingWrite = Promise.resolve();
+    this.timingLoadPromise = null;
     this.scanPromise = null;
   }
 
@@ -405,16 +444,121 @@ class UsageStore {
     if (file) this.cache.delete(file);
   }
 
+  timingFile() {
+    const root = this.getRoot();
+    return root ? path.join(root, TIMING_FILE_NAME) : "";
+  }
+
+  rememberTiming(record) {
+    const key = recordFingerprint(record);
+    const timing = {
+      key,
+      firstTokenMs: optionalDuration(record.firstTokenMs),
+      totalDurationMs: optionalDuration(record.totalDurationMs),
+      recordedAt: Date.now(),
+    };
+    if (timing.firstTokenMs == null && timing.totalDurationMs == null) return;
+    this.timings.set(key, timing);
+    const file = this.timingFile();
+    if (!file) return;
+    this.timingWrite = this.timingWrite
+      .catch(() => {})
+      .then(async () => {
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        await fsp.appendFile(file, `${JSON.stringify(timing)}\n`, "utf8");
+        this.timingStat = null;
+      })
+      .catch(() => {});
+  }
+
+  async loadTimings() {
+    if (this.timingLoadPromise) return this.timingLoadPromise;
+    this.timingLoadPromise = (async () => {
+      await this.timingWrite;
+      const file = this.timingFile();
+      if (!file) return;
+      let stat;
+      try {
+        stat = await fsp.stat(file);
+      } catch {
+        return;
+      }
+      if (this.timingStat && this.timingStat.file === file && this.timingStat.mtimeMs === stat.mtimeMs && this.timingStat.size === stat.size) return;
+      let text;
+      try {
+        text = await fsp.readFile(file, "utf8");
+      } catch {
+        return;
+      }
+      const loaded = new Map();
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const timing = JSON.parse(line);
+          if (timing && timing.key) loaded.set(timing.key, timing);
+        } catch {
+          // A partial final line can be left by an interrupted process; ignore it.
+        }
+      }
+      for (const [key, timing] of this.timings) if (!loaded.has(key)) loaded.set(key, timing);
+      this.timings = loaded;
+      this.timingStat = { file, mtimeMs: stat.mtimeMs, size: stat.size };
+    })().finally(() => {
+      this.timingLoadPromise = null;
+    });
+    return this.timingLoadPromise;
+  }
+
+  withPersistedTiming(record) {
+    const timing = this.timings.get(recordFingerprint(record));
+    if (!timing) return record;
+    const firstTokenMs = optionalDuration(record.firstTokenMs) ?? optionalDuration(timing.firstTokenMs);
+    const totalDurationMs = optionalDuration(record.totalDurationMs) ?? optionalDuration(timing.totalDurationMs);
+    return {
+      ...record,
+      firstTokenMs,
+      totalDurationMs,
+      latencyMs: totalDurationMs == null ? 0 : totalDurationMs,
+    };
+  }
+
   observeEvent(file, event) {
     if (!file || !event) return;
+    const observedAt = optionalDuration(event.observedAt) ?? Date.now();
+    const message = event.message;
+    if (event.type === "message_start" && message && message.role === "assistant") {
+      this.pendingAssistant.set(file, {
+        startedAt: timestampMs(message.timestamp) || observedAt,
+        firstOutputAt: null,
+      });
+      return;
+    }
+    if (event.type === "message_update" && message && message.role === "assistant") {
+      const startedAt = timestampMs(message.timestamp) || observedAt;
+      let pending = this.pendingAssistant.get(file);
+      if (!pending || pending.startedAt !== startedAt) {
+        pending = { startedAt, firstOutputAt: null };
+        this.pendingAssistant.set(file, pending);
+      }
+      const deltaEvent = event.assistantMessageEvent || {};
+      if (pending.firstOutputAt == null && FIRST_OUTPUT_EVENT_TYPES.has(deltaEvent.type) && String(deltaEvent.delta || "").length) {
+        pending.firstOutputAt = observedAt;
+      }
+      return;
+    }
+
     let record = null;
     const known = this.lastIdentity.get(file) || {};
-    if (event.type === "message_end" && event.message && event.message.usage) {
-      const message = event.message;
-      const at = timestampMs(message.timestamp) || Date.now();
+    if (event.type === "message_end" && message && message.usage) {
+      const at = timestampMs(message.timestamp) || observedAt;
       const provider = message.provider || known.provider;
       const model = message.model || known.model;
       if (provider || model) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown" });
+      const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
+      const matchingPending = pending && pending.startedAt === at ? pending : null;
+      let firstTokenMs = matchingPending && matchingPending.firstOutputAt != null ? matchingPending.firstOutputAt - at : null;
+      if (firstTokenMs == null && message.role === "assistant" && assistantHasOutput(message)) firstTokenMs = observedAt - at;
+      if (message.role === "assistant") this.pendingAssistant.delete(file);
       record = buildRecord({
         file,
         cwd: event.cwd,
@@ -426,7 +570,8 @@ class UsageStore {
         sourceType: message.role === "toolResult" ? "tool" : "assistant",
         success: message.role === "toolResult" ? !message.isError : message.stopReason !== "error" && message.stopReason !== "aborted",
         stopReason: message.stopReason,
-        latencyMs: event.durationMs,
+        firstTokenMs,
+        totalDurationMs: message.role === "assistant" ? observedAt - at : event.durationMs,
       });
     } else if (event.type === "compaction_end" && event.result && event.result.usage) {
       const provider = event.result.provider || known.provider;
@@ -434,7 +579,7 @@ class UsageStore {
       record = buildRecord({
         file,
         cwd: event.cwd,
-        timestamp: Date.now(),
+        timestamp: observedAt,
         provider,
         model,
         usage: event.result.usage,
@@ -453,7 +598,7 @@ class UsageStore {
         file,
         cwd: event.cwd,
         entryId: entry.id,
-        timestamp: timestampMs(entry.timestamp) || Date.now(),
+        timestamp: timestampMs(entry.timestamp) || observedAt,
         provider,
         model,
         usage: entry.usage,
@@ -468,6 +613,7 @@ class UsageStore {
     this.invalidate(file);
     if (!this.live.has(file)) this.live.set(file, new Map());
     this.live.get(file).set(record.id, record);
+    if (record.sourceType === "assistant") this.rememberTiming(record);
   }
 
   async scan() {
@@ -503,18 +649,20 @@ class UsageStore {
   }
 
   async query(filters = {}) {
-    const sessions = await this.scan();
+    const [sessions] = await Promise.all([this.scan(), this.loadTimings()]);
     const records = [];
     const scannedKeys = new Set();
     for (const session of sessions) {
-      for (const record of session.records) {
+      for (const rawRecord of session.records) {
+        const record = this.withPersistedTiming(rawRecord);
         records.push(record);
         scannedKeys.add(record.id);
       }
     }
     const historicalFingerprints = new Set(records.map(recordFingerprint));
     for (const map of this.live.values()) {
-      for (const record of map.values()) {
+      for (const rawRecord of map.values()) {
+        const record = this.withPersistedTiming(rawRecord);
         if (!scannedKeys.has(record.id) && !historicalFingerprints.has(recordFingerprint(record))) records.push(record);
       }
     }
@@ -560,4 +708,5 @@ module.exports = {
   finalizeTotals,
   recordKey,
   recordFingerprint,
+  TIMING_FILE_NAME,
 };

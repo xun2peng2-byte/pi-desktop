@@ -1,9 +1,9 @@
-// todo 批量工具与统一执行记录端到端验证：
-//   [1] 历史 batch 快照恢复到执行组标题，不再创建独立任务面板
-//   [2] 展开执行组后直接显示任务正文，不生成任务子级 disclosure
-//   [3] 实时 batch 一次更新多个任务，并在同一用户请求内保持一个执行组
-//   [4] 原子 batch 失败不改任务状态，错误详情仍折叠在组内
-//   [5] 新会话不残留旧任务执行组
+// todo 批量工具、输入区任务面板与统一执行记录端到端验证：
+//   [1] 历史 batch 快照恢复到输入框上方，面板默认折叠
+//   [2] 面板可展开，执行组内任务工具仍按需展示正文
+//   [3] 实时 batch 一次更新多个任务，已展开面板原地刷新
+//   [4] 原子 batch 失败不改任务状态，错误详情仍默认收起
+//   [5] 新会话隐藏任务面板且不残留旧执行组
 // 前置（必须使用隔离实例）：
 //   PI_CODING_AGENT_DIR=/tmp/todo-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9333 --user-data-dir=/tmp/todo-e2e/udd
@@ -172,11 +172,15 @@ async function main() {
   await waitFor(`state.connected && !state.projectConnecting && state.cwd === ${JSON.stringify(FIXTURE_CWD)}`, 30000, "夹具项目连接稳定");
   const sessionReady = await evaluate(`switchToSession(${JSON.stringify(fixtureFile)})`);
   if (!sessionReady) throw new Error("夹具会话切换失败");
-  await waitFor(`state.activeFile === ${JSON.stringify(fixtureFile)} && !sessionSwitching && document.querySelectorAll(".activity-group").length === 1`, 30000, "任务执行组出现");
+  await waitFor(`state.activeFile === ${JSON.stringify(fixtureFile)} && !sessionSwitching && document.querySelectorAll(".activity-group").length === 1 && !document.getElementById("todo-panel").classList.contains("hidden")`, 30000, "任务面板与执行组出现");
 
-  console.log("[1] 历史 batch 快照折叠在执行组");
+  console.log("[1] 历史 batch 快照恢复到输入框上方并默认折叠");
   const history = await evaluate(`(() => {
     const group = document.querySelector(".activity-group");
+    const panel = document.getElementById("todo-panel");
+    const composer = document.getElementById("composer");
+    const panelRect = panel.getBoundingClientRect();
+    const composerRect = composer.getBoundingClientRect();
     return {
       groups: document.querySelectorAll(".activity-group").length,
       tools: document.querySelectorAll(".tool-card").length,
@@ -184,15 +188,36 @@ async function main() {
       task: group.querySelector(".activity-todo-meta").textContent,
       aria: group.querySelector(".activity-header").getAttribute("aria-expanded"),
       text: group.textContent,
-      panelExists: !!document.getElementById("todo-panel"),
+      panelHidden: panel.classList.contains("hidden"),
+      panelCollapsed: panel.classList.contains("collapsed"),
+      panelAria: panel.querySelector(".todo-header").getAttribute("aria-expanded"),
+      panelTitle: panel.querySelector(".todo-title").textContent,
+      panelProgress: panel.querySelector(".todo-progress").textContent,
+      panelRows: panel.querySelectorAll(".todo-row").length,
+      directAboveComposer: panel.nextElementSibling === composer,
+      visuallyAboveComposer: panelRect.bottom <= composerRect.top,
     };
   })()`);
   check("只有一个收起执行组", history.groups === 1 && history.tools === 0 && history.aria === "false", history);
-  check("标题显示任务 1/3", history.task === "任务 1/3", history);
-  check("收起 DOM 不含任务正文", !history.text.includes("历史任务甲") && !history.text.includes("历史任务乙"), history);
-  check("不再存在独立任务面板", history.panelExists === false, history);
+  check("执行组标题显示任务 1/3", history.task === "任务 1/3", history);
+  check("收起执行组不挂载任务正文", !history.text.includes("历史任务甲") && !history.text.includes("历史任务乙"), history);
+  check("任务面板紧贴输入框上方且默认折叠", !history.panelHidden && history.panelCollapsed && history.panelAria === "false" && history.panelTitle === "任务" && history.panelProgress === "1/3" && history.panelRows === 0 && history.directAboveComposer && history.visuallyAboveComposer, history);
 
-  console.log("[2] 展开唯一 disclosure 后直接显示任务正文");
+  const panelExpanded = await evaluate(`(() => {
+    const panel = document.getElementById("todo-panel");
+    const header = panel.querySelector(".todo-header");
+    header.focus();
+    header.click();
+    return {
+      aria: panel.querySelector(".todo-header").getAttribute("aria-expanded"),
+      rows: [...panel.querySelectorAll(".todo-row")].map((row) => ({ cls: row.className, text: row.textContent })),
+      stateCollapsed: state.todoCollapsed,
+      focusRetained: document.activeElement === panel.querySelector(".todo-header"),
+    };
+  })()`);
+  check("展开面板显示完整任务状态并保留键盘焦点", panelExpanded.aria === "true" && panelExpanded.stateCollapsed === false && panelExpanded.focusRetained && panelExpanded.rows.length === 3 && panelExpanded.rows[0].cls.includes("active") && panelExpanded.rows[0].text.includes("正在处理甲") && panelExpanded.rows[1].cls.includes("done") && panelExpanded.rows[2].cls.includes("pending"), panelExpanded);
+
+  console.log("[2] 执行组内任务工具仍保持单行收起");
   const taskBody = await evaluate(`(() => {
     document.querySelector(".activity-header").click();
     const card = document.querySelector('[data-tool-call-id="todo_batch_history"]');
@@ -202,12 +227,26 @@ async function main() {
       keyarg: card.querySelector(".tool-keyarg").textContent,
       rows: body.querySelectorAll(".todo-row").length,
       text: body.textContent,
-      hasJson: body.textContent.includes('"tasks"'),
-      nested: card.querySelectorAll("[aria-expanded], .tool-chevron").length,
+      nested: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
+      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+      whiteSpace: getComputedStyle(card.querySelector(".tool-item-header")).whiteSpace,
     };
   })()`);
-  check("执行组内只有一个 batch 任务详情", taskBody.cards === 1 && taskBody.keyarg.startsWith("批量"), taskBody);
-  check("任务直接显示三行且无子级 disclosure", taskBody.rows === 3 && taskBody.text.includes("历史任务甲") && taskBody.text.includes("历史任务丙") && !taskBody.hasJson && taskBody.nested === 0, taskBody);
+  check("执行组内只有一个 batch 任务摘要", taskBody.cards === 1 && taskBody.keyarg.startsWith("批量"), taskBody);
+  check("任务正文默认收起且摘要只有一行", taskBody.rows === 0 && taskBody.text === "" && taskBody.nested === 1 && taskBody.aria === "false" && taskBody.whiteSpace === "nowrap", taskBody);
+
+  const taskExpanded = await evaluate(`(() => {
+    const card = document.querySelector('[data-tool-call-id="todo_batch_history"]');
+    card.querySelector(".tool-item-header").click();
+    const body = card.querySelector(".tool-body");
+    return {
+      rows: body.querySelectorAll(".todo-row").length,
+      text: body.textContent,
+      hasJson: body.textContent.includes('"tasks"'),
+      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+    };
+  })()`);
+  check("点击任务摘要后显示三行任务而不倾倒 JSON", taskExpanded.rows === 3 && taskExpanded.text.includes("历史任务甲") && taskExpanded.text.includes("历史任务丙") && !taskExpanded.hasJson && taskExpanded.aria === "true", taskExpanded);
 
   console.log("[3] 实时 batch 一次更新多个任务");
   await evaluate(`document.querySelector(".activity-header").click()`);
@@ -236,10 +275,15 @@ async function main() {
       task: current.querySelector(".activity-todo-meta").textContent,
       state: state.todo,
       currentItems: state.currentActivityGroup.items.length,
+      panelProgress: document.querySelector("#todo-panel .todo-progress").textContent,
+      panelAria: document.querySelector("#todo-panel .todo-header").getAttribute("aria-expanded"),
+      panelRows: [...document.querySelectorAll("#todo-panel .todo-row")].map((row) => row.className),
+      panelText: document.getElementById("todo-panel").textContent,
     };
   })()`);
   check("新用户请求只新增一个执行组", live.groups === 2 && live.tools === 0 && live.currentItems === 1, live);
   check("一次 batch 同步多个状态并实时显示 2/3", live.task === "任务 2/3" && live.state.tasks[0].status === "completed" && live.state.tasks[2].status === "in_progress", live);
+  check("已展开面板原地刷新且保持展开", live.panelProgress === "2/3" && live.panelAria === "true" && live.panelRows.length === 3 && live.panelRows[0].includes("done") && live.panelRows[2].includes("active") && live.panelText.includes("正在处理丙"), live);
 
   console.log("[4] 原子失败保留旧状态并折叠错误");
   const failed = await evaluate(`(() => {
@@ -268,14 +312,25 @@ async function main() {
     return {
       collapsed,
       inline: card.classList.contains("tool-card-inline"),
-      nested: card.querySelectorAll("[aria-expanded], .tool-chevron").length,
+      nested: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
+      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
       status: card.className,
       body: card.querySelector(".tool-body").textContent,
     };
   })()`);
   check("失败仍留在同一请求执行组", failed.collapsed.groups === 2 && failed.collapsed.items === 2 && failed.collapsed.summary.includes("1 项失败") && failed.collapsed.status.includes("st-error"), failed);
   check("失败 batch 未提交第一步更新", failed.collapsed.state.tasks[2].status === "in_progress" && failed.collapsed.task === "任务 2/3", failed);
-  check("错误任务无需二次点击即可显示回滚原因", failed.inline && failed.nested === 0 && failed.status.includes("st-error") && failed.body.includes("#999") && failed.body.includes("no changes applied"), failed);
+  check("错误任务也默认单行收起", failed.inline && failed.nested === 1 && failed.aria === "false" && failed.status.includes("st-error") && failed.body === "", failed);
+
+  const failedExpanded = await evaluate(`(() => {
+    const card = document.querySelector('[data-tool-call-id="todo_batch_error"]');
+    card.querySelector(".tool-item-header").click();
+    return {
+      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+      body: card.querySelector(".tool-body").textContent,
+    };
+  })()`);
+  check("点击错误任务摘要后显示回滚原因", failedExpanded.aria === "true" && failedExpanded.body.includes("#999") && failedExpanded.body.includes("no changes applied"), failedExpanded);
 
   const groups = await evaluate(`document.querySelectorAll(".activity-group").length`);
   await evaluate(`document.querySelectorAll(".activity-group")[${groups - 1}].querySelector(".activity-header").click()`);
@@ -283,13 +338,24 @@ async function main() {
   const collapsedText = await evaluate(`document.querySelectorAll(".activity-group")[${groups - 1}].textContent`);
   check("最终收起后 DOM 无任务与错误详情", !collapsedText.includes("历史任务丙") && !collapsedText.includes("#999"), collapsedText);
 
+  const panelCollapsed = await evaluate(`(() => {
+    const panel = document.getElementById("todo-panel");
+    panel.querySelector(".todo-header").click();
+    return {
+      aria: panel.querySelector(".todo-header").getAttribute("aria-expanded"),
+      rows: panel.querySelectorAll(".todo-row").length,
+      progress: panel.querySelector(".todo-progress").textContent,
+    };
+  })()`);
+  check("任务面板可重新收起且保留进度摘要", panelCollapsed.aria === "false" && panelCollapsed.rows === 0 && panelCollapsed.progress === "2/3", panelCollapsed);
+
   const screenshot = await send("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync(SCREENSHOT_PATH, Buffer.from(screenshot.data, "base64"));
   console.log("  screenshot ->", SCREENSHOT_PATH);
 
-  console.log("[5] 新会话不残留旧执行组");
+  console.log("[5] 新会话隐藏任务面板且不残留旧执行组");
   await evaluate(`document.getElementById("btn-new-session").click()`);
-  await waitFor(`state.activeMsgCount === 0 && document.querySelectorAll(".activity-group").length === 0`, 15000, "新会话清空任务执行组");
+  await waitFor(`state.activeMsgCount === 0 && document.querySelectorAll(".activity-group").length === 0 && document.getElementById("todo-panel").classList.contains("hidden")`, 15000, "新会话清空任务面板与执行组");
 
   console.log(failures ? `\n${failures} checks failed` : "\nAll checks passed");
   process.exitCode = failures ? 1 : 0;

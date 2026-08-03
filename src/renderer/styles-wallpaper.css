@@ -122,6 +122,7 @@ html[data-immersive="true"] .chat-surface::before {
 html[data-immersive="true"] .chat,
 html[data-immersive="true"] .widget-area,
 html[data-immersive="true"] .queue-chips,
+html[data-immersive="true"] .todo-panel,
 html[data-immersive="true"] #composer {
   position: relative;
   z-index: 1;
@@ -132,7 +133,7 @@ html[data-immersive="true"] #composer {
   -webkit-backdrop-filter: blur(22px) saturate(1.2);
   box-shadow: 0 16px 44px rgb(0 0 0 / 0.18), inset 0 1px 0 var(--sheen);
 }
-html[data-immersive="true"] :is(.msg-user-line, .suggestion-chip, .widget-area, .queue-chip, .notice .pill) {
+html[data-immersive="true"] :is(.msg-user-line, .suggestion-chip, .widget-area, .queue-chip, .todo-panel, .notice .pill) {
   background: color-mix(in srgb, var(--bg-panel) 68%, transparent);
   backdrop-filter: blur(16px) saturate(1.16);
   -webkit-backdrop-filter: blur(16px) saturate(1.16);
@@ -145,7 +146,8 @@ html[data-immersive="true"] .chat-empty {
   html[data-immersive="true"] .chat-surface::before {
     background: color-mix(in srgb, var(--bg) 28%, transparent);
   }
-  html[data-immersive="true"] #composer { width: calc(100% - 24px); margin-bottom: 12px; }
+  html[data-immersive="true"] :is(.todo-panel, #composer) { width: calc(100% - 24px); }
+  html[data-immersive="true"] #composer { margin-bottom: 12px; }
 }
 
 /* The filtered top bar owns a stacking context and must stay above work views. */

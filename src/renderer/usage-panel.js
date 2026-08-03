@@ -54,10 +54,12 @@ window.UsagePanel = (() => {
     return `${(Number(n) || 0).toFixed(1)}%`;
   }
 
-  function fmtLatency(n) {
-    const value = Number(n) || 0;
+  function fmtDuration(n) {
+    if (n == null || n === "") return "-";
+    const value = Number(n);
+    if (!Number.isFinite(value) || value < 0) return "-";
     if (value < 1000) return `${Math.round(value)}ms`;
-    return `${(value / 1000).toFixed(1)}s`;
+    return `${(value / 1000).toFixed(2)}s`;
   }
 
   function fmtDateTime(ms) {
@@ -91,10 +93,25 @@ window.UsagePanel = (() => {
     </div>`;
   }
 
+  function latencyPair(firstTokenMs, totalDurationMs) {
+    return `<div class="usage-latency-pair">
+      <span>首字</span><strong>${escapeHtml(fmtDuration(firstTokenMs))}</strong>
+      <span>总耗时</span><strong>${escapeHtml(fmtDuration(totalDurationMs))}</strong>
+    </div>`;
+  }
+
+  function latencyCard(firstTokenMs, totalDurationMs) {
+    return `<div class="usage-metric-card latency">
+      <div class="usage-metric-label">平均延迟</div>
+      ${latencyPair(firstTokenMs, totalDurationMs)}
+    </div>`;
+  }
+
   function totals() {
     return (up.data && up.data.summary) || {
       total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-      requests: 0, cost: 0, cacheRate: 0, successRate: 0, avgLatencyMs: 0,
+      requests: 0, cost: 0, cacheRate: 0, successRate: 0,
+      avgFirstTokenMs: null, avgTotalDurationMs: null,
     };
   }
 
@@ -127,7 +144,7 @@ window.UsagePanel = (() => {
       </div>
       <div class="usage-secondary-grid">
         ${metricCard("成功率", fmtRate(d.successRate), `${fmtExactTokens(d.success)} / ${fmtExactTokens(d.requests)} 成功`, "success")}
-        ${metricCard("平均延迟", fmtLatency(d.avgLatencyMs), "上一条消息到响应（含思考）", "latency")}
+        ${latencyCard(d.avgFirstTokenMs, d.avgTotalDurationMs)}
       </div>
     </div>`;
   }
@@ -227,7 +244,7 @@ window.UsagePanel = (() => {
           <td class="num">${fmtExactTokens(u.output)}</td>
           <td class="num cache-num">${fmtExactTokens(u.cacheRead)}</td>
           <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
-          <td class="num">${fmtLatency(r.latencyMs)}</td>
+          <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs)}</td>
           <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>
           <td><span class="usage-source">${escapeHtml(r.sourceLabel || r.sourceType || "请求")}</span></td>
         </tr>`;
@@ -248,7 +265,7 @@ window.UsagePanel = (() => {
         <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
         <td class="num money">${fmtMoney(r.cost)}</td>
         <td class="num">${fmtRate(r.successRate)}</td>
-        <td class="num">${fmtLatency(r.avgLatencyMs)}</td>
+        <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs)}</td>
       </tr>`).join("")}</tbody>
     </table></div>`;
   }

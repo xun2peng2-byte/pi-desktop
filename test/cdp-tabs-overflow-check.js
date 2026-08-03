@@ -82,12 +82,35 @@ async function main() {
   await send("Page.reload", { ignoreCache: true });
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`, 30000, "application boot");
 
+  await waitFor(`!document.getElementById("session-view").classList.contains("hidden")`, 10000, "session view");
+  await evaluate(`document.documentElement.dataset.hasBackground = "true"; document.getElementById("wtab-add").click()`);
+  await waitFor(`!document.getElementById("wtab-add-pop").classList.contains("hidden")`);
+  const addMenuHit = await evaluate(`(() => {
+    const menu = document.getElementById("wtab-add-pop");
+    const items = [...menu.querySelectorAll(".wtab-add-menu")].map((item) => {
+      const rect = item.getBoundingClientRect();
+      const topElement = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return {
+        label: item.textContent.trim(),
+        topElement: topElement ? topElement.tagName.toLowerCase() + "#" + topElement.id + "." + topElement.className : null,
+        onTop: Boolean(topElement && menu.contains(topElement)),
+      };
+    });
+    return {
+      allItemsOnTop: items.length === 4 && items.every((item) => item.onTop),
+      items,
+    };
+  })()`);
+  check("wallpaper session view keeps every add-menu item topmost", addMenuHit.allItemsOnTop, addMenuHit);
+  await evaluate(`document.getElementById("wtab-add").click()`);
+
   // A wide viewport keeps the setup deterministic; the final database tab is active.
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
   for (let i = 0; i < 9; i++) await evaluate(`WorkspaceTabs.newDbTab()`);
   await waitFor(`document.querySelectorAll("#wtabs .wtab").length >= 9`, 10000, "create tabs");
 
   await send("Emulation.setDeviceMetricsOverride", { width: 720, height: 800, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`WorkspaceTabs.render()`);
   await waitFor(`!document.getElementById("wtab-overflow").hidden && document.querySelectorAll("#wtabs .wtab[hidden]").length > 0`, 10000, "overflow layout");
 
   let snapshot = await evaluate(SNAPSHOT);
@@ -96,10 +119,22 @@ async function main() {
   check("overflow button reports the hidden count", snapshot.overflowTitle.startsWith(`${snapshot.hidden.length} `), snapshot);
   check("overflow arrow is the rightmost tab-bar control", await evaluate(`document.getElementById("wtab-overflow").getBoundingClientRect().right > document.getElementById("wtab-add").getBoundingClientRect().right`));
 
-  await evaluate(`document.getElementById("wtab-overflow").click()`);
+  await evaluate(`document.documentElement.dataset.hasBackground = "true"; document.getElementById("wtab-overflow").click()`);
   await waitFor(`!document.getElementById("wtab-overflow-pop").hidden`);
   const menuIds = await evaluate(`[...document.querySelectorAll("#wtab-overflow-pop .wtab-overflow-item")].map((item) => item.dataset.id)`);
   check("menu entries exactly match hidden tabs", menuIds.join("|") === snapshot.hidden.join("|"), { hidden: snapshot.hidden, menuIds });
+  const menuHit = await evaluate(`(() => {
+    const menu = document.getElementById("wtab-overflow-pop");
+    const item = menu.querySelector(".wtab-overflow-item");
+    const rect = item.getBoundingClientRect();
+    const topElement = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return {
+      menuRect: { left: menu.getBoundingClientRect().left, top: menu.getBoundingClientRect().top, width: menu.offsetWidth, height: menu.offsetHeight },
+      topElement: topElement ? topElement.tagName.toLowerCase() + "#" + topElement.id + "." + topElement.className : null,
+      menuOnTop: Boolean(topElement && menu.contains(topElement)),
+    };
+  })()`);
+  check("wallpaper mode keeps the overflow menu above the workspace", menuHit.menuOnTop, menuHit);
 
   const targetId = snapshot.hidden[0];
   await evaluate(`(() => {
@@ -116,6 +151,7 @@ async function main() {
   check("menu closes after selection", await evaluate(`document.getElementById("wtab-overflow-pop").hidden`));
 
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`WorkspaceTabs.render()`);
   await waitFor(`document.getElementById("wtab-overflow").hidden && document.querySelectorAll("#wtabs .wtab[hidden]").length === 0`, 10000, "restore wide layout");
   snapshot = await evaluate(SNAPSHOT);
   check("wide viewport restores all tabs and hides the arrow", snapshot.hidden.length === 0 && snapshot.overflowHidden, snapshot);

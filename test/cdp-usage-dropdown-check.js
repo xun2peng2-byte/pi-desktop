@@ -84,6 +84,15 @@ async function main() {
   check("native selects are removed", await evaluate(`document.querySelectorAll(".usage-filterbar select").length === 0`));
   check("three themed triggers render", await evaluate(`document.querySelectorAll(".usage-select-trigger").length === 3`));
   check("trigger dimensions stay stable", await evaluate(`[...document.querySelectorAll(".usage-select-trigger")].every((el) => Math.round(el.getBoundingClientRect().height) === 34)`));
+  const latencyLayout = await evaluate(`(() => {
+    const pair = document.querySelector(".usage-metric-card.latency .usage-latency-pair");
+    if (!pair) return null;
+    const labels = [...pair.querySelectorAll("span")].map((item) => item.textContent.trim());
+    const values = [...pair.querySelectorAll("strong")].map((item) => item.textContent.trim());
+    return { labels, values, fits: pair.scrollWidth <= pair.clientWidth + 1 };
+  })()`);
+  check("latency summary uses first-token and total-duration rows", latencyLayout && latencyLayout.labels.join("/") === "首字/总耗时" && latencyLayout.values.length === 2, latencyLayout);
+  check("latency summary does not clip", latencyLayout && latencyLayout.fits, latencyLayout);
 
   await evaluate(`document.querySelector('[data-usage-select="range"]').click()`);
   check("range menu opens with selected state", await evaluate(`(() => {

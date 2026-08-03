@@ -1,5 +1,5 @@
 // 总 token 用量聚合（src/main/usage.js）单元测试：
-// JSONL 解析、请求/压缩/分支摘要归类、模型时间线归属、延迟口径、
+// JSONL 解析、请求/压缩/分支摘要归类、模型时间线归属、首字/总耗时口径、
 // 日期与 Provider/模型过滤、缓存率公式、实时事件与落盘去重、live 清理。
 "use strict";
 
@@ -16,6 +16,7 @@ const {
   parseSessionFile,
   recordKey,
   recordFingerprint,
+  TIMING_FILE_NAME,
 } = require("../src/main/usage");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,12 +25,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 固定时间线（真实格式：entry.timestamp 为 ISO，message.timestamp 为毫秒数）
 // ---------------------------------------------------------------------------
 const T0 = Date.parse("2026-07-23T09:00:00Z");
-const T1 = T0 + 2000; // user
-const T2 = T0 + 10000; // assistant #1（延迟 = 8000ms）
-const T3 = T0 + 12000; // toolResult（延迟 = 2000ms）
-const T4 = T0 + 20000; // assistant #2（延迟应从 toolResult 算起 = 8000ms）
-const T5 = T0 + 30000; // compaction（延迟 = 10000ms）
-const T6 = T0 + 5 * 60000; // branch_summary（延迟 = 270000ms）
+const T1 = T0 + 2000; // user / assistant #1 request start
+const T2 = T0 + 10000; // assistant #1 persisted after 8000ms
+const T3 = T0 + 12000; // toolResult persisted after 2000ms
+const T4 = T0 + 20000; // assistant #2 persisted after 8000ms
+const T5 = T0 + 30000; // compaction persisted (start is not recoverable)
+const T6 = T0 + 5 * 60000; // branch_summary persisted (start is not recoverable)
 
 const USAGE1 = {
   input: 100, output: 50, cacheRead: 50, cacheWrite: 10, totalTokens: 210,
@@ -58,8 +59,8 @@ function sessionEntry(cwd = "C:/proj") {
 function modelChange(provider, modelId) {
   return { type: "model_change", id: "m1", parentId: null, timestamp: "2026-07-23T09:00:01.000Z", provider, modelId };
 }
-function messageEntry(id, parentId, message) {
-  return { type: "message", id, parentId, timestamp: new Date(message.timestamp).toISOString(), message };
+function messageEntry(id, parentId, message, persistedAt = message.timestamp) {
+  return { type: "message", id, parentId, timestamp: new Date(persistedAt).toISOString(), message };
 }
 
 /** 完整会话样例行（含一次工具循环、压缩、分支摘要） */
@@ -70,16 +71,16 @@ function sampleLines(cwd) {
     messageEntry("e1", "m1", { role: "user", content: [{ type: "text", text: "hi" }], timestamp: T1 }),
     messageEntry("e2", "e1", {
       role: "assistant", content: [], provider: "ctaigw", model: "kimi-k3",
-      usage: USAGE1, stopReason: "stop", timestamp: T2,
-    }),
+      usage: USAGE1, stopReason: "stop", timestamp: T1,
+    }, T2),
     messageEntry("e3", "e2", {
       role: "toolResult", content: [], provider: "ctaigw", model: "kimi-k3",
       usage: USAGE_TOOL, isError: false, timestamp: T3,
     }),
     messageEntry("e4", "e3", {
       role: "assistant", content: [], provider: "ctaigw", model: "kimi-k3",
-      usage: USAGE2, stopReason: "stop", timestamp: T4,
-    }),
+      usage: USAGE2, stopReason: "stop", timestamp: T3,
+    }, T4),
     {
       type: "compaction", id: "c1", parentId: "e4", timestamp: new Date(T5).toISOString(),
       summary: "summarized", tokensBefore: 900, usage: USAGE_COMPACTION,
@@ -105,7 +106,7 @@ function makeStore(root) {
 }
 
 // ---------------------------------------------------------------------------
-// parseSessionLines：解析、归类、时间线归属、延迟
+// parseSessionLines：解析、归类、时间线归属、首字/总耗时
 // ---------------------------------------------------------------------------
 test("parseSessionLines 归类消息/工具/压缩/分支摘要并按时间线归属模型", () => {
   const { records } = parseSessionLines(SAMPLE_JSONL().split("\n"), "F:/s.jsonl");
@@ -115,27 +116,30 @@ test("parseSessionLines 归类消息/工具/压缩/分支摘要并按时间线�
   assert.equal(r1.sourceType, "assistant");
   assert.equal(r1.provider, "ctaigw");
   assert.equal(r1.model, "kimi-k3");
-  assert.equal(r1.timestamp, T2);
-  assert.equal(r1.latencyMs, T2 - T1); // 从 user 消息算起
+  assert.equal(r1.timestamp, T1);
+  assert.equal(r1.firstTokenMs, null); // JSONL 不保存流增量，历史首字不可回溯
+  assert.equal(r1.totalDurationMs, T2 - T1);
+  assert.equal(r1.latencyMs, T2 - T1); // 旧字段兼容映射为总耗时
   assert.equal(r1.usage.cacheRead, 50);
   assert.equal(r1.usage.cost.total, 3.7);
   assert.equal(r1.cwd, "C:/proj");
 
   assert.equal(r2.sourceType, "tool");
   assert.equal(r2.success, true);
-  assert.equal(r2.latencyMs, T3 - T2); // 从上一条 assistant 结束算起
+  assert.equal(r2.firstTokenMs, null);
+  assert.equal(r2.totalDurationMs, T3 - T2); // 工具耗时由相邻持久化时间推导
 
   assert.equal(r3.sourceType, "assistant");
-  assert.equal(r3.latencyMs, T4 - T3); // 从 toolResult 算起，而非用户消息
+  assert.equal(r3.totalDurationMs, T4 - T3);
   assert.equal(r3.success, true);
 
   assert.equal(r4.sourceType, "compaction");
   assert.equal(r4.summary, "summarized");
   assert.equal(r4.tokensBefore, 900);
-  assert.equal(r4.latencyMs, T5 - T4);
+  assert.equal(r4.totalDurationMs, null);
 
   assert.equal(r5.sourceType, "branchSummary");
-  assert.equal(r5.latencyMs, T6 - T5);
+  assert.equal(r5.totalDurationMs, null);
 });
 
 test("parseSessionFile 流式解析与内存行解析结果一致", async () => {
@@ -202,7 +206,11 @@ test("aggregateRecords 汇总总数与缓存率", () => {
   // 缓存率 = cacheRead / (input + cacheRead + cacheWrite)
   assert.ok(Math.abs(result.summary.cacheRate - (110 / 590) * 100) < 1e-9);
   assert.equal(result.summary.successRate, 100);
-  assert.equal(result.summary.avgLatencyMs, (8000 + 2000 + 8000 + 10000 + 270000) / 5);
+  assert.equal(result.summary.firstTokenSamples, 0);
+  assert.equal(result.summary.avgFirstTokenMs, null);
+  assert.equal(result.summary.totalDurationSamples, 3);
+  assert.equal(result.summary.avgTotalDurationMs, (8000 + 2000 + 8000) / 3);
+  assert.equal(result.summary.avgLatencyMs, result.summary.avgTotalDurationMs);
 
   // Provider / 模型分组
   assert.equal(result.providers.length, 1);
@@ -309,6 +317,60 @@ test("实时 message_end 事件先于落盘可见，落盘后不重复计数", a
   result = await store.query({});
   assert.equal(result.summary.requests, 6);
   assert.equal(result.summary.input, 470 + 12);
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("实时流事件采集首字/总耗时并在重启后从侧车恢复", async () => {
+  const root = await tmpRoot();
+  const file = path.join(root, "s1.jsonl");
+  const requestAt = T6 + 10000;
+  const firstOutputAt = requestAt + 1930;
+  const completedAt = requestAt + 24410;
+  const initial = [
+    sessionEntry(),
+    modelChange("ctaigw", "kimi-k3"),
+    messageEntry("e1", "m1", { role: "user", content: [{ type: "text", text: "x" }], timestamp: requestAt - 100 }),
+  ];
+  await fsp.writeFile(file, initial.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+
+  const message = {
+    role: "assistant",
+    content: [{ type: "text", text: "done" }],
+    provider: "ctaigw",
+    model: "kimi-k3",
+    usage: USAGE1,
+    stopReason: "stop",
+    timestamp: requestAt,
+  };
+  const store = makeStore(root);
+  store.observeEvent(file, {
+    type: "message_start",
+    message: { ...message, content: [], stopReason: "pending" },
+    observedAt: requestAt + 200,
+  });
+  store.observeEvent(file, {
+    type: "message_update",
+    message: { ...message, content: [{ type: "thinking", thinking: "x" }], stopReason: "pending" },
+    assistantMessageEvent: { type: "thinking_delta", delta: "x" },
+    observedAt: firstOutputAt,
+  });
+  store.observeEvent(file, { type: "message_end", message, observedAt: completedAt });
+
+  let result = await store.query({});
+  assert.equal(result.summary.requests, 1);
+  assert.equal(result.requests[0].firstTokenMs, 1930);
+  assert.equal(result.requests[0].totalDurationMs, 24410);
+  assert.equal(result.summary.avgFirstTokenMs, 1930);
+  assert.equal(result.summary.avgTotalDurationMs, 24410);
+  assert.ok((await fsp.stat(path.join(root, TIMING_FILE_NAME))).size > 0);
+
+  await fsp.appendFile(file, `${JSON.stringify(messageEntry("e2", "e1", message, completedAt))}\n`);
+  const restored = makeStore(root);
+  result = await restored.query({});
+  assert.equal(result.summary.requests, 1); // 侧车文件不会被当成会话重复扫描
+  assert.equal(result.requests[0].firstTokenMs, 1930);
+  assert.equal(result.requests[0].totalDurationMs, 24410);
 
   await fsp.rm(root, { recursive: true, force: true });
 });

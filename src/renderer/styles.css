@@ -558,6 +558,8 @@ body.col-resizing * { cursor: col-resize !important; }
 
 /* --- 工作区标签栏（会话 / Git / 数据库标签页） --- */
 #tabbar {
+  position: relative;
+  z-index: 80;
   display: flex;
   align-items: center;
   height: 36px;

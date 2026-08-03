@@ -142,7 +142,9 @@ function createChannelManager(deps) {
   function forwardChannelEvent(channel, msg) {
     // 任何会话事件都可能改变消息、统计或 get_state；下次重挂必须重新取一次。
     channel.bundleCache.invalidate();
-    if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
+    if (msg && ["message_start", "message_update"].includes(msg.type) && msg.message && msg.message.role === "assistant") {
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
+    } else if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     } else if (msg && msg.type === "compaction_end" && msg.result && msg.result.usage) {

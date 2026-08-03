@@ -62,6 +62,7 @@ const els = {
   statusRight: $("status-right"),
   sidebarFooter: $("sidebar-footer"),
   queueChips: $("queue-chips"),
+  todoPanel: $("todo-panel"),
   widgetArea: $("widget-area"),
   modalOverlay: $("modal-overlay"),
   modal: $("modal"),
@@ -124,6 +125,7 @@ const state = {
   statusEntries: new Map(),
   widgets: new Map(),
   todo: null, // todo/todo_batch 最新任务快照 { tasks: [...], nextId }
+  todoCollapsed: true, // 每次进入会话默认折叠；当前会话内保留用户手动展开状态
   stats: null,
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
   bootReady: false,

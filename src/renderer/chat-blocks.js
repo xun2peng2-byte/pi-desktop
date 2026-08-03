@@ -162,10 +162,12 @@ function normalizeTodoDetails(details) {
   return null;
 }
 
-/** 实时通道：todo 工具成功执行后记录最新任务快照。 */
+/** 实时通道：todo 工具成功执行后记录最新任务快照并立即刷新面板。 */
 function applyTodoDetails(details) {
   const snapshot = normalizeTodoDetails(details);
-  if (snapshot) state.todo = snapshot;
+  if (!snapshot) return;
+  state.todo = snapshot;
+  renderTodoPanel();
 }
 
 /**
@@ -174,15 +176,19 @@ function applyTodoDetails(details) {
  * 说明首屏页没有任何快照，用更早页的最后一条做种子，否则不动（更早的快照必然更旧）。
  */
 function replayTodoFromMessages(messages, { reset = false } = {}) {
-  if (reset) state.todo = null;
+  if (reset) {
+    state.todo = null;
+    state.todoCollapsed = true;
+  }
   for (const message of messages || []) {
     if (!message || message.role !== "toolResult" || !isTodoTool(message.toolName)) continue;
     const snapshot = normalizeTodoDetails(message.details);
     if (snapshot) state.todo = snapshot;
   }
+  renderTodoPanel();
 }
 
-/** 单条任务行 HTML（执行记录中的 todo 工具正文使用）。 */
+/** 单条任务行 HTML（输入区任务面板与执行记录正文共用）。 */
 function todoRowHtml(task) {
   const terminal = task.status === "completed" || task.status === "deleted";
   const glyph = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : "○";
@@ -197,6 +203,38 @@ function todoRowHtml(task) {
     : "";
   return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span><span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
 }
+
+function renderTodoPanel() {
+  const root = els.todoPanel;
+  if (!root) return;
+  const tasks = state.todo ? state.todo.tasks.filter((task) => task.status !== "deleted") : [];
+  if (!tasks.length) {
+    root.classList.add("hidden");
+    root.replaceChildren();
+    return;
+  }
+
+  const done = tasks.filter((task) => task.status === "completed").length;
+  const collapsed = state.todoCollapsed !== false;
+  root.classList.remove("hidden");
+  root.classList.toggle("collapsed", collapsed);
+  root.innerHTML =
+    `<button type="button" class="todo-header" aria-expanded="${collapsed ? "false" : "true"}" title="${collapsed ? "展开任务列表" : "收起任务列表"}">` +
+    '<span class="todo-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>' +
+    '<span class="todo-title">任务</span>' +
+    `<span class="todo-progress">${done}/${tasks.length}</span>` +
+    '</button>' +
+    (collapsed ? "" : `<div class="todo-rows">${tasks.map(todoRowHtml).join("")}</div>`);
+}
+
+els.todoPanel.addEventListener("click", (event) => {
+  const header = event.target.closest(".todo-header");
+  if (!header) return;
+  const restoreFocus = document.activeElement === header;
+  state.todoCollapsed = !state.todoCollapsed;
+  renderTodoPanel();
+  if (restoreFocus) els.todoPanel.querySelector(".todo-header").focus();
+});
 
 /** todo 工具卡的标题关键参数：动作 · 主题/#id。 */
 function todoKeyArg(args) {

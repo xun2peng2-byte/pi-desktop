@@ -351,19 +351,30 @@ function renderSubagentCard(el, block) {
   </button>`;
 }
 
-const INLINE_SUMMARY_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
-
-function inlineToolShowsBody(block, patch) {
-  if (block.name === "bash" || isTodoTool(block.name)) return true;
-  if (patch || block.name === "write") return true;
-  if (block.status === "error") return true;
-  if (INLINE_SUMMARY_ONLY_TOOLS.has(block.name)) return false;
-  return !!block.output || block.status === "running" || !!block.lazyEntryId;
-}
-
 function openSubagentBlock(block) {
   if (!window.WorkspaceTabs || !window.SubagentPanel || !block || !block.toolCallId) return;
   window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
+}
+
+function bindInlineToolDisclosure(el, block) {
+  if (el.dataset.disclosureBound) return;
+  el.dataset.disclosureBound = "1";
+  const toggle = () => {
+    const header = el.querySelector(".tool-item-header");
+    const restoreFocus = document.activeElement === header;
+    block.expanded = !block.expanded;
+    renderToolCard(el, block);
+    if (restoreFocus) el.querySelector(".tool-item-header").focus();
+    if (block.expanded) hydrateInlineToolBlock(block);
+  };
+  el.addEventListener("click", (event) => {
+    if (event.target.closest(".tool-item-header")) toggle();
+  });
+  el.addEventListener("keydown", (event) => {
+    if (!event.target.closest(".tool-item-header") || !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    toggle();
+  });
 }
 
 function renderToolCard(el, block) {
@@ -375,8 +386,8 @@ function renderToolCard(el, block) {
   }
   const isCommand = block.name === "bash";
   const isChangeDisclosure = block.name === "edit" || block.name === "write";
-  const hasInlineDisclosure = isCommand || isChangeDisclosure;
-  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${hasInlineDisclosure && block.expanded ? " expanded" : ""}`;
+  const expanded = !!block.expanded;
+  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${expanded ? " expanded" : ""}`;
   const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args);
 
   const details = block.details || {};
@@ -406,7 +417,7 @@ function renderToolCard(el, block) {
 
   const nameHtml = `<span class="tool-name">${escapeHtml(TOOL_LABELS[block.name] || block.name)}</span>`;
 
-  // 非命令工具保留行数与耗时；命令通过第二层 disclosure 按需显示输出。
+  // 折叠摘要保留行数与耗时；所有工具正文都通过第二层 disclosure 按需显示。
   let metaHtml = "";
   if (!isCommand && (block.status === "done" || block.status === "error")) {
     const parts = [];
@@ -419,32 +430,13 @@ function renderToolCard(el, block) {
   el.classList.add("tool-card-inline");
   if (isCommand) {
     el.classList.add("tool-card-inline-command");
-    const expanded = !!block.expanded;
     el.innerHTML =
-      `<button type="button" class="tool-command-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起命令输出" : "展开命令输出"}">` +
+      `<button type="button" class="tool-command-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起命令输出" : "展开命令输出"}">` +
       statusHtml +
       commandDetailHtml(block) +
-      `<span class="tool-command-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
-      '</button><div class="tool-body"></div>';
-    if (!el.dataset.commandBound) {
-      el.dataset.commandBound = "1";
-      const toggle = () => {
-        const header = el.querySelector(".tool-command-header");
-        const restoreFocus = document.activeElement === header;
-        block.expanded = !block.expanded;
-        renderToolCard(el, block);
-        if (restoreFocus) el.querySelector(".tool-command-header").focus();
-        if (block.expanded) hydrateInlineToolBlock(block);
-      };
-      el.addEventListener("click", (event) => {
-        if (event.target.closest(".tool-command-header")) toggle();
-      });
-      el.addEventListener("keydown", (event) => {
-        if (!event.target.closest(".tool-command-header") || !["Enter", " "].includes(event.key)) return;
-        event.preventDefault();
-        toggle();
-      });
-    }
+      `<span class="tool-command-chevron tool-item-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+      '</button><div class="tool-body" hidden></div>';
+    bindInlineToolDisclosure(el, block);
     const body = el.querySelector(".tool-body");
     if (!expanded) return;
     renderToolBody(body, block, { includeCommand: false });
@@ -452,60 +444,25 @@ function renderToolCard(el, block) {
     return;
   }
 
-  if (isChangeDisclosure) {
-    el.classList.add("tool-card-inline-edit");
-    const expanded = !!block.expanded;
-    const detailLabel = block.name === "write" ? "写入" : "编辑";
-    el.innerHTML =
-      `<button type="button" class="tool-edit-header tool-inline-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${detailLabel}详情">` +
-      statusHtml +
-      nameHtml +
-      `<span class="tool-keyarg">${escapeHtml(keyArg)}</span>` +
-      badgeHtml +
-      metaHtml +
-      `<span class="tool-edit-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
-      '</button><div class="tool-body"></div>';
-    if (!el.dataset.editBound) {
-      el.dataset.editBound = "1";
-      const toggle = () => {
-        const header = el.querySelector(".tool-edit-header");
-        const restoreFocus = document.activeElement === header;
-        block.expanded = !block.expanded;
-        renderToolCard(el, block);
-        if (restoreFocus) el.querySelector(".tool-edit-header").focus();
-        if (block.expanded) hydrateInlineToolBlock(block);
-      };
-      el.addEventListener("click", (event) => {
-        if (event.target.closest(".tool-edit-header")) toggle();
-      });
-      el.addEventListener("keydown", (event) => {
-        if (!event.target.closest(".tool-edit-header") || !["Enter", " "].includes(event.key)) return;
-        event.preventDefault();
-        toggle();
-      });
-    }
-    const body = el.querySelector(".tool-body");
-    if (!expanded) return;
-    renderToolBody(body, block);
-    body.hidden = !body.childElementCount;
-    return;
-  }
-
+  el.classList.add("tool-card-inline-disclosure");
+  if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
+  const detailLabel = isChangeDisclosure ? (block.name === "write" ? "写入" : "编辑") : (TOOL_LABELS[block.name] || block.name || "工具");
+  const headerClass = isChangeDisclosure ? "tool-edit-header" : "tool-detail-header";
+  const chevronClass = isChangeDisclosure ? "tool-edit-chevron" : "tool-detail-chevron";
   el.innerHTML =
-    '<div class="tool-inline-header">' +
+    `<button type="button" class="${headerClass} tool-disclosure-header tool-inline-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${escapeHtml(detailLabel)}详情">` +
     statusHtml +
     nameHtml +
     `<span class="tool-keyarg">${escapeHtml(keyArg)}</span>` +
     badgeHtml +
     metaHtml +
-    '</div><div class="tool-body"></div>';
+    `<span class="${chevronClass} tool-disclosure-chevron tool-item-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+    '</button><div class="tool-body" hidden></div>';
+  bindInlineToolDisclosure(el, block);
   const body = el.querySelector(".tool-body");
-  const showBody = inlineToolShowsBody(block, patch);
-  body.hidden = !showBody;
-  if (showBody) {
-    renderToolBody(body, block);
-    if (!body.childElementCount) body.hidden = true;
-  }
+  if (!expanded) return;
+  renderToolBody(body, block);
+  body.hidden = !body.childElementCount;
 }
 
 /**
@@ -574,11 +531,8 @@ function renderToolBody(body, block, options = {}) {
 }
 
 function inlineToolNeedsHydration(block) {
-  if (!block || !block.lazyEntryId || block.name === "subagent") return false;
-  if (block.name === "bash" && !block.expanded) return false;
-  if ((block.name === "edit" || block.name === "write") && !block.expanded) return false;
+  if (!block || !block.lazyEntryId || block.name === "subagent" || !block.expanded) return false;
   if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) return false;
-  if (INLINE_SUMMARY_ONLY_TOOLS.has(block.name) && block.status !== "error") return false;
   return true;
 }
 
