@@ -78,7 +78,8 @@ async function main() {
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);
   await waitFor(`!document.getElementById("usage-panel").classList.contains("hidden") && document.querySelectorAll(".usage-select-trigger").length === 3`);
-  await sleep(500);
+  await waitFor(`!document.querySelector(".usage-loading") && !document.getElementById("usage-panel").classList.contains("is-refreshing")`);
+  await sleep(100);
 
   console.log("Desktop dropdown");
   check("native selects are removed", await evaluate(`document.querySelectorAll(".usage-filterbar select").length === 0`));
@@ -135,8 +136,49 @@ async function main() {
   check("outside click closes menu", await evaluate(`document.querySelector('[data-usage-select="range"]').getAttribute("aria-expanded") === "false"`));
 
   await evaluate(`document.querySelector('[data-usage-select="provider"]').click()`);
-  await evaluate(`UsagePanel.refresh()`);
-  check("live refresh preserves the open menu", await evaluate(`document.querySelector('[data-usage-select="provider"]').getAttribute("aria-expanded") === "true"`));
+  const refreshProbe = await evaluate(`(async () => {
+    const panel = document.getElementById("usage-panel");
+    const stable = {
+      shell: panel.querySelector(".usage-panel-inner"),
+      head: panel.querySelector(".usage-panel-head"),
+      filters: panel.querySelector('[data-usage-region="filters"]'),
+      summary: panel.querySelector('[data-usage-region="summary"]'),
+      tabs: panel.querySelector('[data-usage-region="tabs"]'),
+      content: panel.querySelector('[data-usage-region="content"]'),
+      providerTrigger: panel.querySelector('[data-usage-select="provider"]'),
+    };
+    let loadingSeen = !!panel.querySelector(".usage-loading");
+    const observer = new MutationObserver(() => {
+      if (panel.querySelector(".usage-loading")) loadingSeen = true;
+    });
+    observer.observe(panel, { childList: true, subtree: true });
+    const maxScroll = Math.max(0, panel.scrollHeight - panel.clientHeight);
+    panel.scrollTop = Math.min(180, maxScroll);
+    const expectedScroll = panel.scrollTop;
+    await UsagePanel.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    observer.disconnect();
+    return {
+      shellStable: stable.shell === panel.querySelector(".usage-panel-inner"),
+      headStable: stable.head === panel.querySelector(".usage-panel-head"),
+      regionNodesStable: stable.filters === panel.querySelector('[data-usage-region="filters"]')
+        && stable.summary === panel.querySelector('[data-usage-region="summary"]')
+        && stable.tabs === panel.querySelector('[data-usage-region="tabs"]')
+        && stable.content === panel.querySelector('[data-usage-region="content"]'),
+      unchangedFilterStable: stable.providerTrigger === panel.querySelector('[data-usage-select="provider"]'),
+      menuOpen: panel.querySelector('[data-usage-select="provider"]').getAttribute("aria-expanded") === "true",
+      loadingSeen,
+      scrollStable: Math.abs(panel.scrollTop - expectedScroll) <= 1,
+      refreshingFinished: !panel.classList.contains("is-refreshing") && panel.getAttribute("aria-busy") === "false",
+    };
+  })()`);
+  check("live refresh keeps the dashboard shell mounted", refreshProbe.shellStable && refreshProbe.headStable, refreshProbe);
+  check("live refresh keeps stable region containers mounted", refreshProbe.regionNodesStable, refreshProbe);
+  check("unchanged filters are not rebuilt", refreshProbe.unchangedFilterStable, refreshProbe);
+  check("live refresh never swaps data for a loading screen", !refreshProbe.loadingSeen, refreshProbe);
+  check("live refresh preserves panel scroll position", refreshProbe.scrollStable, refreshProbe);
+  check("live refresh preserves the open menu", refreshProbe.menuOpen, refreshProbe);
+  check("live refresh clears its local busy state", refreshProbe.refreshingFinished, refreshProbe);
   await evaluate(`document.querySelector(".usage-panel-head h1").click()`);
 
   await evaluate(`(() => {

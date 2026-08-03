@@ -21,6 +21,7 @@ window.UsagePanel = (() => {
     pollTimer: null,
     refreshQueued: false,
   };
+  const renderedRegions = new Map();
   const panel = () => document.getElementById("usage-panel");
   const now = () => new Date();
   const pad = (n) => String(n).padStart(2, "0");
@@ -289,33 +290,115 @@ window.UsagePanel = (() => {
     </table></div>`;
   }
 
-  function render() {
+  function loadingContent() {
+    return '<div class="usage-loading"><span class="spinner"></span><span>正在读取用量数据…</span></div>';
+  }
+
+  function ensureShell() {
     const el = panel();
-    if (!el || !up.open) return;
-    const openTrigger = el.querySelector('.usage-select-trigger[aria-expanded="true"]');
-    const openField = openTrigger && openTrigger.dataset.usageSelect;
-    const activeOption = document.activeElement && document.activeElement.closest && document.activeElement.closest("[data-usage-option]");
-    const focusedValue = activeOption && activeOption.dataset.usageValue;
-    const restoreTriggerFocus = document.activeElement === openTrigger;
-    const body = up.loading ? '<div class="usage-loading"><span class="spinner"></span><span>正在读取用量数据…</span></div>' :
-      up.tab === "requests" ? renderRequests() : up.tab === "providers" ? renderProviders() : renderModels();
-    el.innerHTML = `<div class="usage-panel-inner">
+    if (!el) return null;
+    const shell = el.querySelector(".usage-panel-inner[data-usage-shell]");
+    if (shell && shell.querySelectorAll("[data-usage-region]").length === 4) return shell;
+    renderedRegions.clear();
+    el.innerHTML = `<div class="usage-panel-inner" data-usage-shell>
       <div class="usage-panel-head"><div><div class="usage-eyebrow">ANALYTICS</div><h1>Token 使用看板</h1><p>统一查看所有会话的请求、缓存与成本。</p></div><div class="usage-live"><span></span>实时同步</div></div>
-      ${renderFilters()}
-      ${renderSummary()}
-      ${renderTabs()}
-      <div class="usage-content">${body}</div>
+      <div class="usage-region" data-usage-region="filters"></div>
+      <div class="usage-region" data-usage-region="summary"></div>
+      <div class="usage-region" data-usage-region="tabs"></div>
+      <div class="usage-content" data-usage-region="content"></div>
     </div>`;
-    if (openField) {
-      const nextTrigger = el.querySelector(`[data-usage-select="${openField}"]`);
-      if (nextTrigger) {
-        openDropdown(nextTrigger);
-        const nextOption = focusedValue && [...nextTrigger.closest(".usage-select").querySelectorAll("[data-usage-option]")]
-          .find((option) => option.dataset.usageValue === focusedValue);
-        if (nextOption) nextOption.focus();
-        else if (restoreTriggerFocus) nextTrigger.focus();
+    return el.querySelector(".usage-panel-inner[data-usage-shell]");
+  }
+
+  function captureFilterUi(target) {
+    const active = document.activeElement;
+    const openTrigger = target.querySelector('.usage-select-trigger[aria-expanded="true"]');
+    const focusedTrigger = active && active.closest && active.closest("[data-usage-select]");
+    const focusedOption = active && active.closest && active.closest("[data-usage-option]");
+    return {
+      openField: openTrigger && openTrigger.dataset.usageSelect,
+      focusedTrigger: focusedTrigger && focusedTrigger.dataset.usageSelect,
+      focusedValue: focusedOption && focusedOption.dataset.usageValue,
+      focusedDate: active && active.dataset && active.dataset.usageField,
+    };
+  }
+
+  function restoreFilterUi(target, state) {
+    if (state.openField) {
+      const trigger = target.querySelector(`[data-usage-select="${state.openField}"]`);
+      if (trigger) {
+        openDropdown(trigger);
+        const option = state.focusedValue && [...trigger.closest(".usage-select").querySelectorAll("[data-usage-option]")]
+          .find((item) => item.dataset.usageValue === state.focusedValue);
+        if (option) option.focus();
+        else if (state.focusedTrigger === state.openField) trigger.focus();
+      }
+      return;
+    }
+    if (state.focusedTrigger) {
+      const trigger = target.querySelector(`[data-usage-select="${state.focusedTrigger}"]`);
+      if (trigger) trigger.focus();
+    } else if (state.focusedDate) {
+      const input = target.querySelector(`[data-usage-field="${state.focusedDate}"]`);
+      if (input) input.focus();
+    }
+  }
+
+  function patchRegion(name, markup) {
+    const el = panel();
+    const target = el && el.querySelector(`[data-usage-region="${name}"]`);
+    if (!target || renderedRegions.get(name) === markup) return false;
+    const filterUi = name === "filters" ? captureFilterUi(target) : null;
+    const tableWrap = name === "content" && target.querySelector(".usage-table-wrap");
+    const tableScroll = tableWrap ? { left: tableWrap.scrollLeft, top: tableWrap.scrollTop } : null;
+    target.innerHTML = markup;
+    renderedRegions.set(name, markup);
+    if (filterUi) restoreFilterUi(target, filterUi);
+    if (tableScroll) {
+      const nextWrap = target.querySelector(".usage-table-wrap");
+      if (nextWrap) {
+        nextWrap.scrollLeft = tableScroll.left;
+        nextWrap.scrollTop = tableScroll.top;
       }
     }
+    return true;
+  }
+
+  function contentMarkup() {
+    if (up.loading && !up.data) return loadingContent();
+    return up.tab === "requests" ? renderRequests() : up.tab === "providers" ? renderProviders() : renderModels();
+  }
+
+  function setRefreshing(refreshing) {
+    const el = panel();
+    if (!el) return;
+    el.classList.toggle("is-refreshing", refreshing);
+    el.setAttribute("aria-busy", refreshing ? "true" : "false");
+  }
+
+  function render({ filters = true, summary = true, tabs = true, content = true } = {}) {
+    const el = panel();
+    if (!el || !up.open || !ensureShell()) return;
+    if (filters) patchRegion("filters", renderFilters());
+    if (summary) patchRegion("summary", renderSummary());
+    if (tabs) patchRegion("tabs", renderTabs());
+    if (content) patchRegion("content", contentMarkup());
+    setRefreshing(up.loading);
+  }
+
+  function queryParams() {
+    const current = range();
+    return {
+      from: current.from,
+      to: current.to,
+      provider: up.provider,
+      model: up.model,
+      limit: up.tab === "requests" ? 300 : 1,
+    };
+  }
+
+  function queryKey(params) {
+    return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit]);
   }
 
   async function refresh() {
@@ -324,24 +407,34 @@ window.UsagePanel = (() => {
       up.refreshQueued = true;
       return;
     }
+    const hadData = !!up.data;
     up.loading = true;
     up.refreshQueued = false;
-    render();
-    const current = range();
+    render({ filters: false, summary: false, tabs: false, content: !hadData });
+    const params = queryParams();
+    let dataApplied = false;
     try {
-      const res = await ctx.api.usageQuery({
-        from: current.from,
-        to: current.to,
-        provider: up.provider,
-        model: up.model,
-        limit: up.tab === "requests" ? 300 : 1,
-      });
+      const res = await ctx.api.usageQuery(params);
       if (res && res.ok) {
-        up.data = res.data;
-        // If a live record introduced a new dimension, preserve current filters;
-        // otherwise selections remain stable while the option list is refreshed.
-        if (up.provider !== "all" && !(res.data.filters.providers || []).some((p) => p.id === up.provider)) up.provider = "all";
-        if (up.model !== "all" && !(res.data.filters.models || []).some((m) => m.id === up.model)) up.model = "all";
+        // A filter or view can change while the IPC query is in flight. Do not
+        // briefly paint a result that belongs to the previous selection.
+        if (queryKey(params) !== queryKey(queryParams())) {
+          up.refreshQueued = true;
+        } else {
+          up.data = res.data;
+          dataApplied = true;
+          const available = (res.data && res.data.filters) || { providers: [], models: [] };
+          // If a live record introduced a new dimension, preserve current filters;
+          // otherwise selections remain stable while the option list is refreshed.
+          if (up.provider !== "all" && !(available.providers || []).some((p) => p.id === up.provider)) {
+            up.provider = "all";
+            up.refreshQueued = true;
+          }
+          if (up.model !== "all" && !(available.models || []).some((m) => m.id === up.model)) {
+            up.model = "all";
+            up.refreshQueued = true;
+          }
+        }
       } else if (ctx && ctx.toast) {
         ctx.toast((res && res.error) || "读取用量数据失败", "error");
       }
@@ -349,10 +442,19 @@ window.UsagePanel = (() => {
       if (ctx && ctx.toast) ctx.toast(String(err && err.message ? err.message : err), "error");
     } finally {
       up.loading = false;
-      if (up.open) render();
+      if (up.open) {
+        render({
+          filters: dataApplied,
+          summary: dataApplied,
+          tabs: false,
+          content: dataApplied || !up.data,
+        });
+      } else {
+        setRefreshing(false);
+      }
       if (up.open && up.refreshQueued) {
         up.refreshQueued = false;
-        setTimeout(refresh, 0);
+        queueMicrotask(refresh);
       }
     }
   }
@@ -398,7 +500,7 @@ window.UsagePanel = (() => {
       up.model = value;
     }
     closeDropdown();
-    render();
+    render({ summary: false, tabs: false, content: false });
     scheduleRefresh();
   }
 
@@ -418,6 +520,7 @@ window.UsagePanel = (() => {
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;
+      render({ filters: false, summary: false });
       refresh();
       return;
     }

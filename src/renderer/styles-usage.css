@@ -11,6 +11,7 @@
   animation: gp-in 0.24s var(--ease);
 }
 .usage-panel-inner { width: min(1480px, 100%); min-height: 100%; margin: 0 auto; padding: 30px 34px 48px; }
+.usage-region { display: contents; }
 .usage-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
 .usage-eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: 0.16em; }
 .usage-panel-head h1 { margin-top: 6px; font-size: 25px; font-weight: 700; letter-spacing: 0; }
@@ -60,6 +61,12 @@
 .usage-date-fields input:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 .usage-refresh { width: 34px; height: 34px; margin-left: auto; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); }
 .usage-refresh svg { width: 15px; height: 15px; }
+.usage-panel.is-refreshing .usage-refresh svg { animation: usage-refresh-spin 0.8s linear infinite; }
+@keyframes usage-refresh-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-panel.is-refreshing .usage-refresh svg { animation: none; color: var(--accent); }
+}
 
 .usage-summary { padding: 0 2px; }
 .usage-summary-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 2px 0 22px; }
