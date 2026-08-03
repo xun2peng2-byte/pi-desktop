@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-chat.css" />
   <link rel="stylesheet" href="styles-overlays.css" />
+  <link rel="stylesheet" href="styles-wallpaper.css" />
   <link rel="stylesheet" href="styles-appearance.css" />
   <link rel="stylesheet" href="styles-git.css" />
   <link rel="stylesheet" href="styles-db.css" />
@@ -42,6 +43,10 @@
           root.style.setProperty("--accent-border", "rgba(" + r + "," + g + "," + b + ",0.35)");
           root.style.setProperty("--accent-glow", "rgba(" + r + "," + g + "," + b + ",0.12)");
         }
+        var background = saved && saved.background;
+        if (background && background.enabled && background.immersive && background.image) {
+          root.dataset.immersive = "true";
+        }
       } catch (e) { /* ignore */ }
     })();
   </script>
@@ -54,6 +59,10 @@
       <span class="titlebar-title">pi desktop</span>
     </div>
     <div class="titlebar-controls">
+      <button id="btn-immersive" class="tb-btn immersive-toggle hidden" title="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
+        <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
+        <svg class="immersive-exit-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
+      </button>
       <button id="app-relaunch" class="tb-btn restart" title="一键重启应用" aria-label="一键重启应用">
         <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10" stroke-linecap="round"/><path d="M13.2 2.6v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>

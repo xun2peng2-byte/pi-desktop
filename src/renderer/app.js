@@ -19,6 +19,7 @@ const els = {
   winMin: $("win-min"),
   winMax: $("win-max"),
   winClose: $("win-close"),
+  btnImmersive: $("btn-immersive"),
   chat: $("chat"),
   chatLoading: $("chat-loading"),
   input: $("input"),

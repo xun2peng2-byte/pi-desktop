@@ -102,6 +102,7 @@ test("sanitizeAppearance restricts theme tokens and clamps background controls",
     customThemes: [{ ...custom, colors: { ...custom.colors, "--evil": "url(https://x)" } }],
     background: {
       enabled: true,
+      immersive: true,
       image: { file: "../outside.png", name: "bad", mime: "image/png" },
       fit: "invalid",
       imageOpacity: 999,
@@ -114,12 +115,13 @@ test("sanitizeAppearance restricts theme tokens and clamps background controls",
   assert.equal(state.accent.color, "#aabbcc");
   assert.equal(state.customThemes[0].colors["--evil"], undefined);
   assert.equal(state.background.enabled, false);
+  assert.equal(state.background.immersive, false);
   assert.equal(state.background.image, null);
   assert.equal(state.background.fit, "cover");
   assert.equal(state.background.imageOpacity, 100);
   assert.equal(state.background.blur, 0);
   assert.equal(state.background.overlayOpacity, 80);
-  assert.equal(state.background.surfaceOpacity, 45);
+  assert.equal(state.background.surfaceOpacity, 20);
 });
 
 test("detectImage validates supported format dimensions and pixel limits", () => {
@@ -207,6 +209,7 @@ test("AppearanceStore copies validated backgrounds and survives source removal",
 
   state = store.updatePreferences({ background: {
     enabled: true,
+    immersive: true,
     fit: "tile",
     position: "bottom right",
     imageOpacity: 35,
@@ -218,6 +221,7 @@ test("AppearanceStore copies validated backgrounds and survives source removal",
   assert.deepEqual(
     {
       fit: state.background.fit,
+      immersive: state.background.immersive,
       position: state.background.position,
       imageOpacity: state.background.imageOpacity,
       blur: state.background.blur,
@@ -226,6 +230,7 @@ test("AppearanceStore copies validated backgrounds and survives source removal",
     },
     {
       fit: "tile",
+      immersive: true,
       position: "bottom right",
       imageOpacity: 35,
       blur: 7,

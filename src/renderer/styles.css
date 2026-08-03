@@ -303,7 +303,7 @@ button { font-family: var(--sans); }
   flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
-  background: var(--bg-panel);
+  background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -443,7 +443,7 @@ body.col-resizing * { cursor: col-resize !important; }
   font-weight: 700;
   letter-spacing: 0.07em;
   color: var(--text-faint);
-  background: var(--bg-panel);
+  background: var(--bg-sidebar);
   display: flex;
   align-items: center;
   gap: 8px;

@@ -37,6 +37,7 @@ function createChannelManager(deps) {
   const pool = new Map();
   const startingChannels = new Set();
   const projectStartInflight = new Map();
+  const spareInflight = new Map();
   /** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
   const lastByProject = new Map();
   let activeKey = null;
@@ -154,6 +155,7 @@ function createChannelManager(deps) {
     if (msg && msg.type === "agent_start") {
       clearPromptPending(channel);
       channel.streaming = true;
+      ensureSpare(channel.cwd);
       // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
       if (channel.autoContinueTimer) {
         clearTimeout(channel.autoContinueTimer);
@@ -180,6 +182,7 @@ function createChannelManager(deps) {
       clearPromptPending(channel);
       autoRetryPending = scheduleAutoContinue(channel);
       channel.streaming = autoRetryPending;
+      releaseSpareIfRedundant(channel.cwd);
       pushPoolStatus();
       if (!autoRetryPending) reapPool();
     }
@@ -251,6 +254,7 @@ function createChannelManager(deps) {
       if (channel.sessionFile && pool.get(channel.sessionFile) === channel) {
         pool.delete(channel.sessionFile);
       }
+      releaseSpareIfRedundant(channel.cwd);
       // 主动停止（切换项目/进程回收/删除会话）属于正常行为，不通知渲染进程
       if (!info.intentional) {
         sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
@@ -276,12 +280,87 @@ function createChannelManager(deps) {
       startingChannels.delete(channel);
     }
   }
-  
+
+  // 备用频道只覆盖活动会话运行期间的冷启动窗口；空闲活动频道本身即可新建会话。
+  function projectNeedsSpare(cwd) {
+    const active = activeChannel();
+    return !!(active && active.cwd === cwd && isChannelBusy(active));
+  }
+
+  function findSpare(cwd) {
+    for (const channel of pool.values()) {
+      if (channel.spare && channel.cwd === cwd && isChannelIdle(channel) && channel.client.running) {
+        return channel;
+      }
+    }
+    return null;
+  }
+
+  function disposeSpare(channel, reason) {
+    if (!channel || !channel.spare) return;
+    if (pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+    channel.spare = false;
+    channel.client.stop();
+    smokeLog(`standby channel ${reason} cwd=${channel.cwd}`);
+  }
+
+  function releaseSpareIfRedundant(cwd) {
+    if (!cwd || projectNeedsSpare(cwd)) return;
+    for (const channel of [...pool.values()]) {
+      if (channel.spare && channel.cwd === cwd) disposeSpare(channel, "released");
+    }
+  }
+
+  function ensureSpare(cwd) {
+    if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd) || spareInflight.has(cwd)) return;
+    if (pool.size + startingChannels.size >= MAX_POOL) return;
+
+    const launch = { claimed: false, promise: null };
+    launch.promise = spawnChannel(cwd)
+      .then((channel) => {
+        channel.spare = true;
+        if (!launch.claimed && !projectNeedsSpare(cwd)) {
+          disposeSpare(channel, "no longer needed");
+          return null;
+        }
+        smokeLog(`standby channel ready cwd=${cwd}`);
+        reapPool();
+        return channel;
+      })
+      .catch((error) => {
+        console.warn(`[pi-desktop] standby channel failed: ${error && error.message ? error.message : error}`);
+        return null;
+      })
+      .finally(() => {
+        if (spareInflight.get(cwd) === launch) spareInflight.delete(cwd);
+      });
+    spareInflight.set(cwd, launch);
+  }
+
+  async function takeSpare(cwd) {
+    const ready = findSpare(cwd);
+    if (ready) {
+      ready.spare = false;
+      return ready;
+    }
+    const launch = spareInflight.get(cwd);
+    if (!launch) return null;
+    launch.claimed = true;
+    const channel = await launch.promise;
+    if (!channel || channel.dead || !channel.spare || !channel.client.running) return null;
+    channel.spare = false;
+    return channel;
+  }
+
   function setActive(channel) {
+    const previous = activeChannel();
+    channel.spare = false;
     activeKey = channel.sessionFile;
     runtimeState.currentCwd = channel.cwd;
     channel.lastActive = Date.now();
     lastByProject.set(channel.cwd, channel.sessionFile);
+    if (previous && previous !== channel) releaseSpareIfRedundant(previous.cwd);
+    releaseSpareIfRedundant(channel.cwd);
   }
   
   /** 回收多余的空闲后台进程 */
@@ -392,6 +471,11 @@ function createChannelManager(deps) {
     if (channel && channel.dead) channel = null;
     for (const candidate of pool.values()) {
       if (candidate.cwd !== cwd || candidate.dead) continue;
+      if (channel && !channel.spare && candidate.spare) continue;
+      if (channel && channel.spare && !candidate.spare) {
+        channel = candidate;
+        continue;
+      }
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
     return channel;
@@ -449,7 +533,7 @@ function createChannelManager(deps) {
   /** 切换到指定会话文件：
    *  1) 进程池里已有 → 直接重挂（不打断后台运行）
    *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
-   *  3) 否则按需启动一个新进程加载目标会话 */
+   *  3) 否则优先接管运行期间准备的备用频道，再按需启动新进程 */
   async function switchToSession(file) {
     const pooled = pool.get(file);
     if (pooled && !pooled.dead) {
@@ -485,7 +569,7 @@ function createChannelManager(deps) {
       smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
     }
   
-    const channel = await spawnChannel(targetCwd);
+    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
     const res = await channel.client.sendCommand({ type: "switch_session", sessionPath: file });
     if (!res.success) {
       pool.delete(channel.sessionFile);
@@ -529,7 +613,7 @@ function createChannelManager(deps) {
       setActive(channel);
       return { bundle: await channelBundle(channel) };
     }
-    const fresh = await spawnChannel(runtimeState.currentCwd);
+    const fresh = (await takeSpare(runtimeState.currentCwd)) || (await spawnChannel(runtimeState.currentCwd));
     setActive(fresh);
     reapPool();
     return { bundle: await channelBundle(fresh) };

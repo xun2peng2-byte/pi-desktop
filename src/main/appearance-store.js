@@ -9,6 +9,7 @@ const MAX_BACKGROUND_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 8192;
 const MAX_IMAGE_PIXELS = 40 * 1024 * 1024;
 const MAX_CUSTOM_THEMES = 32;
+const MIN_SURFACE_OPACITY = 20;
 const BUILTIN_THEME_IDS = new Set(["dark", "light", "onyx", "ocean", "forest", "sand"]);
 
 const THEME_VARIABLES = new Set([
@@ -92,13 +93,14 @@ const VSCODE_COLOR_MAP = {
 
 const DEFAULT_BACKGROUND = Object.freeze({
   enabled: false,
+  immersive: false,
   image: null,
   fit: "cover",
   position: "center",
   imageOpacity: 100,
   blur: 0,
-  overlayOpacity: 24,
-  surfaceOpacity: 88,
+  overlayOpacity: 16,
+  surfaceOpacity: 76,
 });
 
 const DEFAULT_APPEARANCE = Object.freeze({
@@ -310,6 +312,7 @@ function sanitizeAppearance(value) {
     "center left", "center", "center right",
     "bottom left", "bottom center", "bottom right",
   ].includes(rawBackground.position) ? rawBackground.position : DEFAULT_BACKGROUND.position;
+  const enabled = Boolean(rawBackground.enabled && image);
 
   return {
     version: 1,
@@ -317,14 +320,15 @@ function sanitizeAppearance(value) {
     accent,
     customThemes,
     background: {
-      enabled: Boolean(rawBackground.enabled && image),
+      enabled,
+      immersive: Boolean(rawBackground.immersive && enabled),
       image,
       fit,
       position,
       imageOpacity: clampNumber(rawBackground.imageOpacity, 10, 100, DEFAULT_BACKGROUND.imageOpacity),
       blur: clampNumber(rawBackground.blur, 0, 32, DEFAULT_BACKGROUND.blur),
       overlayOpacity: clampNumber(rawBackground.overlayOpacity, 0, 80, DEFAULT_BACKGROUND.overlayOpacity),
-      surfaceOpacity: clampNumber(rawBackground.surfaceOpacity, 45, 100, DEFAULT_BACKGROUND.surfaceOpacity),
+      surfaceOpacity: clampNumber(rawBackground.surfaceOpacity, MIN_SURFACE_OPACITY, 100, DEFAULT_BACKGROUND.surfaceOpacity),
     },
   };
 }

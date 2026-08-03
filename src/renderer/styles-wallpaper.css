@@ -1,0 +1,207 @@
+/* Desktop wallpaper layers and the theme quick picker. */
+
+:root { --bg-sidebar: var(--bg-panel); }
+
+/* Wallpaper sits below every application surface, but above the body color. */
+html[data-has-background="true"] body { isolation: isolate; }
+html[data-has-background="true"] body::before,
+html[data-has-background="true"] body::after {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 0;
+}
+html[data-has-background="true"] body::before {
+  inset: -40px;
+  background-image: var(--wallpaper-image);
+  background-size: var(--wallpaper-size);
+  background-repeat: var(--wallpaper-repeat);
+  background-position: var(--wallpaper-position);
+  opacity: var(--wallpaper-image-opacity);
+  filter: blur(var(--wallpaper-blur));
+  transform: scale(1.025);
+}
+html[data-has-background="true"] body::after {
+  inset: 0;
+  background: rgb(var(--wallpaper-overlay-rgb) / var(--wallpaper-overlay-opacity));
+}
+body > #titlebar,
+body > #app { position: relative; }
+body > #titlebar,
+body > #app { z-index: 1; }
+body > .modal-overlay { z-index: 100; }
+body > #appearance-overlay { z-index: 130; }
+body > #app-modal-overlay { z-index: 140; }
+body > .drop-overlay { z-index: 250; }
+body > #toasts { z-index: 200; }
+body > #boot-screen { z-index: 300; }
+
+html[data-has-background="true"] #titlebar,
+html[data-has-background="true"] #tabbar,
+html[data-has-background="true"] #topbar {
+  background: color-mix(in srgb, var(--bg-panel) var(--wallpaper-surface-opacity), transparent);
+  backdrop-filter: blur(14px) saturate(1.14);
+  -webkit-backdrop-filter: blur(14px) saturate(1.14);
+}
+html[data-has-background="true"] #sidebar {
+  background: color-mix(in srgb, var(--bg-sidebar) var(--wallpaper-surface-opacity), transparent);
+  backdrop-filter: blur(14px) saturate(1.14);
+  -webkit-backdrop-filter: blur(14px) saturate(1.14);
+}
+html[data-has-background="true"] .session-group-head {
+  background: color-mix(in srgb, var(--bg-sidebar) 76%, transparent);
+  backdrop-filter: blur(12px) saturate(1.1);
+  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+}
+/* Keep one content tint over the wallpaper. The old nested blur made even a
+   zero-blur image look soft and stacked two translucent surfaces. */
+html[data-has-background="true"] #session-view { background: transparent; }
+html[data-has-background="true"] :is(.chat-surface, .workspace-empty) {
+  background: color-mix(in srgb, var(--bg) var(--wallpaper-content-opacity), transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-has-background="true"] :is(
+  .chat-loading,
+  .git-panel,
+  .db-panel,
+  .usage-panel,
+  .subagent-panel,
+  .sa-header
+) {
+  background: color-mix(in srgb, var(--bg) var(--wallpaper-surface-opacity), transparent);
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+}
+html[data-has-background="true"] :is(.dbp-side, .dbp-tabs, .dbp-content, .dbr-pane, .sa-agent-list) {
+  background-color: color-mix(in srgb, var(--bg-panel) var(--wallpaper-surface-opacity), transparent);
+}
+
+.immersive-toggle { width: 42px; color: var(--text-faint); }
+.immersive-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.immersive-exit-icon { display: none; }
+html[data-immersive="true"] .immersive-enter-icon { display: none; }
+html[data-immersive="true"] .immersive-exit-icon { display: block; }
+
+/* Immersive mode keeps the window controls and composer usable while turning
+   the rest of the application chrome into a full-bleed wallpaper view. */
+html[data-has-background="true"][data-immersive="true"] body::after { opacity: 0.42; }
+html[data-immersive="true"] #titlebar {
+  background: color-mix(in srgb, var(--bg-panel) 34%, transparent);
+  border-bottom-color: transparent;
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+}
+html[data-immersive="true"] .titlebar-title { opacity: 0; }
+html[data-immersive="true"] .brand-mark { opacity: 0.58; }
+html[data-immersive="true"] #app-relaunch { display: none; }
+html[data-immersive="true"] :is(#sidebar, #sidebar-resizer, #tabbar, #topbar, #statusbar) {
+  display: none !important;
+}
+html[data-immersive="true"] .chat-surface {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+html[data-immersive="true"] .chat-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 10%, transparent) 13%,
+    color-mix(in srgb, var(--bg) 32%, transparent) 32%,
+    color-mix(in srgb, var(--bg) 32%, transparent) 68%,
+    color-mix(in srgb, var(--bg) 10%, transparent) 87%,
+    transparent 100%);
+}
+html[data-immersive="true"] .chat,
+html[data-immersive="true"] .widget-area,
+html[data-immersive="true"] .queue-chips,
+html[data-immersive="true"] #composer {
+  position: relative;
+  z-index: 1;
+}
+html[data-immersive="true"] #composer {
+  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+  backdrop-filter: blur(22px) saturate(1.2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  box-shadow: 0 16px 44px rgb(0 0 0 / 0.18), inset 0 1px 0 var(--sheen);
+}
+html[data-immersive="true"] :is(.msg-user-line, .suggestion-chip, .widget-area, .queue-chip, .notice .pill) {
+  background: color-mix(in srgb, var(--bg-panel) 68%, transparent);
+  backdrop-filter: blur(16px) saturate(1.16);
+  -webkit-backdrop-filter: blur(16px) saturate(1.16);
+}
+html[data-immersive="true"] .chat-empty {
+  text-shadow: 0 1px 14px color-mix(in srgb, var(--bg) 70%, transparent);
+}
+
+@media (max-width: 700px) {
+  html[data-immersive="true"] .chat-surface::before {
+    background: color-mix(in srgb, var(--bg) 28%, transparent);
+  }
+  html[data-immersive="true"] #composer { width: calc(100% - 24px); margin-bottom: 12px; }
+}
+
+/* The filtered top bar owns a stacking context and must stay above work views. */
+#topbar {
+  position: relative;
+  z-index: 70;
+}
+.theme-anchor .popover { width: 244px; max-height: min(620px, calc(100vh - 82px)); overflow-y: auto; }
+.theme-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.theme-row:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.theme-row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-row .check { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.theme-row .check svg { width: 13px; height: 13px; stroke-width: 1.9; }
+.theme-list-divider { height: 1px; margin: 6px 9px 4px; background: var(--border); }
+.popover-title.theme-custom-title { margin-top: 4px; }
+.accent-row { align-items: center; }
+.accent-dot { display: block; padding: 0; flex: 0 0 19px; }
+.accent-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.accent-reset svg { width: 13px; height: 13px; stroke-width: 1.5; }
+.accent-reset:hover { color: var(--text); border-color: var(--text-dim); }
+.accent-reset.active { color: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
+.theme-manage {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: calc(100% - 12px);
+  min-height: 34px;
+  margin: 7px 6px 2px;
+  padding: 0 9px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.theme-manage:hover { color: var(--text); }
+.theme-manage > svg:first-child { width: 14px; height: 14px; color: var(--accent); }
+.theme-manage-arrow { width: 11px; height: 11px; margin-left: auto; color: var(--text-faint); }

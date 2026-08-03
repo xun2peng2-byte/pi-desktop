@@ -23,6 +23,10 @@ const ACCENTS = [
 ];
 
 const APPEARANCE_STORAGE_KEY = "piDesktop.appearance";
+const MIN_SURFACE_OPACITY = 20;
+const CONTENT_SURFACE_RATIO = 0.6;
+const MIN_CONTENT_SURFACE_OPACITY = 18;
+const MAX_CONTENT_SURFACE_OPACITY = 60;
 const CUSTOM_THEME_VARIABLES = [
   "--bg", "--bg-panel", "--bg-sidebar", "--bg-elevated", "--bg-hover",
   "--border", "--border-strong", "--text", "--text-dim", "--text-faint",
@@ -33,17 +37,18 @@ const CUSTOM_THEME_VARIABLES = [
 const WALLPAPER_VARIABLES = [
   "--wallpaper-image", "--wallpaper-size", "--wallpaper-repeat", "--wallpaper-position",
   "--wallpaper-image-opacity", "--wallpaper-blur", "--wallpaper-overlay-opacity",
-  "--wallpaper-overlay-rgb", "--wallpaper-surface-opacity",
+  "--wallpaper-overlay-rgb", "--wallpaper-surface-opacity", "--wallpaper-content-opacity",
 ];
 const DEFAULT_BACKGROUND = {
   enabled: false,
+  immersive: false,
   image: null,
   fit: "cover",
   position: "center",
   imageOpacity: 100,
   blur: 0,
-  overlayOpacity: 24,
-  surfaceOpacity: 88,
+  overlayOpacity: 16,
+  surfaceOpacity: 76,
 };
 const POSITION_OPTIONS = [
   ["top left", "左上"], ["top center", "顶部"], ["top right", "右上"],
@@ -113,6 +118,7 @@ function normalizeAppearanceState(value) {
   const position = POSITION_OPTIONS.some(([id]) => id === rawBackground.position)
     ? rawBackground.position
     : "center";
+  const enabled = Boolean(rawBackground.enabled && image);
 
   return {
     version: 1,
@@ -121,14 +127,15 @@ function normalizeAppearanceState(value) {
     accent,
     customThemes,
     background: {
-      enabled: Boolean(rawBackground.enabled && image),
+      enabled,
+      immersive: Boolean(rawBackground.immersive && enabled),
       image,
       fit,
       position,
       imageOpacity: appearanceClamp(rawBackground.imageOpacity, 10, 100, 100),
       blur: appearanceClamp(rawBackground.blur, 0, 32, 0),
-      overlayOpacity: appearanceClamp(rawBackground.overlayOpacity, 0, 80, 24),
-      surfaceOpacity: appearanceClamp(rawBackground.surfaceOpacity, 45, 100, 88),
+      overlayOpacity: appearanceClamp(rawBackground.overlayOpacity, 0, 80, DEFAULT_BACKGROUND.overlayOpacity),
+      surfaceOpacity: appearanceClamp(rawBackground.surfaceOpacity, MIN_SURFACE_OPACITY, 100, DEFAULT_BACKGROUND.surfaceOpacity),
     },
   };
 }
@@ -193,6 +200,27 @@ function setAccentVariables(style, color, force) {
   }
 }
 
+function syncImmersiveMode(wallpaperEnabled) {
+  const immersive = Boolean(wallpaperEnabled && appearanceState.background.immersive);
+  const root = document.documentElement;
+  if (immersive) root.dataset.immersive = "true";
+  else delete root.dataset.immersive;
+  els.btnImmersive.classList.toggle("hidden", !wallpaperEnabled);
+  els.btnImmersive.classList.toggle("active", immersive);
+  els.btnImmersive.setAttribute("aria-pressed", immersive ? "true" : "false");
+  els.btnImmersive.title = immersive ? "退出沉浸模式" : "进入沉浸模式";
+  els.btnImmersive.setAttribute("aria-label", els.btnImmersive.title);
+}
+
+function contentSurfaceOpacity(surfaceOpacity) {
+  return appearanceClamp(
+    surfaceOpacity * CONTENT_SURFACE_RATIO,
+    MIN_CONTENT_SURFACE_OPACITY,
+    MAX_CONTENT_SURFACE_OPACITY,
+    DEFAULT_BACKGROUND.surfaceOpacity * CONTENT_SURFACE_RATIO
+  );
+}
+
 function applyWallpaper() {
   const root = document.documentElement;
   const style = root.style;
@@ -201,6 +229,7 @@ function applyWallpaper() {
   if (!enabled) {
     delete root.dataset.hasBackground;
     for (const name of WALLPAPER_VARIABLES) style.removeProperty(name);
+    syncImmersiveMode(false);
     return;
   }
 
@@ -214,7 +243,9 @@ function applyWallpaper() {
   style.setProperty("--wallpaper-overlay-opacity", String(background.overlayOpacity / 100));
   style.setProperty("--wallpaper-overlay-rgb", activeThemeBase() === "light" ? "255 255 255" : "0 0 0");
   style.setProperty("--wallpaper-surface-opacity", `${background.surfaceOpacity}%`);
+  style.setProperty("--wallpaper-content-opacity", `${contentSurfaceOpacity(background.surfaceOpacity)}%`);
   root.dataset.hasBackground = "true";
+  syncImmersiveMode(true);
 }
 
 function applyAppearance() {
@@ -258,6 +289,7 @@ function appearancePreferences() {
     accent: appearanceState.accent,
     background: {
       enabled: background.enabled,
+      immersive: background.immersive,
       fit: background.fit,
       position: background.position,
       imageOpacity: background.imageOpacity,
@@ -347,6 +379,14 @@ function applyAccent(accent) {
     immediate: true,
     renderManager: true,
   });
+}
+
+function toggleImmersiveMode() {
+  if (!appearanceState.background.enabled || !appearanceState.background.image?.dataUrl) return;
+  closeAllPopovers();
+  updateAppearance((current) => {
+    current.background.immersive = !current.background.immersive;
+  }, { immediate: true, renderPicker: false });
 }
 
 function themeCheckIcon() {
@@ -445,7 +485,7 @@ function renderAppearanceManager() {
           `${appearanceRange("appearance-image-opacity", "图片强度", background.imageOpacity, 10, 100, "%", !hasImage)}` +
           `${appearanceRange("appearance-blur", "模糊", background.blur, 0, 32, "px", !hasImage)}` +
           `${appearanceRange("appearance-overlay-opacity", "遮罩", background.overlayOpacity, 0, 80, "%", !hasImage)}` +
-          `${appearanceRange("appearance-surface-opacity", "面板", background.surfaceOpacity, 45, 100, "%", !hasImage)}` +
+          `${appearanceRange("appearance-surface-opacity", "面板", background.surfaceOpacity, MIN_SURFACE_OPACITY, 100, "%", !hasImage)}` +
         `</div>` +
       `</section>` +
     `</div>` +
@@ -648,6 +688,7 @@ function bindAppearanceManager() {
 }
 
 els.appearanceManage.addEventListener("click", openAppearanceManager);
+els.btnImmersive.addEventListener("click", toggleImmersiveMode);
 els.btnTheme.addEventListener("click", (event) => {
   event.stopPropagation();
   renderThemePicker();
