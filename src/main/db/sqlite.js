@@ -67,6 +67,10 @@ async function run(raw, sql) {
   return { columns: [], rows: [], affectedRows: Number(info.changes) };
 }
 
+async function runReadOnly(raw, sql) {
+  return run(raw, sql);
+}
+
 function mapRow(row) {
   const out = {};
   for (const [k, v] of Object.entries(row)) out[k] = normalizeValue(v);
@@ -190,7 +194,7 @@ async function explain(raw, sql) {
 }
 
 module.exports = {
-  createRaw, closeRaw, probeVersion, testConnection, run,
+  createRaw, closeRaw, probeVersion, testConnection, run, runReadOnly,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

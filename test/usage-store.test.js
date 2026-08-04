@@ -14,6 +14,7 @@ const {
   aggregateRecords,
   parseSessionLines,
   parseSessionFile,
+  repriceUsage,
   recordKey,
   recordFingerprint,
   TIMING_FILE_NAME,
@@ -225,6 +226,20 @@ test("aggregateRecords 汇总总数与缓存率", () => {
   assert.equal(result.requests[4].sourceType, "assistant");
 });
 
+test("repriceUsage uses the complete current model price", () => {
+  const repriced = repriceUsage(USAGE1, { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 });
+  assert.deepEqual(repriced.cost, {
+    input: 0.0005,
+    output: 0.0015,
+    cacheRead: 0.000025,
+    cacheWrite: 0.0000625,
+    total: 0.0020875,
+  });
+
+  assert.deepEqual(repriceUsage(USAGE1, { input: 5, output: 30 }).cost, USAGE1.cost);
+  assert.deepEqual(repriceUsage(USAGE1, { input: 5, output: 30, cacheRead: -1, cacheWrite: 0 }).cost, USAGE1.cost);
+});
+
 test("aggregateRecords 支持日期与模型过滤", () => {
   const { records } = parseSessionLines(SAMPLE_JSONL().split("\n"), "F:/s.jsonl");
 
@@ -265,6 +280,34 @@ test("UsageStore.query 聚合落盘会话并提供 providerName", async () => {
   assert.equal(result.filters.providers.length, 1);
   assert.equal(result.filters.providers[0].name, "智算网关");
   assert.equal(result.filters.models[0].model, "kimi-k3");
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("UsageStore.query applies current pricing again without rescanning session files", async () => {
+  const root = await tmpRoot();
+  await fsp.writeFile(path.join(root, "s1.jsonl"), SAMPLE_JSONL());
+  let pricing = { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 };
+  let pricingLookups = 0;
+  const store = new UsageStore({
+    getRoot: () => root,
+    getModelPricing: (provider, model) => {
+      pricingLookups += 1;
+      assert.equal(`${provider}/${model}`, "ctaigw/kimi-k3");
+      return pricing;
+    },
+  });
+
+  let result = await store.query({});
+  const firstExpected = (470 * 5 + 170 * 30 + 110 * 0.5) / 1_000_000;
+  assert.ok(Math.abs(result.summary.cost - firstExpected) < 1e-12);
+  assert.equal(pricingLookups, 1);
+
+  pricing = { ...pricing, cacheRead: 1 };
+  result = await store.query({});
+  const secondExpected = (470 * 5 + 170 * 30 + 110) / 1_000_000;
+  assert.ok(Math.abs(result.summary.cost - secondExpected) < 1e-12);
+  assert.equal(pricingLookups, 2);
 
   await fsp.rm(root, { recursive: true, force: true });
 });

@@ -1,7 +1,7 @@
 // pi desktop 渲染进程 —— 基于 pi RPC 事件的聊天界面
 "use strict";
 
-/* global Markdown, PiThinkingFilter, PiMemoryCache, PiMessageErrors */
+/* global Markdown, PiThinkingFilter, PiMemoryCache, PiMessageErrors, DatabaseReference */
 
 const api = window.piDesktop;
 
@@ -70,6 +70,9 @@ const els = {
   appModal: $("app-modal"),
   providersOverlay: $("providers-overlay"),
   providersModal: $("providers-modal"),
+  btnSsh: $("btn-ssh"),
+  sshOverlay: $("ssh-overlay"),
+  sshModal: $("ssh-modal"),
   btnExtensions: $("btn-extensions"),
   extensionsOverlay: $("extensions-overlay"),
   extensionsModal: $("extensions-modal"),
@@ -83,6 +86,10 @@ const els = {
   aboutModal: $("about-modal"),
   toasts: $("toasts"),
   btnAttach: $("btn-attach"),
+  btnDbRef: $("btn-db-ref"),
+  dbRefPopover: $("db-ref-popover"),
+  btnSshRef: $("btn-ssh-ref"),
+  sshRefPopover: $("ssh-ref-popover"),
   attachTray: $("attach-tray"),
   dropOverlay: $("drop-overlay"),
   btnGit: $("btn-git"),
@@ -128,6 +135,8 @@ const state = {
   todoCollapsed: true, // 每次进入会话默认折叠；当前会话内保留用户手动展开状态
   stats: null,
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
+  sshConnections: [], // 已保存 SSH 连接（不含密码）
+  sshRuntime: null,
   bootReady: false,
 };
 

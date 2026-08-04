@@ -49,6 +49,17 @@ contextBridge.exposeInMainWorld("piDesktop", {
   saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
 
+  // SSH 连接管理与对话引用
+  sshList: () => ipcRenderer.invoke("ssh:list"),
+  sshSave: (connection, previousId) => ipcRenderer.invoke("ssh:save", connection, previousId),
+  sshDelete: (id) => ipcRenderer.invoke("ssh:delete", id),
+  sshTest: (id) => ipcRenderer.invoke("ssh:test", id),
+  onSshChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:changed", listener);
+    return () => ipcRenderer.removeListener("ssh:changed", listener);
+  },
+
   // 扩展与插件管理（extensions / skills / prompts / themes / packages）
   extScan: () => ipcRenderer.invoke("ext:scan"),
   extSetEnabled: (type, filePath, enabled) => ipcRenderer.invoke("ext:setEnabled", type, filePath, enabled),
@@ -148,6 +159,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   dbListDatabases: (id) => ipcRenderer.invoke("db:listDatabases", id),
   dbListTables: (id, db, schema) => ipcRenderer.invoke("db:listTables", id, db, schema),
   dbListColumns: (id, db, schema, table) => ipcRenderer.invoke("db:listColumns", id, db, schema, table),
+  dbBuildChatContext: (refs) => ipcRenderer.invoke("db:buildChatContext", refs),
   dbOpenTable: (id, req) => ipcRenderer.invoke("db:openTable", id, req),
   dbQuery: (id, sql, db, schema, maxRows) => ipcRenderer.invoke("db:query", id, sql, db, schema, maxRows),
   dbExplain: (id, sql, db, schema) => ipcRenderer.invoke("db:explain", id, sql, db, schema),

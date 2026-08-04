@@ -12,6 +12,7 @@ const SCAN_CONCURRENCY = 8;
 const MAX_REQUESTS = 10000;
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const FIRST_OUTPUT_EVENT_TYPES = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
+const COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
 
 function finiteNumber(value) {
   const n = Number(value);
@@ -46,6 +47,22 @@ function usageShape(usage) {
       total: finiteNumber(cost.total),
     },
   };
+}
+
+function repriceUsage(usage, pricing) {
+  const shaped = usageShape(usage);
+  if (!pricing || typeof pricing !== "object") return shaped;
+  const rates = {};
+  for (const key of COST_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(pricing, key)) return shaped;
+    const rate = Number(pricing[key]);
+    if (!Number.isFinite(rate) || rate < 0) return shaped;
+    rates[key] = rate;
+  }
+  const cost = {};
+  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key]) / 1_000_000;
+  cost.total = COST_KEYS.reduce((sum, key) => sum + cost[key], 0);
+  return { ...shaped, cost };
 }
 
 function timestampMs(value) {
@@ -426,9 +443,10 @@ function assistantHasOutput(message) {
 }
 
 class UsageStore {
-  constructor({ getRoot, getProviderName } = {}) {
+  constructor({ getRoot, getProviderName, getModelPricing } = {}) {
     this.getRoot = getRoot || (() => "");
     this.getProviderName = getProviderName || ((provider) => provider);
+    this.getModelPricing = getModelPricing || (() => null);
     this.cache = new Map();
     this.live = new Map();
     this.lastIdentity = new Map();
@@ -666,7 +684,22 @@ class UsageStore {
         if (!scannedKeys.has(record.id) && !historicalFingerprints.has(recordFingerprint(record))) records.push(record);
       }
     }
-    const result = aggregateRecords(records, filters);
+    const pricingByModel = new Map();
+    const pricedRecords = records.map((record) => {
+      const key = modelKey(record.provider, record.model);
+      if (!pricingByModel.has(key)) {
+        let pricing = null;
+        try {
+          pricing = this.getModelPricing(record.provider, record.model);
+        } catch {
+          // A malformed or temporarily unavailable models.json must not break usage history.
+        }
+        pricingByModel.set(key, pricing);
+      }
+      const usage = repriceUsage(record.usage, pricingByModel.get(key));
+      return { ...record, usage };
+    });
+    const result = aggregateRecords(pricedRecords, filters);
     const providerNames = new Map();
     const providerName = (id) => {
       if (!providerNames.has(id)) providerNames.set(id, this.getProviderName(id) || id);
@@ -705,6 +738,7 @@ module.exports = {
   parseSessionLines,
   parseSessionFile,
   usageShape,
+  repriceUsage,
   finalizeTotals,
   recordKey,
   recordFingerprint,

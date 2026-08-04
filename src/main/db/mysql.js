@@ -82,8 +82,11 @@ async function testConnection(config) {
 }
 
 /** 统一查询出口：把 mysql2 的 [rows, fields] 归一为 { columns, rows, affectedRows } */
-async function run(raw, sql, params) {
-  const [result, fields] = await raw.conn.query(sql, params);
+async function run(raw, sql, params, options = {}) {
+  const statement = options.timeoutMs
+    ? { sql, timeout: Math.max(1, Number(options.timeoutMs) || 30000) }
+    : sql;
+  const [result, fields] = await raw.conn.query(statement, params);
   if (Array.isArray(result)) {
     const columns = (fields || []).map((f) => ({ name: f.name, type: columnTypeName(f) }));
     return { columns, rows: result.map(normalizeRow) };
@@ -94,6 +97,10 @@ async function run(raw, sql, params) {
     affectedRows: result.affectedRows != null ? result.affectedRows : 0,
     changedRows: result.changedRows != null ? result.changedRows : undefined,
   };
+}
+
+async function runReadOnly(raw, sql, options = {}) {
+  return run(raw, sql, undefined, options);
 }
 
 let typeNameByCode = null; // mysql2.Types 的反查表（懒构建）
@@ -253,7 +260,7 @@ async function setDatabase(raw, db) {
 }
 
 module.exports = {
-  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, setDatabase,
+  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, runReadOnly, setDatabase,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

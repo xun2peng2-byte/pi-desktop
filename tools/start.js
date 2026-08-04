@@ -127,6 +127,14 @@ async function main() {
   }
   log(`pi CLI: ${pi.source} ${pi.version ? "v" + pi.version : ""}`);
 
+  // Windows 开发运行时也准备自包含 sshpass + OpenSSH；失败不阻断聊天等非 SSH 功能。
+  try {
+    const ssh = await require("./ssh-runtime").ensureSshpass();
+    if (ssh.available) log(`SSH: sshpass v${ssh.version} + OpenSSH ${ssh.openSshVersion}${ssh.downloaded ? "（已准备）" : ""}`);
+  } catch (err) {
+    log(`sshpass 准备失败，SSH 模块暂不可用：${err.message}`);
+  }
+
   // 启动应用（通过 PI_CLI_PATH 告诉主进程用哪个 pi）
   const env = { ...process.env, PI_CLI_PATH: pi.cli };
   delete env.ELECTRON_RUN_AS_NODE;

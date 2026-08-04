@@ -271,7 +271,19 @@ function buildBlockEl(block) {
           return `<img src="${src}" alt="附件">`;
         })
         .join("");
-      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${escapeHtml(block.text)}${imgs}</div>`;
+      const refs = (block.databaseRefs || [])
+        .map((ref) => {
+          const label = ref.scopeLabel && ref.scopeLabel !== "当前可见结构"
+            ? `${ref.label} · ${ref.scopeLabel}`
+            : ref.label;
+          return `<span class="user-db-ref" title="${escapeHtml((ref.type || "数据库") + " · 不含凭据和数据行")}">` +
+            '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>' +
+            `<span>${escapeHtml(label)}</span></span>`;
+        })
+        .join("");
+      const refTray = refs ? `<div class="user-db-refs">${refs}</div>` : "";
+      const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
+      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>`;
       return el;
     }
 

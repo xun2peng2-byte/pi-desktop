@@ -81,10 +81,17 @@ function normalizeValue(v) {
 }
 
 /** 统一查询出口：oracledb execute → { columns, rows, affectedRows } */
-async function execute(raw, sql, binds = []) {
+async function execute(raw, sql, binds = [], executionOptions = {}) {
   // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
   const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: 10000, autoCommit: true };
-  const r = await raw.conn.execute(sql, binds, opts);
+  const previousCallTimeout = raw.conn.callTimeout;
+  if (executionOptions.timeoutMs) raw.conn.callTimeout = Math.max(1, Number(executionOptions.timeoutMs) || 30000);
+  let r;
+  try {
+    r = await raw.conn.execute(sql, binds, opts);
+  } finally {
+    if (executionOptions.timeoutMs) raw.conn.callTimeout = previousCallTimeout;
+  }
   if (r.metaData && r.metaData.length) {
     const columns = r.metaData.map((m) => ({ name: m.name, type: m.dbTypeName || "" }));
     const rows = (r.rows || []).map((row) => {
@@ -98,6 +105,10 @@ async function execute(raw, sql, binds = []) {
 }
 
 const run = execute;
+
+async function runReadOnly(raw, sql, options = {}) {
+  return execute(raw, sql, [], options);
+}
 
 // ---------------------------------------------------------------------------
 // 元数据（Oracle 以 schema（用户）组织；系统 schema 沉底）
@@ -269,7 +280,7 @@ async function setCurrentSchema(raw, schema) {
 }
 
 module.exports = {
-  createRaw, closeRaw, ping, probeVersion, testConnection, run, setCurrentSchema,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly, setCurrentSchema,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

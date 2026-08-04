@@ -58,17 +58,32 @@ async function testConnection(config) {
 
 const SELECT_LIKE = /^(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|EXISTS|WATCH)/i;
 
+async function queryRows(raw, sql, clickhouseSettings) {
+  const request = { query: sql, format: "JSON" };
+  if (clickhouseSettings) request.clickhouse_settings = clickhouseSettings;
+  const response = await raw.conn.query(request);
+  const data = await response.json();
+  const columns = (data.meta || []).map((meta) => ({ name: meta.name, type: meta.type || "" }));
+  return { columns, rows: data.data || [] };
+}
+
 /** 统一查询出口：SELECT 系走 JSON 格式，其余走 command */
 async function run(raw, sql) {
   const trimmed = sql.trim().replace(/;\s*$/, "");
-  if (SELECT_LIKE.test(trimmed)) {
-    const r = await raw.conn.query({ query: trimmed, format: "JSON" });
-    const data = await r.json();
-    const columns = (data.meta || []).map((m) => ({ name: m.name, type: m.type || "" }));
-    return { columns, rows: data.data || [] };
-  }
+  if (SELECT_LIKE.test(trimmed)) return queryRows(raw, trimmed);
   await raw.conn.command({ query: trimmed });
   return { columns: [], rows: [], affectedRows: 0 }; // CH 不返回影响行数
+}
+
+async function runReadOnly(raw, sql, options = {}) {
+  const timeoutSeconds = Math.max(1, Math.ceil((Number(options.timeoutMs) || 30000) / 1000));
+  const maxRows = Math.max(1, Math.min(1000, Number(options.maxRows) || 201));
+  return queryRows(raw, sql.trim().replace(/;\s*$/, ""), {
+    readonly: 2,
+    max_execution_time: timeoutSeconds,
+    max_result_rows: maxRows,
+    result_overflow_mode: "break",
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +197,7 @@ async function explain(raw, sql) {
 }
 
 module.exports = {
-  createRaw, closeRaw, ping, probeVersion, testConnection, run,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

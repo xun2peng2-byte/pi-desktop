@@ -106,8 +106,11 @@ function normalizeRow(row) {
 }
 
 /** 统一查询出口 */
-async function run(raw, sql, params) {
-  const r = await raw.conn.query(sql, params);
+async function run(raw, sql, params, options = {}) {
+  const query = options.timeoutMs
+    ? { text: sql, values: params, query_timeout: Math.max(1, Number(options.timeoutMs) || 30000) }
+    : sql;
+  const r = options.timeoutMs ? await raw.conn.query(query) : await raw.conn.query(sql, params);
   if (r.fields && r.fields.length) {
     const columns = r.fields.map((f) => ({ name: f.name, type: PG_TYPES[f.dataTypeID] || String(f.dataTypeID) }));
     return { columns, rows: r.rows.map(normalizeRow) };
@@ -115,6 +118,10 @@ async function run(raw, sql, params) {
   // node-pg 用 rowCount，PGlite 用 affectedRows，兼容两者
   const affected = r.rowCount != null ? r.rowCount : r.affectedRows != null ? r.affectedRows : 0;
   return { columns: [], rows: [], affectedRows: affected };
+}
+
+async function runReadOnly(raw, sql, options = {}) {
+  return run(raw, sql, undefined, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -289,7 +296,7 @@ async function setSearchPath(raw, schema) {
 }
 
 module.exports = {
-  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, setSearchPath,
+  createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, runReadOnly, setSearchPath,
   listDatabases, listTables, listColumns, pkColumns,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

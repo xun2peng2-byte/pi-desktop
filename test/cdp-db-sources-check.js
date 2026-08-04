@@ -131,6 +131,14 @@ async function main() {
   })()`);
   await waitFor(`!!document.querySelector('.db-ctx-wrap [data-ctx="edit"]')`, 5000, "context menu");
   check("context menu uses db-ctx-wrap", await evaluate(`!!document.querySelector('.db-ctx-wrap .db-ctx')`));
+  await evaluate(`(() => {
+    const row = ${rowExpression};
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 240, clientY: 200 }));
+  })()`);
+  check(
+    "repeated right-click keeps one context menu",
+    (await evaluate(`document.querySelectorAll('.db-ctx-wrap').length`)) === 1
+  );
   await evaluate(`document.querySelector('.db-ctx-wrap [data-ctx="edit"]').click()`);
   await waitFor(`!!document.querySelector('.db-dialog [data-field="name"]')`, 5000, "edit dialog");
   check(
@@ -139,6 +147,17 @@ async function main() {
   );
   await evaluate(`document.querySelector('.db-dialog [data-action="dialog-cancel"]').click()`);
   await waitFor(`!document.querySelector('.db-dialog')`, 5000, "edit dialog close");
+
+  console.log("== dismiss context menu when leaving database tab ==");
+  await evaluate(`(() => {
+    const row = ${rowExpression};
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 220, clientY: 180 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab", ctrlKey: true }));
+  })()`);
+  await waitFor(`!WorkspaceTabs.isActive("db")`, 5000, "leave database tab");
+  check("tab switch removes database context menu", await evaluate(`!document.querySelector('.db-ctx-wrap')`));
+  await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab", ctrlKey: true, shiftKey: true }))`);
+  await waitFor(`WorkspaceTabs.isActive("db") && !!(${rowExpression})`, 5000, "return to database tab");
 
   console.log("== delete source through context menu ==");
   await evaluate(`(() => {

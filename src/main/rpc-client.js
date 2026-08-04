@@ -15,6 +15,8 @@ const { AGENT_GUIDANCE } = require("./agent-guidance");
 const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "todo-batch.ts"),
   path.join(__dirname, "extensions", "desktop-tools.ts"),
+  path.join(__dirname, "extensions", "ssh-tools.ts"),
+  path.join(__dirname, "extensions", "database-tools.ts"),
 ]);
 
 function buildRpcArgs(cliPath) {
@@ -46,13 +48,14 @@ class PiRpcClient extends EventEmitter {
    * @param {string} opts.cliPath absolute path to pi dist/cli.js
    * @param {string} [opts.nodePath] runtime to execute the CLI (defaults to
    *   the Electron binary with ELECTRON_RUN_AS_NODE=1)
+   * @param {object} [opts.env] additional environment variables for built-in extensions
    */
-  start({ cwd, cliPath, nodePath }) {
+  start({ cwd, cliPath, nodePath, env: extraEnv }) {
     this.stop();
     this.intentionalStop = false;
     this.cwd = cwd;
 
-    const env = { ...process.env };
+    const env = { ...process.env, ...(extraEnv || {}) };
     let executable = nodePath;
     if (!executable) {
       // 优先真实 Node：Electron 二进制即使带 ELECTRON_RUN_AS_NODE=1，在 macOS

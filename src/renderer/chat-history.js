@@ -344,19 +344,21 @@ function createBlocksFromMessages(messages, options = {}) {
     if (!message || !message.role) continue;
 
     if (message.role === "user") {
-      const text = messageText(message).trim();
-      if (isAutoContinueMessage(text)) {
+      const rawText = messageText(message).trim();
+      if (isAutoContinueMessage(rawText)) {
         // 历史回放时同时移除被判定为无效的短前言/空回复，让重试保持为同一轮。
         removeLastAssistantBlock(blocks);
         continue;
       }
+      const parsed = DatabaseReference.parse(rawText);
+      const text = parsed.text;
       flushTurn();
       sawUser = true;
       turn = null;
       activityGroup = null;
       const images = messageImages(message);
-      if (!text && !images.length) continue;
-      const userBlock = { id: nextBlockId(), kind: "user", text, images, ts: message.timestamp || null };
+      if (!text && !images.length && !parsed.references.length) continue;
+      const userBlock = { id: nextBlockId(), kind: "user", text, images, databaseRefs: parsed.references, ts: message.timestamp || null };
       blocks.push(userBlock);
       turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
       continue;

@@ -138,8 +138,8 @@ function handleEvent(raw) {
       const message = event.message;
       if (!message) return;
       if (message.role === "user") {
-        const text = messageText(message).trim();
-        if (isAutoContinueMessage(text)) {
+        const rawText = messageText(message).trim();
+        if (isAutoContinueMessage(rawText)) {
           // agent_end 已经处理过当前无效块；重连等丢事件场景再走兜底移除。
           if (state.retryArtifactHandled) {
             state.retryArtifact = null;
@@ -147,13 +147,15 @@ function handleEvent(raw) {
           } else removeLastAssistantBlock(state.blocks);
           return;
         }
+        const parsed = DatabaseReference.parse(rawText);
+        const text = parsed.text;
         state.retryArtifact = null;
         state.retryArtifactHandled = false;
         state.activeMsgCount++;
         state.currentActivityGroup = null;
         const images = messageImages(message);
-        if (text || images.length) {
-          const userBlock = { kind: "user", text, images, ts: message.timestamp || null };
+        if (text || images.length || parsed.references.length) {
+          const userBlock = { kind: "user", text, images, databaseRefs: parsed.references, ts: message.timestamp || null };
           appendBlock(userBlock);
           // steer 插队提问：上一段统计先定格，再为本问题另起一段
           if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});

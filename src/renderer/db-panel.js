@@ -820,6 +820,7 @@ window.DbPanel = (() => {
 
   const api = {
     init, open, openContext, closeContext, close, isOpen, focusSearch,
+    dismissTransientUi: closeCtxMenu,
     updateTabDirty, schemaContext, contextActiveTab,
   };
 

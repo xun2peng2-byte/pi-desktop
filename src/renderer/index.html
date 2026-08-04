@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="styles-appearance.css" />
   <link rel="stylesheet" href="styles-git.css" />
   <link rel="stylesheet" href="styles-db.css" />
+  <link rel="stylesheet" href="styles-ssh.css" />
   <link rel="stylesheet" href="styles-usage.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
   <script>
@@ -194,6 +195,9 @@
           <button id="btn-export" class="icon-btn" title="导出 HTML 会话">
             <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>
           </button>
+          <button id="btn-ssh" class="icon-btn" title="SSH 连接">
+            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
           <button id="btn-extensions" class="icon-btn" title="扩展与插件管理">
             <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z" stroke-linejoin="round"/></svg>
           </button>
@@ -239,6 +243,18 @@
             <button id="btn-attach" class="icon-btn" title="添加附件（支持粘贴 / 拖拽图片与文件）">
               <svg viewBox="0 0 16 16"><path d="M10.8 4.6L6.4 9a1.6 1.6 0 002.3 2.3l4.4-4.4a3.4 3.4 0 00-4.8-4.8L3.9 6.5a5 5 0 007 7l4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
+            <div class="composer-db-anchor">
+              <button id="btn-db-ref" class="icon-btn" title="引用已保存的数据库">
+                <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
+              </button>
+              <div id="db-ref-popover" class="composer-db-popover hidden"></div>
+            </div>
+            <div class="composer-db-anchor composer-ssh-anchor">
+              <button id="btn-ssh-ref" class="icon-btn" title="引用已保存的 SSH 连接">
+                <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
+            </div>
             <span id="streaming-indicator" class="streaming-indicator hidden" title="pi 正在工作">
               <span class="braille">⠋</span><span>工作中 0.0s</span>
             </span>
@@ -314,6 +330,11 @@
     <div id="extensions-modal" class="modal extensions-modal"></div>
   </div>
 
+  <!-- SSH 连接管理 -->
+  <div id="ssh-overlay" class="modal-overlay hidden">
+    <div id="ssh-modal" class="modal ssh-modal"></div>
+  </div>
+
   <!-- 桌面主题与背景 -->
   <div id="appearance-overlay" class="modal-overlay hidden">
     <div id="appearance-modal" class="modal appearance-modal"></div>
@@ -352,6 +373,7 @@
   <script src="thinking-filter.js"></script>
   <script src="memory-cache.js"></script>
   <script src="message-errors.js"></script>
+  <script src="database-reference.js"></script>
   <script src="app.js"></script>
   <script src="chat-blocks.js"></script>
   <script src="tool-activity.js"></script>
@@ -364,6 +386,7 @@
   <script src="extension-ui.js"></script>
   <script src="appearance.js"></script>
   <script src="provider-manager.js"></script>
+  <script src="ssh-manager.js"></script>
   <script src="extension-manager.js"></script>
   <script src="app-updates.js"></script>
   <script src="sidebar-layout.js"></script>

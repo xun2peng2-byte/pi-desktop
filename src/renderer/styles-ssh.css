@@ -1,0 +1,48 @@
+/* ---------------- SSH connection manager ---------------- */
+
+.ssh-modal { width: min(680px, 92vw); }
+.ssh-loading { min-height: 180px; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--text-faint); font-size: 12.5px; }
+.ssh-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 13px; }
+.ssh-head h3 { margin: 0 0 2px; }
+.ssh-count { color: var(--text-faint); font-size: 11px; }
+.ssh-runtime { min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 7px 9px; margin-bottom: 11px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); color: var(--text-dim); font-size: 11.5px; }
+.ssh-runtime.error { color: color-mix(in srgb, var(--red) 78%, var(--text)); }
+.ssh-runtime-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--red); }
+.ssh-runtime.ready .ssh-runtime-dot { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 13%, transparent); }
+.ssh-runtime-path { margin-left: auto; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); }
+.ssh-error { margin: 18px 0; color: var(--red); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; }
+.ssh-list { border-top: 1px solid var(--border); }
+.ssh-row { min-height: 58px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.ssh-row-icon, .ssh-ref-row-icon { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 6px; color: var(--yellow); background: color-mix(in srgb, var(--yellow) 11%, transparent); }
+.ssh-row-icon svg, .ssh-ref-row-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; }
+.ssh-row-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.ssh-row-name { color: var(--text); font-size: 12.5px; font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-row-endpoint { color: var(--text-faint); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-row-status { width: 76px; flex: none; text-align: right; color: var(--text-faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.ssh-row-status.testing { color: var(--yellow); }
+.ssh-row-status.success { color: var(--green); }
+.ssh-row-status.error { color: var(--red); }
+.ssh-icon-button { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-faint); cursor: pointer; }
+.ssh-icon-button:hover { color: var(--text); background: var(--bg-hover); }
+.ssh-icon-button.danger:hover { color: var(--red); background: var(--diff-del-bg); }
+.ssh-icon-button:disabled { opacity: 0.42; cursor: default; }
+.ssh-icon-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.35; }
+.ssh-empty { min-height: 150px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); color: var(--text-faint); font-size: 12px; }
+.ssh-footer { margin-top: 14px !important; }
+.ssh-form { margin-top: 16px; }
+.ssh-field { display: flex; flex-direction: column; gap: 6px; color: var(--text-dim); font-size: 11.5px; }
+.ssh-field input { width: 100%; height: 36px; margin: 0 0 13px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 6px; outline: none; background: var(--tint); color: var(--text); font: 13px var(--sans); }
+.ssh-field input:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
+.ssh-grid { display: grid; grid-template-columns: minmax(110px, 0.45fr) minmax(180px, 1fr); gap: 12px; }
+
+#btn-ssh-ref { color: var(--text-faint); }
+#btn-ssh-ref:hover, #btn-ssh-ref.active { color: var(--text); }
+#btn-ssh-ref.active { background: var(--accent-soft); }
+.ssh-ref-row-icon { color: var(--yellow) !important; background: color-mix(in srgb, var(--yellow) 11%, transparent) !important; }
+
+@media (max-width: 740px) {
+  .ssh-modal { width: min(94vw, 680px); padding: 18px; }
+  .ssh-runtime-path { display: none; }
+  .ssh-row-status { display: none; }
+  .ssh-grid { grid-template-columns: 1fr; gap: 0; }
+}

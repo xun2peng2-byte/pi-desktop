@@ -8,6 +8,7 @@ const test = require("node:test");
 
 const { AppConfigStore } = require("../src/main/app-config-store");
 const { ModelsStore } = require("../src/main/models-store");
+const { registerRuntimeIpc } = require("../src/main/runtime-ipc");
 const { ResourceReloader } = require("../src/main/resource-reloader");
 const { UpdateController } = require("../src/main/update-controller");
 
@@ -83,6 +84,48 @@ test("ModelsStore preserves unrelated model configuration", (t) => {
   json = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(json.defaultModel, "existing");
   assert.equal("providers" in json, false);
+});
+
+test("model price changes notify the usage dashboard immediately", async () => {
+  const handlers = new Map();
+  const modelChanges = [];
+  const rendererEvents = [];
+  let restarts = 0;
+  registerRuntimeIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    app: { getVersion: () => "1.0.0" },
+    resolvePiCli: () => null,
+    modelsStore: {
+      read: () => ({ providers: {} }),
+      saveProvider: (...args) => modelChanges.push(["save", ...args]),
+      deleteProvider: (...args) => modelChanges.push(["delete", ...args]),
+    },
+    resourceReloader: {
+      restartIdleChannels: async () => {
+        restarts += 1;
+        return { restarted: true };
+      },
+    },
+    sendToRenderer: (...args) => rendererEvents.push(args),
+  });
+
+  assert.deepEqual(
+    await handlers.get("modelsConfig:saveProvider")({}, "routercode", null, { models: [] }),
+    { ok: true, restarted: true }
+  );
+  assert.deepEqual(
+    await handlers.get("modelsConfig:deleteProvider")({}, "routercode"),
+    { ok: true, restarted: true }
+  );
+  assert.deepEqual(modelChanges, [
+    ["save", "routercode", null, { models: [] }],
+    ["delete", "routercode"],
+  ]);
+  assert.equal(restarts, 2);
+  assert.deepEqual(rendererEvents, [
+    ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
+    ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
+  ]);
 });
 
 test("ResourceReloader stops only idle channels and restores the active session", async () => {

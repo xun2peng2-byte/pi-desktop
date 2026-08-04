@@ -118,6 +118,7 @@ test("database context menu dispatches data-ctx actions", async () => {
   const document = {
     body: { appendChild() {} },
     createElement: () => menu,
+    querySelectorAll: () => [],
   };
   const DbPanelSources = loadDbPanelSources(document);
   const source = { id: "source-1", name: "Primary", type: "mysql", runtime: { connected: true } };
@@ -162,4 +163,64 @@ test("database context menu dispatches data-ctx actions", async () => {
   assert.equal(source.runtime.connected, false);
   assert.equal(dp.nodes.get(source.id).children, null);
   assert.equal(rendered, 1);
+});
+
+test("database context menu stays single-instance and removes orphaned wrappers", () => {
+  const menus = [];
+  function createMenu() {
+    return {
+      className: "",
+      innerHTML: "",
+      style: {},
+      removed: false,
+      firstElementChild: { getBoundingClientRect: () => ({ width: 180, height: 120 }) },
+      addEventListener() {},
+      remove() { this.removed = true; },
+    };
+  }
+  const document = {
+    body: { appendChild(menu) { menus.push(menu); } },
+    createElement: createMenu,
+    querySelectorAll(selector) {
+      assert.equal(selector, ".db-ctx-wrap");
+      return menus.filter((menu) => !menu.removed && menu.className === "db-ctx-wrap");
+    },
+  };
+  const DbPanelSources = loadDbPanelSources(document);
+  const source = { id: "source-1", name: "Primary", type: "mysql" };
+  const treeNode = { dataset: { source: source.id, kind: "table", grp: "main", table: "users" } };
+  const dp = {
+    dialog: null,
+    drivers: [],
+    nodes: new Map(),
+    tabs: [],
+    tabSeq: 0,
+    ctxMenu: null,
+  };
+  const sources = DbPanelSources.create(createEnv({
+    dp,
+    sourceById: (id) => id === source.id ? source : null,
+  }));
+  const event = {
+    target: { closest: (selector) => selector === ".dbt-node" ? treeNode : null },
+    preventDefault() {},
+    clientX: 20,
+    clientY: 30,
+  };
+
+  sources.onPanelContextMenu(event);
+  sources.onPanelContextMenu(event);
+
+  assert.equal(menus.length, 2);
+  assert.equal(menus[0].removed, true);
+  assert.equal(menus[1].removed, false);
+  assert.equal(document.querySelectorAll(".db-ctx-wrap").length, 1);
+
+  const orphan = createMenu();
+  orphan.className = "db-ctx-wrap";
+  menus.push(orphan);
+  sources.closeCtxMenu();
+
+  assert.equal(menus.every((menu) => menu.removed), true);
+  assert.equal(dp.ctxMenu, null);
 });

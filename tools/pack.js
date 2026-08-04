@@ -100,6 +100,18 @@ async function main() {
   cp(path.join(nodeSrc, platDir), path.join(nodeDst, platDir));
   log(`已内置便携 Node（${platDir}）`);
 
+  // 2.4) Windows 原生 sshpass + Win32-OpenSSH：SSH 模块必须随绿色包可用，
+  // 不依赖目标机器预装 Git/WSL/OpenSSH。放在 runtime/ 而非 vendor/，确保增量
+  // 更新不会被 updater 对 vendor/ 的排除规则过滤；许可证与源码一并复制。
+  log("准备内置 sshpass 运行时…");
+  const sshRuntime = require("./ssh-runtime");
+  const sshPrepared = await sshRuntime.ensureSshpass();
+  if (!sshPrepared.available) {
+    throw new Error(`当前平台没有可打包的 sshpass：${sshPrepared.reason}`);
+  }
+  cp(sshRuntime.vendorDir(), path.join(appDir, "runtime", "ssh", sshRuntime.platformDirName()));
+  log(`已内置 sshpass v${sshPrepared.version} + Win32-OpenSSH ${sshPrepared.openSshVersion}（${sshRuntime.platformDirName()}）`);
+
   // 2.5) 更新模式：把更新服务器地址打进包里（后续增量更新包也包含它，换机不丢配置）
   if (updateMode) {
     fs.writeFileSync(

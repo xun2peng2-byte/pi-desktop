@@ -62,6 +62,9 @@ window.WorkspaceTabs = (() => {
   // ---------------------------------------------------------------------------
 
   function showView(kind, tab) {
+    if (kind !== "db" && window.DbPanel && window.DbPanel.dismissTransientUi) {
+      window.DbPanel.dismissTransientUi();
+    }
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
@@ -236,6 +239,19 @@ window.WorkspaceTabs = (() => {
       tabs.push(tab);
     }
     activate(tab.id);
+  }
+
+  /** 数据库等工具视图发起引用后，回到当前已加载的会话输入区。 */
+  function activateCurrentSession() {
+    let tab = tabs.find((entry) => entry.kind === "session" && entry.file === ctx.state.activeFile);
+    if (!tab && ctx.state.activeFile) {
+      tab = { id: sessionId(ctx.state.activeFile), kind: "session", file: ctx.state.activeFile };
+      tabs.push(tab);
+    }
+    if (!tab) tab = [...tabs].reverse().find((entry) => entry.kind === "session");
+    if (!tab) return false;
+    activate(tab.id);
+    return true;
   }
 
   /** 侧栏删除会话后同步关掉它的标签 */
@@ -782,7 +798,7 @@ window.WorkspaceTabs = (() => {
   }
 
   return {
-    init, openSession, togglePanel, closeTab, closeSessionTab,
+    init, openSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
     isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
   };
 })();

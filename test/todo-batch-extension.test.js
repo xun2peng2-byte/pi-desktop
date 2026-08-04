@@ -12,6 +12,8 @@ const { DESKTOP_EXTENSION_PATHS, buildRpcArgs } = require("../src/main/rpc-clien
 const ROOT = path.join(__dirname, "..");
 const TODO_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "todo-batch.ts");
 const DESKTOP_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "desktop-tools.ts");
+const SSH_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "ssh-tools.ts");
+const DATABASE_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "database-tools.ts");
 
 test("todo batch applies ordered mixed mutations in one atomic request", () => {
   const seeded = core.applyTodoRequest(core.initialState(), {
@@ -150,7 +152,12 @@ test("todo replay and later mutations preserve legacy descriptions", () => {
 });
 
 test("desktop RPC loads bundled extensions and excludes only legacy todo", () => {
-  assert.deepEqual(DESKTOP_EXTENSION_PATHS, [TODO_EXTENSION_PATH, DESKTOP_TOOLS_EXTENSION_PATH]);
+  assert.deepEqual(DESKTOP_EXTENSION_PATHS, [
+    TODO_EXTENSION_PATH,
+    DESKTOP_TOOLS_EXTENSION_PATH,
+    SSH_TOOLS_EXTENSION_PATH,
+    DATABASE_TOOLS_EXTENSION_PATH,
+  ]);
   const args = buildRpcArgs("C:/pi/cli.js");
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) {
     assert.equal(fs.existsSync(extensionPath), true);

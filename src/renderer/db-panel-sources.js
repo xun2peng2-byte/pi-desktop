@@ -270,8 +270,12 @@ window.DbPanelSources = {
 
   function onPanelContextMenu(e) {
     const node = e.target.closest(".dbt-node");
-    if (!node) return;
+    if (!node) {
+      closeCtxMenu();
+      return;
+    }
     e.preventDefault();
+    closeCtxMenu();
     const src = sourceById(node.dataset.source);
     if (!src) return;
     const items = [];
@@ -279,6 +283,7 @@ window.DbPanelSources = {
       items.push(
         { id: "connect", label: src.runtime && src.runtime.connected ? "断开连接" : "连接", icon: "plug" },
         { id: "console", label: "SQL 控制台", icon: "console" },
+        { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "refresh", label: "刷新", icon: "refresh" },
         "-",
         { id: "edit", label: "编辑数据源", icon: "edit" },
@@ -287,12 +292,14 @@ window.DbPanelSources = {
     } else if (node.dataset.kind === "table") {
       items.push(
         { id: "open", label: "查看数据", icon: "table" },
+        { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "ddl", label: "查看 DDL", icon: "ddl" },
         { id: "copy-name", label: "复制表名", icon: "copy" }
       );
     } else if (node.dataset.kind === "db" || node.dataset.kind === "schema") {
       items.push(
         { id: "console", label: "在此打开 SQL 控制台", icon: "console" },
+        { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "refresh-grp", label: "刷新表列表", icon: "refresh" }
       );
     }
@@ -316,6 +323,8 @@ window.DbPanelSources = {
 
   function closeCtxMenu(keepState) {
     if (dp.ctxMenu && dp.ctxMenu.el) dp.ctxMenu.el.remove();
+    // 兜底清理曾因状态被覆盖而失去引用的菜单，保证全局始终只有一个实例。
+    document.querySelectorAll(".db-ctx-wrap").forEach((menu) => menu.remove());
     if (!keepState) dp.ctxMenu = null;
   }
 
@@ -341,6 +350,22 @@ window.DbPanelSources = {
         }
         break;
       case "console": openConsoleTab(src, grpName); break;
+      case "reference-chat": {
+        if (window.ChatComposer) {
+          const nodeKind = node.dataset.kind;
+          ChatComposer.addDatabaseReference({
+            sourceId: src.id,
+            name: src.name,
+            type: src.type,
+            kind: nodeKind === "source" ? "source" : nodeKind === "table" ? "table" : nodeKind,
+            group: grpName || "",
+            groupKind: grp ? grp.kind : nodeKind === "schema" ? "schema" : "db",
+            table: tableName || "",
+          });
+          if (window.WorkspaceTabs) WorkspaceTabs.activateCurrentSession();
+        }
+        break;
+      }
       case "refresh": {
         reloadSource(src);
         break;

@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -10,6 +10,7 @@ const { AppConfigStore } = require("./app-config-store");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ResourceReloader } = require("./resource-reloader");
+const { SshManager } = require("./ssh-manager");
 const { resolvePiCli } = require("./pi-path");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
@@ -167,6 +168,27 @@ function sendToRenderer(channel, payload) {
 // 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
 dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer });
 
+// SSH 凭据仅以 Electron safeStorage 密文落盘；Pi 扩展经本机令牌代理执行，
+// 无法从配置、工具参数或工具结果中读取明文密码。
+const sshDataDir = path.join(app.getPath("userData"), "ssh");
+const sshManager = new SshManager({
+  file: path.join(sshDataDir, "connections.json"),
+  dataDir: sshDataDir,
+  appRoot: path.join(__dirname, "..", ".."),
+  codec: {
+    encrypt(value) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存 SSH 密码");
+      return safeStorage.encryptString(value).toString("base64");
+    },
+    decrypt(value) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用");
+      return safeStorage.decryptString(Buffer.from(value, "base64"));
+    },
+  },
+  sendToRenderer,
+});
+sshManager.registerIpc(ipcMain);
+
 const { createChannelManager } = require("./channel-manager");
 
 const channelManager = createChannelManager({
@@ -188,6 +210,10 @@ const channelManager = createChannelManager({
   canScheduleRecovery,
   autoContinueMax: AUTO_CONTINUE_MAX,
   sendToRenderer,
+  getRpcEnvironment: () => ({
+    ...sshManager.bridgeEnvironment(),
+    ...dbManager.agentBridgeEnvironment(),
+  }),
   smokeLog,
   dev: DEV,
 });
@@ -410,7 +436,7 @@ const updateController = new UpdateController({
   killAllChannels,
 });
 updateController.registerIpc();
-registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader });
+registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader, sendToRenderer });
 const checkForUpdatesAndNotify = (options) => updateController.check(options);
 
 ipcMain.handle("sessions:setPinned", (_e, file, pinned) => configStore.setPinned(file, pinned));
@@ -518,7 +544,19 @@ ipcMain.handle("clipboard:writeText", (_e, text) => {
 // App lifecycle
 // ---------------------------------------------------------------------------
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {
+    await sshManager.startBridge();
+  } catch (error) {
+    smokeLog(`ssh bridge failed: ${error && error.message}`);
+    console.error("[ssh bridge]", error);
+  }
+  try {
+    await dbManager.startAgentBridge();
+  } catch (error) {
+    smokeLog(`database bridge failed: ${error && error.message}`);
+    console.error("[database bridge]", error);
+  }
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
   if (process.platform === "darwin") {
@@ -604,5 +642,6 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   dbManager.shutdown();
+  sshManager.shutdown().catch(() => {});
   killAllChannels();
 });

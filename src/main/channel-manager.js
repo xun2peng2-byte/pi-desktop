@@ -20,6 +20,7 @@ function createChannelManager(deps) {
     canScheduleRecovery,
     autoContinueMax,
     sendToRenderer,
+    getRpcEnvironment,
     smokeLog,
     dev,
   } = deps;
@@ -58,6 +59,12 @@ function createChannelManager(deps) {
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];
       return (entry && entry.name) || provider;
+    },
+    getModelPricing: (provider, model) => {
+      const config = readModelsConfig();
+      const entry = config.providers && config.providers[provider];
+      const match = entry && Array.isArray(entry.models) && entry.models.find((item) => item && item.id === model);
+      return match && match.cost;
     },
   });
   
@@ -267,7 +274,7 @@ function createChannelManager(deps) {
   
     startingChannels.add(channel);
     try {
-      client.start({ cwd, cliPath });
+      client.start({ cwd, cliPath, env: typeof getRpcEnvironment === "function" ? getRpcEnvironment() : undefined });
       smokeLog(`rpc started cwd=${cwd}`);
   
       const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });

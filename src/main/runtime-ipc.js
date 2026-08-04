@@ -18,7 +18,13 @@ function piSourceLabel(cliPath) {
   return cliPath.replace(/\\/g, "/").includes("/vendor/pi/") ? "内置" : "自定义";
 }
 
-function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader }) {
+function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader, sendToRenderer }) {
+  const notifyUsagePricingChanged = () => {
+    if (typeof sendToRenderer === "function") {
+      sendToRenderer("pi:event", { type: "__usage_updated__", reason: "model_pricing" });
+    }
+  };
+
   ipcMain.handle("app:versionInfo", () => {
     const cliPath = resolvePiCli();
     return {
@@ -50,10 +56,12 @@ function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceR
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
   registerResultHandler(ipcMain, "modelsConfig:saveProvider", async (_event, id, previousId, config) => {
     modelsStore.saveProvider(id, previousId, config);
+    notifyUsagePricingChanged();
     return resourceReloader.restartIdleChannels();
   });
   registerResultHandler(ipcMain, "modelsConfig:deleteProvider", async (_event, id) => {
     modelsStore.deleteProvider(id);
+    notifyUsagePricingChanged();
     return resourceReloader.restartIdleChannels();
   });
 }

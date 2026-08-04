@@ -57,6 +57,10 @@ async function run(raw, sql, params) {
   return { columns: [], rows: [], affectedRows: r.affectedRows != null ? r.affectedRows : 0 };
 }
 
+async function runReadOnly(raw, sql) {
+  return run(raw, sql);
+}
+
 // PGlite 的 SQL 方言与 PostgreSQL 一致，直接复用其元数据 / 编辑实现，
 // 仅把连接调用约定（client.query → db.query）对齐即可。
 function asPgCompatible(raw) {
@@ -83,7 +87,7 @@ function delegate(name) {
 }
 
 module.exports = {
-  createRaw, closeRaw, testConnection, run, listDatabases,
+  createRaw, closeRaw, testConnection, run, runReadOnly, listDatabases,
   setSearchPath: delegate("setSearchPath"),
   listTables: delegate("listTables"),
   listColumns: delegate("listColumns"),

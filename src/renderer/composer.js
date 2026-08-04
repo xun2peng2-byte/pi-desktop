@@ -11,6 +11,12 @@ const IMAGE_MIME_BY_EXT = {
   gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif",
 };
 
+const DB_REF_TYPE_LABELS = {
+  mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite",
+  pglite: "PGlite", oracle: "Oracle", clickhouse: "ClickHouse",
+};
+const DB_REF_ICON = '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>';
+
 // 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
 const FILE_KINDS = [
   { exts: ["xls", "xlsx", "xlsm", "csv", "tsv", "ods"], label: "表格", cls: "excel" },
@@ -149,6 +155,53 @@ async function addPathAttachment(p) {
   renderAttachTray();
 }
 
+function databaseScopeLabel(ref) {
+  if (ref.kind === "table") return [ref.group, ref.table].filter(Boolean).join(".") || ref.table || "表";
+  if (ref.kind === "db") return `数据库 ${ref.group || "(未命名)"}`;
+  if (ref.kind === "schema") return `Schema ${ref.group || "(未命名)"}`;
+  return "当前可见结构";
+}
+
+function databaseReferenceKey(ref) {
+  return [ref.sourceId, ref.refKind || ref.kind || "source", ref.group || "", ref.table || ""].join("\u0000");
+}
+
+function addDatabaseReference(ref) {
+  if (!ref || !ref.sourceId) return false;
+  const normalized = {
+    sourceId: String(ref.sourceId),
+    kind: ["source", "db", "schema", "table"].includes(ref.kind) ? ref.kind : "source",
+    group: ref.group ? String(ref.group) : "",
+    groupKind: ref.groupKind === "schema" ? "schema" : "db",
+    table: ref.table ? String(ref.table) : "",
+  };
+  if (state.pendingAttachments.some((att) => att.kind === "database" && databaseReferenceKey(att) === databaseReferenceKey(normalized))) {
+    toast("该数据库范围已在输入区", "info", 1600);
+    return false;
+  }
+  if (state.pendingAttachments.filter((att) => att.kind === "database").length >= 5) {
+    toast("每条消息最多引用 5 个数据库范围", "warning");
+    return false;
+  }
+  state.pendingAttachments.push({
+    id: ++attachSeq,
+    kind: "database",
+    refKind: normalized.kind,
+    name: String(ref.name || "未命名数据源"),
+    type: String(ref.type || ""),
+    scopeLabel: databaseScopeLabel(normalized),
+    sourceId: normalized.sourceId,
+    group: normalized.group,
+    groupKind: normalized.groupKind,
+    table: normalized.table,
+  });
+  renderAttachTray();
+  hideDbRefPopover();
+  els.input.focus();
+  toast(`已引用数据库「${ref.name || "未命名数据源"}」`, "info", 1600);
+  return true;
+}
+
 const ICON_X_SM = '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>';
 
 function renderAttachTray() {
@@ -163,6 +216,11 @@ function renderAttachTray() {
         `<span class="attach-thumb"><img src="${att.previewUrl}" alt=""></span>` +
         `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(fmtSize(att.size))}</span></span>`;
+    } else if (att.kind === "database") {
+      chip.innerHTML =
+        `<span class="attach-db-badge">${DB_REF_ICON}</span>` +
+        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-sub">${escapeHtml(DB_REF_TYPE_LABELS[att.type] || att.type || "数据库")} · ${escapeHtml(att.scopeLabel)}</span></span>`;
     } else {
       const badge = (att.ext || "file").slice(0, 4).toUpperCase();
       chip.innerHTML =
@@ -172,7 +230,7 @@ function renderAttachTray() {
     }
     const rm = document.createElement("button");
     rm.className = "attach-remove";
-    rm.title = "移除附件";
+    rm.title = att.kind === "database" ? "移除数据库引用" : "移除附件";
     rm.innerHTML = ICON_X_SM;
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((a) => a.id !== att.id);
@@ -182,11 +240,6 @@ function renderAttachTray() {
     chip.appendChild(rm);
     els.attachTray.appendChild(chip);
   }
-}
-
-function clearAttachments() {
-  state.pendingAttachments = [];
-  renderAttachTray();
 }
 
 // --- 粘贴：截图/复制的图片走 clipboardData；资源管理器复制的文件问主进程 ------
@@ -281,6 +334,93 @@ els.btnAttach.addEventListener("click", async () => {
   els.input.focus();
 });
 
+// --- 数据库引用选择器 ----------------------------------------------------------
+
+let dbRefSources = [];
+
+function hideDbRefPopover() {
+  els.dbRefPopover.classList.add("hidden");
+  els.btnDbRef.classList.remove("active");
+}
+
+function databaseSourceDescription(source) {
+  if (source.type === "sqlite") return source.filePath || "SQLite 文件";
+  if (source.type === "pglite") return "内置本地沙箱";
+  const endpoint = `${source.host || "127.0.0.1"}${source.port ? `:${source.port}` : ""}`;
+  return source.database ? `${endpoint} · ${source.database}` : endpoint;
+}
+
+function renderDbRefSourceRows(query) {
+  const list = els.dbRefPopover.querySelector(".db-ref-list");
+  if (!list) return;
+  const needle = String(query || "").trim().toLowerCase();
+  const visible = dbRefSources.filter((source) =>
+    [source.name, source.type, source.host, source.database, source.filePath]
+      .some((value) => String(value || "").toLowerCase().includes(needle))
+  );
+  if (!visible.length) {
+    list.innerHTML = `<div class="db-ref-empty">${dbRefSources.length ? "没有匹配的数据源" : "暂无已保存的数据源"}</div>`;
+    return;
+  }
+  list.innerHTML = visible.map((source) => `
+    <button class="db-ref-row" data-source-id="${escapeHtml(source.id)}">
+      <span class="db-ref-row-icon">${DB_REF_ICON}</span>
+      <span class="db-ref-row-copy">
+        <span class="db-ref-row-name">${escapeHtml(source.name || "未命名数据源")}</span>
+        <span class="db-ref-row-desc">${escapeHtml(databaseSourceDescription(source))}</span>
+      </span>
+      <span class="db-ref-row-type">${escapeHtml(DB_REF_TYPE_LABELS[source.type] || source.type || "DB")}</span>
+    </button>`).join("");
+}
+
+async function showDbRefPopover() {
+  if (window.SshManager) window.SshManager.hideReferencePicker();
+  els.btnDbRef.classList.add("active");
+  els.dbRefPopover.classList.remove("hidden");
+  els.dbRefPopover.innerHTML = `
+    <div class="db-ref-pop-head"><span>引用数据库</span><button data-db-ref-open title="打开数据库管理">${DB_REF_ICON}</button></div>
+    <input class="db-ref-search" type="search" placeholder="搜索已保存的数据源" spellcheck="false" />
+    <div class="db-ref-list"><div class="db-ref-empty"><span class="db-ref-spinner"></span>正在读取…</div></div>`;
+  const result = await api.dbListSources();
+  if (els.dbRefPopover.classList.contains("hidden")) return;
+  dbRefSources = result && result.ok && Array.isArray(result.sources) ? result.sources : [];
+  renderDbRefSourceRows("");
+  const input = els.dbRefPopover.querySelector(".db-ref-search");
+  if (input) input.focus();
+  if (!result || !result.ok) toast(`读取数据库列表失败：${(result && result.error) || "未知错误"}`, "error");
+}
+
+els.btnDbRef.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (!els.dbRefPopover.classList.contains("hidden")) hideDbRefPopover();
+  else showDbRefPopover();
+});
+
+els.dbRefPopover.addEventListener("input", (event) => {
+  if (event.target.classList.contains("db-ref-search")) renderDbRefSourceRows(event.target.value);
+});
+
+els.dbRefPopover.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const row = event.target.closest("[data-source-id]");
+  if (row) {
+    const source = dbRefSources.find((entry) => entry.id === row.dataset.sourceId);
+    if (source) addDatabaseReference({ sourceId: source.id, name: source.name, type: source.type, kind: "source" });
+    return;
+  }
+  if (event.target.closest("[data-db-ref-open]")) {
+    hideDbRefPopover();
+    if (window.WorkspaceTabs) WorkspaceTabs.newDbTab();
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#btn-db-ref, #db-ref-popover")) hideDbRefPopover();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !els.dbRefPopover.classList.contains("hidden")) hideDbRefPopover();
+});
+
 // ---------------------------------------------------------------------------
 // 输入区
 // ---------------------------------------------------------------------------
@@ -290,45 +430,112 @@ function autogrow() {
   els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px";
 }
 
+let composerSendPending = false;
+
+function databaseDisplayRef(att) {
+  return {
+    sourceId: att.sourceId,
+    label: att.name || "未命名数据源",
+    type: att.type || "",
+    scopeLabel: att.scopeLabel || "当前可见结构",
+  };
+}
+
+async function resolveDatabaseContext(databaseAtts) {
+  const refs = databaseAtts.map((att) => ({
+    sourceId: att.sourceId,
+    kind: att.refKind || (att.table ? "table" : att.group ? att.groupKind || "db" : "source"),
+    group: att.group || "",
+    groupKind: att.groupKind || "db",
+    table: att.table || "",
+  }));
+  try {
+    const result = await api.dbBuildChatContext(refs);
+    if (result && result.ok) return result;
+    toast(`数据库结构读取失败：${(result && result.error) || "未知错误"}`, "warning");
+  } catch (error) {
+    toast(`数据库结构读取失败：${error && error.message ? error.message : "IPC 不可用"}`, "warning");
+  }
+  return {
+    references: databaseAtts.map(databaseDisplayRef),
+    context: "用户引用了已保存的数据库，但连接或元数据当前不可用。数据库凭据和数据行未发送。",
+  };
+}
+
 async function sendCurrentInput() {
+  if (composerSendPending) return;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return;
-  if (!(await ensureProjectReady())) return;
-  const text = els.input.value.trim();
-  const atts = state.pendingAttachments.slice();
-  if (!text && !atts.length) return;
-  els.input.value = "";
-  autogrow();
-  hideSlashPopup();
+  composerSendPending = true;
+  els.btnSend.disabled = true;
+  try {
+    if (!(await ensureProjectReady())) return;
+    const text = els.input.value.trim();
+    const atts = state.pendingAttachments.slice();
+    if (!text && !atts.length) return;
+    const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+    const databases = atts.filter((att) => att.kind === "database");
 
-  // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
-  const images = atts
-    .filter((a) => a.kind === "image")
-    .map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
-  const files = atts.filter((a) => a.kind === "file");
-  clearAttachments();
+    // 元数据读取可能包含多次 schema 查询。输入先原样保留；若期间切换会话，
+    // 放弃本次发送，避免把旧会话的问题送进新会话。
+    els.input.readOnly = true;
+    els.btnAttach.disabled = true;
+    els.btnDbRef.disabled = true;
+    if (els.btnSshRef) els.btnSshRef.disabled = true;
+    els.attachTray.inert = true;
+    const dbContext = databases.length ? await resolveDatabaseContext(databases) : null;
+    if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
+      toast("会话已切换，消息仍保留在输入区", "warning", 3000);
+      return;
+    }
 
-  let message = text;
-  if (files.length) {
-    const lines = files.map((f) => `- "${f.path}"（${f.typeLabel}，${fmtSize(f.size)}）`);
-    message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
+    els.input.value = "";
+    autogrow();
+    hideSlashPopup();
+    hideDbRefPopover();
+    if (window.SshManager) window.SshManager.hideReferencePicker();
+    const sentIds = new Set(atts.map((att) => att.id));
+    state.pendingAttachments = state.pendingAttachments.filter((att) => !sentIds.has(att.id));
+    renderAttachTray();
+
+    // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
+    const images = atts
+      .filter((a) => a.kind === "image")
+      .map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
+    const files = atts.filter((a) => a.kind === "file");
+
+    let message = text;
+    if (files.length) {
+      const lines = files.map((f) => `- "${f.path}"（${f.typeLabel}，${fmtSize(f.size)}）`);
+      message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
+    }
+    if (dbContext) message = DatabaseReference.append(message, dbContext.references, dbContext.context);
+    if (!message && images.length) message = "[图片]";
+
+    const item = { id: ++queueSeq, rawText: text, atts, message, images };
+
+    // 运行中：默认进入本地队列等待（chip 上可「插队」立即中断插入，或「取回」回到输入框）
+    if (state.isStreaming) {
+      const qs = queueState();
+      qs.items.push(item);
+      qs.paused = false;
+      renderQueueChips();
+      toast("已加入队列，当前回复完成后自动发送", "info", 2600);
+      return;
+    }
+    await sendQueueItem(item);
+  } finally {
+    composerSendPending = false;
+    els.input.readOnly = false;
+    els.btnAttach.disabled = false;
+    els.btnDbRef.disabled = false;
+    if (els.btnSshRef) els.btnSshRef.disabled = false;
+    els.attachTray.inert = false;
+    els.btnSend.disabled = false;
   }
-  if (!message && images.length) message = "[图片]";
-
-  const item = { id: ++queueSeq, rawText: text, atts, message, images };
-
-  // 运行中：默认进入本地队列等待（chip 上可「插队」立即中断插入，或「取回」回到输入框）
-  if (state.isStreaming) {
-    const qs = queueState();
-    qs.items.push(item);
-    qs.paused = false;
-    renderQueueChips();
-    toast("已加入队列，当前回复完成后自动发送", "info", 2600);
-    return;
-  }
-  await sendQueueItem(item);
 }
 
 els.btnSend.addEventListener("click", sendCurrentInput);
+window.ChatComposer = { addDatabaseReference, hideDbRefPopover };
 els.btnStop.addEventListener("click", () => {
   abortRequested = true; // 主动中断不播放完成提示音
   api.command({ type: "abort" });
