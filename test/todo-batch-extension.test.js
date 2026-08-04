@@ -10,7 +10,8 @@ const { AGENT_GUIDANCE } = require("../src/main/agent-guidance");
 const { DESKTOP_EXTENSION_PATHS, buildRpcArgs } = require("../src/main/rpc-client");
 
 const ROOT = path.join(__dirname, "..");
-const EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "todo-batch.ts");
+const TODO_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "todo-batch.ts");
+const DESKTOP_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "desktop-tools.ts");
 
 test("todo batch applies ordered mixed mutations in one atomic request", () => {
   const seeded = core.applyTodoRequest(core.initialState(), {
@@ -148,15 +149,17 @@ test("todo replay and later mutations preserve legacy descriptions", () => {
   assert.match(fetched.text, /description: legacy long-form context/);
 });
 
-test("desktop RPC loads the bundled batch tool and excludes only legacy todo", () => {
-  assert.deepEqual(DESKTOP_EXTENSION_PATHS, [EXTENSION_PATH]);
-  assert.equal(fs.existsSync(EXTENSION_PATH), true);
+test("desktop RPC loads bundled extensions and excludes only legacy todo", () => {
+  assert.deepEqual(DESKTOP_EXTENSION_PATHS, [TODO_EXTENSION_PATH, DESKTOP_TOOLS_EXTENSION_PATH]);
   const args = buildRpcArgs("C:/pi/cli.js");
-  const extensionIndex = args.indexOf("--extension");
+  for (const extensionPath of DESKTOP_EXTENSION_PATHS) {
+    assert.equal(fs.existsSync(extensionPath), true);
+    const extensionIndex = args.indexOf(extensionPath);
+    assert.ok(extensionIndex > 0);
+    assert.equal(args[extensionIndex - 1], "--extension");
+  }
   const guidanceIndex = args.indexOf("--append-system-prompt");
-  assert.ok(extensionIndex > 0);
-  assert.equal(args[extensionIndex + 1], EXTENSION_PATH);
-  assert.ok(guidanceIndex > extensionIndex);
+  assert.ok(guidanceIndex > args.indexOf(DESKTOP_TOOLS_EXTENSION_PATH));
   const guidanceText = AGENT_GUIDANCE.join("\n");
   assert.match(guidanceText, /todo_batch action=batch/);
   assert.match(guidanceText, /禁止调用 `subagent` 工具/);
@@ -168,13 +171,13 @@ test("desktop RPC loads the bundled batch tool and excludes only legacy todo", (
     assert.equal(args[index - 1], "--append-system-prompt");
   }
   const excludeIndex = args.indexOf("--exclude-tools");
-  assert.ok(excludeIndex > extensionIndex);
+  assert.ok(excludeIndex > args.indexOf(DESKTOP_TOOLS_EXTENSION_PATH));
   assert.equal(args[excludeIndex + 1], "todo");
 });
 
 test("bundled extension loads through pi and exposes executable batch schema", async () => {
   const { loadExtensions } = await import("../vendor/pi/dist/core/extensions/loader.js");
-  const loaded = await loadExtensions([EXTENSION_PATH], ROOT);
+  const loaded = await loadExtensions([TODO_EXTENSION_PATH], ROOT);
   assert.deepEqual(loaded.errors, []);
   assert.equal(loaded.extensions.length, 1);
   const registered = loaded.extensions[0].tools.get("todo_batch");
