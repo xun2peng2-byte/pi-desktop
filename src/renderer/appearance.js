@@ -445,7 +445,7 @@ function renderAppearanceManager() {
     return `<div class="appearance-theme-row ${theme.id === appearanceState.activeTheme ? "active" : ""}">` +
       `<button class="appearance-theme-select" type="button" data-theme-select="${theme.id}">` +
         `<span class="appearance-theme-palette">${palette.map((color) => `<i style="background:${color}"></i>`).join("")}</span>` +
-        `<span class="appearance-theme-copy"><b>${escapeHtml(theme.name)}</b><small>${theme.sourceFormat === "vscode" ? "VS Code" : "pi desktop"}</small></span>` +
+        `<span class="appearance-theme-copy"><b>${escapeHtml(theme.name)}</b><small>${theme.sourceFormat === "vscode" ? "VS Code" : "PI Desktop"}</small></span>` +
         `<span class="appearance-theme-check">${themeCheckIcon()}</span></button>` +
       `<button class="appearance-icon danger" type="button" data-theme-delete="${theme.id}" title="删除主题" aria-label="删除 ${escapeHtml(theme.name)}">` +
         '<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6 2.5h4M5 6.5v5M8 6.5v5M11 6.5v5M4 4.5l.6 9h6.8l.6-9"/></svg></button></div>';

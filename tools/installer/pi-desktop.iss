@@ -2,7 +2,7 @@
 ; pi-desktop 一键引导安装程序（Inno Setup 6）
 ;
 ; 编译：
-;   ISCC.exe /DAppVersion=1.5.2 tools/installer/pi-desktop.iss
+;   ISCC.exe /DAppVersion=1.5.3 tools/installer/pi-desktop.iss
 ; 或由 tools/release.js --installer 自动调用。
 ;
 ; 输入：release/pi-desktop-win32-x64/  绿色版目录（tools/pack.js 产物）
@@ -21,9 +21,9 @@
   #define SourceDir "..\..\release\pi-desktop-win32-x64"
 #endif
 
-#define AppName "pi-desktop"
-#define AppDisplayName "pi-desktop 智慧医疗桌面工作站"
-#define AppPublisher "永州市中心医院自研专班"
+#define AppName "PI Desktop"
+#define AppDisplayName "PI Desktop"
+#define AppPublisher "PI Desktop"
 #define AppExeName "pi-desktop.exe"
 
 [Setup]
@@ -32,7 +32,7 @@ AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
 ; 默认安装到用户目录，无需管理员权限
-DefaultDirName={autopf}\pi-desktop
+DefaultDirName={autopf}\PI Desktop
 DefaultGroupName={#AppDisplayName}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -52,7 +52,7 @@ UninstallDisplayName={#AppDisplayName}
 ; 版本信息
 VersionInfoVersion={#AppVersion}.0
 VersionInfoCompany={#AppPublisher}
-VersionInfoDescription={#AppDisplayName} 安装程序
+VersionInfoDescription=PI Desktop Installer
 VersionInfoProductName={#AppDisplayName}
 VersionInfoProductVersion={#AppVersion}.0
 ; 覆盖安装时直接升级（保留用户数据，数据在 userData 目录不在安装目录）

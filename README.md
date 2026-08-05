@@ -1,4 +1,4 @@
-# pi desktop
+# PI Desktop
 
 一个 **Codex 桌面端风格**的 pi 图形客户端（中文界面）：Electron 外壳 + pi 官方 RPC 模式后端。
 

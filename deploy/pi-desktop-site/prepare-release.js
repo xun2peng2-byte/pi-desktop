@@ -113,7 +113,7 @@ async function prepareRelease(options) {
 
   const release = {
     schemaVersion: 1,
-    product: "Pi Desktop",
+    product: "PI Desktop",
     version,
     platform: "Windows 10 / 11 x64",
     publishedAt,
@@ -169,7 +169,7 @@ async function main() {
     sourceRoot: args["source-root"],
     outputRoot: args["output-root"],
   });
-  process.stdout.write(`已准备 Pi Desktop v${result.version} 发布目录：${result.outputRoot}\n`);
+  process.stdout.write(`已准备 PI Desktop v${result.version} 发布目录：${result.outputRoot}\n`);
   process.stdout.write(`更新清单：${result.baseUrl}/update/latest.json\n`);
 }
 

@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   extCreate: (name) => ipcRenderer.invoke("ext:create", name),
   extCreatePrompt: (name, payload) => ipcRenderer.invoke("ext:createPrompt", name, payload),
   extSaveContext: (name, content) => ipcRenderer.invoke("ext:saveContext", name, content),
+  extImportCodex: (type, options) => ipcRenderer.invoke("ext:importCodex", type, options || {}),
   extDiagnose: () => ipcRenderer.invoke("ext:diagnose"),
   extReveal: (p) => ipcRenderer.invoke("ext:reveal", p),
   extOpenDir: (p) => ipcRenderer.invoke("ext:openDir", p),

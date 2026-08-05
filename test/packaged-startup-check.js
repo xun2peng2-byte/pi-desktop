@@ -87,7 +87,11 @@ async function main() {
 
   try {
     const pages = await waitForCdp(child);
-    process.stdout.write(`打包应用已在无 Node PATH 环境启动：${pages.map((page) => page.title || page.url).join(", ")}\n`);
+    const pageTitles = pages.filter((page) => page.type === "page").map((page) => page.title);
+    if (!pageTitles.includes("PI Desktop")) {
+      throw new Error(`打包应用标题不正确：${pageTitles.join(", ") || "缺失"}`);
+    }
+    process.stdout.write(`打包应用已在无 Node PATH 环境启动：${pageTitles.join(", ")}\n`);
     process.stdout.write(`便携 Node：${bundledNode}\n`);
   } finally {
     spawnSync("C:/Windows/System32/taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], {

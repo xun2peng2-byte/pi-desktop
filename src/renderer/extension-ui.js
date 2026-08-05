@@ -23,7 +23,7 @@ function handleExtensionUi(req) {
       setStatusEntry(req.statusKey, req.statusText == null ? null : req.statusText);
       break;
     case "setTitle":
-      document.title = req.title || "pi desktop";
+      document.title = req.title || "PI Desktop";
       break;
     case "setWidget": {
       if (req.widgetLines == null) state.widgets.delete(req.widgetKey);

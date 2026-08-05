@@ -31,7 +31,7 @@ test("download site exposes the release and updater routes", () => {
   assert.match(nginx, /Content-Security-Policy/);
   assert.match(nginx, /location = \/update\/latest\.json \{[\s\S]*?expires -1;/);
   assert.match(nginx, /location \^~ \/update\/ \{[\s\S]*?expires max;/);
-  assert.match(html, /<h1>Pi Desktop<\/h1>/);
+  assert.match(html, /<h1>PI Desktop<\/h1>/);
   assert.match(html, /data-download-kind="installer"/);
   assert.match(html, /data-download-kind="portable"/);
   assert.match(html, /数据库工作台/);
@@ -72,6 +72,7 @@ test("release preparation creates compatible immutable manifests", async (t) => 
   assert.equal(latest.url, `http://154.217.241.240/update/app-${version}.zip`);
   assert.equal(latest.sha256, sha256(updateBytes));
   assert.equal(latest.notes, "公开发布");
+  assert.equal(release.product, "PI Desktop");
   assert.equal(release.downloads.length, 2);
   assert.equal(release.downloads[0].kind, "installer");
   assert.equal(release.downloads[0].sha256, sha256(installerBytes));

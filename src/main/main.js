@@ -99,7 +99,7 @@ function createWindow() {
     minWidth: 1000,
     minHeight: 640,
     backgroundColor: "#0c0c0e",
-    title: "pi desktop",
+    title: "PI Desktop",
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     frame: false, // custom titlebar
     show: !smokeHidden, // 隐藏窗口冒烟：离屏渲染截图，不打扰用户

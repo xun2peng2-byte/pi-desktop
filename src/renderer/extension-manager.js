@@ -173,12 +173,94 @@ const EM_TYPE_HINT = {
   themes: "放置 .json 主题文件，pi config 或 settings.json 中启用",
 };
 
+function renderCodexImportBar(type) {
+  const codex = (emData && emData.codex) || {};
+  if (type === "context") {
+    const source = codex.context || {};
+    const title = source.exists
+      ? `Codex 全局上下文 <span class="pv-badge">${escapeHtml(source.sourceName || "AGENTS.md")}</span>`
+      : "Codex 全局上下文";
+    const desc = source.exists
+      ? source.targetExists
+        ? "pi 已有 AGENTS.md，导入时将先确认是否用 Codex 版本覆盖"
+        : "导入为 pi 全局 AGENTS.md，新会话会自动加载"
+      : "未发现非空的 AGENTS.override.md 或 AGENTS.md";
+    return (
+      `<div class="em-import-bar">` +
+      `<div class="em-import-main"><div class="em-import-title">${title}</div>` +
+      `<div class="em-import-desc">${escapeHtml(desc)}</div>` +
+      `<div class="em-row-path" title="${escapeHtml(source.sourcePath || "")}">${escapeHtml(source.sourcePath || "")}</div></div>` +
+      `<button class="btn em-import-codex" data-import-type="context" ${source.exists ? "" : "disabled"}>${source.targetExists ? "覆盖导入" : "从 Codex 导入"}</button>` +
+      `</div>`
+    );
+  }
+
+  const skills = codex.skills || { count: 0, conflictCount: 0, newCount: 0 };
+  const count = Number(skills.count) || 0;
+  const conflictCount = Number(skills.conflictCount) || 0;
+  const newCount = Number(skills.newCount) || 0;
+  const badges = [];
+  if (count) badges.push(`<span class="pv-badge">${count} 项</span>`);
+  if (conflictCount) badges.push(`<span class="em-badge-warn">${conflictCount} 项同名</span>`);
+  const desc = count
+    ? `完整复制技能目录及其 scripts、references、assets${skills.systemSkillsExcluded ? "；Codex 内置 .system 技能不会导入" : ""}`
+    : skills.systemSkillsExcluded
+      ? "只发现 Codex 内置 .system 技能，没有可导入的用户技能"
+      : "未发现含 SKILL.md 的 Codex 用户技能";
+  return (
+    `<div class="em-import-bar">` +
+    `<div class="em-import-main"><div class="em-import-title">Codex 用户技能${badges.join("")}</div>` +
+    `<div class="em-import-desc">${escapeHtml(desc)}</div>` +
+    `<div class="em-row-path" title="${escapeHtml(skills.sourceDir || "")}">${escapeHtml(skills.sourceDir || "")}</div></div>` +
+    `<button class="btn em-import-codex" data-import-type="skills" ${count ? "" : "disabled"}>${newCount > 0 ? `导入 ${newCount} 个新技能` : conflictCount > 0 ? "覆盖导入" : "从 Codex 导入"}</button>` +
+    `</div>`
+  );
+}
+
+function bindCodexImport(container, type) {
+  const button = container.querySelector(`.em-import-codex[data-import-type="${type}"]`);
+  if (!button) return;
+  button.addEventListener("click", async () => {
+    const codex = (emData && emData.codex) || {};
+    const contextConflict = type === "context" && codex.context && codex.context.targetExists;
+    const skillConflictCount = type === "skills" && codex.skills ? Number(codex.skills.conflictCount) || 0 : 0;
+    const skillNewCount = type === "skills" && codex.skills ? Number(codex.skills.newCount) || 0 : 0;
+    const overwrite = contextConflict || (skillConflictCount > 0 && skillNewCount === 0);
+    if (overwrite) {
+      const ok = await confirmDialog({
+        title: type === "context" ? "覆盖全局上下文" : "覆盖同名技能",
+        message:
+          type === "context"
+            ? "pi 配置目录中已有 AGENTS.md。继续导入会用 Codex 的全局上下文替换现有文件。"
+            : `pi 配置目录中已有 ${skillConflictCount} 个同名技能。继续导入会用 Codex 版本完整替换这些技能目录。`,
+        okText: "覆盖导入",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
+    button.disabled = true;
+    const res = await api.extImportCodex(type, { overwrite });
+    if (!res || !res.ok) {
+      button.disabled = false;
+      showErrorToast((res && res.error) || "Codex 导入失败", res && res.detail);
+      return;
+    }
+    const msg =
+      type === "context"
+        ? `已从 Codex 导入全局上下文${res.overwritten ? "并覆盖原文件" : ""}`
+        : `已从 Codex 导入 ${res.imported} 个技能${res.overwritten ? `，其中 ${res.overwritten} 个已更新` : ""}${res.skipped ? `，跳过 ${res.skipped} 个同名技能` : ""}`;
+    applyExtChangeResult(res, msg);
+  });
+}
+
 function renderEmResources(container, type) {
   const items = (emData.resources && emData.resources[type]) || [];
   const label = EM_TABS.find((t) => t.id === type).label;
   const norm = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
   const errFor = (r) => emDiagErrors.find((e) => norm(e.path) === norm(r.path));
   let html = `<div class="em-hint">${EM_TYPE_HINT[type]}；目录：<span class="mono">${escapeHtml(emData.agentDir)}/${type}/</span></div>`;
+  if (type === "skills") html += renderCodexImportBar("skills");
   if (type === "extensions" && emDiagErrors.length) {
     html += `<div class="em-err-banner">有 ${emDiagErrors.length} 个扩展加载失败，pi 启动时会报错退出。点击行内「加载失败」徽标可展开具体错误，修复或禁用后重启生效。</div>`;
   }
@@ -223,6 +305,7 @@ function renderEmResources(container, type) {
     html += "</div>";
   }
   container.innerHTML = html;
+  if (type === "skills") bindCodexImport(container, "skills");
 
   container.querySelectorAll(".em-badge-err").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -272,6 +355,7 @@ function renderEmContext(container) {
   const files = ctxData.files || [];
   let html =
     `<div class="em-hint">pi 启动时自动加载上下文文件并注入每次会话：全局为 <span class="mono">${escapeHtml(emData.agentDir)}/</span> 下的 <span class="mono">AGENTS.md</span>，另有项目级（会话目录及其上级）由 pi 自动发现。每个目录按 <span class="mono">AGENTS.md → AGENTS.MD → CLAUDE.md → CLAUDE.MD</span> 顺序只取第一个。保存后 pi 热重启生效。</div>`;
+  html += renderCodexImportBar("context");
   html += '<div class="em-list">';
   for (const f of files) {
     const badge = f.active
@@ -307,6 +391,7 @@ function renderEmContext(container) {
   }
   html += "</div>";
   container.innerHTML = html;
+  bindCodexImport(container, "context");
 
   container.querySelectorAll(".em-edit-ctx").forEach((btn) =>
     btn.addEventListener("click", () => {

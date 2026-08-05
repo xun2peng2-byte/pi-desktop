@@ -30,6 +30,13 @@ function registerExtensionsIpc({ ipcMain, shell, extensions, reloadResources, se
     return { file, ...(await reloadResources()) };
   });
 
+  registerResultHandler(ipcMain, "ext:importCodex", async (_event, type, options) => {
+    const result = extensions.importCodexResources(type, {
+      overwrite: !!(options && options.overwrite),
+    });
+    return { ...result, ...(await reloadResources()) };
+  });
+
   registerResultHandler(ipcMain, "ext:diagnose", () => extensions.diagnoseExtensions());
 
   ipcMain.handle("ext:reveal", (_event, file) => {

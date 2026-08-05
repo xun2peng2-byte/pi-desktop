@@ -19,6 +19,7 @@ const { shell } = require("electron");
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
 // 被注册成 GUI 应用（Dock 多出“exec”图标）；找不到则回退 Electron-as-Node。
 const { getAgentDir } = require("./sessions");
+const { scanCodexImport, importCodexResources: importFromCodex } = require("./codex-import");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];
 
@@ -223,6 +224,44 @@ function resolveExtensionEntry(dir) {
   return null;
 }
 
+/** 扫描技能目录；技能目录可递归嵌套，发现 SKILL.md 后不再进入其资源子目录。 */
+function scanSkillDir(dir, push) {
+  let rootEntries;
+  try {
+    rootEntries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of rootEntries) {
+    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && /\.md$/i.test(entry.name)) {
+      push(full, full, { desc: describeMarkdown(full) });
+    }
+  }
+
+  const walk = (current) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const full = path.join(current, entry.name);
+      const skillFile = path.join(full, "SKILL.md");
+      if (statSafe(skillFile)) {
+        push(skillFile, full, { name: entry.name, desc: describeMarkdown(skillFile) });
+      } else {
+        walk(full);
+      }
+    }
+  };
+  walk(dir);
+}
+
 /** 扫描一类资源目录，返回条目数组 */
 function scanTypeDir(type, dir, agentDir, overrides) {
   const out = [];
@@ -252,6 +291,11 @@ function scanTypeDir(type, dir, agentDir, overrides) {
     });
   };
 
+  if (type === "skills") {
+    scanSkillDir(dir, push);
+    return out;
+  }
+
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const full = path.join(dir, entry.name);
@@ -267,15 +311,6 @@ function scanTypeDir(type, dir, agentDir, overrides) {
             name: entry.name,
             desc: describeExtension(entryFile),
           });
-        }
-      }
-    } else if (type === "skills") {
-      if (!isDir && /\.md$/i.test(entry.name)) {
-        push(full, full, { desc: describeMarkdown(full) });
-      } else if (isDir) {
-        const skillFile = path.join(full, "SKILL.md");
-        if (statSafe(skillFile)) {
-          push(skillFile, full, { name: entry.name, desc: describeMarkdown(skillFile) });
         }
       }
     } else if (type === "prompts") {
@@ -460,6 +495,7 @@ function scanAll() {
     resources,
     packages: scanPackages(settings, agentDir),
     context: scanContextFiles(agentDir),
+    codex: scanCodexImport(agentDir),
   };
 }
 
@@ -655,6 +691,10 @@ function createExtension(name) {
   return file;
 }
 
+function importCodexResources(type, options = {}) {
+  return importFromCodex(type, getAgentDir(), options);
+}
+
 const { diagnoseExtensions, runPackageCommand } = require("./extensions-runtime");
 
 module.exports = {
@@ -668,6 +708,7 @@ module.exports = {
   deleteResource,
   createPrompt,
   createExtension,
+  importCodexResources,
   runPackageCommand,
   diagnoseExtensions,
 };

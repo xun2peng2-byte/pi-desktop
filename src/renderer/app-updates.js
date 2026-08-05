@@ -34,8 +34,8 @@ api.onGitUpdateToast((status) => {
   el.className = "toast info";
   el.textContent =
     status.mode === "http"
-      ? `pi desktop 有新版本 v${status.latestVersion || ""} `
-      : `pi desktop 有更新：main 分支新增 ${status.behind} 个提交 `;
+      ? `PI Desktop 有新版本 v${status.latestVersion || ""} `
+      : `PI Desktop 有更新：main 分支新增 ${status.behind} 个提交 `;
   const link = document.createElement("button");
   link.className = "toast-detail-link";
   link.textContent = "查看并更新";
@@ -260,7 +260,7 @@ function renderAboutDialog() {
   let html =
     `<div class="about-head">` +
     `<div class="about-logo">π</div>` +
-    `<div class="about-name">pi desktop</div>` +
+    `<div class="about-name">PI Desktop</div>` +
     `<div class="about-version">${v ? "v" + escapeHtml(v.appVersion) : "…"}</div>` +
     `</div>`;
 

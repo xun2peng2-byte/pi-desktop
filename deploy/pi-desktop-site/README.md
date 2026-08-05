@@ -1,10 +1,10 @@
-# Pi Desktop 下载与更新站
+# PI Desktop 下载与更新站
 
 该目录提供一个独立的 Nginx 静态服务，包含：
 
 - 产品介绍与 Windows 下载页面
 - `GET /api/v1/release` 官网版本信息
-- `GET /update/latest.json` Pi Desktop 现有自动更新清单
+- `GET /update/latest.json` PI Desktop 现有自动更新清单
 - `/downloads/*` 完整安装包与绿色包
 - `/update/*` 增量更新包
 - `GET /healthz` 容器健康检查

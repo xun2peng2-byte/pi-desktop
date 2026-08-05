@@ -52,7 +52,7 @@ function sourceSummary(source) {
   if (source.type === "sqlite") {
     if (source.filePath) lines.push(`数据库文件：${clean(source.filePath, 500)}`);
   } else if (source.type === "pglite") {
-    lines.push("位置：pi desktop 内置本地沙箱");
+    lines.push("位置：PI Desktop 内置本地沙箱");
   } else {
     const host = clean(source.host, 240) || "127.0.0.1";
     const port = Number(source.port) || null;
