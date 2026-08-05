@@ -83,8 +83,10 @@ test("GUI can reuse the desktop's verified SSH runtime without another download"
 test("remote bootstrap streams one archive over SSH without opening an upload port", () => {
   const command = buildRemoteCommand("1.5.4");
   assert.match(command, /mktemp -d \/opt\/pi-desktop-incoming/);
+  assert.match(command, /cleanup\(\).*trap cleanup EXIT HUP INT TERM/);
   assert.match(command, /tar -xf -/);
   assert.match(command, /deploy-release\.sh/);
+  assert.doesNotMatch(command, /bash -c|'"'"'/);
   assert.doesNotMatch(command, /curl|18081|systemd-run/);
 });
 
@@ -130,6 +132,38 @@ test("SSH upload failure performs exactly one connection attempt", async (t) => 
     /no automatic retry/,
   );
   assert.equal(attempts, 1);
+});
+
+test("stalled SSH upload terminates once and reports the remote bootstrap error", async (t) => {
+  const root = temporaryDirectory(t);
+  const archive = path.join(root, "release.tar");
+  fs.writeFileSync(archive, Buffer.alloc(2 * 1024 * 1024));
+  let attempts = 0;
+  let terminations = 0;
+  const fakeSpawn = () => {
+    attempts += 1;
+    const child = new EventEmitter();
+    child.stdin = new PassThrough({ highWaterMark: 1 });
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdout.resume();
+    child.stderr.resume();
+    child.kill = () => { terminations += 1; };
+    setImmediate(() => child.stderr.write("trap: usage: trap [-lp]"));
+    return child;
+  };
+
+  await assert.rejects(
+    uploadArchive(
+      archive,
+      { command: "sshpass", args: ["-e", "ssh"], env: { SSHPASS: "secret" } },
+      fakeSpawn,
+      { idleTimeoutMs: 40 },
+    ),
+    /upload stalled.*trap: usage.*no automatic retry/is,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(terminations, 1);
 });
 
 test("server deploy script validates checksums, locks releases, and rolls back failed switches", () => {

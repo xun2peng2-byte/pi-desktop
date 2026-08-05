@@ -47,6 +47,8 @@ pnpm publish:site -- --notes="本次更新说明"
 
 每次部署只启动一个 SSH 进程，因此只有一次 TCP 连接和一次认证。脚本固定 `ConnectionAttempts=1`、`NumberOfPasswordPrompts=1`，认证或网络失败后立即退出，不会自动重试。发布前后的版本和文件验证走公网 HTTP，不会产生 SSH 登录日志，也不会计入 Fail2ban。
 
+完整发布归档包含安装版和绿色版，当前约为 400 MB。本机测试、绿色包压缩和 Inno Setup 编译通常需要 4-6 分钟；上传耗时取决于本地上行带宽，例如 5 Mbps 约 11 分钟、10 Mbps 约 6 分钟。GUI 上传日志会显示实时 MiB/s 和 ETA；若数据连续 45 秒没有写入 SSH 管道，脚本会终止该连接并报告远端错误，不会无限停在某个百分比。
+
 看到 `Permission denied` 后应先检查凭据，不要连续重跑。当前服务器规则是 10 分钟内累计 5 条认证失败日志会封禁 1 小时；一次错误连接可能记录 password 与 keyboard-interactive 两条失败日志。
 
 ### 分步执行

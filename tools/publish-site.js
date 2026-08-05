@@ -20,6 +20,8 @@ const DEFAULT_SSH_HOST = "154.217.241.240";
 const DEFAULT_SSH_USER = "root";
 const DEFAULT_SSH_PORT = 22;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const DEFAULT_UPLOAD_IDLE_TIMEOUT_MS = 45_000;
+const MAX_REMOTE_ERROR_CHARS = 4096;
 
 function log(message) {
   process.stdout.write(`[site-publish] ${message}\n`);
@@ -196,20 +198,16 @@ function createDeployArchive(version) {
   return archive;
 }
 
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, `'"'"'`)}'`;
-}
-
 function buildRemoteCommand(version) {
   versionTuple(version);
-  const script = [
-    "set -euo pipefail",
+  return [
+    "set -eu",
     "incoming=$(mktemp -d /opt/pi-desktop-incoming.XXXXXX)",
-    "trap 'rm -rf \"$incoming\"' EXIT",
+    "cleanup() { rm -rf -- \"$incoming\"; }",
+    "trap cleanup EXIT HUP INT TERM",
     "tar -xf - -C \"$incoming\"",
     `bash \"$incoming/deploy-release.sh\" ${version} \"$incoming\"`,
   ].join("; ");
-  return `bash -c ${shellQuote(script)}`;
 }
 
 function portablePath(value) {
@@ -261,11 +259,33 @@ function buildSshInvocation(config, runtime, password) {
   };
 }
 
-function uploadArchive(archive, invocation, spawnImpl = spawn) {
+function terminateUploadProcess(child) {
+  if (!child) return;
+  try { child.stdin?.destroy(); } catch { /* already closed */ }
+  if (process.platform === "win32" && Number.isInteger(child.pid)) {
+    const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.on("error", () => {});
+    return;
+  }
+  try { child.kill?.("SIGTERM"); } catch { /* already closed */ }
+}
+
+function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
   return new Promise((resolve, reject) => {
     const size = fs.statSync(archive).size;
+    const configuredTimeout = Number(options.idleTimeoutMs);
+    const idleTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+      ? configuredTimeout
+      : DEFAULT_UPLOAD_IDLE_TIMEOUT_MS;
     let sent = 0;
     let lastReport = 0;
+    const uploadStartedAt = Date.now();
+    let lastProgressAt = uploadStartedAt;
+    let inputFinished = false;
+    let stderrTail = "";
     let closed = false;
     const child = spawnImpl(invocation.command, invocation.args, {
       cwd: ROOT,
@@ -275,34 +295,66 @@ function uploadArchive(archive, invocation, spawnImpl = spawn) {
       shell: false,
     });
     const source = fs.createReadStream(archive, { highWaterMark: 1024 * 1024 });
+    let watchdog;
+    const remoteError = (message) => {
+      const details = stderrTail.trim();
+      return new Error(`${message}${details ? `: ${details}` : ""}; no automatic retry was attempted`);
+    };
+    const cleanup = () => {
+      if (watchdog) clearInterval(watchdog);
+    };
     const fail = (error) => {
       if (closed) return;
       closed = true;
+      cleanup();
+      source.unpipe(child.stdin);
       source.destroy();
+      terminateUploadProcess(child);
       reject(error);
     };
     child.on("error", fail);
     child.stdout.on("data", (chunk) => process.stdout.write(chunk));
-    child.stderr.on("data", (chunk) => process.stderr.write(chunk));
-    child.stdin.on("error", (error) => {
-      if (error.code !== "EPIPE") fail(error);
+    child.stderr.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      stderrTail = `${stderrTail}${text}`.slice(-MAX_REMOTE_ERROR_CHARS);
+      process.stderr.write(chunk);
     });
+    child.stdin.on("finish", () => { inputFinished = true; });
+    child.stdin.on("error", (error) => fail(remoteError(`SSH upload pipe closed (${error.code || error.message})`)));
     source.on("error", fail);
     source.on("data", (chunk) => {
       sent += chunk.length;
+      lastProgressAt = Date.now();
       const now = Date.now();
       if (now - lastReport >= 1000 || sent === size) {
         lastReport = now;
-        process.stdout.write(`\r[site-publish] Uploading ${((sent / size) * 100).toFixed(1)}%  `);
+        const elapsedSeconds = Math.max((now - uploadStartedAt) / 1000, 0.001);
+        const bytesPerSecond = sent / elapsedSeconds;
+        const etaSeconds = Math.max(0, Math.round((size - sent) / bytesPerSecond));
+        const eta = etaSeconds >= 60
+          ? `${Math.floor(etaSeconds / 60)}m ${etaSeconds % 60}s`
+          : `${etaSeconds}s`;
+        process.stdout.write(
+          `\r[site-publish] Uploading ${((sent / size) * 100).toFixed(1)}% (${(bytesPerSecond / 1024 / 1024).toFixed(1)} MiB/s, ETA ${eta})  `,
+        );
       }
     });
+    watchdog = setInterval(() => {
+      if (!closed && !inputFinished && Date.now() - lastProgressAt >= idleTimeoutMs) {
+        const idleLabel = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} seconds` : `${idleTimeoutMs} ms`;
+        fail(remoteError(`SSH upload stalled for ${idleLabel}`));
+      }
+    }, Math.min(1000, Math.max(10, Math.floor(idleTimeoutMs / 4))));
     source.pipe(child.stdin);
     child.on("close", (code) => {
       process.stdout.write("\n");
       if (closed) return;
       closed = true;
-      if (code === 0) resolve();
-      else reject(new Error(`SSH deployment failed with exit code ${code}; no automatic retry was attempted`));
+      cleanup();
+      source.destroy();
+      if (code === 0 && sent === size) resolve();
+      else if (code === 0) reject(remoteError(`SSH closed after receiving only ${sent} of ${size} archive bytes`));
+      else reject(remoteError(`SSH deployment failed with exit code ${code}`));
     });
   });
 }
@@ -487,7 +539,6 @@ module.exports = {
   createDeployStage,
   linkTree,
   parseArgs,
-  shellQuote,
   sshRuntimeFromEnvironment,
   uploadArchive,
   verifyPublicRelease,
