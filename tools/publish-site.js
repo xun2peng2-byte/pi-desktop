@@ -21,6 +21,7 @@ const DEFAULT_SSH_USER = "root";
 const DEFAULT_SSH_PORT = 22;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_UPLOAD_IDLE_TIMEOUT_MS = 45_000;
+const DEFAULT_REMOTE_COMPLETION_GRACE_MS = 5_000;
 const MAX_REMOTE_ERROR_CHARS = 4096;
 
 function log(message) {
@@ -205,7 +206,7 @@ function buildRemoteCommand(version) {
     "incoming=$(mktemp -d /opt/pi-desktop-incoming.XXXXXX)",
     "cleanup() { rm -rf -- \"$incoming\"; }",
     "trap cleanup EXIT HUP INT TERM",
-    "tar -xf - -C \"$incoming\"",
+    "tar --warning=no-timestamp -xf - -C \"$incoming\"",
     `bash \"$incoming/deploy-release.sh\" ${version} \"$incoming\"`,
   ].join("; ");
 }
@@ -280,11 +281,17 @@ function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
     const idleTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
       ? configuredTimeout
       : DEFAULT_UPLOAD_IDLE_TIMEOUT_MS;
+    const configuredCompletionGrace = Number(options.completionGraceMs);
+    const completionGraceMs = Number.isFinite(configuredCompletionGrace) && configuredCompletionGrace >= 0
+      ? configuredCompletionGrace
+      : DEFAULT_REMOTE_COMPLETION_GRACE_MS;
     let sent = 0;
     let lastReport = 0;
     const uploadStartedAt = Date.now();
     let lastProgressAt = uploadStartedAt;
     let inputFinished = false;
+    let remoteCompleted = false;
+    let stdoutTail = "";
     let stderrTail = "";
     let closed = false;
     const child = spawnImpl(invocation.command, invocation.args, {
@@ -296,12 +303,22 @@ function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
     });
     const source = fs.createReadStream(archive, { highWaterMark: 1024 * 1024 });
     let watchdog;
+    let completionTimer;
     const remoteError = (message) => {
       const details = stderrTail.trim();
       return new Error(`${message}${details ? `: ${details}` : ""}; no automatic retry was attempted`);
     };
     const cleanup = () => {
       if (watchdog) clearInterval(watchdog);
+      if (completionTimer) clearTimeout(completionTimer);
+    };
+    const complete = (terminateWrapper = false) => {
+      if (closed) return;
+      closed = true;
+      cleanup();
+      source.destroy();
+      if (terminateWrapper) terminateUploadProcess(child);
+      resolve();
     };
     const fail = (error) => {
       if (closed) return;
@@ -313,7 +330,20 @@ function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
       reject(error);
     };
     child.on("error", fail);
-    child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+    child.stdout.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      stdoutTail = `${stdoutTail}${text}`.slice(-MAX_REMOTE_ERROR_CHARS);
+      process.stdout.write(chunk);
+      if (!remoteCompleted && /(?:^|\n)\[site-deploy\] PI_DESKTOP_DEPLOY_OK version=\d+\.\d+\.\d+(?:\r?\n|$)/.test(stdoutTail)) {
+        remoteCompleted = true;
+        completionTimer = setTimeout(() => {
+          if (!closed) {
+            log("Remote deployment completed; closing an idle SSH wrapper");
+            complete(true);
+          }
+        }, completionGraceMs);
+      }
+    });
     child.stderr.on("data", (chunk) => {
       const text = chunk.toString("utf8");
       stderrTail = `${stderrTail}${text}`.slice(-MAX_REMOTE_ERROR_CHARS);
@@ -352,7 +382,8 @@ function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
       closed = true;
       cleanup();
       source.destroy();
-      if (code === 0 && sent === size) resolve();
+      if (remoteCompleted && sent === size) resolve();
+      else if (code === 0 && sent === size) resolve();
       else if (code === 0) reject(remoteError(`SSH closed after receiving only ${sent} of ${size} archive bytes`));
       else reject(remoteError(`SSH deployment failed with exit code ${code}`));
     });

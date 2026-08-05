@@ -84,7 +84,7 @@ test("remote bootstrap streams one archive over SSH without opening an upload po
   const command = buildRemoteCommand("1.5.4");
   assert.match(command, /mktemp -d \/opt\/pi-desktop-incoming/);
   assert.match(command, /cleanup\(\).*trap cleanup EXIT HUP INT TERM/);
-  assert.match(command, /tar -xf -/);
+  assert.match(command, /tar --warning=no-timestamp -xf -/);
   assert.match(command, /deploy-release\.sh/);
   assert.doesNotMatch(command, /bash -c|'"'"'/);
   assert.doesNotMatch(command, /curl|18081|systemd-run/);
@@ -161,6 +161,39 @@ test("stalled SSH upload terminates once and reports the remote bootstrap error"
       { idleTimeoutMs: 40 },
     ),
     /upload stalled.*trap: usage.*no automatic retry/is,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(terminations, 1);
+});
+
+test("a verified deploy marker settles a Windows SSH wrapper that does not exit", async (t) => {
+  const root = temporaryDirectory(t);
+  const archive = path.join(root, "release.tar");
+  fs.writeFileSync(archive, "archive bytes");
+  let attempts = 0;
+  let terminations = 0;
+  const fakeSpawn = () => {
+    attempts += 1;
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdout.resume();
+    child.stderr.resume();
+    child.stdin.resume();
+    child.kill = () => { terminations += 1; };
+    child.stdin.on("finish", () => {
+      child.stdout.write("[site-deploy] PI_DESKTOP_DEPLOY_");
+      setImmediate(() => child.stdout.write("OK version=1.5.5\n"));
+    });
+    return child;
+  };
+
+  await uploadArchive(
+    archive,
+    { command: "sshpass", args: ["-e", "ssh"], env: { SSHPASS: "secret" } },
+    fakeSpawn,
+    { idleTimeoutMs: 1000, completionGraceMs: 20 },
   );
   assert.equal(attempts, 1);
   assert.equal(terminations, 1);
