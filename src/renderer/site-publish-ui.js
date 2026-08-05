@@ -1,0 +1,378 @@
+"use strict";
+
+/* global escapeHtml */
+
+window.SitePublishUi = {
+  create(env) {
+    const PHASE_LABELS = {
+      starting: "正在启动",
+      testing: "正在运行测试",
+      building: "正在构建应用",
+      installer: "正在生成安装包",
+      packaging: "正在整理发布文件",
+      uploading: "正在上传",
+      deploying: "正在切换线上版本",
+      verifying: "正在验证公网发布",
+      cancelling: "正在停止",
+      completed: "发布完成",
+    };
+    const OUTPUT_LIMIT = 256 * 1024;
+    let activeJob = null;
+    let modalJobId = null;
+    let launching = false;
+    let refreshSeq = 0;
+
+    function gp() {
+      return env.gp;
+    }
+
+    function modalElements() {
+      return { overlay: env.ctx.els.appModalOverlay, modal: env.ctx.els.appModal };
+    }
+
+    function closeModal() {
+      const { overlay, modal } = modalElements();
+      overlay.classList.add("hidden");
+      modal.classList.remove("gp-publish-modal");
+      modalJobId = null;
+    }
+
+    function setModal(content) {
+      const { overlay, modal } = modalElements();
+      modal.classList.add("gp-publish-modal");
+      modal.innerHTML = content;
+      overlay.classList.remove("hidden");
+      return { overlay, modal };
+    }
+
+    function matchingCurrent(job) {
+      const currentCwd = gp().cwd || (gp().sitePublish && gp().sitePublish.cwd);
+      return !!(job && job.cwd && currentCwd && job.cwd === currentCwd);
+    }
+
+    function runningJob() {
+      if (activeJob && activeJob.state === "running") return activeJob;
+      const status = gp().sitePublish;
+      return status && status.active && status.active.state === "running" ? status.active : null;
+    }
+
+    function buttonHtml() {
+      const status = gp().sitePublish;
+      if (!status || !status.eligible) return "";
+      const job = runningJob();
+      const running = matchingCurrent(job);
+      const busy = launching || running;
+      const label = launching ? "准备中" : running ? "发布中" : "发布";
+      return (
+        `<div class="gp-publish-actions">` +
+        `<button class="btn gp-op gp-publish-btn${busy ? " running" : ""}" id="gp-site-publish" ` +
+        `title="${running ? "查看 PI Desktop 发布进度" : "一键构建并发布 PI Desktop"}">` +
+        (busy
+          ? `<span class="spinner"></span>`
+          : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.8V2.7M4.8 5.9L8 2.7l3.2 3.2M3 9.8v2.7c0 .55.45 1 1 1h8c.55 0 1-.45 1-1V9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`) +
+        `<span>${label}</span></button>` +
+        `<button class="btn gp-publish-options" id="gp-site-publish-options" title="发布设置" aria-label="发布设置" ${busy ? "disabled" : ""}>` +
+        `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+        `</div>`
+      );
+    }
+
+    async function refreshStatus() {
+      const cwd = gp().cwd;
+      const seq = ++refreshSeq;
+      const response = await env.ctx.api.gitSitePublishStatus();
+      if (seq !== refreshSeq || cwd !== gp().cwd) return null;
+      gp().sitePublish = response && response.ok
+        ? response
+        : { eligible: false, reason: (response && response.error) || "发布状态读取失败" };
+      if (response && response.ok && response.active) activeJob = response.active;
+      env.renderHeader();
+      return gp().sitePublish;
+    }
+
+    function dirtyCount() {
+      const status = gp().status || {};
+      return (status.staged || []).length + (status.unstaged || []).length + (status.untracked || []).length;
+    }
+
+    function formHtml(status) {
+      const version = status.suggestedVersion || status.localVersion || "";
+      const connections = (status.connections || []).filter((connection) => connection.hasPassword !== false);
+      const connectionOptions = connections.map((connection) =>
+        `<option value="${escapeHtml(connection.id)}">${escapeHtml(connection.name)} · ${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</option>`
+      ).join("");
+      const target = status.target || {};
+      const changes = dirtyCount();
+      return (
+        `<h3>发布 PI Desktop</h3>` +
+        `<div class="gp-publish-version-row">` +
+        `<span>线上 <b>${status.publicVersion ? `v${escapeHtml(status.publicVersion)}` : "不可用"}</b></span>` +
+        `<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
+        `<span>本次 <b>v${escapeHtml(version)}</b></span>` +
+        `</div>` +
+        (status.publicError ? `<div class="gp-publish-alert error">${escapeHtml(status.publicError)}</div>` : "") +
+        (changes ? `<div class="gp-publish-alert">将包含当前工作区的 ${changes} 项未提交改动</div>` : "") +
+        `<label class="gp-publish-field"><span>版本</span><input id="gp-publish-version" type="text" value="${escapeHtml(version)}" spellcheck="false" autocomplete="off" /></label>` +
+        `<label class="gp-publish-field"><span>更新说明</span><textarea id="gp-publish-notes" rows="4" maxlength="4000" spellcheck="false">${escapeHtml(`PI Desktop v${version} 更新`)}</textarea></label>` +
+        `<label class="gp-publish-field"><span>SSH 连接</span><select id="gp-publish-connection" ${connections.length ? "" : "disabled"}>` +
+        (connectionOptions || `<option value="">未找到核云连接</option>`) +
+        `</select></label>` +
+        `<div class="gp-publish-target mono">${escapeHtml(target.username || "root")}@${escapeHtml(target.host || "154.217.241.240")}:${target.port || 22}</div>` +
+        `<div class="gp-publish-inline-error hidden" id="gp-publish-form-error"></div>` +
+        `<div class="modal-buttons"><button class="btn" id="gp-publish-cancel">取消</button>` +
+        `<button class="btn btn-send" id="gp-publish-start" ${connections.length && !status.publicError ? "" : "disabled"}>开始发布</button></div>`
+      );
+    }
+
+    function showFormError(message) {
+      const error = document.getElementById("gp-publish-form-error");
+      if (!error) return;
+      error.textContent = message;
+      error.classList.remove("hidden");
+    }
+
+    function applyStartResponse(status, response) {
+      const observed = activeJob && activeJob.id === response.job.id ? activeJob : response.job;
+      activeJob = observed;
+      gp().sitePublish = {
+        ...status,
+        active: observed.state === "running" ? observed : null,
+        last: observed.state === "running" ? status.last : observed,
+      };
+      env.renderHeader();
+      showProgress(observed);
+    }
+
+    async function quickStart() {
+      const job = runningJob();
+      if (job && matchingCurrent(job)) {
+        showProgress(job);
+        return;
+      }
+      if (launching) return;
+      launching = true;
+      env.renderHeader();
+      try {
+        const status = await refreshStatus();
+        const connection = status && (status.connections || []).find((item) => item.hasPassword !== false);
+        if (!status || !status.eligible || status.publicError || !connection) {
+          launching = false;
+          env.renderHeader();
+          if (status && status.eligible) await open();
+          else env.ctx.toast((status && status.reason) || "当前仓库不能发布", "warning", 4000);
+          return;
+        }
+        const version = status.suggestedVersion || status.localVersion;
+        const response = await env.ctx.api.gitSitePublishStart({
+          version,
+          notes: `PI Desktop v${version} 更新`,
+          connectionId: connection.id,
+        });
+        launching = false;
+        if (!response || !response.ok) {
+          env.renderHeader();
+          env.ctx.showErrorToast("PI Desktop 发布启动失败", (response && response.error) || "未知错误");
+          return;
+        }
+        applyStartResponse(status, response);
+      } catch (error) {
+        launching = false;
+        env.renderHeader();
+        env.ctx.showErrorToast("PI Desktop 发布启动失败", String(error && error.message ? error.message : error));
+      }
+    }
+
+    async function open() {
+      const job = runningJob();
+      if (job && matchingCurrent(job)) {
+        showProgress(job);
+        return;
+      }
+      const status = await refreshStatus();
+      if (!status || !status.eligible) {
+        env.ctx.toast((status && status.reason) || "当前仓库不能发布", "warning", 4000);
+        return;
+      }
+      const { overlay, modal } = setModal(formHtml(status));
+      modalJobId = null;
+      const versionInput = modal.querySelector("#gp-publish-version");
+      const notesInput = modal.querySelector("#gp-publish-notes");
+      const connectionSelect = modal.querySelector("#gp-publish-connection");
+      const startButton = modal.querySelector("#gp-publish-start");
+      const close = () => closeModal();
+      modal.querySelector("#gp-publish-cancel").addEventListener("click", close);
+      overlay.onclick = (event) => { if (event.target === overlay) close(); };
+      startButton.addEventListener("click", async () => {
+        const version = versionInput.value.trim();
+        const notes = notesInput.value.trim();
+        if (!/^\d+\.\d+\.\d+$/.test(version)) {
+          showFormError("版本号必须是 x.y.z 格式");
+          versionInput.focus();
+          return;
+        }
+        if (!notes) {
+          showFormError("请填写更新说明");
+          notesInput.focus();
+          return;
+        }
+        if (!connectionSelect.value) {
+          showFormError("请选择核云 SSH 连接");
+          return;
+        }
+        startButton.disabled = true;
+        startButton.textContent = "正在启动…";
+        const response = await env.ctx.api.gitSitePublishStart({
+          version,
+          notes,
+          connectionId: connectionSelect.value,
+        });
+        if (!response || !response.ok) {
+          startButton.disabled = false;
+          startButton.textContent = "开始发布";
+          showFormError((response && response.error) || "发布任务启动失败");
+          return;
+        }
+        applyStartResponse(status, response);
+      });
+      notesInput.select();
+    }
+
+    function phaseLabel(job) {
+      if (!job) return "准备中";
+      if (job.state === "succeeded") return "发布完成";
+      if (job.state === "failed") return "发布失败";
+      if (job.state === "cancelled") return "已取消";
+      return PHASE_LABELS[job.phase] || "正在发布";
+    }
+
+    function normalizedOutput(output) {
+      return String(output || "").replace(/\r(?!\n)/g, "\n");
+    }
+
+    function progressHtml(job) {
+      const running = job && job.state === "running";
+      const stateClass = job ? job.state : "running";
+      return (
+        `<div class="gp-publish-progress-head"><div><h3>发布 PI Desktop v${escapeHtml(job.version || "")}</h3>` +
+        `<div class="gp-publish-phase ${stateClass}" id="gp-publish-phase"><span class="${running ? "spinner" : "gp-publish-state-dot"}"></span>${escapeHtml(phaseLabel(job))}</div></div>` +
+        `<span class="gp-publish-elapsed" id="gp-publish-elapsed"></span></div>` +
+        (job.error ? `<div class="gp-publish-alert error">${escapeHtml(job.error)}</div>` : "") +
+        `<pre class="gp-publish-log" id="gp-publish-log"></pre>` +
+        `<div class="modal-buttons">` +
+        (running ? `<button class="btn btn-stop" id="gp-publish-stop">停止</button><button class="btn btn-send" id="gp-publish-background">后台运行</button>`
+          : `<button class="btn" id="gp-publish-copy">复制日志</button><button class="btn btn-send" id="gp-publish-done">关闭</button>`) +
+        `</div>`
+      );
+    }
+
+    function updateElapsed(job) {
+      const element = document.getElementById("gp-publish-elapsed");
+      if (!element || modalJobId !== job.id) return;
+      const end = job.finishedAt || Date.now();
+      const seconds = Math.max(0, Math.floor((end - job.startedAt) / 1000));
+      element.textContent = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    }
+
+    function showProgress(job) {
+      if (!job) return;
+      activeJob = job;
+      modalJobId = job.id;
+      const { overlay, modal } = setModal(progressHtml(job));
+      const log = modal.querySelector("#gp-publish-log");
+      log.textContent = normalizedOutput(job.output);
+      log.scrollTop = log.scrollHeight;
+      updateElapsed(job);
+      if (job.state === "running") {
+        modal.querySelector("#gp-publish-background").addEventListener("click", closeModal);
+        modal.querySelector("#gp-publish-stop").addEventListener("click", async () => {
+          const confirmed = await env.ctx.confirmDialog({
+            title: "停止发布？",
+            message: "当前构建或上传进程将被终止；服务端切换阶段会自动回滚。",
+            okText: "停止",
+            danger: true,
+          });
+          if (!confirmed) {
+            showProgress(activeJob);
+            return;
+          }
+          const response = await env.ctx.api.gitSitePublishCancel(job.id);
+          if (!response || !response.ok) env.ctx.showErrorToast("停止发布失败", (response && response.error) || "未知错误");
+          if (response && response.job) {
+            activeJob = response.job;
+            showProgress(activeJob);
+          }
+        });
+        overlay.onclick = (event) => { if (event.target === overlay) closeModal(); };
+      } else {
+        modal.querySelector("#gp-publish-copy").addEventListener("click", () => {
+          navigator.clipboard.writeText(job.output || "");
+          env.ctx.toast("发布日志已复制", "info", 1600);
+        });
+        modal.querySelector("#gp-publish-done").addEventListener("click", closeModal);
+        overlay.onclick = (event) => { if (event.target === overlay) closeModal(); };
+      }
+    }
+
+    function appendProgressOutput(event) {
+      if (!activeJob || activeJob.id !== event.id) {
+        activeJob = {
+          id: event.id,
+          cwd: event.cwd,
+          state: "running",
+          phase: event.phase,
+          output: "",
+          startedAt: Date.now(),
+          version: "",
+        };
+      }
+      activeJob.output = (String(activeJob.output || "") + String(event.chunk || "")).slice(-OUTPUT_LIMIT);
+      activeJob.phase = event.phase || activeJob.phase;
+      if (modalJobId !== event.id) return;
+      const log = document.getElementById("gp-publish-log");
+      const phase = document.getElementById("gp-publish-phase");
+      if (log) {
+        const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+        log.textContent = normalizedOutput(activeJob.output);
+        if (nearBottom) log.scrollTop = log.scrollHeight;
+      }
+      if (phase) phase.lastChild.textContent = phaseLabel(activeJob);
+      updateElapsed(activeJob);
+    }
+
+    function onEvent(event) {
+      if (!event || typeof event !== "object") return;
+      if (event.type === "started" && event.job) {
+        launching = false;
+        activeJob = event.job;
+        if (matchingCurrent(event.job)) {
+          gp().sitePublish = { ...(gp().sitePublish || {}), eligible: true, active: event.job };
+          env.renderHeader();
+        }
+        return;
+      }
+      if (event.type === "output") {
+        appendProgressOutput(event);
+        return;
+      }
+      if (event.type === "cancelling" && event.job) {
+        activeJob = event.job;
+        if (modalJobId === event.job.id) showProgress(event.job);
+        env.renderHeader();
+        return;
+      }
+      if (event.type === "finished" && event.job) {
+        activeJob = event.job;
+        if (matchingCurrent(event.job)) {
+          gp().sitePublish = { ...(gp().sitePublish || {}), active: null, last: event.job };
+          env.renderHeader();
+          env.refreshAll();
+        }
+        if (modalJobId === event.job.id) showProgress(event.job);
+        if (event.job.state === "succeeded") env.ctx.toast(`PI Desktop v${event.job.version} 发布完成`, "success", 7000);
+        else if (event.job.state === "failed") env.ctx.showErrorToast("PI Desktop 发布失败", event.job.output || event.job.error);
+      }
+    }
+
+    return { buttonHtml, onEvent, open, quickStart, refreshStatus, showProgress };
+  },
+};

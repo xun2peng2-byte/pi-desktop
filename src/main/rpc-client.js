@@ -9,12 +9,13 @@ const EventEmitter = require("events");
 const path = require("path");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
 
-// 桌面端显式加载原子批处理工具和默认工具策略。默认工具扩展在保留用户扩展的
+// 桌面端显式加载原子批处理、补丁与默认工具策略。默认工具扩展在保留用户扩展的
 // 前提下启用 grep/find/ls，并在 Windows 上将 bash 固定为 Git Bash；旧 todo
 // 仅从 RPC 可用工具中排除，普通 pi TUI 不受影响。
 const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "todo-batch.ts"),
   path.join(__dirname, "extensions", "desktop-tools.ts"),
+  path.join(__dirname, "extensions", "apply-patch.ts"),
   path.join(__dirname, "extensions", "ssh-tools.ts"),
   path.join(__dirname, "extensions", "database-tools.ts"),
 ]);

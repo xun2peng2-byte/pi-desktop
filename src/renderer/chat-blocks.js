@@ -54,6 +54,7 @@ const TOOL_LABELS = {
   read: "读取",
   edit: "编辑",
   write: "写入",
+  apply_patch: "应用补丁",
   grep: "搜索",
   find: "查找",
   ls: "列表",
@@ -80,8 +81,24 @@ function textLineCount(text) {
   return text.endsWith("\n") ? lines - 1 : lines;
 }
 
-function toolKeyArg(args) {
+function applyPatchKeyArg(patch) {
+  if (typeof patch !== "string") return "";
+  const paths = [];
+  const seen = new Set();
+  for (const line of patch.split(/\r?\n/)) {
+    const match = line.match(/^\*\*\* (?:(?:Add|Delete|Update) File:|Move to:)\s*(.+?)\s*$/);
+    if (!match || seen.has(match[1])) continue;
+    seen.add(match[1]);
+    paths.push(match[1]);
+  }
+  if (!paths.length) return "";
+  if (paths.length === 1) return paths[0];
+  return `${paths[0]} 等 ${paths.length} 个文件`;
+}
+
+function toolKeyArg(args, toolName = "") {
   if (!args || typeof args !== "object") return "";
+  if (toolName === "apply_patch") return applyPatchKeyArg(args.patch);
   const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];
   for (const key of preferred) {
     if (typeof args[key] === "string") return args[key];
@@ -90,6 +107,12 @@ function toolKeyArg(args) {
     if (typeof value === "string") return value.length > 90 ? value.slice(0, 90) + "…" : value;
   }
   return "";
+}
+
+function toolPatch(block) {
+  const detailsPatch = block?.details && typeof block.details.patch === "string" ? block.details.patch : "";
+  if (detailsPatch) return detailsPatch;
+  return block?.name === "apply_patch" && typeof block.args?.patch === "string" ? block.args.patch : null;
 }
 
 function resultText(result) {

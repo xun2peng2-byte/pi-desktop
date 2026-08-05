@@ -75,15 +75,16 @@ test("ModelsStore preserves unrelated model configuration", (t) => {
   fs.writeFileSync(file, JSON.stringify({ defaultModel: "existing", providers: { old: { name: "Old" } } }));
   const store = new ModelsStore(dir);
 
+  store.saveProviders({ batch: { name: "Batch" } });
   store.saveProvider("new", "old", { name: "New" });
   let json = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(json.defaultModel, "existing");
-  assert.deepEqual(Object.keys(json.providers), ["new"]);
+  assert.deepEqual(Object.keys(json.providers), ["batch", "new"]);
 
   store.deleteProvider("new");
   json = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(json.defaultModel, "existing");
-  assert.equal("providers" in json, false);
+  assert.deepEqual(json.providers, { batch: { name: "Batch" } });
 });
 
 test("model price changes notify the usage dashboard immediately", async () => {
@@ -98,7 +99,16 @@ test("model price changes notify the usage dashboard immediately", async () => {
     modelsStore: {
       read: () => ({ providers: {} }),
       saveProvider: (...args) => modelChanges.push(["save", ...args]),
+      saveProviders: (...args) => modelChanges.push(["batch", ...args]),
       deleteProvider: (...args) => modelChanges.push(["delete", ...args]),
+    },
+    providerAutomation: {
+      discoverModels: async (config) => ({ models: [{ id: config.baseUrl }], discoveredCount: 1 }),
+      enrichModels: async (_config, models) => ({ models, enrichedCount: 0 }),
+      importCcSwitch: async (store) => {
+        store.saveProviders({ imported: { models: [] } });
+        return { found: true, imported: 1, skipped: 0 };
+      },
     },
     resourceReloader: {
       restartIdleChannels: async () => {
@@ -117,12 +127,26 @@ test("model price changes notify the usage dashboard immediately", async () => {
     await handlers.get("modelsConfig:deleteProvider")({}, "routercode"),
     { ok: true, restarted: true }
   );
+  assert.deepEqual(
+    await handlers.get("modelsConfig:importCcSwitch")({}),
+    { ok: true, found: true, imported: 1, skipped: 0, restarted: true }
+  );
+  assert.deepEqual(
+    await handlers.get("modelsConfig:discover")({}, { baseUrl: "auto-model" }),
+    { ok: true, models: [{ id: "auto-model" }], discoveredCount: 1 }
+  );
+  assert.deepEqual(
+    await handlers.get("modelsConfig:enrich")({}, {}, [{ id: "manual" }]),
+    { ok: true, models: [{ id: "manual" }], enrichedCount: 0 }
+  );
   assert.deepEqual(modelChanges, [
     ["save", "routercode", null, { models: [] }],
     ["delete", "routercode"],
+    ["batch", { imported: { models: [] } }],
   ]);
-  assert.equal(restarts, 2);
+  assert.equal(restarts, 3);
   assert.deepEqual(rendererEvents, [
+    ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
   ]);

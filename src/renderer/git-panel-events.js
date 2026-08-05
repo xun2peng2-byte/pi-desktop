@@ -9,7 +9,7 @@ window.GitPanelEvents = {
       toggleAiPop, resetAiPrompt, updateHistorySelection, closeBranchPop, dispatchPopAction,
       renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
       saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
-      msgEl, openPopForm, renderBranchPop,
+      msgEl, openPopForm, renderBranchPop, openSitePublish, openSitePublishOptions,
     } = env;
   // ---------------------------------------------------------------------------
   // 事件分发（委托，避免每次渲染重绑）
@@ -23,6 +23,8 @@ window.GitPanelEvents = {
     const id = btn ? btn.id : "";
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-refresh") return refreshAll();
+    if (id === "gp-site-publish") return openSitePublish();
+    if (id === "gp-site-publish-options") return openSitePublishOptions();
     if (id === "gp-fetch") return GitPanelOps.doFetch(env.ctx, gp, afterOp);
     if (id === "gp-pull") return GitPanelOps.doPull(env.ctx, gp, afterOp);
     if (id === "gp-push") return GitPanelOps.doPush(env.ctx, gp, afterOp);

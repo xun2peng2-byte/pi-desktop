@@ -30,6 +30,10 @@ function resolveCodexHome(env = process.env, homeDir = os.homedir()) {
   return path.resolve(expandHome(configured || path.join(homeDir, ".codex"), homeDir));
 }
 
+function resolveAgentsSkillsDir(homeDir = os.homedir()) {
+  return path.resolve(homeDir, ".agents", "skills");
+}
+
 function findCodexContext(codexHome) {
   for (const name of CODEX_CONTEXT_CANDIDATES) {
     const filePath = path.join(codexHome, name);
@@ -102,19 +106,80 @@ function discoverCodexSkills(skillsDir) {
   return skills.sort((a, b) => a.relativePath.localeCompare(b.relativePath, "en"));
 }
 
+function comparablePath(value) {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function canonicalDirectory(value) {
+  try {
+    return comparablePath(fs.realpathSync(value));
+  } catch {
+    return comparablePath(value);
+  }
+}
+
+function collectSkillSources(codexHome, homeDir, skillsTargetDir) {
+  const definitions = [
+    { id: "agents", label: "~/.agents/skills", dir: resolveAgentsSkillsDir(homeDir) },
+    { id: "codex", label: "$CODEX_HOME/skills", dir: path.join(codexHome, "skills") },
+  ];
+  const sources = [];
+  const items = [];
+  const seenSourceDirs = new Set();
+  const seenTargets = new Set();
+
+  for (const definition of definitions) {
+    const sourceKey = canonicalDirectory(definition.dir);
+    if (seenSourceDirs.has(sourceKey)) continue;
+    seenSourceDirs.add(sourceKey);
+
+    const discovered = discoverCodexSkills(definition.dir);
+    const source = {
+      ...definition,
+      exists: !!statSafe(definition.dir),
+      discoveredCount: discovered.length,
+      selectedCount: 0,
+      duplicateCount: 0,
+      systemSkillsExcluded: !!statSafe(path.join(definition.dir, ".system")),
+    };
+    sources.push(source);
+
+    for (const skill of discovered) {
+      const targetPath = path.join(skillsTargetDir, skill.relativePath);
+      const targetKey = comparablePath(targetPath);
+      if (seenTargets.has(targetKey)) {
+        source.duplicateCount++;
+        continue;
+      }
+      seenTargets.add(targetKey);
+      source.selectedCount++;
+      items.push({
+        ...skill,
+        sourceId: source.id,
+        sourceLabel: source.label,
+        sourceDir: source.dir,
+        targetPath,
+        targetExists: !!statSafe(targetPath),
+      });
+    }
+  }
+
+  return { sources, items };
+}
+
 function scanCodexImport(agentDir, options = {}) {
+  const homeDir = options.homeDir ? path.resolve(options.homeDir) : os.homedir();
   const codexHome = options.codexHome
     ? path.resolve(options.codexHome)
-    : resolveCodexHome(options.env || process.env, options.homeDir || os.homedir());
+    : resolveCodexHome(options.env || process.env, homeDir);
   const contextSource = findCodexContext(codexHome);
   const contextTarget = path.join(agentDir, "AGENTS.md");
-  const skillsSourceDir = path.join(codexHome, "skills");
   const skillsTargetDir = path.join(agentDir, "skills");
-  const skillItems = discoverCodexSkills(skillsSourceDir).map((skill) => {
-    const targetPath = path.join(skillsTargetDir, skill.relativePath);
-    return { ...skill, targetPath, targetExists: !!statSafe(targetPath) };
-  });
+  const collectedSkills = collectSkillSources(codexHome, homeDir, skillsTargetDir);
+  const skillItems = collectedSkills.items;
   const conflictCount = skillItems.filter((skill) => skill.targetExists).length;
+  const duplicateCount = collectedSkills.sources.reduce((sum, source) => sum + source.duplicateCount, 0);
 
   return {
     home: codexHome,
@@ -128,13 +193,15 @@ function scanCodexImport(agentDir, options = {}) {
       mtime: contextSource ? contextSource.mtime : 0,
     },
     skills: {
-      sourceDir: skillsSourceDir,
+      sourceDirs: collectedSkills.sources.map((source) => source.dir),
+      sources: collectedSkills.sources,
       targetDir: skillsTargetDir,
       items: skillItems,
       count: skillItems.length,
       conflictCount,
       newCount: skillItems.length - conflictCount,
-      systemSkillsExcluded: !!statSafe(path.join(skillsSourceDir, ".system")),
+      duplicateCount,
+      systemSkillsExcluded: collectedSkills.sources.some((source) => source.systemSkillsExcluded),
     },
   };
 }
@@ -213,7 +280,7 @@ function importCodexResources(type, agentDir, options = {}) {
   }
 
   if (!scan.skills.count) {
-    throw new Error(`未在 ${scan.skills.sourceDir} 中发现用户技能`);
+    throw new Error(`未在 ${scan.skills.sourceDirs.join(" 或 ")} 中发现用户技能`);
   }
   let imported = 0;
   let skipped = 0;
@@ -229,10 +296,11 @@ function importCodexResources(type, agentDir, options = {}) {
   }
   return {
     type,
-    source: scan.skills.sourceDir,
+    sources: scan.skills.sourceDirs,
     imported,
     skipped,
     overwritten,
+    duplicateCount: scan.skills.duplicateCount,
     systemSkillsExcluded: scan.skills.systemSkillsExcluded,
   };
 }
@@ -240,8 +308,10 @@ function importCodexResources(type, agentDir, options = {}) {
 module.exports = {
   CODEX_CONTEXT_CANDIDATES,
   resolveCodexHome,
+  resolveAgentsSkillsDir,
   findCodexContext,
   discoverCodexSkills,
+  collectSkillSources,
   scanCodexImport,
   importCodexResources,
 };

@@ -14,6 +14,7 @@ const {
   compareVersions,
   createDeployStage,
   parseArgs,
+  sshRuntimeFromEnvironment,
   uploadArchive,
 } = require("../tools/publish-site");
 
@@ -61,6 +62,22 @@ test("password deployment uses one prompt and never exposes the password in argu
   assert.ok(invocation.args.includes("ConnectionAttempts=1"));
   assert.equal(invocation.env.SSHPASS, "release-secret");
   assert.doesNotMatch(JSON.stringify(invocation.args), /release-secret/);
+});
+
+test("GUI can reuse the desktop's verified SSH runtime without another download", (t) => {
+  const root = temporaryDirectory(t);
+  const sshpass = path.join(root, "sshpass.exe");
+  const ssh = path.join(root, "ssh.exe");
+  fs.writeFileSync(sshpass, "runtime");
+  fs.writeFileSync(ssh, "runtime");
+  assert.deepEqual(sshRuntimeFromEnvironment({ PI_SITE_SSHPASS_PATH: sshpass, PI_SITE_SSH_PATH: ssh }), {
+    available: true,
+    path: sshpass,
+    sshPath: ssh,
+  });
+  assert.equal(sshRuntimeFromEnvironment({}), null);
+  assert.throws(() => sshRuntimeFromEnvironment({ PI_SITE_SSHPASS_PATH: sshpass }), /provided together/);
+  assert.throws(() => sshRuntimeFromEnvironment({ PI_SITE_SSHPASS_PATH: "sshpass", PI_SITE_SSH_PATH: "ssh" }), /absolute/);
 });
 
 test("remote bootstrap streams one archive over SSH without opening an upload port", () => {

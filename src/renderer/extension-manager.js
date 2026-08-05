@@ -199,19 +199,30 @@ function renderCodexImportBar(type) {
   const count = Number(skills.count) || 0;
   const conflictCount = Number(skills.conflictCount) || 0;
   const newCount = Number(skills.newCount) || 0;
+  const duplicateCount = Number(skills.duplicateCount) || 0;
+  const sources = Array.isArray(skills.sources) ? skills.sources : [];
   const badges = [];
   if (count) badges.push(`<span class="pv-badge">${count} 项</span>`);
   if (conflictCount) badges.push(`<span class="em-badge-warn">${conflictCount} 项同名</span>`);
+  if (duplicateCount) badges.push(`<span class="pv-badge">${duplicateCount} 项来源重复</span>`);
   const desc = count
-    ? `完整复制技能目录及其 scripts、references、assets${skills.systemSkillsExcluded ? "；Codex 内置 .system 技能不会导入" : ""}`
+    ? `从 Agent Skills 标准目录和 Codex 兼容目录导入完整技能包${skills.systemSkillsExcluded ? "；内置 .system 技能不会导入" : ""}`
     : skills.systemSkillsExcluded
-      ? "只发现 Codex 内置 .system 技能，没有可导入的用户技能"
-      : "未发现含 SKILL.md 的 Codex 用户技能";
+      ? "只发现内置 .system 技能，没有可导入的用户技能"
+      : "两个来源中均未发现含 SKILL.md 的用户技能";
+  const sourceRows = sources.length
+    ? sources
+        .map(
+          (source) =>
+            `<div class="em-row-path" title="${escapeHtml(source.dir || "")}">${escapeHtml(source.label || "技能来源")}：${escapeHtml(source.dir || "")} · ${Number(source.selectedCount) || 0} 项</div>`
+        )
+        .join("")
+    : `<div class="em-row-path">${escapeHtml((skills.sourceDirs || []).join(" · "))}</div>`;
   return (
     `<div class="em-import-bar">` +
-    `<div class="em-import-main"><div class="em-import-title">Codex 用户技能${badges.join("")}</div>` +
+    `<div class="em-import-main"><div class="em-import-title">Codex / Agent Skills${badges.join("")}</div>` +
     `<div class="em-import-desc">${escapeHtml(desc)}</div>` +
-    `<div class="em-row-path" title="${escapeHtml(skills.sourceDir || "")}">${escapeHtml(skills.sourceDir || "")}</div></div>` +
+    `${sourceRows}</div>` +
     `<button class="btn em-import-codex" data-import-type="skills" ${count ? "" : "disabled"}>${newCount > 0 ? `导入 ${newCount} 个新技能` : conflictCount > 0 ? "覆盖导入" : "从 Codex 导入"}</button>` +
     `</div>`
   );
@@ -232,7 +243,7 @@ function bindCodexImport(container, type) {
         message:
           type === "context"
             ? "pi 配置目录中已有 AGENTS.md。继续导入会用 Codex 的全局上下文替换现有文件。"
-            : `pi 配置目录中已有 ${skillConflictCount} 个同名技能。继续导入会用 Codex 版本完整替换这些技能目录。`,
+            : `pi 配置目录中已有 ${skillConflictCount} 个同名技能。继续导入会用来源目录中的版本完整替换这些技能目录。`,
         okText: "覆盖导入",
         danger: true,
       });

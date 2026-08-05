@@ -40,6 +40,12 @@ class ModelsStore {
     this.writeProviders(providers);
   }
 
+  saveProviders(entries) {
+    const { providers } = this.read();
+    for (const [id, config] of Object.entries(entries || {})) providers[id] = config;
+    this.writeProviders(providers);
+  }
+
   deleteProvider(id) {
     const { providers } = this.read();
     delete providers[id];

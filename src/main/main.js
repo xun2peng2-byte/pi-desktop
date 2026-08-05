@@ -9,8 +9,10 @@ const { execFile, spawn } = require("child_process");
 const { AppConfigStore } = require("./app-config-store");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
+const { ProviderAutomation } = require("./provider-automation");
 const { ResourceReloader } = require("./resource-reloader");
 const { SshManager } = require("./ssh-manager");
+const { SitePublisher } = require("./site-publisher");
 const { resolvePiCli } = require("./pi-path");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
@@ -85,6 +87,7 @@ const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjects = () => configStore.getProjects();
 const modelsStore = new ModelsStore(getAgentDir());
+const providerAutomation = new ProviderAutomation({ appRoot: path.join(__dirname, "..", "..") });
 const readModelsConfig = () => modelsStore.read();
 
 // ---------------------------------------------------------------------------
@@ -188,6 +191,14 @@ const sshManager = new SshManager({
   sendToRenderer,
 });
 sshManager.registerIpc(ipcMain);
+
+const sitePublisher = new SitePublisher({
+  listConnections: () => sshManager.listConnections(),
+  resolveConnection: (reference) => sshManager.resolveConnection(reference),
+  knownHostsFile: () => sshManager.knownHostsFile(),
+  sshRuntime: () => sshManager.runtimeInfo(),
+  sendToRenderer,
+});
 
 const { createChannelManager } = require("./channel-manager");
 
@@ -420,6 +431,7 @@ registerGitIpc({
   app,
   git,
   operations: gitOps,
+  publisher: sitePublisher,
   contextCwds,
   getCwd: (webContents) =>
     contextCwds.get(webContents.id) || channelManager.getCurrentCwd() || process.cwd(),
@@ -436,7 +448,15 @@ const updateController = new UpdateController({
   killAllChannels,
 });
 updateController.registerIpc();
-registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader, sendToRenderer });
+registerRuntimeIpc({
+  ipcMain,
+  app,
+  resolvePiCli,
+  modelsStore,
+  providerAutomation,
+  resourceReloader,
+  sendToRenderer,
+});
 const checkForUpdatesAndNotify = (options) => updateController.check(options);
 
 ipcMain.handle("sessions:setPinned", (_e, file, pinned) => configStore.setPinned(file, pinned));
@@ -641,6 +661,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  sitePublisher.shutdown();
   dbManager.shutdown();
   sshManager.shutdown().catch(() => {});
   killAllChannels();

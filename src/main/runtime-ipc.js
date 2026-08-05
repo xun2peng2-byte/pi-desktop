@@ -18,7 +18,15 @@ function piSourceLabel(cliPath) {
   return cliPath.replace(/\\/g, "/").includes("/vendor/pi/") ? "内置" : "自定义";
 }
 
-function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceReloader, sendToRenderer }) {
+function registerRuntimeIpc({
+  ipcMain,
+  app,
+  resolvePiCli,
+  modelsStore,
+  providerAutomation,
+  resourceReloader,
+  sendToRenderer,
+}) {
   const notifyUsagePricingChanged = () => {
     if (typeof sendToRenderer === "function") {
       sendToRenderer("pi:event", { type: "__usage_updated__", reason: "model_pricing" });
@@ -54,6 +62,18 @@ function registerRuntimeIpc({ ipcMain, app, resolvePiCli, modelsStore, resourceR
   });
 
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
+  registerResultHandler(ipcMain, "modelsConfig:discover", (_event, config) =>
+    providerAutomation.discoverModels(config || {})
+  );
+  registerResultHandler(ipcMain, "modelsConfig:enrich", (_event, config, models, options) =>
+    providerAutomation.enrichModels(config || {}, Array.isArray(models) ? models : [], options || {})
+  );
+  registerResultHandler(ipcMain, "modelsConfig:importCcSwitch", async () => {
+    const result = await providerAutomation.importCcSwitch(modelsStore);
+    if (!result.imported) return result;
+    notifyUsagePricingChanged();
+    return { ...result, ...(await resourceReloader.restartIdleChannels()) };
+  });
   registerResultHandler(ipcMain, "modelsConfig:saveProvider", async (_event, id, previousId, config) => {
     modelsStore.saveProvider(id, previousId, config);
     notifyUsagePricingChanged();

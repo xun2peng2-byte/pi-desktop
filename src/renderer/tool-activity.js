@@ -385,13 +385,12 @@ function renderToolCard(el, block) {
     return;
   }
   const isCommand = block.name === "bash";
-  const isChangeDisclosure = block.name === "edit" || block.name === "write";
+  const isChangeDisclosure = block.name === "edit" || block.name === "write" || block.name === "apply_patch";
   const expanded = !!block.expanded;
   el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${expanded ? " expanded" : ""}`;
-  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args);
+  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
 
-  const details = block.details || {};
-  const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
+  const patch = toolPatch(block);
 
   // diff 统计徽章（+增 −删）
   let stats = null;
@@ -446,7 +445,9 @@ function renderToolCard(el, block) {
 
   el.classList.add("tool-card-inline-disclosure");
   if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
-  const detailLabel = isChangeDisclosure ? (block.name === "write" ? "写入" : "编辑") : (TOOL_LABELS[block.name] || block.name || "工具");
+  const detailLabel = isChangeDisclosure
+    ? (block.name === "write" ? "写入" : block.name === "apply_patch" ? "应用补丁" : "编辑")
+    : (TOOL_LABELS[block.name] || block.name || "工具");
   const headerClass = isChangeDisclosure ? "tool-edit-header" : "tool-detail-header";
   const chevronClass = isChangeDisclosure ? "tool-edit-chevron" : "tool-detail-chevron";
   el.innerHTML =
@@ -479,8 +480,7 @@ function renderToolBody(body, block, options = {}) {
       `<div class="tool-output">${block.lazyLoading ? "正在读取工具输出…" : "工具输出尚未读取"}</div>`;
     return;
   }
-  const details = block.details || {};
-  const patch = typeof details.patch === "string" && details.patch ? details.patch : null;
+  const patch = toolPatch(block);
   // 正文规则：命令显示完整命令与输出；编辑/新文件显示 diff（增绿删红）；
   // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
   let argsHtml = block.name === "bash" && includeCommand ? commandDetailHtml(block) : "";

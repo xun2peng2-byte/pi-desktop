@@ -219,9 +219,14 @@
 .pv-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 
 /* 模型可视化编辑器 */
-.pm-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 8px; }
+.pm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 8px; }
 .pm-head .pv-label { margin-bottom: 0; }
-.pm-head .btn { padding: 4px 11px; font-size: 12px; }
+.pm-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.pm-head .btn { padding: 4px 11px; min-width: 76px; min-height: 30px; font-size: 12px; }
+.pm-head .btn:disabled { opacity: 0.48; cursor: default; }
+.pm-form-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pm-form-head h3 { margin-bottom: 12px; }
+.pm-form-head .btn { flex-shrink: 0; margin-bottom: 8px; }
 .pm-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-height: 30vh; overflow-y: auto; }
 .pm-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 14px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); }
 .pm-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }
@@ -260,6 +265,7 @@
 .pv-row .btn { padding: 5px 12px; font-size: 12px; flex-shrink: 0; }
 .pv-del:hover { color: var(--red); border-color: var(--red); }
 .pv-footer { justify-content: space-between; }
+.pv-footer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .pv-form { margin-bottom: 4px; }
 .pv-field { display: block; margin-bottom: 11px; }
 .pv-label { display: block; font-size: 11.5px; font-weight: 600; color: var(--text-dim); margin-bottom: 5px; }
@@ -302,6 +308,33 @@
 .pv-select-option.active .pv-select-check { opacity: 1; }
 .pv-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-dim); cursor: pointer; margin: 2px 0 6px; }
 .pv-check input { accent-color: var(--accent); width: 14px; height: 14px; }
+
+/* 模型发现选择器 */
+.pmd-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.pmd-toolbar input { flex: 1; min-width: 0; margin: 0; }
+.pmd-toolbar .btn { flex-shrink: 0; min-width: 58px; }
+.pmd-list {
+  display: flex; flex-direction: column; min-height: 180px; max-height: 52vh; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); margin-bottom: 12px;
+}
+.pmd-row { display: flex; align-items: center; gap: 10px; padding: 8px 11px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.pmd-row:last-child { border-bottom: 0; }
+.pmd-row:hover { background: var(--bg-hover); }
+.pmd-row > input { width: 14px; height: 14px; flex-shrink: 0; accent-color: var(--accent); }
+.pmd-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.pmd-row-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; }
+.pmd-row-sub { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font: 10.5px var(--mono); }
+.pmd-limit { padding: 9px 12px; text-align: center; color: var(--text-faint); font-size: 11px; }
+
+@media (max-width: 680px) {
+  .pv-grid-2, .pm-cost-grid, .pm-tlm-grid { grid-template-columns: 1fr; }
+  .pm-head { align-items: flex-start; flex-direction: column; }
+  .pm-head-actions { width: 100%; justify-content: flex-start; }
+  .pv-footer { align-items: stretch; flex-direction: column-reverse; }
+  .pv-footer-actions { width: 100%; }
+  .pv-footer-actions .btn { flex: 1; }
+}
+
 .modal select {
   width: 100%;
   background: var(--tint);

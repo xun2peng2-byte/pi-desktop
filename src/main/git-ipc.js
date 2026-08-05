@@ -2,7 +2,7 @@
 
 const { errorResult } = require("./ipc-result");
 
-function registerGitIpc({ ipcMain, app, git, operations, getCwd, contextCwds }) {
+function registerGitIpc({ ipcMain, app, git, operations, publisher, getCwd, contextCwds }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
     if (typeof cwd === "string" && cwd.trim()) contextCwds.set(event.sender.id, cwd.trim());
     else contextCwds.delete(event.sender.id);
@@ -46,6 +46,21 @@ function registerGitIpc({ ipcMain, app, git, operations, getCwd, contextCwds }) 
   handle("gitproj:push", operations.push, () => []);
   handle("gitproj:genCommitMsg", operations.generateCommitMessage, (options) => [options || {}]);
   ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: operations.COMMIT_MSG_PROMPT }));
+
+  if (publisher) {
+    ipcMain.handle("gitproj:sitePublishStatus", async (event) => {
+      try { return { ok: true, ...(await publisher.status(getCwd(event.sender))) }; }
+      catch (error) { return errorResult(error); }
+    });
+    ipcMain.handle("gitproj:sitePublishStart", async (event, payload) => {
+      try { return { ok: true, ...(await publisher.start(getCwd(event.sender), payload || {})) }; }
+      catch (error) { return errorResult(error); }
+    });
+    ipcMain.handle("gitproj:sitePublishCancel", (_event, id) => {
+      try { return { ok: true, ...publisher.cancel(id) }; }
+      catch (error) { return errorResult(error); }
+    });
+  }
 
   app.on("web-contents-destroyed", (_event, contents) => contextCwds.delete(contents.id));
 }

@@ -1,6 +1,7 @@
 // Codex 配置导入端到端验证。
 // 前置：使用独立配置启动：
 //   PI_CODING_AGENT_DIR=C:/tmp/codex-import-e2e/agent CODEX_HOME=C:/tmp/codex-import-e2e/codex \
+//     HOME=C:/tmp/codex-import-e2e/home USERPROFILE=C:/tmp/codex-import-e2e/home \
 //     node tools/start.js --remote-debugging-port=9888 --user-data-dir=C:/tmp/codex-import-e2e/udd
 "use strict";
 
@@ -89,9 +90,12 @@ async function main() {
   const skillState = await evaluate(`({
     title: document.querySelector(".em-import-title").textContent,
     desc: document.querySelector(".em-import-desc").textContent,
+    paths: [...document.querySelectorAll(".em-import-main .em-row-path")].map(el => el.textContent),
     button: document.querySelector('.em-import-codex[data-import-type="skills"]').textContent
   })`);
   check("Two user skills are discovered", skillState.title.includes("2 项"), skillState);
+  check("Duplicate source path is reported", skillState.title.includes("1 项来源重复"), skillState);
+  check("Standard and legacy skill directories are both shown", skillState.paths.some(text => text.includes("~/.agents/skills")) && skillState.paths.some(text => text.includes("$CODEX_HOME/skills")), skillState);
   check("One same-name skill is reported", skillState.title.includes("1 项同名"), skillState);
   check("Only the new skill is offered on the first import", skillState.button.includes("导入 1 个新技能"), skillState);
   check("System skills are explicitly excluded", skillState.desc.includes(".system") && skillState.desc.includes("不会导入"), skillState);
@@ -99,7 +103,7 @@ async function main() {
   await evaluate(`document.querySelector('.em-import-codex[data-import-type="skills"]').click()`);
   await waitFor(`[...document.querySelectorAll(".em-row-title")].some(el => el.textContent.includes("review")) && [...document.querySelectorAll(".em-row-title")].some(el => el.textContent.includes("deploy")) && document.querySelector('.em-import-codex[data-import-type="skills"]').textContent.includes("覆盖导入")`, 25000, "imported skills list");
   check("Initial import does not overwrite a same-name skill", fs.readFileSync(path.join(AGENT_DIR, "skills", "review", "SKILL.md"), "utf8").includes("Existing review E2E"));
-  check("Nested new skill was copied", fs.existsSync(path.join(AGENT_DIR, "skills", "collections", "deploy", "SKILL.md")));
+  check("New skill was copied from ~/.agents/skills", fs.readFileSync(path.join(AGENT_DIR, "skills", "collections", "deploy", "SKILL.md"), "utf8").includes("Deploy from agents"));
   check("Codex system skills were not copied", !fs.existsSync(path.join(AGENT_DIR, "skills", ".system")));
 
   fs.writeFileSync(path.join(CODEX_HOME, "skills", "review", "SKILL.md"), "# Review E2E v2\n");

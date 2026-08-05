@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
+  discoverProviderModels: (cfg) => ipcRenderer.invoke("modelsConfig:discover", cfg),
+  enrichProviderModels: (cfg, models, options) => ipcRenderer.invoke("modelsConfig:enrich", cfg, models, options),
+  importCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:importCcSwitch"),
   saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
 
@@ -110,6 +113,14 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjPush: () => ipcRenderer.invoke("gitproj:push"),
   gitProjGenCommitMsg: (opts) => ipcRenderer.invoke("gitproj:genCommitMsg", opts),
   gitProjAiDefaults: () => ipcRenderer.invoke("gitproj:aiDefaults"),
+  gitSitePublishStatus: () => ipcRenderer.invoke("gitproj:sitePublishStatus"),
+  gitSitePublishStart: (payload) => ipcRenderer.invoke("gitproj:sitePublishStart", payload || {}),
+  gitSitePublishCancel: (id) => ipcRenderer.invoke("gitproj:sitePublishCancel", id),
+  onGitSitePublishEvent: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("git:sitePublishEvent", listener);
+    return () => ipcRenderer.removeListener("git:sitePublishEvent", listener);
+  },
 
   // 应用自更新（git main 分支）
   gitCheckUpdates: () => ipcRenderer.invoke("git:checkUpdates"),

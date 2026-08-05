@@ -375,6 +375,16 @@ async function verifyPublicRelease(baseUrl, version) {
   return { release, latest };
 }
 
+function sshRuntimeFromEnvironment(environment = process.env) {
+  const sshpassPath = String(environment.PI_SITE_SSHPASS_PATH || "").trim();
+  const sshPath = String(environment.PI_SITE_SSH_PATH || "").trim();
+  if (!sshpassPath && !sshPath) return null;
+  if (!sshpassPath || !sshPath) throw new Error("PI_SITE_SSHPASS_PATH and PI_SITE_SSH_PATH must be provided together");
+  if (!path.isAbsolute(sshpassPath) || !path.isAbsolute(sshPath)) throw new Error("Explicit SSH runtime paths must be absolute");
+  if (!fs.existsSync(sshpassPath) || !fs.existsSync(sshPath)) throw new Error("Explicit SSH runtime files do not exist");
+  return { available: true, path: sshpassPath, sshPath };
+}
+
 async function readSecret(question) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Set PI_SITE_SSH_PASSWORD or PI_SITE_SSH_KEY for non-interactive deployment");
@@ -413,8 +423,8 @@ async function ensureNewerThanPublic(baseUrl, version) {
 }
 
 async function buildRelease(options, packageJson) {
-  if (!options.skipTests) run("node", ["--test", ...testFiles()], "Running unit tests");
-  run("node", ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/latest.json`, "--zip"], "Building portable and update packages", {
+  if (!options.skipTests) run(process.execPath, ["--test", ...testFiles()], "Running unit tests");
+  run(process.execPath, ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/latest.json`, "--zip"], "Building portable and update packages", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
   buildInstaller(packageJson.version, packageJson.name);
@@ -447,7 +457,7 @@ async function main() {
 
   const archive = createDeployArchive(version);
   try {
-    const preparedRuntime = await sshRuntime.ensureSshpass();
+    const preparedRuntime = sshRuntimeFromEnvironment() || await sshRuntime.ensureSshpass();
     if (!preparedRuntime.available) throw new Error(preparedRuntime.reason || "Bundled SSH runtime is unavailable");
     fs.mkdirSync(path.dirname(options.knownHostsFile), { recursive: true });
     let password = options.password;
@@ -478,6 +488,7 @@ module.exports = {
   linkTree,
   parseArgs,
   shellQuote,
+  sshRuntimeFromEnvironment,
   uploadArchive,
   verifyPublicRelease,
   versionTuple,

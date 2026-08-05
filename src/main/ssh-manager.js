@@ -465,6 +465,18 @@ class SshManager {
     });
   }
 
+  listConnections() {
+    return this.store.list();
+  }
+
+  resolveConnection(reference) {
+    return this.store.find(reference);
+  }
+
+  knownHostsFile() {
+    return this.executor.knownHostsPath;
+  }
+
   runtimeInfo() {
     return { ...this.executor.runtimeStatus(), bridgeReady: !!this.bridge };
   }
