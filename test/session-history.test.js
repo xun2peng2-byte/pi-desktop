@@ -129,3 +129,20 @@ test("按 toolCallId 恢复 compaction 前的子代理调用和完整结果", as
   assert.deepEqual(exchange.result.content, result.content);
   assert.equal(exchange.result.details.results[0].finalOutput, "没有发现问题");
 });
+
+test("对话引用只读取当前分支中的用户、可见助手正文和摘要", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-ref-"));
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("user", null, "当前需求"),
+    { type: "message", id: "discarded", parentId: "user", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "assistant", content: [{ type: "text", text: "废弃分支" }] } },
+    { type: "message", id: "call", parentId: "user", timestamp: "2026-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "tool", name: "read", arguments: { path: "large.txt" } }] } },
+    { type: "message", id: "result", parentId: "call", timestamp: "2026-01-01T00:00:03.000Z", message: { role: "toolResult", toolCallId: "tool", toolName: "read", content: [{ type: "text", text: "不应进入引用" }] } },
+    { type: "message", id: "answer", parentId: "result", timestamp: "2026-01-01T00:00:04.000Z", message: { role: "assistant", content: [{ type: "text", text: "最终结论" }] } },
+  ]);
+  const store = new SessionHistoryStore();
+  const messages = await store.readReferenceMessages(file, 10);
+
+  assert.deepEqual(messages.map((message) => message.role), ["user", "assistant"]);
+  assert.deepEqual(messages.map((message) => message.content), ["当前需求", [{ type: "text", text: "最终结论" }]]);
+});

@@ -147,15 +147,19 @@ function handleEvent(raw) {
           } else removeLastAssistantBlock(state.blocks);
           return;
         }
-        const parsed = DatabaseReference.parse(rawText);
+        const parsed = parseUserMessage(rawText);
         const text = parsed.text;
         state.retryArtifact = null;
         state.retryArtifactHandled = false;
         state.activeMsgCount++;
         state.currentActivityGroup = null;
         const images = messageImages(message);
-        if (text || images.length || parsed.references.length) {
-          const userBlock = { kind: "user", text, images, databaseRefs: parsed.references, ts: message.timestamp || null };
+        if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
+          const userBlock = {
+            kind: "user", text, images,
+            databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
+            ts: message.timestamp || null,
+          };
           appendBlock(userBlock);
           // steer 插队提问：上一段统计先定格，再为本问题另起一段
           if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});

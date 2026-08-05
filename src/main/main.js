@@ -20,6 +20,7 @@ const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
+const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
 const { launchProjectOpener, selectProjectOpenerCommand } = require("./project-openers");
 const extManager = require("./extensions");
@@ -357,6 +358,17 @@ ipcMain.handle("sessions:list", async () => {
     return { ok: true, sessions: await listSessions(), pinned: getPinned() };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err), sessions: [], pinned: [] };
+  }
+});
+
+ipcMain.handle("references:buildChatContext", async (_e, references) => {
+  try {
+    return {
+      ok: true,
+      ...(await buildChatReferenceContext(references, { listSessions, getProjects, historyStore })),
+    };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err), references: [], context: "" };
   }
 });
 

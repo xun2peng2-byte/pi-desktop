@@ -56,6 +56,7 @@ function renderProjects() {
     });
     els.projectList.appendChild(el);
   }
+  if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
 }
 
 // --- 项目右键菜单：新建会话 / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
@@ -423,6 +424,7 @@ async function refreshSessions(render = true) {
     const stubs = [...pendingStubs.values()].map((s) => s.entry);
     state.sessions = [...stubs, ...res.sessions];
     if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
+    if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
     if (render) renderSessionList();
   }
 }

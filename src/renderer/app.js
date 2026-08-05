@@ -1,7 +1,7 @@
 // pi desktop 渲染进程 —— 基于 pi RPC 事件的聊天界面
 "use strict";
 
-/* global Markdown, PiThinkingFilter, PiMemoryCache, PiMessageErrors, DatabaseReference */
+/* global Markdown, PiThinkingFilter, PiMemoryCache, PiMessageErrors, DatabaseReference, ChatReference */
 
 const api = window.piDesktop;
 
@@ -27,6 +27,7 @@ const els = {
   btnStop: $("btn-stop"),
   streamingIndicator: $("streaming-indicator"),
   slashPopup: $("slash-popup"),
+  contextRefPopup: $("context-ref-popup"),
   modelPicker: $("model-picker"),
   modelPickerLabel: $("model-picker-label"),
   modelPopover: $("model-popover"),
@@ -290,6 +291,16 @@ function messageImages(message) {
 
 function projectName(p) {
   return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+}
+
+function parseUserMessage(rawText) {
+  const chatReferences = ChatReference.parse(rawText);
+  const databaseReferences = DatabaseReference.parse(chatReferences.text);
+  return {
+    text: databaseReferences.text,
+    databaseReferences: databaseReferences.references,
+    contextReferences: chatReferences.references,
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -350,15 +350,19 @@ function createBlocksFromMessages(messages, options = {}) {
         removeLastAssistantBlock(blocks);
         continue;
       }
-      const parsed = DatabaseReference.parse(rawText);
+      const parsed = parseUserMessage(rawText);
       const text = parsed.text;
       flushTurn();
       sawUser = true;
       turn = null;
       activityGroup = null;
       const images = messageImages(message);
-      if (!text && !images.length && !parsed.references.length) continue;
-      const userBlock = { id: nextBlockId(), kind: "user", text, images, databaseRefs: parsed.references, ts: message.timestamp || null };
+      if (!text && !images.length && !parsed.databaseReferences.length && !parsed.contextReferences.length) continue;
+      const userBlock = {
+        id: nextBlockId(), kind: "user", text, images,
+        databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
+        ts: message.timestamp || null,
+      };
       blocks.push(userBlock);
       turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
       continue;

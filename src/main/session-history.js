@@ -114,6 +114,23 @@ class SessionHistoryStore {
     return { call, result };
   }
 
+  /** 读取会话当前分支中最近的用户/助手正文与摘要，供显式 @ 对话引用。 */
+  async readReferenceMessages(file, limit = 64) {
+    validateFile(file);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new TypeError("引用消息数量无效");
+    const stat = await fsp.stat(file);
+    let snapshot = this.cache.get(file);
+    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
+      snapshot = await buildSnapshot(file, stat);
+      this.cache.set(file, snapshot);
+    }
+    this.touch(file, snapshot);
+    const descriptors = snapshot.entries
+      .filter((entry) => entry.hasDisplayText || ["compaction", "branch_summary"].includes(entry.type))
+      .slice(-limit);
+    return readMessages(file, descriptors, false);
+  }
+
   /** @param {string} file 会话文件路径；清除其索引缓存。 */
   invalidate(file) {
     this.cache.delete(file);
@@ -181,6 +198,7 @@ function describeEntry(entry, offset, length) {
     parentId: entry.parentId || null,
     type: entry.type,
     role: message ? message.role : null,
+    hasDisplayText: !!(message && ["user", "assistant"].includes(message.role) && messageHasText(message)),
     toolCallId: message && message.role === "toolResult" && typeof message.toolCallId === "string" ? message.toolCallId : null,
     toolCallIds: toolCalls.map((part) => part.id),
     outputLineCount: message && ["toolResult", "bashExecution"].includes(message.role) ? messageLineCount(message) : 0,
@@ -188,6 +206,13 @@ function describeEntry(entry, offset, length) {
     offset,
     length,
   };
+}
+
+function messageHasText(message) {
+  if (typeof message.content === "string") return !!message.content.trim();
+  return Array.isArray(message.content) && message.content.some(
+    (part) => part && part.type === "text" && typeof part.text === "string" && part.text.trim(),
+  );
 }
 
 /** @param {Map<string, object>} byId 条目索引；@param {string|null} leafId 当前叶子。 */

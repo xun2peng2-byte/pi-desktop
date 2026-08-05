@@ -8,6 +8,8 @@ const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const readline = require("readline");
+const ChatReference = require("../renderer/chat-reference");
+const DatabaseReference = require("../renderer/database-reference");
 
 const SESSION_SCAN_CONCURRENCY = 8;
 
@@ -30,6 +32,17 @@ function messageText(message) {
       .join("\n");
   }
   return "";
+}
+
+function sessionTitleFromMessage(message) {
+  const chatReferences = ChatReference.parse(messageText(message));
+  const databaseReferences = DatabaseReference.parse(chatReferences.text);
+  const visibleText = databaseReferences.text.trim();
+  if (visibleText) return visibleText.split("\n")[0].slice(0, 120);
+  const labels = [...chatReferences.references, ...databaseReferences.references]
+    .map((reference) => String(reference.label || "").trim())
+    .filter(Boolean);
+  return labels.length ? labels.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
 }
 
 async function readSessionMeta(file) {
@@ -55,8 +68,7 @@ async function readSessionMeta(file) {
       }
       if (entry.type === "session_info" && entry.name) name = entry.name;
       if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
-        const text = messageText(entry.message).trim();
-        if (text) title = text.split("\n")[0].slice(0, 120);
+        title = sessionTitleFromMessage(entry.message) || null;
       }
       if (title && lines > 400) break; // good enough; don't scan huge files forever
       if (lines > 2000) break;
@@ -213,4 +225,4 @@ async function readSessionCwd(file) {
   }
 }
 
-module.exports = { listSessions, readSessionCwd, sessionHasMessages, getAgentDir, getSessionsRoot };
+module.exports = { listSessions, readSessionCwd, sessionHasMessages, getAgentDir, getSessionsRoot, sessionTitleFromMessage };

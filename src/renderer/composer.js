@@ -16,6 +16,8 @@ const DB_REF_TYPE_LABELS = {
   pglite: "PGlite", oracle: "Oracle", clickhouse: "ClickHouse",
 };
 const DB_REF_ICON = '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>';
+const CHAT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>';
+const PROJECT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>';
 
 // 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
 const FILE_KINDS = [
@@ -221,6 +223,12 @@ function renderAttachTray() {
         `<span class="attach-db-badge">${DB_REF_ICON}</span>` +
         `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(DB_REF_TYPE_LABELS[att.type] || att.type || "数据库")} · ${escapeHtml(att.scopeLabel)}</span></span>`;
+    } else if (att.kind === "context-reference") {
+      const isSession = att.referenceKind === "session";
+      chip.innerHTML =
+        `<span class="attach-context-badge ${isSession ? "session" : "project"}">${isSession ? CHAT_REF_ICON : PROJECT_REF_ICON}</span>` +
+        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-sub">${isSession ? "对话" : "项目"}${att.description ? ` · ${escapeHtml(att.description)}` : ""}</span></span>`;
     } else {
       const badge = (att.ext || "file").slice(0, 4).toUpperCase();
       chip.innerHTML =
@@ -230,7 +238,7 @@ function renderAttachTray() {
     }
     const rm = document.createElement("button");
     rm.className = "attach-remove";
-    rm.title = att.kind === "database" ? "移除数据库引用" : "移除附件";
+    rm.title = att.kind === "database" ? "移除数据库引用" : att.kind === "context-reference" ? "移除引用" : "移除附件";
     rm.innerHTML = ICON_X_SM;
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((a) => a.id !== att.id);
@@ -425,6 +433,179 @@ document.addEventListener("keydown", (event) => {
 // 输入区
 // ---------------------------------------------------------------------------
 
+let contextReferenceItems = [];
+let contextReferenceIndex = 0;
+let contextReferenceTrigger = null;
+
+function contextReferenceVisible() {
+  return !els.contextRefPopup.classList.contains("hidden");
+}
+
+function hideContextReferencePopup() {
+  els.contextRefPopup.classList.add("hidden");
+  els.contextRefPopup.replaceChildren();
+  contextReferenceItems = [];
+  contextReferenceIndex = 0;
+  contextReferenceTrigger = null;
+}
+
+function findContextReferenceTrigger() {
+  const input = els.input;
+  const caret = input.selectionStart == null ? input.value.length : input.selectionStart;
+  if (input.selectionEnd !== caret) return null;
+  const match = input.value.slice(0, caret).match(/(^|[\s(])@([^\s@\[\]]*)$/);
+  if (!match) return null;
+  return { start: caret - match[2].length - 1, end: caret, query: match[2] };
+}
+
+function contextReferenceKey(kind, target) {
+  return `${kind}\u0000${target}`;
+}
+
+function selectedContextReferenceKeys() {
+  return new Set(state.pendingAttachments
+    .filter((attachment) => attachment.kind === "context-reference")
+    .map((attachment) => contextReferenceKey(attachment.referenceKind, attachment.target)));
+}
+
+function contextReferenceCandidates(query) {
+  const needle = String(query || "").trim().toLocaleLowerCase();
+  const selected = selectedContextReferenceKeys();
+  const matches = (...values) => !needle || values.some((value) => String(value || "").toLocaleLowerCase().includes(needle));
+  const sessions = state.sessions
+    .filter((session) => session.file && session.file !== state.activeFile)
+    .filter((session) => !selected.has(contextReferenceKey("session", session.file)))
+    .filter((session) => matches(session.title, session.name, session.cwd, projectName(session.cwd || "")))
+    .slice(0, needle ? 8 : 5)
+    .map((session) => ({
+      kind: "session",
+      target: session.file,
+      label: session.title || "未命名对话",
+      description: [projectName(session.cwd || ""), fmtTime(session.mtime)].filter(Boolean).join(" · "),
+      cwd: session.cwd || "",
+    }));
+  const projects = state.projects
+    .filter((cwd) => !selected.has(contextReferenceKey("project", cwd)))
+    .filter((cwd) => matches(projectName(cwd), cwd))
+    .slice(0, needle ? 8 : 5)
+    .map((cwd) => ({ kind: "project", target: cwd, label: projectName(cwd), description: cwd, cwd }));
+  return { sessions, projects };
+}
+
+function renderContextReferencePopup(groups) {
+  contextReferenceItems = [...groups.sessions, ...groups.projects];
+  if (!contextReferenceItems.length) {
+    els.contextRefPopup.innerHTML = '<div class="context-ref-empty">没有匹配的对话或项目</div>';
+    els.contextRefPopup.classList.remove("hidden");
+    return;
+  }
+  contextReferenceIndex = Math.min(contextReferenceIndex, contextReferenceItems.length - 1);
+  let itemIndex = 0;
+  const groupHtml = (label, items) => {
+    if (!items.length) return "";
+    const rows = items.map((item) => {
+      const index = itemIndex++;
+      const selected = index === contextReferenceIndex;
+      return `<button type="button" class="context-ref-item${selected ? " selected" : ""}" data-context-ref-index="${index}" role="option" aria-selected="${selected}">` +
+        `<span class="context-ref-icon ${item.kind}">${item.kind === "session" ? CHAT_REF_ICON : PROJECT_REF_ICON}</span>` +
+        `<span class="context-ref-copy"><span class="context-ref-name">${escapeHtml(item.label)}</span>` +
+        `<span class="context-ref-description">${escapeHtml(item.description)}</span></span>` +
+        `<span class="context-ref-kind">${item.kind === "session" ? "对话" : "项目"}</span></button>`;
+    }).join("");
+    return `<div class="context-ref-section"><div class="context-ref-section-label">${label}</div>${rows}</div>`;
+  };
+  els.contextRefPopup.innerHTML =
+    '<div class="context-ref-header"><span>引用上下文</span><span>输入以筛选</span></div>' +
+    groupHtml("对话", groups.sessions) + groupHtml("项目", groups.projects);
+  els.contextRefPopup.classList.remove("hidden");
+  els.contextRefPopup.querySelector(".context-ref-item.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+function updateContextReferencePopup() {
+  const trigger = findContextReferenceTrigger();
+  if (!trigger) {
+    hideContextReferencePopup();
+    return;
+  }
+  contextReferenceTrigger = trigger;
+  contextReferenceIndex = 0;
+  renderContextReferencePopup(contextReferenceCandidates(trigger.query));
+  hideSlashPopup();
+}
+
+function refreshContextReferencePopup() {
+  if (!contextReferenceVisible()) return;
+  const trigger = findContextReferenceTrigger();
+  if (!trigger) return hideContextReferencePopup();
+  contextReferenceTrigger = trigger;
+  renderContextReferencePopup(contextReferenceCandidates(trigger.query));
+}
+
+function moveContextReferenceSelection(delta) {
+  if (!contextReferenceItems.length) return;
+  contextReferenceIndex = (contextReferenceIndex + delta + contextReferenceItems.length) % contextReferenceItems.length;
+  const trigger = contextReferenceTrigger;
+  if (trigger) renderContextReferencePopup(contextReferenceCandidates(trigger.query));
+}
+
+function addContextReference(item) {
+  if (!item) return false;
+  if (state.pendingAttachments.filter((attachment) => attachment.kind === "context-reference").length >= 5) {
+    toast("每条消息最多引用 5 个对话或项目", "warning");
+    return false;
+  }
+  const key = contextReferenceKey(item.kind, item.target);
+  if (selectedContextReferenceKeys().has(key)) return false;
+  state.pendingAttachments.push({
+    id: ++attachSeq,
+    kind: "context-reference",
+    referenceKind: item.kind,
+    target: item.target,
+    name: item.label,
+    description: item.kind === "session" ? projectName(item.cwd || "") : "",
+    cwd: item.cwd || "",
+  });
+  renderAttachTray();
+  return true;
+}
+
+function pickContextReferenceSelection(index = contextReferenceIndex) {
+  const item = contextReferenceItems[index];
+  const trigger = contextReferenceTrigger;
+  if (!item || !trigger) return;
+  if (!addContextReference(item)) return;
+  let end = trigger.end;
+  if (/\s/.test(els.input.value.charAt(end)) && /\s/.test(els.input.value.charAt(trigger.start - 1))) end++;
+  els.input.setRangeText("", trigger.start, end, "end");
+  els.input.dispatchEvent(new Event("input", { bubbles: true }));
+  hideContextReferencePopup();
+  els.input.focus();
+}
+
+els.contextRefPopup.addEventListener("mousedown", (event) => {
+  const row = event.target.closest("[data-context-ref-index]");
+  if (!row) return;
+  event.preventDefault();
+  pickContextReferenceSelection(Number(row.dataset.contextRefIndex));
+});
+
+els.contextRefPopup.addEventListener("mousemove", (event) => {
+  const row = event.target.closest("[data-context-ref-index]");
+  if (!row) return;
+  const index = Number(row.dataset.contextRefIndex);
+  if (index === contextReferenceIndex) return;
+  contextReferenceIndex = index;
+  els.contextRefPopup.querySelectorAll("[data-context-ref-index]").forEach((item) => {
+    const selected = Number(item.dataset.contextRefIndex) === index;
+    item.classList.toggle("selected", selected);
+    item.setAttribute("aria-selected", String(selected));
+  });
+});
+
+document.addEventListener("mousedown", (event) => {
+  if (!event.target.closest("#context-ref-popup, #input")) hideContextReferencePopup();
+});
+
 function autogrow() {
   els.input.style.height = "auto";
   els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px";
@@ -462,6 +643,24 @@ async function resolveDatabaseContext(databaseAtts) {
   };
 }
 
+async function resolveChatReferenceContext(referenceAtts) {
+  const requested = referenceAtts.map((attachment) => ({
+    kind: attachment.referenceKind,
+    target: attachment.target,
+  }));
+  try {
+    const result = await api.buildChatReferenceContext(requested);
+    if (result && result.ok) {
+      if (result.references.length < requested.length) toast("部分引用已不存在，发送时已忽略", "warning");
+      return result;
+    }
+    toast(`引用上下文读取失败：${(result && result.error) || "未知错误"}`, "warning");
+  } catch (error) {
+    toast(`引用上下文读取失败：${error && error.message ? error.message : "IPC 不可用"}`, "warning");
+  }
+  return { references: [], context: "" };
+}
+
 async function sendCurrentInput() {
   if (composerSendPending) return;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return;
@@ -474,6 +673,7 @@ async function sendCurrentInput() {
     if (!text && !atts.length) return;
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     const databases = atts.filter((att) => att.kind === "database");
+    const chatReferences = atts.filter((att) => att.kind === "context-reference");
 
     // 元数据读取可能包含多次 schema 查询。输入先原样保留；若期间切换会话，
     // 放弃本次发送，避免把旧会话的问题送进新会话。
@@ -482,15 +682,27 @@ async function sendCurrentInput() {
     els.btnDbRef.disabled = true;
     if (els.btnSshRef) els.btnSshRef.disabled = true;
     els.attachTray.inert = true;
-    const dbContext = databases.length ? await resolveDatabaseContext(databases) : null;
+    const [dbContext, chatReferenceContext] = await Promise.all([
+      databases.length ? resolveDatabaseContext(databases) : null,
+      chatReferences.length ? resolveChatReferenceContext(chatReferences) : null,
+    ]);
     if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
       toast("会话已切换，消息仍保留在输入区", "warning", 3000);
+      return;
+    }
+    const validChatReferences = chatReferenceContext && Array.isArray(chatReferenceContext.references)
+      ? chatReferenceContext.references
+      : [];
+    const otherAttachments = atts.filter((attachment) => attachment.kind !== "context-reference");
+    if (chatReferences.length && !validChatReferences.length && !text && !otherAttachments.length) {
+      toast("引用目标已不存在，消息仍保留在输入区", "warning", 3000);
       return;
     }
 
     els.input.value = "";
     autogrow();
     hideSlashPopup();
+    hideContextReferencePopup();
     hideDbRefPopover();
     if (window.SshManager) window.SshManager.hideReferencePicker();
     const sentIds = new Set(atts.map((att) => att.id));
@@ -509,6 +721,9 @@ async function sendCurrentInput() {
       message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
     }
     if (dbContext) message = DatabaseReference.append(message, dbContext.references, dbContext.context);
+    if (validChatReferences.length) {
+      message = ChatReference.append(message, validChatReferences, chatReferenceContext.context);
+    }
     if (!message && images.length) message = "[图片]";
 
     const item = { id: ++queueSeq, rawText: text, atts, message, images };
@@ -535,7 +750,7 @@ async function sendCurrentInput() {
 }
 
 els.btnSend.addEventListener("click", sendCurrentInput);
-window.ChatComposer = { addDatabaseReference, hideDbRefPopover };
+window.ChatComposer = { addDatabaseReference, addContextReference, hideDbRefPopover, hideContextReferencePopup };
 els.btnStop.addEventListener("click", () => {
   abortRequested = true; // 主动中断不播放完成提示音
   api.command({ type: "abort" });
@@ -556,6 +771,23 @@ function isImeKey(e) {
 
 els.input.addEventListener("keydown", (e) => {
   if (isImeKey(e)) return; // 输入法组合中：Enter/方向键/Esc 均交给输入法处理
+  if (contextReferenceVisible()) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveContextReferenceSelection(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if ((e.key === "Enter" || e.key === "Tab") && contextReferenceItems.length) {
+      e.preventDefault();
+      pickContextReferenceSelection();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      hideContextReferencePopup();
+      return;
+    }
+  }
   if (slashVisible()) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -583,6 +815,7 @@ els.input.addEventListener("keydown", (e) => {
 
 els.input.addEventListener("input", () => {
   autogrow();
+  updateContextReferencePopup();
   updateSlashPopup();
 });
 

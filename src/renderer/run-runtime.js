@@ -196,7 +196,11 @@ async function sendQueueItem(item) {
   }
   // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
   state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
-  upsertCurrentSessionEntry((item.rawText || "").split("\n")[0].slice(0, 120) || null);
+  const referenceTitle = (item.atts || [])
+    .filter((attachment) => ["context-reference", "database"].includes(attachment.kind))
+    .map((attachment) => `@${attachment.name || "引用"}`)
+    .join(" ");
+  upsertCurrentSessionEntry((item.rawText || referenceTitle).split("\n")[0].slice(0, 120) || null);
   refreshSessionsDebounced(); // 会话文件落盘后尽快与磁盘扫描对齐（如扩展命令被即时处理），稍候自动续发队列下一条；
   // 正常触发运行时 isStreaming=true，此检查为空操作
   setTimeout(() => maybeDrainQueue(), 800);

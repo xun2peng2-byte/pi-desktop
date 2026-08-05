@@ -304,7 +304,14 @@ function buildBlockEl(block) {
             `<span>${escapeHtml(label)}</span></span>`;
         })
         .join("");
-      const refTray = refs ? `<div class="user-db-refs">${refs}</div>` : "";
+      const contextRefs = (block.contextRefs || [])
+        .map((ref) => {
+          const project = ref.kind === "project";
+          return `<span class="user-context-ref ${project ? "project" : "session"}" title="${escapeHtml(project ? ref.cwd : `对话 · ${ref.cwd || "未知项目"}`)}">` +
+            (project ? PROJECT_REF_ICON : CHAT_REF_ICON) + `<span>${escapeHtml(ref.label)}</span></span>`;
+        })
+        .join("");
+      const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";
       const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
       el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>`;
       return el;
