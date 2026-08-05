@@ -2,7 +2,7 @@
 ; pi-desktop 一键引导安装程序（Inno Setup 6）
 ;
 ; 编译：
-;   ISCC.exe /DAppVersion=1.5.3 tools/installer/pi-desktop.iss
+;   ISCC.exe /DAppVersion=1.5.4 tools/installer/pi-desktop.iss
 ; 或由 tools/release.js --installer 自动调用。
 ;
 ; 输入：release/pi-desktop-win32-x64/  绿色版目录（tools/pack.js 产物）

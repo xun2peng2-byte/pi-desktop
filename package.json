@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "private": true,
   "description": "Desktop app for the pi coding agent (Codex-desktop style), built on pi RPC mode",
   "main": "src/main/main.js",
@@ -14,6 +14,7 @@
     "pack:update": "node tools/pack.js --update",
     "release": "node tools/release.js --set-latest",
     "release:check": "node tools/release.js --skip-pack --dry-run",
+    "publish:site": "node tools/publish-site.js",
     "test:unit": "node --test test/*.test.js",
     "smoke": "node test/rpc-smoke.js"
   },

@@ -9,23 +9,70 @@
 - `/update/*` 增量更新包
 - `GET /healthz` 容器健康检查
 
-## 生成发布目录
+## 一键发布
 
-先用面向实际站点的地址构建应用，确保 `resources/app/update.json` 随完整包写入：
+先在 `package.json` 提升补丁版本，然后执行：
+
+```powershell
+pnpm publish:site -- --notes="本次更新说明"
+```
+
+脚本会按顺序完成：
+
+1. 运行全部 `test/*.test.js` 单元测试。
+2. 生成自包含绿色包和增量更新包。
+3. 使用 Inno Setup 生成安装程序。
+4. 生成官网发布目录、SHA-256 和更新清单。
+5. 通过一条 SSH 连接把 tar 流直接传给服务器。
+6. 在服务器候选目录校验版本、品牌、三份文件大小与 SHA-256，并运行 Nginx 配置检查。
+7. 原子切换目录、重建容器并等待健康检查；失败时恢复上一版本。
+8. 从公网验证版本 API、安装包 Range/PE 文件头和增量包 SHA-256。
+
+没有配置密钥或环境变量时，脚本会在终端隐藏输入 SSH 密码。密码仅通过 `SSHPASS` 子进程环境传递，不写入参数、仓库、配置文件或日志。
+
+也可以使用密钥认证：
+
+```powershell
+$env:PI_SITE_SSH_KEY = "$HOME\.ssh\pi-desktop-release"
+pnpm publish:site -- --notes="本次更新说明"
+```
+
+无人值守环境可临时设置 `PI_SITE_SSH_PASSWORD`，进程结束后应删除该环境变量。不要把密码写进 `package.json`、命令参数或 `release.config.json`。
+
+### 风控边界
+
+每次部署只启动一个 SSH 进程，因此只有一次 TCP 连接和一次认证。脚本固定 `ConnectionAttempts=1`、`NumberOfPasswordPrompts=1`，认证或网络失败后立即退出，不会自动重试。发布前后的版本和文件验证走公网 HTTP，不会产生 SSH 登录日志，也不会计入 Fail2ban。
+
+看到 `Permission denied` 后应先检查凭据，不要连续重跑。当前服务器规则是 10 分钟内累计 5 条认证失败日志会封禁 1 小时；一次错误连接可能记录 password 与 keyboard-interactive 两条失败日志。
+
+### 分步执行
+
+只构建、不连接服务器：
+
+```powershell
+pnpm publish:site -- --build-only --notes="本次更新说明"
+```
+
+构建成功但部署因网络中断失败时，修复网络或凭据后复用已有产物：
+
+```powershell
+pnpm publish:site -- --deploy-only
+```
+
+`--deploy-only` 仍然只建立一条 SSH 连接，并且不会在同一次运行中重试。其他配置可通过 `PI_SITE_BASE_URL`、`PI_SITE_SSH_HOST`、`PI_SITE_SSH_PORT`、`PI_SITE_SSH_USER` 和 `PI_SITE_KNOWN_HOSTS` 覆盖。
+
+## 手动生成
+
+需要排障时，可只生成本地产物：
 
 ```powershell
 node tools/pack.js --update --update-url=http://154.217.241.240/update/latest.json --zip
-```
-
-生成 Inno Setup 安装程序后，整理下载文件并计算 SHA-256：
-
-```powershell
 node deploy/pi-desktop-site/prepare-release.js `
   --base-url=http://154.217.241.240 `
-  --notes="首个公开下载版本，包含完整离线运行时与自动更新能力。"
+  --notes="本次更新说明"
 ```
 
-默认输出到 `release/site/`。准备脚本要求以下三个构建产物存在：
+默认发布目录为 `release/site/`，包含：
 
 - `release/pi-desktop-win32-x64.zip`
 - `release/installer/pi-desktop-setup-<version>.exe`
@@ -37,6 +84,7 @@ node deploy/pi-desktop-site/prepare-release.js `
 /opt/pi-desktop-site/
   compose.yaml
   nginx.conf
+  deploy-release.sh
   site/
   releases/
     release.json
@@ -45,15 +93,4 @@ node deploy/pi-desktop-site/prepare-release.js `
     update/
 ```
 
-启动或更新站点：
-
-```bash
-cd /opt/pi-desktop-site
-docker compose up -d
-docker compose ps
-curl -fsS http://127.0.0.1/healthz
-```
-
-发布新版本时先升级 `package.json` 版本号并重新构建，然后把新的 `releases/` 目录完整替换到服务器。`latest.json` 应最后切换，避免客户端先看到尚未上传完成的更新包。
-
-当前服务器使用已存在的 `xiaoixaoword-nginx:latest` 镜像作为 Nginx 1.27.5 运行时；站点容器、配置、端口和数据目录均与现有业务隔离。
+当前服务器使用 `xiaoixaoword-nginx:latest`（Nginx 1.27.5）。发布脚本通过 `flock` 防止并发部署，旧版本不可变文件会保留在 `downloads/` 和 `update/` 中；`release.json` 与 `latest.json` 只在候选目录全部校验通过后一起切换。
