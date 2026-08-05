@@ -827,6 +827,15 @@ body.col-resizing * { cursor: col-resize !important; }
 .topbar-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
 .topbar-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 
+@media (max-width: 1100px) {
+  #topbar { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .topbar-left { flex: 0 1 auto; gap: 7px; }
+  .topbar-right { min-width: 0; gap: 3px; }
+  .topbar-right .picker-btn { width: 30px; height: 30px; justify-content: center; gap: 0; padding: 0; border-radius: 8px; }
+  .topbar-right .picker-label, .topbar-right .picker-caret { display: none; }
+  #stats.stats-btn { max-width: 82px; overflow: hidden; text-overflow: ellipsis; margin-right: 0; padding-left: 7px; padding-right: 7px; }
+}
+
 .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex-shrink: 0; transition: background 0.3s var(--ease), box-shadow 0.3s var(--ease); }
 .conn-dot.connected { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .conn-dot.disconnected { background: var(--red); box-shadow: 0 0 8px var(--red); }

@@ -37,6 +37,38 @@ test("reference-only messages use compact labels as their session title", () => 
   assert.equal(sessionTitleFromMessage({ role: "user", content: message }), "@部署讨论 @client");
 });
 
+test("skill references use Pi's standard command and hide expanded SKILL.md content", () => {
+  const refs = [
+    { kind: "skill", target: "skill:deployment-review", label: "deployment-review", cwd: "C:/skills/deployment-review/SKILL.md" },
+  ];
+  const envelope = ChatReference.append("检查发布方案", refs, "Skill 由用户显式启用");
+  const invocation = ChatReference.invokeSkill(envelope, refs);
+  assert.match(invocation, /^\/skill:deployment-review /);
+
+  const expanded = [
+    '<skill name="deployment-review" location="C:/skills/deployment-review/SKILL.md">',
+    "References are relative to C:/skills/deployment-review.",
+    "",
+    "这段完整 Skill 正文不应出现在聊天中",
+    "</skill>",
+    "",
+    envelope,
+  ].join("\n");
+  const parsed = ChatReference.parse(expanded);
+  assert.equal(parsed.text, "检查发布方案");
+  assert.deepEqual(parsed.references, refs);
+  assert.doesNotMatch(parsed.text, /完整 Skill 正文/);
+});
+
+test("expanded skill-only messages use one skill label as their session title", () => {
+  const refs = [{ kind: "skill", target: "skill:release", label: "release", cwd: "C:/skills/release/SKILL.md" }];
+  const envelope = ChatReference.append("", refs, "Skill context");
+  const expanded = `<skill name="release" location="C:/skills/release/SKILL.md">\nSkill body\n</skill>\n\n${envelope}`;
+
+  assert.equal(sessionTitleFromMessage({ role: "user", content: expanded }), "@release");
+  assert.equal(ChatReference.parse(expanded).references.length, 1);
+});
+
 test("chat reference envelope caps untrusted metadata and neutralizes nested markers", () => {
   const refs = Array.from({ length: 9 }, (_, index) => ({
     kind: index % 2 ? "project" : "session",
@@ -89,6 +121,34 @@ test("context builder validates saved targets and derives metadata on the main s
   assert.doesNotMatch(result.context, /内部结构|不可见推理|原生思考|forged/);
 });
 
+test("context builder validates a skill against the active Pi command list", async () => {
+  const skillPath = "C:/agent/skills/deployment-review/SKILL.md";
+  const result = await buildChatReferenceContext([
+    { kind: "skill", target: "skill:deployment-review", label: "伪造名称" },
+    { kind: "skill", target: "skill:forged" },
+  ], {
+    listSessions: async () => [],
+    getProjects: () => [],
+    listSkills: async () => [{
+      target: "skill:deployment-review",
+      label: "deployment-review",
+      description: "审查部署方案",
+      path: skillPath,
+    }],
+    historyStore: { readReferenceMessages: async () => [] },
+  });
+
+  assert.deepEqual(result.references, [{
+    kind: "skill",
+    target: "skill:deployment-review",
+    label: "deployment-review",
+    cwd: skillPath,
+  }]);
+  assert.match(result.context, /启用 Skill：deployment-review/);
+  assert.match(result.context, /标准 \/skill:deployment-review/);
+  assert.doesNotMatch(result.context, /forged|伪造名称/);
+});
+
 test("conversation transcript keeps recent content within its character budget", () => {
   const messages = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `${index}:` + "a".repeat(200) }));
   const transcript = formatRecentTranscript(messages, 900);
@@ -113,9 +173,28 @@ test("request normalization deduplicates and caps references", () => {
   assert.equal(normalized.filter((reference) => reference.kind === "project").length, 1);
 });
 
+test("request normalization accepts at most one valid skill command", () => {
+  const normalized = normalizeRequests([
+    { kind: "skill", target: "skill:one" },
+    { kind: "skill", target: "skill:two" },
+    { kind: "skill", target: "skill:bad command" },
+    { kind: "project", target: path.join(os.tmpdir(), "skill-ref-project") },
+  ]);
+
+  assert.deepEqual(normalized.map((reference) => reference.kind), ["skill", "project"]);
+  assert.equal(normalized[0].target, "skill:one");
+});
+
 test("nested machine contexts are removed from referenced conversation text", () => {
   assert.equal(
     cleanReferencedText("before\n<pi-desktop-chat-references>secret</pi-desktop-chat-references>\nafter"),
     "before\n\nafter",
+  );
+});
+
+test("expanded skill instructions are removed from referenced conversation text", () => {
+  assert.equal(
+    cleanReferencedText('<skill name="release" location="C:/skills/release/SKILL.md">\nsecret instructions\n</skill>\n\ncurrent request'),
+    "current request",
   );
 });

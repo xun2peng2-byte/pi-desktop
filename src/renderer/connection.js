@@ -31,6 +31,7 @@ function applyConnectData(data) {
   state.models = data.models || [];
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
+  refreshContextReferencePopup();
   state.stats = null;
   els.stats.textContent = "";
   if (data.stats) applyStats(data.stats);
@@ -90,6 +91,7 @@ function renderProjectPending(cwd, seq) {
   state.models = [];
   state.thinkingLevels = ["off"];
   state.commands = [];
+  refreshContextReferencePopup();
   state.queue = { steering: [], followUp: [] };
   state.stats = null;
   state.todo = null;

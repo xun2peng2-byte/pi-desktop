@@ -18,6 +18,7 @@ const DB_REF_TYPE_LABELS = {
 const DB_REF_ICON = '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>';
 const CHAT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>';
 const PROJECT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>';
+const SKILL_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.1 3.1L12.2 6 9.1 7.1 8 10.2 6.9 7.1 3.8 6l3.1-1.1L8 1.8zM12.5 10l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7z" stroke-linejoin="round"/></svg>';
 
 // 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
 const FILE_KINDS = [
@@ -225,10 +226,13 @@ function renderAttachTray() {
         `<span class="attach-sub">${escapeHtml(DB_REF_TYPE_LABELS[att.type] || att.type || "数据库")} · ${escapeHtml(att.scopeLabel)}</span></span>`;
     } else if (att.kind === "context-reference") {
       const isSession = att.referenceKind === "session";
+      const isSkill = att.referenceKind === "skill";
+      const referenceType = isSession ? "对话" : isSkill ? "Skill" : "项目";
+      const referenceIcon = isSession ? CHAT_REF_ICON : isSkill ? SKILL_REF_ICON : PROJECT_REF_ICON;
       chip.innerHTML =
-        `<span class="attach-context-badge ${isSession ? "session" : "project"}">${isSession ? CHAT_REF_ICON : PROJECT_REF_ICON}</span>` +
+        `<span class="attach-context-badge ${att.referenceKind}">${referenceIcon}</span>` +
         `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
-        `<span class="attach-sub">${isSession ? "对话" : "项目"}${att.description ? ` · ${escapeHtml(att.description)}` : ""}</span></span>`;
+        `<span class="attach-sub">${referenceType}${att.description ? ` · ${escapeHtml(att.description)}` : ""}</span></span>`;
     } else {
       const badge = (att.ext || "file").slice(0, 4).toUpperCase();
       chip.innerHTML =
@@ -469,10 +473,13 @@ function selectedContextReferenceKeys() {
 }
 
 function contextReferenceCandidates(query) {
-  const needle = String(query || "").trim().toLocaleLowerCase();
+  const rawQuery = String(query || "").trim();
+  const skillSelector = /^skills?(?::(.*))?$/i.exec(rawQuery);
+  const skillMode = !!skillSelector;
+  const needle = String(skillMode ? skillSelector[1] || "" : rawQuery).toLocaleLowerCase();
   const selected = selectedContextReferenceKeys();
   const matches = (...values) => !needle || values.some((value) => String(value || "").toLocaleLowerCase().includes(needle));
-  const sessions = state.sessions
+  const sessions = (skillMode ? [] : state.sessions)
     .filter((session) => session.file && session.file !== state.activeFile)
     .filter((session) => !selected.has(contextReferenceKey("session", session.file)))
     .filter((session) => matches(session.title, session.name, session.cwd, projectName(session.cwd || "")))
@@ -484,18 +491,31 @@ function contextReferenceCandidates(query) {
       description: [projectName(session.cwd || ""), fmtTime(session.mtime)].filter(Boolean).join(" · "),
       cwd: session.cwd || "",
     }));
-  const projects = state.projects
+  const projects = (skillMode ? [] : state.projects)
     .filter((cwd) => !selected.has(contextReferenceKey("project", cwd)))
     .filter((cwd) => matches(projectName(cwd), cwd))
     .slice(0, needle ? 8 : 5)
     .map((cwd) => ({ kind: "project", target: cwd, label: projectName(cwd), description: cwd, cwd }));
-  return { sessions, projects };
+  const skills = state.commands
+    .filter((command) => command && command.source === "skill" && command.name && command.name.startsWith("skill:"))
+    .filter((command) => /^skill:[^\s]{1,200}$/.test(command.name))
+    .filter((command) => !selected.has(contextReferenceKey("skill", command.name)))
+    .filter((command) => matches(command.name.slice("skill:".length), command.description, command.sourceInfo && command.sourceInfo.path))
+    .slice(0, needle ? 10 : skillMode ? 50 : 7)
+    .map((command) => ({
+      kind: "skill",
+      target: command.name,
+      label: command.name.slice("skill:".length),
+      description: command.description || "Skill",
+      cwd: command.sourceInfo && command.sourceInfo.path || "",
+    }));
+  return { sessions, projects, skills, skillMode };
 }
 
 function renderContextReferencePopup(groups) {
-  contextReferenceItems = [...groups.sessions, ...groups.projects];
+  contextReferenceItems = [...groups.sessions, ...groups.projects, ...groups.skills];
   if (!contextReferenceItems.length) {
-    els.contextRefPopup.innerHTML = '<div class="context-ref-empty">没有匹配的对话或项目</div>';
+    els.contextRefPopup.innerHTML = `<div class="context-ref-empty">${groups.skillMode ? "没有可用或匹配的 Skill" : "没有匹配的对话、项目或 Skill"}</div>`;
     els.contextRefPopup.classList.remove("hidden");
     return;
   }
@@ -506,17 +526,19 @@ function renderContextReferencePopup(groups) {
     const rows = items.map((item) => {
       const index = itemIndex++;
       const selected = index === contextReferenceIndex;
+      const icon = item.kind === "session" ? CHAT_REF_ICON : item.kind === "skill" ? SKILL_REF_ICON : PROJECT_REF_ICON;
+      const kindLabel = item.kind === "session" ? "对话" : item.kind === "skill" ? "Skill" : "项目";
       return `<button type="button" class="context-ref-item${selected ? " selected" : ""}" data-context-ref-index="${index}" role="option" aria-selected="${selected}">` +
-        `<span class="context-ref-icon ${item.kind}">${item.kind === "session" ? CHAT_REF_ICON : PROJECT_REF_ICON}</span>` +
+        `<span class="context-ref-icon ${item.kind}">${icon}</span>` +
         `<span class="context-ref-copy"><span class="context-ref-name">${escapeHtml(item.label)}</span>` +
         `<span class="context-ref-description">${escapeHtml(item.description)}</span></span>` +
-        `<span class="context-ref-kind">${item.kind === "session" ? "对话" : "项目"}</span></button>`;
+        `<span class="context-ref-kind">${kindLabel}</span></button>`;
     }).join("");
     return `<div class="context-ref-section"><div class="context-ref-section-label">${label}</div>${rows}</div>`;
   };
   els.contextRefPopup.innerHTML =
     '<div class="context-ref-header"><span>引用上下文</span><span>输入以筛选</span></div>' +
-    groupHtml("对话", groups.sessions) + groupHtml("项目", groups.projects);
+    groupHtml("对话", groups.sessions) + groupHtml("项目", groups.projects) + groupHtml("Skills", groups.skills);
   els.contextRefPopup.classList.remove("hidden");
   els.contextRefPopup.querySelector(".context-ref-item.selected")?.scrollIntoView({ block: "nearest" });
 }
@@ -550,8 +572,13 @@ function moveContextReferenceSelection(delta) {
 
 function addContextReference(item) {
   if (!item) return false;
-  if (state.pendingAttachments.filter((attachment) => attachment.kind === "context-reference").length >= 5) {
-    toast("每条消息最多引用 5 个对话或项目", "warning");
+  const pendingReferences = state.pendingAttachments.filter((attachment) => attachment.kind === "context-reference");
+  if (item.kind === "skill" && pendingReferences.some((attachment) => attachment.referenceKind === "skill")) {
+    toast("每条消息只能启用 1 个 Skill", "warning");
+    return false;
+  }
+  if (pendingReferences.length >= 5) {
+    toast("每条消息最多引用 5 个对话、项目或 Skill", "warning");
     return false;
   }
   const key = contextReferenceKey(item.kind, item.target);
@@ -562,7 +589,7 @@ function addContextReference(item) {
     referenceKind: item.kind,
     target: item.target,
     name: item.label,
-    description: item.kind === "session" ? projectName(item.cwd || "") : "",
+    description: item.kind === "session" ? projectName(item.cwd || "") : item.kind === "skill" ? item.description : "",
     cwd: item.cwd || "",
   });
   renderAttachTray();
@@ -724,6 +751,7 @@ async function sendCurrentInput() {
     if (validChatReferences.length) {
       message = ChatReference.append(message, validChatReferences, chatReferenceContext.context);
     }
+    message = ChatReference.invokeSkill(message, validChatReferences);
     if (!message && images.length) message = "[图片]";
 
     const item = { id: ++queueSeq, rawText: text, atts, message, images };

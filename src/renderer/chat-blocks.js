@@ -307,8 +307,12 @@ function buildBlockEl(block) {
       const contextRefs = (block.contextRefs || [])
         .map((ref) => {
           const project = ref.kind === "project";
-          return `<span class="user-context-ref ${project ? "project" : "session"}" title="${escapeHtml(project ? ref.cwd : `对话 · ${ref.cwd || "未知项目"}`)}">` +
-            (project ? PROJECT_REF_ICON : CHAT_REF_ICON) + `<span>${escapeHtml(ref.label)}</span></span>`;
+          const skill = ref.kind === "skill";
+          const kind = project ? "project" : skill ? "skill" : "session";
+          const title = project ? ref.cwd : skill ? `Skill · ${ref.cwd || ref.target}` : `对话 · ${ref.cwd || "未知项目"}`;
+          const icon = project ? PROJECT_REF_ICON : skill ? SKILL_REF_ICON : CHAT_REF_ICON;
+          return `<span class="user-context-ref ${kind}" title="${escapeHtml(title)}">` +
+            icon + `<span>${escapeHtml(ref.label)}</span></span>`;
         })
         .join("");
       const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";

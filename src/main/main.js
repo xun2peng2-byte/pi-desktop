@@ -363,9 +363,23 @@ ipcMain.handle("sessions:list", async () => {
 
 ipcMain.handle("references:buildChatContext", async (_e, references) => {
   try {
+    const listSkills = async () => {
+      const channel = activeChannel();
+      if (!channel || channel.dead || !channel.client.running) return [];
+      const response = await channel.client.sendCommand({ type: "get_commands" }, { timeoutMs: 10000 });
+      if (!response.success) return [];
+      return (response.data.commands || [])
+        .filter((command) => command && command.source === "skill" && command.name)
+        .map((command) => ({
+          target: command.name,
+          label: command.name.startsWith("skill:") ? command.name.slice("skill:".length) : command.name,
+          description: command.description || "",
+          path: command.sourceInfo && command.sourceInfo.path || "",
+        }));
+    };
     return {
       ok: true,
-      ...(await buildChatReferenceContext(references, { listSessions, getProjects, historyStore })),
+      ...(await buildChatReferenceContext(references, { listSessions, getProjects, listSkills, historyStore })),
     };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err), references: [], context: "" };
