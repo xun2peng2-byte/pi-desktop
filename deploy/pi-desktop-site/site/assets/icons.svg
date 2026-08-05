@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="download" viewBox="0 0 24 24">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+    <path d="m7 10 5 5 5-5"/>
+    <path d="M12 15V3"/>
+  </symbol>
+  <symbol id="arrow-right" viewBox="0 0 24 24">
+    <path d="M5 12h14"/>
+    <path d="m12 5 7 7-7 7"/>
+  </symbol>
+  <symbol id="terminal" viewBox="0 0 24 24">
+    <path d="m4 17 6-6-6-6"/>
+    <path d="M12 19h8"/>
+  </symbol>
+  <symbol id="messages-square" viewBox="0 0 24 24">
+    <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/>
+    <path d="M18 9h2a2 2 0 0 1 2 2v10l-4-4h-6a2 2 0 0 1-2-2v-1"/>
+  </symbol>
+  <symbol id="database" viewBox="0 0 24 24">
+    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+    <path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/>
+    <path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>
+  </symbol>
+  <symbol id="server" viewBox="0 0 24 24">
+    <rect width="20" height="8" x="2" y="2" rx="2" ry="2"/>
+    <rect width="20" height="8" x="2" y="14" rx="2" ry="2"/>
+    <path d="M6 6h.01M6 18h.01"/>
+  </symbol>
+  <symbol id="git-branch" viewBox="0 0 24 24">
+    <line x1="6" x2="6" y1="3" y2="15"/>
+    <circle cx="18" cy="6" r="3"/>
+    <circle cx="6" cy="18" r="3"/>
+    <path d="M18 9a9 9 0 0 1-9 9"/>
+  </symbol>
+  <symbol id="chart" viewBox="0 0 24 24">
+    <path d="M3 3v18h18"/>
+    <path d="m7 16 4-5 4 3 5-7"/>
+  </symbol>
+  <symbol id="puzzle" viewBox="0 0 24 24">
+    <path d="M19.4 15a1.7 1.7 0 1 0-1.4-2.7V9h-3.3a1.7 1.7 0 1 0-2.7-1.4V4H8a2 2 0 0 0-2 2v3.6a1.7 1.7 0 1 0 0 2.8V18a2 2 0 0 0 2 2h3.6a1.7 1.7 0 1 1 2.8 0H18a2 2 0 0 0 2-2v-3.4a1.7 1.7 0 0 1-.6.4z"/>
+  </symbol>
+  <symbol id="sliders" viewBox="0 0 24 24">
+    <line x1="4" x2="4" y1="21" y2="14"/>
+    <line x1="4" x2="4" y1="10" y2="3"/>
+    <line x1="12" x2="12" y1="21" y2="12"/>
+    <line x1="12" x2="12" y1="8" y2="3"/>
+    <line x1="20" x2="20" y1="21" y2="16"/>
+    <line x1="20" x2="20" y1="12" y2="3"/>
+    <line x1="2" x2="6" y1="14" y2="14"/>
+    <line x1="10" x2="14" y1="8" y2="8"/>
+    <line x1="18" x2="22" y1="16" y2="16"/>
+  </symbol>
+  <symbol id="monitor" viewBox="0 0 24 24">
+    <rect width="20" height="14" x="2" y="3" rx="2"/>
+    <line x1="8" x2="16" y1="21" y2="21"/>
+    <line x1="12" x2="12" y1="17" y2="21"/>
+  </symbol>
+  <symbol id="archive" viewBox="0 0 24 24">
+    <rect width="20" height="5" x="2" y="3" rx="1"/>
+    <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/>
+    <path d="M10 12h4"/>
+  </symbol>
+  <symbol id="shield-check" viewBox="0 0 24 24">
+    <path d="M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V5l8-3 8 3z"/>
+    <path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="check" viewBox="0 0 24 24">
+    <path d="M20 6 9 17l-5-5"/>
+  </symbol>
+</svg>
