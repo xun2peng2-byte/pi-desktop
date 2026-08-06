@@ -41,27 +41,23 @@ async function runEmDiagnose() {
     emDiagRunning = false;
   }
   if (els.extensionsOverlay.classList.contains("hidden")) return;
-  // 用户正在输入 / 包操作进行中 → 不整体重绘（会丢输入），只补 tab 红点与扩展页徽标
-  const active = document.activeElement;
-  const busy =
-    !!emPkgOp ||
-    (active &&
-      (active.id === "em-pkg-source" ||
-        active.id === "em-name" ||
-        (active.id || "").startsWith("em-prompt-") ||
-        (active.id || "").startsWith("em-context-")));
-  if (busy) {
-    const tabBtn = els.extensionsModal.querySelector('.em-tab[data-tab="extensions"]');
-    if (tabBtn && emDiagErrors.length && !tabBtn.querySelector(".em-dot-err")) {
-      const dot = document.createElement("span");
-      dot.className = "em-dot-err";
-      dot.title = "有扩展加载失败";
-      tabBtn.insertBefore(dot, tabBtn.querySelector(".em-count"));
+  syncEmDiagnosisUi();
+}
+
+function syncEmDiagnosisUi() {
+  const tabBtn = els.extensionsModal.querySelector('.em-tab[data-tab="extensions"]');
+  if (tabBtn) {
+    const dot = tabBtn.querySelector(".em-dot-err");
+    if (emDiagErrors.length && !dot) {
+      const nextDot = document.createElement("span");
+      nextDot.className = "em-dot-err";
+      nextDot.title = "有扩展加载失败";
+      tabBtn.insertBefore(nextDot, tabBtn.querySelector(".em-count"));
+    } else if (!emDiagErrors.length && dot) {
+      dot.remove();
     }
-    if (emTab === "extensions") renderEmContent();
-    return;
   }
-  renderExtensionManager();
+  if (emTab === "extensions" && els.extensionsModal.querySelector("#em-content")) renderEmContent();
 }
 
 function closeExtensionManager() {
@@ -121,27 +117,25 @@ async function renderExtensionManager() {
 
   let html = `<h3>扩展与插件</h3>`;
   html += `<div class="modal-message">管理 pi 本体之外的所有附加内容（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。改动保存后 pi 自动热重启生效。</div>`;
-  html += `<div class="em-body"><div class="em-tabs">`;
+  html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
   for (const t of EM_TABS) {
     const errDot =
       t.id === "extensions" && emDiagErrors.length ? '<span class="em-dot-err" title="有扩展加载失败"></span>' : "";
-    html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" data-tab="${t.id}">${t.label}${errDot}<span class="em-count">${counts[t.id]}</span></button>`;
+    html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" id="em-tab-${t.id}" data-tab="${t.id}" role="tab" aria-controls="em-content" aria-selected="${t.id === emTab}">${t.label}${errDot}<span class="em-count">${counts[t.id]}</span></button>`;
   }
-  html += `</div><div class="em-content" id="em-content"></div></div>`;
+  html += `</div><div class="em-content" id="em-content" role="tabpanel" aria-labelledby="em-tab-${emTab}"></div></div>`;
   html +=
     `<div class="modal-buttons em-footer">` +
     `<button class="btn" id="em-refresh">刷新</button>` +
     `<button class="btn" id="em-open-dir">打开配置目录</button>` +
-    (emTab === "extensions" ? `<button class="btn" id="em-new">新建扩展</button>` : "") +
-    (emTab === "prompts" ? `<button class="btn" id="em-new-prompt">新建提示词</button>` : "") +
+    renderEmTabAction() +
     `<button class="btn btn-send" id="em-close">关闭</button>` +
     `</div>`;
   m.innerHTML = html;
 
   m.querySelectorAll(".em-tab").forEach((btn) =>
     btn.addEventListener("click", () => {
-      emTab = btn.dataset.tab;
-      renderExtensionManager();
+      selectEmTab(btn.dataset.tab);
     })
   );
   m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
@@ -150,11 +144,39 @@ async function renderExtensionManager() {
     runEmDiagnose();
   });
   m.querySelector("#em-open-dir").addEventListener("click", () => api.extOpenDir(res.agentDir));
-  const newBtn = m.querySelector("#em-new");
-  if (newBtn) newBtn.addEventListener("click", renderCreateExtensionForm);
-  const newPromptBtn = m.querySelector("#em-new-prompt");
-  if (newPromptBtn) newPromptBtn.addEventListener("click", renderCreatePromptForm);
+  bindEmTabAction();
 
+  renderEmContent();
+}
+
+function renderEmTabAction() {
+  if (emTab === "extensions") return `<button class="btn em-tab-action" id="em-new">新建扩展</button>`;
+  if (emTab === "prompts") return `<button class="btn em-tab-action" id="em-new-prompt">新建提示词</button>`;
+  return "";
+}
+
+function bindEmTabAction() {
+  const newBtn = els.extensionsModal.querySelector("#em-new");
+  if (newBtn) newBtn.addEventListener("click", renderCreateExtensionForm);
+  const newPromptBtn = els.extensionsModal.querySelector("#em-new-prompt");
+  if (newPromptBtn) newPromptBtn.addEventListener("click", renderCreatePromptForm);
+}
+
+function selectEmTab(nextTab) {
+  if (nextTab === emTab || !EM_TABS.some((tab) => tab.id === nextTab)) return;
+  emTab = nextTab;
+  const m = els.extensionsModal;
+  m.querySelectorAll(".em-tab").forEach((btn) => {
+    const active = btn.dataset.tab === emTab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  const content = m.querySelector("#em-content");
+  if (content) content.setAttribute("aria-labelledby", `em-tab-${emTab}`);
+  m.querySelectorAll(".em-tab-action").forEach((button) => button.remove());
+  const closeBtn = m.querySelector("#em-close");
+  if (closeBtn) closeBtn.insertAdjacentHTML("beforebegin", renderEmTabAction());
+  bindEmTabAction();
   renderEmContent();
 }
 

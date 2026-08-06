@@ -226,6 +226,24 @@
       <div class="chat-surface">
       <div class="chat-scroll-region">
         <div id="chat" class="chat"></div>
+        <button id="chat-turn-nav-toggle" class="chat-turn-nav-toggle" type="button" title="打开对话记录" aria-label="打开对话记录" aria-expanded="false" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 4h8M5.2 8h8M5.2 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>
+          <span id="chat-turn-nav-badge" class="chat-turn-nav-badge"></span>
+        </button>
+        <aside id="chat-turn-nav" class="chat-turn-nav" aria-label="对话记录" hidden>
+          <div class="chat-turn-nav-head">
+            <div class="chat-turn-nav-title">对话记录</div>
+            <span id="chat-turn-nav-count" class="chat-turn-nav-count"></span>
+            <button id="chat-turn-nav-close" class="chat-turn-nav-close" type="button" title="关闭对话记录" aria-label="关闭对话记录">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </div>
+          <div id="chat-turn-nav-list" class="chat-turn-nav-list"></div>
+          <button id="chat-turn-nav-older" class="chat-turn-nav-older" type="button" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/></svg>
+            <span>载入更早记录</span>
+          </button>
+        </aside>
         <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" title="滚动到最新消息" aria-label="滚动到最新消息">
           <svg viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -396,6 +414,7 @@
   <script src="chat-blocks.js"></script>
   <script src="tool-activity.js"></script>
   <script src="chat-history.js"></script>
+  <script src="chat-turn-navigation.js"></script>
   <script src="chat-events.js"></script>
   <script src="run-runtime.js"></script>
   <script src="composer.js"></script>

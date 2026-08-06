@@ -6,6 +6,10 @@
 
 let projectPrepareTimer = null;
 let projectPrepareTarget = null;
+let projectDragCwd = null;
+
+const PROJECT_PIN_ICON =
+  '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>';
 
 const EMPTY_PROJECT_ICON =
   '<svg class="project-icon" viewBox="0 0 16 16"><path d="M3 3.2h10a1.5 1.5 0 011.5 1.5v5.8A1.5 1.5 0 0113 12H7l-3.5 2.5V12H3a1.5 1.5 0 01-1.5-1.5V4.7A1.5 1.5 0 013 3.2z" stroke-linejoin="round"/></svg>';
@@ -26,15 +30,20 @@ function cancelProjectPrepare(cwd) {
   projectPrepareTarget = null;
 }
 
-function projectItemEl(p, { empty = false, running = false } = {}) {
+function projectItemEl(p, { empty = false, running = false, pinned = false } = {}) {
   const el = document.createElement("div");
   el.className =
     "project-item" +
     (empty ? " empty-project-item" : "") +
+    (pinned ? " pinned" : "") +
     (p === state.cwd ? " active" : "") +
     (running ? " running" : "");
   el.dataset.cwd = p;
   if (empty) el.dataset.projectKind = "empty";
+  else {
+    el.dataset.pinned = pinned ? "true" : "false";
+    el.draggable = true;
+  }
   const name = empty ? "空项目" : projectName(p);
   const title = empty ? "空项目（不绑定项目目录）" : p;
   el.innerHTML =
@@ -43,12 +52,17 @@ function projectItemEl(p, { empty = false, running = false } = {}) {
       : `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>`) +
     `<span class="project-name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
     (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
-    (empty ? "" : `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`);
+    (empty
+      ? ""
+      : `<div class="project-actions">` +
+        `<button class="project-pin" title="${pinned ? "取消固定" : "固定项目"}">${PROJECT_PIN_ICON}</button>` +
+        `<button class="project-del" title="移除项目">${ICON_X_SM}</button>` +
+        `</div>`);
   el.addEventListener("click", () => switchProject(p));
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
   el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
   el.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.target.closest(".project-del")) {
+    if (event.button !== 0 || event.target.closest(".project-actions")) {
       cancelProjectPrepare(p);
       return;
     }
@@ -59,6 +73,10 @@ function projectItemEl(p, { empty = false, running = false } = {}) {
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       openProjectMenu(p, e.clientX, e.clientY);
+    });
+    el.querySelector(".project-pin").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await toggleProjectPinned(p);
     });
     el.querySelector(".project-del").addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -80,7 +98,10 @@ function renderProjects() {
     );
   }
   for (const p of state.projects) {
-    const el = projectItemEl(p, { running: runningCwds.has(p) });
+    const el = projectItemEl(p, {
+      running: runningCwds.has(p),
+      pinned: state.pinnedProjects.has(p),
+    });
     els.projectList.appendChild(el);
   }
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
@@ -99,6 +120,7 @@ const PROJ_MENU_SVGS = {
     '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>',
   copy:
     '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.3a1.2 1.2 0 00-1.2-1.2H3.7a1.2 1.2 0 00-1.2 1.2v5.6a1.2 1.2 0 001.2 1.2h.3" stroke-linejoin="round"/></svg>',
+  pin: PROJECT_PIN_ICON,
   trash:
     '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6.5 4V2.8a.8.8 0 01.8-.8h1.4a.8.8 0 01.8.8V4M4 4l.6 8.2a1.5 1.5 0 001.5 1.3h3.8a1.5 1.5 0 001.5-1.3L12 4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
@@ -131,9 +153,11 @@ async function openProjectMenu(p, x, y) {
   const ides = (openers || []).filter((o) => o.group === "ide");
   const terms = (openers || []).filter((o) => o.group === "terminal");
   const isActive = p === state.cwd;
+  const isPinned = state.pinnedProjects.has(p);
 
   const items = [
     { act: "new-session", label: "新建会话", icon: PROJ_MENU_SVGS.chat },
+    { act: "pin", label: isPinned ? "取消固定" : "固定项目", icon: PROJ_MENU_SVGS.pin },
     { sep: true },
     ...ides.map((o) => ({ act: "ide:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.code })),
     ...(ides.length ? [{ sep: true }] : []),
@@ -166,6 +190,8 @@ async function openProjectMenu(p, x, y) {
     if (act === "new-session") {
       if (!isActive) switchProject(p);
       els.btnNewSession.click();
+    } else if (act === "pin") {
+      await toggleProjectPinned(p);
     } else if (act === "reveal") {
       api.showItem(p);
     } else if (act === "copy-path") {
@@ -195,9 +221,106 @@ window.addEventListener("blur", closeProjectMenu);
 setTimeout(() => loadProjectOpeners(false), 1500);
 
 async function reloadProjects(render = true) {
-  state.projects = await api.listProjects();
+  const next = await api.getProjectState();
+  applyProjectState(next);
   if (render) renderProjects();
 }
+
+function applyProjectState(next) {
+  if (!next || !Array.isArray(next.projects) || !Array.isArray(next.pinnedProjects)) return false;
+  state.projects = next.projects;
+  state.pinnedProjects = new Set(next.pinnedProjects);
+  return true;
+}
+
+async function toggleProjectPinned(p) {
+  const next = await api.setProjectPinned(p, !state.pinnedProjects.has(p));
+  if (applyProjectState(next)) renderProjects();
+}
+
+async function moveProject(srcCwd, targetCwd, before) {
+  const previous = state.projects.slice();
+  const projects = state.projects.filter((project) => project !== srcCwd);
+  let index = targetCwd ? projects.indexOf(targetCwd) : projects.length;
+  if (index < 0) index = projects.length;
+  else if (!before) index += 1;
+  projects.splice(index, 0, srcCwd);
+  const pinned = projects.filter((project) => state.pinnedProjects.has(project));
+  state.projects = [...pinned, ...projects.filter((project) => !state.pinnedProjects.has(project))];
+  renderProjects();
+  try {
+    const next = await api.reorderProjects(state.projects);
+    if (!applyProjectState(next)) throw new Error("项目排序响应无效");
+    renderProjects();
+  } catch (error) {
+    state.projects = previous;
+    renderProjects();
+    toast(`项目排序失败：${String(error && error.message ? error.message : error)}`, "error");
+  }
+}
+
+function clearProjectDropMarks() {
+  els.projectList.classList.remove("drop-end");
+  els.projectList
+    .querySelectorAll(".project-item.drop-before,.project-item.drop-after")
+    .forEach((item) => item.classList.remove("drop-before", "drop-after"));
+}
+
+function endProjectDrag() {
+  projectDragCwd = null;
+  clearProjectDropMarks();
+  els.projectList.querySelectorAll(".project-item.dragging").forEach((item) => item.classList.remove("dragging"));
+}
+
+els.projectList.addEventListener("dragstart", (event) => {
+  const item = event.target.closest(".project-item:not(.empty-project-item)");
+  if (!item || event.target.closest(".project-actions")) {
+    event.preventDefault();
+    return;
+  }
+  projectDragCwd = item.dataset.cwd;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", projectDragCwd);
+  }
+  requestAnimationFrame(() => item.classList.add("dragging"));
+});
+
+els.projectList.addEventListener("dragover", (event) => {
+  if (!projectDragCwd) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  clearProjectDropMarks();
+  const over = event.target.closest(".project-item:not(.empty-project-item)");
+  if (!over || over.dataset.cwd === projectDragCwd) {
+    if (!over) els.projectList.classList.add("drop-end");
+    return;
+  }
+  const rect = over.getBoundingClientRect();
+  over.classList.add(event.clientY < rect.top + rect.height / 2 ? "drop-before" : "drop-after");
+});
+
+els.projectList.addEventListener("drop", (event) => {
+  if (!projectDragCwd) return;
+  event.preventDefault();
+  const srcCwd = projectDragCwd;
+  const over = event.target.closest(".project-item:not(.empty-project-item)");
+  if (over && over.dataset.cwd === srcCwd) {
+    endProjectDrag();
+    return;
+  }
+  let targetCwd = null;
+  let before = false;
+  if (over) {
+    const rect = over.getBoundingClientRect();
+    targetCwd = over.dataset.cwd;
+    before = event.clientY < rect.top + rect.height / 2;
+  }
+  endProjectDrag();
+  moveProject(srcCwd, targetCwd, before);
+});
+
+els.projectList.addEventListener("dragend", endProjectDrag);
 
 async function switchProject(p) {
   if (p === state.cwd && !state.projectConnecting) return true;
@@ -207,6 +330,7 @@ async function switchProject(p) {
 
 async function removeProject(p) {
   state.projects = await api.removeProject(p);
+  state.pinnedProjects.delete(p);
   if (p === state.cwd && state.projects.length) {
     await connectTo(state.projects[0]);
     return;

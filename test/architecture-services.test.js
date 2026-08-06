@@ -18,19 +18,44 @@ function tempDir(t) {
   return dir;
 }
 
-test("AppConfigStore owns recent projects and pinned sessions", (t) => {
+test("AppConfigStore owns project order plus pinned projects and sessions", (t) => {
   const dir = tempDir(t);
   const store = new AppConfigStore(path.join(dir, "config.json"), dir);
 
   assert.deepEqual(store.read(), {});
   const project = path.join(dir, "one");
+  const second = path.join(dir, "two");
+  const third = path.join(dir, "three");
   store.rememberCwd(project);
   store.addProject(project);
+  store.addProject(second);
+  store.addProject(third);
+  assert.deepEqual(store.getProjects(), [third, second, project]);
+
+  assert.deepEqual(store.setProjectPinned(project, true), {
+    projects: [project, third, second],
+    pinnedProjects: [project],
+  });
+  assert.deepEqual(store.reorderProjects([project, second, third]), {
+    projects: [project, second, third],
+    pinnedProjects: [project],
+  });
+  store.rememberCwd(third);
+  assert.deepEqual(store.getProjectState(), {
+    projects: [project, second, third],
+    pinnedProjects: [project],
+  }, "visiting a project must not overwrite the user's order");
+
   store.setPinned("session.jsonl", true);
 
-  assert.deepEqual(store.getProjects(), [project]);
   assert.deepEqual(store.getPinned(), ["session.jsonl"]);
   assert.deepEqual(store.setPinned("session.jsonl", false), []);
+
+  store.removeProject(project);
+  assert.deepEqual(store.getProjectState(), {
+    projects: [second, third],
+    pinnedProjects: [],
+  });
 });
 
 test("AppConfigStore remembers an empty workspace without treating it as a project", (t) => {

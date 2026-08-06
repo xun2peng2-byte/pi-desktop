@@ -27,8 +27,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // projects & sessions
   listProjects: () => ipcRenderer.invoke("projects:list"),
+  getProjectState: () => ipcRenderer.invoke("projects:state"),
   addProject: (p) => ipcRenderer.invoke("projects:add", p),
   removeProject: (p) => ipcRenderer.invoke("projects:remove", p),
+  setProjectPinned: (p, pinned) => ipcRenderer.invoke("projects:setPinned", p, pinned),
+  reorderProjects: (projects) => ipcRenderer.invoke("projects:reorder", projects),
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
   // 项目右键菜单：已检测到的 IDE/终端列表 + 用其打开项目目录
   listProjectOpeners: (force) => ipcRenderer.invoke("projects:listOpeners", { force: !!force }),

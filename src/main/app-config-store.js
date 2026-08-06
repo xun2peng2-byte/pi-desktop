@@ -38,13 +38,47 @@ class AppConfigStore {
     return result;
   }
 
+  normalizeProjectState(config) {
+    const projects = [];
+    const seen = new Set();
+    for (const project of Array.isArray(config.projects) ? config.projects : []) {
+      if (!this.isProject(project) || seen.has(project)) continue;
+      seen.add(project);
+      projects.push(project);
+      if (projects.length >= 20) break;
+    }
+    if (!projects.length) {
+      const initialCwd = this.isProject(config.lastCwd) ? config.lastCwd : this.fallbackCwd;
+      if (this.isProject(initialCwd)) projects.push(initialCwd);
+    }
+
+    const requestedPins = new Set(
+      Array.isArray(config.pinnedProjects) ? config.pinnedProjects.filter(Boolean) : []
+    );
+    const pinnedProjects = projects.filter((project) => requestedPins.has(project));
+    const pinnedSet = new Set(pinnedProjects);
+    const orderedProjects = [
+      ...pinnedProjects,
+      ...projects.filter((project) => !pinnedSet.has(project)),
+    ];
+    const changed =
+      JSON.stringify(config.projects) !== JSON.stringify(orderedProjects) ||
+      JSON.stringify(config.pinnedProjects) !== JSON.stringify(pinnedProjects);
+    config.projects = orderedProjects;
+    config.pinnedProjects = pinnedProjects;
+    return { projects: orderedProjects, pinnedProjects, changed };
+  }
+
   rememberCwd(cwd) {
     this.update((config) => {
       config.lastCwd = cwd;
       const recent = (config.recentCwds || []).filter((item) => item !== cwd && this.isProject(item));
-      const projects = (config.projects || []).filter((item) => item !== cwd && this.isProject(item));
       config.recentCwds = this.isProject(cwd) ? [cwd, ...recent].slice(0, 12) : recent.slice(0, 12);
-      config.projects = this.isProject(cwd) ? [cwd, ...projects].slice(0, 20) : projects.slice(0, 20);
+      const projectState = this.normalizeProjectState(config);
+      if (this.isProject(cwd) && !projectState.projects.includes(cwd)) {
+        config.projects.splice(projectState.pinnedProjects.length, 0, cwd);
+        config.projects = config.projects.slice(0, 20);
+      }
     });
   }
 
@@ -63,27 +97,25 @@ class AppConfigStore {
     });
   }
 
-  getProjects() {
+  getProjectState() {
     const config = this.read();
-    const projects = Array.isArray(config.projects) ? config.projects.filter((item) => this.isProject(item)) : [];
-    if (projects.length) {
-      if (projects.length !== (config.projects || []).length) {
-        config.projects = projects;
-        this.write(config);
-      }
-      return projects;
-    }
-    const initialCwd = this.isProject(config.lastCwd) ? config.lastCwd : this.fallbackCwd;
-    const initial = this.isProject(initialCwd) ? [initialCwd] : [];
-    config.projects = initial;
-    this.write(config);
-    return initial;
+    const state = this.normalizeProjectState(config);
+    if (state.changed) this.write(config);
+    return { projects: state.projects, pinnedProjects: state.pinnedProjects };
+  }
+
+  getProjects() {
+    return this.getProjectState().projects;
   }
 
   addProject(project) {
     if (!this.isProject(project)) return this.getProjects();
     this.update((config) => {
-      config.projects = [project, ...(config.projects || []).filter((item) => item !== project)].slice(0, 20);
+      const state = this.normalizeProjectState(config);
+      if (!state.projects.includes(project)) {
+        config.projects.splice(state.pinnedProjects.length, 0, project);
+        config.projects = config.projects.slice(0, 20);
+      }
     });
     return this.getProjects();
   }
@@ -91,8 +123,41 @@ class AppConfigStore {
   removeProject(project) {
     this.update((config) => {
       config.projects = (config.projects || []).filter((item) => item !== project);
+      config.pinnedProjects = (config.pinnedProjects || []).filter((item) => item !== project);
     });
     return this.getProjects();
+  }
+
+  setProjectPinned(project, pinned) {
+    return this.update((config) => {
+      const state = this.normalizeProjectState(config);
+      if (!state.projects.includes(project)) {
+        return { projects: state.projects, pinnedProjects: state.pinnedProjects };
+      }
+      const pins = new Set(state.pinnedProjects);
+      if (pinned) pins.add(project);
+      else pins.delete(project);
+      config.pinnedProjects = state.projects.filter((item) => pins.has(item));
+      const next = this.normalizeProjectState(config);
+      return { projects: next.projects, pinnedProjects: next.pinnedProjects };
+    });
+  }
+
+  reorderProjects(order) {
+    return this.update((config) => {
+      const state = this.normalizeProjectState(config);
+      const current = new Set(state.projects);
+      const requested = [];
+      const seen = new Set();
+      for (const project of Array.isArray(order) ? order : []) {
+        if (!current.has(project) || seen.has(project)) continue;
+        seen.add(project);
+        requested.push(project);
+      }
+      config.projects = [...requested, ...state.projects.filter((project) => !seen.has(project))];
+      const next = this.normalizeProjectState(config);
+      return { projects: next.projects, pinnedProjects: next.pinnedProjects };
+    });
   }
 }
 

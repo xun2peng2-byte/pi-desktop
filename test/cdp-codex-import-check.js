@@ -85,7 +85,29 @@ async function main() {
     await evaluate(`document.querySelector('.em-import-codex[data-import-type="context"]').textContent.includes("覆盖导入")`)
   );
 
-  await evaluate(`document.querySelector('.em-tab[data-tab="skills"]').click()`);
+  const switchState = await evaluate(`(async () => {
+    const tabs = document.querySelector("#extensions-modal .em-tabs");
+    const modal = document.getElementById("extensions-modal");
+    let loadingShown = false;
+    const observer = new MutationObserver(() => {
+      if (modal.querySelector(".pv-loading")) loadingShown = true;
+    });
+    observer.observe(modal, { childList: true, subtree: true });
+    const skillsTab = document.querySelector('.em-tab[data-tab="skills"]');
+    skillsTab.focus();
+    skillsTab.click();
+    await Promise.resolve();
+    observer.disconnect();
+    return {
+      sameTabs: document.querySelector("#extensions-modal .em-tabs") === tabs,
+      loadingShown,
+      active: document.querySelector(".em-tab.active")?.dataset.tab || "",
+      focused: document.activeElement?.dataset?.tab || ""
+    };
+  })()`);
+  check("Tab switch keeps the modal shell stable", switchState.sameTabs, switchState);
+  check("Tab switch does not show the scanning placeholder", !switchState.loadingShown, switchState);
+  check("Tab switch updates selection without losing focus", switchState.active === "skills" && switchState.focused === "skills", switchState);
   await waitFor(`!!document.querySelector('.em-import-codex[data-import-type="skills"]')`, 20000, "skills import button");
   const skillState = await evaluate(`({
     title: document.querySelector(".em-import-title").textContent,

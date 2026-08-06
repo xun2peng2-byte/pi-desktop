@@ -122,9 +122,19 @@ async function main() {
     const missing = find(names.missingName);
     const duplicate = find(names.duplicateName);
     const existingStyle = existing ? getComputedStyle(existing) : null;
+    const iconStyle = existing?.querySelector("svg") ? getComputedStyle(existing.querySelector("svg")) : null;
     const existingVisual = {
-      borderLeft: existingStyle?.borderLeftWidth,
+      borderWidths: existingStyle ? [
+        existingStyle.borderTopWidth,
+        existingStyle.borderRightWidth,
+        existingStyle.borderBottomWidth,
+        existingStyle.borderLeftWidth,
+      ] : [],
+      borderRadius: existingStyle?.borderRadius,
       fontFamily: existingStyle?.fontFamily,
+      iconWidth: iconStyle?.width,
+      iconPadding: iconStyle?.paddingLeft,
+      iconBackground: iconStyle?.backgroundColor,
     };
     const toastCount = document.querySelectorAll(".toast").length;
     missing.click();
@@ -145,8 +155,12 @@ async function main() {
       existingTagBeforeClick: existing?.tagName,
       existingTitle: existing?.title,
       existingRole: existing?.getAttribute("type"),
-      existingBorderLeft: existingVisual.borderLeft,
+      existingBorderWidths: existingVisual.borderWidths,
+      existingBorderRadius: existingVisual.borderRadius,
       existingFontFamily: existingVisual.fontFamily,
+      existingIconWidth: existingVisual.iconWidth,
+      existingIconPadding: existingVisual.iconPadding,
+      existingIconBackground: existingVisual.iconBackground,
       openingState,
       existingTagAfterMissingResolvedClick: find(names.existingName)?.tagName,
       missingTag: missing?.tagName,
@@ -164,7 +178,21 @@ async function main() {
   check("one exact existing file becomes a button", result.final.existingTagBeforeClick === "BUTTON", result.final);
   check("resolved title points to the real file", result.final.existingTitle === path.join(output, existingName) + "\n点击打开", result.final);
   check("confirmed file uses button semantics", result.final.existingRole === "button", result.final);
-  check("confirmed file has a distinct accent edge and non-monospace label", parseFloat(result.final.existingBorderLeft) >= 3 && !/mono/i.test(result.final.existingFontFamily), result.final);
+  check(
+    "confirmed file uses a balanced compact frame and non-monospace label",
+    result.final.existingBorderWidths.length === 4
+      && result.final.existingBorderWidths.every((width) => parseFloat(width) === 1)
+      && parseFloat(result.final.existingBorderRadius) >= 6
+      && !/mono/i.test(result.final.existingFontFamily),
+    result.final
+  );
+  check(
+    "confirmed file gives its icon a tinted tile",
+    parseFloat(result.final.existingIconWidth) >= 18
+      && parseFloat(result.final.existingIconPadding) >= 2
+      && !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(result.final.existingIconBackground || ""),
+    result.final
+  );
   check("click handler enters an opening state", result.final.openingState, result.final);
   check("click uses the confirmed resolved path", result.final.existingTagAfterMissingResolvedClick === "CODE", result.final);
   check("missing file stays non-clickable", result.final.missingTag === "CODE", result.final);

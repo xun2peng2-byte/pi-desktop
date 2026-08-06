@@ -90,6 +90,7 @@ const loadConfig = () => configStore.read();
 const saveConfig = (config) => configStore.write(config);
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
+const getProjectState = () => configStore.getProjectState();
 const getProjects = () => configStore.getProjects();
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: path.join(__dirname, "..", "..") });
@@ -280,13 +281,15 @@ registerAppearanceIpc({ ipcMain, store: appearanceStore });
 ipcMain.handle("app:init", () => {
   const cfg = loadConfig();
   const cliPath = resolvePiCli();
+  const projectState = getProjectState();
   return {
     piFound: !!cliPath,
     cliPath,
     cwd: cfg.lastCwd || process.cwd(),
     emptyProjectCwd,
     recentCwds: cfg.recentCwds || [],
-    projects: getProjects(),
+    projects: projectState.projects,
+    pinnedProjects: projectState.pinnedProjects,
     appearance: appearanceStore.getState(),
     home: app.getPath("home"),
     versions: { electron: process.versions.electron, node: process.versions.node },
@@ -613,9 +616,17 @@ ipcMain.handle("window:flash", () => {
 
 ipcMain.handle("projects:list", () => getProjects());
 
+ipcMain.handle("projects:state", () => getProjectState());
+
 ipcMain.handle("projects:add", (_e, project) => configStore.addProject(project));
 
 ipcMain.handle("projects:remove", (_e, project) => configStore.removeProject(project));
+
+ipcMain.handle("projects:setPinned", (_e, project, pinned) =>
+  configStore.setProjectPinned(project, !!pinned)
+);
+
+ipcMain.handle("projects:reorder", (_e, projects) => configStore.reorderProjects(projects));
 
 const { registerProjectOpenerIpc } = require("./project-openers-ipc");
 registerProjectOpenerIpc({

@@ -17,6 +17,7 @@ function clearChat() {
   els.chat.innerHTML = "";
   stickToBottom = true;
   updateChatScrollButton();
+  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
 }
 
 // --- 历史懒加载（性能）：首屏只渲染最后 INITIAL_RENDER 块，向上滚动自动加载 ---
@@ -73,6 +74,7 @@ function insertEarlierBlocks() {
   state.renderStart = from;
   inner.insertBefore(frag, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
   updateSentinel();
+  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
   // 保持滚动位置，不跳屏
   els.chat.scrollTop += els.chat.scrollHeight - heightBefore;
 }
@@ -86,6 +88,11 @@ async function loadEarlierBlocks() {
     insertEarlierBlocks();
     return;
   }
+  return loadEarlierHistoryPage();
+}
+
+/** 直接拉取更早一页，供对话记录面板使用；不受本地 DOM 懒挂载进度影响。 */
+async function loadEarlierHistoryPage() {
   if (!state.history.hasMore || state.history.loading || !state.activeFile) return;
   const file = state.activeFile;
   const cursor = state.history.cursor;
@@ -115,6 +122,7 @@ function applyHistoryPage(page) {
   state.history.remaining = page.remaining || 0;
   state.history.partialStart = !!page.partialStart;
   state.history.partialEnd = !!page.partialEnd;
+  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
 }
 
 /** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
@@ -226,6 +234,7 @@ function appendBlock(block) {
   if (empty) empty.remove();
   block.el = buildBlockEl(block);
   inner.appendChild(block.el);
+  if (block.kind === "user" && typeof syncTurnNavigation === "function") syncTurnNavigation({ revealActive: true });
   scrollToBottom();
 }
 
@@ -276,6 +285,7 @@ function rebuildChat() {
     frag.appendChild(block.el);
   }
   inner.appendChild(frag);
+  if (typeof syncTurnNavigation === "function") syncTurnNavigation({ revealActive: true });
   scrollToBottom(true);
 }
 
