@@ -324,16 +324,18 @@ ipcMain.handle("pi:forkUserMessage", async (_e, selector) => {
   try {
     const result = await forkFromUserMessage(selector || {});
     let warning = "";
+    let sourceDiscarded = false;
     if (selector && selector.discardSource === true && result.sourceFile) {
       try {
         if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
         configStore.setPinned(result.sourceFile, false);
         historyStore.invalidate(result.sourceFile);
+        sourceDiscarded = true;
       } catch (error) {
-        warning = `已切换到撤回后的会话，但原会话移入回收站失败：${String(error && error.message ? error.message : error)}`;
+        warning = `已切换到新的会话分支，但原会话移入回收站失败：${String(error && error.message ? error.message : error)}`;
       }
     }
-    return { ok: true, ...result, warning };
+    return { ok: true, ...result, warning, sourceDiscarded };
   } catch (error) {
     return {
       ok: false,

@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 
 let userMessageActionPending = false;
+let activeUserMessageEditor = null;
 
 function restoredImageAttachment(image, index) {
   const source = image && image.source && typeof image.source === "object" ? image.source : null;
@@ -53,84 +54,223 @@ function restoredContextAttachment(reference) {
   };
 }
 
-function restoreUserMessageToComposer(block) {
-  const images = (block.images || []).map(restoredImageAttachment).filter(Boolean);
-  const databases = (block.databaseRefs || []).map(restoredDatabaseAttachment).filter(Boolean);
-  const references = (block.contextRefs || []).map(restoredContextAttachment).filter(Boolean);
-  els.input.value = block.text || "";
-  state.pendingAttachments = [...images, ...databases, ...references];
-  renderAttachTray();
-  autogrow();
-  els.input.focus();
-  els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+function restoredUserMessageAttachments(block) {
+  return [
+    ...(block.images || []).map(restoredImageAttachment).filter(Boolean),
+    ...(block.databaseRefs || []).map(restoredDatabaseAttachment).filter(Boolean),
+    ...(block.contextRefs || []).map(restoredContextAttachment).filter(Boolean),
+  ];
 }
 
-async function runUserMessageAction(block, action) {
-  if (!block || userMessageActionPending) return;
+function resizeUserMessageEditor(textarea) {
+  textarea.style.height = "auto";
+  textarea.style.height = `${Math.min(Math.max(textarea.scrollHeight, 30), 220)}px`;
+}
+
+function cancelUserMessageEdit(line) {
+  const current = activeUserMessageEditor;
+  if (!current || (line && current.line !== line)) return;
+  const copy = current.line.querySelector(".user-copy");
+  if (copy) copy.hidden = false;
+  current.editor.remove();
+  current.line.classList.remove("is-editing", "is-edit-pending");
+  activeUserMessageEditor = null;
+}
+
+function beginUserMessageEdit(line, block) {
+  if (!line || !block || userMessageActionPending) return;
   if (state.isStreaming) {
-    toast("当前会话仍在运行，请先停止后再编辑或撤回消息", "warning");
+    toast("当前会话仍在运行，请先停止后再编辑消息", "warning");
+    return;
+  }
+  if (activeUserMessageEditor && activeUserMessageEditor.line === line) {
+    activeUserMessageEditor.textarea.focus();
+    return;
+  }
+  cancelUserMessageEdit();
+
+  const editor = document.createElement("div");
+  editor.className = "user-inline-editor";
+  editor.innerHTML =
+    '<textarea class="user-inline-editor-input" rows="1" aria-label="编辑消息"></textarea>' +
+    '<div class="user-inline-editor-actions">' +
+    '<button type="button" data-user-edit-action="cancel" title="取消编辑" aria-label="取消编辑">' +
+    '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>' +
+    '<button type="button" data-user-edit-action="submit" title="发送修改" aria-label="发送修改">' +
+    '<svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></button>' +
+    '</div>';
+  const textarea = editor.querySelector("textarea");
+  textarea.value = block.text || "";
+  const copy = line.querySelector(".user-copy");
+  if (copy) copy.hidden = true;
+  line.querySelector(".user-text").prepend(editor);
+  line.classList.add("is-editing");
+  activeUserMessageEditor = { line, block, editor, textarea };
+  resizeUserMessageEditor(textarea);
+  textarea.focus();
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+}
+
+async function prepareEditedMessageItem(text, block, target) {
+  const atts = restoredUserMessageAttachments(block);
+  const databases = atts.filter((attachment) => attachment.kind === "database");
+  const chatReferences = atts.filter((attachment) => attachment.kind === "context-reference");
+  const [dbContext, chatReferenceContext] = await Promise.all([
+    databases.length ? resolveDatabaseContext(databases) : null,
+    chatReferences.length ? resolveChatReferenceContext(chatReferences) : null,
+  ]);
+  if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) return null;
+
+  const validChatReferences = chatReferenceContext && Array.isArray(chatReferenceContext.references)
+    ? chatReferenceContext.references
+    : [];
+  const otherAttachments = atts.filter((attachment) => attachment.kind !== "context-reference");
+  if (chatReferences.length && !validChatReferences.length && !text && !otherAttachments.length) {
+    toast("引用目标已不存在，修改尚未提交", "warning", 3000);
+    return null;
+  }
+
+  const images = atts
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ type: "image", data: attachment.data, mimeType: attachment.mimeType }));
+  let message = text;
+  if (dbContext) message = DatabaseReference.append(message, dbContext.references, dbContext.context);
+  if (validChatReferences.length) message = ChatReference.append(message, validChatReferences, chatReferenceContext.context);
+  message = ChatReference.invokeSkill(message, validChatReferences);
+  if (!message && images.length) message = "[图片]";
+  return { id: ++queueSeq, rawText: text, atts, message, images };
+}
+
+function requestUserMessageFork(selector) {
+  return api.forkUserMessage(selector);
+}
+
+async function submitUserMessageEdit(line) {
+  const current = activeUserMessageEditor;
+  if (!current || current.line !== line || userMessageActionPending) return;
+  if (state.isStreaming) {
+    toast("当前会话仍在运行，请先停止后再发送修改", "warning");
+    return;
+  }
+  const text = current.textarea.value.trim();
+  const hasAttachments = !!((current.block.images || []).length || (current.block.databaseRefs || []).length || (current.block.contextRefs || []).length);
+  if (!text && !hasAttachments) {
+    toast("消息内容不能为空；如需删除请使用撤回", "warning");
+    current.textarea.focus();
     return;
   }
 
-  const recalling = action === "recall";
-  if (recalling) {
-    const confirmed = await confirmDialog({
-      title: "撤回这条消息？",
-      message: "这条消息及其后的回复将从当前会话移除，原会话会移入系统回收站。",
-      okText: "撤回",
-      danger: true,
-    });
-    if (!confirmed) return;
-  } else if (els.input.value.trim() || state.pendingAttachments.length) {
-    const confirmed = await confirmDialog({
-      title: "替换输入区内容？",
-      message: "输入区已有未发送内容。继续编辑会用这条历史消息替换现有草稿和附件。",
-      okText: "继续编辑",
-    });
-    if (!confirmed) return;
-  }
-
+  const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
   userMessageActionPending = true;
-  showChatLoading(recalling ? "正在撤回消息…" : "正在创建可编辑分支…");
+  line.classList.add("is-edit-pending");
+  current.textarea.readOnly = true;
+  current.editor.querySelectorAll("button").forEach((button) => { button.disabled = true; });
   try {
-    const response = await api.forkUserMessage({
-      entryId: block.entryId || "",
-      rawText: block.rawText || "",
-      discardSource: recalling,
+    const item = await prepareEditedMessageItem(text, current.block, target);
+    if (!item) {
+      if (line.isConnected) toast("会话已切换，修改尚未提交", "warning", 3000);
+      return;
+    }
+    const response = await requestUserMessageFork({
+      entryId: current.block.entryId || "",
+      rawText: current.block.rawText || "",
+      discardSource: true,
     });
     if (!response || !response.ok) {
-      if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "消息操作失败", "error");
+      if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "修改消息失败", "error");
       return;
     }
 
-    if (recalling && response.sourceFile) {
+    applyConnectData(response.bundle);
+    activeUserMessageEditor = null;
+    const sent = await sendQueueItem(item);
+    if (response.sourceDiscarded && response.sourceFile) {
+      state.sendQueues.delete(response.sourceFile);
+      state.runningSessions.delete(response.sourceFile);
+      state.runStarts.delete(response.sourceFile);
+      if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
+    }
+    if (sent) toast("消息已更新并重新发送", "info", 2600);
+    else toast("修改已保留在发送队列", "warning", 3600);
+    if (response.warning) toast(response.warning, "warning", 8000);
+    await refreshSessions();
+  } catch (error) {
+    toast(`修改消息失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+  } finally {
+    if (line.isConnected) {
+      line.classList.remove("is-edit-pending");
+      current.textarea.readOnly = false;
+      current.editor.querySelectorAll("button").forEach((button) => { button.disabled = false; });
+      current.textarea.focus();
+    } else if (activeUserMessageEditor === current) {
+      activeUserMessageEditor = null;
+    }
+    userMessageActionPending = false;
+  }
+}
+
+async function recallUserMessage(block) {
+  if (!block || userMessageActionPending) return;
+  if (state.isStreaming) {
+    toast("当前会话仍在运行，请先停止后再撤回消息", "warning");
+    return;
+  }
+  const confirmed = await confirmDialog({
+    title: "撤回这条消息？",
+    message: "这条消息及其后的回复将从当前会话移除，原会话会移入系统回收站。",
+    okText: "撤回",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  userMessageActionPending = true;
+  showChatLoading("正在撤回消息…");
+  try {
+    const response = await requestUserMessageFork({
+      entryId: block.entryId || "",
+      rawText: block.rawText || "",
+      discardSource: true,
+    });
+    if (!response || !response.ok) {
+      if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "撤回消息失败", "error");
+      return;
+    }
+
+    if (response.sourceDiscarded && response.sourceFile) {
       state.sendQueues.delete(response.sourceFile);
       state.runningSessions.delete(response.sourceFile);
       state.runStarts.delete(response.sourceFile);
     }
     applyConnectData(response.bundle);
-    if (recalling) {
-      if (window.WorkspaceTabs && response.sourceFile) WorkspaceTabs.closeSessionTab(response.sourceFile);
-      toast("消息已撤回", "info", 2400);
-    } else {
-      restoreUserMessageToComposer(block);
-      toast("已恢复到输入区，修改后重新发送", "info", 2800);
-    }
+    if (response.sourceDiscarded && window.WorkspaceTabs && response.sourceFile) WorkspaceTabs.closeSessionTab(response.sourceFile);
+    toast("消息已撤回", "info", 2400);
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
   } catch (error) {
-    toast(`消息操作失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+    toast(`撤回消息失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
   } finally {
     hideChatLoading();
     userMessageActionPending = false;
   }
 }
 
+function runUserMessageAction(block, action, line) {
+  if (action === "edit") beginUserMessageEdit(line, block);
+  else if (action === "recall") recallUserMessage(block);
+}
+
 els.chat.addEventListener("click", (e) => {
+  const inlineAction = e.target.closest("[data-user-edit-action]");
+  if (inlineAction) {
+    const line = inlineAction.closest(".msg-user-line");
+    if (inlineAction.dataset.userEditAction === "cancel") cancelUserMessageEdit(line);
+    else if (inlineAction.dataset.userEditAction === "submit") submitUserMessageEdit(line);
+    return;
+  }
   const messageAction = e.target.closest("[data-user-message-action]");
   if (messageAction) {
     const line = messageAction.closest(".msg-user-line");
-    runUserMessageAction(line && line.__chatBlock, messageAction.dataset.userMessageAction);
+    runUserMessageAction(line && line.__chatBlock, messageAction.dataset.userMessageAction, line);
     return;
   }
   const copyBtn = e.target.closest("[data-copy]");
@@ -192,7 +332,25 @@ els.chat.addEventListener("click", (e) => {
 });
 
 els.chat.addEventListener("dblclick", (event) => {
-  if (event.target.closest("button, a")) return;
+  if (event.target.closest("button, a, textarea")) return;
   const line = event.target.closest(".msg-user-line");
-  if (line) runUserMessageAction(line.__chatBlock, "edit");
+  if (line) beginUserMessageEdit(line, line.__chatBlock);
+});
+
+els.chat.addEventListener("input", (event) => {
+  if (event.target.matches(".user-inline-editor-input")) resizeUserMessageEditor(event.target);
+});
+
+els.chat.addEventListener("keydown", (event) => {
+  if (!event.target.matches(".user-inline-editor-input")) return;
+  const line = event.target.closest(".msg-user-line");
+  if (event.key === "Escape") {
+    event.preventDefault();
+    cancelUserMessageEdit(line);
+    return;
+  }
+  if (event.key === "Enter" && !event.shiftKey && !isImeKey(event)) {
+    event.preventDefault();
+    submitUserMessageEdit(line);
+  }
 });
