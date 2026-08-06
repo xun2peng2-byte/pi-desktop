@@ -47,6 +47,7 @@ async function boot() {
     );
     return;
   }
+  state.emptyProjectCwd = info.emptyProjectCwd || null;
   state.projects = info.projects || [];
   renderProjects();
   await connectTo(info.cwd);

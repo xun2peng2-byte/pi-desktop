@@ -163,6 +163,176 @@ function newAssistantBlock(message, streaming) {
 
 const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
 const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
+
+function turnProcessMetrics(block) {
+  let notes = 0;
+  let operations = 0;
+  let failed = 0;
+  for (const item of block.items || []) {
+    if (item.kind === "assistant") notes++;
+    if (item.kind === "activity") {
+      operations += (item.items || []).length;
+      failed += (item.items || []).filter((tool) => tool.status === "error").length;
+    }
+  }
+  return { notes, operations, failed };
+}
+
+function turnProcessLabel(block) {
+  const metrics = turnProcessMetrics(block);
+  const parts = [];
+  if (metrics.notes) parts.push(`${metrics.notes} 条说明`);
+  if (metrics.operations) parts.push(`${metrics.operations} 项操作`);
+  if (metrics.failed) parts.push(`${metrics.failed} 项失败`);
+  return parts.length ? `分析与执行过程 · ${parts.join(" · ")}` : "分析与执行过程";
+}
+
+function syncTurnProcessItems(block) {
+  for (const item of block.items || []) {
+    if (!item.el) continue;
+    item.el.classList.add("turn-process-item");
+    item.el.hidden = !block.expanded;
+  }
+}
+
+function refreshTurnProcess(block) {
+  const el = block && block.el;
+  if (!el) return;
+  el.className = `turn-process${block.expanded ? " expanded" : ""}`;
+  const header = el.querySelector(".turn-process-header");
+  if (header) {
+    header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
+    header.title = block.expanded ? "收起分析与执行过程" : "展开分析与执行过程";
+  }
+  const label = el.querySelector(".turn-process-label");
+  if (label) label.textContent = turnProcessLabel(block);
+  syncTurnProcessItems(block);
+}
+
+function renderTurnProcess(el, block) {
+  block.el = el;
+  el.innerHTML =
+    `<button type="button" class="turn-process-header" aria-expanded="${block.expanded ? "true" : "false"}">` +
+    `<span class="turn-process-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+    '<span class="turn-process-label"></span>' +
+    '</button>';
+  if (!el.dataset.bound) {
+    el.dataset.bound = "1";
+    el.addEventListener("click", (event) => {
+      if (!event.target.closest(".turn-process-header")) return;
+      block.expanded = !block.expanded;
+      refreshTurnProcess(block);
+      scrollToBottom();
+    });
+  }
+  refreshTurnProcess(block);
+}
+
+const TURN_FILE_STATUS = {
+  added: { glyph: "A", label: "新增" },
+  deleted: { glyph: "D", label: "删除" },
+  renamed: { glyph: "R", label: "重命名" },
+  modified: { glyph: "M", label: "修改" },
+};
+
+function renderTurnFiles(el, block) {
+  const files = Array.isArray(block.files) ? block.files : [];
+  el.className = `turn-files${files.length ? "" : " empty"}`;
+  const rows = files.map((file) => {
+    const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
+    const move = file.fromPath
+      ? `<span class="turn-file-from" title="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
+      : "";
+    return `<li class="turn-file"><span class="turn-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>${move}<code title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></li>`;
+  }).join("");
+  el.innerHTML =
+    '<div class="turn-files-heading">' +
+    `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
+    '<span class="turn-files-title">文件变更</span>' +
+    `<span class="turn-files-count">${files.length ? `${files.length} 个文件` : "未修改文件"}</span>` +
+    '</div>' +
+    (rows ? `<ul class="turn-files-list">${rows}</ul>` : "");
+}
+
+function decorateCompletedTurnBlocks(blocks, userBlock) {
+  const userIndex = blocks.indexOf(userBlock);
+  if (userIndex < 0) return null;
+  const nextUserOffset = blocks.slice(userIndex + 1).findIndex((block) => block.kind === "user");
+  const end = nextUserOffset < 0 ? blocks.length : userIndex + 1 + nextUserOffset;
+  const turnBlocks = blocks.slice(userIndex + 1, end);
+  if (turnBlocks.some((block) => block.kind === "turnFiles")) return null;
+
+  let finalBlock = null;
+  for (let i = turnBlocks.length - 1; i >= 0; i--) {
+    if (turnBlocks[i].kind === "assistant") {
+      finalBlock = turnBlocks[i];
+      break;
+    }
+  }
+  if (!finalBlock) return null;
+  finalBlock.isTurnFinal = true;
+
+  const finalIndex = blocks.indexOf(finalBlock);
+  const processItems = blocks
+    .slice(userIndex + 1, finalIndex)
+    .filter((block) => !["runStats", "turnProcess", "turnFiles"].includes(block.kind));
+  let processBlock = null;
+  if (processItems.length) {
+    processBlock = {
+      id: nextBlockId(),
+      kind: "turnProcess",
+      items: processItems,
+      expanded: false,
+    };
+    for (const item of processItems) item.processOwner = processBlock;
+    blocks.splice(blocks.indexOf(processItems[0]), 0, processBlock);
+  }
+
+  const filesBlock = {
+    id: nextBlockId(),
+    kind: "turnFiles",
+    files: PiTurnSummary.collectChangedFiles(turnBlocks),
+  };
+  blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
+  return { processBlock, finalBlock, filesBlock };
+}
+
+function mountTurnDecoration(block) {
+  if (!block) return;
+  block.el = buildBlockEl(block);
+  const index = state.blocks.indexOf(block);
+  let anchor = null;
+  for (let i = index + 1; i < state.blocks.length; i++) {
+    if (state.blocks[i].el) {
+      anchor = state.blocks[i].el;
+      break;
+    }
+  }
+  chatInner().insertBefore(block.el, anchor);
+}
+
+function mountCompletedTurnDecoration(decoration) {
+  if (!decoration) return;
+  mountTurnDecoration(decoration.processBlock);
+  mountTurnDecoration(decoration.filesBlock);
+  if (decoration.finalBlock.el) decoration.finalBlock.el.classList.add("turn-final");
+}
+
+function finalizeLatestTurnPresentation() {
+  let userBlock = null;
+  for (let i = state.blocks.length - 1; i >= 0; i--) {
+    if (state.blocks[i].kind === "user") {
+      userBlock = state.blocks[i];
+      break;
+    }
+  }
+  if (!userBlock) return;
+  const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
+  if (!decoration) return;
+  mountCompletedTurnDecoration(decoration);
+  scrollToBottom();
+}
 
 function timestampMs(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;

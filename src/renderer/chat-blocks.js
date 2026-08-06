@@ -19,17 +19,19 @@ function renderEmptyState() {
   // 新会话已在前端建立时按正常空会话展示；项目后端仍可继续在后台初始化。
   const pending = state.projectConnecting && !state.sessionPreparing;
   const unavailable = !pending && !state.connected;
-  els.chat.innerHTML = `
-    <div class="chat-empty">
-      <span class="empty-logo">π</span>
-      <h2>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</h2>
-      <p>${pending
-        ? `正在准备 <b>${escapeHtml(state.cwd || "")}</b> 的项目环境…`
-        : unavailable
-          ? `暂时无法连接 <b>${escapeHtml(state.cwd || "")}</b>。`
-          : `pi 已在 <b>${escapeHtml(state.cwd || "")}</b> 就绪。<br>可以让它读代码、修 bug、跑命令、做重构。`}</p>
-      <div class="empty-suggestions" ${pending || unavailable ? "hidden" : ""}>
-        <button class="suggestion-chip" data-q="介绍一下这个项目的整体结构、入口和核心模块">
+  const emptyProject = isEmptyProjectCwd(state.cwd);
+  const location = projectLocationLabel(state.cwd);
+  const suggestions = emptyProject
+    ? `<button class="suggestion-chip" data-q="帮我分析这个技术问题，并给出可执行的解决思路">
+          <span class="suggestion-title">分析技术问题</span><span class="suggestion-sub">定位 · 方案</span>
+        </button>
+        <button class="suggestion-chip" data-q="比较几种可行的实现方案，说明各自的取舍">
+          <span class="suggestion-title">比较实现方案</span><span class="suggestion-sub">选型 · 取舍</span>
+        </button>
+        <button class="suggestion-chip" data-q="帮我把这个需求拆成清晰的实现步骤和验收标准">
+          <span class="suggestion-title">拆解需求</span><span class="suggestion-sub">步骤 · 验收</span>
+        </button>`
+    : `<button class="suggestion-chip" data-q="介绍一下这个项目的整体结构、入口和核心模块">
           <span class="suggestion-title">项目结构概览</span><span class="suggestion-sub">入口 · 核心模块</span>
         </button>
         <button class="suggestion-chip" data-q="检查最近的改动，找出潜在问题并给出修复建议">
@@ -37,7 +39,22 @@ function renderEmptyState() {
         </button>
         <button class="suggestion-chip" data-q="为核心逻辑补充单元测试，先分析现有测试覆盖情况">
           <span class="suggestion-title">补充单元测试</span><span class="suggestion-sub">先分析覆盖情况</span>
-        </button>
+        </button>`;
+  els.chat.innerHTML = `
+    <div class="chat-empty">
+      <span class="empty-logo">π</span>
+      <h2>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</h2>
+      <p>${pending
+        ? emptyProject
+          ? `正在准备<b>空项目</b>对话…`
+          : `正在准备 <b>${escapeHtml(location)}</b> 的项目环境…`
+        : unavailable
+          ? `暂时无法连接 <b>${escapeHtml(location)}</b>。`
+          : emptyProject
+            ? `pi 已就绪。<br>当前对话不绑定项目目录。`
+            : `pi 已在 <b>${escapeHtml(location)}</b> 就绪。<br>可以让它读代码、修 bug、跑命令、做重构。`}</p>
+      <div class="empty-suggestions" ${pending || unavailable ? "hidden" : ""}>
+        ${suggestions}
       </div>
       <p class="hint-keys">Enter 发送 · Shift+Enter 换行 · 可粘贴 / 拖入图片与文件 · / 命令 · Esc 中断</p>
     </div>`;
@@ -285,6 +302,13 @@ function renderDiff(patch) {
     .join("");
 }
 
+function finalizeBlockEl(block, el) {
+  if (!block || !block.processOwner) return el;
+  el.classList.add("turn-process-item");
+  el.hidden = !block.processOwner.expanded;
+  return el;
+}
+
 function buildBlockEl(block) {
   switch (block.kind) {
     case "user": {
@@ -313,7 +337,11 @@ function buildBlockEl(block) {
           const project = ref.kind === "project";
           const skill = ref.kind === "skill";
           const kind = project ? "project" : skill ? "skill" : "session";
-          const title = project ? ref.cwd : skill ? `Skill · ${ref.cwd || ref.target}` : `对话 · ${ref.cwd || "未知项目"}`;
+          const title = project
+            ? ref.cwd
+            : skill
+              ? `Skill · ${ref.cwd || ref.target}`
+              : `对话 · ${projectLocationLabel(ref.cwd) || "未知项目"}`;
           const icon = project ? PROJECT_REF_ICON : skill ? SKILL_REF_ICON : CHAT_REF_ICON;
           return `<span class="user-context-ref ${kind}" title="${escapeHtml(title)}">` +
             icon + `<span>${escapeHtml(ref.label)}</span></span>`;
@@ -329,22 +357,22 @@ function buildBlockEl(block) {
         '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
         '</div>';
       el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}`;
-      return el;
+      return finalizeBlockEl(block, el);
     }
 
     case "assistant": {
       // 无头像，全宽纯文本
       const el = document.createElement("div");
-      el.className = "msg-assistant";
+      el.className = `msg-assistant${block.isTurnFinal ? " turn-final" : ""}`;
       el.innerHTML = `<div class="assistant-body"></div>`;
       renderAssistantBody(el.querySelector(".assistant-body"), block);
-      return el;
+      return finalizeBlockEl(block, el);
     }
 
     case "activity": {
       const el = document.createElement("div");
       renderActivityGroup(el, block);
-      return el;
+      return finalizeBlockEl(block, el);
     }
 
     case "tool": {
@@ -355,20 +383,32 @@ function buildBlockEl(block) {
           if (e.target.closest(".tool-header")) openSubagentBlock(block);
         });
       }
-      return el;
+      return finalizeBlockEl(block, el);
     }
 
     case "notice": {
       const el = document.createElement("div");
       el.className = `notice ${block.level || ""}`;
       el.innerHTML = `<span class="pill">${escapeHtml(block.text)}</span>`;
-      return el;
+      return finalizeBlockEl(block, el);
     }
 
     case "runStats": {
       const el = document.createElement("div");
       el.className = "run-stats";
       renderRunStatsEl(el, block);
+      return finalizeBlockEl(block, el);
+    }
+
+    case "turnProcess": {
+      const el = document.createElement("div");
+      renderTurnProcess(el, block);
+      return el;
+    }
+
+    case "turnFiles": {
+      const el = document.createElement("div");
+      renderTurnFiles(el, block);
       return el;
     }
 

@@ -74,9 +74,12 @@ let win = null;
 // Small persisted config (projects, pinned sessions, last cwd)
 // ---------------------------------------------------------------------------
 
+const emptyProjectCwd = path.join(app.getPath("userData"), "empty-project");
+fs.mkdirSync(emptyProjectCwd, { recursive: true });
 const configStore = new AppConfigStore(
   path.join(app.getPath("userData"), "pi-desktop-config.json"),
-  process.cwd()
+  process.cwd(),
+  { excludedProjects: [emptyProjectCwd] }
 );
 const appearanceStore = new AppearanceStore({
   configStore,
@@ -263,6 +266,7 @@ ipcMain.handle("app:init", () => {
     piFound: !!cliPath,
     cliPath,
     cwd: cfg.lastCwd || process.cwd(),
+    emptyProjectCwd,
     recentCwds: cfg.recentCwds || [],
     projects: getProjects(),
     appearance: appearanceStore.getState(),
@@ -275,7 +279,10 @@ ipcMain.handle("folder:pick", async (e) => {
   const parent = BrowserWindow.fromWebContents(e.sender) || win;
   const result = await dialog.showOpenDialog(parent, {
     title: "选择项目文件夹",
-    defaultPath: channelManager.getCurrentCwd() || undefined,
+    defaultPath:
+      channelManager.getCurrentCwd() && channelManager.getCurrentCwd() !== emptyProjectCwd
+        ? channelManager.getCurrentCwd()
+        : app.getPath("home"),
     properties: ["openDirectory", "createDirectory"],
   });
   if (result.canceled || !result.filePaths[0]) return null;

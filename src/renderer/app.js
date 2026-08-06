@@ -108,6 +108,7 @@ const els = {
 
 const state = {
   cwd: null,
+  emptyProjectCwd: null,
   projects: [],
   connected: false,
   projectConnecting: false,
@@ -362,7 +363,17 @@ function messageImages(message) {
 }
 
 function projectName(p) {
-  return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+  if (isEmptyProjectCwd(p)) return "空项目";
+  const value = String(p || "");
+  return value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || value;
+}
+
+function isEmptyProjectCwd(cwd) {
+  return !!state.emptyProjectCwd && cwd === state.emptyProjectCwd;
+}
+
+function projectLocationLabel(cwd) {
+  return isEmptyProjectCwd(cwd) ? "空项目" : String(cwd || "");
 }
 
 function parseUserMessage(rawText) {

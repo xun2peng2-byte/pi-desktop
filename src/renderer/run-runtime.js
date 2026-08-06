@@ -133,7 +133,7 @@ function setStatusEntry(key, text) {
 function updateStatusRight() {
   const model = state.session && state.session.model;
   const modelLabel = model ? `${model.provider}/${model.id}` : "无模型";
-  els.statusRight.textContent = `${state.cwd || ""}  ·  ${modelLabel}`;
+  els.statusRight.textContent = `${projectLocationLabel(state.cwd)}  ·  ${modelLabel}`;
   els.statusRight.title = els.statusRight.textContent;
 }
 

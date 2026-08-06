@@ -7,6 +7,9 @@
 let projectPrepareTimer = null;
 let projectPrepareTarget = null;
 
+const EMPTY_PROJECT_ICON =
+  '<svg class="project-icon" viewBox="0 0 16 16"><path d="M3 3.2h10a1.5 1.5 0 011.5 1.5v5.8A1.5 1.5 0 0113 12H7l-3.5 2.5V12H3a1.5 1.5 0 01-1.5-1.5V4.7A1.5 1.5 0 013 3.2z" stroke-linejoin="round"/></svg>';
+
 function scheduleProjectPrepare(cwd) {
   clearTimeout(projectPrepareTimer);
   projectPrepareTarget = cwd;
@@ -23,29 +26,36 @@ function cancelProjectPrepare(cwd) {
   projectPrepareTarget = null;
 }
 
-function renderProjects() {
-  const runningCwds = new Set(state.runningSessions.values());
-  els.projectList.innerHTML = "";
-  for (const p of state.projects) {
-    const running = runningCwds.has(p);
-    const el = document.createElement("div");
-    el.className = "project-item" + (p === state.cwd ? " active" : "") + (running ? " running" : "");
-    el.innerHTML =
-      `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>` +
-      `<span class="project-name" title="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
-      (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
-      `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`;
-    el.addEventListener("click", () => switchProject(p));
-    el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
-    el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
-    el.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || event.target.closest(".project-del")) {
-        cancelProjectPrepare(p);
-        return;
-      }
+function projectItemEl(p, { empty = false, running = false } = {}) {
+  const el = document.createElement("div");
+  el.className =
+    "project-item" +
+    (empty ? " empty-project-item" : "") +
+    (p === state.cwd ? " active" : "") +
+    (running ? " running" : "");
+  el.dataset.cwd = p;
+  if (empty) el.dataset.projectKind = "empty";
+  const name = empty ? "空项目" : projectName(p);
+  const title = empty ? "空项目（不绑定项目目录）" : p;
+  el.innerHTML =
+    (empty
+      ? EMPTY_PROJECT_ICON
+      : `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>`) +
+    `<span class="project-name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
+    (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
+    (empty ? "" : `<button class="project-del" title="移除项目">${ICON_X_SM}</button>`);
+  el.addEventListener("click", () => switchProject(p));
+  el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
+  el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
+  el.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.target.closest(".project-del")) {
       cancelProjectPrepare(p);
-      api.prepareProject(p).catch(() => {});
-    });
+      return;
+    }
+    cancelProjectPrepare(p);
+    api.prepareProject(p).catch(() => {});
+  });
+  if (!empty) {
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       openProjectMenu(p, e.clientX, e.clientY);
@@ -54,6 +64,23 @@ function renderProjects() {
       e.stopPropagation();
       await removeProject(p);
     });
+  }
+  return el;
+}
+
+function renderProjects() {
+  const runningCwds = new Set(state.runningSessions.values());
+  els.projectList.innerHTML = "";
+  if (state.emptyProjectCwd) {
+    els.projectList.appendChild(
+      projectItemEl(state.emptyProjectCwd, {
+        empty: true,
+        running: runningCwds.has(state.emptyProjectCwd),
+      })
+    );
+  }
+  for (const p of state.projects) {
+    const el = projectItemEl(p, { running: runningCwds.has(p) });
     els.projectList.appendChild(el);
   }
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
@@ -205,7 +232,7 @@ function sessionItemEl(session, opts) {
   el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "");
   const projHtml =
     showProject && session.cwd
-      ? `<span class="session-proj" title="${escapeHtml(session.cwd)}">${escapeHtml(projectName(session.cwd))}</span>`
+      ? `<span class="session-proj" title="${escapeHtml(projectLocationLabel(session.cwd))}">${escapeHtml(projectName(session.cwd))}</span>`
       : "";
   const running = state.runningSessions.has(session.file);
   if (running) el.classList.add("running");
@@ -283,7 +310,8 @@ function renderSessionList() {
   els.sessionList.appendChild(frag);
 
   if (!items.length) {
-    els.sessionList.innerHTML = '<div class="notice" style="padding:14px 8px"><span class="pill">该项目还没有会话</span></div>';
+    const label = isEmptyProjectCwd(state.cwd) ? "空项目还没有会话" : "该项目还没有会话";
+    els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
   const runningCount = state.runningSessions.size;
   els.sidebarFooter.textContent =

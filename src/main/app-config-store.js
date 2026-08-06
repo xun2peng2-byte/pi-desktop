@@ -3,9 +3,16 @@
 const fs = require("fs");
 
 class AppConfigStore {
-  constructor(file, fallbackCwd) {
+  constructor(file, fallbackCwd, options = {}) {
     this.file = file;
     this.fallbackCwd = fallbackCwd;
+    this.excludedProjects = new Set(
+      Array.isArray(options.excludedProjects) ? options.excludedProjects.filter(Boolean) : []
+    );
+  }
+
+  isProject(cwd) {
+    return typeof cwd === "string" && !!cwd && !this.excludedProjects.has(cwd);
   }
 
   read() {
@@ -34,8 +41,10 @@ class AppConfigStore {
   rememberCwd(cwd) {
     this.update((config) => {
       config.lastCwd = cwd;
-      config.recentCwds = [cwd, ...(config.recentCwds || []).filter((item) => item !== cwd)].slice(0, 12);
-      config.projects = [cwd, ...(config.projects || []).filter((item) => item !== cwd)].slice(0, 20);
+      const recent = (config.recentCwds || []).filter((item) => item !== cwd && this.isProject(item));
+      const projects = (config.projects || []).filter((item) => item !== cwd && this.isProject(item));
+      config.recentCwds = this.isProject(cwd) ? [cwd, ...recent].slice(0, 12) : recent.slice(0, 12);
+      config.projects = this.isProject(cwd) ? [cwd, ...projects].slice(0, 20) : projects.slice(0, 20);
     });
   }
 
@@ -56,16 +65,23 @@ class AppConfigStore {
 
   getProjects() {
     const config = this.read();
-    const projects = Array.isArray(config.projects) ? config.projects.filter(Boolean) : [];
-    if (projects.length) return projects;
-    const initial = [config.lastCwd || this.fallbackCwd];
+    const projects = Array.isArray(config.projects) ? config.projects.filter((item) => this.isProject(item)) : [];
+    if (projects.length) {
+      if (projects.length !== (config.projects || []).length) {
+        config.projects = projects;
+        this.write(config);
+      }
+      return projects;
+    }
+    const initialCwd = this.isProject(config.lastCwd) ? config.lastCwd : this.fallbackCwd;
+    const initial = this.isProject(initialCwd) ? [initialCwd] : [];
     config.projects = initial;
     this.write(config);
     return initial;
   }
 
   addProject(project) {
-    if (typeof project !== "string" || !project) return this.getProjects();
+    if (!this.isProject(project)) return this.getProjects();
     this.update((config) => {
       config.projects = [project, ...(config.projects || []).filter((item) => item !== project)].slice(0, 20);
     });

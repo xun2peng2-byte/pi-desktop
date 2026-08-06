@@ -1,9 +1,11 @@
-// 分段执行记录与工具分级折叠端到端验证：
+// 完成态过程总结、文件变更与工具分级折叠端到端验证：
+//   [0] 完成后只展示最终答复，过程默认折叠，文件变更独立汇总
 //   [1] 可见助手说明切分工具批次，连续纯工具消息仍合并
 //   [2] 展开分段记录后，所有工具默认只显示一行，正文按需加载
 //   [3] 流式工具追加到当前批次，并保留单项折叠状态
 //   [4] 新的可见说明让后续失败命令进入新的执行记录
-//   [5] toolCall / toolResult 跨历史分页边界时仍合成一个分级执行组
+//   [5] 运行期间过程保持可见，仅在 settled 后切换为完成态
+//   [6] toolCall / toolResult 跨历史分页边界时仍合成一个分级执行组
 // 前置（必须使用隔离实例，禁止连接用户实例）：
 //   PI_CODING_AGENT_DIR=C:/tmp/tool-collapse-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9555 --user-data-dir=C:/tmp/tool-collapse-e2e/udd
@@ -279,6 +281,25 @@ async function main() {
   if (!sessionReady) throw new Error("夹具会话切换失败");
   await waitFor(`state.activeFile === ${JSON.stringify(fixtureFile)} && !sessionSwitching && document.querySelectorAll(".activity-group").length === 3 && document.querySelectorAll(".tool-card").length === 0`, 30000, "三段执行记录稳定出现");
   await sleep(250);
+
+  console.log("[0] 完成后折叠过程并汇总文件变更");
+  const completedTurn = await evaluate(`(() => {
+    const process = document.querySelector(".turn-process");
+    const files = document.querySelector(".turn-files");
+    return {
+      processAria: process?.querySelector(".turn-process-header")?.getAttribute("aria-expanded") || "",
+      processLabel: process?.textContent || "",
+      hiddenProcessItems: document.querySelectorAll(".turn-process-item[hidden]").length,
+      visibleAssistants: [...document.querySelectorAll(".msg-assistant")].filter((item) => !item.hidden).map((item) => item.textContent.trim()),
+      fileCount: files?.querySelector(".turn-files-count")?.textContent || "",
+      filePaths: [...(files?.querySelectorAll(".turn-file code") || [])].map((item) => item.textContent),
+    };
+  })()`);
+  check("完成态默认只展示最终答复", completedTurn.processAria === "false" && completedTurn.hiddenProcessItems === 6 && completedTurn.visibleAssistants.length === 1 && completedTurn.visibleAssistants[0] === "命令检查完成。", completedTurn);
+  check("过程摘要包含说明与操作数量", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作"), completedTurn);
+  check("文件变更独立汇总且去重", completedTurn.fileCount === "2 个文件" && completedTurn.filePaths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js", completedTurn);
+  await evaluate(`document.querySelector(".turn-process-header").click()`);
+  await waitFor(`document.querySelector(".turn-process-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".turn-process-item:not([hidden])").length === 6`, 3000, "展开分析与执行过程");
 
   console.log("[1] 可见说明把同一用户请求切成三段执行记录");
   const collapsedGroups = await evaluate(`(() => {
@@ -621,7 +642,43 @@ async function main() {
   await send("Emulation.clearDeviceMetricsOverride");
   await sleep(100);
 
-  console.log("[5] 分页边界仍合成一个分级执行记录");
+  console.log("[5] 实时轮次仅在完成后折叠");
+  const liveCompletion = await evaluate(`(() => {
+    handleEvent({ type: "agent_start" });
+    const user = { role: "user", content: [{ type: "text", text: "验证实时完成态" }], timestamp: Date.now() };
+    handleEvent({ type: "message_start", message: user });
+    const analysis = { role: "assistant", content: [{ type: "text", text: "先执行实时编辑。" }], stopReason: "toolUse", timestamp: Date.now() };
+    handleEvent({ type: "message_start", message: analysis });
+    handleEvent({ type: "message_end", message: analysis });
+    handleEvent({ type: "tool_execution_start", toolCallId: "live_complete_edit", toolName: "edit", args: { path: "src/live-complete.js", edits: [] } });
+    handleEvent({ type: "tool_execution_end", toolCallId: "live_complete_edit", toolName: "edit", isError: false, result: { content: [{ type: "text", text: "updated" }] } });
+    const final = { role: "assistant", content: [{ type: "text", text: "实时轮次完成。" }], stopReason: "stop", timestamp: Date.now() };
+    handleEvent({ type: "message_start", message: final });
+    handleEvent({ type: "message_end", message: final });
+    const userIndex = state.blocks.map((block) => block.kind).lastIndexOf("user");
+    const beforeBlocks = state.blocks.slice(userIndex + 1);
+    const before = {
+      process: beforeBlocks.filter((block) => block.kind === "turnProcess").length,
+      files: beforeBlocks.filter((block) => block.kind === "turnFiles").length,
+      visibleAnalysis: !beforeBlocks.find((block) => block.kind === "assistant").el.hidden,
+    };
+    handleEvent({ type: "agent_settled" });
+    const afterBlocks = state.blocks.slice(userIndex + 1);
+    const process = afterBlocks.find((block) => block.kind === "turnProcess");
+    const files = afterBlocks.find((block) => block.kind === "turnFiles");
+    return {
+      before,
+      processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
+      processItemsHidden: process.items.every((item) => item.el.hidden),
+      finalVisible: !afterBlocks.filter((block) => block.kind === "assistant").at(-1).el.hidden,
+      files: files.files.map((file) => file.path),
+    };
+  })()`);
+  check("运行期间分析和执行过程保持可见", liveCompletion.before.process === 0 && liveCompletion.before.files === 0 && liveCompletion.before.visibleAnalysis, liveCompletion);
+  check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
+  check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
+
+  console.log("[6] 分页边界仍合成一个分级执行记录");
   const paginationReady = await evaluate(`switchToSession(${JSON.stringify(paginatedFile)})`);
   if (!paginationReady) throw new Error("分页夹具会话切换失败");
   await waitFor(`state.activeFile === ${JSON.stringify(paginatedFile)} && !sessionSwitching && state.history.partialStart`, 30000, "分页首屏稳定");
@@ -643,14 +700,18 @@ async function main() {
   await waitFor(`!state.history.loading && !state.history.hasMore && state.toolBlocks.has("page_command") && state.toolBlocks.has("page_read") && state.blocks.filter((block) => block.kind === "activity").length === 1 && state.blocks.find((block) => block.kind === "activity").items.length === 2`, 10000, "跨页执行组合并");
   const pageCollapsed = await evaluate(`(() => {
     const group = document.querySelector(".activity-group");
+    const process = document.querySelector(".turn-process");
     return {
       groups: document.querySelectorAll(".activity-group").length,
       summary: group.querySelector(".activity-summary").textContent,
       tools: document.querySelectorAll(".tool-card").length,
       text: group.textContent,
+      processAria: process?.querySelector(".turn-process-header")?.getAttribute("aria-expanded") || "",
+      groupHidden: group.hidden,
     };
   })()`);
   check("跨页后仍只有一个收起入口", pageCollapsed.groups === 1 && pageCollapsed.summary === "已执行 2 项操作" && pageCollapsed.tools === 0 && !pageCollapsed.text.includes("printf"), pageCollapsed);
+  check("跨页完整轮次恢复完成态折叠", pageCollapsed.processAria === "false" && pageCollapsed.groupHidden, pageCollapsed);
   await evaluate(`document.querySelector(".activity-header").click()`);
   await waitFor(`document.querySelector('[data-tool-call-id="page_command"] .tool-command-header')`, 5000, "跨页命令折叠行挂载");
   const pageCommandCollapsed = await evaluate(`(() => {

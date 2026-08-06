@@ -120,6 +120,7 @@ function applyHistoryPage(page) {
 /** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
 function prependHistoryMessages(messages, page) {
   const built = createBlocksFromMessages(messages, page);
+  const joinsPartialTurn = !!(page && page.partialEnd && state.history.partialStart);
   mergeToolBlocksAtBoundary(built);
   mergeActivityGroupsAtBoundary(built, page);
   const inner = chatInner();
@@ -131,6 +132,11 @@ function prependHistoryMessages(messages, page) {
   state.blocks.unshift(...built.blocks);
   for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
   inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
+  if (joinsPartialTurn) {
+    const boundaryUser = [...built.blocks].reverse().find((block) => block.kind === "user");
+    const decoration = boundaryUser && decorateCompletedTurnBlocks(state.blocks, boundaryUser);
+    mountCompletedTurnDecoration(decoration);
+  }
   // 首屏页没有 todo 快照时，用更早页的快照做种子（更早页的快照不会更新）
   if (!state.todo) replayTodoFromMessages(messages);
 }
@@ -316,7 +322,7 @@ function createBlocksFromMessages(messages, options = {}) {
   let activityGroup = null;
   // 按用户消息切段：每轮（提问 → 最终回答）的耗时/成本统计块锚在该轮用户消息之后，
   // 与实时路径的 runStats 位置一致（历史块以消息时间戳直接定格）
-  let turn = null; // { cost, startTs, lastTs, hasAssistant, anchorBlock, lastStopReason }
+  let turn = null; // { cost, startTs, lastTs, hasAssistant, anchorBlock, userBlock, lastStopReason }
   const ensureActivityGroup = (startedAt) => {
     if (activityGroup) return activityGroup;
     activityGroup = createActivityGroup(startedAt);
@@ -338,6 +344,7 @@ function createBlocksFromMessages(messages, options = {}) {
       error: turn.lastStopReason === "error",
     };
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
+    if (turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock);
   };
   const historyMessages = messages || [];
   for (let messageIndex = 0; messageIndex < historyMessages.length; messageIndex++) {
@@ -367,7 +374,7 @@ function createBlocksFromMessages(messages, options = {}) {
         ts: message.timestamp || null,
       };
       blocks.push(userBlock);
-      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, lastStopReason: null };
+      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, userBlock, lastStopReason: null };
       continue;
     }
 
@@ -393,7 +400,7 @@ function createBlocksFromMessages(messages, options = {}) {
         : null;
       if (block) blocks.push(block);
       // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
-      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, lastStopReason: null };
+      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, userBlock: null, lastStopReason: null };
       if (!turn.anchorBlock && block) turn.anchorBlock = block;
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;

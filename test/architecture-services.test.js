@@ -33,6 +33,24 @@ test("AppConfigStore owns recent projects and pinned sessions", (t) => {
   assert.deepEqual(store.setPinned("session.jsonl", false), []);
 });
 
+test("AppConfigStore remembers an empty workspace without treating it as a project", (t) => {
+  const dir = tempDir(t);
+  const project = path.join(dir, "project");
+  const emptyProject = path.join(dir, "empty-project");
+  const store = new AppConfigStore(path.join(dir, "config.json"), project, {
+    excludedProjects: [emptyProject],
+  });
+
+  store.rememberCwd(project);
+  store.rememberCwd(emptyProject);
+  store.addProject(emptyProject);
+
+  const config = store.read();
+  assert.equal(config.lastCwd, emptyProject);
+  assert.deepEqual(config.recentCwds, [project]);
+  assert.deepEqual(store.getProjects(), [project]);
+});
+
 test("AppConfigStore keeps navigation usable with corrupt or unwritable state", (t) => {
   const dir = tempDir(t);
   const corruptFile = path.join(dir, "corrupt.json");

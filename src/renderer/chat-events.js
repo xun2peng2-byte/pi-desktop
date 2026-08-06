@@ -105,6 +105,7 @@ function handleEvent(raw) {
       }
       if (event.type === "agent_settled") {
         if (event.autoRetryPending) return;
+        finalizeLatestTurnPresentation();
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
         const wasAborted = abortRequested;
@@ -129,6 +130,7 @@ function handleEvent(raw) {
       setStreaming(false);
       setStatusEntry("agent", null);
       finalizeRunStats({ error: true });
+      finalizeLatestTurnPresentation();
       runHadActivity = false;
       refreshStats();
       refreshSessionsDebounced();
