@@ -224,7 +224,12 @@
       </header>
 
       <div class="chat-surface">
-      <div id="chat" class="chat"></div>
+      <div class="chat-scroll-region">
+        <div id="chat" class="chat"></div>
+        <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" title="滚动到最新消息" aria-label="滚动到最新消息">
+          <svg viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
 
       <div id="chat-loading" class="chat-loading hidden">
         <span class="spinner"></span><span class="chat-loading-text">正在加载…</span>
@@ -358,6 +363,16 @@
       <div>正在重启 PI Desktop…</div>
       <div class="boot-bar"><span></span></div>
     </div>
+  </div>
+
+  <!-- 会话图片预览 -->
+  <div id="image-preview-overlay" class="image-preview-overlay hidden" role="dialog" aria-modal="true" aria-label="图片预览">
+    <div id="image-preview-stage" class="image-preview-stage">
+      <img id="image-preview-image" class="image-preview-image" alt="图片预览" />
+    </div>
+    <button id="image-preview-close" class="image-preview-close" type="button" title="关闭图片预览" aria-label="关闭图片预览">
+      <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>
+    </button>
   </div>
 
   <div id="toasts" class="toasts"></div>

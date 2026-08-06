@@ -13,6 +13,7 @@ const output = path.join(root, "output");
 const duplicateA = path.join(root, "duplicate-a");
 const duplicateB = path.join(root, "duplicate-b");
 const existingName = "verified-report.docx";
+const existingRef = `${existingName}:2`;
 const missingName = "missing-report.docx";
 const duplicateName = "ambiguous-report.txt";
 fs.mkdirSync(output);
@@ -24,7 +25,7 @@ fs.writeFileSync(path.join(duplicateB, duplicateName), "second");
 
 const source = [
   "Files:",
-  `- \`${existingName}\``,
+  `- \`${existingRef}\``,
   `- \`${missingName}\``,
   `- \`${duplicateName}\``,
   "- `customer.status`",
@@ -95,7 +96,7 @@ async function main() {
 
   const result = await evaluate(`(async () => {
     const source = ${JSON.stringify(source)};
-    const names = ${JSON.stringify({ existingName, missingName, duplicateName })};
+    const names = ${JSON.stringify({ existingName: existingRef, missingName, duplicateName })};
     const host = document.createElement("div");
     host.id = "file-ref-e2e-host";
     host.className = "md";
@@ -108,29 +109,50 @@ async function main() {
       existingTag: find(names.existingName)?.tagName,
       fieldTag: field?.tagName,
       fieldCandidate: !!field?.dataset.filePath,
-      anchors: host.querySelectorAll("a.file-chip").length,
+      buttons: host.querySelectorAll("button.file-chip").length,
     };
 
     processFileChips(host, { sourceText: source });
     const started = Date.now();
-    while (Date.now() - started < 10000 && find(names.existingName)?.tagName !== "A") {
+    while (Date.now() - started < 10000 && find(names.existingName)?.tagName !== "BUTTON") {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
     const existing = find(names.existingName);
     const missing = find(names.missingName);
     const duplicate = find(names.duplicateName);
+    const existingStyle = existing ? getComputedStyle(existing) : null;
+    const existingVisual = {
+      borderLeft: existingStyle?.borderLeftWidth,
+      fontFamily: existingStyle?.fontFamily,
+    };
     const toastCount = document.querySelectorAll(".toast").length;
     missing.click();
     field.click();
     await new Promise((resolve) => setTimeout(resolve, 100));
+    const inertClickToastDelta = document.querySelectorAll(".toast").length - toastCount;
+
+    // A confirmed control must open the resolved target, never re-resolve mutable display text.
+    // Point the confirmed target at a missing path: the click should run and downgrade the control.
+    existing.dataset.resolved = ${JSON.stringify(path.join(root, "missing-confirmed-target.docx"))};
+    existing.click();
+    const openingState = existing.classList.contains("file-chip--opening") && existing.getAttribute("aria-busy") === "true";
+    const clickStarted = Date.now();
+    while (Date.now() - clickStarted < 10000 && find(names.existingName)?.tagName === "BUTTON") {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     const final = {
-      existingTag: existing?.tagName,
+      existingTagBeforeClick: existing?.tagName,
       existingTitle: existing?.title,
+      existingRole: existing?.getAttribute("type"),
+      existingBorderLeft: existingVisual.borderLeft,
+      existingFontFamily: existingVisual.fontFamily,
+      openingState,
+      existingTagAfterMissingResolvedClick: find(names.existingName)?.tagName,
       missingTag: missing?.tagName,
       duplicateTag: duplicate?.tagName,
-      anchors: host.querySelectorAll("a.file-chip").length,
-      toastDelta: document.querySelectorAll(".toast").length - toastCount,
+      buttonsAfterClick: host.querySelectorAll("button.file-chip").length,
+      inertClickToastDelta,
     };
     host.remove();
     return { initial, final };
@@ -138,13 +160,17 @@ async function main() {
 
   check("candidates are inert before validation", result.initial.existingTag === "CODE", result.initial);
   check("field names are ordinary code", result.initial.fieldTag === "CODE" && !result.initial.fieldCandidate, result.initial);
-  check("no file anchor exists before validation", result.initial.anchors === 0, result.initial);
-  check("one exact existing file becomes clickable", result.final.existingTag === "A", result.final);
+  check("no file button exists before validation", result.initial.buttons === 0, result.initial);
+  check("one exact existing file becomes a button", result.final.existingTagBeforeClick === "BUTTON", result.final);
   check("resolved title points to the real file", result.final.existingTitle === path.join(output, existingName) + "\n点击打开", result.final);
+  check("confirmed file uses button semantics", result.final.existingRole === "button", result.final);
+  check("confirmed file has a distinct accent edge and non-monospace label", parseFloat(result.final.existingBorderLeft) >= 3 && !/mono/i.test(result.final.existingFontFamily), result.final);
+  check("click handler enters an opening state", result.final.openingState, result.final);
+  check("click uses the confirmed resolved path", result.final.existingTagAfterMissingResolvedClick === "CODE", result.final);
   check("missing file stays non-clickable", result.final.missingTag === "CODE", result.final);
   check("ambiguous basename stays non-clickable", result.final.duplicateTag === "CODE", result.final);
-  check("only the verified file is an anchor", result.final.anchors === 1, result.final);
-  check("clicking fields or missing candidates shows no copy toast", result.final.toastDelta === 0, result.final);
+  check("missing resolved target removes the only file button", result.final.buttonsAfterClick === 0, result.final);
+  check("clicking fields or missing candidates shows no copy toast", result.final.inertClickToastDelta === 0, result.final);
 
   console.log(failures ? `\n${failures} checks failed` : "\nAll checks passed");
   process.exitCode = failures ? 1 : 0;

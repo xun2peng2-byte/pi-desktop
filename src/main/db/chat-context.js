@@ -111,6 +111,10 @@ async function buildReference(ref, source, metadata, limits, budget) {
     label: clean(source.name, 200) || "未命名数据源",
     type: clean(source.type, 80),
     scopeLabel: scopeLabel(ref),
+    kind: ref.kind,
+    group: ref.group,
+    groupKind: ref.groupKind,
+    table: ref.table,
   };
   const lines = ["[数据库引用]", ...sourceSummary(source), `引用范围：${display.scopeLabel}`];
   try {
@@ -179,7 +183,16 @@ async function buildChatContext(options) {
   for (const ref of refs) {
     const source = sources[ref.sourceId];
     if (!source) {
-      references.push({ sourceId: ref.sourceId, label: "已删除的数据源", type: "", scopeLabel: scopeLabel(ref) });
+      references.push({
+        sourceId: ref.sourceId,
+        label: "已删除的数据源",
+        type: "",
+        scopeLabel: scopeLabel(ref),
+        kind: ref.kind,
+        group: ref.group,
+        groupKind: ref.groupKind,
+        table: ref.table,
+      });
       sections.push(`[数据库引用]\n数据源已被删除\n引用范围：${scopeLabel(ref)}\n结构：不可用`);
       continue;
     }

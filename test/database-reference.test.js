@@ -25,7 +25,16 @@ test("database reference envelope preserves prompt context but hides it from dis
 });
 
 test("database-only reference remains a visible user turn through its reference metadata", () => {
-  const refs = [{ sourceId: "local", label: "Local", type: "sqlite", scopeLabel: "main.users" }];
+  const refs = [{
+    sourceId: "local",
+    label: "Local",
+    type: "sqlite",
+    scopeLabel: "main.users",
+    kind: "table",
+    group: "main",
+    groupKind: "db",
+    table: "users",
+  }];
   const message = DatabaseReference.append("", refs, "数据库文件：C:/data/app.db");
   const parsed = DatabaseReference.parse(message);
 

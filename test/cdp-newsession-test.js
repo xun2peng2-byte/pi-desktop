@@ -1,9 +1,10 @@
 // 新会话即时可见性测试：通过 CDP 驱动运行中的 pi desktop。
 // 前置：npx electron . --remote-debugging-port=9334（或 vendor/electron/electron.exe）
 // 验证：
-//   1) 点击「新建会话」后，会话立即出现在左侧列表（占位条目）
-//   2) 发送首条消息后，条目立即显示消息标题（不等 agent_settled）
-//   3) 回复结束后条目仍在（已被磁盘真实数据替换）
+//   1) 点击「新建会话」后，前端空会话和临时标签同步出现，不展示加载遮罩
+//   2) 后端尚未就绪就快速发送时，输入立即被接收并展示准备回答状态
+//   3) 发送首条消息后，条目立即显示消息标题（不等 agent_settled）
+//   4) 回复结束后条目仍在（已被磁盘真实数据替换）
 "use strict";
 
 const PORT = process.env.CDP_PORT || 9334;
@@ -64,19 +65,37 @@ async function main() {
   }
   check("应用已连接", await evaluate(`state.connected === true`));
 
-  // 1) 新建会话 → 立即出现在列表
-  await evaluate(`document.getElementById("btn-new-session").click()`);
-  await sleep(2500); // 等 newSession RPC 往返
+  // 1/2) 同一渲染任务内点击新会话并立刻发送，强制覆盖后端 Promise 尚未完成的窗口。
+  const immediate = await evaluate(`(() => {
+    const startedAt = performance.now();
+    document.getElementById("btn-new-session").click();
+    els.input.value = ${JSON.stringify(PROMPT)};
+    sendCurrentInput();
+    return {
+      elapsedMs: performance.now() - startedAt,
+      preparing: state.sessionPreparing,
+      pendingFile: state.activeFile,
+      chatTitle: (document.querySelector("#chat .chat-empty h2") || {}).textContent || null,
+      overlayHidden: document.getElementById("chat-loading").classList.contains("hidden"),
+      inputValue: els.input.value,
+      sendPreparing: state.sendPreparing,
+      indicatorHidden: els.streamingIndicator.classList.contains("hidden"),
+      activeTab: (document.querySelector("#wtabs .wtab.active .wtab-title") || {}).textContent || null,
+    };
+  })()`);
+  check("新会话前端同步出现", immediate.preparing && String(immediate.pendingFile).startsWith("ephemeral-ui-new-") && immediate.chatTitle === "开始新的对话", JSON.stringify(immediate));
+  check("新会话不展示加载遮罩", immediate.overlayHidden, JSON.stringify(immediate));
+  check("临时新会话标签同步出现", immediate.activeTab === "新会话", JSON.stringify(immediate));
+  check("快速发送立即被接收", immediate.inputValue === "" && immediate.sendPreparing && !immediate.indicatorHidden, JSON.stringify(immediate));
+
+  for (let i = 0; i < 120; i++) {
+    if (await evaluate(`!state.sessionPreparing && !!state.activeFile && !state.activeFile.startsWith("ephemeral-ui-new-")`)) break;
+    await sleep(250);
+  }
   const activeFile = await evaluate(`state.activeFile`);
   check("新会话已取得 sessionFile", !!activeFile, activeFile);
-  check(
-    "新会话立即在列表中（占位）",
-    await evaluate(`state.sessions.some(s => s.file === state.activeFile)`)
-  );
 
-  // 2) 发送首条消息 → 立即出现标题（不等到回复结束）
-  await evaluate(`els.input.value = ${JSON.stringify(PROMPT)}`);
-  await evaluate(`sendCurrentInput()`);
+  // 3) 首条消息已自动续发 → 立即出现标题（不等到回复结束）
   await sleep(600); // 命令已发出，回复多半还没结束
   const entry = await evaluate(
     `(() => { const s = state.sessions.find(x => x.file === state.activeFile); return s ? { title: s.title, streaming: state.isStreaming } : null; })()`

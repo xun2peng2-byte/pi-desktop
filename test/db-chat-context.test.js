@@ -92,6 +92,16 @@ test("table reference reads only the requested table and caps columns", async ()
   assert.match(result.context, /引用范围：main\.users/);
   assert.match(result.context, /另有 1 列未附加/);
   assert.doesNotMatch(result.context, /created_at/);
+  assert.deepEqual(result.references[0], {
+    sourceId: "local",
+    label: "Local",
+    type: "sqlite",
+    scopeLabel: "main.users",
+    kind: "table",
+    group: "main",
+    groupKind: "db",
+    table: "users",
+  });
 });
 
 test("database chat context degrades per reference when metadata is unavailable", async () => {

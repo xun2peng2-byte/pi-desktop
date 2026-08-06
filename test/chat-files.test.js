@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { extractChatPathHints, resolveChatFile } = require("../src/main/chat-files");
+const { extractChatPathHints, resolveChatFile, splitPathLocation } = require("../src/main/chat-files");
 
 async function makeFixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-chat-files-"));
@@ -77,4 +77,36 @@ test("does not use contextual guesses for an explicit missing path", async (t) =
   const result = resolveChatFile(explicitMissing, root, actualDir);
   assert.equal(result.exists, false);
   assert.equal(result.resolved, explicitMissing);
+});
+
+test("opens an existing path when a source location suffix is present", async (t) => {
+  const root = await makeFixture(t);
+  const target = path.join(root, "report.js");
+  await fs.writeFile(target, "module.exports = true;\n");
+
+  assert.deepEqual(splitPathLocation(`${target}:27:4`), { path: target, line: 27, column: 4 });
+  assert.deepEqual(splitPathLocation(`${target}#L12-L18`), { path: target, line: 12, column: null });
+
+  const colonResult = resolveChatFile(`${target}:27:4`, root, "");
+  assert.equal(colonResult.exists, true);
+  assert.equal(colonResult.resolved, target);
+  assert.equal(colonResult.line, 27);
+  assert.equal(colonResult.column, 4);
+
+  const hashResult = resolveChatFile(`${target}#L12-L18`, root, "");
+  assert.equal(hashResult.exists, true);
+  assert.equal(hashResult.resolved, target);
+  assert.equal(hashResult.line, 12);
+});
+
+test("does not strip a numeric suffix from a literal existing filename", async (t) => {
+  if (process.platform === "win32") return t.skip("Windows filenames cannot contain colons");
+  const root = await makeFixture(t);
+  const target = path.join(root, "report.js:27");
+  await fs.writeFile(target, "literal filename");
+
+  const result = resolveChatFile(target, root, "");
+  assert.equal(result.exists, true);
+  assert.equal(result.resolved, target);
+  assert.equal(result.line, null);
 });

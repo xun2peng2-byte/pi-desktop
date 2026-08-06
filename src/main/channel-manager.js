@@ -44,7 +44,8 @@ function createChannelManager(deps) {
   let activeKey = null;
   const runtimeState = { currentCwd: null };
   let channelSeq = 0;
-  let projectConnectSeq = 0;
+  // 所有会话导航共享一个世代；迟到的新建/切换结果不得覆盖用户最后选择的项目或会话。
+  let navigationSeq = 0;
   const MAX_POOL = 5; // 活动频道、运行中后台频道与最近空闲频道的总上限
   const configuredIdleChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_IDLE_CHANNELS || "", 10);
   const memoryBasedIdleChannels = os.totalmem() >= 32 * 1024 ** 3 ? 3 : os.totalmem() >= 16 * 1024 ** 3 ? 2 : 1;
@@ -70,6 +71,13 @@ function createChannelManager(deps) {
   
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
+  }
+
+  function assertCurrentNavigation(requestSeq, message = "导航请求已过期") {
+    if (requestSeq === navigationSeq) return;
+    const error = new Error(message);
+    error.stale = true;
+    throw error;
   }
   
   // ---------------------------------------------------------------------------
@@ -515,26 +523,26 @@ function createChannelManager(deps) {
   
   /** 启动/切换项目：优先重挂该项目最近的频道；没有可复用频道时才启动进程。 */
   async function connectProject(cwd) {
-    const requestSeq = ++projectConnectSeq;
+    const requestSeq = ++navigationSeq;
     runtimeState.currentCwd = cwd;
     rememberCwd(cwd);
   
     const channel = await getOrStartProjectChannel(cwd);
-    if (requestSeq !== projectConnectSeq) {
+    try {
+      assertCurrentNavigation(requestSeq, "项目切换请求已过期");
+    } catch (error) {
       reapPool();
-      const err = new Error("项目切换请求已过期");
-      err.stale = true;
-      throw err;
+      throw error;
     }
   
     setActive(channel);
     reapPool();
     const bundle = await channelBundle(channel);
-    if (requestSeq !== projectConnectSeq) {
+    try {
+      assertCurrentNavigation(requestSeq, "项目切换请求已过期");
+    } catch (error) {
       reapPool();
-      const err = new Error("项目切换请求已过期");
-      err.stale = true;
-      throw err;
+      throw error;
     }
     return bundle;
   }
@@ -544,15 +552,19 @@ function createChannelManager(deps) {
    *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
    *  3) 否则优先接管运行期间准备的备用频道，再按需启动新进程 */
   async function switchToSession(file) {
+    const requestSeq = ++navigationSeq;
     const pooled = pool.get(file);
     if (pooled && !pooled.dead) {
       setActive(pooled);
       reapPool();
-      return channelBundle(pooled);
+      const bundle = await channelBundle(pooled);
+      assertCurrentNavigation(requestSeq, "会话切换请求已过期");
+      return bundle;
     }
   
     // 用会话自己的 cwd 起进程（跨项目重挂时工具才能在正确目录执行）
     const sessionCwd = await readSessionCwd(file);
+    assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const targetCwd = sessionCwd || runtimeState.currentCwd;
   
     // 热路径：当前频道空闲且同项目 → 进程内切换，不起新进程
@@ -566,8 +578,11 @@ function createChannelManager(deps) {
         pool.set(file, active);
         active.bundleCache.invalidate();
         resetAutoContinue(active);
+        assertCurrentNavigation(requestSeq, "会话切换请求已过期");
         setActive(active);
-        return channelBundle(active);
+        const bundle = await channelBundle(active);
+        assertCurrentNavigation(requestSeq, "会话切换请求已过期");
+        return bundle;
       }
       if (res.data && res.data.cancelled) {
         const err = new Error("切换被取消");
@@ -579,6 +594,7 @@ function createChannelManager(deps) {
     }
   
     const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+    assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const res = await channel.client.sendCommand({ type: "switch_session", sessionPath: file });
     if (!res.success) {
       pool.delete(channel.sessionFile);
@@ -598,13 +614,18 @@ function createChannelManager(deps) {
     pool.set(file, channel);
     channel.bundleCache.invalidate();
     resetAutoContinue(channel);
+    assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     setActive(channel);
     reapPool();
-    return channelBundle(channel);
+    const bundle = await channelBundle(channel);
+    assertCurrentNavigation(requestSeq, "会话切换请求已过期");
+    return bundle;
   }
   
   /** 新建会话：当前会话空闲则复用其进程，否则另起进程（不中断运行中的会话） */
   async function newSession() {
+    const requestSeq = ++navigationSeq;
+    const targetCwd = runtimeState.currentCwd;
     const channel = activeChannel();
     if (isChannelIdle(channel)) {
       const res = await channel.client.sendCommand({ type: "new_session" });
@@ -619,13 +640,72 @@ function createChannelManager(deps) {
         pool.set(channel.sessionFile, channel);
       }
       channel.bundleCache.invalidate();
+      assertCurrentNavigation(requestSeq, "新建会话请求已过期");
       setActive(channel);
-      return { bundle: await channelBundle(channel) };
+      const bundle = await channelBundle(channel);
+      assertCurrentNavigation(requestSeq, "新建会话请求已过期");
+      return { bundle };
     }
-    const fresh = (await takeSpare(runtimeState.currentCwd)) || (await spawnChannel(runtimeState.currentCwd));
+    const fresh = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+    assertCurrentNavigation(requestSeq, "新建会话请求已过期");
     setActive(fresh);
     reapPool();
-    return { bundle: await channelBundle(fresh) };
+    const bundle = await channelBundle(fresh);
+    assertCurrentNavigation(requestSeq, "新建会话请求已过期");
+    return { bundle };
+  }
+
+  /** Resolve a just-rendered live user message that has not yet been reloaded from disk. */
+  async function resolveForkEntryId(channel, selector) {
+    if (selector && typeof selector.entryId === "string" && selector.entryId) return selector.entryId;
+    const rawText = selector && typeof selector.rawText === "string" ? selector.rawText : "";
+    const response = await channel.client.sendCommand({ type: "get_fork_messages" }, { timeoutMs: 30000 });
+    if (!response.success) throw new Error(response.error || "读取可编辑消息失败");
+    const messages = response.data && Array.isArray(response.data.messages) ? response.data.messages : [];
+    const matches = messages.filter((message) => message && message.text === rawText && message.entryId);
+    if (!matches.length) throw new Error("该消息已不在当前会话分支中，请刷新后重试");
+    return matches[matches.length - 1].entryId;
+  }
+
+  /** Fork before a user message and re-key the active pooled channel to the new session file. */
+  async function forkFromUserMessage(selector) {
+    const requestSeq = ++navigationSeq;
+    const channel = activeChannel();
+    if (!channel || channel.dead || !channel.client.running) throw new Error("pi 进程未运行");
+    if (!isChannelIdle(channel)) throw new Error("当前会话仍在运行，请先停止后再编辑或撤回消息");
+
+    const entryId = await resolveForkEntryId(channel, selector || {});
+    assertCurrentNavigation(requestSeq, "消息分支请求已过期");
+    const sourceFile = channel.sessionFile;
+    const response = await channel.client.sendCommand({ type: "fork", entryId }, { timeoutMs: 120000 });
+    if (!response.success) throw new Error(response.error || "创建消息分支失败");
+    if (response.data && response.data.cancelled) {
+      const error = new Error("消息操作被扩展取消");
+      error.cancelled = true;
+      throw error;
+    }
+
+    const stateResponse = await channel.client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
+    const targetFile = stateResponse.success && stateResponse.data && stateResponse.data.sessionFile;
+    if (!targetFile || targetFile === sourceFile) throw new Error("pi 未返回新的分支会话文件");
+
+    pool.delete(sourceFile);
+    channel.sessionFile = targetFile;
+    pool.set(targetFile, channel);
+    channel.bundleCache.invalidate();
+    channel.extrasPromise = null;
+    resetAutoContinue(channel);
+    assertCurrentNavigation(requestSeq, "消息分支请求已过期");
+    setActive(channel);
+    reapPool();
+    const bundle = await channelBundle(channel);
+    assertCurrentNavigation(requestSeq, "消息分支请求已过期");
+    return {
+      sourceFile,
+      targetFile,
+      text: response.data && typeof response.data.text === "string" ? response.data.text : "",
+      bundle,
+    };
   }
 
   return {
@@ -642,6 +722,7 @@ function createChannelManager(deps) {
     connectProject,
     switchToSession,
     newSession,
+    forkFromUserMessage,
     historyStore,
     usageStore,
     pool,

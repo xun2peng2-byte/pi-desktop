@@ -125,7 +125,8 @@ function fileRefCacheKey(cwd, raw, contextKey) {
 function replaceFileRefElement(ref, tagName) {
   if (ref.tagName.toLowerCase() === tagName) return ref;
   const replacement = document.createElement(tagName);
-  replacement.className = tagName === "a" ? "file-chip" : "file-ref-candidate";
+  replacement.className = tagName === "button" ? "file-chip" : "file-ref-candidate";
+  if (tagName === "button") replacement.type = "button";
   replacement.setAttribute("data-file-path", ref.getAttribute("data-file-path") || "");
   replacement.__fileContext = ref.__fileContext || "";
   replacement.__fileContextKey = ref.__fileContextKey || PiMemoryCache.textFingerprint(replacement.__fileContext);
@@ -137,11 +138,12 @@ function replaceFileRefElement(ref, tagName) {
 function applyFileRefInfo(ref, info) {
   unresolvedFileRefs.delete(ref);
   if (info.exists) {
-    const chip = replaceFileRefElement(ref, "a");
+    const chip = replaceFileRefElement(ref, "button");
     unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
     chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
+    chip.setAttribute("aria-label", `打开${info.isDir ? "文件夹" : "文件"}：${chip.textContent || info.resolved || ""}`);
     return chip;
   }
   const candidate = replaceFileRefElement(ref, "code");
@@ -200,7 +202,7 @@ function resolveFileRefs(refs, { recheck = false, sourceText } = {}) {
 
 function processFileChips(root, options = {}) {
   if (!root || !root.querySelectorAll) return;
-  const refs = [...root.querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")];
+  const refs = [...root.querySelectorAll("[data-file-path].file-ref-candidate, .file-chip[data-file-path]")];
   resolveFileRefs(refs, options);
 }
 

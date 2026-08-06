@@ -119,7 +119,7 @@ html[data-immersive="true"] .chat-surface::before {
     color-mix(in srgb, var(--bg) 10%, transparent) 87%,
     transparent 100%);
 }
-html[data-immersive="true"] .chat,
+html[data-immersive="true"] .chat-scroll-region,
 html[data-immersive="true"] .widget-area,
 html[data-immersive="true"] .queue-chips,
 html[data-immersive="true"] .todo-panel,

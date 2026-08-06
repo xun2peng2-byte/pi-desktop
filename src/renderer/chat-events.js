@@ -156,8 +156,9 @@ function handleEvent(raw) {
         const images = messageImages(message);
         if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
           const userBlock = {
-            kind: "user", text, images,
+            kind: "user", text, rawText, images,
             databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
+            entryId: message.__historyEntryId || null,
             ts: message.timestamp || null,
           };
           appendBlock(userBlock);

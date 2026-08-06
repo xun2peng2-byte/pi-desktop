@@ -16,7 +16,8 @@ function chatInner() {
 }
 
 function renderEmptyState() {
-  const pending = state.projectConnecting;
+  // 新会话已在前端建立时按正常空会话展示；项目后端仍可继续在后台初始化。
+  const pending = state.projectConnecting && !state.sessionPreparing;
   const unavailable = !pending && !state.connected;
   els.chat.innerHTML = `
     <div class="chat-empty">
@@ -47,6 +48,8 @@ function renderEmptyState() {
       els.input.focus();
     });
   });
+  stickToBottom = true;
+  updateChatScrollButton();
 }
 
 // 中文化动作标签（Codex 风格：动作 + 目标）
@@ -288,10 +291,11 @@ function buildBlockEl(block) {
       // pi CLI 风格：❯ 前缀 + 纯文本，不用气泡
       const el = document.createElement("div");
       el.className = "msg-user-line";
+      el.__chatBlock = block;
       const imgs = (block.images || [])
         .map((img) => {
           const src = img.source ? `data:${img.source.mediaType};base64,${img.source.data}` : `data:${img.mimeType};base64,${img.data}`;
-          return `<img src="${src}" alt="附件">`;
+          return `<button type="button" class="message-image-trigger" data-image-preview aria-label="放大查看图片"><img src="${src}" alt="会话附件"></button>`;
         })
         .join("");
       const refs = (block.databaseRefs || [])
@@ -317,7 +321,14 @@ function buildBlockEl(block) {
         .join("");
       const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";
       const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
-      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>`;
+      const actions =
+        '<div class="user-message-actions" aria-label="消息操作">' +
+        '<button type="button" data-user-message-action="edit" title="编辑并重新发送" aria-label="编辑并重新发送">' +
+        '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
+        '<button type="button" data-user-message-action="recall" title="撤回消息" aria-label="撤回消息">' +
+        '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
+        '</div>';
+      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}`;
       return el;
     }
 
@@ -430,7 +441,7 @@ function renderAssistantBody(bodyEl, block) {
       processFileChips(rec.el, { sourceText: fileContext });
     } else {
       rec.el
-        .querySelectorAll("[data-file-path].file-ref-candidate, a.file-chip[data-file-path]")
+        .querySelectorAll("[data-file-path].file-ref-candidate, .file-chip[data-file-path]")
         .forEach((ref) => setFileRefContext(ref, fileContext));
     }
   }

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   switchSession: (file) => ipcRenderer.invoke("pi:switchSession", file),
   newSession: () => ipcRenderer.invoke("pi:newSession"),
+  forkUserMessage: (selector) => ipcRenderer.invoke("pi:forkUserMessage", selector),
   command: (cmd) => ipcRenderer.invoke("pi:cmd", cmd),
   onEvent: (callback) => {
     const listener = (_event, msg) => callback(msg);

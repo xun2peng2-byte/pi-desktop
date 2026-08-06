@@ -40,6 +40,8 @@ class FakeClient extends EventEmitter {
     this.stateGate = stateGates.get(this.id) || null;
     this.proc = null;
     this.stopped = false;
+    this.commands = [];
+    this.forkGate = null;
     clients.push(this);
   }
 
@@ -53,6 +55,7 @@ class FakeClient extends EventEmitter {
 
   async sendCommand(command) {
     if (!this.running) throw new Error("client is stopped");
+    this.commands.push(command);
     if (command.type === "new_session") {
       this.sessionFile = `session-${this.id}-new.jsonl`;
       return { success: true, data: {} };
@@ -67,6 +70,18 @@ class FakeClient extends EventEmitter {
     }
     if (command.type === "get_available_models") {
       return { success: true, data: { models: [] } };
+    }
+    if (command.type === "fork") {
+      if (this.forkGate) {
+        const gate = this.forkGate;
+        this.forkGate = null;
+        await gate;
+      }
+      this.sessionFile = `session-${this.id}-fork.jsonl`;
+      return { success: true, data: { text: "original", cancelled: false } };
+    }
+    if (command.type === "get_fork_messages") {
+      return { success: true, data: { messages: [{ entryId: "latest-user", text: "same text" }] } };
     }
     if (command.type === "get_available_thinking_levels") {
       return { success: true, data: { levels: ["off"] } };
@@ -177,6 +192,24 @@ test("new-session claims an in-flight standby instead of spawning a third channe
   assert.equal(manager.activeChannel().client, clients[1]);
 });
 
+test("a late new-session cannot replace a newer project selection", async (t) => {
+  const standbyGate = deferred();
+  const { clients, manager } = createHarness(new Map([[2, standbyGate.promise]]));
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  startActiveRun(manager);
+  await waitFor(() => clients.length === 2);
+
+  const pendingNewSession = manager.newSession();
+  await nextTurn();
+  await manager.connectProject("/other-project");
+  standbyGate.resolve();
+
+  await assert.rejects(pendingNewSession, (error) => error && error.stale === true);
+  assert.equal(manager.activeChannel().cwd, "/other-project");
+});
+
 test("an unused standby channel is released when the active run settles", async (t) => {
   const { clients, manager } = createHarness();
   t.after(() => manager.killAllChannels());
@@ -192,4 +225,49 @@ test("an unused standby channel is released when the active run settles", async 
   assert.equal(clients.length, 2);
   assert.equal(standby.client.stopped, true);
   assert.equal(manager.activeChannel(), active);
+});
+
+test("forking a user message re-keys and keeps the active channel", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const active = manager.activeChannel();
+  const result = await manager.forkFromUserMessage({ entryId: "user-entry" });
+
+  assert.equal(clients.length, 1);
+  assert.equal(manager.activeChannel(), active);
+  assert.equal(result.sourceFile, "session-1.jsonl");
+  assert.equal(result.targetFile, "session-1-fork.jsonl");
+  assert.equal(result.bundle.state.sessionFile, "session-1-fork.jsonl");
+  assert.deepEqual([...manager.pool.keys()], ["session-1-fork.jsonl"]);
+  assert.ok(clients[0].commands.some((command) => command.type === "fork" && command.entryId === "user-entry"));
+});
+
+test("forking a live duplicate resolves the newest matching user entry", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await manager.forkFromUserMessage({ rawText: "same text" });
+
+  assert.ok(clients[0].commands.some((command) => command.type === "fork" && command.entryId === "latest-user"));
+});
+
+test("a late message fork cannot replace a newer project selection", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const forkGate = deferred();
+  clients[0].forkGate = forkGate.promise;
+  const pendingFork = manager.forkFromUserMessage({ entryId: "user-entry" });
+  await waitFor(() => clients[0].commands.some((command) => command.type === "fork"));
+
+  await manager.connectProject("/other-project");
+  forkGate.resolve();
+
+  await assert.rejects(pendingFork, (error) => error && error.stale === true);
+  assert.equal(manager.activeChannel().cwd, "/other-project");
+  assert.equal(manager.pool.get("session-1-fork.jsonl").client, clients[0]);
 });

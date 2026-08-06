@@ -15,6 +15,8 @@ function clearChat() {
   sentinelObserver.disconnect();
   sentinelEl = null;
   els.chat.innerHTML = "";
+  stickToBottom = true;
+  updateChatScrollButton();
 }
 
 // --- 历史懒加载（性能）：首屏只渲染最后 INITIAL_RENDER 块，向上滚动自动加载 ---
@@ -359,8 +361,9 @@ function createBlocksFromMessages(messages, options = {}) {
       const images = messageImages(message);
       if (!text && !images.length && !parsed.databaseReferences.length && !parsed.contextReferences.length) continue;
       const userBlock = {
-        id: nextBlockId(), kind: "user", text, images,
+        id: nextBlockId(), kind: "user", text, rawText, images,
         databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
+        entryId: message.__historyEntryId || null,
         ts: message.timestamp || null,
       };
       blocks.push(userBlock);

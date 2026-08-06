@@ -137,7 +137,7 @@ async function openProjectMenu(p, x, y) {
     closeProjectMenu();
 
     if (act === "new-session") {
-      if (!isActive) await switchProject(p);
+      if (!isActive) switchProject(p);
       els.btnNewSession.click();
     } else if (act === "reveal") {
       api.showItem(p);
@@ -440,21 +440,82 @@ els.sessionFilter.addEventListener("input", () => {
   renderSessionList();
 });
 
-els.btnNewSession.addEventListener("click", async () => {
-  if (!(await ensureProjectReady())) return;
+let sessionPrepareSeq = 0;
+let sessionPreparePromise = null;
+let pendingNewSessionFile = null;
+let pendingNewSessionPrev = null;
+
+/** 项目/会话导航取代了乐观新会话；返回新建前的真实会话快照供调用方清理。 */
+function invalidatePendingNewSession() {
+  if (!state.sessionPreparing && !pendingNewSessionFile) return null;
+  sessionPrepareSeq++;
+  const file = pendingNewSessionFile;
+  const prev = pendingNewSessionPrev;
+  state.sessionPreparing = false;
+  pendingNewSessionFile = null;
+  pendingNewSessionPrev = null;
+  sessionPreparePromise = null;
+  if (file && window.WorkspaceTabs) WorkspaceTabs.cancelPendingSession(file);
+  return prev;
+}
+
+function beginNewSession() {
+  if (sessionPreparePromise) {
+    els.input.focus();
+    return sessionPreparePromise;
+  }
+  const seq = ++sessionPrepareSeq;
+  const cwd = state.cwd;
+  const file = `ephemeral-ui-new-${seq}`;
   const prev = snapshotActiveSession();
-  showChatLoading("正在新建会话…");
-  const res = await api.newSession();
-  hideChatLoading();
-  if (res && res.ok) {
-    if (res.cancelled) return;
+  pendingNewSessionFile = file;
+  pendingNewSessionPrev = prev;
+  renderPendingNewSession(file);
+
+  const operation = (async () => {
+    const projectReady = await ensureProjectReady();
+    if (!projectReady || seq !== sessionPrepareSeq || cwd !== state.cwd) {
+      if (seq === sessionPrepareSeq && pendingNewSessionFile === file) {
+        state.sessionPreparing = false;
+        pendingNewSessionFile = null;
+        pendingNewSessionPrev = null;
+        if (window.WorkspaceTabs) WorkspaceTabs.cancelPendingSession(file);
+      }
+      return false;
+    }
+    let res;
+    try {
+      res = await api.newSession();
+    } catch (error) {
+      res = { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+    if (seq !== sessionPrepareSeq || cwd !== state.cwd || pendingNewSessionFile !== file) return false;
+    if (!res || !res.ok || res.cancelled) {
+      state.sessionPreparing = false;
+      pendingNewSessionFile = null;
+      pendingNewSessionPrev = null;
+      if (window.WorkspaceTabs) WorkspaceTabs.cancelPendingSession(file);
+      if (!res || !res.cancelled) toast((res && res.error) || "新建会话失败", "error");
+      // 主进程可能已经完成了部分切换，后台重新聚合一次当前项目以恢复一致状态。
+      connectTo(cwd);
+      return false;
+    }
+    state.sessionPreparing = false;
+    pendingNewSessionFile = null;
+    pendingNewSessionPrev = null;
     applyConnectData(res.bundle);
     cleanupEmptySession(prev); // 被替换掉的空会话自动删除
     refreshSessions();
-  } else {
-    toast((res && res.error) || "新建会话失败", "error");
-  }
-});
+    return true;
+  })();
+  sessionPreparePromise = operation;
+  operation.finally(() => {
+    if (sessionPreparePromise === operation) sessionPreparePromise = null;
+  });
+  return operation;
+}
+
+els.btnNewSession.addEventListener("click", () => beginNewSession());
 
 let sessionSwitching = false; // 防止快速连点造成并发切换
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
@@ -463,8 +524,9 @@ async function switchToSession(file) {
   if (sessionSwitching) return false;
   sessionSwitching = true;
   try {
+    const interruptedPrev = invalidatePendingNewSession();
     if (!(await ensureProjectReady())) return false;
-    const prev = snapshotActiveSession();
+    const prev = interruptedPrev || snapshotActiveSession();
     // 进程池：若该会话在后台运行中则直接重挂，不会打断它
     showChatLoading("正在加载会话…");
     const res = await api.switchSession(file);
@@ -475,7 +537,7 @@ async function switchToSession(file) {
       renderSessionList();
       return true;
     }
-    if (!res || !res.cancelled) toast((res && res.error) || "会话加载失败", "error");
+    if (!res || (!res.cancelled && !res.stale)) toast((res && res.error) || "会话加载失败", "error");
     return false;
   } finally {
     hideChatLoading();

@@ -83,6 +83,8 @@ async function clickAndWait(cwd) {
       cwd: state.cwd,
       active: (document.querySelector(".project-item.active .project-name") || {}).title || null,
       overlayHidden: document.getElementById("chat-loading").classList.contains("hidden"),
+      pendingProject: (document.querySelector("#chat .chat-empty h2") || {}).textContent || null,
+      inputReady: !document.getElementById("input").readOnly && !document.getElementById("input").disabled,
       elapsedMs: performance.now() - clickedAt,
     };
   })()`);
@@ -135,6 +137,7 @@ async function main() {
   const coldA = await clickAndWait(PROJECT_A);
   check("project highlight changes synchronously", coldA.immediate.cwd === PROJECT_A && coldA.immediate.active === PROJECT_A, coldA);
   check("chat loading overlay stays hidden on click", coldA.immediate.overlayHidden, coldA);
+  check("cold project frontend appears synchronously", coldA.immediate.pendingProject === PROJECT_A.split(/[\\/]/).pop() && coldA.immediate.inputReady, coldA);
   check("cold project eventually connects", coldA.connected && !coldA.connecting && coldA.finalCwd === PROJECT_A, coldA);
   console.log(`  cold A: ${Math.round(coldA.totalMs)}ms`);
 

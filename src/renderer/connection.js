@@ -7,6 +7,7 @@
 function applyConnectData(data) {
   state.connected = true;
   state.projectConnecting = false;
+  state.sessionPreparing = false;
   if (jumpPending) {
     // 切换前有点击「插队」待发的消息 → 放回原会话队列，不丢
     queueState().items.unshift(jumpPending);
@@ -79,18 +80,18 @@ function bootError(message) {
 
 let projectConnectSeq = 0;
 let projectConnectPromise = null;
-let projectPendingTimer = null;
 
-function renderProjectPending(cwd, seq) {
-  if (seq !== projectConnectSeq || cwd !== state.cwd || !state.projectConnecting) return;
+function resetConversationView(activeFile, { retainCapabilities = false, session = null } = {}) {
   clearTimeout(nameTimer);
-  state.session = null;
-  state.activeFile = null;
+  state.session = session;
+  state.activeFile = activeFile;
   state.activeMsgCount = 0;
   state.history = { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false };
-  state.models = [];
-  state.thinkingLevels = ["off"];
-  state.commands = [];
+  if (!retainCapabilities) {
+    state.models = [];
+    state.thinkingLevels = ["off"];
+    state.commands = [];
+  }
   refreshContextReferencePopup();
   state.queue = { steering: [], followUp: [] };
   state.stats = null;
@@ -108,17 +109,42 @@ function renderProjectPending(cwd, seq) {
   updateStatusRight();
 }
 
+function renderProjectPending(cwd, seq) {
+  if (seq !== projectConnectSeq || cwd !== state.cwd || !state.projectConnecting) return;
+  state.sessionPreparing = false;
+  resetConversationView(null);
+}
+
+/** 新会话点击后的乐观首屏：保留模型能力数据，聊天和标签先在本地立即切换。 */
+function renderPendingNewSession(file) {
+  const previous = state.session;
+  const optimisticSession = previous
+    ? { ...previous, sessionFile: file, sessionName: null, isStreaming: false }
+    : { sessionFile: file, sessionName: null, isStreaming: false };
+  state.sessionPreparing = true;
+  resetConversationView(file, { retainCapabilities: true, session: optimisticSession });
+  if (window.WorkspaceTabs) WorkspaceTabs.openPendingSession(file);
+  els.input.focus();
+}
+
 /** 等待当前项目连接完成；输入内容保留，失败时不会误发给上一个项目。 */
 function ensureProjectReady() {
   if (state.projectConnecting && projectConnectPromise) return projectConnectPromise;
   return Promise.resolve(!!state.connected);
 }
 
+/** 发送命令前的唯一就绪门：项目和乐观新会话都完成后才允许路由到活动频道。 */
+function ensureConversationReady() {
+  if (state.sessionPreparing && sessionPreparePromise) return sessionPreparePromise;
+  return ensureProjectReady();
+}
+
 async function connectTo(cwd) {
-  const prev = snapshotActiveSession();
+  const visiblePrev = snapshotActiveSession();
+  const interruptedPrev = invalidatePendingNewSession();
+  const prev = interruptedPrev || visiblePrev;
   const seq = ++projectConnectSeq;
   const isProjectSwitch = els.boot.classList.contains("hidden");
-  clearTimeout(projectPendingTimer);
   hideChatLoading();
   state.cwd = cwd;
   state.connected = false;
@@ -129,19 +155,15 @@ async function connectTo(cwd) {
   setConnDot("connecting");
   setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
 
-  // 热频道通常在一帧内返回，不清空聊天区；冷路径超过阈值后切到轻量项目空白页。
-  if (isProjectSwitch) {
-    projectPendingTimer = setTimeout(() => renderProjectPending(cwd, seq), 120);
-  }
+  // 项目导航的可见状态在当前帧完成，冷启动与首屏聚合全部留在后台。
+  if (isProjectSwitch) renderProjectPending(cwd, seq);
 
   const operation = (async () => {
     const res = await api.connect(cwd);
     if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
-    clearTimeout(projectPendingTimer);
-    projectPendingTimer = null;
     setStatusEntry("boot", null);
     if (!res || !res.ok) {
-      // 无论 120ms 占位计时器是否触发，都清掉上一项目的聊天，避免错误页残留旧内容。
+      // 清掉上一项目的聊天，避免错误页残留旧内容。
       renderProjectPending(cwd, seq);
       state.projectConnecting = false;
       rebuildChat();
@@ -152,12 +174,19 @@ async function connectTo(cwd) {
     state.connected = true;
     state.projectConnecting = false;
     setConnDot("connected");
-    applyConnectData(res.data);
+    // 用户在冷项目准备期间点了新会话：保持已经显示的前端空会话，
+    // 仅把项目频道标为就绪；紧接着的 new_session 会提交最终 bundle。
+    if (!state.sessionPreparing) applyConnectData(res.data);
     cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
-    await Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)]);
-    if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
-    renderSessionList();
-    renderProjects();
+    const chromeRefresh = Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)])
+      .then(() => {
+        if (seq !== projectConnectSeq || cwd !== state.cwd) return;
+        renderSessionList();
+        renderProjects();
+      })
+      .catch(() => {});
+    // 启动恢复标签依赖会话列表；普通项目切换不应被这些附属 IPC 阻塞。
+    if (!isProjectSwitch) await chromeRefresh;
     return true;
   })();
   projectConnectPromise = operation;

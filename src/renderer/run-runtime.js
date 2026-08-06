@@ -83,20 +83,38 @@ function stopRunTimer() {
 }
 
 function updateRunIndicator() {
+  if (state.sendPreparing && !state.isStreaming) {
+    const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
+    els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>正在准备回答…</span>`;
+    return;
+  }
   if (!state.isStreaming || !state.runStartedAt) return;
   const secs = (Date.now() - state.runStartedAt) / 1000;
   const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
   els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>工作中 ${fmtDuration(secs)}</span>`;
 }
 
+function setComposerPreparing(on) {
+  state.sendPreparing = !!on;
+  if (state.isStreaming) return;
+  els.streamingIndicator.classList.toggle("hidden", !state.sendPreparing);
+  els.btnStop.classList.add("hidden");
+  if (state.sendPreparing) updateRunIndicator();
+  syncRunUiTimer(true);
+}
+
 function setStreaming(on) {
   state.isStreaming = on;
-  els.streamingIndicator.classList.toggle("hidden", !on);
+  if (on) state.sendPreparing = false;
+  els.streamingIndicator.classList.toggle("hidden", !on && !state.sendPreparing);
   els.btnStop.classList.toggle("hidden", !on);
   if (on) {
     runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
     startRunTimer();
-  } else stopRunTimer();
+  } else {
+    stopRunTimer();
+    if (state.sendPreparing) updateRunIndicator();
+  }
   renderQueueChips(); // 队列按钮文案随运行状态切换（插队/发送）
 }
 

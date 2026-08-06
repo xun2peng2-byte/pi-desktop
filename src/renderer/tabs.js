@@ -241,6 +241,32 @@ window.WorkspaceTabs = (() => {
     activate(tab.id);
   }
 
+  /** 新会话的后端尚未返回 sessionFile：只建立前端标签，不触发会话切换 RPC。 */
+  function openPendingSession(file) {
+    let tab = tabs.find((t) => t.kind === "session" && t.file === file);
+    if (!tab) {
+      tab = { id: sessionId(file), kind: "session", file };
+      tabs.push(tab);
+    }
+    activeId = tab.id;
+    showView("session");
+    render();
+    persist();
+  }
+
+  /** 临时新会话被项目/会话切换取代：安静移除，后续真实连接数据会重新对齐标签。 */
+  function cancelPendingSession(file) {
+    const index = tabs.findIndex((tab) => tab.kind === "session" && tab.file === file);
+    if (index < 0) return;
+    const [tab] = tabs.splice(index, 1);
+    if (activeId === tab.id) {
+      activeId = null;
+      showView("session");
+    }
+    render();
+    persist();
+  }
+
   /** 数据库等工具视图发起引用后，回到当前已加载的会话输入区。 */
   function activateCurrentSession() {
     let tab = tabs.find((entry) => entry.kind === "session" && entry.file === ctx.state.activeFile);
@@ -798,7 +824,7 @@ window.WorkspaceTabs = (() => {
   }
 
   return {
-    init, openSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
+    init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
     isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
   };
 })();

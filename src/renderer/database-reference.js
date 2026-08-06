@@ -12,12 +12,19 @@
 
   function safeReferences(references) {
     if (!Array.isArray(references)) return [];
-    return references.slice(0, 5).map((ref) => ({
-      sourceId: String((ref && ref.sourceId) || "").slice(0, 100),
-      label: String((ref && ref.label) || "未命名数据源").slice(0, 200),
-      type: String((ref && ref.type) || "").slice(0, 80),
-      scopeLabel: String((ref && ref.scopeLabel) || "当前可见结构").slice(0, 240),
-    }));
+    return references.slice(0, 5).map((ref) => {
+      const safe = {
+        sourceId: String((ref && ref.sourceId) || "").slice(0, 100),
+        label: String((ref && ref.label) || "未命名数据源").slice(0, 200),
+        type: String((ref && ref.type) || "").slice(0, 80),
+        scopeLabel: String((ref && ref.scopeLabel) || "当前可见结构").slice(0, 240),
+      };
+      if (ref && ["source", "db", "schema", "table"].includes(ref.kind)) safe.kind = ref.kind;
+      if (ref && ref.group) safe.group = String(ref.group).slice(0, 180);
+      if (ref && ref.groupKind) safe.groupKind = ref.groupKind === "schema" ? "schema" : "db";
+      if (ref && ref.table) safe.table = String(ref.table).slice(0, 180);
+      return safe;
+    });
   }
 
   function append(text, references, context) {

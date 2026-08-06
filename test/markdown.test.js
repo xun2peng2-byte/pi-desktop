@@ -37,3 +37,11 @@ test("explicit local markdown links remain inert until validation", () => {
   assert.match(html, /<code class="file-ref-candidate" data-file-path="output\/preview\.pdf">/);
   assert.doesNotMatch(html, /<a class="file-chip"/);
 });
+
+test("source file references with line locations remain file candidates", () => {
+  const html = loadMarkdown().render("Check `src/renderer/app.js:42:7` and `README.md#L12-L18`.");
+
+  assert.match(html, /data-file-path="src\/renderer\/app\.js:42:7"/);
+  assert.match(html, /data-file-path="README\.md#L12-L18"/);
+  assert.doesNotMatch(html, /<button class="file-chip"/);
+});

@@ -11,7 +11,7 @@ function ensureRunSummary() {
 
 function hasActiveRunUi() {
   const block = runSummary && runSummary.statsBlock;
-  return state.isStreaming || !!(block && !block.finalized);
+  return state.sendPreparing || state.isStreaming || !!(block && !block.finalized);
 }
 
 function runUiDelay() {

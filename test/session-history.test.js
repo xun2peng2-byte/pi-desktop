@@ -33,6 +33,7 @@ test("按页读取当前叶子分支，不返回废弃分支", async () => {
   const store = new SessionHistoryStore({ pageSize: 2 });
   const latest = await store.readInitialPage(file);
   assert.deepEqual(latest.messages.map((message) => message.content), ["b", "c"]);
+  assert.deepEqual(latest.messages.map((message) => message.__historyEntryId), ["b", "c"]);
   assert.equal(latest.total, 3);
   const older = await store.readOlderPage(file, latest.cursor);
   assert.deepEqual(older.messages.map((message) => message.content), ["a"]);

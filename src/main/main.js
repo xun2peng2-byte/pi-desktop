@@ -242,6 +242,7 @@ const {
   connectProject,
   switchToSession,
   newSession,
+  forkFromUserMessage,
   historyStore,
   usageStore,
   pool,
@@ -307,7 +308,7 @@ ipcMain.handle("pi:switchSession", async (_e, file) => {
   try {
     return { ok: true, data: await switchToSession(file) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err), cancelled: !!err.cancelled };
+    return { ok: false, error: String(err && err.message ? err.message : err), cancelled: !!err.cancelled, stale: !!err.stale };
   }
 });
 
@@ -315,7 +316,31 @@ ipcMain.handle("pi:newSession", async () => {
   try {
     return { ok: true, ...(await newSession()) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
+    return { ok: false, error: String(err && err.message ? err.message : err), stale: !!err.stale };
+  }
+});
+
+ipcMain.handle("pi:forkUserMessage", async (_e, selector) => {
+  try {
+    const result = await forkFromUserMessage(selector || {});
+    let warning = "";
+    if (selector && selector.discardSource === true && result.sourceFile) {
+      try {
+        if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
+        configStore.setPinned(result.sourceFile, false);
+        historyStore.invalidate(result.sourceFile);
+      } catch (error) {
+        warning = `已切换到撤回后的会话，但原会话移入回收站失败：${String(error && error.message ? error.message : error)}`;
+      }
+    }
+    return { ok: true, ...result, warning };
+  } catch (error) {
+    return {
+      ok: false,
+      error: String(error && error.message ? error.message : error),
+      cancelled: !!(error && error.cancelled),
+      stale: !!(error && error.stale),
+    };
   }
 });
 

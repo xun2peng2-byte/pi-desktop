@@ -299,7 +299,10 @@ async function readMessageFromHandle(handle, descriptor, lazyTools) {
 /** @param {object} entry 会话条目；@param {object} descriptor 索引描述；@param {boolean} lazyTools 是否延迟工具正文。 */
 function entryToMessage(entry, descriptor, lazyTools) {
   if (entry.type === "message") {
-    const message = entry.message;
+    const source = entry.message;
+    const message = source && source.role === "user"
+      ? { ...source, __historyEntryId: descriptor.id }
+      : source;
     if (lazyTools && message) {
       if (message.role === "toolResult") {
         return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };

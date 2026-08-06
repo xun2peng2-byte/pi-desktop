@@ -216,7 +216,7 @@ function renderAttachTray() {
     chip.className = `attach-chip ${att.kind}`;
     if (att.kind === "image") {
       chip.innerHTML =
-        `<span class="attach-thumb"><img src="${att.previewUrl}" alt=""></span>` +
+        `<button type="button" class="attach-thumb" data-image-preview aria-label="放大查看 ${escapeHtml(att.name)}"><img src="${att.previewUrl}" alt="${escapeHtml(att.name)}"></button>` +
         `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(fmtSize(att.size))}</span></span>`;
     } else if (att.kind === "database") {
@@ -646,6 +646,10 @@ function databaseDisplayRef(att) {
     label: att.name || "未命名数据源",
     type: att.type || "",
     scopeLabel: att.scopeLabel || "当前可见结构",
+    kind: att.refKind || (att.table ? "table" : att.group ? att.groupKind || "db" : "source"),
+    group: att.group || "",
+    groupKind: att.groupKind || "db",
+    table: att.table || "",
   };
 }
 
@@ -691,12 +695,43 @@ async function resolveChatReferenceContext(referenceAtts) {
 async function sendCurrentInput() {
   if (composerSendPending) return;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return;
+  const text = els.input.value.trim();
+  const atts = state.pendingAttachments.slice();
+  const waitsForBackend = state.projectConnecting || state.sessionPreparing;
+  let staged = false;
+
+  const clearSubmittedComposer = () => {
+    els.input.value = "";
+    autogrow();
+    const sentIds = new Set(atts.map((att) => att.id));
+    state.pendingAttachments = state.pendingAttachments.filter((att) => !sentIds.has(att.id));
+    renderAttachTray();
+  };
+  const restoreSubmittedComposer = () => {
+    if (!els.input.value) els.input.value = text;
+    const existingIds = new Set(state.pendingAttachments.map((att) => att.id));
+    state.pendingAttachments = [...atts.filter((att) => !existingIds.has(att.id)), ...state.pendingAttachments];
+    autogrow();
+    renderAttachTray();
+  };
+
   composerSendPending = true;
   els.btnSend.disabled = true;
+  els.input.readOnly = true;
+  els.btnAttach.disabled = true;
+  els.btnDbRef.disabled = true;
+  if (els.btnSshRef) els.btnSshRef.disabled = true;
+  els.attachTray.inert = true;
   try {
-    if (!(await ensureProjectReady())) return;
-    const text = els.input.value.trim();
-    const atts = state.pendingAttachments.slice();
+    if (waitsForBackend) {
+      clearSubmittedComposer();
+      staged = true;
+      setComposerPreparing(true);
+    }
+    if (!(await ensureConversationReady())) {
+      if (staged) restoreSubmittedComposer();
+      return;
+    }
     if (!text && !atts.length) return;
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     const databases = atts.filter((att) => att.kind === "database");
@@ -704,16 +739,12 @@ async function sendCurrentInput() {
 
     // 元数据读取可能包含多次 schema 查询。输入先原样保留；若期间切换会话，
     // 放弃本次发送，避免把旧会话的问题送进新会话。
-    els.input.readOnly = true;
-    els.btnAttach.disabled = true;
-    els.btnDbRef.disabled = true;
-    if (els.btnSshRef) els.btnSshRef.disabled = true;
-    els.attachTray.inert = true;
     const [dbContext, chatReferenceContext] = await Promise.all([
       databases.length ? resolveDatabaseContext(databases) : null,
       chatReferences.length ? resolveChatReferenceContext(chatReferences) : null,
     ]);
     if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
+      if (staged) restoreSubmittedComposer();
       toast("会话已切换，消息仍保留在输入区", "warning", 3000);
       return;
     }
@@ -722,20 +753,16 @@ async function sendCurrentInput() {
       : [];
     const otherAttachments = atts.filter((attachment) => attachment.kind !== "context-reference");
     if (chatReferences.length && !validChatReferences.length && !text && !otherAttachments.length) {
+      if (staged) restoreSubmittedComposer();
       toast("引用目标已不存在，消息仍保留在输入区", "warning", 3000);
       return;
     }
 
-    els.input.value = "";
-    autogrow();
+    if (!staged) clearSubmittedComposer();
     hideSlashPopup();
     hideContextReferencePopup();
     hideDbRefPopover();
     if (window.SshManager) window.SshManager.hideReferencePicker();
-    const sentIds = new Set(atts.map((att) => att.id));
-    state.pendingAttachments = state.pendingAttachments.filter((att) => !sentIds.has(att.id));
-    renderAttachTray();
-
     // 图片走 RPC images 字段；文件以路径引用拼进消息文本（pi 用 read/bash 等工具读取）
     const images = atts
       .filter((a) => a.kind === "image")
@@ -767,6 +794,7 @@ async function sendCurrentInput() {
     }
     await sendQueueItem(item);
   } finally {
+    setComposerPreparing(false);
     composerSendPending = false;
     els.input.readOnly = false;
     els.btnAttach.disabled = false;

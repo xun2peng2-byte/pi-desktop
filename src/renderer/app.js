@@ -21,6 +21,7 @@ const els = {
   winClose: $("win-close"),
   btnImmersive: $("btn-immersive"),
   chat: $("chat"),
+  chatScrollBottom: $("chat-scroll-bottom"),
   chatLoading: $("chat-loading"),
   input: $("input"),
   btnSend: $("btn-send"),
@@ -93,6 +94,10 @@ const els = {
   sshRefPopover: $("ssh-ref-popover"),
   attachTray: $("attach-tray"),
   dropOverlay: $("drop-overlay"),
+  imagePreviewOverlay: $("image-preview-overlay"),
+  imagePreviewStage: $("image-preview-stage"),
+  imagePreviewImage: $("image-preview-image"),
+  imagePreviewClose: $("image-preview-close"),
   btnGit: $("btn-git"),
   btnDb: $("btn-db"),
 };
@@ -106,6 +111,8 @@ const state = {
   projects: [],
   connected: false,
   projectConnecting: false,
+  sessionPreparing: false, // 新会话前端已切换，后端 new_session 尚未完成
+  sendPreparing: false, // 用户已提交，正在等待项目/会话后端就绪
   session: null, // get_state 数据
   activeFile: null, // 当前展示的会话文件（事件按此区分前台/后台）
   activeMsgCount: 0, // 当前会话消息数（0 = 空会话，离开时自动清理）
@@ -214,15 +221,80 @@ function escapeHtml(s) {
   return Markdown.escapeHtml(s == null ? "" : String(s));
 }
 
+const CHAT_BOTTOM_THRESHOLD = 80;
 let stickToBottom = true;
-els.chat.addEventListener("scroll", () => {
+
+function chatBottomDistance() {
   const el = els.chat;
-  stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+}
+
+function updateChatScrollButton() {
+  const hasOverflow = els.chat.scrollHeight > els.chat.clientHeight + 1;
+  els.chatScrollBottom.classList.toggle("hidden", !hasOverflow || stickToBottom);
+}
+
+els.chat.addEventListener("scroll", () => {
+  stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
+  updateChatScrollButton();
+});
+els.chat.addEventListener("load", (event) => {
+  if (event.target instanceof HTMLImageElement) scrollToBottom();
+}, true);
+
+els.chatScrollBottom.addEventListener("click", () => {
+  scrollToBottom(true);
 });
 
 function scrollToBottom(force) {
+  if (force) stickToBottom = true;
   if (force || stickToBottom) els.chat.scrollTop = els.chat.scrollHeight;
+  updateChatScrollButton();
 }
+
+let imagePreviewReturnFocus = null;
+
+function openImagePreview(trigger) {
+  const image = trigger && trigger.querySelector("img");
+  if (!image || !image.src) return;
+  imagePreviewReturnFocus = trigger;
+  els.imagePreviewOverlay.classList.remove("is-actual-size");
+  els.imagePreviewImage.src = image.currentSrc || image.src;
+  els.imagePreviewImage.alt = image.alt || "图片预览";
+  els.imagePreviewOverlay.classList.remove("hidden");
+  els.imagePreviewClose.focus();
+}
+
+function closeImagePreview() {
+  if (els.imagePreviewOverlay.classList.contains("hidden")) return;
+  els.imagePreviewOverlay.classList.add("hidden");
+  els.imagePreviewOverlay.classList.remove("is-actual-size");
+  els.imagePreviewImage.removeAttribute("src");
+  if (imagePreviewReturnFocus && imagePreviewReturnFocus.isConnected) imagePreviewReturnFocus.focus();
+  imagePreviewReturnFocus = null;
+}
+
+document.addEventListener("click", (event) => {
+  const trigger = event.target.closest("[data-image-preview]");
+  if (!trigger) return;
+  event.preventDefault();
+  openImagePreview(trigger);
+});
+
+els.imagePreviewImage.addEventListener("click", (event) => {
+  event.stopPropagation();
+  els.imagePreviewOverlay.classList.toggle("is-actual-size");
+});
+els.imagePreviewClose.addEventListener("click", closeImagePreview);
+els.imagePreviewOverlay.addEventListener("click", (event) => {
+  if (event.target === els.imagePreviewOverlay || event.target === els.imagePreviewStage) closeImagePreview();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || els.imagePreviewOverlay.classList.contains("hidden")) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeImagePreview();
+});
 
 function fmtTime(ms) {
   const diff = Date.now() - ms;

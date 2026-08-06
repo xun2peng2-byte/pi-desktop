@@ -28,6 +28,23 @@ function basenameOf(value) {
   return pathApiFor(value).basename(value);
 }
 
+function splitPathLocation(value) {
+  const source = String(value || "").trim();
+  let match = source.match(/^(.*)#L(\d+)(?:-L\d+)?$/i);
+  if (match && match[1]) {
+    return { path: match[1], line: Number(match[2]), column: null };
+  }
+  match = source.match(/^(.*?):(\d+)(?::(\d+))?$/);
+  if (match && match[1]) {
+    return {
+      path: match[1],
+      line: Number(match[2]),
+      column: match[3] ? Number(match[3]) : null,
+    };
+  }
+  return { path: source, line: null, column: null };
+}
+
 function cleanPathHint(value) {
   let hint = String(value || "").trim();
   if (!hint) return null;
@@ -40,6 +57,7 @@ function cleanPathHint(value) {
       return null;
     }
   }
+  hint = splitPathLocation(hint).path;
   return isAbsolutePath(hint) ? normalizeAbsolutePath(hint) : null;
 }
 
@@ -104,10 +122,15 @@ function resultFor(resolved, stat, extra = {}) {
 
 function resolveChatFile(input, cwd, contextText) {
   const value = typeof input === "string" ? input.trim() : "";
-  const direct = resolveChatPath(input, cwd);
-  const directStat = statPath(direct);
-  if (!value || isAbsolutePath(value) || /^file:\/\//i.test(value)) {
-    return resultFor(direct, directStat);
+  const literal = resolveChatPath(value, cwd);
+  const literalStat = statPath(literal);
+  const location = literalStat ? { path: value, line: null, column: null } : splitPathLocation(value);
+  const pathValue = location.path;
+  const direct = literalStat ? literal : resolveChatPath(pathValue, cwd);
+  const directStat = literalStat || statPath(direct);
+  const locationInfo = { line: location.line, column: location.column };
+  if (!pathValue || isAbsolutePath(pathValue) || /^file:\/\//i.test(pathValue)) {
+    return resultFor(direct, directStat, locationInfo);
   }
 
   const matches = new Map();
@@ -123,21 +146,22 @@ function resolveChatFile(input, cwd, contextText) {
     const hintStat = statPath(hint);
     if (!hintStat) continue;
     let candidate = null;
-    if (hintStat.isDirectory()) candidate = resolveFrom(hint, value);
-    else if (basenameOf(hint) === basenameOf(value)) candidate = hint;
+    if (hintStat.isDirectory()) candidate = resolveFrom(hint, pathValue);
+    else if (basenameOf(hint) === basenameOf(pathValue)) candidate = hint;
     addMatch(candidate, statPath(candidate));
   }
 
   if (matches.size === 1) {
     const match = matches.values().next().value;
-    return resultFor(match.resolved, match.stat);
+    return resultFor(match.resolved, match.stat, locationInfo);
   }
-  if (matches.size > 1) return resultFor(null, null, { ambiguous: true });
-  return resultFor(direct, null);
+  if (matches.size > 1) return resultFor(null, null, { ambiguous: true, ...locationInfo });
+  return resultFor(direct, null, locationInfo);
 }
 
 module.exports = {
   extractChatPathHints,
   resolveChatFile,
   resolveChatPath,
+  splitPathLocation,
 };
