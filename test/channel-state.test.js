@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isChannelBusy, isChannelIdle } = require("../src/main/channel-state");
+const { hasPendingChannelWork, isChannelBusy, isChannelIdle } = require("../src/main/channel-state");
 
 test("promptPending channels are busy before agent_start", () => {
   const channel = { dead: false, streaming: false, promptPending: true };
@@ -17,6 +17,28 @@ test("streaming channels are busy and settled channels are idle", () => {
 
   channel.streaming = false;
   assert.equal(isChannelBusy(channel), false);
+  assert.equal(isChannelIdle(channel), true);
+});
+
+test("channels with pending RPC or bundle work are not reusable idle channels", () => {
+  const channel = {
+    dead: false,
+    streaming: false,
+    promptPending: false,
+    client: { pending: new Map([["state", {}]]) },
+    bundleCache: { pending: null },
+  };
+  assert.equal(hasPendingChannelWork(channel), true);
+  assert.equal(isChannelBusy(channel), false);
+  assert.equal(isChannelIdle(channel), false);
+
+  channel.client.pending.clear();
+  channel.bundleCache.pending = { promise: Promise.resolve() };
+  assert.equal(hasPendingChannelWork(channel), true);
+  assert.equal(isChannelIdle(channel), false);
+
+  channel.bundleCache.pending = null;
+  assert.equal(hasPendingChannelWork(channel), false);
   assert.equal(isChannelIdle(channel), true);
 });
 

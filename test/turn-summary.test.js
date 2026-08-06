@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseApplyPatchChanges, collectChangedFiles } = require("../src/renderer/turn-summary");
+const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles } = require("../src/renderer/turn-summary");
 
 test("parseApplyPatchChanges extracts add, update, delete, and move targets", () => {
   const patch = [
@@ -29,7 +29,13 @@ test("collectChangedFiles keeps successful structured writes and de-duplicates p
   const activity = {
     kind: "activity",
     items: [
-      { kind: "tool", name: "edit", status: "done", args: { path: "src/app.js" } },
+      {
+        kind: "tool",
+        name: "edit",
+        status: "done",
+        args: { path: "src/app.js" },
+        details: { patch: "--- src/app.js\n+++ src/app.js\n@@\n-old\n+next" },
+      },
       { kind: "tool", name: "write", status: "done", args: { path: "src/app.js", content: "next" } },
       { kind: "tool", name: "edit", status: "error", args: { path: "src/failed.js" } },
       { kind: "tool", name: "bash", status: "done", args: { command: "touch src/unknown.js" } },
@@ -43,16 +49,70 @@ test("collectChangedFiles keeps successful structured writes and de-duplicates p
   };
 
   assert.deepEqual(collectChangedFiles([activity]), [
-    { path: "src/app.js", status: "modified" },
-    { path: "src/new.js", status: "added" },
+    {
+      path: "src/app.js",
+      status: "modified",
+      add: 3,
+      del: 2,
+      diffs: [
+        "--- src/app.js\n+++ src/app.js\n@@\n-old\n+next",
+        "--- src/app.js\n+++ src/app.js\n@@ new file @@\n+next",
+        "--- src/app.js\n+++ src/app.js\n@@\n-a\n+b",
+      ],
+    },
+    {
+      path: "src/new.js",
+      status: "added",
+      add: 1,
+      del: 0,
+      diffs: ["--- /dev/null\n+++ src/new.js\n+x"],
+    },
   ]);
 });
 
 test("collectChangedFiles handles Windows paths case-insensitively", () => {
   assert.deepEqual(collectChangedFiles([
-    { kind: "tool", name: "write", status: "done", args: { path: "C:\\Work\\Result.txt" } },
+    { kind: "tool", name: "write", status: "done", args: { path: "C:\\Work\\Result.txt", content: "next" } },
     { kind: "tool", name: "edit", status: "done", args: { path: "c:/work/result.txt" } },
   ]), [
-    { path: "c:/work/result.txt", status: "modified" },
+    {
+      path: "c:/work/result.txt",
+      status: "modified",
+      add: 1,
+      del: 0,
+      diffs: ["--- C:\\Work\\Result.txt\n+++ C:\\Work\\Result.txt\n@@ new file @@\n+next"],
+    },
+  ]);
+});
+
+test("parseApplyPatchFileChanges returns per-file stats and expandable diffs", () => {
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/app.js",
+    "@@",
+    "-old",
+    "+new",
+    "+extra",
+    "*** Add File: src/new.js",
+    "+first",
+    "+second",
+    "*** End Patch",
+  ].join("\n");
+
+  assert.deepEqual(parseApplyPatchFileChanges(patch), [
+    {
+      path: "src/app.js",
+      status: "modified",
+      add: 2,
+      del: 1,
+      diff: "--- src/app.js\n+++ src/app.js\n@@\n-old\n+new\n+extra",
+    },
+    {
+      path: "src/new.js",
+      status: "added",
+      add: 2,
+      del: 0,
+      diff: "--- /dev/null\n+++ src/new.js\n+first\n+second",
+    },
   ]);
 });

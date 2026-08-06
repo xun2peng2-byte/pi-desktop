@@ -9,11 +9,15 @@ const PORT = Number(process.env.CDP_PORT || 9788);
 const ROOT = process.env.SSH_E2E_DIR || "C:/tmp/ssh-manager-e2e";
 const SCREENSHOT = path.join(ROOT, "ssh-manager.png");
 const NAME = "e2e-ssh-reference";
+const KEY_NAME = "e2e-ssh-key";
 const PASSWORD = "e2e-password-must-stay-encrypted";
+const KEY_PASSPHRASE = "e2e-key-passphrase-must-stay-encrypted";
+const KEY_FILE = path.join(ROOT, "id_ed25519");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
 let requestId = 0;
 let connectionId = null;
+let keyConnectionId = null;
 let failures = 0;
 const pending = new Map();
 const exceptions = [];
@@ -51,6 +55,7 @@ async function waitFor(expression, timeoutMs = 30000, label = expression) {
 
 async function main() {
   fs.mkdirSync(ROOT, { recursive: true });
+  fs.writeFileSync(KEY_FILE, "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-private-key-material-for-ui-check\n-----END OPENSSH PRIVATE KEY-----\n");
   const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("index.html target not found");
@@ -95,6 +100,19 @@ async function main() {
   })`);
   check("bundled sshpass runtime is ready", runtime.ready && /sshpass\.exe$/i.test(runtime.path || ""), runtime);
 
+  console.log("== local OpenSSH discovery entry ==");
+  check("manager exposes one-click local SSH import", await evaluate(`!!document.querySelector("[data-ssh-import]")`));
+  await evaluate(`document.querySelector("[data-ssh-import]").click()`);
+  await waitFor(`!!document.querySelector("[data-ssh-choose-directory]")`, 10000, "local SSH discovery");
+  const discoveryUi = await evaluate(`({
+    heading: document.querySelector("#ssh-modal h3")?.textContent,
+    hasFolderChoice: !!document.querySelector("[data-ssh-choose-directory]"),
+    sourceVisible: !!document.querySelector(".ssh-import-source")
+  })`);
+  check("discovery always keeps a folder chooser for non-default locations", discoveryUi.heading === "导入本机 SSH" && discoveryUi.hasFolderChoice && discoveryUi.sourceVisible, discoveryUi);
+  await evaluate(`document.querySelector("[data-ssh-back]").click()`);
+  await waitFor(`!!document.querySelector("[data-ssh-add]")`, 5000, "SSH manager after discovery");
+
   await evaluate(`document.querySelector("[data-ssh-add]").click()`);
   await waitFor(`!!document.getElementById("ssh-password")`, 5000, "SSH form");
   const formLayout = await evaluate(`(() => {
@@ -105,9 +123,15 @@ async function main() {
       input.value = value;
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    return { passwordType: modal.querySelector("#ssh-password").type, autocomplete: modal.querySelector("#ssh-password").autocomplete };
+    return {
+      passwordType: modal.querySelector("#ssh-password").type,
+      autocomplete: modal.querySelector("#ssh-password").autocomplete,
+      passwordSelected: modal.querySelector('[data-ssh-auth="password"]').getAttribute("aria-pressed"),
+      hasKeyMode: !!modal.querySelector('[data-ssh-auth="key"]')
+    };
   })()`);
   check("password field uses a masked credential control", formLayout.passwordType === "password" && formLayout.autocomplete === "new-password", formLayout);
+  check("connection form provides password and private-key authentication", formLayout.passwordSelected === "true" && formLayout.hasKeyMode, formLayout);
   await evaluate(`document.querySelector("[data-ssh-save]").click()`);
   await waitFor(`state.sshConnections.some((connection) => connection.name === ${JSON.stringify(NAME)}) && !!document.querySelector("[data-ssh-id]")`, 10000, "saved SSH row");
   const saved = await evaluate(`(() => {
@@ -143,6 +167,37 @@ async function main() {
   const renamed = await evaluate(`window.piDesktop.sshSave({ name: "e2e-ssh-live", host: "localhost", port: 65022, username: "tester" }, ${JSON.stringify(connectionId)})`);
   await waitFor(`state.sshConnections.some((connection) => connection.name === "e2e-ssh-live")`, 5000, "ssh:changed renderer event");
   check("IPC change event updates renderer state immediately", renamed.ok === true);
+
+  console.log("== private-key form and encrypted passphrase ==");
+  await evaluate(`document.querySelector("[data-ssh-add]").click()`);
+  await evaluate(`document.querySelector('[data-ssh-auth="key"]').click()`);
+  const keyForm = await evaluate(`(() => {
+    const modal = document.getElementById("ssh-modal");
+    const values = ${JSON.stringify({ name: KEY_NAME, host: "key.example.test", port: "22", username: "deploy" })};
+    for (const [key, value] of Object.entries(values)) modal.querySelector("#ssh-" + key).value = value;
+    modal.querySelector("#ssh-key-path").value = ${JSON.stringify(KEY_FILE)};
+    modal.querySelector("#ssh-passphrase").value = ${JSON.stringify(KEY_PASSPHRASE)};
+    return {
+      keySelected: modal.querySelector('[data-ssh-auth="key"]').getAttribute("aria-pressed"),
+      keyFieldsVisible: !modal.querySelector('[data-ssh-auth-fields="key"]').hidden,
+      passwordFieldsHidden: modal.querySelector('[data-ssh-auth-fields="password"]').hidden,
+      passphraseType: modal.querySelector("#ssh-passphrase").type
+    };
+  })()`);
+  check("private-key mode switches fields without exposing the passphrase", keyForm.keySelected === "true" && keyForm.keyFieldsVisible && keyForm.passwordFieldsHidden && keyForm.passphraseType === "password", keyForm);
+  await evaluate(`document.querySelector("[data-ssh-save]").click()`);
+  await waitFor(`state.sshConnections.some((connection) => connection.name === ${JSON.stringify(KEY_NAME)})`, 10000, "saved key connection");
+  const keySaved = await evaluate(`(() => {
+    const connection = state.sshConnections.find((item) => item.name === ${JSON.stringify(KEY_NAME)});
+    const row = document.querySelector('[data-ssh-id="' + connection.id + '"]');
+    return { id: connection.id, authType: connection.authType, hasPassphrase: connection.hasPassphrase, path: connection.keyPath, passphraseVisible: row.textContent.includes(${JSON.stringify(KEY_PASSPHRASE)}) };
+  })()`);
+  keyConnectionId = keySaved.id;
+  const rawWithKey = fs.readFileSync(storeFile, "utf8");
+  check("key connection stores only its path and encrypted passphrase", keySaved.authType === "key" && keySaved.hasPassphrase && keySaved.path === KEY_FILE && !keySaved.passphraseVisible && rawWithKey.includes("passphraseEncrypted") && !rawWithKey.includes(KEY_PASSPHRASE), keySaved);
+  await evaluate(`window.piDesktop.sshDelete(${JSON.stringify(keyConnectionId)})`);
+  await waitFor(`!state.sshConnections.some((connection) => connection.id === ${JSON.stringify(keyConnectionId)})`, 5000, "key connection cleanup");
+  keyConnectionId = null;
 
   console.log("== conversation references ==");
   await evaluate(`document.querySelector('[data-ssh-id="${connectionId}"] [data-ssh-reference]').click()`);
@@ -193,6 +248,9 @@ main()
   .finally(async () => {
     if (connectionId && socket && socket.readyState === WebSocket.OPEN) {
       try { await evaluate(`window.piDesktop.sshDelete(${JSON.stringify(connectionId)})`); } catch { /* cleanup only */ }
+    }
+    if (keyConnectionId && socket && socket.readyState === WebSocket.OPEN) {
+      try { await evaluate(`window.piDesktop.sshDelete(${JSON.stringify(keyConnectionId)})`); } catch { /* cleanup only */ }
     }
     if (socket) socket.close();
   });

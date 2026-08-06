@@ -20,12 +20,50 @@
     return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
   }
 
-  function parseApplyPatchChanges(patch) {
+  function textLineCount(text) {
+    if (typeof text !== "string" || !text) return 0;
+    const lines = text.split(/\r?\n/).length;
+    return text.endsWith("\n") ? lines - 1 : lines;
+  }
+
+  function diffStats(patch) {
+    let add = 0;
+    let del = 0;
+    for (const line of String(patch || "").split(/\r?\n/)) {
+      if (line.startsWith("+++") || line.startsWith("---")) continue;
+      if (line.startsWith("+")) add++;
+      else if (line.startsWith("-")) del++;
+    }
+    return { add, del };
+  }
+
+  function makeDiff(path, before, after, label = "change") {
+    const oldLines = typeof before === "string" && before ? before.split(/\r?\n/) : [];
+    const newLines = typeof after === "string" && after ? after.split(/\r?\n/) : [];
+    if (oldLines.length && before.endsWith("\n")) oldLines.pop();
+    if (newLines.length && after.endsWith("\n")) newLines.pop();
+    return [
+      `--- ${path}`,
+      `+++ ${path}`,
+      `@@ ${label} @@`,
+      ...oldLines.map((line) => `-${line}`),
+      ...newLines.map((line) => `+${line}`),
+    ].join("\n");
+  }
+
+  function parseApplyPatchFileChanges(patch) {
     if (typeof patch !== "string" || !patch) return [];
     const changes = [];
     let current = null;
     const flush = () => {
-      if (current && current.path) changes.push(current);
+      if (current && current.path) {
+        const oldPath = current.status === "added" ? "/dev/null" : current.fromPath || current.path;
+        const newPath = current.status === "deleted" ? "/dev/null" : current.path;
+        const body = current.lines.filter((line) => line !== "*** End of File");
+        const diff = [`--- ${oldPath}`, `+++ ${newPath}`, ...body].join("\n");
+        changes.push({ ...current, ...diffStats(diff), diff });
+        delete changes[changes.length - 1].lines;
+      }
       current = null;
     };
 
@@ -33,7 +71,7 @@
       const file = line.match(/^\*\*\* (Add|Delete|Update) File:\s*(.+?)\s*$/);
       if (file) {
         flush();
-        current = { path: normalizePath(file[2]), status: PATCH_ACTIONS[file[1]] };
+        current = { path: normalizePath(file[2]), status: PATCH_ACTIONS[file[1]], lines: [] };
         continue;
       }
       const move = line.match(/^\*\*\* Move to:\s*(.+?)\s*$/);
@@ -42,11 +80,22 @@
           path: normalizePath(move[1]),
           status: "renamed",
           fromPath: current.path,
+          lines: current.lines,
         };
+        continue;
       }
+      if (current && line !== "*** Begin Patch" && line !== "*** End Patch") current.lines.push(line);
     }
     flush();
     return changes;
+  }
+
+  function parseApplyPatchChanges(patch) {
+    return parseApplyPatchFileChanges(patch).map(({ path, status, fromPath }) => ({
+      path,
+      status,
+      ...(fromPath ? { fromPath } : {}),
+    }));
   }
 
   function mergeStatus(previous, next) {
@@ -85,6 +134,12 @@
       files.set(key, {
         path,
         status: mergeStatus(previous && previous.status, change.status || "modified"),
+        add: (previous && previous.add || 0) + (change.add || 0),
+        del: (previous && previous.del || 0) + (change.del || 0),
+        diffs: [
+          ...(previous && Array.isArray(previous.diffs) ? previous.diffs : []),
+          ...(change.diff ? [change.diff] : []),
+        ],
         ...(change.fromPath ? { fromPath: normalizePath(change.fromPath) } : previous && previous.fromPath ? { fromPath: previous.fromPath } : {}),
       });
     };
@@ -93,13 +148,44 @@
       if (tool.status !== "done") continue;
       const args = tool.args && typeof tool.args === "object" ? tool.args : {};
       if (tool.name === "apply_patch") {
-        for (const change of parseApplyPatchChanges(args.patch)) add(change);
-      } else if (tool.name === "edit" || tool.name === "write") {
-        add({ path: args.path || args.file_path || args.filePath, status: "modified" });
+        for (const change of parseApplyPatchFileChanges(args.patch)) add(change);
+      } else if (tool.name === "edit") {
+        const path = args.path || args.file_path || args.filePath;
+        const exactPatch = tool.details && typeof tool.details.patch === "string" ? tool.details.patch : "";
+        if (exactPatch) {
+          add({ path, status: "modified", ...diffStats(exactPatch), diff: exactPatch });
+          continue;
+        }
+        const edits = Array.isArray(args.edits) ? args.edits : [];
+        if (!edits.length) {
+          add({ path, status: "modified", add: 0, del: 0 });
+          continue;
+        }
+        edits.forEach((edit, index) => {
+          const before = typeof edit.oldText === "string" ? edit.oldText : "";
+          const after = typeof edit.newText === "string" ? edit.newText : "";
+          add({
+            path,
+            status: "modified",
+            add: textLineCount(after),
+            del: textLineCount(before),
+            diff: makeDiff(path, before, after, `edit ${index + 1}`),
+          });
+        });
+      } else if (tool.name === "write") {
+        const path = args.path || args.file_path || args.filePath;
+        const content = typeof args.content === "string" ? args.content : "";
+        add({
+          path,
+          status: "modified",
+          add: textLineCount(content),
+          del: 0,
+          diff: makeDiff(path, "", content, "new file"),
+        });
       }
     }
     return [...files.values()];
   }
 
-  return { parseApplyPatchChanges, collectChangedFiles };
+  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles };
 });

@@ -35,6 +35,8 @@ function parseArgs(argv, env = process.env) {
     user: env.PI_SITE_SSH_USER || DEFAULT_SSH_USER,
     port: Number(env.PI_SITE_SSH_PORT || DEFAULT_SSH_PORT),
     identityFile: env.PI_SITE_SSH_KEY || "",
+    identityPassphrase: env.PI_SITE_SSH_KEY_PASSPHRASE || "",
+    keyAuth: env.PI_SITE_SSH_AUTH === "key" || !!env.PI_SITE_SSH_KEY,
     knownHostsFile: env.PI_SITE_KNOWN_HOSTS || path.join(os.homedir(), ".pi-desktop", "release-known-hosts"),
     password: env.PI_SITE_SSH_PASSWORD || "",
     notes: env.PI_SITE_RELEASE_NOTES || "",
@@ -229,15 +231,27 @@ function buildSshInvocation(config, runtime, password) {
   ];
   const target = `${config.user}@${config.host}`;
   const remoteCommand = buildRemoteCommand(config.version);
-  if (config.identityFile) {
+  if (config.keyAuth || config.identityFile) {
+    const keyOptions = [
+      ...common,
+      "-o", "PreferredAuthentications=publickey",
+      "-o", "PasswordAuthentication=no",
+      "-o", "KbdInteractiveAuthentication=no",
+      "-o", "NumberOfPasswordPrompts=0",
+    ];
+    if (config.identityFile) keyOptions.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
+    if (config.identityPassphrase) {
+      return {
+        command: runtime.path,
+        args: ["-P", "Enter passphrase for key", "-e", runtime.sshPath, ...keyOptions, target, remoteCommand],
+        env: { SSHPASS: config.identityPassphrase },
+      };
+    }
     return {
       command: runtime.sshPath,
       args: [
-        ...common,
+        ...keyOptions,
         "-o", "BatchMode=yes",
-        "-o", "PreferredAuthentications=publickey",
-        "-o", "IdentitiesOnly=yes",
-        "-i", portablePath(config.identityFile),
         target,
         remoteCommand,
       ],
@@ -544,7 +558,7 @@ async function main() {
     if (!preparedRuntime.available) throw new Error(preparedRuntime.reason || "Bundled SSH runtime is unavailable");
     fs.mkdirSync(path.dirname(options.knownHostsFile), { recursive: true });
     let password = options.password;
-    if (!options.identityFile && !password) password = await readSecret("SSH password (one authentication, no retries): ");
+    if (!options.keyAuth && !options.identityFile && !password) password = await readSecret("SSH password (one authentication, no retries): ");
     const invocation = buildSshInvocation({ ...options, version }, preparedRuntime, password);
     log(`Opening one SSH connection to ${options.user}@${options.host}:${options.port}`);
     await uploadArchive(archive, invocation);

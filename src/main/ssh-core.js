@@ -2,7 +2,9 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { privateKeyFile } = require("./ssh-import");
 
 const STORE_VERSION = 1;
 const DEFAULT_SSH_PORT = 22;
@@ -60,13 +62,18 @@ function writeDocument(file, document) {
 }
 
 function clientConnection(record) {
+  const authType = record.authType === "key" ? "key" : "password";
   return {
     id: record.id,
     name: record.name,
     host: record.host,
     port: record.port,
     username: record.username,
+    authType,
     hasPassword: !!record.passwordEncrypted,
+    hasPassphrase: !!record.passphraseEncrypted,
+    keyPath: authType === "key" ? text(record.keyPath) : "",
+    keyName: authType === "key" && record.keyPath ? path.basename(record.keyPath) : "",
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -94,6 +101,7 @@ class SshConnectionStore {
     );
     if (!record) return null;
     let password = "";
+    let passphrase = "";
     if (record.passwordEncrypted) {
       try {
         password = this.codec.decrypt(record.passwordEncrypted);
@@ -101,7 +109,14 @@ class SshConnectionStore {
         throw new Error(`SSH 连接「${record.name}」的密码无法解密，请重新保存`);
       }
     }
-    return { ...clientConnection(record), password };
+    if (record.passphraseEncrypted) {
+      try {
+        passphrase = this.codec.decrypt(record.passphraseEncrypted);
+      } catch {
+        throw new Error(`SSH 连接「${record.name}」的私钥口令无法解密，请重新保存`);
+      }
+    }
+    return { ...clientConnection(record), password, passphrase };
   }
 
   save(input, previousId) {
@@ -124,14 +139,39 @@ class SshConnectionStore {
       createdAt: previous ? previous.createdAt : now,
       updatedAt: now,
     };
-    if (input.password === undefined) {
-      if (previous && previous.passwordEncrypted) record.passwordEncrypted = previous.passwordEncrypted;
-    } else if (input.password === "") {
-      delete record.passwordEncrypted;
+    const authType = input.authType === undefined && previous
+      ? (previous.authType === "key" ? "key" : "password")
+      : input.authType === "key" ? "key" : "password";
+    record.authType = authType;
+    if (authType === "password") {
+      delete record.keyPath;
+      delete record.passphraseEncrypted;
+      if (input.password === undefined) {
+        if (previous && previous.passwordEncrypted) record.passwordEncrypted = previous.passwordEncrypted;
+      } else if (input.password === "") {
+        delete record.passwordEncrypted;
+      } else {
+        record.passwordEncrypted = this.codec.encrypt(String(input.password));
+      }
+      if (!record.passwordEncrypted) throw new Error("请填写 SSH 密码");
     } else {
-      record.passwordEncrypted = this.codec.encrypt(String(input.password));
+      delete record.passwordEncrypted;
+      const rawKeyPath = input.keyPath === undefined && previous ? text(previous.keyPath) : text(input.keyPath);
+      record.keyPath = rawKeyPath ? path.resolve(rawKeyPath.replace(/^~(?=$|[\\/])/, os.homedir())) : "";
+      if (record.keyPath) {
+        let stat;
+        try { stat = fs.statSync(record.keyPath); } catch { throw new Error(`SSH 私钥不存在：${record.keyPath}`); }
+        if (!stat.isFile()) throw new Error(`SSH 私钥不是文件：${record.keyPath}`);
+        if (!privateKeyFile(record.keyPath)) throw new Error(`无法识别 SSH 私钥格式：${record.keyPath}`);
+      }
+      if (input.passphrase === undefined) {
+        if (previous && previous.passphraseEncrypted) record.passphraseEncrypted = previous.passphraseEncrypted;
+      } else if (input.passphrase === "") {
+        delete record.passphraseEncrypted;
+      } else {
+        record.passphraseEncrypted = this.codec.encrypt(String(input.passphrase));
+      }
     }
-    if (!record.passwordEncrypted) throw new Error("请填写 SSH 密码");
 
     if (index >= 0) document.connections[index] = record;
     else document.connections.push(record);
@@ -159,6 +199,7 @@ function portablePath(value) {
 
 function buildSshArgs(connection, options = {}) {
   const knownHostsPath = portablePath(options.knownHostsPath);
+  const authType = connection.authType === "key" ? "key" : "password";
   const args = [
     "-p", String(connection.port || DEFAULT_SSH_PORT),
     "-o", "ServerAliveInterval=30",
@@ -166,13 +207,24 @@ function buildSshArgs(connection, options = {}) {
     "-o", "ConnectTimeout=15",
     "-o", "StrictHostKeyChecking=accept-new",
     "-o", `UserKnownHostsFile=${knownHostsPath}`,
-    "-o", "PreferredAuthentications=password,keyboard-interactive",
-    "-o", "PubkeyAuthentication=no",
-    "-o", "NumberOfPasswordPrompts=1",
-    "-T",
-    connectionTarget(connection),
-    "sh -s",
   ];
+  if (authType === "key") {
+    args.push(
+      "-o", "PreferredAuthentications=publickey",
+      "-o", "PubkeyAuthentication=yes",
+      "-o", "PasswordAuthentication=no",
+      "-o", "KbdInteractiveAuthentication=no",
+      "-o", "NumberOfPasswordPrompts=0",
+    );
+    if (connection.keyPath) args.push("-o", "IdentitiesOnly=yes", "-i", portablePath(connection.keyPath));
+  } else {
+    args.push(
+      "-o", "PreferredAuthentications=password,keyboard-interactive",
+      "-o", "PubkeyAuthentication=no",
+      "-o", "NumberOfPasswordPrompts=1",
+    );
+  }
+  args.push("-T", connectionTarget(connection), "sh -s");
   return args;
 }
 
@@ -184,9 +236,23 @@ function buildSshpassInvocation(runtime, connection, options) {
   };
 }
 
+function buildSshInvocation(runtime, connection, options) {
+  if (connection.authType !== "key") return buildSshpassInvocation(runtime, connection, options);
+  const sshArgs = buildSshArgs(connection, options);
+  if (connection.passphrase) {
+    return {
+      command: runtime.sshpassPath,
+      args: ["-P", "Enter passphrase for key", "-e", runtime.sshPath, ...sshArgs],
+      env: { SSHPASS: connection.passphrase },
+    };
+  }
+  return { command: runtime.sshPath, args: sshArgs, env: {} };
+}
+
 module.exports = {
   SshConnectionStore,
   buildSshArgs,
+  buildSshInvocation,
   buildSshpassInvocation,
   clientConnection,
   connectionTarget,

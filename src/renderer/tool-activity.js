@@ -239,20 +239,68 @@ const TURN_FILE_STATUS = {
 function renderTurnFiles(el, block) {
   const files = Array.isArray(block.files) ? block.files : [];
   el.className = `turn-files${files.length ? "" : " empty"}`;
-  const rows = files.map((file) => {
+  const totals = files.reduce((sum, file) => ({
+    add: sum.add + (file.add || 0),
+    del: sum.del + (file.del || 0),
+  }), { add: 0, del: 0 });
+  const rows = files.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
     const move = file.fromPath
       ? `<span class="turn-file-from" title="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
       : "";
-    return `<li class="turn-file"><span class="turn-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>${move}<code title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></li>`;
+    const expanded = !!(block.expandedFiles && block.expandedFiles.has(index));
+    return '<li class="turn-file">' +
+      `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
+      `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>` +
+      `<span class="turn-file-path">${move}<code title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
+      '<span class="turn-file-stats" aria-label="行数变更">' +
+      `<span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span>` +
+      '</span>' +
+      `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
+      '</button>' +
+      `<div class="turn-file-detail" data-turn-file-detail="${index}" hidden></div>` +
+      '</li>';
   }).join("");
   el.innerHTML =
     '<div class="turn-files-heading">' +
     `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
     '<span class="turn-files-title">文件变更</span>' +
     `<span class="turn-files-count">${files.length ? `${files.length} 个文件` : "未修改文件"}</span>` +
+    (files.length
+      ? '<span class="turn-files-stats" aria-label="总行数变更">' +
+        `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
+        '</span>'
+      : "") +
     '</div>' +
     (rows ? `<ul class="turn-files-list">${rows}</ul>` : "");
+  if (!el.dataset.bound) {
+    el.dataset.bound = "1";
+    el.addEventListener("click", (event) => {
+      const button = event.target.closest(".turn-file-header");
+      if (!button || !el.contains(button)) return;
+      const index = Number(button.dataset.turnFileIndex);
+      const file = files[index];
+      const detail = el.querySelector(`[data-turn-file-detail="${index}"]`);
+      if (!file || !detail) return;
+      if (!block.expandedFiles) block.expandedFiles = new Set();
+      const expanded = !block.expandedFiles.has(index);
+      if (expanded) {
+        block.expandedFiles.add(index);
+        const diffs = Array.isArray(file.diffs) ? file.diffs.filter(Boolean) : [];
+        detail.innerHTML = diffs.length
+          ? diffs.map((diff) => `<div class="diff turn-file-diff">${renderDiff(diff)}</div>`).join("")
+          : '<div class="turn-file-detail-empty">本次工具未返回可展示的差异详情</div>';
+      } else {
+        block.expandedFiles.delete(index);
+        detail.replaceChildren();
+      }
+      button.setAttribute("aria-expanded", expanded ? "true" : "false");
+      button.title = `${expanded ? "收起" : "展开"}${file.path} 的更改详情`;
+      detail.hidden = !expanded;
+      button.closest(".turn-file").classList.toggle("expanded", expanded);
+      scrollToBottom();
+    });
+  }
 }
 
 function decorateCompletedTurnBlocks(blocks, userBlock) {
@@ -261,7 +309,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   const nextUserOffset = blocks.slice(userIndex + 1).findIndex((block) => block.kind === "user");
   const end = nextUserOffset < 0 ? blocks.length : userIndex + 1 + nextUserOffset;
   const turnBlocks = blocks.slice(userIndex + 1, end);
-  if (turnBlocks.some((block) => block.kind === "turnFiles")) return null;
+  if (turnBlocks.some((block) => ["turnProcess", "turnFiles"].includes(block.kind) || block.isTurnFinal)) return null;
 
   let finalBlock = null;
   for (let i = turnBlocks.length - 1; i >= 0; i--) {
@@ -289,12 +337,11 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
     blocks.splice(blocks.indexOf(processItems[0]), 0, processBlock);
   }
 
-  const filesBlock = {
-    id: nextBlockId(),
-    kind: "turnFiles",
-    files: PiTurnSummary.collectChangedFiles(turnBlocks),
-  };
-  blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
+  const files = PiTurnSummary.collectChangedFiles(turnBlocks);
+  const filesBlock = files.length
+    ? { id: nextBlockId(), kind: "turnFiles", files, expandedFiles: new Set() }
+    : null;
+  if (filesBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
   return { processBlock, finalBlock, filesBlock };
 }
 

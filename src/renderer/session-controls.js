@@ -128,7 +128,7 @@ async function chooseModel(provider, modelId) {
     updateStatusRight();
     refreshStats();
     toast(`已切换模型：${res.data.name || res.data.id}`, "info", 2500);
-  } else {
+  } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "模型切换失败", "error");
   }
 }
@@ -157,7 +157,7 @@ async function chooseThinkingLevel(level) {
   if (res && res.success) {
     state.session = { ...state.session, thinkingLevel: level };
     rebuildThinkingPicker();
-  } else {
+  } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "思考强度设置失败", "error");
   }
 }
@@ -193,7 +193,7 @@ els.btnExport.addEventListener("click", async () => {
   if (res && res.success && res.data && res.data.path) {
     toast("已导出 HTML 会话文件", "info", 4000);
     api.showItem(res.data.path);
-  } else {
+  } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "导出失败", "error");
   }
 });

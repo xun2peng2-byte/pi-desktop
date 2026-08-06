@@ -1,0 +1,42 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const { errorResult } = require("../src/main/ipc-result");
+const { PiRpcClient, RPC_STOPPED_CODE } = require("../src/main/rpc-client");
+
+test("intentional RPC stops reject pending commands as expected cancellation", () => {
+  const client = new PiRpcClient();
+  let rejected = null;
+  let ended = false;
+  let killed = false;
+  client.proc = {
+    stdin: { end: () => { ended = true; } },
+    kill: () => { killed = true; },
+  };
+  client.pending.set("request", { reject: (error) => { rejected = error; } });
+
+  client.stop();
+
+  assert.equal(ended, true);
+  assert.equal(killed, true);
+  assert.equal(client.running, false);
+  assert.equal(client.pending.size, 0);
+  assert.equal(rejected.code, RPC_STOPPED_CODE);
+  assert.equal(rejected.cancelled, true);
+  assert.notEqual(rejected.message, "pi rpc stopped");
+});
+
+test("IPC error results preserve cancellation and stale navigation flags", () => {
+  const error = new Error("cancelled");
+  error.cancelled = true;
+  error.stale = true;
+
+  assert.deepEqual(errorResult(error), {
+    ok: false,
+    error: "cancelled",
+    cancelled: true,
+    stale: true,
+  });
+});

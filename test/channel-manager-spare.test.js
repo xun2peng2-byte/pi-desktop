@@ -227,6 +227,28 @@ test("an unused standby channel is released when the active run settles", async 
   assert.equal(manager.activeChannel(), active);
 });
 
+test("reaper keeps an idle-looking channel while its bundle is still pending", async (t) => {
+  const { manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project-1");
+  await manager.connectProject("/project-2");
+  await manager.connectProject("/project-3");
+
+  const first = manager.pool.get("session-1.jsonl");
+  first.lastActive = 0;
+  first.bundleCache.pending = { promise: Promise.resolve() };
+
+  await manager.connectProject("/project-4");
+  assert.equal(first.client.stopped, false);
+  assert.equal(manager.pool.has(first.sessionFile), true);
+
+  first.bundleCache.pending = null;
+  manager.reapPool();
+  assert.equal(first.client.stopped, true);
+  assert.equal(manager.pool.has(first.sessionFile), false);
+});
+
 test("forking a user message re-keys and keeps the active channel", async (t) => {
   const { clients, manager } = createHarness();
   t.after(() => manager.killAllChannels());

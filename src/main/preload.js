@@ -59,6 +59,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   sshSave: (connection, previousId) => ipcRenderer.invoke("ssh:save", connection, previousId),
   sshDelete: (id) => ipcRenderer.invoke("ssh:delete", id),
   sshTest: (id) => ipcRenderer.invoke("ssh:test", id),
+  sshDiscover: (chooseDirectory) => ipcRenderer.invoke("ssh:discover", { chooseDirectory: !!chooseDirectory }),
+  sshImport: (discoveryId, candidateIds) => ipcRenderer.invoke("ssh:import", discoveryId, candidateIds),
+  sshPickKey: () => ipcRenderer.invoke("ssh:pickKey"),
   onSshChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("ssh:changed", listener);

@@ -4,8 +4,24 @@ function isChannelBusy(channel) {
   return !!(channel && !channel.dead && (channel.streaming || channel.promptPending));
 }
 
-function isChannelIdle(channel) {
-  return !!(channel && !channel.dead && !channel.streaming && !channel.promptPending);
+function hasPendingChannelWork(channel) {
+  if (!channel) return false;
+  const clientPending = channel.client && channel.client.pending;
+  const hasPendingRpc = !!(
+    clientPending && typeof clientPending.size === "number" && clientPending.size > 0
+  );
+  const hasPendingBundle = !!(channel.bundleCache && channel.bundleCache.pending);
+  return hasPendingRpc || hasPendingBundle;
 }
 
-module.exports = { isChannelBusy, isChannelIdle };
+function isChannelIdle(channel) {
+  return !!(
+    channel &&
+    !channel.dead &&
+    !channel.streaming &&
+    !channel.promptPending &&
+    !hasPendingChannelWork(channel)
+  );
+}
+
+module.exports = { hasPendingChannelWork, isChannelBusy, isChannelIdle };

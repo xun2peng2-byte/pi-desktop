@@ -28,6 +28,15 @@ function buildRpcArgs(cliPath) {
   return args;
 }
 
+const RPC_STOPPED_CODE = "PI_RPC_STOPPED";
+
+function createRpcStoppedError() {
+  const error = new Error("Pi RPC 频道已停止");
+  error.code = RPC_STOPPED_CODE;
+  error.cancelled = true;
+  return error;
+}
+
 class PiRpcClient extends EventEmitter {
   constructor() {
     super();
@@ -197,8 +206,14 @@ class PiRpcClient extends EventEmitter {
     } catch {
       // ignore
     }
-    this._rejectAll(new Error("pi rpc stopped"));
+    this._rejectAll(createRpcStoppedError());
   }
 }
 
-module.exports = { PiRpcClient, DESKTOP_EXTENSION_PATHS, buildRpcArgs };
+module.exports = {
+  PiRpcClient,
+  DESKTOP_EXTENSION_PATHS,
+  RPC_STOPPED_CODE,
+  buildRpcArgs,
+  createRpcStoppedError,
+};

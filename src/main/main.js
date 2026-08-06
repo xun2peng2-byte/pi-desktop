@@ -11,6 +11,7 @@ const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ProviderAutomation } = require("./provider-automation");
 const { ResourceReloader } = require("./resource-reloader");
+const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
 const { SitePublisher } = require("./site-publisher");
 const { resolvePiCli } = require("./pi-path");
@@ -175,8 +176,8 @@ function sendToRenderer(channel, payload) {
 // 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
 dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer });
 
-// SSH 凭据仅以 Electron safeStorage 密文落盘；Pi 扩展经本机令牌代理执行，
-// 无法从配置、工具参数或工具结果中读取明文密码。
+// SSH 密码和私钥口令仅以 Electron safeStorage 密文落盘；Pi 扩展经本机令牌代理执行，
+// 无法从配置、工具参数或工具结果中读取明文凭据。
 const sshDataDir = path.join(app.getPath("userData"), "ssh");
 const sshManager = new SshManager({
   file: path.join(sshDataDir, "connections.json"),
@@ -184,7 +185,7 @@ const sshManager = new SshManager({
   appRoot: path.join(__dirname, "..", ".."),
   codec: {
     encrypt(value) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存 SSH 密码");
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存 SSH 凭据");
       return safeStorage.encryptString(value).toString("base64");
     },
     decrypt(value) {
@@ -193,6 +194,23 @@ const sshManager = new SshManager({
     },
   },
   sendToRenderer,
+  homeDir: app.getPath("home"),
+  pickImportDirectory: async (defaultPath) => {
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: "选择 SSH 配置文件夹",
+      defaultPath,
+      properties: ["openDirectory"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  },
+  pickKeyFile: async (defaultPath) => {
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: "选择 SSH 私钥",
+      defaultPath,
+      properties: ["openFile"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  },
 });
 sshManager.registerIpc(ipcMain);
 
@@ -295,11 +313,7 @@ ipcMain.handle("pi:connect", async (_e, cwd) => {
   try {
     return { ok: true, data: await connectProject(cwd) };
   } catch (err) {
-    return {
-      ok: false,
-      error: String(err && err.message ? err.message : err),
-      stale: !!(err && err.stale),
-    };
+    return errorResult(err);
   }
 });
 
@@ -307,7 +321,7 @@ ipcMain.handle("pi:prepareProject", async (_e, cwd) => {
   try {
     return { ok: true, ...(await prepareProject(cwd)) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
+    return errorResult(err);
   }
 });
 
@@ -315,7 +329,7 @@ ipcMain.handle("pi:switchSession", async (_e, file) => {
   try {
     return { ok: true, data: await switchToSession(file) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err), cancelled: !!err.cancelled, stale: !!err.stale };
+    return errorResult(err);
   }
 });
 
@@ -323,7 +337,7 @@ ipcMain.handle("pi:newSession", async () => {
   try {
     return { ok: true, ...(await newSession()) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err), stale: !!err.stale };
+    return errorResult(err);
   }
 });
 
@@ -344,12 +358,7 @@ ipcMain.handle("pi:forkUserMessage", async (_e, selector) => {
     }
     return { ok: true, ...result, warning, sourceDiscarded };
   } catch (error) {
-    return {
-      ok: false,
-      error: String(error && error.message ? error.message : error),
-      cancelled: !!(error && error.cancelled),
-      stale: !!(error && error.stale),
-    };
+    return errorResult(error);
   }
 });
 
@@ -383,7 +392,13 @@ ipcMain.handle("pi:cmd", async (_e, cmd) => {
       pushPoolStatus();
       reapPool();
     }
-    return { type: "response", success: false, error: String(err && err.message ? err.message : err) };
+    return {
+      type: "response",
+      success: false,
+      error: String(err && err.message ? err.message : err),
+      ...(err && err.cancelled ? { cancelled: true } : {}),
+      ...(err && err.stale ? { stale: true } : {}),
+    };
   }
 });
 

@@ -168,7 +168,9 @@ async function connectTo(cwd) {
       state.projectConnecting = false;
       rebuildChat();
       setConnDot("disconnected");
-      if (!(res && res.stale)) toast(`pi 启动失败：${res && res.error}`, "error", 12000);
+      if (!(res && (res.stale || res.cancelled))) {
+        toast(`pi 启动失败：${res && res.error}`, "error", 12000);
+      }
       return false;
     }
     state.connected = true;

@@ -319,7 +319,14 @@ window.WorkspaceTabs = (() => {
 
   /** 新会话 ephemeral → 真实落盘文件：活动会话标签的文件变了则重映射，否则返回 null */
   function remapActiveSessionTab(file) {
-    const active = byId(activeId);
+    let active = byId(activeId);
+    // 新会话准备期间允许先切到 Git/数据库页；真实 sessionFile 返回后仍要找到
+    // 那个乐观标签完成映射，不能把 ephemeral 标签永久留在标签栏。
+    if (!active || active.kind !== "session") {
+      active = tabs.find(
+        (tab) => tab.kind === "session" && tab.file && tab.file.startsWith("ephemeral-ui-new-")
+      );
+    }
     if (!active || active.kind !== "session" || active.file === file) return null;
     const oldKnown = ctx.state.sessions.some((s) => s.file === active.file);
     if (oldKnown && !active.file.startsWith("ephemeral-")) return null;

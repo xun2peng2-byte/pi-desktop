@@ -10,10 +10,12 @@ const test = require("node:test");
 
 const {
   SshConnectionStore,
+  buildSshInvocation,
   buildSshpassInvocation,
   validateConnection,
 } = require("../src/main/ssh-core");
 const { SshManager, resolveSshRuntime } = require("../src/main/ssh-manager");
+const { discoverSshDirectory, parseOpenSshConfig, resolveAlias } = require("../src/main/ssh-import");
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-ssh-test-"));
@@ -91,6 +93,145 @@ test("sshpass invocation keeps the password out of process arguments", () => {
   assert.equal(invocation.args.at(-1), "sh -s");
   assert.doesNotMatch(invocation.args.join(" "), /secret-value/);
   assert.deepEqual(invocation.env, { SSHPASS: "secret-value" });
+});
+
+test("private-key connections preserve encrypted passphrases and never copy key content into the store", (t) => {
+  const dir = tempDir(t);
+  const keyPath = path.join(dir, "id_ed25519");
+  const keyContent = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-private-key-material\n-----END OPENSSH PRIVATE KEY-----\n";
+  fs.writeFileSync(keyPath, keyContent, { mode: 0o600 });
+  const file = path.join(dir, "connections.json");
+  const store = new SshConnectionStore(file, codec());
+  const created = store.save({
+    name: "key-target",
+    host: "key.example.test",
+    port: 22,
+    username: "deploy",
+    authType: "key",
+    keyPath,
+    passphrase: "key-passphrase-secret",
+  });
+
+  const raw = fs.readFileSync(file, "utf8");
+  assert.doesNotMatch(raw, /key-passphrase-secret|fixture-private-key-material/);
+  assert.equal(store.list()[0].authType, "key");
+  assert.equal(store.list()[0].keyPath, keyPath);
+  assert.equal(store.list()[0].hasPassphrase, true);
+  assert.equal("passphrase" in store.list()[0], false);
+  assert.equal(store.find(created.connection.id).passphrase, "key-passphrase-secret");
+
+  store.save({ name: "key-target-2", host: "key.example.test", port: 2222, username: "deploy", authType: "key", keyPath }, created.connection.id);
+  assert.equal(store.find(created.connection.id).passphrase, "key-passphrase-secret");
+
+  const invalidKey = path.join(dir, "not-a-key.txt");
+  fs.writeFileSync(invalidKey, "ordinary text file that is not an SSH private key");
+  assert.throws(() => store.save({
+    name: "invalid-key",
+    host: "invalid.example.test",
+    port: 22,
+    username: "root",
+    authType: "key",
+    keyPath: invalidKey,
+  }), /无法识别 SSH 私钥格式/);
+});
+
+test("private-key invocation enables public-key auth and keeps passphrases out of arguments", () => {
+  const runtime = { sshpassPath: "/bin/sshpass", sshPath: "/usr/bin/ssh" };
+  const base = {
+    id: "key-one",
+    name: "key target",
+    host: "host",
+    port: 22,
+    username: "root",
+    authType: "key",
+    keyPath: "/home/user/.ssh/id_ed25519",
+  };
+  const direct = buildSshInvocation(runtime, base, { knownHostsPath: "/tmp/known_hosts" });
+  assert.equal(direct.command, runtime.sshPath);
+  assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
+  assert.ok(direct.args.includes("IdentitiesOnly=yes"));
+  assert.ok(direct.args.includes(base.keyPath));
+  assert.deepEqual(direct.env, {});
+
+  const protectedKey = buildSshInvocation(runtime, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts" });
+  assert.equal(protectedKey.command, runtime.sshpassPath);
+  assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sshPath]);
+  assert.deepEqual(protectedKey.env, { SSHPASS: "never-in-argv" });
+  assert.doesNotMatch(protectedKey.args.join(" "), /never-in-argv/);
+});
+
+test("OpenSSH discovery resolves saved hosts, wildcard defaults, quoted keys, and Windows paths", (t) => {
+  const home = tempDir(t);
+  const sshDir = path.join(home, ".ssh");
+  fs.mkdirSync(sshDir);
+  const keyPath = path.join(sshDir, "id_ed25519");
+  fs.writeFileSync(keyPath, "-----BEGIN PRIVATE KEY-----\nfixture-key-data-that-is-long-enough\n-----END PRIVATE KEY-----\n");
+  fs.writeFileSync(path.join(sshDir, "config"), [
+    "Host production",
+    "  HostName 10.0.0.8",
+    "  Port 2222",
+    "  IdentityFile \"~/.ssh/id_ed25519\" # primary key",
+    "Host staging stage-alias",
+    "  HostName stage.example.test",
+    "Host *.internal",
+    "  User ignored-pattern",
+    "Host *",
+    "  User deploy",
+    "Match host blocked.example.test",
+    "  User should-not-leak",
+  ].join("\n"));
+
+  const parsed = parseOpenSshConfig("Host win\n  IdentityFile C:\\Users\\tester\\.ssh\\id_rsa\nHost *\n  User root\n");
+  assert.equal(resolveAlias(parsed, "win").identities[0], "C:\\Users\\tester\\.ssh\\id_rsa");
+  const discovered = discoverSshDirectory(sshDir, { home, username: "local-user" });
+  assert.equal(discovered.exists, true);
+  assert.equal(discovered.keys.length, 1);
+  assert.deepEqual(discovered.connections.map((item) => item.name), ["production", "staging", "stage-alias"]);
+  assert.deepEqual(discovered.connections[0], {
+    id: discovered.connections[0].id,
+    name: "production",
+    host: "10.0.0.8",
+    port: 2222,
+    username: "deploy",
+    authType: "key",
+    keyPath,
+    keyName: "id_ed25519",
+    source: path.join(sshDir, "config"),
+  });
+  assert.equal(discovered.connections[1].username, "deploy");
+});
+
+test("SSH manager imports a discovered snapshot once and broadcasts the new connection list", async (t) => {
+  const home = tempDir(t);
+  const sshDir = path.join(home, ".ssh");
+  fs.mkdirSync(sshDir);
+  const keyPath = path.join(sshDir, "id_ed25519");
+  fs.writeFileSync(keyPath, "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key-data-that-is-long-enough\n-----END OPENSSH PRIVATE KEY-----\n");
+  fs.writeFileSync(path.join(sshDir, "config"), "Host imported-host\n  HostName 192.0.2.10\n  User deploy\n  IdentityFile ~/.ssh/id_ed25519\n");
+  const events = [];
+  const manager = new SshManager({
+    file: path.join(home, "store", "connections.json"),
+    dataDir: path.join(home, "runtime"),
+    appRoot: home,
+    homeDir: home,
+    codec: codec(),
+    runtimeResolver: () => ({ available: true, sshpassPath: "sshpass", sshPath: "ssh", error: null }),
+    sendToRenderer: (channel, payload) => events.push([channel, payload]),
+  });
+  const discovery = await manager.discoverLocal(false);
+  const result = manager.importDiscovered(discovery.discoveryId, [discovery.connections[0].id]);
+  assert.equal(result.imported.length, 1);
+  assert.equal(result.imported[0].authType, "key");
+  assert.equal(manager.listConnections()[0].name, "imported-host");
+  assert.equal(events.length, 1);
+  assert.equal(events[0][0], "ssh:changed");
+  assert.equal(events[0][1].connections.length, 1);
+
+  const secondDiscovery = await manager.discoverLocal(false);
+  const duplicate = manager.importDiscovered(secondDiscovery.discoveryId, [secondDiscovery.connections[0].id]);
+  assert.equal(duplicate.imported.length, 0);
+  assert.equal(duplicate.skipped.length, 1);
+  assert.equal(manager.listConnections().length, 1);
 });
 
 test("runtime resolver honors explicit sshpass and ssh paths", (t) => {

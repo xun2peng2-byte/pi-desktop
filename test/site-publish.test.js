@@ -64,6 +64,34 @@ test("password deployment uses one prompt and never exposes the password in argu
   assert.doesNotMatch(JSON.stringify(invocation.args), /release-secret/);
 });
 
+test("private-key deployment supports direct, agent, and passphrase-protected authentication", () => {
+  const runtime = { path: "C:/runtime/sshpass.exe", sshPath: "C:/runtime/ssh.exe" };
+  const base = {
+    host: "154.217.241.240",
+    user: "root",
+    port: 22,
+    knownHostsFile: "C:/state/known-hosts",
+    identityFile: "C:/Users/tester/.ssh/id_ed25519",
+    keyAuth: true,
+    version: "1.5.4",
+  };
+  const direct = buildSshInvocation(base, runtime, "");
+  assert.equal(direct.command, runtime.sshPath);
+  assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
+  assert.ok(direct.args.includes("BatchMode=yes"));
+  assert.ok(direct.args.includes("C:/Users/tester/.ssh/id_ed25519"));
+
+  const protectedKey = buildSshInvocation({ ...base, identityPassphrase: "key-secret" }, runtime, "");
+  assert.equal(protectedKey.command, runtime.path);
+  assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sshPath]);
+  assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
+  assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
+
+  const agent = buildSshInvocation({ ...base, identityFile: "" }, runtime, "");
+  assert.equal(agent.command, runtime.sshPath);
+  assert.equal(agent.args.includes("IdentitiesOnly=yes"), false);
+});
+
 test("GUI can reuse the desktop's verified SSH runtime without another download", (t) => {
   const root = temporaryDirectory(t);
   const sshpass = path.join(root, "sshpass.exe");

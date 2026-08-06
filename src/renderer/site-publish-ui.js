@@ -97,7 +97,7 @@ window.SitePublishUi = {
 
     function formHtml(status) {
       const version = status.suggestedVersion || status.localVersion || "";
-      const connections = (status.connections || []).filter((connection) => connection.hasPassword !== false);
+      const connections = (status.connections || []).filter((connection) => connection.hasCredential !== false);
       const connectionOptions = connections.map((connection) =>
         `<option value="${escapeHtml(connection.id)}">${escapeHtml(connection.name)} · ${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</option>`
       ).join("");
@@ -154,7 +154,7 @@ window.SitePublishUi = {
       env.renderHeader();
       try {
         const status = await refreshStatus();
-        const connection = status && (status.connections || []).find((item) => item.hasPassword !== false);
+        const connection = status && (status.connections || []).find((item) => item.hasCredential !== false);
         if (!status || !status.eligible || status.publicError || !connection) {
           launching = false;
           env.renderHeader();

@@ -113,7 +113,9 @@ test("status suggests the next public version and exposes no SSH password", asyn
     host: "154.217.241.240",
     port: 22,
     username: "root",
+    authType: "password",
     hasPassword: true,
+    hasCredential: true,
   }]);
   assert.doesNotMatch(JSON.stringify(status), /release-password/);
 });
@@ -169,6 +171,42 @@ test("one GUI start creates one publisher process, updates the version, and reda
   assert.equal(publisher.last.state, "succeeded");
   assert.equal(publisher.last.phase, "completed");
   assert.equal(events.at(-1)[1].type, "finished");
+});
+
+test("GUI publisher passes saved private-key authentication without exposing its passphrase", async (t) => {
+  const cwd = temporaryProject(t);
+  const keyPath = path.join(cwd, "release-key");
+  fs.writeFileSync(keyPath, "fixture");
+  const child = fakeChild();
+  const calls = [];
+  const saved = connection({
+    password: "",
+    hasPassword: false,
+    authType: "key",
+    keyPath,
+    passphrase: "private-key-secret",
+    hasPassphrase: true,
+  });
+  const publisher = new SitePublisher(publisherOptions({
+    listConnections: () => [saved],
+    resolveConnection: () => saved,
+    spawn(command, args, options) {
+      calls.push({ command, args, options });
+      return child;
+    },
+  }));
+  const status = await publisher.status(cwd);
+  assert.equal(status.connections[0].authType, "key");
+  assert.equal(status.connections[0].hasCredential, true);
+  assert.doesNotMatch(JSON.stringify(status), /private-key-secret|release-key/);
+
+  await publisher.start(cwd, { version: "1.5.5", notes: "key release", connectionId: saved.id });
+  assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_KEY, keyPath);
+  assert.equal(calls[0].options.env.PI_SITE_SSH_KEY_PASSPHRASE, "private-key-secret");
+  assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
+  assert.doesNotMatch(JSON.stringify(calls[0].args), /private-key-secret/);
+  child.emit("close", 0, null);
 });
 
 test("publisher rejects a wrong server before spawning or changing package.json", async (t) => {

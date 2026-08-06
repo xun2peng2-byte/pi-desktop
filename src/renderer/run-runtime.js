@@ -209,7 +209,9 @@ async function sendQueueItem(item) {
   if (!res || res.success === false) {
     queueState().items.unshift(item);
     renderQueueChips();
-    toast((res && res.error) || "消息被拒绝", "error");
+    if (!res || (!res.cancelled && !res.stale)) {
+      toast((res && res.error) || "消息被拒绝", "error");
+    }
     return false;
   }
   // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
@@ -281,7 +283,7 @@ function jumpQueuedItem(qid) {
       jumpPending = null;
       queueState().items.unshift(item);
       renderQueueChips();
-      toast(res.error || "中断失败", "error");
+      if (!res.cancelled && !res.stale) toast(res.error || "中断失败", "error");
     }
   });
 }

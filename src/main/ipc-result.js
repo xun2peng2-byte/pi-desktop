@@ -5,6 +5,8 @@ function errorResult(error) {
     ok: false,
     error: error instanceof Error ? error.message : String(error),
     ...(error && error.detail ? { detail: String(error.detail) } : {}),
+    ...(error && error.cancelled ? { cancelled: true } : {}),
+    ...(error && error.stale ? { stale: true } : {}),
   };
 }
 

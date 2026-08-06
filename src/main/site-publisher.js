@@ -213,13 +213,16 @@ class SitePublisher {
   }
 
   matchingConnections() {
-    return this.listConnections().filter((connection) => matchingReleaseTarget(connection) && connection.hasPassword).map((connection) => ({
+    return this.listConnections().filter((connection) =>
+      matchingReleaseTarget(connection) && (connection.hasPassword || connection.authType === "key")).map((connection) => ({
       id: connection.id,
       name: connection.name,
       host: connection.host,
       port: connection.port,
       username: connection.username,
+      authType: connection.authType === "key" ? "key" : "password",
       hasPassword: !!connection.hasPassword,
+      hasCredential: !!connection.hasPassword || connection.authType === "key",
     }));
   }
 
@@ -325,7 +328,9 @@ class SitePublisher {
     const connection = this.resolveConnection(String(payload.connectionId || ""));
     if (!connection) throw new Error("请选择已保存的核云 SSH 连接");
     if (!matchingReleaseTarget(connection)) throw new Error("所选 SSH 连接不是 PI Desktop 核云发布目标");
-    if (!connection.password) throw new Error("所选 SSH 连接没有可用密码，请重新保存");
+    const keyAuth = connection.authType === "key";
+    if (!keyAuth && !connection.password) throw new Error("所选 SSH 连接没有可用密码，请重新保存");
+    if (keyAuth && connection.keyPath && !fs.existsSync(connection.keyPath)) throw new Error(`所选 SSH 私钥不存在：${connection.keyPath}`);
 
     if (version !== project.localVersion) atomicWritePackageVersion(project.packageFile, version);
     const runtime = this.nodeRuntime();
@@ -336,9 +341,19 @@ class SitePublisher {
       PI_SITE_SSH_HOST: connection.host,
       PI_SITE_SSH_PORT: String(connection.port),
       PI_SITE_SSH_USER: connection.username,
-      PI_SITE_SSH_PASSWORD: connection.password,
       PI_SITE_KNOWN_HOSTS: this.knownHostsFile(),
     };
+    delete environment.PI_SITE_SSH_PASSWORD;
+    delete environment.PI_SITE_SSH_KEY;
+    delete environment.PI_SITE_SSH_KEY_PASSPHRASE;
+    delete environment.PI_SITE_SSH_AUTH;
+    if (keyAuth) {
+      environment.PI_SITE_SSH_AUTH = "key";
+      if (connection.keyPath) environment.PI_SITE_SSH_KEY = connection.keyPath;
+      if (connection.passphrase) environment.PI_SITE_SSH_KEY_PASSPHRASE = connection.passphrase;
+    } else {
+      environment.PI_SITE_SSH_PASSWORD = connection.password;
+    }
     const sshRuntime = this.sshRuntime();
     if (sshRuntime && sshRuntime.available && sshRuntime.sshpassPath && sshRuntime.sshPath) {
       environment.PI_SITE_SSHPASS_PATH = sshRuntime.sshpassPath;
@@ -346,8 +361,6 @@ class SitePublisher {
     }
     if (runtime.electronAsNode) environment.ELECTRON_RUN_AS_NODE = "1";
     else delete environment.ELECTRON_RUN_AS_NODE;
-    delete environment.PI_SITE_SSH_KEY;
-
     const job = {
       id: crypto.randomBytes(10).toString("hex"),
       cwd: project.cwd,
@@ -363,7 +376,7 @@ class SitePublisher {
       cancelRequested: false,
       error: null,
       output: "",
-      secrets: [connection.password],
+      secrets: [connection.password, connection.passphrase].filter(Boolean),
       child: null,
       finished: false,
     };

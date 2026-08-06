@@ -293,11 +293,49 @@ async function main() {
       visibleAssistants: [...document.querySelectorAll(".msg-assistant")].filter((item) => !item.hidden).map((item) => item.textContent.trim()),
       fileCount: files?.querySelector(".turn-files-count")?.textContent || "",
       filePaths: [...(files?.querySelectorAll(".turn-file code") || [])].map((item) => item.textContent),
+      fileStats: [...(files?.querySelectorAll(".turn-file-stats") || [])].map((item) => item.textContent),
+      totalStats: files?.querySelector(".turn-files-stats")?.textContent || "",
+      fileAria: [...(files?.querySelectorAll(".turn-file-header") || [])].map((item) => item.getAttribute("aria-expanded")),
+      diffLines: files?.querySelectorAll(".turn-file-detail .diff > div").length || 0,
     };
   })()`);
   check("完成态默认只展示最终答复", completedTurn.processAria === "false" && completedTurn.hiddenProcessItems === 6 && completedTurn.visibleAssistants.length === 1 && completedTurn.visibleAssistants[0] === "命令检查完成。", completedTurn);
   check("过程摘要包含说明与操作数量", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作"), completedTurn);
   check("文件变更独立汇总且去重", completedTurn.fileCount === "2 个文件" && completedTurn.filePaths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js", completedTurn);
+  check("每个文件和总计均显示增删行数", completedTurn.fileStats.join("|") === "+1-1|+2-0" && completedTurn.totalStats === "+3-1", completedTurn);
+  check("文件详情默认收起且 diff 不进入 DOM", completedTurn.fileAria.every((aria) => aria === "false") && completedTurn.diffLines === 0, completedTurn);
+  await evaluate(`document.querySelectorAll(".turn-file-header")[0].click()`);
+  await waitFor(`document.querySelectorAll(".turn-file-detail .diff > div").length > 0`, 3000, "展开单文件差异");
+  const expandedFile = await evaluate(`(() => {
+    const files = document.querySelector(".turn-files");
+    const rows = [...files.querySelectorAll(".turn-file")];
+    return {
+      arias: rows.map((row) => row.querySelector(".turn-file-header").getAttribute("aria-expanded")),
+      firstDiff: rows[0].querySelector(".turn-file-detail").textContent,
+      secondDiff: rows[1].querySelector(".turn-file-detail").textContent,
+    };
+  })()`);
+  check("点击文件行只展开该文件的更改详情", expandedFile.arias.join("|") === "true|false" && expandedFile.firstDiff.includes("const before") && expandedFile.firstDiff.includes("const after") && expandedFile.secondDiff === "", expandedFile);
+  await evaluate(`document.querySelectorAll(".turn-file-header")[0].click()`);
+  await waitFor(`document.querySelectorAll(".turn-file-detail .diff > div").length === 0`, 3000, "收起单文件差异");
+  if (SCREENSHOT_PATH) {
+    const completedScreenshot = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(SCREENSHOT_PATH, Buffer.from(completedScreenshot.data, "base64"));
+    console.log("  completed turn screenshot ->", SCREENSHOT_PATH);
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: 720, height: 900, deviceScaleFactor: 1, mobile: false });
+  const narrowFiles = await evaluate(`(() => {
+    const card = document.querySelector(".turn-files");
+    const rows = [...card.querySelectorAll(".turn-file-header")];
+    return {
+      cardOverflow: card.scrollWidth - card.clientWidth,
+      rowOverflows: rows.map((row) => row.scrollWidth - row.clientWidth),
+      statsVisible: rows.every((row) => row.querySelector(".turn-file-stats").getBoundingClientRect().width > 0),
+      chevronsVisible: rows.every((row) => row.querySelector(".turn-file-chevron").getBoundingClientRect().width > 0),
+    };
+  })()`);
+  check("窄窗口下路径截断且行数与展开入口保持可见", narrowFiles.cardOverflow <= 1 && narrowFiles.rowOverflows.every((value) => value <= 1) && narrowFiles.statsVisible && narrowFiles.chevronsVisible, narrowFiles);
+  await send("Emulation.clearDeviceMetricsOverride");
   await evaluate(`document.querySelector(".turn-process-header").click()`);
   await waitFor(`document.querySelector(".turn-process-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".turn-process-item:not([hidden])").length === 6`, 3000, "展开分析与执行过程");
 
@@ -377,12 +415,6 @@ async function main() {
   check("读取操作默认只保留单行摘要", readHistory && readHistory.header.includes("src/renderer/app.js") && readHistory.body === "" && readHistory.itemAria === "false", readHistory);
   check("搜索操作默认只保留名称、行数与折叠入口", searchHistory && searchHistory.header.includes("web_search") && searchHistory.header.includes("69 行") && searchHistory.body === "" && searchHistory.itemAria === "false", searchHistory);
   check("任务操作默认收起任务正文", todoHistory && todoHistory.header.includes("批量") && todoHistory.taskRows === 0 && todoHistory.body === "" && todoHistory.itemAria === "false", todoHistory);
-
-  if (SCREENSHOT_PATH) {
-    const collapsedItemsScreenshot = await send("Page.captureScreenshot", { format: "png" });
-    fs.writeFileSync(SCREENSHOT_PATH, Buffer.from(collapsedItemsScreenshot.data, "base64"));
-    console.log("  collapsed items screenshot ->", SCREENSHOT_PATH);
-  }
 
   await evaluate(`document.querySelector('[data-tool-call-id="search_ok"] .tool-detail-header').click()`);
   await waitFor(`document.querySelector('[data-tool-call-id="search_ok"] .tool-body').textContent.includes("search result 69")`, 10000, "搜索参数与结果按需懒加载");

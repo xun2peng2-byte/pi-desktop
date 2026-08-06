@@ -160,21 +160,42 @@
 .turn-process.expanded .turn-process-chevron { transform: rotate(90deg); }
 .turn-process-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 最终答复后的文件清单是轻量结果区，不与过程工具卡混排。 */
-.turn-files { width: 100%; min-width: 0; padding-top: 2px; border-top: 1px solid var(--border); }
-.turn-files-heading { display: flex; align-items: center; gap: 7px; min-height: 28px; color: var(--text-dim); }
-.turn-files-icon { display: inline-flex; width: 15px; height: 15px; flex: none; color: var(--text-faint); }
-.turn-files-icon svg { display: block; width: 15px; height: 15px; }
-.turn-files-title { font-size: 12.5px; font-weight: 600; }
+/* 最终答复后的文件结果区；每个文件的 diff 只在用户展开时挂载。 */
+.turn-files { width: 100%; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--bg-panel) 52%, transparent); }
+.turn-files-heading { display: flex; align-items: center; gap: 7px; min-height: 43px; padding: 8px 12px; color: var(--text-dim); }
+.turn-files-icon { display: inline-flex; width: 18px; height: 18px; flex: none; color: var(--text-faint); }
+.turn-files-icon svg { display: block; width: 18px; height: 18px; }
+.turn-files-title { color: var(--text); font-size: 13px; font-weight: 650; }
 .turn-files-count { color: var(--text-faint); font: 11px var(--mono); font-variant-numeric: tabular-nums; }
-.turn-files-list { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 0; padding: 0; list-style: none; }
-.turn-file { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 11.5px; line-height: 1.55; }
+.turn-files-stats { display: inline-flex; gap: 7px; margin-left: auto; flex: none; font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+.turn-files-stats .add, .turn-file-stats .add { color: var(--green); }
+.turn-files-stats .del, .turn-file-stats .del { color: var(--red); }
+.turn-files-list { display: flex; flex-direction: column; margin: 0; padding: 0; border-top: 1px solid var(--border); list-style: none; }
+.turn-file { min-width: 0; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent); }
+.turn-file:first-child { border-top: 0; }
+.turn-file-header {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 38px;
+  padding: 7px 11px; border: 0; background: transparent; color: inherit; text-align: left; font: inherit;
+  cursor: pointer; transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.turn-file-header:hover { background: var(--bg-hover); }
+.turn-file-header:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
 .turn-file-status { width: 13px; flex: none; text-align: center; color: var(--text-faint); font: 10.5px var(--mono); font-weight: 700; }
 .turn-file-status.added { color: var(--green); }
 .turn-file-status.deleted { color: var(--red); }
 .turn-file-status.renamed { color: var(--yellow); }
-.turn-file-from { max-width: 38%; overflow: hidden; color: var(--text-faint); text-overflow: ellipsis; white-space: nowrap; }
-.turn-file code { min-width: 0; overflow-wrap: anywhere; color: var(--text-dim); font-family: var(--mono); }
+.turn-file-path { display: flex; gap: 6px; min-width: 0; flex: 1; overflow: hidden; }
+.turn-file-from { max-width: 38%; overflow: hidden; flex: none; color: var(--text-faint); text-overflow: ellipsis; white-space: nowrap; }
+.turn-file code { min-width: 0; overflow: hidden; color: var(--text-dim); font: 11.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.turn-file-stats { display: inline-flex; gap: 7px; min-width: 64px; justify-content: flex-end; flex: none; font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+.turn-file-chevron { display: inline-flex; width: 14px; height: 14px; flex: none; color: var(--text-faint); transition: transform 0.18s var(--ease); }
+.turn-file-chevron svg { display: block; width: 14px; height: 14px; }
+.turn-file.expanded .turn-file-chevron { transform: rotate(90deg); }
+.turn-file-detail { max-height: min(52vh, 520px); overflow: auto; border-top: 1px solid var(--border); background: var(--code-bg); }
+.turn-file-detail[hidden] { display: none; }
+.turn-file-diff { padding: 7px 0; }
+.turn-file-diff + .turn-file-diff { border-top: 1px solid var(--border); }
+.turn-file-detail-empty { padding: 10px 13px; color: var(--text-faint); font-size: 11.5px; }
 
 /* 本轮耗时/成本状态行：挂在该轮用户消息之下，运行中圆点脉动、数字跳动，结束后定格 */
 .run-stats { font-size: 11px; line-height: 1.6; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; margin: -9px 2px -9px; user-select: none; }

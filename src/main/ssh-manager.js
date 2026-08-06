@@ -8,8 +8,13 @@ const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const {
   SshConnectionStore,
-  buildSshpassInvocation,
+  buildSshInvocation,
 } = require("./ssh-core");
+const {
+  defaultSshDirectory,
+  discoverSshDirectory,
+  privateKeyFile,
+} = require("./ssh-import");
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
@@ -267,7 +272,7 @@ class SshExecutor {
     }
 
     fs.mkdirSync(path.dirname(this.knownHostsPath), { recursive: true });
-    const invocation = buildSshpassInvocation(runtime, connection, { knownHostsPath: this.knownHostsPath });
+    const invocation = buildSshInvocation(runtime, connection, { knownHostsPath: this.knownHostsPath });
     const child = this.spawn(invocation.command, invocation.args, {
       env: this.childEnvironment(runtime, invocation.env),
       stdio: ["pipe", "pipe", "pipe"],
@@ -333,7 +338,12 @@ class SshExecutor {
   }
 
   async executeConnection(connection, command, options = {}) {
-    if (!connection || !connection.password) throw new Error("SSH 连接没有已保存的密码");
+    if (!connection) throw new Error("SSH 连接不存在");
+    if (connection.authType === "key") {
+      if (connection.keyPath && !privateKeyFile(connection.keyPath)) throw new Error(`SSH 私钥不存在或格式无效：${connection.keyPath}`);
+    } else if (!connection.password) {
+      throw new Error("SSH 连接没有已保存的密码");
+    }
     if (typeof command !== "string" || !command.trim()) throw new Error("远程命令不能为空");
     if (command.includes("\0")) throw new Error("远程命令不能包含 NUL 字符");
     if (Buffer.byteLength(command, "utf8") > 200 * 1024) throw new Error("远程命令过长");
@@ -430,6 +440,92 @@ class SshManager {
     this.bridge = null;
     this.token = crypto.randomBytes(32).toString("hex");
     this.sendToRenderer = options.sendToRenderer || (() => {});
+    this.homeDir = options.homeDir || require("node:os").homedir();
+    this.localUsername = options.localUsername || "";
+    this.pickImportDirectory = options.pickImportDirectory || null;
+    this.pickKeyFile = options.pickKeyFile || null;
+    this.discoveries = new Map();
+  }
+
+  snapshot() {
+    return { connections: this.store.list(), runtime: this.runtimeInfo() };
+  }
+
+  emitSnapshot() {
+    const snapshot = this.snapshot();
+    this.sendToRenderer("ssh:changed", snapshot);
+    return snapshot;
+  }
+
+  async discoverLocal(chooseDirectory = false) {
+    const defaultDirectory = defaultSshDirectory({ home: this.homeDir });
+    let directory = defaultDirectory;
+    if (chooseDirectory) {
+      if (!this.pickImportDirectory) throw new Error("当前环境不支持选择 SSH 文件夹");
+      directory = await this.pickImportDirectory(defaultDirectory);
+      if (!directory) return { canceled: true };
+    }
+    const discovery = discoverSshDirectory(directory, { home: this.homeDir, username: this.localUsername });
+    const discoveryId = crypto.randomBytes(12).toString("hex");
+    this.discoveries.clear();
+    this.discoveries.set(discoveryId, { ...discovery, createdAt: Date.now() });
+    return {
+      ...discovery,
+      discoveryId,
+      defaultDirectory,
+      isDefault: path.resolve(directory) === path.resolve(defaultDirectory),
+      canceled: false,
+    };
+  }
+
+  uniqueImportedName(name, usedNames) {
+    const base = String(name || "SSH").trim().slice(0, 64) || "SSH";
+    let candidate = base;
+    let index = 2;
+    while (usedNames.has(candidate.toLocaleLowerCase())) {
+      const suffix = ` (${index})`;
+      candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+      index += 1;
+    }
+    usedNames.add(candidate.toLocaleLowerCase());
+    return candidate;
+  }
+
+  importDiscovered(discoveryId, candidateIds) {
+    const discovery = this.discoveries.get(String(discoveryId || ""));
+    if (!discovery || Date.now() - discovery.createdAt > 10 * 60 * 1000) throw new Error("导入结果已过期，请重新扫描");
+    const requested = [...new Set(Array.isArray(candidateIds) ? candidateIds.map(String) : [])];
+    if (!requested.length) throw new Error("请选择要导入的 SSH 连接");
+    if (requested.length > 100) throw new Error("一次最多导入 100 个 SSH 连接");
+    const byId = new Map(discovery.connections.map((connection) => [connection.id, connection]));
+    const selected = requested.map((id) => byId.get(id));
+    if (selected.some((connection) => !connection)) throw new Error("导入内容与最近一次扫描结果不一致，请重新扫描");
+
+    const existing = this.store.list();
+    const usedNames = new Set(existing.map((connection) => connection.name.toLocaleLowerCase()));
+    const imported = [];
+    const skipped = [];
+    for (const candidate of selected) {
+      const duplicate = existing.concat(imported).find((connection) =>
+        connection.host === candidate.host && Number(connection.port) === Number(candidate.port) &&
+        connection.username === candidate.username && connection.authType === "key" &&
+        String(connection.keyPath || "") === String(candidate.keyPath || ""));
+      if (duplicate) {
+        skipped.push({ id: candidate.id, name: candidate.name, existingId: duplicate.id });
+        continue;
+      }
+      const result = this.store.save({
+        name: this.uniqueImportedName(candidate.name, usedNames),
+        host: candidate.host,
+        port: candidate.port,
+        username: candidate.username,
+        authType: "key",
+        keyPath: candidate.keyPath,
+      });
+      imported.push(result.connection);
+    }
+    this.discoveries.delete(discoveryId);
+    return { imported, skipped, ...this.emitSnapshot() };
   }
 
   registerIpc(ipcMain) {
@@ -437,22 +533,18 @@ class SshManager {
       try { return { ok: true, ...(await callback(...args)) }; }
       catch (error) { return { ok: false, error: String(error && error.message ? error.message : error) }; }
     });
-    handle("ssh:list", async () => ({ connections: this.store.list(), runtime: this.runtimeInfo() }));
+    handle("ssh:list", async () => this.snapshot());
     handle("ssh:save", async (input, previousId) => {
       const previous = previousId ? this.store.find(previousId) : input && input.id ? this.store.find(input.id) : null;
       if (previous) await this.executor.closeConnection(previous);
       const result = this.store.save(input || {}, previousId);
-      const connections = this.store.list();
-      this.sendToRenderer("ssh:changed", { connections, runtime: this.runtimeInfo() });
-      return { connection: result.connection, connections, runtime: this.runtimeInfo() };
+      return { connection: result.connection, ...this.emitSnapshot() };
     });
     handle("ssh:delete", async (id) => {
       const connection = this.store.find(id);
       if (connection) await this.executor.closeConnection(connection);
       this.store.delete(id);
-      const connections = this.store.list();
-      this.sendToRenderer("ssh:changed", { connections, runtime: this.runtimeInfo() });
-      return { connections, runtime: this.runtimeInfo() };
+      return this.emitSnapshot();
     });
     handle("ssh:test", async (id) => {
       const result = await this.executor.executeReference(id, "printf '__PI_DESKTOP_SSH_OK__\\n'", { timeoutSeconds: 25 });
@@ -462,6 +554,15 @@ class SshManager {
         throw new Error(result.output.trim() || `SSH 进程退出码 ${result.exitCode}`);
       }
       return { latencyMs: result.durationMs, reused: result.reused };
+    });
+    handle("ssh:discover", async (options = {}) => this.discoverLocal(options && options.chooseDirectory === true));
+    handle("ssh:import", async (discoveryId, candidateIds) => this.importDiscovered(discoveryId, candidateIds));
+    handle("ssh:pickKey", async () => {
+      if (!this.pickKeyFile) throw new Error("当前环境不支持选择 SSH 私钥");
+      const file = await this.pickKeyFile(defaultSshDirectory({ home: this.homeDir }));
+      if (!file) return { canceled: true };
+      if (!privateKeyFile(file)) throw new Error("所选文件不是可识别的 OpenSSH 私钥");
+      return { canceled: false, key: { path: path.resolve(file), name: path.basename(file) } };
     });
   }
 
