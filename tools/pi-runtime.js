@@ -10,7 +10,8 @@ const fs = require("fs");
 const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
-const { ensureNode, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
+const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
+const runtimeHealthCache = require("./runtime-health-cache");
 
 const ROOT = path.join(__dirname, "..");
 const PKG_NAME = "@earendil-works/pi-coding-agent";
@@ -20,10 +21,12 @@ const NPM_REGISTRY = "https://registry.npmjs.org";
 const MIRROR_REGISTRY = "https://registry.npmmirror.com";
 
 const LOCK_FILE = path.join(ROOT, "vendor", ".pi-update.lock");
+const HEALTH_STAMP_FILE = path.join(ROOT, "vendor", ".pi-health.json");
 const LOCK_STALE_MS = 10 * 60 * 1000; // 进程崩溃遗留的锁超过该时长可被抢走
 const LOCK_WAIT_MS = 120000;
 const LOCK_RETRY_MS = 1000;
 const SMOKE_TIMEOUT_MS = 15000;
+const HEALTH_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function log(msg) {
   process.stdout.write(`[pi-runtime] ${msg}\n`);
@@ -301,10 +304,29 @@ async function doInstallOrUpdatePi(force) {
 /** 引导自愈：vendor/pi 缺失或冒烟失败（损坏 / 与打包 Node 不兼容）→ 强制重装。
  *  冒烟与实际运行统一使用打包的便携 Node（缺失时先下载），全程不碰用户系统环境。
  *  PI_CLI_PATH 显式指定时不管理 vendor（开发调试出口）。 */
-async function ensureHealthyVendored() {
+function healthFingerprintFiles(nodeExe, cli = vendoredCli()) {
+  return [nodeExe, cli, path.join(PI_DIR, "package.json")];
+}
+
+async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS } = {}) {
+  const cli = vendoredCli();
+  if (useCachedCheck && cli && hasLocalNode()) {
+    const cachedNode = nodeExePath();
+    if (runtimeHealthCache.isFresh(
+      HEALTH_STAMP_FILE,
+      healthFingerprintFiles(cachedNode, cli),
+      cacheMaxAgeMs,
+    )) {
+      return { action: "none", cached: true };
+    }
+  }
+
   const nodeExe = resolveNodeForSpawn() || (await ensureNode());
-  if (vendoredCli()) {
-    if (smokeCheckVendored(nodeExe)) return { action: "none" };
+  if (cli) {
+    if (smokeCheckVendored(nodeExe)) {
+      runtimeHealthCache.write(HEALTH_STAMP_FILE, healthFingerprintFiles(nodeExe, cli));
+      return { action: "none", cached: false };
+    }
     log("vendor/pi 已损坏或与打包 Node 不兼容（冒烟启动失败），正在强制重装…");
     return { action: "repaired", ...(await installOrUpdatePi({ force: true })) };
   }
@@ -338,8 +360,11 @@ module.exports = {
   installOrUpdatePi,
   backgroundUpdate,
   ensureHealthyVendored,
+  healthFingerprintFiles,
   smokeCheckVendored,
   vendoredVersion,
   latestVersion,
+  HEALTH_CACHE_MAX_AGE_MS,
+  HEALTH_STAMP_FILE,
   PI_DIR,
 };

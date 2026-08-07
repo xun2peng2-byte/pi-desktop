@@ -275,6 +275,10 @@ async function main() {
   }
   await send("Page.reload");
   await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "重载完成");
+  await evaluate(`(() => {
+    const releaseNotesClose = document.getElementById("release-notes-close");
+    if (releaseNotesClose) releaseNotesClose.click();
+  })()`);
   const projectReady = await evaluate(`switchProject(${JSON.stringify(FIXTURE_CWD)})`);
   if (!projectReady) throw new Error("夹具项目连接失败");
   await waitFor(`state.connected && !state.projectConnecting && state.cwd === ${JSON.stringify(FIXTURE_CWD)}`, 30000, "夹具项目连接稳定");
@@ -319,6 +323,66 @@ async function main() {
   check("点击文件行只展开该文件的更改详情", expandedFile.arias.join("|") === "true|false" && expandedFile.firstDiff.includes("const before") && expandedFile.firstDiff.includes("const after") && expandedFile.secondDiff === "", expandedFile);
   await evaluate(`document.querySelectorAll(".turn-file-header")[0].click()`);
   await waitFor(`document.querySelectorAll(".turn-file-detail .diff > div").length === 0`, 3000, "收起单文件差异");
+
+  console.log("[0.1] 文件列表默认只展示前三项，其余按需展开");
+  const filePreview = await evaluate(`(() => {
+    const block = state.blocks.find((item) => item.kind === "turnFiles");
+    window.__toolCollapseOriginalTurnFiles = block.files;
+    block.expandedFiles.clear();
+    block.showAllFiles = false;
+    block.files = [
+      ...block.files,
+      { path: "src/preview-3.js", status: "added", add: 3, del: 1, diffs: [] },
+      { path: "src/preview-4.js", status: "modified", add: 4, del: 2, diffs: ["--- src/preview-4.js\\n+++ src/preview-4.js\\n@@\\n-old\\n+new"] },
+      { path: "src/preview-5.js", status: "modified", add: 5, del: 0, diffs: [] },
+      { path: "src/preview-6.js", status: "deleted", add: 6, del: 3, diffs: [] },
+    ];
+    renderTurnFiles(block.el, block);
+    const toggle = block.el.querySelector(".turn-files-toggle");
+    return {
+      totalFiles: block.files.length,
+      count: block.el.querySelector(".turn-files-count").textContent,
+      totalStats: block.el.querySelector(".turn-files-stats").textContent,
+      rows: block.el.querySelectorAll(".turn-file").length,
+      paths: [...block.el.querySelectorAll(".turn-file code")].map((item) => item.textContent),
+      indexes: [...block.el.querySelectorAll(".turn-file-header")].map((item) => item.dataset.turnFileIndex),
+      toggleText: toggle && toggle.textContent.trim(),
+      toggleAria: toggle && toggle.getAttribute("aria-expanded"),
+    };
+  })()`);
+  check("六个修改文件默认只挂载前三项", filePreview.totalFiles === 6 && filePreview.count === "6 个文件" && filePreview.rows === 3 && filePreview.paths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js|src/preview-3.js" && filePreview.indexes.join("|") === "0|1|2", filePreview);
+  check("折叠时仍按全部文件汇总并提示剩余数量", filePreview.totalStats === "+21-7" && filePreview.toggleText === "再显示 3 个文件" && filePreview.toggleAria === "false", filePreview);
+
+  await evaluate(`document.querySelector(".turn-files-toggle").click()`);
+  await waitFor(`document.querySelectorAll(".turn-file").length === 6 && document.querySelector(".turn-files-toggle").getAttribute("aria-expanded") === "true"`, 3000, "展开其他文件");
+  const expandedFiles = await evaluate(`(() => {
+    const card = document.querySelector(".turn-files");
+    const toggle = card.querySelector(".turn-files-toggle");
+    return {
+      rows: card.querySelectorAll(".turn-file").length,
+      paths: [...card.querySelectorAll(".turn-file code")].map((item) => item.textContent),
+      toggleText: toggle.textContent.trim(),
+      toggleAria: toggle.getAttribute("aria-expanded"),
+    };
+  })()`);
+  check("展开后展示全部文件并提供收起入口", expandedFiles.rows === 6 && expandedFiles.paths.at(-1) === "src/preview-6.js" && expandedFiles.toggleText === "收起其他 3 个文件" && expandedFiles.toggleAria === "true", expandedFiles);
+
+  await evaluate(`document.querySelectorAll(".turn-file-header")[3].click()`);
+  await waitFor(`!!document.querySelector('[data-turn-file-detail="3"] .diff > div')`, 3000, "展开折叠区文件差异");
+  await evaluate(`document.querySelector(".turn-files-toggle").click()`);
+  await waitFor(`document.querySelectorAll(".turn-file").length === 3`, 3000, "再次收起其他文件");
+  await evaluate(`document.querySelector(".turn-files-toggle").click()`);
+  await waitFor(`document.querySelectorAll(".turn-file").length === 6`, 3000, "再次展开其他文件");
+  const restoredFile = await evaluate(`(() => {
+    const row = document.querySelectorAll(".turn-file")[3];
+    return {
+      aria: row.querySelector(".turn-file-header").getAttribute("aria-expanded"),
+      diff: row.querySelector(".turn-file-detail").textContent,
+    };
+  })()`);
+  check("列表收起再展开后保留单文件差异状态", restoredFile.aria === "true" && restoredFile.diff.includes("old") && restoredFile.diff.includes("new"), restoredFile);
+  await evaluate(`document.querySelector(".turn-files-toggle").click()`);
+  await waitFor(`document.querySelectorAll(".turn-file").length === 3`, 3000, "截图前恢复默认文件数量");
   if (SCREENSHOT_PATH) {
     const completedScreenshot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(SCREENSHOT_PATH, Buffer.from(completedScreenshot.data, "base64"));
@@ -333,10 +397,19 @@ async function main() {
       rowOverflows: rows.map((row) => row.scrollWidth - row.clientWidth),
       statsVisible: rows.every((row) => row.querySelector(".turn-file-stats").getBoundingClientRect().width > 0),
       chevronsVisible: rows.every((row) => row.querySelector(".turn-file-chevron").getBoundingClientRect().width > 0),
+      toggleOverflow: card.querySelector(".turn-files-toggle").scrollWidth - card.querySelector(".turn-files-toggle").clientWidth,
     };
   })()`);
-  check("窄窗口下路径截断且行数与展开入口保持可见", narrowFiles.cardOverflow <= 1 && narrowFiles.rowOverflows.every((value) => value <= 1) && narrowFiles.statsVisible && narrowFiles.chevronsVisible, narrowFiles);
+  check("窄窗口下路径截断且行数与展开入口保持可见", narrowFiles.cardOverflow <= 1 && narrowFiles.rowOverflows.every((value) => value <= 1) && narrowFiles.statsVisible && narrowFiles.chevronsVisible && narrowFiles.toggleOverflow <= 1, narrowFiles);
   await send("Emulation.clearDeviceMetricsOverride");
+  await evaluate(`(() => {
+    const block = state.blocks.find((item) => item.kind === "turnFiles");
+    block.files = window.__toolCollapseOriginalTurnFiles;
+    block.showAllFiles = false;
+    block.expandedFiles.clear();
+    delete window.__toolCollapseOriginalTurnFiles;
+    renderTurnFiles(block.el, block);
+  })()`);
   await evaluate(`document.querySelector(".turn-process-header").click()`);
   await waitFor(`document.querySelector(".turn-process-header").getAttribute("aria-expanded") === "true" && document.querySelectorAll(".turn-process-item:not([hidden])").length === 6`, 3000, "展开分析与执行过程");
 

@@ -259,6 +259,40 @@ function runUserMessageAction(block, action, line) {
   else if (action === "recall") recallUserMessage(block);
 }
 
+async function copyAssistantAnswer(button) {
+  const actions = button && button.closest(".assistant-actions");
+  const block = actions && actions.__chatBlock;
+  const answer = PiThinkingFilter.visibleMessageText(block && block.answerBlock && block.answerBlock.message);
+  if (!answer.trim() || button.disabled) return;
+  const text = answer.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, "");
+
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    const result = await api.writeClipboardText(text);
+    if (!result || !result.ok) throw new Error("剪贴板写入失败");
+    clearTimeout(button.__copyResetTimer);
+    button.classList.add("copied");
+    button.innerHTML = ASSISTANT_COPY_DONE_ICON;
+    button.title = "回答已复制";
+    button.setAttribute("aria-label", "回答已复制");
+    button.__copyResetTimer = setTimeout(() => {
+      if (!button.isConnected) return;
+      button.classList.remove("copied");
+      button.innerHTML = ASSISTANT_COPY_ICON;
+      button.title = "复制回答";
+      button.setAttribute("aria-label", "复制回答");
+    }, 1400);
+  } catch (error) {
+    toast(`复制回答失败：${String(error && error.message ? error.message : error)}`, "error");
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+}
+
 els.chat.addEventListener("click", (e) => {
   const inlineAction = e.target.closest("[data-user-edit-action]");
   if (inlineAction) {
@@ -271,6 +305,11 @@ els.chat.addEventListener("click", (e) => {
   if (messageAction) {
     const line = messageAction.closest(".msg-user-line");
     runUserMessageAction(line && line.__chatBlock, messageAction.dataset.userMessageAction, line);
+    return;
+  }
+  const assistantAction = e.target.closest("[data-assistant-action]");
+  if (assistantAction) {
+    if (assistantAction.dataset.assistantAction === "copy") copyAssistantAnswer(assistantAction);
     return;
   }
   const copyBtn = e.target.closest("[data-copy]");

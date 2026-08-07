@@ -306,9 +306,7 @@ function toolBlockFromCall(toolCall) {
 }
 
 function assistantMessageVisible(message) {
-  const content = Array.isArray(message && message.content) ? message.content : [];
-  const texts = content.filter((part) => part && part.type === "text").map((part) => part.text || "");
-  return stripThinkParts(texts).some((text) => text.trim()) || ["error", "aborted"].includes(message && message.stopReason);
+  return !!PiThinkingFilter.visibleMessageText(message).trim() || ["error", "aborted"].includes(message && message.stopReason);
 }
 
 /** 移除当前用户轮次里最后一个助手块；返回被移除的块。 */

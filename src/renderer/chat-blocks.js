@@ -412,6 +412,19 @@ function buildBlockEl(block) {
       return el;
     }
 
+    case "turnActions": {
+      const el = document.createElement("div");
+      el.className = "assistant-actions";
+      el.__chatBlock = block;
+      el.setAttribute("role", "toolbar");
+      el.setAttribute("aria-label", "回答操作");
+      el.innerHTML =
+        '<button type="button" data-assistant-action="copy" title="复制回答" aria-label="复制回答">' +
+        ASSISTANT_COPY_ICON +
+        "</button>";
+      return el;
+    }
+
     default:
       return document.createElement("div");
   }
@@ -424,6 +437,11 @@ function buildBlockEl(block) {
 
 // 部分模型把思考过程以内联标签放在文本里：统一折叠不展示。
 const stripThinkParts = (parts) => PiThinkingFilter.stripThinkingParts(parts);
+const ASSISTANT_COPY_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/>' +
+  '<path d="M15 9V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7a2 2 0 002 2h3"/></svg>';
+const ASSISTANT_COPY_DONE_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
 
 function createTextEl() {
   const el = document.createElement("div");
@@ -432,7 +450,12 @@ function createTextEl() {
 }
 
 function renderAssistantBody(bodyEl, block) {
-  const content = (block.message && block.message.content) || [];
+  const rawContent = block.message && block.message.content;
+  const content = Array.isArray(rawContent)
+    ? rawContent
+    : typeof rawContent === "string"
+      ? [{ type: "text", text: rawContent }]
+      : [];
   const visible = content.filter((p) => p.type === "text");
   const visibleTexts = stripThinkParts(visible.map((p) => p.text));
   const fileContext = visibleTexts.join("\n");

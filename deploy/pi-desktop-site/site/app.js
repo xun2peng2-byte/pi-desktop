@@ -29,6 +29,38 @@ function versionLabel(value) {
   return version ? `v${version}` : "版本未知";
 }
 
+function renderChangelog() {
+  const container = document.querySelector("[data-changelog]");
+  const catalog = window.PI_RELEASE_NOTES;
+  if (!container || !catalog || !Array.isArray(catalog.releases)) return;
+  container.replaceChildren();
+  catalog.releases.forEach((release, index) => {
+    const details = document.createElement("details");
+    details.className = "changelog-entry";
+    details.open = index === 0;
+
+    const summary = document.createElement("summary");
+    const version = document.createElement("span");
+    version.className = "changelog-version";
+    version.textContent = `v${release.version}`;
+    const title = document.createElement("strong");
+    title.textContent = release.title;
+    const date = document.createElement("time");
+    date.dateTime = release.date;
+    date.textContent = formatDate(release.date);
+    summary.append(version, title, date);
+
+    const list = document.createElement("ul");
+    for (const highlight of release.highlights) {
+      const item = document.createElement("li");
+      item.textContent = highlight;
+      list.appendChild(item);
+    }
+    details.append(summary, list);
+    container.appendChild(details);
+  });
+}
+
 function applyRelease(release) {
   document.querySelectorAll("[data-version]").forEach((node) => {
     node.textContent = versionLabel(release.version);
@@ -38,7 +70,8 @@ function applyRelease(release) {
   if (published) published.textContent = formatDate(release.publishedAt);
 
   const notes = document.querySelector("[data-release-notes]");
-  if (notes && release.notes) notes.textContent = release.notes;
+  const catalogRelease = window.PI_RELEASE_NOTES && window.PI_RELEASE_NOTES.find(release.version);
+  if (notes && (catalogRelease || release.notes)) notes.textContent = catalogRelease ? catalogRelease.title : release.notes;
 
   const downloads = Array.isArray(release.downloads) ? release.downloads : [];
   document.querySelectorAll("[data-download-kind]").forEach((card) => {
@@ -88,4 +121,5 @@ document.addEventListener("click", (event) => {
   if (disabledLink) event.preventDefault();
 });
 
+renderChangelog();
 loadRelease();

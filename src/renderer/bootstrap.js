@@ -55,7 +55,8 @@ async function boot() {
   state.bootReady = true;
   WorkspaceTabs.restore();
   els.boot.classList.add("hidden");
-  els.input.focus();
+  if (!SMOKE) await maybeOpenReleaseNotes();
+  if (els.aboutOverlay.classList.contains("hidden")) els.input.focus();
   if (SMOKE) {
     window.__piSmoke = { switchTo: (f) => switchToSession(f), connectTo: (cwd) => connectTo(cwd) };
     console.log("[smoke] connected, sending prompt");

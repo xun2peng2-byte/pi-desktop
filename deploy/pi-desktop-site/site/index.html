@@ -8,6 +8,7 @@
   <title>PI Desktop - AI 工程工作台</title>
   <link rel="icon" href="/assets/icon.png" type="image/png">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/release-notes.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -26,6 +27,7 @@
         <a href="#capabilities">能力</a>
         <a href="#workspace">界面</a>
         <a href="#release">版本</a>
+        <a href="#changelog">更新日志</a>
       </div>
       <a class="nav-download" href="#download">
         <svg aria-hidden="true"><use href="/assets/icons.svg#download"></use></svg>
@@ -159,6 +161,19 @@
           <div><dt>更新方式</dt><dd>增量下载</dd></div>
           <div><dt>检查频率</dt><dd>启动时及每 10 分钟</dd></div>
         </dl>
+      </div>
+    </section>
+
+    <section class="section changelog-section" id="changelog">
+      <div class="section-inner changelog-layout">
+        <div class="changelog-heading">
+          <p class="section-kicker">CHANGELOG</p>
+          <h2>版本更新记录</h2>
+          <p>从首个正式版本到当前发布，功能变化、体验改进与重要修复均按版本归档。</p>
+        </div>
+        <div class="changelog-list" data-changelog aria-live="polite">
+          <p class="changelog-loading">正在读取更新日志</p>
+        </div>
       </div>
     </section>
 

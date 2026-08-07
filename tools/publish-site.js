@@ -169,6 +169,7 @@ function createDeployStage(options) {
   fs.rmSync(options.stageRoot, { recursive: true, force: true });
   fs.mkdirSync(options.stageRoot, { recursive: true });
   linkTree(options.siteRoot, path.join(options.stageRoot, "site"));
+  linkTree(options.releaseNotesFile || path.join(ROOT, "release-notes.js"), path.join(options.stageRoot, "site", "release-notes.js"));
   linkTree(options.releaseRoot, path.join(options.stageRoot, "releases"));
   linkTree(options.deployScript, path.join(options.stageRoot, "deploy-release.sh"));
   linkTree(options.composeFile, path.join(options.stageRoot, "compose.yaml"));

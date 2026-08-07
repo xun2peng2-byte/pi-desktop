@@ -654,23 +654,30 @@ ipcMain.handle("clipboard:writeText", (_e, text) => {
 // ---------------------------------------------------------------------------
 
 app.whenReady().then(async () => {
-  try {
-    await sshManager.startBridge();
-  } catch (error) {
-    smokeLog(`ssh bridge failed: ${error && error.message}`);
-    console.error("[ssh bridge]", error);
-  }
-  try {
-    await dbManager.startAgentBridge();
-  } catch (error) {
-    smokeLog(`database bridge failed: ${error && error.message}`);
-    console.error("[database bridge]", error);
-  }
+  await Promise.all([
+    sshManager.startBridge().catch((error) => {
+      smokeLog(`ssh bridge failed: ${error && error.message}`);
+      console.error("[ssh bridge]", error);
+    }),
+    dbManager.startAgentBridge().catch((error) => {
+      smokeLog(`database bridge failed: ${error && error.message}`);
+      console.error("[database bridge]", error);
+    }),
+  ]);
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
   if (process.platform === "darwin") {
     const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+  }
+  // Pi RPC 冷启动与 renderer 的 HTML/CSS/JS 加载并行。renderer 随后的
+  // connectProject 会复用同一条 projectStartInflight，不会重复启动频道。
+  const startupConfig = loadConfig();
+  const startupCwd = startupConfig.lastCwd || process.cwd();
+  if (resolvePiCli()) {
+    prepareProject(startupCwd).catch((error) => {
+      smokeLog(`startup prewarm failed: ${error && error.message}`);
+    });
   }
   createWindow();
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：

@@ -231,8 +231,81 @@ let aboutInfo = null; // versionInfo 缓存
 let aboutChecking = false;
 let aboutPiUpdating = false;
 let aboutCheckResult = null; // { git: {...}|{error}, pi: {...}|{error}, at }
+let aboutView = "info"; // info | history | whats-new
+let aboutReleaseEntries = [];
+let pendingSeenReleaseVersion = "";
+const RELEASE_NOTES_SEEN_KEY = "pi-desktop.release-notes.seen-version";
+
+function releaseNotesCatalog() {
+  return window.PI_RELEASE_NOTES && Array.isArray(window.PI_RELEASE_NOTES.releases)
+    ? window.PI_RELEASE_NOTES
+    : null;
+}
+
+function formatReleaseDate(value) {
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return String(value || "");
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  }).format(date);
+}
+
+function renderReleaseEntries(entries) {
+  return (
+    `<div class="release-notes-list">` +
+    entries.map((release, index) =>
+      `<article class="release-note${index === 0 ? " is-latest" : ""}">` +
+      `<div class="release-note-meta"><span class="release-note-version">v${escapeHtml(release.version)}</span>` +
+      `<time datetime="${escapeHtml(release.date)}">${escapeHtml(formatReleaseDate(release.date))}</time></div>` +
+      `<h4>${escapeHtml(release.title)}</h4>` +
+      `<ul>${release.highlights.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` +
+      `</article>`
+    ).join("") +
+    `</div>`
+  );
+}
+
+function openReleaseHistory() {
+  const catalog = releaseNotesCatalog();
+  if (!catalog) return;
+  aboutView = "history";
+  aboutReleaseEntries = catalog.releases;
+  renderAboutDialog();
+}
+
+function rememberCurrentRelease() {
+  if (!pendingSeenReleaseVersion) return;
+  try {
+    localStorage.setItem(RELEASE_NOTES_SEEN_KEY, pendingSeenReleaseVersion);
+  } catch {}
+  pendingSeenReleaseVersion = "";
+}
+
+async function maybeOpenReleaseNotes() {
+  const catalog = releaseNotesCatalog();
+  if (!catalog) return;
+  try {
+    aboutInfo = aboutInfo || await api.versionInfo();
+  } catch {}
+  const currentVersion = (aboutInfo && aboutInfo.appVersion) || catalog.currentVersion;
+  let lastSeenVersion = "";
+  try {
+    lastSeenVersion = localStorage.getItem(RELEASE_NOTES_SEEN_KEY) || "";
+  } catch {}
+  const unseen = catalog.unseenSince(lastSeenVersion, currentVersion);
+  if (unseen.length === 0) return;
+  aboutView = "whats-new";
+  aboutReleaseEntries = unseen;
+  pendingSeenReleaseVersion = unseen[0].version;
+  els.aboutOverlay.classList.remove("hidden");
+  renderAboutDialog();
+}
 
 function openAboutDialog() {
+  aboutView = "info";
+  pendingSeenReleaseVersion = "";
   els.aboutOverlay.classList.remove("hidden");
   renderAboutDialog();
   if (!aboutInfo) {
@@ -245,6 +318,9 @@ function openAboutDialog() {
 
 function closeAboutDialog() {
   if (aboutPiUpdating) return;
+  rememberCurrentRelease();
+  aboutView = "info";
+  aboutReleaseEntries = [];
   els.aboutOverlay.classList.add("hidden");
   els.input.focus();
 }
@@ -256,6 +332,39 @@ els.aboutOverlay.addEventListener("click", (e) => {
 
 function renderAboutDialog() {
   const m = els.aboutModal;
+  const releaseView = aboutView === "history" || aboutView === "whats-new";
+  m.classList.toggle("release-notes-modal", releaseView);
+
+  if (releaseView) {
+    const isWhatsNew = aboutView === "whats-new";
+    const current = aboutReleaseEntries[0];
+    const heading = isWhatsNew && aboutReleaseEntries.length === 1 && current
+      ? `v${escapeHtml(current.version)} 更新内容`
+      : isWhatsNew ? "版本更新内容" : "历史版本更新说明";
+    m.innerHTML =
+      `<div class="release-notes-head"><h3>${heading}</h3>` +
+      `<span>${isWhatsNew ? "本次更新" : `共 ${aboutReleaseEntries.length} 个正式版本`}</span></div>` +
+      renderReleaseEntries(aboutReleaseEntries) +
+      `<div class="modal-buttons release-notes-actions">` +
+      (isWhatsNew
+        ? `<button class="btn release-notes-history-btn" id="release-notes-history">查看历史版本</button>` +
+          `<button class="btn btn-send" id="release-notes-close">知道了</button>`
+        : `<button class="btn" id="release-notes-back">返回版本信息</button>` +
+          `<button class="btn btn-send" id="release-notes-close">关闭</button>`) +
+      `</div>`;
+    const historyButton = m.querySelector("#release-notes-history");
+    if (historyButton) historyButton.addEventListener("click", openReleaseHistory);
+    const backButton = m.querySelector("#release-notes-back");
+    if (backButton) {
+      backButton.addEventListener("click", () => {
+        aboutView = "info";
+        renderAboutDialog();
+      });
+    }
+    m.querySelector("#release-notes-close").addEventListener("click", closeAboutDialog);
+    return;
+  }
+
   const v = aboutInfo;
   let html =
     `<div class="about-head">` +
@@ -328,12 +437,14 @@ function renderAboutDialog() {
 
   html +=
     `<div class="modal-buttons">` +
+    `<button class="btn about-history-btn" id="about-history">历史版本更新说明</button>` +
     `<button class="btn" id="about-close">关闭</button>` +
     `<button class="btn btn-send" id="about-check" ${aboutChecking || aboutPiUpdating ? "disabled" : ""}>检查更新</button>` +
     `</div>`;
   m.innerHTML = html;
 
   m.querySelector("#about-close").addEventListener("click", closeAboutDialog);
+  m.querySelector("#about-history").addEventListener("click", openReleaseHistory);
   m.querySelector("#about-check").addEventListener("click", runAboutCheck);
   const gotoBtn = m.querySelector("#about-goto-update");
   if (gotoBtn) {

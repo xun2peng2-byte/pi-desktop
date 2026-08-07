@@ -144,6 +144,7 @@ test("deployment stage includes the site, release data, and managed server confi
   const script = path.join(root, "deploy-release.sh");
   const compose = path.join(root, "compose.yaml");
   const nginx = path.join(root, "nginx.conf");
+  const releaseNotes = path.join(root, "release-notes.js");
   const stage = path.join(root, "stage");
   fs.mkdirSync(site);
   fs.mkdirSync(releases);
@@ -152,6 +153,7 @@ test("deployment stage includes the site, release data, and managed server confi
   fs.writeFileSync(script, "#!/bin/sh\n");
   fs.writeFileSync(compose, "services: {}\n");
   fs.writeFileSync(nginx, "server {}\n");
+  fs.writeFileSync(releaseNotes, "window.PI_RELEASE_NOTES = {};\n");
 
   createDeployStage({
     stageRoot: stage,
@@ -160,8 +162,10 @@ test("deployment stage includes the site, release data, and managed server confi
     deployScript: script,
     composeFile: compose,
     nginxConfig: nginx,
+    releaseNotesFile: releaseNotes,
   });
   assert.equal(fs.readFileSync(path.join(stage, "site", "index.html"), "utf8"), "PI Desktop");
+  assert.equal(fs.readFileSync(path.join(stage, "site", "release-notes.js"), "utf8"), "window.PI_RELEASE_NOTES = {};\n");
   assert.equal(fs.readFileSync(path.join(stage, "releases", "release.json"), "utf8"), "{}");
   assert.ok(fs.existsSync(path.join(stage, "deploy-release.sh")));
   assert.deepEqual(fs.readdirSync(stage).sort(), ["compose.yaml", "deploy-release.sh", "nginx.conf", "releases", "site"]);

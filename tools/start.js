@@ -95,7 +95,9 @@ async function ensurePi() {
   const piRuntime = require("./pi-runtime");
   // 自愈：vendor/pi 缺失、损坏或与打包 Node 不兼容都会在这里修复；
   // 全程只用打包的便携 Node（缺失时自动下载），不复用用户系统环境
-  await piRuntime.ensureHealthyVendored();
+  // 最近一次完整冒烟通过且运行时文件未变化时，跳过重复的 `pi --version`
+  // 子进程；Electron 主进程仍会在首屏后执行完整校验并刷新指纹。
+  await piRuntime.ensureHealthyVendored({ useCachedCheck: true });
   const resolved = piRuntime.resolvePiCli({ preferVendored: true });
   if (!resolved) throw new Error("pi CLI 安装后仍不可用");
   return resolved;

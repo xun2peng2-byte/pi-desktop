@@ -34,6 +34,9 @@ test("download site exposes the release and updater routes", () => {
   assert.match(html, /<h1>PI Desktop<\/h1>/);
   assert.match(html, /data-download-kind="installer"/);
   assert.match(html, /data-download-kind="portable"/);
+  assert.match(html, /id="changelog"/);
+  assert.match(html, /data-changelog/);
+  assert.match(html, /src="\/release-notes\.js"/);
   assert.match(html, /数据库工作台/);
   assert.doesNotMatch(html, /https?:\/\/(?:unpkg|cdn|cdnjs)/i);
 });

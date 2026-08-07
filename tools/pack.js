@@ -67,6 +67,7 @@ async function main() {
   log("拷贝应用源码…");
   cp(path.join(ROOT, "src"), path.join(appDir, "src"));
   cp(path.join(ROOT, "assets"), path.join(appDir, "assets")); // 应用图标等资源
+  fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
   // electron 安装包只是开发期缓存（运行时已经在旁边解压好了），不随分发
   for (const f of fs.readdirSync(path.join(appDir, "assets"))) {
     if (/^electron-.*\.zip$/i.test(f)) fs.rmSync(path.join(appDir, "assets", f), { force: true });

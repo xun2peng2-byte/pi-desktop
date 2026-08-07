@@ -58,8 +58,23 @@ function stripThinkingParts(parts) {
   return (parts || []).map((part) => stripThinking(part, state));
 }
 
+/** Return the assistant text users can see and copy, preserving Markdown. */
+function visibleMessageText(message) {
+  const content = message && message.content;
+  if (typeof content === "string") return stripThinking(content);
+  if (!Array.isArray(content)) return "";
+  const parts = content
+    .filter((part) => part && part.type === "text")
+    .map((part) => part.text || "");
+  return stripThinkingParts(parts).reduce((text, part) => {
+    if (!part) return text;
+    if (!text || text.endsWith("\n") || part.startsWith("\n")) return text + part;
+    return text + "\n" + part;
+  }, "");
+}
+
 // Keep the browser global lexical scope collision-free: app.js also exposes a
 // top-level `api` handle for the Electron preload bridge.
-const thinkingFilterApi = { stripThinking, stripThinkingParts };
+const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText };
 if (typeof module !== "undefined" && module.exports) module.exports = thinkingFilterApi;
 if (typeof window !== "undefined") window.PiThinkingFilter = thinkingFilterApi;

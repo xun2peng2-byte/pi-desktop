@@ -1,0 +1,67 @@
+.assistant-actions {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: -9px;
+  color: var(--text-faint);
+}
+
+.assistant-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.assistant-actions button:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.assistant-actions button:focus-visible {
+  outline: none;
+  color: var(--text);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.assistant-actions button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.assistant-actions button.copied {
+  color: var(--green);
+  opacity: 1;
+}
+
+.assistant-actions svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.turn-files-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px;
+  padding: 7px 11px; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  background: transparent; color: var(--text-faint); text-align: left; font: inherit; font-size: 11.5px;
+  cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.turn-files-toggle:hover { color: var(--text-dim); background: var(--bg-hover); }
+.turn-files-toggle:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
+.turn-files-toggle-chevron { display: inline-flex; width: 13px; height: 13px; flex: none; transition: transform 0.18s var(--ease); }
+.turn-files-toggle-chevron svg { display: block; width: 13px; height: 13px; }
+.turn-files-toggle[aria-expanded="false"] .turn-files-toggle-chevron { transform: rotate(90deg); }
+.turn-files-toggle[aria-expanded="true"] .turn-files-toggle-chevron { transform: rotate(-90deg); }
