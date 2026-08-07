@@ -2,9 +2,7 @@
 
 // Compact outline of user prompts. A user message is the stable start of a turn,
 // so navigation remains valid while assistant/tool blocks stream underneath it.
-const TURN_NAV_OPEN_KEY = "pi-desktop:chat-turn-nav-open";
 let turnNavOpen = false;
-let turnNavPreferenceReady = false;
 let activeTurnBlockId = null;
 let turnNavScrollFrame = 0;
 let turnLocateTimer = null;
@@ -35,33 +33,25 @@ function turnTimeLabel(value) {
   return sameDay ? time : `${date.getMonth() + 1}/${date.getDate()} ${time}`;
 }
 
-function readTurnNavPreference() {
-  if (turnNavPreferenceReady) return;
-  turnNavPreferenceReady = true;
-  let saved = null;
-  try {
-    saved = localStorage.getItem(TURN_NAV_OPEN_KEY);
-  } catch {
-    // Storage can be unavailable in hardened renderer environments.
-  }
-  turnNavOpen = saved == null ? els.chat.clientWidth >= 1280 : saved === "true";
-}
-
-function setTurnNavigatorOpen(open, options = {}) {
-  readTurnNavPreference();
+function setTurnNavigatorOpen(open) {
   turnNavOpen = !!open;
   const hasTurns = turnBlocks().length > 1 || state.history.hasMore;
   els.chatTurnNav.hidden = !turnNavOpen || !hasTurns;
   els.chatTurnNavToggle.hidden = turnNavOpen || !hasTurns;
   els.chatTurnNavToggle.setAttribute("aria-expanded", String(turnNavOpen && hasTurns));
-  if (options.persist !== false) {
-    try {
-      localStorage.setItem(TURN_NAV_OPEN_KEY, String(turnNavOpen));
-    } catch {
-      // Keep the in-memory preference when storage is unavailable.
-    }
-  }
   if (turnNavOpen && hasTurns) updateActiveTurnFromScroll({ reveal: true });
+}
+
+/** 对话记录是当前会话的临时辅助窗口，切换会话时不得延续打开状态。 */
+function resetTurnNavigator() {
+  turnNavOpen = false;
+  activeTurnBlockId = null;
+  if (turnNavScrollFrame) cancelAnimationFrame(turnNavScrollFrame);
+  turnNavScrollFrame = 0;
+  clearTimeout(turnLocateTimer);
+  turnLocateTimer = null;
+  els.chatTurnNav.hidden = true;
+  els.chatTurnNavToggle.setAttribute("aria-expanded", "false");
 }
 
 function setActiveTurn(blockId, options = {}) {
@@ -81,7 +71,6 @@ function setActiveTurn(blockId, options = {}) {
 }
 
 function syncTurnNavigation(options = {}) {
-  readTurnNavPreference();
   const turns = turnBlocks();
   const historyComplete = !state.history.hasMore && !state.history.partialStart;
   const mountedFirst = turns.find((block) => block.el && block.el.isConnected) || null;
@@ -125,7 +114,7 @@ function syncTurnNavigation(options = {}) {
   els.chatTurnNavToggle.hidden = !hasTurns || turnNavOpen;
   els.chatTurnNavToggle.setAttribute("aria-expanded", String(hasTurns && turnNavOpen));
 
-  if (!hasTurns) activeTurnBlockId = null;
+  if (!turns.length) activeTurnBlockId = null;
   else if (!turns.some((block) => block.id === activeTurnBlockId)) {
     activeTurnBlockId = (mountedFirst || turns[turns.length - 1]).id;
   }

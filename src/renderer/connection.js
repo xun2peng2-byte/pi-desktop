@@ -54,6 +54,7 @@ function applyConnectData(data) {
   }
   pruneEmptySendQueues();
   renderQueueChips();
+  resetTurnNavigator();
   buildBlocksFromMessages(data.messages || [], history);
   rebuildChat();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
@@ -102,6 +103,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   setStatusEntry("agent", null);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
+  resetTurnNavigator();
   buildBlocksFromMessages([], state.history);
   rebuildChat();
   renderQueueChips();

@@ -1,6 +1,6 @@
 "use strict";
 
-const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail };
+const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask };
 const workspaceContext = {
   api,
   state,

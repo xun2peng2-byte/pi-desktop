@@ -3,10 +3,12 @@
 
 const fs = require("fs");
 const fsp = require("fs/promises");
+const { NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("./auto-continue");
 
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
+const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
 /**
  * 管理会话文件索引和分页读取。
  * 索引只保留条目关系及字节位置；消息正文按页读取，不缓存完整历史。
@@ -33,7 +35,9 @@ class SessionHistoryStore {
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
-    return readPage(snapshot, snapshot.entries.length, this.pageSize);
+    const end = snapshot.entries.length;
+    const start = initialPageStart(snapshot.entries, end, this.pageSize);
+    return readPage(snapshot, end, end - start);
   }
 
   /**
@@ -158,6 +162,23 @@ function validateCursor(cursor) {
     throw new TypeError("会话历史游标无效");
   }
 }
+
+/**
+ * 首屏至少包含一个完整的最新用户轮次。固定条目数如果切在长轮次中间，
+ * 切回会话后会只剩工具记录，既看不到提问，也无法用轮次导航定位。
+ */
+function initialPageStart(entries, endExclusive, pageSize) {
+  const nominalStart = Math.max(0, endExclusive - pageSize);
+  if (nominalStart === 0) return 0;
+
+  for (let index = nominalStart; index < endExclusive; index++) {
+    if (entries[index] && entries[index].turnStart) return index;
+  }
+  for (let index = nominalStart - 1; index >= 0; index--) {
+    if (entries[index] && entries[index].turnStart) return index;
+  }
+  return nominalStart;
+}
 /**
  * 流式扫描 JSONL，构建当前叶子分支的显示条目索引。
  * @param {string} file 会话文件路径。
@@ -193,11 +214,13 @@ function describeEntry(entry, offset, length) {
   const toolCalls = message && message.role === "assistant" && Array.isArray(message.content)
     ? message.content.filter((part) => part && part.type === "toolCall" && typeof part.id === "string")
     : [];
+  const userText = message && message.role === "user" ? messageText(message).trim() : "";
   return {
     id: entry.id || null,
     parentId: entry.parentId || null,
     type: entry.type,
     role: message ? message.role : null,
+    turnStart: !!(message && message.role === "user" && !HIDDEN_USER_PREFIXES.some((prefix) => userText.startsWith(prefix))),
     hasDisplayText: !!(message && ["user", "assistant"].includes(message.role) && messageHasText(message)),
     toolCallId: message && message.role === "toolResult" && typeof message.toolCallId === "string" ? message.toolCallId : null,
     toolCallIds: toolCalls.map((part) => part.id),
@@ -206,6 +229,15 @@ function describeEntry(entry, offset, length) {
     offset,
     length,
   };
+}
+
+function messageText(message) {
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  return message.content
+    .filter((part) => part && part.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("");
 }
 
 function messageHasText(message) {
@@ -263,8 +295,8 @@ async function readPage(snapshot, endExclusive, pageSize) {
     hasMore: start > 0,
     total: snapshot.entries.length,
     remaining: start,
-    partialStart: start > 0 && descriptors[0] && descriptors[0].role !== "user",
-    partialEnd: endExclusive < snapshot.entries.length && nextEntry && nextEntry.role !== "user",
+    partialStart: start > 0 && descriptors[0] && !descriptors[0].turnStart,
+    partialEnd: endExclusive < snapshot.entries.length && nextEntry && !nextEntry.turnStart,
   };
 }
 

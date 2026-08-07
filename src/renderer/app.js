@@ -172,8 +172,38 @@ function toast(message, kind = "info", ms = 5200) {
   setTimeout(() => el.remove(), ms);
 }
 
-/** 错误详情弹窗（完整错误文本，可复制） */
-function showErrorDetail(title, detail) {
+function createErrorActionButton(action, { toastLink = false, onSuccess } = {}) {
+  const button = document.createElement("button");
+  button.className = toastLink ? "toast-detail-link toast-action-link" : "btn btn-send";
+  button.textContent = action.label;
+  button.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    const label = button.textContent;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = action.pendingText || "正在处理…";
+    try {
+      const result = await action.run();
+      if (result === false) return;
+      if (onSuccess) onSuccess();
+    } catch (error) {
+      showErrorToast(
+        `${action.label}失败`,
+        String(error && error.message ? error.message : error || "未知错误")
+      );
+    } finally {
+      if (button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        button.textContent = label;
+      }
+    }
+  });
+  return button;
+}
+
+/** 错误详情弹窗（完整错误文本，可复制，可附带恢复操作） */
+function showErrorDetail(title, detail, actions = []) {
   const m = els.appModal;
   m.innerHTML = "";
   const h = document.createElement("h3");
@@ -194,12 +224,16 @@ function showErrorDetail(title, detail) {
     setTimeout(() => (copyBtn.textContent = "复制"), 1200);
   });
   const closeBtn = document.createElement("button");
-  closeBtn.className = "btn btn-send";
+  closeBtn.className = actions.length ? "btn" : "btn btn-send";
   closeBtn.textContent = "关闭";
   buttons.appendChild(copyBtn);
   buttons.appendChild(closeBtn);
-  m.appendChild(buttons);
   const done = () => els.appModalOverlay.classList.add("hidden");
+  for (const action of actions) {
+    if (!action || typeof action.run !== "function" || !action.label) continue;
+    buttons.appendChild(createErrorActionButton(action, { onSuccess: done }));
+  }
+  m.appendChild(buttons);
   closeBtn.addEventListener("click", done);
   els.appModalOverlay.onclick = (e) => {
     if (e.target === els.appModalOverlay) done();
@@ -207,8 +241,8 @@ function showErrorDetail(title, detail) {
   els.appModalOverlay.classList.remove("hidden");
 }
 
-/** 错误 toast：摘要 + 「查看详情」链接展开完整错误 */
-function showErrorToast(message, detail) {
+/** 错误 toast：摘要 + 「查看详情」链接 + 可选恢复操作 */
+function showErrorToast(message, detail, actions = []) {
   const el = document.createElement("div");
   el.className = "toast error";
   el.textContent = message + " ";
@@ -217,13 +251,17 @@ function showErrorToast(message, detail) {
     link.className = "toast-detail-link";
     link.textContent = "查看详情";
     link.addEventListener("click", () => {
-      showErrorDetail(message, detail);
+      showErrorDetail(message, detail, actions);
       el.remove();
     });
     el.appendChild(link);
   }
+  for (const action of actions) {
+    if (!action || typeof action.run !== "function" || !action.label) continue;
+    el.appendChild(createErrorActionButton(action, { toastLink: true, onSuccess: () => el.remove() }));
+  }
   els.toasts.appendChild(el);
-  setTimeout(() => el.remove(), detail ? 15000 : 8000);
+  setTimeout(() => el.remove(), detail || actions.length ? 15000 : 8000);
 }
 
 function escapeHtml(s) {

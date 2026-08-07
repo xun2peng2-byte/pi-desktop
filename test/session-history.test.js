@@ -71,10 +71,11 @@ test("工具结果正文延迟到单条读取", async () => {
   ]);
   const store = new SessionHistoryStore({ pageSize: 1 });
   const page = await store.readInitialPage(file);
-  assert.deepEqual(page.messages[0].content, []);
-  assert.equal(page.messages[0].__outputLineCount, 2);
-  assert.equal(page.partialStart, true);
-  const full = await store.readMessage(file, page.messages[0].__historyEntryId);
+  assert.equal(page.messages[0].role, "user");
+  assert.deepEqual(page.messages[1].content, []);
+  assert.equal(page.messages[1].__outputLineCount, 2);
+  assert.equal(page.partialStart, false);
+  const full = await store.readMessage(file, page.messages[1].__historyEntryId);
   assert.deepEqual(full.content, toolResult.message.content);
 });
 
@@ -95,13 +96,95 @@ test("直接命令输出也延迟到首次展开读取", async () => {
   ]);
   const store = new SessionHistoryStore({ pageSize: 1 });
   const page = await store.readInitialPage(file);
-  const summary = page.messages[0];
+  const summary = page.messages[1];
   assert.equal(summary.role, "bashExecution");
   assert.equal(summary.output, "");
   assert.equal(summary.__outputLineCount, 3);
   const full = await store.readMessage(file, summary.__historyEntryId);
   assert.equal(full.output, bashMessage.output);
   assert.equal(full.exitCode, 0);
+});
+
+test("首屏向前补齐超过分页大小的最新用户轮次", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-turn-"));
+  const entries = [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("old-user", null, "上一轮"),
+    { type: "message", id: "old-answer", parentId: "old-user", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "assistant", content: [{ type: "text", text: "上一轮回答" }] } },
+    messageEntry("current-user", "old-answer", "当前长任务"),
+  ];
+  let parentId = "current-user";
+  for (let index = 0; index < 8; index++) {
+    const callId = `call-${index}`;
+    const assistantId = `assistant-${index}`;
+    const resultId = `result-${index}`;
+    entries.push({
+      type: "message",
+      id: assistantId,
+      parentId,
+      timestamp: `2026-01-01T00:00:${String(index + 2).padStart(2, "0")}.000Z`,
+      message: { role: "assistant", content: [{ type: "toolCall", id: callId, name: "read", arguments: { path: `file-${index}.js` } }] },
+    });
+    entries.push({
+      type: "message",
+      id: resultId,
+      parentId: assistantId,
+      timestamp: `2026-01-01T00:00:${String(index + 3).padStart(2, "0")}.000Z`,
+      message: { role: "toolResult", toolCallId: callId, toolName: "read", content: [{ type: "text", text: `result-${index}` }] },
+    });
+    parentId = resultId;
+  }
+  const file = await writeSession(dir, entries);
+  const page = await new SessionHistoryStore({ pageSize: 4 }).readInitialPage(file);
+
+  assert.equal(page.messages[0].role, "user");
+  assert.equal(page.messages[0].content, "当前长任务");
+  assert.equal(page.messages.length, 17);
+  assert.equal(page.cursor, 2);
+  assert.equal(page.hasMore, true);
+  assert.equal(page.partialStart, false);
+});
+
+test("自动续跑的隐藏用户消息不作为首屏轮次起点", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-retry-turn-"));
+  const entries = [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("user", null, "真实用户问题"),
+  ];
+  let parentId = "user";
+  for (let index = 0; index < 5; index++) {
+    const id = `assistant-${index}`;
+    entries.push({
+      type: "message",
+      id,
+      parentId,
+      timestamp: `2026-01-01T00:00:${String(index + 1).padStart(2, "0")}.000Z`,
+      message: { role: "assistant", content: [{ type: "text", text: `执行阶段 ${index}` }], stopReason: "stop" },
+    });
+    parentId = id;
+  }
+  entries.push({
+    type: "message",
+    id: "auto-retry",
+    parentId,
+    timestamp: "2026-01-01T00:00:07.000Z",
+    message: { role: "user", content: [{ type: "text", text: "[[pi-desktop:auto-retry]] continue" }] },
+  });
+  entries.push({
+    type: "message",
+    id: "after-retry",
+    parentId: "auto-retry",
+    timestamp: "2026-01-01T00:00:08.000Z",
+    message: { role: "assistant", content: [{ type: "text", text: "继续执行" }], stopReason: "stop" },
+  });
+  const file = await writeSession(dir, entries);
+  const page = await new SessionHistoryStore({ pageSize: 2 }).readInitialPage(file);
+
+  assert.equal(page.messages[0].content, "真实用户问题");
+  assert.equal(page.messages.at(-2).role, "user");
+  assert.match(page.messages.at(-2).content[0].text, /^\[\[pi-desktop:auto-retry\]\]/);
+  assert.equal(page.cursor, 0);
+  assert.equal(page.partialStart, false);
 });
 
 test("按 toolCallId 恢复 compaction 前的子代理调用和完整结果", async () => {

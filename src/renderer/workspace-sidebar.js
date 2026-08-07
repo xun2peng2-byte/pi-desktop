@@ -107,11 +107,13 @@ function renderProjects() {
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
 }
 
-// --- 项目右键菜单：新建会话 / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
+// --- 项目右键菜单：新建会话 / Git / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
 
 const PROJ_MENU_SVGS = {
   chat:
     '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>',
+  git:
+    '<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>',
   code:
     '<svg viewBox="0 0 16 16"><path d="M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   terminal:
@@ -157,6 +159,7 @@ async function openProjectMenu(p, x, y) {
 
   const items = [
     { act: "new-session", label: "新建会话", icon: PROJ_MENU_SVGS.chat },
+    { act: "open-git", label: "打开 Git 窗口", icon: PROJ_MENU_SVGS.git },
     { act: "pin", label: isPinned ? "取消固定" : "固定项目", icon: PROJ_MENU_SVGS.pin },
     { sep: true },
     ...ides.map((o) => ({ act: "ide:" + o.id, label: `在 ${o.label} 中打开`, icon: PROJ_MENU_SVGS.code })),
@@ -190,6 +193,9 @@ async function openProjectMenu(p, x, y) {
     if (act === "new-session") {
       if (!isActive) switchProject(p);
       els.btnNewSession.click();
+    } else if (act === "open-git") {
+      if (window.WorkspaceTabs) window.WorkspaceTabs.openGitTab(p);
+      else if (window.GitPanel) window.GitPanel.openContext(p);
     } else if (act === "pin") {
       await toggleProjectPinned(p);
     } else if (act === "reveal") {
@@ -665,6 +671,23 @@ function beginNewSession() {
     if (sessionPreparePromise === operation) sessionPreparePromise = null;
   });
   return operation;
+}
+
+/** 从工作区操作创建指定项目的独立 AI 会话，并通过正常输入链路自动发送任务。 */
+async function startAgentTask({ cwd, prompt } = {}) {
+  const targetCwd = String(cwd || "").trim();
+  const task = String(prompt || "").trim();
+  if (!targetCwd) throw new Error("AI 任务缺少项目目录");
+  if (!task) throw new Error("AI 任务内容为空");
+  if (targetCwd !== state.cwd && !(await switchProject(targetCwd))) {
+    throw new Error(`无法切换到项目：${targetCwd}`);
+  }
+  if (!(await beginNewSession())) throw new Error("无法创建 AI 处理会话");
+  els.input.value = task;
+  els.input.dispatchEvent(new Event("input", { bubbles: true }));
+  const sent = await sendCurrentInput();
+  if (sent === false) throw new Error("AI 任务发送失败，任务已保留在发送队列中");
+  return true;
 }
 
 els.btnNewSession.addEventListener("click", () => beginNewSession());

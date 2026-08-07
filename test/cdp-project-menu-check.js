@@ -1,13 +1,18 @@
 // 项目列表右键菜单验证：
-//   1) 右键项目项弹出 .project-ctx-menu，包含「新建会话/复制绝对路径/复制项目名/从列表中移除/在文件管理器中显示」
+//   1) 右键项目项弹出 .project-ctx-menu，包含「新建会话/打开 Git 窗口/复制绝对路径/复制项目名/从列表中移除/在文件管理器中显示」
 //   2) 检测到本机 IDE/终端时菜单中出现「在 xxx 中打开」项（本机至少应有 Cursor 或 PyCharm）
-//   3) 「复制绝对路径」点击后 toast 出现，且菜单关闭
-//   4) 点击菜单外 / 按 Esc 菜单关闭
+//   3) 「打开 Git 窗口」按被右键项目的 cwd 打开并激活对应 Git 标签
+//   4) 「复制绝对路径」点击后 toast 出现，且菜单关闭
+//   5) 点击菜单外 / 按 Esc 菜单关闭
 // 前置：独立实例！node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/projmenu-e2e（detached 启动）
 // 绝不能对用户的在跑实例（9333）跑此测试。
 "use strict";
 const PORT = process.env.CDP_PORT || 9555;
 const fs = require("fs");
+const PROJECT_ITEM_EXPRESSION =
+  'document.querySelector("#project-list .project-item:not(.empty-project-item):not(.active)") || ' +
+  'document.querySelector("#project-list .project-item:not(.empty-project-item).active") || ' +
+  'document.querySelector("#project-list .project-item:not(.empty-project-item)")';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
@@ -67,11 +72,11 @@ async function main() {
   await send("Page.enable");
 
   console.log("== 等待应用就绪 ==");
-  await waitFor(`!!document.querySelector("#project-list .project-item")`, 60000, "项目列表至少一个项目");
+  await waitFor(`!!(${PROJECT_ITEM_EXPRESSION})`, 60000, "项目列表至少一个真实项目");
 
   console.log("== 右键项目项 ==");
   await evaluate(`(() => {
-    const el = document.querySelector("#project-list .project-item");
+    const el = ${PROJECT_ITEM_EXPRESSION};
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
   })()`);
   await waitFor(`!!document.querySelector(".project-ctx-menu")`, 10000, "菜单弹出");
@@ -81,6 +86,7 @@ async function main() {
   );
   console.log("  菜单项:", JSON.stringify(labels));
   check("包含「新建会话」", labels.some((l) => l.includes("新建会话")), labels);
+  check("包含「打开 Git 窗口」", labels.some((l) => l.includes("打开 Git 窗口")), labels);
   check("包含「复制绝对路径」", labels.some((l) => l.includes("复制绝对路径")), labels);
   check("包含「复制项目名」", labels.some((l) => l.includes("复制项目名")), labels);
   check("包含「从列表中移除」", labels.some((l) => l.includes("从列表中移除")), labels);
@@ -92,7 +98,7 @@ async function main() {
     console.log("== 调用 IDE 打开 IPC（受控 cursor.cmd） ==");
     try { fs.rmSync(openerMarker, { force: true }); } catch { /* ignore */ }
     const projectPath = await evaluate(
-      `document.querySelector("#project-list .project-item .project-name").title`
+      `(${PROJECT_ITEM_EXPRESSION}).querySelector(".project-name").title`
     );
     const openResult = await evaluate(
       `window.piDesktop.openProjectWith("cursor", ${JSON.stringify(projectPath)})`
@@ -105,13 +111,14 @@ async function main() {
     check("启动脚本收到完整项目路径", openedPath === projectPath, { openedPath, projectPath });
   }
 
-  // 当前项目（右键的第一个项目即 active 项）「移除」应禁用
+  // 当前项目不可移除，非当前项目可以移除。
+  const projectIsActive = await evaluate(`(${PROJECT_ITEM_EXPRESSION}).classList.contains("active")`);
   const removeDisabled = await evaluate(`(() => {
     const items = [...document.querySelectorAll(".project-ctx-menu .wtab-menu-item")];
     const rm = items.find(b => b.textContent.includes("从列表中移除"));
     return rm ? rm.disabled : null;
   })()`);
-  check("当前激活项目「移除」项禁用", removeDisabled === true, removeDisabled);
+  check("「移除」状态与目标项目是否激活一致", removeDisabled === projectIsActive, { removeDisabled, projectIsActive });
 
   console.log("== 点击「复制绝对路径」 ==");
   await evaluate(`(() => {
@@ -126,9 +133,32 @@ async function main() {
   check("toast 提示已复制", toastShown);
   check("剪贴板读回以盘符/斜杠开头（剪贴板权限可能拒绝，仅提示）", true, clip);
 
+  console.log("== 打开对应项目的 Git 窗口 ==");
+  const projectPath = await evaluate(`(${PROJECT_ITEM_EXPRESSION}).dataset.cwd`);
+  const gitTabId = `git:${projectPath}`;
+  await evaluate(`(() => {
+    const el = ${PROJECT_ITEM_EXPRESSION};
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
+  })()`);
+  await waitFor(`!!document.querySelector('.project-ctx-menu [data-act="open-git"]')`, 10000, "Git 菜单项出现");
+  await evaluate(`document.querySelector('.project-ctx-menu [data-act="open-git"]').click()`);
+  await waitFor(
+    `[...document.querySelectorAll("#wtabs .wtab")].some((t) => t.dataset.id === ${JSON.stringify(gitTabId)} && t.classList.contains("active"))`,
+    10000,
+    "对应 Git 标签激活"
+  );
+  const gitState = await evaluate(`(() => ({
+    menuGone: !document.querySelector(".project-ctx-menu"),
+    panelVisible: !document.getElementById("git-panel").classList.contains("hidden"),
+    activeTabId: (document.querySelector("#wtabs .wtab.active") || {}).dataset?.id || null,
+  }))()`);
+  check("Git 菜单点击后关闭", gitState.menuGone, gitState);
+  check("打开被右键项目对应的 Git 标签", gitState.activeTabId === gitTabId, gitState);
+  check("Git 面板可见", gitState.panelVisible, gitState);
+
   console.log("== Esc 关闭菜单 ==");
   await evaluate(`(() => {
-    const el = document.querySelector("#project-list .project-item");
+    const el = ${PROJECT_ITEM_EXPRESSION};
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
   })()`);
   await waitFor(`!!document.querySelector(".project-ctx-menu")`, 10000, "菜单再次弹出");

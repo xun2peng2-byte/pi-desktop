@@ -141,8 +141,8 @@ function writeFixture() {
   fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   console.log("  fixture ->", file);
 
-  // 44 个可显示条目让首屏 40 条恰好从 read 的 toolResult 开始，
-  // 用于验证 assistant toolCall / toolResult 跨页时仍合成同一个执行组。
+  // 前一轮超过 40 条记录，末尾再放一个完整轮次。首屏应直接从末轮用户消息
+  // 开始；第一次补页落在 read 的 toolResult，第二次补页再恢复对应 toolCall。
   const paginatedSessionId = crypto.randomUUID();
   const paginatedEntries = [{
     type: "session",
@@ -190,10 +190,11 @@ function writeFixture() {
     isError: false,
   });
   paginatedAssistant([{ type: "text", text: "分页检查完成。" }], "stop");
-  for (let index = 0; index < 19; index++) {
-    pushPaginatedMessage({ role: "user", content: [{ type: "text", text: `填充分页 ${index + 1}` }] });
-    paginatedAssistant([{ type: "text", text: `填充回复 ${index + 1}` }], "stop");
+  for (let index = 0; index < 38; index++) {
+    paginatedAssistant([{ type: "text", text: `分页前阶段 ${index + 1}` }], "stop");
   }
+  pushPaginatedMessage({ role: "user", content: [{ type: "text", text: "当前轮次必须首屏可见" }] });
+  paginatedAssistant([{ type: "text", text: "当前轮次回答" }], "stop");
   const paginatedFile = path.join(dir, `2026-08-02T10-00-00-000Z_${paginatedSessionId}.jsonl`);
   fs.writeFileSync(paginatedFile, paginatedEntries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   console.log("  paginated fixture ->", paginatedFile);
@@ -711,10 +712,23 @@ async function main() {
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
 
   console.log("[6] 分页边界仍合成一个分级执行记录");
+  await evaluate(`(() => {
+    window.__toolCollapseOriginalLoadEarlierBlocks = loadEarlierBlocks;
+    loadEarlierBlocks = async () => {};
+  })()`);
   const paginationReady = await evaluate(`switchToSession(${JSON.stringify(paginatedFile)})`);
   if (!paginationReady) throw new Error("分页夹具会话切换失败");
-  await waitFor(`state.activeFile === ${JSON.stringify(paginatedFile)} && !sessionSwitching && state.history.partialStart`, 30000, "分页首屏稳定");
-  await evaluate(`(() => { while (state.renderStart > 0) insertEarlierBlocks(); })()`);
+  await waitFor(`state.activeFile === ${JSON.stringify(paginatedFile)} && !sessionSwitching && state.history.hasMore && !state.history.partialStart && state.blocks.filter((block) => block.kind === "user").length === 1`, 30000, "完整末轮首屏稳定");
+  const pageInitial = await evaluate(`(() => ({
+    prompts: state.blocks.filter((block) => block.kind === "user").map((block) => block.text),
+    groups: state.blocks.filter((block) => block.kind === "activity").length,
+    hasMore: state.history.hasMore,
+    partialStart: state.history.partialStart,
+  }))()`);
+  check("分页首屏直接展示完整的最新用户轮次", pageInitial.prompts.join("|") === "当前轮次必须首屏可见" && pageInitial.groups === 0 && pageInitial.hasMore && !pageInitial.partialStart, pageInitial);
+
+  await evaluate(`loadEarlierHistoryPage()`);
+  await waitFor(`!state.history.loading && state.history.hasMore && state.history.partialStart && state.blocks.filter((block) => block.kind === "activity").length === 1`, 10000, "第一段更早历史稳定");
   await waitFor(`document.querySelectorAll(".activity-group").length === 1`, 5000, "首屏半组挂载");
   const pageBefore = await evaluate(`(() => {
     const group = document.querySelector(".activity-group");
@@ -726,10 +740,14 @@ async function main() {
       text: group.textContent,
     };
   })()`);
-  check("分页首屏只有结果侧的半个执行组", pageBefore.groups === 1 && pageBefore.stateItems === 1 && pageBefore.tools === 1 && pageBefore.partialStart && !pageBefore.text.includes("page-one"), pageBefore);
+  check("第一次补页只有结果侧的半个执行组", pageBefore.groups === 1 && pageBefore.stateItems === 1 && pageBefore.tools === 1 && pageBefore.partialStart && !pageBefore.text.includes("page-one"), pageBefore);
 
-  await evaluate(`loadEarlierBlocks()`);
+  await evaluate(`loadEarlierHistoryPage()`);
   await waitFor(`!state.history.loading && !state.history.hasMore && state.toolBlocks.has("page_command") && state.toolBlocks.has("page_read") && state.blocks.filter((block) => block.kind === "activity").length === 1 && state.blocks.find((block) => block.kind === "activity").items.length === 2`, 10000, "跨页执行组合并");
+  await evaluate(`(() => {
+    loadEarlierBlocks = window.__toolCollapseOriginalLoadEarlierBlocks;
+    delete window.__toolCollapseOriginalLoadEarlierBlocks;
+  })()`);
   const pageCollapsed = await evaluate(`(() => {
     const group = document.querySelector(".activity-group");
     const process = document.querySelector(".turn-process");

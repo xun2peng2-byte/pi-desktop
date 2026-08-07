@@ -693,8 +693,8 @@ async function resolveChatReferenceContext(referenceAtts) {
 }
 
 async function sendCurrentInput() {
-  if (composerSendPending) return;
-  if (!els.input.value.trim() && !state.pendingAttachments.length) return;
+  if (composerSendPending) return false;
+  if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   const text = els.input.value.trim();
   const atts = state.pendingAttachments.slice();
   const waitsForBackend = state.projectConnecting || state.sessionPreparing;
@@ -730,9 +730,9 @@ async function sendCurrentInput() {
     }
     if (!(await ensureConversationReady())) {
       if (staged) restoreSubmittedComposer();
-      return;
+      return false;
     }
-    if (!text && !atts.length) return;
+    if (!text && !atts.length) return false;
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     const databases = atts.filter((att) => att.kind === "database");
     const chatReferences = atts.filter((att) => att.kind === "context-reference");
@@ -746,7 +746,7 @@ async function sendCurrentInput() {
     if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
       if (staged) restoreSubmittedComposer();
       toast("会话已切换，消息仍保留在输入区", "warning", 3000);
-      return;
+      return false;
     }
     const validChatReferences = chatReferenceContext && Array.isArray(chatReferenceContext.references)
       ? chatReferenceContext.references
@@ -755,7 +755,7 @@ async function sendCurrentInput() {
     if (chatReferences.length && !validChatReferences.length && !text && !otherAttachments.length) {
       if (staged) restoreSubmittedComposer();
       toast("引用目标已不存在，消息仍保留在输入区", "warning", 3000);
-      return;
+      return false;
     }
 
     if (!staged) clearSubmittedComposer();
@@ -790,9 +790,9 @@ async function sendCurrentInput() {
       qs.paused = false;
       renderQueueChips();
       toast("已加入队列，当前回复完成后自动发送", "info", 2600);
-      return;
+      return true;
     }
-    await sendQueueItem(item);
+    return await sendQueueItem(item);
   } finally {
     setComposerPreparing(false);
     composerSendPending = false;
