@@ -61,6 +61,9 @@ function createHandlers(overrides = {}) {
     msgEl: noop,
     openPopForm: noop,
     renderBranchPop: noop,
+    openFrontendPack: () => calls.push(["openFrontendPack"]),
+    openSitePublish: noop,
+    openSitePublishOptions: noop,
     ...overrides,
   };
   return { gp, calls, handlers: loadEvents().create(env) };
@@ -77,4 +80,10 @@ test("Git panel click delegation reaches branch tab and commit rows", () => {
   const commitRow = { dataset: { hash: "240dec3" } };
   handlers.onPanelClick({ target: targetFor({ ".gp-commit-row": commitRow }) });
   assert.deepEqual(calls.at(-1), ["selectCommit", "240dec3"]);
+});
+
+test("Git panel click delegation starts frontend packaging", () => {
+  const { calls, handlers } = createHandlers();
+  handlers.onPanelClick({ target: targetFor({ "button[id]": { id: "gp-frontend-pack" } }) });
+  assert.deepEqual(calls, [["openFrontendPack"]]);
 });

@@ -2,7 +2,7 @@
 
 const { errorResult } = require("./ipc-result");
 
-function registerGitIpc({ ipcMain, app, git, operations, publisher, getCwd, contextCwds }) {
+function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
     if (typeof cwd === "string" && cwd.trim()) contextCwds.set(event.sender.id, cwd.trim());
     else contextCwds.delete(event.sender.id);
@@ -46,6 +46,21 @@ function registerGitIpc({ ipcMain, app, git, operations, publisher, getCwd, cont
   handle("gitproj:push", operations.push, () => []);
   handle("gitproj:genCommitMsg", operations.generateCommitMessage, (options) => [options || {}]);
   ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: operations.COMMIT_MSG_PROMPT }));
+
+  if (packager) {
+    ipcMain.handle("gitproj:frontendPackStatus", (event) => {
+      try { return { ok: true, ...packager.status(getCwd(event.sender)) }; }
+      catch (error) { return errorResult(error); }
+    });
+    ipcMain.handle("gitproj:frontendPackStart", async (event) => {
+      try { return { ok: true, ...(await packager.start(getCwd(event.sender))) }; }
+      catch (error) { return errorResult(error); }
+    });
+    ipcMain.handle("gitproj:frontendPackCancel", (_event, id) => {
+      try { return { ok: true, ...packager.cancel(id) }; }
+      catch (error) { return errorResult(error); }
+    });
+  }
 
   if (publisher) {
     ipcMain.handle("gitproj:sitePublishStatus", async (event) => {

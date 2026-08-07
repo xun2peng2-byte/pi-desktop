@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "1.5.7",
+  "version": "1.5.8",
   "private": true,
   "description": "Desktop app for the pi coding agent (Codex-desktop style), built on pi RPC mode",
   "main": "src/main/main.js",

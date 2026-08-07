@@ -2,7 +2,7 @@
 // 操作实现（提交、分支、远端、AI）在 git-panel-ops.js；HTML 构建在 git-panel-views.js
 "use strict";
 
-/* global GitViews, GitPanelOps, SitePublishUi, escapeHtml */
+/* global GitViews, GitPanelOps, SitePublishUi, FrontendPackUi, escapeHtml */
 
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
@@ -38,6 +38,7 @@ window.GitPanel = (() => {
       ctxMenu: null, // 右键菜单：{ type:"commit", hash… } | { type:"file", key, kind, path, status… }（坐标相对面板）
       aiPopOpen: false,
       sitePublish: null,
+      frontendPack: null,
       commitMsg: "",
     };
   }
@@ -91,6 +92,7 @@ window.GitPanel = (() => {
   let refreshTimer = null;
   let aiSaveTimer = null;
   let sitePublishUi = null;
+  let frontendPackUi = null;
   let detailSeq = 0;
 
   /** 历史过滤按仓库记忆：有绑定 cwd 用仓库级 key，否则用全局 key（旧版数据兼容） */
@@ -117,7 +119,9 @@ window.GitPanel = (() => {
   function init(context) {
     ctx = context;
     sitePublishUi = SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
+    frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
     ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
+    ctx.api.onGitFrontendPackEvent((event) => frontendPackUi.onEvent(event));
     ctx.els.btnGit.addEventListener("click", () => {
       // 标签页模式：交给标签管理器开/关 Git 标签
       if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("git");
@@ -178,6 +182,7 @@ window.GitPanel = (() => {
       await ctx.api.gitSetContext(cwd); // 切换到非 Git 视图时路由被解绑，回来需重绑
       refreshAll();
       sitePublishUi.refreshStatus();
+      frontendPackUi.refreshStatus();
       return;
     }
     if (gp.open) contextStore.set(gp.cwd, snapshotCtx());
@@ -197,6 +202,7 @@ window.GitPanel = (() => {
     renderShell();
     refreshAll();
     sitePublishUi.refreshStatus();
+    frontendPackUi.refreshStatus();
   }
 
   /** 标签关闭：丢弃该仓库快照；若是当前展示的上下文则收起面板并解绑路由 */
@@ -435,6 +441,7 @@ window.GitPanel = (() => {
       (busy ? `<span class="gp-busy"><span class="spinner"></span>${escapeHtml(gp.busy)}</span>` : "") +
       `</div>` +
       `<div class="gp-actions">` +
+      (frontendPackUi ? frontendPackUi.buttonHtml() : "") +
       (sitePublishUi ? sitePublishUi.buttonHtml() : "") +
       `<button class="btn gp-op" id="gp-fetch" ${busy ? "disabled" : ""} title="获取远端更新（git fetch --all --prune）">获取</button>` +
       `<button class="btn gp-op" id="gp-pull" ${busy ? "disabled" : ""} title="拉取远端提交到当前分支（git pull）">拉取</button>` +
@@ -777,6 +784,7 @@ window.GitPanel = (() => {
     renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
     saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
     msgEl, openPopForm, renderBranchPop,
+    openFrontendPack: () => frontendPackUi && frontendPackUi.quickStart(),
     openSitePublish: () => sitePublishUi && sitePublishUi.quickStart(),
     openSitePublishOptions: () => sitePublishUi && sitePublishUi.open(),
   });
@@ -799,6 +807,7 @@ window.GitPanel = (() => {
     _ui: {
       renderHeader, renderChanges, renderTabContent, updateCommitControls, checkedPaths, msgEl,
       aiSettings: loadAiSettings, sessionModelKey,
+      frontendPackEvent: (event) => frontendPackUi && frontendPackUi.onEvent(event),
       sitePublishEvent: (event) => sitePublishUi && sitePublishUi.onEvent(event),
     },
   };

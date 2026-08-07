@@ -121,6 +121,14 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjPush: () => ipcRenderer.invoke("gitproj:push"),
   gitProjGenCommitMsg: (opts) => ipcRenderer.invoke("gitproj:genCommitMsg", opts),
   gitProjAiDefaults: () => ipcRenderer.invoke("gitproj:aiDefaults"),
+  gitFrontendPackStatus: () => ipcRenderer.invoke("gitproj:frontendPackStatus"),
+  gitFrontendPackStart: () => ipcRenderer.invoke("gitproj:frontendPackStart"),
+  gitFrontendPackCancel: (id) => ipcRenderer.invoke("gitproj:frontendPackCancel", id),
+  onGitFrontendPackEvent: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("git:frontendPackEvent", listener);
+    return () => ipcRenderer.removeListener("git:frontendPackEvent", listener);
+  },
   gitSitePublishStatus: () => ipcRenderer.invoke("gitproj:sitePublishStatus"),
   gitSitePublishStart: (payload) => ipcRenderer.invoke("gitproj:sitePublishStart", payload || {}),
   gitSitePublishCancel: (id) => ipcRenderer.invoke("gitproj:sitePublishCancel", id),
