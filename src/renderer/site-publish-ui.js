@@ -115,7 +115,7 @@ window.SitePublishUi = {
         `<label class="gp-publish-field"><span>版本</span><input id="gp-publish-version" type="text" value="${escapeHtml(version)}" spellcheck="false" autocomplete="off" /></label>` +
         `<label class="gp-publish-field"><span>更新说明</span><textarea id="gp-publish-notes" rows="4" maxlength="4000" spellcheck="false">${escapeHtml(`PI Desktop v${version} 更新`)}</textarea></label>` +
         `<label class="gp-publish-field"><span>SSH 连接</span><select id="gp-publish-connection" ${connections.length ? "" : "disabled"}>` +
-        (connectionOptions || `<option value="">未找到核云连接</option>`) +
+        (connectionOptions || `<option value="">未找到核云密钥连接</option>`) +
         `</select></label>` +
         `<div class="gp-publish-target mono">${escapeHtml(target.username || "root")}@${escapeHtml(target.host || "154.217.241.240")}:${target.port || 22}</div>` +
         `<div class="gp-publish-inline-error hidden" id="gp-publish-form-error"></div>` +

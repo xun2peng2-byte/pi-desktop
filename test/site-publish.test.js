@@ -19,11 +19,27 @@ const {
 } = require("../tools/publish-site");
 
 const ROOT = path.join(__dirname, "..");
+const ARCHIVE_SHA = "a".repeat(64);
 
 function temporaryDirectory(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-site-publish-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
+}
+
+function uploadInvocation(archive, overrides = {}) {
+  return {
+    command: "ssh",
+    args: ["root@example.test", "remote-command"],
+    env: {},
+    authType: "key",
+    upload: {
+      version: "1.5.8",
+      size: fs.statSync(archive).size,
+      sha256: ARCHIVE_SHA,
+    },
+    ...overrides,
+  };
 }
 
 test("site publisher parses a guarded single-target release configuration", () => {
@@ -44,7 +60,7 @@ test("semantic release ordering prevents immutable version replacement", () => {
   assert.throws(() => compareVersions("1.5", "1.5.0"), /semantic version/);
 });
 
-test("password deployment uses one prompt and never exposes the password in arguments", () => {
+test("site deployment rejects password authentication", () => {
   const runtime = { path: "C:/runtime/sshpass.exe", sshPath: "C:/runtime/ssh.exe" };
   const config = {
     host: "154.217.241.240",
@@ -53,15 +69,10 @@ test("password deployment uses one prompt and never exposes the password in argu
     knownHostsFile: "C:/state/known-hosts",
     identityFile: "",
     version: "1.5.4",
+    archiveSize: 1024,
+    archiveSha256: ARCHIVE_SHA,
   };
-  const invocation = buildSshInvocation(config, runtime, "release-secret");
-  assert.equal(invocation.command, runtime.path);
-  assert.deepEqual(invocation.args.slice(0, 2), ["-e", runtime.sshPath]);
-  assert.equal(invocation.args.filter((value) => value === "root@154.217.241.240").length, 1);
-  assert.ok(invocation.args.includes("NumberOfPasswordPrompts=1"));
-  assert.ok(invocation.args.includes("ConnectionAttempts=1"));
-  assert.equal(invocation.env.SSHPASS, "release-secret");
-  assert.doesNotMatch(JSON.stringify(invocation.args), /release-secret/);
+  assert.throws(() => buildSshInvocation(config, runtime), /requires SSH key or SSH Agent/);
 });
 
 test("private-key deployment supports direct, agent, and passphrase-protected authentication", () => {
@@ -74,20 +85,24 @@ test("private-key deployment supports direct, agent, and passphrase-protected au
     identityFile: "C:/Users/tester/.ssh/id_ed25519",
     keyAuth: true,
     version: "1.5.4",
+    archiveSize: 1024,
+    archiveSha256: ARCHIVE_SHA,
   };
-  const direct = buildSshInvocation(base, runtime, "");
+  const direct = buildSshInvocation(base, runtime);
   assert.equal(direct.command, runtime.sshPath);
   assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
   assert.ok(direct.args.includes("BatchMode=yes"));
   assert.ok(direct.args.includes("C:/Users/tester/.ssh/id_ed25519"));
+  assert.equal(direct.authType, "key");
+  assert.deepEqual(direct.upload, { version: "1.5.4", size: 1024, sha256: ARCHIVE_SHA });
 
-  const protectedKey = buildSshInvocation({ ...base, identityPassphrase: "key-secret" }, runtime, "");
+  const protectedKey = buildSshInvocation({ ...base, identityPassphrase: "key-secret" }, runtime);
   assert.equal(protectedKey.command, runtime.path);
   assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sshPath]);
   assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
   assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
 
-  const agent = buildSshInvocation({ ...base, identityFile: "" }, runtime, "");
+  const agent = buildSshInvocation({ ...base, identityFile: "" }, runtime);
   assert.equal(agent.command, runtime.sshPath);
   assert.equal(agent.args.includes("IdentitiesOnly=yes"), false);
 });
@@ -108,36 +123,51 @@ test("GUI can reuse the desktop's verified SSH runtime without another download"
   assert.throws(() => sshRuntimeFromEnvironment({ PI_SITE_SSHPASS_PATH: "sshpass", PI_SITE_SSH_PATH: "ssh" }), /absolute/);
 });
 
-test("remote bootstrap streams one archive over SSH without opening an upload port", () => {
-  const command = buildRemoteCommand("1.5.4");
+test("remote bootstrap resumes a checksum-bound archive without opening an upload port", () => {
+  const command = buildRemoteCommand("1.5.4", 1024, ARCHIVE_SHA);
   assert.match(command, /mktemp -d \/opt\/pi-desktop-incoming/);
   assert.match(command, /cleanup\(\).*trap cleanup EXIT HUP INT TERM/);
-  assert.match(command, /tar --warning=no-timestamp -xf -/);
+  assert.match(command, /PI_DESKTOP_UPLOAD_READY/);
+  assert.match(command, /head -c/);
+  assert.match(command, /sha256sum/);
+  assert.match(command, /pi-desktop-upload/);
+  assert.match(command, /tar --warning=no-timestamp -xf \"\$archive\"/);
   assert.match(command, /deploy-release\.sh/);
   assert.doesNotMatch(command, /bash -c|'"'"'/);
   assert.doesNotMatch(command, /curl|18081|systemd-run/);
 });
 
-test("deployment stage contains only site, release data, and the server deploy script", (t) => {
+test("deployment stage includes the site, release data, and managed server config", (t) => {
   const root = temporaryDirectory(t);
   const site = path.join(root, "source-site");
   const releases = path.join(root, "source-releases");
   const script = path.join(root, "deploy-release.sh");
+  const compose = path.join(root, "compose.yaml");
+  const nginx = path.join(root, "nginx.conf");
   const stage = path.join(root, "stage");
   fs.mkdirSync(site);
   fs.mkdirSync(releases);
   fs.writeFileSync(path.join(site, "index.html"), "PI Desktop");
   fs.writeFileSync(path.join(releases, "release.json"), "{}");
   fs.writeFileSync(script, "#!/bin/sh\n");
+  fs.writeFileSync(compose, "services: {}\n");
+  fs.writeFileSync(nginx, "server {}\n");
 
-  createDeployStage({ stageRoot: stage, siteRoot: site, releaseRoot: releases, deployScript: script });
+  createDeployStage({
+    stageRoot: stage,
+    siteRoot: site,
+    releaseRoot: releases,
+    deployScript: script,
+    composeFile: compose,
+    nginxConfig: nginx,
+  });
   assert.equal(fs.readFileSync(path.join(stage, "site", "index.html"), "utf8"), "PI Desktop");
   assert.equal(fs.readFileSync(path.join(stage, "releases", "release.json"), "utf8"), "{}");
   assert.ok(fs.existsSync(path.join(stage, "deploy-release.sh")));
-  assert.deepEqual(fs.readdirSync(stage).sort(), ["deploy-release.sh", "releases", "site"]);
+  assert.deepEqual(fs.readdirSync(stage).sort(), ["compose.yaml", "deploy-release.sh", "nginx.conf", "releases", "site"]);
 });
 
-test("SSH upload failure performs exactly one connection attempt", async (t) => {
+test("SSH authentication failures are never retried", async (t) => {
   const root = temporaryDirectory(t);
   const archive = path.join(root, "release.tar");
   fs.writeFileSync(archive, "archive bytes");
@@ -150,14 +180,16 @@ test("SSH upload failure performs exactly one connection attempt", async (t) => 
     child.stderr = new PassThrough();
     child.stdout.resume();
     child.stderr.resume();
-    child.stdin.resume();
-    child.stdin.on("finish", () => setImmediate(() => child.emit("close", 255)));
+    setImmediate(() => {
+      child.stderr.write("root@example.test: Permission denied (publickey).\n");
+      child.emit("close", 255);
+    });
     return child;
   };
 
   await assert.rejects(
-    uploadArchive(archive, { command: "sshpass", args: ["-e", "ssh"], env: { SSHPASS: "secret" } }, fakeSpawn),
-    /no automatic retry/,
+    uploadArchive(archive, uploadInvocation(archive), fakeSpawn, { retryDelaysMs: [0] }),
+    /Permission denied/,
   );
   assert.equal(attempts, 1);
 });
@@ -177,21 +209,110 @@ test("stalled SSH upload terminates once and reports the remote bootstrap error"
     child.stdout.resume();
     child.stderr.resume();
     child.kill = () => { terminations += 1; };
-    setImmediate(() => child.stderr.write("trap: usage: trap [-lp]"));
+    setImmediate(() => {
+      child.stdout.write(`[site-upload] PI_DESKTOP_UPLOAD_READY offset=0 size=${fs.statSync(archive).size}\n`);
+      child.stderr.write("remote receive blocked");
+    });
     return child;
   };
 
   await assert.rejects(
     uploadArchive(
       archive,
-      { command: "sshpass", args: ["-e", "ssh"], env: { SSHPASS: "secret" } },
+      uploadInvocation(archive),
       fakeSpawn,
-      { idleTimeoutMs: 40 },
+      { idleWarningMs: 15, idleTimeoutMs: 40, maxAttempts: 1 },
     ),
-    /upload stalled.*trap: usage.*no automatic retry/is,
+    /upload stalled.*remote receive blocked/is,
   );
   assert.equal(attempts, 1);
   assert.equal(terminations, 1);
+});
+
+test("recoverable SSH backpressure can exceed the warning threshold without aborting", async (t) => {
+  const root = temporaryDirectory(t);
+  const archive = path.join(root, "release.tar");
+  fs.writeFileSync(archive, Buffer.alloc(2 * 1024 * 1024));
+  let attempts = 0;
+  let terminations = 0;
+  const fakeSpawn = () => {
+    attempts += 1;
+    const child = new EventEmitter();
+    child.stdin = new PassThrough({ highWaterMark: 1 });
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdout.resume();
+    child.stderr.resume();
+    child.kill = () => { terminations += 1; };
+    setImmediate(() => child.stdout.write(
+      `[site-upload] PI_DESKTOP_UPLOAD_READY offset=0 size=${fs.statSync(archive).size}\n`,
+    ));
+    setTimeout(() => child.stdin.resume(), 70);
+    child.stdin.on("finish", () => setImmediate(() => {
+      child.stdout.write("[site-deploy] PI_DESKTOP_DEPLOY_OK version=1.5.8\n");
+      child.emit("close", 0);
+    }));
+    return child;
+  };
+
+  await uploadArchive(
+    archive,
+    uploadInvocation(archive),
+    fakeSpawn,
+    { idleWarningMs: 25, idleTimeoutMs: 150 },
+  );
+  assert.equal(attempts, 1);
+  assert.equal(terminations, 0);
+});
+
+test("a reset SSH connection resumes from the remote byte offset", async (t) => {
+  const root = temporaryDirectory(t);
+  const archive = path.join(root, "release.tar");
+  const contents = Buffer.alloc(3 * 1024 * 1024, 0x5a);
+  fs.writeFileSync(archive, contents);
+  let attempts = 0;
+  let terminations = 0;
+  let remoteBytes = Buffer.alloc(0);
+  const fakeSpawn = () => {
+    attempts += 1;
+    const attempt = attempts;
+    const child = new EventEmitter();
+    child.stdin = new PassThrough({ highWaterMark: 1 });
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdout.resume();
+    child.stderr.resume();
+    child.kill = () => { terminations += 1; };
+    setImmediate(() => child.stdout.write(
+      `[site-upload] PI_DESKTOP_UPLOAD_READY offset=${remoteBytes.length} size=${contents.length}\n`,
+    ));
+    if (attempt === 1) {
+      child.stdin.once("data", (chunk) => {
+        remoteBytes = Buffer.concat([remoteBytes, chunk]);
+        child.stdin.pause();
+        child.stderr.write(
+          "Read from remote host example.test: Connection timed out\n" +
+          "client_loop: send disconnect: Connection reset\n",
+        );
+      });
+    } else {
+      child.stdin.on("data", (chunk) => { remoteBytes = Buffer.concat([remoteBytes, chunk]); });
+      child.stdin.on("finish", () => setImmediate(() => {
+        child.stdout.write("[site-deploy] PI_DESKTOP_DEPLOY_OK version=1.5.8\n");
+        child.emit("close", 0);
+      }));
+    }
+    return child;
+  };
+
+  await uploadArchive(archive, uploadInvocation(archive), fakeSpawn, {
+    terminalErrorGraceMs: 0,
+    retryDelaysMs: [0],
+    completionGraceMs: 100,
+  });
+  assert.equal(attempts, 2);
+  assert.equal(terminations, 1);
+  assert.deepEqual(remoteBytes, contents);
 });
 
 test("a verified deploy marker settles a Windows SSH wrapper that does not exit", async (t) => {
@@ -208,8 +329,10 @@ test("a verified deploy marker settles a Windows SSH wrapper that does not exit"
     child.stderr = new PassThrough();
     child.stdout.resume();
     child.stderr.resume();
-    child.stdin.resume();
     child.kill = () => { terminations += 1; };
+    setImmediate(() => child.stdout.write(
+      `[site-upload] PI_DESKTOP_UPLOAD_READY offset=${fs.statSync(archive).size} size=${fs.statSync(archive).size}\n`,
+    ));
     child.stdin.on("finish", () => {
       child.stdout.write("[site-deploy] PI_DESKTOP_DEPLOY_");
       setImmediate(() => child.stdout.write("OK version=1.5.5\n"));
@@ -219,7 +342,7 @@ test("a verified deploy marker settles a Windows SSH wrapper that does not exit"
 
   await uploadArchive(
     archive,
-    { command: "sshpass", args: ["-e", "ssh"], env: { SSHPASS: "secret" } },
+    uploadInvocation(archive),
     fakeSpawn,
     { idleTimeoutMs: 1000, completionGraceMs: 20 },
   );
@@ -232,6 +355,8 @@ test("server deploy script validates checksums, locks releases, and rolls back f
   assert.match(script, /flock -n/);
   assert.match(script, /sha256/);
   assert.match(script, /cp -al/);
+  assert.match(script, /Release retention kept/);
+  assert.match(script, /compose\.yaml\|nginx\.conf/);
   assert.match(script, /rollback_on_exit/);
   const previousMove = script.indexOf('mv "$CURRENT" "$PREVIOUS"');
   const switchedMarker = script.indexOf("SWITCHED=1", previousMove);

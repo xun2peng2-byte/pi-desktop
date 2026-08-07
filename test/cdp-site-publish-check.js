@@ -49,12 +49,17 @@ function createFixture() {
   fs.mkdirSync(path.join(cwd, "tools"));
   fs.writeFileSync(path.join(cwd, "package.json"), `${JSON.stringify({ name: "pi-desktop", version: "0.0.1" }, null, 2)}\n`);
   fs.writeFileSync(path.join(cwd, "readme.md"), "fixture\n");
+  fs.writeFileSync(
+    path.join(cwd, "e2e-private-key"),
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nPI Desktop E2E fixture; never used for a real SSH connection\n-----END OPENSSH PRIVATE KEY-----\n",
+  );
   fs.writeFileSync(path.join(cwd, "tools", "publish-site.js"), `"use strict";
 const fs = require("fs");
 const path = require("path");
 const count = path.join(__dirname, "..", "spawn-count.txt");
 fs.appendFileSync(count, "1\\n");
-if (process.env.PI_SITE_SSH_HOST !== "154.217.241.240" || process.env.PI_SITE_SSH_PASSWORD !== "fixture-secret" ||
+if (process.env.PI_SITE_SSH_HOST !== "154.217.241.240" || process.env.PI_SITE_SSH_AUTH !== "key" ||
+    process.env.PI_SITE_SSH_PASSWORD ||
     !fs.existsSync(process.env.PI_SITE_SSHPASS_PATH || "") || !fs.existsSync(process.env.PI_SITE_SSH_PATH || "")) {
   console.error("fixture environment mismatch");
   process.exit(2);
@@ -62,7 +67,7 @@ if (process.env.PI_SITE_SSH_HOST !== "154.217.241.240" || process.env.PI_SITE_SS
 console.log("[site-publish] Running unit tests");
 setTimeout(() => console.log("[site-publish] Building portable and update packages"), 250);
 setTimeout(() => console.log("[site-publish] Creating the deployment archive"), 500);
-setTimeout(() => console.log("[site-publish] Opening one SSH connection"), 750);
+setTimeout(() => console.log("[site-publish] Opening resumable SSH upload"), 750);
 setTimeout(() => console.log("[site-publish] Public verification passed"), 1000);
 setTimeout(() => process.exit(0), 1350);
 `);
@@ -106,17 +111,18 @@ async function main() {
 
     const saved = await evaluate(`(async () => {
       const listed = await window.piDesktop.sshList();
-      const existing = listed.ok && listed.connections.find((item) => item.name === "核云 E2E" && item.hasPassword);
+      const existing = listed.ok && listed.connections.find((item) => item.name === "核云 E2E" && item.authType === "key");
       if (existing) return { ok: true, connection: existing, reused: true };
       return window.piDesktop.sshSave({
         name: "核云 E2E",
         host: "154.217.241.240",
         port: 22,
         username: "root",
-        password: "fixture-secret"
+        authType: "key",
+        keyPath: ${JSON.stringify(path.join(fixture, "e2e-private-key"))}
       });
     })()`);
-    check("isolated production-target connection is saved", saved && saved.ok && saved.connection && saved.connection.hasPassword, saved);
+    check("isolated key-authenticated production target is saved", saved && saved.ok && saved.connection && saved.connection.authType === "key", saved);
 
     await evaluate(`window.GitPanel.openContext(${JSON.stringify(fixture)})`);
     await waitFor(`!!document.getElementById("gp-site-publish")`);
@@ -136,10 +142,10 @@ async function main() {
       connection: document.getElementById("gp-publish-connection").selectedOptions[0].textContent,
       target: document.querySelector(".gp-publish-target").textContent,
       overflow: document.getElementById("app-modal").scrollWidth > document.getElementById("app-modal").clientWidth + 1,
-      leaked: document.getElementById("app-modal").textContent.includes("fixture-secret"),
+      passwordOption: document.getElementById("gp-publish-connection").textContent.includes("密码"),
     }))()`);
     check("release form suggests a newer semantic version", form.heading === "发布 PI Desktop" && /^\d+\.\d+\.\d+$/.test(form.version) && form.version !== "0.0.1", form);
-    check("release form selects only the production target without exposing password", form.connection.includes("核云 E2E") && form.target.includes("root@154.217.241.240:22") && !form.leaked, form);
+    check("release form selects only the key-authenticated production target", form.connection.includes("核云 E2E") && form.target.includes("root@154.217.241.240:22") && !form.passwordOption, form);
     check("desktop release form has no horizontal overflow", !form.overflow, form);
 
     await evaluate(`document.getElementById("gp-publish-cancel").click(); document.getElementById("gp-site-publish").click()`);
@@ -152,13 +158,12 @@ async function main() {
     const countDuringRun = fs.readFileSync(path.join(fixture, "spawn-count.txt"), "utf8").trim().split(/\r?\n/).filter(Boolean).length;
     check("repeated clicks reopen progress without spawning a second publisher", countDuringRun === 1, { countDuringRun });
 
-    await waitFor(`document.getElementById("gp-publish-log").textContent.includes("Opening one SSH connection")`);
+    await waitFor(`document.getElementById("gp-publish-log").textContent.includes("Opening resumable SSH upload")`);
     const running = await evaluate(`(() => ({
       phase: document.getElementById("gp-publish-phase").textContent.trim(),
       log: document.getElementById("gp-publish-log").textContent,
-      leaked: document.body.textContent.includes("fixture-secret"),
     }))()`);
-    check("streaming log reaches upload phase and stays credential-free", running.phase.includes("上传") && !running.leaked && !running.log.includes("fixture-secret"), running);
+    check("streaming log reaches the resumable upload phase", running.phase.includes("上传"), running);
 
     await waitFor(`!!document.getElementById("gp-publish-done")`, 10000);
     const finished = await evaluate(`(() => ({

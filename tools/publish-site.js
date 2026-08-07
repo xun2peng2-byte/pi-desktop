@@ -7,11 +7,11 @@ const http = require("node:http");
 const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
-const readline = require("node:readline");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 
 const { prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
 const sshRuntime = require("./ssh-runtime");
+const { buildRemoteCommand, uploadArchive } = require("./site-upload");
 
 const ROOT = path.join(__dirname, "..");
 const PACKAGE_FILE = path.join(ROOT, "package.json");
@@ -20,9 +20,6 @@ const DEFAULT_SSH_HOST = "154.217.241.240";
 const DEFAULT_SSH_USER = "root";
 const DEFAULT_SSH_PORT = 22;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
-const DEFAULT_UPLOAD_IDLE_TIMEOUT_MS = 45_000;
-const DEFAULT_REMOTE_COMPLETION_GRACE_MS = 5_000;
-const MAX_REMOTE_ERROR_CHARS = 4096;
 
 function log(message) {
   process.stdout.write(`[site-publish] ${message}\n`);
@@ -38,7 +35,6 @@ function parseArgs(argv, env = process.env) {
     identityPassphrase: env.PI_SITE_SSH_KEY_PASSPHRASE || "",
     keyAuth: env.PI_SITE_SSH_AUTH === "key" || !!env.PI_SITE_SSH_KEY,
     knownHostsFile: env.PI_SITE_KNOWN_HOSTS || path.join(os.homedir(), ".pi-desktop", "release-known-hosts"),
-    password: env.PI_SITE_SSH_PASSWORD || "",
     notes: env.PI_SITE_RELEASE_NOTES || "",
     buildOnly: false,
     deployOnly: false,
@@ -175,6 +171,8 @@ function createDeployStage(options) {
   linkTree(options.siteRoot, path.join(options.stageRoot, "site"));
   linkTree(options.releaseRoot, path.join(options.stageRoot, "releases"));
   linkTree(options.deployScript, path.join(options.stageRoot, "deploy-release.sh"));
+  linkTree(options.composeFile, path.join(options.stageRoot, "compose.yaml"));
+  linkTree(options.nginxConfig, path.join(options.stageRoot, "nginx.conf"));
   return options.stageRoot;
 }
 
@@ -192,6 +190,8 @@ function createDeployArchive(version) {
       siteRoot: path.join(ROOT, "deploy", "pi-desktop-site", "site"),
       releaseRoot: path.join(ROOT, "release", "site"),
       deployScript: path.join(ROOT, "deploy", "pi-desktop-site", "deploy-release.sh"),
+      composeFile: path.join(ROOT, "deploy", "pi-desktop-site", "compose.yaml"),
+      nginxConfig: path.join(ROOT, "deploy", "pi-desktop-site", "nginx.conf"),
     });
     fs.rmSync(archive, { force: true });
     run(tarExecutable(), ["-cf", archive, "-C", stageRoot, "."], "Creating the deployment archive");
@@ -201,27 +201,18 @@ function createDeployArchive(version) {
   return archive;
 }
 
-function buildRemoteCommand(version) {
-  versionTuple(version);
-  return [
-    "set -eu",
-    "incoming=$(mktemp -d /opt/pi-desktop-incoming.XXXXXX)",
-    "cleanup() { rm -rf -- \"$incoming\"; }",
-    "trap cleanup EXIT HUP INT TERM",
-    "tar --warning=no-timestamp -xf - -C \"$incoming\"",
-    `bash \"$incoming/deploy-release.sh\" ${version} \"$incoming\"`,
-  ].join("; ");
-}
-
 function portablePath(value) {
   return process.platform === "win32" ? String(value).replace(/\\/g, "/") : String(value);
 }
 
-function buildSshInvocation(config, runtime, password) {
+function buildSshInvocation(config, runtime) {
+  if (!config.keyAuth && !config.identityFile) {
+    throw new Error("PI Desktop publication requires SSH key or SSH Agent authentication");
+  }
   const common = [
     "-p", String(config.port),
-    "-o", "ServerAliveInterval=30",
-    "-o", "ServerAliveCountMax=3",
+    "-o", "ServerAliveInterval=20",
+    "-o", "ServerAliveCountMax=15",
     "-o", "ConnectTimeout=15",
     "-o", "ConnectionAttempts=1",
     "-o", "StrictHostKeyChecking=accept-new",
@@ -230,178 +221,37 @@ function buildSshInvocation(config, runtime, password) {
     "-T",
   ];
   const target = `${config.user}@${config.host}`;
-  const remoteCommand = buildRemoteCommand(config.version);
-  if (config.keyAuth || config.identityFile) {
-    const keyOptions = [
-      ...common,
-      "-o", "PreferredAuthentications=publickey",
-      "-o", "PasswordAuthentication=no",
-      "-o", "KbdInteractiveAuthentication=no",
-      "-o", "NumberOfPasswordPrompts=0",
-    ];
-    if (config.identityFile) keyOptions.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
-    if (config.identityPassphrase) {
-      return {
-        command: runtime.path,
-        args: ["-P", "Enter passphrase for key", "-e", runtime.sshPath, ...keyOptions, target, remoteCommand],
-        env: { SSHPASS: config.identityPassphrase },
-      };
-    }
+  const remoteCommand = buildRemoteCommand(config.version, config.archiveSize, config.archiveSha256);
+  const keyOptions = [
+    ...common,
+    "-o", "PreferredAuthentications=publickey",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+    "-o", "NumberOfPasswordPrompts=0",
+  ];
+  if (config.identityFile) keyOptions.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
+  const upload = { version: config.version, size: config.archiveSize, sha256: config.archiveSha256 };
+  if (config.identityPassphrase) {
     return {
-      command: runtime.sshPath,
-      args: [
-        ...keyOptions,
-        "-o", "BatchMode=yes",
-        target,
-        remoteCommand,
-      ],
-      env: {},
+      command: runtime.path,
+      args: ["-P", "Enter passphrase for key", "-e", runtime.sshPath, ...keyOptions, target, remoteCommand],
+      env: { SSHPASS: config.identityPassphrase },
+      authType: "key",
+      upload,
     };
   }
-  if (!password) throw new Error("SSH password is required when no identity file is configured");
   return {
-    command: runtime.path,
+    command: runtime.sshPath,
     args: [
-      "-e", runtime.sshPath,
-      ...common,
-      "-o", "PreferredAuthentications=password,keyboard-interactive",
-      "-o", "PubkeyAuthentication=no",
-      "-o", "NumberOfPasswordPrompts=1",
+      ...keyOptions,
+      "-o", "BatchMode=yes",
       target,
       remoteCommand,
     ],
-    env: { SSHPASS: password },
+    env: {},
+    authType: "key",
+    upload,
   };
-}
-
-function terminateUploadProcess(child) {
-  if (!child) return;
-  try { child.stdin?.destroy(); } catch { /* already closed */ }
-  if (process.platform === "win32" && Number.isInteger(child.pid)) {
-    const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    killer.on("error", () => {});
-    return;
-  }
-  try { child.kill?.("SIGTERM"); } catch { /* already closed */ }
-}
-
-function uploadArchive(archive, invocation, spawnImpl = spawn, options = {}) {
-  return new Promise((resolve, reject) => {
-    const size = fs.statSync(archive).size;
-    const configuredTimeout = Number(options.idleTimeoutMs);
-    const idleTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
-      ? configuredTimeout
-      : DEFAULT_UPLOAD_IDLE_TIMEOUT_MS;
-    const configuredCompletionGrace = Number(options.completionGraceMs);
-    const completionGraceMs = Number.isFinite(configuredCompletionGrace) && configuredCompletionGrace >= 0
-      ? configuredCompletionGrace
-      : DEFAULT_REMOTE_COMPLETION_GRACE_MS;
-    let sent = 0;
-    let lastReport = 0;
-    const uploadStartedAt = Date.now();
-    let lastProgressAt = uploadStartedAt;
-    let inputFinished = false;
-    let remoteCompleted = false;
-    let stdoutTail = "";
-    let stderrTail = "";
-    let closed = false;
-    const child = spawnImpl(invocation.command, invocation.args, {
-      cwd: ROOT,
-      env: { ...process.env, ...invocation.env, PATH: `${path.dirname(invocation.command)}${path.delimiter}${process.env.PATH || ""}` },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      shell: false,
-    });
-    const source = fs.createReadStream(archive, { highWaterMark: 1024 * 1024 });
-    let watchdog;
-    let completionTimer;
-    const remoteError = (message) => {
-      const details = stderrTail.trim();
-      return new Error(`${message}${details ? `: ${details}` : ""}; no automatic retry was attempted`);
-    };
-    const cleanup = () => {
-      if (watchdog) clearInterval(watchdog);
-      if (completionTimer) clearTimeout(completionTimer);
-    };
-    const complete = (terminateWrapper = false) => {
-      if (closed) return;
-      closed = true;
-      cleanup();
-      source.destroy();
-      if (terminateWrapper) terminateUploadProcess(child);
-      resolve();
-    };
-    const fail = (error) => {
-      if (closed) return;
-      closed = true;
-      cleanup();
-      source.unpipe(child.stdin);
-      source.destroy();
-      terminateUploadProcess(child);
-      reject(error);
-    };
-    child.on("error", fail);
-    child.stdout.on("data", (chunk) => {
-      const text = chunk.toString("utf8");
-      stdoutTail = `${stdoutTail}${text}`.slice(-MAX_REMOTE_ERROR_CHARS);
-      process.stdout.write(chunk);
-      if (!remoteCompleted && /(?:^|\n)\[site-deploy\] PI_DESKTOP_DEPLOY_OK version=\d+\.\d+\.\d+(?:\r?\n|$)/.test(stdoutTail)) {
-        remoteCompleted = true;
-        completionTimer = setTimeout(() => {
-          if (!closed) {
-            log("Remote deployment completed; closing an idle SSH wrapper");
-            complete(true);
-          }
-        }, completionGraceMs);
-      }
-    });
-    child.stderr.on("data", (chunk) => {
-      const text = chunk.toString("utf8");
-      stderrTail = `${stderrTail}${text}`.slice(-MAX_REMOTE_ERROR_CHARS);
-      process.stderr.write(chunk);
-    });
-    child.stdin.on("finish", () => { inputFinished = true; });
-    child.stdin.on("error", (error) => fail(remoteError(`SSH upload pipe closed (${error.code || error.message})`)));
-    source.on("error", fail);
-    source.on("data", (chunk) => {
-      sent += chunk.length;
-      lastProgressAt = Date.now();
-      const now = Date.now();
-      if (now - lastReport >= 1000 || sent === size) {
-        lastReport = now;
-        const elapsedSeconds = Math.max((now - uploadStartedAt) / 1000, 0.001);
-        const bytesPerSecond = sent / elapsedSeconds;
-        const etaSeconds = Math.max(0, Math.round((size - sent) / bytesPerSecond));
-        const eta = etaSeconds >= 60
-          ? `${Math.floor(etaSeconds / 60)}m ${etaSeconds % 60}s`
-          : `${etaSeconds}s`;
-        process.stdout.write(
-          `\r[site-publish] Uploading ${((sent / size) * 100).toFixed(1)}% (${(bytesPerSecond / 1024 / 1024).toFixed(1)} MiB/s, ETA ${eta})  `,
-        );
-      }
-    });
-    watchdog = setInterval(() => {
-      if (!closed && !inputFinished && Date.now() - lastProgressAt >= idleTimeoutMs) {
-        const idleLabel = idleTimeoutMs >= 1000 ? `${Math.round(idleTimeoutMs / 1000)} seconds` : `${idleTimeoutMs} ms`;
-        fail(remoteError(`SSH upload stalled for ${idleLabel}`));
-      }
-    }, Math.min(1000, Math.max(10, Math.floor(idleTimeoutMs / 4))));
-    source.pipe(child.stdin);
-    child.on("close", (code) => {
-      process.stdout.write("\n");
-      if (closed) return;
-      closed = true;
-      cleanup();
-      source.destroy();
-      if (remoteCompleted && sent === size) resolve();
-      else if (code === 0 && sent === size) resolve();
-      else if (code === 0) reject(remoteError(`SSH closed after receiving only ${sent} of ${size} archive bytes`));
-      else reject(remoteError(`SSH deployment failed with exit code ${code}`));
-    });
-  });
 }
 
 function request(method, url, options = {}) {
@@ -482,35 +332,6 @@ function sshRuntimeFromEnvironment(environment = process.env) {
   return { available: true, path: sshpassPath, sshPath };
 }
 
-async function readSecret(question) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error("Set PI_SITE_SSH_PASSWORD or PI_SITE_SSH_KEY for non-interactive deployment");
-  }
-  readline.emitKeypressEvents(process.stdin);
-  const previousRaw = process.stdin.isRaw;
-  process.stdout.write(question);
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
-  return new Promise((resolve, reject) => {
-    let value = "";
-    const finish = (error) => {
-      process.stdin.off("keypress", onKeypress);
-      process.stdin.setRawMode(previousRaw || false);
-      process.stdin.pause();
-      process.stdout.write("\n");
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const onKeypress = (text, key) => {
-      if (key && key.ctrl && key.name === "c") return finish(new Error("Deployment cancelled"));
-      if (key && (key.name === "return" || key.name === "enter")) return finish();
-      if (key && key.name === "backspace") value = value.slice(0, -1);
-      else if (text && !/\r|\n/.test(text)) value += text;
-    };
-    process.stdin.on("keypress", onKeypress);
-  });
-}
-
 async function ensureNewerThanPublic(baseUrl, version) {
   const current = await requestJson(`${baseUrl}/api/v1/release`);
   if (compareVersions(version, current.version) <= 0) {
@@ -541,6 +362,9 @@ async function main() {
   const version = packageJson.version;
   versionTuple(version);
   await ensureNewerThanPublic(options.baseUrl, version);
+  if (!options.buildOnly && !options.keyAuth && !options.identityFile) {
+    throw new Error("PI Desktop publication requires PI_SITE_SSH_KEY or SSH Agent authentication");
+  }
 
   if (!options.deployOnly) await buildRelease(options, packageJson);
   const releaseJson = JSON.parse(fs.readFileSync(path.join(ROOT, "release", "site", "release.json"), "utf8"));
@@ -557,13 +381,13 @@ async function main() {
     const preparedRuntime = sshRuntimeFromEnvironment() || await sshRuntime.ensureSshpass();
     if (!preparedRuntime.available) throw new Error(preparedRuntime.reason || "Bundled SSH runtime is unavailable");
     fs.mkdirSync(path.dirname(options.knownHostsFile), { recursive: true });
-    let password = options.password;
-    if (!options.keyAuth && !options.identityFile && !password) password = await readSecret("SSH password (one authentication, no retries): ");
-    const invocation = buildSshInvocation({ ...options, version }, preparedRuntime, password);
-    log(`Opening one SSH connection to ${options.user}@${options.host}:${options.port}`);
+    const archiveSize = fs.statSync(archive).size;
+    const archiveSha256 = await fileSha256(archive);
+    const invocation = buildSshInvocation({ ...options, version, archiveSize, archiveSha256 }, preparedRuntime);
+    log(`Opening resumable SSH upload to ${options.user}@${options.host}:${options.port}`);
     await uploadArchive(archive, invocation);
     await verifyPublicRelease(options.baseUrl, version);
-    log(`Published PI Desktop v${version} with one SSH connection`);
+    log(`Published PI Desktop v${version} with a verified resumable upload`);
   } finally {
     if (!options.keepArchive) fs.rmSync(archive, { force: true });
   }

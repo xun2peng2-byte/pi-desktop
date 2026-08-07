@@ -143,7 +143,7 @@ function phaseForOutput(output, current = "starting") {
   if (/Building portable|打包 Electron|生成增量更新包/i.test(text)) return "building";
   if (/Inno Setup installer|Successful compile|安装程序/i.test(text)) return "installer";
   if (/Creating the deployment archive|Creating deployment archive/i.test(text)) return "packaging";
-  if (/Opening one SSH connection|Uploading \d/i.test(text)) return "uploading";
+  if (/Opening resumable SSH upload|Uploading \d|Reconnecting with the SSH key/i.test(text)) return "uploading";
   if (/Candidate validated|site-deploy|DEPLOY_OK/i.test(text)) return "deploying";
   if (/Public verification|Public release/i.test(text)) return "verifying";
   return current;
@@ -214,15 +214,15 @@ class SitePublisher {
 
   matchingConnections() {
     return this.listConnections().filter((connection) =>
-      matchingReleaseTarget(connection) && (connection.hasPassword || connection.authType === "key")).map((connection) => ({
+      matchingReleaseTarget(connection) && connection.authType === "key").map((connection) => ({
       id: connection.id,
       name: connection.name,
       host: connection.host,
       port: connection.port,
       username: connection.username,
-      authType: connection.authType === "key" ? "key" : "password",
-      hasPassword: !!connection.hasPassword,
-      hasCredential: !!connection.hasPassword || connection.authType === "key",
+      authType: "key",
+      hasPassword: false,
+      hasCredential: true,
     }));
   }
 
@@ -329,8 +329,8 @@ class SitePublisher {
     if (!connection) throw new Error("请选择已保存的核云 SSH 连接");
     if (!matchingReleaseTarget(connection)) throw new Error("所选 SSH 连接不是 PI Desktop 核云发布目标");
     const keyAuth = connection.authType === "key";
-    if (!keyAuth && !connection.password) throw new Error("所选 SSH 连接没有可用密码，请重新保存");
-    if (keyAuth && connection.keyPath && !fs.existsSync(connection.keyPath)) throw new Error(`所选 SSH 私钥不存在：${connection.keyPath}`);
+    if (!keyAuth) throw new Error("官网发布仅允许 SSH 私钥或 SSH Agent 认证，请先把核云连接切换为密钥认证");
+    if (connection.keyPath && !fs.existsSync(connection.keyPath)) throw new Error(`所选 SSH 私钥不存在：${connection.keyPath}`);
 
     if (version !== project.localVersion) atomicWritePackageVersion(project.packageFile, version);
     const runtime = this.nodeRuntime();
@@ -347,13 +347,9 @@ class SitePublisher {
     delete environment.PI_SITE_SSH_KEY;
     delete environment.PI_SITE_SSH_KEY_PASSPHRASE;
     delete environment.PI_SITE_SSH_AUTH;
-    if (keyAuth) {
-      environment.PI_SITE_SSH_AUTH = "key";
-      if (connection.keyPath) environment.PI_SITE_SSH_KEY = connection.keyPath;
-      if (connection.passphrase) environment.PI_SITE_SSH_KEY_PASSPHRASE = connection.passphrase;
-    } else {
-      environment.PI_SITE_SSH_PASSWORD = connection.password;
-    }
+    environment.PI_SITE_SSH_AUTH = "key";
+    if (connection.keyPath) environment.PI_SITE_SSH_KEY = connection.keyPath;
+    if (connection.passphrase) environment.PI_SITE_SSH_KEY_PASSPHRASE = connection.passphrase;
     const sshRuntime = this.sshRuntime();
     if (sshRuntime && sshRuntime.available && sshRuntime.sshpassPath && sshRuntime.sshPath) {
       environment.PI_SITE_SSHPASS_PATH = sshRuntime.sshpassPath;
@@ -376,7 +372,7 @@ class SitePublisher {
       cancelRequested: false,
       error: null,
       output: "",
-      secrets: [connection.password, connection.passphrase].filter(Boolean),
+      secrets: [connection.passphrase].filter(Boolean),
       child: null,
       finished: false,
     };

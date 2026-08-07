@@ -40,6 +40,8 @@ trap rollback_on_exit EXIT
 [ -f "$INCOMING/releases/release.json" ] || fail 'release.json is missing.'
 [ -f "$INCOMING/releases/update/latest.json" ] || fail 'latest.json is missing.'
 [ -f "$INCOMING/site/index.html" ] || fail 'Site index is missing.'
+[ -f "$INCOMING/compose.yaml" ] || fail 'compose.yaml is missing.'
+[ -f "$INCOMING/nginx.conf" ] || fail 'nginx.conf is missing.'
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || fail 'Another PI Desktop deployment is already running.'
@@ -137,7 +139,7 @@ cp -al "$CURRENT" "$NEXT"
 while IFS= read -r -d '' source; do
   relative=${source#"$INCOMING"/}
   case "$relative" in
-    site/*|releases/*|deploy-release.sh) ;;
+    site/*|releases/*|deploy-release.sh|compose.yaml|nginx.conf) ;;
     *) fail "Unexpected archive path: $relative" ;;
   esac
   destination="$NEXT/$relative"
@@ -146,6 +148,56 @@ while IFS= read -r -d '' source; do
   cp -a "$source" "$destination"
 done < <(find "$INCOMING" -type f -print0)
 chmod 755 "$NEXT/deploy-release.sh"
+
+python3 - "$NEXT/releases" "$VERSION" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+release_root = Path(sys.argv[1])
+current_version = sys.argv[2]
+patterns = {
+    release_root / "downloads": (
+        re.compile(r"^pi-desktop-setup-(\d+\.\d+\.\d+)\.exe$"),
+        re.compile(r"^pi-desktop-portable-(\d+\.\d+\.\d+)-win-x64\.zip$"),
+    ),
+    release_root / "update": (
+        re.compile(r"^app-(\d+\.\d+\.\d+)\.zip$"),
+    ),
+}
+
+def version_tuple(value):
+    return tuple(int(part) for part in value.split("."))
+
+files = []
+versions = {current_version}
+for directory, matchers in patterns.items():
+    if not directory.is_dir():
+        continue
+    for file in directory.iterdir():
+        if not file.is_file():
+            continue
+        match = next((matcher.fullmatch(file.name) for matcher in matchers if matcher.fullmatch(file.name)), None)
+        if match:
+            version = match.group(1)
+            versions.add(version)
+            files.append((file, version))
+
+keep = set(sorted(versions, key=version_tuple, reverse=True)[:3])
+removed_files = 0
+removed_bytes = 0
+for file, version in files:
+    if version in keep:
+        continue
+    removed_bytes += file.stat().st_size
+    file.unlink()
+    removed_files += 1
+
+print(
+    f"[site-deploy] Release retention kept {', '.join(sorted(keep, key=version_tuple, reverse=True))}; "
+    f"pruned {removed_files} files ({removed_bytes / 1024 / 1024:.1f} MiB)."
+)
+PY
 
 [ -f "$NEXT/releases/downloads/pi-desktop-setup-$VERSION.exe" ]
 [ -f "$NEXT/releases/downloads/pi-desktop-portable-$VERSION-win-x64.zip" ]

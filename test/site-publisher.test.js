@@ -45,8 +45,12 @@ function connection(overrides = {}) {
     host: "154.217.241.240",
     port: 22,
     username: "root",
-    password: "release-password",
-    hasPassword: true,
+    password: "",
+    hasPassword: false,
+    authType: "key",
+    keyPath: "",
+    passphrase: "",
+    hasPassphrase: false,
     ...overrides,
   };
 }
@@ -97,10 +101,10 @@ test("release target matching is exact and output secrets are redacted", () => {
   assert.equal(matchingReleaseTarget(connection({ port: 2222 })), false);
   const publisher = new SitePublisher(publisherOptions());
   assert.equal(stripTerminalControls("ok\u001b[31m failed"), "ok failed");
-  assert.equal(publisher.sanitizeOutput("password=release-password", ["release-password"]), "password=[已隐藏]");
+  assert.equal(publisher.sanitizeOutput("passphrase=key-secret", ["key-secret"]), "passphrase=[已隐藏]");
 });
 
-test("status suggests the next public version and exposes no SSH password", async (t) => {
+test("status suggests the next public version and exposes only key-authenticated targets", async (t) => {
   const cwd = temporaryProject(t);
   const publisher = new SitePublisher(publisherOptions());
   const status = await publisher.status(cwd);
@@ -113,14 +117,14 @@ test("status suggests the next public version and exposes no SSH password", asyn
     host: "154.217.241.240",
     port: 22,
     username: "root",
-    authType: "password",
-    hasPassword: true,
+    authType: "key",
+    hasPassword: false,
     hasCredential: true,
   }]);
-  assert.doesNotMatch(JSON.stringify(status), /release-password/);
+  assert.doesNotMatch(JSON.stringify(status), /"authType":"password"|keyPath/);
 });
 
-test("one GUI start creates one publisher process, updates the version, and redacts events", async (t) => {
+test("one GUI start creates one key-authenticated publisher process and updates the version", async (t) => {
   const cwd = temporaryProject(t);
   const child = fakeChild();
   const calls = [];
@@ -143,10 +147,10 @@ test("one GUI start creates one publisher process, updates the version, and reda
   assert.equal(calls[0].command, "C:/runtime/node.exe");
   assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归"]);
   assert.equal(calls[0].options.shell, false);
-  assert.equal(calls[0].options.env.PI_SITE_SSH_PASSWORD, "release-password");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");
+  assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
   assert.equal(calls[0].options.env.PI_SITE_SSHPASS_PATH, "C:/runtime/sshpass.exe");
   assert.equal(calls[0].options.env.PI_SITE_SSH_PATH, "C:/runtime/ssh.exe");
-  assert.doesNotMatch(JSON.stringify(calls[0].args), /release-password/);
   assert.equal("ELECTRON_RUN_AS_NODE" in calls[0].options.env, false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")).version, "1.5.5");
 
@@ -158,12 +162,10 @@ test("one GUI start creates one publisher process, updates the version, and reda
   assert.equal(duplicate.started, false);
   assert.equal(calls.length, 1);
 
-  child.stdout.write("[site-publish] Running unit tests release-password\n");
-  child.stdout.write("[site-publish] Opening one SSH connection\n");
+  child.stdout.write("[site-publish] Running unit tests\n");
+  child.stdout.write("[site-publish] Opening resumable SSH upload\n");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(publisher.active.phase, "uploading");
-  assert.doesNotMatch(JSON.stringify(events), /release-password/);
-  assert.match(JSON.stringify(events), /已隐藏/);
 
   child.emit("close", 0, null);
   await new Promise((resolve) => setImmediate(resolve));
@@ -179,6 +181,7 @@ test("GUI publisher passes saved private-key authentication without exposing its
   fs.writeFileSync(keyPath, "fixture");
   const child = fakeChild();
   const calls = [];
+  const events = [];
   const saved = connection({
     password: "",
     hasPassword: false,
@@ -194,6 +197,7 @@ test("GUI publisher passes saved private-key authentication without exposing its
       calls.push({ command, args, options });
       return child;
     },
+    sendToRenderer: (channel, payload) => events.push([channel, payload]),
   }));
   const status = await publisher.status(cwd);
   assert.equal(status.connections[0].authType, "key");
@@ -206,7 +210,29 @@ test("GUI publisher passes saved private-key authentication without exposing its
   assert.equal(calls[0].options.env.PI_SITE_SSH_KEY_PASSPHRASE, "private-key-secret");
   assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
   assert.doesNotMatch(JSON.stringify(calls[0].args), /private-key-secret/);
+  child.stdout.write("passphrase=private-key-secret\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.doesNotMatch(JSON.stringify(events), /private-key-secret/);
+  assert.match(JSON.stringify(events), /已隐藏/);
   child.emit("close", 0, null);
+});
+
+test("publisher rejects password authentication before spawning", async (t) => {
+  const cwd = temporaryProject(t);
+  let spawned = false;
+  const passwordConnection = connection({ authType: "password", password: "secret", hasPassword: true });
+  const publisher = new SitePublisher(publisherOptions({
+    listConnections: () => [passwordConnection],
+    resolveConnection: () => passwordConnection,
+    spawn() { spawned = true; return fakeChild(); },
+  }));
+  const status = await publisher.status(cwd);
+  assert.deepEqual(status.connections, []);
+  await assert.rejects(
+    publisher.start(cwd, { version: "1.5.5", notes: "release", connectionId: passwordConnection.id }),
+    /仅允许 SSH 私钥或 SSH Agent/,
+  );
+  assert.equal(spawned, false);
 });
 
 test("publisher rejects a wrong server before spawning or changing package.json", async (t) => {
