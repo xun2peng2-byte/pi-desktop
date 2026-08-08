@@ -12,6 +12,14 @@ const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
 
 const SESSION_SCAN_CONCURRENCY = 8;
+const META_CACHE_VERSION = 1;
+
+// 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
+const metaCache = new Map();
+let metaCacheFile = null;
+let metaCacheLoaded = false;
+let metaCacheDirty = false;
+let metaCacheSavePromise = Promise.resolve();
 
 function getAgentDir() {
   return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
@@ -109,8 +117,59 @@ async function walkJsonlFiles(root) {
   return out;
 }
 
-// 元数据缓存：mtime+size 未变则不重读文件（大会话目录下刷新不再卡）
-const metaCache = new Map();
+function configureSessionMetadataCache(file) {
+  metaCacheFile = typeof file === "string" && file ? path.resolve(file) : null;
+  metaCache.clear();
+  metaCacheLoaded = false;
+  metaCacheDirty = false;
+  metaCacheSavePromise = Promise.resolve();
+}
+
+function validCachedEntry(entry) {
+  return !!(
+    entry && typeof entry.file === "string" && Number.isFinite(entry.mtimeMs) &&
+    Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.meta && typeof entry.meta === "object"
+  );
+}
+
+async function loadMetadataCache() {
+  if (metaCacheLoaded || !metaCacheFile) return;
+  metaCacheLoaded = true;
+  try {
+    const stored = JSON.parse(await fsp.readFile(metaCacheFile, "utf8"));
+    if (!stored || stored.version !== META_CACHE_VERSION || !Array.isArray(stored.entries)) return;
+    for (const entry of stored.entries) {
+      if (!validCachedEntry(entry)) continue;
+      metaCache.set(entry.file, { mtimeMs: entry.mtimeMs, size: entry.size, meta: entry.meta });
+    }
+  } catch (error) {
+    if (error && error.code !== "ENOENT") console.warn(`[pi-desktop] session metadata cache ignored: ${error.message}`);
+  }
+}
+
+async function writeMetadataCache() {
+  if (!metaCacheFile || !metaCacheDirty) return;
+  metaCacheDirty = false;
+  const entries = [...metaCache].map(([file, value]) => ({ file, ...value }));
+  const payload = JSON.stringify({ version: META_CACHE_VERSION, entries });
+  const target = metaCacheFile;
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(temp, payload);
+    await fsp.rm(target, { force: true });
+    await fsp.rename(temp, target);
+  } catch (error) {
+    metaCacheDirty = true;
+    await fsp.rm(temp, { force: true }).catch(() => {});
+    console.warn(`[pi-desktop] session metadata cache write failed: ${error.message}`);
+  }
+}
+
+function persistMetadataCache() {
+  metaCacheSavePromise = metaCacheSavePromise.then(writeMetadataCache, writeMetadataCache);
+  return metaCacheSavePromise;
+}
 
 /** @param {string} file 会话文件；读取并缓存列表所需元数据。 */
 async function sessionListEntry(file) {
@@ -124,7 +183,10 @@ async function sessionListEntry(file) {
   let meta = hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.meta : null;
   if (!meta) {
     meta = await readSessionMeta(file);
-    if (meta) metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
+    if (meta) {
+      metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
+      metaCacheDirty = true;
+    }
   }
   if (!meta) return null;
   return {
@@ -161,15 +223,20 @@ async function mapConcurrent(items, concurrency, mapper) {
 
 /** Returns sessions sorted by recency (mtime desc). */
 async function listSessions() {
+  await loadMetadataCache();
   const root = getSessionsRoot();
   const files = await walkJsonlFiles(root);
   const seen = new Set(files);
   for (const key of metaCache.keys()) {
-    if (!seen.has(key)) metaCache.delete(key);
+    if (!seen.has(key)) {
+      metaCache.delete(key);
+      metaCacheDirty = true;
+    }
   }
   const entries = await mapConcurrent(files, SESSION_SCAN_CONCURRENCY, sessionListEntry);
   const sessions = entries.filter(Boolean);
   sessions.sort((a, b) => b.mtime - a.mtime);
+  await persistMetadataCache();
   return sessions;
 }
 
@@ -225,4 +292,12 @@ async function readSessionCwd(file) {
   }
 }
 
-module.exports = { listSessions, readSessionCwd, sessionHasMessages, getAgentDir, getSessionsRoot, sessionTitleFromMessage };
+module.exports = {
+  configureSessionMetadataCache,
+  listSessions,
+  readSessionCwd,
+  sessionHasMessages,
+  getAgentDir,
+  getSessionsRoot,
+  sessionTitleFromMessage,
+};

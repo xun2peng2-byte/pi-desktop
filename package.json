@@ -11,6 +11,7 @@
     "prepare-electron": "node tools/prepare-electron.js",
     "pack": "node tools/pack.js",
     "pack:zip": "node tools/pack.js --zip",
+    "pack:dmg": "node tools/pack.js --zip --dmg",
     "pack:update": "node tools/pack.js --update",
     "release": "node tools/release.js --set-latest",
     "release:check": "node tools/release.js --skip-pack --dry-run",

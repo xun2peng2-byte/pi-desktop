@@ -15,6 +15,13 @@ const MAX_NOTES_LENGTH = 4000;
 const MAX_OUTPUT_LENGTH = 256 * 1024;
 const PUBLIC_VERSION_TTL_MS = 15000;
 
+function currentPlatformRelease(release) {
+  const key = `${process.platform}-${process.arch}`;
+  if (release && release.platforms && release.platforms[key]) return release.platforms[key];
+  if (key === "win32-x64" && release && release.schemaVersion === 1) return release;
+  return null;
+}
+
 function errorText(error) {
   return String(error && error.message ? error.message : error);
 }
@@ -203,8 +210,10 @@ class SitePublisher {
     this.baseUrl = String(options.baseUrl || PUBLIC_BASE_URL).replace(/\/$/, "");
     this.fetchPublicVersion = options.fetchPublicVersion || (async () => {
       const release = await requestJson(`${this.baseUrl}/api/v1/release`);
-      semverTuple(release.version);
-      return release.version;
+      const platform = currentPlatformRelease(release);
+      const version = platform ? platform.version : "0.0.0";
+      semverTuple(version);
+      return version;
     });
     this.now = options.now || Date.now;
     this.active = null;

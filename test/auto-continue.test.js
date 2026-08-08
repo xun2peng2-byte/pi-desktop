@@ -119,6 +119,30 @@ test("Responses SSE 截断产生的 JSON SyntaxError 触发 stream 恢复", () =
   assert.deepEqual(r, { trigger: true, reason: "stream" });
 });
 
+test("Responses 上游 stream_read_error 触发 stream 恢复", () => {
+  const r = detectPrematureEnd([
+    userMsg("继续"),
+    assistantMsg("", {
+      stopReason: "error",
+      api: "openai-responses",
+      responseId: "resp_stream_read_error",
+      errorMessage: "stream_read_error",
+    }),
+  ]);
+  assert.deepEqual(r, { trigger: true, reason: "stream" });
+});
+
+test("Error-like stream_read_error 同样触发 stream 恢复", () => {
+  const r = detectPrematureEnd([
+    assistantMsg("", {
+      stopReason: "error",
+      api: "azure-openai-responses",
+      errorMessage: { message: "upstream_error: stream_read_error" },
+    }),
+  ]);
+  assert.deepEqual(r, { trigger: true, reason: "stream" });
+});
+
 test("带 SyntaxError 前缀的 Responses 截断错误同样触发恢复", () => {
   const r = detectPrematureEnd([
     assistantMsg("", {
@@ -137,6 +161,11 @@ test("非 Responses API 或无关 error 不触发桌面端恢复", () => {
       stopReason: "error",
       api: "openai-completions",
       errorMessage: "Unexpected end of JSON input",
+    }),
+    assistantMsg("", {
+      stopReason: "error",
+      api: "openai-completions",
+      errorMessage: "stream_read_error",
     }),
     assistantMsg("", {
       stopReason: "error",

@@ -6,6 +6,8 @@ class AppConfigStore {
   constructor(file, fallbackCwd, options = {}) {
     this.file = file;
     this.fallbackCwd = fallbackCwd;
+    this.cachedConfig = null;
+    this.loaded = false;
     this.excludedProjects = new Set(
       Array.isArray(options.excludedProjects) ? options.excludedProjects.filter(Boolean) : []
     );
@@ -16,16 +18,22 @@ class AppConfigStore {
   }
 
   read() {
-    try {
-      return JSON.parse(fs.readFileSync(this.file, "utf8"));
-    } catch {
-      return {};
+    if (!this.loaded) {
+      try {
+        this.cachedConfig = JSON.parse(fs.readFileSync(this.file, "utf8"));
+      } catch {
+        this.cachedConfig = {};
+      }
+      this.loaded = true;
     }
+    return cloneConfig(this.cachedConfig);
   }
 
   write(config) {
     try {
       fs.writeFileSync(this.file, JSON.stringify(config, null, 2));
+      this.cachedConfig = cloneConfig(config);
+      this.loaded = true;
     } catch {
       // Persisted navigation state is best-effort; the app must remain usable.
     }
@@ -159,6 +167,10 @@ class AppConfigStore {
       return { projects: next.projects, pinnedProjects: next.pinnedProjects };
     });
   }
+}
+
+function cloneConfig(config) {
+  return config && typeof config === "object" ? structuredClone(config) : {};
 }
 
 module.exports = { AppConfigStore };

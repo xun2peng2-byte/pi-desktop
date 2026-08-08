@@ -14,6 +14,12 @@ function log(msg) {
   process.stdout.write(`[prepare-electron] ${msg}\n`);
 }
 
+function runtimePath(root) {
+  if (process.platform === "win32") return path.join(root, "electron.exe");
+  if (process.platform === "darwin") return path.join(root, "Electron.app", "Contents", "MacOS", "Electron");
+  return path.join(root, "electron");
+}
+
 function unzip(zipFile, destDir) {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.mkdirSync(destDir, { recursive: true });
@@ -29,8 +35,7 @@ function unzip(zipFile, destDir) {
 
 function main() {
   const vendorDir = path.join(ROOT, "vendor", "electron");
-  const exe = process.platform === "win32" ? "electron.exe" : "electron";
-  if (fs.existsSync(path.join(vendorDir, exe))) {
+  if (fs.existsSync(runtimePath(vendorDir))) {
     log("vendor/electron 已就绪：" + path.relative(ROOT, vendorDir));
     return;
   }
@@ -48,10 +53,10 @@ function main() {
 
   // 2) node_modules/electron/dist 拷贝
   const distDir = path.join(ROOT, "node_modules", "electron", "dist");
-  if (fs.existsSync(path.join(distDir, exe))) {
+  if (fs.existsSync(runtimePath(distDir))) {
     log(`拷贝 node_modules/electron/dist → vendor/electron …`);
     fs.rmSync(vendorDir, { recursive: true, force: true });
-    fs.cpSync(distDir, vendorDir, { recursive: true });
+    fs.cpSync(distDir, vendorDir, { recursive: true, verbatimSymlinks: true });
     log("完成");
     return;
   }

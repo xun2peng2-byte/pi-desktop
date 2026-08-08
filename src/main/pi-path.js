@@ -14,12 +14,18 @@ function resolvePiCli() {
     return process.env.PI_CLI_PATH;
   }
 
-  // 打包后的绿色版：resources/app/vendor/pi 内置副本
-  const vendored = path.join(__dirname, "..", "..", "vendor", "pi", "dist", "cli.js");
-  try {
-    if (fs.existsSync(vendored)) return vendored;
-  } catch {
-    // ignore
+  const roots = [
+    process.env.PI_DESKTOP_RUNTIME_ROOT,
+    process.env.PI_DESKTOP_BUNDLED_ROOT,
+    path.join(__dirname, "..", ".."),
+  ].filter(Boolean);
+  for (const root of roots) {
+    const vendored = path.join(root, "vendor", "pi", "dist", "cli.js");
+    try {
+      if (fs.existsSync(vendored)) return vendored;
+    } catch {
+      // Try the next runtime root.
+    }
   }
   return null;
 }

@@ -2,10 +2,9 @@
 //  - git 模式（开发环境，appPath 本身是 git 仓库根）：
 //    git fetch + 比较 HEAD 与 upstream，一键 git pull（工作区脏时先自动 stash，
 //    成功后尽量 pop 恢复），完成后由 main.js 调 app.relaunch() 重启。
-//  - http 模式（绿色版/打包后，resources/app 不是 git 仓库）：
-//    GET latest.json 清单 → 版本比较 → 下载 app-<ver>.zip → 解压校验 →
-//    生成辅助 bat（等待主进程退出 → robocopy 覆盖 → 重启 exe），
-//    应用退出后由辅助脚本完成文件替换并重新拉起。
+//  - http 模式（打包后，resources/app 不是 git 仓库）：下载并校验平台更新包；
+//    Windows 由辅助 bat 增量覆盖应用文件，macOS 由辅助 shell 原子替换
+//    经过代码签名校验的完整 .app，随后重新启动。
 "use strict";
 
 const fs = require("fs");
@@ -13,6 +12,7 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
 
 const FETCH_TIMEOUT_MS = 20000;
@@ -342,14 +342,24 @@ async function checkHttpUpdate(appPath, currentVersion) {
   if (!manifest || !manifest.version || !manifest.url) {
     return { ...base, error: "更新清单格式不正确（缺少 version 或 url 字段）" };
   }
+  if (manifest.platform && manifest.platform !== process.platform) {
+    return { ...base, error: `更新清单平台不匹配：${manifest.platform}`, detail: cfg.manifestUrl };
+  }
+  if (manifest.arch && manifest.arch !== process.arch) {
+    return { ...base, error: `更新清单架构不匹配：${manifest.arch}`, detail: cfg.manifestUrl };
+  }
   base.latestVersion = manifest.version;
   base.notes = typeof manifest.notes === "string" ? manifest.notes : "";
   base.url = new URL(manifest.url, cfg.manifestUrl).toString();
+  base.sha256 = typeof manifest.sha256 === "string" ? manifest.sha256 : null;
+  base.size = Number.isSafeInteger(manifest.size) ? manifest.size : null;
+  base.packageType = manifest.packageType || "app-files";
+  base.bundleName = manifest.bundleName || "PI Desktop.app";
   if (compareVersions(manifest.version, base.currentVersion) > 0) base.behind = 1;
   return base;
 }
 
-function extractZip(zipPath, destDir) {
+function extractWindowsZip(zipPath, destDir) {
   // 显式用 System32 的 bsdtar（能解 zip），避免 PATH 里的 GNU tar（不支持 zip，且冒号路径被当远程主机）
   // 注意：bsdtar 不支持 GNU 的 --force-local，正斜杠路径可直接解析
   const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
@@ -364,6 +374,34 @@ function extractZip(zipPath, destDir) {
       proc.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tar 退出码 ${code}`))));
     });
   return tryTar().catch(() => extractZipPs(zipPath, destDir));
+}
+
+function extractMacZip(zipPath, destDir) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("/usr/bin/ditto", ["-x", "-k", zipPath, destDir]);
+    let stderr = "";
+    proc.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+    proc.on("error", reject);
+    proc.on("exit", (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `ditto 退出码 ${code}`)));
+  });
+}
+
+function fileSha256(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(file);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+async function verifyDownloadedPackage(zipPath, status) {
+  if (status.size && fs.statSync(zipPath).size !== status.size) throw new Error("更新包大小与清单不一致");
+  if (status.sha256 && !/^[a-f0-9]{64}$/i.test(status.sha256)) throw new Error("更新清单 SHA-256 格式错误");
+  if (status.sha256 && (await fileSha256(zipPath)) !== status.sha256.toLowerCase()) {
+    throw new Error("更新包 SHA-256 校验失败");
+  }
 }
 
 function extractZipPs(zipPath, destDir) {
@@ -425,6 +463,92 @@ function spawnHelper(scriptPath, { sync = false } = {}) {
   return child;
 }
 
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'"'"'`)}'`;
+}
+
+function macBundlePath(appPath) {
+  let current = path.resolve(appPath);
+  while (current !== path.dirname(current)) {
+    if (current.endsWith(".app")) return current;
+    current = path.dirname(current);
+  }
+  return null;
+}
+
+function writeMacHelperScript(scriptPath, options) {
+  const { source, target, stagingRoot, pid } = options;
+  const replacement = `${target}.update-${pid}`;
+  const backup = `${target}.backup-${pid}`;
+  const lines = [
+    "#!/bin/sh", "set -eu",
+    `SOURCE=${shellQuote(source)}`, `TARGET=${shellQuote(target)}`,
+    `REPLACEMENT=${shellQuote(replacement)}`, `BACKUP=${shellQuote(backup)}`,
+    `STAGING=${shellQuote(stagingRoot)}`, `TARGET_PID=${shellQuote(pid)}`,
+    'if [ "${PI_UPDATE_SKIP_WAIT:-0}" != 1 ]; then while kill -0 "$TARGET_PID" 2>/dev/null; do sleep 0.5; done; fi',
+    'rm -rf "$REPLACEMENT" "$BACKUP"',
+    '/usr/bin/ditto "$SOURCE" "$REPLACEMENT"',
+    'mv "$TARGET" "$BACKUP"',
+    'if mv "$REPLACEMENT" "$TARGET"; then rm -rf "$BACKUP" "$STAGING"; else mv "$BACKUP" "$TARGET"; exit 1; fi',
+    'if [ "${PI_UPDATE_SKIP_LAUNCH:-0}" != 1 ]; then /usr/bin/open "$TARGET"; fi',
+  ];
+  fs.writeFileSync(scriptPath, lines.join("\n") + "\n", { mode: 0o700 });
+}
+
+function spawnMacHelper(scriptPath, sync) {
+  if (sync) {
+    return spawnSync("/bin/sh", [scriptPath], {
+      timeout: 300000,
+      encoding: "utf8",
+      env: { ...process.env, PI_UPDATE_SKIP_WAIT: "1", PI_UPDATE_SKIP_LAUNCH: "1" },
+    });
+  }
+  const child = spawn("/bin/sh", [scriptPath], { detached: true, stdio: "ignore" });
+  child.unref();
+  return child;
+}
+
+function validateMacBundle(extractDir, status) {
+  const requestedName = status.bundleName || "PI Desktop.app";
+  const bundleName = path.basename(requestedName);
+  if (!bundleName.endsWith(".app") || bundleName !== requestedName) throw new Error("更新清单应用包名称不合法");
+  const bundle = path.join(extractDir, bundleName);
+  const packageFile = path.join(bundle, "Contents", "Resources", "app", "package.json");
+  const pkg = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+  if (status.latestVersion && compareVersions(pkg.version, status.latestVersion) !== 0) {
+    throw new Error(`更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version || "?"}）`);
+  }
+  const signature = spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], { encoding: "utf8" });
+  if (signature.status !== 0) throw new Error(`应用代码签名无效：${String(signature.stderr || "").trim()}`);
+  const identity = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
+  if (!/Identifier=com\.cortexkit\.pi-desktop(?:\s|$)/.test(String(identity.stderr || identity.stdout || ""))) {
+    throw new Error("应用 Bundle ID 不匹配");
+  }
+  return bundle;
+}
+
+async function applyMacHttpUpdate(appPath, status, opts, prepared) {
+  const target = opts.bundlePath || macBundlePath(appPath);
+  if (!target) return { ok: false, error: "无法确定当前 macOS 应用包路径", detail: appPath, steps: prepared.steps };
+  let source;
+  try {
+    source = validateMacBundle(prepared.extractDir, status);
+  } catch (error) {
+    return { ok: false, error: `更新包内容异常：${error.message}`, detail: null, steps: prepared.steps };
+  }
+  prepared.steps.push("完整应用包已解压并校验");
+  const scriptPath = path.join(prepared.stagingRoot, "apply-update.sh");
+  const pid = String(opts.pid || launcherPid());
+  writeMacHelperScript(scriptPath, { source, target, stagingRoot: prepared.stagingRoot, pid });
+  const result = spawnMacHelper(scriptPath, !!opts.syncHelper);
+  if (opts.syncHelper && (!result || result.status !== 0)) {
+    const detail = result ? String(result.stderr || result.stdout || "").trim() : null;
+    return { ok: false, error: `应用替换失败（辅助脚本退出码 ${result?.status ?? "?"}）`, detail, steps: prepared.steps };
+  }
+  prepared.steps.push(opts.syncHelper ? "应用包已替换" : "已安排退出后替换应用包并重新启动");
+  return { ok: true, http: true, platform: "darwin", steps: prepared.steps, stashed: false, stagingRoot: prepared.stagingRoot };
+}
+
 /**
  * http 模式更新：下载 → 解压 → 校验 → 安排辅助脚本。
  * 返回后由 main.js 退出进程（不 relaunch），辅助脚本完成替换并拉起新实例。
@@ -442,15 +566,21 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
   const zipPath = path.join(stagingRoot, "update.zip");
   try {
     await downloadFile(status.url, zipPath);
+    await verifyDownloadedPackage(zipPath, status);
   } catch (err) {
     return { ok: false, error: `下载更新包失败：${err.message}`, detail: status.url, steps, stashed: false };
   }
   steps.push(`已下载更新包 v${status.latestVersion}`);
 
+  const platform = opts.platform || process.platform;
   try {
-    await extractZip(zipPath, extractDir);
+    if (platform === "darwin") await extractMacZip(zipPath, extractDir);
+    else await extractWindowsZip(zipPath, extractDir);
   } catch (err) {
     return { ok: false, error: `解压更新包失败：${err.message}`, detail: null, steps, stashed: false };
+  }
+  if (platform === "darwin") {
+    return applyMacHttpUpdate(appPath, status, opts, { extractDir, stagingRoot, steps });
   }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(extractDir, "package.json"), "utf8"));

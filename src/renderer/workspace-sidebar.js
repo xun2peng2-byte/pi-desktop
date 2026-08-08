@@ -354,6 +354,14 @@ els.btnAddProject.addEventListener("click", async () => {
 
 // --- 会话列表 ---
 
+let sessionHistoryPrepareTimer = null;
+function scheduleSessionHistoryPrepare(file) {
+  clearTimeout(sessionHistoryPrepareTimer);
+  sessionHistoryPrepareTimer = setTimeout(() => {
+    api.prepareSessionHistory(file).catch(() => {});
+  }, 80);
+}
+
 function sessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
@@ -381,6 +389,7 @@ function sessionItemEl(session, opts) {
     if (window.WorkspaceTabs) WorkspaceTabs.openSession(session.file);
     else switchToSession(session.file);
   });
+  el.addEventListener("pointerenter", () => scheduleSessionHistoryPrepare(session.file));
   el.querySelector(".session-pin").addEventListener("click", async (e) => {
     e.stopPropagation();
     await togglePin(session);
@@ -569,22 +578,34 @@ async function cleanupEmptySession(prev) {
   }
 }
 
-async function refreshSessions(render = true) {
+async function fetchSessionSnapshot() {
   const res = await api.listSessions();
-  if (res && res.ok) {
-    const now = Date.now();
-    // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
-    for (const [file, stub] of pendingStubs) {
-      if (now - stub.addedAt > STUB_TTL || res.sessions.some((s) => s.file === file)) {
-        pendingStubs.delete(file);
-      }
+  if (!res || !res.ok) return false;
+  const now = Date.now();
+  // 占位条目：文件已在磁盘出现（用真实数据）或超时（从未落盘）则移除
+  for (const [file, stub] of pendingStubs) {
+    if (now - stub.addedAt > STUB_TTL || res.sessions.some((s) => s.file === file)) {
+      pendingStubs.delete(file);
     }
-    const stubs = [...pendingStubs.values()].map((s) => s.entry);
-    state.sessions = [...stubs, ...res.sessions];
-    if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
-    if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
-    if (render) renderSessionList();
   }
+  const stubs = [...pendingStubs.values()].map((s) => s.entry);
+  state.sessions = [...stubs, ...res.sessions];
+  if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
+  if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
+  return true;
+}
+
+let sessionsRefreshPromise = null;
+async function refreshSessions(render = true) {
+  if (!sessionsRefreshPromise) {
+    const operation = fetchSessionSnapshot();
+    const tracked = operation.finally(() => {
+      if (sessionsRefreshPromise === tracked) sessionsRefreshPromise = null;
+    });
+    sessionsRefreshPromise = tracked;
+  }
+  const changed = await sessionsRefreshPromise;
+  if (changed && render) renderSessionList();
 }
 
 let sessionsTimer = null;

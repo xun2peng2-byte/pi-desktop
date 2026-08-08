@@ -498,7 +498,7 @@ function renderAssistantBody(bodyEl, block) {
     const text = visibleTexts[i];
     if (rec.rendered !== text) {
       rec.empty = !text.trim();
-      rec.el.innerHTML = Markdown.render(text);
+      rec.el.innerHTML = block.streaming ? Markdown.render(text) : Markdown.renderCached(text);
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
       processFileChips(rec.el, { sourceText: fileContext });

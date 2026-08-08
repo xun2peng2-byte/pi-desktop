@@ -69,7 +69,8 @@ async function inspect(window) {
     const overflow = Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) - width;
     const hero = document.querySelector(".hero").getBoundingClientRect();
     const next = document.querySelector(".signal-band").getBoundingClientRect();
-    const downloadLinks = Array.from(document.querySelectorAll(".download-link"));
+    const downloadLinks = Array.from(document.querySelectorAll(".download-link"))
+      .filter((link) => !link.closest("[hidden]"));
     return {
       width,
       overflow,
@@ -77,6 +78,8 @@ async function inspect(window) {
       nextTop: Math.round(next.top),
       viewportHeight: window.innerHeight,
       version: document.querySelector("[data-version]")?.textContent,
+      selectedPlatform: document.querySelector('[data-platform-tab][aria-selected="true"]')?.dataset.platformTab,
+      heroDownload: document.querySelector("[data-hero-download-label]")?.textContent,
       downloadsReady: downloadLinks.every((link) => link.getAttribute("aria-disabled") !== "true" && /^http:/.test(link.href)),
       textOutsideViewport: Array.from(document.querySelectorAll("h1,h2,h3,p,a,code"))
         .filter((node) => {

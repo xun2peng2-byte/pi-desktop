@@ -13,9 +13,11 @@ const { spawnSync } = require("child_process");
 const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 const runtimeHealthCache = require("./runtime-health-cache");
 
-const ROOT = path.join(__dirname, "..");
+const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
+const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
 const PKG_NAME = "@earendil-works/pi-coding-agent";
 const PI_DIR = path.join(ROOT, "vendor", "pi");
+const BUNDLED_PI_DIR = path.join(BUNDLED_ROOT, "vendor", "pi");
 const PI_PACKAGE_DIR = path.join(ROOT, "vendor", "pi-runtime");
 const NPM_REGISTRY = "https://registry.npmjs.org";
 const MIRROR_REGISTRY = "https://registry.npmmirror.com";
@@ -42,7 +44,7 @@ function piCliAt(dir) {
 
 /** 当前已内置的 pi CLI 路径 */
 function vendoredCli() {
-  return piCliAt(PI_DIR);
+  return piCliAt(PI_DIR) || piCliAt(BUNDLED_PI_DIR);
 }
 
 /** 冒烟校验内置 pi 能否真正启动：文件存在 ≠ 可用。
@@ -150,8 +152,9 @@ function swapPiDir(stagingDir) {
 }
 
 function vendoredVersion() {
+  const activeDir = piCliAt(PI_DIR) ? PI_DIR : BUNDLED_PI_DIR;
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(PI_DIR, "package.json"), "utf8"));
+    const pkg = JSON.parse(fs.readFileSync(path.join(activeDir, "package.json"), "utf8"));
     return pkg.version || null;
   } catch {
     return null;
@@ -207,12 +210,12 @@ async function latestVersion() {
 function installFromOfflineTgz(current) {
   const plat = `${process.platform}-${process.arch}`;
   const assets = fs
-    .readdirSync(path.join(ROOT, "assets"))
+    .readdirSync(path.join(BUNDLED_ROOT, "assets"))
     .filter((f) => f.startsWith("pi-runtime-v") && f.includes(`-${plat}.tar.gz`));
   if (!assets.length) {
     throw new Error("在线安装失败，且 assets/ 无匹配的离线运行时包");
   }
-  const tgz = path.join(ROOT, "assets", assets.sort().reverse()[0]);
+  const tgz = path.join(BUNDLED_ROOT, "assets", assets.sort().reverse()[0]);
   log(`改用离线运行时包：${path.basename(tgz)}`);
   const stagingDir = freshStagingDir();
   fs.mkdirSync(stagingDir, { recursive: true });
@@ -284,7 +287,7 @@ async function doInstallOrUpdatePi(force) {
 
     // 用 vendor/pi 做稳定路径：复制到暂存目录后原子交换
     const stagingDir = freshStagingDir();
-    fs.cpSync(installedDir, stagingDir, { recursive: true });
+    fs.cpSync(installedDir, stagingDir, { recursive: true, verbatimSymlinks: true });
     swapPiDir(stagingDir);
 
     const version = vendoredVersion();
@@ -305,7 +308,8 @@ async function doInstallOrUpdatePi(force) {
  *  冒烟与实际运行统一使用打包的便携 Node（缺失时先下载），全程不碰用户系统环境。
  *  PI_CLI_PATH 显式指定时不管理 vendor（开发调试出口）。 */
 function healthFingerprintFiles(nodeExe, cli = vendoredCli()) {
-  return [nodeExe, cli, path.join(PI_DIR, "package.json")];
+  const activeDir = cli && cli.startsWith(BUNDLED_PI_DIR) ? BUNDLED_PI_DIR : PI_DIR;
+  return [nodeExe, cli, path.join(activeDir, "package.json")];
 }
 
 async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS } = {}) {

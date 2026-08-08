@@ -45,3 +45,11 @@ test("source file references with line locations remain file candidates", () => 
   assert.match(html, /data-file-path="README\.md#L12-L18"/);
   assert.doesNotMatch(html, /<button class="file-chip"/);
 });
+
+test("cached rendering preserves the exact safe markdown output", () => {
+  const markdown = loadMarkdown();
+  const source = "## Result\n\nOpen `src/main/main.js` and **verify** it.";
+
+  assert.equal(markdown.renderCached(source), markdown.render(source));
+  assert.equal(markdown.renderCached(source), markdown.render(source));
+});

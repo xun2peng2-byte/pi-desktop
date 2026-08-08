@@ -320,13 +320,22 @@ async function login(cfg) {
 // ---------------- 打包 & 安装程序 ----------------
 
 function runPack(opt) {
-  const args = ["tools/pack.js", "--update", `--update-url=${CFG.updateUrl}`, "--zip"];
+  const key = `${process.platform}-${process.arch}`;
+  const updateUrl = new URL(CFG.updateUrl);
+  updateUrl.pathname = updateUrl.pathname.replace(/\/latest\.json$/, `/${key}/latest.json`);
+  const args = ["tools/pack.js", "--update", `--update-url=${updateUrl}`, "--zip"];
+  if (process.platform === "darwin") args.push("--dmg");
   log(`打包（pack.js --update --zip）…`);
   const r = spawnSync("node", args, { cwd: ROOT, stdio: "inherit", env: { ...process.env, PI_UPDATE_NOTES: opt.notes } });
   if (r.status !== 0) fail("pack.js 执行失败");
 }
 
 function buildInstaller(version) {
+  if (process.platform === "darwin") {
+    const dmg = path.join(ROOT, "release", "installer", `pi-desktop-${version}-mac-${process.arch}.dmg`);
+    if (!fs.existsSync(dmg)) fail(`DMG 安装程序不存在：${dmg}`);
+    return dmg;
+  }
   const iss = path.join(ROOT, "tools", "installer", "pi-desktop.iss");
   if (!fs.existsSync(iss)) {
     fail("未找到 tools/installer/pi-desktop.iss，无法生成一键安装程序");
@@ -384,12 +393,10 @@ async function main() {
   if (!fs.existsSync(fullZip)) fail(`完整包不存在：${fullZip}`);
   if (!fs.existsSync(updateZip)) fail(`增量包不存在：${updateZip}`);
 
-  const expectedInstaller = path.join(
-    ROOT,
-    "release",
-    "installer",
-    `pi-desktop-setup-${version}.exe`
-  );
+  const installerName = process.platform === "darwin"
+    ? `pi-desktop-${version}-mac-${process.arch}.dmg`
+    : `pi-desktop-setup-${version}.exe`;
+  const expectedInstaller = path.join(ROOT, "release", "installer", installerName);
   if (opt.dryRun) {
     log(`自检通过：v${version}`);
     log(`完整包：${fullZip}`);
@@ -428,6 +435,8 @@ async function main() {
     version,
     notes: opt.notes,
     set_latest: opt.setLatest ? "true" : "false",
+    platform: process.platform,
+    arch: process.arch,
   };
   const files = [
     { name: "full_package", path: fullZip, contentType: "application/zip" },
@@ -437,7 +446,7 @@ async function main() {
     files.push({
       name: "installer_package",
       path: installerExe,
-      contentType: "application/vnd.microsoft.portable-executable",
+      contentType: process.platform === "darwin" ? "application/x-apple-diskimage" : "application/vnd.microsoft.portable-executable",
     });
   }
 

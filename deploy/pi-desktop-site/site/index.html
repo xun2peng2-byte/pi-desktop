@@ -42,14 +42,14 @@
       <div class="hero-actions">
         <a class="button button-primary" href="#download">
           <svg aria-hidden="true"><use href="/assets/icons.svg#download"></use></svg>
-          <span>下载 Windows 版</span>
+          <span data-hero-download-label>下载桌面版</span>
         </a>
         <a class="button button-quiet" href="#workspace">
           <span>查看产品界面</span>
           <svg aria-hidden="true"><use href="/assets/icons.svg#arrow-right"></use></svg>
         </a>
       </div>
-      <p class="hero-meta"><span data-version>正在读取</span><span>Windows 10 / 11 x64</span><span>完整离线运行时</span></p>
+      <p class="hero-meta"><span data-version>正在读取</span><span data-platform-label>桌面平台</span><span>完整离线运行时</span></p>
     </div>
   </header>
 
@@ -158,7 +158,7 @@
         <dl class="release-facts">
           <div><dt>当前版本</dt><dd data-version>正在读取</dd></div>
           <div><dt>发布时间</dt><dd data-published>正在读取</dd></div>
-          <div><dt>更新方式</dt><dd>增量下载</dd></div>
+          <div><dt>更新方式</dt><dd data-update-mode>按平台自动更新</dd></div>
           <div><dt>检查频率</dt><dd>启动时及每 10 分钟</dd></div>
         </dl>
       </div>
@@ -182,10 +182,15 @@
         <div class="download-heading">
           <p class="section-kicker">DOWNLOAD</p>
           <h2>开始使用 PI Desktop</h2>
-          <p>安装包与绿色版均为自包含构建，目标电脑无需预装 Node、npm、Git 或 Pi。</p>
+          <p>Windows 与 macOS 安装包均为自包含构建，目标电脑无需预装 Node、npm、Git 或 Pi。</p>
         </div>
 
-        <div class="download-grid">
+        <div class="platform-tabs" role="tablist" aria-label="选择操作系统">
+          <button type="button" role="tab" data-platform-tab="win32-x64">Windows</button>
+          <button type="button" role="tab" data-platform-tab="darwin-arm64">macOS</button>
+        </div>
+
+        <div class="download-grid download-platform" data-download-platform="win32-x64">
           <article class="download-card" data-download-kind="installer">
             <div class="download-card-top">
               <svg aria-hidden="true"><use href="/assets/icons.svg#monitor"></use></svg>
@@ -211,6 +216,37 @@
             <a class="button button-secondary download-link is-loading" href="#" aria-disabled="true">
               <svg aria-hidden="true"><use href="/assets/icons.svg#download"></use></svg>
               <span>下载绿色版</span>
+            </a>
+            <code class="checksum" data-checksum>SHA-256 正在读取</code>
+          </article>
+        </div>
+
+        <div class="download-grid download-platform" data-download-platform="darwin-arm64" hidden>
+          <article class="download-card" data-download-kind="dmg">
+            <div class="download-card-top">
+              <svg aria-hidden="true"><use href="/assets/icons.svg#monitor"></use></svg>
+              <span class="recommended">推荐</span>
+            </div>
+            <h3>macOS DMG 安装版</h3>
+            <p>打开后将 PI Desktop 拖入 Applications，适合日常使用。</p>
+            <p class="file-meta"><span data-size>读取中</span><span>Apple Silicon</span></p>
+            <a class="button button-primary download-link is-loading" href="#" aria-disabled="true">
+              <svg aria-hidden="true"><use href="/assets/icons.svg#download"></use></svg>
+              <span>下载 DMG</span>
+            </a>
+            <code class="checksum" data-checksum>SHA-256 正在读取</code>
+          </article>
+
+          <article class="download-card" data-download-kind="app-zip">
+            <div class="download-card-top">
+              <svg aria-hidden="true"><use href="/assets/icons.svg#archive"></use></svg>
+            </div>
+            <h3>macOS App 压缩包</h3>
+            <p>解压后可直接移动到 Applications，也用于完整应用自动更新。</p>
+            <p class="file-meta"><span data-size>读取中</span><span>Apple Silicon</span></p>
+            <a class="button button-secondary download-link is-loading" href="#" aria-disabled="true">
+              <svg aria-hidden="true"><use href="/assets/icons.svg#download"></use></svg>
+              <span>下载 App ZIP</span>
             </a>
             <code class="checksum" data-checksum>SHA-256 正在读取</code>
           </article>

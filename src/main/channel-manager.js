@@ -23,6 +23,7 @@ function createChannelManager(deps) {
     getRpcEnvironment,
     smokeLog,
     dev,
+    historyCacheDir,
   } = deps;
   const DEV = dev;
   const AUTO_CONTINUE_MAX = autoContinueMax;
@@ -53,7 +54,7 @@ function createChannelManager(deps) {
   const MAX_IDLE_CHANNELS = Number.isSafeInteger(configuredIdleChannels)
     ? Math.max(1, Math.min(MAX_POOL - 1, configuredIdleChannels))
     : memoryBasedIdleChannels;
-  const historyStore = new SessionHistoryStore();
+  const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
   const usageStore = new UsageStore({
     getRoot: getSessionsRoot,
     getProviderName: (provider) => {

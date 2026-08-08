@@ -4,7 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 
 const ROOT = path.join(__dirname, "..");
 const SSHPASS_VERSION = "1.10.0";
@@ -36,6 +36,21 @@ function sshPath() {
 
 function sha256(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+function findExecutable(name) {
+  const explicit = name === "sshpass" ? process.env.PI_DESKTOP_SSHPASS_PATH : process.env.PI_DESKTOP_SSH_PATH;
+  const candidates = [explicit, `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, `/usr/bin/${name}`];
+  for (const dir of String(process.env.PATH || "").split(path.delimiter).filter(Boolean)) {
+    candidates.push(path.join(dir, name));
+  }
+  return candidates.find((file) => file && fs.existsSync(file)) || null;
+}
+
+function commandVersion(command, args) {
+  const result = spawnSync(command, args, { encoding: "utf8" });
+  const text = `${result.stdout || ""}\n${result.stderr || ""}`;
+  return /(?:sshpass\s+)?([0-9]+(?:\.[0-9]+)+)/i.exec(text)?.[1] || "system";
 }
 
 function getOnce(url, redirects = 5) {
@@ -87,7 +102,50 @@ function verified() {
     sha256(sshpass) === SSHPASS_EXE_SHA256 && sha256(ssh) === OPENSSH_EXE_SHA256;
 }
 
+function ensureDarwinSshpass() {
+  const destination = vendorDir();
+  const bundled = executablePath();
+  const systemSsh = findExecutable("ssh");
+  if (fs.existsSync(bundled) && systemSsh) {
+    return {
+      available: true,
+      path: bundled,
+      sshPath: systemSsh,
+      version: commandVersion(bundled, ["-V"]),
+      openSshVersion: commandVersion(systemSsh, ["-V"]),
+      downloaded: false,
+    };
+  }
+  const source = findExecutable("sshpass");
+  if (!source || !systemSsh) {
+    return { available: false, reason: "macOS 打包需要 sshpass 和系统 OpenSSH；请先安装 sshpass" };
+  }
+  fs.rmSync(destination, { recursive: true, force: true });
+  fs.mkdirSync(destination, { recursive: true });
+  const realSource = fs.realpathSync(source);
+  fs.copyFileSync(realSource, bundled);
+  fs.chmodSync(bundled, 0o755);
+  const license = [
+    path.join(path.dirname(path.dirname(realSource)), "COPYING"),
+    path.join(path.dirname(path.dirname(path.dirname(realSource))), "COPYING"),
+  ].find((file) => fs.existsSync(file));
+  if (license) fs.copyFileSync(license, path.join(destination, "SSHPASS-COPYING"));
+  fs.writeFileSync(path.join(destination, "SOURCE.json"), JSON.stringify({
+    sshpass: { source: realSource, version: commandVersion(realSource, ["-V"]), sha256: sha256(bundled) },
+    openSsh: { source: systemSsh, bundled: false },
+  }, null, 2) + "\n");
+  return {
+    available: true,
+    path: bundled,
+    sshPath: systemSsh,
+    version: commandVersion(bundled, ["-V"]),
+    openSshVersion: commandVersion(systemSsh, ["-V"]),
+    downloaded: false,
+  };
+}
+
 async function ensureSshpass() {
+  if (process.platform === "darwin") return ensureDarwinSshpass();
   if (process.platform !== "win32" || process.arch !== "x64") {
     return { available: false, reason: `no bundled SSH runtime for ${platformDirName()}` };
   }

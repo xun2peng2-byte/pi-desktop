@@ -48,14 +48,14 @@ test("runtime health cache treats corrupt or incomplete state as a miss", (t) =>
   assert.equal(cache.isFresh(stamp, files, 60_000), false);
 });
 
-test("application startup keeps validation cached and overlaps Pi prewarm with renderer loading", () => {
+test("application startup keeps validation cached and starts the window before background services", () => {
   const root = path.join(__dirname, "..");
   const launcher = fs.readFileSync(path.join(root, "tools", "start.js"), "utf8");
   const main = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
   const lifecycle = main.slice(main.indexOf("app.whenReady().then"));
 
   assert.match(launcher, /ensureHealthyVendored\(\{ useCachedCheck: true \}\)/);
-  assert.ok(lifecycle.indexOf("await Promise.all([") < lifecycle.indexOf("prepareProject(startupCwd)"));
-  assert.ok(lifecycle.indexOf("prepareProject(startupCwd)") < lifecycle.indexOf("createWindow()"));
+  assert.ok(lifecycle.indexOf("agentBridgesReady = startAgentBridges()") < lifecycle.indexOf("createWindow()"));
+  assert.ok(lifecycle.indexOf("createWindow()") < lifecycle.indexOf("prepareProject(startupCwd)"));
   assert.match(lifecycle, /setTimeout\(async \(\) => \{[\s\S]*ensureHealthyVendored\(\)/);
 });

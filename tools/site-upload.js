@@ -51,7 +51,6 @@ function buildRemoteCommand(version, size, sha256) {
     "exec 8>\"$lock\"",
     "flock -n 8 || { printf '[site-upload] ERROR: another upload owns this archive lock\\n' >&2; exit 75; }",
     `if [ -f "$complete" ]; then printf '[site-deploy] PI_DESKTOP_DEPLOY_OK version=${version}\\n'; exit 0; fi`,
-    `if [ -f /opt/pi-desktop-site/releases/release.json ] && grep -Eq '"version"[[:space:]]*:[[:space:]]*"${version}"' /opt/pi-desktop-site/releases/release.json; then touch "$complete"; rm -f "$archive"; printf '[site-deploy] PI_DESKTOP_DEPLOY_OK version=${version}\\n'; exit 0; fi`,
     "if [ -f \"$archive\" ]; then offset=$(stat -c %s \"$archive\"); else offset=0; fi",
     `if [ "$offset" -gt ${size} ]; then rm -f "$archive"; offset=0; fi`,
     `printf '[site-upload] PI_DESKTOP_UPLOAD_READY offset=%s size=${size}\\n' "$offset"`,

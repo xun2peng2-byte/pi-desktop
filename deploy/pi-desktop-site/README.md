@@ -2,11 +2,11 @@
 
 该目录提供一个独立的 Nginx 静态服务，包含：
 
-- 产品介绍与 Windows 下载页面
+- 产品介绍与 Windows、macOS 下载页面
 - `GET /api/v1/release` 官网版本信息
-- `GET /update/latest.json` PI Desktop 现有自动更新清单
-- `/downloads/*` 完整安装包与绿色包
-- `/update/*` 增量更新包
+- `GET /update/<平台-架构>/latest.json` 平台自动更新清单
+- `/downloads/*` Windows 安装/绿色包与 macOS DMG/App ZIP
+- `/update/*` Windows 增量更新包与 macOS 完整 App 更新包
 - `GET /healthz` 容器健康检查
 
 ## 一键发布
@@ -15,7 +15,7 @@
 
 GUI 只接受目标精确为 `root@154.217.241.240:22` 且使用 SSH 私钥或 SSH Agent 的连接。私钥口令只在主进程解密，并通过发布子进程环境传递，不会发送到渲染页面、命令参数或日志；密码认证连接不会出现在发布目标列表中。GUI 会复用应用内置的 Node、sshpass 和 OpenSSH 运行时，目标机器不需要全局 Node 或 SSH 工具。
 
-命令行入口需要先在 `package.json` 提升补丁版本，然后执行：
+命令行入口需要先在 `package.json` 提升当前平台版本，然后在对应构建机执行：
 
 ```powershell
 pnpm publish:site -- --notes="本次更新说明"
@@ -24,13 +24,13 @@ pnpm publish:site -- --notes="本次更新说明"
 脚本会按顺序完成：
 
 1. 运行全部 `test/*.test.js` 单元测试。
-2. 生成自包含绿色包和增量更新包。
-3. 使用 Inno Setup 生成安装程序。
+2. 生成当前平台的自包含应用和更新包。
+3. Windows 使用 Inno Setup 生成安装程序；macOS 生成 DMG 并按环境配置签名、公证。
 4. 生成官网发布目录、SHA-256 和更新清单。
 5. 通过 SSH 把 tar 归档写入服务器暂存区；连接中断时按服务端确认的字节偏移续传。
-6. 在服务器候选目录校验版本、品牌、三份文件大小与 SHA-256，并运行 Nginx 配置检查。
+6. 在服务器候选目录合并现有平台、校验品牌及全部文件 SHA-256，并运行 Nginx 配置检查。
 7. 原子切换目录、重建容器并等待健康检查；失败时恢复上一版本。
-8. 从公网验证版本 API、安装包 Range/PE 文件头和增量包 SHA-256。
+8. 从公网验证当前平台版本、安装包 Range 响应和更新包 SHA-256。
 
 命令行发布必须使用密钥认证：
 
@@ -69,18 +69,20 @@ pnpm publish:site -- --deploy-only
 
 需要排障时，可只生成本地产物：
 
-```powershell
-node tools/pack.js --update --update-url=http://154.217.241.240/update/latest.json --zip
-node deploy/pi-desktop-site/prepare-release.js `
-  --base-url=http://154.217.241.240 `
+```bash
+node tools/pack.js --update \
+  --update-url=http://154.217.241.240/update/darwin-arm64/latest.json \
+  --zip --dmg
+node deploy/pi-desktop-site/prepare-release.js \
+  --base-url=http://154.217.241.240 \
   --notes="本次更新说明"
 ```
 
 默认发布目录为 `release/site/`，包含：
 
-- `release/pi-desktop-win32-x64.zip`
-- `release/installer/pi-desktop-setup-<version>.exe`
-- `release/update/app-<version>.zip`
+- Windows：Setup EXE、绿色 ZIP、应用文件更新 ZIP
+- macOS：DMG、App ZIP、完整签名 App 更新 ZIP
+- 平台清单：`update/<平台-架构>/latest.json`
 
 ## 服务器目录
 
@@ -95,6 +97,8 @@ node deploy/pi-desktop-site/prepare-release.js `
     SHA256SUMS.txt
     downloads/
     update/
+      win32-x64/latest.json
+      darwin-arm64/latest.json
 ```
 
-当前服务器使用 `xiaoixaoword-nginx:latest`（Nginx 1.27.5）。发布脚本通过 `flock` 防止并发部署；候选目录只保留最近三个版本的不可变安装包和更新包，Docker 日志限制为 `20 MB x 3`。`release.json` 与 `latest.json` 只在候选目录全部校验通过后一起切换，超过两天的未完成上传归档会自动清理。
+当前服务器使用 `xiaoixaoword-nginx:latest`（Nginx 1.27.5）。发布脚本通过 `flock` 防止并发部署；每次发布只替换当前平台片段并保留另一个平台，候选目录只保留各平台最近三个不可变安装包和更新包。`release.json` 与平台 `latest.json` 只在候选目录全部校验通过后一起切换。

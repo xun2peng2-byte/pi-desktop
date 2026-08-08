@@ -30,10 +30,16 @@ test("download site exposes the release and updater routes", () => {
   assert.match(nginx, /location \^~ \/downloads\//);
   assert.match(nginx, /Content-Security-Policy/);
   assert.match(nginx, /location = \/update\/latest\.json \{[\s\S]*?expires -1;/);
-  assert.match(nginx, /location \^~ \/update\/ \{[\s\S]*?expires max;/);
+  assert.match(nginx, /location \/update\/ \{[\s\S]*?expires max;/);
+  assert.match(nginx, /location ~ \^\/update\/\[a-z0-9-\]\+\/latest\\\.json\$/);
   assert.match(html, /<h1>PI Desktop<\/h1>/);
   assert.match(html, /data-download-kind="installer"/);
   assert.match(html, /data-download-kind="portable"/);
+  assert.match(html, /data-download-kind="dmg"/);
+  assert.match(html, /data-download-kind="app-zip"/);
+  assert.match(html, /data-platform-tab="darwin-arm64"/);
+  assert.match(html, /data-hero-download-label/);
+  assert.match(html, /data-platform-label/);
   assert.match(html, /id="changelog"/);
   assert.match(html, /data-changelog/);
   assert.match(html, /src="\/release-notes\.js"/);
@@ -57,7 +63,7 @@ test("release preparation creates compatible immutable manifests", async (t) => 
     path.join(source, "update", "latest.json"),
     JSON.stringify({ version, url: "old/app.zip", notes: "旧说明", publishedAt: "2026-08-05T00:00:00.000Z" }),
   );
-  fs.writeFileSync(path.join(source, `pi-desktop-${process.platform}-${process.arch}.zip`), portableBytes);
+  fs.writeFileSync(path.join(source, "pi-desktop-win32-x64.zip"), portableBytes);
   fs.writeFileSync(path.join(source, "installer", `pi-desktop-setup-${version}.exe`), installerBytes);
 
   const result = await prepareRelease({
@@ -66,23 +72,60 @@ test("release preparation creates compatible immutable manifests", async (t) => 
     notes: "公开发布",
     sourceRoot: source,
     outputRoot: output,
+    platform: "win32",
+    arch: "x64",
   });
-  const latest = JSON.parse(fs.readFileSync(path.join(output, "update", "latest.json"), "utf8"));
+  const latest = JSON.parse(fs.readFileSync(path.join(output, "update", "win32-x64", "latest.json"), "utf8"));
   const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
+  const windows = release.platforms["win32-x64"];
 
   assert.equal(result.baseUrl, "http://154.217.241.240");
   assert.equal(latest.version, version);
-  assert.equal(latest.url, `http://154.217.241.240/update/app-${version}.zip`);
+  assert.equal(latest.url, `http://154.217.241.240/update/win32-x64/app-${version}.zip`);
   assert.equal(latest.sha256, sha256(updateBytes));
   assert.equal(latest.notes, "公开发布");
   assert.equal(release.product, "PI Desktop");
-  assert.equal(release.downloads.length, 2);
-  assert.equal(release.downloads[0].kind, "installer");
-  assert.equal(release.downloads[0].sha256, sha256(installerBytes));
-  assert.equal(release.downloads[1].kind, "portable");
-  assert.equal(release.downloads[1].sha256, sha256(portableBytes));
-  assert.equal(release.update.manifestUrl, "http://154.217.241.240/update/latest.json");
+  assert.equal(release.schemaVersion, 2);
+  assert.equal(windows.downloads.length, 2);
+  assert.equal(windows.downloads[0].kind, "installer");
+  assert.equal(windows.downloads[0].sha256, sha256(installerBytes));
+  assert.equal(windows.downloads[1].kind, "portable");
+  assert.equal(windows.downloads[1].sha256, sha256(portableBytes));
+  assert.equal(windows.update.manifestUrl, "http://154.217.241.240/update/win32-x64/latest.json");
   assert.equal(fs.readFileSync(path.join(output, "downloads", `pi-desktop-setup-${version}.exe`), "utf8"), installerBytes.toString());
+});
+
+test("release preparation creates macOS DMG and full-app update metadata", async (t) => {
+  const root = temporaryDirectory(t);
+  const source = path.join(root, "source");
+  const output = path.join(root, "output");
+  const version = "1.5.2";
+  const updateBytes = Buffer.from("fake mac app update");
+  const zipBytes = Buffer.from("fake mac app zip");
+  const dmgBytes = Buffer.from("fake dmg");
+  fs.mkdirSync(path.join(source, "update"), { recursive: true });
+  fs.mkdirSync(path.join(source, "installer"), { recursive: true });
+  fs.writeFileSync(path.join(source, "update", `app-${version}.zip`), updateBytes);
+  fs.writeFileSync(path.join(source, "update", "latest.json"), JSON.stringify({
+    version, platform: "darwin", arch: "arm64", packageType: "app-bundle",
+    url: "old/app.zip", publishedAt: "2026-08-05T00:00:00.000Z",
+  }));
+  fs.writeFileSync(path.join(source, "pi-desktop-darwin-arm64.zip"), zipBytes);
+  fs.writeFileSync(path.join(source, "installer", `pi-desktop-${version}-mac-arm64.dmg`), dmgBytes);
+  await prepareRelease({
+    version, baseUrl: "https://download.example.com", notes: "Mac 发布",
+    sourceRoot: source, outputRoot: output, platform: "darwin", arch: "arm64",
+  });
+  const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
+  const mac = release.platforms["darwin-arm64"];
+  const latest = JSON.parse(fs.readFileSync(path.join(output, "update", "darwin-arm64", "latest.json"), "utf8"));
+  assert.equal(mac.downloads[0].kind, "dmg");
+  assert.equal(mac.downloads[0].sha256, sha256(dmgBytes));
+  assert.equal(mac.downloads[1].kind, "app-zip");
+  assert.equal(latest.packageType, "app-bundle");
+  assert.equal(latest.url, `https://download.example.com/update/darwin-arm64/app-${version}.zip`);
+  assert.equal(latest.sha256, sha256(updateBytes));
+  assert.equal(fs.existsSync(path.join(output, "update", "latest.json")), false);
 });
 
 test("release base URL accepts only HTTP services", () => {

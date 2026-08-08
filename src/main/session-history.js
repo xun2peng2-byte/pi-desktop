@@ -3,10 +3,15 @@
 
 const fs = require("fs");
 const fsp = require("fs/promises");
+const crypto = require("crypto");
+const path = require("path");
 const { NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("./auto-continue");
 
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
+const DISK_CACHE_LIMIT = 64;
+const DISK_CACHE_VERSION = 1;
+const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
 /**
@@ -14,11 +19,15 @@ const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
  * 索引只保留条目关系及字节位置；消息正文按页读取，不缓存完整历史。
  */
 class SessionHistoryStore {
-  /** @param {{pageSize?: number, cacheLimit?: number}} [options] 分页与索引缓存配置。 */
+  /** @param {{pageSize?: number, cacheLimit?: number, cacheDir?: string}} [options] 分页与索引缓存配置。 */
   constructor(options = {}) {
     this.pageSize = options.pageSize || DEFAULT_PAGE_SIZE;
     this.cacheLimit = options.cacheLimit || HISTORY_CACHE_LIMIT;
+    this.cacheDir = typeof options.cacheDir === "string" && options.cacheDir ? path.resolve(options.cacheDir) : null;
     this.cache = new Map();
+    this.refreshInflight = new Map();
+    this.persistPending = new Map();
+    this.persistWrites = new Map();
   }
 
   /**
@@ -30,14 +39,38 @@ class SessionHistoryStore {
     validateFile(file);
     const stat = await fsp.stat(file);
     let snapshot = this.cache.get(file);
+    let changed = false;
     if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
-      snapshot = await buildSnapshot(file, stat);
+      const resolved = await this.resolveInitialSnapshot(file, stat, snapshot);
+      snapshot = resolved.snapshot;
+      changed = resolved.changed;
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
-    return readPage(snapshot, end, end - start);
+    const page = await readPage(snapshot, end, end - start);
+    if (changed) this.queuePersist(snapshot);
+    return page;
+  }
+
+  /** 预热目标会话索引；hover 与正式切换命中同一个 in-flight 构建。 */
+  async prepare(file) {
+    const page = await this.readInitialPage(file);
+    return { total: page.total, cursor: page.cursor };
+  }
+
+  /** @private 合并同一文件同一版本的并发索引请求。 */
+  resolveInitialSnapshot(file, stat, current) {
+    const signature = `${stat.size}:${stat.mtimeMs}`;
+    const inflight = this.refreshInflight.get(file);
+    if (inflight && inflight.signature === signature) return inflight.promise;
+    const promise = resolveSnapshot(file, stat, current, this.cacheDir).finally(() => {
+      const latest = this.refreshInflight.get(file);
+      if (latest && latest.promise === promise) this.refreshInflight.delete(file);
+    });
+    this.refreshInflight.set(file, { signature, promise });
+    return promise;
   }
 
   /**
@@ -138,6 +171,28 @@ class SessionHistoryStore {
   /** @param {string} file 会话文件路径；清除其索引缓存。 */
   invalidate(file) {
     this.cache.delete(file);
+    const pending = this.persistPending.get(file);
+    if (pending) clearTimeout(pending.timer);
+    this.persistPending.delete(file);
+  }
+
+  /** @private 在首屏返回后合并写入持久索引，避免索引序列化阻塞会话切换。 */
+  queuePersist(snapshot) {
+    if (!this.cacheDir) return;
+    const current = this.persistPending.get(snapshot.file);
+    if (current) clearTimeout(current.timer);
+    const timer = setTimeout(() => {
+      this.persistPending.delete(snapshot.file);
+      const previous = this.persistWrites.get(snapshot.file) || Promise.resolve();
+      const write = previous.catch(() => {}).then(() => persistSnapshot(this.cacheDir, snapshot));
+      this.persistWrites.set(snapshot.file, write);
+      write.catch((error) => {
+        console.warn(`[pi-desktop] session history index write failed: ${error.message}`);
+      }).finally(() => {
+        if (this.persistWrites.get(snapshot.file) === write) this.persistWrites.delete(snapshot.file);
+      });
+    }, PERSIST_DELAY_MS);
+    this.persistPending.set(snapshot.file, { timer });
   }
   /** @private 保持最近使用顺序，并回收不活跃索引。 */
   touch(file, snapshot) {
@@ -185,27 +240,54 @@ function initialPageStart(entries, endExclusive, pageSize) {
  * @param {import("fs").Stats} stat 文件状态。
  */
 async function buildSnapshot(file, stat) {
-  const all = [];
+  const all = await scanDescriptors(file, 0, stat.size);
+  return snapshotFromDescriptors(file, stat, all);
+}
+
+function snapshotFromDescriptors(file, stat, all) {
   const byId = new Map();
   let leafId = null;
-  await scanLines(file, (line, offset, length) => {
-    if (!line.length) return;
-    const entry = JSON.parse(line.toString("utf8"));
-    if (!entry || entry.type === "session") return;
-    const descriptor = describeEntry(entry, offset, length);
-    all.push(descriptor);
+  for (const descriptor of all) {
     if (descriptor.id) byId.set(descriptor.id, descriptor);
     leafId = descriptor.id || leafId;
-  });
+  }
   const branch = buildBranch(byId, leafId);
   return {
     file,
     size: stat.size,
     mtimeMs: stat.mtimeMs,
+    allEntries: all,
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
     entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
   };
+}
+
+async function resolveSnapshot(file, stat, current, cacheDir) {
+  if (current && stat.size > current.size && Array.isArray(current.allEntries)) {
+    try {
+      const appended = await scanDescriptors(file, current.size, stat.size);
+      return { snapshot: snapshotFromDescriptors(file, stat, [...current.allEntries, ...appended]), changed: true };
+    } catch (error) {
+      console.warn(`[pi-desktop] session history append index rebuilt: ${error.message}`);
+    }
+  }
+  if (!current && cacheDir) {
+    const persisted = await loadPersistedSnapshot(cacheDir, file, stat);
+    if (persisted) return { snapshot: persisted, changed: false };
+  }
+  return { snapshot: await buildSnapshot(file, stat), changed: true };
+}
+
+async function scanDescriptors(file, start, endExclusive) {
+  const descriptors = [];
+  await scanLines(file, (line, offset, length) => {
+    if (!line.length) return;
+    const entry = JSON.parse(line.toString("utf8"));
+    if (!entry || entry.type === "session") return;
+    descriptors.push(describeEntry(entry, offset, length));
+  }, { start, endExclusive });
+  return descriptors;
 }
 
 /** @param {object} entry 原始条目；返回不含正文的索引描述。 */
@@ -376,12 +458,18 @@ function messageLineCount(message) {
  * @param {string} file 文件路径。
  * @param {(line: Buffer, offset: number, length: number) => void} visit 行处理函数。
  */
-async function scanLines(file, visit) {
-  const stream = fs.createReadStream(file);
+async function scanLines(file, visit, options = {}) {
+  const start = Number.isSafeInteger(options.start) ? options.start : 0;
+  const endExclusive = Number.isSafeInteger(options.endExclusive) ? options.endExclusive : null;
+  if (endExclusive !== null && endExclusive <= start) return;
+  const stream = fs.createReadStream(file, {
+    start,
+    ...(endExclusive === null ? {} : { end: endExclusive - 1 }),
+  });
   let parts = [];
   let pendingLength = 0;
-  let lineStart = 0;
-  let chunkStart = 0;
+  let lineStart = start;
+  let chunkStart = start;
   for await (const chunk of stream) {
     let cursor = 0;
     let newline = chunk.indexOf(10, cursor);
@@ -403,6 +491,78 @@ async function scanLines(file, visit) {
     chunkStart += chunk.length;
   }
   if (pendingLength) visit(stripCarriageReturn(Buffer.concat(parts, pendingLength)), lineStart, pendingLength);
+}
+
+function diskCachePath(cacheDir, file) {
+  const key = crypto.createHash("sha256").update(file).digest("hex");
+  return path.join(cacheDir, `${key}.json`);
+}
+
+function isNullableString(value) {
+  return value === null || typeof value === "string";
+}
+
+function validPersistedDescriptor(descriptor, fileSize) {
+  return !!(
+    descriptor && typeof descriptor.type === "string" &&
+    Number.isSafeInteger(descriptor.offset) && descriptor.offset >= 0 &&
+    Number.isSafeInteger(descriptor.length) && descriptor.length >= 0 &&
+    Number.isSafeInteger(descriptor.offset + descriptor.length) &&
+    descriptor.offset + descriptor.length <= fileSize &&
+    isNullableString(descriptor.id) && isNullableString(descriptor.parentId) &&
+    isNullableString(descriptor.role) && isNullableString(descriptor.toolCallId) &&
+    isNullableString(descriptor.firstKeptEntryId) &&
+    Array.isArray(descriptor.toolCallIds) && descriptor.toolCallIds.every((id) => typeof id === "string")
+  );
+}
+
+async function loadPersistedSnapshot(cacheDir, file, stat) {
+  const cacheFile = diskCachePath(cacheDir, file);
+  try {
+    const stored = JSON.parse(await fsp.readFile(cacheFile, "utf8"));
+    if (
+      !stored || stored.version !== DISK_CACHE_VERSION || stored.file !== file ||
+      stored.size !== stat.size || stored.mtimeMs !== stat.mtimeMs || !Array.isArray(stored.entries)
+    ) return null;
+    if (!stored.entries.every((entry) => validPersistedDescriptor(entry, stat.size))) {
+      throw new Error("index contains invalid descriptors");
+    }
+    return snapshotFromDescriptors(file, stat, stored.entries);
+  } catch (error) {
+    if (error && error.code !== "ENOENT") {
+      console.warn(`[pi-desktop] session history index ignored: ${error.message}`);
+      await fsp.rm(cacheFile, { force: true }).catch(() => {});
+    }
+    return null;
+  }
+}
+
+async function persistSnapshot(cacheDir, snapshot) {
+  await fsp.mkdir(cacheDir, { recursive: true });
+  const target = diskCachePath(cacheDir, snapshot.file);
+  const temp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const payload = JSON.stringify({
+    version: DISK_CACHE_VERSION,
+    file: snapshot.file,
+    size: snapshot.size,
+    mtimeMs: snapshot.mtimeMs,
+    entries: snapshot.allEntries,
+  });
+  await fsp.writeFile(temp, payload);
+  await fsp.rm(target, { force: true });
+  await fsp.rename(temp, target);
+  await pruneDiskCache(cacheDir);
+}
+
+async function pruneDiskCache(cacheDir) {
+  const names = (await fsp.readdir(cacheDir)).filter((name) => name.endsWith(".json"));
+  if (names.length <= DISK_CACHE_LIMIT) return;
+  const records = await Promise.all(names.map(async (name) => {
+    const file = path.join(cacheDir, name);
+    return { file, mtimeMs: (await fsp.stat(file)).mtimeMs };
+  }));
+  records.sort((left, right) => right.mtimeMs - left.mtimeMs);
+  await Promise.all(records.slice(DISK_CACHE_LIMIT).map((record) => fsp.rm(record.file, { force: true })));
 }
 
 /** @param {Buffer} line JSONL 行；移除 CRLF 中的 CR。 */

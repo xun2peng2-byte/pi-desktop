@@ -110,34 +110,48 @@ pnpm dev        # 启动 + DevTools
 
 **pi 版本自动更新**：每次 `pnpm start` 后台静默检查 npm 最新版（每天最多一次），有新版自动下载到 `vendor/pi/`，**下次启动生效**；更新失败不影响当前使用。
 
-**打包绿色版（免安装、免 Node）：**
+**打包自包含版本（目标机器免安装 Node）：**
 
 ```bash
-pnpm pack       # → release/pi-desktop-win32-x64/pi-desktop.exe（约 525M 完整运行时，双击即用）
-pnpm pack:zip   # 同时产出 release/pi-desktop-win32-x64.zip（约 200M）用于分发
+pnpm pack       # 当前平台的可运行目录 / .app
+pnpm pack:zip   # 同时生成完整 ZIP
+pnpm pack:dmg   # macOS：生成 .app、App ZIP 和拖拽安装 DMG
 ```
 
-`pnpm pack` 把 `vendor/electron` 与 `src/` 组装成标准 Electron 目录结构（`resources/app`），重命名可执行文件，零依赖、可拷贝到任意 Windows 机器运行。
+Windows 产物位于 `release/pi-desktop-win32-x64/`；Apple Silicon 产物位于
+`release/pi-desktop-darwin-arm64/PI Desktop.app` 和 `release/installer/*.dmg`。
+打包器会内置 Electron、Node、pi CLI 和密码 SSH 运行时。
+
+macOS 默认使用 ad-hoc 签名供本机测试。对外发布时指定 Developer ID，并可接入 Apple 公证：
+
+```bash
+CSC_NAME="Developer ID Application: Example Corp (TEAMID)" pnpm pack:dmg
+CSC_NAME="Developer ID Application: Example Corp (TEAMID)" \
+APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
+```
+
+`APPLE_NOTARY_PROFILE` 是预先通过 `xcrun notarytool store-credentials` 保存的 keychain profile。
 
 绿色版自包含所有运行时，**目标机器不需要安装 Node / npm / git**：
 
 | 组件 | 打包内容 | 说明 |
 |------|---------|------|
-| Electron | `vendor/electron`（解压态） | 应用壳，同时通过 `ELECTRON_RUN_AS_NODE` 兼职当 Node 用 |
-| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 内置副本，启动自检缺失时自动重装（在线 npm / 离线 `assets/pi-runtime-*.tar.gz` 兼容） |
+| Electron | `vendor/electron`（解压态） | Windows 目录或 macOS `.app` 应用壳 |
+| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 包内只读种子；macOS 更新副本位于 Application Support，避免破坏应用签名 |
 | pi 离线包 | `assets/pi-runtime-*.tar.gz` | 断网环境的 pi 安装兼底 |
-| Node | 不打包 | pi CLI 由 Electron 内置 Node 执行；仅「更新 pi」（npm 安装）时才需要，会自动下载便携 Node 到 vendor/node |
+| Node | `vendor/node/<平台-架构>` | 内置便携 Node，供 pi 和扩展安装使用 |
+| SSH | Windows OpenSSH + sshpass / macOS 系统 OpenSSH + 内置 sshpass | 两个平台都支持密码 SSH 连接 |
 | tools | `tools/pi-runtime.js`、`node-runtime.js` | 主进程 pi 更新/便携 Node 下载逻辑 |
 
-**发布增量更新（绿色版自更新）：**
+**发布应用更新：**
 
 ```bash
 # 1. 打包并生成增量更新产物（更新服务器地址随包写入 update.json）
-node tools/pack.js --update --update-url=https://你的服务器/pi-desktop/latest.json
+node tools/pack.js --update --update-url=https://你的服务器/update/<平台-架构>/latest.json --zip
 
-# 2. 把 release/update/ 下的两个文件上传到该地址所在目录：
+# 2. 把 release/update/ 下的清单和包上传到平台更新目录：
 #    latest.json        更新清单（版本号 / 包地址 / 更新说明）
-#    app-<版本>.zip     增量包（resources/app 内容，~100KB，不含大二进制）
+#    app-<版本>.zip     Windows 应用文件增量包或 macOS 完整签名 App ZIP
 ```
 
 应用自更新按运行环境自动选路（开发 = git 拉取，绿色版 = http 增量）：
@@ -145,10 +159,11 @@ node tools/pack.js --update --update-url=https://你的服务器/pi-desktop/late
 | 环境 | 机制 |
 |------|------|
 | 开发环境（仓库内运行） | `git fetch` 检测 main 分支 → `git pull --ff-only` → `app.relaunch()` |
-| 绿色版（打包后） | 轮询 `latest.json` 比版本 → 下载 zip → 解压校验 → 退出后由辅助脚本 robocopy 覆盖并重启 |
+| Windows 打包版 | 下载并校验应用文件 ZIP → 退出后由辅助脚本 robocopy 覆盖并重启 |
+| macOS 安装版 | 下载并校验完整 App ZIP 与代码签名 → 退出后原子替换 `.app` 并重启 |
 
 说明：
-- 增量包排除 `assets/electron-*.zip` / `assets/pi-runtime-*.tar.gz`（大体积离线负载）与 `vendor/`（内置 pi 走自己的更新通道：关于窗口 → 检查更新 → 更新 pi），客户端替换时同名排除、不会误删
+- Windows 增量包排除大体积 Electron、离线包与 `vendor/`；macOS 为保证签名完整性始终更新整个 `.app`
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
 

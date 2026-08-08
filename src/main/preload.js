@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   buildChatReferenceContext: (references) => ipcRenderer.invoke("references:buildChatContext", references),
   loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),
+  prepareSessionHistory: (file) => ipcRenderer.invoke("sessions:prepareHistory", file),
   loadHistoryMessage: (file, entryId) => ipcRenderer.invoke("sessions:historyMessage", file, entryId),
   loadSubagent: (file, toolCallId) => ipcRenderer.invoke("sessions:subagent", file, toolCallId),
   deleteSession: (file) => ipcRenderer.invoke("sessions:delete", file),

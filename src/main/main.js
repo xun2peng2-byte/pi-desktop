@@ -6,6 +6,13 @@ const os = require("os");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 
+// A signed macOS app bundle must remain immutable. Mutable Pi/Node state lives
+// in Application Support while the packaged resources remain a read-only seed.
+if (process.platform === "darwin" && !process.defaultApp) {
+  process.env.PI_DESKTOP_RUNTIME_ROOT ||= path.join(app.getPath("userData"), "runtime");
+  process.env.PI_DESKTOP_BUNDLED_ROOT ||= path.join(__dirname, "..", "..");
+}
+
 const { AppConfigStore } = require("./app-config-store");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
@@ -20,7 +27,14 @@ const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
-const { listSessions, readSessionCwd, sessionHasMessages, getAgentDir } = require("./sessions");
+const {
+  configureSessionMetadataCache,
+  listSessions,
+  readSessionCwd,
+  sessionHasMessages,
+  getAgentDir,
+  getSessionsRoot,
+} = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
@@ -71,6 +85,7 @@ function smokeLog(msg) {
 }
 
 let win = null;
+let agentBridgesReady = Promise.resolve();
 
 // ---------------------------------------------------------------------------
 // Small persisted config (projects, pinned sessions, last cwd)
@@ -83,6 +98,7 @@ const configStore = new AppConfigStore(
   process.cwd(),
   { excludedProjects: [emptyProjectCwd] }
 );
+configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
 const appearanceStore = new AppearanceStore({
   configStore,
   assetDir: path.join(app.getPath("userData"), "appearance"),
@@ -252,6 +268,7 @@ const channelManager = createChannelManager({
   }),
   smokeLog,
   dev: DEV,
+  historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
 });
 const {
   activeChannel,
@@ -292,7 +309,7 @@ ipcMain.handle("app:init", () => {
     recentCwds: cfg.recentCwds || [],
     projects: projectState.projects,
     pinnedProjects: projectState.pinnedProjects,
-    appearance: appearanceStore.getState(),
+    appearance: appearanceStore.getState({ includeImageData: false }),
     home: app.getPath("home"),
     versions: { electron: process.versions.electron, node: process.versions.node },
   };
@@ -316,6 +333,7 @@ ipcMain.handle("folder:pick", async (e) => {
 
 ipcMain.handle("pi:connect", async (_e, cwd) => {
   try {
+    await agentBridgesReady;
     return { ok: true, data: await connectProject(cwd) };
   } catch (err) {
     return errorResult(err);
@@ -324,6 +342,7 @@ ipcMain.handle("pi:connect", async (_e, cwd) => {
 
 ipcMain.handle("pi:prepareProject", async (_e, cwd) => {
   try {
+    await agentBridgesReady;
     return { ok: true, ...(await prepareProject(cwd)) };
   } catch (err) {
     return errorResult(err);
@@ -447,6 +466,19 @@ ipcMain.handle("sessions:historyPage", async (_e, file, cursor) => {
   }
   try {
     return { ok: true, page: await historyStore.readOlderPage(file, cursor) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("sessions:prepareHistory", async (_e, file) => {
+  try {
+    const root = path.resolve(getSessionsRoot());
+    const target = typeof file === "string" ? path.resolve(file) : "";
+    if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
+      throw new TypeError("会话历史路径无效");
+    }
+    return { ok: true, ...(await historyStore.prepare(file)) };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -653,8 +685,8 @@ ipcMain.handle("clipboard:writeText", (_e, text) => {
 // App lifecycle
 // ---------------------------------------------------------------------------
 
-app.whenReady().then(async () => {
-  await Promise.all([
+function startAgentBridges() {
+  return Promise.all([
     sshManager.startBridge().catch((error) => {
       smokeLog(`ssh bridge failed: ${error && error.message}`);
       console.error("[ssh bridge]", error);
@@ -664,22 +696,26 @@ app.whenReady().then(async () => {
       console.error("[database bridge]", error);
     }),
   ]);
+}
+
+app.whenReady().then(async () => {
+  agentBridgesReady = startAgentBridges();
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
   if (process.platform === "darwin") {
     const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
-  // Pi RPC 冷启动与 renderer 的 HTML/CSS/JS 加载并行。renderer 随后的
-  // connectProject 会复用同一条 projectStartInflight，不会重复启动频道。
+  // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
+  // 同一条 projectStartInflight，不会重复启动频道。
   const startupConfig = loadConfig();
   const startupCwd = startupConfig.lastCwd || process.cwd();
-  if (resolvePiCli()) {
-    prepareProject(startupCwd).catch((error) => {
-      smokeLog(`startup prewarm failed: ${error && error.message}`);
-    });
-  }
   createWindow();
+  if (resolvePiCli()) {
+    agentBridgesReady
+      .then(() => prepareProject(startupCwd))
+      .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
+  }
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
   // vendor/pi 缺失时自动安装（无系统 Node 会自动下载便携 Node，离线回退 assets tgz）
   setTimeout(async () => {

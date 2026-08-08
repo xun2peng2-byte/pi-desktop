@@ -9,8 +9,10 @@ const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
 
-const ROOT = path.join(__dirname, "..");
+const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
+const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
 const NODE_DIR = path.join(ROOT, "vendor", "node");
+const BUNDLED_NODE_DIR = path.join(BUNDLED_ROOT, "vendor", "node");
 const NODE_DOWNLOAD_BASES = ["https://npmmirror.com/mirrors/node", "https://nodejs.org/dist"];
 // 与 Electron 43 内置 Node 同代，保证稳定；如需升级改这里即可
 const FALLBACK_NODE_VERSION = "v24.11.0";
@@ -25,9 +27,9 @@ function platformDirName() {
   return `${p}-${a}`;
 }
 
-function nodeExePath() {
+function nodeExeAt(nodeDir) {
   const exe = process.platform === "win32" ? "node.exe" : "node";
-  const root = path.join(NODE_DIR, platformDirName(), "node-v" + resolvedVersion() + `-${platformDirName()}`);
+  const root = path.join(nodeDir, platformDirName(), "node-v" + resolvedVersion() + `-${platformDirName()}`);
   // Windows 包布局：node.exe 直接在根；官方 tar.gz（mac/linux）：bin/node
   const direct = path.join(root, exe);
   const underBin = path.join(root, "bin", exe);
@@ -35,16 +37,28 @@ function nodeExePath() {
   return direct;
 }
 
+function nodeExePath() {
+  return nodeExeAt(NODE_DIR);
+}
+
+function bundledNodeExePath() {
+  return nodeExeAt(BUNDLED_NODE_DIR);
+}
+
 let _version = null;
 function resolvedVersion() {
   if (_version) return _version;
-  const vFile = path.join(NODE_DIR, "version.txt");
+  const versionFiles = [path.join(NODE_DIR, "version.txt"), path.join(BUNDLED_NODE_DIR, "version.txt")];
   let v;
-  try {
-    v = fs.readFileSync(vFile, "utf8").trim();
-  } catch {
-    v = FALLBACK_NODE_VERSION;
+  for (const file of versionFiles) {
+    try {
+      v = fs.readFileSync(file, "utf8").trim();
+      break;
+    } catch {
+      // Try the bundled seed, then the fixed fallback.
+    }
   }
+  if (!v) v = FALLBACK_NODE_VERSION;
   // 缓存的必须是去掉 v 前缀的值（否则第二次调用返回带 v 的版本号，拼出 vv24.x 的下载地址）
   _version = v.replace(/^v/, "");
   return _version;
@@ -88,6 +102,7 @@ function resolveNodeForSpawn() {
   if (_resolvedNode) return _resolvedNode;
   let found = null;
   if (hasLocalNode() && nodeVersionOk(nodeExePath())) found = nodeExePath();
+  if (!found && nodeVersionOk(bundledNodeExePath())) found = bundledNodeExePath();
   if (found) _resolvedNode = found; // 只缓存成功结果，便携 Node 下载完成后仍能被后续探测到
   return found;
 }
@@ -143,6 +158,7 @@ function extractArchive(archivePath, destDir, archiveType) {
  *  刻意不复用用户系统 Node：版本不可控，新版 pi 要求 Node >= 22。 */
 async function ensureNode() {
   if (hasLocalNode() && nodeVersionOk(nodeExePath())) return nodeExePath();
+  if (nodeVersionOk(bundledNodeExePath())) return bundledNodeExePath();
 
   // 下载便携 Node 到 vendor/node/
   const ver = resolvedVersion();

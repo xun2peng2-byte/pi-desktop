@@ -58,6 +58,8 @@ async function main() {
   await waitForBoot();
 
   const result = await evaluate(`(async () => {
+    const bootMark = performance.getEntriesByName("pi-desktop-boot-ready").at(-1);
+    const startup = { bootReadyMs: bootMark ? Math.round(bootMark.startTime) : null };
     filePathCache.clear();
     for (let i = 0; i < 700; i++) filePathCache.set("perf:" + i, { exists: true, t: Date.now() });
     const cache = {
@@ -81,7 +83,7 @@ async function main() {
     };
     unresolvedFileRefs.clear();
 
-    if (state.isStreaming) return { cache, unresolved, timer: { skipped: true } };
+    if (state.isStreaming) return { startup, cache, unresolved, timer: { skipped: true } };
     setStreaming(true);
     state.runStartedAt = Date.now() - 11000;
     updateRunIndicator();
@@ -93,6 +95,7 @@ async function main() {
     const after1250ms = document.getElementById("streaming-indicator").textContent;
     setStreaming(false);
     return {
+      startup,
       cache,
       unresolved,
       timer: {

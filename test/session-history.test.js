@@ -16,6 +16,27 @@ async function writeSession(dir, entries) {
   return file;
 }
 
+async function waitForFile(file) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      await fs.access(file);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  throw new Error(`timed out waiting for ${file}`);
+}
+
+async function waitForDirectoryEntry(dir) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const names = await fs.readdir(dir).catch(() => []);
+    if (names.length) return names[0];
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for an entry in ${dir}`);
+}
+
 /** @param {string} id 条目 ID；@param {string|null} parentId 父条目；@param {string} text 文本。 */
 function messageEntry(id, parentId, text) {
   return { type: "message", id, parentId, timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: text } };
@@ -229,4 +250,42 @@ test("对话引用只读取当前分支中的用户、可见助手正文和摘�
 
   assert.deepEqual(messages.map((message) => message.role), ["user", "assistant"]);
   assert.deepEqual(messages.map((message) => message.content), ["当前需求", [{ type: "text", text: "最终结论" }]]);
+});
+
+test("会话索引跨 store 持久化并精确复原分页", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-persist-"));
+  const cacheDir = path.join(dir, "cache");
+  const entries = [{ type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }];
+  let parentId = null;
+  for (let index = 0; index < 120; index++) {
+    const id = `message-${index}`;
+    entries.push(messageEntry(id, parentId, `message ${index}`));
+    parentId = id;
+  }
+  const file = await writeSession(dir, entries);
+  const first = await new SessionHistoryStore({ pageSize: 10, cacheDir }).readInitialPage(file);
+  const persisted = await waitForDirectoryEntry(cacheDir);
+  await waitForFile(path.join(cacheDir, persisted));
+
+  const second = await new SessionHistoryStore({ pageSize: 10, cacheDir }).readInitialPage(file);
+  assert.deepEqual(second, first);
+  assert.equal(second.total, 120);
+});
+
+test("已缓存会话增长时只追加索引描述符", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-append-"));
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("first", null, "first"),
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 10 });
+  await store.readInitialPage(file);
+  const firstDescriptor = store.cache.get(file).allEntries[0];
+  const appended = messageEntry("second", "first", "second");
+  await fs.appendFile(file, `${JSON.stringify(appended)}\n`);
+
+  const page = await store.readInitialPage(file);
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.messages.map((message) => message.content), ["first", "second"]);
+  assert.equal(store.cache.get(file).allEntries[0], firstDescriptor);
 });

@@ -29,6 +29,18 @@ const SMOKE_PROMPT = location.hash.startsWith("#smoke:")
   ? decodeURIComponent(location.hash.slice("#smoke:".length))
   : "只回复一个词：ok";
 
+async function loadStartupAppearance(initial) {
+  await initializeAppearance(initial);
+  const background = initial && initial.background;
+  if (!background || !background.enabled || !background.image) return;
+  const response = await api.getAppearance();
+  if (!response || !response.ok) {
+    toast((response && response.error) || "背景图片加载失败", "error");
+    return;
+  }
+  hydrateAppearance(response.appearance, { renderManager: false });
+}
+
 async function boot() {
   api.onEvent(handleEvent);
   renderThemePicker();
@@ -40,8 +52,9 @@ async function boot() {
     }
   });
   const info = await api.init();
-  await initializeAppearance(info.appearance);
+  const appearanceReady = loadStartupAppearance(info.appearance);
   if (!info.piFound) {
+    await appearanceReady;
     bootError(
       "找不到 pi CLI。\n\n请先全局安装：\n  npm i -g @earendil-works/pi-coding-agent\n\n然后重新打开 PI Desktop。"
     );
@@ -51,10 +64,17 @@ async function boot() {
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
   renderProjects();
-  await connectTo(info.cwd);
+  // 会话目录、背景大图和 Pi 频道互不依赖，冷启动时并行完成。
+  const sessionsReady = refreshSessions(false);
+  await Promise.all([
+    connectTo(info.cwd),
+    sessionsReady,
+    appearanceReady,
+  ]);
   state.bootReady = true;
   WorkspaceTabs.restore();
   els.boot.classList.add("hidden");
+  performance.mark("pi-desktop-boot-ready");
   if (!SMOKE) await maybeOpenReleaseNotes();
   if (els.aboutOverlay.classList.contains("hidden")) els.input.focus();
   if (SMOKE) {

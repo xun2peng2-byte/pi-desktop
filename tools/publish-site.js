@@ -21,6 +21,16 @@ const DEFAULT_SSH_USER = "root";
 const DEFAULT_SSH_PORT = 22;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
+function platformKey(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}`;
+}
+
+function platformRelease(release, key = platformKey()) {
+  if (release && release.platforms && release.platforms[key]) return release.platforms[key];
+  if (key === "win32-x64" && release && release.schemaVersion === 1) return release;
+  return null;
+}
+
 function log(message) {
   process.stdout.write(`[site-publish] ${message}\n`);
 }
@@ -301,19 +311,25 @@ function fileSha256(file) {
 
 async function verifyPublicRelease(baseUrl, version) {
   const release = await requestJson(`${baseUrl}/api/v1/release`);
-  const latest = await requestJson(`${baseUrl}/update/latest.json`);
-  if (release.product !== "PI Desktop" || release.version !== version || latest.version !== version) {
-    throw new Error(`Public release mismatch: ${release.product || "?"} ${release.version || "?"}`);
+  const key = platformKey();
+  const current = platformRelease(release, key);
+  const latest = await requestJson(`${baseUrl}/update/${key}/latest.json`);
+  if (release.product !== "PI Desktop" || !current || current.version !== version || latest.version !== version) {
+    throw new Error(`Public ${key} release mismatch: ${current?.version || "missing"}`);
   }
-  const installer = release.downloads.find((item) => item.kind === "installer");
-  const portable = release.downloads.find((item) => item.kind === "portable");
-  if (!installer || !portable) throw new Error("Public release is missing installer or portable downloads");
+  const installerKind = process.platform === "darwin" ? "dmg" : "installer";
+  const portableKind = process.platform === "darwin" ? "app-zip" : "portable";
+  const installer = current.downloads.find((item) => item.kind === installerKind);
+  const portable = current.downloads.find((item) => item.kind === portableKind);
+  if (!installer || !portable) throw new Error(`Public ${key} release is missing downloads`);
   const installerHead = await request("HEAD", installer.url);
   if (installerHead.status !== 200 || Number(installerHead.headers["content-length"]) !== installer.size || installerHead.headers["accept-ranges"] !== "bytes") {
     throw new Error("Public installer headers are invalid");
   }
-  const signature = await request("GET", installer.url, { headers: { Range: "bytes=0-1" }, maxBytes: 2 });
-  if (signature.status !== 206 || signature.body.toString("ascii") !== "MZ") throw new Error("Public installer does not have a valid PE signature");
+  if (process.platform === "win32") {
+    const signature = await request("GET", installer.url, { headers: { Range: "bytes=0-1" }, maxBytes: 2 });
+    if (signature.status !== 206 || signature.body.toString("ascii") !== "MZ") throw new Error("Public installer does not have a valid PE signature");
+  }
   const updatePackage = await request("GET", latest.url, { maxBytes: Math.max(latest.size + 1, 1024 * 1024) });
   const updateHash = crypto.createHash("sha256").update(updatePackage.body).digest("hex");
   if (updatePackage.status !== 200 || updatePackage.body.length !== latest.size || updateHash !== latest.sha256) {
@@ -335,18 +351,22 @@ function sshRuntimeFromEnvironment(environment = process.env) {
 
 async function ensureNewerThanPublic(baseUrl, version) {
   const current = await requestJson(`${baseUrl}/api/v1/release`);
-  if (compareVersions(version, current.version) <= 0) {
-    throw new Error(`package.json version ${version} must be greater than public version ${current.version}`);
+  const published = platformRelease(current);
+  if (published && compareVersions(version, published.version) <= 0) {
+    throw new Error(`package.json version ${version} must be greater than public ${platformKey()} version ${published.version}`);
   }
-  log(`Version preflight passed: public v${current.version} -> local v${version}`);
+  log(`Version preflight passed: public ${platformKey()} v${published?.version || "none"} -> local v${version}`);
 }
 
 async function buildRelease(options, packageJson) {
   if (!options.skipTests) run(process.execPath, ["--test", ...testFiles()], "Running unit tests");
-  run(process.execPath, ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/latest.json`, "--zip"], "Building portable and update packages", {
+  const key = platformKey();
+  const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`, "--zip"];
+  if (process.platform === "darwin") packArgs.push("--dmg");
+  run(process.execPath, packArgs, "Building portable and update packages", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
-  buildInstaller(packageJson.version, packageJson.name);
+  if (process.platform === "win32") buildInstaller(packageJson.version, packageJson.name);
   await prepareRelease({
     baseUrl: options.baseUrl,
     version: packageJson.version,
@@ -369,7 +389,7 @@ async function main() {
 
   if (!options.deployOnly) await buildRelease(options, packageJson);
   const releaseJson = JSON.parse(fs.readFileSync(path.join(ROOT, "release", "site", "release.json"), "utf8"));
-  if (releaseJson.version !== version || releaseJson.product !== "PI Desktop") {
+  if (releaseJson.version !== version || releaseJson.product !== "PI Desktop" || !platformRelease(releaseJson)) {
     throw new Error("Prepared release does not match package.json or the PI Desktop product name");
   }
   if (options.buildOnly) {
@@ -409,6 +429,8 @@ module.exports = {
   createDeployStage,
   linkTree,
   parseArgs,
+  platformKey,
+  platformRelease,
   sshRuntimeFromEnvironment,
   uploadArchive,
   verifyPublicRelease,

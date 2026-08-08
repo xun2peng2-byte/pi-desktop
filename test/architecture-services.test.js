@@ -94,6 +94,18 @@ test("AppConfigStore keeps navigation usable with corrupt or unwritable state", 
   assert.deepEqual(bestEffort.getProjects(), ["fallback-project"]);
 });
 
+test("AppConfigStore serves isolated snapshots from its in-memory cache", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "config.json");
+  const store = new AppConfigStore(file, dir);
+  store.write({ nested: { enabled: true } });
+
+  const snapshot = store.read();
+  snapshot.nested.enabled = false;
+
+  assert.equal(store.read().nested.enabled, true);
+});
+
 test("source modules stay below the architecture size limit", () => {
   const sourceRoot = path.join(__dirname, "..", "src");
   const oversized = [];
