@@ -1,0 +1,166 @@
+/* Integrated PTY terminal panel. */
+
+.terminal-panel {
+  --terminal-panel-height: 280px;
+  position: relative;
+  display: flex;
+  flex: 0 0 var(--terminal-panel-height);
+  min-height: 150px;
+  height: var(--terminal-panel-height);
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+.terminal-panel.hidden { display: none; }
+.terminal-panel.maximized { --terminal-panel-height: min(72vh, 680px); }
+
+.terminal-resizer {
+  position: absolute;
+  z-index: 3;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+}
+.terminal-resizer::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: transparent;
+  transition: background 0.15s var(--ease);
+}
+.terminal-resizer:hover::after,
+.terminal-resizer.dragging::after { background: var(--accent-border); }
+body.terminal-row-resizing { cursor: row-resize; user-select: none; }
+body.terminal-row-resizing * { cursor: row-resize !important; }
+
+.terminal-panel-head {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 9px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.terminal-tabs {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  max-width: min(70%, 760px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.terminal-tabs::-webkit-scrollbar { display: none; }
+.terminal-tab {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 7px;
+  min-width: 116px;
+  max-width: 240px;
+  padding: 0 7px 0 11px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  outline: none;
+}
+.terminal-tab:first-child { border-left: 1px solid var(--border); }
+.terminal-tab:hover { color: var(--text); background: var(--bg-hover); }
+.terminal-tab.active { color: var(--text); border-bottom-color: var(--accent); background: var(--bg); }
+.terminal-tab.exited .terminal-tab-icon { color: var(--text-faint); }
+.terminal-tab:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-border); }
+.terminal-tab-icon { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.terminal-tab-icon svg { width: 100%; height: 100%; }
+.terminal-tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.terminal-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0;
+}
+.terminal-tab:hover .terminal-tab-close,
+.terminal-tab.active .terminal-tab-close { opacity: 1; }
+.terminal-tab-close:hover { color: var(--text); background: var(--bg-hover); }
+.terminal-tab-close svg { width: 11px; height: 11px; }
+
+.terminal-head-spacer { flex: 1; }
+.terminal-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.terminal-tool-btn:hover { color: var(--text); background: var(--bg-hover); }
+.terminal-tool-btn:disabled { opacity: 0.45; cursor: wait; }
+.terminal-tool-btn svg { width: 13px; height: 13px; }
+.terminal-restore-icon { display: none; }
+.terminal-panel.maximized .terminal-expand-icon { display: none; }
+.terminal-panel.maximized .terminal-restore-icon { display: block; }
+
+.terminal-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.terminal-instance {
+  position: absolute;
+  inset: 0;
+  padding: 10px 12px 8px;
+  background: var(--bg);
+}
+.terminal-instance[hidden] { display: none; }
+.terminal-instance .xterm { height: 100%; }
+.terminal-instance .xterm-viewport { scrollbar-color: var(--border-strong) transparent; }
+.terminal-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  font: 12px var(--mono);
+}
+
+#btn-terminal.active { color: var(--accent); background: var(--accent-soft); }
+
+@media (max-height: 700px) {
+  .terminal-panel { --terminal-panel-height: 230px; }
+  .terminal-panel.maximized { --terminal-panel-height: 60vh; }
+}

@@ -45,6 +45,7 @@ const els = {
   stats: $("stats"),
   statsPopover: $("stats-popover"),
   btnUsageDashboard: $("btn-usage-dashboard"),
+  btnTerminal: $("btn-terminal"),
   usagePanel: $("usage-panel"),
   btnSound: $("btn-sound"),
   btnExport: $("btn-export"),

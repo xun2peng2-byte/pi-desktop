@@ -158,7 +158,10 @@ function createChannelManager(deps) {
   function forwardChannelEvent(channel, msg) {
     // 任何会话事件都可能改变消息、统计或 get_state；下次重挂必须重新取一次。
     channel.bundleCache.invalidate();
-    if (msg && ["message_start", "message_update"].includes(msg.type) && msg.message && msg.message.role === "assistant") {
+    const isAssistantStart = msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant";
+    // Pi 0.84+ intentionally omits the cumulative message from streaming updates.
+    const isAssistantUpdate = msg && msg.type === "message_update" && msg.assistantMessageEvent;
+    if (isAssistantStart || isAssistantUpdate) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
     } else if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });

@@ -17,6 +17,22 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("pi:event", listener);
   },
 
+  // 内嵌终端（PTY）
+  terminalCreate: (options) => ipcRenderer.invoke("terminal:create", options || {}),
+  terminalWrite: (id, data) => ipcRenderer.invoke("terminal:write", id, data),
+  terminalResize: (id, cols, rows) => ipcRenderer.invoke("terminal:resize", id, cols, rows),
+  terminalKill: (id) => ipcRenderer.invoke("terminal:kill", id),
+  onTerminalData: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("terminal:data", listener);
+    return () => ipcRenderer.removeListener("terminal:data", listener);
+  },
+  onTerminalExit: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("terminal:exit", listener);
+    return () => ipcRenderer.removeListener("terminal:exit", listener);
+  },
+
   // 桌面主题与背景
   getAppearance: () => ipcRenderer.invoke("appearance:get"),
   saveAppearance: (preferences) => ipcRenderer.invoke("appearance:save", preferences),

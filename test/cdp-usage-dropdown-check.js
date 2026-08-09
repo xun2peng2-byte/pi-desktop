@@ -53,6 +53,28 @@ async function screenshot(name, options = {}) {
   return file;
 }
 
+async function inspectPerformanceTable(tab) {
+  await evaluate(`document.querySelector('[data-usage-tab="${tab}"]').click()`);
+  return evaluate(`(() => {
+    const table = document.querySelector(".usage-content .usage-table");
+    const pairs = [...document.querySelectorAll(".usage-content .usage-latency-pair")];
+    return {
+      header: table && [...table.querySelectorAll("th")].map((item) => item.textContent.trim()),
+      rows: table && table.querySelectorAll("tbody tr").length,
+      pairs: pairs.length,
+      labels: pairs[0] && [...pairs[0].querySelectorAll("span")].map((item) => item.textContent.trim()),
+      fits: pairs.every((pair) => {
+        const cell = pair.closest("td");
+        const pairRect = pair.getBoundingClientRect();
+        const cellRect = cell.getBoundingClientRect();
+        return pair.scrollWidth <= pair.clientWidth + 1
+          && pairRect.top >= cellRect.top - 1
+          && pairRect.bottom <= cellRect.bottom + 1;
+      }),
+    };
+  })()`);
+}
+
 async function main() {
   const targets = await fetch(`http://127.0.0.1:${PORT}/json`).then((response) => response.json());
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
@@ -76,6 +98,7 @@ async function main() {
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Page.reload", { ignoreCache: true });
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
+  await evaluate(`document.getElementById("release-notes-close")?.click()`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);
   await waitFor(`!document.getElementById("usage-panel").classList.contains("hidden") && document.querySelectorAll(".usage-select-trigger").length === 3`);
   await waitFor(`!document.querySelector(".usage-loading") && !document.getElementById("usage-panel").classList.contains("is-refreshing")`);
@@ -92,8 +115,17 @@ async function main() {
     const values = [...pair.querySelectorAll("strong")].map((item) => item.textContent.trim());
     return { labels, values, fits: pair.scrollWidth <= pair.clientWidth + 1 };
   })()`);
-  check("latency summary uses first-token and total-duration rows", latencyLayout && latencyLayout.labels.join("/") === "首字/总耗时" && latencyLayout.values.length === 2, latencyLayout);
+  check("performance summary includes first-token, total-duration and TPS rows", latencyLayout && latencyLayout.labels.join("/") === "首字/总耗时/TPS" && latencyLayout.values.length === 3, latencyLayout);
   check("latency summary does not clip", latencyLayout && latencyLayout.fits, latencyLayout);
+
+  const requestPerformance = await inspectPerformanceTable("requests");
+  check("request rows render three performance metrics without clipping", requestPerformance.rows > 0 && requestPerformance.pairs === requestPerformance.rows && requestPerformance.labels.join("/") === "首字/总耗时/TPS" && requestPerformance.fits, requestPerformance);
+  check("request performance header names latency and TPS", requestPerformance.header.includes("延迟 / TPS"), requestPerformance.header);
+  const providerPerformance = await inspectPerformanceTable("providers");
+  check("provider rows render average performance without clipping", providerPerformance.rows > 0 && providerPerformance.pairs === providerPerformance.rows && providerPerformance.labels.join("/") === "首字/总耗时/TPS" && providerPerformance.fits, providerPerformance);
+  const modelPerformance = await inspectPerformanceTable("models");
+  check("model rows render average performance without clipping", modelPerformance.rows > 0 && modelPerformance.pairs === modelPerformance.rows && modelPerformance.labels.join("/") === "首字/总耗时/TPS" && modelPerformance.fits, modelPerformance);
+  await evaluate(`document.querySelector('[data-usage-tab="requests"]').click()`);
 
   await evaluate(`document.querySelector('[data-usage-select="range"]').click()`);
   check("range menu opens with selected state", await evaluate(`(() => {
@@ -110,6 +142,7 @@ async function main() {
   const desktopShot = await screenshot("pi-desktop-usage-dropdown-desktop.png");
   const originalTheme = await evaluate(`getTheme()`);
   await evaluate(`applyTheme("light")`);
+  await sleep(500);
   await send("Page.reload", { ignoreCache: true });
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);
@@ -127,6 +160,7 @@ async function main() {
   const lightShot = await screenshot("pi-desktop-usage-dropdown-light.png");
 
   await evaluate(`applyTheme(${JSON.stringify(originalTheme)})`);
+  await sleep(500);
   await send("Page.reload", { ignoreCache: true });
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);

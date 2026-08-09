@@ -17,7 +17,9 @@ const {
   repriceUsage,
   recordKey,
   recordFingerprint,
+  calculateTokensPerSecond,
   TIMING_FILE_NAME,
+  TIMING_SCHEMA_VERSION,
 } = require("../src/main/usage");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -211,6 +213,8 @@ test("aggregateRecords 汇总总数与缓存率", () => {
   assert.equal(result.summary.avgFirstTokenMs, null);
   assert.equal(result.summary.totalDurationSamples, 3);
   assert.equal(result.summary.avgTotalDurationMs, (8000 + 2000 + 8000) / 3);
+  assert.equal(result.summary.tpsSamples, 0);
+  assert.equal(result.summary.avgTokensPerSecond, null);
   assert.equal(result.summary.avgLatencyMs, result.summary.avgTotalDurationMs);
 
   // Provider / 模型分组
@@ -394,7 +398,6 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   });
   store.observeEvent(file, {
     type: "message_update",
-    message: { ...message, content: [{ type: "thinking", thinking: "x" }], stopReason: "pending" },
     assistantMessageEvent: { type: "thinking_delta", delta: "x" },
     observedAt: firstOutputAt,
   });
@@ -404,8 +407,11 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   assert.equal(result.summary.requests, 1);
   assert.equal(result.requests[0].firstTokenMs, 1930);
   assert.equal(result.requests[0].totalDurationMs, 24410);
+  assert.ok(Math.abs(result.requests[0].tokensPerSecond - (50 * 1000) / (24410 - 1930)) < 1e-12);
   assert.equal(result.summary.avgFirstTokenMs, 1930);
   assert.equal(result.summary.avgTotalDurationMs, 24410);
+  assert.equal(result.summary.tpsSamples, 1);
+  assert.equal(result.summary.avgTokensPerSecond, result.requests[0].tokensPerSecond);
   assert.ok((await fsp.stat(path.join(root, TIMING_FILE_NAME))).size > 0);
 
   await fsp.appendFile(file, `${JSON.stringify(messageEntry("e2", "e1", message, completedAt))}\n`);
@@ -414,8 +420,60 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   assert.equal(result.summary.requests, 1); // 侧车文件不会被当成会话重复扫描
   assert.equal(result.requests[0].firstTokenMs, 1930);
   assert.equal(result.requests[0].totalDurationMs, 24410);
+  assert.equal(result.requests[0].tokensPerSecond, result.summary.avgTokensPerSecond);
 
   await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("无流增量时不把总耗时伪造成首字", async () => {
+  const root = await tmpRoot();
+  const file = path.join(root, "s1.jsonl");
+  await fsp.writeFile(file, `${JSON.stringify(sessionEntry())}\n`);
+  const startedAt = T6 + 1000;
+  const message = {
+    role: "assistant", content: [{ type: "text", text: "done" }], provider: "ctaigw", model: "kimi-k3",
+    usage: USAGE1, stopReason: "stop", timestamp: startedAt,
+  };
+  const store = makeStore(root);
+  store.observeEvent(file, { type: "message_start", message: { ...message, content: [] }, observedAt: startedAt + 100 });
+  store.observeEvent(file, { type: "message_end", message, observedAt: startedAt + 5000 });
+
+  const result = await store.query({});
+  assert.equal(result.requests[0].firstTokenMs, null);
+  assert.equal(result.requests[0].totalDurationMs, 5000);
+  assert.equal(result.requests[0].tokensPerSecond, null);
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("旧侧车清除首字等于总耗时的坏样本并保留有效样本", async () => {
+  const root = await tmpRoot();
+  const file = path.join(root, "s1.jsonl");
+  await fsp.writeFile(file, SAMPLE_JSONL());
+  const parsed = await parseSessionFile(file);
+  const [broken, valid] = parsed.records.filter((record) => record.sourceType === "assistant");
+  await fsp.writeFile(path.join(root, TIMING_FILE_NAME), [
+    JSON.stringify({ key: recordFingerprint(broken), firstTokenMs: 8000, totalDurationMs: 8000 }),
+    JSON.stringify({ key: recordFingerprint(valid), firstTokenMs: 1000, totalDurationMs: 8000 }),
+  ].join("\n") + "\n");
+
+  const result = await makeStore(root).query({});
+  const brokenResult = result.requests.find((record) => record.id === broken.id);
+  const validResult = result.requests.find((record) => record.id === valid.id);
+  assert.equal(brokenResult.firstTokenMs, null);
+  assert.equal(brokenResult.tokensPerSecond, null);
+  assert.equal(validResult.firstTokenMs, 1000);
+  assert.equal(validResult.tokensPerSecond, 10);
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("TPS 使用首输出后的生成阶段并拒绝无效时序", () => {
+  assert.equal(calculateTokensPerSecond(100, 1000, 3000), 50);
+  assert.equal(calculateTokensPerSecond(100, null, 3000), null);
+  assert.equal(calculateTokensPerSecond(100, 3000, 3000), null);
+  assert.equal(calculateTokensPerSecond(0, 1000, 3000), null);
+  assert.equal(TIMING_SCHEMA_VERSION, 2);
 });
 
 test("compaction_end 与 session_tree 实时事件按指纹与落盘记录去重", async () => {

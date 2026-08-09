@@ -1,0 +1,415 @@
+"use strict";
+
+/* global Terminal, FitAddon */
+
+window.TerminalPanel = (() => {
+  const STORAGE_KEY = "piDesktop.terminalPanelHeight";
+  const DEFAULT_HEIGHT = 280;
+  const sessions = new Map();
+  const pendingData = new Map();
+  const pendingExit = new Map();
+
+  let ctx = null;
+  let activeId = null;
+  let createInFlight = false;
+  let resizeFrame = 0;
+  let previousHeight = DEFAULT_HEIGHT;
+
+  const $ = (id) => document.getElementById(id);
+  const panel = () => $("terminal-panel");
+
+  function init(context) {
+    ctx = context;
+    restoreHeight();
+    bindEvents();
+    ctx.api.onTerminalData(onData);
+    ctx.api.onTerminalExit(onExit);
+    const observer = new ResizeObserver(() => scheduleFit());
+    observer.observe($("terminal-stage"));
+    new MutationObserver(() => {
+      updateThemes();
+      scheduleFit();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
+  }
+
+  function bindEvents() {
+    ctx.els.btnTerminal.addEventListener("click", toggle);
+    $("terminal-new").addEventListener("click", () => createTerminal());
+    $("terminal-hide").addEventListener("click", hide);
+    $("terminal-maximize").addEventListener("click", toggleMaximize);
+    $("terminal-tabs").addEventListener("click", (event) => {
+      const close = event.target.closest("[data-terminal-close]");
+      const tab = event.target.closest("[data-terminal-id]");
+      if (!tab) return;
+      if (close) closeTerminal(tab.dataset.terminalId);
+      else activate(tab.dataset.terminalId);
+    });
+    $("terminal-tabs").addEventListener("keydown", (event) => {
+      const tab = event.target.closest("[data-terminal-id]");
+      if (!tab || !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      activate(tab.dataset.terminalId);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== "Backquote") return;
+      event.preventDefault();
+      toggle();
+    });
+    window.addEventListener("resize", scheduleFit);
+    bindResizer();
+  }
+
+  function toggle() {
+    if (panel().classList.contains("hidden")) show();
+    else hide();
+  }
+
+  function show() {
+    panel().classList.remove("hidden");
+    ctx.els.btnTerminal.classList.add("active");
+    ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
+    ctx.els.btnTerminal.setAttribute("aria-label", "收起终端");
+    if (!sessions.size && !createInFlight) createTerminal();
+    else scheduleFit(true);
+  }
+
+  function hide() {
+    panel().classList.add("hidden");
+    ctx.els.btnTerminal.classList.remove("active");
+    ctx.els.btnTerminal.setAttribute("aria-expanded", "false");
+    ctx.els.btnTerminal.setAttribute("aria-label", "打开终端");
+  }
+
+  function requestedCwd() {
+    const cwd = ctx.state.cwd;
+    return cwd && cwd !== ctx.state.emptyProjectCwd ? cwd : undefined;
+  }
+
+  async function createTerminal() {
+    if (createInFlight) return;
+    createInFlight = true;
+    $("terminal-new").disabled = true;
+    const empty = $("terminal-empty");
+    empty.textContent = "正在启动终端…";
+    empty.hidden = false;
+    try {
+      const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30 });
+      if (!result || !result.ok) throw new Error((result && result.error) || "终端启动失败");
+      mountSession(result);
+    } catch (error) {
+      empty.textContent = "终端启动失败";
+      ctx.showErrorToast("终端启动失败", String(error && error.message ? error.message : error));
+    } finally {
+      createInFlight = false;
+      $("terminal-new").disabled = false;
+    }
+  }
+
+  function mountSession(info) {
+    const container = document.createElement("div");
+    container.className = "terminal-instance";
+    container.dataset.terminalView = info.id;
+    $("terminal-stage").appendChild(container);
+
+    const fitAddon = new FitAddon.FitAddon();
+    const terminal = new Terminal({
+      cursorBlink: true,
+      cursorStyle: "bar",
+      fontFamily: cssVar("--mono", "Consolas, monospace"),
+      fontSize: 13,
+      lineHeight: 1.2,
+      scrollback: 5000,
+      allowTransparency: true,
+      theme: terminalTheme(),
+    });
+    terminal.loadAddon(fitAddon);
+    terminal.open(container);
+
+    const baseLabel = `${info.shell} · ${projectName(info.cwd)}`;
+    const session = {
+      id: info.id,
+      cwd: info.cwd,
+      shell: info.shell,
+      label: uniqueLabel(baseLabel),
+      container,
+      terminal,
+      fitAddon,
+      exited: false,
+      closing: false,
+      lastCols: 0,
+      lastRows: 0,
+    };
+    sessions.set(info.id, session);
+    terminal.onData((data) => {
+      if (!session.exited) ctx.api.terminalWrite(session.id, data);
+    });
+    terminal.attachCustomKeyEventHandler((event) => handleClipboardShortcut(session, event));
+    terminal.onTitleChange((title) => {
+      const clean = String(title || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
+      if (!clean) return;
+      session.label = uniqueLabel(clean, session.id);
+      renderTabs();
+    });
+
+    const buffered = pendingData.get(info.id);
+    if (buffered) {
+      terminal.write(buffered);
+      pendingData.delete(info.id);
+    }
+    const earlyExit = pendingExit.get(info.id);
+    if (earlyExit) {
+      markExited(session, earlyExit);
+      pendingExit.delete(info.id);
+    }
+    $("terminal-empty").hidden = true;
+    activate(info.id);
+  }
+
+  function handleClipboardShortcut(session, event) {
+    const modifier = event.ctrlKey || event.metaKey;
+    if (!modifier || !event.shiftKey) return true;
+    if (event.code === "KeyC" && session.terminal.hasSelection()) {
+      navigator.clipboard.writeText(session.terminal.getSelection());
+      return false;
+    }
+    if (event.code === "KeyV") {
+      navigator.clipboard.readText().then((text) => {
+        if (text && !session.exited) session.terminal.paste(text);
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function onData(payload) {
+    if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string") return;
+    const session = sessions.get(payload.id);
+    if (session) session.terminal.write(payload.data);
+    else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
+  }
+
+  function onExit(payload) {
+    if (!payload || typeof payload.id !== "string") return;
+    const session = sessions.get(payload.id);
+    if (session) markExited(session, payload);
+    else pendingExit.set(payload.id, payload);
+  }
+
+  function markExited(session, payload) {
+    if (session.exited) return;
+    session.exited = true;
+    const code = payload.exitCode == null ? "未知" : payload.exitCode;
+    session.terminal.write(`\r\n\x1b[90m[进程已退出，代码 ${code}]\x1b[0m\r\n`);
+    renderTabs();
+  }
+
+  function activate(id) {
+    const session = sessions.get(id);
+    if (!session) return;
+    activeId = id;
+    for (const item of sessions.values()) item.container.hidden = item.id !== id;
+    renderTabs();
+    scheduleFit(true);
+  }
+
+  async function closeTerminal(id) {
+    const session = sessions.get(id);
+    if (!session || session.closing) return;
+    session.closing = true;
+    if (!session.exited) {
+      const result = await ctx.api.terminalKill(id);
+      if (result && result.ok === false && !/不存在/.test(result.error || "")) {
+        session.closing = false;
+        ctx.toast(result.error || "终端关闭失败", "error");
+        return;
+      }
+    }
+    session.terminal.dispose();
+    session.container.remove();
+    sessions.delete(id);
+    pendingData.delete(id);
+    pendingExit.delete(id);
+    if (activeId === id) {
+      const next = [...sessions.values()].pop();
+      activeId = next ? next.id : null;
+    }
+    if (activeId) activate(activeId);
+    else {
+      renderTabs();
+      $("terminal-empty").textContent = "没有打开的终端";
+      $("terminal-empty").hidden = false;
+      hide();
+    }
+  }
+
+  function renderTabs() {
+    const root = $("terminal-tabs");
+    root.innerHTML = "";
+    for (const session of sessions.values()) {
+      const tab = document.createElement("div");
+      tab.className = `terminal-tab${session.id === activeId ? " active" : ""}${session.exited ? " exited" : ""}`;
+      tab.dataset.terminalId = session.id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(session.id === activeId));
+      tab.tabIndex = session.id === activeId ? 0 : -1;
+      tab.title = `${session.label}\n${session.cwd}`;
+      tab.innerHTML = `<span class="terminal-tab-icon"><svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/></svg></span>` +
+        `<span class="terminal-tab-label"></span>` +
+        `<button class="terminal-tab-close" type="button" data-terminal-close title="关闭终端" aria-label="关闭终端"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`;
+      tab.querySelector(".terminal-tab-label").textContent = session.label;
+      root.appendChild(tab);
+    }
+  }
+
+  function uniqueLabel(base, ownId) {
+    const labels = new Set([...sessions.values()].filter((item) => item.id !== ownId).map((item) => item.label));
+    if (!labels.has(base)) return base;
+    let index = 2;
+    while (labels.has(`${base} (${index})`)) index += 1;
+    return `${base} (${index})`;
+  }
+
+  function projectName(cwd) {
+    const value = String(cwd || "").replace(/[\\/]+$/, "");
+    return value.split(/[\\/]/).pop() || value || "主目录";
+  }
+
+  function scheduleFit(focus) {
+    if (resizeFrame) cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      const session = sessions.get(activeId);
+      if (!session || panel().classList.contains("hidden") || session.container.hidden) return;
+      try {
+        session.fitAddon.fit();
+        if (session.terminal.cols !== session.lastCols || session.terminal.rows !== session.lastRows) {
+          session.lastCols = session.terminal.cols;
+          session.lastRows = session.terminal.rows;
+          if (!session.exited) ctx.api.terminalResize(session.id, session.lastCols, session.lastRows);
+        }
+        if (focus) session.terminal.focus();
+      } catch {
+        // The terminal can be between mounting and layout for one frame.
+      }
+    });
+  }
+
+  function terminalTheme() {
+    return {
+      background: cssVar("--bg", "#111113"),
+      foreground: cssVar("--text", "#e7e7ea"),
+      cursor: cssVar("--accent", "#6ea8fe"),
+      cursorAccent: cssVar("--bg", "#111113"),
+      selectionBackground: cssVar("--accent-soft", "rgba(110,168,254,.2)"),
+      black: "#161619",
+      red: cssVar("--red", "#ff5f57"),
+      green: cssVar("--green", "#32d74b"),
+      yellow: cssVar("--yellow", "#ffd60a"),
+      blue: "#5e9cff",
+      magenta: "#c586c0",
+      cyan: "#4ec9b0",
+      white: "#d7d7da",
+      brightBlack: "#74747c",
+      brightRed: "#ff817a",
+      brightGreen: "#69e17d",
+      brightYellow: "#ffe36e",
+      brightBlue: "#8bb8ff",
+      brightMagenta: "#d9a0d4",
+      brightCyan: "#7de1cb",
+      brightWhite: "#ffffff",
+    };
+  }
+
+  function cssVar(name, fallback) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+
+  function updateThemes() {
+    const theme = terminalTheme();
+    for (const session of sessions.values()) {
+      session.terminal.options.theme = theme;
+      session.terminal.options.fontFamily = cssVar("--mono", "Consolas, monospace");
+    }
+  }
+
+  function bindResizer() {
+    const handle = $("terminal-resizer");
+    let startY = 0;
+    let startHeight = 0;
+    const onMove = (event) => {
+      const max = Math.max(180, $("main").clientHeight - 160);
+      const height = Math.max(150, Math.min(max, startHeight + startY - event.clientY));
+      setHeight(height, false);
+      scheduleFit();
+    };
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      handle.classList.remove("dragging");
+      document.body.classList.remove("terminal-row-resizing");
+      persistHeight();
+      scheduleFit(true);
+    };
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      panel().classList.remove("maximized");
+      updateMaximizeButton();
+      startY = event.clientY;
+      startHeight = panel().getBoundingClientRect().height;
+      handle.classList.add("dragging");
+      document.body.classList.add("terminal-row-resizing");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+    });
+    handle.addEventListener("dblclick", () => {
+      panel().classList.remove("maximized");
+      setHeight(DEFAULT_HEIGHT);
+      updateMaximizeButton();
+      scheduleFit(true);
+    });
+  }
+
+  function toggleMaximize() {
+    const root = panel();
+    if (!root.classList.contains("maximized")) previousHeight = root.getBoundingClientRect().height;
+    const maximized = root.classList.toggle("maximized");
+    if (!maximized) setHeight(previousHeight);
+    updateMaximizeButton();
+    scheduleFit(true);
+  }
+
+  function updateMaximizeButton() {
+    const maximized = panel().classList.contains("maximized");
+    const button = $("terminal-maximize");
+    button.setAttribute("aria-pressed", String(maximized));
+    button.title = maximized ? "还原终端面板" : "最大化终端面板";
+    button.setAttribute("aria-label", button.title);
+  }
+
+  function setHeight(height, persist = true) {
+    const rounded = Math.round(Number(height) || DEFAULT_HEIGHT);
+    panel().style.setProperty("--terminal-panel-height", `${rounded}px`);
+    if (persist) persistHeight();
+  }
+
+  function persistHeight() {
+    try {
+      const height = Math.round(panel().getBoundingClientRect().height);
+      if (height >= 150) localStorage.setItem(STORAGE_KEY, String(height));
+    } catch {
+      // localStorage can be unavailable in restricted profiles.
+    }
+  }
+
+  function restoreHeight() {
+    try {
+      const height = Number(localStorage.getItem(STORAGE_KEY));
+      if (height >= 150 && height <= 900) setHeight(height, false);
+    } catch {
+      // Keep the CSS default.
+    }
+  }
+
+  return { init, show, hide, toggle, createTerminal };
+})();

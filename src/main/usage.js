@@ -11,6 +11,8 @@ const readline = require("readline");
 const SCAN_CONCURRENCY = 8;
 const MAX_REQUESTS = 10000;
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
+const TIMING_SCHEMA_VERSION = 2;
+const LEGACY_BROKEN_TTFT_TOLERANCE_MS = 5;
 const FIRST_OUTPUT_EVENT_TYPES = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
 const COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
 
@@ -23,6 +25,14 @@ function optionalDuration(value) {
   if (value == null || value === "") return null;
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function calculateTokensPerSecond(outputTokens, firstTokenMs, totalDurationMs) {
+  const output = finiteNumber(outputTokens);
+  const first = optionalDuration(firstTokenMs);
+  const total = optionalDuration(totalDurationMs);
+  if (output <= 0 || first == null || total == null || total <= first) return null;
+  return (output * 1000) / (total - first);
 }
 
 function usageShape(usage) {
@@ -112,6 +122,9 @@ function emptyTotals() {
     firstTokenSamples: 0,
     totalDurationMs: 0,
     totalDurationSamples: 0,
+    tpsOutputTokens: 0,
+    tpsDurationMs: 0,
+    tpsSamples: 0,
   };
 }
 
@@ -135,12 +148,20 @@ function addUsage(target, usage, firstTokenMs, totalDurationMs, success) {
     target.totalDurationMs += total;
     target.totalDurationSamples += 1;
   }
+  if (calculateTokensPerSecond(u.output, first, total) != null) {
+    target.tpsOutputTokens += u.output;
+    target.tpsDurationMs += total - first;
+    target.tpsSamples += 1;
+  }
 }
 
 function finalizeTotals(total) {
   const billableInput = total.input + total.cacheRead + total.cacheWrite;
   const avgFirstTokenMs = total.firstTokenSamples ? total.firstTokenMs / total.firstTokenSamples : null;
   const avgTotalDurationMs = total.totalDurationSamples ? total.totalDurationMs / total.totalDurationSamples : null;
+  const avgTokensPerSecond = total.tpsDurationMs > 0
+    ? (total.tpsOutputTokens * 1000) / total.tpsDurationMs
+    : null;
   return {
     input: total.input,
     output: total.output,
@@ -156,6 +177,8 @@ function finalizeTotals(total) {
     totalDurationSamples: total.totalDurationSamples,
     avgFirstTokenMs,
     avgTotalDurationMs,
+    tpsSamples: total.tpsSamples,
+    avgTokensPerSecond,
     // Keep the original field as a total-duration compatibility alias.
     avgLatencyMs: avgTotalDurationMs == null ? 0 : avgTotalDurationMs,
   };
@@ -189,6 +212,7 @@ function inferProviderModel(timeline, at, explicitProvider, explicitModel) {
 
 function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore }) {
   const u = usageShape(usage);
+  const first = optionalDuration(firstTokenMs);
   const total = optionalDuration(totalDurationMs === undefined ? latencyMs : totalDurationMs);
   return {
     id: recordKey({ file, entryId, timestamp, provider, model, usage: u, sourceType, summary, tokensBefore }),
@@ -206,8 +230,9 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     status: status || (success ? 200 : 500),
     success: !!success,
     stopReason: stopReason || null,
-    firstTokenMs: optionalDuration(firstTokenMs),
+    firstTokenMs: first,
     totalDurationMs: total,
+    tokensPerSecond: calculateTokensPerSecond(u.output, first, total),
     latencyMs: total == null ? 0 : total,
   };
 }
@@ -433,15 +458,6 @@ async function mapConcurrent(items, mapper) {
   return results;
 }
 
-function assistantHasOutput(message) {
-  return (message && Array.isArray(message.content) ? message.content : []).some((part) => {
-    if (!part || typeof part !== "object") return false;
-    if (part.type === "text") return !!part.text;
-    if (part.type === "thinking") return !!part.thinking;
-    return part.type === "toolCall";
-  });
-}
-
 class UsageStore {
   constructor({ getRoot, getProviderName, getModelPricing } = {}) {
     this.getRoot = getRoot || (() => "");
@@ -470,6 +486,7 @@ class UsageStore {
   rememberTiming(record) {
     const key = recordFingerprint(record);
     const timing = {
+      version: TIMING_SCHEMA_VERSION,
       key,
       firstTokenMs: optionalDuration(record.firstTokenMs),
       totalDurationMs: optionalDuration(record.totalDurationMs),
@@ -513,7 +530,19 @@ class UsageStore {
         if (!line.trim()) continue;
         try {
           const timing = JSON.parse(line);
-          if (timing && timing.key) loaded.set(timing.key, timing);
+          if (timing && timing.key) {
+            const firstTokenMs = optionalDuration(timing.firstTokenMs);
+            const totalDurationMs = optionalDuration(timing.totalDurationMs);
+            const legacyFallback = timing.version == null
+              && firstTokenMs != null
+              && totalDurationMs != null
+              && Math.abs(firstTokenMs - totalDurationMs) <= LEGACY_BROKEN_TTFT_TOLERANCE_MS;
+            loaded.set(timing.key, {
+              ...timing,
+              firstTokenMs: legacyFallback ? null : firstTokenMs,
+              totalDurationMs,
+            });
+          }
         } catch {
           // A partial final line can be left by an interrupted process; ignore it.
         }
@@ -536,6 +565,7 @@ class UsageStore {
       ...record,
       firstTokenMs,
       totalDurationMs,
+      tokensPerSecond: calculateTokensPerSecond(record.usage && record.usage.output, firstTokenMs, totalDurationMs),
       latencyMs: totalDurationMs == null ? 0 : totalDurationMs,
     };
   }
@@ -551,13 +581,9 @@ class UsageStore {
       });
       return;
     }
-    if (event.type === "message_update" && message && message.role === "assistant") {
-      const startedAt = timestampMs(message.timestamp) || observedAt;
-      let pending = this.pendingAssistant.get(file);
-      if (!pending || pending.startedAt !== startedAt) {
-        pending = { startedAt, firstOutputAt: null };
-        this.pendingAssistant.set(file, pending);
-      }
+    if (event.type === "message_update") {
+      const pending = this.pendingAssistant.get(file);
+      if (!pending) return;
       const deltaEvent = event.assistantMessageEvent || {};
       if (pending.firstOutputAt == null && FIRST_OUTPUT_EVENT_TYPES.has(deltaEvent.type) && String(deltaEvent.delta || "").length) {
         pending.firstOutputAt = observedAt;
@@ -574,8 +600,7 @@ class UsageStore {
       if (provider || model) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown" });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
-      let firstTokenMs = matchingPending && matchingPending.firstOutputAt != null ? matchingPending.firstOutputAt - at : null;
-      if (firstTokenMs == null && message.role === "assistant" && assistantHasOutput(message)) firstTokenMs = observedAt - at;
+      const firstTokenMs = matchingPending && matchingPending.firstOutputAt != null ? matchingPending.firstOutputAt - at : null;
       if (message.role === "assistant") this.pendingAssistant.delete(file);
       record = buildRecord({
         file,
@@ -742,5 +767,7 @@ module.exports = {
   finalizeTotals,
   recordKey,
   recordFingerprint,
+  calculateTokensPerSecond,
   TIMING_FILE_NAME,
+  TIMING_SCHEMA_VERSION,
 };

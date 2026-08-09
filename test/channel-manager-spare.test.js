@@ -101,7 +101,13 @@ class FakeClient extends EventEmitter {
 
 class EmptyHistoryStore {}
 class EmptyUsageStore {
-  observeEvent() {}
+  constructor() {
+    this.events = [];
+  }
+
+  observeEvent(file, event) {
+    this.events.push({ file, event });
+  }
 }
 
 function createHarness(stateGates = new Map()) {
@@ -133,7 +139,7 @@ function createHarness(stateGates = new Map()) {
     smokeLog() {},
     dev: false,
   });
-  return { clients, manager };
+  return { clients, manager, usageStore: manager.usageStore };
 }
 
 function startActiveRun(manager) {
@@ -141,6 +147,25 @@ function startActiveRun(manager) {
   channel.client.emit("event", { type: "agent_start" });
   return channel;
 }
+
+test("delta-only assistant updates reach usage timing collection", async (t) => {
+  const { manager, usageStore } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  channel.client.emit("event", {
+    type: "message_start",
+    message: { role: "assistant", timestamp: 1000 },
+  });
+  channel.client.emit("event", {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "first" },
+  });
+
+  assert.deepEqual(usageStore.events.map(({ event }) => event.type), ["message_start", "message_update"]);
+  assert.equal(usageStore.events[1].event.message, undefined);
+});
 
 test("idle new sessions reuse the active channel", async (t) => {
   const { clients, manager } = createHarness();

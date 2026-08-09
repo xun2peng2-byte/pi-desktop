@@ -63,6 +63,15 @@ window.UsagePanel = (() => {
     return `${(value / 1000).toFixed(2)}s`;
   }
 
+  function fmtTps(n) {
+    if (n == null || n === "") return "-";
+    const value = Number(n);
+    if (!Number.isFinite(value) || value < 0) return "-";
+    if (value >= 100) return value.toFixed(0);
+    if (value >= 10) return value.toFixed(1);
+    return value.toFixed(2);
+  }
+
   function fmtDateTime(ms) {
     if (!ms) return "未知时间";
     const d = new Date(ms);
@@ -94,17 +103,18 @@ window.UsagePanel = (() => {
     </div>`;
   }
 
-  function latencyPair(firstTokenMs, totalDurationMs) {
+  function latencyPair(firstTokenMs, totalDurationMs, tokensPerSecond) {
     return `<div class="usage-latency-pair">
       <span>首字</span><strong>${escapeHtml(fmtDuration(firstTokenMs))}</strong>
       <span>总耗时</span><strong>${escapeHtml(fmtDuration(totalDurationMs))}</strong>
+      <span title="输出 Token ÷（总耗时 - 首字）">TPS</span><strong>${escapeHtml(fmtTps(tokensPerSecond))}</strong>
     </div>`;
   }
 
-  function latencyCard(firstTokenMs, totalDurationMs) {
+  function latencyCard(firstTokenMs, totalDurationMs, tokensPerSecond) {
     return `<div class="usage-metric-card latency">
-      <div class="usage-metric-label">平均延迟</div>
-      ${latencyPair(firstTokenMs, totalDurationMs)}
+      <div class="usage-metric-label">平均性能</div>
+      ${latencyPair(firstTokenMs, totalDurationMs, tokensPerSecond)}
     </div>`;
   }
 
@@ -112,7 +122,7 @@ window.UsagePanel = (() => {
     return (up.data && up.data.summary) || {
       total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
       requests: 0, cost: 0, cacheRate: 0, successRate: 0,
-      avgFirstTokenMs: null, avgTotalDurationMs: null,
+      avgFirstTokenMs: null, avgTotalDurationMs: null, avgTokensPerSecond: null,
     };
   }
 
@@ -145,7 +155,7 @@ window.UsagePanel = (() => {
       </div>
       <div class="usage-secondary-grid">
         ${metricCard("成功率", fmtRate(d.successRate), `${fmtExactTokens(d.success)} / ${fmtExactTokens(d.requests)} 成功`, "success")}
-        ${latencyCard(d.avgFirstTokenMs, d.avgTotalDurationMs)}
+        ${latencyCard(d.avgFirstTokenMs, d.avgTotalDurationMs, d.avgTokensPerSecond)}
       </div>
     </div>`;
   }
@@ -233,7 +243,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.requests) || [];
     if (!rows.length) return emptyState("当前时间范围暂无请求记录");
     return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
-      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟</th><th>状态</th><th>来源</th></tr></thead>
+      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟 / TPS</th><th>状态</th><th>来源</th></tr></thead>
       <tbody>${rows.map((r) => {
         const u = r.usage || {};
         const status = r.success ? "成功" : "失败";
@@ -245,7 +255,7 @@ window.UsagePanel = (() => {
           <td class="num">${fmtExactTokens(u.output)}</td>
           <td class="num cache-num">${fmtExactTokens(u.cacheRead)}</td>
           <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
-          <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs)}</td>
+          <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs, r.tokensPerSecond)}</td>
           <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>
           <td><span class="usage-source">${escapeHtml(r.sourceLabel || r.sourceType || "请求")}</span></td>
         </tr>`;
@@ -257,7 +267,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.providers) || [];
     if (!rows.length) return emptyState("当前时间范围暂无 Provider 数据");
     return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入 / 输出</th><th class="num">缓存命中率</th><th class="num">成本</th><th class="num">成功率</th><th class="num">平均延迟</th></tr></thead>
+      <thead><tr><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入 / 输出</th><th class="num">缓存命中率</th><th class="num">成本</th><th class="num">成功率</th><th class="num">平均性能</th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
         <td class="usage-primary">${escapeHtml(r.providerName || r.provider)}</td>
         <td class="num">${fmtExactTokens(r.requests)}</td>
@@ -266,7 +276,7 @@ window.UsagePanel = (() => {
         <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
         <td class="num money">${fmtMoney(r.cost)}</td>
         <td class="num">${fmtRate(r.successRate)}</td>
-        <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs)}</td>
+        <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs, r.avgTokensPerSecond)}</td>
       </tr>`).join("")}</tbody>
     </table></div>`;
   }
@@ -275,7 +285,7 @@ window.UsagePanel = (() => {
     const rows = (up.data && up.data.models) || [];
     if (!rows.length) return emptyState("当前时间范围暂无模型数据");
     return `<div class="usage-table-wrap"><table class="usage-table">
-      <thead><tr><th>模型</th><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入</th><th class="num">Output</th><th class="num">缓存命中率</th><th class="num">总成本</th><th class="num">平均成本</th></tr></thead>
+      <thead><tr><th>模型</th><th>Provider</th><th class="num">请求数</th><th class="num">Tokens</th><th class="num">输入</th><th class="num">Output</th><th class="num">缓存命中率</th><th class="num">总成本</th><th class="num">平均成本</th><th class="num">平均性能</th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
         <td class="usage-primary mono">${escapeHtml(r.model)}</td>
         <td>${escapeHtml(r.providerName || r.provider)}</td>
@@ -286,6 +296,7 @@ window.UsagePanel = (() => {
         <td class="num cache-num">${fmtRate(r.cacheRate)}</td>
         <td class="num money">${fmtMoney(r.cost)}</td>
         <td class="num money">${fmtMoney(r.requests ? r.cost / r.requests : 0)}</td>
+        <td class="num usage-latency-cell">${latencyPair(r.avgFirstTokenMs, r.avgTotalDurationMs, r.avgTokensPerSecond)}</td>
       </tr>`).join("")}</tbody>
     </table></div>`;
   }

@@ -16,6 +16,8 @@
   <link rel="stylesheet" href="styles-ssh.css" />
   <link rel="stylesheet" href="styles-usage.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="styles-terminal.css" />
   <script>
     // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
     (function () {
@@ -128,6 +130,9 @@
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
         <div class="wtabs-right">
+          <button id="btn-terminal" class="icon-btn" title="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
+            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
           <div class="picker-anchor">
             <button id="wtab-add" class="icon-btn" title="打开…">
               <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
@@ -319,6 +324,28 @@
       </div>
       </div>
 
+      <!-- 跨工作区的内嵌终端工具面板 -->
+      <section id="terminal-panel" class="terminal-panel hidden" aria-label="终端面板">
+        <div id="terminal-resizer" class="terminal-resizer" title="拖拽调整终端高度 · 双击恢复默认"></div>
+        <div class="terminal-panel-head">
+          <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="终端列表"></div>
+          <button id="terminal-new" class="terminal-tool-btn" type="button" title="新建终端" aria-label="新建终端">
+            <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
+          <div class="terminal-head-spacer"></div>
+          <button id="terminal-maximize" class="terminal-tool-btn" type="button" title="最大化终端面板" aria-label="最大化终端面板" aria-pressed="false">
+            <svg class="terminal-expand-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
+            <svg class="terminal-restore-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
+          </button>
+          <button id="terminal-hide" class="terminal-tool-btn" type="button" title="收起终端" aria-label="收起终端">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <div id="terminal-stage" class="terminal-stage">
+          <div id="terminal-empty" class="terminal-empty">正在启动终端…</div>
+        </div>
+      </section>
+
       <footer id="statusbar">
         <span id="status-text"></span>
         <span id="status-right"></span>
@@ -446,6 +473,9 @@
   <script src="db-panel.js"></script>
   <script src="usage-panel.js"></script>
   <script src="subagent-panel.js"></script>
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="terminal-panel.js"></script>
   <script src="tabs-view.js"></script>
   <script src="tabs.js"></script>
   <script src="bootstrap.js"></script>

@@ -15,6 +15,7 @@ const workspaceContext = {
 GitPanel.init(panelContext);
 DbPanel.init(panelContext);
 UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
+TerminalPanel.init({ api, state, els, toast, showErrorToast });
 WorkspaceTabs.init(workspaceContext);
 
 // Existing CDP fixtures inspect state and call the preload API through these aliases.

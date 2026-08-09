@@ -79,7 +79,25 @@ function copyApplication(appDir) {
   normalizePackageSymlinks(path.join(appDir, "vendor", "pi"));
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
+  copyRuntimeDependencies(appDir);
   removeDevelopmentAssets(appDir);
+}
+
+function copyRuntimeDependencies(appDir) {
+  const copied = new Set();
+  const copyPackage = (name, searchPaths = [ROOT]) => {
+    if (copied.has(name)) return;
+    const packageFile = require.resolve(`${name}/package.json`, { paths: searchPaths });
+    const packageDir = path.dirname(packageFile);
+    const manifest = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+    copied.add(name);
+    copy(packageDir, path.join(appDir, "node_modules", ...name.split("/")));
+    for (const dependency of Object.keys(manifest.dependencies || {})) {
+      copyPackage(dependency, [packageDir, ROOT]);
+    }
+  };
+  for (const dependency of Object.keys(PKG.dependencies || {})) copyPackage(dependency);
+  log(`已内置 ${copied.size} 个应用运行时依赖`);
 }
 
 async function copyNodeRuntime(appDir) {
@@ -244,7 +262,11 @@ async function main() {
   log(`完成：${path.relative(ROOT, outDir)}`);
 }
 
-main().catch((error) => {
-  console.error(`[pack] ${error.message || error}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(`[pack] ${error.message || error}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { copyRuntimeDependencies };

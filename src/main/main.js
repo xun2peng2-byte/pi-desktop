@@ -38,6 +38,7 @@ const {
 const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
+const { TerminalManager } = require("./terminal-manager");
 const { launchProjectOpener, selectProjectOpenerCommand } = require("./project-openers");
 const extManager = require("./extensions");
 const updater = require("./updater");
@@ -177,6 +178,7 @@ function createWindow() {
   win.on("closed", () => {
     win = null;
     killAllChannels();
+    terminalManager.killAll();
   });
 }
 
@@ -190,6 +192,16 @@ const contextCwds = new Map(); // webContents.id -> Git 标签绑定的仓库目
 function sendToRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
+
+const terminalManager = new TerminalManager({
+  pty: require("node-pty"),
+  fs,
+  path,
+  platform: process.platform,
+  env: process.env,
+  homeDir: app.getPath("home"),
+});
+terminalManager.registerIpc(ipcMain);
 
 // 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
 dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer });
