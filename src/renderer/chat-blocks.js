@@ -56,7 +56,6 @@ function renderEmptyState() {
       <div class="empty-suggestions" ${pending || unavailable ? "hidden" : ""}>
         ${suggestions}
       </div>
-      <p class="hint-keys">Enter 发送 · Shift+Enter 换行 · 可粘贴 / 拖入图片与文件 · / 命令 · Esc 中断</p>
     </div>`;
   els.chat.querySelectorAll(".suggestion-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -211,6 +210,7 @@ function applyTodoDetails(details) {
   if (!snapshot) return;
   state.todo = snapshot;
   renderTodoPanel();
+  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
 }
 
 /**
@@ -229,6 +229,7 @@ function replayTodoFromMessages(messages, { reset = false } = {}) {
     if (snapshot) state.todo = snapshot;
   }
   renderTodoPanel();
+  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
 }
 
 /** 单条任务行 HTML（输入区任务面板与执行记录正文共用）。 */

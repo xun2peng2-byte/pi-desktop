@@ -42,6 +42,7 @@ const els = {
   thinkingPicker: $("thinking-picker"),
   thinkingPickerLabel: $("thinking-picker-label"),
   thinkingPopover: $("thinking-popover"),
+  sessionProjectLabel: $("session-project-label"),
   stats: $("stats"),
   statsPopover: $("stats-popover"),
   btnUsageDashboard: $("btn-usage-dashboard"),
@@ -50,6 +51,8 @@ const els = {
   btnSound: $("btn-sound"),
   btnExport: $("btn-export"),
   btnTheme: $("btn-theme"),
+  btnGlobalTools: $("btn-global-tools"),
+  globalToolsPopover: $("global-tools-popover"),
   themePopover: $("theme-popover"),
   themeList: $("theme-list"),
   accentList: $("accent-list"),
@@ -108,6 +111,13 @@ const els = {
   imagePreviewClose: $("image-preview-close"),
   btnGit: $("btn-git"),
   btnDb: $("btn-db"),
+  btnInspector: $("btn-inspector"),
+  inspectorBadge: $("inspector-badge"),
+  sessionWorkspace: $("session-workspace"),
+  sessionInspector: $("session-inspector"),
+  sessionInspectorTabs: $("session-inspector-tabs"),
+  sessionInspectorBody: $("session-inspector-body"),
+  sessionInspectorClose: $("session-inspector-close"),
 };
 
 // ---------------------------------------------------------------------------
@@ -151,6 +161,9 @@ const state = {
   widgets: new Map(),
   todo: null, // todo/todo_batch 最新任务快照 { tasks: [...], nextId }
   todoCollapsed: true, // 每次进入会话默认折叠；当前会话内保留用户手动展开状态
+  inspectorOpen: false,
+  inspectorTab: "files",
+  inspectorExpandedFile: null,
   stats: null,
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
   sshConnections: [], // 已保存 SSH 连接（不含密码）

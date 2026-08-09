@@ -272,6 +272,7 @@ function rebuildChat() {
   state.currentAssistant = null;
   if (!state.blocks.length) {
     renderEmptyState();
+    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
     return;
   }
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
@@ -286,6 +287,7 @@ function rebuildChat() {
   }
   inner.appendChild(frag);
   if (typeof syncTurnNavigation === "function") syncTurnNavigation({ revealActive: true });
+  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   scrollToBottom(true);
 }
 

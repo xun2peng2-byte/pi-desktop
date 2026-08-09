@@ -90,7 +90,7 @@
   animation: modal-in 0.28s var(--ease-spring);
 }
 @keyframes modal-in { from { opacity: 0; transform: scale(0.94) translateY(10px); } to { opacity: 1; transform: none; } }
-.modal h3 { font-size: 15px; margin-bottom: 8px; font-weight: 650; letter-spacing: -0.01em; }
+.modal h3 { font-size: 15px; margin-bottom: 8px; font-weight: 650; letter-spacing: 0; }
 .modal .modal-message { font-size: 13px; color: var(--text-dim); margin-bottom: 16px; white-space: pre-wrap; line-height: 1.65; }
 .modal .modal-options { display: flex; flex-direction: column; gap: 7px; }
 .modal .modal-options button {
@@ -198,7 +198,7 @@
   pointer-events: none;
 }
 .drop-card svg { width: 38px; height: 38px; color: var(--accent); stroke-width: 1.3; margin-bottom: 14px; }
-.drop-title { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+.drop-title { font-size: 16px; font-weight: 650; letter-spacing: 0; }
 .drop-sub { font-size: 12px; color: var(--text-faint); margin-top: 6px; }
 
 /* ---------------- 运行中指示器（会话 / 项目） ---------------- */
@@ -241,7 +241,7 @@
 
 .stats-popover { width: 264px; padding: 10px 12px 12px; }
 .usage-head { display: flex; justify-content: space-between; align-items: baseline; padding: 2px 2px 8px; }
-.usage-pct { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.usage-pct { font-size: 20px; font-weight: 650; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .usage-frac { font-size: 11px; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .usage-bar { height: 6px; border-radius: 999px; background: var(--tint); overflow: hidden; margin: 0 2px 4px; }
 .usage-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.35s var(--ease); }
@@ -252,7 +252,7 @@
 .stats-label { color: var(--text-dim); }
 .stats-value { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .stats-value.strong { font-weight: 700; color: var(--accent); }
-.stats-cost { font-size: 18px; font-weight: 650; padding: 2px 2px 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.stats-cost { font-size: 18px; font-weight: 650; padding: 2px 2px 4px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .stats-empty { font-size: 12px; color: var(--text-faint); padding: 4px 2px 8px; }
 
 /* ---------------- 模型选择器：管理入口 ---------------- */
@@ -293,7 +293,7 @@
 .pm-empty { text-align: center; color: var(--text-faint); font-size: 12px; padding: 14px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); }
 .pm-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }
 .pm-row-main { flex: 1; min-width: 0; }
-.pm-row-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; letter-spacing: -0.01em; }
+.pm-row-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; letter-spacing: 0; }
 .pm-row-sub { font-size: 10.5px; color: var(--text-faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .pm-row .btn { padding: 4px 11px; font-size: 12px; flex-shrink: 0; }
 .pm-del:hover, .pv-del:hover { color: var(--red); border-color: var(--red); }
@@ -321,8 +321,8 @@
 .pv-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; max-height: 46vh; overflow-y: auto; }
 .pv-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }
 .pv-row-main { flex: 1; min-width: 0; }
-.pv-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: -0.01em; }
-.pv-badge { font-size: 10px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1.5px 8px; letter-spacing: 0.01em; }
+.pv-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: 0; }
+.pv-badge { font-size: 10px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1.5px 8px; letter-spacing: 0; }
 .pv-row-sub { font-size: 11px; color: var(--text-faint); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .pv-row .btn { padding: 5px 12px; font-size: 12px; flex-shrink: 0; }
 .pv-del:hover { color: var(--red); border-color: var(--red); }
@@ -425,7 +425,7 @@
   font-size: 28px; color: var(--accent); background: var(--accent-soft);
   border: 1px solid var(--accent-border); font-family: var(--sans);
 }
-.about-name { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.about-name { font-size: 15px; font-weight: 650; letter-spacing: 0; }
 .about-version { font-size: 12px; color: var(--text-faint); margin-top: 2px; font-family: var(--mono); }
 .about-rows {
   border: 1px solid var(--border); border-radius: var(--r-lg);
@@ -567,7 +567,7 @@
 .em-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }
 .em-row.off { opacity: 0.62; }
 .em-row-main { flex: 1; min-width: 0; }
-.em-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; letter-spacing: -0.01em; }
+.em-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; letter-spacing: 0; }
 .em-row-desc { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .em-row-path { font-size: 10.5px; color: var(--text-faint); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .em-row .btn { padding: 5px 12px; font-size: 12px; flex-shrink: 0; }

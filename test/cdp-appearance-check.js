@@ -245,7 +245,7 @@ async function main() {
   check("theme and wallpaper restore before use", restored.blur === "9px" && restored.position === "bottom right" && restored.customRows === 7, restored);
 
   console.log("[6] Theme picker layering");
-  await evaluate(`document.getElementById("btn-theme").click(); true`);
+  await evaluate(`document.getElementById("release-notes-close")?.click(); document.getElementById("btn-global-tools").click(); document.getElementById("btn-theme").click(); true`);
   await waitFor(`!document.getElementById("theme-popover").classList.contains("hidden")`, 3000, "theme picker");
   const pickerLayer = await evaluate(`(() => {
     const row = document.querySelector("#theme-popover .theme-row");

@@ -7,6 +7,8 @@
   <title>PI Desktop</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-chat.css" />
+  <link rel="stylesheet" href="styles-session-inspector.css" />
+  <link rel="stylesheet" href="styles-workspace.css" />
   <link rel="stylesheet" href="styles-chat-actions.css" />
   <link rel="stylesheet" href="styles-overlays.css" />
   <link rel="stylesheet" href="styles-wallpaper.css" />
@@ -113,7 +115,7 @@
         </div>
         <div class="session-filter-wrap">
           <svg class="filter-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>
-          <input id="session-filter" class="session-filter" type="text" placeholder="搜索会话…（Ctrl+F）" />
+          <input id="session-filter" class="session-filter" type="text" placeholder="搜索会话…" />
         </div>
         <div id="session-list" class="session-list"></div>
       </div>
@@ -157,78 +159,74 @@
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2.4"/><path d="M6.1 3v10"/></svg>
           </button>
           <span id="conn-dot" class="conn-dot" title="连接状态"></span>
+          <span id="session-project-label" class="session-project-label"></span>
+          <svg class="session-identity-separator" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
           <input id="session-name" class="session-name" type="text" placeholder="会话名称…" spellcheck="false" />
         </div>
         <div class="topbar-right">
-          <button id="btn-git" class="picker-btn" title="Git 管理（Ctrl+G）">
-            <svg class="picker-icon" viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>
-            <span class="picker-label" id="btn-git-label">Git</span>
+          <button id="btn-inspector" class="topbar-action" type="button" title="打开会话审阅栏" aria-label="打开会话审阅栏" aria-expanded="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v11H3z"/><path d="M6 5.3h4M6 8h4M6 10.7h2.5"/></svg>
+            <span class="topbar-action-label">审阅</span>
+            <span id="inspector-badge" class="topbar-action-badge" hidden></span>
           </button>
-          <button id="btn-db" class="picker-btn" title="数据库（Ctrl+Shift+D）">
-            <svg class="picker-icon" viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6" /><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
-            <span class="picker-label" id="btn-db-label">数据库</span>
-          </button>
-          <button id="btn-usage-dashboard" class="picker-btn" title="Token 使用看板">
-            <svg class="picker-icon" viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6" stroke-linecap="round"/><path d="M2 13.5h12" stroke-linecap="round"/></svg>
-            <span class="picker-label">用量</span>
-          </button>
-          <div class="picker-anchor">
-            <button id="model-picker" class="picker-btn" title="选择模型">
-              <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z" stroke-linejoin="round"/></svg>
-              <span class="picker-label" id="model-picker-label">…</span>
-              <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div id="model-popover" class="picker-popover hidden"></div>
-          </div>
-          <div class="picker-anchor">
-            <button id="thinking-picker" class="picker-btn" title="思考强度">
-              <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg>
-              <span class="picker-label" id="thinking-picker-label">…</span>
-              <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div id="thinking-popover" class="picker-popover hidden"></div>
-          </div>
           <button id="update-chip" class="update-chip hidden" title="main 分支有新提交，点击查看更新">
             <span class="update-chip-dot"></span>
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
             <span id="update-chip-label">1</span>
           </button>
-          <div class="picker-anchor">
-            <button id="stats" class="stats stats-btn" title="Token 使用统计（点击查看）"></button>
-            <div id="stats-popover" class="popover stats-popover hidden"></div>
-          </div>
-          <button id="btn-sound" class="icon-btn" title="完成提示音"></button>
-          <button id="btn-export" class="icon-btn" title="导出 HTML 会话">
-            <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>
-          </button>
-          <button id="btn-ssh" class="icon-btn" title="SSH 连接">
-            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <button id="btn-extensions" class="icon-btn" title="扩展与插件管理">
-            <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z" stroke-linejoin="round"/></svg>
-          </button>
-          <button id="btn-about" class="icon-btn" title="关于 PI Desktop">
-            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
-          </button>
-          <div class="theme-anchor">
-            <button id="btn-theme" class="icon-btn" title="主题与外观">
-              <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
+          <div class="picker-anchor global-tools-anchor">
+            <button id="btn-global-tools" class="topbar-action icon-only" type="button" title="工作区工具" aria-label="工作区工具" aria-expanded="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
             </button>
-            <div id="theme-popover" class="popover hidden">
-              <div class="popover-title">主题</div>
-              <div id="theme-list"></div>
-              <div class="popover-title">强调色</div>
-              <div id="accent-list" class="accent-row"></div>
-              <button id="appearance-manage" class="theme-manage" type="button">
-                <svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z"/><path d="M8 2.2v11.6M2.2 8h11.6"/></svg>
-                <span>自定义外观</span>
-                <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+            <div id="global-tools-popover" class="picker-popover global-tools-popover hidden" role="menu">
+              <div class="global-tools-section-label">工作区</div>
+              <button id="btn-git" class="global-tool-row" type="button" role="menuitem" title="Git 管理（Ctrl+G）">
+                <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
+                <span id="btn-git-label" class="global-tool-label">Git</span><span class="global-tool-meta">Ctrl+G</span>
+              </button>
+              <button id="btn-db" class="global-tool-row" type="button" role="menuitem" title="数据库（Ctrl+Shift+D）">
+                <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
+                <span id="btn-db-label" class="global-tool-label">数据库</span><span class="global-tool-meta">Ctrl+Shift+D</span>
+              </button>
+              <button id="btn-usage-dashboard" class="global-tool-row" type="button" role="menuitem" title="Token 使用看板">
+                <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
+                <span class="global-tool-label">用量看板</span>
+              </button>
+              <div class="global-tools-divider"></div>
+              <div class="global-tools-section-label">应用</div>
+              <button id="btn-ssh" class="global-tool-row" type="button" role="menuitem" title="SSH 连接">
+                <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg><span class="global-tool-label">SSH 连接</span>
+              </button>
+              <button id="btn-extensions" class="global-tool-row" type="button" role="menuitem" title="扩展与插件管理">
+                <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg><span class="global-tool-label">扩展与插件</span>
+              </button>
+              <button id="btn-theme" class="global-tool-row" type="button" role="menuitem" title="主题与外观">
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg><span class="global-tool-label">主题与外观</span>
+              </button>
+              <button id="btn-sound" class="global-tool-row" type="button" role="menuitem" title="完成提示音"></button>
+              <button id="btn-export" class="global-tool-row" type="button" role="menuitem" title="导出 HTML 会话">
+                <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg><span class="global-tool-label">导出会话</span>
+              </button>
+              <button id="btn-about" class="global-tool-row" type="button" role="menuitem" title="关于 PI Desktop">
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg><span class="global-tool-label">关于 PI Desktop</span>
               </button>
             </div>
           </div>
         </div>
+        <div id="theme-popover" class="popover global-theme-popover hidden">
+          <div class="popover-title">主题</div>
+          <div id="theme-list"></div>
+          <div class="popover-title">强调色</div>
+          <div id="accent-list" class="accent-row"></div>
+          <button id="appearance-manage" class="theme-manage" type="button">
+            <svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z"/><path d="M8 2.2v11.6M2.2 8h11.6"/></svg>
+            <span>自定义外观</span>
+            <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
       </header>
 
+      <div id="session-workspace" class="session-workspace">
       <div class="chat-surface">
       <div class="chat-scroll-region">
         <div id="chat" class="chat"></div>
@@ -285,6 +283,28 @@
               </button>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>
+            <div class="composer-session-controls">
+              <div class="picker-anchor composer-picker-anchor">
+                <button id="model-picker" class="picker-btn" title="选择模型">
+                  <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z"/></svg>
+                  <span class="picker-label" id="model-picker-label">…</span>
+                  <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+                </button>
+                <div id="model-popover" class="picker-popover hidden"></div>
+              </div>
+              <div class="picker-anchor composer-picker-anchor">
+                <button id="thinking-picker" class="picker-btn" title="思考强度">
+                  <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z"/><path d="M6.3 13.8h3.4"/></svg>
+                  <span class="picker-label" id="thinking-picker-label">…</span>
+                  <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+                </button>
+                <div id="thinking-popover" class="picker-popover hidden"></div>
+              </div>
+              <div class="picker-anchor composer-stats-anchor">
+                <button id="stats" class="stats stats-btn" title="Token 使用统计（点击查看）"></button>
+                <div id="stats-popover" class="popover stats-popover hidden"></div>
+              </div>
+            </div>
             <span id="streaming-indicator" class="streaming-indicator hidden" title="pi 正在工作">
               <span class="braille">⠋</span><span>工作中 0.0s</span>
             </span>
@@ -300,6 +320,17 @@
           </div>
         </div>
       </div>
+      </div>
+      <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
+        <div class="session-inspector-head">
+          <div class="session-inspector-title">会话审阅</div>
+          <button id="session-inspector-close" class="session-inspector-close" type="button" title="关闭审阅栏" aria-label="关闭审阅栏">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <div id="session-inspector-tabs" class="session-inspector-tabs" role="tablist" aria-label="审阅内容"></div>
+        <div id="session-inspector-body" class="session-inspector-body"></div>
+      </aside>
       </div>
       </section>
 
@@ -442,6 +473,7 @@
   <script src="app.js"></script>
   <script src="chat-blocks.js"></script>
   <script src="tool-activity.js"></script>
+  <script src="session-inspector.js"></script>
   <script src="chat-history.js"></script>
   <script src="chat-turn-navigation.js"></script>
   <script src="chat-events.js"></script>

@@ -18,6 +18,9 @@ function applySidebarWidth(w, save) {
 }
 
 function setSidebarCollapsed(collapsed, save = true) {
+  if (!collapsed && window.innerWidth <= 1050 && typeof setSessionInspectorOpen === "function" && state.inspectorOpen) {
+    setSessionInspectorOpen(false);
+  }
   state.sidebarCollapsed = collapsed;
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
@@ -32,8 +35,10 @@ function setSidebarCollapsed(collapsed, save = true) {
   let collapsed = false;
   try {
     savedW = parseInt(localStorage.getItem("piDesktop.sidebarWidth"), 10) || SIDEBAR_DEFAULT_W;
-    collapsed = localStorage.getItem("piDesktop.sidebarCollapsed") === "1";
+    const savedCollapsed = localStorage.getItem("piDesktop.sidebarCollapsed");
+    collapsed = savedCollapsed == null ? window.innerWidth <= 980 : savedCollapsed === "1";
   } catch (e) { /* ignore */ }
+  if (window.innerWidth <= 1050 && state.inspectorOpen) collapsed = true;
   els.sidebar.classList.add("no-anim"); // 初始化时跳过过渡动画
   applySidebarWidth(savedW, false);
   setSidebarCollapsed(collapsed, false);

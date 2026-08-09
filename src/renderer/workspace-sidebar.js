@@ -366,24 +366,45 @@ function scheduleSessionHistoryPrepare(file) {
   }, 80);
 }
 
+function formatSessionFileSize(bytes) {
+  const size = Number(bytes) || 0;
+  if (!size) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(size / 1024 / 1024).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function sessionNeedsAttention(file) {
+  return !!(window.WorkspaceTabs && WorkspaceTabs.isDone && WorkspaceTabs.isDone(file));
+}
+
 function sessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
+  const running = state.runningSessions.has(session.file);
+  const needsAttention = !running && sessionNeedsAttention(session.file);
   const el = document.createElement("div");
-  el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "");
+  el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "") +
+    (needsAttention ? " needs-attention" : "");
   const projHtml =
     showProject && session.cwd
       ? `<span class="session-proj" title="${escapeHtml(projectLocationLabel(session.cwd))}">${escapeHtml(projectName(session.cwd))}</span>`
       : "";
-  const running = state.runningSessions.has(session.file);
   if (running) el.classList.add("running");
+  const size = formatSessionFileSize(session.size);
+  const stateMeta = running
+    ? '<span class="session-state running">运行中</span>'
+    : needsAttention
+      ? '<span class="session-state attention">待查看</span>'
+      : "";
   el.innerHTML =
     `<div class="session-main">` +
     `<div class="session-title-row"><div class="session-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
     (running ? `<span class="session-live" title="正在运行"></span>` : "") +
+    (needsAttention ? `<span class="session-attention" title="已完成，待查看"></span>` : "") +
     `</div>` +
-    `<div class="session-meta">${projHtml}<span>${fmtTime(session.mtime)}</span><span>${fmtTokens(Math.round(session.size / 1024))}KB</span></div>` +
+    `<div class="session-meta">${projHtml}${stateMeta}<span>${fmtTime(session.mtime)}</span>${size ? `<span>${size}</span>` : ""}</div>` +
     `</div><div class="session-actions">` +
     `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
     `<button class="session-del" title="删除会话">${ICON_X_SM}</button>` +
@@ -438,8 +459,21 @@ function renderSessionList() {
 
   els.sessionList.innerHTML = "";
   const frag = document.createDocumentFragment();
+  const appendStatusGroup = (label, sessions, cls) => {
+    if (!sessions.length) return;
+    const head = document.createElement("div");
+    head.className = `session-group-head session-status-group ${cls}`;
+    head.innerHTML = `<span>${label}</span><span class="session-group-count">${sessions.length}</span>`;
+    frag.appendChild(head);
+    for (const session of sessions) frag.appendChild(sessionItemEl(session));
+  };
+  const runningItems = items.filter((session) => state.runningSessions.has(session.file));
+  const attentionItems = items.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
+  const recentItems = items.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
+  appendStatusGroup("运行中", runningItems, "running");
+  appendStatusGroup("待查看", attentionItems, "attention");
   let lastGroup = null;
-  for (const s of items.slice(0, 200)) {
+  for (const s of recentItems.slice(0, Math.max(0, 200 - runningItems.length - attentionItems.length))) {
     const g = sessionDayGroup(s.mtime);
     if (g !== lastGroup) {
       lastGroup = g;
@@ -456,9 +490,11 @@ function renderSessionList() {
     const label = isEmptyProjectCwd(state.cwd) ? "空项目还没有会话" : "该项目还没有会话";
     els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
-  const runningCount = state.runningSessions.size;
+  const runningCount = runningItems.length;
+  const attentionCount = attentionItems.length;
   els.sidebarFooter.textContent =
-    `共 ${items.length} 个会话` + (runningCount ? ` · ${runningCount} 个运行中` : "");
+    `共 ${items.length} 个会话` + (runningCount ? ` · ${runningCount} 个运行中` : "") +
+    (attentionCount ? ` · ${attentionCount} 个待查看` : "");
   if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }
 

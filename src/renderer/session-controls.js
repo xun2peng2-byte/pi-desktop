@@ -18,11 +18,12 @@ const LEVEL_DESCS = {
 let openPopoverEl = null;
 
 function closeAllPopovers() {
-  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover]) {
+  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover, els.globalToolsPopover].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats]) {
+  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnGlobalTools].filter(Boolean)) {
     btn.classList.remove("open");
+    if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
   openPopoverEl = null;
 }
@@ -33,6 +34,7 @@ function togglePopover(pop, btn) {
   if (willOpen) {
     pop.classList.remove("hidden");
     btn.classList.add("open");
+    if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "true");
     openPopoverEl = pop;
     const search = pop.querySelector(".picker-search");
     if (search) setTimeout(() => search.focus(), 30);
@@ -40,7 +42,7 @@ function togglePopover(pop, btn) {
 }
 
 document.addEventListener("click", (e) => {
-  if (openPopoverEl && !e.target.closest(".picker-anchor") && !e.target.closest(".theme-anchor")) {
+  if (openPopoverEl && !e.target.closest(".picker-anchor") && !e.target.closest(".theme-anchor") && !e.target.closest(".global-theme-popover")) {
     closeAllPopovers();
   }
 });
@@ -50,8 +52,17 @@ function currentModelKey() {
   return m ? `${m.provider}/${m.id}` : "";
 }
 
+function updateSessionIdentity() {
+  if (!els.sessionProjectLabel) return;
+  els.sessionProjectLabel.textContent = projectName(state.cwd || "");
+  els.sessionProjectLabel.title = projectLocationLabel(state.cwd || "");
+  const entry = state.sessions.find((session) => session.file === state.activeFile);
+  els.sessionName.placeholder = entry && entry.title ? entry.title : "未命名会话";
+}
+
 /** 只刷新选择器标签（轻量）；弹层 DOM 在点击时才重建 */
 function updatePickerLabels() {
+  updateSessionIdentity();
   const key = currentModelKey();
   const current =
     state.models.find((m) => `${m.provider}/${m.id}` === key) ||
@@ -171,6 +182,17 @@ els.thinkingPicker.addEventListener("click", (e) => {
   e.stopPropagation();
   rebuildThinkingPicker();
   togglePopover(els.thinkingPopover, els.thinkingPicker);
+});
+
+els.btnGlobalTools.addEventListener("click", (event) => {
+  event.stopPropagation();
+  togglePopover(els.globalToolsPopover, els.btnGlobalTools);
+});
+els.globalToolsPopover.addEventListener("click", (event) => {
+  if (!event.target.closest("button") || event.target.closest("#btn-theme")) return;
+  setTimeout(() => {
+    if (openPopoverEl === els.globalToolsPopover) closeAllPopovers();
+  }, 0);
 });
 
 let nameTimer = null;

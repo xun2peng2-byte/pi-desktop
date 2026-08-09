@@ -408,6 +408,7 @@ function finalizeLatestTurnPresentation() {
   const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
   if (!decoration) return;
   mountCompletedTurnDecoration(decoration);
+  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   scrollToBottom();
 }
 
@@ -461,6 +462,7 @@ function activityGroupSummary(group, metrics) {
 }
 
 function refreshActivityGroup(group) {
+  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupMetrics(group);

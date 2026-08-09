@@ -1,7 +1,7 @@
 /* ---------------- 聊天区 ---------------- */
 
 .chat-scroll-region { position: relative; flex: 1; min-height: 0; }
-.chat { height: 100%; min-height: 0; overflow-y: auto; padding: 28px 24px 14px; }
+.chat { height: 100%; min-height: 0; overflow-y: auto; padding: 24px 24px 12px; }
 .chat-scroll-bottom {
   position: absolute;
   left: 50%;
@@ -211,7 +211,7 @@
   gap: 11px;
   align-items: flex-start;
   padding: 12px 76px 12px 16px;
-  border-radius: 18px;
+  border-radius: 8px;
   background: var(--tint);
   border: 1px solid var(--border);
 }
@@ -415,7 +415,7 @@
 /* Markdown */
 .md p { margin: 0 0 10px; }
 .md p:last-child { margin-bottom: 0; }
-.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 18px 0 9px; line-height: 1.35; font-weight: 650; letter-spacing: -0.015em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 18px 0 9px; line-height: 1.35; font-weight: 650; letter-spacing: 0; }
 .md h1 { font-size: 1.42em; } .md h2 { font-size: 1.26em; } .md h3 { font-size: 1.13em; }
 .md h4, .md h5, .md h6 { font-size: 1.02em; }
 .md ul, .md ol { margin: 6px 0 11px 22px; }
@@ -433,7 +433,7 @@
   border-bottom: 1px solid var(--border);
   background: var(--tint);
   font-family: var(--mono);
-  letter-spacing: 0.03em;
+  letter-spacing: 0;
 }
 .md pre .code-header button {
   background: transparent;
@@ -638,32 +638,32 @@
 .notice.error .pill { color: var(--red); border-color: var(--red); }
 
 /* 空状态 */
-.chat-empty { max-width: 600px; margin: 10vh auto 0; text-align: center; color: var(--text-faint); }
-.chat-empty .empty-logo { font-family: Georgia, "Times New Roman", serif; font-size: 54px; color: var(--accent); margin-bottom: 18px; display: inline-block; text-shadow: 0 0 42px var(--accent-glow); }
-.chat-empty h2 { color: var(--text); font-weight: 650; margin-bottom: 10px; font-size: 21px; letter-spacing: -0.02em; }
+.chat-empty { max-width: 600px; margin: 8vh auto 0; text-align: center; color: var(--text-faint); }
+.chat-empty .empty-logo { font-family: Georgia, "Times New Roman", serif; font-size: 44px; color: var(--accent); margin-bottom: 12px; display: inline-block; }
+.chat-empty h2 { color: var(--text); font-weight: 650; margin-bottom: 8px; font-size: 19px; letter-spacing: 0; }
 .chat-empty p { line-height: 1.75; font-size: 13px; }
 .chat-empty b { color: var(--text-dim); font-weight: 600; }
 
-.empty-suggestions { display: flex; gap: 11px; justify-content: center; margin-top: 30px; flex-wrap: wrap; }
+.empty-suggestions { display: flex; gap: 8px; justify-content: center; margin-top: 24px; flex-wrap: wrap; }
 .suggestion-chip {
-  background: var(--bg-panel);
+  background: transparent;
   border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  padding: 13px 17px;
+  border-radius: 8px;
+  padding: 10px 13px;
   text-align: left;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 164px;
+  min-width: 154px;
   color: var(--text);
   transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), box-shadow 0.2s var(--ease), background 0.2s var(--ease);
 }
-.suggestion-chip:hover { border-color: var(--accent-border); background: var(--accent-soft); transform: translateY(-2px); box-shadow: var(--shadow-md); }
-.suggestion-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+.suggestion-chip:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.suggestion-title { font-size: 13px; font-weight: 600; letter-spacing: 0; }
 .suggestion-sub { font-size: 11px; color: var(--text-faint); }
 
-.chat-empty .hint-keys { margin-top: 32px; font-family: var(--mono); font-size: 11px; color: var(--text-faint); letter-spacing: 0.02em; }
+.chat-empty .hint-keys { margin-top: 32px; font-family: var(--mono); font-size: 11px; color: var(--text-faint); letter-spacing: 0; }
 
 /* widget / 队列 */
 .widget-area { max-width: var(--content-w); margin: 4px auto 0; width: calc(100% - 48px); border: 1px solid var(--border); border-radius: 13px; background: var(--bg-panel); padding: 10px 14px; font-family: var(--mono); font-size: 12px; color: var(--text-dim); white-space: pre-wrap; }
@@ -732,20 +732,19 @@
 #composer {
   position: relative;
   max-width: var(--content-w);
-  width: calc(100% - 48px);
-  margin: 10px auto 16px;
+  width: calc(100% - 32px);
+  margin: 8px auto 12px;
   background: var(--bg-elevated);
-  background-image: linear-gradient(180deg, var(--sheen), transparent 42%);
   border: 1px solid var(--border-strong);
-  border-radius: var(--r-xl);
-  padding: 13px 16px 10px;
+  border-radius: 8px;
+  padding: 11px 12px 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
   transition: border-color 0.22s var(--ease), box-shadow 0.22s var(--ease);
 }
-#composer:focus-within { border-color: var(--accent-border); box-shadow: var(--ring), var(--shadow-md); }
+#composer:focus-within { border-color: var(--accent-border); box-shadow: var(--ring), var(--shadow-sm); }
 
 #input {
   width: 100%;
@@ -763,7 +762,7 @@
 #input::placeholder { color: var(--text-faint); }
 
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.composer-toolbar-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-toolbar-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .composer-toolbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 #btn-attach, #btn-db-ref { color: var(--text-faint); }
@@ -886,7 +885,7 @@
   justify-content: center;
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0;
   color: rgba(255, 255, 255, 0.95);
   flex-shrink: 0;
   background: #6b7280;
@@ -990,6 +989,6 @@
 .slash-desc { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 状态栏 */
-#statusbar { display: flex; justify-content: space-between; gap: 12px; padding: 4px 18px 10px; font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#statusbar { min-height: 22px; display: flex; justify-content: space-between; gap: 12px; padding: 3px 14px 5px; font-size: 10px; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; }
 #status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #status-right { flex-shrink: 0; }

@@ -110,9 +110,10 @@ window.WorkspaceTabs = (() => {
   async function activateSession(tab) {
     const already = activeId === tab.id && ctx.state.activeFile === tab.file;
     activeId = tab.id;
-    doneSet.delete(tab.file);
+    const clearedDone = doneSet.delete(tab.file);
     showView("session");
     render();
+    if (clearedDone && typeof renderSessionList === "function") renderSessionList();
     persist();
     if (already) return;
     const ok = await ctx.switchToSession(tab.file);
@@ -342,6 +343,11 @@ window.WorkspaceTabs = (() => {
     if (!tabs.some((t) => t.kind === "session" && t.file === file)) return;
     doneSet.add(file);
     render();
+    if (typeof renderSessionList === "function") renderSessionList();
+  }
+
+  function isDone(file) {
+    return doneSet.has(file);
   }
 
   // ---------------------------------------------------------------------------
@@ -833,6 +839,6 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
-    isActive, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
+    isActive, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
   };
 })();

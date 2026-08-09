@@ -691,8 +691,17 @@ els.appearanceManage.addEventListener("click", openAppearanceManager);
 els.btnImmersive.addEventListener("click", toggleImmersiveMode);
 els.btnTheme.addEventListener("click", (event) => {
   event.stopPropagation();
+  const rect = els.btnTheme.getBoundingClientRect();
   renderThemePicker();
   togglePopover(els.themePopover, els.btnTheme);
+  if (!els.themePopover.classList.contains("hidden")) {
+    const width = 224;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left - width - 8));
+    const top = Math.max(48, Math.min(window.innerHeight - els.themePopover.offsetHeight - 8, rect.top || 48));
+    els.themePopover.style.left = `${left}px`;
+    els.themePopover.style.top = `${top}px`;
+    els.themePopover.style.right = "auto";
+  }
 });
 
 applyAppearance();
