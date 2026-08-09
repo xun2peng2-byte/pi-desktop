@@ -133,7 +133,10 @@
 .usage-status.ok { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
 .usage-status.error { color: var(--red); background: color-mix(in srgb, var(--red) 13%, transparent); }
 .usage-source { color: var(--text-faint); }
-.usage-table-foot { padding: 9px 3px; color: var(--text-faint); font-size: 10.5px; text-align: right; }
+.usage-table-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 38px; padding: 4px 3px; color: var(--text-faint); font-size: 10.5px; }
+.usage-page-controls { display: inline-flex; gap: 4px; }
+.usage-page-controls .icon-btn { width: 28px; height: 28px; }
+.usage-page-controls .icon-btn:disabled { opacity: .35; cursor: default; }
 .usage-empty, .usage-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 240px; color: var(--text-faint); font-size: 12px; gap: 10px; }
 .usage-empty-icon { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 13px; color: var(--accent); background: var(--accent-soft); }
 .usage-empty-icon svg { width: 21px; height: 21px; }

@@ -25,6 +25,7 @@ function registerRuntimeIpc({
   modelsStore,
   providerAutomation,
   resourceReloader,
+  piMaintenance,
   sendToRenderer,
 }) {
   const notifyUsagePricingChanged = () => {
@@ -49,16 +50,14 @@ function registerRuntimeIpc({
   });
 
   registerResultHandler(ipcMain, "pi:checkUpdate", async () => {
-    const runtime = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
-    const latest = await runtime.latestVersion();
+    const latest = await piMaintenance.latestVersion();
     const cliPath = resolvePiCli();
     const current = cliPath ? piCliVersion(cliPath) : null;
     return { latest, current, hasUpdate: Boolean(latest && current && latest !== current) };
   });
 
   registerResultHandler(ipcMain, "pi:update", async () => {
-    const runtime = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
-    return resourceReloader.installPi(runtime);
+    return resourceReloader.installPi(piMaintenance);
   });
 
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());

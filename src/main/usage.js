@@ -7,6 +7,23 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
 const readline = require("readline");
+const {
+  COMPACT,
+  addCompactUsage,
+  calculateTokensPerSecond,
+  compactRecordFingerprint,
+  compactRecordId,
+  compactSession,
+  compactTiming,
+  expandCachedRecord,
+  finiteNumber,
+  normalizePricing,
+  optionalDuration,
+  repriceUsage,
+  sourceLabel,
+  textFingerprint,
+  usageShape,
+} = require("./usage-records");
 
 const SCAN_CONCURRENCY = 8;
 const MAX_REQUESTS = 10000;
@@ -14,66 +31,6 @@ const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const TIMING_SCHEMA_VERSION = 2;
 const LEGACY_BROKEN_TTFT_TOLERANCE_MS = 5;
 const FIRST_OUTPUT_EVENT_TYPES = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
-const COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
-
-function finiteNumber(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function optionalDuration(value) {
-  if (value == null || value === "") return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : null;
-}
-
-function calculateTokensPerSecond(outputTokens, firstTokenMs, totalDurationMs) {
-  const output = finiteNumber(outputTokens);
-  const first = optionalDuration(firstTokenMs);
-  const total = optionalDuration(totalDurationMs);
-  if (output <= 0 || first == null || total == null || total <= first) return null;
-  return (output * 1000) / (total - first);
-}
-
-function usageShape(usage) {
-  const u = usage || {};
-  const input = finiteNumber(u.input);
-  const output = finiteNumber(u.output);
-  const cacheRead = finiteNumber(u.cacheRead);
-  const cacheWrite = finiteNumber(u.cacheWrite);
-  const totalTokens = finiteNumber(u.totalTokens) || input + output + cacheRead + cacheWrite;
-  const cost = u.cost || {};
-  return {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    totalTokens,
-    cost: {
-      input: finiteNumber(cost.input),
-      output: finiteNumber(cost.output),
-      cacheRead: finiteNumber(cost.cacheRead),
-      cacheWrite: finiteNumber(cost.cacheWrite),
-      total: finiteNumber(cost.total),
-    },
-  };
-}
-
-function repriceUsage(usage, pricing) {
-  const shaped = usageShape(usage);
-  if (!pricing || typeof pricing !== "object") return shaped;
-  const rates = {};
-  for (const key of COST_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(pricing, key)) return shaped;
-    const rate = Number(pricing[key]);
-    if (!Number.isFinite(rate) || rate < 0) return shaped;
-    rates[key] = rate;
-  }
-  const cost = {};
-  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key]) / 1_000_000;
-  cost.total = COST_KEYS.reduce((sum, key) => sum + cost[key], 0);
-  return { ...shaped, cost };
-}
 
 function timestampMs(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -93,7 +50,7 @@ function recordFingerprint(record) {
   const u = record.usage || {};
   const cost = u.cost || {};
   const sourceIdentity = record.sourceType === "compaction" || record.sourceType === "branchSummary"
-    ? `${record.summary || ""}\u001f${record.tokensBefore || 0}`
+    ? `${record.summaryFingerprint || textFingerprint(record.summary)}\u001f${record.tokensBefore || 0}`
     : record.timestamp || 0;
   return [
     record.file || "",
@@ -188,14 +145,6 @@ function modelKey(provider, model) {
   return `${provider || "unknown"}/${model || "unknown"}`;
 }
 
-function sourceLabel(sourceType) {
-  if (sourceType === "assistant") return "会话请求";
-  if (sourceType === "tool") return "工具请求";
-  if (sourceType === "compaction") return "压缩摘要";
-  if (sourceType === "branchSummary") return "分支摘要";
-  return "请求";
-}
-
 function inferProviderModel(timeline, at, explicitProvider, explicitModel) {
   if (explicitProvider || explicitModel) {
     return { provider: explicitProvider || "unknown", model: explicitModel || "unknown" };
@@ -216,6 +165,7 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
   const total = optionalDuration(totalDurationMs === undefined ? latencyMs : totalDurationMs);
   return {
     id: recordKey({ file, entryId, timestamp, provider, model, usage: u, sourceType, summary, tokensBefore }),
+    entryId: entryId || null,
     file,
     cwd: cwd || null,
     sessionName: sessionName || null,
@@ -225,6 +175,7 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     sourceType,
     sourceLabel: sourceLabel(sourceType),
     summary: summary || null,
+    summaryFingerprint: summary ? textFingerprint(summary) : null,
     tokensBefore: finiteNumber(tokensBefore),
     usage: u,
     status: status || (success ? 200 : 500),
@@ -386,8 +337,7 @@ function aggregateRecords(records, filters = {}) {
   const filtered = records
     .filter((record) => record.timestamp >= from && record.timestamp <= to)
     .filter((record) => !providerFilter || record.provider === providerFilter)
-    .filter((record) => !modelFilter || modelKey(record.provider, record.model) === modelFilter || record.model === modelFilter)
-    .sort((a, b) => b.timestamp - a.timestamp);
+    .filter((record) => !modelFilter || modelKey(record.provider, record.model) === modelFilter || record.model === modelFilter);
 
   const total = emptyTotals();
   const providers = new Map();
@@ -408,6 +358,7 @@ function aggregateRecords(records, filters = {}) {
 
   const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), MAX_REQUESTS);
   const offset = Math.max(Number(filters.offset) || 0, 0);
+  const includeRequests = filters.includeRequests !== false;
   return {
     range: { from, to },
     summary: finalizeTotals(total),
@@ -417,7 +368,9 @@ function aggregateRecords(records, filters = {}) {
     models: [...models.values()]
       .map((item) => ({ ...finalizeTotals(item), provider: item.provider, model: item.model }))
       .sort((a, b) => b.total - a.total),
-    requests: filtered.slice(offset, offset + limit),
+    requests: includeRequests
+      ? filtered.slice().sort((a, b) => b.timestamp - a.timestamp).slice(offset, offset + limit)
+      : [],
     totalRequests: filtered.length,
     generatedAt: Date.now(),
   };
@@ -681,8 +634,9 @@ class UsageStore {
         } catch {
           return null;
         }
-        this.cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, data });
-        return data;
+        const compact = compactSession(data);
+        this.cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, data: compact });
+        return compact;
       });
       return entries.filter(Boolean);
     })().finally(() => {
@@ -693,46 +647,122 @@ class UsageStore {
 
   async query(filters = {}) {
     const [sessions] = await Promise.all([this.scan(), this.loadTimings()]);
-    const records = [];
+    const from = filters.from == null ? 0 : timestampMs(filters.from);
+    const to = filters.to == null ? Number.MAX_SAFE_INTEGER : timestampMs(filters.to) || Number.MAX_SAFE_INTEGER;
+    const providerFilter = filters.provider && filters.provider !== "all" ? String(filters.provider) : null;
+    const modelFilter = filters.model && filters.model !== "all" ? String(filters.model) : null;
+    const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), MAX_REQUESTS);
+    const offset = Math.max(Number(filters.offset) || 0, 0);
+    const includeRequests = filters.includeRequests !== false;
+
     const scannedKeys = new Set();
-    for (const session of sessions) {
-      for (const rawRecord of session.records) {
-        const record = this.withPersistedTiming(rawRecord);
-        records.push(record);
-        scannedKeys.add(record.id);
-      }
-    }
-    const historicalFingerprints = new Set(records.map(recordFingerprint));
-    for (const map of this.live.values()) {
-      for (const rawRecord of map.values()) {
-        const record = this.withPersistedTiming(rawRecord);
-        if (!scannedKeys.has(record.id) && !historicalFingerprints.has(recordFingerprint(record))) records.push(record);
-      }
-    }
+    const historicalFingerprints = new Set();
+    const providers = new Set();
+    const models = new Set();
+    const total = emptyTotals();
+    const providerTotals = new Map();
+    const modelTotals = new Map();
+    const requestRefs = [];
     const pricingByModel = new Map();
-    const pricedRecords = records.map((record) => {
-      const key = modelKey(record.provider, record.model);
+
+    const pricingFor = (provider, model) => {
+      const key = modelKey(provider, model);
       if (!pricingByModel.has(key)) {
         let pricing = null;
         try {
-          pricing = this.getModelPricing(record.provider, record.model);
+          pricing = normalizePricing(this.getModelPricing(provider, model));
         } catch {
           // A malformed or temporarily unavailable models.json must not break usage history.
         }
         pricingByModel.set(key, pricing);
       }
-      const usage = repriceUsage(record.usage, pricingByModel.get(key));
-      return { ...record, usage };
-    });
-    const result = aggregateRecords(pricedRecords, filters);
+      return pricingByModel.get(key);
+    };
+    const matches = (timestamp, provider, model) => timestamp >= from && timestamp <= to
+      && (!providerFilter || provider === providerFilter)
+      && (!modelFilter || modelKey(provider, model) === modelFilter || model === modelFilter);
+    const totalsFor = (provider, model) => {
+      if (!providerTotals.has(provider)) providerTotals.set(provider, { provider, ...emptyTotals() });
+      const key = modelKey(provider, model);
+      if (!modelTotals.has(key)) modelTotals.set(key, { provider, model, ...emptyTotals() });
+      return { provider: providerTotals.get(provider), model: modelTotals.get(key) };
+    };
+
+    for (const session of sessions) {
+      for (const item of session.records) {
+        const provider = item[COMPACT.PROVIDER];
+        const model = item[COMPACT.MODEL];
+        const timestamp = item[COMPACT.TIMESTAMP];
+        providers.add(provider);
+        models.add(modelKey(provider, model));
+        scannedKeys.add(compactRecordId(item, session.file));
+        historicalFingerprints.add(compactRecordFingerprint(item, session.file));
+        if (!matches(timestamp, provider, model)) continue;
+        const timing = compactTiming(item, session.file, this.timings);
+        const pricing = pricingFor(provider, model);
+        const groups = totalsFor(provider, model);
+        addCompactUsage(total, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
+        addCompactUsage(groups.provider, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
+        addCompactUsage(groups.model, item, pricing, timing.firstTokenMs, timing.totalDurationMs);
+        if (includeRequests) requestRefs.push({ timestamp, item, session });
+      }
+    }
+
+    for (const map of this.live.values()) {
+      for (const rawRecord of map.values()) {
+        const record = this.withPersistedTiming(rawRecord);
+        if (scannedKeys.has(record.id) || historicalFingerprints.has(recordFingerprint(record))) continue;
+        providers.add(record.provider);
+        models.add(modelKey(record.provider, record.model));
+        if (!matches(record.timestamp, record.provider, record.model)) continue;
+        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model)) };
+        const groups = totalsFor(priced.provider, priced.model);
+        addUsage(total, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
+        addUsage(groups.provider, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
+        addUsage(groups.model, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
+        if (includeRequests) requestRefs.push({ timestamp: priced.timestamp, record: priced });
+      }
+    }
+
     const providerNames = new Map();
     const providerName = (id) => {
       if (!providerNames.has(id)) providerNames.set(id, this.getProviderName(id) || id);
       return providerNames.get(id);
     };
-    result.requests = result.requests.map((record) => ({ ...record, providerName: providerName(record.provider) }));
-    result.providers = result.providers.map((item) => ({ ...item, providerName: providerName(item.provider) }));
-    result.models = result.models.map((item) => ({ ...item, providerName: providerName(item.provider) }));
+
+    let requests = [];
+    if (includeRequests) {
+      requests = requestRefs
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(offset, offset + limit)
+        .map((ref) => {
+          let record = ref.record;
+          if (!record) {
+            record = this.withPersistedTiming(expandCachedRecord(ref.item, ref.session));
+            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model)) };
+          }
+          return { ...record, providerName: providerName(record.provider) };
+        });
+    }
+
+    const result = {
+      range: { from, to },
+      summary: finalizeTotals(total),
+      providers: [...providerTotals.values()]
+        .map((item) => ({ ...finalizeTotals(item), provider: item.provider, providerName: providerName(item.provider) }))
+        .sort((a, b) => b.total - a.total),
+      models: [...modelTotals.values()]
+        .map((item) => ({
+          ...finalizeTotals(item),
+          provider: item.provider,
+          model: item.model,
+          providerName: providerName(item.provider),
+        }))
+        .sort((a, b) => b.total - a.total),
+      requests,
+      totalRequests: total.requests,
+      generatedAt: Date.now(),
+    };
 
     // A live event arrives before pi persists its JSONL entry. Once the scan
     // sees that entry, remove the in-memory copy so long-running windows do not
@@ -744,10 +774,8 @@ class UsageStore {
       if (!map.size) this.live.delete(file);
     }
 
-    const providers = new Set(records.map((record) => record.provider).filter(Boolean));
-    const models = new Set(records.map((record) => modelKey(record.provider, record.model)));
     result.filters = {
-      providers: [...providers].sort().map((id) => ({ id, name: providerName(id) })),
+      providers: [...providers].filter(Boolean).sort().map((id) => ({ id, name: providerName(id) })),
       models: [...models].sort().map((key) => {
         const [provider, ...rest] = key.split("/");
         return { id: key, provider, providerName: providerName(provider), model: rest.join("/") };

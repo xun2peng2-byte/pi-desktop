@@ -72,6 +72,7 @@ async function main() {
 
   console.log("[1] Commit failure action and prompt");
   const failureState = await evaluate(`(async () => {
+    await GitPanel.load();
     window.__gitRecoveryE2e = { agentTask: null };
     const ui = GitPanel._ui;
     const original = {

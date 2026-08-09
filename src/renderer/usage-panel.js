@@ -6,6 +6,7 @@
 window.UsagePanel = (() => {
   "use strict";
 
+  const REQUEST_PAGE_SIZE = 50;
   let ctx = null;
   const up = {
     open: false,
@@ -20,6 +21,8 @@ window.UsagePanel = (() => {
     timer: null,
     pollTimer: null,
     refreshQueued: false,
+    requestId: 0,
+    offset: 0,
   };
   const renderedRegions = new Map();
   const panel = () => document.getElementById("usage-panel");
@@ -87,6 +90,8 @@ window.UsagePanel = (() => {
       calendar: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="10" rx="1.8"/><path d="M5 2.5v2M11 2.5v2M2.5 6.5h11" stroke-linecap="round"/></svg>',
       chevron: '<svg viewBox="0 0 16 16"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>',
       check: '<svg viewBox="0 0 16 16"><path d="m3.5 8.25 2.8 2.8 6.2-6.2"/></svg>',
+      left: '<svg viewBox="0 0 16 16"><path d="m9.75 3.5-4.5 4.5 4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      right: '<svg viewBox="0 0 16 16"><path d="m6.25 3.5 4.5 4.5-4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     };
     return icons[kind] || "";
   }
@@ -242,6 +247,9 @@ window.UsagePanel = (() => {
   function renderRequests() {
     const rows = (up.data && up.data.requests) || [];
     if (!rows.length) return emptyState("当前时间范围暂无请求记录");
+    const total = Number(up.data.totalRequests) || rows.length;
+    const start = Math.min(total, up.offset + 1);
+    const end = Math.min(total, up.offset + rows.length);
     return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
       <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟 / TPS</th><th>状态</th><th>来源</th></tr></thead>
       <tbody>${rows.map((r) => {
@@ -260,7 +268,13 @@ window.UsagePanel = (() => {
           <td><span class="usage-source">${escapeHtml(r.sourceLabel || r.sourceType || "请求")}</span></td>
         </tr>`;
       }).join("")}</tbody>
-    </table></div><div class="usage-table-foot">显示 ${rows.length} / ${fmtExactTokens(up.data.totalRequests || rows.length)} 条请求</div>`;
+    </table></div><div class="usage-table-foot">
+      <span>第 ${fmtExactTokens(start)}-${fmtExactTokens(end)} 条，共 ${fmtExactTokens(total)} 条</span>
+      <span class="usage-page-controls">
+        <button type="button" class="icon-btn" data-usage-page="previous" title="上一页" ${up.offset <= 0 ? "disabled" : ""}>${icon("left")}</button>
+        <button type="button" class="icon-btn" data-usage-page="next" title="下一页" ${end >= total ? "disabled" : ""}>${icon("right")}</button>
+      </span>
+    </div>`;
   }
 
   function renderProviders() {
@@ -404,12 +418,14 @@ window.UsagePanel = (() => {
       to: current.to,
       provider: up.provider,
       model: up.model,
-      limit: up.tab === "requests" ? 300 : 1,
+      limit: REQUEST_PAGE_SIZE,
+      offset: up.tab === "requests" ? up.offset : 0,
+      includeRequests: up.tab === "requests",
     };
   }
 
   function queryKey(params) {
-    return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit]);
+    return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit, params.offset, params.includeRequests]);
   }
 
   async function refresh() {
@@ -421,11 +437,13 @@ window.UsagePanel = (() => {
     const hadData = !!up.data;
     up.loading = true;
     up.refreshQueued = false;
+    const requestId = ++up.requestId;
     render({ filters: false, summary: false, tabs: false, content: !hadData });
     const params = queryParams();
     let dataApplied = false;
     try {
       const res = await ctx.api.usageQuery(params);
+      if (!up.open || requestId !== up.requestId) return;
       if (res && res.ok) {
         // A filter or view can change while the IPC query is in flight. Do not
         // briefly paint a result that belongs to the previous selection.
@@ -434,6 +452,10 @@ window.UsagePanel = (() => {
         } else {
           up.data = res.data;
           dataApplied = true;
+          if (up.offset > 0 && !(res.data.requests || []).length && Number(res.data.totalRequests) > 0) {
+            up.offset = Math.floor((Number(res.data.totalRequests) - 1) / REQUEST_PAGE_SIZE) * REQUEST_PAGE_SIZE;
+            up.refreshQueued = true;
+          }
           const available = (res.data && res.data.filters) || { providers: [], models: [] };
           // If a live record introduced a new dimension, preserve current filters;
           // otherwise selections remain stable while the option list is refreshed.
@@ -450,22 +472,25 @@ window.UsagePanel = (() => {
         ctx.toast((res && res.error) || "读取用量数据失败", "error");
       }
     } catch (err) {
+      if (!up.open || requestId !== up.requestId) return;
       if (ctx && ctx.toast) ctx.toast(String(err && err.message ? err.message : err), "error");
     } finally {
-      up.loading = false;
-      if (up.open) {
-        render({
-          filters: dataApplied,
-          summary: dataApplied,
-          tabs: false,
-          content: dataApplied || !up.data,
-        });
-      } else {
-        setRefreshing(false);
-      }
-      if (up.open && up.refreshQueued) {
-        up.refreshQueued = false;
-        queueMicrotask(refresh);
+      if (requestId === up.requestId) {
+        up.loading = false;
+        if (up.open) {
+          render({
+            filters: dataApplied,
+            summary: dataApplied,
+            tabs: false,
+            content: dataApplied || !up.data,
+          });
+        } else {
+          setRefreshing(false);
+        }
+        if (up.open && up.refreshQueued) {
+          up.refreshQueued = false;
+          queueMicrotask(refresh);
+        }
       }
     }
   }
@@ -510,6 +535,7 @@ window.UsagePanel = (() => {
     } else if (field === "model") {
       up.model = value;
     }
+    up.offset = 0;
     closeDropdown();
     render({ summary: false, tabs: false, content: false });
     scheduleRefresh();
@@ -531,12 +557,20 @@ window.UsagePanel = (() => {
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;
+      up.offset = 0;
       render({ filters: false, summary: false });
       refresh();
       return;
     }
     const action = e.target.closest("[data-usage-action]");
     if (action && action.dataset.usageAction === "refresh") refresh();
+    const page = e.target.closest("[data-usage-page]");
+    if (page && !page.disabled) {
+      up.offset = page.dataset.usagePage === "previous"
+        ? Math.max(0, up.offset - REQUEST_PAGE_SIZE)
+        : up.offset + REQUEST_PAGE_SIZE;
+      refresh();
+    }
   }
 
   function onKeydown(e) {
@@ -582,6 +616,7 @@ window.UsagePanel = (() => {
     if (!field) return;
     if (field === "custom-from") up.customFrom = e.target.value;
     else if (field === "custom-to") up.customTo = e.target.value;
+    up.offset = 0;
     scheduleRefresh();
   }
 
@@ -616,11 +651,19 @@ window.UsagePanel = (() => {
 
   function closeContext() {
     up.open = false;
+    up.requestId += 1;
     up.refreshQueued = false;
+    up.loading = false;
+    up.data = null;
+    up.offset = 0;
     clearTimeout(up.timer);
     clearInterval(up.pollTimer);
     up.pollTimer = null;
-    panel().classList.add("hidden");
+    const el = panel();
+    el.classList.add("hidden");
+    el.removeAttribute("aria-busy");
+    el.replaceChildren();
+    renderedRegions.clear();
   }
 
   function onUsageUpdated() {

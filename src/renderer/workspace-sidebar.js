@@ -24,9 +24,13 @@ function scheduleProjectPrepare(cwd) {
 }
 
 function cancelProjectPrepare(cwd) {
-  if (projectPrepareTarget !== cwd || !projectPrepareTimer) return;
-  clearTimeout(projectPrepareTimer);
-  projectPrepareTimer = null;
+  if (projectPrepareTarget !== cwd) return;
+  if (projectPrepareTimer) {
+    clearTimeout(projectPrepareTimer);
+    projectPrepareTimer = null;
+  } else {
+    api.cancelPrepareProject(cwd).catch(() => {});
+  }
   projectPrepareTarget = null;
 }
 

@@ -288,6 +288,26 @@ test("UsageStore.query 聚合落盘会话并提供 providerName", async () => {
   await fsp.rm(root, { recursive: true, force: true });
 });
 
+test("UsageStore keeps compact history records and can omit request details", async () => {
+  const root = await tmpRoot();
+  await fsp.writeFile(path.join(root, "s1.jsonl"), SAMPLE_JSONL());
+
+  const store = makeStore(root);
+  const result = await store.query({ includeRequests: false, limit: 50 });
+  assert.equal(result.summary.requests, 5);
+  assert.equal(result.totalRequests, 5);
+  assert.deepEqual(result.requests, []);
+
+  const cached = [...store.cache.values()][0].data;
+  assert.ok(cached.records.every(Array.isArray));
+  assert.equal(cached.records.length, 5);
+  assert.equal(JSON.stringify(cached).includes("summarized"), false);
+  assert.equal(cached.file, path.join(root, "s1.jsonl"));
+  assert.equal(cached.records.some((record) => record.includes(cached.file)), false);
+
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
 test("UsageStore.query applies current pricing again without rescanning session files", async () => {
   const root = await tmpRoot();
   await fsp.writeFile(path.join(root, "s1.jsonl"), SAMPLE_JSONL());

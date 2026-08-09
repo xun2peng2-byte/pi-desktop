@@ -4,15 +4,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const { copyRuntimeDependencies } = require("../tools/pack");
+const { pruneRuntimeDependencies } = require("../tools/package-prune");
 
-test("pack copies terminal browser assets and native PTY runtime", (t) => {
+test("pack copies and executes the pruned native PTY runtime", (t) => {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pack-deps-"));
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
 
   copyRuntimeDependencies(appDir);
+  pruneRuntimeDependencies(appDir);
 
   const modules = path.join(appDir, "node_modules");
   assert.ok(fs.existsSync(path.join(modules, "@xterm", "xterm", "lib", "xterm.js")));
@@ -23,4 +26,30 @@ test("pack copies terminal browser assets and native PTY runtime", (t) => {
   const nativeRoot = path.join(modules, "node-pty", "prebuilds", `${process.platform}-${process.arch}`);
   assert.ok(fs.existsSync(nativeRoot), `missing native PTY directory: ${nativeRoot}`);
   assert.ok(fs.readdirSync(nativeRoot, { recursive: true }).some((file) => String(file).endsWith(".node")));
+  const otherPrebuilds = fs.readdirSync(path.join(modules, "node-pty", "prebuilds"));
+  assert.deepEqual(otherPrebuilds, [`${process.platform}-${process.arch}`]);
+  assert.equal(
+    fs.readdirSync(modules, { recursive: true }).some((file) => String(file).endsWith(".pdb")),
+    false
+  );
+  assert.ok(fs.existsSync(path.join(modules, "node-pty", "THIRD_PARTY_LICENSES", "winpty-LICENSE")));
+
+  const shell = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "/bin/sh";
+  const args = process.platform === "win32" ? ["/d", "/s", "/c", "echo prune-ok"] : ["-c", "echo prune-ok"];
+  const script = [
+    "const pty=require(process.argv[1]);",
+    "const shell=process.argv[2];",
+    "const args=JSON.parse(process.argv[3]);",
+    "const terminal=pty.spawn(shell,args,{cwd:process.cwd(),env:process.env,cols:80,rows:24});",
+    "terminal.onData((chunk)=>process.stdout.write(chunk));",
+    "terminal.onExit(()=>process.exit(0));",
+    "setTimeout(()=>process.exit(2),8000);",
+  ].join("");
+  const smoke = spawnSync(
+    process.execPath,
+    ["-e", script, path.join(modules, "node-pty"), shell, JSON.stringify(args)],
+    { cwd: appDir, env: process.env, encoding: "utf8", timeout: 10000 }
+  );
+  assert.equal(smoke.status, 0, smoke.stderr || `PTY smoke exited ${smoke.status}`);
+  assert.match(smoke.stdout, /prune-ok/);
 });

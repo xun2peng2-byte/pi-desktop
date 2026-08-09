@@ -1,0 +1,210 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+function treeBytes(target) {
+  let total = 0;
+  let stat;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    return 0;
+  }
+  if (!stat.isDirectory()) return stat.size;
+  for (const name of fs.readdirSync(target)) total += treeBytes(path.join(target, name));
+  return total;
+}
+
+function removeTarget(target, report) {
+  if (!fs.existsSync(target)) return;
+  report.removedBytes += treeBytes(target);
+  report.removedEntries += 1;
+  fs.rmSync(target, { recursive: true, force: true });
+}
+
+function removeMatchingFiles(root, predicate, report) {
+  if (!fs.existsSync(root)) return;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const target = path.join(root, entry.name);
+    if (entry.isDirectory()) removeMatchingFiles(target, predicate, report);
+    else if (predicate(target, entry.name)) removeTarget(target, report);
+  }
+}
+
+function removeNamedDirectories(root, name, report) {
+  if (!fs.existsSync(root)) return;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const target = path.join(root, entry.name);
+    if (entry.name === name) removeTarget(target, report);
+    else removeNamedDirectories(target, name, report);
+  }
+}
+
+function emptyReport() {
+  return { removedBytes: 0, removedEntries: 0 };
+}
+
+function pruneRuntimeDependencies(appDir, { platform = process.platform, arch = process.arch } = {}) {
+  const report = emptyReport();
+  const modules = path.join(appDir, "node_modules");
+  const nodePty = path.join(modules, "node-pty");
+  const prebuilds = path.join(nodePty, "prebuilds");
+  const keepPrebuild = `${platform}-${arch}`;
+
+  if (fs.existsSync(prebuilds)) {
+    for (const name of fs.readdirSync(prebuilds)) {
+      if (name !== keepPrebuild) removeTarget(path.join(prebuilds, name), report);
+    }
+  }
+  const winptyLicense = path.join(nodePty, "deps", "winpty", "LICENSE");
+  if (fs.existsSync(winptyLicense)) {
+    const licenseCopy = path.join(nodePty, "THIRD_PARTY_LICENSES", "winpty-LICENSE");
+    fs.mkdirSync(path.dirname(licenseCopy), { recursive: true });
+    fs.copyFileSync(winptyLicense, licenseCopy);
+  }
+  for (const name of ["deps", "scripts", "src", "third_party"]) {
+    removeTarget(path.join(nodePty, name), report);
+  }
+  removeTarget(path.join(nodePty, "binding.gyp"), report);
+  removeMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map"), report);
+  return report;
+}
+
+function prunePiSeed(appDir) {
+  const report = emptyReport();
+  const piRoot = path.join(appDir, "vendor", "pi");
+  removeTarget(path.join(piRoot, "docs"), report);
+  removeTarget(path.join(piRoot, "examples"), report);
+  removeMatchingFiles(piRoot, (_file, name) => name.endsWith(".map"), report);
+  return report;
+}
+
+function prunePortableNode(appDir) {
+  const report = emptyReport();
+  const nodeRoot = path.join(appDir, "vendor", "node");
+  removeNamedDirectories(nodeRoot, "corepack", report);
+  removeMatchingFiles(nodeRoot, (_file, name) => name.endsWith(".map"), report);
+  return report;
+}
+
+function pruneElectronLocales(bundleRoot, { platform = process.platform } = {}) {
+  const report = emptyReport();
+  const localeRoot =
+    platform === "darwin"
+      ? path.join(
+          bundleRoot,
+          "Contents",
+          "Frameworks",
+          "Electron Framework.framework",
+          "Versions",
+          "A",
+          "Resources"
+        )
+      : path.join(bundleRoot, "locales");
+  if (!fs.existsSync(localeRoot)) return report;
+
+  const keep = platform === "darwin" ? new Set(["en.lproj", "zh_CN.lproj"]) : new Set(["en-US.pak", "zh-CN.pak"]);
+  for (const name of fs.readdirSync(localeRoot)) {
+    const isLocale = platform === "darwin" ? name.endsWith(".lproj") : name.endsWith(".pak");
+    if (isLocale && !keep.has(name)) removeTarget(path.join(localeRoot, name), report);
+  }
+  return report;
+}
+
+function listMatchingFiles(root, predicate, output = []) {
+  if (!fs.existsSync(root)) return output;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const target = path.join(root, entry.name);
+    if (entry.isDirectory()) listMatchingFiles(target, predicate, output);
+    else if (predicate(target, entry.name)) output.push(target);
+  }
+  return output;
+}
+
+function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
+  const errors = [];
+  const modules = path.join(appDir, "node_modules");
+  const nodePty = path.join(modules, "node-pty");
+  const expectedPrebuild = path.join(nodePty, "prebuilds", `${platform}-${arch}`);
+  if (!fs.existsSync(path.join(appDir, "vendor", "pi", "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
+  if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
+  if (!fs.existsSync(expectedPrebuild)) errors.push(`缺少 node-pty ${platform}-${arch} 预编译目录`);
+  if (!listMatchingFiles(expectedPrebuild, (_file, name) => name.endsWith(".node")).length) {
+    errors.push(`node-pty ${platform}-${arch} 没有原生 .node 文件`);
+  }
+
+  const prebuildRoot = path.join(nodePty, "prebuilds");
+  if (fs.existsSync(prebuildRoot)) {
+    const unexpected = fs.readdirSync(prebuildRoot).filter((name) => name !== `${platform}-${arch}`);
+    if (unexpected.length) errors.push(`包含非目标 node-pty 架构：${unexpected.join(", ")}`);
+  }
+  const debugFiles = listMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map"));
+  if (debugFiles.length) errors.push(`运行时依赖仍包含 ${debugFiles.length} 个 PDB/source map`);
+  const piMaps = listMatchingFiles(path.join(appDir, "vendor", "pi"), (_file, name) => name.endsWith(".map"));
+  if (piMaps.length) errors.push(`Pi 种子仍包含 ${piMaps.length} 个 source map`);
+  const portableNodeRoot = path.join(appDir, "vendor", "node");
+  const nodeMaps = listMatchingFiles(portableNodeRoot, (_file, name) => name.endsWith(".map"));
+  if (nodeMaps.length) errors.push(`便携 Node 仍包含 ${nodeMaps.length} 个 source map`);
+  if (fs.existsSync(portableNodeRoot)) {
+    const corepackPackages = [];
+    const collectCorepack = (directory) => {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const target = path.join(directory, entry.name);
+        if (entry.name === "corepack") corepackPackages.push(target);
+        else collectCorepack(target);
+      }
+    };
+    collectCorepack(portableNodeRoot);
+    if (corepackPackages.length) errors.push("便携 Node 仍包含未使用的 Corepack 包");
+  }
+  if (fs.existsSync(path.join(appDir, "vendor", "pi", "docs"))) errors.push("Pi 种子仍包含 docs");
+  if (fs.existsSync(path.join(appDir, "vendor", "pi", "examples"))) errors.push("Pi 种子仍包含 examples");
+  const offlineAssets = fs.existsSync(path.join(appDir, "assets"))
+    ? fs.readdirSync(path.join(appDir, "assets")).filter((name) => /^pi-runtime-.*\.tar\.gz$/i.test(name))
+    : [];
+  if (offlineAssets.length) errors.push(`完整包仍包含重复 Pi 离线包：${offlineAssets.join(", ")}`);
+
+  const localeRoot = platform === "darwin"
+    ? path.join(bundleRoot, "Contents", "Frameworks", "Electron Framework.framework", "Versions", "A", "Resources")
+    : path.join(bundleRoot, "locales");
+  if (fs.existsSync(localeRoot)) {
+    const allowed = platform === "darwin" ? new Set(["en.lproj", "zh_CN.lproj"]) : new Set(["en-US.pak", "zh-CN.pak"]);
+    const extra = fs.readdirSync(localeRoot).filter((name) => {
+      const isLocale = platform === "darwin" ? name.endsWith(".lproj") : name.endsWith(".pak");
+      return isLocale && !allowed.has(name);
+    });
+    if (extra.length) errors.push(`仍包含 ${extra.length} 个非目标语言包`);
+  }
+  if (errors.length) throw new Error(`打包内容校验失败：${errors.join("；")}`);
+  return true;
+}
+
+function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
+  const reports = [
+    pruneRuntimeDependencies(appDir, { platform, arch }),
+    prunePiSeed(appDir),
+    prunePortableNode(appDir),
+    pruneElectronLocales(bundleRoot, { platform }),
+  ];
+  return reports.reduce(
+    (total, report) => ({
+      removedBytes: total.removedBytes + report.removedBytes,
+      removedEntries: total.removedEntries + report.removedEntries,
+    }),
+    emptyReport()
+  );
+}
+
+module.exports = {
+  listMatchingFiles,
+  pruneElectronLocales,
+  prunePackagedBundle,
+  prunePiSeed,
+  prunePortableNode,
+  pruneRuntimeDependencies,
+  treeBytes,
+  verifyPackagedBundle,
+};

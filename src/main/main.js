@@ -6,9 +6,9 @@ const os = require("os");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 
-// A signed macOS app bundle must remain immutable. Mutable Pi/Node state lives
-// in Application Support while the packaged resources remain a read-only seed.
-if (process.platform === "darwin" && !process.defaultApp) {
+// Packaged resources are immutable seeds on every platform. Pi/Node updates and
+// health stamps live in userData, so recovery never has to carry a second archive.
+if (app.isPackaged) {
   process.env.PI_DESKTOP_RUNTIME_ROOT ||= path.join(app.getPath("userData"), "runtime");
   process.env.PI_DESKTOP_BUNDLED_ROOT ||= path.join(__dirname, "..", "..");
 }
@@ -18,6 +18,7 @@ const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ProviderAutomation } = require("./provider-automation");
 const { ResourceReloader } = require("./resource-reloader");
+const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
 const { SitePublisher } = require("./site-publisher");
@@ -301,6 +302,10 @@ const {
   pool,
 } = channelManager;
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
+const piMaintenance = new PiMaintenanceRunner({
+  appRoot: path.join(__dirname, "..", ".."),
+  resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
+});
 
 // ---------------------------------------------------------------------------
 // IPC
@@ -360,6 +365,11 @@ ipcMain.handle("pi:prepareProject", async (_e, cwd) => {
     return errorResult(err);
   }
 });
+
+ipcMain.handle("pi:cancelPrepareProject", (_e, cwd) => ({
+  ok: true,
+  ...channelManager.cancelPrepareProject(cwd),
+}));
 
 ipcMain.handle("pi:switchSession", async (_e, file) => {
   try {
@@ -580,6 +590,7 @@ registerRuntimeIpc({
   modelsStore,
   providerAutomation,
   resourceReloader,
+  piMaintenance,
   sendToRenderer,
 });
 const checkForUpdatesAndNotify = (options) => updateController.check(options);
@@ -729,18 +740,16 @@ app.whenReady().then(async () => {
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   }
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
-  // vendor/pi 缺失时自动安装（无系统 Node 会自动下载便携 Node，离线回退 assets tgz）
-  setTimeout(async () => {
-    try {
-      const pr = require(path.join(__dirname, "..", "..", "tools", "pi-runtime.js"));
-      // 自愈：vendor/pi 缺失或冒烟失败（更新中断/并发导致的新旧混杂）→ 强制重装
-      const h = await pr.ensureHealthyVendored();
-      if (h.action && h.action !== "none") smokeLog(`vendored pi ${h.action}: v${h.version || "?"}`);
-      const r = await pr.backgroundUpdate();
-      if (r && r.updated) smokeLog(`pi background-updated to v${r.version}`);
-    } catch (err) {
+  // 可写运行时损坏时优先联网修复，断网则从包内只读 vendor/pi 种子恢复。
+  setTimeout(() => {
+    piMaintenance.ensureAndUpdate().then(({ health, update }) => {
+      if (health.action && health.action !== "none") {
+        smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
+      }
+      if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
+    }).catch((err) => {
       smokeLog(`pi bootstrap failed: ${err && err.message}`);
-    }
+    });
   }, 3000);
   // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
   setTimeout(() => checkForUpdatesAndNotify(), 8000);
@@ -805,6 +814,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  piMaintenance.shutdown();
   frontendPackager.shutdown();
   sitePublisher.shutdown();
   dbManager.shutdown();

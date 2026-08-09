@@ -206,14 +206,29 @@ async function latestVersion() {
   return null;
 }
 
-/** 离线兜底：解压 assets 的完整运行时压缩包（含 node_modules，解压即用） */
+/** 打包应用的离线兜底：从不可变的包内 Pi 种子恢复到 userData。 */
+function installFromBundledSeed(current) {
+  if (path.resolve(BUNDLED_PI_DIR) === path.resolve(PI_DIR)) {
+    throw new Error("当前运行环境没有独立的包内 Pi 恢复种子");
+  }
+  if (!piCliAt(BUNDLED_PI_DIR)) throw new Error("包内 Pi 恢复种子缺少 dist/cli.js");
+  const stagingDir = freshStagingDir();
+  fs.cpSync(BUNDLED_PI_DIR, stagingDir, { recursive: true, verbatimSymlinks: true });
+  if (!piCliAt(stagingDir)) throw new Error("复制后的 Pi 恢复种子结构异常");
+  swapPiDir(stagingDir);
+  const version = vendoredVersion();
+  log(`pi-coding-agent ${version} 已从包内种子恢复`);
+  return { updated: true, version, source: "bundled-seed", previous: current };
+}
+
+/** 开发仓库离线兜底：从 assets 压缩包恢复（发布包会裁掉该开发资产）。 */
 function installFromOfflineTgz(current) {
   const plat = `${process.platform}-${process.arch}`;
   const assets = fs
     .readdirSync(path.join(BUNDLED_ROOT, "assets"))
     .filter((f) => f.startsWith("pi-runtime-v") && f.includes(`-${plat}.tar.gz`));
   if (!assets.length) {
-    throw new Error("在线安装失败，且 assets/ 无匹配的离线运行时包");
+    throw new Error("assets/ 无匹配的开发离线运行时包");
   }
   const tgz = path.join(BUNDLED_ROOT, "assets", assets.sort().reverse()[0]);
   log(`改用离线运行时包：${path.basename(tgz)}`);
@@ -295,12 +310,18 @@ async function doInstallOrUpdatePi(force) {
     return { updated: true, version, source: "vendored", previous: current };
   } catch (err) {
     log(`在线安装不可用：${err.message}`);
+    const recoveryErrors = [];
+    try {
+      return installFromBundledSeed(current);
+    } catch (seedError) {
+      recoveryErrors.push(`包内种子恢复失败：${seedError.message}`);
+    }
     try {
       return installFromOfflineTgz(current);
-    } catch (offlineErr) {
-      // 两条路径都失败时同时携带两边原因，避免离线错误掩盖在线根因
-      throw new Error(`在线安装失败：${err.message}；离线兜底也失败：${offlineErr.message}`);
+    } catch (archiveError) {
+      recoveryErrors.push(`开发离线包恢复失败：${archiveError.message}`);
     }
+    throw new Error(`在线安装失败：${err.message}；${recoveryErrors.join("；")}`);
   }
 }
 
@@ -362,6 +383,7 @@ async function backgroundUpdate({ intervalMs = 24 * 3600 * 1000 } = {}) {
 module.exports = {
   resolvePiCli,
   installOrUpdatePi,
+  installFromBundledSeed,
   backgroundUpdate,
   ensureHealthyVendored,
   healthFingerprintFiles,

@@ -110,7 +110,7 @@ class EmptyUsageStore {
   }
 }
 
-function createHarness(stateGates = new Map()) {
+function createHarness(stateGates = new Map(), options = {}) {
   const clients = [];
   class HarnessClient extends FakeClient {
     constructor() {
@@ -138,6 +138,10 @@ function createHarness(stateGates = new Map()) {
     sendToRenderer() {},
     smokeLog() {},
     dev: false,
+    maxChannels: options.maxChannels,
+    maxIdleChannels: options.maxIdleChannels,
+    idleChannelTtlMs: options.idleChannelTtlMs,
+    now: options.now,
   });
   return { clients, manager, usageStore: manager.usageStore };
 }
@@ -253,7 +257,7 @@ test("an unused standby channel is released when the active run settles", async 
 });
 
 test("reaper keeps an idle-looking channel while its bundle is still pending", async (t) => {
-  const { manager } = createHarness();
+  const { manager } = createHarness(new Map(), { maxIdleChannels: 4 });
   t.after(() => manager.killAllChannels());
 
   await manager.connectProject("/project-1");
@@ -272,6 +276,72 @@ test("reaper keeps an idle-looking channel while its bundle is still pending", a
   manager.reapPool();
   assert.equal(first.client.stopped, true);
   assert.equal(manager.pool.has(first.sessionFile), false);
+});
+
+test("concurrent project prewarm never exceeds the hard channel cap", async (t) => {
+  const { clients, manager } = createHarness(new Map(), { maxChannels: 3, maxIdleChannels: 2 });
+  t.after(() => manager.killAllChannels());
+
+  const results = await Promise.all(
+    Array.from({ length: 8 }, (_value, index) => manager.prepareProject(`/project-${index}`))
+  );
+
+  assert.equal(clients.length, 3);
+  assert.equal(results.filter((result) => result.ready).length, 3);
+  assert.equal(results.filter((result) => result.skipped === "capacity").length, 5);
+});
+
+test("cancelled project prewarm releases its channel after startup", async (t) => {
+  const stateGate = deferred();
+  const { clients, manager } = createHarness(new Map([[1, stateGate.promise]]));
+  t.after(() => manager.killAllChannels());
+
+  const pending = manager.prepareProject("/project");
+  await waitFor(() => clients.length === 1);
+  assert.deepEqual(manager.cancelPrepareProject("/project"), { cancelled: true });
+  stateGate.resolve();
+
+  assert.deepEqual(await pending, { ready: false, cancelled: true });
+  assert.equal(clients[0].stopped, true);
+  assert.equal(manager.pool.size, 0);
+});
+
+test("idle project channels expire after the configured TTL", async (t) => {
+  let clock = 1000;
+  const { manager } = createHarness(new Map(), {
+    maxChannels: 5,
+    maxIdleChannels: 4,
+    idleChannelTtlMs: 1000,
+    now: () => clock,
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project-1");
+  const first = manager.activeChannel();
+  await manager.connectProject("/project-2");
+  clock += 1001;
+  manager.reapPool();
+
+  assert.equal(first.client.stopped, true);
+  assert.equal(manager.pool.has(first.sessionFile), false);
+  assert.equal(manager.activeChannel().cwd, "/project-2");
+});
+
+test("foreground navigation fails cleanly when every channel is busy", async (t) => {
+  const { manager } = createHarness(new Map(), { maxChannels: 2, maxIdleChannels: 1 });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project-1");
+  startActiveRun(manager);
+  await waitFor(() => manager.pool.size === 2);
+  const standby = [...manager.pool.values()].find((channel) => channel.spare);
+  standby.streaming = true;
+
+  await assert.rejects(
+    manager.connectProject("/project-2"),
+    (error) => error && error.code === "PI_CHANNEL_CAPACITY"
+  );
+  assert.equal(manager.pool.size, 2);
 });
 
 test("forking a user message re-keys and keeps the active channel", async (t) => {

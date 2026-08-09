@@ -24,6 +24,12 @@ function createChannelManager(deps) {
     smokeLog,
     dev,
     historyCacheDir,
+    maxChannels,
+    maxIdleChannels,
+    idleChannelTtlMs,
+    now = Date.now,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval,
   } = deps;
   const DEV = dev;
   const AUTO_CONTINUE_MAX = autoContinueMax;
@@ -39,6 +45,7 @@ function createChannelManager(deps) {
   const pool = new Map();
   const startingChannels = new Set();
   const projectStartInflight = new Map();
+  const projectPrewarmRequests = new Map();
   const spareInflight = new Map();
   /** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
   const lastByProject = new Map();
@@ -47,13 +54,26 @@ function createChannelManager(deps) {
   let channelSeq = 0;
   // 所有会话导航共享一个世代；迟到的新建/切换结果不得覆盖用户最后选择的项目或会话。
   let navigationSeq = 0;
-  const MAX_POOL = 5; // 活动频道、运行中后台频道与最近空闲频道的总上限
+  const configuredMaxChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_CHANNELS || "", 10);
+  const MAX_POOL = Number.isSafeInteger(maxChannels)
+    ? Math.max(2, Math.min(8, maxChannels))
+    : Number.isSafeInteger(configuredMaxChannels)
+      ? Math.max(2, Math.min(8, configuredMaxChannels))
+      : 5;
   const configuredIdleChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_IDLE_CHANNELS || "", 10);
-  const memoryBasedIdleChannels = os.totalmem() >= 32 * 1024 ** 3 ? 3 : os.totalmem() >= 16 * 1024 ** 3 ? 2 : 1;
-  // pi RPC 实测常驻约 300MB；高内存机器多留几个热项目，低内存机器仍保持克制。
-  const MAX_IDLE_CHANNELS = Number.isSafeInteger(configuredIdleChannels)
-    ? Math.max(1, Math.min(MAX_POOL - 1, configuredIdleChannels))
-    : memoryBasedIdleChannels;
+  const MAX_IDLE_CHANNELS = Number.isSafeInteger(maxIdleChannels)
+    ? Math.max(0, Math.min(MAX_POOL - 1, maxIdleChannels))
+    : Number.isSafeInteger(configuredIdleChannels)
+      ? Math.max(0, Math.min(MAX_POOL - 1, configuredIdleChannels))
+      : 1;
+  const configuredIdleTtlMs = Number.parseInt(process.env.PI_DESKTOP_IDLE_CHANNEL_TTL_MS || "", 10);
+  const IDLE_CHANNEL_TTL_MS = Number.isFinite(idleChannelTtlMs)
+    ? Math.max(1000, Math.min(60 * 60 * 1000, idleChannelTtlMs))
+    : Number.isSafeInteger(configuredIdleTtlMs)
+      ? Math.max(1000, Math.min(60 * 60 * 1000, configuredIdleTtlMs))
+      : 2 * 60 * 1000;
+  let idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
+  if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
   const usageStore = new UsageStore({
     getRoot: getSessionsRoot,
@@ -72,6 +92,10 @@ function createChannelManager(deps) {
   
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
+  }
+
+  function channelCount() {
+    return new Set([...pool.values(), ...startingChannels]).size;
   }
 
   function assertCurrentNavigation(requestSeq, message = "导航请求已过期") {
@@ -201,6 +225,7 @@ function createChannelManager(deps) {
     let autoRetryPending = false;
     if (msg && msg.type === "agent_settled") {
       clearPromptPending(channel);
+      channel.lastActive = now();
       autoRetryPending = scheduleAutoContinue(channel);
       channel.streaming = autoRetryPending;
       releaseSpareIfRedundant(channel.cwd);
@@ -238,7 +263,35 @@ function createChannelManager(deps) {
     sendToRenderer("pi:event", { type: "__pool_status__", running: poolStatus() });
   }
   
-  async function spawnChannel(cwd) {
+  function channelCapacityError() {
+    const error = new Error(`后台会话已达到 ${MAX_POOL} 个进程的内存保护上限，请等待运行中的会话结束后重试`);
+    error.code = "PI_CHANNEL_CAPACITY";
+    return error;
+  }
+
+  function disposeChannel(channel, reason) {
+    if (!channel || channel.dead || channel.sessionFile === activeKey || !isChannelIdle(channel)) return false;
+    if (channel.sessionFile && pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+    if (lastByProject.get(channel.cwd) === channel.sessionFile) lastByProject.delete(channel.cwd);
+    channel.spare = false;
+    channel.client.stop();
+    smokeLog(`${reason} channel ${channel.sessionFile || channel.id}`);
+    return true;
+  }
+
+  function ensureChannelCapacity({ prewarm = false } = {}) {
+    if (channelCount() < MAX_POOL) return true;
+    if (prewarm) {
+      reapPool({ expiredOnly: true });
+      return channelCount() < MAX_POOL;
+    }
+    reapPool({ reserveSlots: 1 });
+    if (channelCount() < MAX_POOL) return true;
+    throw channelCapacityError();
+  }
+
+  async function spawnChannel(cwd, { prewarm = false } = {}) {
+    if (!ensureChannelCapacity({ prewarm })) return null;
     const cliPath = resolvePiCli();
     if (!cliPath) {
       throw new Error(
@@ -254,7 +307,7 @@ function createChannelManager(deps) {
       promptPending: false,
       promptPendingTimer: null,
       dead: false,
-      lastActive: Date.now(),
+      lastActive: now(),
       id: ++channelSeq,
       bundleCache: new AsyncRevisionCache({ maxAgeMs: 30000 }),
       autoContinueCount: 0, // 连续自动续跑次数（健康结束/用户干预时清零）
@@ -319,10 +372,7 @@ function createChannelManager(deps) {
 
   function disposeSpare(channel, reason) {
     if (!channel || !channel.spare) return;
-    if (pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
-    channel.spare = false;
-    channel.client.stop();
-    smokeLog(`standby channel ${reason} cwd=${channel.cwd}`);
+    if (disposeChannel(channel, `standby ${reason}`)) smokeLog(`standby channel ${reason} cwd=${channel.cwd}`);
   }
 
   function releaseSpareIfRedundant(cwd) {
@@ -334,11 +384,12 @@ function createChannelManager(deps) {
 
   function ensureSpare(cwd) {
     if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd) || spareInflight.has(cwd)) return;
-    if (pool.size + startingChannels.size >= MAX_POOL) return;
+    if (!ensureChannelCapacity({ prewarm: true })) return;
 
     const launch = { claimed: false, promise: null };
-    launch.promise = spawnChannel(cwd)
+    launch.promise = spawnChannel(cwd, { prewarm: true })
       .then((channel) => {
+        if (!channel) return null;
         channel.spare = true;
         if (!launch.claimed && !projectNeedsSpare(cwd)) {
           disposeSpare(channel, "no longer needed");
@@ -378,24 +429,26 @@ function createChannelManager(deps) {
     channel.spare = false;
     activeKey = channel.sessionFile;
     runtimeState.currentCwd = channel.cwd;
-    channel.lastActive = Date.now();
+    channel.lastActive = now();
     lastByProject.set(channel.cwd, channel.sessionFile);
     if (previous && previous !== channel) releaseSpareIfRedundant(previous.cwd);
     releaseSpareIfRedundant(channel.cwd);
   }
   
-  /** 回收多余的空闲后台进程 */
-  function reapPool() {
+  /** 回收过期或超出内存预算的空闲后台进程。 */
+  function reapPool({ reserveSlots = 0, expiredOnly = false } = {}) {
     const idle = [...pool.values()].filter(
       (channel) => channel.sessionFile !== activeKey && isChannelIdle(channel)
     );
-    if (pool.size <= MAX_POOL && idle.length <= MAX_IDLE_CHANNELS) return;
     idle.sort((a, b) => a.lastActive - b.lastActive);
-    while ((pool.size > MAX_POOL || idle.length > MAX_IDLE_CHANNELS) && idle.length) {
-      const victim = idle.shift();
-      pool.delete(victim.sessionFile);
-      victim.client.stop();
-      smokeLog(`reaped channel ${victim.sessionFile}`);
+    let retainedIdle = idle.length;
+    const targetSize = Math.max(1, MAX_POOL - Math.max(0, reserveSlots));
+    for (const victim of idle) {
+      const expired = now() - victim.lastActive >= IDLE_CHANNEL_TTL_MS;
+      const overCapacity = channelCount() > targetSize;
+      const overIdleBudget = retainedIdle > MAX_IDLE_CHANNELS;
+      if (!expired && (expiredOnly || (!overCapacity && !overIdleBudget))) continue;
+      if (disposeChannel(victim, expired ? "expired idle" : "reaped")) retainedIdle -= 1;
     }
   }
   
@@ -403,9 +456,14 @@ function createChannelManager(deps) {
     for (const channel of startingChannels) channel.client.stop();
     startingChannels.clear();
     projectStartInflight.clear();
+    projectPrewarmRequests.clear();
   }
   
   function killAllChannels() {
+    if (idleReaperTimer) {
+      clearIntervalFn(idleReaperTimer);
+      idleReaperTimer = null;
+    }
     for (const channel of pool.values()) channel.client.stop();
     stopStartingChannels();
     pool.clear();
@@ -503,26 +561,53 @@ function createChannelManager(deps) {
   }
   
   /** 同一项目的 hover 预备与正式切换共享冷启动，避免重复起两个大进程。 */
-  function getOrStartProjectChannel(cwd) {
+  function getOrStartProjectChannel(cwd, { prewarm = false } = {}) {
     const existing = findProjectChannel(cwd);
     if (existing) return Promise.resolve(existing);
     const inflight = projectStartInflight.get(cwd);
-    if (inflight) return inflight;
-    const pending = spawnChannel(cwd).finally(() => {
-      if (projectStartInflight.get(cwd) === pending) projectStartInflight.delete(cwd);
+    if (inflight) {
+      if (!prewarm) inflight.claimed = true;
+      return inflight.promise;
+    }
+    if (prewarm && !ensureChannelCapacity({ prewarm: true })) return Promise.resolve(null);
+    const launch = { claimed: !prewarm, promise: null };
+    launch.promise = spawnChannel(cwd, { prewarm }).finally(() => {
+      if (projectStartInflight.get(cwd) === launch) projectStartInflight.delete(cwd);
     });
-    projectStartInflight.set(cwd, pending);
-    return pending;
+    projectStartInflight.set(cwd, launch);
+    return launch.promise;
   }
   
   /** 鼠标移入项目时后台准备频道和首屏；不改变当前活动项目。 */
   async function prepareProject(cwd) {
     if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
-    const channel = await getOrStartProjectChannel(cwd);
-    channel.lastActive = Date.now();
-    await channelBundle(channel);
-    reapPool();
-    return { ready: true, sessionFile: channel.sessionFile };
+    const previous = projectPrewarmRequests.get(cwd);
+    if (previous) previous.cancelled = true;
+    const request = { cancelled: false, claimed: false };
+    projectPrewarmRequests.set(cwd, request);
+    try {
+      const channel = await getOrStartProjectChannel(cwd, { prewarm: true });
+      if (!channel) return { ready: false, skipped: "capacity" };
+      const releaseCancelled = () => {
+        if (!request.cancelled || request.claimed || projectPrewarmRequests.get(cwd) !== request) return false;
+        return disposeChannel(channel, "cancelled prewarm");
+      };
+      if (releaseCancelled()) return { ready: false, cancelled: true };
+      channel.lastActive = now();
+      await channelBundle(channel);
+      if (releaseCancelled()) return { ready: false, cancelled: true };
+      reapPool();
+      return { ready: true, sessionFile: channel.sessionFile };
+    } finally {
+      if (projectPrewarmRequests.get(cwd) === request) projectPrewarmRequests.delete(cwd);
+    }
+  }
+
+  function cancelPrepareProject(cwd) {
+    const request = projectPrewarmRequests.get(cwd);
+    if (!request) return { cancelled: false };
+    request.cancelled = true;
+    return { cancelled: true };
   }
   
   /** 启动/切换项目：优先重挂该项目最近的频道；没有可复用频道时才启动进程。 */
@@ -530,6 +615,8 @@ function createChannelManager(deps) {
     const requestSeq = ++navigationSeq;
     runtimeState.currentCwd = cwd;
     rememberCwd(cwd);
+    const prewarm = projectPrewarmRequests.get(cwd);
+    if (prewarm) prewarm.claimed = true;
   
     const channel = await getOrStartProjectChannel(cwd);
     try {
@@ -723,6 +810,7 @@ function createChannelManager(deps) {
     stopStartingChannels,
     killAllChannels,
     prepareProject,
+    cancelPrepareProject,
     connectProject,
     switchToSession,
     newSession,

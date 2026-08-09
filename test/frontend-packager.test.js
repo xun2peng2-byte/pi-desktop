@@ -206,12 +206,12 @@ test("frontend packaging IPC and renderer wiring remain connected", () => {
   const preload = fs.readFileSync(path.join(root, "src/main/preload.js"), "utf8");
   const ipc = fs.readFileSync(path.join(root, "src/main/git-ipc.js"), "utf8");
   const panel = fs.readFileSync(path.join(root, "src/renderer/git-panel.js"), "utf8");
-  const html = fs.readFileSync(path.join(root, "src/renderer/index.html"), "utf8");
+  const lazyPanels = fs.readFileSync(path.join(root, "src/renderer/lazy-panels.js"), "utf8");
   assert.match(main, /new FrontendPackager/);
   assert.match(main, /frontendPackager\.shutdown/);
   assert.match(preload, /gitFrontendPackStart/);
   assert.match(preload, /onGitFrontendPackEvent/);
   assert.match(ipc, /gitproj:frontendPackStart/);
   assert.match(panel, /frontendPackUi\.buttonHtml/);
-  assert.match(html, /frontend-pack-ui\.js/);
+  assert.match(lazyPanels, /frontend-pack-ui\.js/);
 });

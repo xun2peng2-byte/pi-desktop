@@ -57,5 +57,6 @@ test("application startup keeps validation cached and starts the window before b
   assert.match(launcher, /ensureHealthyVendored\(\{ useCachedCheck: true \}\)/);
   assert.ok(lifecycle.indexOf("agentBridgesReady = startAgentBridges()") < lifecycle.indexOf("createWindow()"));
   assert.ok(lifecycle.indexOf("createWindow()") < lifecycle.indexOf("prepareProject(startupCwd)"));
-  assert.match(lifecycle, /setTimeout\(async \(\) => \{[\s\S]*ensureHealthyVendored\(\)/);
+  assert.match(lifecycle, /setTimeout\(\(\) => \{[\s\S]*piMaintenance\.ensureAndUpdate\(\)/);
+  assert.doesNotMatch(lifecycle, /require\([^\n]*pi-runtime\.js[^\n]*\)[\s\S]{0,200}ensureHealthyVendored/);
 });

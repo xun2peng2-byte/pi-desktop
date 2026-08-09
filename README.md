@@ -91,12 +91,13 @@
 
 ## 运行
 
-前置：仅需安装 [Node.js](https://nodejs.org/)（>=18）或什么都不装（会自动下载便携 Node）。**无需手动安装 pi**。
+源码运行需要 [Node.js](https://nodejs.org/)（>=18）与 pnpm 10。**无需手动安装 pi**。
 
-**clone 后直接启动**：
+**clone 后启动**：
 
 ```bash
-pnpm start      # 首次自动解压内置 Electron（约 10 秒），之后秒启；无需 pnpm install
+pnpm install
+pnpm start      # 首次自动解压内置 Electron（约 10 秒），之后秒启
 pnpm dev        # 启动 + DevTools
 ```
 
@@ -105,7 +106,7 @@ pnpm dev        # 启动 + DevTools
 | 依赖 | 处理策略 |
 |------|---------|
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
-| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.82.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
+| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.84.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
 | **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
 
 **pi 版本自动更新**：每次 `pnpm start` 后台静默检查 npm 最新版（每天最多一次），有新版自动下载到 `vendor/pi/`，**下次启动生效**；更新失败不影响当前使用。
@@ -137,8 +138,7 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 | 组件 | 打包内容 | 说明 |
 |------|---------|------|
 | Electron | `vendor/electron`（解压态） | Windows 目录或 macOS `.app` 应用壳 |
-| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 包内只读种子；macOS 更新副本位于 Application Support，避免破坏应用签名 |
-| pi 离线包 | `assets/pi-runtime-*.tar.gz` | 断网环境的 pi 安装兼底 |
+| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 包内只读种子；更新副本位于用户数据目录，损坏时从种子恢复 |
 | Node | `vendor/node/<平台-架构>` | 内置便携 Node，供 pi 和扩展安装使用 |
 | SSH | Windows OpenSSH + sshpass / macOS 系统 OpenSSH + 内置 sshpass | 两个平台都支持密码 SSH 连接 |
 | tools | `tools/pi-runtime.js`、`node-runtime.js` | 主进程 pi 更新/便携 Node 下载逻辑 |
@@ -163,7 +163,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 | macOS 安装版 | 下载并校验完整 App ZIP 与代码签名 → 退出后原子替换 `.app` 并重启 |
 
 说明：
-- Windows 增量包排除大体积 Electron、离线包与 `vendor/`；macOS 为保证签名完整性始终更新整个 `.app`
+- Windows 增量包排除开发期 Electron 缓存与 `vendor/`；macOS 为保证签名完整性始终更新整个 `.app`
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
 
@@ -220,8 +220,8 @@ src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态�
 tools/        start.js（免安装智能启动 + pi 自动更新）、pi-runtime.js、node-runtime.js、
               prepare-electron.js、pack.js（绿色版打包）
 assets/       electron-v43.2.0-win32-x64.zip（Electron 官方运行时）
-              pi-runtime-v0.82.1-win32-x64.tar.gz（pi CLI 离线运行时，含依赖）
-test/         rpc-smoke.js
+               pi-runtime-v0.84.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
+test/         单元测试与隔离 CDP 端到端检查
 ```
 
 ## 已知边界 / Roadmap

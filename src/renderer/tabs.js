@@ -65,6 +65,7 @@ window.WorkspaceTabs = (() => {
     if (kind !== "db" && window.DbPanel && window.DbPanel.dismissTransientUi) {
       window.DbPanel.dismissTransientUi();
     }
+    if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");

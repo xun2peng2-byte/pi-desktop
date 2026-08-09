@@ -146,6 +146,7 @@ test("model price changes notify the usage dashboard immediately", async () => {
   const handlers = new Map();
   const modelChanges = [];
   const rendererEvents = [];
+  const piCalls = [];
   let restarts = 0;
   registerRuntimeIpc({
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
@@ -169,6 +170,17 @@ test("model price changes notify the usage dashboard immediately", async () => {
       restartIdleChannels: async () => {
         restarts += 1;
         return { restarted: true };
+      },
+      installPi: async (maintenance) => ({ installed: await maintenance.install() }),
+    },
+    piMaintenance: {
+      latestVersion: async () => {
+        piCalls.push("latest");
+        return "2.0.0";
+      },
+      install: async () => {
+        piCalls.push("install");
+        return "2.0.0";
       },
     },
     sendToRenderer: (...args) => rendererEvents.push(args),
@@ -194,12 +206,20 @@ test("model price changes notify the usage dashboard immediately", async () => {
     await handlers.get("modelsConfig:enrich")({}, {}, [{ id: "manual" }]),
     { ok: true, models: [{ id: "manual" }], enrichedCount: 0 }
   );
+  assert.deepEqual(await handlers.get("pi:checkUpdate")(), {
+    ok: true,
+    latest: "2.0.0",
+    current: null,
+    hasUpdate: false,
+  });
+  assert.deepEqual(await handlers.get("pi:update")(), { ok: true, installed: "2.0.0" });
   assert.deepEqual(modelChanges, [
     ["save", "routercode", null, { models: [] }],
     ["delete", "routercode"],
     ["batch", { imported: { models: [] } }],
   ]);
   assert.equal(restarts, 3);
+  assert.deepEqual(piCalls, ["latest", "install"]);
   assert.deepEqual(rendererEvents, [
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
@@ -226,6 +246,40 @@ test("ResourceReloader stops only idle channels and restores the active session"
   assert.deepEqual(stopped, ["active"]);
   assert.deepEqual([...pool.keys()], ["busy.jsonl"]);
   assert.deepEqual(result, { restarted: true, bundle: { file: "active.jsonl" } });
+});
+
+test("ResourceReloader restores an idle active session after Pi maintenance", async () => {
+  const stopped = [];
+  const restored = [];
+  const active = { sessionFile: "active.jsonl", idle: true, client: { stop: () => stopped.push("active") } };
+  const channels = {
+    pool: new Map([[active.sessionFile, active]]),
+    activeChannel: () => active,
+    stopStartingChannels() {},
+    switchToSession: async (file) => {
+      restored.push(file);
+      return { file };
+    },
+    connectProject: async () => ({}),
+    getCurrentCwd: () => "project",
+  };
+  const reloader = new ResourceReloader(channels, (channel) => Boolean(channel && channel.idle));
+  const maintenance = {
+    install: async ({ beforeStart }) => {
+      beforeStart();
+      return { updated: false, version: "1.0.0" };
+    },
+  };
+
+  const result = await reloader.installPi(maintenance);
+  assert.deepEqual(stopped, ["active"]);
+  assert.deepEqual(restored, ["active.jsonl"]);
+  assert.deepEqual(result, {
+    updated: false,
+    version: "1.0.0",
+    restarted: true,
+    bundle: { file: "active.jsonl" },
+  });
 });
 
 test("UpdateController deduplicates concurrent checks and emits status", async () => {

@@ -11,6 +11,7 @@ const { spawnSync } = require("node:child_process");
 const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
+const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
 
 function log(message) {
   process.stdout.write(`[pack] ${message}\n`);
@@ -46,7 +47,9 @@ function ensureElectron(vendorDir) {
 function removeDevelopmentAssets(appDir) {
   const assets = path.join(appDir, "assets");
   for (const file of fs.readdirSync(assets)) {
-    if (/^electron-.*\.zip$/i.test(file)) fs.rmSync(path.join(assets, file), { force: true });
+    if (/^(electron-.*\.zip|pi-runtime-.*\.tar\.gz)$/i.test(file)) {
+      fs.rmSync(path.join(assets, file), { force: true });
+    }
   }
 }
 
@@ -231,6 +234,15 @@ async function main() {
 
   const bundle = process.platform === "darwin" ? createMacBundle(outDir) : buildWindowsBundle(outDir);
   await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "");
+  const pruneReport = prunePackagedBundle({
+    appDir: bundle.appDir,
+    bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
+  });
+  verifyPackagedBundle({
+    appDir: bundle.appDir,
+    bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
+  });
+  log(`已裁剪 ${(pruneReport.removedBytes / 1024 / 1024).toFixed(1)} MiB 非运行时内容`);
   const executable = process.platform === "darwin" ? finishMacBundle(bundle) : finishWindowsBundle(outDir);
   log(`已生成 ${path.relative(ROOT, executable)}`);
 
@@ -269,4 +281,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { copyRuntimeDependencies };
+module.exports = { copyRuntimeDependencies, removeDevelopmentAssets };

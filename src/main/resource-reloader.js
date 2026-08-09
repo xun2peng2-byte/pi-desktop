@@ -35,18 +35,28 @@ class ResourceReloader {
     return this.restoreActive(this.stopIdleChannels());
   }
 
-  async installPi(piRuntime) {
-    const active = this.channels.activeChannel();
-    const restorableFile =
-      this.isChannelIdle(active) && active.sessionFile && !active.sessionFile.startsWith("ephemeral-")
-        ? active.sessionFile
-        : null;
-    this.stopIdleChannels();
-    const result = await piRuntime.installOrUpdatePi();
-    if (!result.updated || !restorableFile) {
-      return { ...result, restarted: false, bundle: null };
+  async installPi(maintenance) {
+    let restorableFile = null;
+    let maintenanceStarted = false;
+    try {
+      const result = await maintenance.install({
+        beforeStart: () => {
+          maintenanceStarted = true;
+          restorableFile = this.stopIdleChannels();
+        },
+      });
+      if (!restorableFile) return { ...result, restarted: false, bundle: null };
+      return { ...result, ...(await this.restoreActive(restorableFile)) };
+    } catch (error) {
+      if (maintenanceStarted && restorableFile) {
+        try {
+          await this.restoreActive(restorableFile);
+        } catch (restoreError) {
+          error.message += `；恢复当前会话失败：${restoreError && restoreError.message ? restoreError.message : restoreError}`;
+        }
+      }
+      throw error;
     }
-    return { ...result, ...(await this.restoreActive(restorableFile)) };
   }
 }
 

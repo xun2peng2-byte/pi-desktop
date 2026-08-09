@@ -1,0 +1,270 @@
+"use strict";
+
+const COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
+const COMPACT = Object.freeze({
+  ENTRY_ID: 0,
+  FALLBACK_ID: 1,
+  TIMESTAMP: 2,
+  PROVIDER: 3,
+  MODEL: 4,
+  SOURCE_TYPE: 5,
+  INPUT: 6,
+  OUTPUT: 7,
+  CACHE_READ: 8,
+  CACHE_WRITE: 9,
+  TOTAL: 10,
+  COST_INPUT: 11,
+  COST_OUTPUT: 12,
+  COST_CACHE_READ: 13,
+  COST_CACHE_WRITE: 14,
+  COST_TOTAL: 15,
+  STATUS: 16,
+  SUCCESS: 17,
+  STOP_REASON: 18,
+  FIRST_TOKEN_MS: 19,
+  TOTAL_DURATION_MS: 20,
+  SUMMARY_FINGERPRINT: 21,
+  TOKENS_BEFORE: 22,
+});
+
+function finiteNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function optionalDuration(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function calculateTokensPerSecond(outputTokens, firstTokenMs, totalDurationMs) {
+  const output = finiteNumber(outputTokens);
+  const first = optionalDuration(firstTokenMs);
+  const total = optionalDuration(totalDurationMs);
+  if (output <= 0 || first == null || total == null || total <= first) return null;
+  return (output * 1000) / (total - first);
+}
+
+function usageShape(usage) {
+  const u = usage || {};
+  const input = finiteNumber(u.input);
+  const output = finiteNumber(u.output);
+  const cacheRead = finiteNumber(u.cacheRead);
+  const cacheWrite = finiteNumber(u.cacheWrite);
+  const totalTokens = finiteNumber(u.totalTokens) || input + output + cacheRead + cacheWrite;
+  const cost = u.cost || {};
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens,
+    cost: {
+      input: finiteNumber(cost.input),
+      output: finiteNumber(cost.output),
+      cacheRead: finiteNumber(cost.cacheRead),
+      cacheWrite: finiteNumber(cost.cacheWrite),
+      total: finiteNumber(cost.total),
+    },
+  };
+}
+
+function normalizePricing(pricing) {
+  if (!pricing || typeof pricing !== "object") return null;
+  const rates = {};
+  for (const key of COST_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(pricing, key)) return null;
+    const rate = Number(pricing[key]);
+    if (!Number.isFinite(rate) || rate < 0) return null;
+    rates[key] = rate;
+  }
+  return rates;
+}
+
+function repriceUsage(usage, pricing) {
+  const shaped = usageShape(usage);
+  const rates = normalizePricing(pricing);
+  if (!rates) return shaped;
+  const cost = {};
+  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key]) / 1_000_000;
+  cost.total = COST_KEYS.reduce((total, key) => total + cost[key], 0);
+  return { ...shaped, cost };
+}
+
+function textFingerprint(value) {
+  const text = String(value || "");
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${text.length}:${(hash >>> 0).toString(36)}`;
+}
+
+function sourceLabel(sourceType) {
+  if (sourceType === "assistant") return "会话请求";
+  if (sourceType === "tool") return "工具请求";
+  if (sourceType === "compaction") return "压缩摘要";
+  if (sourceType === "branchSummary") return "分支摘要";
+  return "请求";
+}
+
+function compactRecord(record) {
+  const usage = usageShape(record.usage);
+  return [
+    record.entryId || null,
+    record.entryId ? null : record.id,
+    record.timestamp,
+    record.provider,
+    record.model,
+    record.sourceType,
+    usage.input,
+    usage.output,
+    usage.cacheRead,
+    usage.cacheWrite,
+    usage.totalTokens,
+    usage.cost.input,
+    usage.cost.output,
+    usage.cost.cacheRead,
+    usage.cost.cacheWrite,
+    usage.cost.total,
+    record.status,
+    record.success ? 1 : 0,
+    record.stopReason || null,
+    optionalDuration(record.firstTokenMs),
+    optionalDuration(record.totalDurationMs),
+    record.summaryFingerprint || (record.summary ? textFingerprint(record.summary) : null),
+    finiteNumber(record.tokensBefore),
+  ];
+}
+
+function compactSession(session) {
+  return {
+    file: session.file,
+    cwd: session.cwd,
+    sessionName: session.sessionName,
+    records: session.records.map(compactRecord),
+  };
+}
+
+function expandCachedRecord(item, session) {
+  const usage = {
+    input: item[COMPACT.INPUT],
+    output: item[COMPACT.OUTPUT],
+    cacheRead: item[COMPACT.CACHE_READ],
+    cacheWrite: item[COMPACT.CACHE_WRITE],
+    totalTokens: item[COMPACT.TOTAL],
+    cost: {
+      input: item[COMPACT.COST_INPUT],
+      output: item[COMPACT.COST_OUTPUT],
+      cacheRead: item[COMPACT.COST_CACHE_READ],
+      cacheWrite: item[COMPACT.COST_CACHE_WRITE],
+      total: item[COMPACT.COST_TOTAL],
+    },
+  };
+  const firstTokenMs = item[COMPACT.FIRST_TOKEN_MS];
+  const totalDurationMs = item[COMPACT.TOTAL_DURATION_MS];
+  const entryId = item[COMPACT.ENTRY_ID];
+  return {
+    id: entryId ? `${session.file}:${entryId}` : item[COMPACT.FALLBACK_ID],
+    entryId,
+    file: session.file,
+    cwd: session.cwd || null,
+    sessionName: session.sessionName || null,
+    timestamp: item[COMPACT.TIMESTAMP],
+    provider: item[COMPACT.PROVIDER],
+    model: item[COMPACT.MODEL],
+    sourceType: item[COMPACT.SOURCE_TYPE],
+    sourceLabel: sourceLabel(item[COMPACT.SOURCE_TYPE]),
+    summary: null,
+    summaryFingerprint: item[COMPACT.SUMMARY_FINGERPRINT],
+    tokensBefore: item[COMPACT.TOKENS_BEFORE],
+    usage,
+    status: item[COMPACT.STATUS],
+    success: !!item[COMPACT.SUCCESS],
+    stopReason: item[COMPACT.STOP_REASON],
+    firstTokenMs,
+    totalDurationMs,
+    tokensPerSecond: calculateTokensPerSecond(usage.output, firstTokenMs, totalDurationMs),
+    latencyMs: totalDurationMs == null ? 0 : totalDurationMs,
+  };
+}
+
+function compactRecordId(item, file) {
+  return item[COMPACT.ENTRY_ID] ? `${file}:${item[COMPACT.ENTRY_ID]}` : item[COMPACT.FALLBACK_ID];
+}
+
+function compactRecordFingerprint(item, file) {
+  const sourceType = item[COMPACT.SOURCE_TYPE];
+  const sourceIdentity = sourceType === "compaction" || sourceType === "branchSummary"
+    ? `${item[COMPACT.SUMMARY_FINGERPRINT] || textFingerprint("")}\u001f${item[COMPACT.TOKENS_BEFORE] || 0}`
+    : item[COMPACT.TIMESTAMP] || 0;
+  return [
+    file,
+    sourceIdentity,
+    sourceType || "",
+    item[COMPACT.INPUT] || 0,
+    item[COMPACT.OUTPUT] || 0,
+    item[COMPACT.CACHE_READ] || 0,
+    item[COMPACT.CACHE_WRITE] || 0,
+    item[COMPACT.TOTAL] || 0,
+    item[COMPACT.COST_TOTAL] || 0,
+  ].join("|");
+}
+
+function compactTiming(item, file, timings) {
+  const timing = timings.get(compactRecordFingerprint(item, file));
+  return {
+    firstTokenMs: item[COMPACT.FIRST_TOKEN_MS] ?? optionalDuration(timing && timing.firstTokenMs),
+    totalDurationMs: item[COMPACT.TOTAL_DURATION_MS] ?? optionalDuration(timing && timing.totalDurationMs),
+  };
+}
+
+function addCompactUsage(target, item, pricing, firstTokenMs, totalDurationMs) {
+  const input = item[COMPACT.INPUT];
+  const output = item[COMPACT.OUTPUT];
+  const cacheRead = item[COMPACT.CACHE_READ];
+  const cacheWrite = item[COMPACT.CACHE_WRITE];
+  target.input += input;
+  target.output += output;
+  target.cacheRead += cacheRead;
+  target.cacheWrite += cacheWrite;
+  target.total += item[COMPACT.TOTAL];
+  target.cost += pricing
+    ? (input * pricing.input + output * pricing.output + cacheRead * pricing.cacheRead + cacheWrite * pricing.cacheWrite) / 1_000_000
+    : item[COMPACT.COST_TOTAL];
+  target.requests += 1;
+  if (item[COMPACT.SUCCESS]) target.success += 1;
+  if (firstTokenMs != null) {
+    target.firstTokenMs += firstTokenMs;
+    target.firstTokenSamples += 1;
+  }
+  if (totalDurationMs != null) {
+    target.totalDurationMs += totalDurationMs;
+    target.totalDurationSamples += 1;
+  }
+  if (calculateTokensPerSecond(output, firstTokenMs, totalDurationMs) != null) {
+    target.tpsOutputTokens += output;
+    target.tpsDurationMs += totalDurationMs - firstTokenMs;
+    target.tpsSamples += 1;
+  }
+}
+
+module.exports = {
+  COMPACT,
+  addCompactUsage,
+  calculateTokensPerSecond,
+  compactRecordFingerprint,
+  compactRecordId,
+  compactSession,
+  compactTiming,
+  expandCachedRecord,
+  finiteNumber,
+  normalizePricing,
+  optionalDuration,
+  repriceUsage,
+  sourceLabel,
+  textFingerprint,
+  usageShape,
+};

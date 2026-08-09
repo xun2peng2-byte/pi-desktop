@@ -98,6 +98,9 @@ async function main() {
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Page.reload", { ignoreCache: true });
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`);
+  check("cold start keeps optional panel and xterm scripts unloaded", await evaluate(`
+    !document.querySelector("script[data-lazy-panel-script]") && !window.Terminal
+  `));
   await evaluate(`document.getElementById("release-notes-close")?.click()`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);
   await waitFor(`!document.getElementById("usage-panel").classList.contains("hidden") && document.querySelectorAll(".usage-select-trigger").length === 3`);
@@ -121,6 +124,10 @@ async function main() {
   const requestPerformance = await inspectPerformanceTable("requests");
   check("request rows render three performance metrics without clipping", requestPerformance.rows > 0 && requestPerformance.pairs === requestPerformance.rows && requestPerformance.labels.join("/") === "首字/总耗时/TPS" && requestPerformance.fits, requestPerformance);
   check("request performance header names latency and TPS", requestPerformance.header.includes("延迟 / TPS"), requestPerformance.header);
+  check("request details are bounded to one 50-row page", requestPerformance.rows <= 50, requestPerformance.rows);
+  check("request pagination reports the total result count", await evaluate(`
+    document.querySelector(".usage-table-foot > span:first-child")?.textContent.includes("共")
+  `));
   const providerPerformance = await inspectPerformanceTable("providers");
   check("provider rows render average performance without clipping", providerPerformance.rows > 0 && providerPerformance.pairs === providerPerformance.rows && providerPerformance.labels.join("/") === "首字/总耗时/TPS" && providerPerformance.fits, providerPerformance);
   const modelPerformance = await inspectPerformanceTable("models");
@@ -265,6 +272,11 @@ async function main() {
   check("open menu is visible and topmost", narrowLayout.menuVisible && narrowLayout.menuOnTop, narrowLayout);
   check("filters become full-width rows", narrowLayout.fullWidthGroups, narrowLayout);
   const narrowShot = await screenshot("pi-desktop-usage-dropdown-narrow.png", { fromSurface: false });
+
+  await evaluate(`WorkspaceTabs.closeTab("usage:dashboard")`);
+  check("closing the usage tab destroys its retained DOM", await evaluate(`
+    document.getElementById("usage-panel").childElementCount === 0
+  `));
 
   console.log(`Desktop screenshot: ${desktopShot}`);
   console.log(`Light screenshot: ${lightShot}`);

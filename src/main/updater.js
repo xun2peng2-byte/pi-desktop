@@ -215,13 +215,12 @@ async function pullAndUpdate(appPath) {
 //   release/update/app-<ver>.zip    resources/app 内容（排除大二进制，见下）
 // 两者上传到同一静态目录即可；url 支持相对路径（相对 latest.json 解析）。
 //
-// 大体积离线负载不随增量更新分发（只完整安装包带）：
+// 开发期 Electron 缓存不随增量更新分发：
 //   assets/electron-*.zip（开发期 Electron 缓存，运行时用不到）
-//   assets/pi-runtime-*.tar.gz（pi 离线兜底，保留旧版即可）
 // 辅助脚本 robocopy /XF 同名排除，保证 /MIR 不删这些文件。
 // ---------------------------------------------------------------------------
 
-const UPDATE_EXCLUDES = ["electron-*.zip", "pi-runtime-*.tar.gz"];
+const UPDATE_EXCLUDES = ["electron-*.zip"];
 // 不随应用增量包替换的目录（robocopy /XD，不复制也不删除）：
 // vendor/ 是内置 pi CLI 等运行时，走 pi 自己的更新通道（关于窗口 → 更新 pi）
 const UPDATE_EXCLUDE_DIRS = ["vendor"];

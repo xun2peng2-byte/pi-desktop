@@ -12,6 +12,7 @@ window.TerminalPanel = (() => {
   let ctx = null;
   let activeId = null;
   let createInFlight = false;
+  let runtimePromise = null;
   let resizeFrame = 0;
   let previousHeight = DEFAULT_HEIGHT;
 
@@ -85,14 +86,35 @@ window.TerminalPanel = (() => {
     return cwd && cwd !== ctx.state.emptyProjectCwd ? cwd : undefined;
   }
 
+  function ensureRuntime() {
+    if (window.Terminal && window.FitAddon) return Promise.resolve();
+    if (!runtimePromise) {
+      runtimePromise = window.LazyPanels
+        .loadSequential([
+          "../../node_modules/@xterm/xterm/lib/xterm.js",
+          "../../node_modules/@xterm/addon-fit/lib/addon-fit.js",
+        ])
+        .then(() => {
+          if (!window.Terminal || !window.FitAddon) throw new Error("xterm 运行时未注册");
+        })
+        .catch((error) => {
+          runtimePromise = null;
+          throw error;
+        });
+    }
+    return runtimePromise;
+  }
+
   async function createTerminal() {
     if (createInFlight) return;
     createInFlight = true;
     $("terminal-new").disabled = true;
     const empty = $("terminal-empty");
-    empty.textContent = "正在启动终端…";
+    empty.textContent = "正在加载终端…";
     empty.hidden = false;
     try {
+      await ensureRuntime();
+      empty.textContent = "正在启动终端…";
       const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30 });
       if (!result || !result.ok) throw new Error((result && result.error) || "终端启动失败");
       mountSession(result);
@@ -147,7 +169,7 @@ window.TerminalPanel = (() => {
     terminal.onTitleChange((title) => {
       const clean = String(title || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
       if (!clean) return;
-      session.label = uniqueLabel(clean, session.id);
+      session.label = uniqueLabel(`${displayTerminalTitle(clean, info.shell)} · ${projectName(info.cwd)}`, session.id);
       renderTabs();
     });
 
@@ -272,6 +294,12 @@ window.TerminalPanel = (() => {
   function projectName(cwd) {
     const value = String(cwd || "").replace(/[\\/]+$/, "");
     return value.split(/[\\/]/).pop() || value || "主目录";
+  }
+
+  function displayTerminalTitle(title, fallback) {
+    const executable = String(title).replace(/\\/g, "/").split("/").pop().replace(/\.exe$/i, "");
+    if (/^(powershell|pwsh|cmd)$/i.test(executable)) return fallback;
+    return title;
   }
 
   function scheduleFit(focus) {
