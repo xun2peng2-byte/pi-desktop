@@ -8,6 +8,8 @@
 //   PI_CODING_AGENT_DIR=/tmp/runstats-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9333 --user-data-dir=/tmp/runstats-e2e/udd
 "use strict";
+
+const { createCdpClient } = require("./cdp-client");
 const PORT = process.env.CDP_PORT || 9333;
 const fs = require("fs");
 const path = require("path");
@@ -53,8 +55,8 @@ function writeFixture() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
-let msgId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 let failures = 0;
 
 function check(name, cond, extra) {
@@ -63,20 +65,6 @@ function check(name, cond, extra) {
     failures++;
     console.log(`  ✗ ${name}${extra ? " — " + JSON.stringify(extra).slice(0, 300) : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 800));
-  return res.result ? res.result.value : undefined;
 }
 
 async function waitFor(expr, timeoutMs = 15000, label = expr) {
@@ -125,14 +113,8 @@ async function main() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await res.json()).find((t) => t.type === "page" && t.url.includes("index.html"));
   ws = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id).resolve(msg.result || {});
-      pending.delete(msg.id);
-    }
-  };
   await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "应用启动");
   await sleep(800);

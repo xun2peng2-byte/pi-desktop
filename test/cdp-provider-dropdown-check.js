@@ -3,16 +3,18 @@
 //   node tools/start.js --remote-debugging-port=9677 --user-data-dir=C:/tmp/provider-dropdown-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const PORT = process.env.CDP_PORT || 9677;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const pending = new Map();
-let messageId = 0;
 let failures = 0;
 let ws;
+let send;
+let evaluate;
 
 function check(name, condition, detail) {
   if (condition) console.log(`  OK ${name}`);
@@ -20,22 +22,6 @@ function check(name, condition, detail) {
     failures++;
     console.log(`  FAIL ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 600)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) {
-    throw new Error(`${JSON.stringify(response.exceptionDetails).slice(0, 500)}\nExpression: ${expression.slice(0, 400)}`);
-  }
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000) {
@@ -59,17 +45,12 @@ async function main() {
   if (!target) throw new Error("index.html page not found");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    request.resolve(message.result || {});
-  };
 
   await send("Runtime.enable");
   await send("Page.enable");

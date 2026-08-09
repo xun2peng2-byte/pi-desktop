@@ -3,13 +3,15 @@
 // 点击切换标签 → 关闭一个结果 → 运行错误语句出现错误标签与 AI 修复 → 截图。
 // 前置：node tools/start.js --remote-debugging-port=9333 --user-data-dir=/tmp/db-rtabs-e2e
 "use strict";
+
+const { createCdpClient } = require("./cdp-client");
 const PORT = process.env.CDP_PORT || 9333;
 const fs = require("fs");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
-let msgId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 let failures = 0;
 
 function check(name, cond, extra) {
@@ -18,24 +20,6 @@ function check(name, cond, extra) {
     failures++;
     console.log(`  ✗ ${name}${extra ? " — " + JSON.stringify(extra).slice(0, 400) : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (res.exceptionDetails) {
-    throw new Error(
-      JSON.stringify(res.exceptionDetails).slice(0, 500) + "\n  表达式: " + expression.slice(0, 300)
-    );
-  }
-  return res.result ? res.result.value : undefined;
 }
 
 async function waitFor(expr, timeoutMs = 30000, label = expr) {
@@ -72,14 +56,8 @@ async function main() {
   const target = (await res.json()).find((t) => t.type === "page" && t.url.includes("index.html"));
   if (!target) throw new Error("找不到 index.html 页面");
   ws = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id).resolve(msg.result || {});
-      pending.delete(msg.id);
-    }
-  };
   await send("Runtime.enable");
   await send("Page.enable");
 

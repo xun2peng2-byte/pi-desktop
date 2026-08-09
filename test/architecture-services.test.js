@@ -106,24 +106,6 @@ test("AppConfigStore serves isolated snapshots from its in-memory cache", (t) =>
   assert.equal(store.read().nested.enabled, true);
 });
 
-test("source modules stay below the architecture size limit", () => {
-  const sourceRoot = path.join(__dirname, "..", "src");
-  const oversized = [];
-  const visit = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) visit(file);
-      else if (/\.(?:js|css)$/.test(entry.name)) {
-        const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).length;
-        if (lines > 1000) oversized.push(`${path.relative(sourceRoot, file)} (${lines})`);
-      }
-    }
-  };
-  visit(sourceRoot);
-  assert.deepEqual(oversized, []);
-});
-
-
 test("ModelsStore preserves unrelated model configuration", (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, "models.json");

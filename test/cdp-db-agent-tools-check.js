@@ -2,6 +2,8 @@
 //   node tools/start.js --remote-debugging-port=9797 --user-data-dir=C:/tmp/db-agent-tools-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -14,10 +16,10 @@ const SOURCE_NAME = "e2e-auto-database";
 const PASSWORD = "database-password-must-never-appear";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let requestId = 0;
+let send;
+let evaluate;
 let sourceId = null;
 let failures = 0;
-const pending = new Map();
 const exceptions = [];
 
 function check(name, condition, detail) {
@@ -26,22 +28,6 @@ function check(name, condition, detail) {
     failures += 1;
     console.log(`  FAIL - ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 800)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++requestId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) {
-    throw new Error(`${JSON.stringify(response.exceptionDetails).slice(0, 1200)}\nExpression: ${expression.slice(0, 500)}`);
-  }
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000, label = expression) {
@@ -66,20 +52,17 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   socket = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.id && pending.has(message.id)) {
-      const item = pending.get(message.id);
-      pending.delete(message.id);
-      message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result || {});
-      return;
-    }
     if (message.method === "Runtime.exceptionThrown") {
       const detail = message.params && message.params.exceptionDetails;
       exceptions.push(detail && (detail.exception && detail.exception.description || detail.text));
     }
   };
+
   await send("Runtime.enable");
   await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen")?.classList.contains("hidden")`, 60000, "application boot");

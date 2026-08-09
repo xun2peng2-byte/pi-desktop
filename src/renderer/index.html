@@ -13,12 +13,8 @@
   <link rel="stylesheet" href="styles-overlays.css" />
   <link rel="stylesheet" href="styles-wallpaper.css" />
   <link rel="stylesheet" href="styles-appearance.css" />
-  <link rel="stylesheet" href="styles-git.css" />
-  <link rel="stylesheet" href="styles-db.css" />
   <link rel="stylesheet" href="styles-ssh.css" />
-  <link rel="stylesheet" href="styles-usage.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
-  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
   <link rel="stylesheet" href="styles-terminal.css" />
   <script>
     // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
@@ -132,6 +128,24 @@
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
         <div class="wtabs-right">
+          <button id="btn-provider-manager" class="icon-btn" type="button" title="供应商与模型管理" aria-label="供应商与模型管理">
+            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
+          </button>
+          <button id="btn-db" class="icon-btn" type="button" title="数据库（Ctrl+Shift+D）" aria-label="数据库">
+            <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
+          </button>
+          <button id="btn-usage-dashboard" class="icon-btn" type="button" title="Token 使用看板" aria-label="Token 使用看板">
+            <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
+          </button>
+          <button id="btn-extensions" class="icon-btn" type="button" title="扩展与插件管理" aria-label="扩展与插件管理">
+            <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
+          </button>
+          <button id="btn-theme" class="icon-btn" type="button" title="主题与外观" aria-label="主题与外观">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button id="btn-about" class="icon-btn" type="button" title="关于 PI Desktop" aria-label="关于 PI Desktop">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
+          </button>
           <button id="btn-terminal" class="icon-btn" title="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -174,63 +188,23 @@
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
             <span id="update-chip-label">1</span>
           </button>
-          <div class="picker-anchor global-tools-anchor">
-            <button id="btn-global-tools" class="topbar-action icon-only" type="button" title="会话与工作区" aria-label="会话与工作区" aria-expanded="false">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
+          <div class="picker-anchor">
+            <button id="btn-provider" class="topbar-action icon-only" type="button" title="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
+              <span id="provider-picker-label" hidden>未选择</span>
             </button>
-            <div id="global-tools-popover" class="picker-popover global-tools-popover hidden" role="menu">
-              <div class="global-tools-section-label">会话</div>
-              <button id="btn-provider" class="global-tool-row" type="button" role="menuitem" title="选择供应商" aria-haspopup="listbox" aria-expanded="false">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
-                <span class="global-tool-label">供应商</span>
-                <span id="provider-picker-label" class="global-tool-meta provider-picker-label">未选择</span>
-                <svg class="global-tool-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div id="provider-picker-list" class="global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
-              <div class="global-tools-divider"></div>
-              <div class="global-tools-section-label">工作区</div>
-              <button id="btn-git" class="global-tool-row" type="button" role="menuitem" title="Git 管理（Ctrl+G）">
-                <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
-                <span id="btn-git-label" class="global-tool-label">Git</span><span class="global-tool-meta">Ctrl+G</span>
-              </button>
-              <button id="btn-db" class="global-tool-row" type="button" role="menuitem" title="数据库（Ctrl+Shift+D）">
-                <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
-                <span id="btn-db-label" class="global-tool-label">数据库</span><span class="global-tool-meta">Ctrl+Shift+D</span>
-              </button>
-              <button id="btn-usage-dashboard" class="global-tool-row" type="button" role="menuitem" title="Token 使用看板">
-                <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
-                <span class="global-tool-label">用量看板</span>
-              </button>
-              <div class="global-tools-divider"></div>
-              <div class="global-tools-section-label">应用</div>
-              <button id="btn-ssh" class="global-tool-row" type="button" role="menuitem" title="SSH 连接">
-                <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg><span class="global-tool-label">SSH 连接</span>
-              </button>
-              <button id="btn-extensions" class="global-tool-row" type="button" role="menuitem" title="扩展与插件管理">
-                <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg><span class="global-tool-label">扩展与插件</span>
-              </button>
-              <button id="btn-theme" class="global-tool-row" type="button" role="menuitem" title="主题与外观">
-                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg><span class="global-tool-label">主题与外观</span>
-              </button>
-              <button id="btn-sound" class="global-tool-row" type="button" role="menuitem" title="完成提示音"></button>
-              <button id="btn-export" class="global-tool-row" type="button" role="menuitem" title="导出 HTML 会话">
-                <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg><span class="global-tool-label">导出会话</span>
-              </button>
-              <button id="btn-about" class="global-tool-row" type="button" role="menuitem" title="关于 PI Desktop">
-                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg><span class="global-tool-label">关于 PI Desktop</span>
-              </button>
-            </div>
+            <div id="provider-picker-list" class="picker-popover global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
           </div>
-        </div>
-        <div id="theme-popover" class="popover global-theme-popover hidden">
-          <div class="popover-title">主题</div>
-          <div id="theme-list"></div>
-          <div class="popover-title">强调色</div>
-          <div id="accent-list" class="accent-row"></div>
-          <button id="appearance-manage" class="theme-manage" type="button">
-            <svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z"/><path d="M8 2.2v11.6M2.2 8h11.6"/></svg>
-            <span>自定义外观</span>
-            <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          <button id="btn-git" class="topbar-action icon-only" type="button" title="Git 管理（Ctrl+G）" aria-label="Git 管理">
+            <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
+            <span id="btn-git-label" hidden>Git</span>
+          </button>
+          <button id="btn-ssh" class="topbar-action icon-only" type="button" title="SSH 连接" aria-label="SSH 连接">
+            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg>
+          </button>
+          <button id="btn-sound" class="topbar-action icon-only" type="button" title="完成提示音" aria-label="完成提示音"></button>
+          <button id="btn-export" class="topbar-action icon-only" type="button" title="导出 HTML 会话" aria-label="导出 HTML 会话">
+            <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg>
           </button>
         </div>
       </header>
@@ -393,6 +367,18 @@
     </main>
   </div>
 
+  <div id="theme-popover" class="popover global-theme-popover hidden">
+    <div class="popover-title">主题</div>
+    <div id="theme-list"></div>
+    <div class="popover-title">强调色</div>
+    <div id="accent-list" class="accent-row"></div>
+    <button id="appearance-manage" class="theme-manage" type="button">
+      <svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z"/><path d="M8 2.2v11.6M2.2 8h11.6"/></svg>
+      <span>自定义外观</span>
+      <svg class="theme-manage-arrow" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+    </button>
+  </div>
+
   <!-- 拖拽文件遮罩 -->
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-card">
@@ -474,6 +460,7 @@
   <script src="../../release-notes.js"></script>
   <script src="markdown.js"></script>
   <script src="thinking-filter.js"></script>
+  <script src="assistant-stream.js"></script>
   <script src="memory-cache.js"></script>
   <script src="message-errors.js"></script>
   <script src="database-reference.js"></script>
@@ -492,15 +479,12 @@
   <script src="workspace-sidebar.js"></script>
   <script src="extension-ui.js"></script>
   <script src="appearance.js"></script>
-  <script src="provider-manager.js"></script>
   <script src="ssh-manager.js"></script>
-  <script src="extension-manager.js"></script>
   <script src="app-updates.js"></script>
   <script src="sidebar-layout.js"></script>
   <script src="chat-actions.js"></script>
   <script src="connection.js"></script>
   <script src="lazy-panels.js"></script>
-  <script src="usage-panel.js"></script>
   <script src="subagent-panel.js"></script>
   <script src="terminal-panel.js"></script>
   <script src="tabs-view.js"></script>

@@ -7,6 +7,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
 const readline = require("readline");
+const { findSessionFiles, mapConcurrent } = require("./session-files");
 const {
   COMPACT,
   addCompactUsage,
@@ -25,7 +26,6 @@ const {
   usageShape,
 } = require("./usage-records");
 
-const SCAN_CONCURRENCY = 8;
 const MAX_REQUESTS = 10000;
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const TIMING_SCHEMA_VERSION = 2;
@@ -376,41 +376,6 @@ function aggregateRecords(records, filters = {}) {
   };
 }
 
-async function walkJsonlFiles(root) {
-  const files = [];
-  async function walk(dir, depth) {
-    if (depth > 3) return;
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    await Promise.all(
-      entries.map(async (entry) => {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) await walk(full, depth + 1);
-        else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(full);
-      })
-    );
-  }
-  await walk(root, 0);
-  return files;
-}
-
-async function mapConcurrent(items, mapper) {
-  const results = new Array(items.length);
-  let next = 0;
-  async function worker() {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await mapper(items[index]);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(SCAN_CONCURRENCY, items.length) }, worker));
-  return results;
-}
-
 class UsageStore {
   constructor({ getRoot, getProviderName, getModelPricing } = {}) {
     this.getRoot = getRoot || (() => "");
@@ -616,7 +581,7 @@ class UsageStore {
     if (this.scanPromise) return this.scanPromise;
     this.scanPromise = (async () => {
       const root = this.getRoot();
-      const files = await walkJsonlFiles(root);
+      const files = await findSessionFiles(root);
       const seen = new Set(files);
       for (const file of this.cache.keys()) if (!seen.has(file)) this.cache.delete(file);
       const entries = await mapConcurrent(files, async (file) => {

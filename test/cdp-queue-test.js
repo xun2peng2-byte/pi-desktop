@@ -4,33 +4,15 @@
 // 然后运行：node test/cdp-queue-test.js
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9333;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let ws;
-let msgId = 0;
-const pending = new Map();
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (res.exceptionDetails) {
-    throw new Error("evaluate failed: " + JSON.stringify(res.exceptionDetails).slice(0, 600));
-  }
-  return res.result ? res.result.value : undefined;
-}
+let send;
+let evaluate;
 
 async function waitFor(desc, expr, timeoutMs = 60000, interval = 500) {
   const t0 = Date.now();
@@ -71,17 +53,13 @@ async function main() {
   if (!target) throw new Error("找不到 DevTools page target");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id).resolve(msg.result || {});
-      pending.delete(msg.id);
-    }
-  };
+
   await send("Runtime.enable");
   console.log("已连接 DevTools");
 

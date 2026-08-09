@@ -90,7 +90,7 @@ async function main() {
   fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl }, null, 2));
   fs.writeFileSync(path.join(appDir, "old-file.txt"), "should be removed by MIR");
   // 大二进制：/XF 排除 → /MIR 不应删除
-  fs.writeFileSync(path.join(appDir, "assets", "pi-runtime-v0.82.1-win32-x64.tar.gz"), "fake payload");
+  fs.writeFileSync(path.join(appDir, "assets", "electron-v43.2.0-win32-x64.zip"), "fake payload");
   // 内置 pi：/XD vendor 排除 → /MIR 不应删除（走 pi 自己的更新通道）
   fs.writeFileSync(path.join(appDir, "vendor", "pi", "dist", "cli.js"), "// vendored pi");
   const dummyExe = path.join(tmp, "dummy.bat"); // 辅助脚本结尾 start 用的假 exe
@@ -120,7 +120,7 @@ async function main() {
     assert(fs.readFileSync(path.join(appDir, "src", "marker.txt"), "utf8") === "new version", "marker.txt 内容不符");
     assert(!fs.existsSync(path.join(appDir, "old-file.txt")), "old-file.txt 应被 /MIR 删除");
     assert(
-      fs.existsSync(path.join(appDir, "assets", "pi-runtime-v0.82.1-win32-x64.tar.gz")),
+      fs.existsSync(path.join(appDir, "assets", "electron-v43.2.0-win32-x64.zip")),
       "大二进制应被 /XF 保留"
     );
     assert(

@@ -4,11 +4,13 @@
 //   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/db-sources-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9555;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 const exceptions = [];
 let failures = 0;
 
@@ -18,26 +20,6 @@ function check(name, condition, extra) {
     failures += 1;
     console.log(`  FAIL - ${name}${extra ? `: ${JSON.stringify(extra).slice(0, 500)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (response.exceptionDetails) {
-    throw new Error(`${JSON.stringify(response.exceptionDetails).slice(0, 800)}\nExpression: ${expression.slice(0, 400)}`);
-  }
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000, label = expression) {
@@ -55,22 +37,20 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.id && pending.has(message.id)) {
-      pending.get(message.id).resolve(message.result || {});
-      pending.delete(message.id);
-      return;
-    }
     if (message.method === "Runtime.exceptionThrown") {
       const detail = message.params && message.params.exceptionDetails;
       exceptions.push(detail && (detail.exception && detail.exception.description || detail.text));
     }
   };
+
   await send("Runtime.enable");
   await send("Page.enable");
   await send("Page.reload", { ignoreCache: true });

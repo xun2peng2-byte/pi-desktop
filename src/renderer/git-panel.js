@@ -122,11 +122,6 @@ window.GitPanel = (() => {
     frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
     ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
     ctx.api.onGitFrontendPackEvent((event) => frontendPackUi.onEvent(event));
-    ctx.els.btnGit.addEventListener("click", () => {
-      // 标签页模式：交给标签管理器开/关 Git 标签
-      if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("git");
-      gp.open ? close() : open();
-    });
     ctx.api.gitProjAiDefaults().then((d) => {
       if (d && d.ok) gp.aiDefaultPrompt = d.prompt;
     });

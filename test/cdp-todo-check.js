@@ -9,6 +9,8 @@
 //     --remote-debugging-port=9333 --user-data-dir=/tmp/todo-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -102,9 +104,9 @@ function writeFixture() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, detail) {
   if (condition) console.log(`  PASS ${name}`);
@@ -112,20 +114,6 @@ function check(name, condition, detail) {
     failures++;
     console.log(`  FAIL ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 500)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1000));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 20000, label = expression) {
@@ -148,14 +136,10 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const item = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result || {});
-  };
+
   await send("Page.enable");
   await send("Page.bringToFront");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "应用启动");

@@ -2,8 +2,6 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const http = require("node:http");
-const https = require("node:https");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
@@ -90,37 +88,27 @@ function inspectProject(cwd) {
   };
 }
 
-function requestJson(url, timeoutMs = 8000) {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const client = parsed.protocol === "https:" ? https : http;
-    const request = client.get(parsed, { timeout: timeoutMs }, (response) => {
-      const chunks = [];
-      let bytes = 0;
-      response.on("data", (chunk) => {
-        bytes += chunk.length;
-        if (bytes > 1024 * 1024) {
-          response.destroy(new Error("版本响应过大"));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      response.on("end", () => {
-        if (response.statusCode !== 200) {
-          reject(new Error(`版本服务返回 HTTP ${response.statusCode}`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-        } catch (error) {
-          reject(new Error(`版本响应无法解析：${errorText(error)}`));
-        }
-      });
-      response.on("error", reject);
-    });
-    request.on("timeout", () => request.destroy(new Error("版本服务连接超时")));
-    request.on("error", reject);
-  });
+async function requestJson(url, timeoutMs = 8000) {
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    if (error && error.name === "TimeoutError") throw new Error("版本服务连接超时");
+    throw error;
+  }
+  if (response.status !== 200) throw new Error(`版本服务返回 HTTP ${response.status}`);
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw new Error("版本响应过大");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    throw new Error(`版本响应无法解析：${errorText(error)}`);
+  }
 }
 
 function atomicWritePackageVersion(file, version) {

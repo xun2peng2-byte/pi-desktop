@@ -19,11 +19,10 @@ let openPopoverEl = null;
 const lastModelByProvider = new Map();
 
 function closeAllPopovers() {
-  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover, els.globalToolsPopover].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover, els.providerPickerList].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  if (els.providerPickerList) els.providerPickerList.classList.add("hidden");
-  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnGlobalTools, els.btnProvider].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnProvider].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -164,9 +163,7 @@ function rebuildProviderSwitcher() {
 function toggleProviderSwitcher() {
   const willOpen = els.providerPickerList.classList.contains("hidden");
   if (willOpen) rebuildProviderSwitcher();
-  els.providerPickerList.classList.toggle("hidden", !willOpen);
-  els.btnProvider.classList.toggle("open", willOpen);
-  els.btnProvider.setAttribute("aria-expanded", willOpen ? "true" : "false");
+  togglePopover(els.providerPickerList, els.btnProvider);
 }
 
 async function chooseProvider(provider) {
@@ -250,17 +247,6 @@ els.thinkingPicker.addEventListener("click", (e) => {
 els.btnProvider.addEventListener("click", (event) => {
   event.stopPropagation();
   toggleProviderSwitcher();
-});
-
-els.btnGlobalTools.addEventListener("click", (event) => {
-  event.stopPropagation();
-  togglePopover(els.globalToolsPopover, els.btnGlobalTools);
-});
-els.globalToolsPopover.addEventListener("click", (event) => {
-  if (!event.target.closest("button") || event.target.closest("#btn-theme, #btn-provider")) return;
-  setTimeout(() => {
-    if (openPopoverEl === els.globalToolsPopover) closeAllPopovers();
-  }, 0);
 });
 
 let nameTimer = null;

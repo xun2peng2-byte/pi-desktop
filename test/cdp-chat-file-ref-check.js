@@ -3,6 +3,8 @@
 //   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/file-ref-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -40,8 +42,8 @@ const source = [
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 let failures = 0;
 
 function check(name, condition, detail) {
@@ -52,41 +54,19 @@ function check(name, condition, detail) {
   }
 }
 
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1000));
-  return response.result ? response.result.value : undefined;
-}
-
 async function main() {
   const response = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await response.json()).find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("index.html target not found");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const item = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result);
-  };
+
   await send("Runtime.enable");
 
   for (let i = 0; i < 80; i++) {

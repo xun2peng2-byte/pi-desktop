@@ -2,6 +2,8 @@
 // Run against an isolated app instance on port 9666.
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -9,9 +11,9 @@ const path = require("path");
 const PORT = Number(process.env.CDP_PORT || 9666);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let requestId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(label, condition, details) {
   if (condition) {
@@ -20,24 +22,6 @@ function check(label, condition, details) {
   }
   failures++;
   console.error(`  FAIL ${label}${details ? `: ${JSON.stringify(details)}` : ""}`);
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++requestId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
-  return response.result && response.result.value;
 }
 
 async function waitFor(expression, timeoutMs, label) {
@@ -60,18 +44,13 @@ async function connect() {
   if (!target) throw new Error("Electron renderer target not found");
 
   socket = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    if (message.error) request.reject(new Error(message.error.message));
-    else request.resolve(message.result || {});
-  };
+
   await send("Page.enable");
 }
 

@@ -3,6 +3,8 @@
 //   node tools/start.js --remote-debugging-port=9666 --user-data-dir=C:/tmp/appearance-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("node:fs");
 const path = require("node:path");
 const zlib = require("node:zlib");
@@ -11,9 +13,9 @@ const PORT = process.env.CDP_PORT || 9666;
 const ROOT = process.env.APPEARANCE_E2E_DIR || "C:/tmp/appearance-e2e";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, detail) {
   if (condition) console.log(`  PASS ${name}`);
@@ -21,20 +23,6 @@ function check(name, condition, detail) {
     failures += 1;
     console.log(`  FAIL ${name}${detail === undefined ? "" : `: ${JSON.stringify(detail).slice(0, 400)}`}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 900));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 20000, label = expression) {
@@ -137,15 +125,8 @@ async function main() {
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("pi desktop page target not found");
   ws = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const waiter = pending.get(message.id);
-    pending.delete(message.id);
-    if (message.error) waiter.reject(new Error(message.error.message));
-    else waiter.resolve(message.result || {});
-  };
   await send("Page.enable");
   await send("DOM.enable");
   await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "application boot");
@@ -245,7 +226,7 @@ async function main() {
   check("theme and wallpaper restore before use", restored.blur === "9px" && restored.position === "bottom right" && restored.customRows === 7, restored);
 
   console.log("[6] Theme picker layering");
-  await evaluate(`document.getElementById("release-notes-close")?.click(); document.getElementById("btn-global-tools").click(); document.getElementById("btn-theme").click(); true`);
+  await evaluate(`document.getElementById("release-notes-close")?.click(); document.getElementById("btn-theme").click(); true`);
   await waitFor(`!document.getElementById("theme-popover").classList.contains("hidden")`, 3000, "theme picker");
   const pickerLayer = await evaluate(`(() => {
     const row = document.querySelector("#theme-popover .theme-row");

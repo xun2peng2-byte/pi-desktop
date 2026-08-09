@@ -5,6 +5,8 @@
 //   [4] 「添加到 .gitignore」→ 根 .gitignore 写入该行；验证后还原 .gitignore
 // 前置同 cdp-file-ctx-check.js；仓库根存在 .e2e-scratch.txt。
 "use strict";
+
+const { createCdpClient } = require("./cdp-client");
 const PORT = process.env.CDP_PORT || 9333;
 const fs = require("fs");
 const path = require("path");
@@ -15,8 +17,8 @@ const SCRATCH = ".e2e-scratch.txt";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
-let msgId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 let failures = 0;
 
 function check(name, cond, extra) {
@@ -25,20 +27,6 @@ function check(name, cond, extra) {
     failures++;
     console.log(`  ✗ ${name}${extra ? " — " + JSON.stringify(extra).slice(0, 300) : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 800));
-  return res.result ? res.result.value : undefined;
 }
 
 async function waitFor(expr, timeoutMs = 15000, label = expr) {
@@ -75,15 +63,8 @@ async function main() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await res.json()).find((t) => t.type === "page" && t.url.includes("index.html"));
   ws = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      const p = pending.get(msg.id);
-      pending.delete(msg.id);
-      msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
-    }
-  };
   await send("Runtime.enable");
   await send("Page.enable");
 

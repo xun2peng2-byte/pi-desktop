@@ -6,6 +6,8 @@
 //   node tools/start.js --remote-debugging-port=9666 --user-data-dir=C:/tmp/project-switch-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = Number(process.env.CDP_PORT || 9666);
 const PROJECT_A = process.env.PROJECT_SWITCH_A || "E:\\pycharmProjects\\pi_service";
 const PROJECT_B = process.env.PROJECT_SWITCH_B || "E:\\pycharmProjects\\pi-config";
@@ -14,9 +16,9 @@ const PROJECT_D = process.env.PROJECT_SWITCH_D || "E:\\pycharmProjects\\Web_Clou
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let socket;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, details) {
   if (condition) console.log(`  PASS ${name}`);
@@ -24,26 +26,6 @@ function check(name, condition, details) {
     failures += 1;
     console.log(`  FAIL ${name}${details == null ? "" : `: ${JSON.stringify(details).slice(0, 500)}`}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (response.exceptionDetails) {
-    throw new Error(`${JSON.stringify(response.exceptionDetails).slice(0, 800)}\nExpression: ${expression.slice(0, 400)}`);
-  }
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000, label = expression) {
@@ -109,17 +91,13 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   socket = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const request = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? request.reject(new Error(message.error.message)) : request.resolve(message.result);
-  };
+
   await send("Runtime.enable");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "application boot");
   await addProjects();

@@ -104,7 +104,7 @@ function handleEvent(raw) {
         });
       }
       if (event.type === "agent_settled") {
-        if (event.autoRetryPending) return;
+        if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
         finalizeLatestTurnPresentation();
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
@@ -183,9 +183,9 @@ function handleEvent(raw) {
     }
 
     case "message_update": {
-      const message = event.message;
-      if (!message || message.role !== "assistant") return;
       let block = state.currentAssistant;
+      const message = event.message || (block && AssistantStream.apply(block.message, event.assistantMessageEvent));
+      if (!message || message.role !== "assistant") return;
       if (!block) {
         block = newAssistantBlock(message, true);
         state.currentAssistant = block;

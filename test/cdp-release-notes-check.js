@@ -2,6 +2,8 @@
 //   node tools/start.js --remote-debugging-port=9766 --user-data-dir=C:/tmp/release-notes-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,9 +12,9 @@ const PORT = process.env.CDP_PORT || 9766;
 const OUTPUT_DIR = process.env.RELEASE_NOTES_E2E_DIR || path.join(os.tmpdir(), "pi-release-notes-e2e");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, detail) {
   if (condition) console.log(`  PASS ${name}`);
@@ -20,20 +22,6 @@ function check(name, condition, detail) {
     failures += 1;
     console.log(`  FAIL ${name}: ${JSON.stringify(detail).slice(0, 500)}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 900));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000, label = expression) {
@@ -55,15 +43,8 @@ async function connect() {
       const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
       if (target) {
         ws = new WebSocket(target.webSocketDebuggerUrl);
+        ({ send, evaluate } = createCdpClient(ws));
         await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-        ws.onmessage = (event) => {
-          const message = JSON.parse(event.data);
-          if (!message.id || !pending.has(message.id)) return;
-          const waiter = pending.get(message.id);
-          pending.delete(message.id);
-          if (message.error) waiter.reject(new Error(message.error.message));
-          else waiter.resolve(message.result || {});
-        };
         return;
       }
     } catch {}
@@ -102,7 +83,7 @@ async function modalLayout() {
 async function main() {
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   await connect();
-  await send("Page.enable");
+        await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen")?.classList.contains("hidden")`, 60000, "application boot");
   await waitFor(`!document.getElementById("about-overlay")?.classList.contains("hidden")`, 10000, "first-open release notes");
 

@@ -10,7 +10,7 @@ const test = require("node:test");
 const { resolveChatFile } = require("../src/main/chat-files");
 const { registerFileIpc } = require("../src/main/files-ipc");
 
-async function setup(t) {
+async function setup(t, fileSystem = fs) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), "pi-files-ipc-"));
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   const handlers = new Map();
@@ -28,7 +28,7 @@ async function setup(t) {
     path,
     resolveChatFile,
     clipboard: {},
-    fs,
+    fs: fileSystem,
     dialog: {},
     BrowserWindow: { fromWebContents: () => null },
     getWindow: () => null,
@@ -61,4 +61,35 @@ test("files:openPath never invokes the shell for a missing target", async (t) =>
   assert.equal(result.ok, false);
   assert.equal(result.exists, false);
   assert.deepEqual(opened, []);
+});
+
+test("file attachment handlers use asynchronous filesystem APIs", async (t) => {
+  const contents = Buffer.from("attachment");
+  const fileSystem = {
+    promises: {
+      async stat() {
+        return { isFile: () => true, size: contents.length };
+      },
+      async readFile() {
+        return contents;
+      },
+    },
+    statSync() {
+      assert.fail("synchronous stat must not run in an IPC handler");
+    },
+    readFileSync() {
+      assert.fail("synchronous read must not run in an IPC handler");
+    },
+  };
+  const { handlers } = await setup(t, fileSystem);
+
+  assert.deepEqual(await handlers.get("files:readBase64")(null, "attachment.txt"), {
+    ok: true,
+    data: contents.toString("base64"),
+    size: contents.length,
+  });
+  assert.deepEqual(await handlers.get("files:stat")(null, "attachment.txt"), {
+    size: contents.length,
+    name: "attachment.txt",
+  });
 });

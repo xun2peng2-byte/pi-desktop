@@ -1,26 +1,14 @@
 // 验证侧边栏：分组渲染、折叠/展开、宽度拖拽后的持久化，并截图
 "use strict";
+
+const { createCdpClient } = require("./cdp-client");
 const PORT = process.env.CDP_PORT || 9333;
 const fs = require("fs");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
-let msgId = 0;
-const pending = new Map();
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 800));
-  return res.result ? res.result.value : undefined;
-}
+let send;
+let evaluate;
 
 async function shot(name) {
   const s = await send("Page.captureScreenshot", { format: "png" });
@@ -32,14 +20,8 @@ async function main() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await res.json()).find((t) => t.type === "page" && t.url.includes("index.html"));
   ws = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id).resolve(msg.result || {});
-      pending.delete(msg.id);
-    }
-  };
   await send("Page.enable");
   await sleep(1500);
 

@@ -2,6 +2,7 @@
 
 window.LazyPanels = (() => {
   const scripts = new Map();
+  const styles = new Map();
 
   function loadScript(src) {
     const url = new URL(src, document.baseURI).href;
@@ -22,8 +23,39 @@ window.LazyPanels = (() => {
     return promise;
   }
 
+  function loadStyle(href) {
+    const url = new URL(href, document.baseURI).href;
+    if (styles.has(url)) return styles.get(url);
+    const promise = new Promise((resolve, reject) => {
+      const element = document.createElement("link");
+      element.rel = "stylesheet";
+      element.href = href;
+      element.dataset.lazyPanelStyle = href;
+      element.addEventListener("load", resolve, { once: true });
+      element.addEventListener("error", () => reject(new Error(`无法加载 ${href}`)), { once: true });
+      document.head.appendChild(element);
+    }).catch((error) => {
+      styles.delete(url);
+      throw error;
+    });
+    styles.set(url, promise);
+    return promise;
+  }
+
   async function loadSequential(paths) {
-    for (const src of paths) await loadScript(src);
+    for (const src of paths) {
+      await (src.endsWith(".css") ? loadStyle(src) : loadScript(src));
+    }
+  }
+
+  function createAction(name, path, label) {
+    const proxy = (...args) => loadScript(path).then(() => {
+      const action = window[name];
+      if (typeof action !== "function" || action === proxy) throw new Error(`${label}模块未注册`);
+      return action(...args);
+    });
+    window[name] = proxy;
+    return proxy;
   }
 
   function create(name, paths, label) {
@@ -86,6 +118,9 @@ window.LazyPanels = (() => {
       onProjectChanged(...args) {
         return actual && actual.onProjectChanged ? actual.onProjectChanged(...args) : undefined;
       },
+      onUsageUpdated(...args) {
+        return actual && actual.onUsageUpdated ? actual.onUsageUpdated(...args) : undefined;
+      },
       dismissTransientUi(...args) {
         return actual && actual.dismissTransientUi ? actual.dismissTransientUi(...args) : undefined;
       },
@@ -111,10 +146,11 @@ window.LazyPanels = (() => {
     return proxy;
   }
 
-  return { create, loadScript, loadSequential };
+  return { create, createAction, loadScript, loadStyle, loadSequential };
 })();
 
 window.GitPanel = LazyPanels.create("GitPanel", [
+  "styles-git.css",
   "git-panel-views.js",
   "site-publish-ui.js",
   "frontend-pack-ui.js",
@@ -124,6 +160,7 @@ window.GitPanel = LazyPanels.create("GitPanel", [
 ], "Git 面板");
 
 window.DbPanel = LazyPanels.create("DbPanel", [
+  "styles-db.css",
   "db-sql.js",
   "db-panel-views.js",
   "db-panel-grid.js",
@@ -132,3 +169,9 @@ window.DbPanel = LazyPanels.create("DbPanel", [
   "db-panel-sources.js",
   "db-panel.js",
 ], "数据库面板");
+
+window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
+window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
+window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
+els.btnProviderManager.addEventListener("click", window.openProviderManager);
+els.btnExtensions.addEventListener("click", window.openExtensionManager);

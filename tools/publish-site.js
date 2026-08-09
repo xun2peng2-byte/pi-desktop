@@ -3,8 +3,6 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const http = require("node:http");
-const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -265,32 +263,27 @@ function buildSshInvocation(config, runtime) {
   };
 }
 
-function request(method, url, options = {}) {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const client = parsed.protocol === "https:" ? https : http;
-    const requestObject = client.request(parsed, {
-      method,
-      headers: options.headers || {},
-      timeout: options.timeout || 30000,
-    }, (response) => {
-      const chunks = [];
-      let bytes = 0;
-      response.on("data", (chunk) => {
-        bytes += chunk.length;
-        if (bytes > (options.maxBytes || MAX_RESPONSE_BYTES)) {
-          response.destroy(new Error(`Response exceeded ${options.maxBytes || MAX_RESPONSE_BYTES} bytes`));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
-      response.on("error", reject);
-    });
-    requestObject.on("timeout", () => requestObject.destroy(new Error(`Request timed out: ${url}`)));
-    requestObject.on("error", reject);
-    requestObject.end();
+async function request(method, url, options = {}) {
+  const response = await fetch(url, {
+    method,
+    headers: options.headers || {},
+    signal: AbortSignal.timeout(options.timeout || 30000),
   });
+  const chunks = [];
+  let bytes = 0;
+  const maxBytes = options.maxBytes || MAX_RESPONSE_BYTES;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) throw new Error(`Response exceeded ${maxBytes} bytes`);
+      chunks.push(chunk);
+    }
+  }
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    body: Buffer.concat(chunks),
+  };
 }
 
 async function requestJson(url) {

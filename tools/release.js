@@ -107,27 +107,14 @@ function parseArgs() {
 
 // ---------------- HTTP 工具 ----------------
 
-function request(method, urlStr, { headers = {}, body = null, timeout = 30000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(urlStr);
-    const mod = u.protocol === "https:" ? https : http;
-    const req = mod.request(
-      u,
-      { method, headers: { ...headers }, timeout },
-      (res) => {
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8");
-          resolve({ status: res.statusCode, text });
-        });
-      }
-    );
-    req.on("timeout", () => req.destroy(new Error("请求超时")));
-    req.on("error", reject);
-    if (body) req.write(body);
-    req.end();
+async function request(method, urlStr, { headers = {}, body = null, timeout = 30000 } = {}) {
+  const response = await fetch(urlStr, {
+    method,
+    headers,
+    body: body || undefined,
+    signal: AbortSignal.timeout(timeout),
   });
+  return { status: response.status, text: await response.text() };
 }
 
 async function verifyLatestManifest(cfg, version) {

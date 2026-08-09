@@ -2,29 +2,14 @@
 // Verifies the bounded renderer cache and adaptive run-status refresh cadence.
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9555;
+const MAX_BOOT_READY_MS = Number(process.env.PI_DESKTOP_BOOT_BUDGET_MS || 5000);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let messageId = 0;
-const pending = new Map();
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1000));
-  return response.result ? response.result.value : undefined;
-}
+let send;
+let evaluate;
 
 async function waitForBoot() {
   for (let i = 0; i < 120; i++) {
@@ -44,17 +29,12 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   socket = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const request = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? request.reject(new Error(message.error.message)) : request.resolve(message.result);
-  };
   await waitForBoot();
 
   const result = await evaluate(`(async () => {
@@ -110,6 +90,9 @@ async function main() {
   })()`);
 
   console.log(JSON.stringify(result, null, 2));
+  if (!Number.isFinite(result.startup.bootReadyMs) || result.startup.bootReadyMs > MAX_BOOT_READY_MS) {
+    throw new Error(`cold boot exceeded ${MAX_BOOT_READY_MS}ms budget: ${result.startup.bootReadyMs}ms`);
+  }
   if (result.cache.size !== 512 || !result.cache.oldestEvicted || !result.cache.newestPresent) {
     throw new Error("bounded cache regression");
   }

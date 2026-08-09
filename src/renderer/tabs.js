@@ -750,14 +750,22 @@ window.WorkspaceTabs = (() => {
     });
     window.addEventListener("blur", closeTabMenu);
     $("we-new-session").addEventListener("click", () => ctx.newSession());
+    $("btn-git").addEventListener("click", () => togglePanel("git"));
+    $("btn-db").addEventListener("click", () => togglePanel("db"));
+    $("btn-usage-dashboard").addEventListener("click", () => togglePanel("usage"));
     document.addEventListener("keydown", onKeydown);
     bindOverflowMenu();
     bindAddMenu();
     bindOverflowResize();
   }
 
-  /** Ctrl+Tab / Ctrl+Shift+Tab 在标签间循环 */
+  /** 工作区全局快捷键 */
   function onKeydown(e) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      togglePanel("db");
+      return;
+    }
     if (!e.ctrlKey || e.altKey || e.key !== "Tab" || tabs.length < 2) return;
     e.preventDefault();
     const idx = tabs.findIndex((t) => t.id === activeId);

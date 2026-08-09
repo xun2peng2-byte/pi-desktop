@@ -7,27 +7,15 @@
 //   4) 回复结束后条目仍在（已被磁盘真实数据替换）
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9334;
 const PROMPT = "只回复一个词：ok";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
-let msgId = 0;
-const pending = new Map();
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 600));
-  return res.result ? res.result.value : undefined;
-}
+let send;
+let evaluate;
 
 let failures = 0;
 function check(name, cond, extra) {
@@ -49,15 +37,9 @@ async function main() {
   if (!target) throw new Error("找不到 CDP 页面目标");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id).resolve(msg.result || {});
-      pending.delete(msg.id);
-    }
-  };
 
+  ({ send, evaluate } = createCdpClient(ws));
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   // 等应用连上 pi
   for (let i = 0; i < 120; i++) {
     if (await evaluate(`!!(typeof state !== "undefined" && state.connected)`)) break;

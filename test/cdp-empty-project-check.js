@@ -2,25 +2,13 @@
 // 验证固定入口、项目数据隔离，以及空项目中新建会话的完整 RPC 链路。
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9561;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
-const pending = new Map();
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 800));
-  return response.result ? response.result.value : undefined;
-}
+let send;
+let evaluate;
 
 let failures = 0;
 function check(name, condition, details) {
@@ -49,17 +37,12 @@ async function main() {
   if (!target) throw new Error("找不到 CDP 页面目标");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    pending.get(message.id).resolve(message.result || {});
-    pending.delete(message.id);
-  };
-
   check("应用启动完成", await waitFor("state.bootReady === true"));
   const initial = await evaluate(`(() => {
     const item = document.querySelector('[data-project-kind="empty"]');

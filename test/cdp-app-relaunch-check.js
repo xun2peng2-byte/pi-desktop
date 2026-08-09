@@ -3,6 +3,7 @@
 //   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/relaunch-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -33,39 +34,11 @@ async function waitForTarget(predicate, timeoutMs = 60000) {
 
 async function connect(target) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
+  const { send, evaluate } = createCdpClient(ws);
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-
-  let messageId = 0;
-  const pending = new Map();
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    if (message.error) request.reject(new Error(message.error.message));
-    else request.resolve(message.result || {});
-  };
-
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = ++messageId;
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-
-  const evaluate = async (expression) => {
-    const response = await send("Runtime.evaluate", {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    if (response.exceptionDetails) throw new Error("页面表达式执行失败");
-    return response.result ? response.result.value : undefined;
-  };
-
   return { ws, send, evaluate };
 }
 

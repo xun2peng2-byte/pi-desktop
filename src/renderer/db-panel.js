@@ -54,18 +54,9 @@ window.DbPanel = (() => {
 
   function init(context) {
     ctx = context;
-    ctx.els.btnDb.addEventListener("click", () => {
-      // 标签页模式：交给标签管理器开/关数据库标签
-      if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("db");
-      dp.open ? close() : open();
-    });
     ctx.api.onDbDriverProgress(onDriverProgress);
     document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "D" || e.key === "d")) {
-        e.preventDefault();
-        if (window.WorkspaceTabs) return WorkspaceTabs.togglePanel("db");
-        dp.open ? close() : open();
-      } else if (e.key === "Escape" && dp.open && !document.querySelector(".modal-overlay:not(.hidden)")) {
+      if (e.key === "Escape" && dp.open && !document.querySelector(".modal-overlay:not(.hidden)")) {
         // 标签页模式：数据库标签不是当前标签时不响应
         if (window.WorkspaceTabs && !WorkspaceTabs.isActive("db")) return;
         if (dp.ctxMenu) return closeCtxMenu();

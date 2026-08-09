@@ -3,6 +3,8 @@
 //   node tools/start.js --remote-debugging-port=9896 --user-data-dir=C:/tmp/extension-tabs-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -10,9 +12,9 @@ const PORT = Number(process.env.CDP_PORT || 9896);
 const OUTPUT_DIR = process.env.EXTENSION_TABS_E2E_DIR || "C:/tmp/extension-tabs-e2e";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, details) {
   if (condition) console.log(`  PASS ${name}`);
@@ -20,24 +22,6 @@ function check(name, condition, details) {
     failures += 1;
     console.log(`  FAIL ${name}${details == null ? "" : `: ${JSON.stringify(details).slice(0, 500)}`}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 900));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 30000, label = expression) {
@@ -96,14 +80,8 @@ async function main() {
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("PI Desktop CDP page not found");
   socket = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const request = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? request.reject(new Error(message.error.message)) : request.resolve(message.result || {});
-  };
   await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "application boot");
 

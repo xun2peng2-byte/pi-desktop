@@ -2,6 +2,8 @@
 // Run against an isolated app instance on port 9555.
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -9,9 +11,9 @@ const path = require("path");
 const PORT = Number(process.env.CDP_PORT || 9555);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let requestId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(label, condition, details) {
   if (condition) {
@@ -20,24 +22,6 @@ function check(label, condition, details) {
   }
   failures++;
   console.error(`  FAIL ${label}${details ? `: ${JSON.stringify(details)}` : ""}`);
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++requestId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
-  return response.result && response.result.value;
 }
 
 async function waitFor(expression, timeoutMs, label) {
@@ -60,18 +44,13 @@ async function connect() {
   if (!target) throw new Error("Electron renderer target not found");
 
   socket = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    if (message.error) request.reject(new Error(message.error.message));
-    else request.resolve(message.result || {});
-  };
+
   await send("Page.enable");
 }
 
@@ -148,6 +127,36 @@ async function main() {
     deviceScaleFactor: 1,
     mobile: false,
   });
+
+  const deltaMarker = "DELTA_VISIBLE_BEFORE_END_42";
+  const deltaState = await evaluate(`(() => {
+    clearChat();
+    const assistant = {
+      role: "assistant",
+      content: [],
+      api: "openai-responses",
+      provider: "fixture",
+      model: "fixture-model",
+      timestamp: Date.now(),
+    };
+    handleEvent({ type: "message_start", message: assistant });
+    handleEvent({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+    });
+    handleEvent({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: ${JSON.stringify(deltaMarker)} },
+    });
+    return {
+      current: messageText((state.currentAssistant || {}).message || {}),
+      streaming: !!(state.currentAssistant && state.currentAssistant.streaming),
+    };
+  })()`);
+  await sleep(100);
+  const deltaDom = await evaluate(`document.getElementById("chat").textContent.includes(${JSON.stringify(deltaMarker)})`);
+  check("delta-only stream updates assistant state before message_end", deltaState.current === deltaMarker && deltaState.streaming, deltaState);
+  check("delta-only stream renders before message_end", deltaDom, { deltaDom });
 
   const historicalError = "429: rate limit reached\n<script>window.__injected = true</script> " + "request-id-".repeat(28);
   await evaluate(fixtureExpression("history", historicalError));
@@ -229,6 +238,7 @@ async function main() {
       if (!connected) return { connected: false };
       await api.command({ type: "set_thinking_level", level: "off" });
       clearChat();
+      window.__realStreamVisibleBeforeEnd = false;
       els.input.value = ${JSON.stringify("只回复 REAL_STREAM_OK_42，不要调用工具。")};
       await sendCurrentInput();
       return { connected: true };
@@ -236,16 +246,24 @@ async function main() {
     check("real stream test connects to the temporary project", started && started.connected, started);
     if (started && started.connected) {
       await waitFor(
-        `!state.isStreaming && !!(document.querySelector(".assistant-error") || document.getElementById("chat").textContent.includes(${JSON.stringify(marker)}))`,
+        `(() => {
+          const markerVisible = document.getElementById("chat").textContent.includes(${JSON.stringify(marker)});
+          if (markerVisible && state.currentAssistant && state.currentAssistant.streaming) {
+            window.__realStreamVisibleBeforeEnd = true;
+          }
+          return !state.isStreaming && !!(document.querySelector(".assistant-error") || markerVisible);
+        })()`,
         240000,
         "real provider stream"
       );
       const realStream = await evaluate(`(() => ({
         error: (document.querySelector(".assistant-error-message") || {}).textContent || "",
         marker: document.getElementById("chat").textContent.includes(${JSON.stringify(marker)}),
+        visibleBeforeEnd: !!window.__realStreamVisibleBeforeEnd,
         sessionFile: state.activeFile || "",
       }))()`);
-      check("real pro20x stream reaches the renderer without an error", realStream.marker && !realStream.error, realStream);
+      check("real provider stream reaches the renderer without an error", realStream.marker && !realStream.error, realStream);
+      check("real provider stream is visible before message_end", realStream.visibleBeforeEnd, realStream);
       console.log(`  real session ${realStream.sessionFile || "(unknown)"}`);
     }
   }

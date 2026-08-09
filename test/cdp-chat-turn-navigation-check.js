@@ -2,6 +2,8 @@
 // Run against an isolated app instance on port 9777.
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -21,9 +23,9 @@ const FIXTURE_USAGE = {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let requestId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function writeSwitchFixtures() {
   fs.mkdirSync(SWITCH_FIXTURE_CWD, { recursive: true });
@@ -98,24 +100,6 @@ function check(label, condition, details) {
   console.error(`  FAIL ${label}${details ? `: ${JSON.stringify(details)}` : ""}`);
 }
 
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++requestId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
-  return response.result && response.result.value;
-}
-
 async function waitFor(expression, timeoutMs, label) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -135,18 +119,11 @@ async function connect() {
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("Electron renderer target not found");
   socket = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
     socket.onerror = reject;
   });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    if (message.error) request.reject(new Error(message.error.message));
-    else request.resolve(message.result || {});
-  };
   await send("Page.enable");
 }
 

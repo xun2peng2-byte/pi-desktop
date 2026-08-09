@@ -91,6 +91,7 @@ window.TerminalPanel = (() => {
     if (!runtimePromise) {
       runtimePromise = window.LazyPanels
         .loadSequential([
+          "../../node_modules/@xterm/xterm/css/xterm.css",
           "../../node_modules/@xterm/xterm/lib/xterm.js",
           "../../node_modules/@xterm/addon-fit/lib/addon-fit.js",
         ])

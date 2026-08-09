@@ -6,14 +6,16 @@
 //   node tools/start.js --remote-debugging-port=9666 --user-data-dir=C:/tmp/git-recovery-e2e
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const PORT = process.env.CDP_PORT || 9666;
 const fs = require("node:fs");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, detail) {
   if (condition) console.log(`  OK ${name}`);
@@ -21,20 +23,6 @@ function check(name, condition, detail) {
     failures += 1;
     console.log(`  FAIL ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 500)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1200));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 15000, label = expression) {
@@ -55,14 +43,8 @@ async function main() {
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("PI Desktop page target not found");
   socket = new WebSocket(target.webSocketDebuggerUrl);
+  ({ send, evaluate } = createCdpClient(socket));
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    request.resolve(message.result || {});
-  };
   await send("Page.enable");
   await waitFor(
     `document.getElementById("boot-screen")?.classList.contains("hidden")`,

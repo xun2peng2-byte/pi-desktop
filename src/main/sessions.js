@@ -10,8 +10,8 @@ const path = require("path");
 const readline = require("readline");
 const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
+const { findSessionFiles, mapConcurrent } = require("./session-files");
 
-const SESSION_SCAN_CONCURRENCY = 8;
 const META_CACHE_VERSION = 1;
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
@@ -95,26 +95,6 @@ async function readSessionMeta(file) {
     name,
     title: name || title || "(empty session)",
   };
-}
-
-async function walkJsonlFiles(root) {
-  const out = [];
-  async function walk(dir, depth) {
-    if (depth > 3) return;
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walk(full, depth + 1);
-      else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(full);
-    }
-  }
-  await walk(root, 0);
-  return out;
 }
 
 function configureSessionMetadataCache(file) {
@@ -201,31 +181,11 @@ async function sessionListEntry(file) {
   };
 }
 
-/**
- * 以固定并发执行异步映射，减少会话首次扫描的串行等待和磁盘争用。
- * @param {object[]} items 输入项。
- * @param {number} concurrency 并发工作数。
- * @param {(item: object) => Promise<object>} mapper 映射函数。
- */
-async function mapConcurrent(items, concurrency, mapper) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  async function worker() {
-    while (nextIndex < items.length) {
-      const index = nextIndex++;
-      results[index] = await mapper(items[index]);
-    }
-  }
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return results;
-}
-
 /** Returns sessions sorted by recency (mtime desc). */
 async function listSessions() {
   await loadMetadataCache();
   const root = getSessionsRoot();
-  const files = await walkJsonlFiles(root);
+  const files = await findSessionFiles(root);
   const seen = new Set(files);
   for (const key of metaCache.keys()) {
     if (!seen.has(key)) {
@@ -233,7 +193,7 @@ async function listSessions() {
       metaCacheDirty = true;
     }
   }
-  const entries = await mapConcurrent(files, SESSION_SCAN_CONCURRENCY, sessionListEntry);
+  const entries = await mapConcurrent(files, sessionListEntry);
   const sessions = entries.filter(Boolean);
   sessions.sort((a, b) => b.mtime - a.mtime);
   await persistMetadataCache();

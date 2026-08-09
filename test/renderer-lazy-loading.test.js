@@ -8,17 +8,24 @@ const test = require("node:test");
 const ROOT = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 
-test("cold renderer defers Git, database, and xterm scripts", () => {
+test("cold renderer defers optional panels and xterm assets", () => {
   const html = read("src/renderer/index.html");
   const lazy = read("src/renderer/lazy-panels.js");
   const terminal = read("src/renderer/terminal-panel.js");
 
   assert.match(html, /<script src="lazy-panels\.js"><\/script>/);
-  for (const script of ["git-panel.js", "db-panel.js", "xterm.js", "addon-fit.js"]) {
-    assert.equal(html.includes(script), false, `${script} must not load eagerly`);
+  for (const asset of [
+    "git-panel.js", "db-panel.js", "provider-manager.js", "extension-manager.js", "usage-panel.js",
+    "styles-git.css", "styles-db.css", "styles-usage.css", "xterm.js", "addon-fit.js", "xterm.css",
+  ]) {
+    assert.equal(html.includes(asset), false, `${asset} must not load eagerly`);
+    assert.ok(lazy.includes(asset) || terminal.includes(asset), `${asset} must have a lazy load path`);
   }
   assert.match(lazy, /window\.GitPanel = LazyPanels\.create/);
   assert.match(lazy, /window\.DbPanel = LazyPanels\.create/);
+  assert.match(lazy, /window\.UsagePanel = LazyPanels\.create/);
+  assert.match(lazy, /createAction\("openProviderManager"/);
+  assert.match(lazy, /createAction\("openExtensionManager"/);
   assert.ok(lazy.indexOf('"git-panel-ops.js"') < lazy.indexOf('"git-panel.js"'));
   assert.ok(lazy.indexOf('"db-panel-sources.js"') < lazy.indexOf('"db-panel.js"'));
   assert.match(terminal, /await ensureRuntime\(\)/);

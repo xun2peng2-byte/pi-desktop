@@ -11,6 +11,8 @@
 //     --remote-debugging-port=9555 --user-data-dir=C:/tmp/tool-collapse-e2e/udd
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -203,9 +205,9 @@ function writeFixture() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
+let send;
+let evaluate;
 let failures = 0;
-const pending = new Map();
 
 function check(name, condition, detail) {
   if (condition) console.log(`  PASS ${name}`);
@@ -213,20 +215,6 @@ function check(name, condition, detail) {
     failures++;
     console.log(`  FAIL ${name}${detail ? `: ${JSON.stringify(detail).slice(0, 500)}` : ""}`);
   }
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1000));
-  return response.result ? response.result.value : undefined;
 }
 
 async function waitFor(expression, timeoutMs = 20000, label = expression) {
@@ -256,14 +244,10 @@ async function main() {
   if (!target) throw new Error("index.html target not found");
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (!message.id || !pending.has(message.id)) return;
-    const item = pending.get(message.id);
-    pending.delete(message.id);
-    message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result || {});
-  };
+
   await send("Page.enable");
   await send("Page.bringToFront");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "应用启动");
@@ -768,12 +752,20 @@ async function main() {
       files: beforeBlocks.filter((block) => block.kind === "turnFiles").length,
       visibleAnalysis: !beforeBlocks.find((block) => block.kind === "assistant").el.hidden,
     };
+    handleEvent({ type: "agent_settled", autoRetryPending: true });
+    const retryPendingBlocks = state.blocks.slice(userIndex + 1);
+    const retryPending = {
+      process: retryPendingBlocks.filter((block) => block.kind === "turnProcess").length,
+      files: retryPendingBlocks.filter((block) => block.kind === "turnFiles").length,
+      visibleAnalysis: !retryPendingBlocks.find((block) => block.kind === "assistant").el.hidden,
+    };
     handleEvent({ type: "agent_settled" });
     const afterBlocks = state.blocks.slice(userIndex + 1);
     const process = afterBlocks.find((block) => block.kind === "turnProcess");
     const files = afterBlocks.find((block) => block.kind === "turnFiles");
     return {
       before,
+      retryPending,
       processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
       processItemsHidden: process.items.every((item) => item.el.hidden),
       finalVisible: !afterBlocks.filter((block) => block.kind === "assistant").at(-1).el.hidden,
@@ -781,6 +773,7 @@ async function main() {
     };
   })()`);
   check("运行期间分析和执行过程保持可见", liveCompletion.before.process === 0 && liveCompletion.before.files === 0 && liveCompletion.before.visibleAnalysis, liveCompletion);
+  check("自动续跑等待期间不提前生成文件变更", liveCompletion.retryPending.process === 0 && liveCompletion.retryPending.files === 0 && liveCompletion.retryPending.visibleAnalysis, liveCompletion);
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
 

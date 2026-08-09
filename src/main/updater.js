@@ -10,10 +10,10 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const http = require("http");
-const https = require("https");
 const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
+const { Readable } = require("stream");
+const { pipeline } = require("stream/promises");
 
 const FETCH_TIMEOUT_MS = 20000;
 const PULL_TIMEOUT_MS = 120000;
@@ -246,44 +246,19 @@ function compareVersions(a, b) {
   return 0;
 }
 
-function httpGet(url, redirects = 5) {
-  return new Promise((resolve, reject) => {
-    const mod = url.startsWith("https:") ? https : http;
-    const req = mod.get(url, { timeout: FETCH_TIMEOUT_MS }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        if (redirects <= 0) return reject(new Error("重定向次数过多"));
-        return resolve(httpGet(new URL(res.headers.location, url).toString(), redirects - 1));
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`HTTP ${res.statusCode}`));
-      }
-      resolve(res);
-    });
-    req.on("timeout", () => req.destroy(new Error("请求超时")));
-    req.on("error", reject);
-  });
+async function httpGet(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response;
 }
 
 async function fetchJson(url) {
-  const res = await httpGet(url);
-  let data = "";
-  for await (const chunk of res) data += chunk;
-  return JSON.parse(data);
+  return (await httpGet(url)).json();
 }
 
-function downloadFile(url, dest) {
-  return httpGet(url).then(
-    (res) =>
-      new Promise((resolve, reject) => {
-        const file = fs.createWriteStream(dest);
-        res.pipe(file);
-        file.on("finish", () => file.close(resolve));
-        file.on("error", reject);
-        res.on("error", reject);
-      })
-  );
+async function downloadFile(url, dest) {
+  const response = await httpGet(url);
+  await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(dest));
 }
 
 /** 更新服务器地址：环境变量 > resources/app/update.json > package.json updateUrl */

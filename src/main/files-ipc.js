@@ -144,23 +144,23 @@ function registerFileIpc(deps) {
   
   const MAX_FILE_READ = 30 * 1024 * 1024; // 30MB 原始文件上限
   
-  ipcMain.handle("files:readBase64", (_e, filePath) => {
+  ipcMain.handle("files:readBase64", async (_e, filePath) => {
     try {
       if (typeof filePath !== "string" || !filePath) return { ok: false, error: "无效路径" };
-      const stat = fs.statSync(filePath);
+      const stat = await fs.promises.stat(filePath);
       if (!stat.isFile()) return { ok: false, error: "不是文件" };
       if (stat.size > MAX_FILE_READ) return { ok: false, error: "文件过大（>30MB）", size: stat.size };
-      const data = fs.readFileSync(filePath);
+      const data = await fs.promises.readFile(filePath);
       return { ok: true, data: data.toString("base64"), size: stat.size };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }
   });
   
-  ipcMain.handle("files:stat", (_e, filePath) => {
+  ipcMain.handle("files:stat", async (_e, filePath) => {
     try {
       if (typeof filePath !== "string" || !filePath) return null;
-      const stat = fs.statSync(filePath);
+      const stat = await fs.promises.stat(filePath);
       if (!stat.isFile()) return null;
       return { size: stat.size, name: path.basename(filePath) };
     } catch {

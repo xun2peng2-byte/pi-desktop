@@ -17,10 +17,10 @@ const ICON_BELL_OFF = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4
 
 function updateSoundButton() {
   const on = soundOn();
-  els.btnSound.innerHTML = (on ? ICON_BELL : ICON_BELL_OFF) +
-    `<span class="global-tool-label">完成提示音</span><span class="global-tool-meta">${on ? "开" : "关"}</span>`;
+  els.btnSound.innerHTML = on ? ICON_BELL : ICON_BELL_OFF;
   els.btnSound.classList.toggle("muted", !on);
   els.btnSound.title = on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）";
+  els.btnSound.setAttribute("aria-label", els.btnSound.title);
 }
 
 function playDoneChime() {

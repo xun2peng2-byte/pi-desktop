@@ -65,7 +65,6 @@ function closeExtensionManager() {
   els.input.focus();
 }
 
-els.btnExtensions.addEventListener("click", () => openExtensionManager());
 els.extensionsOverlay.addEventListener("click", (e) => {
   if (e.target === els.extensionsOverlay) closeExtensionManager();
 });

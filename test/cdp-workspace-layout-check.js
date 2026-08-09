@@ -1,32 +1,20 @@
 // 验证会话工作台重组：顶部收纳、右侧审阅、状态分组和窄窗口互斥。
 "use strict";
 
+const { createCdpClient } = require("./cdp-client");
+
 const fs = require("fs");
 const PORT = process.env.CDP_PORT || 9666;
 const SCREENSHOT_DIR = process.env.CDP_SCREENSHOT_DIR || "C:/tmp";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
-let messageId = 0;
-const pending = new Map();
+let send;
+let evaluate;
 const runtimeErrors = [];
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
-}
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++messageId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(expression) {
-  const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails).slice(0, 1200));
-  return response.result?.value;
 }
 
 async function screenshot(name) {
@@ -58,16 +46,11 @@ async function main() {
   assert(target, `CDP ${PORT} 上没有 PI Desktop 页面`);
 
   ws = new WebSocket(target.webSocketDebuggerUrl);
+
+  ({ send, evaluate } = createCdpClient(ws));
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.id && pending.has(message.id)) {
-      const request = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) request.reject(new Error(message.error.message));
-      else request.resolve(message.result || {});
-      return;
-    }
     if (message.method === "Runtime.exceptionThrown") {
       runtimeErrors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
     }
@@ -98,18 +81,70 @@ async function main() {
       chat: rect(document.querySelector(".chat-surface")),
       inspector: rect(document.getElementById("session-inspector")),
       composer: rect(document.getElementById("composer")),
-      topbarActions: [...document.querySelectorAll(".topbar-right > button, .topbar-right > .global-tools-anchor > button")]
+      topbarActions: [...document.querySelectorAll(".topbar-right > button, .topbar-right > .picker-anchor > button")]
+        .filter((button) => getComputedStyle(button).display !== "none")
+        .map((button) => button.id),
+      tabbarTools: [...document.querySelectorAll(".wtabs-right > button, .wtabs-right > .picker-anchor > button")]
         .filter((button) => getComputedStyle(button).display !== "none")
         .map((button) => button.id),
       composerControls: [...document.querySelectorAll(".composer-session-controls > *")].map((item) => item.id || item.className),
     };
   })()`);
   assert(wide.topbar.height <= 44, `顶部栏过高: ${wide.topbar.height}px`);
-  assert(wide.topbarActions.join(",") === "btn-inspector,btn-global-tools", `顶部主要动作异常: ${wide.topbarActions}`);
+  assert(wide.topbarActions.join(",") === "btn-inspector,btn-provider,btn-git,btn-ssh,btn-sound,btn-export",
+    `会话工具未与审阅并列: ${wide.topbarActions}`);
+  assert(wide.tabbarTools.join(",") === "btn-provider-manager,btn-db,btn-usage-dashboard,btn-extensions,btn-theme,btn-about,btn-terminal,wtab-add",
+    `全局模块未与终端并列: ${wide.tabbarTools}`);
   assert(wide.chat.width >= 760, `宽屏聊天区过窄: ${wide.chat.width}px`);
   assert(wide.inspector.width >= 290 && wide.inspector.width <= 330, `审阅栏宽度异常: ${wide.inspector.width}px`);
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
   assert(wide.composerControls.length === 3, "模型、思考强度、上下文未全部移入输入框");
+
+  const globalModules = await evaluate(`(async () => {
+    const sessionView = document.getElementById("session-view");
+    const emptyView = document.getElementById("workspace-empty");
+    const waitForUi = async (predicate) => {
+      const startedAt = Date.now();
+      while (!predicate()) {
+        if (Date.now() - startedAt > 3000) throw new Error("等待全局模块加载超时");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    sessionView.classList.add("hidden");
+    emptyView.classList.remove("hidden");
+    const result = {};
+
+    document.getElementById("btn-provider-manager").click();
+    await waitForUi(() => typeof closeProviderManager === "function" && !document.getElementById("providers-overlay").classList.contains("hidden"));
+    result.provider = !document.getElementById("providers-overlay").classList.contains("hidden");
+    closeProviderManager();
+
+    document.getElementById("btn-extensions").click();
+    await waitForUi(() => typeof closeExtensionManager === "function" && !document.getElementById("extensions-overlay").classList.contains("hidden"));
+    result.extensions = !document.getElementById("extensions-overlay").classList.contains("hidden");
+    closeExtensionManager();
+
+    document.getElementById("btn-theme").click();
+    const themePopover = document.getElementById("theme-popover");
+    result.theme = themePopover.parentElement === document.body && !themePopover.classList.contains("hidden");
+    closeAllPopovers();
+
+    document.getElementById("btn-about").click();
+    result.about = !document.getElementById("about-overlay").classList.contains("hidden");
+    closeAboutDialog();
+
+    document.getElementById("btn-db").click();
+    await waitForUi(() => !document.getElementById("db-panel").classList.contains("hidden"));
+    result.database = !document.getElementById("db-panel").classList.contains("hidden");
+    document.getElementById("btn-db").click();
+
+    document.getElementById("btn-usage-dashboard").click();
+    await waitForUi(() => !document.getElementById("usage-panel").classList.contains("hidden"));
+    result.usage = !document.getElementById("usage-panel").classList.contains("hidden");
+    document.getElementById("btn-usage-dashboard").click();
+    return result;
+  })()`);
+  assert(Object.values(globalModules).every(Boolean), `无会话时全局模块不可用: ${JSON.stringify(globalModules)}`);
 
   const contextSummary = await evaluate(`(() => {
     applyStats({ contextUsage: { percent: 44 }, tokens: { total: 23800 }, cost: 1.2345 });
@@ -121,7 +156,7 @@ async function main() {
   assert(contextSummary.withUsage === "上下文 44%", `上下文摘要混入了其他统计: ${contextSummary.withUsage}`);
   assert(contextSummary.withoutUsage === "上下文", `无占用数据时上下文摘要异常: ${contextSummary.withoutUsage}`);
 
-  const menu = await evaluate(`(() => {
+  const providerPicker = await evaluate(`(() => {
     window.__layoutOriginalModelState = { models: state.models, session: state.session };
     state.models = [
       { provider: "alpha-cloud", id: "alpha-one", name: "Alpha One", contextWindow: 128000 },
@@ -130,14 +165,14 @@ async function main() {
     ];
     state.session = { ...(state.session || {}), model: state.models[0], thinkingLevel: "high" };
     updatePickerLabels();
-    document.getElementById("btn-global-tools").click();
     document.getElementById("btn-provider").click();
-    const popover = document.getElementById("global-tools-popover");
+    const popover = document.getElementById("provider-picker-list");
     const rect = popover.getBoundingClientRect();
     return {
       hidden: popover.classList.contains("hidden"),
-      rows: [...popover.querySelectorAll(".global-tool-row")].map((row) => row.id),
+      left: Math.round(rect.left),
       right: Math.round(rect.right),
+      bottom: Math.round(rect.bottom),
       width: Math.round(rect.width),
       providerLabel: document.getElementById("provider-picker-label").textContent,
       providerExpanded: document.getElementById("btn-provider").getAttribute("aria-expanded"),
@@ -149,15 +184,24 @@ async function main() {
       manageInProviderList: !!document.getElementById("provider-picker-manage"),
     };
   })()`);
-  assert(!menu.hidden, "全局工具菜单未打开");
-  assert(menu.rows.length === 10 && menu.rows[0] === "btn-provider", `全局工具供应商入口异常: ${menu.rows}`);
-  assert(menu.right <= 1600 && menu.width >= 220, "全局工具菜单越界或宽度异常");
-  assert(menu.providerLabel === "alpha-cloud" && menu.providerExpanded === "true", `供应商选择器状态异常: ${JSON.stringify(menu)}`);
-  assert(menu.providerOptions.length === 2 && menu.providerOptions[0].active && !menu.providerOptions[1].active,
-    `供应商列表或活动项异常: ${JSON.stringify(menu.providerOptions)}`);
-  assert(menu.manageInProviderList, "供应商管理入口未移出模型选择器");
-  const providerScreenshot = await screenshot("pi-workspace-provider-picker.png");
-  await evaluate(`document.getElementById("btn-global-tools").click()`);
+  assert(!providerPicker.hidden, "供应商选择器未打开");
+  assert(providerPicker.left >= 0 && providerPicker.right <= 1600 && providerPicker.bottom <= 900 && providerPicker.width >= 220,
+    `供应商选择器越界: ${JSON.stringify(providerPicker)}`);
+  assert(providerPicker.providerLabel === "alpha-cloud" && providerPicker.providerExpanded === "true",
+    `供应商选择器状态异常: ${JSON.stringify(providerPicker)}`);
+  assert(providerPicker.providerOptions.length === 2 && providerPicker.providerOptions[0].active && !providerPicker.providerOptions[1].active,
+    `供应商列表或活动项异常: ${JSON.stringify(providerPicker.providerOptions)}`);
+  assert(providerPicker.manageInProviderList, "供应商管理入口未移出模型选择器");
+  await evaluate(`closeAllPopovers()`);
+
+  await evaluate(`document.getElementById("btn-git").click()`);
+  await waitFor(`!document.getElementById("git-panel").classList.contains("hidden")`);
+  const coldGit = await evaluate(`(() => {
+    const open = WorkspaceTabs.isActive("git") && !document.getElementById("git-panel").classList.contains("hidden");
+    document.getElementById("btn-git").click();
+    return open;
+  })()`);
+  assert(coldGit, "Git 顶栏入口冷启动首次点击无效");
 
   const modelPicker = await evaluate(`(() => {
     document.getElementById("model-picker").click();
@@ -183,7 +227,6 @@ async function main() {
     `模型选择器仍包含供应商职责: ${JSON.stringify(modelPicker)}`);
   assert(modelPicker.preferredBetaModel === "beta-chat" && modelPicker.fits,
     `供应商默认模型或模型弹层布局异常: ${JSON.stringify(modelPicker)}`);
-  const modelScreenshot = await screenshot("pi-workspace-model-picker.png");
   const sessionModelSync = await evaluate(`(() => {
     closeAllPopovers();
     state.session = { ...state.session, model: state.models[2] };
@@ -240,11 +283,6 @@ async function main() {
   assert(inspector.todoRows === 2, `审阅任务数异常: ${inspector.todoRows}`);
   assert(inspector.activityRows === 2, `审阅活动数异常: ${inspector.activityRows}`);
   assert(inspector.badge === "2", `审阅徽标异常: ${inspector.badge}`);
-  await evaluate(`document.querySelector('[data-inspector-tab="todo"]').click()`);
-  const todoScreenshot = await screenshot("pi-workspace-layout-todo.png");
-  await evaluate(`document.querySelector('[data-inspector-tab="activity"]').click()`);
-  const activityScreenshot = await screenshot("pi-workspace-layout-activity.png");
-  await evaluate(`document.querySelector('[data-inspector-tab="files"]').click()`);
   const wideScreenshot = await screenshot("pi-workspace-layout-wide.png");
 
   const sidebar = await evaluate(`(() => {
@@ -270,8 +308,6 @@ async function main() {
   assert(sidebar.groups[1] === "待查看1", `待查看分组异常: ${sidebar.groups}`);
   assert(sidebar.running === 1 && sidebar.attention === 1, "会话状态样式未渲染");
   assert(sidebar.sizes.every((text) => !text.includes("kKB")), `文件大小格式未修正: ${sidebar.sizes}`);
-  const sidebarScreenshot = await screenshot("pi-workspace-layout-status-sidebar.png");
-
   await setViewport(900, 760);
   await waitFor(`state.sidebarCollapsed && els.sidebar.getBoundingClientRect().width <= 1`);
   const narrow = await evaluate(`(() => {
@@ -297,12 +333,10 @@ async function main() {
   assert(narrow.composer.right <= narrow.inspector.x, "窄窗口输入框被审阅栏遮挡");
 
   const narrowProvider = await evaluate(`(() => {
-    document.getElementById("btn-global-tools").click();
     document.getElementById("btn-provider").click();
-    const menu = document.getElementById("global-tools-popover").getBoundingClientRect();
     const list = document.getElementById("provider-picker-list").getBoundingClientRect();
     const result = {
-      menu: { left: Math.round(menu.left), right: Math.round(menu.right), bottom: Math.round(menu.bottom) },
+      list: { left: Math.round(list.left), right: Math.round(list.right), bottom: Math.round(list.bottom) },
       listHeight: Math.round(list.height),
       optionsFit: [...document.querySelectorAll(".global-provider-option")]
         .every((row) => row.scrollWidth <= row.clientWidth + 1),
@@ -310,8 +344,8 @@ async function main() {
     closeAllPopovers();
     return result;
   })()`);
-  assert(narrowProvider.menu.left >= 0 && narrowProvider.menu.right <= 900 && narrowProvider.menu.bottom <= 760 && narrowProvider.optionsFit,
-    `窄窗口供应商菜单越界: ${JSON.stringify(narrowProvider)}`);
+  assert(narrowProvider.list.left >= 0 && narrowProvider.list.right <= 900 && narrowProvider.list.bottom <= 760 && narrowProvider.optionsFit,
+    `窄窗口供应商选择器越界: ${JSON.stringify(narrowProvider)}`);
 
   const mutual = await evaluate(`(() => {
     document.getElementById("btn-sidebar").click();
@@ -326,7 +360,6 @@ async function main() {
     };
   })()`);
   assert(Object.values(mutual).every(Boolean), `窄窗口左右面板未互斥: ${JSON.stringify(mutual)}`);
-  const narrowScreenshot = await screenshot("pi-workspace-layout-narrow.png");
 
   await evaluate(`(() => {
     localStorage.setItem("piDesktop.sidebarCollapsed", "0");
@@ -345,8 +378,8 @@ async function main() {
 
   await sleep(100);
   assert(runtimeErrors.length === 0, `页面存在运行时异常: ${runtimeErrors.join(" | ")}`);
-  console.log(JSON.stringify({ wide, contextSummary, menu, modelPicker, sessionModelSync, inspector, sidebar, narrow, narrowProvider, mutual, coldNarrow,
-    screenshots: [providerScreenshot, modelScreenshot, wideScreenshot, todoScreenshot, activityScreenshot, sidebarScreenshot, narrowScreenshot] }, null, 2));
+  console.log(JSON.stringify({ wide, globalModules, contextSummary, providerPicker, coldGit, modelPicker, sessionModelSync, inspector, sidebar, narrow, narrowProvider, mutual, coldNarrow,
+    screenshots: [wideScreenshot] }, null, 2));
   ws.close();
 }
 
