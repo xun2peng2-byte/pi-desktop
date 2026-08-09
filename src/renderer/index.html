@@ -175,10 +175,19 @@
             <span id="update-chip-label">1</span>
           </button>
           <div class="picker-anchor global-tools-anchor">
-            <button id="btn-global-tools" class="topbar-action icon-only" type="button" title="工作区工具" aria-label="工作区工具" aria-expanded="false">
+            <button id="btn-global-tools" class="topbar-action icon-only" type="button" title="会话与工作区" aria-label="会话与工作区" aria-expanded="false">
               <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".8" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
             </button>
             <div id="global-tools-popover" class="picker-popover global-tools-popover hidden" role="menu">
+              <div class="global-tools-section-label">会话</div>
+              <button id="btn-provider" class="global-tool-row" type="button" role="menuitem" title="选择供应商" aria-haspopup="listbox" aria-expanded="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
+                <span class="global-tool-label">供应商</span>
+                <span id="provider-picker-label" class="global-tool-meta provider-picker-label">未选择</span>
+                <svg class="global-tool-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="provider-picker-list" class="global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
+              <div class="global-tools-divider"></div>
               <div class="global-tools-section-label">工作区</div>
               <button id="btn-git" class="global-tool-row" type="button" role="menuitem" title="Git 管理（Ctrl+G）">
                 <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>

@@ -255,24 +255,6 @@
 .stats-cost { font-size: 18px; font-weight: 650; padding: 2px 2px 4px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .stats-empty { font-size: 12px; color: var(--text-faint); padding: 4px 2px 8px; }
 
-/* ---------------- 模型选择器：管理入口 ---------------- */
-
-.picker-manage {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 5px;
-  padding: 9px 10px 7px;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 var(--r-md) var(--r-md);
-  color: var(--text-dim);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background 0.14s var(--ease), color 0.14s var(--ease);
-}
-.picker-manage:hover { background: var(--bg-hover); color: var(--text); }
-.picker-manage svg { width: 13px; height: 13px; color: var(--accent); }
-
 /* ---------------- 自定义供应商管理弹窗 ---------------- */
 
 .providers-modal { width: min(720px, 94vw); }

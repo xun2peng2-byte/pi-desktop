@@ -1,7 +1,7 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// 顶栏：模型 / 思考强度选择器（Codex 风格自定义下拉）
+// 会话控制：供应商、模型与思考强度选择器
 // ---------------------------------------------------------------------------
 
 const LEVEL_LABELS = { off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
@@ -16,12 +16,14 @@ const LEVEL_DESCS = {
 };
 
 let openPopoverEl = null;
+const lastModelByProvider = new Map();
 
 function closeAllPopovers() {
   for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover, els.globalToolsPopover].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnGlobalTools].filter(Boolean)) {
+  if (els.providerPickerList) els.providerPickerList.classList.add("hidden");
+  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnGlobalTools, els.btnProvider].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -52,6 +54,21 @@ function currentModelKey() {
   return m ? `${m.provider}/${m.id}` : "";
 }
 
+function currentProviderId() {
+  const model = state.session && state.session.model;
+  return model && model.provider ? model.provider : (state.models[0] && state.models[0].provider) || "";
+}
+
+function modelsForProvider(provider) {
+  return state.models.filter((model) => model.provider === provider);
+}
+
+function preferredModelForProvider(provider) {
+  const models = modelsForProvider(provider);
+  const rememberedId = lastModelByProvider.get(provider);
+  return models.find((model) => model.id === rememberedId) || models[0] || null;
+}
+
 function updateSessionIdentity() {
   if (!els.sessionProjectLabel) return;
   els.sessionProjectLabel.textContent = projectName(state.cwd || "");
@@ -67,7 +84,11 @@ function updatePickerLabels() {
   const current =
     state.models.find((m) => `${m.provider}/${m.id}` === key) ||
     (state.session && state.session.model);
+  if (current && current.provider && current.id) lastModelByProvider.set(current.provider, current.id);
   els.modelPickerLabel.textContent = current ? current.name || current.id : "无模型";
+  const provider = currentProviderId();
+  els.providerPickerLabel.textContent = provider || "未选择";
+  els.btnProvider.title = provider ? `选择供应商（当前：${provider}）` : "选择供应商";
   const cur = (state.session && state.session.thinkingLevel) || "off";
   els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
 }
@@ -76,37 +97,23 @@ function rebuildModelPicker() {
   updatePickerLabels();
 
   const key = currentModelKey();
-  const byProvider = new Map();
-  for (const model of state.models) {
-    if (!byProvider.has(model.provider)) byProvider.set(model.provider, []);
-    byProvider.get(model.provider).push(model);
-  }
+  const models = modelsForProvider(currentProviderId());
   let html = '<input class="picker-search" type="text" placeholder="搜索模型…">';
-  for (const [provider, models] of byProvider) {
-    html += `<div class="picker-group"><div class="picker-group-label">${escapeHtml(provider)}</div>`;
-    for (const model of models) {
-      const k = `${model.provider}/${model.id}`;
-      const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
-      html +=
-        `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml((model.name || model.id).toLowerCase())}">` +
-        `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" title="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
-        (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
-        `<span class="check">✓</span></div>`;
-    }
-    html += "</div>";
+  for (const model of models) {
+    const k = `${model.provider}/${model.id}`;
+    const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
+    const searchName = `${model.name || ""} ${model.id}`.trim().toLowerCase();
+    html +=
+      `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
+      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" title="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
+      (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
+      `<span class="check">✓</span></div>`;
   }
-  html +=
-    `<div class="picker-manage" id="picker-manage">` +
-    `<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>` +
-    `<span>管理自定义供应商与模型…</span></div>`;
+  if (!models.length) html += '<div class="picker-empty">当前供应商没有可用模型</div>';
   els.modelPopover.innerHTML = html;
 
   els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
     row.addEventListener("click", () => chooseModel(row.dataset.provider, row.dataset.id));
-  });
-  els.modelPopover.querySelector("#picker-manage").addEventListener("click", () => {
-    closeAllPopovers();
-    openProviderManager();
   });
   const search = els.modelPopover.querySelector(".picker-search");
   search.addEventListener("input", () => {
@@ -114,22 +121,79 @@ function rebuildModelPicker() {
     els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
       row.style.display = !q || row.dataset.name.includes(q) ? "" : "none";
     });
-    els.modelPopover.querySelectorAll(".picker-group").forEach((group) => {
-      const anyVisible = [...group.querySelectorAll(".picker-row")].some((r) => r.style.display !== "none");
-      group.style.display = anyVisible ? "" : "none";
-    });
   });
   search.addEventListener("keydown", (e) => e.stopPropagation());
 }
 
-async function chooseModel(provider, modelId) {
+function rebuildProviderSwitcher() {
+  updatePickerLabels();
+  const current = currentProviderId();
+  const byProvider = new Map();
+  for (const model of state.models) {
+    if (!byProvider.has(model.provider)) byProvider.set(model.provider, []);
+    byProvider.get(model.provider).push(model);
+  }
+  let html = "";
+  for (const [provider, models] of byProvider) {
+    const active = provider === current;
+    html +=
+      `<button class="global-provider-option ${active ? "active" : ""}" type="button" role="option" aria-selected="${active}" data-provider="${escapeHtml(provider)}">` +
+      `<span class="global-provider-name">${escapeHtml(provider)}</span>` +
+      `<span class="global-provider-count">${models.length} 个模型</span>` +
+      `<span class="global-provider-check">✓</span></button>`;
+  }
+  if (!byProvider.size) html += '<div class="global-provider-empty">没有可用供应商</div>';
+  html +=
+    '<button id="provider-picker-manage" class="global-provider-manage" type="button">' +
+    '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>' +
+    '<span>管理供应商与模型…</span></button>';
+  els.providerPickerList.innerHTML = html;
+  els.providerPickerList.querySelectorAll(".global-provider-option").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      event.stopPropagation();
+      chooseProvider(row.dataset.provider);
+    });
+  });
+  els.providerPickerList.querySelector("#provider-picker-manage").addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeAllPopovers();
+    openProviderManager();
+  });
+}
+
+function toggleProviderSwitcher() {
+  const willOpen = els.providerPickerList.classList.contains("hidden");
+  if (willOpen) rebuildProviderSwitcher();
+  els.providerPickerList.classList.toggle("hidden", !willOpen);
+  els.btnProvider.classList.toggle("open", willOpen);
+  els.btnProvider.setAttribute("aria-expanded", willOpen ? "true" : "false");
+}
+
+async function chooseProvider(provider) {
+  if (provider === currentProviderId()) {
+    closeAllPopovers();
+    return;
+  }
+  const model = preferredModelForProvider(provider);
+  if (!model) {
+    toast(`供应商「${provider}」没有可用模型`, "warning");
+    return;
+  }
+  await chooseModel(provider, model.id, {
+    status: "正在切换供应商…",
+    success: (selected) => `已切换供应商：${provider} · ${selected.name || selected.id}`,
+  });
+}
+
+async function chooseModel(provider, modelId, options = {}) {
   closeAllPopovers();
   if (!(await ensureProjectReady())) return;
-  setStatusEntry("model", "正在切换模型…");
+  setStatusEntry("model", options.status || "正在切换模型…");
   const res = await api.command({ type: "set_model", provider, modelId });
   setStatusEntry("model", null);
   if (res && res.success) {
     state.session = { ...state.session, model: res.data };
+    lastModelByProvider.set(res.data.provider, res.data.id);
     const levels = await api.command({ type: "get_available_thinking_levels" });
     if (levels && levels.success) {
       state.thinkingLevels = levels.data.levels;
@@ -138,7 +202,7 @@ async function chooseModel(provider, modelId) {
     rebuildModelPicker();
     updateStatusRight();
     refreshStats();
-    toast(`已切换模型：${res.data.name || res.data.id}`, "info", 2500);
+    toast(options.success ? options.success(res.data) : `已切换模型：${res.data.name || res.data.id}`, "info", 2500);
   } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "模型切换失败", "error");
   }
@@ -183,13 +247,17 @@ els.thinkingPicker.addEventListener("click", (e) => {
   rebuildThinkingPicker();
   togglePopover(els.thinkingPopover, els.thinkingPicker);
 });
+els.btnProvider.addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleProviderSwitcher();
+});
 
 els.btnGlobalTools.addEventListener("click", (event) => {
   event.stopPropagation();
   togglePopover(els.globalToolsPopover, els.btnGlobalTools);
 });
 els.globalToolsPopover.addEventListener("click", (event) => {
-  if (!event.target.closest("button") || event.target.closest("#btn-theme")) return;
+  if (!event.target.closest("button") || event.target.closest("#btn-theme, #btn-provider")) return;
   setTimeout(() => {
     if (openPopoverEl === els.globalToolsPopover) closeAllPopovers();
   }, 0);
@@ -305,11 +373,8 @@ els.stats.addEventListener("click", (e) => {
 
 function applyStats(data) {
   state.stats = data;
-  const parts = [];
-  if (data.contextUsage && data.contextUsage.percent != null) {
-    parts.push(`上下文 ${fmtPercent(data.contextUsage.percent)}%`);
-  }
-  if (data.tokens) parts.push(`${fmtTokens(data.tokens.total)} tok`);
-  if (typeof data.cost === "number") parts.push(`$${data.cost.toFixed(4)}`);
-  els.stats.textContent = parts.join(" · ");
+  const percent = data.contextUsage && data.contextUsage.percent;
+  els.stats.textContent = percent != null && isFinite(percent)
+    ? `上下文 ${fmtPercent(percent)}%`
+    : "上下文";
 }
