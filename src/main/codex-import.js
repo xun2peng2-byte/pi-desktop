@@ -30,7 +30,7 @@ function resolveCodexHome(env = process.env, homeDir = os.homedir()) {
   return path.resolve(expandHome(configured || path.join(homeDir, ".codex"), homeDir));
 }
 
-function resolveAgentsSkillsDir(homeDir = os.homedir()) {
+function resolveAgentsSkillsDir(homeDir = process.env.HOME || os.homedir()) {
   return path.resolve(homeDir, ".agents", "skills");
 }
 
@@ -169,7 +169,9 @@ function collectSkillSources(codexHome, homeDir, skillsTargetDir) {
 }
 
 function scanCodexImport(agentDir, options = {}) {
-  const homeDir = options.homeDir ? path.resolve(options.homeDir) : os.homedir();
+  const homeDir = options.homeDir
+    ? path.resolve(options.homeDir)
+    : path.resolve((options.env || process.env).HOME || os.homedir());
   const codexHome = options.codexHome
     ? path.resolve(options.codexHome)
     : resolveCodexHome(options.env || process.env, homeDir);

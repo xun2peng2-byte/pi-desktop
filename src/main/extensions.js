@@ -1,6 +1,7 @@
 // pi 扩展与插件管理：扫描并管理「原始 pi 之外」的所有附加内容 ——
 //   ~/.pi/agent/extensions/  扩展（.ts/.js 单文件 或 带子目录入口的包）
 //   ~/.pi/agent/skills/      技能（SKILL.md 目录 或 顶层 .md）
+//   ~/.agents/skills/        Agent Skills 通用技能（递归 SKILL.md）
 //   ~/.pi/agent/prompts/     提示词模板（.md）
 //   ~/.pi/agent/themes/      主题（.json）
 //   settings.json            packages（npm:/git:/本地路径 的 pi 包）
@@ -19,7 +20,11 @@ const { shell } = require("electron");
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
 // 被注册成 GUI 应用（Dock 多出“exec”图标）；找不到则回退 Electron-as-Node。
 const { getAgentDir } = require("./sessions");
-const { scanCodexImport, importCodexResources: importFromCodex } = require("./codex-import");
+const {
+  resolveAgentsSkillsDir,
+  scanCodexImport,
+  importCodexResources: importFromCodex,
+} = require("./codex-import");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];
 
@@ -225,7 +230,7 @@ function resolveExtensionEntry(dir) {
 }
 
 /** 扫描技能目录；技能目录可递归嵌套，发现 SKILL.md 后不再进入其资源子目录。 */
-function scanSkillDir(dir, push) {
+function scanSkillDir(dir, push, includeRootFiles = true) {
   let rootEntries;
   try {
     rootEntries = fs.readdirSync(dir, { withFileTypes: true });
@@ -233,11 +238,13 @@ function scanSkillDir(dir, push) {
     return;
   }
 
-  for (const entry of rootEntries) {
-    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isFile() && /\.md$/i.test(entry.name)) {
-      push(full, full, { desc: describeMarkdown(full) });
+  if (includeRootFiles) {
+    for (const entry of rootEntries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        push(full, full, { desc: describeMarkdown(full) });
+      }
     }
   }
 
@@ -263,7 +270,7 @@ function scanSkillDir(dir, push) {
 }
 
 /** 扫描一类资源目录，返回条目数组 */
-function scanTypeDir(type, dir, agentDir, overrides) {
+function scanTypeDir(type, dir, baseDir, overrides, includeRootSkillFiles = true) {
   const out = [];
   if (!statSafe(dir)) return out;
   let entries;
@@ -285,14 +292,14 @@ function scanTypeDir(type, dir, agentDir, overrides) {
       deletePath, // 删除/打开时的目标（目录型资源为整个目录）
       isDir: deletePath !== filePath,
       origin: extra.origin || "auto", // auto=约定目录自动发现, settings=settings.json 显式路径
-      enabled: isEnabledByOverrides(filePath, agentDir, overrides),
+      enabled: isEnabledByOverrides(filePath, baseDir, overrides),
       mtime: st.mtimeMs,
       size: st.size,
     });
   };
 
   if (type === "skills") {
-    scanSkillDir(dir, push);
+    scanSkillDir(dir, push, includeRootSkillFiles);
     return out;
   }
 
@@ -473,12 +480,33 @@ function scanPackages(settings, agentDir) {
 
 function scanAll() {
   const agentDir = getAgentDir();
+  const agentsSkillsDir = resolveAgentsSkillsDir();
   const settings = readSettings();
   const resources = {};
   for (const type of RESOURCE_TYPES) {
     const overrides = Array.isArray(settings[type]) ? settings[type] : [];
     const dir = path.join(agentDir, type);
-    const auto = scanTypeDir(type, dir, agentDir, overrides);
+    const local = scanTypeDir(type, dir, agentDir, overrides);
+    const standard = type === "skills"
+      ? scanTypeDir(type, agentsSkillsDir, path.dirname(agentsSkillsDir), overrides, false)
+      : [];
+    for (const skill of standard) {
+      skill.origin = "agents";
+      skill.deletePath = null;
+    }
+    const seen = new Set();
+    const auto = [...local, ...standard].filter((resource) => {
+      let key;
+      try {
+        key = fs.realpathSync(resource.path);
+      } catch {
+        key = path.resolve(resource.path);
+      }
+      if (process.platform === "win32") key = key.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const autoIds = new Set(auto.map((r) => r.id));
     const extra = scanSettingsEntries(type, settings[type], agentDir).filter(
       (r) => !autoIds.has(r.id)
@@ -491,6 +519,7 @@ function scanAll() {
   }
   return {
     agentDir,
+    skillDirs: [path.join(agentDir, "skills"), agentsSkillsDir],
     settingsPath: settingsPath(),
     resources,
     packages: scanPackages(settings, agentDir),
@@ -576,14 +605,20 @@ function saveContextFile(name, content) {
 function setResourceEnabled(type, filePath, enabled) {
   if (!RESOURCE_TYPES.includes(type)) throw new Error("未知资源类型");
   const agentDir = getAgentDir();
+  const agentsSkillsDir = resolveAgentsSkillsDir();
+  const agentsRelative = path.relative(agentsSkillsDir, path.resolve(filePath));
+  const baseDir = type === "skills" && agentsRelative && !agentsRelative.startsWith(`..${path.sep}`) &&
+      agentsRelative !== ".." && !path.isAbsolute(agentsRelative)
+    ? path.dirname(agentsSkillsDir)
+    : agentDir;
   const settings = readSettings();
   const list = Array.isArray(settings[type]) ? [...settings[type]] : [];
 
-  const rel = relPattern(agentDir, filePath);
+  const rel = relPattern(baseDir, filePath);
   const targets = new Set([rel, toPosix(filePath)]);
   if (path.basename(filePath) === "SKILL.md") {
     const parent = path.dirname(filePath);
-    targets.add(toPosix(path.relative(agentDir, parent)));
+    targets.add(toPosix(path.relative(baseDir, parent)));
     targets.add(toPosix(parent));
   }
 
@@ -600,7 +635,7 @@ function setResourceEnabled(type, filePath, enabled) {
     const globs = list
       .filter((e) => typeof e === "string" && e.startsWith("!"))
       .map((e) => e.slice(1));
-    if (globs.length && matchesAny(filePath, agentDir, globs, false)) kept.push(`+${rel}`);
+    if (globs.length && matchesAny(filePath, baseDir, globs, false)) kept.push(`+${rel}`);
   }
 
   settings[type] = kept;

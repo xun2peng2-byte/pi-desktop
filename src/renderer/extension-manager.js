@@ -189,7 +189,7 @@ function renderEmContent() {
 
 const EM_TYPE_HINT = {
   extensions: "放置 .ts/.js 文件（或含 index.ts 的目录），可注册工具、命令与事件钩子",
-  skills: "放置含 SKILL.md 的目录（或单个 .md），模型通过 /skill:名称 调用",
+  skills: "含 SKILL.md 的目录会被模型发现，并可通过 /skill:名称 调用",
   prompts: "放置 .md 提示词模板，输入 /名称 快速展开；也可点下方「新建提示词」手动编写",
   themes: "放置 .json 主题文件，pi config 或 settings.json 中启用",
 };
@@ -291,7 +291,10 @@ function renderEmResources(container, type) {
   const label = EM_TABS.find((t) => t.id === type).label;
   const norm = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
   const errFor = (r) => emDiagErrors.find((e) => norm(e.path) === norm(r.path));
-  let html = `<div class="em-hint">${EM_TYPE_HINT[type]}；目录：<span class="mono">${escapeHtml(emData.agentDir)}/${type}/</span></div>`;
+  const dirs = type === "skills" && Array.isArray(emData.skillDirs)
+    ? emData.skillDirs
+    : [`${emData.agentDir}/${type}/`];
+  let html = `<div class="em-hint">${EM_TYPE_HINT[type]}；目录：${dirs.map((dir) => `<span class="mono">${escapeHtml(dir)}</span>`).join(" · ")}</div>`;
   if (type === "skills") html += renderCodexImportBar("skills");
   if (type === "extensions" && emDiagErrors.length) {
     html += `<div class="em-err-banner">有 ${emDiagErrors.length} 个扩展加载失败，pi 启动时会报错退出。点击行内「加载失败」徽标可展开具体错误，修复或禁用后重启生效。</div>`;
@@ -304,6 +307,7 @@ function renderEmResources(container, type) {
       const loadErr = type === "extensions" ? errFor(r) : null;
       const badges = [];
       if (r.origin === "settings") badges.push('<span class="pv-badge" title="来自 settings.json 显式路径">settings</span>');
+      if (r.origin === "agents") badges.push('<span class="pv-badge" title="来自 Agent Skills 通用目录">Agent Skills</span>');
       if (r.isDir) badges.push('<span class="pv-badge" title="目录型资源">目录</span>');
       if (r.missing) badges.push('<span class="em-badge-warn">路径不存在</span>');
       if (!r.enabled) badges.push('<span class="em-badge-off">已禁用</span>');

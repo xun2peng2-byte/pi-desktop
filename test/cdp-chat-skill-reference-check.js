@@ -1,5 +1,6 @@
 // @ Skill reference end-to-end check. Always use an isolated instance:
-//   PI_CODING_AGENT_DIR=C:/tmp/chat-skill-reference-e2e/agent node tools/start.js \
+//   HOME=C:/tmp/chat-skill-reference-e2e/home USERPROFILE=C:/tmp/chat-skill-reference-e2e/home \
+//     PI_CODING_AGENT_DIR=C:/tmp/chat-skill-reference-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9812 --user-data-dir=C:/tmp/chat-skill-reference-e2e/udd
 "use strict";
 
@@ -11,8 +12,9 @@ const path = require("node:path");
 const PORT = Number(process.env.CDP_PORT || 9812);
 const ROOT = process.env.CHAT_SKILL_REFERENCE_E2E_DIR || "C:/tmp/chat-skill-reference-e2e";
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(ROOT, "agent");
+const HOME_DIR = path.join(ROOT, "home");
 const SKILL_NAME = "e2e-deployment-review";
-const SKILL_DIR = path.join(AGENT_DIR, "skills", SKILL_NAME);
+const SKILL_DIR = path.join(HOME_DIR, ".agents", "skills", SKILL_NAME);
 const SKILL_FILE = path.join(SKILL_DIR, "SKILL.md");
 const SKILL_DESCRIPTION = "Review deployment plans for capacity and rollback risks";
 const SKILL_SECRET = "E2E_SKILL_BODY_MUST_STAY_HIDDEN";
@@ -102,6 +104,36 @@ async function main() {
   );
 
   console.log("== active Pi skill discovery ==");
+  const scanned = await evaluate(`api.extScan()`);
+  check(
+    "standard ~/.agents skill is listed without a pi-local copy",
+    scanned.ok && scanned.resources.skills.some((skill) => skill.path === SKILL_FILE && skill.origin === "agents") &&
+      !scanned.resources.skills.some((skill) => skill.path.includes(path.join(AGENT_DIR, "skills"))),
+    scanned,
+  );
+  await evaluate(`document.getElementById("btn-extensions").click()`);
+  await waitFor(`!!document.querySelector('.em-tab[data-tab="skills"]')`, 10000, "extension manager");
+  await evaluate(`document.querySelector('.em-tab[data-tab="skills"]').click()`);
+  await waitFor(
+    `[...document.querySelectorAll(".em-row-path")].some((row) => row.textContent === ${JSON.stringify(SKILL_FILE)})`,
+    10000,
+    "standard skill row",
+  );
+  const managerState = await evaluate(`(() => {
+    const row = [...document.querySelectorAll(".em-row")]
+      .find((item) => item.querySelector(".em-row-path")?.textContent === ${JSON.stringify(SKILL_FILE)});
+    return {
+      title: row?.querySelector(".em-row-title")?.textContent || "",
+      hint: document.querySelector("#em-content .em-hint")?.textContent || "",
+      hasDelete: !!row?.querySelector(".em-del"),
+    };
+  })()`);
+  check(
+    "Skill manager shows the standard source and keeps it externally managed",
+    managerState.title.includes("Agent Skills") && managerState.hint.includes(path.join(HOME_DIR, ".agents", "skills")) && !managerState.hasDelete,
+    managerState,
+  );
+  await evaluate(`document.querySelector("#extensions-modal #em-close").click()`);
   const enabled = await applySkillEnabled(true);
   check("enabling the isolated skill hot-restarts the idle active channel", enabled.ok && enabled.restarted, enabled);
   await waitFor(
