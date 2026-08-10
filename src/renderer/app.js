@@ -140,6 +140,7 @@ const state = {
   renderStart: 0, // 懒加载：DOM 中已渲染的起始块下标
   history: { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false },
   models: [],
+  providerNames: {},
   thinkingLevels: ["off"],
   commands: [],
   sessions: [],

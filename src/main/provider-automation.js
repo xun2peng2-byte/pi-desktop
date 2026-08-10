@@ -389,7 +389,7 @@ function stringHeaders(value) {
 }
 
 function ccProviderName(row) {
-  return `${String(row.name || row.id || "Provider")} (CC Switch)`;
+  return String(row.name || row.id || "Provider");
 }
 
 function ccProviderMeta(row) {
@@ -517,6 +517,7 @@ function convertCcSwitchRows(rows) {
     else if (row.app_type === "openclaw") item = convertOpenClawRow(row, settings);
     if (item) {
       const multiplier = Number(row.cost_multiplier);
+      item.agent = row.app_type;
       item.costMultiplier = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
       converted.push(item);
     }
@@ -655,10 +656,31 @@ class ProviderAutomation {
     return { ...enriched, discoveredCount: discovered.length };
   }
 
-  async importCcSwitch(modelsStore) {
+  scanCcSwitch() {
+    const source = readCcSwitchRows(this.ccSwitchDbPath || defaultCcSwitchPath());
+    if (!source.found) return { found: false, candidates: [], skipped: 0, path: source.path };
+    const converted = convertCcSwitchRows(source.rows);
+    return {
+      found: true,
+      candidates: converted.map((item) => ({
+        id: item.id,
+        agent: item.agent,
+        name: item.config.name,
+        baseUrl: item.config.baseUrl,
+        modelCount: item.config.models.length,
+      })),
+      skipped: source.rows.length - converted.length,
+      path: source.path,
+    };
+  }
+
+  async importCcSwitch(modelsStore, selectedIds) {
+    if (selectedIds !== undefined && !Array.isArray(selectedIds)) throw new TypeError("CC Switch 导入项格式无效");
     const source = readCcSwitchRows(this.ccSwitchDbPath || defaultCcSwitchPath());
     if (!source.found) return { found: false, imported: 0, skipped: 0, names: [], path: source.path };
-    const converted = convertCcSwitchRows(source.rows);
+    const allConverted = convertCcSwitchRows(source.rows);
+    const selected = selectedIds === undefined ? null : new Set(selectedIds.filter((id) => typeof id === "string"));
+    const converted = selected ? allConverted.filter((item) => selected.has(item.id)) : allConverted;
     const providers = {};
     for (const item of converted) {
       const pricedModels = applyCcSwitchPricing(item.config.models, source.pricing, item.costMultiplier);
@@ -669,7 +691,7 @@ class ProviderAutomation {
     return {
       found: true,
       imported: Object.keys(providers).length,
-      skipped: source.rows.length - converted.length,
+      skipped: source.rows.length - allConverted.length,
       names: Object.values(providers).map((provider) => provider.name),
       path: source.path,
     };

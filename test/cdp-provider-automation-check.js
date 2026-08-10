@@ -37,6 +37,8 @@ async function waitFor(expression, timeoutMs = 30000) {
 }
 
 async function screenshot(name) {
+  await send("Page.bringToFront");
+  await sleep(120);
   const response = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   const file = path.join(os.tmpdir(), name);
   fs.writeFileSync(file, Buffer.from(response.data, "base64"));
@@ -90,11 +92,11 @@ async function main() {
     await send("Page.enable");
     await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await send("Page.reload", { ignoreCache: true });
-    await waitFor(`!!document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden") && typeof renderProviderList === "function"`);
+    await waitFor(`!!document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden") && typeof openProviderManager === "function"`);
 
-    await evaluate(`els.providersOverlay.classList.remove("hidden"); document.getElementById("toasts").innerHTML = ""; renderProviderList()`);
+    await evaluate(`document.querySelectorAll(".modal-overlay").forEach(overlay => overlay.classList.add("hidden")); document.getElementById("toasts").innerHTML = ""; openProviderManager()`);
     await waitFor(`!!document.getElementById("pv-import-cc")`);
-    check("provider list exposes one-click CC Switch import", await evaluate(`document.getElementById("pv-import-cc").textContent.includes("CC Switch")`));
+    check("provider list exposes CC Switch import", await evaluate(`document.getElementById("pv-import-cc").textContent.includes("CC Switch")`));
 
     await evaluate(`document.getElementById("pv-add").click()`);
     await waitFor(`!!document.getElementById("pm-discover")`);
@@ -176,6 +178,24 @@ async function main() {
     await evaluate(`document.getElementById("pv-back").click()`);
     await waitFor(`!!document.getElementById("pv-import-cc")`);
     await evaluate(`document.getElementById("pv-import-cc").click()`);
+    await waitFor(`!!document.getElementById("ccs-import")`);
+    const ccSwitchSelection = await evaluate(`({
+      agents: [...document.querySelectorAll(".ccs-agent")].map(section => section.dataset.agent),
+      rows: document.querySelectorAll(".ccs-row").length,
+      selected: document.querySelectorAll(".ccs-row input:checked").length,
+      button: document.getElementById("ccs-import").textContent.trim(),
+      leaksId: document.getElementById("providers-modal").textContent.includes("ccswitch-"),
+      fits: document.getElementById("providers-modal").scrollWidth <= document.getElementById("providers-modal").clientWidth + 1,
+    })`);
+    check("CC Switch candidates are grouped by agent and selected by default",
+      ccSwitchSelection.agents.includes("codex") && ccSwitchSelection.agents.includes("opencode") && ccSwitchSelection.rows === ccSwitchSelection.selected && ccSwitchSelection.button === `导入 ${ccSwitchSelection.rows} 个供应商`,
+      ccSwitchSelection);
+    check("CC Switch selection shows names without internal ids", !ccSwitchSelection.leaksId && ccSwitchSelection.fits, ccSwitchSelection);
+    await evaluate(`document.querySelector('.ccs-agent[data-agent="opencode"] .ccs-agent-toggle').click()`);
+    check("agent group toggle changes only that agent selection", await evaluate(`document.querySelectorAll(".ccs-row input:checked").length === 1 && document.getElementById("ccs-import").textContent.trim() === "导入 1 个供应商"`));
+    await evaluate(`document.querySelector('.ccs-agent[data-agent="opencode"] .ccs-agent-toggle').click()`);
+    const importShot = await screenshot("pi-desktop-provider-automation-cc-switch.png");
+    await evaluate(`document.getElementById("ccs-import").click()`);
     await waitFor(`[...document.querySelectorAll(".pv-row-title")].some(row => row.textContent.includes("E2E CC Provider")) && [...document.querySelectorAll(".pv-row-title")].some(row => row.textContent.includes("E2E OpenCode Provider"))`);
     const imported = JSON.parse(fs.readFileSync(path.join(AGENT_DIR, "models.json"), "utf8"));
     const importedProvider = Object.values(imported.providers || {}).find((provider) => provider.name.includes("E2E CC Provider"));
@@ -187,9 +207,11 @@ async function main() {
     check("discovery screenshot is nonblank", fs.statSync(discoveryShot).size > 20000, { discoveryShot });
     check("desktop screenshot is nonblank", fs.statSync(desktopShot).size > 20000, { desktopShot });
     check("narrow screenshot is nonblank", fs.statSync(narrowShot).size > 15000, { narrowShot });
+    check("CC Switch selection screenshot is nonblank", fs.statSync(importShot).size > 15000, { importShot });
     console.log(`Discovery screenshot: ${discoveryShot}`);
     console.log(`Desktop screenshot: ${desktopShot}`);
     console.log(`Narrow screenshot: ${narrowShot}`);
+    console.log(`CC Switch screenshot: ${importShot}`);
     console.log(failures ? `${failures} check(s) failed` : "All checks passed");
     process.exitCode = failures ? 1 : 0;
   } finally {

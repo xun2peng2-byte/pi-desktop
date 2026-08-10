@@ -30,6 +30,7 @@ function applyConnectData(data) {
   state.activeMsgCount = history.total;
   state.history = { ...history, loading: false };
   state.models = data.models || [];
+  state.providerNames = data.providerNames || {};
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
   refreshContextReferencePopup();
@@ -55,7 +56,7 @@ function applyConnectData(data) {
   pruneEmptySendQueues();
   renderQueueChips();
   resetTurnNavigator();
-  buildBlocksFromMessages(data.messages || [], history);
+  buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
   rebuildChat();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
@@ -90,6 +91,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.history = { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false };
   if (!retainCapabilities) {
     state.models = [];
+    state.providerNames = {};
     state.thinkingLevels = ["off"];
     state.commands = [];
   }

@@ -71,7 +71,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
   discoverProviderModels: (cfg) => ipcRenderer.invoke("modelsConfig:discover", cfg),
   enrichProviderModels: (cfg, models, options) => ipcRenderer.invoke("modelsConfig:enrich", cfg, models, options),
-  importCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:importCcSwitch"),
+  scanCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:scanCcSwitch"),
+  importCcSwitchProviders: (ids) => ipcRenderer.invoke("modelsConfig:importCcSwitch", ids),
   saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
 

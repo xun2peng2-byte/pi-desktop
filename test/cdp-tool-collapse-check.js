@@ -752,19 +752,44 @@ async function main() {
       files: beforeBlocks.filter((block) => block.kind === "turnFiles").length,
       visibleAnalysis: !beforeBlocks.find((block) => block.kind === "assistant").el.hidden,
     };
+    const historyAnalysis = {
+      ...analysis,
+      content: [...analysis.content, {
+        type: "toolCall",
+        id: "live_complete_edit",
+        name: "edit",
+        arguments: { path: "src/live-complete.js", edits: [] },
+      }],
+    };
+    buildBlocksFromMessages([
+      user,
+      historyAnalysis,
+      { role: "toolResult", toolCallId: "live_complete_edit", toolName: "edit", content: [{ type: "text", text: "updated" }], timestamp: Date.now() },
+      final,
+    ], { cursor: 4, total: 4, remaining: 0, isStreaming: true });
+    rebuildChat();
+    adoptLiveRunStats();
+    const reattachedUserIndex = state.blocks.map((block) => block.kind).lastIndexOf("user");
+    const reattachedBlocks = state.blocks.slice(reattachedUserIndex + 1);
+    const reattached = {
+      process: reattachedBlocks.filter((block) => block.kind === "turnProcess").length,
+      files: reattachedBlocks.filter((block) => block.kind === "turnFiles").length,
+      visibleAnalysis: !reattachedBlocks.find((block) => block.kind === "assistant").el.hidden,
+    };
     handleEvent({ type: "agent_settled", autoRetryPending: true });
-    const retryPendingBlocks = state.blocks.slice(userIndex + 1);
+    const retryPendingBlocks = state.blocks.slice(reattachedUserIndex + 1);
     const retryPending = {
       process: retryPendingBlocks.filter((block) => block.kind === "turnProcess").length,
       files: retryPendingBlocks.filter((block) => block.kind === "turnFiles").length,
       visibleAnalysis: !retryPendingBlocks.find((block) => block.kind === "assistant").el.hidden,
     };
     handleEvent({ type: "agent_settled" });
-    const afterBlocks = state.blocks.slice(userIndex + 1);
+    const afterBlocks = state.blocks.slice(reattachedUserIndex + 1);
     const process = afterBlocks.find((block) => block.kind === "turnProcess");
     const files = afterBlocks.find((block) => block.kind === "turnFiles");
     return {
       before,
+      reattached,
       retryPending,
       processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
       processItemsHidden: process.items.every((item) => item.el.hidden),
@@ -773,6 +798,7 @@ async function main() {
     };
   })()`);
   check("运行期间分析和执行过程保持可见", liveCompletion.before.process === 0 && liveCompletion.before.files === 0 && liveCompletion.before.visibleAnalysis, liveCompletion);
+  check("运行中重挂历史不提前生成文件变更", liveCompletion.reattached.process === 0 && liveCompletion.reattached.files === 0 && liveCompletion.reattached.visibleAnalysis, liveCompletion);
   check("自动续跑等待期间不提前生成文件变更", liveCompletion.retryPending.process === 0 && liveCompletion.retryPending.files === 0 && liveCompletion.retryPending.visibleAnalysis, liveCompletion);
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);

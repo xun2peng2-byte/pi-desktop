@@ -510,6 +510,12 @@ function createChannelManager(deps) {
       c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
       channel.extrasPromise,
     ]);
+    const configuredProviders = readModelsConfig().providers || {};
+    const providerNames = Object.fromEntries(
+      Object.entries(configuredProviders)
+        .filter(([, config]) => config && typeof config.name === "string" && config.name.trim())
+        .map(([id, config]) => [id, config.name.trim()])
+    );
     return {
       cwd: channel.cwd,
       state: stateRes.success ? stateRes.data : null,
@@ -523,6 +529,7 @@ function createChannelManager(deps) {
         partialEnd: history.partialEnd,
       },
       models: extras.models,
+      providerNames,
       thinkingLevels: extras.thinkingLevels,
       commands: extras.commands,
       stats: statsRes.success ? statsRes.data : null,

@@ -129,7 +129,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     getSessionsRoot: () => "/sessions",
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
-    readModelsConfig: () => ({ providers: {} }),
+    readModelsConfig: options.readModelsConfig || (() => ({ providers: {} })),
     rememberCwd() {},
     detectPrematureEnd: () => ({ trigger: false }),
     continuePrompt: () => "continue",
@@ -145,6 +145,17 @@ function createHarness(stateGates = new Map(), options = {}) {
   });
   return { clients, manager, usageStore: manager.usageStore };
 }
+
+test("channel bundles expose configured provider display names", async (t) => {
+  const { manager } = createHarness(new Map(), {
+    readModelsConfig: () => ({ providers: { routercode: { name: "Router Code" }, unnamed: {} } }),
+  });
+  t.after(() => manager.killAllChannels());
+
+  const bundle = await manager.connectProject("/project");
+
+  assert.deepEqual(bundle.providerNames, { routercode: "Router Code" });
+});
 
 function startActiveRun(manager) {
   const channel = manager.activeChannel();

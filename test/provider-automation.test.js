@@ -217,6 +217,8 @@ test("CC Switch conversion handles Codex TOML and Claude environment models", ()
 
   assert.equal(converted.length, 4);
   assert.equal(converted[0].id, "ccswitch-codex-codex-1");
+  assert.equal(converted[0].agent, "codex");
+  assert.equal(converted[0].config.name, "Work");
   assert.equal(converted[0].config.api, "openai-responses");
   assert.equal(converted[0].config.models[0].contextWindow, 272000);
   assert.deepEqual(converted[1].config.models.map((model) => model.id), ["claude-sonnet-4-6", "claude-haiku-4-5"]);
@@ -235,7 +237,7 @@ test("CC Switch conversion handles Codex TOML and Claude environment models", ()
   assert.equal(converted[3].config.models[0].contextWindow, 200000);
 });
 
-test("CC Switch SQLite import reads in read-only mode and writes providers in one batch", async (t) => {
+test("CC Switch scan identifies agents and import writes only selected providers in one batch", async (t) => {
   let DatabaseSync;
   try {
     ({ DatabaseSync } = require("node:sqlite"));
@@ -253,6 +255,10 @@ test("CC Switch SQLite import reads in read-only mode and writes providers in on
     config: 'model = "gpt-5.4"\nmodel_provider = "proxy"\n[model_providers.proxy]\nbase_url = "https://proxy.example/v1"\nwire_api = "responses"',
   });
   db.prepare("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?)").run("row-1", "codex", "Imported", settings, 1, "1.2");
+  db.prepare("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?)").run("row-2", "gemini", "Gemini Work", JSON.stringify({
+    model: "gemini-2.5-pro",
+    env: { GEMINI_BASE_URL: "https://gemini.example", GEMINI_API_KEY: "gemini-key" },
+  }), 2, "1");
   db.prepare("INSERT INTO model_pricing VALUES (?, ?, ?, ?, ?, ?)").run("gpt-5.4", "GPT-5.4 CC", "2.75", "16", "0.3", "3.5");
   db.close();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -266,10 +272,16 @@ test("CC Switch SQLite import reads in read-only mode and writes providers in on
     },
   };
   const automation = new ProviderAutomation({ ccSwitchDbPath: dbPath, catalogLoader: async () => catalog });
-  const result = await automation.importCcSwitch(store);
+  const scan = automation.scanCcSwitch();
+  const result = await automation.importCcSwitch(store, ["ccswitch-codex-row-1"]);
 
+  assert.deepEqual(scan.candidates.map(({ id, agent, name }) => ({ id, agent, name })), [
+    { id: "ccswitch-codex-row-1", agent: "codex", name: "Imported" },
+    { id: "ccswitch-gemini-row-2", agent: "gemini", name: "Gemini Work" },
+  ]);
   assert.equal(result.imported, 1);
   assert.equal(saveCalls, 1);
+  assert.deepEqual(Object.keys(saved), ["ccswitch-codex-row-1"]);
   assert.equal(saved["ccswitch-codex-row-1"].apiKey, "stored-key");
   assert.equal(saved["ccswitch-codex-row-1"].models[0].cost.input, 3.3);
   assert.equal(saved["ccswitch-codex-row-1"].models[0].cost.cacheWrite, 4.2);

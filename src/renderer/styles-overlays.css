@@ -370,6 +370,28 @@
 .pmd-row-sub { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font: 10.5px var(--mono); }
 .pmd-limit { padding: 9px 12px; text-align: center; color: var(--text-faint); font-size: 11px; }
 
+/* CC Switch 供应商按 Agent 分组导入 */
+.ccs-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; color: var(--text-dim); font-size: 12px; }
+.ccs-toolbar .btn, .ccs-agent-toggle.btn { min-width: 48px; padding: 4px 9px; font-size: 11px; }
+.ccs-list { max-height: 54vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-lg); margin-bottom: 12px; }
+.ccs-agent + .ccs-agent { border-top: 1px solid var(--border-strong); }
+.ccs-agent { --ccs-agent: var(--accent); }
+.ccs-agent[data-agent="claude"] { --ccs-agent: #d97757; }
+.ccs-agent[data-agent="codex"] { --ccs-agent: #19a974; }
+.ccs-agent[data-agent="gemini"] { --ccs-agent: #4285f4; }
+.ccs-agent[data-agent="opencode"] { --ccs-agent: #a855f7; }
+.ccs-agent[data-agent="openclaw"] { --ccs-agent: #d99a22; }
+.ccs-agent-head { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 10px; background: var(--tint); }
+.ccs-agent-head strong { font-size: 12.5px; letter-spacing: 0; }
+.ccs-agent-head > span:not(.ccs-agent-mark) { flex: 1; color: var(--text-faint); font-size: 10.5px; }
+.ccs-agent-mark { width: 4px; height: 18px; flex: none; border-radius: 2px; background: var(--ccs-agent); }
+.ccs-row { display: flex; align-items: center; gap: 10px; min-height: 47px; padding: 7px 11px; border-top: 1px solid var(--border); cursor: pointer; }
+.ccs-row:hover { background: var(--bg-hover); }
+.ccs-row > input { width: 14px; height: 14px; flex: none; accent-color: var(--ccs-agent); }
+.ccs-row-main { min-width: 0; display: flex; flex: 1; flex-direction: column; }
+.ccs-row-title { overflow: hidden; color: var(--text); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ccs-row-sub { margin-top: 2px; overflow: hidden; color: var(--text-faint); font: 10.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+
 @media (max-width: 680px) {
   .pv-grid-2, .pm-cost-grid, .pm-tlm-grid { grid-template-columns: 1fr; }
   .pm-head { align-items: flex-start; flex-direction: column; }

@@ -67,8 +67,9 @@ function registerRuntimeIpc({
   registerResultHandler(ipcMain, "modelsConfig:enrich", (_event, config, models, options) =>
     providerAutomation.enrichModels(config || {}, Array.isArray(models) ? models : [], options || {})
   );
-  registerResultHandler(ipcMain, "modelsConfig:importCcSwitch", async () => {
-    const result = await providerAutomation.importCcSwitch(modelsStore);
+  registerResultHandler(ipcMain, "modelsConfig:scanCcSwitch", () => providerAutomation.scanCcSwitch());
+  registerResultHandler(ipcMain, "modelsConfig:importCcSwitch", async (_event, selectedIds) => {
+    const result = await providerAutomation.importCcSwitch(modelsStore, selectedIds);
     if (!result.imported) return result;
     notifyUsagePricingChanged();
     return { ...result, ...(await resourceReloader.restartIdleChannels()) };

@@ -125,9 +125,13 @@ function setConnDot(status) {
   els.connDot.title = status === "connected" ? "已连接" : status === "disconnected" ? "已断开" : "连接中…";
 }
 
+function stripAnsi(text) {
+  return String(text).replace(/(?:\x1B\[|\x9B)[0-?]*[ -/]*[@-~]/g, "");
+}
+
 function setStatusEntry(key, text) {
   if (text == null) state.statusEntries.delete(key);
-  else state.statusEntries.set(key, text);
+  else state.statusEntries.set(key, stripAnsi(text));
   els.statusText.textContent = [...state.statusEntries.values()].join("  ·  ");
 }
 

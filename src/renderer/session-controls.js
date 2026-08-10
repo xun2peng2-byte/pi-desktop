@@ -58,6 +58,10 @@ function currentProviderId() {
   return model && model.provider ? model.provider : (state.models[0] && state.models[0].provider) || "";
 }
 
+function providerDisplayName(provider) {
+  return state.providerNames[provider] || provider;
+}
+
 function modelsForProvider(provider) {
   return state.models.filter((model) => model.provider === provider);
 }
@@ -86,8 +90,9 @@ function updatePickerLabels() {
   if (current && current.provider && current.id) lastModelByProvider.set(current.provider, current.id);
   els.modelPickerLabel.textContent = current ? current.name || current.id : "无模型";
   const provider = currentProviderId();
-  els.providerPickerLabel.textContent = provider || "未选择";
-  els.btnProvider.title = provider ? `选择供应商（当前：${provider}）` : "选择供应商";
+  const providerName = providerDisplayName(provider);
+  els.providerPickerLabel.textContent = providerName || "未选择";
+  els.btnProvider.title = provider ? `选择供应商（当前：${providerName}）` : "选择供应商";
   const cur = (state.session && state.session.thinkingLevel) || "off";
   els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
 }
@@ -135,9 +140,10 @@ function rebuildProviderSwitcher() {
   let html = "";
   for (const [provider, models] of byProvider) {
     const active = provider === current;
+    const providerName = providerDisplayName(provider);
     html +=
       `<button class="global-provider-option ${active ? "active" : ""}" type="button" role="option" aria-selected="${active}" data-provider="${escapeHtml(provider)}">` +
-      `<span class="global-provider-name">${escapeHtml(provider)}</span>` +
+      `<span class="global-provider-name">${escapeHtml(providerName)}</span>` +
       `<span class="global-provider-count">${models.length} 个模型</span>` +
       `<span class="global-provider-check">✓</span></button>`;
   }
@@ -172,13 +178,14 @@ async function chooseProvider(provider) {
     return;
   }
   const model = preferredModelForProvider(provider);
+  const providerName = providerDisplayName(provider);
   if (!model) {
-    toast(`供应商「${provider}」没有可用模型`, "warning");
+    toast(`供应商「${providerName}」没有可用模型`, "warning");
     return;
   }
   await chooseModel(provider, model.id, {
     status: "正在切换供应商…",
-    success: (selected) => `已切换供应商：${provider} · ${selected.name || selected.id}`,
+    success: (selected) => `已切换供应商：${providerName} · ${selected.name || selected.id}`,
   });
 }
 

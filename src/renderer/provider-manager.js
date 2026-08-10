@@ -13,6 +13,14 @@ const PROVIDER_APIS = [
 
 const PV_SELECT_CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const PV_SELECT_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>';
+const CC_SWITCH_AGENTS = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+  opencode: "OpenCode",
+  openclaw: "OpenClaw",
+};
+let pvCcSwitchImport = null;
 
 async function openProviderManager() {
   els.providersOverlay.classList.remove("hidden");
@@ -38,6 +46,12 @@ async function renderProviderList() {
   }
   const providers = res.providers || {};
   const ids = Object.keys(providers);
+  state.providerNames = Object.fromEntries(
+    Object.entries(providers)
+      .filter(([, provider]) => provider && typeof provider.name === "string" && provider.name.trim())
+      .map(([id, provider]) => [id, provider.name.trim()])
+  );
+  updatePickerLabels();
 
   let html = `<h3>自定义供应商与模型</h3>`;
   html += `<div class="modal-message">保存在 <span class="mono">${escapeHtml(res.path)}</span>；保存后 pi 自动热重启，新供应商即刻可用。</div>`;
@@ -87,8 +101,8 @@ async function importCcSwitchProviders() {
   const btn = els.providersModal.querySelector("#pv-import-cc");
   if (!btn) return;
   btn.disabled = true;
-  btn.textContent = "正在导入…";
-  const res = await api.importCcSwitchProviders();
+  btn.textContent = "正在读取…";
+  const res = await api.scanCcSwitchProviders();
   if (!res || !res.ok) {
     btn.disabled = false;
     btn.textContent = "从 CC Switch 导入";
@@ -101,13 +115,118 @@ async function importCcSwitchProviders() {
     toast("未找到 CC Switch 数据库", "warning");
     return;
   }
-  if (!res.imported) {
+  if (!res.candidates.length) {
     btn.disabled = false;
     btn.textContent = "从 CC Switch 导入";
     toast("CC Switch 中没有可转换的供应商配置", "warning");
     return;
   }
+  pvCcSwitchImport = {
+    candidates: res.candidates,
+    selected: new Set(res.candidates.map((candidate) => candidate.id)),
+    skipped: res.skipped || 0,
+  };
+  renderCcSwitchImport();
+}
+
+function renderCcSwitchImport() {
+  const m = els.providersModal;
+  const groups = new Map();
+  for (const candidate of pvCcSwitchImport.candidates) {
+    if (!groups.has(candidate.agent)) groups.set(candidate.agent, []);
+    groups.get(candidate.agent).push(candidate);
+  }
+  const sections = Object.keys(CC_SWITCH_AGENTS)
+    .filter((agent) => groups.has(agent))
+    .map((agent) => {
+      const candidates = groups.get(agent);
+      return (
+        `<section class="ccs-agent" data-agent="${agent}">` +
+        `<div class="ccs-agent-head"><span class="ccs-agent-mark"></span>` +
+        `<strong>${CC_SWITCH_AGENTS[agent]}</strong><span>${candidates.length} 个供应商</span>` +
+        `<button type="button" class="ccs-agent-toggle btn" data-agent="${agent}"></button></div>` +
+        candidates.map((candidate) => {
+          const index = pvCcSwitchImport.candidates.indexOf(candidate);
+          return (
+            `<label class="ccs-row"><input type="checkbox" data-index="${index}" ${pvCcSwitchImport.selected.has(candidate.id) ? "checked" : ""}>` +
+            `<span class="ccs-row-main"><span class="ccs-row-title">${escapeHtml(candidate.name)}</span>` +
+            `<span class="ccs-row-sub">${escapeHtml(candidate.baseUrl)} · ${candidate.modelCount} 个模型</span>` +
+            `</span></label>`
+          );
+        }).join("") +
+        `</section>`
+      );
+    }).join("");
+  const skipped = pvCcSwitchImport.skipped ? ` · ${pvCcSwitchImport.skipped} 条配置不完整` : "";
+  m.innerHTML =
+    `<h3>从 CC Switch 导入</h3>` +
+    `<div class="modal-message">找到 ${pvCcSwitchImport.candidates.length} 个可导入供应商${skipped}</div>` +
+    `<div class="ccs-toolbar"><span>按 Agent 选择</span><button class="btn" id="ccs-toggle" type="button"></button></div>` +
+    `<div class="ccs-list">${sections}</div>` +
+    `<div class="modal-buttons"><button class="btn" id="ccs-cancel">取消</button>` +
+    `<button class="btn btn-send" id="ccs-import"></button></div>`;
+  m.querySelectorAll('.ccs-row input[type="checkbox"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      const candidate = pvCcSwitchImport.candidates[Number(input.dataset.index)];
+      if (input.checked) pvCcSwitchImport.selected.add(candidate.id);
+      else pvCcSwitchImport.selected.delete(candidate.id);
+      updateCcSwitchImportActions();
+    });
+  });
+  m.querySelectorAll(".ccs-agent-toggle").forEach((button) => {
+    button.addEventListener("click", () => toggleCcSwitchAgent(button.dataset.agent));
+  });
+  m.querySelector("#ccs-toggle").addEventListener("click", toggleAllCcSwitchCandidates);
+  m.querySelector("#ccs-cancel").addEventListener("click", renderProviderList);
+  m.querySelector("#ccs-import").addEventListener("click", applyCcSwitchImport);
+  updateCcSwitchImportActions();
+}
+
+function updateCcSwitchImportActions() {
+  const selected = pvCcSwitchImport.selected;
+  const allSelected = pvCcSwitchImport.candidates.every((candidate) => selected.has(candidate.id));
+  const toggle = els.providersModal.querySelector("#ccs-toggle");
+  const submit = els.providersModal.querySelector("#ccs-import");
+  toggle.textContent = allSelected ? "清空" : "全选";
+  submit.textContent = `导入 ${selected.size} 个供应商`;
+  submit.disabled = selected.size === 0;
+  els.providersModal.querySelectorAll(".ccs-agent-toggle").forEach((button) => {
+    const candidates = pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === button.dataset.agent);
+    button.textContent = candidates.every((candidate) => selected.has(candidate.id)) ? "清空" : "全选";
+  });
+}
+
+function toggleCcSwitchAgent(agent) {
+  const candidates = pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === agent);
+  const shouldSelect = !candidates.every((candidate) => pvCcSwitchImport.selected.has(candidate.id));
+  for (const candidate of candidates) {
+    if (shouldSelect) pvCcSwitchImport.selected.add(candidate.id);
+    else pvCcSwitchImport.selected.delete(candidate.id);
+  }
+  renderCcSwitchImport();
+}
+
+function toggleAllCcSwitchCandidates() {
+  const shouldSelect = !pvCcSwitchImport.candidates.every((candidate) => pvCcSwitchImport.selected.has(candidate.id));
+  pvCcSwitchImport.selected = shouldSelect
+    ? new Set(pvCcSwitchImport.candidates.map((candidate) => candidate.id))
+    : new Set();
+  renderCcSwitchImport();
+}
+
+async function applyCcSwitchImport() {
+  const button = els.providersModal.querySelector("#ccs-import");
+  button.disabled = true;
+  button.textContent = "正在导入…";
+  const res = await api.importCcSwitchProviders([...pvCcSwitchImport.selected]);
+  if (!res || !res.ok) {
+    button.disabled = false;
+    updateCcSwitchImportActions();
+    showErrorToast((res && res.error) || "CC Switch 导入失败", res && res.detail);
+    return;
+  }
   const skipped = res.skipped ? `，跳过 ${res.skipped} 条不完整配置` : "";
+  pvCcSwitchImport = null;
   applyModelsChangeResult(res, `已从 CC Switch 导入 ${res.imported} 个供应商${skipped}`);
 }
 

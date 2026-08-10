@@ -340,7 +340,7 @@ function createBlocksFromMessages(messages, options = {}) {
     if (turn && !turn.anchorBlock) turn.anchorBlock = activityGroup;
     return activityGroup;
   };
-  const flushTurn = () => {
+  const flushTurn = (decorate = true) => {
     if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
     if (options.partialStart && !sawUser) return;
     const statsBlock = {
@@ -354,7 +354,7 @@ function createBlocksFromMessages(messages, options = {}) {
       error: turn.lastStopReason === "error",
     };
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
-    if (turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock);
+    if (decorate && turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock);
   };
   const historyMessages = messages || [];
   for (let messageIndex = 0; messageIndex < historyMessages.length; messageIndex++) {
@@ -482,7 +482,7 @@ function createBlocksFromMessages(messages, options = {}) {
     const text = messageText(message).trim();
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
-  if (!options.partialEnd) flushTurn();
+  if (!options.partialEnd) flushTurn(!options.isStreaming);
   return { blocks, toolBlocks, lastActivityGroup: activityGroup };
 }
 

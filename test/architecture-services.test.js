@@ -127,6 +127,7 @@ test("ModelsStore preserves unrelated model configuration", (t) => {
 test("model price changes notify the usage dashboard immediately", async () => {
   const handlers = new Map();
   const modelChanges = [];
+  const importSelections = [];
   const rendererEvents = [];
   const piCalls = [];
   let restarts = 0;
@@ -143,7 +144,9 @@ test("model price changes notify the usage dashboard immediately", async () => {
     providerAutomation: {
       discoverModels: async (config) => ({ models: [{ id: config.baseUrl }], discoveredCount: 1 }),
       enrichModels: async (_config, models) => ({ models, enrichedCount: 0 }),
-      importCcSwitch: async (store) => {
+      scanCcSwitch: () => ({ found: true, candidates: [{ id: "imported", agent: "codex", name: "Imported" }] }),
+      importCcSwitch: async (store, selectedIds) => {
+        importSelections.push(selectedIds);
         store.saveProviders({ imported: { models: [] } });
         return { found: true, imported: 1, skipped: 0 };
       },
@@ -177,7 +180,11 @@ test("model price changes notify the usage dashboard immediately", async () => {
     { ok: true, restarted: true }
   );
   assert.deepEqual(
-    await handlers.get("modelsConfig:importCcSwitch")({}),
+    await handlers.get("modelsConfig:scanCcSwitch")({}),
+    { ok: true, found: true, candidates: [{ id: "imported", agent: "codex", name: "Imported" }] }
+  );
+  assert.deepEqual(
+    await handlers.get("modelsConfig:importCcSwitch")({}, ["imported"]),
     { ok: true, found: true, imported: 1, skipped: 0, restarted: true }
   );
   assert.deepEqual(
@@ -200,6 +207,7 @@ test("model price changes notify the usage dashboard immediately", async () => {
     ["delete", "routercode"],
     ["batch", { imported: { models: [] } }],
   ]);
+  assert.deepEqual(importSelections, [["imported"]]);
   assert.equal(restarts, 3);
   assert.deepEqual(piCalls, ["latest", "install"]);
   assert.deepEqual(rendererEvents, [

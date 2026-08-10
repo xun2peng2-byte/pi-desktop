@@ -163,12 +163,13 @@ async function main() {
   assert(contextSummary.withoutUsage === "上下文", `无占用数据时上下文摘要异常: ${contextSummary.withoutUsage}`);
 
   const providerPicker = await evaluate(`(() => {
-    window.__layoutOriginalModelState = { models: state.models, session: state.session };
+    window.__layoutOriginalModelState = { models: state.models, providerNames: state.providerNames, session: state.session };
     state.models = [
       { provider: "alpha-cloud", id: "alpha-one", name: "Alpha One", contextWindow: 128000 },
       { provider: "alpha-cloud", id: "alpha-code", name: "Alpha Code", contextWindow: 256000, reasoning: true },
       { provider: "beta-local", id: "beta-chat", name: "Beta Chat", contextWindow: 64000 },
     ];
+    state.providerNames = { "alpha-cloud": "Alpha Cloud", "beta-local": "Beta Local" };
     state.session = { ...(state.session || {}), model: state.models[0], thinkingLevel: "high" };
     updatePickerLabels();
     document.getElementById("btn-provider").click();
@@ -193,8 +194,10 @@ async function main() {
   assert(!providerPicker.hidden, "供应商选择器未打开");
   assert(providerPicker.left >= 0 && providerPicker.right <= 1600 && providerPicker.bottom <= 900 && providerPicker.width >= 220,
     `供应商选择器越界: ${JSON.stringify(providerPicker)}`);
-  assert(providerPicker.providerLabel === "alpha-cloud" && providerPicker.providerExpanded === "true",
+  assert(providerPicker.providerLabel === "Alpha Cloud" && providerPicker.providerExpanded === "true",
     `供应商选择器状态异常: ${JSON.stringify(providerPicker)}`);
+  assert(providerPicker.providerOptions[0].text.includes("Alpha Cloud") && !providerPicker.providerOptions[0].text.includes("alpha-cloud"),
+    `供应商列表未使用显示名称: ${JSON.stringify(providerPicker.providerOptions)}`);
   assert(providerPicker.providerOptions.length === 2 && providerPicker.providerOptions[0].active && !providerPicker.providerOptions[1].active,
     `供应商列表或活动项异常: ${JSON.stringify(providerPicker.providerOptions)}`);
   assert(providerPicker.manageInProviderList, "供应商管理入口未移出模型选择器");
@@ -244,12 +247,13 @@ async function main() {
       visibleModels: [...document.querySelectorAll("#model-popover .picker-row")].map((row) => row.dataset.id),
     };
     state.models = window.__layoutOriginalModelState.models;
+    state.providerNames = window.__layoutOriginalModelState.providerNames;
     state.session = window.__layoutOriginalModelState.session;
     delete window.__layoutOriginalModelState;
     updatePickerLabels();
     return result;
   })()`);
-  assert(sessionModelSync.provider === "beta-local" && sessionModelSync.model === "Beta Chat" &&
+  assert(sessionModelSync.provider === "Beta Local" && sessionModelSync.model === "Beta Chat" &&
     sessionModelSync.visibleModels.join(",") === "beta-chat",
   `会话切换后供应商与模型标签未同步: ${JSON.stringify(sessionModelSync)}`);
 
