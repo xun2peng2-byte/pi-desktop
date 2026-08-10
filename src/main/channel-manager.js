@@ -557,6 +557,15 @@ function createChannelManager(deps) {
     }
     return channel;
   }
+
+  function findIdleProjectChannel(cwd) {
+    let channel = null;
+    for (const candidate of pool.values()) {
+      if (candidate.cwd !== cwd || candidate.dead || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
+    }
+    return channel;
+  }
   
   /** 同一项目的 hover 预备与正式切换共享冷启动，避免重复起两个大进程。 */
   function getOrStartProjectChannel(cwd, { prewarm = false } = {}) {
@@ -638,7 +647,7 @@ function createChannelManager(deps) {
   
   /** 切换到指定会话文件：
    *  1) 进程池里已有 → 直接重挂（不打断后台运行）
-   *  2) 同项目且当前频道空闲 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
+   *  2) 目标项目有空闲频道 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
    *  3) 否则优先接管运行期间准备的备用频道，再按需启动新进程 */
   async function switchToSession(file) {
     const requestSeq = ++navigationSeq;
@@ -656,20 +665,22 @@ function createChannelManager(deps) {
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const targetCwd = sessionCwd || runtimeState.currentCwd;
   
-    // 热路径：当前频道空闲且同项目 → 进程内切换，不起新进程
-    const active = activeChannel();
-    if (isChannelIdle(active) && active.cwd === targetCwd) {
-      const res = await active.client.sendCommand({ type: "switch_session", sessionPath: file });
+    // 热路径：复用目标项目的任意空闲频道，跨项目返回时也不重复冷启动。
+    const reusable = findIdleProjectChannel(targetCwd);
+    if (reusable) {
+      reusable.spare = false;
+      const res = await reusable.client.sendCommand({ type: "switch_session", sessionPath: file });
       if (res.success && !(res.data && res.data.cancelled)) {
         // 重新挂到目标会话文件
-        pool.delete(active.sessionFile);
-        active.sessionFile = file;
-        pool.set(file, active);
-        active.bundleCache.invalidate();
-        resetAutoContinue(active);
+        pool.delete(reusable.sessionFile);
+        reusable.sessionFile = file;
+        pool.set(file, reusable);
+        reusable.bundleCache.invalidate();
+        resetAutoContinue(reusable);
         assertCurrentNavigation(requestSeq, "会话切换请求已过期");
-        setActive(active);
-        const bundle = await channelBundle(active);
+        setActive(reusable);
+        reapPool();
+        const bundle = await channelBundle(reusable);
         assertCurrentNavigation(requestSeq, "会话切换请求已过期");
         return bundle;
       }
@@ -715,8 +726,10 @@ function createChannelManager(deps) {
   async function newSession() {
     const requestSeq = ++navigationSeq;
     const targetCwd = runtimeState.currentCwd;
-    const channel = activeChannel();
-    if (isChannelIdle(channel)) {
+    const active = activeChannel();
+    const channel = isChannelIdle(active) && active.cwd === targetCwd ? active : findIdleProjectChannel(targetCwd);
+    if (channel) {
+      channel.spare = false;
       const res = await channel.client.sendCommand({ type: "new_session" });
       if (!res.success) throw new Error(res.error || "new_session 失败");
       if (res.data && res.data.cancelled) return { cancelled: true };

@@ -356,6 +356,7 @@ test("a verified deploy marker settles a Windows SSH wrapper that does not exit"
 
 test("server deploy script validates checksums, locks releases, and rolls back failed switches", () => {
   const script = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "deploy-release.sh"), "utf8");
+  assert.doesNotMatch(script, /\r/, "deploy script must use Unix line endings");
   assert.match(script, /flock -n/);
   assert.match(script, /sha256/);
   assert.match(script, /cp -al/);

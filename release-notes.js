@@ -7,6 +7,18 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.10",
+      date: "2026-08-10",
+      title: "重构会话工作台并增强终端与运行时",
+      highlights: [
+        "重新组织会话顶栏、输入区和右侧审阅栏，集中展示变更、任务与活动状态。",
+        "新增内嵌终端与多标签终端面板，并完善流式用量、首响应耗时和当前回合文件统计。",
+        "支持发现和管理通用 Agent Skills 目录，技能资源无需复制即可启用。",
+        "新增供应商快速切换入口，并优化会话模型、思考强度和上下文设置。",
+        "升级自包含 Pi 运行时的检查与自愈流程，改进启动加载、跨平台打包和更新可靠性。",
+      ],
+    },
+    {
       version: "1.5.9",
       date: "2026-08-07",
       title: "新增完整更新日志与升级后首次提示",

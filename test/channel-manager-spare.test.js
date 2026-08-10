@@ -125,7 +125,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
-    readSessionCwd: async () => "/project",
+    readSessionCwd: options.readSessionCwd || (async () => "/project"),
     getSessionsRoot: () => "/sessions",
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
@@ -199,6 +199,40 @@ test("a running active session prepares a channel for instant new-session takeov
   assert.equal(manager.activeChannel(), standby);
   assert.equal(standby.spare, false);
   assert.equal(running.streaming, true);
+});
+
+test("a running session reuses an existing idle project channel for a new session", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  startActiveRun(manager);
+  await waitFor(() => clients.length === 2 && manager.pool.size === 2);
+  const warm = [...manager.pool.values()].find((channel) => channel.spare);
+  warm.spare = false;
+
+  await manager.newSession();
+
+  assert.equal(clients.length, 2);
+  assert.equal(manager.activeChannel(), warm);
+});
+
+test("session switching reuses an idle channel from the target project", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    readSessionCwd: async (file) => file.includes("project-a") ? "/project-a" : "/project-b",
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project-a");
+  const warm = manager.activeChannel();
+  await manager.connectProject("/project-b");
+  await manager.switchToSession("/sessions/project-a-next.jsonl");
+
+  assert.equal(clients.length, 2);
+  assert.equal(manager.activeChannel(), warm);
+  assert.ok(warm.client.commands.some(
+    (command) => command.type === "switch_session" && command.sessionPath === "/sessions/project-a-next.jsonl"
+  ));
 });
 
 test("new-session claims an in-flight standby instead of spawning a third channel", async (t) => {

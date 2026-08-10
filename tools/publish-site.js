@@ -323,7 +323,7 @@ async function verifyPublicRelease(baseUrl, version) {
     const signature = await request("GET", installer.url, { headers: { Range: "bytes=0-1" }, maxBytes: 2 });
     if (signature.status !== 206 || signature.body.toString("ascii") !== "MZ") throw new Error("Public installer does not have a valid PE signature");
   }
-  const updatePackage = await request("GET", latest.url, { maxBytes: Math.max(latest.size + 1, 1024 * 1024) });
+  const updatePackage = await request("GET", latest.url, { maxBytes: Math.max(latest.size + 1, 1024 * 1024), timeout: 5 * 60 * 1000 });
   const updateHash = crypto.createHash("sha256").update(updatePackage.body).digest("hex");
   if (updatePackage.status !== 200 || updatePackage.body.length !== latest.size || updateHash !== latest.sha256) {
     throw new Error("Public update package checksum mismatch");
