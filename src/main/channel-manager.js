@@ -183,9 +183,7 @@ function createChannelManager(deps) {
     // 任何会话事件都可能改变消息、统计或 get_state；下次重挂必须重新取一次。
     channel.bundleCache.invalidate();
     const isAssistantStart = msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant";
-    // Pi 0.84+ intentionally omits the cumulative message from streaming updates.
-    const isAssistantUpdate = msg && msg.type === "message_update" && msg.assistantMessageEvent;
-    if (isAssistantStart || isAssistantUpdate) {
+    if (isAssistantStart) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
     } else if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });

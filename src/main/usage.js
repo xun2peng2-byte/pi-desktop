@@ -28,9 +28,7 @@ const {
 
 const MAX_REQUESTS = 10000;
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
-const TIMING_SCHEMA_VERSION = 2;
-const LEGACY_BROKEN_TTFT_TOLERANCE_MS = 5;
-const FIRST_OUTPUT_EVENT_TYPES = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
+const TIMING_SCHEMA_VERSION = 3;
 
 function timestampMs(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -449,15 +447,10 @@ class UsageStore {
         try {
           const timing = JSON.parse(line);
           if (timing && timing.key) {
-            const firstTokenMs = optionalDuration(timing.firstTokenMs);
             const totalDurationMs = optionalDuration(timing.totalDurationMs);
-            const legacyFallback = timing.version == null
-              && firstTokenMs != null
-              && totalDurationMs != null
-              && Math.abs(firstTokenMs - totalDurationMs) <= LEGACY_BROKEN_TTFT_TOLERANCE_MS;
             loaded.set(timing.key, {
               ...timing,
-              firstTokenMs: legacyFallback ? null : firstTokenMs,
+              firstTokenMs: timing.version === TIMING_SCHEMA_VERSION ? optionalDuration(timing.firstTokenMs) : null,
               totalDurationMs,
             });
           }
@@ -495,17 +488,9 @@ class UsageStore {
     if (event.type === "message_start" && message && message.role === "assistant") {
       this.pendingAssistant.set(file, {
         startedAt: timestampMs(message.timestamp) || observedAt,
-        firstOutputAt: null,
+        // Pi emits message_start after the provider response headers arrive.
+        firstResponseAt: observedAt,
       });
-      return;
-    }
-    if (event.type === "message_update") {
-      const pending = this.pendingAssistant.get(file);
-      if (!pending) return;
-      const deltaEvent = event.assistantMessageEvent || {};
-      if (pending.firstOutputAt == null && FIRST_OUTPUT_EVENT_TYPES.has(deltaEvent.type) && String(deltaEvent.delta || "").length) {
-        pending.firstOutputAt = observedAt;
-      }
       return;
     }
 
@@ -518,7 +503,7 @@ class UsageStore {
       if (provider || model) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown" });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
-      const firstTokenMs = matchingPending && matchingPending.firstOutputAt != null ? matchingPending.firstOutputAt - at : null;
+      const firstTokenMs = matchingPending ? matchingPending.firstResponseAt - at : null;
       if (message.role === "assistant") this.pendingAssistant.delete(file);
       record = buildRecord({
         file,

@@ -6,13 +6,6 @@
 const SESSION_INSPECTOR_STORAGE_KEY = "piDesktop.sessionInspectorOpen";
 let sessionInspectorRenderTimer = null;
 
-function latestTurnFilesBlock() {
-  for (let i = state.blocks.length - 1; i >= 0; i--) {
-    if (state.blocks[i].kind === "turnFiles") return state.blocks[i];
-  }
-  return null;
-}
-
 function inspectorTasks() {
   return state.todo && Array.isArray(state.todo.tasks)
     ? state.todo.tasks.filter((task) => task.status !== "deleted")
@@ -29,10 +22,8 @@ function inspectorActivityItems() {
 }
 
 function inspectorData() {
-  const filesBlock = latestTurnFilesBlock();
   return {
-    filesBlock,
-    files: filesBlock && Array.isArray(filesBlock.files) ? filesBlock.files : [],
+    files: PiTurnSummary.collectLatestTurnFiles(state.blocks),
     tasks: inspectorTasks(),
     activity: inspectorActivityItems(),
   };

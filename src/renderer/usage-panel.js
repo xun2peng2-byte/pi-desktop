@@ -628,12 +628,6 @@ window.UsagePanel = (() => {
     el.addEventListener("keydown", onKeydown);
     el.addEventListener("change", onChange);
     document.addEventListener("click", onDocumentClick);
-    if (ctx.els.btnUsageDashboard) {
-      ctx.els.btnUsageDashboard.addEventListener("click", () => {
-        if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("usage");
-        else openContext("usage");
-      });
-    }
   }
 
   function openContext() {

@@ -187,5 +187,24 @@
     return [...files.values()];
   }
 
-  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles };
+  function collectLatestTurnFiles(blocks) {
+    const list = Array.isArray(blocks) ? blocks : [];
+    let start = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].kind === "user") {
+        start = i;
+        break;
+      }
+    }
+    const turnBlocks = list.slice(start + 1);
+    for (let i = turnBlocks.length - 1; i >= 0; i--) {
+      const block = turnBlocks[i];
+      if (block && block.kind === "turnFiles") {
+        return Array.isArray(block.files) ? block.files : [];
+      }
+    }
+    return collectChangedFiles(turnBlocks);
+  }
+
+  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles };
 });

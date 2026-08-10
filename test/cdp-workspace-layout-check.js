@@ -142,6 +142,12 @@ async function main() {
     await waitForUi(() => !document.getElementById("usage-panel").classList.contains("hidden"));
     result.usage = !document.getElementById("usage-panel").classList.contains("hidden");
     document.getElementById("btn-usage-dashboard").click();
+    await waitForUi(() => document.getElementById("usage-panel").classList.contains("hidden"));
+    result.usageClose = document.getElementById("usage-panel").classList.contains("hidden");
+    document.getElementById("btn-usage-dashboard").click();
+    await waitForUi(() => !document.getElementById("usage-panel").classList.contains("hidden"));
+    result.usageReopen = !document.getElementById("usage-panel").classList.contains("hidden");
+    document.getElementById("btn-usage-dashboard").click();
     return result;
   })()`);
   assert(Object.values(globalModules).every(Boolean), `无会话时全局模块不可用: ${JSON.stringify(globalModules)}`);

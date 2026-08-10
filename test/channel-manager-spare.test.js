@@ -152,7 +152,7 @@ function startActiveRun(manager) {
   return channel;
 }
 
-test("delta-only assistant updates reach usage timing collection", async (t) => {
+test("assistant response start reaches usage timing collection without streaming every delta", async (t) => {
   const { manager, usageStore } = createHarness();
   t.after(() => manager.killAllChannels());
 
@@ -167,8 +167,7 @@ test("delta-only assistant updates reach usage timing collection", async (t) => 
     assistantMessageEvent: { type: "text_delta", delta: "first" },
   });
 
-  assert.deepEqual(usageStore.events.map(({ event }) => event.type), ["message_start", "message_update"]);
-  assert.equal(usageStore.events[1].event.message, undefined);
+  assert.deepEqual(usageStore.events.map(({ event }) => event.type), ["message_start"]);
 });
 
 test("idle new sessions reuse the active channel", async (t) => {

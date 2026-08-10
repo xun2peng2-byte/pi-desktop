@@ -392,7 +392,8 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   const root = await tmpRoot();
   const file = path.join(root, "s1.jsonl");
   const requestAt = T6 + 10000;
-  const firstOutputAt = requestAt + 1930;
+  const firstResponseAt = requestAt + 200;
+  const firstContentAt = requestAt + 1930;
   const completedAt = requestAt + 24410;
   const initial = [
     sessionEntry(),
@@ -414,21 +415,21 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   store.observeEvent(file, {
     type: "message_start",
     message: { ...message, content: [], stopReason: "pending" },
-    observedAt: requestAt + 200,
+    observedAt: firstResponseAt,
   });
   store.observeEvent(file, {
     type: "message_update",
     assistantMessageEvent: { type: "thinking_delta", delta: "x" },
-    observedAt: firstOutputAt,
+    observedAt: firstContentAt,
   });
   store.observeEvent(file, { type: "message_end", message, observedAt: completedAt });
 
   let result = await store.query({});
   assert.equal(result.summary.requests, 1);
-  assert.equal(result.requests[0].firstTokenMs, 1930);
+  assert.equal(result.requests[0].firstTokenMs, 200);
   assert.equal(result.requests[0].totalDurationMs, 24410);
-  assert.ok(Math.abs(result.requests[0].tokensPerSecond - (50 * 1000) / (24410 - 1930)) < 1e-12);
-  assert.equal(result.summary.avgFirstTokenMs, 1930);
+  assert.ok(Math.abs(result.requests[0].tokensPerSecond - (50 * 1000) / (24410 - 200)) < 1e-12);
+  assert.equal(result.summary.avgFirstTokenMs, 200);
   assert.equal(result.summary.avgTotalDurationMs, 24410);
   assert.equal(result.summary.tpsSamples, 1);
   assert.equal(result.summary.avgTokensPerSecond, result.requests[0].tokensPerSecond);
@@ -438,14 +439,14 @@ test("实时流事件采集首字/总耗时并在重启后从侧车恢复", asyn
   const restored = makeStore(root);
   result = await restored.query({});
   assert.equal(result.summary.requests, 1); // 侧车文件不会被当成会话重复扫描
-  assert.equal(result.requests[0].firstTokenMs, 1930);
+  assert.equal(result.requests[0].firstTokenMs, 200);
   assert.equal(result.requests[0].totalDurationMs, 24410);
   assert.equal(result.requests[0].tokensPerSecond, result.summary.avgTokensPerSecond);
 
   await fsp.rm(root, { recursive: true, force: true });
 });
 
-test("无流增量时不把总耗时伪造成首字", async () => {
+test("无 message_start 时不把总耗时伪造成首字", async () => {
   const root = await tmpRoot();
   const file = path.join(root, "s1.jsonl");
   await fsp.writeFile(file, `${JSON.stringify(sessionEntry())}\n`);
@@ -455,7 +456,6 @@ test("无流增量时不把总耗时伪造成首字", async () => {
     usage: USAGE1, stopReason: "stop", timestamp: startedAt,
   };
   const store = makeStore(root);
-  store.observeEvent(file, { type: "message_start", message: { ...message, content: [] }, observedAt: startedAt + 100 });
   store.observeEvent(file, { type: "message_end", message, observedAt: startedAt + 5000 });
 
   const result = await store.query({});
@@ -466,34 +466,35 @@ test("无流增量时不把总耗时伪造成首字", async () => {
   await fsp.rm(root, { recursive: true, force: true });
 });
 
-test("旧侧车清除首字等于总耗时的坏样本并保留有效样本", async () => {
+test("旧侧车丢弃旧口径首字并保留当前口径样本", async () => {
   const root = await tmpRoot();
   const file = path.join(root, "s1.jsonl");
   await fsp.writeFile(file, SAMPLE_JSONL());
   const parsed = await parseSessionFile(file);
-  const [broken, valid] = parsed.records.filter((record) => record.sourceType === "assistant");
+  const [legacy, current] = parsed.records.filter((record) => record.sourceType === "assistant");
   await fsp.writeFile(path.join(root, TIMING_FILE_NAME), [
-    JSON.stringify({ key: recordFingerprint(broken), firstTokenMs: 8000, totalDurationMs: 8000 }),
-    JSON.stringify({ key: recordFingerprint(valid), firstTokenMs: 1000, totalDurationMs: 8000 }),
+    JSON.stringify({ version: 2, key: recordFingerprint(legacy), firstTokenMs: 1000, totalDurationMs: 8000 }),
+    JSON.stringify({ version: TIMING_SCHEMA_VERSION, key: recordFingerprint(current), firstTokenMs: 1000, totalDurationMs: 8000 }),
   ].join("\n") + "\n");
 
   const result = await makeStore(root).query({});
-  const brokenResult = result.requests.find((record) => record.id === broken.id);
-  const validResult = result.requests.find((record) => record.id === valid.id);
-  assert.equal(brokenResult.firstTokenMs, null);
-  assert.equal(brokenResult.tokensPerSecond, null);
-  assert.equal(validResult.firstTokenMs, 1000);
-  assert.equal(validResult.tokensPerSecond, 10);
+  const legacyResult = result.requests.find((record) => record.id === legacy.id);
+  const currentResult = result.requests.find((record) => record.id === current.id);
+  assert.equal(legacyResult.firstTokenMs, null);
+  assert.equal(legacyResult.totalDurationMs, 8000);
+  assert.equal(legacyResult.tokensPerSecond, null);
+  assert.equal(currentResult.firstTokenMs, 1000);
+  assert.equal(currentResult.tokensPerSecond, 10);
 
   await fsp.rm(root, { recursive: true, force: true });
 });
 
-test("TPS 使用首输出后的生成阶段并拒绝无效时序", () => {
+test("TPS 使用首响应后的生成阶段并拒绝无效时序", () => {
   assert.equal(calculateTokensPerSecond(100, 1000, 3000), 50);
   assert.equal(calculateTokensPerSecond(100, null, 3000), null);
   assert.equal(calculateTokensPerSecond(100, 3000, 3000), null);
   assert.equal(calculateTokensPerSecond(0, 1000, 3000), null);
-  assert.equal(TIMING_SCHEMA_VERSION, 2);
+  assert.equal(TIMING_SCHEMA_VERSION, 3);
 });
 
 test("compaction_end 与 session_tree 实时事件按指纹与落盘记录去重", async () => {

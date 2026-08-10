@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles } = require("../src/renderer/turn-summary");
+const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles } = require("../src/renderer/turn-summary");
 
 test("parseApplyPatchChanges extracts add, update, delete, and move targets", () => {
   const patch = [
@@ -83,6 +83,29 @@ test("collectChangedFiles handles Windows paths case-insensitively", () => {
       diffs: ["--- C:\\Work\\Result.txt\n+++ C:\\Work\\Result.txt\n@@ new file @@\n+next"],
     },
   ]);
+});
+
+test("collectLatestTurnFiles reports completed edits before the turn settles", () => {
+  assert.deepEqual(collectLatestTurnFiles([
+    { kind: "user", text: "old turn" },
+    { kind: "turnFiles", files: [{ path: "src/old.js", status: "modified" }] },
+    { kind: "user", text: "current turn" },
+    {
+      kind: "activity",
+      items: [{
+        kind: "tool",
+        name: "apply_patch",
+        status: "done",
+        args: { patch: "*** Begin Patch\n*** Update File: src/current.js\n@@\n-old\n+new\n*** End Patch" },
+      }],
+    },
+  ]), [{
+    path: "src/current.js",
+    status: "modified",
+    add: 1,
+    del: 1,
+    diffs: ["--- src/current.js\n+++ src/current.js\n@@\n-old\n+new"],
+  }]);
 });
 
 test("parseApplyPatchFileChanges returns per-file stats and expandable diffs", () => {
