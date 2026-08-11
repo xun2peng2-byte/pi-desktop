@@ -14,6 +14,7 @@ const SSHPASS_SOURCE_SHA256 = "f58cba4f3e8003d9efd69177106224791e6743778994abcb9
 const SSHPASS_EXE_SHA256 = "910c2644ad88b01d81f42044485b4b0fff826648671b4fe48282a6f29cdfe87b";
 const OPENSSH_ZIP_SHA256 = "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5";
 const OPENSSH_EXE_SHA256 = "6890c128c86cc2c38aad9fcb32a82b851ff3d38c714a1f656b8e445d7cd5e1c6";
+const SFTP_EXE_SHA256 = "97271ea46fa2eeb5e9e22cd5e919931727a2a11f79993c1ef151b4f618d9fd22";
 const SSHPASS_ZIP_URL = `https://github.com/sharpninja/sshpass-win64/releases/download/v${SSHPASS_VERSION}/sshpass-win64-${SSHPASS_VERSION}.zip`;
 const SSHPASS_SOURCE_URL = `https://codeload.github.com/sharpninja/sshpass-win64/tar.gz/refs/tags/v${SSHPASS_VERSION}`;
 const OPENSSH_ZIP_URL = `https://github.com/PowerShell/Win32-OpenSSH/releases/download/${OPENSSH_VERSION}/OpenSSH-Win64.zip`;
@@ -34,12 +35,18 @@ function sshPath() {
   return path.join(vendorDir(), process.platform === "win32" ? "ssh.exe" : "ssh");
 }
 
+function sftpPath() {
+  return path.join(vendorDir(), process.platform === "win32" ? "sftp.exe" : "sftp");
+}
+
 function sha256(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
 function findExecutable(name) {
-  const explicit = name === "sshpass" ? process.env.PI_DESKTOP_SSHPASS_PATH : process.env.PI_DESKTOP_SSH_PATH;
+  const explicit = name === "sshpass"
+    ? process.env.PI_DESKTOP_SSHPASS_PATH
+    : name === "sftp" ? process.env.PI_DESKTOP_SFTP_PATH : process.env.PI_DESKTOP_SSH_PATH;
   const candidates = [explicit, `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, `/usr/bin/${name}`];
   for (const dir of String(process.env.PATH || "").split(path.delimiter).filter(Boolean)) {
     candidates.push(path.join(dir, name));
@@ -98,26 +105,30 @@ function extractArchive(archive, destination) {
 function verified() {
   const sshpass = executablePath();
   const ssh = sshPath();
-  return fs.existsSync(sshpass) && fs.existsSync(ssh) &&
-    sha256(sshpass) === SSHPASS_EXE_SHA256 && sha256(ssh) === OPENSSH_EXE_SHA256;
+  const sftp = sftpPath();
+  return fs.existsSync(sshpass) && fs.existsSync(ssh) && fs.existsSync(sftp) &&
+    sha256(sshpass) === SSHPASS_EXE_SHA256 && sha256(ssh) === OPENSSH_EXE_SHA256 &&
+    sha256(sftp) === SFTP_EXE_SHA256;
 }
 
 function ensureDarwinSshpass() {
   const destination = vendorDir();
   const bundled = executablePath();
   const systemSsh = findExecutable("ssh");
-  if (fs.existsSync(bundled) && systemSsh) {
+  const systemSftp = findExecutable("sftp");
+  if (fs.existsSync(bundled) && systemSsh && systemSftp) {
     return {
       available: true,
       path: bundled,
       sshPath: systemSsh,
+      sftpPath: systemSftp,
       version: commandVersion(bundled, ["-V"]),
       openSshVersion: commandVersion(systemSsh, ["-V"]),
       downloaded: false,
     };
   }
   const source = findExecutable("sshpass");
-  if (!source || !systemSsh) {
+  if (!source || !systemSsh || !systemSftp) {
     return { available: false, reason: "macOS 打包需要 sshpass 和系统 OpenSSH；请先安装 sshpass" };
   }
   fs.rmSync(destination, { recursive: true, force: true });
@@ -138,6 +149,7 @@ function ensureDarwinSshpass() {
     available: true,
     path: bundled,
     sshPath: systemSsh,
+    sftpPath: systemSftp,
     version: commandVersion(bundled, ["-V"]),
     openSshVersion: commandVersion(systemSsh, ["-V"]),
     downloaded: false,
@@ -154,6 +166,7 @@ async function ensureSshpass() {
       available: true,
       path: executablePath(),
       sshPath: sshPath(),
+      sftpPath: sftpPath(),
       version: SSHPASS_VERSION,
       openSshVersion: OPENSSH_VERSION,
       downloaded: false,
@@ -189,6 +202,9 @@ async function ensureSshpass() {
     if (sha256(path.join(openSshRoot, "ssh.exe")) !== OPENSSH_EXE_SHA256) {
       throw new Error("Win32-OpenSSH executable checksum mismatch");
     }
+    if (sha256(path.join(openSshRoot, "sftp.exe")) !== SFTP_EXE_SHA256) {
+      throw new Error("Win32-OpenSSH SFTP executable checksum mismatch");
+    }
 
     const stage = path.join(tempRoot, "stage");
     fs.mkdirSync(stage);
@@ -197,7 +213,7 @@ async function ensureSshpass() {
     fs.copyFileSync(path.join(sshpassStage, "README.md"), path.join(stage, "SSHPASS-README.md"));
     fs.copyFileSync(path.join(sshpassStage, "sshpass.1"), path.join(stage, "sshpass.1"));
     fs.copyFileSync(sshpassSource, path.join(stage, `sshpass-win64-${SSHPASS_VERSION}-source.tar.gz`));
-    for (const file of ["ssh.exe", "libcrypto.dll", "LICENSE.txt", "NOTICE.txt"]) {
+    for (const file of ["ssh.exe", "sftp.exe", "libcrypto.dll", "LICENSE.txt", "NOTICE.txt"]) {
       fs.copyFileSync(path.join(openSshRoot, file), path.join(stage, file));
     }
     fs.writeFileSync(path.join(stage, "SOURCE.json"), JSON.stringify({
@@ -216,6 +232,7 @@ async function ensureSshpass() {
         packageUrl: OPENSSH_ZIP_URL,
         packageSha256: OPENSSH_ZIP_SHA256,
         executableSha256: OPENSSH_EXE_SHA256,
+        sftpExecutableSha256: SFTP_EXE_SHA256,
       },
     }, null, 2) + "\n");
 
@@ -226,6 +243,7 @@ async function ensureSshpass() {
       available: true,
       path: executablePath(),
       sshPath: sshPath(),
+      sftpPath: sftpPath(),
       version: SSHPASS_VERSION,
       openSshVersion: OPENSSH_VERSION,
       downloaded: true,
@@ -238,11 +256,13 @@ async function ensureSshpass() {
 module.exports = {
   OPENSSH_EXE_SHA256,
   OPENSSH_VERSION,
+  SFTP_EXE_SHA256,
   SSHPASS_EXE_SHA256,
   SSHPASS_VERSION,
   ensureSshpass,
   executablePath,
   platformDirName,
+  sftpPath,
   sshPath,
   vendorDir,
 };

@@ -60,6 +60,8 @@ async function main() {
     path.join(appRoot, "resources", "app", "update.json"),
     path.join(appRoot, "resources", "app", "vendor", "pi", "dist", "cli.js"),
     path.join(appRoot, "resources", "app", "runtime", "ssh", "win32-x64", "sshpass.exe"),
+    path.join(appRoot, "resources", "app", "runtime", "ssh", "win32-x64", "ssh.exe"),
+    path.join(appRoot, "resources", "app", "runtime", "ssh", "win32-x64", "sftp.exe"),
   ];
   for (const file of required) {
     if (!fs.existsSync(file)) throw new Error(`打包文件缺失：${file}`);

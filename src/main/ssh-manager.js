@@ -79,10 +79,24 @@ function resolveSshRuntime(options = {}) {
     platform === "win32" ? path.join(systemRoot, "System32", "OpenSSH", "ssh.exe") : null,
     findOnPath("ssh", { platform, env, existsSync }),
   ], existsSync);
+  const sftpPath = firstExisting([
+    env.PI_DESKTOP_SFTP_PATH,
+    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sftp.exe"),
+    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sftp"),
+    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sftp.exe"),
+    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sftp"),
+    path.join(appRoot, "vendor", "ssh", platform, "sftp.exe"),
+    path.join(appRoot, "vendor", "ssh", platform, "sftp"),
+    platform === "win32" ? path.join(programFiles, "Git", "usr", "bin", "sftp.exe") : null,
+    platform === "win32" ? path.join(systemRoot, "System32", "OpenSSH", "sftp.exe") : null,
+    findOnPath("sftp", { platform, env, existsSync }),
+  ], existsSync);
   return {
     available: !!(sshpassPath && sshPath),
     sshpassPath,
     sshPath,
+    sftpPath,
+    sftpAvailable: !!(sshpassPath && sftpPath),
     pathEntries: platform === "win32" && sshPath ? [path.dirname(sshPath)] : [],
     error: !sshpassPath ? "未找到 sshpass，请安装后重启应用，或设置 PI_DESKTOP_SSHPASS_PATH" : !sshPath ? "未找到 OpenSSH 客户端" : null,
   };
@@ -132,6 +146,8 @@ class SshExecutor {
       available: runtime.available,
       sshpassPath: runtime.sshpassPath || null,
       sshPath: runtime.sshPath || null,
+      sftpPath: runtime.sftpPath || null,
+      sftpAvailable: !!runtime.sftpAvailable,
       error: runtime.error || null,
     };
   }

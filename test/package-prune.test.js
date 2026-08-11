@@ -36,6 +36,10 @@ function fixture(t) {
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "npm", "index.js.map"));
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "corepack", "dist.js"));
   write(path.join(appDir, "tools", "pi-runtime-worker.js"));
+  const sshRuntime = path.join(appDir, "runtime", "ssh", `${process.platform}-${process.arch}`);
+  for (const executable of process.platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
+    write(path.join(sshRuntime, executable));
+  }
   write(path.join(appDir, "assets", "pi-runtime-v0.1.0-win32-x64.tar.gz"));
   write(path.join(bundleRoot, "locales", "en-US.pak"));
   write(path.join(bundleRoot, "locales", "zh-CN.pak"));

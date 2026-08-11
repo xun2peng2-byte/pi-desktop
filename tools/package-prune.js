@@ -130,6 +130,10 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   const expectedPrebuild = path.join(nodePty, "prebuilds", `${platform}-${arch}`);
   if (!fs.existsSync(path.join(appDir, "vendor", "pi", "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
   if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
+  const sshRuntime = path.join(appDir, "runtime", "ssh", `${platform}-${arch}`);
+  for (const executable of platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
+    if (!fs.existsSync(path.join(sshRuntime, executable))) errors.push(`缺少 SSH 运行时 ${executable}`);
+  }
   if (!fs.existsSync(expectedPrebuild)) errors.push(`缺少 node-pty ${platform}-${arch} 预编译目录`);
   if (!listMatchingFiles(expectedPrebuild, (_file, name) => name.endsWith(".node")).length) {
     errors.push(`node-pty ${platform}-${arch} 没有原生 .node 文件`);

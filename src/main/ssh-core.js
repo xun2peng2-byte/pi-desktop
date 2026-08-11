@@ -249,11 +249,41 @@ function buildSshInvocation(runtime, connection, options) {
   return { command: runtime.sshPath, args: sshArgs, env: {} };
 }
 
+function buildSftpArgs(connection, options = {}) {
+  const args = buildSshArgs(connection, options).slice(2, -3);
+  if (connection.authType !== "key") args.push("-o", "BatchMode=no");
+  return [
+    "-P", String(connection.port || DEFAULT_SSH_PORT),
+    "-B", "262144",
+    "-R", "128",
+    "-b", "-",
+    ...args,
+    connectionTarget(connection),
+  ];
+}
+
+function buildSftpInvocation(runtime, connection, options) {
+  const args = buildSftpArgs(connection, options);
+  if (connection.authType !== "key") {
+    return { command: runtime.sshpassPath, args: ["-e", runtime.sftpPath, ...args], env: { SSHPASS: connection.password } };
+  }
+  if (connection.passphrase) {
+    return {
+      command: runtime.sshpassPath,
+      args: ["-P", "Enter passphrase for key", "-e", runtime.sftpPath, ...args],
+      env: { SSHPASS: connection.passphrase },
+    };
+  }
+  return { command: runtime.sftpPath, args, env: {} };
+}
+
 module.exports = {
   SshConnectionStore,
   buildSshArgs,
   buildSshInvocation,
   buildSshpassInvocation,
+  buildSftpArgs,
+  buildSftpInvocation,
   clientConnection,
   connectionTarget,
   validateConnection,

@@ -24,6 +24,13 @@ test("bundled Windows SSH runtime is checksum-verified and executable", { skip: 
   });
   assert.equal(sshVersion.status, 0, sshVersion.stderr);
   assert.match(`${sshVersion.stdout}${sshVersion.stderr}`, /OpenSSH_for_Windows/);
+  const sftpVersion = spawnSync(prepared.sftpPath, ["-V"], {
+    env: { ...process.env, PATH: "" },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.notEqual(sftpVersion.status, null, sftpVersion.stderr);
+  assert.match(`${sftpVersion.stdout}${sftpVersion.stderr}`, /OpenSSH_for_Windows/);
 });
 
 test("runtime resolver prefers the self-contained sshpass and OpenSSH pair", { skip: process.platform !== "win32" || process.arch !== "x64" }, async () => {
@@ -32,5 +39,7 @@ test("runtime resolver prefers the self-contained sshpass and OpenSSH pair", { s
   assert.equal(runtime.available, true);
   assert.match(runtime.sshpassPath, /vendor[\\/]ssh[\\/]win32-x64[\\/]sshpass\.exe$/i);
   assert.match(runtime.sshPath, /vendor[\\/]ssh[\\/]win32-x64[\\/]ssh\.exe$/i);
+  assert.match(runtime.sftpPath, /vendor[\\/]ssh[\\/]win32-x64[\\/]sftp\.exe$/i);
+  assert.equal(runtime.sftpAvailable, true);
   assert.deepEqual(runtime.pathEntries, [require("node:path").dirname(runtime.sshPath)]);
 });

@@ -23,6 +23,7 @@ const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
 const { SitePublisher } = require("./site-publisher");
 const { FrontendPackager } = require("./frontend-packager");
+const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
@@ -255,6 +256,17 @@ const sitePublisher = new SitePublisher({
   sendToRenderer,
 });
 const frontendPackager = new FrontendPackager({ sendToRenderer });
+const frontendPublisher = new FrontendPublisher({
+  listConnections: () => sshManager.listConnections(),
+  resolveConnection: (reference) => sshManager.resolveConnection(reference),
+  knownHostsFile: () => sshManager.knownHostsFile(),
+  sshRuntime: () => sshManager.runtimeInfo(),
+  loadConfig: (cwd) => (loadConfig().frontendPublish || {})[cwd],
+  saveConfig: (cwd, value) => configStore.update((config) => {
+    config.frontendPublish = { ...(config.frontendPublish || {}), [cwd]: value };
+  }),
+  sendToRenderer,
+});
 
 const { createChannelManager } = require("./channel-manager");
 
@@ -581,6 +593,7 @@ registerGitIpc({
   git,
   operations: gitOps,
   packager: frontendPackager,
+  frontendPublisher,
   publisher: sitePublisher,
   contextCwds,
   getCwd: (webContents) =>
@@ -832,6 +845,7 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   piMaintenance.shutdown();
   frontendPackager.shutdown();
+  frontendPublisher.shutdown();
   sitePublisher.shutdown();
   dbManager.shutdown();
   sshManager.shutdown().catch(() => {});
