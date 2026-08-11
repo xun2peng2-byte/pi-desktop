@@ -5,7 +5,8 @@
 //   [3] 流式工具追加到当前批次，并保留单项折叠状态
 //   [4] 新的可见说明让后续失败命令进入新的执行记录
 //   [5] 运行期间过程保持可见，仅在 settled 后切换为完成态
-//   [6] toolCall / toolResult 跨历史分页边界时仍合成一个分级执行组
+//   [6] 超长单轮 settled 后自动补齐分页并进入总结态
+//   [7] toolCall / toolResult 跨历史分页边界时仍合成一个分级执行组
 // 前置（必须使用隔离实例，禁止连接用户实例）：
 //   PI_CODING_AGENT_DIR=C:/tmp/tool-collapse-e2e/agent node tools/start.js \
 //     --remote-debugging-port=9555 --user-data-dir=C:/tmp/tool-collapse-e2e/udd
@@ -200,7 +201,61 @@ function writeFixture() {
   const paginatedFile = path.join(dir, `2026-08-02T10-00-00-000Z_${paginatedSessionId}.jsonl`);
   fs.writeFileSync(paginatedFile, paginatedEntries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   console.log("  paginated fixture ->", paginatedFile);
-  return { fixtureFile: file, paginatedFile };
+
+  // 单轮超过首屏两页：结束事件必须自动向前补到用户消息，不能依赖右上角手动加载。
+  const longSessionId = crypto.randomUUID();
+  const longEntries = [{
+    type: "session",
+    version: 3,
+    id: longSessionId,
+    timestamp: "2026-08-03T10:00:00.000Z",
+    cwd: FIXTURE_CWD,
+  }];
+  let longParentId = null;
+  let longTick = 0;
+  const pushLongMessage = (message) => {
+    longTick++;
+    const id = crypto.randomUUID().slice(0, 8);
+    longEntries.push({
+      type: "message",
+      id,
+      parentId: longParentId,
+      timestamp: new Date(Date.UTC(2026, 7, 3, 10, 0, longTick)).toISOString(),
+      message,
+    });
+    longParentId = id;
+  };
+  pushLongMessage({ role: "user", content: [{ type: "text", text: "验证长会话自动总结" }] });
+  for (let index = 0; index < 42; index++) {
+    const id = `long_tool_${index}`;
+    const name = index === 0 ? "edit" : "read";
+    const arguments_ = index === 0
+      ? { path: "src/long-settled.js", edits: [{ oldText: "before", newText: "after" }] }
+      : { path: `src/read-${index}.js` };
+    pushLongMessage({
+      role: "assistant",
+      content: [{ type: "toolCall", id, name, arguments: arguments_ }],
+      stopReason: "toolUse",
+      usage: USAGE,
+    });
+    pushLongMessage({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      content: [{ type: "text", text: index === 0 ? "Successfully replaced 1 block" : `read ${index}` }],
+      isError: false,
+    });
+  }
+  pushLongMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "长会话已完成。" }],
+    stopReason: "stop",
+    usage: USAGE,
+  });
+  const longSettledFile = path.join(dir, `2026-08-03T10-00-00-000Z_${longSessionId}.jsonl`);
+  fs.writeFileSync(longSettledFile, longEntries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  console.log("  long settled fixture ->", longSettledFile);
+  return { fixtureFile: file, paginatedFile, longSettledFile };
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -238,7 +293,7 @@ async function pressEnter() {
 }
 
 async function main() {
-  const { fixtureFile, paginatedFile } = writeFixture();
+  const { fixtureFile, paginatedFile, longSettledFile } = writeFixture();
   const response = await fetch(`http://127.0.0.1:${PORT}/json`);
   const target = (await response.json()).find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("index.html target not found");
@@ -284,6 +339,7 @@ async function main() {
       filePaths: [...(files?.querySelectorAll(".turn-file code") || [])].map((item) => item.textContent),
       fileStats: [...(files?.querySelectorAll(".turn-file-stats") || [])].map((item) => item.textContent),
       totalStats: files?.querySelector(".turn-files-stats")?.textContent || "",
+      gitProjects: [...(files?.querySelectorAll(".turn-files-git") || [])].map((item) => item.dataset.turnGitCwd),
       fileAria: [...(files?.querySelectorAll(".turn-file-header") || [])].map((item) => item.getAttribute("aria-expanded")),
       diffLines: files?.querySelectorAll(".turn-file-detail .diff > div").length || 0,
     };
@@ -292,7 +348,17 @@ async function main() {
   check("过程摘要包含说明与操作数量", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作"), completedTurn);
   check("文件变更独立汇总且去重", completedTurn.fileCount === "2 个文件" && completedTurn.filePaths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js", completedTurn);
   check("每个文件和总计均显示增删行数", completedTurn.fileStats.join("|") === "+1-1|+2-0" && completedTurn.totalStats === "+3-1", completedTurn);
+  check("文件汇总提供当前改动项目的 Git 快捷按钮", completedTurn.gitProjects.join("|") === FIXTURE_CWD, completedTurn);
   check("文件详情默认收起且 diff 不进入 DOM", completedTurn.fileAria.every((aria) => aria === "false") && completedTurn.diffLines === 0, completedTurn);
+  const openedGitProject = await evaluate(`(() => {
+    const original = WorkspaceTabs.openGitTab;
+    let opened = null;
+    WorkspaceTabs.openGitTab = (cwd) => { opened = cwd; };
+    document.querySelector(".turn-files-git").click();
+    WorkspaceTabs.openGitTab = original;
+    return opened;
+  })()`);
+  check("Git 快捷按钮打开对应项目标签", openedGitProject === FIXTURE_CWD, openedGitProject);
   await evaluate(`document.querySelectorAll(".turn-file-header")[0].click()`);
   await waitFor(`document.querySelectorAll(".turn-file-detail .diff > div").length > 0`, 3000, "展开单文件差异");
   const expandedFile = await evaluate(`(() => {
@@ -803,7 +869,35 @@ async function main() {
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
 
-  console.log("[6] 分页边界仍合成一个分级执行记录");
+  console.log("[6] 超长单轮结束后自动进入总结态");
+  const longReady = await evaluate(`switchToSession(${JSON.stringify(longSettledFile)})`);
+  if (!longReady) throw new Error("超长单轮夹具会话切换失败");
+  await waitFor(`state.activeFile === ${JSON.stringify(longSettledFile)} && !sessionSwitching && state.history.partialStart && !state.blocks.some((block) => block.kind === "user")`, 30000, "超长单轮首屏保持分页");
+  const longBefore = await evaluate(`(() => ({
+    process: state.blocks.filter((block) => block.kind === "turnProcess").length,
+    cursor: state.history.cursor,
+    partialStart: state.history.partialStart,
+  }))()`);
+  check("超长单轮结束前没有提前总结", longBefore.process === 0 && longBefore.cursor > 40 && longBefore.partialStart, longBefore);
+  await evaluate(`handleEvent({ type: "agent_settled" })`);
+  await waitFor(`state.activeFile === ${JSON.stringify(longSettledFile)} && state.blocks.some((block) => block.kind === "turnProcess") && state.blocks.some((block) => block.kind === "user" && block.text === "验证长会话自动总结")`, 30000, "自动补页总结完成");
+  const longAfter = await evaluate(`(() => {
+    const process = state.blocks.find((block) => block.kind === "turnProcess");
+    const files = state.blocks.find((block) => block.kind === "turnFiles");
+    return {
+      cursor: state.history.cursor,
+      processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
+      processLabel: process.el.textContent,
+      itemsHidden: process.items.every((item) => !item.el || item.el.hidden),
+      files: files ? files.files.map((file) => file.path) : [],
+      finalVisible: !state.blocks.filter((block) => block.kind === "assistant").at(-1).el.hidden,
+    };
+  })()`);
+  check("settled 自动补到当前轮起点", longAfter.cursor === 0, longAfter);
+  check("自动总结包含完整操作数", longAfter.processAria === "false" && longAfter.processLabel.includes("42 项操作") && longAfter.itemsHidden, longAfter);
+  check("自动总结保留最终答复和文件变更", longAfter.finalVisible && longAfter.files.join("|") === "src/long-settled.js", longAfter);
+
+  console.log("[7] 分页边界仍合成一个分级执行记录");
   await evaluate(`(() => {
     window.__toolCollapseOriginalLoadEarlierBlocks = loadEarlierBlocks;
     loadEarlierBlocks = async () => {};

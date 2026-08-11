@@ -65,3 +65,18 @@
 .turn-files-toggle-chevron svg { display: block; width: 13px; height: 13px; }
 .turn-files-toggle[aria-expanded="false"] .turn-files-toggle-chevron { transform: rotate(90deg); }
 .turn-files-toggle[aria-expanded="true"] .turn-files-toggle-chevron { transform: rotate(-90deg); }
+
+.turn-files-git-actions {
+  display: flex; flex-wrap: wrap; gap: 7px; padding: 9px 11px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+.turn-files-git {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 30px;
+  padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-elevated); color: var(--text-dim); font: inherit; font-size: 11.5px;
+  cursor: pointer; transition: color 0.15s var(--ease), background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.turn-files-git:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
+.turn-files-git:focus-visible { outline: none; border-color: var(--accent-border); box-shadow: var(--ring); }
+.turn-files-git svg { width: 15px; height: 15px; flex: none; }
+.turn-files-git span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -276,6 +276,14 @@ async function main() {
     setTurnNavigatorOpen(true);
   })()`);
   const otherReady = await evaluate(`switchToSession(${JSON.stringify(otherFile)})`);
+  await evaluate(`(() => {
+    window.__originalRebuildChat = rebuildChat;
+    window.__sessionSwitchRebuilds = 0;
+    rebuildChat = function (...args) {
+      window.__sessionSwitchRebuilds++;
+      return window.__originalRebuildChat(...args);
+    };
+  })()`);
   const switchReady = await evaluate(`switchToSession(${JSON.stringify(longFile)})`);
   check("测试夹具可先切走再切回长会话", otherReady && switchReady, { otherReady, switchReady });
   await waitFor(
@@ -292,8 +300,10 @@ async function main() {
     cursor: state.history.cursor,
     hasMore: state.history.hasMore,
     partialStart: state.history.partialStart,
+    rebuilds: window.__sessionSwitchRebuilds,
   }))()`);
   check("切回长会话立即恢复当前提问与执行记录", switchReset.prompts.join("|") === "长会话切回后仍应显示" && switchReset.activityItems === 24, switchReset);
+  check("索引首屏与频道历史一致时聊天区只重建一次", switchReset.rebuilds === 1, switchReset);
   check("切换会话自动关闭记录窗口但保留入口", switchReset.panelHidden && !switchReset.toggleHidden && switchReset.expanded === "false", switchReset);
   check("首屏从完整当前轮开始且仍可加载上一轮", switchReset.cursor === 2 && switchReset.hasMore && !switchReset.partialStart, switchReset);
 
@@ -314,7 +324,10 @@ async function main() {
   check("载入更早记录补齐上一轮且不报错", navAfterOlder.prompts.join("|") === "较早一轮问题|长会话切回后仍应显示" && navAfterOlder.items.length === 2 && navAfterOlder.errors === navBeforeOlder.errors, navAfterOlder);
   await evaluate(`(() => {
     loadEarlierBlocks = window.__turnNavOriginalLoadEarlierBlocks;
+    rebuildChat = window.__originalRebuildChat;
     delete window.__turnNavOriginalLoadEarlierBlocks;
+    delete window.__originalRebuildChat;
+    delete window.__sessionSwitchRebuilds;
   })()`);
 
   console.log(failures ? `\n${failures} checks failed` : "\nAll checks passed");

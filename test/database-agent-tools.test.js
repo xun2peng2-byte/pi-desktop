@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   DatabaseAgentBridge,
+  buildAgentScopeCatalog,
   capQueryResult,
   createDatabaseAgentService,
   validateReadOnlySql,
@@ -90,7 +91,7 @@ test("database agent service resolves saved sources without exposing credentials
     name: "Production",
     type: "postgres",
     scopeKind: "schema",
-    defaultScope: "sales",
+    defaultScope: "public",
     visibleScopes: ["sales"],
     connection: "connected",
   });
@@ -117,6 +118,24 @@ test("database agent service resolves saved sources without exposing credentials
     /只允许|拒绝/,
   );
   assert.equal(calls.length, 2, "rejected SQL must not reach the connection layer");
+});
+
+test("database agent scope catalog ignores the database panel visibility filter", () => {
+  const context = buildAgentScopeCatalog({
+    id: "mysql",
+    name: "192Mysql",
+    type: "mysql",
+    activeGroups: ["bi_service"],
+  }, [
+    { name: "bi_service" },
+    { name: "cprs_service" },
+    { name: "mysql" },
+  ]);
+
+  assert.match(context, /scopeKind: database/);
+  assert.match(context, /- bi_service/);
+  assert.match(context, /- cprs_service/);
+  assert.match(context, /exact target database as scope/);
 });
 
 test("database query result caps columns, cell size and total bytes", () => {
@@ -190,5 +209,7 @@ test("database extension loads through Pi with automatic-use guidance and no cre
   assert.match(schema, /maxRows/);
   assert.doesNotMatch(schema, /password|credential|host|port/i);
   assert.ok(definition.promptGuidelines.some((line) => /automatically/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /visibleScopes.*UI filter/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /earlier request or conversation/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /never attempt a write/.test(line)));
 });

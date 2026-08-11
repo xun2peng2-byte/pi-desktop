@@ -79,6 +79,10 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
       try { return { ok: true, ...(await publisher.status(getCwd(event.sender))) }; }
       catch (error) { return errorResult(error); }
     });
+    ipcMain.handle("gitproj:sitePublishConfigure", async (event, payload) => {
+      try { return { ok: true, ...(await publisher.configure(getCwd(event.sender), payload || {})) }; }
+      catch (error) { return errorResult(error); }
+    });
     ipcMain.handle("gitproj:sitePublishStart", async (event, payload) => {
       try { return { ok: true, ...(await publisher.start(getCwd(event.sender), payload || {})) }; }
       catch (error) { return errorResult(error); }

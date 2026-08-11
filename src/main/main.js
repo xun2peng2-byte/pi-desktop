@@ -250,6 +250,8 @@ const sitePublisher = new SitePublisher({
   resolveConnection: (reference) => sshManager.resolveConnection(reference),
   knownHostsFile: () => sshManager.knownHostsFile(),
   sshRuntime: () => sshManager.runtimeInfo(),
+  loadPublishConfig: () => loadConfig().sitePublish,
+  savePublishConfig: (sitePublish) => configStore.update((config) => { config.sitePublish = sitePublish; }),
   sendToRenderer,
 });
 const frontendPackager = new FrontendPackager({ sendToRenderer });
@@ -488,6 +490,19 @@ ipcMain.handle("sessions:historyPage", async (_e, file, cursor) => {
   }
   try {
     return { ok: true, page: await historyStore.readOlderPage(file, cursor) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+});
+
+ipcMain.handle("sessions:initialHistory", async (_e, file) => {
+  try {
+    const root = path.resolve(getSessionsRoot());
+    const target = typeof file === "string" ? path.resolve(file) : "";
+    if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
+      throw new TypeError("会话历史路径无效");
+    }
+    return { ok: true, page: await historyStore.readInitialPage(target) };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }

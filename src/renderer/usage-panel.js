@@ -109,8 +109,11 @@ window.UsagePanel = (() => {
   }
 
   function latencyPair(firstTokenMs, totalDurationMs, tokensPerSecond) {
+    const firstToken = Number(firstTokenMs);
+    const firstTokenTone = Number.isFinite(firstToken) && firstToken > 10000 ? " danger"
+      : Number.isFinite(firstToken) && firstToken > 5000 ? " warn" : "";
     return `<div class="usage-latency-pair">
-      <span>首字</span><strong>${escapeHtml(fmtDuration(firstTokenMs))}</strong>
+      <span>首字</span><strong class="usage-first-token${firstTokenTone}">${escapeHtml(fmtDuration(firstTokenMs))}</strong>
       <span>总耗时</span><strong>${escapeHtml(fmtDuration(totalDurationMs))}</strong>
       <span title="输出 Token ÷（总耗时 - 首字）">TPS</span><strong>${escapeHtml(fmtTps(tokensPerSecond))}</strong>
     </div>`;

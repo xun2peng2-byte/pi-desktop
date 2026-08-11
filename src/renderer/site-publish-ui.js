@@ -98,10 +98,20 @@ window.SitePublishUi = {
     function formHtml(status) {
       const version = status.suggestedVersion || status.localVersion || "";
       const connections = (status.connections || []).filter((connection) => connection.hasCredential !== false);
-      const connectionOptions = connections.map((connection) =>
-        `<option value="${escapeHtml(connection.id)}">${escapeHtml(connection.name)} · ${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</option>`
-      ).join("");
-      const target = status.target || {};
+      const configuration = status.configuration || {};
+      const selected = connections.find((connection) => connection.id === configuration.connectionId) || connections[0] || null;
+      const connectionOptions = connections.map((connection) => {
+        const active = selected && connection.id === selected.id;
+        const label = `${connection.name} · ${connection.username}@${connection.host}:${connection.port}`;
+        return `<button type="button" tabindex="-1" class="pv-select-option${active ? " active" : ""}" ` +
+          `data-publish-connection="${escapeHtml(connection.id)}" role="option" aria-selected="${active}">` +
+          `<span title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+          `<span class="pv-select-check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.2l2.8 2.8 6.2-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`;
+      }).join("");
+      const selectedLabel = selected
+        ? `${selected.name} · ${selected.username}@${selected.host}:${selected.port}`
+        : "未找到可用的密钥 SSH 连接";
+      const target = selected || status.target || {};
       const changes = dirtyCount();
       return (
         `<h3>发布 PI Desktop</h3>` +
@@ -111,16 +121,27 @@ window.SitePublishUi = {
         `<span>本次 <b>v${escapeHtml(version)}</b></span>` +
         `</div>` +
         (status.publicError ? `<div class="gp-publish-alert error">${escapeHtml(status.publicError)}</div>` : "") +
+        (status.configError ? `<div class="gp-publish-alert error">${escapeHtml(status.configError)}</div>` : "") +
+        (!status.configured ? `<div class="gp-publish-alert">直接发布前，请先保存发布网站和服务器配置。</div>` : "") +
         (changes ? `<div class="gp-publish-alert">将包含当前工作区的 ${changes} 项未提交改动</div>` : "") +
+        `<div class="gp-publish-config-title">发布目标</div>` +
+        `<label class="gp-publish-field"><span>网站地址</span><input id="gp-publish-base-url" type="text" inputmode="url" value="${escapeHtml(configuration.baseUrl || "")}" placeholder="https://download.example.com" spellcheck="false" autocomplete="off" /></label>` +
+        `<div class="gp-publish-field"><span id="gp-publish-connection-label">发布服务器</span>` +
+        `<div class="pv-select gp-publish-connection-select">` +
+        `<button type="button" class="pv-select-trigger" id="gp-publish-connection" data-value="${escapeHtml(selected ? selected.id : "")}" ` +
+        `aria-haspopup="listbox" aria-expanded="false" aria-controls="gp-publish-connection-menu" aria-labelledby="gp-publish-connection-label gp-publish-connection-value" ${selected ? "" : "disabled"}>` +
+        `<span class="pv-select-value" id="gp-publish-connection-value" title="${escapeHtml(selectedLabel)}">${escapeHtml(selectedLabel)}</span>` +
+        `<span class="pv-select-caret"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>` +
+        `<div class="pv-select-menu hidden" id="gp-publish-connection-menu" role="listbox" aria-labelledby="gp-publish-connection-label">${connectionOptions}</div>` +
+        `</div></div>` +
+        `<div class="gp-publish-target mono" id="gp-publish-target">${target.host ? `${escapeHtml(target.username)}@${escapeHtml(target.host)}:${target.port}` : "请先在 SSH 管理中添加密钥连接"}</div>` +
+        `<div class="gp-publish-config-title">版本信息</div>` +
         `<label class="gp-publish-field"><span>版本</span><input id="gp-publish-version" type="text" value="${escapeHtml(version)}" spellcheck="false" autocomplete="off" /></label>` +
         `<label class="gp-publish-field"><span>更新说明</span><textarea id="gp-publish-notes" rows="4" maxlength="4000" spellcheck="false">${escapeHtml(`PI Desktop v${version} 更新`)}</textarea></label>` +
-        `<label class="gp-publish-field"><span>SSH 连接</span><select id="gp-publish-connection" ${connections.length ? "" : "disabled"}>` +
-        (connectionOptions || `<option value="">未找到核云密钥连接</option>`) +
-        `</select></label>` +
-        `<div class="gp-publish-target mono">${escapeHtml(target.username || "root")}@${escapeHtml(target.host || "154.217.241.240")}:${target.port || 22}</div>` +
         `<div class="gp-publish-inline-error hidden" id="gp-publish-form-error"></div>` +
         `<div class="modal-buttons"><button class="btn" id="gp-publish-cancel">取消</button>` +
-        `<button class="btn btn-send" id="gp-publish-start" ${connections.length && !status.publicError ? "" : "disabled"}>开始发布</button></div>`
+        `<button class="btn" id="gp-publish-save-config" ${connections.length ? "" : "disabled"}>保存设置</button>` +
+        `<button class="btn btn-send" id="gp-publish-start" ${status.configured && !status.publicError ? "" : "disabled"}>开始发布</button></div>`
       );
     }
 
@@ -154,8 +175,7 @@ window.SitePublishUi = {
       env.renderHeader();
       try {
         const status = await refreshStatus();
-        const connection = status && (status.connections || []).find((item) => item.hasCredential !== false);
-        if (!status || !status.eligible || status.publicError || !connection) {
+        if (!status || !status.eligible || status.publicError || !status.configured) {
           launching = false;
           env.renderHeader();
           if (status && status.eligible) await open();
@@ -166,7 +186,6 @@ window.SitePublishUi = {
         const response = await env.ctx.api.gitSitePublishStart({
           version,
           notes: `PI Desktop v${version} 更新`,
-          connectionId: connection.id,
         });
         launching = false;
         if (!response || !response.ok) {
@@ -182,26 +201,130 @@ window.SitePublishUi = {
       }
     }
 
-    async function open() {
-      const job = runningJob();
-      if (job && matchingCurrent(job)) {
-        showProgress(job);
-        return;
-      }
-      const status = await refreshStatus();
-      if (!status || !status.eligible) {
-        env.ctx.toast((status && status.reason) || "当前仓库不能发布", "warning", 4000);
-        return;
-      }
+    function showForm(status) {
       const { overlay, modal } = setModal(formHtml(status));
       modalJobId = null;
+      const baseUrlInput = modal.querySelector("#gp-publish-base-url");
       const versionInput = modal.querySelector("#gp-publish-version");
       const notesInput = modal.querySelector("#gp-publish-notes");
       const connectionSelect = modal.querySelector("#gp-publish-connection");
+      const connectionRoot = connectionSelect.closest(".pv-select");
+      const connectionMenu = connectionRoot.querySelector(".pv-select-menu");
+      const target = modal.querySelector("#gp-publish-target");
+      const saveButton = modal.querySelector("#gp-publish-save-config");
       const startButton = modal.querySelector("#gp-publish-start");
       const close = () => closeModal();
+      const closeConnectionMenu = (restoreFocus = false) => {
+        if (connectionSelect.getAttribute("aria-expanded") !== "true") return;
+        connectionSelect.setAttribute("aria-expanded", "false");
+        connectionMenu.classList.add("hidden");
+        if (restoreFocus) connectionSelect.focus();
+      };
+      const openConnectionMenu = (focusTarget = "selected") => {
+        if (connectionSelect.disabled) return;
+        connectionSelect.setAttribute("aria-expanded", "true");
+        connectionMenu.classList.remove("hidden");
+        const options = [...connectionMenu.querySelectorAll(".pv-select-option")];
+        const option = focusTarget === "last"
+          ? options.at(-1)
+          : connectionMenu.querySelector(".pv-select-option.active") || options[0];
+        if (option) option.focus();
+      };
+      const markConfigurationDirty = () => {
+        startButton.disabled = true;
+        startButton.title = "请先保存发布设置";
+      };
+      const selectConnection = (option) => {
+        const connection = (status.connections || []).find((item) => item.id === option.dataset.publishConnection);
+        if (!connection) return;
+        const label = `${connection.name} · ${connection.username}@${connection.host}:${connection.port}`;
+        connectionSelect.dataset.value = connection.id;
+        const value = connectionSelect.querySelector(".pv-select-value");
+        value.textContent = label;
+        value.title = label;
+        target.textContent = `${connection.username}@${connection.host}:${connection.port}`;
+        connectionMenu.querySelectorAll(".pv-select-option").forEach((item) => {
+          const active = item === option;
+          item.classList.toggle("active", active);
+          item.setAttribute("aria-selected", String(active));
+        });
+        markConfigurationDirty();
+        closeConnectionMenu(true);
+      };
       modal.querySelector("#gp-publish-cancel").addEventListener("click", close);
       overlay.onclick = (event) => { if (event.target === overlay) close(); };
+      baseUrlInput.addEventListener("input", markConfigurationDirty);
+      connectionSelect.addEventListener("click", () => {
+        if (connectionSelect.getAttribute("aria-expanded") === "true") closeConnectionMenu();
+        else openConnectionMenu();
+      });
+      connectionRoot.addEventListener("click", (event) => {
+        const option = event.target.closest("[data-publish-connection]");
+        if (option) selectConnection(option);
+      });
+      connectionRoot.addEventListener("keydown", (event) => {
+        const option = event.target.closest("[data-publish-connection]");
+        if (!option) {
+          if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+            event.preventDefault();
+            if (connectionSelect.getAttribute("aria-expanded") === "true") closeConnectionMenu();
+            else openConnectionMenu(event.key === "ArrowUp" ? "last" : "selected");
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeConnectionMenu(true);
+          }
+          return;
+        }
+        const options = [...connectionMenu.querySelectorAll(".pv-select-option")];
+        const index = options.indexOf(option);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          options[event.key === "Home" ? 0 : options.length - 1].focus();
+        } else if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectConnection(option);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeConnectionMenu(true);
+        } else if (event.key === "Tab") {
+          closeConnectionMenu();
+        }
+      });
+      modal.addEventListener("pointerdown", (event) => {
+        if (!event.target.closest(".gp-publish-connection-select")) closeConnectionMenu();
+      });
+      saveButton.addEventListener("click", async () => {
+        const baseUrl = baseUrlInput.value.trim();
+        const connectionId = connectionSelect.dataset.value || "";
+        if (!baseUrl) {
+          showFormError("请填写发布网站地址");
+          baseUrlInput.focus();
+          return;
+        }
+        if (!connectionId) {
+          showFormError("请选择发布服务器");
+          connectionSelect.focus();
+          return;
+        }
+        saveButton.disabled = true;
+        saveButton.textContent = "正在保存…";
+        const response = await env.ctx.api.gitSitePublishConfigure({ baseUrl, connectionId });
+        if (!response || !response.ok) {
+          saveButton.disabled = false;
+          saveButton.textContent = "保存设置";
+          showFormError((response && response.error) || "发布设置保存失败");
+          return;
+        }
+        gp().sitePublish = response;
+        env.renderHeader();
+        env.ctx.toast("发布设置已保存", "success", 1800);
+        showForm(response);
+      });
       startButton.addEventListener("click", async () => {
         const version = versionInput.value.trim();
         const notes = notesInput.value.trim();
@@ -215,16 +338,11 @@ window.SitePublishUi = {
           notesInput.focus();
           return;
         }
-        if (!connectionSelect.value) {
-          showFormError("请选择核云 SSH 连接");
-          return;
-        }
         startButton.disabled = true;
         startButton.textContent = "正在启动…";
         const response = await env.ctx.api.gitSitePublishStart({
           version,
           notes,
-          connectionId: connectionSelect.value,
         });
         if (!response || !response.ok) {
           startButton.disabled = false;
@@ -235,6 +353,20 @@ window.SitePublishUi = {
         applyStartResponse(status, response);
       });
       notesInput.select();
+    }
+
+    async function open() {
+      const job = runningJob();
+      if (job && matchingCurrent(job)) {
+        showProgress(job);
+        return;
+      }
+      const status = await refreshStatus();
+      if (!status || !status.eligible) {
+        env.ctx.toast((status && status.reason) || "当前仓库不能发布", "warning", 4000);
+        return;
+      }
+      showForm(status);
     }
 
     function phaseLabel(job) {

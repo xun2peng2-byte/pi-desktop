@@ -34,6 +34,7 @@ test("cold renderer defers optional panels and xterm assets", () => {
 });
 
 test("cold renderer reveals the workspace before background startup completes", () => {
+  const html = read("src/renderer/index.html");
   const bootstrap = read("src/renderer/bootstrap.js");
   const connection = read("src/renderer/connection.js");
   const sidebar = read("src/renderer/workspace-sidebar.js");
@@ -44,6 +45,9 @@ test("cold renderer reveals the workspace before background startup completes", 
   assert.ok(connect < reveal && reveal < wait);
   assert.match(bootstrap, /WorkspaceTabs\.restore\(projectConnectSeq === startupConnectSeq\)/);
   assert.match(connection, /sessionsReady \|\| refreshSessions\(false\)/);
+  assert.match(connection, /refreshGitButton\(\)/);
+  assert.doesNotMatch(html, /id="btn-git"[^>]*icon-only/);
+  assert.doesNotMatch(html, /id="btn-git-label"[^>]*hidden/);
   assert.doesNotMatch(sidebar, /setTimeout\(\(\) => loadProjectOpeners/);
 });
 
@@ -53,4 +57,22 @@ test("closed or hidden session inspector does no workspace polling", () => {
   assert.match(inspector, /if \(!state\.inspectorOpen \|\| document\.visibilityState === "hidden"\) return;/);
   assert.match(inspector, /state\.inspectorOpen && document\.visibilityState !== "hidden"/);
   assert.doesNotMatch(inspector, /state\.inspectorOpen \|\| document\.visibilityState !== "hidden"/);
+});
+
+test("old sessions render indexed history before the Pi channel finishes resuming", () => {
+  const main = read("src/main/main.js");
+  const preload = read("src/main/preload.js");
+  const connection = read("src/renderer/connection.js");
+  const history = read("src/renderer/chat-history.js");
+  const sidebar = read("src/renderer/workspace-sidebar.js");
+
+  assert.match(main, /sessions:initialHistory/);
+  assert.match(preload, /loadInitialHistory/);
+  assert.match(connection, /historyPage = null/);
+  assert.ok(sidebar.indexOf("api.loadInitialHistory(file)") < sidebar.indexOf("api.switchSession(file)"));
+  assert.match(sidebar, /historyPage: response\.page/);
+  assert.match(sidebar, /historyPageMatchesBundle\(renderedHistoryPage, res\.data\)/);
+  assert.match(connection, /if \(!retainConversation\)/);
+  assert.match(sidebar, /state\.sessionPreparing = true/);
+  assert.match(history, /state\.sessionPreparing \|\| !state\.history\.hasMore/);
 });

@@ -97,6 +97,8 @@
 }
 .usage-latency-pair span { color: var(--text-faint); font-size: 10.5px; text-align: left; }
 .usage-latency-pair strong { color: var(--green); font-size: 11.5px; font-weight: 600; text-align: right; }
+.usage-first-token.warn { color: var(--yellow); }
+.usage-first-token.danger { color: var(--red); }
 .usage-metric-card.latency .usage-latency-pair { justify-content: start; margin: 9px 0 0; }
 .usage-metric-card.latency .usage-latency-pair strong { font-size: 15px; }
 .usage-cache-row { margin-top: 10px; padding: 15px 17px 14px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-panel); }

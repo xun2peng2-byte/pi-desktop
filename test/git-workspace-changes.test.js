@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const test = require("node:test");
+const vm = require("node:vm");
 const git = require("../src/main/git");
 
 test("parseNumstat handles regular, binary, and renamed files", () => {
@@ -56,6 +57,8 @@ test("workspaceChanges and HEAD diff reflect the current worktree", async (t) =>
 
   const changes = await git.workspaceChanges(cwd);
   assert.equal(changes.ok, true);
+  assert.ok(changes.branch);
+  assert.deepEqual(changes.unstaged, [{ path: "tracked.txt", status: "M" }]);
   assert.deepEqual(changes.files, [
     { path: "tracked.txt", status: "modified", untracked: false, add: 2, del: 1, statsKnown: true },
     { path: "untracked.txt", status: "untracked", untracked: true, add: 0, del: 0, statsKnown: false },
@@ -65,4 +68,17 @@ test("workspaceChanges and HEAD diff reflect the current worktree", async (t) =>
   assert.equal(diff.ok, true);
   assert.match(diff.diff, /-one/);
   assert.match(diff.diff, /\+changed/);
+});
+
+test("Git changes view shows aggregate added and deleted lines", () => {
+  const context = { window: {}, escapeHtml: String, renderDiff() {}, diffStats() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/git-panel-views.js"), "utf8"), context);
+  const html = context.window.GitViews.changesHtml({
+    staged: [{ path: "src/a.js", status: "M" }],
+    unstaged: [{ path: "src/b.js", status: "M" }],
+    untracked: ["notes.txt"],
+    files: [{ add: 12, del: 3 }, { add: 5, del: 7 }, { add: 0, del: 0 }],
+    checkedKeys: new Set(),
+  });
+  assert.match(html, /gp-change-totals[^>]*>[\s\S]*\+17[\s\S]*−10/);
 });

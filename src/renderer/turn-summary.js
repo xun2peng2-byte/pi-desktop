@@ -20,6 +20,62 @@
     return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
   }
 
+  function canonicalPath(value) {
+    let normalized = pathKey(value).replace(/\/+/g, "/");
+    if (!normalized) return "";
+    let prefix = "";
+    const drive = normalized.match(/^[a-z]:\//);
+    if (drive) {
+      prefix = drive[0];
+      normalized = normalized.slice(prefix.length);
+    } else if (normalized.startsWith("/")) {
+      prefix = "/";
+      normalized = normalized.slice(1);
+    }
+    const parts = [];
+    for (const part of normalized.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+        else if (!prefix) parts.push(part);
+      } else {
+        parts.push(part);
+      }
+    }
+    return prefix + parts.join("/");
+  }
+
+  function pathInside(file, project) {
+    return file === project || file.startsWith(project.endsWith("/") ? project : project + "/");
+  }
+
+  function collectChangedProjects(files, cwd, projects) {
+    const candidates = [];
+    const candidateKeys = new Set();
+    for (const project of [cwd, ...(Array.isArray(projects) ? projects : [])]) {
+      const key = canonicalPath(project);
+      if (!key || candidateKeys.has(key)) continue;
+      candidateKeys.add(key);
+      candidates.push({ cwd: normalizePath(project), key });
+    }
+    candidates.sort((a, b) => b.key.length - a.key.length);
+
+    const current = canonicalPath(cwd);
+    const found = [];
+    const foundKeys = new Set();
+    for (const file of files || []) {
+      const raw = normalizePath(file && file.path);
+      if (!raw) continue;
+      const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(raw);
+      const key = canonicalPath(absolute ? raw : current ? `${current}/${raw}` : "");
+      const project = key && candidates.find((candidate) => pathInside(key, candidate.key));
+      if (!project || foundKeys.has(project.key)) continue;
+      foundKeys.add(project.key);
+      found.push(project.cwd);
+    }
+    return found;
+  }
+
   function textLineCount(text) {
     if (typeof text !== "string" || !text) return 0;
     const lines = text.split(/\r?\n/).length;
@@ -206,5 +262,5 @@
     return collectChangedFiles(turnBlocks);
   }
 
-  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles };
+  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects };
 });

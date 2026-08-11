@@ -2,7 +2,7 @@
 // 操作实现（提交、分支、远端、AI）在 git-panel-ops.js；HTML 构建在 git-panel-views.js
 "use strict";
 
-/* global GitViews, GitPanelOps, SitePublishUi, FrontendPackUi, escapeHtml */
+/* global GitViews, GitPanelOps, SitePublishUi, FrontendPackUi, escapeHtml, refreshGitButton */
 
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
@@ -238,19 +238,8 @@ window.GitPanel = (() => {
   }
 
   /** 顶栏分支按钮：轻量 status 查询（本地 git，毫秒级） */
-  async function refreshButton() {
-    const r = await ctx.api.gitProjStatus();
-    const label = document.getElementById("btn-git-label");
-    const btn = ctx.els.btnGit;
-    if (!label) return;
-    if (!r || !r.ok) {
-      label.textContent = "Git";
-      btn.title = "Git 管理（当前项目不是 git 仓库）";
-      return;
-    }
-    label.textContent = r.branch || "Git";
-    const sync = [r.behind > 0 ? `↓${r.behind}` : "", r.ahead > 0 ? `↑${r.ahead}` : ""].filter(Boolean).join(" ");
-    btn.title = `Git 管理（Ctrl+G）· ${r.branch}${sync ? " " + sync : ""}`;
+  function refreshButton() {
+    return refreshGitButton();
   }
 
   // ---------------------------------------------------------------------------
@@ -265,8 +254,9 @@ window.GitPanel = (() => {
   async function refreshAll() {
     if (!gp.open) return;
     const epoch = contextEpoch;
-    const st = await ctx.api.gitProjStatus();
-    if (!gp.open || epoch !== contextEpoch) return; // 期间切换了仓库上下文
+    const cwd = gp.cwd || ctx.state.cwd;
+    const st = await ctx.api.gitWorkspaceChanges(cwd);
+    if (!gp.open || epoch !== contextEpoch || cwd !== (gp.cwd || ctx.state.cwd)) return; // 期间切换了仓库上下文
     if (!st || !st.ok) {
       gp.status = null;
       gp.notRepo = !!(st && st.notRepo);
@@ -289,8 +279,9 @@ window.GitPanel = (() => {
   /** 仅刷新状态（暂存/丢弃等轻量操作后；不重载历史与分支） */
   async function refreshStatus() {
     const epoch = contextEpoch;
-    const st = await ctx.api.gitProjStatus();
-    if (!gp.open || epoch !== contextEpoch || !st || !st.ok) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    const st = await ctx.api.gitWorkspaceChanges(cwd);
+    if (!gp.open || epoch !== contextEpoch || cwd !== (gp.cwd || ctx.state.cwd) || !st || !st.ok) return;
     gp.status = st;
     syncChecked();
     renderHeader();
@@ -455,6 +446,7 @@ window.GitPanel = (() => {
       staged: gp.status.staged,
       unstaged: gp.status.unstaged,
       untracked: gp.status.untracked,
+      files: gp.status.files,
       checkedKeys: gp.checked,
     });
     syncGroupChecks();
@@ -597,9 +589,7 @@ window.GitPanel = (() => {
   }
 
   function updateButtonFromStatus(st) {
-    const label = document.getElementById("btn-git-label");
-    if (!label || !st) return;
-    label.textContent = st.branch || "Git";
+    if (st) refreshGitButton(st);
   }
 
   // ---------------------------------------------------------------------------

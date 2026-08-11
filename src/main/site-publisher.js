@@ -43,6 +43,21 @@ function nextPatch(version) {
   return `${tuple[0]}.${tuple[1]}.${tuple[2] + 1}`;
 }
 
+function normalizeBaseUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) throw new Error("请填写发布网站地址");
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("发布网站地址无效");
+  }
+  if (!/^https?:$/.test(url.protocol)) throw new Error("发布网站地址仅支持 HTTP 或 HTTPS");
+  if (url.username || url.password) throw new Error("发布网站地址不能包含用户名或密码");
+  if (url.search || url.hash) throw new Error("发布网站地址不能包含查询参数或锚点");
+  return url.toString().replace(/\/$/, "");
+}
+
 function matchingReleaseTarget(connection) {
   return Boolean(
     connection &&
@@ -195,9 +210,10 @@ class SitePublisher {
     this.knownHostsFile = options.knownHostsFile || (() => "");
     this.sshRuntime = options.sshRuntime || (() => null);
     this.sendToRenderer = options.sendToRenderer || (() => {});
-    this.baseUrl = String(options.baseUrl || PUBLIC_BASE_URL).replace(/\/$/, "");
-    this.fetchPublicVersion = options.fetchPublicVersion || (async () => {
-      const release = await requestJson(`${this.baseUrl}/api/v1/release`);
+    this.loadPublishConfig = options.loadPublishConfig || (() => null);
+    this.savePublishConfig = options.savePublishConfig || (() => {});
+    this.fetchPublicVersion = options.fetchPublicVersion || (async (baseUrl) => {
+      const release = await requestJson(`${baseUrl}/api/v1/release`);
       const platform = currentPlatformRelease(release);
       const version = platform ? platform.version : "0.0.0";
       semverTuple(version);
@@ -209,9 +225,8 @@ class SitePublisher {
     this.publicVersionCache = null;
   }
 
-  matchingConnections() {
-    return this.listConnections().filter((connection) =>
-      matchingReleaseTarget(connection) && connection.authType === "key").map((connection) => ({
+  publishConnections() {
+    return this.listConnections().filter((connection) => connection && connection.authType === "key").map((connection) => ({
       id: connection.id,
       name: connection.name,
       host: connection.host,
@@ -223,24 +238,78 @@ class SitePublisher {
     }));
   }
 
-  async currentPublicVersion(force = false) {
+  readConfiguration() {
+    const connections = this.publishConnections();
+    const raw = this.loadPublishConfig();
+    const stored = Boolean(raw && typeof raw === "object" && !Array.isArray(raw));
+    let baseUrl = stored ? String(raw.baseUrl || "").trim() : PUBLIC_BASE_URL;
+    let connectionId = stored ? String(raw.connectionId || "").trim() : "";
+
+    if (!stored) {
+      const legacy = connections.find(matchingReleaseTarget);
+      if (legacy) {
+        connectionId = legacy.id;
+        this.savePublishConfig({ baseUrl: PUBLIC_BASE_URL, connectionId });
+      }
+    }
+
+    let configError = null;
+    try {
+      baseUrl = normalizeBaseUrl(baseUrl);
+    } catch (error) {
+      configError = errorText(error);
+    }
+    const selected = connections.find((connection) => connection.id === connectionId) || null;
+    if (stored && connectionId && !selected) configError ||= "已配置的 SSH 连接不存在，请重新选择发布服务器";
+    const configured = Boolean(!configError && baseUrl && selected);
+    return {
+      configured,
+      configError,
+      configuration: { baseUrl, connectionId },
+      connections,
+      target: selected ? {
+        host: selected.host,
+        port: selected.port,
+        username: selected.username,
+      } : null,
+    };
+  }
+
+  async configure(cwd, payload = {}) {
+    const project = inspectProject(cwd);
+    if (!project.eligible) throw new Error(project.reason);
+    if (this.active && !this.active.finished) throw new Error("发布进行中，不能修改发布配置");
+    const baseUrl = normalizeBaseUrl(payload.baseUrl);
+    const connectionId = String(payload.connectionId || "").trim();
+    const connection = this.resolveConnection(connectionId);
+    if (!connection) throw new Error("请选择已保存的 SSH 连接");
+    if (connection.authType !== "key") throw new Error("网站发布仅允许 SSH 私钥或 SSH Agent 认证");
+    this.savePublishConfig({ baseUrl, connectionId: connection.id });
+    this.publicVersionCache = null;
+    return this.status(project.cwd, true);
+  }
+
+  async currentPublicVersion(baseUrl, force = false) {
     const cached = this.publicVersionCache;
-    if (!force && cached && this.now() - cached.at < PUBLIC_VERSION_TTL_MS) return cached.version;
-    const version = await this.fetchPublicVersion();
+    if (!force && cached && cached.baseUrl === baseUrl && this.now() - cached.at < PUBLIC_VERSION_TTL_MS) return cached.version;
+    const version = await this.fetchPublicVersion(baseUrl);
     semverTuple(version);
-    this.publicVersionCache = { version, at: this.now() };
+    this.publicVersionCache = { baseUrl, version, at: this.now() };
     return version;
   }
 
-  async status(cwd) {
+  async status(cwd, forcePublicVersion = false) {
     const project = inspectProject(cwd);
-    if (!project.eligible) return { ...project, target: RELEASE_TARGET, active: publicJob(this.active), last: publicJob(this.last) };
+    const publish = this.readConfiguration();
+    if (!project.eligible) return { ...project, ...publish, active: publicJob(this.active), last: publicJob(this.last) };
     let publicVersion = null;
     let publicError = null;
-    try {
-      publicVersion = await this.currentPublicVersion();
-    } catch (error) {
-      publicError = errorText(error);
+    if (publish.configured) {
+      try {
+        publicVersion = await this.currentPublicVersion(publish.configuration.baseUrl, forcePublicVersion);
+      } catch (error) {
+        publicError = errorText(error);
+      }
     }
     let suggestedVersion = project.localVersion;
     if (publicVersion && compareVersions(project.localVersion, publicVersion) <= 0) suggestedVersion = nextPatch(publicVersion);
@@ -251,8 +320,7 @@ class SitePublisher {
       publicVersion,
       publicError,
       suggestedVersion,
-      target: RELEASE_TARGET,
-      connections: this.matchingConnections(),
+      ...publish,
       active: publicJob(this.active),
       last: publicJob(this.last),
     };
@@ -319,14 +387,15 @@ class SitePublisher {
     if (notes.length > MAX_NOTES_LENGTH) throw new Error(`更新说明不能超过 ${MAX_NOTES_LENGTH} 个字符`);
     if (compareVersions(version, project.localVersion) < 0) throw new Error(`发布版本不能低于本地版本 ${project.localVersion}`);
 
-    const publicVersion = await this.currentPublicVersion(true);
+    const publish = this.readConfiguration();
+    if (!publish.configured) throw new Error(publish.configError || "请先配置发布服务器和网站地址");
+    const publicVersion = await this.currentPublicVersion(publish.configuration.baseUrl, true);
     if (compareVersions(version, publicVersion) <= 0) throw new Error(`发布版本 ${version} 必须高于线上版本 ${publicVersion}`);
 
-    const connection = this.resolveConnection(String(payload.connectionId || ""));
-    if (!connection) throw new Error("请选择已保存的核云 SSH 连接");
-    if (!matchingReleaseTarget(connection)) throw new Error("所选 SSH 连接不是 PI Desktop 核云发布目标");
+    const connection = this.resolveConnection(publish.configuration.connectionId);
+    if (!connection) throw new Error("已配置的 SSH 连接不存在，请重新选择发布服务器");
     const keyAuth = connection.authType === "key";
-    if (!keyAuth) throw new Error("官网发布仅允许 SSH 私钥或 SSH Agent 认证，请先把核云连接切换为密钥认证");
+    if (!keyAuth) throw new Error("网站发布仅允许 SSH 私钥或 SSH Agent 认证");
     if (connection.keyPath && !fs.existsSync(connection.keyPath)) throw new Error(`所选 SSH 私钥不存在：${connection.keyPath}`);
 
     if (version !== project.localVersion) atomicWritePackageVersion(project.packageFile, version);
@@ -334,7 +403,7 @@ class SitePublisher {
     if (!runtime || !runtime.executable) throw new Error("找不到可运行发布脚本的内置 Node");
     const environment = {
       ...process.env,
-      PI_SITE_BASE_URL: this.baseUrl,
+      PI_SITE_BASE_URL: publish.configuration.baseUrl,
       PI_SITE_SSH_HOST: connection.host,
       PI_SITE_SSH_PORT: String(connection.port),
       PI_SITE_SSH_USER: connection.username,
@@ -431,6 +500,7 @@ module.exports = {
   inspectProject,
   matchingReleaseTarget,
   nextPatch,
+  normalizeBaseUrl,
   phaseForOutput,
   publicJob,
   stripTerminalControls,

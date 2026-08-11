@@ -80,6 +80,13 @@ async function main() {
 
   const mainBranch = (await evaluate(`window.__gitPanelCtx.api.gitProjStatus()`)).branch;
   check("当前项目是 git 仓库", !!mainBranch, mainBranch);
+  await waitFor(`document.getElementById("btn-git-label").textContent.trim() === ${JSON.stringify(mainBranch)}`);
+  const gitButton = await evaluate(`(() => {
+    const button = document.getElementById("btn-git");
+    const label = document.getElementById("btn-git-label");
+    return { text: label.textContent.trim(), hidden: label.hidden, display: getComputedStyle(label).display, width: button.getBoundingClientRect().width };
+  })()`);
+  check("Git 入口直接显示当前分支", gitButton.text === mainBranch && !gitButton.hidden && gitButton.display !== "none" && gitButton.width > 30, gitButton);
 
   console.log("== 「+」菜单 Git… → 项目选择器 → 打开 repo-b 标签 ==");
   await evaluate(`window.__gitPanelCtx.api.addProject(${JSON.stringify(repoA)})`);

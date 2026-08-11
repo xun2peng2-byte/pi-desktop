@@ -164,6 +164,7 @@ function newAssistantBlock(message, streaming) {
 const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
 const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
+const TURN_GIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>';
 
 function turnProcessMetrics(block) {
   let notes = 0;
@@ -247,6 +248,7 @@ function turnFileDetailHtml(file) {
 
 function renderTurnFiles(el, block) {
   const files = Array.isArray(block.files) ? block.files : [];
+  const gitProjects = PiTurnSummary.collectChangedProjects(files, block.cwd || state.cwd, state.projects);
   const showAllFiles = block.showAllFiles === true;
   const hiddenFileCount = Math.max(0, files.length - TURN_FILES_PREVIEW_LIMIT);
   const visibleFiles = showAllFiles ? files : files.slice(0, TURN_FILES_PREVIEW_LIMIT);
@@ -281,6 +283,14 @@ function renderTurnFiles(el, block) {
       `<span class="turn-files-toggle-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>'
     : "";
+  const gitActions = gitProjects.length
+    ? '<div class="turn-files-git-actions" role="group" aria-label="Git 审阅">' + gitProjects.map((cwd) => {
+      const name = projectName(cwd);
+      const title = `在 Git 中审阅 ${name}`;
+      return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
+        `${TURN_GIT_ICON}<span>${escapeHtml(title)}</span></button>`;
+    }).join("") + '</div>'
+    : "";
   el.innerHTML =
     '<div class="turn-files-heading">' +
     `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
@@ -293,10 +303,16 @@ function renderTurnFiles(el, block) {
       : "") +
     '</div>' +
     (rows ? `<ul class="turn-files-list">${rows}</ul>` : "") +
-    listToggle;
+    listToggle +
+    gitActions;
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
+      const gitButton = event.target.closest("[data-turn-git-cwd]");
+      if (gitButton && el.contains(gitButton)) {
+        if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(gitButton.dataset.turnGitCwd);
+        return;
+      }
       const listToggleButton = event.target.closest(".turn-files-toggle");
       if (listToggleButton && el.contains(listToggleButton)) {
         block.showAllFiles = block.showAllFiles !== true;
@@ -365,7 +381,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
 
   const files = PiTurnSummary.collectChangedFiles(turnBlocks);
   const filesBlock = files.length
-    ? { id: nextBlockId(), kind: "turnFiles", files, expandedFiles: new Set() }
+    ? { id: nextBlockId(), kind: "turnFiles", files, cwd: state.cwd, expandedFiles: new Set() }
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
   const actionsBlock = PiThinkingFilter.visibleMessageText(finalBlock.message).trim()
@@ -397,20 +413,52 @@ function mountCompletedTurnDecoration(decoration) {
   if (decoration.finalBlock.el) decoration.finalBlock.el.classList.add("turn-final");
 }
 
-function finalizeLatestTurnPresentation() {
-  let userBlock = null;
+function latestAssistantBlock() {
   for (let i = state.blocks.length - 1; i >= 0; i--) {
-    if (state.blocks[i].kind === "user") {
-      userBlock = state.blocks[i];
-      break;
-    }
+    if (state.blocks[i].kind === "assistant") return state.blocks[i];
   }
-  if (!userBlock) return;
+  return null;
+}
+
+function turnUserBefore(block) {
+  const end = state.blocks.indexOf(block);
+  for (let i = end - 1; i >= 0; i--) {
+    if (state.blocks[i].kind === "user") return state.blocks[i];
+  }
+  return null;
+}
+
+function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
+  const userBlock = finalBlock && turnUserBefore(finalBlock);
+  if (!userBlock) return false;
   const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
-  if (!decoration) return;
+  if (!decoration) return !!finalBlock.isTurnFinal;
   mountCompletedTurnDecoration(decoration);
   if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   scrollToBottom();
+  return true;
+}
+
+/** 超长运行轮次的首屏可能不含用户起点；终态时自动补页后再生成总结。 */
+async function finalizeSettledTurnPresentation() {
+  const file = state.activeFile;
+  const finalBlock = latestAssistantBlock();
+  if (!file || !finalBlock) return;
+  try {
+    while (
+      file === state.activeFile &&
+      !turnUserBefore(finalBlock) &&
+      state.history.hasMore &&
+      state.history.partialStart
+    ) {
+      const cursor = state.history.cursor;
+      await loadEarlierHistoryPage();
+      if (state.history.cursor >= cursor) break;
+    }
+    if (file === state.activeFile) finalizeLatestTurnPresentation(finalBlock);
+  } catch (error) {
+    console.warn(`[pi-desktop] 自动生成会话总结失败: ${error && error.message ? error.message : error}`);
+  }
 }
 
 function timestampMs(value) {

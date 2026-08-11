@@ -183,6 +183,10 @@
             <span class="topbar-action-label">审阅</span>
             <span id="inspector-badge" class="topbar-action-badge" hidden></span>
           </button>
+          <button id="btn-git" class="topbar-action" type="button" title="Git 管理（Ctrl+G）" aria-label="Git 管理">
+            <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
+            <span id="btn-git-label">Git</span>
+          </button>
           <button id="update-chip" class="update-chip hidden" title="main 分支有新提交，点击查看更新">
             <span class="update-chip-dot"></span>
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
@@ -195,10 +199,6 @@
             </button>
             <div id="provider-picker-list" class="picker-popover global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
           </div>
-          <button id="btn-git" class="topbar-action icon-only" type="button" title="Git 管理（Ctrl+G）" aria-label="Git 管理">
-            <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
-            <span id="btn-git-label" hidden>Git</span>
-          </button>
           <button id="btn-ssh" class="topbar-action icon-only" type="button" title="SSH 连接" aria-label="SSH 连接">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg>
           </button>

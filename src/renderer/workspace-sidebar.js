@@ -488,11 +488,12 @@ function renderSessionList() {
     const label = isEmptyProjectCwd(state.cwd) ? "空项目还没有会话" : "该项目还没有会话";
     els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
-  const runningCount = runningItems.length;
+  const projectRunningCount = [...state.runningSessions.values()].filter((cwd) => cwd === state.cwd).length;
+  const totalRunningCount = state.runningSessions.size;
   const attentionCount = attentionItems.length;
   els.sidebarFooter.textContent =
-    `共 ${items.length} 个会话` + (runningCount ? ` · ${runningCount} 个运行中` : "") +
-    (attentionCount ? ` · ${attentionCount} 个待查看` : "");
+    `共 ${items.length} 个会话` + (attentionCount ? ` · ${attentionCount} 个待查看` : "") +
+    `\n运行中：当前项目 ${projectRunningCount} · 全部 ${totalRunningCount}`;
   if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }
 
@@ -757,23 +758,63 @@ async function switchToSession(file) {
   if (state.activeFile === file && !state.projectConnecting) return true;
   if (sessionSwitching) return false;
   sessionSwitching = true;
+  let operation = null;
+  let completed = false;
+  let renderedHistoryPage = null;
   try {
     const interruptedPrev = invalidatePendingNewSession();
     if (!(await ensureProjectReady())) return false;
     const prev = interruptedPrev || snapshotActiveSession();
-    // 进程池：若该会话在后台运行中则直接重挂，不会打断它
+    // 索引首屏先显示；Pi 频道继续在后台恢复，发送动作由 sessionPreparing 等待就绪。
+    state.sessionPreparing = true;
     showChatLoading("正在加载会话…");
-    const res = await api.switchSession(file);
-    hideChatLoading();
-    if (res && res.ok) {
-      applyConnectData(res.data);
-      cleanupEmptySession(prev); // 离开的空会话自动删除
-      renderSessionList();
-      return true;
-    }
-    if (!res || (!res.cancelled && !res.stale)) toast((res && res.error) || "会话加载失败", "error");
-    return false;
+    const listed = state.sessions.find((session) => session.file === file);
+    api.loadInitialHistory(file).then((response) => {
+      if (completed || sessionPreparePromise !== operation || !response || !response.ok) return;
+      const optimisticSession = {
+        ...(state.session || {}),
+        sessionFile: file,
+        sessionName: (listed && listed.name) || null,
+        isStreaming: state.runningSessions.has(file),
+      };
+      resetConversationView(file, {
+        retainCapabilities: true,
+        session: optimisticSession,
+        historyPage: response.page,
+      });
+      renderedHistoryPage = response.page;
+      hideChatLoading();
+    }).catch(() => {});
+
+    operation = (async () => {
+      let res;
+      try {
+        res = await api.switchSession(file);
+      } catch (error) {
+        res = { ok: false, error: String(error && error.message ? error.message : error) };
+      }
+      completed = true;
+      if (res && res.ok) {
+        const retainConversation =
+          state.activeFile === file &&
+          !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
+          historyPageMatchesBundle(renderedHistoryPage, res.data);
+        applyConnectData(res.data, { retainConversation });
+        cleanupEmptySession(prev); // 离开的空会话自动删除
+        renderSessionList();
+        return true;
+      }
+      if (!res || (!res.cancelled && !res.stale)) toast((res && res.error) || "会话加载失败", "error");
+      return false;
+    })();
+    sessionPreparePromise = operation;
+    return await operation;
   } finally {
+    completed = true;
+    if (sessionPreparePromise === operation) {
+      sessionPreparePromise = null;
+      state.sessionPreparing = false;
+    }
     hideChatLoading();
     sessionSwitching = false;
   }

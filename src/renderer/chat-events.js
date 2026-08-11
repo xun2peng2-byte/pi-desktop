@@ -105,7 +105,7 @@ function handleEvent(raw) {
       }
       if (event.type === "agent_settled") {
         if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
-        finalizeLatestTurnPresentation();
+        finalizeSettledTurnPresentation();
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
         const wasAborted = abortRequested;
@@ -130,7 +130,7 @@ function handleEvent(raw) {
       setStreaming(false);
       setStatusEntry("agent", null);
       finalizeRunStats({ error: true });
-      finalizeLatestTurnPresentation();
+      finalizeSettledTurnPresentation();
       runHadActivity = false;
       refreshStats();
       refreshSessionsDebounced();

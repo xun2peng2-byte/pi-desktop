@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
   buildChatReferenceContext: (references) => ipcRenderer.invoke("references:buildChatContext", references),
+  loadInitialHistory: (file) => ipcRenderer.invoke("sessions:initialHistory", file),
   loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),
   prepareSessionHistory: (file) => ipcRenderer.invoke("sessions:prepareHistory", file),
   loadHistoryMessage: (file, entryId) => ipcRenderer.invoke("sessions:historyMessage", file, entryId),
@@ -151,6 +152,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("git:frontendPackEvent", listener);
   },
   gitSitePublishStatus: () => ipcRenderer.invoke("gitproj:sitePublishStatus"),
+  gitSitePublishConfigure: (payload) => ipcRenderer.invoke("gitproj:sitePublishConfigure", payload || {}),
   gitSitePublishStart: (payload) => ipcRenderer.invoke("gitproj:sitePublishStart", payload || {}),
   gitSitePublishCancel: (id) => ipcRenderer.invoke("gitproj:sitePublishCancel", id),
   onGitSitePublishEvent: (callback) => {

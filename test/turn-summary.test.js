@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles } = require("../src/renderer/turn-summary");
+const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects } = require("../src/renderer/turn-summary");
 
 test("parseApplyPatchChanges extracts add, update, delete, and move targets", () => {
   const patch = [
@@ -82,6 +82,21 @@ test("collectChangedFiles handles Windows paths case-insensitively", () => {
       del: 0,
       diffs: ["--- C:\\Work\\Result.txt\n+++ C:\\Work\\Result.txt\n@@ new file @@\n+next"],
     },
+  ]);
+});
+
+test("collectChangedProjects de-duplicates projects and prefers the nearest nested project", () => {
+  const files = [
+    { path: "src/app.js" },
+    { path: "C:\\Work\\api\\src\\server.js" },
+    { path: "c:/work/web/src/page.js" },
+    { path: "C:/WORK/API/test/server.test.js" },
+    { path: "C:/outside/ignored.js" },
+  ];
+
+  assert.deepEqual(collectChangedProjects(files, "C:/Work/web", ["C:/Work", "C:/Work/api", "C:/Work/web"]), [
+    "C:/Work/web",
+    "C:/Work/api",
   ]);
 });
 

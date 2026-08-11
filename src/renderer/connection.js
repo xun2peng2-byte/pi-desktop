@@ -4,7 +4,35 @@
 // 会话数据加载
 // ---------------------------------------------------------------------------
 
-function applyConnectData(data) {
+let gitButtonRefreshSeq = 0;
+
+function historyPageMatchesBundle(page, data) {
+  const history = data && data.history;
+  if (!page || !history) return false;
+  if (!!page.partialStart !== !!history.partialStart || !!page.partialEnd !== !!history.partialEnd) return false;
+  return JSON.stringify(page.messages || []) === JSON.stringify(data.messages || []);
+}
+
+async function refreshGitButton(status) {
+  const seq = ++gitButtonRefreshSeq;
+  const result = status || await api.gitProjStatus();
+  if (seq !== gitButtonRefreshSeq) return;
+  const label = document.getElementById("btn-git-label");
+  if (!label) return;
+  if (!result || !result.ok) {
+    label.textContent = "Git";
+    els.btnGit.title = "Git 管理（当前项目不是 git 仓库）";
+    els.btnGit.setAttribute("aria-label", els.btnGit.title);
+    return;
+  }
+  const branch = result.branch || "Git";
+  const sync = [result.behind > 0 ? `↓${result.behind}` : "", result.ahead > 0 ? `↑${result.ahead}` : ""].filter(Boolean).join(" ");
+  label.textContent = branch;
+  els.btnGit.title = `Git 管理（Ctrl+G）· ${branch}${sync ? " " + sync : ""}`;
+  els.btnGit.setAttribute("aria-label", els.btnGit.title);
+}
+
+function applyConnectData(data, { retainConversation = false } = {}) {
   state.connected = true;
   state.projectConnecting = false;
   state.sessionPreparing = false;
@@ -55,9 +83,11 @@ function applyConnectData(data) {
   }
   pruneEmptySendQueues();
   renderQueueChips();
-  resetTurnNavigator();
-  buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
-  rebuildChat();
+  if (!retainConversation) {
+    resetTurnNavigator();
+    buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
+    rebuildChat();
+  }
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   els.sessionName.value = (data.state && data.state.sessionName) || "";
@@ -65,8 +95,8 @@ function applyConnectData(data) {
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
   maybeDrainQueue();
-  // 项目 / 会话切换后同步 Git 面板（分支名按钮 + 面板开着时整体刷新）
-  if (window.GitPanel) window.GitPanel.onProjectChanged();
+  // 项目 / 会话切换后同步当前分支；Git 面板未懒加载时也必须显示。
+  refreshGitButton();
   // 工作区标签栏：活动会话对齐标签（新建/切换/重命名落盘后都会走到这里）
   if (window.WorkspaceTabs) WorkspaceTabs.sync();
 }
@@ -83,12 +113,15 @@ function bootError(message) {
 let projectConnectSeq = 0;
 let projectConnectPromise = null;
 
-function resetConversationView(activeFile, { retainCapabilities = false, session = null } = {}) {
+function resetConversationView(activeFile, { retainCapabilities = false, session = null, historyPage = null } = {}) {
   clearTimeout(nameTimer);
+  const { messages = [], ...history } = historyPage || {
+    cursor: 0, hasMore: false, total: 0, remaining: 0,
+  };
   state.session = session;
   state.activeFile = activeFile;
-  state.activeMsgCount = 0;
-  state.history = { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false };
+  state.activeMsgCount = Number.isFinite(history.total) ? history.total : messages.length;
+  state.history = { ...history, loading: false };
   if (!retainCapabilities) {
     state.models = [];
     state.providerNames = {};
@@ -100,13 +133,14 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.stats = null;
   state.todo = null;
   els.stats.textContent = "";
-  els.sessionName.value = "";
-  setStreaming(false);
-  setStatusEntry("agent", null);
+  els.sessionName.value = (session && session.sessionName) || "";
+  const streaming = !!(session && session.isStreaming);
+  setStreaming(streaming);
+  setStatusEntry("agent", streaming ? "运行中…" : null);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
   resetTurnNavigator();
-  buildBlocksFromMessages([], state.history);
+  buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
   renderQueueChips();
   updatePickerLabels();

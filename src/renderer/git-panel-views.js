@@ -57,7 +57,7 @@ window.GitViews = (() => {
   }
 
   /** 左侧变更列表 */
-  function changesHtml({ staged, unstaged, untracked, checkedKeys }) {
+  function changesHtml({ staged, unstaged, untracked, files, checkedKeys }) {
     const keyOf = (kind, p) => (kind === "untracked" ? `?? ${p}` : `${kind}:${p}`);
     const stagedRows = staged.map((f) =>
       fileRowHtml({ key: keyOf("staged", f.path), path: f.path, status: f.status, checked: checkedKeys.has(keyOf("staged", f.path)), kind: "staged" })
@@ -72,7 +72,14 @@ window.GitViews = (() => {
     if (!total) {
       return `<div class="gp-clean"><svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 5" stroke-linecap="round" stroke-linejoin="round"/></svg>工作区干净，没有待提交的更改</div>`;
     }
+    const totals = (files || []).reduce(
+      (sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }),
+      { add: 0, del: 0 }
+    );
     return (
+      `<div class="gp-change-totals" title="当前工作区相对 HEAD 的总行数变化">` +
+      `<span>总计</span><span class="add">+${totals.add}</span><span class="del">−${totals.del}</span>` +
+      `</div>` +
       groupHtml({ id: "staged", title: "已暂存", rows: stagedRows, actions: '<button class="gp-mini-btn" data-act="unstage-all" title="全部取消暂存">取消暂存</button>' }) +
       groupHtml({ id: "unstaged", title: "更改", rows: unstagedRows, actions: '<button class="gp-mini-btn" data-act="stage-all" title="全部暂存">暂存</button><button class="gp-mini-btn danger" data-act="discard-all" title="丢弃所有未暂存更改（不可恢复）">丢弃</button>' }) +
       groupHtml({ id: "untracked", title: "未跟踪", rows: untrackedRows, actions: '<button class="gp-mini-btn danger" data-act="discard-all" title="删除所有未跟踪文件（不可恢复）">丢弃</button>' })

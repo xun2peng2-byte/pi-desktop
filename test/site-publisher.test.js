@@ -14,6 +14,7 @@ const {
   inspectProject,
   matchingReleaseTarget,
   nextPatch,
+  normalizeBaseUrl,
   stripTerminalControls,
 } = require("../src/main/site-publisher");
 
@@ -93,6 +94,9 @@ test("release versions use strict semantic ordering and patch suggestions", () =
   assert.equal(nextPatch("1.5.4"), "1.5.5");
   assert.equal(compareVersions("1.6.0", "1.5.4"), 1);
   assert.throws(() => compareVersions("1.5", "1.5.0"), /x\.y\.z/);
+  assert.equal(normalizeBaseUrl("https://download.example.test/"), "https://download.example.test");
+  assert.throws(() => normalizeBaseUrl("file:///tmp/site"), /HTTP/);
+  assert.throws(() => normalizeBaseUrl("https://user:secret@example.test"), /用户名或密码/);
 });
 
 test("release target matching is exact and output secrets are redacted", () => {
@@ -104,13 +108,20 @@ test("release target matching is exact and output secrets are redacted", () => {
   assert.equal(publisher.sanitizeOutput("passphrase=key-secret", ["key-secret"]), "passphrase=[已隐藏]");
 });
 
-test("status suggests the next public version and exposes only key-authenticated targets", async (t) => {
+test("status migrates the legacy target and exposes only key-authenticated servers", async (t) => {
   const cwd = temporaryProject(t);
-  const publisher = new SitePublisher(publisherOptions());
+  let migrated = null;
+  const publisher = new SitePublisher(publisherOptions({
+    loadPublishConfig: () => null,
+    savePublishConfig: (config) => { migrated = config; },
+  }));
   const status = await publisher.status(cwd);
   assert.equal(status.eligible, true);
+  assert.equal(status.configured, true);
   assert.equal(status.publicVersion, "1.5.4");
   assert.equal(status.suggestedVersion, "1.5.5");
+  assert.deepEqual(status.configuration, { baseUrl: "http://154.217.241.240", connectionId: "cloud-id" });
+  assert.deepEqual(migrated, status.configuration);
   assert.deepEqual(status.connections, [{
     id: "cloud-id",
     name: "核云",
@@ -147,6 +158,7 @@ test("one GUI start creates one key-authenticated publisher process and updates 
   assert.equal(calls[0].command, "C:/runtime/node.exe");
   assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归"]);
   assert.equal(calls[0].options.shell, false);
+  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://154.217.241.240");
   assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");
   assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
   assert.equal(calls[0].options.env.PI_SITE_SSHPASS_PATH, "C:/runtime/sshpass.exe");
@@ -217,7 +229,7 @@ test("GUI publisher passes saved private-key authentication without exposing its
   child.emit("close", 0, null);
 });
 
-test("publisher rejects password authentication before spawning", async (t) => {
+test("publisher rejects password authentication while saving configuration", async (t) => {
   const cwd = temporaryProject(t);
   let spawned = false;
   const passwordConnection = connection({ authType: "password", password: "secret", hasPassword: true });
@@ -229,27 +241,75 @@ test("publisher rejects password authentication before spawning", async (t) => {
   const status = await publisher.status(cwd);
   assert.deepEqual(status.connections, []);
   await assert.rejects(
-    publisher.start(cwd, { version: "1.5.5", notes: "release", connectionId: passwordConnection.id }),
-    /仅允许 SSH 私钥或 SSH Agent/,
+    publisher.configure(cwd, { baseUrl: "https://download.example.test", connectionId: passwordConnection.id }),
+    /网站发布仅允许 SSH 私钥或 SSH Agent/,
   );
   assert.equal(spawned, false);
 });
 
-test("publisher rejects a wrong server before spawning or changing package.json", async (t) => {
+test("publisher requires configuration before a direct start", async (t) => {
   const cwd = temporaryProject(t);
   let spawned = false;
-  const wrong = connection({ id: "wrong", host: "example.test" });
+  let fetched = false;
+  const custom = connection({ id: "custom", host: "deploy.example.test" });
   const publisher = new SitePublisher(publisherOptions({
-    listConnections: () => [wrong],
-    resolveConnection: () => wrong,
+    listConnections: () => [custom],
+    resolveConnection: () => custom,
+    loadPublishConfig: () => null,
+    fetchPublicVersion: async () => { fetched = true; return "1.5.4"; },
     spawn() { spawned = true; return fakeChild(); },
   }));
+  const status = await publisher.status(cwd);
+  assert.equal(status.configured, false);
+  assert.equal(fetched, false);
   await assert.rejects(
-    publisher.start(cwd, { version: "1.5.5", notes: "release", connectionId: "wrong" }),
-    /不是 PI Desktop 核云发布目标/,
+    publisher.start(cwd, { version: "1.5.5", notes: "release" }),
+    /请先配置发布服务器和网站地址/,
   );
   assert.equal(spawned, false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")).version, "1.5.4");
+});
+
+test("saved website and SSH server drive the publication environment", async (t) => {
+  const cwd = temporaryProject(t);
+  const child = fakeChild();
+  const calls = [];
+  let savedConfig = null;
+  const custom = connection({
+    id: "custom",
+    name: "自定义发布机",
+    host: "deploy.example.test",
+    port: 2222,
+    username: "release",
+  });
+  const publisher = new SitePublisher(publisherOptions({
+    listConnections: () => [custom],
+    resolveConnection: (id) => id === custom.id ? custom : null,
+    loadPublishConfig: () => savedConfig,
+    savePublishConfig: (config) => { savedConfig = config; },
+    spawn(command, args, options) {
+      calls.push({ command, args, options });
+      return child;
+    },
+  }));
+
+  const configured = await publisher.configure(cwd, {
+    baseUrl: "https://download.example.test/",
+    connectionId: custom.id,
+  });
+  assert.equal(configured.configured, true);
+  assert.deepEqual(savedConfig, {
+    baseUrl: "https://download.example.test",
+    connectionId: "custom",
+  });
+
+  await publisher.start(cwd, { version: "1.5.5", notes: "custom release", connectionId: "ignored" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "https://download.example.test");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_HOST, "deploy.example.test");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_PORT, "2222");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_USER, "release");
+  child.emit("close", 0, null);
 });
 
 test("publisher does not retry failed child processes and supports one tree cancellation", async (t) => {
@@ -278,8 +338,11 @@ test("GUI publication wiring stays in main/preload and portable Node is reused",
   const panel = fs.readFileSync(path.join(ROOT, "src", "renderer", "git-panel.js"), "utf8");
   const publishTool = fs.readFileSync(path.join(ROOT, "tools", "publish-site.js"), "utf8");
   assert.match(main, /new SitePublisher/);
+  assert.match(main, /loadPublishConfig/);
+  assert.match(preload, /gitSitePublishConfigure/);
   assert.match(preload, /gitSitePublishStart/);
   assert.match(preload, /onGitSitePublishEvent/);
+  assert.match(gitIpc, /gitproj:sitePublishConfigure/);
   assert.match(gitIpc, /gitproj:sitePublishStart/);
   assert.match(panel, /sitePublishUi\.buttonHtml/);
   assert.match(publishTool, /run\(process\.execPath, \["--test"/);

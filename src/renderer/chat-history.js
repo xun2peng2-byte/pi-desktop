@@ -91,27 +91,43 @@ async function loadEarlierBlocks() {
   return loadEarlierHistoryPage();
 }
 
-/** 直接拉取更早一页，供对话记录面板使用；不受本地 DOM 懒挂载进度影响。 */
-async function loadEarlierHistoryPage() {
-  if (!state.history.hasMore || state.history.loading || !state.activeFile) return;
+let earlierHistoryLoad = null;
+
+/** 直接拉取更早一页；同一会话的滚动、手动加载和终态总结复用同一个请求。 */
+function loadEarlierHistoryPage() {
   const file = state.activeFile;
+  if (earlierHistoryLoad && earlierHistoryLoad.file === file) return earlierHistoryLoad.promise;
+  if (state.sessionPreparing || !state.history.hasMore || state.history.loading || !file) return Promise.resolve();
   const cursor = state.history.cursor;
   state.history.loading = true;
   updateSentinel();
-  const heightBefore = els.chat.scrollHeight;
-  const topBefore = els.chat.scrollTop;
-  const response = await api.loadEarlierHistory(file, cursor);
-  if (file !== state.activeFile) return;
-  state.history.loading = false;
-  if (!response || !response.ok) {
-    updateSentinel();
-    toast((response && response.error) || "加载更早消息失败", "error");
-    return;
-  }
-  prependHistoryMessages(response.page.messages || [], response.page);
-  applyHistoryPage(response.page);
-  updateSentinel();
-  els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
+  const load = { file, promise: null };
+  load.promise = (async () => {
+    const heightBefore = els.chat.scrollHeight;
+    const topBefore = els.chat.scrollTop;
+    let response;
+    try {
+      response = await api.loadEarlierHistory(file, cursor);
+    } catch (error) {
+      response = { ok: false, error: error && error.message ? error.message : "加载更早消息失败" };
+    }
+    if (file !== state.activeFile) return;
+    if (!response || !response.ok) {
+      toast((response && response.error) || "加载更早消息失败", "error");
+      return;
+    }
+    prependHistoryMessages(response.page.messages || [], response.page);
+    applyHistoryPage(response.page);
+    els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
+  })().finally(() => {
+    if (earlierHistoryLoad === load) earlierHistoryLoad = null;
+    if (file === state.activeFile) {
+      state.history.loading = false;
+      updateSentinel();
+    }
+  });
+  earlierHistoryLoad = load;
+  return load.promise;
 }
 
 /** @param {object} page 主进程返回的历史分页元数据。 */

@@ -48,6 +48,9 @@
 .topbar-action:focus-visible { outline: none; box-shadow: var(--ring); }
 .topbar-action.icon-only { width: 30px; padding: 0; }
 .topbar-action svg { width: 14px; height: 14px; }
+#btn-git { max-width: 160px; }
+#btn-git > svg { flex: none; }
+#btn-git-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-action-badge {
   min-width: 16px;
   height: 16px;
