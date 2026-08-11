@@ -218,10 +218,7 @@ function validateCursor(cursor) {
   }
 }
 
-/**
- * 首屏至少包含一个完整的最新用户轮次。固定条目数如果切在长轮次中间，
- * 切回会话后会只剩工具记录，既看不到提问，也无法用轮次导航定位。
- */
+/** 首屏尽量补齐最新用户轮次，但超长轮次必须保持分页，避免老会话一次性渲染数百条。 */
 function initialPageStart(entries, endExclusive, pageSize) {
   const nominalStart = Math.max(0, endExclusive - pageSize);
   if (nominalStart === 0) return 0;
@@ -229,7 +226,9 @@ function initialPageStart(entries, endExclusive, pageSize) {
   for (let index = nominalStart; index < endExclusive; index++) {
     if (entries[index] && entries[index].turnStart) return index;
   }
-  for (let index = nominalStart - 1; index >= 0; index--) {
+  // ponytail: 首屏最多两页；更长的单轮通过向上分页恢复。
+  const expansionLimit = Math.max(0, endExclusive - pageSize * 2);
+  for (let index = nominalStart - 1; index >= expansionLimit; index--) {
     if (entries[index] && entries[index].turnStart) return index;
   }
   return nominalStart;

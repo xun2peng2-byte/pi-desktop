@@ -90,7 +90,7 @@ test("工具结果正文延迟到单条读取", async () => {
     messageEntry("prompt", null, "run"),
     toolResult,
   ]);
-  const store = new SessionHistoryStore({ pageSize: 1 });
+  const store = new SessionHistoryStore({ pageSize: 2 });
   const page = await store.readInitialPage(file);
   assert.equal(page.messages[0].role, "user");
   assert.deepEqual(page.messages[1].content, []);
@@ -115,7 +115,7 @@ test("直接命令输出也延迟到首次展开读取", async () => {
     messageEntry("prompt", null, "run"),
     { type: "message", id: "bash", parentId: "prompt", timestamp: "2026-01-01T00:00:01.000Z", message: bashMessage },
   ]);
-  const store = new SessionHistoryStore({ pageSize: 1 });
+  const store = new SessionHistoryStore({ pageSize: 2 });
   const page = await store.readInitialPage(file);
   const summary = page.messages[1];
   assert.equal(summary.role, "bashExecution");
@@ -126,7 +126,7 @@ test("直接命令输出也延迟到首次展开读取", async () => {
   assert.equal(full.exitCode, 0);
 });
 
-test("首屏向前补齐超过分页大小的最新用户轮次", async () => {
+test("超长最新轮次保持首屏分页上限", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-turn-"));
   const entries = [
     { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
@@ -158,12 +158,11 @@ test("首屏向前补齐超过分页大小的最新用户轮次", async () => {
   const file = await writeSession(dir, entries);
   const page = await new SessionHistoryStore({ pageSize: 4 }).readInitialPage(file);
 
-  assert.equal(page.messages[0].role, "user");
-  assert.equal(page.messages[0].content, "当前长任务");
-  assert.equal(page.messages.length, 17);
-  assert.equal(page.cursor, 2);
+  assert.deepEqual(page.messages.map((message) => message.role), ["assistant", "toolResult", "assistant", "toolResult"]);
+  assert.equal(page.messages.length, 4);
+  assert.equal(page.cursor, 15);
   assert.equal(page.hasMore, true);
-  assert.equal(page.partialStart, false);
+  assert.equal(page.partialStart, true);
 });
 
 test("自动续跑的隐藏用户消息不作为首屏轮次起点", async () => {
@@ -201,11 +200,11 @@ test("自动续跑的隐藏用户消息不作为首屏轮次起点", async () =>
   const file = await writeSession(dir, entries);
   const page = await new SessionHistoryStore({ pageSize: 2 }).readInitialPage(file);
 
-  assert.equal(page.messages[0].content, "真实用户问题");
-  assert.equal(page.messages.at(-2).role, "user");
-  assert.match(page.messages.at(-2).content[0].text, /^\[\[pi-desktop:auto-retry\]\]/);
-  assert.equal(page.cursor, 0);
-  assert.equal(page.partialStart, false);
+  assert.equal(page.messages.length, 2);
+  assert.equal(page.messages[0].role, "user");
+  assert.match(page.messages[0].content[0].text, /^\[\[pi-desktop:auto-retry\]\]/);
+  assert.equal(page.cursor, 6);
+  assert.equal(page.partialStart, true);
 });
 
 test("按 toolCallId 恢复 compaction 前的子代理调用和完整结果", async () => {

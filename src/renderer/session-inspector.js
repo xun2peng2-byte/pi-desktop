@@ -25,11 +25,14 @@ function inspectorTasks() {
 
 function inspectorActivityItems() {
   const items = [];
-  for (const block of state.blocks) {
+  for (let blockIndex = state.blocks.length - 1; blockIndex >= 0 && items.length < 16; blockIndex--) {
+    const block = state.blocks[blockIndex];
     if (block.kind !== "activity") continue;
-    for (const item of block.items || []) items.push(item);
+    for (let itemIndex = (block.items || []).length - 1; itemIndex >= 0 && items.length < 16; itemIndex--) {
+      items.push(block.items[itemIndex]);
+    }
   }
-  return items.slice(-16).reverse();
+  return items;
 }
 
 function inspectorData() {
@@ -57,6 +60,12 @@ function mergeInspectorWorkspaceFiles(files) {
   });
 }
 
+function inspectorWorkspaceKey(files) {
+  return JSON.stringify(files.map((file) => [
+    file.path, file.status, !!file.untracked, file.add || 0, file.del || 0, !!file.statsKnown,
+  ]));
+}
+
 async function refreshInspectorWorkspace() {
   if (inspectorWorkspaceInFlight) {
     inspectorWorkspacePending = true;
@@ -77,6 +86,7 @@ async function refreshInspectorWorkspace() {
   try {
     const result = await api.gitWorkspaceChanges(cwd);
     if (cwd !== state.cwd) return;
+    let shouldRender = true;
     if (!result || !result.ok) {
       Object.assign(inspectorWorkspace, {
         cwd,
@@ -86,16 +96,19 @@ async function refreshInspectorWorkspace() {
         notRepo: !!(result && result.notRepo),
       });
     } else {
+      const files = Array.isArray(result.files) ? result.files : [];
+      const workspaceChanged = inspectorWorkspaceKey(files) !== inspectorWorkspaceKey(inspectorWorkspace.files);
+      shouldRender = workspaceChanged || inspectorWorkspace.loading || !!inspectorWorkspace.error || inspectorWorkspace.notRepo;
       Object.assign(inspectorWorkspace, {
         cwd,
-        files: mergeInspectorWorkspaceFiles(Array.isArray(result.files) ? result.files : []),
+        files: workspaceChanged ? mergeInspectorWorkspaceFiles(files) : inspectorWorkspace.files,
         loading: false,
         error: "",
         notRepo: false,
       });
       if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
     }
-    renderSessionInspector();
+    if (shouldRender) renderSessionInspector();
   } catch (error) {
     if (cwd === state.cwd) {
       Object.assign(inspectorWorkspace, {
@@ -117,6 +130,7 @@ async function refreshInspectorWorkspace() {
 }
 
 function scheduleInspectorWorkspaceRefresh(delay = 80) {
+  if (!state.inspectorOpen || document.visibilityState === "hidden") return;
   clearTimeout(inspectorWorkspaceRefreshTimer);
   inspectorWorkspaceRefreshTimer = setTimeout(() => {
     inspectorWorkspaceRefreshTimer = null;
@@ -257,6 +271,11 @@ function updateInspectorBadge(data) {
 
 function renderSessionInspector() {
   if (!els.sessionInspector) return;
+  if (!state.inspectorOpen) {
+    const files = inspectorWorkspace.cwd === state.cwd ? inspectorWorkspace.files : [];
+    updateInspectorBadge({ files, tasks: inspectorTasks() });
+    return;
+  }
   const data = inspectorData();
   renderInspectorTabs(data);
   if (state.inspectorTab === "todo") els.sessionInspectorBody.innerHTML = renderInspectorTodo(data);
@@ -287,6 +306,10 @@ function setSessionInspectorOpen(open, save = true) {
   }
   if (save) {
     try { localStorage.setItem(SESSION_INSPECTOR_STORAGE_KEY, state.inspectorOpen ? "1" : "0"); } catch { /* ignore */ }
+  }
+  if (!state.inspectorOpen && inspectorWorkspaceRefreshTimer) {
+    clearTimeout(inspectorWorkspaceRefreshTimer);
+    inspectorWorkspaceRefreshTimer = null;
   }
   renderSessionInspector();
   if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
@@ -332,9 +355,8 @@ window.addEventListener("resize", () => {
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
   const open = saved == null ? window.innerWidth >= 1280 : saved === "1";
   setSessionInspectorOpen(open, false);
-  scheduleInspectorWorkspaceRefresh(0);
   setInterval(() => {
-    if (state.inspectorOpen || document.visibilityState !== "hidden") refreshInspectorWorkspace();
+    if (state.inspectorOpen && document.visibilityState !== "hidden") refreshInspectorWorkspace();
   }, SESSION_INSPECTOR_POLL_MS);
 })();
 

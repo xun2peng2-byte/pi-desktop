@@ -236,6 +236,10 @@ function buildWorkspaceFiles(st, numstat) {
 async function workspaceChanges(cwd) {
   const st = await status(cwd);
   if (!st.ok) return st;
+  // Untracked files have no HEAD numstat; a clean/untracked-only tree needs no second Git process.
+  if (!st.staged.length && !st.unstaged.length) {
+    return { ok: true, root: st.root, files: buildWorkspaceFiles(st, []) };
+  }
   let numstat = await runGit(["diff", "--numstat", "-z", "HEAD", "--"], st.root);
   let entries = [];
   if (numstat.code === 0) {

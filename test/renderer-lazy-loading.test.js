@@ -46,3 +46,11 @@ test("cold renderer reveals the workspace before background startup completes", 
   assert.match(connection, /sessionsReady \|\| refreshSessions\(false\)/);
   assert.doesNotMatch(sidebar, /setTimeout\(\(\) => loadProjectOpeners/);
 });
+
+test("closed or hidden session inspector does no workspace polling", () => {
+  const inspector = read("src/renderer/session-inspector.js");
+
+  assert.match(inspector, /if \(!state\.inspectorOpen \|\| document\.visibilityState === "hidden"\) return;/);
+  assert.match(inspector, /state\.inspectorOpen && document\.visibilityState !== "hidden"/);
+  assert.doesNotMatch(inspector, /state\.inspectorOpen \|\| document\.visibilityState !== "hidden"/);
+});
