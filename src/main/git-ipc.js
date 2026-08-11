@@ -19,12 +19,24 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
   const handle = (channel, action, args = (...values) => values) => {
     ipcMain.handle(channel, (event, ...values) => invoke(event, action, args(...values)));
   };
+  const invokeAtCwd = async (cwd, action, args = []) => {
+    if (typeof cwd !== "string" || !cwd.trim()) return { ok: false, error: "无效项目目录" };
+    try {
+      return await action(cwd.trim(), ...args);
+    } catch (error) {
+      return errorResult(error);
+    }
+  };
 
   handle("gitproj:status", git.status);
   handle("gitproj:branches", git.branches);
   handle("gitproj:log", git.log, (options) => [options || {}]);
   handle("gitproj:commitDetail", git.commitDetail);
   handle("gitproj:diff", git.diff, (options) => [options || {}]);
+  ipcMain.handle("gitproj:workspaceChanges", (_event, cwd) => invokeAtCwd(cwd, git.workspaceChanges));
+  ipcMain.handle("gitproj:workspaceDiff", (_event, cwd, options) =>
+    invokeAtCwd(cwd, git.diff, [{ ...(options || {}), head: !(options && options.untracked) }])
+  );
   handle("gitproj:stage", operations.stage);
   handle("gitproj:unstage", operations.unstage);
   handle("gitproj:discard", operations.discard);

@@ -119,6 +119,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjLog: (opts) => ipcRenderer.invoke("gitproj:log", opts),
   gitProjCommitDetail: (hash) => ipcRenderer.invoke("gitproj:commitDetail", hash),
   gitProjDiff: (opts) => ipcRenderer.invoke("gitproj:diff", opts),
+  gitWorkspaceChanges: (cwd) => ipcRenderer.invoke("gitproj:workspaceChanges", cwd),
+  gitWorkspaceDiff: (cwd, opts) => ipcRenderer.invoke("gitproj:workspaceDiff", cwd, opts),
   gitProjStage: (files) => ipcRenderer.invoke("gitproj:stage", files),
   gitProjUnstage: (files) => ipcRenderer.invoke("gitproj:unstage", files),
   gitProjDiscard: (files) => ipcRenderer.invoke("gitproj:discard", files),

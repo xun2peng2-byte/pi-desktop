@@ -166,6 +166,92 @@ async function status(cwd) {
   };
 }
 
+function parseNumstat(out) {
+  const fields = String(out || "").split("\0");
+  const entries = [];
+  for (let i = 0; i < fields.length; i++) {
+    const match = fields[i].match(/^(\d+|-)\t(\d+|-)\t(.*)$/s);
+    if (!match) continue;
+    let filePath = match[3];
+    if (!filePath) {
+      i++; // rename/copy: old path
+      filePath = fields[++i] || "";
+    }
+    if (!filePath) continue;
+    entries.push({
+      path: filePath,
+      add: match[1] === "-" ? 0 : Number(match[1]),
+      del: match[2] === "-" ? 0 : Number(match[2]),
+    });
+  }
+  return entries;
+}
+
+function workspaceStatus(code) {
+  if (code === "?") return "untracked";
+  if (code === "A" || code === "C") return "added";
+  if (code === "D") return "deleted";
+  if (code === "R") return "renamed";
+  return "modified";
+}
+
+function mergeWorkspaceStatus(previous, next) {
+  if (!previous) return next;
+  if (previous === "added" && next === "modified") return "added";
+  if (previous === "deleted" && (next === "added" || next === "untracked")) return "modified";
+  if (previous === "renamed" && next === "modified") return "renamed";
+  return next;
+}
+
+function buildWorkspaceFiles(st, numstat) {
+  const stats = new Map();
+  for (const entry of numstat) {
+    const previous = stats.get(entry.path) || { add: 0, del: 0 };
+    stats.set(entry.path, { add: previous.add + entry.add, del: previous.del + entry.del });
+  }
+  const files = new Map();
+  const add = (path, code, untracked = false) => {
+    const previous = files.get(path);
+    files.set(path, {
+      path,
+      status: mergeWorkspaceStatus(previous && previous.status, workspaceStatus(code)),
+      untracked: !!untracked,
+    });
+  };
+  for (const entry of st.staged) add(entry.path, entry.status);
+  for (const entry of st.unstaged) add(entry.path, entry.status);
+  for (const filePath of st.untracked) add(filePath, "?", true);
+  return [...files.values()].map((file) => {
+    const fileStats = stats.get(file.path);
+    return {
+      ...file,
+      add: fileStats ? fileStats.add : 0,
+      del: fileStats ? fileStats.del : 0,
+      statsKnown: !!fileStats,
+    };
+  });
+}
+
+/** 当前工作区相对 HEAD 的净变更，供会话审阅栏轻量实时刷新。 */
+async function workspaceChanges(cwd) {
+  const st = await status(cwd);
+  if (!st.ok) return st;
+  let numstat = await runGit(["diff", "--numstat", "-z", "HEAD", "--"], st.root);
+  let entries = [];
+  if (numstat.code === 0) {
+    entries = parseNumstat(numstat.stdout);
+  } else {
+    // 空仓库没有 HEAD；分别读取暂存区与工作区仍可给出有效统计。
+    const [staged, unstaged] = await Promise.all([
+      runGit(["diff", "--numstat", "-z", "--cached", "--"], st.root),
+      runGit(["diff", "--numstat", "-z", "--"], st.root),
+    ]);
+    if (staged.code === 0) entries.push(...parseNumstat(staged.stdout));
+    if (unstaged.code === 0) entries.push(...parseNumstat(unstaged.stdout));
+  }
+  return { ok: true, root: st.root, files: buildWorkspaceFiles(st, entries) };
+}
+
 /** 分支列表：本地（含 upstream / ahead-behind / 最后提交）+ 远端 */
 async function branches(cwd) {
   const root = await repoRoot(cwd);
@@ -291,7 +377,7 @@ async function log(cwd, { limit = DEFAULT_LOG_LIMIT, branch = "" } = {}) {
 }
 
 /** 单文件 diff；untracked 文件用 --no-index 与空设备对比；commit 模式看该提交对该文件的改动 */
-async function diff(cwd, { file, staged = false, untracked = false, commit = "" } = {}) {
+async function diff(cwd, { file, staged = false, untracked = false, head = false, commit = "" } = {}) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
   if (typeof file !== "string" || !file) return { ok: false, error: "无效文件路径" };
@@ -303,6 +389,8 @@ async function diff(cwd, { file, staged = false, untracked = false, commit = "" 
     // 注意不能用 os.devNull：Windows 下它是 \\\.\nul 设备路径，git 无法访问；
     // Git for Windows 能正确翻译 /dev/null，且 macOS/Linux 本就是真实路径
     args = ["diff", "--no-index", "--", "/dev/null", file];
+  } else if (head) {
+    args = ["diff", "HEAD", "--", file];
   } else {
     args = staged ? ["diff", "--cached", "--", file] : ["diff", "--", file];
   }
@@ -322,10 +410,13 @@ module.exports = {
   repoRoot,
   invalidateRoot,
   status,
+  workspaceChanges,
   branches,
   log,
   commitDetail,
   diff,
+  parseNumstat,
+  buildWorkspaceFiles,
   GIT_TIMEOUT_MS,
   MAX_DIFF_CHARS: 16000,
   AI_TIMEOUT_MS: 120000,

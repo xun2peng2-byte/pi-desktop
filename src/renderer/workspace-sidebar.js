@@ -133,7 +133,7 @@ const PROJ_MENU_SVGS = {
 
 let projectMenuEl = null;
 let projectMenuSeq = 0;
-let openersCachePromise = null; // 预热：首次右键前已在后台拉取
+let openersCachePromise = null;
 
 function closeProjectMenu() {
   projectMenuSeq++; // 使正在 await 的打开流程失效
@@ -227,8 +227,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && projectMenuEl) closeProjectMenu();
 });
 window.addEventListener("blur", closeProjectMenu);
-// 应用启动后后台预热 opener 探测，首次右键无需等待
-setTimeout(() => loadProjectOpeners(false), 1500);
 
 async function reloadProjects(render = true) {
   const next = await api.getProjectState();

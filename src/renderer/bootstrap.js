@@ -46,12 +46,6 @@ async function boot() {
   api.onEvent(handleEvent);
   renderThemePicker();
   updateSoundButton();
-  api.gitGetStatus().then((s) => {
-    if (s && s.behind > 0) {
-      gitStatus = s;
-      renderUpdateChip();
-    }
-  });
   const info = await api.init();
   const appearanceReady = loadStartupAppearance(info.appearance);
   if (!info.piFound) {
@@ -64,20 +58,26 @@ async function boot() {
   state.emptyProjectCwd = info.emptyProjectCwd || null;
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
-  renderProjects();
-  // 会话目录、背景大图和 Pi 频道互不依赖，冷启动时并行完成。
+  // 频道、会话目录和背景大图继续并行加载；工作台本身无需等待它们。
+  const startupConnectSeq = projectConnectSeq + 1;
   const sessionsReady = refreshSessions(false);
-  await Promise.all([
-    connectTo(info.cwd),
-    sessionsReady,
-    appearanceReady,
-  ]);
+  const connectionReady = connectTo(info.cwd, sessionsReady);
   state.bootReady = true;
-  WorkspaceTabs.restore();
   els.boot.classList.add("hidden");
   performance.mark("pi-desktop-boot-ready");
-  if (!SMOKE) await maybeOpenReleaseNotes();
   if (els.aboutOverlay.classList.contains("hidden")) els.input.focus();
+
+  await connectionReady;
+  await sessionsReady.catch(() => {});
+  WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
+  await appearanceReady;
+  api.gitGetStatus().then((s) => {
+    if (s && s.behind > 0) {
+      gitStatus = s;
+      renderUpdateChip();
+    }
+  });
+  if (!SMOKE) await maybeOpenReleaseNotes();
   if (SMOKE) {
     window.__piSmoke = { switchTo: (f) => switchToSession(f), connectTo: (cwd) => connectTo(cwd) };
     console.log("[smoke] connected, sending prompt");

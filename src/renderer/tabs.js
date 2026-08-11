@@ -486,7 +486,7 @@ window.WorkspaceTabs = (() => {
   // 启动时恢复上次打开的标签
   // ---------------------------------------------------------------------------
 
-  function restore() {
+  function restore(activateSaved = true) {
     if (restored) return; // app.js boot 完成与 tabs.js 解析两个触发点互友，只跑一次
     const saved = loadPersisted();
     if (!saved) {
@@ -497,7 +497,7 @@ window.WorkspaceTabs = (() => {
     ensureCurrentSessionTab();
     const target = byId(idMap.get(saved.active) || saved.active) || tabs.find((t) => t.kind === "session") || tabs[0];
     restored = true; // 先放行 persist，activate 会带着合并后的布局落盘
-    if (target) activate(target.id);
+    if (target && activateSaved) activate(target.id);
     else {
       render();
       persist();

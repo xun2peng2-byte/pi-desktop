@@ -322,7 +322,7 @@ test("reaper keeps an idle-looking channel while its bundle is still pending", a
   assert.equal(manager.pool.has(first.sessionFile), false);
 });
 
-test("concurrent project prewarm never exceeds the hard channel cap", async (t) => {
+test("concurrent project prewarm reserves the last slot for foreground navigation", async (t) => {
   const { clients, manager } = createHarness(new Map(), { maxChannels: 3, maxIdleChannels: 2 });
   t.after(() => manager.killAllChannels());
 
@@ -330,9 +330,26 @@ test("concurrent project prewarm never exceeds the hard channel cap", async (t) 
     Array.from({ length: 8 }, (_value, index) => manager.prepareProject(`/project-${index}`))
   );
 
+  assert.equal(clients.length, 2);
+  assert.equal(results.filter((result) => result.ready).length, 2);
+  assert.equal(results.filter((result) => result.skipped === "capacity").length, 6);
+
+  await manager.connectProject("/foreground");
   assert.equal(clients.length, 3);
-  assert.equal(results.filter((result) => result.ready).length, 3);
-  assert.equal(results.filter((result) => result.skipped === "capacity").length, 5);
+  assert.equal(manager.activeChannel().cwd, "/foreground");
+});
+
+test("default channel cap allows ten processes", async (t) => {
+  const { clients, manager } = createHarness(new Map(), { maxIdleChannels: 9 });
+  t.after(() => manager.killAllChannels());
+
+  const results = await Promise.all(
+    Array.from({ length: 12 }, (_value, index) => manager.prepareProject(`/project-${index}`))
+  );
+
+  assert.equal(results.filter((result) => result.ready).length, 9);
+  await manager.connectProject("/foreground");
+  assert.equal(clients.length, 10);
 });
 
 test("cancelled project prewarm releases its channel after startup", async (t) => {

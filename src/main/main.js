@@ -722,26 +722,27 @@ function startAgentBridges() {
 }
 
 app.whenReady().then(async () => {
-  agentBridgesReady = startAgentBridges();
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
   if (process.platform === "darwin") {
     const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
+  createWindow();
+  agentBridgesReady = startAgentBridges();
   // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
   // 同一条 projectStartInflight，不会重复启动频道。
   const startupConfig = loadConfig();
   const startupCwd = startupConfig.lastCwd || process.cwd();
-  createWindow();
+  let startupWarmup = Promise.resolve();
   if (resolvePiCli()) {
-    agentBridgesReady
+    startupWarmup = agentBridgesReady
       .then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   }
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
   // 可写运行时损坏时优先联网修复，断网则从包内只读 vendor/pi 种子恢复。
-  setTimeout(() => {
+  startupWarmup.then(() => setTimeout(() => {
     piMaintenance.ensureAndUpdate().then(({ health, update }) => {
       if (health.action && health.action !== "none") {
         smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
@@ -750,7 +751,7 @@ app.whenReady().then(async () => {
     }).catch((err) => {
       smokeLog(`pi bootstrap failed: ${err && err.message}`);
     });
-  }, 3000);
+  }, 3000));
   // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
   setTimeout(() => checkForUpdatesAndNotify(), 8000);
   setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);

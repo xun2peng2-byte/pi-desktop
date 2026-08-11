@@ -32,3 +32,17 @@ test("cold renderer defers optional panels and xterm assets", () => {
   assert.match(terminal, /@xterm\/xterm\/lib\/xterm\.js/);
   assert.match(terminal, /displayTerminalTitle\(clean, info\.shell\).*projectName\(info\.cwd\)/);
 });
+
+test("cold renderer reveals the workspace before background startup completes", () => {
+  const bootstrap = read("src/renderer/bootstrap.js");
+  const connection = read("src/renderer/connection.js");
+  const sidebar = read("src/renderer/workspace-sidebar.js");
+  const connect = bootstrap.indexOf("connectTo(info.cwd, sessionsReady)");
+  const reveal = bootstrap.indexOf('els.boot.classList.add("hidden")');
+  const wait = bootstrap.indexOf("await connectionReady");
+
+  assert.ok(connect < reveal && reveal < wait);
+  assert.match(bootstrap, /WorkspaceTabs\.restore\(projectConnectSeq === startupConnectSeq\)/);
+  assert.match(connection, /sessionsReady \|\| refreshSessions\(false\)/);
+  assert.doesNotMatch(sidebar, /setTimeout\(\(\) => loadProjectOpeners/);
+});

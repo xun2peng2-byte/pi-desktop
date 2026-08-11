@@ -268,11 +268,11 @@ async function main() {
         { name: "read", args: { path: "src/renderer/index.html" }, status: "done" },
         { name: "bash", args: { command: "node --check" }, status: "running" },
       ] },
-      { id: "layout-files", kind: "turnFiles", __layoutCheck: true, files: [
-        { path: "src/renderer/session-inspector.js", status: "added", add: 238, del: 0, diffs: [] },
-        { path: "src/renderer/index.html", status: "modified", add: 92, del: 61, diffs: [] },
-      ] },
     );
+    Object.assign(inspectorWorkspace, { cwd: state.cwd, loading: false, error: "", notRepo: false, files: [
+      { path: "src/renderer/session-inspector.js", status: "added", add: 238, del: 0, statsKnown: true, diffs: [] },
+      { path: "src/renderer/index.html", status: "modified", add: 92, del: 61, statsKnown: true, diffs: [] },
+    ] });
     state.inspectorTab = "files";
     renderSessionInspector();
     const labels = [...document.querySelectorAll(".session-inspector-tab")].map((tab) => tab.textContent.trim());

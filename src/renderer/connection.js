@@ -143,12 +143,13 @@ function ensureConversationReady() {
   return ensureProjectReady();
 }
 
-async function connectTo(cwd) {
+async function connectTo(cwd, startupSessions = null) {
   const visiblePrev = snapshotActiveSession();
   const interruptedPrev = invalidatePendingNewSession();
   const prev = interruptedPrev || visiblePrev;
   const seq = ++projectConnectSeq;
   const isProjectSwitch = els.boot.classList.contains("hidden");
+  const sessionsReady = startupSessions || (isProjectSwitch ? null : refreshSessions(false));
   hideChatLoading();
   state.cwd = cwd;
   state.connected = false;
@@ -159,8 +160,8 @@ async function connectTo(cwd) {
   setConnDot("connecting");
   setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
 
-  // 项目导航的可见状态在当前帧完成，冷启动与首屏聚合全部留在后台。
-  if (isProjectSwitch) renderProjectPending(cwd, seq);
+  // 可见状态在当前帧完成，冷启动与首屏聚合全部留在后台。
+  renderProjectPending(cwd, seq);
 
   const operation = (async () => {
     const res = await api.connect(cwd);
@@ -184,7 +185,11 @@ async function connectTo(cwd) {
     // 仅把项目频道标为就绪；紧接着的 new_session 会提交最终 bundle。
     if (!state.sessionPreparing) applyConnectData(res.data);
     cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
-    const chromeRefresh = Promise.all([refreshSessions(false), reloadProjects(false), refreshPoolStatus(false)])
+    const chromeRefresh = Promise.all([
+      sessionsReady || refreshSessions(false),
+      reloadProjects(false),
+      refreshPoolStatus(false),
+    ])
       .then(() => {
         if (seq !== projectConnectSeq || cwd !== state.cwd) return;
         renderSessionList();

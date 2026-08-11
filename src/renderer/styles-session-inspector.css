@@ -136,6 +136,7 @@
 .session-inspector-file-status.added { color: var(--green); }
 .session-inspector-file-status.deleted { color: var(--red); }
 .session-inspector-file-status.renamed { color: var(--yellow); }
+.session-inspector-file-status.untracked { color: var(--text-faint); }
 .session-inspector-file-path { min-width: 0; flex: 1; overflow: hidden; color: var(--text-dim); font: 11px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .session-inspector-file-stats { flex: none; }
 .session-inspector-file-chevron { width: 13px; height: 13px; display: inline-flex; flex: none; color: var(--text-faint); transition: transform 0.18s var(--ease); }

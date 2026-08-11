@@ -56,10 +56,10 @@ function createChannelManager(deps) {
   let navigationSeq = 0;
   const configuredMaxChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_CHANNELS || "", 10);
   const MAX_POOL = Number.isSafeInteger(maxChannels)
-    ? Math.max(2, Math.min(8, maxChannels))
+    ? Math.max(2, Math.min(10, maxChannels))
     : Number.isSafeInteger(configuredMaxChannels)
-      ? Math.max(2, Math.min(8, configuredMaxChannels))
-      : 5;
+      ? Math.max(2, Math.min(10, configuredMaxChannels))
+      : 10;
   const configuredIdleChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_IDLE_CHANNELS || "", 10);
   const MAX_IDLE_CHANNELS = Number.isSafeInteger(maxIdleChannels)
     ? Math.max(0, Math.min(MAX_POOL - 1, maxIdleChannels))
@@ -277,11 +277,12 @@ function createChannelManager(deps) {
     return true;
   }
 
-  function ensureChannelCapacity({ prewarm = false } = {}) {
-    if (channelCount() < MAX_POOL) return true;
+  function ensureChannelCapacity({ prewarm = false, reserveSlots = 0 } = {}) {
+    const targetSize = Math.max(1, MAX_POOL - Math.max(0, reserveSlots));
+    if (channelCount() < targetSize) return true;
     if (prewarm) {
       reapPool({ expiredOnly: true });
-      return channelCount() < MAX_POOL;
+      return channelCount() < targetSize;
     }
     reapPool({ reserveSlots: 1 });
     if (channelCount() < MAX_POOL) return true;
@@ -583,7 +584,8 @@ function createChannelManager(deps) {
       if (!prewarm) inflight.claimed = true;
       return inflight.promise;
     }
-    if (prewarm && !ensureChannelCapacity({ prewarm: true })) return Promise.resolve(null);
+    // Hover prewarm is speculative; keep the last slot available for an explicit navigation.
+    if (prewarm && !ensureChannelCapacity({ prewarm: true, reserveSlots: 1 })) return Promise.resolve(null);
     const launch = { claimed: !prewarm, promise: null };
     launch.promise = spawnChannel(cwd, { prewarm }).finally(() => {
       if (projectStartInflight.get(cwd) === launch) projectStartInflight.delete(cwd);

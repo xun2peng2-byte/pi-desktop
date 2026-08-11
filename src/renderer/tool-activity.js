@@ -233,6 +233,7 @@ const TURN_FILE_STATUS = {
   added: { glyph: "A", label: "新增" },
   deleted: { glyph: "D", label: "删除" },
   renamed: { glyph: "R", label: "重命名" },
+  untracked: { glyph: "?", label: "未跟踪" },
   modified: { glyph: "M", label: "修改" },
 };
 const TURN_FILES_PREVIEW_LIMIT = 3;

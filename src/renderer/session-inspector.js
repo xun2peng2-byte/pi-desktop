@@ -1,10 +1,21 @@
 "use strict";
 
-// Session review drawer. It is a second view over existing chat blocks and todo
-// snapshots, so opening it never changes the persisted conversation format.
+// Session review drawer. Files come from the live Git worktree; tasks and
+// activity reuse chat snapshots, so opening it never changes conversation data.
 
 const SESSION_INSPECTOR_STORAGE_KEY = "piDesktop.sessionInspectorOpen";
+const SESSION_INSPECTOR_POLL_MS = 1200;
 let sessionInspectorRenderTimer = null;
+let inspectorWorkspaceRefreshTimer = null;
+let inspectorWorkspaceInFlight = false;
+let inspectorWorkspacePending = false;
+const inspectorWorkspace = {
+  cwd: null,
+  files: [],
+  loading: false,
+  error: "",
+  notRepo: false,
+};
 
 function inspectorTasks() {
   return state.todo && Array.isArray(state.todo.tasks)
@@ -22,11 +33,123 @@ function inspectorActivityItems() {
 }
 
 function inspectorData() {
+  const workspaceCurrent = inspectorWorkspace.cwd === state.cwd;
   return {
-    files: PiTurnSummary.collectLatestTurnFiles(state.blocks),
+    files: workspaceCurrent ? inspectorWorkspace.files : [],
+    filesLoading: !!state.cwd && (!workspaceCurrent || inspectorWorkspace.loading),
+    filesError: workspaceCurrent ? inspectorWorkspace.error : "",
+    notRepo: workspaceCurrent && inspectorWorkspace.notRepo,
     tasks: inspectorTasks(),
     activity: inspectorActivityItems(),
   };
+}
+
+function mergeInspectorWorkspaceFiles(files) {
+  const previous = new Map(inspectorWorkspace.files.map((file) => [file.path, file]));
+  return files.map((file) => {
+    const old = previous.get(file.path);
+    return {
+      ...file,
+      diffs: old && Array.isArray(old.diffs) ? old.diffs : [],
+      diffLoading: !!(old && old.diffLoading),
+      diffError: old && old.diffError || "",
+    };
+  });
+}
+
+async function refreshInspectorWorkspace() {
+  if (inspectorWorkspaceInFlight) {
+    inspectorWorkspacePending = true;
+    return;
+  }
+  const cwd = state.cwd;
+  if (!cwd) {
+    Object.assign(inspectorWorkspace, { cwd: null, files: [], loading: false, error: "", notRepo: false });
+    renderSessionInspector();
+    return;
+  }
+  inspectorWorkspaceInFlight = true;
+  if (inspectorWorkspace.cwd !== cwd) {
+    Object.assign(inspectorWorkspace, { cwd, files: [], loading: true, error: "", notRepo: false });
+    state.inspectorExpandedFile = null;
+    renderSessionInspector();
+  }
+  try {
+    const result = await api.gitWorkspaceChanges(cwd);
+    if (cwd !== state.cwd) return;
+    if (!result || !result.ok) {
+      Object.assign(inspectorWorkspace, {
+        cwd,
+        files: [],
+        loading: false,
+        error: result && result.error || "无法读取工作区变更",
+        notRepo: !!(result && result.notRepo),
+      });
+    } else {
+      Object.assign(inspectorWorkspace, {
+        cwd,
+        files: mergeInspectorWorkspaceFiles(Array.isArray(result.files) ? result.files : []),
+        loading: false,
+        error: "",
+        notRepo: false,
+      });
+      if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
+    }
+    renderSessionInspector();
+  } catch (error) {
+    if (cwd === state.cwd) {
+      Object.assign(inspectorWorkspace, {
+        cwd,
+        files: [],
+        loading: false,
+        error: String(error && error.message ? error.message : error),
+        notRepo: false,
+      });
+      renderSessionInspector();
+    }
+  } finally {
+    inspectorWorkspaceInFlight = false;
+    if (inspectorWorkspacePending) {
+      inspectorWorkspacePending = false;
+      scheduleInspectorWorkspaceRefresh(0);
+    }
+  }
+}
+
+function scheduleInspectorWorkspaceRefresh(delay = 80) {
+  clearTimeout(inspectorWorkspaceRefreshTimer);
+  inspectorWorkspaceRefreshTimer = setTimeout(() => {
+    inspectorWorkspaceRefreshTimer = null;
+    refreshInspectorWorkspace();
+  }, delay);
+}
+
+async function refreshInspectorFileDiff(filePath) {
+  const cwd = state.cwd;
+  const file = inspectorWorkspace.cwd === cwd
+    ? inspectorWorkspace.files.find((item) => item.path === filePath)
+    : null;
+  if (!file || file.diffLoading) return;
+  file.diffLoading = true;
+  file.diffError = "";
+  renderSessionInspector();
+  try {
+    const result = await api.gitWorkspaceDiff(cwd, { file: file.path, untracked: file.untracked });
+    const current = inspectorWorkspace.cwd === cwd
+      ? inspectorWorkspace.files.find((item) => item.path === filePath)
+      : null;
+    if (!current) return;
+    current.diffLoading = false;
+    current.diffs = result && result.ok && result.diff ? [result.diff] : [];
+    current.diffError = result && !result.ok ? result.error || "无法读取差异" : "";
+    renderSessionInspector();
+  } catch (error) {
+    const current = inspectorWorkspace.files.find((item) => item.path === filePath);
+    if (!current || inspectorWorkspace.cwd !== cwd) return;
+    current.diffLoading = false;
+    current.diffError = String(error && error.message ? error.message : error);
+    renderSessionInspector();
+  }
 }
 
 function inspectorTabHtml(id, label, count) {
@@ -51,28 +174,40 @@ function inspectorEmptyHtml(title, detail) {
 
 function renderInspectorFiles(data) {
   const files = data.files;
+  if (data.filesLoading) return inspectorEmptyHtml("正在读取变更", "");
+  if (data.notRepo) return inspectorEmptyHtml("当前项目不是 Git 仓库", "");
+  if (data.filesError) return inspectorEmptyHtml("无法读取工作区变更", data.filesError);
   if (!files.length) {
-    return inspectorEmptyHtml("本轮没有文件变更", "完成一次代码修改后，变更会集中显示在这里。");
+    return inspectorEmptyHtml("工作区没有未提交变更", "");
   }
   const totals = files.reduce((sum, file) => ({
     add: sum.add + (file.add || 0),
     del: sum.del + (file.del || 0),
   }), { add: 0, del: 0 });
+  const hasStats = files.some((file) => file.statsKnown);
   const rows = files.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
-    const expanded = state.inspectorExpandedFile === index;
-    const detail = expanded ? `<div class="session-inspector-file-detail">${turnFileDetailHtml(file)}</div>` : "";
+    const expanded = state.inspectorExpandedFile === file.path;
+    const detailHtml = file.diffLoading && !file.diffs.length
+      ? '<div class="turn-file-detail-empty">正在读取差异…</div>'
+      : file.diffError
+        ? `<div class="turn-file-detail-empty">${escapeHtml(file.diffError)}</div>`
+        : turnFileDetailHtml(file);
+    const detail = expanded ? `<div class="session-inspector-file-detail">${detailHtml}</div>` : "";
+    const stats = file.statsKnown
+      ? `<span class="session-inspector-file-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>`
+      : "";
     return `<div class="session-inspector-file${expanded ? " expanded" : ""}">` +
       `<button type="button" class="session-inspector-file-row" data-inspector-file="${index}" aria-expanded="${expanded ? "true" : "false"}">` +
       `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>` +
       `<span class="session-inspector-file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>` +
-      `<span class="session-inspector-file-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>` +
+      stats +
       `<span class="session-inspector-file-chevron">${TOOL_DISCLOSURE_ICON}</span></button>` +
       detail + "</div>";
   }).join("");
   return `<div class="session-inspector-summary">` +
     `<span>${files.length} 个文件</span>` +
-    `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` +
+    (hasStats ? `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` : "") +
     `<button type="button" class="session-inspector-git" data-inspector-action="git">在 Git 中审阅</button></div>` +
     `<div class="session-inspector-files">${rows}</div>`;
 }
@@ -131,11 +266,13 @@ function renderSessionInspector() {
 }
 
 function scheduleSessionInspectorRender() {
-  if (sessionInspectorRenderTimer) return;
-  sessionInspectorRenderTimer = setTimeout(() => {
-    sessionInspectorRenderTimer = null;
-    renderSessionInspector();
-  }, 40);
+  if (!sessionInspectorRenderTimer) {
+    sessionInspectorRenderTimer = setTimeout(() => {
+      sessionInspectorRenderTimer = null;
+      renderSessionInspector();
+    }, 40);
+  }
+  scheduleInspectorWorkspaceRefresh();
 }
 
 function setSessionInspectorOpen(open, save = true) {
@@ -152,6 +289,7 @@ function setSessionInspectorOpen(open, save = true) {
     try { localStorage.setItem(SESSION_INSPECTOR_STORAGE_KEY, state.inspectorOpen ? "1" : "0"); } catch { /* ignore */ }
   }
   renderSessionInspector();
+  if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
 }
 
 els.btnInspector.addEventListener("click", () => setSessionInspectorOpen(!state.inspectorOpen));
@@ -172,8 +310,11 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   const fileButton = event.target.closest("[data-inspector-file]");
   if (!fileButton) return;
   const index = Number(fileButton.dataset.inspectorFile);
-  state.inspectorExpandedFile = state.inspectorExpandedFile === index ? null : index;
+  const file = inspectorData().files[index];
+  if (!file) return;
+  state.inspectorExpandedFile = state.inspectorExpandedFile === file.path ? null : file.path;
   renderSessionInspector();
+  if (state.inspectorExpandedFile) refreshInspectorFileDiff(file.path);
 });
 
 let inspectorResizeTimer = null;
@@ -191,4 +332,13 @@ window.addEventListener("resize", () => {
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
   const open = saved == null ? window.innerWidth >= 1280 : saved === "1";
   setSessionInspectorOpen(open, false);
+  scheduleInspectorWorkspaceRefresh(0);
+  setInterval(() => {
+    if (state.inspectorOpen || document.visibilityState !== "hidden") refreshInspectorWorkspace();
+  }, SESSION_INSPECTOR_POLL_MS);
 })();
+
+window.addEventListener("focus", () => scheduleInspectorWorkspaceRefresh(0));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") scheduleInspectorWorkspaceRefresh(0);
+});
