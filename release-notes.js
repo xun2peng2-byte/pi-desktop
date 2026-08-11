@@ -7,6 +7,17 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.11",
+      date: "2026-08-11",
+      title: "增强会话审阅与供应商导入",
+      highlights: [
+        "会话审阅栏新增 Git 工作区变更统计，实时展示暂存、未暂存、未跟踪文件和变更行数。",
+        "支持按 Agent 扫描并选择性导入 CC Switch 供应商，同时保留清晰的供应商名称。",
+        "优化冷启动连接、频道资源复用和 Pi 维护任务顺序，缩短进入工作区的等待时间。",
+        "减少审阅栏无效轮询和重复渲染，并限制超长会话的首屏分页范围。",
+      ],
+    },
+    {
       version: "1.5.10",
       date: "2026-08-10",
       title: "重构会话工作台并增强终端与运行时",

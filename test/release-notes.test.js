@@ -12,7 +12,7 @@ const ROOT = path.join(__dirname, "..");
 
 test("release notes cover every formal PI Desktop version in newest-first order", () => {
   const expected = [
-    "1.5.10", "1.5.9", "1.5.8", "1.5.7", "1.5.6", "1.5.5", "1.5.4", "1.5.3", "1.5.2", "1.5.1", "1.5.0",
+    "1.5.11", "1.5.10", "1.5.9", "1.5.8", "1.5.7", "1.5.6", "1.5.5", "1.5.4", "1.5.3", "1.5.2", "1.5.1", "1.5.0",
     "1.4.9", "1.4.8", "1.4.7", "1.4.6", "1.4.5", "1.4.4", "1.4.3", "1.4.2", "1.4.1", "1.4.0",
     "1.3.0", "1.2.0", "1.1.0", "1.0.0",
   ];
@@ -27,10 +27,10 @@ test("release notes cover every formal PI Desktop version in newest-first order"
 });
 
 test("unseen release selection shows the current release once and catches up skipped versions", () => {
-  assert.deepEqual(catalog.unseenSince("", "1.5.10").map((release) => release.version), ["1.5.10"]);
-  assert.deepEqual(catalog.unseenSince("1.5.8", "1.5.10").map((release) => release.version), ["1.5.10", "1.5.9"]);
-  assert.deepEqual(catalog.unseenSince("1.5.10", "1.5.10"), []);
-  assert.deepEqual(catalog.unseenSince("1.6.0", "1.5.10"), []);
+  assert.deepEqual(catalog.unseenSince("", "1.5.11").map((release) => release.version), ["1.5.11"]);
+  assert.deepEqual(catalog.unseenSince("1.5.8", "1.5.11").map((release) => release.version), ["1.5.11", "1.5.10", "1.5.9"]);
+  assert.deepEqual(catalog.unseenSince("1.5.11", "1.5.11"), []);
+  assert.deepEqual(catalog.unseenSince("1.6.0", "1.5.11"), []);
 });
 
 test("application and website both load the shared release notes catalog", () => {
