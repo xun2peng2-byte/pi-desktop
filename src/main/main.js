@@ -5,12 +5,16 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
+const { runtimeRootForInstallation } = require("./runtime-root");
+
+const APP_ROOT = path.join(__dirname, "..", "..");
 
 // Packaged resources are immutable seeds on every platform. Pi/Node updates and
-// health stamps live in userData, so recovery never has to carry a second archive.
+// health stamps are isolated per installation so side-by-side versions cannot
+// replace each other's Pi/Node runtime.
 if (app.isPackaged) {
-  process.env.PI_DESKTOP_RUNTIME_ROOT ||= path.join(app.getPath("userData"), "runtime");
-  process.env.PI_DESKTOP_BUNDLED_ROOT ||= path.join(__dirname, "..", "..");
+  process.env.PI_DESKTOP_RUNTIME_ROOT ||= runtimeRootForInstallation(app.getPath("userData"), APP_ROOT);
+  process.env.PI_DESKTOP_BUNDLED_ROOT ||= APP_ROOT;
 }
 
 const { AppConfigStore } = require("./app-config-store");
@@ -71,7 +75,10 @@ const BUNDLE_MUTATING_COMMANDS = new Set([
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
 if (!process.env.NODE_COMPILE_CACHE) {
-  process.env.NODE_COMPILE_CACHE = path.join(app.getPath("userData"), "compile-cache");
+  process.env.NODE_COMPILE_CACHE = path.join(
+    process.env.PI_DESKTOP_RUNTIME_ROOT || app.getPath("userData"),
+    "compile-cache"
+  );
 }
 
 // Optional smoke-test logging: set PI_DESKTOP_SMOKE_LOG to a file path to
@@ -113,7 +120,7 @@ const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
 const getProjects = () => configStore.getProjects();
 const modelsStore = new ModelsStore(getAgentDir());
-const providerAutomation = new ProviderAutomation({ appRoot: path.join(__dirname, "..", "..") });
+const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
 const readModelsConfig = () => modelsStore.read();
 
 // ---------------------------------------------------------------------------
@@ -214,7 +221,7 @@ const sshDataDir = path.join(app.getPath("userData"), "ssh");
 const sshManager = new SshManager({
   file: path.join(sshDataDir, "connections.json"),
   dataDir: sshDataDir,
-  appRoot: path.join(__dirname, "..", ".."),
+  appRoot: APP_ROOT,
   codec: {
     encrypt(value) {
       if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存 SSH 凭据");
@@ -317,7 +324,7 @@ const {
 } = channelManager;
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 const piMaintenance = new PiMaintenanceRunner({
-  appRoot: path.join(__dirname, "..", ".."),
+  appRoot: APP_ROOT,
   resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
 });
 

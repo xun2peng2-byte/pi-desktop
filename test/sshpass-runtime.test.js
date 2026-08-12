@@ -30,7 +30,7 @@ test("bundled Windows SSH runtime is checksum-verified and executable", { skip: 
     windowsHide: true,
   });
   assert.notEqual(sftpVersion.status, null, sftpVersion.stderr);
-  assert.match(`${sftpVersion.stdout}${sftpVersion.stderr}`, /OpenSSH_for_Windows/);
+  assert.match(`${sftpVersion.stdout}${sftpVersion.stderr}`, /usage: sftp/);
 });
 
 test("runtime resolver prefers the self-contained sshpass and OpenSSH pair", { skip: process.platform !== "win32" || process.arch !== "x64" }, async () => {

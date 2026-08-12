@@ -53,6 +53,18 @@ async function waitForCdp(child) {
   throw new Error("等待打包应用启动超时");
 }
 
+async function waitForPiChannel(child, smokeLog) {
+  const started = Date.now();
+  while (Date.now() - started < 60000) {
+    if (child.exitCode !== null) throw new Error(`应用提前退出，代码 ${child.exitCode}`);
+    const log = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, "utf8") : "";
+    if (/channel bundle (?:hit|miss)/.test(log)) return;
+    if (/startup prewarm failed/.test(log)) throw new Error(`Pi 频道启动失败：\n${log}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("等待打包应用 Pi 频道就绪超时");
+}
+
 async function main() {
   const required = [
     executable,
@@ -75,7 +87,13 @@ async function main() {
   }
 
   fs.rmSync(userData, { recursive: true, force: true });
-  const environment = { ...process.env, PATH: "C:\\Windows\\System32", Path: "C:\\Windows\\System32" };
+  const smokeLog = path.join(userData, "packaged-startup.log");
+  const environment = {
+    ...process.env,
+    PATH: "C:\\Windows\\System32",
+    Path: "C:\\Windows\\System32",
+    PI_DESKTOP_SMOKE_LOG: smokeLog,
+  };
   delete environment.NODE;
   delete environment.NODE_PATH;
   delete environment.ELECTRON_RUN_AS_NODE;
@@ -89,11 +107,16 @@ async function main() {
 
   try {
     const pages = await waitForCdp(child);
+    await waitForPiChannel(child, smokeLog);
     const pageTitles = pages.filter((page) => page.type === "page").map((page) => page.title);
     if (!pageTitles.includes("PI Desktop")) {
       throw new Error(`打包应用标题不正确：${pageTitles.join(", ") || "缺失"}`);
     }
+    if (fs.existsSync(path.join(userData, "runtime"))) {
+      throw new Error("打包应用仍创建了跨安装共享的旧 runtime 目录");
+    }
     process.stdout.write(`打包应用已在无 Node PATH 环境启动：${pageTitles.join(", ")}\n`);
+    process.stdout.write("Pi RPC 频道已完成 get_state 与首屏加载\n");
     process.stdout.write(`便携 Node：${bundledNode}\n`);
   } finally {
     spawnSync("C:/Windows/System32/taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], {
