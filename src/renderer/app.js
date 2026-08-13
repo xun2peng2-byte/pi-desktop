@@ -116,6 +116,7 @@ const els = {
   inspectorBadge: $("inspector-badge"),
   sessionWorkspace: $("session-workspace"),
   sessionInspector: $("session-inspector"),
+  sessionInspectorResizer: $("session-inspector-resizer"),
   sessionInspectorTabs: $("session-inspector-tabs"),
   sessionInspectorBody: $("session-inspector-body"),
   sessionInspectorClose: $("session-inspector-close"),

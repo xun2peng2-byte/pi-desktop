@@ -359,7 +359,8 @@ test("server deploy script validates checksums, locks releases, and rolls back f
   assert.doesNotMatch(script, /\r/, "deploy script must use Unix line endings");
   assert.match(script, /flock -n/);
   assert.match(script, /sha256/);
-  assert.match(script, /cp -al/);
+  assert.match(script, /cp -a/);
+  assert.doesNotMatch(script, /cp -al/);
   assert.match(script, /Release retention kept/);
   assert.match(script, /compose\.yaml\|nginx\.conf/);
   assert.match(script, /rollback_on_exit/);

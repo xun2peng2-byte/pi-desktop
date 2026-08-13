@@ -1,4 +1,5 @@
 .session-workspace {
+  --session-inspector-width: 316px;
   position: relative;
   display: flex;
   flex: 1;
@@ -8,9 +9,10 @@
 }
 
 .session-inspector {
-  width: 316px;
+  position: relative;
+  width: var(--session-inspector-width);
   min-width: 270px;
-  max-width: 36vw;
+  max-width: min(72vw, 900px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -20,6 +22,28 @@
   color: var(--text-dim);
 }
 .session-inspector[hidden] { display: none; }
+
+.session-inspector-resizer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.session-inspector-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background 0.15s var(--ease);
+}
+.session-inspector-resizer:hover::before,
+.session-inspector-resizer.dragging::before { background: var(--accent-border); }
+body.col-resizing-inspector { user-select: none; cursor: col-resize; }
+body.col-resizing-inspector * { cursor: col-resize !important; }
 
 .session-inspector-head {
   min-height: 43px;
@@ -113,6 +137,8 @@
   cursor: pointer;
 }
 .session-inspector-git:hover { color: var(--text); border-color: var(--accent-border); background: var(--accent-soft); }
+.session-inspector-git-actions { min-width: 0; margin-left: auto; display: flex; gap: 5px; overflow-x: auto; }
+.session-inspector-git-actions .session-inspector-git { margin-left: 0; white-space: nowrap; }
 
 .session-inspector-files { display: flex; flex-direction: column; }
 .session-inspector-file { min-width: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
@@ -185,7 +211,7 @@
 .session-inspector-empty-detail { max-width: 210px; color: var(--text-faint); font-size: 10.5px; line-height: 1.55; }
 
 @media (max-width: 1180px) {
-  .session-inspector { width: 286px; min-width: 260px; }
+  .session-inspector { min-width: 260px; }
 }
 
 @media (max-width: 1050px) {
@@ -195,14 +221,14 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(320px, calc(100% - 46px));
+    width: min(var(--session-inspector-width), calc(100% - 46px));
     max-width: none;
     box-shadow: -12px 0 32px rgb(0 0 0 / 0.28);
   }
 }
 
 @media (min-width: 701px) and (max-width: 1050px) {
-  .session-workspace.inspector-open .chat-surface { margin-right: min(320px, calc(100% - 46px)); }
+  .session-workspace.inspector-open .chat-surface { margin-right: min(var(--session-inspector-width), calc(100% - 46px)); }
 }
 
 @media (max-width: 700px) {

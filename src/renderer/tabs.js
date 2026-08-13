@@ -133,20 +133,24 @@ window.WorkspaceTabs = (() => {
     persist();
   }
 
-  function closeTab(id) {
+  function closeTab(id, { activateNext = true, force = false } = {}) {
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const tab = tabs[idx];
-    if (tab.pinned) return; // 固定标签不可关闭，先取消固定
+    if (tab.pinned && !force) return; // 固定标签不可关闭，先取消固定；删除会话时 force 摘掉
     tabs.splice(idx, 1);
     doneSet.delete(tab.file || id);
     closePanelContext(tab);
     if (activeId === id) {
-      const next = tabs[Math.min(idx, tabs.length - 1)];
-      if (next) activate(next.id);
-      else {
+      if (activateNext) {
+        const next = tabs[Math.min(idx, tabs.length - 1)];
+        if (next) activate(next.id);
+        else {
+          activeId = null;
+          showView("empty");
+        }
+      } else {
         activeId = null;
-        showView("empty");
       }
     }
     render();
@@ -283,8 +287,14 @@ window.WorkspaceTabs = (() => {
   }
 
   /** 侧栏删除会话后同步关掉它的标签 */
-  function closeSessionTab(file) {
-    closeTab(sessionId(file));
+  function closeSessionTab(file, options) {
+    closeTab(sessionId(file), options);
+  }
+
+  function deleteActiveSessionTab(tab) {
+    if (!tab || tab.kind !== "session" || !tab.file || typeof deleteSession !== "function") return;
+    const entry = ctx.state.sessions.find((session) => session.file === tab.file);
+    deleteSession(entry || { file: tab.file, title: tab.customTitle || tab.label || "未命名会话" });
   }
 
   function isActive(kind) {
@@ -616,11 +626,13 @@ window.WorkspaceTabs = (() => {
     if (!t) return;
     menuEl = document.createElement("div");
     menuEl.className = "wtab-menu";
+    const canDeleteSession = t.kind === "session" && t.file && !String(t.file).startsWith("ephemeral-");
     menuEl.innerHTML = TabsView.ctxMenuHtml([
       { act: "pin", label: t.pinned ? "取消固定" : "固定标签页", icon: TabsView.SVGS.pin },
       { act: "rename", label: "重命名…" },
       { sep: true },
       { act: "close", label: "关闭标签页", icon: TabsView.SVGS.close, disabled: !!t.pinned },
+      ...(canDeleteSession ? [{ act: "delete", label: "删除会话", danger: true }] : []),
     ]);
     document.body.appendChild(menuEl);
     const mw = menuEl.offsetWidth;
@@ -636,6 +648,7 @@ window.WorkspaceTabs = (() => {
       if (act === "pin") togglePin(id);
       else if (act === "rename") startRename(id);
       else if (act === "close") closeTab(id);
+      else if (act === "delete") deleteActiveSessionTab(t);
     });
   }
 

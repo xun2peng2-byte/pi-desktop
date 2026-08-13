@@ -7,6 +7,15 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.12",
+      date: "2026-08-12",
+      title: "隔离多安装版本运行时并完善启动校验",
+      highlights: [
+        "不同安装目录的 PI Desktop 版本使用隔离的 Pi 与 Node 运行时，避免互相更新。",
+        "完善无系统 Node 环境下的打包启动检查。",
+      ],
+    },
+    {
       version: "1.5.11",
       date: "2026-08-11",
       title: "增强会话审阅与供应商导入",

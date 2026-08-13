@@ -87,6 +87,9 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     resetTurnNavigator();
     buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
     rebuildChat();
+    if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
+      finalizeSettledTurnPresentation();
+    }
   }
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树

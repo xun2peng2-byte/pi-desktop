@@ -59,6 +59,24 @@ test("closed or hidden session inspector does no workspace polling", () => {
   assert.doesNotMatch(inspector, /state\.inspectorOpen \|\| document\.visibilityState !== "hidden"/);
 });
 
+test("session inspector keeps width and merges session files across projects", () => {
+  const html = read("src/renderer/index.html");
+  const inspector = read("src/renderer/session-inspector.js");
+  const styles = read("src/renderer/styles-session-inspector.css");
+  const activity = read("src/renderer/tool-activity.js");
+
+  assert.match(html, /id="session-inspector-resizer"/);
+  assert.match(inspector, /SESSION_INSPECTOR_WIDTH_KEY/);
+  assert.match(inspector, /PiTurnSummary\.collectChangedFiles\(state\.blocks\)/);
+  assert.match(inspector, /Promise\.all\(queryCwds\.map/);
+  assert.match(inspector, /result\.root \|\| entry\.cwd/);
+  assert.match(inspector, /data-inspector-git-cwd/);
+  assert.match(styles, /cursor: col-resize/);
+  assert.match(activity, /setSessionInspectorSummary\(\)/);
+  assert.match(activity, /block\.expanded = false/);
+  assert.match(inspector, /setSessionInspectorOpen\(true, false\)/);
+});
+
 test("old sessions render indexed history before the Pi channel finishes resuming", () => {
   const main = read("src/main/main.js");
   const preload = read("src/main/preload.js");
@@ -73,6 +91,7 @@ test("old sessions render indexed history before the Pi channel finishes resumin
   assert.match(sidebar, /historyPage: response\.page/);
   assert.match(sidebar, /historyPageMatchesBundle\(renderedHistoryPage, res\.data\)/);
   assert.match(connection, /if \(!retainConversation\)/);
+  assert.match(connection, /!connectedStreaming.*finalizeSettledTurnPresentation/s);
   assert.match(sidebar, /state\.sessionPreparing = true/);
   assert.match(history, /state\.sessionPreparing \|\| !state\.history\.hasMore/);
 });

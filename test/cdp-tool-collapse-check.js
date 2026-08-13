@@ -835,6 +835,7 @@ async function main() {
     ], { cursor: 4, total: 4, remaining: 0, isStreaming: true });
     rebuildChat();
     adoptLiveRunStats();
+    setSessionInspectorOpen(false, false);
     const reattachedUserIndex = state.blocks.map((block) => block.kind).lastIndexOf("user");
     const reattachedBlocks = state.blocks.slice(reattachedUserIndex + 1);
     const reattached = {
@@ -860,6 +861,8 @@ async function main() {
       processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
       processItemsHidden: process.items.every((item) => item.el.hidden),
       finalVisible: !afterBlocks.filter((block) => block.kind === "assistant").at(-1).el.hidden,
+      inspectorOpen: state.inspectorOpen,
+      inspectorTab: state.inspectorTab,
       files: files.files.map((file) => file.path),
     };
   })()`);
@@ -867,6 +870,7 @@ async function main() {
   check("运行中重挂历史不提前生成文件变更", liveCompletion.reattached.process === 0 && liveCompletion.reattached.files === 0 && liveCompletion.reattached.visibleAnalysis, liveCompletion);
   check("自动续跑等待期间不提前生成文件变更", liveCompletion.retryPending.process === 0 && liveCompletion.retryPending.files === 0 && liveCompletion.retryPending.visibleAnalysis, liveCompletion);
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
+  check("settled 后关闭的审阅栏自动进入变更总结", liveCompletion.inspectorOpen && liveCompletion.inspectorTab === "files", liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
 
   console.log("[6] 超长单轮结束后自动进入总结态");

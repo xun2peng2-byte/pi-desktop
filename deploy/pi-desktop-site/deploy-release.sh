@@ -111,9 +111,9 @@ available=$(df -Pk "$(dirname "$CURRENT")" | awk 'NR == 2 {print $4 * 1024}')
 required=$((incoming_size + 268435456))
 [ "$available" -ge "$required" ] || fail "Insufficient disk space: need $required bytes, have $available bytes."
 
-log 'Creating hard-linked candidate from the current release.'
+log 'Creating an independent candidate from the current release.'
 rm -rf "$NEXT" "$PREVIOUS"
-cp -al "$CURRENT" "$NEXT"
+cp -a "$CURRENT" "$NEXT"
 while IFS= read -r -d '' source; do
   relative=${source#"$INCOMING"/}
   case "$relative" in

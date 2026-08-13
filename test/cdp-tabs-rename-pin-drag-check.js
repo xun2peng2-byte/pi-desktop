@@ -119,7 +119,7 @@ async function main() {
   await evaluate(`${tabEl(sessionId)}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 120, clientY: 20 }))`);
   await waitFor(`!!document.querySelector(".wtab-menu")`);
   check("右键菜单出现", true);
-  check("菜单含固定/重命名/关闭", await evaluate(`[...document.querySelectorAll(".wtab-menu-item")].map((b) => b.textContent.trim()).join("|") === "固定标签页|重命名…|关闭标签页"`), await evaluate(`[...document.querySelectorAll(".wtab-menu-item")].map((b) => b.textContent.trim())`));
+  check("菜单含固定/重命名/关闭/删除会话", await evaluate(`[...document.querySelectorAll(".wtab-menu-item")].map((b) => b.textContent.trim()).join("|") === "固定标签页|重命名…|关闭标签页|删除会话"`), await evaluate(`[...document.querySelectorAll(".wtab-menu-item")].map((b) => b.textContent.trim())`));
   await evaluate(`document.querySelector('.wtab-menu [data-act="pin"]').click()`);
   await sleep(200);
   tabs = await evaluate(SNAP);

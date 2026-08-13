@@ -524,27 +524,52 @@ async function refreshPoolStatus(render = true) {
   }
 }
 
+function pickSessionAfterDelete(sessions, deletedFile, cwd) {
+  const remaining = sessions.filter((session) => session.file !== deletedFile);
+  return remaining.find((session) => session.cwd === cwd) || remaining[0] || null;
+}
+
 async function deleteSession(session) {
-  if (state.session && state.session.sessionFile === session.file) {
-    toast("不能删除当前正在进行的会话", "warning");
+  if (!session || !session.file || String(session.file).startsWith("ephemeral-")) {
+    toast("会话还未保存", "warning");
     return;
   }
+  const file = session.file;
+  const isCurrent = state.activeFile === file || (state.session && state.session.sessionFile === file);
+  const running = state.runningSessions.has(file);
+  const title = session.title || "未命名会话";
   const ok = await confirmDialog({
     title: "删除会话",
-    message: `确定删除「${session.title}」吗？会话文件将移入回收站。`,
+    message: running
+      ? `「${title}」正在运行，确定停止并删除吗？会话文件将移入回收站。`
+      : `确定删除「${title}」吗？会话文件将移入回收站。`,
     okText: "删除",
     danger: true,
   });
   if (!ok) return;
-  const res = await api.deleteSession(session.file);
-  if (res && res.ok) {
-    state.sessions = state.sessions.filter((s) => s.file !== session.file);
-    if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(session.file);
-    renderSessionList();
-    toast("会话已删除", "info", 2500);
-  } else {
+  const res = await api.deleteSession(file);
+  if (!res || !res.ok) {
     toast((res && res.error) || "删除失败", "error");
+    return;
   }
+  pendingStubs.delete(file);
+  state.sessions = state.sessions.filter((item) => item.file !== file);
+  state.runningSessions.delete(file);
+  if (state.pinned.has(file)) {
+    const list = await api.setSessionPinned(file, false);
+    if (Array.isArray(list)) state.pinned = new Set(list);
+  }
+  if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(file, { activateNext: !isCurrent, force: true });
+  renderSessionList();
+  toast("会话已删除", "info", 2500);
+  if (!isCurrent) return;
+  const next = pickSessionAfterDelete(state.sessions, file, state.cwd);
+  if (next) {
+    if (window.WorkspaceTabs) WorkspaceTabs.openSession(next.file);
+    else await switchToSession(next.file);
+    return;
+  }
+  await beginNewSession();
 }
 
 // --- 新会话即时可见 -----------------------------------------------------------

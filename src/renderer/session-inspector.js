@@ -1,9 +1,13 @@
 "use strict";
 
-// Session review drawer. Files come from the live Git worktree; tasks and
-// activity reuse chat snapshots, so opening it never changes conversation data.
+// Session review drawer. Files reuse the current chat's tool snapshots and
+// live Git worktrees; opening it never changes conversation data.
 
 const SESSION_INSPECTOR_STORAGE_KEY = "piDesktop.sessionInspectorOpen";
+const SESSION_INSPECTOR_WIDTH_KEY = "piDesktop.sessionInspectorWidth";
+const SESSION_INSPECTOR_DEFAULT_WIDTH = 316;
+const SESSION_INSPECTOR_MIN_WIDTH = 260;
+const SESSION_INSPECTOR_MAX_WIDTH = 900;
 const SESSION_INSPECTOR_POLL_MS = 1200;
 let sessionInspectorRenderTimer = null;
 let inspectorWorkspaceRefreshTimer = null;
@@ -16,6 +20,48 @@ const inspectorWorkspace = {
   error: "",
   notRepo: false,
 };
+
+function inspectorPathKey(value) {
+  const path = String(value || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "");
+  return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
+}
+
+function inspectorPathInside(file, cwd) {
+  const fileKey = inspectorPathKey(file);
+  const cwdKey = inspectorPathKey(cwd);
+  return !!cwdKey && (fileKey === cwdKey || fileKey.startsWith(`${cwdKey}/`));
+}
+
+function inspectorAbsolutePath(value) {
+  return /^(?:[a-z]:[\\/]|[\\/])/i.test(String(value || ""));
+}
+
+function inspectorRelativePath(filePath, cwd) {
+  const path = String(filePath || "").replace(/\\/g, "/");
+  const root = String(cwd || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!inspectorPathInside(path, root)) return path;
+  return path.slice(root.length).replace(/^\/+/, "") || path;
+}
+
+function inspectorProjectForFile(filePath, cwd, projects) {
+  if (!inspectorAbsolutePath(filePath)) return cwd || null;
+  return [...new Set((projects || []).filter(Boolean))]
+    .sort((a, b) => inspectorPathKey(b).length - inspectorPathKey(a).length)
+    .find((project) => inspectorPathInside(filePath, project)) || null;
+}
+
+function inspectorFileKey(file) {
+  const absolute = inspectorPathKey(file && file.absolutePath);
+  return absolute || `${inspectorPathKey(file && file.cwd)}\u0000${inspectorPathKey(file && (file.gitPath || file.path))}`;
+}
+
+function inspectorMergeStatus(previous, next) {
+  if (!previous) return next;
+  if (previous === "added" && next === "modified") return "added";
+  if (previous === "deleted" && (next === "added" || next === "untracked")) return "modified";
+  if (previous === "renamed" && next === "modified") return "renamed";
+  return next;
+}
 
 function inspectorTasks() {
   return state.todo && Array.isArray(state.todo.tasks)
@@ -36,21 +82,21 @@ function inspectorActivityItems() {
 }
 
 function inspectorData() {
-  const workspaceCurrent = inspectorWorkspace.cwd === state.cwd;
+  const current = inspectorWorkspace.cwd === state.cwd;
   return {
-    files: workspaceCurrent ? inspectorWorkspace.files : [],
-    filesLoading: !!state.cwd && (!workspaceCurrent || inspectorWorkspace.loading),
-    filesError: workspaceCurrent ? inspectorWorkspace.error : "",
-    notRepo: workspaceCurrent && inspectorWorkspace.notRepo,
+    files: current ? inspectorWorkspace.files : [],
+    filesLoading: !!state.cwd && (!current || inspectorWorkspace.loading),
+    filesError: current ? inspectorWorkspace.error : "",
+    notRepo: current && inspectorWorkspace.notRepo,
     tasks: inspectorTasks(),
     activity: inspectorActivityItems(),
   };
 }
 
 function mergeInspectorWorkspaceFiles(files) {
-  const previous = new Map(inspectorWorkspace.files.map((file) => [file.path, file]));
+  const previous = new Map(inspectorWorkspace.files.map((file) => [inspectorFileKey(file), file]));
   return files.map((file) => {
-    const old = previous.get(file.path);
+    const old = previous.get(inspectorFileKey(file));
     return {
       ...file,
       diffs: old && Array.isArray(old.diffs) ? old.diffs : [],
@@ -62,8 +108,85 @@ function mergeInspectorWorkspaceFiles(files) {
 
 function inspectorWorkspaceKey(files) {
   return JSON.stringify(files.map((file) => [
-    file.path, file.status, !!file.untracked, file.add || 0, file.del || 0, !!file.statsKnown,
+    inspectorFileKey(file), file.path, file.status, !!file.untracked, file.add || 0, file.del || 0, !!file.statsKnown,
   ]));
+}
+
+function inspectorSessionFiles() {
+  const changed = typeof PiTurnSummary !== "undefined"
+    ? PiTurnSummary.collectChangedFiles(state.blocks)
+    : [];
+  return changed.map((file) => {
+    const absolute = inspectorAbsolutePath(file.path);
+    const cwd = inspectorProjectForFile(file.path, state.cwd, state.projects) || (absolute ? null : state.cwd);
+    const gitPath = cwd ? inspectorRelativePath(file.path, cwd) : file.path;
+    const absolutePath = absolute
+      ? file.path
+      : cwd ? `${String(cwd).replace(/[\\/]+$/, "")}/${file.path}` : file.path;
+    return {
+      ...file,
+      cwd,
+      gitPath,
+      absolutePath,
+      source: "session",
+      sessionChanged: true,
+      statsKnown: true,
+    };
+  });
+}
+
+function combineInspectorFiles(sessionFiles, workspaceResults) {
+  const projects = [...new Set(workspaceResults.map((entry) => entry.cwd).filter(Boolean))];
+  const files = new Map();
+  const add = (file) => {
+    const key = inspectorFileKey(file);
+    const previous = files.get(key);
+    if (!previous) {
+      files.set(key, file);
+      return;
+    }
+    const sessionFirst = previous.sessionChanged ? previous : file.sessionChanged ? file : previous;
+    files.set(key, {
+      ...previous,
+      ...file,
+      path: sessionFirst.path,
+      gitPath: sessionFirst.gitPath || file.gitPath || file.path,
+      cwd: sessionFirst.cwd || file.cwd,
+      status: inspectorMergeStatus(sessionFirst.status, file.status),
+      add: sessionFirst.sessionChanged ? sessionFirst.add || 0 : file.add || 0,
+      del: sessionFirst.sessionChanged ? sessionFirst.del || 0 : file.del || 0,
+      statsKnown: !!(sessionFirst.statsKnown || file.statsKnown),
+      diffs: sessionFirst.diffs && sessionFirst.diffs.length ? sessionFirst.diffs : file.diffs || [],
+      sessionChanged: !!(previous.sessionChanged || file.sessionChanged),
+      workspaceChanged: !!(previous.workspaceChanged || file.workspaceChanged),
+    });
+  };
+  sessionFiles.forEach(add);
+  for (const entry of workspaceResults) {
+    if (!entry.result || !entry.result.ok) continue;
+    for (const file of Array.isArray(entry.result.files) ? entry.result.files : []) {
+      const root = entry.result.root || entry.cwd;
+      add({
+        ...file,
+        cwd: entry.cwd,
+        root,
+        gitPath: file.path,
+        absolutePath: root ? `${String(root).replace(/[\\/]+$/, "")}/${file.path}` : file.path,
+        source: "workspace",
+        workspaceChanged: true,
+      });
+    }
+  }
+  const multipleProjects = projects.length > 1 || sessionFiles.some((file) => file.cwd && file.cwd !== state.cwd);
+  return [...files.values()].map((file) => {
+    const relative = file.gitPath || file.path;
+    const fullPath = file.absolutePath || (file.cwd ? `${String(file.cwd).replace(/[\\/]+$/, "")}/${relative}` : file.path);
+    return {
+      ...file,
+      displayPath: multipleProjects && file.cwd ? fullPath : relative,
+      titlePath: fullPath,
+    };
+  });
 }
 
 async function refreshInspectorWorkspace() {
@@ -84,21 +207,34 @@ async function refreshInspectorWorkspace() {
     renderSessionInspector();
   }
   try {
-    const result = await api.gitWorkspaceChanges(cwd);
+    const sessionFiles = inspectorSessionFiles();
+    const changedProjects = typeof PiTurnSummary !== "undefined"
+      ? PiTurnSummary.collectChangedProjects(sessionFiles, cwd, state.projects)
+      : [];
+    const queryCwds = [...new Set([cwd, ...changedProjects].filter(Boolean))];
+    const workspaceResults = await Promise.all(queryCwds.map(async (project) => {
+      try {
+        return { cwd: project, result: await api.gitWorkspaceChanges(project) };
+      } catch (error) {
+        return { cwd: project, result: { ok: false, error: String(error && error.message ? error.message : error) } };
+      }
+    }));
     if (cwd !== state.cwd) return;
-    let shouldRender = true;
-    if (!result || !result.ok) {
+    const currentResult = workspaceResults.find((entry) => entry.cwd === cwd)?.result;
+    const files = combineInspectorFiles(sessionFiles, workspaceResults);
+    const workspaceChanged = inspectorWorkspaceKey(files) !== inspectorWorkspaceKey(inspectorWorkspace.files);
+    const hasSessionFiles = sessionFiles.length > 0;
+    const currentError = currentResult && !currentResult.ok ? currentResult.error || "无法读取工作区变更" : "";
+    const shouldRender = workspaceChanged || inspectorWorkspace.loading || !!inspectorWorkspace.error || inspectorWorkspace.notRepo;
+    if (!currentResult || !currentResult.ok) {
       Object.assign(inspectorWorkspace, {
         cwd,
-        files: [],
+        files: mergeInspectorWorkspaceFiles(files),
         loading: false,
-        error: result && result.error || "无法读取工作区变更",
-        notRepo: !!(result && result.notRepo),
+        error: hasSessionFiles ? "" : currentError,
+        notRepo: !hasSessionFiles && !!(currentResult && currentResult.notRepo),
       });
     } else {
-      const files = Array.isArray(result.files) ? result.files : [];
-      const workspaceChanged = inspectorWorkspaceKey(files) !== inspectorWorkspaceKey(inspectorWorkspace.files);
-      shouldRender = workspaceChanged || inspectorWorkspace.loading || !!inspectorWorkspace.error || inspectorWorkspace.notRepo;
       Object.assign(inspectorWorkspace, {
         cwd,
         files: workspaceChanged ? mergeInspectorWorkspaceFiles(files) : inspectorWorkspace.files,
@@ -106,9 +242,9 @@ async function refreshInspectorWorkspace() {
         error: "",
         notRepo: false,
       });
-      if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
     }
     if (shouldRender) renderSessionInspector();
+    if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
   } catch (error) {
     if (cwd === state.cwd) {
       Object.assign(inspectorWorkspace, {
@@ -141,16 +277,17 @@ function scheduleInspectorWorkspaceRefresh(delay = 80) {
 async function refreshInspectorFileDiff(filePath) {
   const cwd = state.cwd;
   const file = inspectorWorkspace.cwd === cwd
-    ? inspectorWorkspace.files.find((item) => item.path === filePath)
+    ? inspectorWorkspace.files.find((item) => inspectorFileKey(item) === filePath || item.path === filePath)
     : null;
-  if (!file || file.diffLoading) return;
+  if (!file || file.diffLoading || !file.workspaceChanged || file.diffs.length) return;
+  const projectCwd = file.cwd || cwd;
   file.diffLoading = true;
   file.diffError = "";
   renderSessionInspector();
   try {
-    const result = await api.gitWorkspaceDiff(cwd, { file: file.path, untracked: file.untracked });
+    const result = await api.gitWorkspaceDiff(projectCwd, { file: file.gitPath || file.path, untracked: file.untracked });
     const current = inspectorWorkspace.cwd === cwd
-      ? inspectorWorkspace.files.find((item) => item.path === filePath)
+      ? inspectorWorkspace.files.find((item) => inspectorFileKey(item) === filePath || item.path === filePath)
       : null;
     if (!current) return;
     current.diffLoading = false;
@@ -158,7 +295,7 @@ async function refreshInspectorFileDiff(filePath) {
     current.diffError = result && !result.ok ? result.error || "无法读取差异" : "";
     renderSessionInspector();
   } catch (error) {
-    const current = inspectorWorkspace.files.find((item) => item.path === filePath);
+    const current = inspectorWorkspace.files.find((item) => inspectorFileKey(item) === filePath || item.path === filePath);
     if (!current || inspectorWorkspace.cwd !== cwd) return;
     current.diffLoading = false;
     current.diffError = String(error && error.message ? error.message : error);
@@ -188,11 +325,11 @@ function inspectorEmptyHtml(title, detail) {
 
 function renderInspectorFiles(data) {
   const files = data.files;
-  if (data.filesLoading) return inspectorEmptyHtml("正在读取变更", "");
-  if (data.notRepo) return inspectorEmptyHtml("当前项目不是 Git 仓库", "");
+  if (data.filesLoading && !files.length) return inspectorEmptyHtml("正在读取变更", "");
+  if (data.notRepo && !files.length) return inspectorEmptyHtml("当前项目不是 Git 仓库", "");
   if (data.filesError) return inspectorEmptyHtml("无法读取工作区变更", data.filesError);
   if (!files.length) {
-    return inspectorEmptyHtml("工作区没有未提交变更", "");
+    return inspectorEmptyHtml("当前没有文件变更", "");
   }
   const totals = files.reduce((sum, file) => ({
     add: sum.add + (file.add || 0),
@@ -201,7 +338,8 @@ function renderInspectorFiles(data) {
   const hasStats = files.some((file) => file.statsKnown);
   const rows = files.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
-    const expanded = state.inspectorExpandedFile === file.path;
+    const fileKey = inspectorFileKey(file);
+    const expanded = state.inspectorExpandedFile === fileKey || state.inspectorExpandedFile === file.path;
     const detailHtml = file.diffLoading && !file.diffs.length
       ? '<div class="turn-file-detail-empty">正在读取差异…</div>'
       : file.diffError
@@ -214,7 +352,7 @@ function renderInspectorFiles(data) {
     return `<div class="session-inspector-file${expanded ? " expanded" : ""}">` +
       `<button type="button" class="session-inspector-file-row" data-inspector-file="${index}" aria-expanded="${expanded ? "true" : "false"}">` +
       `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>` +
-      `<span class="session-inspector-file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>` +
+      `<span class="session-inspector-file-path" title="${escapeHtml(file.titlePath || file.path)}">${escapeHtml(file.displayPath || file.path)}</span>` +
       stats +
       `<span class="session-inspector-file-chevron">${TOOL_DISCLOSURE_ICON}</span></button>` +
       detail + "</div>";
@@ -222,7 +360,9 @@ function renderInspectorFiles(data) {
   return `<div class="session-inspector-summary">` +
     `<span>${files.length} 个文件</span>` +
     (hasStats ? `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` : "") +
-    `<button type="button" class="session-inspector-git" data-inspector-action="git">在 Git 中审阅</button></div>` +
+    `<span class="session-inspector-git-actions">${[...new Set(files.map((file) => file.cwd).filter(Boolean))].map((cwd) =>
+      `<button type="button" class="session-inspector-git" data-inspector-action="git" data-inspector-git-cwd="${escapeHtml(cwd)}">在 Git 中审阅 ${escapeHtml(projectName(cwd))}</button>`
+    ).join("")}</span></div>` +
     `<div class="session-inspector-files">${rows}</div>`;
 }
 
@@ -294,6 +434,12 @@ function scheduleSessionInspectorRender() {
   scheduleInspectorWorkspaceRefresh();
 }
 
+function setSessionInspectorSummary() {
+  state.inspectorTab = "files";
+  state.inspectorExpandedFile = null;
+  setSessionInspectorOpen(true, false);
+}
+
 function setSessionInspectorOpen(open, save = true) {
   state.inspectorOpen = !!open;
   els.sessionInspector.hidden = !state.inspectorOpen;
@@ -315,6 +461,15 @@ function setSessionInspectorOpen(open, save = true) {
   if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
 }
 
+function applySessionInspectorWidth(width, save = false) {
+  const value = Math.round(Math.min(SESSION_INSPECTOR_MAX_WIDTH, Math.max(SESSION_INSPECTOR_MIN_WIDTH, width)));
+  els.sessionWorkspace.style.setProperty("--session-inspector-width", `${value}px`);
+  els.sessionInspector.style.setProperty("--session-inspector-width", `${value}px`);
+  if (save) {
+    try { localStorage.setItem(SESSION_INSPECTOR_WIDTH_KEY, String(value)); } catch { /* ignore */ }
+  }
+}
+
 els.btnInspector.addEventListener("click", () => setSessionInspectorOpen(!state.inspectorOpen));
 els.sessionInspectorClose.addEventListener("click", () => setSessionInspectorOpen(false));
 els.sessionInspectorTabs.addEventListener("click", (event) => {
@@ -327,7 +482,7 @@ els.sessionInspectorTabs.addEventListener("click", (event) => {
 els.sessionInspectorBody.addEventListener("click", async (event) => {
   const gitButton = event.target.closest('[data-inspector-action="git"]');
   if (gitButton) {
-    if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(state.cwd || null);
+    if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(gitButton.dataset.inspectorGitCwd || state.cwd || null);
     return;
   }
   const fileButton = event.target.closest("[data-inspector-file]");
@@ -335,9 +490,37 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   const index = Number(fileButton.dataset.inspectorFile);
   const file = inspectorData().files[index];
   if (!file) return;
-  state.inspectorExpandedFile = state.inspectorExpandedFile === file.path ? null : file.path;
+  const fileKey = inspectorFileKey(file);
+  state.inspectorExpandedFile = state.inspectorExpandedFile === fileKey ? null : fileKey;
   renderSessionInspector();
-  if (state.inspectorExpandedFile) refreshInspectorFileDiff(file.path);
+  if (state.inspectorExpandedFile) refreshInspectorFileDiff(fileKey);
+});
+
+els.sessionInspectorResizer.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const resizer = els.sessionInspectorResizer;
+  const startX = event.clientX;
+  const startWidth = els.sessionInspector.getBoundingClientRect().width;
+  resizer.setPointerCapture(event.pointerId);
+  resizer.classList.add("dragging");
+  document.body.classList.add("col-resizing-inspector");
+  const move = (next) => applySessionInspectorWidth(startWidth + startX - next.clientX);
+  const stop = (next) => {
+    resizer.removeEventListener("pointermove", move);
+    resizer.removeEventListener("pointerup", stop);
+    resizer.removeEventListener("pointercancel", stop);
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("col-resizing-inspector");
+    applySessionInspectorWidth(startWidth + startX - next.clientX, true);
+  };
+  resizer.addEventListener("pointermove", move);
+  resizer.addEventListener("pointerup", stop);
+  resizer.addEventListener("pointercancel", stop);
+});
+
+els.sessionInspectorResizer.addEventListener("dblclick", () => {
+  applySessionInspectorWidth(SESSION_INSPECTOR_DEFAULT_WIDTH, true);
 });
 
 let inspectorResizeTimer = null;
@@ -352,7 +535,10 @@ window.addEventListener("resize", () => {
 
 (function initSessionInspector() {
   let saved = null;
+  let savedWidth = SESSION_INSPECTOR_DEFAULT_WIDTH;
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
+  try { savedWidth = parseInt(localStorage.getItem(SESSION_INSPECTOR_WIDTH_KEY), 10) || SESSION_INSPECTOR_DEFAULT_WIDTH; } catch { /* ignore */ }
+  applySessionInspectorWidth(savedWidth);
   const open = saved == null ? window.innerWidth >= 1280 : saved === "1";
   setSessionInspectorOpen(open, false);
   setInterval(() => {

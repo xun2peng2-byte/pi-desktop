@@ -353,6 +353,12 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   const turnBlocks = blocks.slice(userIndex + 1, end);
   if (turnBlocks.some((block) => ["turnProcess", "turnFiles", "turnActions"].includes(block.kind) || block.isTurnFinal)) return null;
 
+  // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
+  for (const block of turnBlocks) {
+    if (block.kind === "activity") block.expanded = false;
+    if (block.kind === "tool") block.expanded = false;
+  }
+
   let finalBlock = null;
   for (let i = turnBlocks.length - 1; i >= 0; i--) {
     if (turnBlocks[i].kind === "assistant") {
@@ -432,9 +438,13 @@ function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
   const userBlock = finalBlock && turnUserBefore(finalBlock);
   if (!userBlock) return false;
   const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
-  if (!decoration) return !!finalBlock.isTurnFinal;
+  if (!decoration) {
+    if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
+    return !!finalBlock.isTurnFinal;
+  }
   mountCompletedTurnDecoration(decoration);
-  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
+  else if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   scrollToBottom();
   return true;
 }
