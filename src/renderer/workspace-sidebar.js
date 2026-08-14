@@ -34,7 +34,7 @@ function cancelProjectPrepare(cwd) {
   projectPrepareTarget = null;
 }
 
-function projectItemEl(p, { empty = false, running = false, pinned = false } = {}) {
+function projectItemEl(p, { empty = false, running = false, phase = null, pinned = false } = {}) {
   const el = document.createElement("div");
   el.className =
     "project-item" +
@@ -55,7 +55,7 @@ function projectItemEl(p, { empty = false, running = false, pinned = false } = {
       ? EMPTY_PROJECT_ICON
       : `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>`) +
     `<span class="project-name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
-    (running ? `<span class="run-spin project-run" title="该项目有会话正在运行"></span>` : "") +
+    (running ? `<span class="project-run-phase" title="${escapeHtml(runPhaseLabel(phase))}">${escapeHtml(runPhaseLabel(phase))}</span><span class="run-spin project-run" title="${escapeHtml(runPhaseLabel(phase))}"></span>` : "") +
     (empty
       ? ""
       : `<div class="project-actions">` +
@@ -92,18 +92,26 @@ function projectItemEl(p, { empty = false, running = false, pinned = false } = {
 
 function renderProjects() {
   const runningCwds = new Set(state.runningSessions.values());
+  const phaseForCwd = (cwd) => {
+    const item = [...state.runDetails.values()]
+      .filter((run) => run.cwd === cwd)
+      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))[0];
+    return item && item.phase;
+  };
   els.projectList.innerHTML = "";
   if (state.emptyProjectCwd) {
     els.projectList.appendChild(
       projectItemEl(state.emptyProjectCwd, {
         empty: true,
         running: runningCwds.has(state.emptyProjectCwd),
+        phase: phaseForCwd(state.emptyProjectCwd),
       })
     );
   }
   for (const p of state.projects) {
     const el = projectItemEl(p, {
       running: runningCwds.has(p),
+      phase: phaseForCwd(p),
       pinned: state.pinnedProjects.has(p),
     });
     els.projectList.appendChild(el);
@@ -381,6 +389,8 @@ function sessionItemEl(session, opts) {
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
   const running = state.runningSessions.has(session.file);
+  const run = state.runDetails.get(session.file);
+  const phase = run && runPhaseLabel(run.phase);
   const needsAttention = !running && sessionNeedsAttention(session.file);
   const el = document.createElement("div");
   el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "") +
@@ -392,7 +402,7 @@ function sessionItemEl(session, opts) {
   if (running) el.classList.add("running");
   const size = formatSessionFileSize(session.size);
   const stateMeta = running
-    ? '<span class="session-state running">运行中</span>'
+    ? `<span class="session-state running">${escapeHtml(phase || "运行中")}</span>`
     : needsAttention
       ? '<span class="session-state attention">待查看</span>'
       : "";
@@ -498,11 +508,22 @@ function renderSessionList() {
 }
 
 function applyRunningSessions(running) {
-  const next = new Map(running.map((item) => [item.file, item.cwd]));
-  if (next.size === state.runningSessions.size) {
+  const items = running
+    .filter((item) => item && item.file)
+    .map((item) => ({
+      file: item.file,
+      cwd: item.cwd || "",
+      phase: item.phase || null,
+      startedAt: Number.isFinite(item.startedAt) ? item.startedAt : null,
+    }));
+  const next = new Map(items.map((item) => [item.file, item.cwd]));
+  const details = new Map(items.map((item) => [item.file, item]));
+  if (next.size === state.runningSessions.size && details.size === state.runDetails.size) {
     let unchanged = true;
     for (const [file, cwd] of next) {
-      if (state.runningSessions.get(file) !== cwd) {
+      const old = state.runDetails.get(file);
+      const current = details.get(file);
+      if (state.runningSessions.get(file) !== cwd || !old || old.phase !== current.phase || old.startedAt !== current.startedAt) {
         unchanged = false;
         break;
       }
@@ -510,6 +531,16 @@ function applyRunningSessions(running) {
     if (unchanged) return false;
   }
   state.runningSessions = next;
+  state.runDetails = details;
+  for (const file of state.runStarts.keys()) {
+    if (!next.has(file)) state.runStarts.delete(file);
+  }
+  for (const item of items) {
+    if (item.startedAt) state.runStarts.set(item.file, item.startedAt);
+  }
+  const activeRun = state.activeFile && details.get(state.activeFile);
+  if (activeRun && typeof setRunPhase === "function") setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
+  else if (state.activeFile && typeof setRunPhase === "function" && !next.has(state.activeFile)) setRunPhase(null);
   return true;
 }
 
@@ -555,6 +586,8 @@ async function deleteSession(session) {
   pendingStubs.delete(file);
   state.sessions = state.sessions.filter((item) => item.file !== file);
   state.runningSessions.delete(file);
+  state.runDetails.delete(file);
+  state.runStarts.delete(file);
   if (state.pinned.has(file)) {
     const list = await api.setSessionPinned(file, false);
     if (Array.isArray(list)) state.pinned = new Set(list);

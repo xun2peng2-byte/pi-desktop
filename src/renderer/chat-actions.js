@@ -187,6 +187,7 @@ async function submitUserMessageEdit(line) {
     if (response.sourceDiscarded && response.sourceFile) {
       state.sendQueues.delete(response.sourceFile);
       state.runningSessions.delete(response.sourceFile);
+      state.runDetails.delete(response.sourceFile);
       state.runStarts.delete(response.sourceFile);
       if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
     }
@@ -239,6 +240,7 @@ async function recallUserMessage(block) {
     if (response.sourceDiscarded && response.sourceFile) {
       state.sendQueues.delete(response.sourceFile);
       state.runningSessions.delete(response.sourceFile);
+      state.runDetails.delete(response.sourceFile);
       state.runStarts.delete(response.sourceFile);
     }
     applyConnectData(response.bundle);

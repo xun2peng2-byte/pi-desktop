@@ -11,11 +11,26 @@ function handleEvent(raw) {
   // 按会话记录运行开始时间（先于前/后台过滤：后台会话的起止也要记账，
   // 这样切换到正在运行的会话时，「工作中」计时接着走而不是从 0 重来）
   if (__sf) {
-    if (event.type === "agent_start") state.runStarts.set(__sf, Date.now());
+    if (event.type === "agent_start" && !state.runStarts.has(__sf)) state.runStarts.set(__sf, Date.now());
     else if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "__rpc_exit__") {
       state.runStarts.delete(__sf);
     }
   }
+
+  const eventPhase = event.type === "agent_start" ? "thinking"
+    : event.type === "message_start" && event.message && event.message.role === "assistant" ? "responding"
+      : event.type === "tool_execution_start" ? "tool"
+        : event.type === "tool_execution_end" ? "thinking"
+          : event.type === "compaction_start" ? "compacting"
+            : event.type === "compaction_end" ? "thinking"
+              : event.type === "auto_retry_start" ? "retrying"
+                : event.type === "auto_retry_end" ? "thinking"
+                  : event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method) ? "waiting"
+                    : event.type === "agent_end" ? (event.willRetry || event.autoRetryPending ? "retrying" : "finishing")
+                      : event.type === "agent_settled" ? (event.autoRetryPending ? "retrying" : null)
+                        : null;
+  if (eventPhase && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(eventPhase);
+  if (event.type === "agent_settled" && !event.autoRetryPending && typeof setRunPhase === "function") setRunPhase(null);
 
   // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
   if (event.type === "__usage_updated__") {
@@ -57,6 +72,7 @@ function handleEvent(raw) {
       state.connected = false;
       setConnDot("disconnected");
       setStreaming(false);
+      setRunPhase(null);
       finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
       if (jumpPending) {
         // 进程死在插队中断途中 → 消息放回队列，不丢
@@ -75,7 +91,7 @@ function handleEvent(raw) {
 
     case "agent_start":
       setStreaming(true);
-      setStatusEntry("agent", "运行中…");
+      setRunPhase("thinking");
       abortRequested = false;
       ensureRunSummary();
       return;
@@ -94,7 +110,7 @@ function handleEvent(raw) {
       }
       if (!event.autoRetryPending && !event.willRetry) {
         setStreaming(false);
-        setStatusEntry("agent", null);
+        setRunPhase(event.type === "agent_end" ? "finishing" : null);
       }
       // willRetry 的 agent_end 只是自动重试的中继：运行未结束，统计块保持跳动
       if (!event.willRetry && !event.autoRetryPending) {
@@ -128,7 +144,7 @@ function handleEvent(raw) {
       state.retryArtifact = null;
       state.retryArtifactHandled = false;
       setStreaming(false);
-      setStatusEntry("agent", null);
+      setRunPhase(null);
       finalizeRunStats({ error: true });
       finalizeSettledTurnPresentation();
       runHadActivity = false;
@@ -304,10 +320,12 @@ function handleEvent(raw) {
       return;
 
     case "compaction_start":
-      setStatusEntry("compaction", "正在压缩上下文…");
+      setRunPhase("compacting");
+      setStatusEntry("compaction", null);
       return;
 
     case "compaction_end": {
+      if (state.isStreaming) setRunPhase("thinking");
       setStatusEntry("compaction", null);
       if (event.result) {
         appendBlock({
@@ -325,10 +343,12 @@ function handleEvent(raw) {
     }
 
     case "auto_retry_start":
-      setStatusEntry("retry", `第 ${event.attempt}/${event.maxAttempts} 次重试（${fmtDuration((event.delayMs || 0) / 1000)}后）…`);
+      setRunPhase("retrying");
+      setStatusEntry("retry", `第 ${event.attempt}/${event.maxAttempts} 次（${fmtDuration((event.delayMs || 0) / 1000)}后）…`);
       return;
 
     case "auto_retry_end":
+      if (state.isStreaming) setRunPhase("thinking");
       setStatusEntry("retry", null);
       if (event.success === false && event.finalError) {
         toast(`多次重试后仍失败：${event.finalError}`, "error", 9000);
@@ -336,7 +356,8 @@ function handleEvent(raw) {
       return;
 
     case "summarization_retry_scheduled":
-      setStatusEntry("retry", `摘要重试 ${event.attempt}/${event.maxAttempts}…`);
+      setRunPhase("retrying");
+      setStatusEntry("retry", `摘要 ${event.attempt}/${event.maxAttempts}…`);
       return;
 
     case "summarization_retry_finished":

@@ -112,6 +112,7 @@ class EmptyUsageStore {
 
 function createHarness(stateGates = new Map(), options = {}) {
   const clients = [];
+  const events = [];
   class HarnessClient extends FakeClient {
     constructor() {
       super(clients, stateGates);
@@ -135,7 +136,9 @@ function createHarness(stateGates = new Map(), options = {}) {
     continuePrompt: () => "continue",
     canScheduleRecovery: () => false,
     autoContinueMax: TEST_AUTO_CONTINUE_MAX,
-    sendToRenderer() {},
+    sendToRenderer(channel, event) {
+      events.push({ channel, event });
+    },
     smokeLog() {},
     dev: false,
     maxChannels: options.maxChannels,
@@ -143,7 +146,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     idleChannelTtlMs: options.idleChannelTtlMs,
     now: options.now,
   });
-  return { clients, manager, usageStore: manager.usageStore };
+  return { clients, manager, usageStore: manager.usageStore, events };
 }
 
 test("channel bundles expose configured provider display names", async (t) => {
@@ -162,6 +165,27 @@ function startActiveRun(manager) {
   channel.client.emit("event", { type: "agent_start" });
   return channel;
 }
+
+test("pool status exposes the current agent phase", async (t) => {
+  const { manager, events } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  const statuses = () => events
+    .filter(({ event }) => event && event.type === "__pool_status__")
+    .at(-1).event.running;
+
+  channel.client.emit("event", { type: "agent_start" });
+  assert.equal(statuses()[0].phase, "thinking");
+  assert.ok(statuses()[0].startedAt);
+
+  channel.client.emit("event", { type: "tool_execution_start", toolCallId: "tool-1" });
+  assert.equal(statuses()[0].phase, "tool");
+
+  channel.client.emit("event", { type: "agent_settled" });
+  assert.deepEqual(statuses(), []);
+});
 
 test("assistant response start reaches usage timing collection without streaming every delta", async (t) => {
   const { manager, usageStore } = createHarness();

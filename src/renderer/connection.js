@@ -67,7 +67,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   if (data.stats) applyStats(data.stats);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   setStreaming(connectedStreaming);
-  setStatusEntry("agent", connectedStreaming ? "运行中…" : null);
+  setRunPhase(connectedStreaming ? "thinking" : null);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
   state.queue = { steering: [], followUp: [] };
@@ -139,7 +139,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   els.sessionName.value = (session && session.sessionName) || "";
   const streaming = !!(session && session.isStreaming);
   setStreaming(streaming);
-  setStatusEntry("agent", streaming ? "运行中…" : null);
+  setRunPhase(streaming ? "thinking" : null);
   setStatusEntry("compaction", null);
   setStatusEntry("retry", null);
   resetTurnNavigator();

@@ -28,3 +28,33 @@ test("status bar strips extension ANSI colors", () => {
   vm.runInContext('setStatusEntry("ponytail", null)', context);
   assert.equal(statusText.textContent, "运行中…");
 });
+
+test("run phase is visible and clears after settlement", () => {
+  const statusText = { textContent: "" };
+  const indicator = { classList: { toggle() {} }, innerHTML: "" };
+  const context = vm.createContext({
+    els: {
+      btnSound: { addEventListener() {} },
+      queueChips: { addEventListener() {} },
+      statusText,
+      streamingIndicator: indicator,
+      btnStop: { classList: { add() {}, remove() {} } },
+    },
+    state: {
+      statusEntries: new Map(),
+      runStarts: new Map(),
+      activeFile: "session.jsonl",
+      runStartedAt: null,
+      runPhase: null,
+      isStreaming: false,
+      sendPreparing: false,
+    },
+  });
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "run-runtime.js"), "utf8");
+  vm.runInContext(source, context);
+
+  vm.runInContext('setRunPhase("tool")', context);
+  assert.equal(statusText.textContent, "执行工具…");
+  vm.runInContext('setRunPhase(null)', context);
+  assert.equal(statusText.textContent, "");
+});

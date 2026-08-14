@@ -71,6 +71,32 @@ els.btnSound.addEventListener("click", () => {
 
 const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+const RUN_PHASE_LABELS = Object.freeze({
+  starting: "准备中",
+  thinking: "模型处理中",
+  responding: "模型回复中",
+  tool: "执行工具",
+  waiting: "等待操作",
+  compacting: "压缩上下文",
+  retrying: "重试中",
+  finishing: "收尾中",
+});
+
+function runPhaseLabel(phase) {
+  return RUN_PHASE_LABELS[phase] || "运行中";
+}
+
+function setRunPhase(phase, { startedAt = null } = {}) {
+  state.runPhase = phase || null;
+  if (startedAt) {
+    state.runStarts.set(state.activeFile, startedAt);
+    state.runStartedAt = startedAt;
+  }
+  if (phase) setStatusEntry("agent", `${runPhaseLabel(phase)}…`);
+  else if (!state.isStreaming) setStatusEntry("agent", null);
+  updateRunIndicator();
+}
+
 function startRunTimer() {
   // 优先用该会话真实的运行开始时间：进程池重挂到正在运行的会话时，
   // 计时从原始起点继续，而不是重置为 0（消息耗时 runDuration 同理受益）
@@ -92,7 +118,7 @@ function updateRunIndicator() {
   if (!state.isStreaming || !state.runStartedAt) return;
   const secs = (Date.now() - state.runStartedAt) / 1000;
   const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
-  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>工作中 ${fmtDuration(secs)}</span>`;
+  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>${escapeHtml(runPhaseLabel(state.runPhase))} ${fmtDuration(secs)}</span>`;
 }
 
 function setComposerPreparing(on) {

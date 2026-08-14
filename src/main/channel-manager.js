@@ -117,15 +117,29 @@ function createChannelManager(deps) {
       clearTimeout(channel.promptPendingTimer);
       channel.promptPendingTimer = null;
     }
+    if (!channel.streaming) {
+      channel.runPhase = "idle";
+      channel.runStartedAt = null;
+    }
+  }
+
+  function setChannelPhase(channel, phase) {
+    if (!channel || channel.runPhase === phase) return false;
+    channel.runPhase = phase;
+    return true;
   }
   
   function markPromptPending(channel) {
     clearPromptPending(channel);
     channel.bundleCache.invalidate();
     channel.promptPending = true;
+    channel.runPhase = "starting";
+    channel.runStartedAt = channel.runStartedAt || now();
     channel.promptPendingTimer = setTimeout(() => {
       channel.promptPendingTimer = null;
       channel.promptPending = false;
+      channel.runPhase = "idle";
+      channel.runStartedAt = null;
       pushPoolStatus();
       reapPool();
     }, PROMPT_START_GRACE_MS);
@@ -195,9 +209,12 @@ function createChannelManager(deps) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
+    let phaseChanged = false;
     if (msg && msg.type === "agent_start") {
-      clearPromptPending(channel);
       channel.streaming = true;
+      clearPromptPending(channel);
+      channel.runStartedAt = channel.runStartedAt || now();
+      phaseChanged = setChannelPhase(channel, "thinking") || phaseChanged;
       ensureSpare(channel.cwd);
       // 新 run 启动（用户输入/渲染进程队列/续跑自身）→ 取消未发射的续跑
       if (channel.autoContinueTimer) {
@@ -205,9 +222,25 @@ function createChannelManager(deps) {
         channel.autoContinueTimer = null;
         channel.pendingContinue = null;
       }
-      pushPoolStatus();
+    } else if (msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant") {
+      phaseChanged = setChannelPhase(channel, "responding") || phaseChanged;
+    } else if (msg && msg.type === "tool_execution_start") {
+      phaseChanged = setChannelPhase(channel, "tool") || phaseChanged;
+    } else if (msg && msg.type === "tool_execution_end") {
+      phaseChanged = setChannelPhase(channel, "thinking") || phaseChanged;
+    } else if (msg && msg.type === "compaction_start") {
+      phaseChanged = setChannelPhase(channel, "compacting") || phaseChanged;
+    } else if (msg && msg.type === "compaction_end") {
+      phaseChanged = setChannelPhase(channel, channel.streaming ? "thinking" : "idle") || phaseChanged;
+    } else if (msg && msg.type === "auto_retry_start") {
+      phaseChanged = setChannelPhase(channel, "retrying") || phaseChanged;
+    } else if (msg && msg.type === "auto_retry_end") {
+      phaseChanged = setChannelPhase(channel, channel.streaming ? "thinking" : "idle") || phaseChanged;
+    } else if (msg && msg.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(msg.method)) {
+      phaseChanged = setChannelPhase(channel, "waiting") || phaseChanged;
     }
     if (msg && msg.type === "agent_end") {
+      phaseChanged = setChannelPhase(channel, msg.willRetry ? "retrying" : "finishing") || phaseChanged;
       if (msg.willRetry) {
         channel.pendingContinue = null; // pi 自己会重试，不插手
       } else {
@@ -226,10 +259,12 @@ function createChannelManager(deps) {
       channel.lastActive = now();
       autoRetryPending = scheduleAutoContinue(channel);
       channel.streaming = autoRetryPending;
+      phaseChanged = setChannelPhase(channel, autoRetryPending ? "retrying" : "idle") || phaseChanged;
+      if (!autoRetryPending) channel.runStartedAt = null;
       releaseSpareIfRedundant(channel.cwd);
-      pushPoolStatus();
       if (!autoRetryPending) reapPool();
     }
+    if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
     sendToRenderer("pi:event", {
       __sf: channel.sessionFile,
@@ -252,7 +287,12 @@ function createChannelManager(deps) {
     const out = [];
     for (const ch of pool.values()) {
       if (!isChannelBusy(ch) || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
-      out.push({ file: ch.sessionFile, cwd: ch.cwd });
+      out.push({
+        file: ch.sessionFile,
+        cwd: ch.cwd,
+        phase: ch.runPhase || (ch.promptPending ? "starting" : "thinking"),
+        startedAt: ch.runStartedAt || null,
+      });
     }
     return out;
   }
@@ -304,6 +344,8 @@ function createChannelManager(deps) {
       sessionFile: null,
       streaming: false,
       promptPending: false,
+      runPhase: "idle",
+      runStartedAt: null,
       promptPendingTimer: null,
       dead: false,
       lastActive: now(),
@@ -319,6 +361,8 @@ function createChannelManager(deps) {
       channel.dead = true;
       channel.streaming = false;
       clearPromptPending(channel);
+      channel.runPhase = "idle";
+      channel.runStartedAt = null;
       if (channel.autoContinueTimer) {
         clearTimeout(channel.autoContinueTimer);
         channel.autoContinueTimer = null;
