@@ -308,6 +308,12 @@
 .pv-row-sub { font-size: 11px; color: var(--text-faint); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .pv-row .btn { padding: 5px 12px; font-size: 12px; flex-shrink: 0; }
 .pv-del:hover { color: var(--red); border-color: var(--red); }
+.pv-keys { display: flex; flex-direction: column; gap: 6px; }
+.pv-key-row { display: flex; align-items: center; gap: 8px; }
+.providers-modal .pv-key-row input[type="text"] { width: auto; margin-bottom: 0; }
+.pv-key-label { flex: 0 0 118px; }
+.pv-key-value { flex: 1; min-width: 0; }
+.pv-key-row .btn { flex: none; padding: 5px 12px; font-size: 12px; }
 .pv-footer { justify-content: space-between; }
 .pv-footer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .pv-form { margin-bottom: 4px; }

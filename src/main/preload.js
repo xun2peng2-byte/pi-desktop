@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   scanCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:scanCcSwitch"),
   importCcSwitchProviders: (ids) => ipcRenderer.invoke("modelsConfig:importCcSwitch", ids),
   saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
+  saveProviderFamily: (familyId, members) => ipcRenderer.invoke("modelsConfig:saveProviderFamily", familyId, members),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
 
   // SSH 连接管理与对话引用

@@ -59,6 +59,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   state.history = { ...history, loading: false };
   state.models = data.models || [];
   state.providerNames = data.providerNames || {};
+  state.providerMeta = data.providerMeta || {};
   state.thinkingLevels = data.thinkingLevels || ["off"];
   state.commands = data.commands || [];
   refreshContextReferencePopup();
@@ -128,6 +129,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   if (!retainCapabilities) {
     state.models = [];
     state.providerNames = {};
+    state.providerMeta = {};
     state.thinkingLevels = ["off"];
     state.commands = [];
   }

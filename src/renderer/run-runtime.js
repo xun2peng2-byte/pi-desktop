@@ -94,6 +94,7 @@ function setRunPhase(phase, { startedAt = null } = {}) {
   }
   if (phase) setStatusEntry("agent", `${runPhaseLabel(phase)}…`);
   else if (!state.isStreaming) setStatusEntry("agent", null);
+  if (typeof refreshStreamingThought === "function") refreshStreamingThought();
   updateRunIndicator();
 }
 

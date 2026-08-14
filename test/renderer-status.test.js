@@ -58,3 +58,18 @@ test("run phase is visible and clears after settlement", () => {
   vm.runInContext('setRunPhase(null)', context);
   assert.equal(statusText.textContent, "");
 });
+
+test("streaming thought label follows the current run phase", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8");
+  const start = source.indexOf("function streamingThoughtLabel()");
+  const end = source.indexOf("\nfunction createTextEl()", start);
+  const label = { textContent: "" };
+  const context = vm.createContext({
+    state: { runPhase: "tool", blocks: [{ phEl: { querySelector: () => label } }] },
+    runPhaseLabel: (phase) => ({ tool: "执行工具", waiting: "等待操作" }[phase] || "运行中"),
+  });
+  vm.runInContext(`${source.slice(start, end)}; refreshStreamingThought()`, context);
+  assert.equal(label.textContent, "执行工具");
+  vm.runInContext('state.runPhase = "waiting"; refreshStreamingThought()', context);
+  assert.equal(label.textContent, "等待操作");
+});

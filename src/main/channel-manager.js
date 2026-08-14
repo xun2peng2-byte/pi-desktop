@@ -80,7 +80,10 @@ function createChannelManager(deps) {
     getProviderName: (provider) => {
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];
-      return (entry && entry.name) || provider;
+      if (!entry) return provider;
+      const name = (entry.name && String(entry.name).trim()) || provider;
+      const label = entry.keyLabel && String(entry.keyLabel).trim();
+      return label ? `${name} · ${label}` : name;
     },
     getModelPricing: (provider, model) => {
       const config = readModelsConfig();
@@ -556,11 +559,15 @@ function createChannelManager(deps) {
       channel.extrasPromise,
     ]);
     const configuredProviders = readModelsConfig().providers || {};
-    const providerNames = Object.fromEntries(
-      Object.entries(configuredProviders)
-        .filter(([, config]) => config && typeof config.name === "string" && config.name.trim())
-        .map(([id, config]) => [id, config.name.trim()])
-    );
+    const providerNames = {};
+    const providerMeta = {};
+    for (const [id, config] of Object.entries(configuredProviders)) {
+      const name = config && typeof config.name === "string" ? config.name.trim() : "";
+      const keyLabel = config && typeof config.keyLabel === "string" ? config.keyLabel.trim() : "";
+      const family = config && typeof config.family === "string" ? config.family.trim() : "";
+      if (name) providerNames[id] = name;
+      providerMeta[id] = { family: family || id, keyLabel };
+    }
     return {
       cwd: channel.cwd,
       state: stateRes.success ? stateRes.data : null,
@@ -575,6 +582,7 @@ function createChannelManager(deps) {
       },
       models: extras.models,
       providerNames,
+      providerMeta,
       thinkingLevels: extras.thinkingLevels,
       commands: extras.commands,
       stats: statsRes.success ? statsRes.data : null,

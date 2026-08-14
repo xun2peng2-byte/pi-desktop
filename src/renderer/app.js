@@ -142,6 +142,7 @@ const state = {
   history: { cursor: 0, hasMore: false, total: 0, remaining: 0, loading: false },
   models: [],
   providerNames: {},
+  providerMeta: {},
   thinkingLevels: ["off"],
   commands: [],
   sessions: [],

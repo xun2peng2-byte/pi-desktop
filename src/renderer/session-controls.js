@@ -62,13 +62,29 @@ function providerDisplayName(provider) {
   return state.providerNames[provider] || provider;
 }
 
+function providerFamilyId(provider) {
+  const meta = state.providerMeta && state.providerMeta[provider];
+  return (meta && meta.family) || provider;
+}
+
+function providerKeyLabel(provider) {
+  const meta = state.providerMeta && state.providerMeta[provider];
+  return (meta && meta.keyLabel) || "";
+}
+
+function providerSwitchLabel(provider) {
+  const name = providerDisplayName(provider);
+  const keyLabel = providerKeyLabel(provider);
+  return keyLabel ? `${name} · ${keyLabel}` : name;
+}
+
 function modelsForProvider(provider) {
   return state.models.filter((model) => model.provider === provider);
 }
 
 function preferredModelForProvider(provider) {
   const models = modelsForProvider(provider);
-  const rememberedId = lastModelByProvider.get(provider);
+  const rememberedId = lastModelByProvider.get(provider) || lastModelByProvider.get(providerFamilyId(provider));
   return models.find((model) => model.id === rememberedId) || models[0] || null;
 }
 
@@ -87,10 +103,13 @@ function updatePickerLabels() {
   const current =
     state.models.find((m) => `${m.provider}/${m.id}` === key) ||
     (state.session && state.session.model);
-  if (current && current.provider && current.id) lastModelByProvider.set(current.provider, current.id);
+  if (current && current.provider && current.id) {
+    lastModelByProvider.set(current.provider, current.id);
+    lastModelByProvider.set(providerFamilyId(current.provider), current.id);
+  }
   els.modelPickerLabel.textContent = current ? current.name || current.id : "无模型";
   const provider = currentProviderId();
-  const providerName = providerDisplayName(provider);
+  const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";
   els.btnProvider.title = provider ? `选择供应商（当前：${providerName}）` : "选择供应商";
   const cur = (state.session && state.session.thinkingLevel) || "off";
@@ -129,25 +148,51 @@ function rebuildModelPicker() {
   search.addEventListener("keydown", (e) => e.stopPropagation());
 }
 
+function providerOptionHtml(provider, name, count, active, isKey) {
+  return (
+    `<button class="global-provider-option${isKey ? " global-provider-key" : ""}${active ? " active" : ""}" type="button" role="option" aria-selected="${active}" data-provider="${escapeHtml(provider)}">` +
+    `<span class="global-provider-name">${escapeHtml(name)}</span>` +
+    (count != null ? `<span class="global-provider-count">${count} 个模型</span>` : "") +
+    `<span class="global-provider-check">✓</span></button>`
+  );
+}
+
 function rebuildProviderSwitcher() {
   updatePickerLabels();
   const current = currentProviderId();
-  const byProvider = new Map();
+  const groups = [];
+  const index = new Map();
   for (const model of state.models) {
-    if (!byProvider.has(model.provider)) byProvider.set(model.provider, []);
-    byProvider.get(model.provider).push(model);
+    const provider = model.provider;
+    const family = providerFamilyId(provider);
+    let group = index.get(family);
+    if (!group) {
+      group = { family, name: providerDisplayName(provider), keys: new Map() };
+      index.set(family, group);
+      groups.push(group);
+    }
+    if (!group.keys.has(provider)) group.keys.set(provider, []);
+    group.keys.get(provider).push(model);
   }
   let html = "";
-  for (const [provider, models] of byProvider) {
-    const active = provider === current;
-    const providerName = providerDisplayName(provider);
+  for (const group of groups) {
+    const keys = [...group.keys.entries()];
+    if (keys.length === 1) {
+      const [provider, models] = keys[0];
+      html += providerOptionHtml(provider, group.name, models.length, provider === current, false);
+      continue;
+    }
+    html += '<div class="global-provider-group">';
     html +=
-      `<button class="global-provider-option ${active ? "active" : ""}" type="button" role="option" aria-selected="${active}" data-provider="${escapeHtml(provider)}">` +
-      `<span class="global-provider-name">${escapeHtml(providerName)}</span>` +
-      `<span class="global-provider-count">${models.length} 个模型</span>` +
-      `<span class="global-provider-check">✓</span></button>`;
+      `<div class="global-provider-group-head">` +
+      `<span class="global-provider-name">${escapeHtml(group.name)}</span>` +
+      `<span class="global-provider-count">${keys[0][1].length} 个模型</span></div>`;
+    for (const [provider] of keys) {
+      html += providerOptionHtml(provider, providerKeyLabel(provider) || provider, null, provider === current, true);
+    }
+    html += "</div>";
   }
-  if (!byProvider.size) html += '<div class="global-provider-empty">没有可用供应商</div>';
+  if (!groups.length) html += '<div class="global-provider-empty">没有可用供应商</div>';
   html +=
     '<button id="provider-picker-manage" class="global-provider-manage" type="button">' +
     '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>' +
@@ -178,7 +223,7 @@ async function chooseProvider(provider) {
     return;
   }
   const model = preferredModelForProvider(provider);
-  const providerName = providerDisplayName(provider);
+  const providerName = providerSwitchLabel(provider);
   if (!model) {
     toast(`供应商「${providerName}」没有可用模型`, "warning");
     return;

@@ -3,6 +3,27 @@
 const fs = require("fs");
 const path = require("path");
 
+function providerFamily(id, config) {
+  const family = config && typeof config.family === "string" ? config.family.trim() : "";
+  return family || id;
+}
+
+function describeProviders(providers) {
+  const providerNames = {};
+  const providerMeta = {};
+  for (const [id, config] of Object.entries(providers || {})) {
+    const name = config && typeof config.name === "string" ? config.name.trim() : "";
+    const keyLabel = config && typeof config.keyLabel === "string" ? config.keyLabel.trim() : "";
+    if (name) providerNames[id] = name;
+    providerMeta[id] = { family: providerFamily(id, config), keyLabel };
+  }
+  return { providerNames, providerMeta };
+}
+
+function familyMemberIds(providers, familyId) {
+  return Object.keys(providers || {}).filter((id) => providerFamily(id, providers[id]) === familyId);
+}
+
 class ModelsStore {
   constructor(agentDir) {
     this.file = path.join(agentDir, "models.json");
@@ -46,11 +67,33 @@ class ModelsStore {
     this.writeProviders(providers);
   }
 
+  saveProviderFamily(familyId, members) {
+    const { providers } = this.read();
+    const ids = Object.keys(members || {});
+    const existingFamilyIds = new Set(familyMemberIds(providers, familyId));
+    for (const id of ids) {
+      if (providers[id] && !existingFamilyIds.has(id)) {
+        throw new Error(`供应商 Key ID 已存在：${id}`);
+      }
+    }
+    for (const id of existingFamilyIds) delete providers[id];
+    const multi = ids.length > 1;
+    for (const [id, config] of Object.entries(members || {})) {
+      if (!config) continue;
+      const next = { ...config };
+      if (multi) next.family = familyId;
+      else delete next.family;
+      providers[id] = next;
+    }
+    this.writeProviders(providers);
+  }
+
   deleteProvider(id) {
     const { providers } = this.read();
-    delete providers[id];
+    const family = providerFamily(id, providers[id]);
+    for (const memberId of familyMemberIds(providers, family)) delete providers[memberId];
     this.writeProviders(providers);
   }
 }
 
-module.exports = { ModelsStore };
+module.exports = { ModelsStore, providerFamily, describeProviders, familyMemberIds };

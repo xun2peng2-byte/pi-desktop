@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { AppConfigStore } = require("../src/main/app-config-store");
-const { ModelsStore } = require("../src/main/models-store");
+const { ModelsStore, describeProviders, providerFamily } = require("../src/main/models-store");
 const { registerRuntimeIpc } = require("../src/main/runtime-ipc");
 const { ResourceReloader } = require("../src/main/resource-reloader");
 const { UpdateController } = require("../src/main/update-controller");
@@ -124,6 +124,65 @@ test("ModelsStore preserves unrelated model configuration", (t) => {
   assert.deepEqual(json.providers, { batch: { name: "Batch" } });
 });
 
+test("ModelsStore saves multiple API keys as a provider family", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "models.json");
+  const store = new ModelsStore(dir);
+  store.saveProviders({
+    keep: { name: "Keep" },
+    packycode: { name: "packycode", apiKey: "old", models: [{ id: "m1" }] },
+  });
+
+  store.saveProviderFamily("packycode", {
+    packycode: { name: "packycode", apiKey: "aaa", keyLabel: "主账号", models: [{ id: "m1" }] },
+    "packycode__k2": { name: "packycode", apiKey: "bbb", keyLabel: "工作", models: [{ id: "m1" }] },
+  });
+  let json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(json.providers.keep.name, "Keep");
+  assert.equal(json.providers.packycode.family, "packycode");
+  assert.equal(json.providers.packycode.keyLabel, "主账号");
+  assert.equal(json.providers["packycode__k2"].family, "packycode");
+  assert.equal(json.providers["packycode__k2"].apiKey, "bbb");
+  assert.deepEqual(describeProviders(json.providers).providerMeta.packycode, {
+    family: "packycode",
+    keyLabel: "主账号",
+  });
+  assert.equal(providerFamily("packycode__k2", json.providers["packycode__k2"]), "packycode");
+
+  store.saveProviderFamily("packycode", {
+    packycode: { name: "packycode", apiKey: "aaa", models: [{ id: "m1" }] },
+  });
+  json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(json.providers.packycode.family, undefined);
+  assert.equal(json.providers["packycode__k2"], undefined);
+
+  store.saveProviderFamily("packycode", {
+    packycode: { name: "packycode", apiKey: "aaa", keyLabel: "主账号", models: [{ id: "m1" }] },
+    "packycode__k2": { name: "packycode", apiKey: "bbb", keyLabel: "工作", models: [{ id: "m1" }] },
+  });
+  store.deleteProvider("packycode");
+  json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(json.providers, { keep: { name: "Keep" } });
+});
+
+test("ModelsStore does not overwrite an unrelated provider key", (t) => {
+  const dir = tempDir(t);
+  const store = new ModelsStore(dir);
+  store.saveProviders({
+    packycode: { name: "packycode", apiKey: "aaa" },
+    "packycode__k2": { name: "Other", apiKey: "other" },
+  });
+
+  assert.throws(
+    () => store.saveProviderFamily("packycode", {
+      packycode: { name: "packycode", apiKey: "aaa" },
+      "packycode__k2": { name: "packycode", apiKey: "bbb" },
+    }),
+    /供应商 Key ID 已存在/
+  );
+  assert.equal(store.read().providers["packycode__k2"].apiKey, "other");
+});
+
 test("model price changes notify the usage dashboard immediately", async () => {
   const handlers = new Map();
   const modelChanges = [];
@@ -138,6 +197,7 @@ test("model price changes notify the usage dashboard immediately", async () => {
     modelsStore: {
       read: () => ({ providers: {} }),
       saveProvider: (...args) => modelChanges.push(["save", ...args]),
+      saveProviderFamily: (...args) => modelChanges.push(["family", ...args]),
       saveProviders: (...args) => modelChanges.push(["batch", ...args]),
       deleteProvider: (...args) => modelChanges.push(["delete", ...args]),
     },
@@ -176,6 +236,10 @@ test("model price changes notify the usage dashboard immediately", async () => {
     { ok: true, restarted: true }
   );
   assert.deepEqual(
+    await handlers.get("modelsConfig:saveProviderFamily")({}, "packycode", { packycode: { models: [] } }),
+    { ok: true, restarted: true }
+  );
+  assert.deepEqual(
     await handlers.get("modelsConfig:deleteProvider")({}, "routercode"),
     { ok: true, restarted: true }
   );
@@ -204,13 +268,15 @@ test("model price changes notify the usage dashboard immediately", async () => {
   assert.deepEqual(await handlers.get("pi:update")(), { ok: true, installed: "2.0.0" });
   assert.deepEqual(modelChanges, [
     ["save", "routercode", null, { models: [] }],
+    ["family", "packycode", { packycode: { models: [] } }],
     ["delete", "routercode"],
     ["batch", { imported: { models: [] } }],
   ]);
   assert.deepEqual(importSelections, [["imported"]]);
-  assert.equal(restarts, 3);
+  assert.equal(restarts, 4);
   assert.deepEqual(piCalls, ["latest", "install"]);
   assert.deepEqual(rendererEvents, [
+    ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],
     ["pi:event", { type: "__usage_updated__", reason: "model_pricing" }],

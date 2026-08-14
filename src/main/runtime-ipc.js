@@ -79,6 +79,11 @@ function registerRuntimeIpc({
     notifyUsagePricingChanged();
     return resourceReloader.restartIdleChannels();
   });
+  registerResultHandler(ipcMain, "modelsConfig:saveProviderFamily", async (_event, familyId, members) => {
+    modelsStore.saveProviderFamily(familyId, members);
+    notifyUsagePricingChanged();
+    return resourceReloader.restartIdleChannels();
+  });
   registerResultHandler(ipcMain, "modelsConfig:deleteProvider", async (_event, id) => {
     modelsStore.deleteProvider(id);
     notifyUsagePricingChanged();

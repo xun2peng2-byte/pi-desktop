@@ -158,6 +158,10 @@ test("channel bundles expose configured provider display names", async (t) => {
   const bundle = await manager.connectProject("/project");
 
   assert.deepEqual(bundle.providerNames, { routercode: "Router Code" });
+  assert.deepEqual(bundle.providerMeta, {
+    routercode: { family: "routercode", keyLabel: "" },
+    unnamed: { family: "unnamed", keyLabel: "" },
+  });
 });
 
 function startActiveRun(manager) {

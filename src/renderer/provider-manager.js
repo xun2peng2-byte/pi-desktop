@@ -22,6 +22,46 @@ const CC_SWITCH_AGENTS = {
 };
 let pvCcSwitchImport = null;
 
+function pvProviderFamily(id, config) {
+  const family = config && typeof config.family === "string" ? config.family.trim() : "";
+  return family || id;
+}
+
+function pvNextKeyId(familyId, used) {
+  let n = 2;
+  let id = `${familyId}__k${n}`;
+  while (used.has(id)) id = `${familyId}__k${++n}`;
+  return id;
+}
+
+function pvNormalizeKeys(familyId, keys) {
+  const used = new Set([familyId]);
+  return (keys || []).map((key, index) => {
+    if (index === 0) return { ...key, id: familyId };
+    if (key.id && key.id.startsWith(`${familyId}__`) && !used.has(key.id)) {
+      used.add(key.id);
+      return key;
+    }
+    const id = pvNextKeyId(familyId, used);
+    used.add(id);
+    return { ...key, id };
+  });
+}
+
+function pvLoadKeys(providers, familyId, fallbackKey) {
+  const members = Object.entries(providers || {})
+    .filter(([id, config]) => pvProviderFamily(id, config) === familyId)
+    .sort(([left], [right]) => (left === familyId ? -1 : right === familyId ? 1 : left.localeCompare(right)));
+  if (!members.length) {
+    return [{ id: familyId || "", label: "", apiKey: fallbackKey || "" }];
+  }
+  return members.map(([id, config]) => ({
+    id,
+    label: ((config && config.keyLabel) || "").trim(),
+    apiKey: (config && config.apiKey) || "",
+  }));
+}
+
 async function openProviderManager() {
   els.providersOverlay.classList.remove("hidden");
   await renderProviderList();
@@ -46,11 +86,22 @@ async function renderProviderList() {
   }
   const providers = res.providers || {};
   const ids = Object.keys(providers);
-  state.providerNames = Object.fromEntries(
-    Object.entries(providers)
-      .filter(([, provider]) => provider && typeof provider.name === "string" && provider.name.trim())
-      .map(([id, provider]) => [id, provider.name.trim()])
-  );
+  state.providerNames = {};
+  state.providerMeta = {};
+  const families = [];
+  const seen = new Set();
+  for (const id of ids) {
+    const provider = providers[id] || {};
+    const name = typeof provider.name === "string" ? provider.name.trim() : "";
+    const keyLabel = typeof provider.keyLabel === "string" ? provider.keyLabel.trim() : "";
+    const family = pvProviderFamily(id, provider);
+    if (name) state.providerNames[id] = name;
+    state.providerMeta[id] = { family, keyLabel };
+    if (seen.has(family)) continue;
+    seen.add(family);
+    const members = ids.filter((memberId) => pvProviderFamily(memberId, providers[memberId]) === family);
+    families.push({ family, members, primary: providers[family] || provider });
+  }
   updatePickerLabels();
 
   let html = `<h3>自定义供应商与模型</h3>`;
@@ -58,21 +109,22 @@ async function renderProviderList() {
   if (res.error) {
     html += `<div class="pv-error">models.json 存在语法错误（保存任一供应商将修复重建）：${escapeHtml(res.error)}</div>`;
   }
-  if (!ids.length) {
+  if (!families.length) {
     html += `<div class="pv-empty">还没有自定义供应商。<br>可添加 Ollama、vLLM、LM Studio 或任何 OpenAI / Anthropic / Google 兼容端点。</div>`;
   } else {
     html += '<div class="pv-list">';
-    for (const id of ids) {
-      const p = providers[id] || {};
+    for (const row of families) {
+      const p = row.primary || {};
       const models = Array.isArray(p.models) ? p.models : [];
+      const keyNote = row.members.length > 1 ? `${row.members.length} 个 Key · ` : "";
       html +=
         `<div class="pv-row">` +
         `<div class="pv-row-main">` +
-        `<div class="pv-row-title">${escapeHtml(p.name || id)}<span class="pv-badge">${escapeHtml(p.api || "openai-completions")}</span></div>` +
-        `<div class="pv-row-sub">${escapeHtml(id)} · ${escapeHtml(p.baseUrl || "（无 baseUrl）")} · ${models.length} 个模型</div>` +
+        `<div class="pv-row-title">${escapeHtml(p.name || row.family)}<span class="pv-badge">${escapeHtml(p.api || "openai-completions")}</span></div>` +
+        `<div class="pv-row-sub">${escapeHtml(row.family)} · ${keyNote}${escapeHtml(p.baseUrl || "（无 baseUrl）")} · ${models.length} 个模型</div>` +
         `</div>` +
-        `<button class="btn pv-edit" data-id="${escapeHtml(id)}">编辑</button>` +
-        `<button class="btn pv-del" data-id="${escapeHtml(id)}">删除</button>` +
+        `<button class="btn pv-edit" data-id="${escapeHtml(row.family)}">编辑</button>` +
+        `<button class="btn pv-del" data-id="${escapeHtml(row.family)}">删除</button>` +
         `</div>`;
     }
     html += "</div>";
@@ -88,9 +140,9 @@ async function renderProviderList() {
 
   m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
   m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
-  m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, {}));
+  m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
   m.querySelectorAll(".pv-edit").forEach((btn) =>
-    btn.addEventListener("click", () => renderProviderForm(btn.dataset.id, providers[btn.dataset.id] || {}))
+    btn.addEventListener("click", () => renderProviderForm(btn.dataset.id, providers))
   );
   m.querySelectorAll(".pv-del").forEach((btn) =>
     btn.addEventListener("click", () => deleteProvider(btn.dataset.id))
@@ -372,10 +424,11 @@ function providerHeadersFromDraft() {
 
 function providerAutomationConfig() {
   const fields = pvDraft.fields;
+  const firstKey = (pvDraft.keys || []).find((key) => String(key.apiKey || "").trim()) || {};
   return {
     baseUrl: fields.baseUrl.trim(),
     api: fields.api,
-    apiKey: fields.apiKey.trim(),
+    apiKey: String(firstKey.apiKey || "").trim(),
     headers: providerHeadersFromDraft(),
   };
 }
@@ -444,24 +497,30 @@ function modelBadges(md) {
   return badges.join("");
 }
 
-function renderProviderForm(editingId, existing) {
-  const p = existing || {};
+function renderProviderForm(editingId, providers) {
+  const all = providers || {};
+  const familyId = editingId || "";
+  const members = familyId
+    ? Object.entries(all).filter(([id, config]) => pvProviderFamily(id, config) === familyId)
+    : [];
+  const primary = (familyId && all[familyId]) || (members[0] && members[0][1]) || {};
   pvDraft = {
-    editingId: editingId || null,
-    existing: editingId ? p : null, // 保存时合并，保留 oauth / modelOverrides 等未暴露字段
+    editingId: familyId || null,
+    existingById: Object.fromEntries(members), // 保存时合并，保留 oauth / modelOverrides 等未暴露字段
     fields: {
-      id: editingId || "",
-      name: p.name || "",
-      baseUrl: p.baseUrl || "",
-      api: p.api || "openai-completions",
-      apiKey: p.apiKey || "",
+      id: familyId,
+      name: primary.name || "",
+      baseUrl: primary.baseUrl || "",
+      api: primary.api || "openai-completions",
       headersText:
-        p.headers && typeof p.headers === "object"
-          ? Object.entries(p.headers).map(([k, v]) => `${k}: ${v}`).join("\n")
+        primary.headers && typeof primary.headers === "object"
+          ? Object.entries(primary.headers).map(([k, v]) => `${k}: ${v}`).join("\n")
           : "",
-      compatOff: !!(p.compat && p.compat.supportsDeveloperRole === false),
+      compatOff: !!(primary.compat && primary.compat.supportsDeveloperRole === false),
     },
-    models: Array.isArray(p.models) ? JSON.parse(JSON.stringify(p.models)) : [], // 深拷贝保真
+    keys: pvLoadKeys(all, familyId, primary.apiKey || ""),
+    providerIds: new Set(Object.keys(all)),
+    models: Array.isArray(primary.models) ? JSON.parse(JSON.stringify(primary.models)) : [], // 深拷贝保真
   };
   renderProviderFormUI();
 }
@@ -480,10 +539,10 @@ function renderProviderFormUI() {
     pvField("显示名称（可选）", `<input type="text" id="pv-name" placeholder="如 本地 Ollama" value="${escapeHtml(f.name)}">`) +
     `</div>` +
     pvField("Base URL", `<input type="text" id="pv-baseurl" placeholder="如 http://localhost:11434/v1" value="${escapeHtml(f.baseUrl)}">`) +
-    `<div class="pv-grid-2">` +
     renderPvApiField(f.api) +
-    pvField("API Key（可选）", `<input type="text" id="pv-apikey" placeholder="sk-... 或 $ENV_VAR" value="${escapeHtml(f.apiKey)}">`) +
-    `</div>` +
+    `<div class="pv-field"><div class="pm-head"><span class="pv-label">API Key（${d.keys.length}）</span>` +
+    `<div class="pm-head-actions"><button class="btn" id="pv-add-key" type="button">+ 添加 Key</button></div></div>` +
+    `<div class="pv-keys" id="pv-keys"></div></div>` +
     pvField("自定义请求头（可选，每行一个 Key: Value）", `<textarea id="pv-headers" rows="2" placeholder="x-secret: $MY_SECRET">${escapeHtml(f.headersText)}</textarea>`) +
     `<div class="pm-head"><span class="pv-label">模型（${d.models.length}）</span>` +
     `<div class="pm-head-actions">` +
@@ -509,17 +568,63 @@ function renderProviderFormUI() {
   bind("#pv-id", "id");
   bind("#pv-name", "name");
   bind("#pv-baseurl", "baseUrl");
-  bind("#pv-apikey", "apiKey");
   bind("#pv-headers", "headersText");
   bind("#pv-compat", "compatOff", true);
   bindPvApiSelect();
 
+  renderPvKeys();
   renderPmList();
+  m.querySelector("#pv-add-key").addEventListener("click", addProviderKey);
   m.querySelector("#pm-enrich").addEventListener("click", enrichDraftModels);
   m.querySelector("#pm-discover").addEventListener("click", discoverProviderModels);
   m.querySelector("#pm-add").addEventListener("click", () => renderModelForm(null));
   m.querySelector("#pv-back").addEventListener("click", renderProviderList);
   m.querySelector("#pv-save").addEventListener("click", () => saveProvider());
+}
+
+function renderPvKeys() {
+  const list = els.providersModal.querySelector("#pv-keys");
+  if (!list) return;
+  const keys = pvDraft.keys;
+  list.innerHTML = keys
+    .map((key, index) => (
+      `<div class="pv-key-row">` +
+      `<input type="text" class="pv-key-label" data-i="${index}" placeholder="标签，如 主账号" value="${escapeHtml(key.label || "")}">` +
+      `<input type="text" class="pv-key-value" data-i="${index}" placeholder="sk-... 或 $ENV_VAR" value="${escapeHtml(key.apiKey || "")}">` +
+      `<button class="btn pv-key-del" type="button" data-i="${index}" ${keys.length === 1 ? "disabled" : ""}>删除</button>` +
+      `</div>`
+    ))
+    .join("");
+  list.querySelectorAll(".pv-key-label").forEach((input) => {
+    input.addEventListener("input", () => {
+      pvDraft.keys[Number(input.dataset.i)].label = input.value;
+    });
+  });
+  list.querySelectorAll(".pv-key-value").forEach((input) => {
+    input.addEventListener("input", () => {
+      pvDraft.keys[Number(input.dataset.i)].apiKey = input.value;
+    });
+  });
+  list.querySelectorAll(".pv-key-del").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (pvDraft.keys.length <= 1) return;
+      pvDraft.keys.splice(Number(button.dataset.i), 1);
+      renderProviderFormUI();
+    });
+  });
+}
+
+function addProviderKey() {
+  const familyId = (pvDraft.editingId || pvDraft.fields.id || "provider").trim() || "provider";
+  const familyIds = new Set(pvDraft.keys.map((key) => key.id).filter(Boolean));
+  const used = new Set([...pvDraft.providerIds].filter((id) => !familyIds.has(id)));
+  for (const id of familyIds) used.add(id);
+  pvDraft.keys.push({
+    id: pvNextKeyId(familyId, used),
+    label: `Key ${pvDraft.keys.length + 1}`,
+    apiKey: "",
+  });
+  renderProviderFormUI();
 }
 
 /** 模型列表（供应商表单内） */
@@ -913,7 +1018,6 @@ async function saveProvider() {
   const id = (d.editingId || f.id).trim();
   const baseUrl = f.baseUrl.trim();
   const name = f.name.trim();
-  const apiKey = f.apiKey.trim();
   const models = d.models;
 
   if (!id || !/^[a-z0-9][a-z0-9._-]*$/i.test(id)) {
@@ -928,6 +1032,11 @@ async function saveProvider() {
     toast("至少添加一个模型", "warning");
     return;
   }
+  const keys = pvNormalizeKeys(id, d.keys);
+  if (!keys.length) {
+    toast("至少保留一个 API Key", "warning");
+    return;
+  }
   const headers = {};
   for (const raw of f.headersText.split("\n")) {
     const line = raw.trim();
@@ -940,28 +1049,35 @@ async function saveProvider() {
     headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
   }
 
-  // 编辑时以原配置为底，只覆盖表单暴露的字段，保留 oauth / modelOverrides 等
-  const base = d.existing || {};
-  const cfg = { ...base, baseUrl, api: f.api, models };
-  if (name) cfg.name = name;
-  else delete cfg.name;
-  if (apiKey) cfg.apiKey = apiKey;
-  else delete cfg.apiKey;
-  if (Object.keys(headers).length) cfg.headers = headers;
-  else delete cfg.headers;
-  if (f.compatOff) {
-    cfg.compat = { ...(base.compat || {}), supportsDeveloperRole: false, supportsReasoningEffort: false };
-  } else if (base.compat) {
-    // 取消兼容模式：清除我们设置的两个键，其余保留；空对象则删除
-    const compat = { ...base.compat };
-    delete compat.supportsDeveloperRole;
-    delete compat.supportsReasoningEffort;
-    if (Object.keys(compat).length) cfg.compat = compat;
-    else delete cfg.compat;
+  const primaryBase = d.existingById[id] || Object.values(d.existingById)[0] || {};
+  const multi = keys.length > 1;
+  const members = {};
+  for (const key of keys) {
+    const base = d.existingById[key.id] || primaryBase;
+    const cfg = { ...base, baseUrl, api: f.api, models };
+    if (name) cfg.name = name;
+    else delete cfg.name;
+    const apiKey = String(key.apiKey || "").trim();
+    if (apiKey) cfg.apiKey = apiKey;
+    else delete cfg.apiKey;
+    if (Object.keys(headers).length) cfg.headers = headers;
+    else delete cfg.headers;
+    if (f.compatOff) {
+      cfg.compat = { ...(base.compat || {}), supportsDeveloperRole: false, supportsReasoningEffort: false };
+    } else if (base.compat) {
+      const compat = { ...base.compat };
+      delete compat.supportsDeveloperRole;
+      delete compat.supportsReasoningEffort;
+      if (Object.keys(compat).length) cfg.compat = compat;
+      else delete cfg.compat;
+    }
+    if (multi) cfg.keyLabel = String(key.label || "").trim() || (key.id === id ? "默认" : key.id);
+    else delete cfg.keyLabel;
+    members[key.id] = cfg;
   }
 
   m.querySelector("#pv-save").disabled = true;
-  const res = await api.saveProvider(id, d.editingId, cfg);
+  const res = await api.saveProviderFamily(id, members);
   if (!res || !res.ok) {
     m.querySelector("#pv-save").disabled = false;
     showErrorToast((res && res.error) || "保存失败", res && res.detail);
@@ -974,7 +1090,7 @@ async function saveProvider() {
 async function deleteProvider(id) {
   const ok = await confirmDialog({
     title: "删除供应商",
-    message: `确定从 models.json 删除「${id}」及其全部模型吗？`,
+    message: `确定从 models.json 删除「${id}」及其全部 Key 与模型吗？`,
     okText: "删除",
     danger: true,
   });

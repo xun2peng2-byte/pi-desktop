@@ -163,7 +163,7 @@ async function main() {
   assert(contextSummary.withoutUsage === "上下文", `无占用数据时上下文摘要异常: ${contextSummary.withoutUsage}`);
 
   const providerPicker = await evaluate(`(() => {
-    window.__layoutOriginalModelState = { models: state.models, providerNames: state.providerNames, session: state.session };
+    window.__layoutOriginalModelState = { models: state.models, providerNames: state.providerNames, providerMeta: state.providerMeta, session: state.session };
     state.models = [
       { provider: "alpha-cloud", id: "alpha-one", name: "Alpha One", contextWindow: 128000 },
       { provider: "alpha-cloud", id: "alpha-code", name: "Alpha Code", contextWindow: 256000, reasoning: true },
@@ -202,6 +202,50 @@ async function main() {
     `供应商列表或活动项异常: ${JSON.stringify(providerPicker.providerOptions)}`);
   assert(providerPicker.manageInProviderList, "供应商管理入口未移出模型选择器");
   await evaluate(`closeAllPopovers()`);
+
+  const providerKeyTree = await evaluate(`(() => {
+    window.__layoutAlphaState = { models: state.models, providerNames: state.providerNames, providerMeta: state.providerMeta, session: state.session };
+    state.models = [
+      { provider: "packycode", id: "m1", name: "M1" },
+      { provider: "packycode", id: "m2", name: "M2" },
+      { provider: "packycode__k2", id: "m1", name: "M1" },
+      { provider: "packycode__k2", id: "m2", name: "M2" },
+    ];
+    state.providerNames = { packycode: "packycode", "packycode__k2": "packycode" };
+    state.providerMeta = {
+      packycode: { family: "packycode", keyLabel: "主账号" },
+      "packycode__k2": { family: "packycode", keyLabel: "工作" },
+    };
+    state.session = { ...(state.session || {}), model: state.models[0] };
+    updatePickerLabels();
+    document.getElementById("btn-provider").click();
+    return {
+      title: document.getElementById("btn-provider").title,
+      groups: [...document.querySelectorAll(".global-provider-group-head")].map((row) => row.textContent.trim()),
+      keys: [...document.querySelectorAll(".global-provider-key")].map((row) => ({
+        provider: row.dataset.provider,
+        text: row.textContent.trim(),
+        active: row.classList.contains("active"),
+      })),
+      flatOptions: [...document.querySelectorAll(".global-provider-option:not(.global-provider-key)")].length,
+    };
+  })()`);
+  assert(providerKeyTree.groups[0] && providerKeyTree.groups[0].includes("packycode") && providerKeyTree.groups[0].includes("2 个模型"),
+    `多 Key 未按供应商成组: ${JSON.stringify(providerKeyTree)}`);
+  assert(providerKeyTree.keys.length === 2 && providerKeyTree.keys[0].provider === "packycode" && providerKeyTree.keys[0].active &&
+    providerKeyTree.keys[0].text.includes("主账号") && providerKeyTree.keys[1].provider === "packycode__k2" &&
+    providerKeyTree.keys[1].text.includes("工作") && providerKeyTree.flatOptions === 0 &&
+    providerKeyTree.title.includes("主账号"),
+    `多 Key 树状切换异常: ${JSON.stringify(providerKeyTree)}`);
+  await evaluate(`closeAllPopovers()`);
+  await evaluate(`(() => {
+    state.models = window.__layoutAlphaState.models;
+    state.providerNames = window.__layoutAlphaState.providerNames;
+    state.providerMeta = window.__layoutAlphaState.providerMeta;
+    state.session = window.__layoutAlphaState.session;
+    delete window.__layoutAlphaState;
+    updatePickerLabels();
+  })()`);
 
   await evaluate(`document.getElementById("btn-git").click()`);
   await waitFor(`!document.getElementById("git-panel").classList.contains("hidden")`);
@@ -248,6 +292,7 @@ async function main() {
     };
     state.models = window.__layoutOriginalModelState.models;
     state.providerNames = window.__layoutOriginalModelState.providerNames;
+    state.providerMeta = window.__layoutOriginalModelState.providerMeta;
     state.session = window.__layoutOriginalModelState.session;
     delete window.__layoutOriginalModelState;
     updatePickerLabels();

@@ -450,6 +450,18 @@ function createTextEl() {
   return el;
 }
 
+function streamingThoughtLabel() {
+  return state.runPhase && typeof runPhaseLabel === "function" ? runPhaseLabel(state.runPhase) : "思考中";
+}
+
+function refreshStreamingThought() {
+  const label = streamingThoughtLabel();
+  for (const block of state.blocks) {
+    const labelEl = block.phEl && block.phEl.querySelector(".streaming-thought-label");
+    if (labelEl) labelEl.textContent = label;
+  }
+}
+
 function renderAssistantBody(bodyEl, block) {
   const rawContent = block.message && block.message.content;
   const content = Array.isArray(rawContent)
@@ -510,14 +522,15 @@ function renderAssistantBody(bodyEl, block) {
     }
   }
 
-  // 流式占位符：还没有可见文本输出时显示「思考中」动效（不展示思考内容）
+  // 流式占位符：还没有可见文本输出时显示当前运行阶段（不展示思考内容）
   const anyText = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
   if (!anyText && block.streaming) {
     if (!block.phEl) {
       block.phEl = document.createElement("span");
       block.phEl.className = "streaming-thought";
-      block.phEl.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span>思考中</span>';
+      block.phEl.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="streaming-thought-label"></span>';
     }
+    block.phEl.querySelector(".streaming-thought-label").textContent = streamingThoughtLabel();
     if (!block.phEl.parentNode) bodyEl.insertBefore(block.phEl, block.metaEl);
   } else if (block.phEl && block.phEl.parentNode) {
     block.phEl.parentNode.removeChild(block.phEl);
