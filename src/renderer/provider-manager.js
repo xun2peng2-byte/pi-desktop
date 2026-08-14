@@ -161,18 +161,43 @@ async function renderProviderList() {
   m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
   const goOpen = m.querySelector("#pv-go-open");
   if (goOpen) goOpen.addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
-  const visionSelect = m.querySelector("#pv-vision-model");
-  if (visionSelect) {
-    visionSelect.addEventListener("change", async () => {
-      const value = visionSelect.value;
-      const parts = value.split("|");
-      const visionModel = value ? { provider: parts[0], model: parts[1] } : null;
-      const res = await api.setVisionModel(visionModel);
-      if (res && res.ok) {
-        toast(visionModel ? `识图模型已设为：${visionModel.provider} / ${visionModel.model}` : "识图模型已恢复默认（opencode / MiMo-V2.5）", "info", 3000);
-      } else {
-        toast(`识图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
-      }
+  const visionBtn = m.querySelector("#pv-vision-btn");
+  const visionPop = m.querySelector("#pv-vision-pop");
+  const visionLabel = m.querySelector("#pv-vision-label");
+  if (visionBtn && visionPop) {
+    const closeVisionPop = () => {
+      visionPop.classList.add("hidden");
+      visionBtn.classList.remove("open");
+      visionBtn.setAttribute("aria-expanded", "false");
+    };
+    visionBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = !visionPop.classList.toggle("hidden");
+      visionBtn.classList.toggle("open", open);
+      visionBtn.setAttribute("aria-expanded", String(open));
+    });
+    visionPop.querySelectorAll(".picker-row").forEach((row) => {
+      row.addEventListener("click", async () => {
+        const value = row.dataset.value || "";
+        const parts = value.split("|");
+        const visionModel = value ? { provider: parts[0], model: parts[1] } : null;
+        const res = await api.setVisionModel(visionModel);
+        if (res && res.ok) {
+          const matched = visionModels.find((mv) => `${mv.provider}|${mv.id}` === value);
+          visionLabel.textContent = matched ? `${matched.provider} / ${matched.name}` : "默认（opencode / MiMo-V2.5）";
+          visionPop.querySelectorAll(".picker-row").forEach((r) => r.classList.toggle("active", r === row));
+          toast(visionModel ? `识图模型已设为：${visionModel.provider} / ${visionModel.model}` : "识图模型已恢复默认（opencode / MiMo-V2.5）", "info", 3000);
+        } else {
+          toast(`识图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
+        }
+        closeVisionPop();
+      });
+    });
+    visionBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeVisionPop();
+    });
+    m.addEventListener("click", (e) => {
+      if (!e.target.closest(".pv-vision-picker")) closeVisionPop();
     });
   }
   const goLogin = m.querySelector("#pv-go-login");
@@ -189,23 +214,43 @@ async function renderProviderList() {
 
 function renderVisionModelCard(visionModels, current) {
   const currentKey = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
-  const options = visionModels
-    .map(
-      (m) =>
-        `<option value="${escapeHtml(m.provider)}|${escapeHtml(m.id)}"${`${m.provider}|${m.id}` === currentKey ? " selected" : ""}>` +
-        `${escapeHtml(m.provider)} / ${escapeHtml(m.name)}（${escapeHtml(m.id)}）</option>`
-    )
-    .join("");
+  const matched = visionModels.find((mv) => `${mv.provider}|${mv.id}` === currentKey);
+  const label = matched
+    ? `${matched.provider} / ${matched.name}`
+    : currentKey
+      ? currentKey.replace("|", " / ")
+      : "默认（opencode / MiMo-V2.5）";
+  const rows =
+    `<div class="picker-row${currentKey ? "" : " active"}" data-value="">` +
+    `<div class="row-main"><div class="row-title">默认（opencode / MiMo-V2.5）</div></div>` +
+    `<span class="check">✓</span></div>` +
+    visionModels
+      .map(
+        (mv) =>
+          `<div class="picker-row${`${mv.provider}|${mv.id}` === currentKey ? " active" : ""}" data-value="${escapeHtml(mv.provider)}|${escapeHtml(mv.id)}">` +
+          `<div class="row-main"><div class="row-title">${escapeHtml(mv.provider)} / ${escapeHtml(mv.name)}</div>` +
+          (mv.id !== mv.name ? `<div class="row-desc">${escapeHtml(mv.id)}</div>` : "") +
+          `</div><span class="check">✓</span></div>`
+      )
+      .join("");
   return (
     `<div class="pv-go pv-vision">` +
     `<div class="pv-go-main">` +
-    `<div class="pv-go-title">识图模型</div>` +
+    `<div class="pv-go-title">` +
+    `<svg class="pv-vision-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
+    `识图模型</div>` +
     `<div class="pv-go-sub">会话所选模型不支持图片时，自动用该模型识别图片（含 agent 执行中的 describe_image 工具）。未配置时默认 opencode / MiMo-V2.5。</div>` +
     `</div>` +
-    `<select id="pv-vision-model" class="pv-vision-select" aria-label="识图模型">` +
-    `<option value=""${currentKey ? "" : " selected"}>默认（opencode / MiMo-V2.5）</option>` +
-    `${options || '<option value="" disabled>没有支持图片输入的模型（先在下方配置供应商模型）</option>'}` +
-    `</select></div>`
+    `<div class="pv-vision-picker">` +
+    `<div class="picker-anchor">` +
+    `<button id="pv-vision-btn" class="picker-btn" type="button" title="选择识图模型" aria-haspopup="listbox" aria-expanded="false">` +
+    `<svg class="picker-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
+    `<span class="picker-label" id="pv-vision-label">${escapeHtml(label)}</span>` +
+    `<svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>` +
+    `</button>` +
+    `<div id="pv-vision-pop" class="picker-popover hidden" role="listbox" aria-label="识图模型">` +
+    (rows || '<div class="picker-empty">没有支持图片输入的模型（先在下方配置供应商模型）</div>') +
+    `</div></div></div></div>`
   );
 }
 

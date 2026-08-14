@@ -310,13 +310,15 @@
 .pv-go-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .pv-go-actions .btn { padding: 6px 12px; font-size: 12px; }
 .pv-go.connected { border-color: var(--success-border, var(--border-strong)); }
-.pv-go.pv-vision { border-color: var(--border-strong); background: var(--bg-elevated, var(--bg)); }
-.pv-vision-select {
-  flex-shrink: 0; max-width: 320px; padding: 7px 10px; font-size: 12.5px;
-  border-radius: var(--r-md); border: 1px solid var(--border);
-  background: var(--bg); color: var(--text); cursor: pointer;
+.pv-go.pv-vision { border-color: var(--border-strong); background: var(--tint); }
+.pv-vision-icon { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
+.pv-vision-picker { display: flex; align-items: center; flex-shrink: 0; }
+.pv-vision-picker .picker-btn { max-width: 280px; }
+.pv-vision-picker .picker-popover {
+  top: calc(100% + 8px); right: 0; left: auto;
+  width: min(320px, calc(100vw - 48px)); max-height: 300px;
 }
-.pv-vision-select:focus-visible { outline: none; border-color: var(--accent); }
+.pv-vision-picker .picker-empty { padding: 10px; font-size: 12px; color: var(--text-faint); text-align: center; }
 .pv-empty { text-align: center; color: var(--text-faint); font-size: 12.5px; line-height: 1.85; padding: 24px 12px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); margin-bottom: 14px; }
 .pv-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; max-height: 46vh; overflow-y: auto; }
 .pv-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }

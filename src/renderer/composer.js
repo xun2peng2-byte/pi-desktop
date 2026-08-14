@@ -113,7 +113,6 @@ async function addImageAttachment(dataUrl, name) {
     toast("图片过大，无法附加", "warning");
     return;
   }
-  if (!currentModelSupportsImages()) toast("当前模型可能不支持图片输入", "warning", 3500);
   state.pendingAttachments.push({
     id: ++attachSeq,
     kind: "image",

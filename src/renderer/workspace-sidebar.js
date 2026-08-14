@@ -649,7 +649,9 @@ function snapshotActiveSession() {
     empty:
       !state.isStreaming &&
       (state.activeMsgCount || 0) === 0 &&
-      !state.runningSessions.has(state.activeFile),
+      !state.runningSessions.has(state.activeFile) &&
+      // 识图等待中消息尚未发出：切走不能当空会话清理，否则会话连同队列消息一起消失
+      !(state.pendingVisionBlocks || []).length,
   };
 }
 

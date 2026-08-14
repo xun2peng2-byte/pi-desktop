@@ -38,3 +38,35 @@ test("pickSessionAfterDelete prefers the same project", () => {
   assert.equal(pick([current, otherProject], "a.jsonl", "/p"), otherProject);
   assert.equal(pick([current], "a.jsonl", "/p"), null);
 });
+
+function loadSnapshotActiveSession() {
+  const sidebar = read("src/renderer/workspace-sidebar.js");
+  const start = sidebar.indexOf("function snapshotActiveSession");
+  assert.ok(start >= 0, "snapshotActiveSession is defined");
+  const end = sidebar.indexOf("\n}", start) + 2;
+  const context = vm.createContext({});
+  vm.runInContext(`${sidebar.slice(start, end)}; snapshotActiveSession`, context);
+  const snap = context.snapshotActiveSession;
+  return {
+    snap,
+    withState: (extra) => {
+      context.state = { isStreaming: false, activeMsgCount: 0, runningSessions: new Set(), ...extra };
+      return snap();
+    },
+  };
+}
+
+test("vision-pending session is not cleaned up as empty", () => {
+  const { withState } = loadSnapshotActiveSession();
+  // 纯空会话：离开时可清理
+  assert.equal(withState({ activeFile: "a.jsonl" }).empty, true);
+  // 识图等待中（消息尚未发出）：切走不算空会话，会话和队列消息得以保留
+  assert.equal(
+    withState({ activeFile: "a.jsonl", pendingVisionBlocks: [{ kind: "user", visionPending: true }] }).empty,
+    false
+  );
+  // 流式/运行中/已有消息：均不可清理
+  assert.equal(withState({ activeFile: "a.jsonl", isStreaming: true }).empty, false);
+  assert.equal(withState({ activeFile: "a.jsonl", runningSessions: new Set(["a.jsonl"]) }).empty, false);
+  assert.equal(withState({ activeFile: "a.jsonl", activeMsgCount: 1 }).empty, false);
+});
