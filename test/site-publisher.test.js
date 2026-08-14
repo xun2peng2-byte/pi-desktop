@@ -156,7 +156,7 @@ test("one GUI start creates one key-authenticated publisher process and updates 
   assert.equal(started.started, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, "C:/runtime/node.exe");
-  assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归"]);
+  assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归", "--update-only"]);
   assert.equal(calls[0].options.shell, false);
   assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://154.217.241.240");
   assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");

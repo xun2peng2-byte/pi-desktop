@@ -153,7 +153,7 @@ function phaseForOutput(output, current = "starting") {
   if (/Building portable|打包 Electron|生成增量更新包/i.test(text)) return "building";
   if (/Inno Setup installer|Successful compile|安装程序/i.test(text)) return "installer";
   if (/Creating the deployment archive|Creating deployment archive/i.test(text)) return "packaging";
-  if (/Opening resumable SSH upload|Uploading \d|Reconnecting with the SSH key/i.test(text)) return "uploading";
+  if (/Opening resumable SSH upload|Uploading \d|via SFTP|Reconnecting with the SSH key/i.test(text)) return "uploading";
   if (/Candidate validated|site-deploy|DEPLOY_OK/i.test(text)) return "deploying";
   if (/Public verification|Public release/i.test(text)) return "verifying";
   return current;
@@ -420,6 +420,7 @@ class SitePublisher {
     if (sshRuntime && sshRuntime.available && sshRuntime.sshpassPath && sshRuntime.sshPath) {
       environment.PI_SITE_SSHPASS_PATH = sshRuntime.sshpassPath;
       environment.PI_SITE_SSH_PATH = sshRuntime.sshPath;
+      if (sshRuntime.sftpPath) environment.PI_SITE_SFTP_PATH = sshRuntime.sftpPath;
     }
     if (runtime.electronAsNode) environment.ELECTRON_RUN_AS_NODE = "1";
     else delete environment.ELECTRON_RUN_AS_NODE;
@@ -446,7 +447,7 @@ class SitePublisher {
 
     let child;
     try {
-      child = this.spawn(runtime.executable, [project.scriptFile, `--notes=${notes}`], {
+      child = this.spawn(runtime.executable, [project.scriptFile, `--notes=${notes}`, "--update-only"], {
         cwd: project.cwd,
         env: environment,
         stdio: ["ignore", "pipe", "pipe"],

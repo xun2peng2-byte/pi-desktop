@@ -95,6 +95,38 @@ test("release preparation creates compatible immutable manifests", async (t) => 
   assert.equal(fs.readFileSync(path.join(output, "downloads", `pi-desktop-setup-${version}.exe`), "utf8"), installerBytes.toString());
 });
 
+test("update-only release preparation skips full downloads", async (t) => {
+  const root = temporaryDirectory(t);
+  const source = path.join(root, "source");
+  const output = path.join(root, "output");
+  const version = "1.5.3";
+  const updateBytes = Buffer.from("fake update package");
+  fs.mkdirSync(path.join(source, "update"), { recursive: true });
+  fs.writeFileSync(path.join(source, "update", `app-${version}.zip`), updateBytes);
+  fs.writeFileSync(
+    path.join(source, "update", "latest.json"),
+    JSON.stringify({ version, url: "old/app.zip", publishedAt: "2026-08-05T00:00:00.000Z" }),
+  );
+  const result = await prepareRelease({
+    version,
+    baseUrl: "http://154.217.241.240/",
+    notes: "仅更新包",
+    sourceRoot: source,
+    outputRoot: output,
+    platform: "win32",
+    arch: "x64",
+    updateOnly: true,
+  });
+  const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
+  const windows = release.platforms["win32-x64"];
+  assert.equal(result.version, version);
+  assert.equal(windows.downloads.length, 0);
+  assert.equal(fs.readdirSync(path.join(output, "downloads")).length, 0);
+  const latest = JSON.parse(fs.readFileSync(path.join(output, "update", "win32-x64", "latest.json"), "utf8"));
+  assert.equal(latest.version, version);
+  assert.equal(latest.sha256, sha256(updateBytes));
+});
+
 test("release preparation creates macOS DMG and full-app update metadata", async (t) => {
   const root = temporaryDirectory(t);
   const source = path.join(root, "source");

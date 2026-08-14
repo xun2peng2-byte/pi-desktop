@@ -105,6 +105,7 @@ async function prepareRelease(options) {
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   const sourceRoot = path.resolve(options.sourceRoot || path.join(ROOT, "release"));
   const outputRoot = path.resolve(options.outputRoot || path.join(sourceRoot, "site"));
+  const updateOnly = !!options.updateOnly;
   const definition = platformDefinition(platform, arch, version, packageJson.name, sourceRoot);
   const sourceManifest = path.join(sourceRoot, "update", "latest.json");
   requireFile(sourceManifest, "更新清单");
@@ -118,7 +119,7 @@ async function prepareRelease(options) {
   fs.mkdirSync(downloadsDir, { recursive: true });
   fs.mkdirSync(updateDir, { recursive: true });
   const publicUrl = (pathname) => `${baseUrl}${pathname}`;
-  const downloads = await copyDownloads(definition, downloadsDir, publicUrl);
+  const downloads = updateOnly ? [] : await copyDownloads(definition, downloadsDir, publicUrl);
   const updateName = `app-${version}.zip`;
   const updatePath = path.join(updateDir, updateName);
   linkOrCopy(definition.updateSource, updatePath);

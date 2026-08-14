@@ -155,6 +155,7 @@ merged = {
     "publishedAt": primary["publishedAt"], "notes": primary.get("notes", ""), "platforms": platforms,
 }
 (root / "release.json").write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", "utf-8")
+os.chmod(root / "release.json", 0o644)
 
 lines = []
 for key, platform in sorted(platforms.items()):
@@ -163,6 +164,7 @@ for key, platform in sorted(platforms.items()):
     latest = json.loads((root / "update" / key / "latest.json").read_text("utf-8"))
     lines.append(f'{latest["sha256"]}  update/{key}/app-{latest["version"]}.zip')
 (root / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", "utf-8")
+os.chmod(root / "SHA256SUMS.txt", 0o644)
 PY
 
 python3 - "$NEXT/releases" "$VERSION" <<'PY'

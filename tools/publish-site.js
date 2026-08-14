@@ -5,7 +5,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const { prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
 const sshRuntime = require("./ssh-runtime");
@@ -46,6 +46,7 @@ function parseArgs(argv, env = process.env) {
     notes: env.PI_SITE_RELEASE_NOTES || "",
     buildOnly: false,
     deployOnly: false,
+    updateOnly: false,
     skipTests: false,
     keepArchive: false,
   };
@@ -69,6 +70,7 @@ function parseArgs(argv, env = process.env) {
     else if ((value = take("--identity")) !== null) options.identityFile = value;
     else if (argument === "--build-only") options.buildOnly = true;
     else if (argument === "--deploy-only") options.deployOnly = true;
+    else if (argument === "--update-only") options.updateOnly = true;
     else if (argument === "--skip-tests") options.skipTests = true;
     else if (argument === "--keep-archive") options.keepArchive = true;
     else throw new Error(`Unknown option: ${argument}`);
@@ -332,14 +334,128 @@ async function verifyPublicRelease(baseUrl, version) {
   return { release, latest };
 }
 
+function sftpQuote(value) {
+  const text = String(value);
+  if (/[\0\r\n]/.test(text)) throw new Error("SFTP 路径包含无效字符");
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function buildSftpInvocation(config, runtime) {
+  if (!config.keyAuth && !config.identityFile) {
+    throw new Error("PI Desktop publication requires SSH key or SSH Agent authentication");
+  }
+  if (!runtime || !runtime.sftpPath) throw new Error("SFTP runtime is unavailable");
+  const common = [
+    "-P", String(config.port),
+    "-B", "262144",
+    "-R", "128",
+    "-b", "-",
+    "-o", "ServerAliveInterval=20",
+    "-o", "ServerAliveCountMax=15",
+    "-o", "ConnectTimeout=15",
+    "-o", "ConnectionAttempts=1",
+    "-o", "StrictHostKeyChecking=accept-new",
+    "-o", `UserKnownHostsFile=${portablePath(config.knownHostsFile)}`,
+    "-o", "LogLevel=ERROR",
+    "-o", "PreferredAuthentications=publickey",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+    "-o", "NumberOfPasswordPrompts=0",
+    "-o", "BatchMode=yes",
+  ];
+  if (config.identityFile) common.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
+  const target = `${config.user}@${config.host}`;
+  if (config.identityPassphrase) {
+    return {
+      command: runtime.path,
+      args: ["-P", "Enter passphrase for key", "-e", runtime.sftpPath, ...common, target],
+      env: { SSHPASS: config.identityPassphrase },
+    };
+  }
+  return { command: runtime.sftpPath, args: [...common, target], env: {} };
+}
+
+function sftpUploadFiles(files, invocation) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(invocation.command, invocation.args, {
+      cwd: ROOT,
+      env: { ...process.env, ...invocation.env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      shell: false,
+    });
+    const batch = files
+      .map(([local, remote]) => {
+        const temporary = `${remote}.part-${process.pid}`;
+        return `put ${sftpQuote(portablePath(local))} ${sftpQuote(temporary)}\nrename ${sftpQuote(temporary)} ${sftpQuote(remote)}\n`;
+      })
+      .join("");
+    let stderrTail = "";
+    child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+    child.stderr.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      stderrTail = `${stderrTail}${text}`.slice(-2000);
+      process.stderr.write(chunk);
+    });
+    child.once("error", (error) => reject(new Error(`Could not start SFTP (${error.message})`)));
+    child.once("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`SFTP 上传失败（退出码 ${code}）：${stderrTail.trim().slice(-500)}`));
+    });
+    child.stdin.end(batch);
+  });
+}
+
+async function uploadUpdateOnly(config, runtime, version) {
+  const key = platformKey();
+  const remoteRoot = "/opt/pi-desktop-site/releases";
+  const siteDir = path.join(ROOT, "release", "site");
+
+  // 只更新更新包：保留线上完整下载包，仅提升版本与更新清单。
+  const release = JSON.parse(fs.readFileSync(path.join(siteDir, "release.json"), "utf8"));
+  let online = null;
+  try {
+    online = await requestJson(`${config.baseUrl}/api/v1/release`);
+  } catch { /* 线上 release.json 不可读时保留本地 downloads（update-only 下为空） */ }
+  const onlinePlatform = online ? platformRelease(online, key) : null;
+  if (onlinePlatform && Array.isArray(onlinePlatform.downloads) && onlinePlatform.downloads.length) {
+    release.platforms[key].downloads = onlinePlatform.downloads;
+  }
+  const mergedRelease = path.join(siteDir, ".release-merged.json");
+  fs.writeFileSync(mergedRelease, JSON.stringify(release, null, 2) + "\n");
+
+  const files = [
+    [path.join(siteDir, "update", key, `app-${version}.zip`), `${remoteRoot}/update/${key}/app-${version}.zip`],
+    [path.join(siteDir, "update", key, "latest.json"), `${remoteRoot}/update/${key}/latest.json`],
+    [mergedRelease, `${remoteRoot}/release.json`],
+  ];
+  if (key === "win32-x64") {
+    files.push(
+      [path.join(siteDir, "update", `app-${version}.zip`), `${remoteRoot}/update/app-${version}.zip`],
+      [path.join(siteDir, "update", "latest.json"), `${remoteRoot}/update/latest.json`],
+    );
+  }
+
+  const invocation = buildSftpInvocation(config, runtime);
+  log(`Uploading v${version} update package via SFTP to ${config.user}@${config.host}:${config.port}`);
+  await sftpUploadFiles(files, invocation);
+
+  const latest = await requestJson(`${config.baseUrl}/update/${key}/latest.json`);
+  if (latest.version !== version) {
+    throw new Error(`Public ${key} latest.json mismatch: ${latest.version || "missing"}`);
+  }
+  log(`Public verification passed: PI Desktop v${version} update package`);
+}
+
 function sshRuntimeFromEnvironment(environment = process.env) {
   const sshpassPath = String(environment.PI_SITE_SSHPASS_PATH || "").trim();
   const sshPath = String(environment.PI_SITE_SSH_PATH || "").trim();
+  const sftpPath = String(environment.PI_SITE_SFTP_PATH || "").trim();
   if (!sshpassPath && !sshPath) return null;
   if (!sshpassPath || !sshPath) throw new Error("PI_SITE_SSHPASS_PATH and PI_SITE_SSH_PATH must be provided together");
   if (!path.isAbsolute(sshpassPath) || !path.isAbsolute(sshPath)) throw new Error("Explicit SSH runtime paths must be absolute");
   if (!fs.existsSync(sshpassPath) || !fs.existsSync(sshPath)) throw new Error("Explicit SSH runtime files do not exist");
-  return { available: true, path: sshpassPath, sshPath };
+  return { available: true, path: sshpassPath, sshPath, sftpPath };
 }
 
 async function ensureNewerThanPublic(baseUrl, version) {
@@ -354,18 +470,20 @@ async function ensureNewerThanPublic(baseUrl, version) {
 async function buildRelease(options, packageJson) {
   if (!options.skipTests) run(process.execPath, ["--test", ...testFiles()], "Running unit tests");
   const key = platformKey();
-  const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`, "--zip"];
+  const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`];
+  if (!options.updateOnly) packArgs.push("--zip");
   if (process.platform === "darwin") packArgs.push("--dmg");
-  run(process.execPath, packArgs, "Building portable and update packages", {
+  run(process.execPath, packArgs, options.updateOnly ? "Building the update package" : "Building portable and update packages", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
-  if (process.platform === "win32") buildInstaller(packageJson.version, packageJson.name);
+  if (process.platform === "win32" && !options.updateOnly) buildInstaller(packageJson.version, packageJson.name);
   await prepareRelease({
     baseUrl: options.baseUrl,
     version: packageJson.version,
     notes: options.notes,
     sourceRoot: path.join(ROOT, "release"),
     outputRoot: path.join(ROOT, "release", "site"),
+    updateOnly: options.updateOnly,
   });
   log(`Release files prepared for v${packageJson.version}`);
 }
@@ -387,6 +505,15 @@ async function main() {
   }
   if (options.buildOnly) {
     log(`Build-only completed: PI Desktop v${version}`);
+    return;
+  }
+
+  if (options.updateOnly) {
+    const preparedRuntime = sshRuntimeFromEnvironment() || await sshRuntime.ensureSshpass();
+    if (!preparedRuntime.available) throw new Error(preparedRuntime.reason || "Bundled SSH runtime is unavailable");
+    fs.mkdirSync(path.dirname(options.knownHostsFile), { recursive: true });
+    await uploadUpdateOnly(options, preparedRuntime, version);
+    log(`Published PI Desktop v${version} update package via SFTP`);
     return;
   }
 
@@ -416,6 +543,7 @@ if (require.main === module) {
 
 module.exports = {
   buildRemoteCommand,
+  buildSftpInvocation,
   buildSshInvocation,
   compareVersions,
   createDeployArchive,
@@ -424,8 +552,10 @@ module.exports = {
   parseArgs,
   platformKey,
   platformRelease,
+  sftpUploadFiles,
   sshRuntimeFromEnvironment,
   uploadArchive,
+  uploadUpdateOnly,
   verifyPublicRelease,
   versionTuple,
 };

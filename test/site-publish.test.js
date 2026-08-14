@@ -10,6 +10,7 @@ const test = require("node:test");
 
 const {
   buildRemoteCommand,
+  buildSftpInvocation,
   buildSshInvocation,
   compareVersions,
   createDeployStage,
@@ -107,6 +108,34 @@ test("private-key deployment supports direct, agent, and passphrase-protected au
   assert.equal(agent.args.includes("IdentitiesOnly=yes"), false);
 });
 
+test("update-only SFTP publication uses the bundled sftp with batch rename", () => {
+  const runtime = { path: "C:/runtime/sshpass.exe", sshPath: "C:/runtime/ssh.exe", sftpPath: "C:/runtime/sftp.exe" };
+  const base = {
+    host: "154.217.241.240",
+    user: "root",
+    port: 22,
+    knownHostsFile: "C:/state/known-hosts",
+    identityFile: "C:/Users/tester/.ssh/id_ed25519",
+    keyAuth: true,
+  };
+  const direct = buildSftpInvocation(base, runtime);
+  assert.equal(direct.command, runtime.sftpPath);
+  assert.ok(direct.args.includes("-b"));
+  assert.ok(direct.args.includes("-"));
+  assert.ok(direct.args.includes("-P"));
+  assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
+  assert.ok(direct.args.includes("C:/Users/tester/.ssh/id_ed25519"));
+  assert.deepEqual(direct.args.slice(-1), ["root@154.217.241.240"]);
+
+  const protectedKey = buildSftpInvocation({ ...base, identityPassphrase: "key-secret" }, runtime);
+  assert.equal(protectedKey.command, runtime.path);
+  assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sftpPath]);
+  assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
+  assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
+
+  assert.throws(() => buildSftpInvocation(base, { path: "C:/runtime/sshpass.exe", sshPath: "C:/runtime/ssh.exe" }), /SFTP runtime is unavailable/);
+});
+
 test("GUI can reuse the desktop's verified SSH runtime without another download", (t) => {
   const root = temporaryDirectory(t);
   const sshpass = path.join(root, "sshpass.exe");
@@ -117,6 +146,7 @@ test("GUI can reuse the desktop's verified SSH runtime without another download"
     available: true,
     path: sshpass,
     sshPath: ssh,
+    sftpPath: "",
   });
   assert.equal(sshRuntimeFromEnvironment({}), null);
   assert.throws(() => sshRuntimeFromEnvironment({ PI_SITE_SSHPASS_PATH: sshpass }), /provided together/);
