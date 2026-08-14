@@ -124,6 +124,25 @@ test("ModelsStore preserves unrelated model configuration", (t) => {
   assert.deepEqual(json.providers, { batch: { name: "Batch" } });
 });
 
+test("ModelsStore saves and clears the visionModel config without touching providers", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "models.json");
+  fs.writeFileSync(file, JSON.stringify({ providers: { opencode: { name: "opencode" } } }));
+  const store = new ModelsStore(dir);
+
+  assert.equal(store.read().visionModel, null);
+  store.saveVisionModel({ provider: "opencode", model: "mimo-v2.5" });
+  assert.deepEqual(store.read().visionModel, { provider: "opencode", model: "mimo-v2.5" });
+  let json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(json.providers, { opencode: { name: "opencode" } }, "供应商配置不受影响");
+  assert.deepEqual(json.visionModel, { provider: "opencode", model: "mimo-v2.5" });
+
+  store.saveVisionModel(null);
+  assert.equal(store.read().visionModel, null);
+  json = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(json.visionModel, undefined, "清空后不再保留 visionModel 键");
+});
+
 test("ModelsStore saves multiple API keys as a provider family", (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, "models.json");
@@ -283,6 +302,55 @@ test("model price changes notify the usage dashboard immediately", async () => {
   ]);
 });
 
+test("vision:describe routes image description through the opencode MiMo model", async () => {
+  const handlers = new Map();
+  const visionCalls = [];
+  const visionModelSaved = [];
+  registerRuntimeIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    app: { getVersion: () => "1.0.0" },
+    resolvePiCli: () => null,
+    modelsStore: {
+      read: () => ({
+        providers: {
+          opencode: {
+            baseUrl: "https://opencode.ai/zen/go/v1",
+            apiKey: "sk-vision",
+            models: [{ id: "mimo-v2-omni", input: ["text", "image"] }],
+          },
+        },
+        visionModel: { provider: "opencode", model: "mimo-v2-omni" },
+      }),
+      saveVisionModel: (visionModel) => visionModelSaved.push(visionModel),
+    },
+    providerAutomation: {
+      fetch: async (url, options) => {
+        visionCalls.push({ url, options });
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "图片里有红色按钮" } }] }) };
+      },
+    },
+    resourceReloader: {},
+    piMaintenance: {},
+    sendToRenderer: () => {},
+  });
+
+  const result = await handlers.get("vision:describe")({}, {
+    text: "这图里有什么？",
+    images: [{ data: "AAAA", mimeType: "image/png" }],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.description, "图片里有红色按钮");
+  assert.equal(result.providerId, "opencode");
+  assert.equal(result.modelId, "mimo-v2-omni", "应使用用户配置的识图模型");
+  assert.equal(visionCalls.length, 1);
+  assert.equal(visionCalls[0].url, "https://opencode.ai/zen/go/v1/chat/completions");
+  assert.equal(JSON.parse(visionCalls[0].options.body).messages[0].content[1].image_url.url, "data:image/png;base64,AAAA");
+
+  const saved = await handlers.get("modelsConfig:setVisionModel")({}, { provider: "opencode", model: "mimo-v2.5" });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(visionModelSaved, [{ provider: "opencode", model: "mimo-v2.5" }]);
+});
+
 test("ResourceReloader stops only idle channels and restores the active session", async () => {
   const stopped = [];
   const idleActive = { sessionFile: "active.jsonl", idle: true, client: { stop: () => stopped.push("active") } };
@@ -363,4 +431,69 @@ test("UpdateController deduplicates concurrent checks and emits status", async (
   assert.deepEqual(await first, await second);
   assert.equal(sent[0][0], "git:updateStatus");
   assert.equal(sent[1][0], "git:updateToast");
+});
+
+test("OpenCode Go official login validates the key, saves the provider, and restarts idle channels", async () => {
+  const handlers = new Map();
+  const modelChanges = [];
+  let restarts = 0;
+  let goFetch = async () => ({ ok: true, status: 200 });
+  registerRuntimeIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    app: { getVersion: () => "1.0.0" },
+    resolvePiCli: () => null,
+    modelsStore: {
+      saveProvider: (...args) => modelChanges.push(["save", ...args]),
+      deleteProvider: () => {},
+    },
+    providerAutomation: {
+      fetch: (...args) => goFetch(...args),
+      discoverModels: async () => ({ models: [], discoveredCount: 0 }),
+      enrichModels: async (_config, models) => ({ models, enrichedCount: 0 }),
+      scanCcSwitch: () => ({ found: false, candidates: [] }),
+      importCcSwitch: async () => ({ found: false, imported: 0 }),
+    },
+    resourceReloader: {
+      restartIdleChannels: async () => {
+        restarts += 1;
+        return { restarted: true };
+      },
+    },
+    piMaintenance: { latestVersion: async () => null, install: async () => "1.0.0" },
+    sendToRenderer: () => {},
+  });
+
+  // 校验通过：保存为内置 opencode-go 供应商（只写 name + apiKey，模型由 pi 内置目录提供）
+  const ok = await handlers.get("modelsConfig:loginOpenCodeGo")({}, "  op_key_123 ");
+  assert.deepEqual(ok, { ok: true, restarted: true, warning: undefined });
+  assert.deepEqual(modelChanges, [["save", "opencode-go", null, { name: "OpenCode Go", apiKey: "op_key_123" }]]);
+  assert.equal(restarts, 1);
+
+  // 空 Key 拒绝
+  const empty = await handlers.get("modelsConfig:loginOpenCodeGo")({}, "  ");
+  assert.equal(empty.ok, false);
+  assert.match(empty.error, /请粘贴/);
+  assert.equal(modelChanges.length, 1);
+
+  // 401：明确报无效，不保存
+  goFetch = async () => ({
+    ok: false,
+    status: 401,
+    text: async () => JSON.stringify({ error: { message: "invalid api key" } }),
+  });
+  const rejected = await handlers.get("modelsConfig:loginOpenCodeGo")({}, "op_bad");
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /无效/);
+  assert.match(rejected.error, /invalid api key/);
+  assert.equal(modelChanges.length, 1);
+
+  // 网络不可达：仍保存，但返回警告
+  goFetch = async () => {
+    throw new Error("getaddrinfo ENOTFOUND opencode.ai");
+  };
+  const offline = await handlers.get("modelsConfig:loginOpenCodeGo")({}, "op_key_456");
+  assert.equal(offline.ok, true);
+  assert.match(offline.warning, /网络不可达/);
+  assert.deepEqual(modelChanges.at(-1), ["save", "opencode-go", null, { name: "OpenCode Go", apiKey: "op_key_456" }]);
+  assert.equal(restarts, 2);
 });

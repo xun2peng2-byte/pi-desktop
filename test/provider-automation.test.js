@@ -7,6 +7,8 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   ProviderAutomation,
+  OPENCODE_GO,
+  checkOpenCodeGoKey,
   convertCcSwitchRows,
   discoveryUrls,
   enrichFromCatalog,
@@ -37,6 +39,40 @@ const catalog = [
     maxTokens: 128000,
   },
 ];
+
+test("checkOpenCodeGoKey validates the key with a minimal chat request", async () => {
+  let request;
+  const check = await checkOpenCodeGoKey(" op_123 ", {
+    fetch: async (url, options) => {
+      request = { url, options };
+      return jsonResponse(200, { id: "chatcmpl-1" });
+    },
+  });
+  assert.deepEqual(check, { valid: true });
+  assert.equal(request.url, `${OPENCODE_GO.baseUrl}/chat/completions`);
+  assert.equal(request.options.headers.authorization, "Bearer op_123");
+  assert.equal(JSON.parse(request.options.body).model, OPENCODE_GO.validationModel);
+  assert.equal(JSON.parse(request.options.body).max_tokens, 1);
+});
+
+test("checkOpenCodeGoKey reports rejected and unreachable keys distinctly", async () => {
+  const rejected = await checkOpenCodeGoKey("op_bad", {
+    fetch: async () => jsonResponse(401, { error: { message: "invalid api key" } }),
+  });
+  assert.equal(rejected.valid, false);
+  assert.equal(rejected.status, 401);
+  assert.equal(rejected.detail, "invalid api key");
+  assert.equal(rejected.unreachable, undefined);
+
+  const offline = await checkOpenCodeGoKey("op_x", {
+    fetch: async () => {
+      throw new Error("getaddrinfo ENOTFOUND opencode.ai");
+    },
+  });
+  assert.equal(offline.valid, false);
+  assert.equal(offline.unreachable, true);
+  assert.match(offline.detail, /ENOTFOUND/);
+});
 
 test("provider discovery resolves authentication and enriches models from the bundled catalog", async () => {
   let request;

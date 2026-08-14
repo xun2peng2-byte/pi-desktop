@@ -69,7 +69,7 @@ class FakeClient extends EventEmitter {
       return { success: true, data: { sessionFile: this.sessionFile } };
     }
     if (command.type === "get_available_models") {
-      return { success: true, data: { models: [] } };
+      return { success: true, data: { models: this.availableModels || [] } };
     }
     if (command.type === "fork") {
       if (this.forkGate) {
@@ -113,9 +113,11 @@ class EmptyUsageStore {
 function createHarness(stateGates = new Map(), options = {}) {
   const clients = [];
   const events = [];
+  const availableModels = options.availableModels || [];
   class HarnessClient extends FakeClient {
     constructor() {
       super(clients, stateGates);
+      this.availableModels = availableModels;
     }
   }
   const manager = createChannelManager({
@@ -148,6 +150,36 @@ function createHarness(stateGates = new Map(), options = {}) {
   });
   return { clients, manager, usageStore: manager.usageStore, events };
 }
+
+test("bundles filter models to those configured in models.json", async (t) => {
+  const { manager } = createHarness(new Map(), {
+    readModelsConfig: () => ({
+      providers: {
+        opencode: {
+          baseUrl: "https://gw.example/v1",
+          models: [{ id: "deepseek-v4-pro" }, { id: "deepseek-v4-flash" }],
+        },
+        vanilla: { apiKey: "sk-x" }, // 未配置 models → 保留 Pi 返回的全部模型
+      },
+    }),
+    availableModels: [
+      { provider: "opencode", id: "deepseek-v4-pro", name: "deepseek-v4-pro" },
+      { provider: "opencode", id: "deepseek-v4-flash", name: "deepseek-v4-flash" },
+      // Pi 合并语义带出的内置模型（用户未配置）→ 必须被过滤掉
+      { provider: "opencode", id: "claude-opus-5", name: "claude-opus-5" },
+      { provider: "vanilla", id: "gpt-5", name: "gpt-5" },
+      { provider: "other", id: "kimi-k3", name: "kimi-k3" }, // 不在 models.json → 保留
+    ],
+  });
+  t.after(() => manager.killAllChannels());
+
+  const bundle = await manager.connectProject("/project");
+
+  assert.deepEqual(
+    bundle.models.map((m) => `${m.provider}/${m.id}`).sort(),
+    ["opencode/deepseek-v4-flash", "opencode/deepseek-v4-pro", "other/kimi-k3", "vanilla/gpt-5"].sort()
+  );
+});
 
 test("channel bundles expose configured provider display names", async (t) => {
   const { manager } = createHarness(new Map(), {

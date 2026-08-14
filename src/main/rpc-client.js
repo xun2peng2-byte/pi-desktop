@@ -18,6 +18,7 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "apply-patch.ts"),
   path.join(__dirname, "extensions", "ssh-tools.ts"),
   path.join(__dirname, "extensions", "database-tools.ts"),
+  path.join(__dirname, "extensions", "vision-tools.ts"),
 ]);
 
 function buildRpcArgs(cliPath) {

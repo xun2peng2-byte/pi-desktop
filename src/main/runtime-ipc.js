@@ -3,6 +3,8 @@
 const fs = require("fs");
 const path = require("path");
 const { registerResultHandler } = require("./ipc-result");
+const { OPENCODE_GO, checkOpenCodeGoKey } = require("./provider-automation");
+const { describeImages } = require("./vision-describe");
 
 function piCliVersion(cliPath) {
   try {
@@ -61,6 +63,21 @@ function registerRuntimeIpc({
   });
 
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
+
+  // 识图回退：所选模型无视觉能力时，用配置的识图模型描述图片（见 vision-describe.js）
+  registerResultHandler(ipcMain, "vision:describe", (_event, { text, images } = {}) => {
+    const config = modelsStore.read();
+    return describeImages(text, Array.isArray(images) ? images : [], {
+      providers: config.providers,
+      visionModel: config.visionModel,
+      fetch: providerAutomation.fetch,
+    });
+  });
+  registerResultHandler(ipcMain, "modelsConfig:setVisionModel", (_event, visionModel) => {
+    modelsStore.saveVisionModel(visionModel && visionModel.provider && visionModel.model ? visionModel : null);
+    notifyUsagePricingChanged();
+    return { ok: true, visionModel: modelsStore.read().visionModel };
+  });
   registerResultHandler(ipcMain, "modelsConfig:discover", (_event, config) =>
     providerAutomation.discoverModels(config || {})
   );
@@ -68,6 +85,28 @@ function registerRuntimeIpc({
     providerAutomation.enrichModels(config || {}, Array.isArray(models) ? models : [], options || {})
   );
   registerResultHandler(ipcMain, "modelsConfig:scanCcSwitch", () => providerAutomation.scanCcSwitch());
+  registerResultHandler(ipcMain, "modelsConfig:loginOpenCodeGo", async (_event, apiKey) => {
+    const key = String(apiKey || "").trim();
+    if (!key) throw new Error("请粘贴 OpenCode Go API Key");
+    const check = await checkOpenCodeGoKey(key, { fetch: providerAutomation.fetch });
+    if (check.valid === false && !check.unreachable) {
+      const detail = check.detail ? `：${check.detail}` : "";
+      const message =
+        check.status === 401 || check.status === 403
+          ? `API Key 无效，请重新到官网复制${detail}`
+          : `OpenCode 拒绝了该 Key（HTTP ${check.status}）${detail}`;
+      throw new Error(message);
+    }
+    modelsStore.saveProvider(OPENCODE_GO.providerId, null, { name: OPENCODE_GO.name, apiKey: key });
+    notifyUsagePricingChanged();
+    const restarted = await resourceReloader.restartIdleChannels();
+    return {
+      ...restarted,
+      warning: check.unreachable
+        ? "无法连接 opencode.ai 校验 API Key（网络不可达），已保存配置，首次对话时将验证"
+        : undefined,
+    };
+  });
   registerResultHandler(ipcMain, "modelsConfig:importCcSwitch", async (_event, selectedIds) => {
     const result = await providerAutomation.importCcSwitch(modelsStore, selectedIds);
     if (!result.imported) return result;

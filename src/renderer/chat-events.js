@@ -157,6 +157,15 @@ function handleEvent(raw) {
       if (!message) return;
       if (message.role === "user") {
         const rawText = messageText(message).trim();
+        // 识图回退的本地预渲染块：pi 已广播真实用户消息，移除过渡展示，走标准渲染
+        const pendingVision = (state.pendingVisionBlocks || []).shift();
+        if (pendingVision) {
+          const index = state.blocks.indexOf(pendingVision);
+          if (index >= 0) {
+            state.blocks.splice(index, 1);
+            if (pendingVision.el) pendingVision.el.remove();
+          }
+        }
         if (isAutoContinueMessage(rawText)) {
           // agent_end 已经处理过当前无效块；重连等丢事件场景再走兜底移除。
           if (state.retryArtifactHandled) {

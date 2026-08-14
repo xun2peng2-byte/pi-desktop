@@ -70,13 +70,16 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
+  describeImages: (text, images) => ipcRenderer.invoke("vision:describe", { text, images }),
   discoverProviderModels: (cfg) => ipcRenderer.invoke("modelsConfig:discover", cfg),
   enrichProviderModels: (cfg, models, options) => ipcRenderer.invoke("modelsConfig:enrich", cfg, models, options),
   scanCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:scanCcSwitch"),
   importCcSwitchProviders: (ids) => ipcRenderer.invoke("modelsConfig:importCcSwitch", ids),
+  loginOpenCodeGo: (apiKey) => ipcRenderer.invoke("modelsConfig:loginOpenCodeGo", apiKey),
   saveProvider: (id, prevId, cfg) => ipcRenderer.invoke("modelsConfig:saveProvider", id, prevId, cfg),
   saveProviderFamily: (familyId, members) => ipcRenderer.invoke("modelsConfig:saveProviderFamily", familyId, members),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
+  setVisionModel: (visionModel) => ipcRenderer.invoke("modelsConfig:setVisionModel", visionModel),
 
   // SSH 连接管理与对话引用
   sshList: () => ipcRenderer.invoke("ssh:list"),

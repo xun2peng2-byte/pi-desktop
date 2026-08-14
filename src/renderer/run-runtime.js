@@ -235,10 +235,59 @@ function renderQueueChips() {
 
 /** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
 async function sendQueueItem(item) {
-  const cmd = { type: "prompt", message: item.message };
-  if (item.images && item.images.length) cmd.images = item.images;
+  const sendFile = state.activeFile;
+  let message = item.message;
+  let images = item.images;
+  let pendingVisionBlock = null;
+  // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
+  // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
+  const needsVision = images && images.length && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages();
+  if (needsVision) {
+    pendingVisionBlock = {
+      kind: "user",
+      text: message,
+      images: images.map((img) => ({ mimeType: img.mimeType, data: img.data })),
+      visionPending: true,
+      __local: true,
+    };
+    appendBlock(pendingVisionBlock);
+    state.pendingVisionBlocks = state.pendingVisionBlocks || [];
+    state.pendingVisionBlocks.push(pendingVisionBlock);
+    const described = await api.describeImages(message, images);
+    const stillPending = state.pendingVisionBlocks.includes(pendingVisionBlock); // message_start 已接管则不再改本地块
+    if (stillPending) {
+      if (described && described.ok && described.description) {
+        message = `${message}\n\n[图片内容（opencode/${described.modelId || "MiMo-V2.5"} 识别）]\n${described.description}`;
+        images = undefined;
+      } else {
+        toast(`图片识别失败（${(described && described.error) || "未知错误"}），图片将按原样发送`, "warning", 5000);
+      }
+      pendingVisionBlock.visionPending = false;
+      pendingVisionBlock.text = message;
+      pendingVisionBlock.images = images ? images.map((img) => ({ mimeType: img.mimeType, data: img.data })) : [];
+      rerenderUserBlock(pendingVisionBlock);
+    }
+    // 识图期间切走了会话：消息放回原队列，不把问题发进别的会话
+    if (state.activeFile !== sendFile) {
+      queueState().items.unshift(item);
+      renderQueueChips();
+      toast("会话已切换，消息仍保留在队列中", "warning", 3000);
+      return false;
+    }
+  }
+  const cmd = { type: "prompt", message };
+  if (images && images.length) cmd.images = images;
   const res = await api.command(cmd);
   if (!res || res.success === false) {
+    if (pendingVisionBlock) {
+      // 未进入历史：移除本地预渲染块，消息放回队首等待重发
+      state.pendingVisionBlocks = (state.pendingVisionBlocks || []).filter((b) => b !== pendingVisionBlock);
+      const index = state.blocks.indexOf(pendingVisionBlock);
+      if (index >= 0) {
+        state.blocks.splice(index, 1);
+        if (pendingVisionBlock.el) pendingVisionBlock.el.remove();
+      }
+    }
     queueState().items.unshift(item);
     renderQueueChips();
     if (!res || (!res.cancelled && !res.stale)) {
@@ -260,16 +309,17 @@ async function sendQueueItem(item) {
 }
 
 /** 空闲且队列未暂停时，发出队首消息 */
-function maybeDrainQueue() {
+async function maybeDrainQueue() {
   const qs = queueState();
   if (state.isStreaming || qs.paused || !qs.items.length) return;
   const item = qs.items.shift();
   renderQueueChips();
-  sendQueueItem(item);
+  // await：识图回退是长耗时操作，串行发送避免多条消息并发识图、事件乱序
+  await sendQueueItem(item);
 }
 
 /** 一轮结束后的队列调度：插队待发 > 用户主动中断（暂停） > 自动发下一条 */
-function handleQueueOnSettle(wasAborted, sf) {
+async function handleQueueOnSettle(wasAborted, sf) {
   // 后台会话的结束不触发发送（主进程只把命令路由到前台频道）
   if (sf && sf !== state.activeFile) return;
   if (jumpPending) {

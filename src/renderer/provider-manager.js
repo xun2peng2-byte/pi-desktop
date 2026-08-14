@@ -20,6 +20,8 @@ const CC_SWITCH_AGENTS = {
   opencode: "OpenCode",
   openclaw: "OpenClaw",
 };
+const OPENCODE_GO_PROVIDER_ID = "opencode-go";
+const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
 let pvCcSwitchImport = null;
 
 function pvProviderFamily(id, config) {
@@ -109,6 +111,22 @@ async function renderProviderList() {
   if (res.error) {
     html += `<div class="pv-error">models.json 存在语法错误（保存任一供应商将修复重建）：${escapeHtml(res.error)}</div>`;
   }
+  const goConnected = Object.keys(providers).some(
+    (id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID
+  );
+  html += renderGoCard(goConnected);
+  // 识图模型卡片：列出所有供应商中支持图片输入的模型，供无视觉模型回退与 agent 识图工具使用
+  const visionModels = [];
+  for (const id of ids) {
+    const provider = providers[id] || {};
+    const modelList = Array.isArray(provider.models) ? provider.models : [];
+    for (const model of modelList) {
+      if (model && Array.isArray(model.input) && model.input.includes("image")) {
+        visionModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
+      }
+    }
+  }
+  html += renderVisionModelCard(visionModels, res.visionModel || null);
   if (!families.length) {
     html += `<div class="pv-empty">还没有自定义供应商。<br>可添加 Ollama、vLLM、LM Studio 或任何 OpenAI / Anthropic / Google 兼容端点。</div>`;
   } else {
@@ -117,11 +135,11 @@ async function renderProviderList() {
       const p = row.primary || {};
       const models = Array.isArray(p.models) ? p.models : [];
       const keyNote = row.members.length > 1 ? `${row.members.length} 个 Key · ` : "";
-      html +=
+      const modelNote = models.length ? `${models.length} 个模型` : "模型来自内置目录";      html +=
         `<div class="pv-row">` +
         `<div class="pv-row-main">` +
         `<div class="pv-row-title">${escapeHtml(p.name || row.family)}<span class="pv-badge">${escapeHtml(p.api || "openai-completions")}</span></div>` +
-        `<div class="pv-row-sub">${escapeHtml(row.family)} · ${keyNote}${escapeHtml(p.baseUrl || "（无 baseUrl）")} · ${models.length} 个模型</div>` +
+        `<div class="pv-row-sub">${escapeHtml(row.family)} · ${keyNote}${escapeHtml(p.baseUrl || "（无 baseUrl）")} · ${modelNote}</div>` +
         `</div>` +
         `<button class="btn pv-edit" data-id="${escapeHtml(row.family)}">编辑</button>` +
         `<button class="btn pv-del" data-id="${escapeHtml(row.family)}">删除</button>` +
@@ -141,12 +159,118 @@ async function renderProviderList() {
   m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
   m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
   m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
+  const goOpen = m.querySelector("#pv-go-open");
+  if (goOpen) goOpen.addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
+  const visionSelect = m.querySelector("#pv-vision-model");
+  if (visionSelect) {
+    visionSelect.addEventListener("change", async () => {
+      const value = visionSelect.value;
+      const parts = value.split("|");
+      const visionModel = value ? { provider: parts[0], model: parts[1] } : null;
+      const res = await api.setVisionModel(visionModel);
+      if (res && res.ok) {
+        toast(visionModel ? `识图模型已设为：${visionModel.provider} / ${visionModel.model}` : "识图模型已恢复默认（opencode / MiMo-V2.5）", "info", 3000);
+      } else {
+        toast(`识图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
+      }
+    });
+  }
+  const goLogin = m.querySelector("#pv-go-login");
+  if (goLogin) goLogin.addEventListener("click", renderGoLoginDialog);
+  const goLogout = m.querySelector("#pv-go-logout");
+  if (goLogout) goLogout.addEventListener("click", () => deleteProvider(OPENCODE_GO_PROVIDER_ID));
   m.querySelectorAll(".pv-edit").forEach((btn) =>
     btn.addEventListener("click", () => renderProviderForm(btn.dataset.id, providers))
   );
   m.querySelectorAll(".pv-del").forEach((btn) =>
     btn.addEventListener("click", () => deleteProvider(btn.dataset.id))
   );
+}
+
+function renderVisionModelCard(visionModels, current) {
+  const currentKey = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
+  const options = visionModels
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.provider)}|${escapeHtml(m.id)}"${`${m.provider}|${m.id}` === currentKey ? " selected" : ""}>` +
+        `${escapeHtml(m.provider)} / ${escapeHtml(m.name)}（${escapeHtml(m.id)}）</option>`
+    )
+    .join("");
+  return (
+    `<div class="pv-go pv-vision">` +
+    `<div class="pv-go-main">` +
+    `<div class="pv-go-title">识图模型</div>` +
+    `<div class="pv-go-sub">会话所选模型不支持图片时，自动用该模型识别图片（含 agent 执行中的 describe_image 工具）。未配置时默认 opencode / MiMo-V2.5。</div>` +
+    `</div>` +
+    `<select id="pv-vision-model" class="pv-vision-select" aria-label="识图模型">` +
+    `<option value=""${currentKey ? "" : " selected"}>默认（opencode / MiMo-V2.5）</option>` +
+    `${options || '<option value="" disabled>没有支持图片输入的模型（先在下方配置供应商模型）</option>'}` +
+    `</select></div>`
+  );
+}
+
+function renderGoCard(connected) {
+  return (
+    `<div class="pv-go${connected ? " connected" : ""}">` +
+    `<div class="pv-go-main">` +
+    `<div class="pv-go-title">OpenCode Go 官方订阅${connected ? '<span class="pv-badge">已连接</span>' : ""}</div>` +
+    `<div class="pv-go-sub">首月 $5 · 之后 $10/月 · 内置精选模型：Grok 4.5 / GPT-5.6 Luna / DeepSeek V4 / Kimi K3 / GLM-5.x / Qwen3.x / MiniMax / MiMo / Hy3</div>` +
+    `</div>` +
+    `<div class="pv-go-actions">` +
+    `<button class="btn" id="pv-go-open" title="打开 opencode.ai/auth 官方登录页">打开官方登录页</button>` +
+    `<button class="btn btn-send" id="pv-go-login">${connected ? "更新 API Key" : "粘贴 API Key 连接"}</button>` +
+    (connected ? `<button class="btn pv-del" id="pv-go-logout">断开</button>` : "") +
+    `</div></div>`
+  );
+}
+
+function renderGoLoginDialog() {
+  const m = els.providersModal;
+  m.innerHTML =
+    `<h3>连接 OpenCode Go</h3>` +
+    `<div class="modal-message">` +
+    `1. 点击「打开官方登录页」，用 GitHub / Google 登录并订阅 Go（首月 $5）；<br>` +
+    `2. 在控制台复制 API Key（形如 <span class="mono">op_...</span>），粘贴到下方；<br>` +
+    `3. 点击「连接」，校验通过后立即生效。` +
+    `</div>` +
+    `<div class="pv-form">` +
+    pvField("OpenCode Go API Key", `<input type="text" id="go-key" placeholder="op_..." autocomplete="off" spellcheck="false">`) +
+    `</div>` +
+    `<div class="modal-buttons">` +
+    `<button class="btn" id="go-cancel">返回</button>` +
+    `<button class="btn btn-send" id="go-open">打开官方登录页</button>` +
+    `<button class="btn btn-send" id="go-connect">连接</button>` +
+    `</div>`;
+  const keyInput = m.querySelector("#go-key");
+  keyInput.focus();
+  m.querySelector("#go-cancel").addEventListener("click", renderProviderList);
+  m.querySelector("#go-open").addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
+  m.querySelector("#go-connect").addEventListener("click", connectOpenCodeGo);
+  keyInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") connectOpenCodeGo();
+  });
+}
+
+async function connectOpenCodeGo() {
+  const keyInput = els.providersModal.querySelector("#go-key");
+  const key = (keyInput.value || "").trim();
+  if (!key) {
+    toast("请粘贴 OpenCode Go API Key", "warning");
+    keyInput.focus();
+    return;
+  }
+  const button = els.providersModal.querySelector("#go-connect");
+  button.disabled = true;
+  button.textContent = "连接中…";
+  const res = await api.loginOpenCodeGo(key);
+  if (!res || !res.ok) {
+    button.disabled = false;
+    button.textContent = "连接";
+    showErrorToast((res && res.error) || "连接失败", res && res.detail);
+    return;
+  }
+  applyModelsChangeResult(res, "已连接 OpenCode Go 官方订阅");
+  if (res.warning) setTimeout(() => toast(res.warning, "warning", 6000), 500);
 }
 
 async function importCcSwitchProviders() {

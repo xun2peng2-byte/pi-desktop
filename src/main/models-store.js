@@ -32,12 +32,17 @@ class ModelsStore {
   read() {
     try {
       const json = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return { providers: json.providers || {}, path: this.file, error: null };
+      return {
+        providers: json.providers || {},
+        visionModel: json.visionModel || null,
+        path: this.file,
+        error: null,
+      };
     } catch (error) {
       if (error && error.code === "ENOENT") {
-        return { providers: {}, path: this.file, error: null };
+        return { providers: {}, visionModel: null, path: this.file, error: null };
       }
-      return { providers: {}, path: this.file, error: error.message };
+      return { providers: {}, visionModel: null, path: this.file, error: error.message };
     }
   }
 
@@ -50,6 +55,20 @@ class ModelsStore {
     }
     if (providers && Object.keys(providers).length) json.providers = providers;
     else delete json.providers;
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.writeFileSync(this.file, JSON.stringify(json, null, 2) + "\n");
+  }
+
+  /** 保存识图模型配置（顶层 visionModel: { provider, model }；null 恢复默认） */
+  saveVisionModel(visionModel) {
+    let json = {};
+    try {
+      json = JSON.parse(fs.readFileSync(this.file, "utf8"));
+    } catch (error) {
+      if (error && error.code !== "ENOENT") json = {};
+    }
+    if (visionModel && visionModel.provider && visionModel.model) json.visionModel = visionModel;
+    else delete json.visionModel;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(json, null, 2) + "\n");
   }

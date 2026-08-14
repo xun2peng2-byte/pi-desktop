@@ -27,7 +27,17 @@ const DIRECT_AGENT_EXECUTION = `## 代理执行规则
 
 禁止调用 \`subagent\` 工具，包括 single、parallel 和 chain 模式；也禁止通过其他工具、扩展或命令启动或委派子代理。分析、实现、审查、检索和测试均必须由当前代理直接完成，不因任务复杂、可并行或上下文较长而例外。`;
 
+// 回复语言跟随用户：中文用户会话里的过渡句、阶段性总结、标题等一律中文。
+const REPLY_LANGUAGE = `## 回复语言
+
+默认使用用户消息所用的语言回复：用户用中文时，整条回复（包括消息开头的过渡句、阶段性总结、标题、列表与收尾）一律用中文，除非用户明确要求英文；用户用英文时才用英文。代码、命令、标识符、文件路径、日志与报错原文保持原样，不翻译。`;
+
+// 无视觉模型需要看图时，自动调用 describe_image 工具（识别后继续原任务）。
+const VISION_TOOL_GUIDANCE = `## 识图工具
+
+当需要理解图片内容（用户附带的截图/图片文件、read 工具读到的图片、界面报错截图等）而当前模型不支持图片输入时，自动调用 \`describe_image\` 工具获取图片的文字描述，再基于描述继续任务，不要跳过图片内容。一次调用描述一张图片；同一张图不要重复描述。`;
+
 /** 依次以多个 --append-system-prompt 传给 pi 的规则文本列表。 */
-const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION];
+const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE];
 
 module.exports = { AGENT_GUIDANCE };

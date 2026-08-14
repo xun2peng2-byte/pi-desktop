@@ -267,6 +267,15 @@ function rerenderBlock(block) {
   scrollToBottom();
 }
 
+/** 本地预渲染的用户块（识图回退的过渡展示）重建 DOM */
+function rerenderUserBlock(block) {
+  if (!block || block.kind !== "user" || !block.el) return;
+  const next = buildBlockEl(block);
+  block.el.replaceWith(next);
+  block.el = next;
+  scrollToBottom();
+}
+
 // 流式块的节流重渲染
 const pendingRenders = new Set();
 let renderScheduled = false;

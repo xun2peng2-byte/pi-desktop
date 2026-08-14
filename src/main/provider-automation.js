@@ -593,6 +593,56 @@ function readCcSwitchRows(dbPath = defaultCcSwitchPath()) {
   }
 }
 
+const OPENCODE_GO = {
+  providerId: "opencode-go",
+  name: "OpenCode Go",
+  authUrl: "https://opencode.ai/auth",
+  baseUrl: "https://opencode.ai/zen/go/v1",
+  validationModel: "deepseek-v4-flash",
+};
+
+/**
+ * 校验 OpenCode Go API Key：发一次 1-token 的最小 chat 请求。
+ * 返回 { valid, status, detail, unreachable }；网络不可达时 valid=false 且 unreachable=true（不阻断保存）。
+ */
+async function checkOpenCodeGoKey(apiKey, { fetch, timeoutMs } = {}) {
+  const request = fetch || global.fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
+  try {
+    const response = await request(`${OPENCODE_GO.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${String(apiKey || "").trim()}`,
+      },
+      body: JSON.stringify({
+        model: OPENCODE_GO.validationModel,
+        messages: [{ role: "user", content: "ping" }],
+        max_tokens: 1,
+      }),
+      signal: controller.signal,
+    });
+    if (response.ok) return { valid: true };
+    let detail = "";
+    try {
+      const parsed = JSON.parse(await response.text());
+      detail = parsed?.error?.message || parsed?.message || "";
+    } catch {
+      /* 非 JSON 错误体忽略 */
+    }
+    return { valid: false, status: response.status, detail: String(detail || "").slice(0, 240) };
+  } catch (error) {
+    return {
+      valid: false,
+      unreachable: true,
+      detail: error && error.name === "AbortError" ? "连接超时" : String((error && error.message) || error),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class ProviderAutomation {
   constructor(options = {}) {
     this.fetch = options.fetch || global.fetch;
@@ -699,8 +749,10 @@ class ProviderAutomation {
 }
 
 module.exports = {
+  OPENCODE_GO,
   ProviderAutomation,
   applyCcSwitchPricing,
+  checkOpenCodeGoKey,
   convertCcSwitchRows,
   discoveryUrl,
   discoveryUrls,

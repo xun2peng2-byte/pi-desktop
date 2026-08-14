@@ -531,6 +531,30 @@ function createChannelManager(deps) {
     return { messages, cursor: 0, hasMore: false, total: messages.length, remaining: 0 };
   }
   
+  /**
+   * 供应商在 models.json 中显式配置了 models 数组时，模型选择器只显示这些模型；
+   * 未配置 models 的供应商（仅 apiKey/baseUrl 的内置供应商）保持 Pi 返回的全部模型。
+   * Pi 的合并语义是「内置模型保留 + 自定义模型按 id 追加/覆盖」，
+   * 同名内置供应商（如 opencode）会因此带出几十个未配置的内置模型。
+   */
+  function filterConfiguredModels(models, configuredProviders) {
+    const configuredIds = new Map();
+    for (const [id, config] of Object.entries(configuredProviders || {})) {
+      const list = Array.isArray(config && config.models) ? config.models : [];
+      if (list.length) {
+        configuredIds.set(
+          id,
+          new Set(list.map((m) => String((m && m.id) || "").trim().replace(/^models\//, "")))
+        );
+      }
+    }
+    if (!configuredIds.size) return models;
+    return models.filter((model) => {
+      const ids = configuredIds.get(model.provider);
+      return !ids || ids.has(String(model.id).trim().replace(/^models\//, ""));
+    });
+  }
+
   /** 实际拉取一个会话的首屏界面数据。 */
   async function buildChannelBundle(channel) {
     const c = channel.client;
@@ -580,7 +604,7 @@ function createChannelManager(deps) {
         partialStart: history.partialStart,
         partialEnd: history.partialEnd,
       },
-      models: extras.models,
+      models: filterConfiguredModels(extras.models, configuredProviders),
       providerNames,
       providerMeta,
       thinkingLevels: extras.thinkingLevels,

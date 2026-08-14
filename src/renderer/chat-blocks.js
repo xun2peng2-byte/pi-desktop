@@ -350,14 +350,19 @@ function buildBlockEl(block) {
         .join("");
       const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";
       const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
-      const actions =
-        '<div class="user-message-actions" aria-label="消息操作">' +
-        '<button type="button" data-user-message-action="edit" title="编辑并重新发送" aria-label="编辑并重新发送">' +
-        '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
-        '<button type="button" data-user-message-action="recall" title="撤回消息" aria-label="撤回消息">' +
-        '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
-        '</div>';
-      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}`;
+      const visionPending = block.visionPending
+        ? '<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片…</div>'
+        : "";
+      // 本地预渲染的过渡块（识图回退）不提供编辑/撤回：它不是历史消息
+      const actions = block.__local
+        ? ""
+        : '<div class="user-message-actions" aria-label="消息操作">' +
+          '<button type="button" data-user-message-action="edit" title="编辑并重新发送" aria-label="编辑并重新发送">' +
+          '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
+          '<button type="button" data-user-message-action="recall" title="撤回消息" aria-label="撤回消息">' +
+          '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
+          '</div>';
+      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
       return finalizeBlockEl(block, el);
     }
 

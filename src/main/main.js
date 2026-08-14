@@ -51,6 +51,7 @@ const updater = require("./updater");
 const git = require("./git");
 const gitOps = require("./git-ops");
 const dbManager = require("./db");
+const { VisionBridge } = require("./vision-bridge");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -122,6 +123,7 @@ const getProjects = () => configStore.getProjects();
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
 const readModelsConfig = () => modelsStore.read();
+const visionBridge = new VisionBridge({ readModelsConfig });
 
 // ---------------------------------------------------------------------------
 // Window
@@ -299,6 +301,7 @@ const channelManager = createChannelManager({
   getRpcEnvironment: () => ({
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
+    ...visionBridge.environment(),
   }),
   smokeLog,
   dev: DEV,
@@ -753,6 +756,10 @@ function startAgentBridges() {
       smokeLog(`database bridge failed: ${error && error.message}`);
       console.error("[database bridge]", error);
     }),
+    visionBridge.startBridge().catch((error) => {
+      smokeLog(`vision bridge failed: ${error && error.message}`);
+      console.error("[vision bridge]", error);
+    }),
   ]);
 }
 
@@ -855,6 +862,7 @@ app.on("before-quit", () => {
   frontendPublisher.shutdown();
   sitePublisher.shutdown();
   dbManager.shutdown();
+  visionBridge.shutdown().catch(() => {});
   sshManager.shutdown().catch(() => {});
   killAllChannels();
 });
