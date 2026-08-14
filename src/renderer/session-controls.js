@@ -4,7 +4,7 @@
 // 会话控制：供应商、模型与思考强度选择器
 // ---------------------------------------------------------------------------
 
-const LEVEL_LABELS = { off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
+const LEVEL_LABELS = { off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
 const LEVEL_DESCS = {
   off: "不思考，直接回答",
   minimal: "极少量推理",
@@ -112,7 +112,7 @@ function updatePickerLabels() {
   const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";
   els.btnProvider.title = provider ? `选择供应商（当前：${providerName}）` : "选择供应商";
-  const cur = (state.session && state.session.thinkingLevel) || "off";
+  const cur = state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
   els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
 }
 
@@ -258,9 +258,16 @@ async function chooseModel(provider, modelId, options = {}) {
 }
 
 function rebuildThinkingPicker() {
-  const cur = (state.session && state.session.thinkingLevel) || "off";
+  const cur = state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
   els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
-  els.thinkingPopover.innerHTML = state.thinkingLevels
+  const supportsThinking = !!(state.session && state.session.model && state.session.model.reasoning);
+  const autoRow = supportsThinking
+    ? `<div class="picker-row ${cur === "auto" ? "active" : ""}" data-level="auto">` +
+      `<div class="row-main"><div class="row-title">自动 <span class="row-meta">auto</span></div>` +
+      `<div class="row-desc">按消息复杂度自动选择思考强度</div></div>` +
+      `<span class="check">✓</span></div>`
+    : "";
+  els.thinkingPopover.innerHTML = autoRow + state.thinkingLevels
     .map(
       (level) =>
         `<div class="picker-row ${level === cur ? "active" : ""}" data-level="${level}">` +
@@ -277,6 +284,12 @@ function rebuildThinkingPicker() {
 async function chooseThinkingLevel(level) {
   closeAllPopovers();
   if (!(await ensureProjectReady())) return;
+  if (level === "auto") {
+    state.autoThinking = true;
+    rebuildThinkingPicker();
+    return;
+  }
+  state.autoThinking = false;
   const res = await api.command({ type: "set_thinking_level", level });
   if (res && res.success) {
     state.session = { ...state.session, thinkingLevel: level };

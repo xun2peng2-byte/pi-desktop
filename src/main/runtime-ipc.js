@@ -29,6 +29,7 @@ function registerRuntimeIpc({
   resourceReloader,
   piMaintenance,
   sendToRenderer,
+  channelManager,
 }) {
   const notifyUsagePricingChanged = () => {
     if (typeof sendToRenderer === "function") {
@@ -72,6 +73,35 @@ function registerRuntimeIpc({
       visionModel: config.visionModel,
       fetch: providerAutomation.fetch,
     });
+  });
+  // 流式识图：立即返回 requestId，识别增量通过 pi:event 的 __vision_stream__ 推送。
+  // 识别期间把所属频道标记 visionPending：防止被当作空闲频道复用/回收，
+  // 保证切换会话后原会话的频道与消息仍然真实存在。
+  let visionSeq = 0;
+  registerResultHandler(ipcMain, "vision:stream", (_event, { text, images, file } = {}) => {
+    const requestId = `vision-${++visionSeq}`;
+    const config = modelsStore.read();
+    const channel = channelManager && file ? channelManager.pool.get(file) : null;
+    const push = (payload) => sendToRenderer("pi:event", { type: "__vision_stream__", requestId, ...payload });
+    if (channel && !channel.dead) {
+      channel.visionPending = true;
+      channelManager.pushPoolStatus();
+    }
+    describeImages(String(text || ""), Array.isArray(images) ? images : [], {
+      providers: config.providers,
+      visionModel: config.visionModel,
+      fetch: providerAutomation.fetch,
+      onDelta: (delta) => push({ delta }),
+    })
+      .then((result) => push(result))
+      .catch((error) => push({ ok: false, error: String((error && error.message) || error) }))
+      .finally(() => {
+        if (channel && !channel.dead) {
+          channel.visionPending = false;
+          channelManager.pushPoolStatus();
+        }
+      });
+    return { requestId };
   });
   registerResultHandler(ipcMain, "modelsConfig:setVisionModel", (_event, visionModel) => {
     modelsStore.saveVisionModel(visionModel && visionModel.provider && visionModel.model ? visionModel : null);

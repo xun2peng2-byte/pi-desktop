@@ -9,6 +9,7 @@ const vm = require("node:vm");
 test("status bar strips extension ANSI colors", () => {
   const statusText = { textContent: "" };
   const context = vm.createContext({
+    window: {}, // run-runtime 顶层注册流式识图 waiter（window.__visionWaiters）
     els: {
       btnSound: { addEventListener() {} },
       queueChips: { addEventListener() {} },
@@ -33,6 +34,7 @@ test("run phase is visible and clears after settlement", () => {
   const statusText = { textContent: "" };
   const indicator = { classList: { toggle() {} }, innerHTML: "" };
   const context = vm.createContext({
+    window: {}, // run-runtime 顶层注册流式识图 waiter（window.__visionWaiters）
     els: {
       btnSound: { addEventListener() {} },
       queueChips: { addEventListener() {} },

@@ -10,6 +10,8 @@ const workspaceContext = {
   newSession: () => els.btnNewSession.click(),
   openGitTabPicker,
   projectName,
+  onSessionTabClosed,
+  cleanupSessionNow,
 };
 
 GitPanel.init(panelContext);

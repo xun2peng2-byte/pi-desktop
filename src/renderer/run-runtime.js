@@ -234,6 +234,69 @@ function renderQueueChips() {
 }
 
 /** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
+/** 思考档位「自动」：按消息复杂度决定。短消息/无代码特征 → off，
+ *  中等 → low，长消息或含代码/报错/修复意图 → high。启发式即可，
+ *  目标是避免 trivial 提示词上浪费 thinking token（30–300/次）。 */
+function autoThinkingLevel(message) {
+  if (!message) return "off";
+  if (
+    message.length >= 400 ||
+    /(?:error|exception|traceback|failed|fix|refactor|debug|bug|报错|修复|测试|编译)/i.test(message)
+  ) {
+    return "high";
+  }
+  return message.length >= 120 ? "low" : "off";
+}
+
+// --- 流式识图 ----------------------------------------------------------------
+// 主进程 vision:stream 立即返回 requestId，识别增量/结果通过 pi:event 的
+// __vision_stream__ 事件推送；渲染进程按 requestId 匹配挂起的 Promise，
+// 增量实时渲染到本地预渲染块上（识别过程可见）。
+
+const visionWaiters = new Map();
+window.__visionWaiters = visionWaiters; // chat-events 的 __vision_stream__ 分发入口
+
+let visionSeq = 0;
+
+/** 发起流式识图；识别期间增量实时渲染到块上，返回完整结果。 */
+function visionDescribeStream(message, images, file, block) {
+  const requestId = `r${++visionSeq}`;
+  return new Promise((resolve) => {
+    visionWaiters.set(requestId, {
+      resolve,
+      onDelta: (delta) => {
+        if (!block) return;
+        block.visionText = String(block.visionText || "") + delta;
+        if (typeof rerenderUserBlock === "function") rerenderUserBlock(block);
+      },
+    });
+    api
+      .visionStream(message, images, file)
+      .then((res) => {
+        if (!res || !res.ok) {
+          visionWaiters.delete(requestId);
+          resolve({ ok: false, error: (res && res.error) || "识图请求失败" });
+        }
+        // ok：等待 __vision_stream__ 事件推送最终结果
+      })
+      .catch((error) => {
+        visionWaiters.delete(requestId);
+        resolve({ ok: false, error: String((error && error.message) || error) });
+      });
+  });
+}
+
+/** 切换/重挂会话后，把属于当前会话的识图预渲染块恢复到聊天视图（识别中切走再切回不丢显示）。 */
+function restorePendingVisionBlocks() {
+  if (!state.pendingVisionBlocks) return;
+  for (const block of state.pendingVisionBlocks) {
+    if (block.__file !== state.activeFile) continue;
+    if (state.blocks.includes(block)) continue;
+    if (block.el && block.el.isConnected) continue;
+    appendBlock(block);
+  }
+}
+
 async function sendQueueItem(item) {
   const sendFile = state.activeFile;
   let message = item.message;
@@ -249,11 +312,12 @@ async function sendQueueItem(item) {
       images: images.map((img) => ({ mimeType: img.mimeType, data: img.data })),
       visionPending: true,
       __local: true,
+      __file: sendFile, // 切换会话后按此归属恢复本地块
     };
     appendBlock(pendingVisionBlock);
     state.pendingVisionBlocks = state.pendingVisionBlocks || [];
     state.pendingVisionBlocks.push(pendingVisionBlock);
-    const described = await api.describeImages(message, images);
+    const described = await visionDescribeStream(message, images, sendFile, pendingVisionBlock);
     const stillPending = state.pendingVisionBlocks.includes(pendingVisionBlock); // message_start 已接管则不再改本地块
     if (stillPending) {
       if (described && described.ok && described.description) {
@@ -267,13 +331,23 @@ async function sendQueueItem(item) {
       pendingVisionBlock.images = images ? images.map((img) => ({ mimeType: img.mimeType, data: img.data })) : [];
       rerenderUserBlock(pendingVisionBlock);
     }
-    // 识图期间切走了会话：消息放回原队列，不把问题发进别的会话
+    // 识图期间切走了会话：消息放回原会话的队列，不把问题发进别的会话；切回后自动续发
     if (state.activeFile !== sendFile) {
-      queueState().items.unshift(item);
+      let q = state.sendQueues.get(sendFile);
+      if (!q) {
+        q = { items: [], paused: false };
+        state.sendQueues.set(sendFile, q);
+      }
+      q.items.unshift(item);
       renderQueueChips();
       toast("会话已切换，消息仍保留在队列中", "warning", 3000);
       return false;
     }
+  }
+  // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
+  // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
+  if (state.autoThinking && state.session && state.session.model && state.session.model.reasoning) {
+    await api.command({ type: "set_thinking_level", level: autoThinkingLevel(message) });
   }
   const cmd = { type: "prompt", message };
   if (images && images.length) cmd.images = images;

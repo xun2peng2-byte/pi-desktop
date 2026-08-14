@@ -93,12 +93,58 @@ function extractDescription(json) {
   return "";
 }
 
+/** 流式消费 SSE chat/completions 响应；增量逐段回调 onDelta，返回完整描述文本。 */
+async function consumeStream(response, onDelta) {
+  const reader = response.body && typeof response.body.getReader === "function" ? response.body.getReader() : null;
+  if (!reader) {
+    // 无流式通道（如非 undici 实现）：降级为一次性读完后整体回调
+    const json = await response.json();
+    const full = extractDescription(json);
+    if (full) onDelta(full);
+    return full;
+  }
+  const decoder = new TextDecoder("utf8");
+  let buffer = "";
+  let full = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") return full;
+        let chunk;
+        try {
+          chunk = JSON.parse(data);
+        } catch {
+          continue;
+        }
+        const delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
+        const piece = delta && typeof delta.content === "string" ? delta.content : "";
+        if (piece) {
+          full += piece;
+          onDelta(piece);
+        }
+      }
+    }
+  } finally {
+    if (typeof reader.releaseLock === "function") reader.releaseLock();
+  }
+  return full;
+}
+
 /**
  * 调用配置的识图模型描述图片（失败自动重试一次，网关偶发抖动/空响应自愈）。
+ * 传入 onDelta 时走流式（SSE），增量逐段回调；否则等完整响应。
  * 成功：{ ok: true, description, providerId, modelId }；
  * 失败：{ ok: false, error }（网络/解析失败均视为失败，由调用方决定回退策略）。
  */
-async function describeImages(text, images, { providers, visionModel, fetch, timeoutMs } = {}) {
+async function describeImages(text, images, { providers, visionModel, fetch, timeoutMs, onDelta } = {}) {
   const provider = findVisionModel(providers, visionModel);
   if (!provider) {
     return { ok: false, error: "未找到 opencode 供应商配置（需要 baseUrl 与 API Key）" };
@@ -111,13 +157,13 @@ async function describeImages(text, images, { providers, visionModel, fetch, tim
   });
   await previous;
   try {
-    return await describeImagesNow(text, images, provider, { fetch, timeoutMs });
+    return await describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta });
   } finally {
     release();
   }
 }
 
-async function describeImagesNow(text, images, provider, { fetch, timeoutMs } = {}) {
+async function describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta } = {}) {
   const request = fetch || global.fetch;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let lastError = null;
@@ -126,20 +172,27 @@ async function describeImagesNow(text, images, provider, { fetch, timeoutMs } = 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs || 45000);
     try {
+      const body = buildChatBody(text, images, provider.modelId);
+      if (typeof onDelta === "function") body.stream = true;
       const response = await request(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           authorization: `Bearer ${provider.apiKey}`,
         },
-        body: JSON.stringify(buildChatBody(text, images, provider.modelId)),
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (!response.ok) {
         lastError = `识图接口返回 HTTP ${response.status}`;
         continue;
       }
-      const description = extractDescription(await response.json());
+      let description;
+      if (typeof onDelta === "function") {
+        description = await consumeStream(response, onDelta);
+      } else {
+        description = extractDescription(await response.json());
+      }
       if (!description) {
         lastError = "识图模型没有返回描述文本";
         continue;

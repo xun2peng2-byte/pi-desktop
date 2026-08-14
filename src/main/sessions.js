@@ -252,11 +252,20 @@ async function readSessionCwd(file) {
   }
 }
 
+/** 扫描全部会话文件，返回没有任何消息（user/assistant）条目的文件。
+ *  用于清理旧版「发送即落盘」补丁在频道池冷启动时留下的空会话文件。 */
+async function listMessagelessSessions() {
+  const files = await findSessionFiles(getSessionsRoot());
+  const results = await mapConcurrent(files, async (file) => (await sessionHasMessages(file) ? null : file));
+  return results.filter(Boolean);
+}
+
 module.exports = {
   configureSessionMetadataCache,
   listSessions,
   readSessionCwd,
   sessionHasMessages,
+  listMessagelessSessions,
   getAgentDir,
   getSessionsRoot,
   sessionTitleFromMessage,

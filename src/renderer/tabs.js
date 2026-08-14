@@ -142,12 +142,21 @@ window.WorkspaceTabs = (() => {
     doneSet.delete(tab.file || id);
     closePanelContext(tab);
     if (activeId === id) {
+      // 用户主动关闭活动会话标签（删除会话走 force 路径）：
+      // 未发过消息的空会话在切换落地后强制清理（附件/识图等待不算内容）
+      if (tab.kind === "session" && !force && tab.file && typeof ctx.onSessionTabClosed === "function") {
+        ctx.onSessionTabClosed(tab.file);
+      }
       if (activateNext) {
         const next = tabs[Math.min(idx, tabs.length - 1)];
         if (next) activate(next.id);
         else {
           activeId = null;
           showView("empty");
+          // 关闭的是最后一个会话标签（无切换目标）：立即按空会话清理
+          if (tab.kind === "session" && !force && tab.file && typeof ctx.cleanupSessionNow === "function") {
+            ctx.cleanupSessionNow(tab.file);
+          }
         }
       } else {
         activeId = null;

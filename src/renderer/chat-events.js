@@ -4,6 +4,18 @@
 // RPC 事件处理
 // ---------------------------------------------------------------------------
 
+/** 金额短格式：≥1 元两位小数，以下按需增位，零返回 ¥0 */
+function fmtMoneyShort(n) {
+  if (n == null || !isFinite(n) || n <= 0) return "¥0";
+  if (n >= 1) return "¥" + n.toFixed(2);
+  if (n >= 0.01) return "¥" + n.toFixed(3);
+  return "¥" + n.toFixed(4);
+}
+
+// compaction_start 已到达但缓存统计（异步 scan）尚未回来：标记后由
+// compaction_cache_stats 事件消费，避免统计迟到时无处挂载提示。
+let compactionCachePending = false;
+
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
   const { __sf, ...event } = raw;
@@ -57,6 +69,25 @@ function handleEvent(raw) {
   }
 
   switch (event.type) {
+    case "__vision_stream__": {
+      // 流式识图：按 requestId 匹配渲染进程挂起的识图 Promise（增量/最终结果）
+      const waiter = window.__visionWaiters && window.__visionWaiters.get(event.requestId);
+      if (!waiter) return;
+      if (typeof event.delta === "string") {
+        if (waiter.onDelta) waiter.onDelta(event.delta);
+        return;
+      }
+      window.__visionWaiters.delete(event.requestId);
+      waiter.resolve({
+        ok: !!event.ok,
+        description: event.description,
+        error: event.error,
+        modelId: event.modelId,
+        providerId: event.providerId,
+      });
+      return;
+    }
+
     case "__pool_status__": {
       // 运行指示：主进程推送的运行中会话清单（跨项目）
       if (applyRunningSessions(event.running || [])) {
@@ -331,9 +362,28 @@ function handleEvent(raw) {
     case "compaction_start":
       setRunPhase("compacting");
       setStatusEntry("compaction", null);
+      compactionCachePending = true;
       return;
 
+    case "compaction_cache_stats": {
+      if (!compactionCachePending || !event.stats) return;
+      compactionCachePending = false;
+      const s = event.stats;
+      if (s.cacheRate < 0.3) return; // 本来就没什么缓存命中，不打扰
+      const pct = Math.round(s.cacheRate * 100);
+      const perRound = s.costTotal / Math.max(1, s.requests);
+      const extra = perRound > 0 ? `，压缩后每轮约多付 ${fmtMoneyShort(perRound)}` : "";
+      appendBlock({
+        kind: "notice",
+        level: "warn",
+        text: `本次压缩将丢弃约 ${pct}% 的缓存命中（最近 ${s.requests} 轮）${extra}`,
+        action: { label: "跳过本次压缩", command: { type: "abort_compaction" } },
+      });
+      return;
+    }
+
     case "compaction_end": {
+      compactionCachePending = false;
       if (state.isStreaming) setRunPhase("thinking");
       setStatusEntry("compaction", null);
       if (event.result) {

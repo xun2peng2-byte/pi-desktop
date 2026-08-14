@@ -27,6 +27,9 @@ const {
 } = require("./usage-records");
 
 const MAX_REQUESTS = 10000;
+// 缓存命中率骤降检测（含判定常量）在 usage-records，可单测。
+const { markCacheDrops } = require("./usage-records");
+
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const TIMING_SCHEMA_VERSION = 3;
 
@@ -595,6 +598,44 @@ class UsageStore {
     return this.scanPromise;
   }
 
+  /**
+   * 会话级最近缓存命中统计：compaction 前估算将丢失的缓存折扣。
+   * 返回最近 5 条请求的 cacheRate 与成本；无数据返回 null。
+   */
+  async sessionCacheStats(file) {
+    if (!file) return null;
+    const [sessions] = await Promise.all([this.scan(), this.loadTimings()]);
+    const session = sessions.find((s) => s.file === file);
+    const rows = [];
+    if (session) {
+      for (const item of session.records) {
+        rows.push({ timestamp: item[COMPACT.TIMESTAMP], usage: expandCachedRecord(item, session).usage });
+      }
+    }
+    for (const record of this.live.get(file)?.values() ?? []) {
+      rows.push({ timestamp: record.timestamp, usage: record.usage });
+    }
+    rows.sort((a, b) => b.timestamp - a.timestamp);
+    const recent = rows.slice(0, 5).filter((r) => (r.usage.input || 0) + (r.usage.cacheRead || 0) > 0);
+    if (!recent.length) return null;
+    let cacheRead = 0;
+    let input = 0;
+    let costTotal = 0;
+    for (const r of recent) {
+      cacheRead += r.usage.cacheRead || 0;
+      input += r.usage.input || 0;
+      costTotal += (r.usage.cost && r.usage.cost.total) || 0;
+    }
+    const base = input + cacheRead;
+    return {
+      cacheRate: base > 0 ? cacheRead / base : 0,
+      cacheRead,
+      input,
+      costTotal,
+      requests: recent.length,
+    };
+  }
+
   async query(filters = {}) {
     const [sessions] = await Promise.all([this.scan(), this.loadTimings()]);
     const from = filters.from == null ? 0 : timestampMs(filters.from);
@@ -693,6 +734,9 @@ class UsageStore {
           }
           return { ...record, providerName: providerName(record.provider) };
         });
+      // 缓存命中率骤降检测：同会话相邻请求中，命中率从 >= 40% 跌到不足一半 → 标红。
+      // （prefix cache 对前缀字节敏感：压缩、插入提醒、reasoning_content 回传都会触发。）
+      markCacheDrops(requests);
     }
 
     const result = {

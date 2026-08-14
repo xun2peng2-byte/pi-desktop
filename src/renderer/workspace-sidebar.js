@@ -642,8 +642,9 @@ function upsertCurrentSessionEntry(title) {
   renderSessionList();
 }
 
-/** 离开当前会话前快照：之后据此判断是否需要「空会话自动清理」 */
-function snapshotActiveSession() {
+/** 离开当前会话前快照：之后据此判断是否需要「空会话自动清理」
+ *  ignorePending=true 时忽略未发送附件/识图等待（用户主动关闭标签 = 放弃会话）。 */
+function snapshotActiveSession({ ignorePending = false } = {}) {
   return {
     file: state.activeFile,
     empty:
@@ -651,21 +652,42 @@ function snapshotActiveSession() {
       (state.activeMsgCount || 0) === 0 &&
       !state.runningSessions.has(state.activeFile) &&
       // 识图等待中消息尚未发出：切走不能当空会话清理，否则会话连同队列消息一起消失
-      !(state.pendingVisionBlocks || []).length &&
+      (ignorePending || !(state.pendingVisionBlocks || []).length) &&
       // 已附加图片/文件但尚未发送：切走不能当空会话清理，否则新会话连同附件一起消失
-      !(state.pendingAttachments || []).length,
+      (ignorePending || !(state.pendingAttachments || []).length),
   };
 }
 
-/** 空会话（没发过任何消息）离开后自动删除：清占位条目/列表项，磁盘文件由主进程复核后删除 */
-async function cleanupEmptySession(prev) {
+let forceCleanupFile = null; // 用户主动关闭标签的会话：切换落地后按「无 pending」判定空会话
+
+/** 关闭会话标签后记录：该会话若未发过消息，切换落地时强制清理（附件/识图等待不算内容）。 */
+function onSessionTabClosed(file) {
+  forceCleanupFile = typeof file === "string" && file ? file : null;
+}
+
+/** 关闭最后一个会话标签（工作区已空，无切换目标）：立即按空会话清理（附件/识图等待不算内容）。 */
+async function cleanupSessionNow(file) {
+  if (typeof file !== "string" || !file || file.startsWith("ephemeral-")) return;
+  if (file !== state.activeFile) return;
+  const prev = snapshotActiveSession({ ignorePending: true });
+  if (prev.file !== file || !prev.empty) return;
+  await cleanupEmptySession(prev, { force: true });
+}
+
+/** 空会话（没发过任何消息）离开后自动删除：清占位条目/列表项，磁盘文件由主进程复核后删除
+ *  force=true 用于用户主动关闭标签且无切换目标：允许清理当前活动会话。 */
+async function cleanupEmptySession(prev, { force = false } = {}) {
   try {
     if (!prev || !prev.empty || !prev.file || prev.file.startsWith("ephemeral-")) return;
-    if (prev.file === state.activeFile) return; // 断线重连等场景：仍是当前会话
+    if (!force && prev.file === state.activeFile) return; // 断线重连等场景：仍是当前会话
     pendingStubs.delete(prev.file);
     if (state.sessions.some((s) => s.file === prev.file)) {
       state.sessions = state.sessions.filter((s) => s.file !== prev.file);
       renderSessionList();
+    }
+    // 会话已清理：属于它的识图预渲染块一并丢弃（识别完成后的回调会因 stillPending=false 跳过）
+    if (state.pendingVisionBlocks) {
+      state.pendingVisionBlocks = state.pendingVisionBlocks.filter((b) => b.__file !== prev.file);
     }
     if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(prev.file); // 空会话的标签一并关闭
     if (state.pinned.has(prev.file)) {
@@ -826,7 +848,10 @@ async function switchToSession(file) {
   try {
     const interruptedPrev = invalidatePendingNewSession();
     if (!(await ensureProjectReady())) return false;
-    const prev = interruptedPrev || snapshotActiveSession();
+    // 用户刚关闭了当前活动会话的标签 → 该会话即使有未发送附件/识图等待也算空会话
+    const closeForced = forceCleanupFile != null && forceCleanupFile === state.activeFile;
+    forceCleanupFile = null;
+    const prev = interruptedPrev || snapshotActiveSession(closeForced ? { ignorePending: true } : {});
     // 索引首屏先显示；Pi 频道继续在后台恢复，发送动作由 sessionPreparing 等待就绪。
     state.sessionPreparing = true;
     showChatLoading("正在加载会话…");

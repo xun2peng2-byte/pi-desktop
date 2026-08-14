@@ -92,6 +92,8 @@ function applyConnectData(data, { retainConversation = false } = {}) {
       finalizeSettledTurnPresentation();
     }
   }
+  // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
+  if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   els.sessionName.value = (data.state && data.state.sessionName) || "";
@@ -131,6 +133,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
     state.providerNames = {};
     state.providerMeta = {};
     state.thinkingLevels = ["off"];
+    state.autoThinking = false;
     state.commands = [];
   }
   refreshContextReferencePopup();
@@ -147,6 +150,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   resetTurnNavigator();
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
+  if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   renderQueueChips();
   updatePickerLabels();
   updateStatusRight();

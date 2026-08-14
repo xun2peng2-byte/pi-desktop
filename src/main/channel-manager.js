@@ -233,6 +233,15 @@ function createChannelManager(deps) {
       phaseChanged = setChannelPhase(channel, "thinking") || phaseChanged;
     } else if (msg && msg.type === "compaction_start") {
       phaseChanged = setChannelPhase(channel, "compacting") || phaseChanged;
+      // 压缩会杀死前缀缓存：异步估算损失带给渲染进程（scan 可能耗时，不阻塞转发）。
+      usageStore
+        .sessionCacheStats(channel.sessionFile)
+        .then((stats) => {
+          if (!channel.dead && stats && stats.requests > 0) {
+            sendToRenderer("pi:event", { __sf: channel.sessionFile, type: "compaction_cache_stats", stats });
+          }
+        })
+        .catch(() => {});
     } else if (msg && msg.type === "compaction_end") {
       phaseChanged = setChannelPhase(channel, channel.streaming ? "thinking" : "idle") || phaseChanged;
     } else if (msg && msg.type === "auto_retry_start") {

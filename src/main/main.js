@@ -29,6 +29,9 @@ const { SitePublisher } = require("./site-publisher");
 const { FrontendPackager } = require("./frontend-packager");
 const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
+const { applySessionPersistPatch } = require("../../tools/pi-session-persist-patch");
+const { applyReasoningPatch } = require("../../tools/pi-ai-reasoning-patch");
+const { applyAbortCompactionPatch } = require("../../tools/pi-abort-compaction-patch");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
 const { AsyncRevisionCache } = require("./async-revision-cache");
@@ -38,6 +41,7 @@ const {
   listSessions,
   readSessionCwd,
   sessionHasMessages,
+  listMessagelessSessions,
   getAgentDir,
   getSessionsRoot,
 } = require("./sessions");
@@ -630,6 +634,7 @@ registerRuntimeIpc({
   resourceReloader,
   piMaintenance,
   sendToRenderer,
+  channelManager,
 });
 const checkForUpdatesAndNotify = (options) => updateController.check(options);
 
@@ -651,13 +656,12 @@ ipcMain.handle("sessions:delete", async (_e, file) => {
   }
 });
 
-// 空会话自动清理：仅当会话没有任何消息时才删除（文件未落盘则只清池子）
+// 空会话自动清理：仅当会话没有任何消息时才删除（文件未落盘则只清池子）。
+// 渲染端只在离开会话（prev != current）或用户主动关闭标签时调用；
+// 有消息的会话由 sessionHasMessages 兜底保护，即使频道仍挂在该文件上也会先 stop。
 ipcMain.handle("sessions:deleteIfEmpty", async (_e, file) => {
   try {
     if (typeof file !== "string" || !file) return { ok: false, error: "bad file" };
-    // 当前活动频道正在使用的会话绝不删（如断线重连后 prev == current）
-    const active = activeChannel();
-    if (active && active.sessionFile === file) return { ok: true, deleted: false };
     if (!fs.existsSync(file)) return { ok: true, deleted: false }; // 从未落盘：磁盘上本就不存在
     if (await sessionHasMessages(file)) return { ok: true, deleted: false };
     const channel = pool.get(file);
@@ -777,7 +781,33 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig();
   const startupCwd = startupConfig.lastCwd || process.cwd();
   let startupWarmup = Promise.resolve();
-  if (resolvePiCli()) {
+  const startupCli = resolvePiCli();
+  if (startupCli) {
+    // 启动即应用「发送即落盘」补丁：确保首个 RPC 频道就在已打补丁的 pi 上运行。
+    const startupPatch = applySessionPersistPatch(path.dirname(path.dirname(startupCli)));
+    if (!startupPatch.ok) smokeLog(`session persist patch skipped: ${startupPatch.reason}`);
+    const startupReasoningPatch = applyReasoningPatch(path.dirname(path.dirname(startupCli)));
+    if (!startupReasoningPatch.ok) smokeLog(`reasoning strip patch skipped: ${startupReasoningPatch.reason}`);
+    const startupAbortCompactionPatch = applyAbortCompactionPatch(path.dirname(path.dirname(startupCli)));
+    if (!startupAbortCompactionPatch.ok) smokeLog(`abort_compaction patch skipped: ${startupAbortCompactionPatch.reason}`);
+    // 清理旧版补丁遗留的无消息空会话文件（补丁已改为「有消息才建文件」，此处一次性扫尾）
+    listMessagelessSessions()
+      .then((files) =>
+        Promise.all(
+          files.map(async (file) => {
+            const channel = pool.get(file);
+            if (channel) {
+              pool.delete(file);
+              channel.client.stop();
+            }
+            await shell.trashItem(file);
+          })
+        )
+      )
+      .then((removed) => {
+        if (removed.length) smokeLog(`cleaned ${removed.length} message-less session files`);
+      })
+      .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
     startupWarmup = agentBridgesReady
       .then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));

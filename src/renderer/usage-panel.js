@@ -258,13 +258,13 @@ window.UsagePanel = (() => {
       <tbody>${rows.map((r) => {
         const u = r.usage || {};
         const status = r.success ? "成功" : "失败";
-        return `<tr>
+        return `<tr${r.cacheDrop ? ' class="usage-cache-drop"' : ""}>
           <td class="mono">${fmtDateTime(r.timestamp)}</td>
           <td>${escapeHtml(r.providerName || r.provider)}</td>
           <td class="mono">${escapeHtml(r.model)}</td>
           <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
           <td class="num">${fmtExactTokens(u.output)}</td>
-          <td class="num cache-num">${fmtExactTokens(u.cacheRead)}</td>
+          <td class="num cache-num"${r.cacheDrop ? ' title="缓存命中率骤降：前缀缓存可能已被破坏（压缩/插入提醒/字段变化）"' : ""}>${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge">骤降</span>' : ""}</td>
           <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
           <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs, r.tokensPerSecond)}</td>
           <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>

@@ -345,6 +345,24 @@ function renderTurnFiles(el, block) {
   }
 }
 
+/**
+ * 与最终答复连续（中间未被工具调用打断）的 assistant 文本块。
+ * 模型常把「分析」与「总结」拆成相邻两条无工具消息输出；若总结不在最后一条，
+ * 它会被收进「分析与执行过程」折叠区，表现为总结被算进分析。
+ */
+function finalAnswerAssistantBlocks(turnBlocks) {
+  const list = [];
+  for (let i = turnBlocks.length - 1; i >= 0; i--) {
+    const block = turnBlocks[i];
+    if (block.kind === "assistant") {
+      list.unshift(block);
+      continue;
+    }
+    if (block.kind === "tool" || block.kind === "activity") break;
+  }
+  return list;
+}
+
 function decorateCompletedTurnBlocks(blocks, userBlock) {
   const userIndex = blocks.indexOf(userBlock);
   if (userIndex < 0) return null;
@@ -369,10 +387,12 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   if (!finalBlock) return null;
   finalBlock.isTurnFinal = true;
 
+  // 连续答复文本（如「分析…」+「总结…」两条无工具消息）留在可见区，不折叠。
+  const answerBlocks = new Set(finalAnswerAssistantBlocks(turnBlocks));
   const finalIndex = blocks.indexOf(finalBlock);
   const processItems = blocks
     .slice(userIndex + 1, finalIndex)
-    .filter((block) => !["runStats", "turnProcess", "turnFiles", "turnActions"].includes(block.kind));
+    .filter((block) => !answerBlocks.has(block) && !["runStats", "turnProcess", "turnFiles", "turnActions"].includes(block.kind));
   let processBlock = null;
   if (processItems.length) {
     processBlock = {

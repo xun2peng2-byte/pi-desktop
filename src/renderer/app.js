@@ -144,6 +144,7 @@ const state = {
   providerNames: {},
   providerMeta: {},
   thinkingLevels: ["off"],
+  autoThinking: false, // 思考档位「自动」：发送时按消息复杂度临时决定档位
   commands: [],
   sessions: [],
   pinned: new Set(), // 置顶会话文件

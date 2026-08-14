@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
   describeImages: (text, images) => ipcRenderer.invoke("vision:describe", { text, images }),
+  visionStream: (text, images, file) => ipcRenderer.invoke("vision:stream", { text, images, file }),
   discoverProviderModels: (cfg) => ipcRenderer.invoke("modelsConfig:discover", cfg),
   enrichProviderModels: (cfg, models, options) => ipcRenderer.invoke("modelsConfig:enrich", cfg, models, options),
   scanCcSwitchProviders: () => ipcRenderer.invoke("modelsConfig:scanCcSwitch"),

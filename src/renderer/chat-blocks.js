@@ -350,8 +350,9 @@ function buildBlockEl(block) {
         .join("");
       const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";
       const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
+      const visionText = block.visionText ? `：${escapeHtml(block.visionText.slice(-200))}` : "";
       const visionPending = block.visionPending
-        ? '<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片…</div>'
+        ? `<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片${visionText}…</div>`
         : "";
       // 本地预渲染的过渡块（识图回退）不提供编辑/撤回：它不是历史消息
       const actions = block.__local
@@ -395,7 +396,15 @@ function buildBlockEl(block) {
     case "notice": {
       const el = document.createElement("div");
       el.className = `notice ${block.level || ""}`;
-      el.innerHTML = `<span class="pill">${escapeHtml(block.text)}</span>`;
+      const action = block.action
+        ? `<button class="notice-action" type="button">${escapeHtml(block.action.label)}</button>`
+        : "";
+      el.innerHTML = `<span class="pill">${escapeHtml(block.text)}</span>${action}`;
+      if (block.action) {
+        el.querySelector(".notice-action").addEventListener("click", () => {
+          window.piDesktop.command(block.action.command);
+        });
+      }
       return finalizeBlockEl(block, el);
     }
 
