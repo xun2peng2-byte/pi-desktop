@@ -17,10 +17,16 @@ function treeBytes(target) {
 }
 
 function removeTarget(target, report) {
-  if (!fs.existsSync(target)) return;
+  let stat;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    return;
+  }
   report.removedBytes += treeBytes(target);
   report.removedEntries += 1;
-  fs.rmSync(target, { recursive: true, force: true });
+  if (stat.isDirectory()) fs.rmSync(target, { recursive: true, force: true });
+  else fs.unlinkSync(target);
 }
 
 function removeMatchingFiles(root, predicate, report) {
@@ -85,6 +91,7 @@ function prunePortableNode(appDir) {
   const report = emptyReport();
   const nodeRoot = path.join(appDir, "vendor", "node");
   removeNamedDirectories(nodeRoot, "corepack", report);
+  removeMatchingFiles(nodeRoot, (_file, name) => name === "corepack", report);
   removeMatchingFiles(nodeRoot, (_file, name) => name.endsWith(".map"), report);
   return report;
 }

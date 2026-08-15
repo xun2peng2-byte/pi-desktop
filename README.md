@@ -98,8 +98,10 @@
 ```bash
 pnpm install
 pnpm start      # 首次自动解压内置 Electron（约 10 秒），之后秒启
-pnpm dev        # 启动 + DevTools
+pnpm dev        # 开发模式：DevTools + 源码安全重载
 ```
+
+开发模式下，`src/renderer/` 和 `release-notes.js` 的修改会在当前频道空闲后重载页面；`src/main/`、`tools/` 和内置扩展的修改会等待所有会话完成后自动重启 Electron。运行中的 `pi --mode rpc` 频道不会被中途停止，因此源码修改期间可以继续当前会话。`pnpm start` 保持无监听的普通启动行为。
 
 启动脚本 `tools/start.js` 会自动完成一切：
 

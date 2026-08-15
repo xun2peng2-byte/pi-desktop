@@ -35,21 +35,31 @@ function fixture(t) {
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node.exe"));
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "npm", "index.js.map"));
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "corepack", "dist.js"));
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "lib", "node_modules", "corepack", "dist", "corepack.js"));
+  fs.mkdirSync(path.join(appDir, "vendor", "node", "win-x64", "node", "bin"), { recursive: true });
+  fs.symlinkSync(
+    "../lib/node_modules/corepack/dist/corepack.js",
+    path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack"),
+  );
   write(path.join(appDir, "tools", "pi-runtime-worker.js"));
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${process.platform}-${process.arch}`);
   for (const executable of process.platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
     write(path.join(sshRuntime, executable));
   }
   write(path.join(appDir, "assets", "pi-runtime-v0.1.0-win32-x64.tar.gz"));
-  write(path.join(bundleRoot, "locales", "en-US.pak"));
-  write(path.join(bundleRoot, "locales", "zh-CN.pak"));
-  write(path.join(bundleRoot, "locales", "fr.pak"));
+  const localeRoot = process.platform === "darwin"
+    ? path.join(bundleRoot, "Contents", "Frameworks", "Electron Framework.framework", "Versions", "A", "Resources")
+    : path.join(bundleRoot, "locales");
+  const localeNames = process.platform === "darwin"
+    ? ["en.lproj", "zh_CN.lproj", "fr.lproj"]
+    : ["en-US.pak", "zh-CN.pak", "fr.pak"];
+  for (const name of localeNames) write(path.join(localeRoot, name));
   t.after(() => fs.rmSync(bundleRoot, { recursive: true, force: true }));
-  return { appDir, bundleRoot, ptyRoot, target };
+  return { appDir, bundleRoot, localeNames, localeRoot, ptyRoot, target };
 }
 
 test("package pruning keeps only current runtime artifacts", (t) => {
-  const { appDir, bundleRoot, ptyRoot, target } = fixture(t);
+  const { appDir, bundleRoot, localeNames, localeRoot, ptyRoot, target } = fixture(t);
   const report = prunePackagedBundle({ appDir, bundleRoot });
 
   assert.ok(report.removedBytes > 0);
@@ -59,8 +69,12 @@ test("package pruning keeps only current runtime artifacts", (t) => {
   assert.equal(fs.existsSync(path.join(ptyRoot, "src")), false);
   assert.equal(fs.existsSync(path.join(appDir, "vendor", "pi", "docs")), false);
   assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "corepack")), false);
+  assert.throws(
+    () => fs.lstatSync(path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack")),
+    (error) => error.code === "ENOENT",
+  );
   assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "npm", "index.js.map")), false);
-  assert.equal(fs.existsSync(path.join(bundleRoot, "locales", "fr.pak")), false);
+  assert.equal(fs.existsSync(path.join(localeRoot, localeNames[2])), false);
 });
 
 test("packaged bundle verification rejects duplicate offline Pi payloads", (t) => {

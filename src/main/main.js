@@ -23,6 +23,7 @@ const { ModelsStore } = require("./models-store");
 const { ProviderAutomation } = require("./provider-automation");
 const { createCodexAccountService } = require("./codex-account");
 const { ResourceReloader } = require("./resource-reloader");
+const { DevReloadController } = require("./dev-reloader");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
@@ -342,8 +343,23 @@ const {
   historyStore,
   usageStore,
   pool,
+  allChannelsIdle,
 } = channelManager;
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
+const devReloader = DEV
+  ? new DevReloadController({
+      app,
+      getWindow: () => win,
+      allChannelsIdle,
+      watchRoots: [
+        { kind: "renderer", path: path.join(APP_ROOT, "src", "renderer") },
+        { kind: "main", path: path.join(APP_ROOT, "src", "main") },
+        { kind: "main", path: path.join(APP_ROOT, "tools") },
+        { kind: "renderer", path: path.join(APP_ROOT, "release-notes.js") },
+      ],
+      logger: (message) => console.log(`[dev] ${message}`),
+    })
+  : null;
 const piMaintenance = new PiMaintenanceRunner({
   appRoot: APP_ROOT,
   resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
@@ -792,6 +808,7 @@ app.whenReady().then(async () => {
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
   createWindow();
+  if (devReloader) devReloader.start();
   if (process.platform === "darwin" && SILENT_TEST) app.hide();
   agentBridgesReady = startAgentBridges();
   // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
@@ -907,6 +924,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  if (devReloader) devReloader.stop();
   piMaintenance.shutdown();
   frontendPackager.shutdown();
   frontendPublisher.shutdown();

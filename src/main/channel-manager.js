@@ -524,6 +524,10 @@ function createChannelManager(deps) {
     pool.clear();
     activeKey = null;
   }
+
+  function allChannelsIdle() {
+    return startingChannels.size === 0 && [...pool.values()].every((channel) => isChannelIdle(channel));
+  }
   
   /**
    * 读取会话首屏历史。
@@ -914,6 +918,7 @@ function createChannelManager(deps) {
     reapPool,
     stopStartingChannels,
     killAllChannels,
+    allChannelsIdle,
     prepareProject,
     cancelPrepareProject,
     connectProject,
