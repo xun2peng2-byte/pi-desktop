@@ -69,6 +69,11 @@ function handleEvent(raw) {
   }
 
   switch (event.type) {
+    case "__codex_device_code__": {
+      toast(`Codex 登录需要设备代码：${event.userCode || "未知"}；已打开验证页面`, "info", 120000);
+      return;
+    }
+
     case "__vision_stream__": {
       // 流式识图：按 requestId 匹配渲染进程挂起的识图 Promise（增量/最终结果）
       const waiter = window.__visionWaiters && window.__visionWaiters.get(event.requestId);

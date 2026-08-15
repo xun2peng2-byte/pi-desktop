@@ -14,16 +14,21 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-file-ref-e2e-"));
 const output = path.join(root, "output");
 const duplicateA = path.join(root, "duplicate-a");
 const duplicateB = path.join(root, "duplicate-b");
+const spacedOutput = path.join(root, "output with spaces");
 const existingName = "verified-report.docx";
 const existingRef = `${existingName}:2`;
 const missingName = "missing-report.docx";
 const duplicateName = "ambiguous-report.txt";
+const spacedName = "generated-rules.yaml";
+const spacedTarget = path.join(spacedOutput, spacedName);
 fs.mkdirSync(output);
 fs.mkdirSync(duplicateA);
 fs.mkdirSync(duplicateB);
+fs.mkdirSync(spacedOutput);
 fs.writeFileSync(path.join(output, existingName), "document");
 fs.writeFileSync(path.join(duplicateA, duplicateName), "first");
 fs.writeFileSync(path.join(duplicateB, duplicateName), "second");
+fs.writeFileSync(spacedTarget, "rules");
 
 const source = [
   "Files:",
@@ -31,6 +36,9 @@ const source = [
   `- \`${missingName}\``,
   `- \`${duplicateName}\``,
   "- `customer.status`",
+  "",
+  "Explicit generated file:",
+  `[${spacedName}](<${spacedTarget}>)`,
   "",
   "Local directories:",
   "```text",
@@ -76,7 +84,7 @@ async function main() {
 
   const result = await evaluate(`(async () => {
     const source = ${JSON.stringify(source)};
-    const names = ${JSON.stringify({ existingName: existingRef, missingName, duplicateName })};
+    const names = ${JSON.stringify({ existingName: existingRef, missingName, duplicateName, spacedTarget })};
     const host = document.createElement("div");
     host.id = "file-ref-e2e-host";
     host.className = "md";
@@ -89,6 +97,7 @@ async function main() {
       existingTag: find(names.existingName)?.tagName,
       fieldTag: field?.tagName,
       fieldCandidate: !!field?.dataset.filePath,
+      spacedTag: find(names.spacedTarget)?.tagName,
       buttons: host.querySelectorAll("button.file-chip").length,
     };
 
@@ -101,6 +110,7 @@ async function main() {
     const existing = find(names.existingName);
     const missing = find(names.missingName);
     const duplicate = find(names.duplicateName);
+    const spaced = find(names.spacedTarget);
     const existingStyle = existing ? getComputedStyle(existing) : null;
     const iconStyle = existing?.querySelector("svg") ? getComputedStyle(existing.querySelector("svg")) : null;
     const existingVisual = {
@@ -145,6 +155,8 @@ async function main() {
       existingTagAfterMissingResolvedClick: find(names.existingName)?.tagName,
       missingTag: missing?.tagName,
       duplicateTag: duplicate?.tagName,
+      spacedTag: spaced?.tagName,
+      spacedTitle: spaced?.title,
       buttonsAfterClick: host.querySelectorAll("button.file-chip").length,
       inertClickToastDelta,
     };
@@ -154,6 +166,7 @@ async function main() {
 
   check("candidates are inert before validation", result.initial.existingTag === "CODE", result.initial);
   check("field names are ordinary code", result.initial.fieldTag === "CODE" && !result.initial.fieldCandidate, result.initial);
+  check("spaced angle-link starts as an inert candidate", result.initial.spacedTag === "CODE", result.initial);
   check("no file button exists before validation", result.initial.buttons === 0, result.initial);
   check("one exact existing file becomes a button", result.final.existingTagBeforeClick === "BUTTON", result.final);
   check("resolved title points to the real file", result.final.existingTitle === path.join(output, existingName) + "\n点击打开", result.final);
@@ -177,7 +190,12 @@ async function main() {
   check("click uses the confirmed resolved path", result.final.existingTagAfterMissingResolvedClick === "CODE", result.final);
   check("missing file stays non-clickable", result.final.missingTag === "CODE", result.final);
   check("ambiguous basename stays non-clickable", result.final.duplicateTag === "CODE", result.final);
-  check("missing resolved target removes the only file button", result.final.buttonsAfterClick === 0, result.final);
+  check(
+    "spaced angle-link becomes a directly openable file button",
+    result.final.spacedTag === "BUTTON" && result.final.spacedTitle === spacedTarget + "\n点击打开",
+    result.final
+  );
+  check("missing resolved target leaves only the spaced-path button", result.final.buttonsAfterClick === 1, result.final);
   check("clicking fields or missing candidates shows no copy toast", result.final.inertClickToastDelta === 0, result.final);
 
   console.log(failures ? `\n${failures} checks failed` : "\nAll checks passed");

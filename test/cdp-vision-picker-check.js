@@ -167,7 +167,7 @@ async function main() {
     check("saved pick is active on reopen", reopened.activeCount === 1 && reopened.activeValue === `${savedJson.visionModel.provider}|${savedJson.visionModel.model}`, reopened);
 
     console.log("Outside click closes");
-    await evaluate(`document.querySelector(".pv-go-title").dispatchEvent(new PointerEvent("click", { bubbles: true }))`);
+    await evaluate(`document.querySelector(".pv-vision .pv-go-title").dispatchEvent(new PointerEvent("click", { bubbles: true }))`);
     await sleep(150);
     const outside = await evaluate(`document.getElementById("pv-vision-pop").classList.contains("hidden")`);
     check("outside click closes the popover", outside, {});

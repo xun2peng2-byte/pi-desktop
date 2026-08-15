@@ -854,6 +854,12 @@ async function main() {
     const afterBlocks = state.blocks.slice(reattachedUserIndex + 1);
     const process = afterBlocks.find((block) => block.kind === "turnProcess");
     const files = afterBlocks.find((block) => block.kind === "turnFiles");
+    const settledInspector = {
+      open: state.inspectorOpen,
+      tab: state.inspectorTab,
+      attention: els.btnInspector.classList.contains("needs-attention"),
+    };
+    els.btnInspector.click();
     return {
       before,
       reattached,
@@ -861,8 +867,9 @@ async function main() {
       processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
       processItemsHidden: process.items.every((item) => item.el.hidden),
       finalVisible: !afterBlocks.filter((block) => block.kind === "assistant").at(-1).el.hidden,
-      inspectorOpen: state.inspectorOpen,
-      inspectorTab: state.inspectorTab,
+      settledInspector,
+      inspectorOpenedByUser: state.inspectorOpen,
+      attentionCleared: !els.btnInspector.classList.contains("needs-attention"),
       files: files.files.map((file) => file.path),
     };
   })()`);
@@ -870,12 +877,23 @@ async function main() {
   check("运行中重挂历史不提前生成文件变更", liveCompletion.reattached.process === 0 && liveCompletion.reattached.files === 0 && liveCompletion.reattached.visibleAnalysis, liveCompletion);
   check("自动续跑等待期间不提前生成文件变更", liveCompletion.retryPending.process === 0 && liveCompletion.retryPending.files === 0 && liveCompletion.retryPending.visibleAnalysis, liveCompletion);
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
-  check("settled 后关闭的审阅栏自动进入变更总结", liveCompletion.inspectorOpen && liveCompletion.inspectorTab === "files", liveCompletion);
+  check("settled 后审阅栏保持关闭并提示待审阅", !liveCompletion.settledInspector.open && liveCompletion.settledInspector.tab === "files" && liveCompletion.settledInspector.attention, liveCompletion);
+  check("手动打开审阅栏后清除提示", liveCompletion.inspectorOpenedByUser && liveCompletion.attentionCleared, liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
 
   console.log("[6] 超长单轮结束后自动进入总结态");
   const longReady = await evaluate(`switchToSession(${JSON.stringify(longSettledFile)})`);
   if (!longReady) throw new Error("超长单轮夹具会话切换失败");
+  await waitFor(`state.activeFile === ${JSON.stringify(longSettledFile)} && !sessionSwitching && state.blocks.some((block) => block.kind === "turnProcess")`, 30000, "空闲长会话自动总结完成");
+  await evaluate(`(async () => {
+    const response = await api.loadInitialHistory(${JSON.stringify(longSettledFile)});
+    if (!response || !response.ok) throw new Error((response && response.error) || "索引首屏加载失败");
+    resetConversationView(${JSON.stringify(longSettledFile)}, {
+      retainCapabilities: true,
+      session: { ...state.session, sessionFile: ${JSON.stringify(longSettledFile)}, isStreaming: true },
+      historyPage: response.page,
+    });
+  })()`);
   await waitFor(`state.activeFile === ${JSON.stringify(longSettledFile)} && !sessionSwitching && state.history.partialStart && !state.blocks.some((block) => block.kind === "user")`, 30000, "超长单轮首屏保持分页");
   const longBefore = await evaluate(`(() => ({
     process: state.blocks.filter((block) => block.kind === "turnProcess").length,
@@ -883,7 +901,27 @@ async function main() {
     partialStart: state.history.partialStart,
   }))()`);
   check("超长单轮结束前没有提前总结", longBefore.process === 0 && longBefore.cursor > 40 && longBefore.partialStart, longBefore);
-  await evaluate(`handleEvent({ type: "agent_settled" })`);
+  const settleDuringSwitch = await evaluate(`(() => {
+    state.sessionPreparing = true;
+    setSessionInspectorOpen(false, false);
+    handleEvent({ type: "agent_settled" });
+    return {
+      inspectorOpen: state.inspectorOpen,
+      inspectorTab: state.inspectorTab,
+      inspectorAttention: els.btnInspector.classList.contains("needs-attention"),
+      partialStart: state.history.partialStart,
+      hasUser: !!turnUserBefore(latestAssistantBlock()),
+      process: state.blocks.filter((block) => block.kind === "turnProcess").length,
+    };
+  })()`);
+  check("切换落地前 settled 保持审阅栏关闭", !settleDuringSwitch.inspectorOpen && settleDuringSwitch.inspectorTab === "files" && settleDuringSwitch.inspectorAttention, settleDuringSwitch);
+  check("会话准备期间不强行生成不完整总结", settleDuringSwitch.partialStart && !settleDuringSwitch.hasUser && settleDuringSwitch.process === 0, settleDuringSwitch);
+  await evaluate(`(async () => {
+    state.sessionPreparing = false;
+    const response = await api.switchSession(${JSON.stringify(longSettledFile)});
+    if (!response || !response.ok) throw new Error((response && response.error) || "会话 bundle 加载失败");
+    applyConnectData(response.data, { retainConversation: true });
+  })()`);
   await waitFor(`state.activeFile === ${JSON.stringify(longSettledFile)} && state.blocks.some((block) => block.kind === "turnProcess") && state.blocks.some((block) => block.kind === "user" && block.text === "验证长会话自动总结")`, 30000, "自动补页总结完成");
   const longAfter = await evaluate(`(() => {
     const process = state.blocks.find((block) => block.kind === "turnProcess");
@@ -898,6 +936,7 @@ async function main() {
     };
   })()`);
   check("settled 自动补到当前轮起点", longAfter.cursor === 0, longAfter);
+  check("复用索引首屏的空闲 bundle 会补做总结", longAfter.processAria === "false", longAfter);
   check("自动总结包含完整操作数", longAfter.processAria === "false" && longAfter.processLabel.includes("42 项操作") && longAfter.itemsHidden, longAfter);
   check("自动总结保留最终答复和文件变更", longAfter.finalVisible && longAfter.files.join("|") === "src/long-settled.js", longAfter);
 

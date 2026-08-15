@@ -54,9 +54,9 @@ async function main() {
 
   // 打开供应商管理，验证 OpenCode Go 官方登录卡片（未连接态）
   await evaluate(`openProviderManager()`);
-  await waitFor(`!!document.querySelector("#providers-modal .pv-go")`);
+  await waitFor(`!!document.querySelector("#providers-modal .pv-opencode-go")`);
   const card = await evaluate(`(() => {
-    const card = document.querySelector("#providers-modal .pv-go");
+    const card = document.querySelector("#providers-modal .pv-opencode-go");
     const title = card.querySelector(".pv-go-title").textContent.trim();
     const sub = card.querySelector(".pv-go-sub").textContent.trim();
     const open = card.querySelector("#pv-go-open");
@@ -109,8 +109,8 @@ async function main() {
 
   // 返回列表：卡片仍在
   await evaluate(`document.querySelector("#go-cancel").click()`);
-  await waitFor(`!!document.querySelector("#providers-modal .pv-go")`);
-  check("cancel returns to the provider list", await evaluate(`document.querySelectorAll("#providers-modal .pv-go").length === 1`));
+  await waitFor(`!!document.querySelector("#providers-modal .pv-opencode-go")`);
+  check("cancel returns to the provider list", await evaluate(`document.querySelectorAll("#providers-modal .pv-opencode-go").length === 1`));
 
   await evaluate(`els.providersOverlay.classList.add("hidden")`);
   console.log(failures ? `${failures} check(s) failed` : "All checks passed");

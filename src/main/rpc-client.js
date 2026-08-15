@@ -13,6 +13,7 @@ const { AGENT_GUIDANCE } = require("./agent-guidance");
 // 前提下启用 grep/find/ls，并在 Windows 上将 bash 固定为 Git Bash；旧 todo
 // 仅从 RPC 可用工具中排除，普通 pi TUI 不受影响。
 const DESKTOP_EXTENSION_PATHS = Object.freeze([
+  path.join(__dirname, "extensions", "codex-remote-compaction.ts"),
   path.join(__dirname, "extensions", "todo-batch.ts"),
   path.join(__dirname, "extensions", "desktop-tools.ts"),
   path.join(__dirname, "extensions", "apply-patch.ts"),

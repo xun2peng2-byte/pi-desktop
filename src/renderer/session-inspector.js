@@ -405,7 +405,10 @@ function updateInspectorBadge(data) {
   const value = data.files.length || openTasks;
   els.inspectorBadge.hidden = !value;
   els.inspectorBadge.textContent = value > 99 ? "99+" : String(value || "");
-  els.btnInspector.title = state.inspectorOpen ? "关闭会话审阅栏" : "打开会话审阅栏";
+  const needsAttention = els.btnInspector.classList.contains("needs-attention");
+  els.btnInspector.title = state.inspectorOpen
+    ? "关闭会话审阅栏"
+    : needsAttention ? "会话已完成，打开审阅栏" : "打开会话审阅栏";
   els.btnInspector.setAttribute("aria-label", els.btnInspector.title);
 }
 
@@ -437,7 +440,8 @@ function scheduleSessionInspectorRender() {
 function setSessionInspectorSummary() {
   state.inspectorTab = "files";
   state.inspectorExpandedFile = null;
-  setSessionInspectorOpen(true, false);
+  if (!state.inspectorOpen) els.btnInspector.classList.add("needs-attention");
+  renderSessionInspector();
 }
 
 function setSessionInspectorOpen(open, save = true) {
@@ -445,6 +449,7 @@ function setSessionInspectorOpen(open, save = true) {
   els.sessionInspector.hidden = !state.inspectorOpen;
   els.sessionWorkspace.classList.toggle("inspector-open", state.inspectorOpen);
   els.btnInspector.classList.toggle("active", state.inspectorOpen);
+  if (state.inspectorOpen) els.btnInspector.classList.remove("needs-attention");
   els.btnInspector.setAttribute("aria-expanded", state.inspectorOpen ? "true" : "false");
   document.documentElement.dataset.inspectorOpen = state.inspectorOpen ? "true" : "false";
   if (state.inspectorOpen && window.innerWidth <= 1050 && typeof setSidebarCollapsed === "function") {

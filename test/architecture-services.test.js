@@ -497,3 +497,43 @@ test("OpenCode Go official login validates the key, saves the provider, and rest
   assert.deepEqual(modelChanges.at(-1), ["save", "opencode-go", null, { name: "OpenCode Go", apiKey: "op_key_456" }]);
   assert.equal(restarts, 2);
 });
+
+test("Codex account IPC exposes status, OAuth login, usage, and logout", async () => {
+  const handlers = new Map();
+  const calls = [];
+  let restarts = 0;
+  registerRuntimeIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    app: { getVersion: () => "1.0.0" },
+    resolvePiCli: () => null,
+    modelsStore: { read: () => ({ providers: {} }) },
+    providerAutomation: {},
+    resourceReloader: {
+      restartIdleChannels: async () => {
+        restarts += 1;
+        return { restarted: true };
+      },
+    },
+    piMaintenance: {},
+    sendToRenderer: () => {},
+    codexAccount: {
+      status: async () => ({ connected: true }),
+      login: async () => {
+        calls.push("login");
+        return { connected: true };
+      },
+      usage: async () => ({ planType: "pro", limits: [] }),
+      logout: async () => {
+        calls.push("logout");
+        return { connected: false };
+      },
+    },
+  });
+
+  assert.deepEqual(await handlers.get("codexAccount:status")({}), { ok: true, connected: true });
+  assert.deepEqual(await handlers.get("codexAccount:usage")({}), { ok: true, planType: "pro", limits: [] });
+  assert.deepEqual(await handlers.get("codexAccount:login")({}), { ok: true, connected: true, restarted: true });
+  assert.deepEqual(await handlers.get("codexAccount:logout")({}), { ok: true, connected: false, restarted: true });
+  assert.deepEqual(calls, ["login", "logout"]);
+  assert.equal(restarts, 2);
+});

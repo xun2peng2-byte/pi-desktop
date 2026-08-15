@@ -1,0 +1,302 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const test = require("node:test");
+
+const ROOT = path.join(__dirname, "..");
+const EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "codex-remote-compaction.ts");
+const PI_DIR = path.join(ROOT, "vendor", "pi");
+const REMOTE_KIND = "pi-desktop.codex-remote-compaction";
+const REMOTE_SUMMARY = "[PI Desktop: OpenAI Codex remote compaction]";
+
+const { applyCodexCompactionPatch } = require("../tools/pi-codex-compaction-patch");
+
+function codexModel() {
+  return {
+    id: "gpt-5.4",
+    name: "GPT-5.4",
+    api: "openai-codex-responses",
+    provider: "openai-codex",
+    baseUrl: "https://chatgpt.com/backend-api",
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 32000,
+  };
+}
+
+function oauthToken() {
+  const claims = Buffer.from(JSON.stringify({
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct_test" },
+  })).toString("base64url");
+  return `header.${claims}.signature`;
+}
+
+function preparation() {
+  return {
+    firstKeptEntryId: "keep-1",
+    messagesToSummarize: [{
+      role: "user",
+      content: [{ type: "text", text: "old request" }],
+      timestamp: 1,
+    }],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 120000,
+    fileOps: { read: new Set(["old.txt"]), edited: new Set(["new.txt"]) },
+    settings: { enabled: true, reserveTokens: 16000, keepRecentTokens: 20000 },
+  };
+}
+
+function bindRunner(runner, model, notifications) {
+  runner.bindCore({
+    sendMessage() {},
+    sendUserMessage() {},
+    appendEntry() {},
+    setSessionName() {},
+    getSessionName() { return undefined; },
+    setLabel() {},
+    getActiveTools() { return ["read"]; },
+    getAllTools() {
+      return [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }];
+    },
+    setActiveTools() {},
+    refreshTools() {},
+    getCommands() { return []; },
+    async setModel() { return true; },
+    getThinkingLevel() { return "high"; },
+    setThinkingLevel() {},
+  }, {
+    getModel: () => model,
+    getScopedModels: () => [],
+    isIdle: () => true,
+    isProjectTrusted: () => true,
+    getSignal: () => undefined,
+    abort() {},
+    hasPendingMessages: () => false,
+    shutdown() {},
+    getContextUsage: () => undefined,
+    compact() {},
+    getSystemPrompt: () => "system instructions",
+  });
+  runner.setUIContext({
+    notify(message, type) { notifications.push({ message, type }); },
+  }, "rpc");
+}
+
+async function createRunner(options = {}) {
+  const [{ loadExtensions }, { ExtensionRunner }] = await Promise.all([
+    import("../vendor/pi/dist/core/extensions/loader.js"),
+    import("../vendor/pi/dist/core/extensions/runner.js"),
+  ]);
+  const loaded = await loadExtensions([EXTENSION_PATH], ROOT);
+  assert.deepEqual(loaded.errors, []);
+  const branch = options.branch || [];
+  const sessionManager = {
+    getSessionId: () => "session-test",
+    getBranch: () => branch,
+    buildContextEntries: () => {
+      const latest = [...branch].reverse().find((entry) => entry.type === "compaction");
+      return latest ? [latest] : branch;
+    },
+    appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromHook, usage) {
+      branch.push({
+        type: "compaction",
+        id: `remote-${branch.length}`,
+        parentId: branch[branch.length - 1]?.id || null,
+        timestamp: new Date().toISOString(),
+        summary,
+        firstKeptEntryId,
+        tokensBefore,
+        details,
+        fromHook,
+        usage,
+      });
+      return `remote-${branch.length - 1}`;
+    },
+  };
+  const modelRegistry = {
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: oauthToken() }),
+  };
+  const extensions = [...loaded.extensions, ...(options.extraExtensions || [])];
+  const runner = new ExtensionRunner(extensions, loaded.runtime, ROOT, sessionManager, modelRegistry);
+  const notifications = [];
+  bindRunner(runner, options.model || codexModel(), notifications);
+  return { runner, notifications };
+}
+
+test("Codex remote compaction wins before later Magic Context handler", async () => {
+  assert.deepEqual(applyCodexCompactionPatch(PI_DIR), { ok: true, applied: false });
+  let magicCalled = false;
+  const magic = {
+    path: "magic-context",
+    handlers: new Map([["session_before_compact", [() => {
+      magicCalled = true;
+      return { cancel: true };
+    }]]]),
+  };
+  const { runner } = await createRunner({ extraExtensions: [magic] });
+  const originalFetch = global.fetch;
+  let request;
+  global.fetch = async (url, init) => {
+    request = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({
+      output: [{ type: "compaction", id: "cmp_1", encrypted_content: "opaque" }],
+      usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const result = await runner.emit({
+      type: "session_before_compact",
+      preparation: preparation(),
+      branchEntries: [],
+      reason: "threshold",
+      willRetry: false,
+      signal: new AbortController().signal,
+    });
+    assert.equal(magicCalled, true);
+    assert.equal(result.compaction.summary, REMOTE_SUMMARY);
+    assert.equal(result.compaction.details.kind, REMOTE_KIND);
+    assert.deepEqual(result.compaction.details.readFiles, ["old.txt"]);
+    assert.deepEqual(result.compaction.details.modifiedFiles, ["new.txt"]);
+    assert.equal(request.url, "https://chatgpt.com/backend-api/codex/responses/compact");
+    assert.equal(request.body.model, "gpt-5.4");
+    assert.equal(request.body.instructions, "system instructions");
+    assert.equal(request.body.input[0].role, "user");
+    assert.equal(request.body.tools[0].name, "read");
+    assert.equal(request.init.headers.get("chatgpt-account-id"), "acct_test");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("opaque compaction output replaces the marker in later Codex requests", async () => {
+  const details = {
+    kind: REMOTE_KIND,
+    version: 1,
+    provider: "openai-codex",
+    model: "gpt-5.4",
+    output: [{ type: "compaction", id: "cmp_1", encrypted_content: "opaque" }],
+    readFiles: [],
+    modifiedFiles: [],
+  };
+  const branch = [{ type: "compaction", summary: REMOTE_SUMMARY, details }];
+  const { runner } = await createRunner({ branch });
+  const payload = {
+    model: "gpt-5.4",
+    input: [
+      { role: "user", content: [{ type: "input_text", text: `<summary>${REMOTE_SUMMARY}</summary>` }] },
+      { role: "user", content: [{ type: "input_text", text: "recent" }] },
+    ],
+  };
+  const replayed = await runner.emitBeforeProviderRequest(payload);
+  assert.deepEqual(replayed.input, [details.output[0], payload.input[1]]);
+});
+
+test("remote failure cancels compaction visibly instead of falling back", async () => {
+  let magicCalled = false;
+  const magic = {
+    path: "magic-context",
+    handlers: new Map([["session_before_compact", [() => {
+      magicCalled = true;
+      return { compaction: { summary: "fallback" } };
+    }]]]),
+  };
+  const { runner, notifications } = await createRunner({ extraExtensions: [magic] });
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response("backend unavailable", { status: 503 });
+  try {
+    const result = await runner.emit({
+      type: "session_before_compact",
+      preparation: preparation(),
+      branchEntries: [],
+      reason: "threshold",
+      willRetry: false,
+      signal: new AbortController().signal,
+    });
+    assert.deepEqual(result, { cancel: true });
+    assert.equal(magicCalled, false);
+    assert.match(notifications[0].message, /503.*backend unavailable/);
+    assert.equal(notifications[0].type, "error");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("Codex replaces a Magic Context compaction marker before provider request", async () => {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const branch = [
+    { type: "model_change", id: "m1", parentId: null, timestamp, provider: "openai-codex", modelId: "gpt-5.4" },
+    { type: "message", id: "old", parentId: "m1", timestamp, message: { role: "user", content: [{ type: "text", text: "old" }], timestamp: 1 } },
+    { type: "message", id: "keep", parentId: "old", timestamp, message: { role: "user", content: [{ type: "text", text: "keep" }], timestamp: 2 } },
+    {
+      type: "compaction",
+      id: "magic",
+      parentId: "keep",
+      timestamp,
+      summary: "MAGIC SUMMARY",
+      firstKeptEntryId: "keep",
+      tokensBefore: 100,
+      details: { source: "magic-context" },
+      fromHook: true,
+    },
+  ];
+  const { runner } = await createRunner({ branch });
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(JSON.stringify({
+    output: [{ type: "compaction", id: "cmp_magic", encrypted_content: "opaque" }],
+  }), { status: 200 });
+  try {
+    const payload = {
+      model: "gpt-5.4",
+      input: [{ role: "user", content: [{ type: "input_text", text: "MAGIC SUMMARY" }] }],
+    };
+    const replaced = await runner.emitBeforeProviderRequest(payload);
+    assert.equal(replaced.input[0].type, "compaction");
+    assert.equal(branch.at(-1).details.kind, REMOTE_KIND);
+    assert.equal(branch.at(-1).firstKeptEntryId, "keep");
+    const replayed = await runner.emitBeforeProviderRequest({
+      input: [{ role: "user", content: [{ type: "input_text", text: REMOTE_SUMMARY }] }],
+    });
+    assert.equal(replayed.input[0].type, "compaction");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("session context applies opaque compaction only to its provider", async () => {
+  const { buildSessionContext } = await import("../vendor/pi/dist/core/session-manager.js");
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const details = {
+    kind: REMOTE_KIND,
+    version: 1,
+    provider: "openai-codex",
+    model: "gpt-5.4",
+    output: [{ type: "compaction", encrypted_content: "opaque" }],
+  };
+  const base = [
+    { type: "model_change", id: "m1", parentId: null, timestamp, provider: "openai-codex", modelId: "gpt-5.4" },
+    { type: "message", id: "u1", parentId: "m1", timestamp, message: { role: "user", content: [{ type: "text", text: "old" }], timestamp: 1 } },
+    { type: "message", id: "u2", parentId: "u1", timestamp, message: { role: "user", content: [{ type: "text", text: "kept" }], timestamp: 2 } },
+    { type: "compaction", id: "c1", parentId: "u2", timestamp, summary: REMOTE_SUMMARY, firstKeptEntryId: "u2", tokensBefore: 100, details },
+  ];
+  const codexEntries = [
+    ...base,
+    { type: "model_change", id: "m2", parentId: "c1", timestamp, provider: "openai-codex", modelId: "gpt-5.4" },
+  ];
+  const otherEntries = [
+    ...base,
+    { type: "model_change", id: "m3", parentId: "c1", timestamp, provider: "anthropic", modelId: "claude" },
+  ];
+
+  const codex = buildSessionContext(codexEntries);
+  assert.equal(codex.messages[0].role, "compactionSummary");
+  assert.equal(codex.messages.some((message) => message.role === "user" && message.content[0].text === "old"), false);
+
+  const other = buildSessionContext(otherEntries);
+  assert.equal(other.messages.some((message) => message.role === "compactionSummary"), false);
+  assert.equal(other.messages.some((message) => message.role === "user" && message.content[0].text === "old"), true);
+  assert.equal(other.model.provider, "anthropic");
+});

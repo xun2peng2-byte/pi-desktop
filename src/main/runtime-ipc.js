@@ -30,6 +30,7 @@ function registerRuntimeIpc({
   piMaintenance,
   sendToRenderer,
   channelManager,
+  codexAccount,
 }) {
   const notifyUsagePricingChanged = () => {
     if (typeof sendToRenderer === "function") {
@@ -64,6 +65,21 @@ function registerRuntimeIpc({
   });
 
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
+
+  const requireCodexAccount = () => {
+    if (!codexAccount) throw new Error("Codex 账户服务不可用");
+    return codexAccount;
+  };
+  registerResultHandler(ipcMain, "codexAccount:status", () => requireCodexAccount().status());
+  registerResultHandler(ipcMain, "codexAccount:usage", () => requireCodexAccount().usage());
+  registerResultHandler(ipcMain, "codexAccount:login", async () => ({
+    ...(await requireCodexAccount().login()),
+    ...(await resourceReloader.restartIdleChannels()),
+  }));
+  registerResultHandler(ipcMain, "codexAccount:logout", async () => ({
+    ...(await requireCodexAccount().logout()),
+    ...(await resourceReloader.restartIdleChannels()),
+  }));
 
   // 识图回退：所选模型无视觉能力时，用配置的识图模型描述图片（见 vision-describe.js）
   registerResultHandler(ipcMain, "vision:describe", (_event, { text, images } = {}) => {

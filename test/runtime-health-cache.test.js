@@ -60,3 +60,14 @@ test("application startup keeps validation cached and starts the window before b
   assert.match(lifecycle, /startupWarmup\.then\(\(\) => setTimeout\(\(\) => \{[\s\S]*piMaintenance\.ensureAndUpdate\(\)/);
   assert.doesNotMatch(lifecycle, /require\([^\n]*pi-runtime\.js[^\n]*\)[\s\S]{0,200}ensureHealthyVendored/);
 });
+
+test("CDP automation is silent unless a visible window is requested", () => {
+  const root = path.join(__dirname, "..");
+  const main = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+
+  assert.match(main, /--remote-debugging-port/);
+  assert.match(main, /--show-window/);
+  assert.match(main, /show: !SILENT_TEST/);
+  assert.match(main, /app\.setActivationPolicy\("accessory"\)/);
+  assert.match(main, /process\.platform === "darwin" && SILENT_TEST\) app\.hide\(\)/);
+});

@@ -38,6 +38,22 @@ test("explicit local markdown links remain inert until validation", () => {
   assert.doesNotMatch(html, /<a class="file-chip"/);
 });
 
+test("angle-bracket local links support absolute paths containing spaces", () => {
+  const html = loadMarkdown().render(
+    "[Rules](</Users/mac/Library/Application Support/pi-desktop/empty-project/rules.yaml>) and " +
+      "[Log](</tmp/Run Logs/output.log>)"
+  );
+
+  assert.match(
+    html,
+    /<code class="file-ref-candidate" data-file-path="\/Users\/mac\/Library\/Application Support\/pi-desktop\/empty-project\/rules\.yaml">/
+  );
+  assert.match(html, /<span class="file-chip-name">Rules<\/span>/);
+  assert.match(html, /data-file-path="\/tmp\/Run Logs\/output\.log"/);
+  assert.equal((html.match(/class="file-ref-candidate"/g) || []).length, 2);
+  assert.doesNotMatch(html, /\]\(&lt;/);
+});
+
 test("source file references with line locations remain file candidates", () => {
   const html = loadMarkdown().render("Check `src/renderer/app.js:42:7` and `README.md#L12-L18`.");
 

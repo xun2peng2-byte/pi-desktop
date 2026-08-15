@@ -48,6 +48,11 @@
 .topbar-action:focus-visible { outline: none; box-shadow: var(--ring); }
 .topbar-action.icon-only { width: 30px; padding: 0; }
 .topbar-action svg { width: 14px; height: 14px; }
+#btn-inspector.needs-attention:not(.active) {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 28%, transparent);
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+}
 #btn-git { max-width: 160px; }
 #btn-git > svg { flex: none; }
 #btn-git-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

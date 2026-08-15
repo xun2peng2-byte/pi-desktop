@@ -155,6 +155,7 @@ test("todo replay and later mutations preserve legacy descriptions", () => {
 
 test("desktop RPC loads bundled extensions and excludes only legacy todo", () => {
   assert.deepEqual(DESKTOP_EXTENSION_PATHS, [
+    path.join(ROOT, "src", "main", "extensions", "codex-remote-compaction.ts"),
     TODO_EXTENSION_PATH,
     DESKTOP_TOOLS_EXTENSION_PATH,
     APPLY_PATCH_EXTENSION_PATH,

@@ -37,5 +37,6 @@ pi 的 RPC 将 `message_update` 序列化为 delta-only（`assistantMessageEvent
 | 发送即落盘 | `dist/core/session-manager.js` | `tools/pi-session-persist-patch.js` | main.js 启动 + pi-runtime.js swapPiDir |
 | reasoning_content 跨轮剥离 | `node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js` | `tools/pi-ai-reasoning-patch.js` | 同上 |
 | abort_compaction 命令 | `dist/modes/rpc/rpc-mode.js` | `tools/pi-abort-compaction-patch.js` | 同上 |
+| Codex 远程压缩路由与 provider-specific checkpoint | `dist/core/extensions/runner.js`, `dist/core/session-manager.js`, `dist/core/agent-session.js`, `node_modules/@earendil-works/pi-ai/dist/index.js` | `tools/pi-codex-compaction-patch.js` | 同上 |
 
 所有补丁均为幂等文本替换；pi 每次安装/更新后由 pi-runtime.js 自动重打。

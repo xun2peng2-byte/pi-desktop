@@ -74,7 +74,7 @@ test("session inspector keeps width and merges session files across projects", (
   assert.match(styles, /cursor: col-resize/);
   assert.match(activity, /setSessionInspectorSummary\(\)/);
   assert.match(activity, /block\.expanded = false/);
-  assert.match(inspector, /setSessionInspectorOpen\(true, false\)/);
+  assert.match(inspector, /classList\.add\("needs-attention"\)/);
 });
 
 test("old sessions render indexed history before the Pi channel finishes resuming", () => {

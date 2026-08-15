@@ -81,7 +81,7 @@ els.providersOverlay.addEventListener("click", (e) => {
 async function renderProviderList() {
   const m = els.providersModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>';
-  const res = await api.readModelsConfig();
+  const [res, codex] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus()]);
   if (!res || !res.ok) {
     m.innerHTML = `<h3>自定义供应商与模型</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div>`;
     return;
@@ -111,6 +111,7 @@ async function renderProviderList() {
   if (res.error) {
     html += `<div class="pv-error">models.json 存在语法错误（保存任一供应商将修复重建）：${escapeHtml(res.error)}</div>`;
   }
+  html += renderCodexCard(codex);
   const goConnected = Object.keys(providers).some(
     (id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID
   );
@@ -159,6 +160,12 @@ async function renderProviderList() {
   m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
   m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
   m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
+  const codexLogin = m.querySelector("#pv-codex-login");
+  if (codexLogin) codexLogin.addEventListener("click", connectCodex);
+  const codexUsage = m.querySelector("#pv-codex-usage");
+  if (codexUsage) codexUsage.addEventListener("click", openCodexUsage);
+  const codexLogout = m.querySelector("#pv-codex-logout");
+  if (codexLogout) codexLogout.addEventListener("click", disconnectCodex);
   const goOpen = m.querySelector("#pv-go-open");
   if (goOpen) goOpen.addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
   const visionBtn = m.querySelector("#pv-vision-btn");
@@ -256,7 +263,7 @@ function renderVisionModelCard(visionModels, current) {
 
 function renderGoCard(connected) {
   return (
-    `<div class="pv-go${connected ? " connected" : ""}">` +
+    `<div class="pv-go pv-opencode-go${connected ? " connected" : ""}">` +
     `<div class="pv-go-main">` +
     `<div class="pv-go-title">OpenCode Go 官方订阅${connected ? '<span class="pv-badge">已连接</span>' : ""}</div>` +
     `<div class="pv-go-sub">首月 $5 · 之后 $10/月 · 内置精选模型：Grok 4.5 / GPT-5.6 Luna / DeepSeek V4 / Kimi K3 / GLM-5.x / Qwen3.x / MiniMax / MiMo / Hy3</div>` +
@@ -267,6 +274,124 @@ function renderGoCard(connected) {
     (connected ? `<button class="btn pv-del" id="pv-go-logout">断开</button>` : "") +
     `</div></div>`
   );
+}
+
+function renderCodexCard(status) {
+  const connected = !!(status && status.ok && status.connected);
+  const error = status && !status.ok ? `账户状态读取失败：${status.error || "未知错误"}` : null;
+  return (
+    `<div class="pv-go pv-codex${connected ? " connected" : ""}">` +
+    `<div class="pv-go-main">` +
+    `<div class="pv-go-title">Codex · ChatGPT 订阅${connected ? '<span class="pv-badge">已登录</span>' : ""}</div>` +
+    `<div class="pv-go-sub">${escapeHtml(error || (connected ? "ChatGPT OAuth · 凭据由 Pi 自动刷新" : "使用 ChatGPT Plus / Pro 账户登录"))}</div>` +
+    `</div><div class="pv-go-actions">` +
+    (connected ? `<button class="btn btn-send" id="pv-codex-usage">查看额度</button>` : "") +
+    `<button class="btn${connected ? "" : " btn-send"}" id="pv-codex-login">${connected ? "重新登录" : "登录 Codex"}</button>` +
+    (connected ? `<button class="btn pv-del" id="pv-codex-logout">退出</button>` : "") +
+    `</div></div>`
+  );
+}
+
+async function connectCodex() {
+  const button = els.providersModal.querySelector("#pv-codex-login");
+  const idleLabel = button.textContent;
+  button.disabled = true;
+  button.textContent = "等待浏览器登录…";
+  const res = await api.loginCodex();
+  if (!res || !res.ok) {
+    button.disabled = false;
+    button.textContent = idleLabel;
+    showErrorToast((res && res.error) || "Codex 登录失败", res && res.detail);
+    return;
+  }
+  applyModelsChangeResult(res, "已登录 Codex");
+}
+
+async function disconnectCodex() {
+  const confirmed = await confirmDialog({
+    title: "退出 Codex",
+    message: "确定退出当前 ChatGPT 账户吗？",
+    okText: "退出",
+    danger: true,
+  });
+  if (!confirmed) return;
+  const res = await api.logoutCodex();
+  if (!res || !res.ok) {
+    showErrorToast((res && res.error) || "Codex 退出失败", res && res.detail);
+    return;
+  }
+  applyModelsChangeResult(res, "已退出 Codex");
+}
+
+async function openCodexUsage() {
+  const button = els.providersModal.querySelector("#pv-codex-usage, #pv-codex-refresh");
+  button.disabled = true;
+  button.textContent = "读取中…";
+  const res = await api.getCodexUsage();
+  if (!res || !res.ok) {
+    button.disabled = false;
+    button.textContent = "查看额度";
+    showErrorToast((res && res.error) || "Codex 额度读取失败", res && res.detail);
+    return;
+  }
+  renderCodexUsage(res);
+}
+
+function codexWindowLabel(minutes) {
+  if (!Number.isFinite(minutes)) return "额度窗口";
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天窗口`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小时窗口`;
+  return `${minutes} 分钟窗口`;
+}
+
+function codexResetLabel(timestamp) {
+  if (!Number.isFinite(timestamp)) return "";
+  const value = new Date(timestamp * 1000).toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `重置于 ${value}`;
+}
+
+function renderCodexWindow(window) {
+  if (!window) return "";
+  const used = window.usedPercent;
+  const width = Math.max(0, Math.min(100, used));
+  const tone = used >= 90 ? " danger" : used >= 75 ? " warn" : "";
+  return (
+    `<div class="codex-window">` +
+    `<div class="codex-window-head"><span>${escapeHtml(codexWindowLabel(window.windowMinutes))}</span>` +
+    `<strong>已用 ${escapeHtml(String(Number(used.toFixed(1))))}%</strong></div>` +
+    `<div class="usage-bar"><span class="usage-fill${tone}" style="width:${width}%"></span></div>` +
+    `<div class="codex-window-reset">${escapeHtml(codexResetLabel(window.resetsAt))}</div>` +
+    `</div>`
+  );
+}
+
+function renderCodexUsage(usage) {
+  const m = els.providersModal;
+  const limits = Array.isArray(usage.limits) ? usage.limits : [];
+  const groups = limits.map((limit) => (
+    `<section class="codex-limit">` +
+    `<div class="codex-limit-title"><strong>${escapeHtml(limit.name || limit.id)}</strong>` +
+    (limit.limitReached ? '<span class="pv-badge codex-limit-hit">已达上限</span>' : "") +
+    `</div>${renderCodexWindow(limit.primary)}${renderCodexWindow(limit.secondary)}` +
+    (!limit.primary && !limit.secondary ? '<div class="stats-empty">暂无窗口额度</div>' : "") +
+    `</section>`
+  )).join("");
+  const credits = usage.credits && usage.credits.hasCredits
+    ? `<span>Credits：${escapeHtml(usage.credits.unlimited ? "不限额" : usage.credits.balance || "0")}</span>`
+    : "";
+  m.innerHTML =
+    `<h3>Codex 额度</h3>` +
+    `<div class="codex-usage-meta"><span>套餐：${escapeHtml(usage.planType || "未知")}</span>${credits}</div>` +
+    `<div class="codex-usage-list">${groups}</div>` +
+    `<div class="modal-buttons"><button class="btn" id="pv-codex-back">返回</button>` +
+    `<button class="btn btn-send" id="pv-codex-refresh">刷新</button></div>`;
+  m.querySelector("#pv-codex-back").addEventListener("click", renderProviderList);
+  m.querySelector("#pv-codex-refresh").addEventListener("click", openCodexUsage);
 }
 
 function renderGoLoginDialog() {

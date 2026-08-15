@@ -474,6 +474,7 @@ async function finalizeSettledTurnPresentation() {
   const file = state.activeFile;
   const finalBlock = latestAssistantBlock();
   if (!file || !finalBlock) return;
+  if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
   try {
     while (
       file === state.activeFile &&

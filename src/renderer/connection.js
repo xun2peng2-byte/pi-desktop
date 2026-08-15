@@ -88,9 +88,9 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     resetTurnNavigator();
     buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
     rebuildChat();
-    if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
-      finalizeSettledTurnPresentation();
-    }
+  }
+  if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
+    finalizeSettledTurnPresentation();
   }
   // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();

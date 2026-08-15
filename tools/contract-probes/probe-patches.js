@@ -9,6 +9,7 @@ const path = require("path");
 const { applySessionPersistPatch } = require("../pi-session-persist-patch");
 const { applyReasoningPatch } = require("../pi-ai-reasoning-patch");
 const { applyAbortCompactionPatch } = require("../pi-abort-compaction-patch");
+const { applyCodexCompactionPatch } = require("../pi-codex-compaction-patch");
 
 const PI_DIR = path.join(__dirname, "..", "..", "vendor", "pi");
 
@@ -24,6 +25,10 @@ const CHECKS = [
   {
     name: "abort_compaction RPC 命令（rpc-mode）",
     run: () => applyAbortCompactionPatch(PI_DIR),
+  },
+  {
+    name: "Codex 远程压缩路由（runner/session/agent）",
+    run: () => applyCodexCompactionPatch(PI_DIR),
   },
 ];
 

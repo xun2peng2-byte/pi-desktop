@@ -15,6 +15,7 @@ const runtimeHealthCache = require("./runtime-health-cache");
 const { applySessionPersistPatch } = require("./pi-session-persist-patch");
 const { applyReasoningPatch } = require("./pi-ai-reasoning-patch");
 const { applyAbortCompactionPatch } = require("./pi-abort-compaction-patch");
+const { applyCodexCompactionPatch } = require("./pi-codex-compaction-patch");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
@@ -161,6 +162,8 @@ function swapPiDir(stagingDir) {
   // abort_compaction RPC 命令补丁（压缩提示条「跳过本次压缩」依赖它）。
   const abortPatch = applyAbortCompactionPatch(PI_DIR);
   if (!abortPatch.ok) log(`abort_compaction 补丁未应用：${abortPatch.reason}`);
+  const codexCompactionPatch = applyCodexCompactionPatch(PI_DIR);
+  if (!codexCompactionPatch.ok) log(`Codex 远程压缩补丁未应用：${codexCompactionPatch.reason}`);
 }
 
 function vendoredVersion() {

@@ -257,7 +257,23 @@
 
 /* ---------------- 自定义供应商管理弹窗 ---------------- */
 
-.providers-modal { width: min(720px, 94vw); }
+.providers-modal {
+  width: min(720px, 94vw);
+  max-height: min(86vh, 820px);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+/* 供应商弹窗只保留一个纵向滚动容器，避免滚轮在外层/列表层之间抢焦点。 */
+.providers-modal .pv-list,
+.providers-modal .pm-list,
+.providers-modal .pmd-list,
+.providers-modal .ccs-list,
+.providers-modal .codex-usage-list {
+  max-height: none;
+  overflow-y: visible;
+}
 
 /* 供应商表单网格布局 */
 .pv-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
@@ -310,6 +326,16 @@
 .pv-go-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .pv-go-actions .btn { padding: 6px 12px; font-size: 12px; }
 .pv-go.connected { border-color: var(--success-border, var(--border-strong)); }
+.pv-codex { background: var(--tint); }
+.codex-usage-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 2px 12px; color: var(--text-dim); font-size: 12px; }
+.codex-usage-list { max-height: 56vh; overflow-y: auto; border-top: 1px solid var(--border); margin-bottom: 14px; }
+.codex-limit { padding: 13px 2px; border-bottom: 1px solid var(--border); }
+.codex-limit-title { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.codex-limit-hit { color: var(--red); background: var(--diff-del-bg); }
+.codex-window + .codex-window { margin-top: 11px; }
+.codex-window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 2px 5px; font-size: 11.5px; color: var(--text-dim); }
+.codex-window-head strong { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+.codex-window-reset { min-height: 16px; margin: 3px 2px 0; color: var(--text-faint); font-size: 10.5px; text-align: right; }
 .pv-go.pv-vision { border-color: var(--border-strong); background: var(--tint); }
 .pv-vision-icon { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
 .pv-vision-picker { display: flex; align-items: center; flex-shrink: 0; }

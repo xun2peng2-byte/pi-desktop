@@ -21,6 +21,7 @@ const { AppConfigStore } = require("./app-config-store");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ProviderAutomation } = require("./provider-automation");
+const { createCodexAccountService } = require("./codex-account");
 const { ResourceReloader } = require("./resource-reloader");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { errorResult } = require("./ipc-result");
@@ -32,6 +33,7 @@ const { resolvePiCli } = require("./pi-path");
 const { applySessionPersistPatch } = require("../../tools/pi-session-persist-patch");
 const { applyReasoningPatch } = require("../../tools/pi-ai-reasoning-patch");
 const { applyAbortCompactionPatch } = require("../../tools/pi-abort-compaction-patch");
+const { applyCodexCompactionPatch } = require("../../tools/pi-codex-compaction-patch");
 const { resolveChatFile } = require("./chat-files");
 const { PiRpcClient } = require("./rpc-client");
 const { AsyncRevisionCache } = require("./async-revision-cache");
@@ -90,6 +92,9 @@ if (!process.env.NODE_COMPILE_CACHE) {
 // record milestones + renderer console output, PI_DESKTOP_SMOKE_QUIT_MS to
 // auto-quit after N ms (used by automated smoke tests without a display).
 const SMOKE_LOG = process.env.PI_DESKTOP_SMOKE_LOG;
+const SILENT_TEST = process.env.PI_DESKTOP_SMOKE_HIDDEN === "1"
+  || (process.argv.some((arg) => arg.startsWith("--remote-debugging-port"))
+    && !process.argv.includes("--show-window"));
 function smokeLog(msg) {
   if (!SMOKE_LOG) return;
   try {
@@ -126,6 +131,16 @@ const getProjectState = () => configStore.getProjectState();
 const getProjects = () => configStore.getProjects();
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
+const codexAccount = createCodexAccountService({
+  resolvePiCli,
+  getAgentDir,
+  openExternal: (url) => shell.openExternal(url),
+  onDeviceCode: (event) => sendToRenderer("pi:event", {
+    type: "__codex_device_code__",
+    userCode: event.userCode,
+    verificationUri: event.verificationUri,
+  }),
+});
 const readModelsConfig = () => modelsStore.read();
 const visionBridge = new VisionBridge({ readModelsConfig });
 
@@ -134,7 +149,6 @@ const visionBridge = new VisionBridge({ readModelsConfig });
 // ---------------------------------------------------------------------------
 
 function createWindow() {
-  const smokeHidden = !!process.env.PI_DESKTOP_SMOKE_HIDDEN;
   win = new BrowserWindow({
     width: 1400,
     height: 880,
@@ -144,7 +158,7 @@ function createWindow() {
     title: "PI Desktop",
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     frame: false, // custom titlebar
-    show: !smokeHidden, // 隐藏窗口冒烟：离屏渲染截图，不打扰用户
+    show: !SILENT_TEST, // 自动化测试默认隐藏窗口，不打扰用户
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -635,6 +649,7 @@ registerRuntimeIpc({
   piMaintenance,
   sendToRenderer,
   channelManager,
+  codexAccount,
 });
 const checkForUpdatesAndNotify = (options) => updateController.check(options);
 
@@ -770,11 +785,14 @@ function startAgentBridges() {
 app.whenReady().then(async () => {
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" && SILENT_TEST) {
+    app.setActivationPolicy("accessory");
+  } else if (process.platform === "darwin") {
     const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
   createWindow();
+  if (process.platform === "darwin" && SILENT_TEST) app.hide();
   agentBridgesReady = startAgentBridges();
   // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
   // 同一条 projectStartInflight，不会重复启动频道。
@@ -790,6 +808,8 @@ app.whenReady().then(async () => {
     if (!startupReasoningPatch.ok) smokeLog(`reasoning strip patch skipped: ${startupReasoningPatch.reason}`);
     const startupAbortCompactionPatch = applyAbortCompactionPatch(path.dirname(path.dirname(startupCli)));
     if (!startupAbortCompactionPatch.ok) smokeLog(`abort_compaction patch skipped: ${startupAbortCompactionPatch.reason}`);
+    const startupCodexCompactionPatch = applyCodexCompactionPatch(path.dirname(path.dirname(startupCli)));
+    if (!startupCodexCompactionPatch.ok) smokeLog(`Codex remote compaction patch skipped: ${startupCodexCompactionPatch.reason}`);
     // 清理旧版补丁遗留的无消息空会话文件（补丁已改为「有消息才建文件」，此处一次性扫尾）
     listMessagelessSessions()
       .then((files) =>
