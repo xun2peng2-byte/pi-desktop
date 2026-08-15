@@ -71,6 +71,13 @@ async function boot() {
 
   await connectionReady;
   await sessionsReady.catch(() => {});
+  const recovery = info.restartRecovery;
+  if (recovery && recovery.restored && recovery.restored.length) {
+    toast(`重启后已自动继续 ${recovery.restored.length} 个会话`, "info", 4000);
+  }
+  if (recovery && recovery.failed && recovery.failed.length) {
+    toast(`${recovery.failed.length} 个会话未能自动继续，请检查会话状态`, "warning", 7000);
+  }
   WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
   await appearanceReady;
   api.gitGetStatus().then((s) => {

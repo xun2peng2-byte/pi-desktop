@@ -60,6 +60,10 @@ class FakeClient extends EventEmitter {
       this.sessionFile = `session-${this.id}-new.jsonl`;
       return { success: true, data: {} };
     }
+    if (command.type === "switch_session") {
+      this.sessionFile = command.sessionPath;
+      return { success: true, data: {} };
+    }
     if (command.type === "get_state") {
       if (this.stateGate) {
         const gate = this.stateGate;
@@ -136,6 +140,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     rememberCwd() {},
     detectPrematureEnd: () => ({ trigger: false }),
     continuePrompt: () => "continue",
+    restartContinuePrompt: () => "restarted",
     canScheduleRecovery: () => false,
     autoContinueMax: TEST_AUTO_CONTINUE_MAX,
     sendToRenderer(channel, event) {
@@ -221,6 +226,23 @@ test("pool status exposes the current agent phase", async (t) => {
 
   channel.client.emit("event", { type: "agent_settled" });
   assert.deepEqual(statuses(), []);
+});
+
+test("重启后自动重挂并继续所有记录中的运行会话", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  const result = await manager.resumeInterruptedSessions([
+    { cwd: "/project-a", file: "/sessions/a.jsonl" },
+    { cwd: "/project-b", file: "/sessions/b.jsonl" },
+  ]);
+
+  assert.equal(clients.length, 2);
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.restored.map(({ file }) => file).sort(), ["/sessions/a.jsonl", "/sessions/b.jsonl"]);
+  assert.equal([...manager.pool.values()].filter((channel) =>
+    channel.client.commands.some((command) => command.type === "prompt" && command.message.includes("restarted"))
+  ).length, 2);
 });
 
 test("assistant response start reaches usage timing collection without streaming every delta", async (t) => {

@@ -75,10 +75,12 @@ function parsePatch(patch) {
     text: text.endsWith("\r") ? text.slice(0, -1) : text,
     number: index + 1,
   }));
-  while (rawLines.length > 0 && rawLines[0].text.trim() === "") rawLines.shift();
-  while (rawLines.length > 0 && rawLines[rawLines.length - 1].text.trim() === "") rawLines.pop();
+  let firstLine = 0;
+  let lastLine = rawLines.length - 1;
+  while (firstLine <= lastLine && rawLines[firstLine].text.trim() === "") firstLine += 1;
+  while (lastLine >= firstLine && rawLines[lastLine].text.trim() === "") lastLine -= 1;
 
-  if (rawLines.length === 0 || rawLines[0].text.trim() !== MARKERS.begin) {
+  if (firstLine > lastLine || rawLines[firstLine].text.trim() !== MARKERS.begin) {
     throw new PatchError(`The first line must be '${MARKERS.begin}'`, { code: "MISSING_BEGIN" });
   }
 
@@ -110,7 +112,7 @@ function parsePatch(patch) {
     hunks.push(current);
   };
 
-  for (let index = 1; index < rawLines.length; index++) {
+  for (let index = firstLine + 1; index <= lastLine; index++) {
     const { text: line, number: lineNumber } = rawLines[index];
     if (ended) {
       if (line.trim() !== "") patchError(`Content is not allowed after '${MARKERS.end}'`, lineNumber, "TRAILING_CONTENT");
@@ -119,7 +121,7 @@ function parsePatch(patch) {
 
     // Codex also accepts a whitespace-padded closing marker when it is the
     // final non-empty line, while preserving indented marker text elsewhere.
-    if (index === rawLines.length - 1 && line.trim() === MARKERS.end) {
+    if (index === lastLine && line.trim() === MARKERS.end) {
       finishCurrent(lineNumber);
       ended = true;
       continue;

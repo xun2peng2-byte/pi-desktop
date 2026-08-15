@@ -46,31 +46,31 @@ class ModelsStore {
     }
   }
 
-  writeProviders(providers) {
+  updateJson(update) {
     let json = {};
     try {
       json = JSON.parse(fs.readFileSync(this.file, "utf8"));
     } catch (error) {
       if (error && error.code !== "ENOENT") json = {};
     }
-    if (providers && Object.keys(providers).length) json.providers = providers;
-    else delete json.providers;
+    update(json);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(json, null, 2) + "\n");
   }
 
+  writeProviders(providers) {
+    this.updateJson((json) => {
+      if (providers && Object.keys(providers).length) json.providers = providers;
+      else delete json.providers;
+    });
+  }
+
   /** 保存识图模型配置（顶层 visionModel: { provider, model }；null 恢复默认） */
   saveVisionModel(visionModel) {
-    let json = {};
-    try {
-      json = JSON.parse(fs.readFileSync(this.file, "utf8"));
-    } catch (error) {
-      if (error && error.code !== "ENOENT") json = {};
-    }
-    if (visionModel && visionModel.provider && visionModel.model) json.visionModel = visionModel;
-    else delete json.visionModel;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(json, null, 2) + "\n");
+    this.updateJson((json) => {
+      if (visionModel && visionModel.provider && visionModel.model) json.visionModel = visionModel;
+      else delete json.visionModel;
+    });
   }
 
   saveProvider(id, previousId, config) {

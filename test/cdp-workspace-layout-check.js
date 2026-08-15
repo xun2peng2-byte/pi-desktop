@@ -346,26 +346,30 @@ async function main() {
     state.sessions = [
       { file: "C:/tmp/layout-running.jsonl", cwd, title: "后台执行中的会话", mtime: Date.now(), size: 164000 },
       { file: "C:/tmp/layout-attention.jsonl", cwd, title: "已完成等待查看的会话", mtime: Date.now() - 1000, size: 982000 },
+      { file: "C:/tmp/layout-other-attention.jsonl", cwd: "C:/tmp/layout-other-project", title: "其他项目已完成等待查看的会话", mtime: Date.now() - 1500, size: 24000 },
       { file: "C:/tmp/layout-recent.jsonl", cwd, title: "最近完成的普通会话", mtime: Date.now() - 2000, size: 12800 },
     ];
     state.runningSessions.clear();
     state.runningSessions.set("C:/tmp/layout-running.jsonl", cwd);
     state.runningSessions.set("C:/tmp/layout-other-running.jsonl", "C:/tmp/layout-other-project");
-    WorkspaceTabs.isDone = (file) => file === "C:/tmp/layout-attention.jsonl";
+    WorkspaceTabs.isDone = (file) => file === "C:/tmp/layout-attention.jsonl" || file === "C:/tmp/layout-other-attention.jsonl";
     renderSessionList();
     return {
       groups: [...document.querySelectorAll("#session-list .session-group-head")].map((head) => head.textContent.trim()),
       running: document.querySelectorAll("#session-list .session-item.running").length,
       attention: document.querySelectorAll("#session-list .session-item.needs-attention").length,
+      attentionProjects: [...document.querySelectorAll("#session-list .session-item.needs-attention .session-proj")].map((item) => item.textContent.trim()),
       sizes: [...document.querySelectorAll("#session-list .session-item .session-meta")].map((item) => item.textContent.trim()),
       footer: document.getElementById("sidebar-footer").textContent,
       footerFits: document.getElementById("sidebar-footer").scrollWidth <= document.getElementById("sidebar-footer").clientWidth + 1,
     };
   })()`);
   assert(sidebar.groups[0] === "运行中1", `运行中分组异常: ${sidebar.groups}`);
-  assert(sidebar.groups[1] === "待查看1", `待查看分组异常: ${sidebar.groups}`);
-  assert(sidebar.running === 1 && sidebar.attention === 1, "会话状态样式未渲染");
+  assert(sidebar.groups[1] === "待查看2", `待查看分组异常: ${sidebar.groups}`);
+  assert(sidebar.running === 1 && sidebar.attention === 2, "会话状态样式未渲染");
+  assert(sidebar.attentionProjects.length === 2, `跨项目已结束会话未显示项目名: ${sidebar.attentionProjects}`);
   assert(sidebar.sizes.every((text) => !text.includes("kKB")), `文件大小格式未修正: ${sidebar.sizes}`);
+  assert(sidebar.footer.includes("2 个待查看"), `已结束会话统计异常: ${sidebar.footer}`);
   assert(sidebar.footer.includes("运行中：当前项目 1 · 全部 2"), `运行中统计异常: ${sidebar.footer}`);
   assert(sidebar.footerFits, `侧栏底部统计溢出: ${sidebar.footer}`);
   await setViewport(900, 760);

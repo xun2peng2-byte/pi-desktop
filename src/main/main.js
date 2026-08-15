@@ -24,6 +24,7 @@ const { ProviderAutomation } = require("./provider-automation");
 const { createCodexAccountService } = require("./codex-account");
 const { ResourceReloader } = require("./resource-reloader");
 const { DevReloadController } = require("./dev-reloader");
+const { createRestartRecoveryStore } = require("./restart-recovery");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
@@ -63,6 +64,7 @@ const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
   continuePrompt,
+  restartContinuePrompt,
   canScheduleRecovery,
 } = require("./auto-continue");
 
@@ -130,6 +132,14 @@ const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
 const getProjects = () => configStore.getProjects();
+const restartRecoveryStore = createRestartRecoveryStore({
+  fs,
+  path,
+  file: path.join(app.getPath("userData"), "pi-desktop-restart-recovery.json"),
+  sessionsRoot: getSessionsRoot(),
+});
+let startupRecoveryReady = Promise.resolve();
+let startupRecoveryResult = { restored: [], failed: [] };
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
 const codexAccount = createCodexAccountService({
@@ -314,6 +324,7 @@ const channelManager = createChannelManager({
   rememberCwd,
   detectPrematureEnd,
   continuePrompt,
+  restartContinuePrompt,
   canScheduleRecovery,
   autoContinueMax: AUTO_CONTINUE_MAX,
   sendToRenderer,
@@ -357,6 +368,7 @@ const devReloader = DEV
         { kind: "main", path: path.join(APP_ROOT, "tools") },
         { kind: "renderer", path: path.join(APP_ROOT, "release-notes.js") },
       ],
+      saveRestartRecovery: () => restartRecoveryStore.save(channelManager.runningSessions()),
       logger: (message) => console.log(`[dev] ${message}`),
     })
   : null;
@@ -372,7 +384,8 @@ const piMaintenance = new PiMaintenanceRunner({
 const { registerAppearanceIpc } = require("./appearance-ipc");
 registerAppearanceIpc({ ipcMain, store: appearanceStore });
 
-ipcMain.handle("app:init", () => {
+ipcMain.handle("app:init", async () => {
+  await startupRecoveryReady;
   const cfg = loadConfig();
   const cliPath = resolvePiCli();
   const projectState = getProjectState();
@@ -387,6 +400,7 @@ ipcMain.handle("app:init", () => {
     appearance: appearanceStore.getState({ includeImageData: false }),
     home: app.getPath("home"),
     versions: { electron: process.versions.electron, node: process.versions.node },
+    restartRecovery: startupRecoveryResult,
   };
 });
 
@@ -653,6 +667,7 @@ const updateController = new UpdateController({
   updater,
   sendToRenderer,
   killAllChannels,
+  saveRestartRecovery: () => restartRecoveryStore.save(channelManager.runningSessions()),
 });
 updateController.registerIpc();
 registerRuntimeIpc({
@@ -808,6 +823,7 @@ app.whenReady().then(async () => {
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
   createWindow();
+  const pendingRestartRecovery = restartRecoveryStore.take();
   if (devReloader) devReloader.start();
   if (process.platform === "darwin" && SILENT_TEST) app.hide();
   agentBridgesReady = startAgentBridges();
@@ -845,7 +861,15 @@ app.whenReady().then(async () => {
         if (removed.length) smokeLog(`cleaned ${removed.length} message-less session files`);
       })
       .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
-    startupWarmup = agentBridgesReady
+  }
+  startupRecoveryReady = agentBridgesReady
+    .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
+    .then((result) => {
+      startupRecoveryResult = result;
+      return result;
+    });
+  if (startupCli) {
+    startupWarmup = startupRecoveryReady
       .then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   }

@@ -458,28 +458,29 @@ function renderPinnedList() {
 function renderSessionList() {
   renderPinnedList();
   const filter = state.sessionFilter.toLowerCase();
-  const items = state.sessions.filter((s) => {
+  const allItems = state.sessions.filter((s) => {
     if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
-    if (state.cwd && s.cwd && s.cwd !== state.cwd) return false;
     if (filter && !(s.title || "").toLowerCase().includes(filter)) return false;
     return true;
   });
+  const items = allItems.filter((s) => !state.cwd || !s.cwd || s.cwd === state.cwd);
 
   els.sessionList.innerHTML = "";
   const frag = document.createDocumentFragment();
-  const appendStatusGroup = (label, sessions, cls) => {
+  const appendStatusGroup = (label, sessions, cls, opts) => {
     if (!sessions.length) return;
     const head = document.createElement("div");
     head.className = `session-group-head session-status-group ${cls}`;
     head.innerHTML = `<span>${label}</span><span class="session-group-count">${sessions.length}</span>`;
     frag.appendChild(head);
-    for (const session of sessions) frag.appendChild(sessionItemEl(session));
+    for (const session of sessions) frag.appendChild(sessionItemEl(session, opts));
   };
   const runningItems = items.filter((session) => state.runningSessions.has(session.file));
-  const attentionItems = items.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
+  // 已结束的后台会话需要跨项目可见；普通历史会话仍跟随当前项目。
+  const attentionItems = allItems.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
   const recentItems = items.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
   appendStatusGroup("运行中", runningItems, "running");
-  appendStatusGroup("待查看", attentionItems, "attention");
+  appendStatusGroup("待查看", attentionItems, "attention", { showProject: true });
   let lastGroup = null;
   for (const s of recentItems.slice(0, Math.max(0, 200 - runningItems.length - attentionItems.length))) {
     const g = sessionDayGroup(s.mtime);
@@ -494,7 +495,8 @@ function renderSessionList() {
   }
   els.sessionList.appendChild(frag);
 
-  if (!items.length) {
+  const visibleCount = new Set([...items, ...attentionItems].map((session) => session.file)).size;
+  if (!visibleCount) {
     const label = isEmptyProjectCwd(state.cwd) ? "空项目还没有会话" : "该项目还没有会话";
     els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
@@ -502,7 +504,7 @@ function renderSessionList() {
   const totalRunningCount = state.runningSessions.size;
   const attentionCount = attentionItems.length;
   els.sidebarFooter.textContent =
-    `共 ${items.length} 个会话` + (attentionCount ? ` · ${attentionCount} 个待查看` : "") +
+    `共 ${visibleCount} 个会话` + (attentionCount ? ` · ${attentionCount} 个待查看` : "") +
     `\n运行中：当前项目 ${projectRunningCount} · 全部 ${totalRunningCount}`;
   if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }

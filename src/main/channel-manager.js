@@ -17,6 +17,7 @@ function createChannelManager(deps) {
     rememberCwd,
     detectPrematureEnd,
     continuePrompt,
+    restartContinuePrompt,
     canScheduleRecovery,
     autoContinueMax,
     sendToRenderer,
@@ -308,9 +309,51 @@ function createChannelManager(deps) {
     }
     return out;
   }
+
+  function runningSessions() {
+    return poolStatus().map(({ file, cwd }) => ({ file, cwd }));
+  }
   
   function pushPoolStatus() {
     sendToRenderer("pi:event", { type: "__pool_status__", running: poolStatus() });
+  }
+
+  async function resumeInterruptedSession(record) {
+    let channel = null;
+    try {
+      channel = await spawnChannel(record.cwd);
+      const switched = await channel.client.sendCommand({ type: "switch_session", sessionPath: record.file });
+      if (!switched.success || (switched.data && switched.data.cancelled)) {
+        throw new Error((switched && switched.error) || "恢复会话失败");
+      }
+      pool.delete(channel.sessionFile);
+      channel.sessionFile = record.file;
+      pool.set(record.file, channel);
+      channel.bundleCache.invalidate();
+      resetAutoContinue(channel);
+      markPromptPending(channel);
+      pushPoolStatus();
+      const prompted = await channel.client.sendCommand({
+        type: "prompt",
+        message: restartContinuePrompt(),
+      });
+      if (!prompted.success) throw new Error(prompted.error || "恢复提示词被拒绝");
+      return { file: record.file, cwd: record.cwd };
+    } catch (error) {
+      if (channel) {
+        pool.delete(channel.sessionFile);
+        channel.client.stop();
+      }
+      return { file: record.file, cwd: record.cwd, error: String(error && error.message ? error.message : error) };
+    }
+  }
+
+  async function resumeInterruptedSessions(records) {
+    const results = await Promise.all((records || []).map(resumeInterruptedSession));
+    const restored = results.filter((result) => !result.error).map(({ file, cwd }) => ({ file, cwd }));
+    const failed = results.filter((result) => result.error);
+    pushPoolStatus();
+    return { restored, failed };
   }
   
   function channelCapacityError() {
@@ -915,6 +958,8 @@ function createChannelManager(deps) {
     resetAutoContinue,
     pushPoolStatus,
     poolStatus,
+    runningSessions,
+    resumeInterruptedSessions,
     reapPool,
     stopStartingChannels,
     killAllChannels,

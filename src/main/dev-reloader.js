@@ -11,6 +11,7 @@ class DevReloadController {
     getWindow,
     allChannelsIdle,
     watchRoots,
+    saveRestartRecovery = () => {},
     logger = () => {},
     watch = fs.watch,
     debounceMs = DEFAULT_DEBOUNCE_MS,
@@ -24,6 +25,7 @@ class DevReloadController {
     this.getWindow = getWindow;
     this.allChannelsIdle = allChannelsIdle;
     this.watchRoots = watchRoots;
+    this.saveRestartRecovery = saveRestartRecovery;
     this.logger = logger;
     this.watch = watch;
     this.debounceMs = debounceMs;
@@ -76,6 +78,7 @@ class DevReloadController {
       this.rendererPending = false;
       this.relaunching = true;
       this.logger("主进程源码已变化，当前会话空闲后重启应用");
+      this.saveRestartRecovery();
       this.app.relaunch({ args: process.argv.slice(1) });
       this.app.exit(0);
       return;

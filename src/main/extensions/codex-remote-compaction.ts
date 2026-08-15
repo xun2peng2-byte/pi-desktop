@@ -153,7 +153,9 @@ function fileDetails(event: SessionBeforeCompactEvent) {
 
 function findMagicCompaction(ctx: ExtensionContext): JsonObject | undefined {
   if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return undefined;
-  for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
+  const branch = ctx.sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
     if (entry.type !== "compaction") continue;
     return entry.fromHook === true && (entry.details as JsonObject | undefined)?.source === "magic-context"
       ? entry as JsonObject

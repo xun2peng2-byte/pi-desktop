@@ -22,6 +22,8 @@ const MAX_CONSECUTIVE = 2;
  */
 const NOTICE_PREFIX = "[[pi-desktop:auto-retry]]";
 
+const RESTART_NOTICE_PREFIX = "[[pi-desktop:restart-recovery]]";
+
 /** 兼容 1.4.4 已经写入历史会话的旧标记。 */
 const LEGACY_NOTICE_PREFIX = "（系统自动发送：";
 
@@ -39,6 +41,10 @@ const CONTINUE_PROMPTS = {
     NOTICE_PREFIX +
     " The provider response was interrupted again. Retry the same turn and continue from the unfinished work.",
 };
+
+const RESTART_CONTINUE_PROMPT =
+  RESTART_NOTICE_PREFIX +
+  " The desktop application restarted while this session was running. Continue the interrupted task from the current session state. Do not repeat completed work; inspect the current state and proceed.";
 
 /**
  * 「只说不做」的前言特征：短、宣告接下来要做某事。
@@ -159,6 +165,10 @@ function continuePrompt(reason, attempt) {
   return CONTINUE_PROMPTS[reason] || CONTINUE_PROMPTS.preamble;
 }
 
+function restartContinuePrompt() {
+  return RESTART_CONTINUE_PROMPT;
+}
+
 /** 只有确实还有额度时才通知渲染层隐藏当前错误。 */
 function canScheduleRecovery(verdict, attemptCount, maxAttempts = MAX_CONSECUTIVE) {
   return !!(verdict && verdict.trigger) && attemptCount < maxAttempts;
@@ -167,10 +177,13 @@ function canScheduleRecovery(verdict, attemptCount, maxAttempts = MAX_CONSECUTIV
 module.exports = {
   MAX_CONSECUTIVE,
   NOTICE_PREFIX,
+  RESTART_NOTICE_PREFIX,
   LEGACY_NOTICE_PREFIX,
   CONTINUE_PROMPTS,
+  RESTART_CONTINUE_PROMPT,
   isRecoverableStreamError,
   detectPrematureEnd,
   continuePrompt,
+  restartContinuePrompt,
   canScheduleRecovery,
 };

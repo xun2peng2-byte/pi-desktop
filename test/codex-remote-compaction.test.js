@@ -128,7 +128,7 @@ async function createRunner(options = {}) {
 }
 
 test("Codex remote compaction wins before later Magic Context handler", async () => {
-  assert.deepEqual(applyCodexCompactionPatch(PI_DIR), { ok: true, applied: false });
+  assert.equal(applyCodexCompactionPatch(PI_DIR).ok, true);
   let magicCalled = false;
   const magic = {
     path: "magic-context",

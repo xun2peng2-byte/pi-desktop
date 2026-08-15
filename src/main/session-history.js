@@ -5,7 +5,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const crypto = require("crypto");
 const path = require("path");
-const { NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("./auto-continue");
+const { NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("./auto-continue");
 
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
@@ -13,7 +13,7 @@ const DISK_CACHE_LIMIT = 64;
 const DISK_CACHE_VERSION = 1;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
-const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
+const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
 /**
  * 管理会话文件索引和分页读取。
  * 索引只保留条目关系及字节位置；消息正文按页读取，不缓存完整历史。

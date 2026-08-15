@@ -3,12 +3,13 @@
 const { errorResult } = require("./ipc-result");
 
 class UpdateController {
-  constructor({ app, ipcMain, updater, sendToRenderer, killAllChannels }) {
+  constructor({ app, ipcMain, updater, sendToRenderer, killAllChannels, saveRestartRecovery = () => {} }) {
     this.app = app;
     this.ipcMain = ipcMain;
     this.updater = updater;
     this.sendToRenderer = sendToRenderer;
     this.killAllChannels = killAllChannels;
+    this.saveRestartRecovery = saveRestartRecovery;
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
     this.checkPromise = null;
     this.httpRestartPending = false;
@@ -27,6 +28,7 @@ class UpdateController {
     if (this.relaunchScheduled) return { ok: true, alreadyScheduled: true };
     this.relaunchScheduled = true;
     setTimeout(() => {
+      this.saveRestartRecovery();
       this.killAllChannels();
       if (!this.httpRestartPending) this.app.relaunch();
       this.app.exit(0);

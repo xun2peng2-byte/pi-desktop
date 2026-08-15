@@ -28,3 +28,20 @@ test("app relaunch scheduling is guarded and preserves the external updater rest
   assert.match(updateController, /if \(!this\.httpRestartPending\) this\.app\.relaunch\(\)/);
   assert.match(updateController, /this\.killAllChannels\(\)[\s\S]*this\.app\.exit\(0\)/);
 });
+
+test("app relaunch saves running sessions before stopping their channels", async () => {
+  const { UpdateController } = require("../src/main/update-controller");
+  const calls = [];
+  const controller = new UpdateController({
+    app: { relaunch: () => calls.push("relaunch"), exit: () => calls.push("exit") },
+    ipcMain: { handle() {} },
+    updater: {},
+    sendToRenderer() {},
+    saveRestartRecovery: () => calls.push("save"),
+    killAllChannels: () => calls.push("kill"),
+  });
+
+  controller.scheduleRelaunch();
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.deepEqual(calls, ["save", "kill", "relaunch", "exit"]);
+});

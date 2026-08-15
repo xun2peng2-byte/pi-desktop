@@ -37,10 +37,7 @@ function fixture(t) {
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "corepack", "dist.js"));
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "lib", "node_modules", "corepack", "dist", "corepack.js"));
   fs.mkdirSync(path.join(appDir, "vendor", "node", "win-x64", "node", "bin"), { recursive: true });
-  fs.symlinkSync(
-    "../lib/node_modules/corepack/dist/corepack.js",
-    path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack"),
-  );
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack"), "shim");
   write(path.join(appDir, "tools", "pi-runtime-worker.js"));
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${process.platform}-${process.arch}`);
   for (const executable of process.platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {

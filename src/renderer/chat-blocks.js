@@ -168,7 +168,7 @@ const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]
 const TODO_ACTION_LABELS = { create: "新建", update: "更新", list: "列表", get: "查看", delete: "删除", clear: "清空", batch: "批量" };
 
 // 自动重试是传输层恢复动作：新旧标记都不渲染，也不另起一轮统计。
-const AUTO_CONTINUE_PREFIXES = ["[[pi-desktop:auto-retry]]", "（系统自动发送："];
+const AUTO_CONTINUE_PREFIXES = ["[[pi-desktop:auto-retry]]", "[[pi-desktop:restart-recovery]]", "（系统自动发送："];
 
 function isAutoContinueMessage(text) {
   return AUTO_CONTINUE_PREFIXES.some((prefix) => text.startsWith(prefix));
