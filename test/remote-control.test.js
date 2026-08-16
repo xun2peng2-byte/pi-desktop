@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { RemoteControlManager, normalizeEndpoint, remoteCommand } = require("../src/main/remote-control");
+const { RemoteControlManager, normalizeEndpoint, remoteCommand, validateRemoteAction } = require("../src/main/remote-control");
 const { decodeBase64Url, decryptPayload, encryptPayload, importPairingKey } = require("../src/main/remote-crypto");
 
 class FakeSocket {
@@ -44,8 +44,9 @@ function store() {
 }
 
 function pairingFromUrl(value) {
-  const token = new URL(value).hash.slice("#pair=".length);
-  return JSON.parse(Buffer.from(decodeURIComponent(token), "base64url").toString("utf8"));
+  const url = new URL(value);
+  const token = url.searchParams.get("pair") || new URLSearchParams(url.hash.slice(1)).get("pair");
+  return JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
 }
 
 test("remote endpoints require secure transport outside localhost", () => {
@@ -71,6 +72,7 @@ test("remote commands only allow prompts, abort, and pending extension responses
 test("RemoteControlManager pairs, encrypts snapshots, forwards events, and executes validated commands", async () => {
   FakeSocket.instances.length = 0;
   const commands = [];
+  let qrOptions = null;
   const snapshots = [{ cwd: "C:/repo", state: { sessionName: "demo" }, messages: [] }];
   const manager = new RemoteControlManager({
     configStore: store(),
@@ -82,11 +84,24 @@ test("RemoteControlManager pairs, encrypts snapshots, forwards events, and execu
     },
     isActiveSession: (file) => file === "active.jsonl",
     WebSocket: FakeSocket,
-    qrcode: { toString: async () => "<svg></svg>" },
+    qrcode: {
+      toDataURL: async (_url, options) => {
+        qrOptions = options;
+        return "data:image/png;base64,cG5n";
+      },
+    },
   });
   const started = await manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
   assert.equal(started.configured, true);
   const paired = await manager.startPairing();
+  assert.match(paired.qrDataUrl, /^data:image\/png;base64,/);
+  assert.deepEqual(qrOptions, {
+    margin: 4,
+    width: 320,
+    color: { dark: "#000000ff", light: "#ffffffff" },
+  });
+  assert.match(new URL(paired.pairUrl).hash, /^#pair=/);
+  assert.equal(new URL(paired.pairUrl).searchParams.has("pair"), false);
   const socket = FakeSocket.instances[0];
   const pairing = pairingFromUrl(paired.pairUrl);
   const key = await importPairingKey(pairing.secret);
@@ -96,6 +111,7 @@ test("RemoteControlManager pairs, encrypts snapshots, forwards events, and execu
   assert.deepEqual((await decryptPayload(key, snapshotEnvelope)).payload, {
     type: "snapshot",
     bundle: snapshots[0],
+    navigation: { projects: [], sessions: [] },
     interactions: [],
   });
 
@@ -111,5 +127,54 @@ test("RemoteControlManager pairs, encrypts snapshots, forwards events, and execu
 
   manager.stopPairing();
   assert.equal(manager.status().active, false);
+});
+
+test("remote navigation is restricted to the desktop whitelist and edits through a current user selector", () => {
+  const navigation = {
+    projects: ["C:/repo"],
+    sessions: [{ file: "C:/repo/.jsonl", cwd: "C:/repo", title: "demo" }],
+  };
+  const bundle = { messages: [{ role: "user", __historyEntryId: "entry-1", content: [{ type: "text", text: "old" }] }] };
+  assert.deepEqual(validateRemoteAction({ type: "switch_project", cwd: "C:/repo" }, navigation, bundle), { type: "switch_project", cwd: "C:/repo" });
+  assert.deepEqual(validateRemoteAction({ type: "switch_session", file: "C:/repo/.jsonl" }, navigation, bundle), { type: "switch_session", file: "C:/repo/.jsonl" });
+  assert.deepEqual(validateRemoteAction({ type: "edit_message", entryId: "entry-1", message: "new" }, navigation, bundle), {
+    type: "edit_message", selector: { entryId: "entry-1", rawText: "old" }, message: "new",
+  });
+  assert.throws(() => validateRemoteAction({ type: "switch_project", cwd: "C:/other" }, navigation, bundle), /不在桌面项目列表/);
+  assert.throws(() => validateRemoteAction({ type: "switch_session", file: "C:/other/.jsonl" }, navigation, bundle), /不在桌面会话列表/);
+  assert.throws(() => validateRemoteAction({ type: "edit_message", entryId: "forged", message: "new" }, navigation, bundle), /不在当前会话/);
+});
+
+test("remote navigation commands dispatch only validated desktop callbacks", async () => {
+  FakeSocket.instances.length = 0;
+  const calls = [];
+  const bundle = { cwd: "C:/repo", state: { sessionFile: "C:/repo/one.jsonl" }, messages: [{ role: "user", __historyEntryId: "entry-1", content: [{ type: "text", text: "old" }] }] };
+  const manager = new RemoteControlManager({
+    configStore: store(), sendToRenderer: () => {}, getSnapshot: async () => bundle,
+    getNavigation: async () => ({ projects: ["C:/repo"], sessions: [{ file: "C:/repo/one.jsonl", cwd: "C:/repo" }] }),
+    getPendingUi: () => [], sendCommand: async () => ({ success: true }),
+    switchProject: async (cwd) => calls.push(["project", cwd]),
+    switchSession: async (file) => calls.push(["session", file]),
+    editMessage: async (input) => calls.push(["edit", input]),
+    isActiveSession: () => true, WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const paired = await manager.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(paired.pairUrl).secret);
+  for (const command of [
+    { type: "switch_project", cwd: "C:/repo" },
+    { type: "switch_session", file: "C:/repo/one.jsonl" },
+    { type: "edit_message", entryId: "entry-1", message: "new" },
+  ]) {
+    await manager.onMessage(JSON.stringify({ type: "data", data: await encryptPayload(key, { type: "command", command }) }));
+  }
+  assert.deepEqual(calls, [
+    ["project", "C:/repo"], ["session", "C:/repo/one.jsonl"],
+    ["edit", { type: "edit_message", selector: { entryId: "entry-1", rawText: "old" }, message: "new" }],
+  ]);
+  manager.stopPairing();
 });
 

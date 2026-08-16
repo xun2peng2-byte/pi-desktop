@@ -51,20 +51,56 @@ async function main() {
     await evaluate(`document.getElementById("release-notes-close")?.click()`);
     await evaluate(`document.getElementById("btn-remote-control").click()`);
     await waitFor(evaluate, `!document.getElementById("remote-control-overlay").classList.contains("hidden")`, "打开远程控制面板");
+    const defaults = await evaluate(`(() => [...document.querySelectorAll(".remote-control-field input")].map((input) => input.value))()`);
+    if (defaults[0] !== "wss://routercode.top/remote-ws" || defaults[1] !== "https://routercode.top/remote/") {
+      throw new Error(`远程控制默认配置错误：${JSON.stringify(defaults)}`);
+    }
     await evaluate(`(() => {
       const [relay, web] = document.querySelectorAll(".remote-control-field input");
       relay.value = ${JSON.stringify(`ws://localhost:${RELAY_PORT}/remote-ws`)};
       web.value = ${JSON.stringify(`http://localhost:${RELAY_PORT}/remote/`)};
+      document.querySelector(".remote-control-modal .btn-save").click();
+    })()`);
+    await waitFor(evaluate, `document.querySelectorAll(".remote-control-field input")[0].value.includes("localhost")`, "保存远程控制配置");
+    await evaluate(`document.querySelector(".remote-control-modal .modal-buttons button").click()`);
+    await evaluate(`document.getElementById("btn-remote-control").click()`);
+    await waitFor(evaluate, `document.querySelectorAll(".remote-control-field input")[0].value.includes("localhost")`, "恢复已保存配置");
+    await evaluate(`(() => {
+      const [relay, web] = document.querySelectorAll(".remote-control-field input");
       document.querySelector(".remote-control-modal .btn-send").click();
     })()`);
-    await waitFor(evaluate, `!!document.querySelector(".remote-pairing-qr svg")`, "生成配对二维码");
+    await waitFor(evaluate, `document.querySelector(".remote-pairing-qr img")?.complete`, "生成配对二维码");
     const state = await evaluate(`(() => ({
       active: !document.getElementById("remote-control-overlay").classList.contains("hidden"),
-      qr: !!document.querySelector(".remote-pairing-qr svg"),
+      qr: !!document.querySelector(".remote-pairing-qr img"),
       waiting: !!document.querySelector(".remote-control-dot.waiting"),
       fieldsDisabled: [...document.querySelectorAll(".remote-control-field input")].every((input) => input.disabled),
     }))()`);
     if (!state.active || !state.qr || !state.waiting || !state.fieldsDisabled) throw new Error(`远程控制 UI 状态错误：${JSON.stringify(state)}`);
+    const pixels = await evaluate(`(() => {
+      const image = document.querySelector(".remote-pairing-qr img");
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let minX = canvas.width, minY = canvas.height, maxX = -1, maxY = -1, black = 0;
+      for (let y = 0; y < canvas.height; y += 1) {
+        for (let x = 0; x < canvas.width; x += 1) {
+          const offset = (y * canvas.width + x) * 4;
+          if (data[offset] < 16 && data[offset + 1] < 16 && data[offset + 2] < 16 && data[offset + 3] > 240) {
+            black += 1;
+            minX = Math.min(minX, x); minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+          }
+        }
+      }
+      return { width: canvas.width, height: canvas.height, minX, minY, right: canvas.width - 1 - maxX, bottom: canvas.height - 1 - maxY, black };
+    })()`);
+    if (pixels.width !== 320 || pixels.height !== 320 || Math.min(pixels.minX, pixels.minY, pixels.right, pixels.bottom) < 12 || pixels.black < 1000) {
+      throw new Error(`二维码黑白像素或静区无效：${JSON.stringify(pixels)}`);
+    }
     const screenshot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(os.tmpdir(), "pi-desktop-remote-control.png"), Buffer.from(screenshot.data, "base64"));
     await evaluate(`document.querySelector(".remote-control-modal .btn-stop").click()`);

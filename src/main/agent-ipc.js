@@ -297,4 +297,4 @@ function registerAgentIpc(deps) {
   });
 }
 
-module.exports = { registerAgentIpc, sendCommand };
+module.exports = { forkUserMessage, registerAgentIpc, sendCommand };

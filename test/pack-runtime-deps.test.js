@@ -13,7 +13,7 @@ const { pruneRuntimeDependencies } = require("../tools/package-prune");
 function assertQrRuntime(modules, appDir) {
   const qr = spawnSync(
     process.execPath,
-    ["-e", "require(process.argv[1]).toString('https://example.test',{type:'svg'}).then((value)=>process.exit(value.includes('<svg')?0:1))", path.join(modules, "qrcode")],
+    ["-e", "require(process.argv[1]).toDataURL('https://example.test',{margin:4,width:320}).then((value)=>process.exit(value.startsWith('data:image/png;base64,')?0:1))", path.join(modules, "qrcode")],
     { cwd: appDir, env: process.env, encoding: "utf8", timeout: 10000 }
   );
   assert.equal(qr.status, 0, qr.stderr || `QR runtime smoke exited ${qr.status}`);

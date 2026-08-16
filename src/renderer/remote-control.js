@@ -1,6 +1,8 @@
 "use strict";
 
 let remoteControlStatus = null;
+const DEFAULT_REMOTE_RELAY_URL = "wss://routercode.top/remote-ws";
+const DEFAULT_REMOTE_WEB_URL = "https://routercode.top/remote/";
 
 function remoteButton(label, className, action) {
   const button = document.createElement("button");
@@ -41,7 +43,12 @@ function remotePairingView(status) {
   view.className = "remote-pairing-view";
   const qr = document.createElement("div");
   qr.className = "remote-pairing-qr";
-  qr.innerHTML = status.qrSvg;
+  const image = document.createElement("img");
+  image.src = status.qrDataUrl;
+  image.alt = "手机远程控制配对二维码";
+  image.width = 320;
+  image.height = 320;
+  qr.appendChild(image);
   const details = document.createElement("div");
   details.className = "remote-pairing-details";
   details.appendChild(remoteStatusRow(status));
@@ -72,6 +79,15 @@ async function startRemotePairing(relayInput, webInput) {
     renderRemoteControl();
   } catch (error) {
     showErrorToast("手机远程控制启动失败", String(error && error.message ? error.message : error));
+  }
+}
+
+async function saveRemoteConfigurationFromForm(relayInput, webInput) {
+  try {
+    await saveRemoteConfiguration(relayInput, webInput);
+    toast("远程控制配置已保存", "success", 2500);
+  } catch (error) {
+    showErrorToast("远程控制配置保存失败", String(error && error.message ? error.message : error));
   }
 }
 
@@ -107,8 +123,8 @@ function renderRemoteControl() {
   if (status.active) modal.appendChild(remotePairingView(status));
   const fields = document.createElement("div");
   fields.className = "remote-control-fields";
-  const relay = remoteField("中继 WebSocket", status.relayUrl, "wss://example.com/remote-ws");
-  const web = remoteField("手机控制页面", status.webUrl, "https://example.com/remote/");
+  const relay = remoteField("中继 WebSocket", status.relayUrl || DEFAULT_REMOTE_RELAY_URL, "wss://example.com/remote-ws");
+  const web = remoteField("手机控制页面", status.webUrl || DEFAULT_REMOTE_WEB_URL, "https://example.com/remote/");
   relay.input.disabled = !!status.active;
   web.input.disabled = !!status.active;
   fields.append(relay.wrapper, web.wrapper);
@@ -116,17 +132,28 @@ function renderRemoteControl() {
   const buttons = document.createElement("div");
   buttons.className = "modal-buttons";
   buttons.appendChild(remoteButton("关闭", "btn", closeRemoteControl));
-  if (status.active) buttons.appendChild(remoteButton("停止远程控制", "btn btn-stop", stopRemotePairing));
-  else buttons.appendChild(remoteButton("生成配对二维码", "btn btn-send", () => startRemotePairing(relay.input, web.input)));
+  if (status.active) {
+    buttons.appendChild(remoteButton("停止远程控制", "btn btn-stop", stopRemotePairing));
+  } else {
+    buttons.appendChild(remoteButton("保存配置", "btn btn-save", () => saveRemoteConfigurationFromForm(relay.input, web.input)));
+    buttons.appendChild(remoteButton("生成配对二维码", "btn btn-send", () => startRemotePairing(relay.input, web.input)));
+  }
   modal.appendChild(buttons);
   els.btnRemoteControl.classList.toggle("active", !!status.mobileConnected);
 }
 
 async function openRemoteControl() {
-  const result = await api.remoteControlStatus();
+  let result = await api.remoteControlStatus();
   if (!result || !result.ok) {
     showErrorToast("远程控制状态读取失败", (result && result.error) || "未知错误");
     return;
+  }
+  if (!result.relayUrl && !result.webUrl) {
+    const configured = await api.remoteControlConfigure({
+      relayUrl: DEFAULT_REMOTE_RELAY_URL,
+      webUrl: DEFAULT_REMOTE_WEB_URL,
+    });
+    if (configured && configured.ok) result = configured;
   }
   remoteControlStatus = result;
   renderRemoteControl();

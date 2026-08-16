@@ -55,7 +55,7 @@ const gitOps = require("./git-ops");
 const dbManager = require("./db");
 const { VisionBridge } = require("./vision-bridge");
 const { registerAppIpc } = require("./app-ipc");
-const { registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
+const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
 const {
@@ -336,8 +336,18 @@ remoteControl = new RemoteControlManager({
   configStore,
   sendToRenderer,
   getSnapshot: () => channelManager.getActiveBundle(),
+  getNavigation: async () => ({ projects: getProjects(), sessions: await listSessions() }),
   getPendingUi: () => channelManager.getActivePendingUi(),
   sendCommand: (command) => sendAgentCommand(channelManager, command),
+  switchProject: (cwd) => channelManager.connectProject(cwd),
+  switchSession: (file) => channelManager.switchToSession(file),
+  editMessage: async ({ selector, message }) => {
+    const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true });
+    if (!result.ok) throw new Error(result.error || "编辑消息失败");
+    const response = await sendAgentCommand(channelManager, { type: "prompt", message });
+    if (!response || response.success === false) throw new Error(response && response.error || "重新发送消息失败");
+    return response;
+  },
   isActiveSession: (file) => {
     const active = channelManager.activeChannel();
     return !!active && active.sessionFile === file;

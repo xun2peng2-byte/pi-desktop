@@ -25,10 +25,14 @@
         </div>
         <button id="refresh-session" class="icon-button" type="button" title="刷新会话" aria-label="刷新会话">↻</button>
       </header>
+      <nav class="remote-navigation" aria-label="项目与对话">
+        <label>项目<select id="project-select" aria-label="选择项目"></select></label>
+        <label>对话<select id="session-select" aria-label="选择对话"></select></label>
+      </nav>
       <div id="remote-notice" class="remote-notice" hidden></div>
       <section id="interaction" class="interaction" hidden></section>
       <section id="conversation" class="conversation" aria-live="polite"></section>
-      <section id="activity" class="activity" hidden></section>
+      <details id="activity" class="activity" hidden><summary>分析与执行过程</summary><div id="activity-list"></div></details>
       <form id="prompt-form" class="prompt-form">
         <textarea id="prompt" rows="2" placeholder="给当前会话发送消息" aria-label="发送消息"></textarea>
         <div class="prompt-actions">
@@ -38,6 +42,7 @@
       </form>
     </section>
   </main>
+  <script src="/remote/markdown.js"></script>
   <script src="/remote/thinking-filter.js"></script>
   <script src="/remote/app.js"></script>
 </body>

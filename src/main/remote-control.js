@@ -15,6 +15,7 @@ const RECONNECT_DELAY_MS = 2000;
 const SESSION_ID_BYTES = 18;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_SEEN_MESSAGE_IDS = 1024;
+const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "edit_message"]);
 
 function messageOf(error) {
   return String(error && error.message ? error.message : error || "未知错误");
@@ -67,13 +68,71 @@ function remoteCommand(command, pendingUi) {
   return response;
 }
 
+function userText(message) {
+  if (!message || message.role !== "user") return "";
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  return message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n");
+}
+
+function remoteBundle(bundle) {
+  if (!bundle || typeof bundle !== "object") return null;
+  const messages = Array.isArray(bundle.messages) ? bundle.messages.map((message) => {
+    if (!message || message.role !== "user") return message;
+    return { ...message, remoteSelector: { entryId: message.__historyEntryId || "", rawText: userText(message) } };
+  }) : [];
+  return { ...bundle, messages };
+}
+
+function safeNavigation(value) {
+  const projects = Array.isArray(value && value.projects) ? value.projects.filter((cwd) => typeof cwd === "string") : [];
+  const sessions = Array.isArray(value && value.sessions) ? value.sessions.map((session) => ({
+    file: typeof session.file === "string" ? session.file : "",
+    cwd: typeof session.cwd === "string" ? session.cwd : "",
+    title: typeof session.title === "string" ? session.title : "",
+    name: typeof session.name === "string" ? session.name : "",
+    mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
+  })).filter((session) => session.file && session.cwd) : [];
+  return { projects, sessions };
+}
+
+function validateRemoteAction(command, navigation, bundle) {
+  if (!command || !REMOTE_ACTIONS.has(command.type)) throw new TypeError("远程操作无效");
+  if (command.type === "switch_project") {
+    if (!navigation.projects.includes(command.cwd)) throw new TypeError("远程项目不在桌面项目列表中");
+    return { type: command.type, cwd: command.cwd };
+  }
+  if (command.type === "switch_session") {
+    if (!navigation.sessions.some((session) => session.file === command.file)) throw new TypeError("远程会话不在桌面会话列表中");
+    return { type: command.type, file: command.file };
+  }
+  const text = typeof command.message === "string" ? command.message.trim() : "";
+  if (!text || text.length > MAX_PROMPT_CHARS) throw new TypeError("编辑后的消息内容无效");
+  const messages = Array.isArray(bundle && bundle.messages) ? bundle.messages : [];
+  const source = messages.find((message) => {
+    if (!message || message.role !== "user") return false;
+    if (command.entryId) return message.__historyEntryId === command.entryId;
+    return command.rawText && userText(message) === command.rawText;
+  });
+  if (!source) throw new TypeError("可编辑消息已不在当前会话中");
+  return {
+    type: command.type,
+    selector: { entryId: source.__historyEntryId || "", rawText: userText(source) },
+    message: text,
+  };
+}
+
 class RemoteControlManager {
   constructor(options) {
     this.configStore = options.configStore;
     this.sendToRenderer = options.sendToRenderer;
     this.getSnapshot = options.getSnapshot;
+    this.getNavigation = options.getNavigation;
     this.getPendingUi = options.getPendingUi;
     this.sendCommand = options.sendCommand;
+    this.switchProject = options.switchProject;
+    this.switchSession = options.switchSession;
+    this.editMessage = options.editMessage;
     this.isActiveSession = options.isActiveSession;
     this.WebSocket = options.WebSocket || globalThis.WebSocket;
     this.randomBytes = options.randomBytes || randomBytes;
@@ -116,7 +175,7 @@ class RemoteControlManager {
       relayUrl: this.relayUrl,
       webUrl: this.webUrl,
       pairUrl: this.pairing ? this.pairing.pairUrl : "",
-      qrSvg: this.pairing ? this.pairing.qrSvg : "",
+      qrDataUrl: this.pairing ? this.pairing.qrDataUrl : "",
       expiresAt: this.pairing ? this.pairing.expiresAt : null,
       mobileConnected: this.mobileConnected,
       lastError: this.lastError,
@@ -152,7 +211,11 @@ class RemoteControlManager {
       relayUrl,
       key: await importPairingKey(secret),
       pairUrl: url,
-      qrSvg: await this.qrcode.toString(url, { type: "svg", margin: 1, width: 256 }),
+      qrDataUrl: await this.qrcode.toDataURL(url, {
+        margin: 4,
+        width: 320,
+        color: { dark: "#000000ff", light: "#ffffffff" },
+      }),
       expiresAt: this.now() + PAIRING_TTL_MS,
     };
     this.expiryTimer = this.setTimeout(() => this.stopPairing(), PAIRING_TTL_MS);
@@ -277,25 +340,54 @@ class RemoteControlManager {
 
   async sendSnapshot() {
     this.syncPendingUi();
-    const bundle = await this.getSnapshot();
+    const [rawBundle, rawNavigation] = await Promise.all([this.getSnapshot(), this.getNavigation ? this.getNavigation() : null]);
+    const bundle = remoteBundle(rawBundle);
+    const navigation = safeNavigation(rawNavigation);
     const interactions = [...this.pendingUi.values()];
-    await this.sendEncrypted({ type: "snapshot", bundle, interactions });
+    await this.sendEncrypted({ type: "snapshot", bundle, navigation, interactions });
   }
 
   async handlePayload(payload) {
     if (payload.type === "request_snapshot") return this.sendSnapshot();
     if (payload.type !== "command") return undefined;
     this.syncPendingUi();
-    const command = remoteCommand(payload.command, this.pendingUi);
-    const response = await this.sendCommand(command);
-    if (response && response.success && command.type === "extension_ui_response") this.pendingUi.delete(command.id);
-    return this.sendEncrypted({ type: "command_result", response });
+    try {
+      if (REMOTE_ACTIONS.has(payload.command && payload.command.type)) return await this.handleRemoteAction(payload.command);
+      const command = remoteCommand(payload.command, this.pendingUi);
+      const response = await this.sendCommand(command);
+      if (response && response.success && command.type === "extension_ui_response") this.pendingUi.delete(command.id);
+      return this.sendEncrypted({ type: "command_result", response });
+    } catch (error) {
+      return this.sendEncrypted({ type: "command_result", response: { success: false, error: messageOf(error) } });
+    }
+  }
+
+  async handleRemoteAction(input) {
+    const isEdit = input && input.type === "edit_message";
+    try {
+      const [rawBundle, rawNavigation] = await Promise.all([this.getSnapshot(), this.getNavigation()]);
+      const bundle = remoteBundle(rawBundle);
+      const command = validateRemoteAction(input, safeNavigation(rawNavigation), bundle);
+      let response;
+      if (command.type === "switch_project") response = await this.switchProject(command.cwd);
+      else if (command.type === "switch_session") response = await this.switchSession(command.file);
+      else response = await this.editMessage(command);
+      await this.sendEncrypted({ type: "command_result", response: { success: true, data: response } });
+      if (!isEdit) return this.sendSnapshot();
+    } finally {
+      if (isEdit) {
+        try { await this.sendSnapshot(); } catch (error) { this.onError(error); }
+      }
+    }
   }
 
   forwardChannelEvent({ sessionFile, event }) {
     if (!event || !this.pairing || !this.isActiveSession(sessionFile)) return;
     if (event.type === "extension_ui_request" && event.id) this.pendingUi.set(event.id, event);
     this.transmit({ type: "event", event });
+    if (["session_start", "agent_start", "agent_settled"].includes(event.type)) {
+      this.sendSnapshot().catch((error) => this.onError(error));
+    }
   }
 
   syncPendingUi() {
@@ -311,4 +403,4 @@ class RemoteControlManager {
   }
 }
 
-module.exports = { RemoteControlManager, normalizeEndpoint, remoteCommand };
+module.exports = { RemoteControlManager, normalizeEndpoint, remoteCommand, safeNavigation, validateRemoteAction };

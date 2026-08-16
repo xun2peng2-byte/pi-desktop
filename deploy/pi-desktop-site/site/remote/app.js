@@ -6,12 +6,14 @@ const MAX_ENCRYPTED_BYTES = 8 * 1024 * 1024;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/;
 const MAX_SEEN_IDS = 1024;
 const RECONNECT_DELAY_MS = 2000;
-const state = { socket: null, key: null, pairing: null, bundle: null, messages: [], activity: [], interaction: null, seen: new Set(), reconnectTimer: null };
+const SNAPSHOT_RETRY_MS = 3000;
+const state = { socket: null, key: null, pairing: null, bundle: null, navigation: { projects: [], sessions: [] }, navigationBusy: false, pendingEditor: null, messages: [], activity: [], interaction: null, seen: new Set(), reconnectTimer: null, snapshotTimer: null };
 const $ = (id) => document.getElementById(id);
 const elements = {
   state: $("connection-state"), pairRequired: $("pair-required"), workspace: $("remote-workspace"),
   project: $("project-label"), title: $("session-title"), notice: $("remote-notice"), conversation: $("conversation"),
-  activity: $("activity"), interaction: $("interaction"), form: $("prompt-form"), prompt: $("prompt"), abort: $("abort"), refresh: $("refresh-session"),
+  projectSelect: $("project-select"), sessionSelect: $("session-select"),
+  activity: $("activity"), activityList: $("activity-list"), interaction: $("interaction"), form: $("prompt-form"), prompt: $("prompt"), abort: $("abort"), refresh: $("refresh-session"),
 };
 
 function bytesFromBase64Url(value) {
@@ -108,6 +110,29 @@ async function sendRemoteCommand(command) {
   }
 }
 
+function clearSnapshotRetry() {
+  if (state.snapshotTimer) clearTimeout(state.snapshotTimer);
+  state.snapshotTimer = null;
+}
+
+function scheduleSnapshotRetry() {
+  if (state.bundle || state.snapshotTimer) return;
+  state.snapshotTimer = setTimeout(async () => {
+    state.snapshotTimer = null;
+    if (state.bundle || !state.socket || state.socket.readyState !== WebSocket.OPEN) return;
+    await requestSnapshot();
+    scheduleSnapshotRetry();
+  }, SNAPSHOT_RETRY_MS);
+}
+
+async function requestSnapshot() {
+  try {
+    if (!await sendEncrypted({ type: "request_snapshot" })) throw new Error("手机连接已断开");
+  } catch (error) {
+    showNotice(error.message || String(error), "error");
+  }
+}
+
 function scheduleReconnect() {
   if (state.reconnectTimer) return;
   state.reconnectTimer = setTimeout(() => {
@@ -137,6 +162,7 @@ async function connect() {
 function closeSocket(socket) {
   if (socket !== state.socket) return;
   state.socket = null;
+  clearSnapshotRetry();
   setConnection("连接已断开", "waiting");
   scheduleReconnect();
 }
@@ -150,7 +176,13 @@ async function receive(raw) {
   }
   if (message.type === "peer" && message.role === "desktop") {
     setConnection(message.connected ? "已加密连接" : "等待桌面端", message.connected ? "connected" : "waiting");
-    if (message.connected) await sendEncrypted({ type: "request_snapshot" });
+    if (message.connected) {
+      showNotice("正在同步桌面会话…");
+      await requestSnapshot();
+      scheduleSnapshotRetry();
+    } else {
+      clearSnapshotRetry();
+    }
     return;
   }
   if (message.type === "relay_error") {
@@ -176,8 +208,6 @@ function textOf(message) {
   return message.content.map((part) => {
     if (!part) return "";
     if (part.type === "text") return part.text || "";
-    if (part.type === "toolCall") return `调用工具：${part.name || "未知工具"}`;
-    if (part.type === "toolResult") return "工具执行完成";
     return "";
   }).filter(Boolean).join("\n");
 }
@@ -229,35 +259,164 @@ function applyEvent(event) {
 
 function applyPayload(payload) {
   if (payload.type === "snapshot") {
+    state.navigationBusy = false;
+    state.pendingEditor = null;
     state.bundle = payload.bundle || null;
+    state.navigation = payload.navigation || { projects: [], sessions: [] };
     state.messages = state.bundle && Array.isArray(state.bundle.messages) ? state.bundle.messages : [];
     state.activity = [];
     state.interaction = payload.interactions && payload.interactions.at(-1) || null;
+    if (state.bundle) {
+      clearSnapshotRetry();
+      showNotice("");
+    } else {
+      showNotice("桌面端当前没有活动会话。请在 PI Desktop 中打开一个会话，页面会自动同步。");
+      scheduleSnapshotRetry();
+    }
     renderWorkspace();
   } else if (payload.type === "event") applyEvent(payload.event);
-  else if (payload.type === "command_result" && (!payload.response || payload.response.success === false)) {
-    showNotice((payload.response && payload.response.error) || "桌面端拒绝了该操作", "error");
+  else if (payload.type === "command_result") {
+    state.navigationBusy = false;
+    renderNavigation();
+    if (!payload.response || payload.response.success === false) {
+      if (state.pendingEditor) state.pendingEditor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
+      showNotice((payload.response && payload.response.error) || "桌面端拒绝了该操作", "error");
+    }
   }
+}
+
+function userEditable(message) {
+  if (!message || message.role !== "user" || !textOf(message).trim()) return false;
+  return !Array.isArray(message.content) || message.content.every((part) => part && part.type === "text");
+}
+
+function editUserMessage(message, block) {
+  const text = textOf(message);
+  const editor = document.createElement("form");
+  editor.className = "message-editor";
+  editor.innerHTML = '<textarea rows="3" aria-label="编辑消息"></textarea><div><button type="button" class="button quiet">取消</button><button class="button primary" type="submit">发送修改</button></div>';
+  const input = editor.querySelector("textarea");
+  input.value = text;
+  editor.querySelector('[type="button"]').addEventListener("click", () => editor.remove());
+  editor.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!value) return;
+    editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = true; });
+    state.pendingEditor = editor;
+    showNotice("正在从这条消息创建新分支并重新发送…");
+    const selector = message.remoteSelector || { entryId: message.__historyEntryId || "", rawText: text };
+    const sent = await sendRemoteCommand({ type: "edit_message", ...selector, message: value });
+    if (!sent) {
+      state.pendingEditor = null;
+      editor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
+    }
+  });
+  block.appendChild(editor);
+  input.focus();
+}
+
+function appendMessage(message) {
+  const text = textOf(message).trim();
+  if (!text || !["user", "assistant"].includes(message.role)) return;
+  const block = document.createElement("article");
+  block.className = `message ${message.role}`;
+  const label = document.createElement("strong");
+  label.textContent = message.role === "assistant" ? "PI" : "你";
+  const content = document.createElement("div");
+  content.className = "message-content";
+  if (message.role === "assistant" && window.Markdown) content.innerHTML = window.Markdown.renderCached(text);
+  else content.textContent = text;
+  block.append(label, content);
+  if (userEditable(message)) {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "message-edit";
+    edit.textContent = "编辑";
+    edit.addEventListener("click", () => {
+      if (!block.querySelector(".message-editor")) editUserMessage(message, block);
+    });
+    block.appendChild(edit);
+  }
+  elements.conversation.appendChild(block);
+}
+
+function toolDetails(messages) {
+  const tools = [];
+  const files = [];
+  for (const message of messages) {
+    const parts = Array.isArray(message && message.content) ? message.content : [];
+    for (const part of parts) {
+      if (!part || part.type !== "toolCall") continue;
+      const name = part.name || "工具";
+      tools.push(name);
+      const args = part.arguments || part.input || part.args || {};
+      if (["apply_patch", "edit", "write"].includes(name)) {
+        const path = args.path || args.file_path || args.filePath;
+        if (path) files.push(String(path));
+      }
+    }
+    if (message && ["toolResult", "bashExecution", "custom"].includes(message.role)) tools.push(message.toolName || "执行结果");
+  }
+  return { tools, files: [...new Set(files)] };
+}
+
+function appendCollapsed(title, items, className) {
+  if (!items.length) return;
+  const details = document.createElement("details");
+  details.className = `conversation-details ${className}`;
+  const summary = document.createElement("summary");
+  summary.textContent = `${title} · ${items.length}`;
+  const list = document.createElement("ul");
+  for (const item of items) {
+    const row = document.createElement("li");
+    row.textContent = item;
+    list.appendChild(row);
+  }
+  details.append(summary, list);
+  elements.conversation.appendChild(details);
 }
 
 function renderMessages() {
   elements.conversation.replaceChildren();
-  for (const message of state.messages) {
-    const block = document.createElement("article");
-    block.className = `message ${message.role || "system"}`;
-    const label = document.createElement("strong");
-    label.textContent = message.role === "assistant" ? "PI" : message.role === "user" ? "你" : "工具";
-    const content = document.createElement("pre");
-    content.textContent = textOf(message) || "…";
-    block.append(label, content);
-    elements.conversation.appendChild(block);
-  }
+  for (const message of state.messages) appendMessage(message);
+  const details = toolDetails(state.messages);
+  appendCollapsed("分析与执行过程", details.tools, "process");
+  appendCollapsed("文件变更", details.files, "files");
   elements.conversation.scrollTop = elements.conversation.scrollHeight;
 }
 
 function renderActivity() {
   elements.activity.hidden = !state.activity.length;
-  elements.activity.textContent = state.activity.join("\n");
+  elements.activityList.replaceChildren(...state.activity.map((text) => {
+    const row = document.createElement("div");
+    row.textContent = text;
+    return row;
+  }));
+  elements.activity.querySelector("summary").textContent = `分析与执行过程 · ${state.activity.length}`;
+}
+
+function projectName(cwd) {
+  return String(cwd || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "未命名项目";
+}
+
+function option(value, label) {
+  const item = document.createElement("option");
+  item.value = value;
+  item.textContent = label;
+  return item;
+}
+
+function renderNavigation() {
+  const cwd = state.bundle && state.bundle.cwd || "";
+  const file = state.bundle && state.bundle.state && state.bundle.state.sessionFile || "";
+  elements.projectSelect.replaceChildren(...state.navigation.projects.map((project) => option(project, projectName(project))));
+  elements.projectSelect.value = cwd;
+  const sessions = state.navigation.sessions.filter((session) => session.cwd === cwd);
+  elements.sessionSelect.replaceChildren(...sessions.map((session) => option(session.file, session.name || session.title || "未命名对话")));
+  elements.sessionSelect.value = file;
+  elements.projectSelect.disabled = !state.bundle || state.navigationBusy;
+  elements.sessionSelect.disabled = !state.bundle || !sessions.length || state.navigationBusy;
 }
 
 function respondInteraction(response) {
@@ -302,15 +461,38 @@ function buttonFor(label, action, style = "") {
 
 function renderWorkspace() {
   const bundle = state.bundle;
-  elements.workspace.hidden = !bundle;
-  if (!bundle) return;
+  elements.workspace.hidden = false;
+  for (const control of elements.form.elements) control.disabled = !bundle;
+  if (!bundle) {
+    elements.project.textContent = "PI Desktop";
+    elements.title.textContent = "等待桌面会话";
+    renderMessages();
+    renderActivity();
+    renderInteraction();
+    renderNavigation();
+    return;
+  }
   const session = bundle.state || {};
   elements.project.textContent = bundle.cwd || "PI Desktop";
   elements.title.textContent = session.sessionName || "当前会话";
   renderMessages();
   renderActivity();
   renderInteraction();
+  renderNavigation();
 }
+
+async function navigate(command) {
+  state.navigationBusy = true;
+  renderNavigation();
+  showNotice("正在切换桌面会话…");
+  if (!await sendRemoteCommand(command)) {
+    state.navigationBusy = false;
+    renderNavigation();
+  }
+}
+
+elements.projectSelect.addEventListener("change", () => navigate({ type: "switch_project", cwd: elements.projectSelect.value }));
+elements.sessionSelect.addEventListener("change", () => navigate({ type: "switch_session", file: elements.sessionSelect.value }));
 
 elements.form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -320,18 +502,21 @@ elements.form.addEventListener("submit", async (event) => {
 });
 elements.abort.addEventListener("click", () => sendRemoteCommand({ type: "abort" }));
 elements.refresh.addEventListener("click", async () => {
-  try {
-    if (!await sendEncrypted({ type: "request_snapshot" })) showNotice("手机连接已断开", "error");
-  } catch (error) {
-    showNotice(error.message || String(error), "error");
-  }
+  showNotice("正在同步桌面会话…");
+  await requestSnapshot();
+  scheduleSnapshotRetry();
 });
 
 try {
   if (!window.isSecureContext || !crypto.subtle) throw new Error("手机控制页面必须通过 HTTPS 打开");
+  if (/MicroMessenger/i.test(navigator.userAgent)) document.body.classList.add("wechat-browser");
   state.pairing = pairingFromHash();
   if (!state.pairing) elements.pairRequired.hidden = false;
-  else connect();
+  else {
+    renderWorkspace();
+    showNotice("正在连接桌面端…");
+    connect();
+  }
 } catch (error) {
   elements.pairRequired.hidden = false;
   elements.pairRequired.querySelector("p").textContent = String(error && error.message ? error.message : error);
