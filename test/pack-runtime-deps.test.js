@@ -10,6 +10,15 @@ const test = require("node:test");
 const { copyRuntimeDependencies } = require("../tools/pack");
 const { pruneRuntimeDependencies } = require("../tools/package-prune");
 
+function assertQrRuntime(modules, appDir) {
+  const qr = spawnSync(
+    process.execPath,
+    ["-e", "require(process.argv[1]).toString('https://example.test',{type:'svg'}).then((value)=>process.exit(value.includes('<svg')?0:1))", path.join(modules, "qrcode")],
+    { cwd: appDir, env: process.env, encoding: "utf8", timeout: 10000 }
+  );
+  assert.equal(qr.status, 0, qr.stderr || `QR runtime smoke exited ${qr.status}`);
+}
+
 test("pack copies and executes the pruned native PTY runtime", (t) => {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pack-deps-"));
   t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
@@ -22,6 +31,7 @@ test("pack copies and executes the pruned native PTY runtime", (t) => {
   assert.ok(fs.existsSync(path.join(modules, "@xterm", "xterm", "css", "xterm.css")));
   assert.ok(fs.existsSync(path.join(modules, "@xterm", "addon-fit", "lib", "addon-fit.js")));
   assert.ok(fs.existsSync(path.join(modules, "node-pty", "lib", "index.js")));
+  assert.ok(fs.existsSync(path.join(modules, "qrcode", "lib", "core", "qrcode.js")));
 
   const nativeRoot = path.join(modules, "node-pty", "prebuilds", `${process.platform}-${process.arch}`);
   assert.ok(fs.existsSync(nativeRoot), `missing native PTY directory: ${nativeRoot}`);
@@ -52,4 +62,6 @@ test("pack copies and executes the pruned native PTY runtime", (t) => {
   );
   assert.equal(smoke.status, 0, smoke.stderr || `PTY smoke exited ${smoke.status}`);
   assert.match(smoke.stdout, /prune-ok/);
+
+  assertQrRuntime(modules, appDir);
 });

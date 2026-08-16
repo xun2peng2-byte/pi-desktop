@@ -26,17 +26,12 @@ const { ResourceReloader } = require("./resource-reloader");
 const { DevReloadController } = require("./dev-reloader");
 const { createRestartRecoveryStore } = require("./restart-recovery");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
-const { errorResult } = require("./ipc-result");
 const { SshManager } = require("./ssh-manager");
 const { SitePublisher } = require("./site-publisher");
 const { FrontendPackager } = require("./frontend-packager");
 const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
-const { applySessionPersistPatch } = require("../../tools/pi-session-persist-patch");
-const { applyReasoningPatch } = require("../../tools/pi-ai-reasoning-patch");
-const { applyAbortCompactionPatch } = require("../../tools/pi-abort-compaction-patch");
-const { applyCodexCompactionPatch } = require("../../tools/pi-codex-compaction-patch");
-const { resolveChatFile } = require("./chat-files");
+const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
@@ -53,13 +48,16 @@ const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
 const { TerminalManager } = require("./terminal-manager");
-const { launchProjectOpener, selectProjectOpenerCommand } = require("./project-openers");
 const extManager = require("./extensions");
 const updater = require("./updater");
 const git = require("./git");
 const gitOps = require("./git-ops");
 const dbManager = require("./db");
 const { VisionBridge } = require("./vision-bridge");
+const { registerAppIpc } = require("./app-ipc");
+const { registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
+const { registerPlatformIpc } = require("./ipc-services");
+const { RemoteControlManager } = require("./remote-control");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -69,19 +67,6 @@ const {
 } = require("./auto-continue");
 
 const DEV = process.argv.includes("--dev");
-const BUNDLE_MUTATING_COMMANDS = new Set([
-  "prompt",
-  "bash",
-  "compact",
-  "set_model",
-  "cycle_model",
-  "set_thinking_level",
-  "cycle_thinking_level",
-  "set_session_name",
-  "set_auto_compaction",
-  "set_auto_retry",
-]);
-
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
 if (!process.env.NODE_COMPILE_CACHE) {
@@ -109,6 +94,7 @@ function smokeLog(msg) {
 
 let win = null;
 let agentBridgesReady = Promise.resolve();
+let remoteControl = null;
 
 // ---------------------------------------------------------------------------
 // Small persisted config (projects, pinned sessions, last cwd)
@@ -217,6 +203,7 @@ function createWindow() {
   });
   win.on("closed", () => {
     win = null;
+    if (remoteControl) remoteControl.stopPairing();
     killAllChannels();
     terminalManager.killAll();
   });
@@ -333,29 +320,32 @@ const channelManager = createChannelManager({
     ...dbManager.agentBridgeEnvironment(),
     ...visionBridge.environment(),
   }),
+  onChannelEvent: (payload) => {
+    if (remoteControl) remoteControl.forwardChannelEvent(payload);
+  },
   smokeLog,
   dev: DEV,
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
 });
 const {
-  activeChannel,
-  clearPromptPending,
-  markPromptPending,
-  resetAutoContinue,
-  pushPoolStatus,
-  poolStatus,
-  reapPool,
   killAllChannels,
   prepareProject,
-  connectProject,
-  switchToSession,
-  newSession,
-  forkFromUserMessage,
-  historyStore,
-  usageStore,
-  pool,
   allChannelsIdle,
 } = channelManager;
+remoteControl = new RemoteControlManager({
+  configStore,
+  sendToRenderer,
+  getSnapshot: () => channelManager.getActiveBundle(),
+  getPendingUi: () => channelManager.getActivePendingUi(),
+  sendCommand: (command) => sendAgentCommand(channelManager, command),
+  isActiveSession: (file) => {
+    const active = channelManager.activeChannel();
+    return !!active && active.sessionFile === file;
+  },
+  defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || "",
+  defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "",
+});
+remoteControl.registerIpc(ipcMain);
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 const devReloader = DEV
   ? new DevReloadController({
@@ -381,415 +371,71 @@ const piMaintenance = new PiMaintenanceRunner({
 // IPC
 // ---------------------------------------------------------------------------
 
-const { registerAppearanceIpc } = require("./appearance-ipc");
-registerAppearanceIpc({ ipcMain, store: appearanceStore });
-
-ipcMain.handle("app:init", async () => {
-  await startupRecoveryReady;
-  const cfg = loadConfig();
-  const cliPath = resolvePiCli();
-  const projectState = getProjectState();
-  return {
-    piFound: !!cliPath,
-    cliPath,
-    cwd: cfg.lastCwd || process.cwd(),
-    emptyProjectCwd,
-    recentCwds: cfg.recentCwds || [],
-    projects: projectState.projects,
-    pinnedProjects: projectState.pinnedProjects,
-    appearance: appearanceStore.getState({ includeImageData: false }),
-    home: app.getPath("home"),
-    versions: { electron: process.versions.electron, node: process.versions.node },
-    restartRecovery: startupRecoveryResult,
-  };
+registerAppIpc({
+  ipcMain,
+  app,
+  BrowserWindow,
+  dialog,
+  clipboard,
+  getWindow: () => win,
+  getStartupRecoveryReady: () => startupRecoveryReady,
+  getStartupRecoveryResult: () => startupRecoveryResult,
+  loadConfig,
+  resolvePiCli,
+  getProjects,
+  getProjectState,
+  configStore,
+  appearanceStore,
+  emptyProjectCwd,
+  channelManager,
 });
-
-ipcMain.handle("folder:pick", async (e) => {
-  const parent = BrowserWindow.fromWebContents(e.sender) || win;
-  const result = await dialog.showOpenDialog(parent, {
-    title: "选择项目文件夹",
-    defaultPath:
-      channelManager.getCurrentCwd() && channelManager.getCurrentCwd() !== emptyProjectCwd
-        ? channelManager.getCurrentCwd()
-        : app.getPath("home"),
-    properties: ["openDirectory", "createDirectory"],
-  });
-  if (result.canceled || !result.filePaths[0]) return null;
-  return result.filePaths[0];
+registerAgentIpc({
+  ipcMain,
+  fs,
+  shell,
+  configStore,
+  getAgentBridgesReady: () => agentBridgesReady,
+  channelManager,
+  listSessions,
+  getPinned,
+  getProjects,
+  getSessionsRoot,
+  sessionHasMessages,
+  buildChatReferenceContext,
 });
-
-
-
-ipcMain.handle("pi:connect", async (_e, cwd) => {
-  try {
-    await agentBridgesReady;
-    return { ok: true, data: await connectProject(cwd) };
-  } catch (err) {
-    return errorResult(err);
-  }
-});
-
-ipcMain.handle("pi:prepareProject", async (_e, cwd) => {
-  try {
-    await agentBridgesReady;
-    return { ok: true, ...(await prepareProject(cwd)) };
-  } catch (err) {
-    return errorResult(err);
-  }
-});
-
-ipcMain.handle("pi:cancelPrepareProject", (_e, cwd) => ({
-  ok: true,
-  ...channelManager.cancelPrepareProject(cwd),
-}));
-
-ipcMain.handle("pi:switchSession", async (_e, file) => {
-  try {
-    return { ok: true, data: await switchToSession(file) };
-  } catch (err) {
-    return errorResult(err);
-  }
-});
-
-ipcMain.handle("pi:newSession", async () => {
-  try {
-    return { ok: true, ...(await newSession()) };
-  } catch (err) {
-    return errorResult(err);
-  }
-});
-
-ipcMain.handle("pi:forkUserMessage", async (_e, selector) => {
-  try {
-    const result = await forkFromUserMessage(selector || {});
-    let warning = "";
-    let sourceDiscarded = false;
-    if (selector && selector.discardSource === true && result.sourceFile) {
-      try {
-        if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
-        configStore.setPinned(result.sourceFile, false);
-        historyStore.invalidate(result.sourceFile);
-        sourceDiscarded = true;
-      } catch (error) {
-        warning = `已切换到新的会话分支，但原会话移入回收站失败：${String(error && error.message ? error.message : error)}`;
-      }
-    }
-    return { ok: true, ...result, warning, sourceDiscarded };
-  } catch (error) {
-    return errorResult(error);
-  }
-});
-
-ipcMain.handle("pi:cmd", async (_e, cmd) => {
-  const channel = activeChannel();
-  if (!channel || channel.dead || !channel.client.running) {
-    return { type: "response", success: false, error: "pi 进程未运行" };
-  }
-  const isPrompt = !!(cmd && cmd.type === "prompt");
-  try {
-    // prompt 写入到 agent_start 之间也视为运行中，防止快速切换时被空闲回收。
-    if (isPrompt) {
-      resetAutoContinue(channel);
-      markPromptPending(channel);
-      pushPoolStatus();
-    }
-    const response = await channel.client.sendCommand(cmd);
-    if (response && response.success && cmd && BUNDLE_MUTATING_COMMANDS.has(cmd.type)) {
-      channel.bundleCache.invalidate();
-      if (cmd.type === "set_model" || cmd.type === "cycle_model") channel.extrasPromise = null;
-    }
-    if (isPrompt && (!response || response.success === false)) {
-      clearPromptPending(channel);
-      pushPoolStatus();
-      reapPool();
-    }
-    return response;
-  } catch (err) {
-    if (isPrompt) {
-      clearPromptPending(channel);
-      pushPoolStatus();
-      reapPool();
-    }
-    return {
-      type: "response",
-      success: false,
-      error: String(err && err.message ? err.message : err),
-      ...(err && err.cancelled ? { cancelled: true } : {}),
-      ...(err && err.stale ? { stale: true } : {}),
-    };
-  }
-});
-
-ipcMain.handle("sessions:list", async () => {
-  try {
-    return { ok: true, sessions: await listSessions(), pinned: getPinned() };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err), sessions: [], pinned: [] };
-  }
-});
-
-ipcMain.handle("references:buildChatContext", async (_e, references) => {
-  try {
-    const listSkills = async () => {
-      const channel = activeChannel();
-      if (!channel || channel.dead || !channel.client.running) return [];
-      const response = await channel.client.sendCommand({ type: "get_commands" }, { timeoutMs: 10000 });
-      if (!response.success) return [];
-      return (response.data.commands || [])
-        .filter((command) => command && command.source === "skill" && command.name)
-        .map((command) => ({
-          target: command.name,
-          label: command.name.startsWith("skill:") ? command.name.slice("skill:".length) : command.name,
-          description: command.description || "",
-          path: command.sourceInfo && command.sourceInfo.path || "",
-        }));
-    };
-    return {
-      ok: true,
-      ...(await buildChatReferenceContext(references, { listSessions, getProjects, listSkills, historyStore })),
-    };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err), references: [], context: "" };
-  }
-});
-
-ipcMain.handle("sessions:historyPage", async (_e, file, cursor) => {
-  const active = activeChannel();
-  if (!active || active.dead || active.sessionFile !== file) {
-    return { ok: false, error: "会话已切换，历史分页请求已失效" };
-  }
-  try {
-    return { ok: true, page: await historyStore.readOlderPage(file, cursor) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-ipcMain.handle("sessions:initialHistory", async (_e, file) => {
-  try {
-    const root = path.resolve(getSessionsRoot());
-    const target = typeof file === "string" ? path.resolve(file) : "";
-    if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
-      throw new TypeError("会话历史路径无效");
-    }
-    return { ok: true, page: await historyStore.readInitialPage(target) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-ipcMain.handle("sessions:prepareHistory", async (_e, file) => {
-  try {
-    const root = path.resolve(getSessionsRoot());
-    const target = typeof file === "string" ? path.resolve(file) : "";
-    if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
-      throw new TypeError("会话历史路径无效");
-    }
-    return { ok: true, ...(await historyStore.prepare(file)) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-ipcMain.handle("sessions:historyMessage", async (_e, file, entryId) => {
-  const active = activeChannel();
-  if (!active || active.dead || active.sessionFile !== file) {
-    return { ok: false, error: "会话已切换，工具输出请求已失效" };
-  }
-  try {
-    return { ok: true, message: await historyStore.readMessage(file, entryId) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-ipcMain.handle("sessions:subagent", async (_e, file, toolCallId) => {
-  try {
-    if (typeof file !== "string" || typeof toolCallId !== "string") throw new TypeError("子代理请求无效");
-    const known = await listSessions();
-    const normalized = path.resolve(file);
-    if (!known.some((session) => path.resolve(session.file) === normalized)) {
-      throw new Error("子代理所属会话不存在");
-    }
-    return { ok: true, exchange: await historyStore.readToolExchange(file, toolCallId) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 自定义供应商与模型（~/.pi/agent/models.json）
-// pi 进程只在启动时读取 models.json，因此保存后热重启空闲频道让配置立即生效
-// ---------------------------------------------------------------------------
-
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();
-
-ipcMain.handle("pool:status", () => poolStatus());
-
-ipcMain.handle("usage:query", async (_e, filters) => {
-  try {
-    return { ok: true, data: await usageStore.query(filters || {}) };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-const { registerExtensionsIpc } = require("./extensions-ipc");
-registerExtensionsIpc({
+const { checkForUpdatesAndNotify } = registerPlatformIpc({
   ipcMain,
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
   shell,
+  fs,
+  path,
+  execFile,
+  spawn,
+  getWindow: () => win,
+  appearanceStore,
   extensions: extManager,
-  reloadResources: restartIdleChannels,
+  restartIdleChannels,
   sendToRenderer,
-});
-
-const { registerGitIpc } = require("./git-ipc");
-registerGitIpc({
-  ipcMain,
-  app,
   git,
-  operations: gitOps,
-  packager: frontendPackager,
+  gitOps,
+  frontendPackager,
   frontendPublisher,
-  publisher: sitePublisher,
+  sitePublisher,
   contextCwds,
-  getCwd: (webContents) =>
-    contextCwds.get(webContents.id) || channelManager.getCurrentCwd() || process.cwd(),
-});
-
-const { UpdateController } = require("./update-controller");
-const { registerRuntimeIpc } = require("./runtime-ipc");
-
-const updateController = new UpdateController({
-  app,
-  ipcMain,
   updater,
-  sendToRenderer,
-  killAllChannels,
-  saveRestartRecovery: () => restartRecoveryStore.save(channelManager.runningSessions()),
-});
-updateController.registerIpc();
-registerRuntimeIpc({
-  ipcMain,
-  app,
+  restartRecoveryStore,
+  channelManager,
   resolvePiCli,
   modelsStore,
   providerAutomation,
   resourceReloader,
   piMaintenance,
-  sendToRenderer,
-  channelManager,
   codexAccount,
-});
-const checkForUpdatesAndNotify = (options) => updateController.check(options);
-
-ipcMain.handle("sessions:setPinned", (_e, file, pinned) => configStore.setPinned(file, pinned));
-
-ipcMain.handle("sessions:delete", async (_e, file) => {
-  try {
-    // 若在进程池中，先停掉对应进程
-    const channel = pool.get(file);
-    if (channel) {
-      pool.delete(file);
-      channel.client.stop();
-    }
-    // 文件可能从未落盘（pi 首条助手消息才写盘），不存在时视为已删除
-    if (fs.existsSync(file)) await shell.trashItem(file);
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-// 空会话自动清理：仅当会话没有任何消息时才删除（文件未落盘则只清池子）。
-// 渲染端只在离开会话（prev != current）或用户主动关闭标签时调用；
-// 有消息的会话由 sessionHasMessages 兜底保护，即使频道仍挂在该文件上也会先 stop。
-ipcMain.handle("sessions:deleteIfEmpty", async (_e, file) => {
-  try {
-    if (typeof file !== "string" || !file) return { ok: false, error: "bad file" };
-    if (!fs.existsSync(file)) return { ok: true, deleted: false }; // 从未落盘：磁盘上本就不存在
-    if (await sessionHasMessages(file)) return { ok: true, deleted: false };
-    const channel = pool.get(file);
-    if (channel) {
-      pool.delete(file);
-      channel.client.stop();
-    }
-    await shell.trashItem(file);
-    return { ok: true, deleted: true };
-  } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
-  }
-});
-
-const { registerFileIpc } = require("./files-ipc");
-registerFileIpc({
-  ipcMain,
-  shell,
-  path,
-  resolveChatFile,
-  clipboard,
-  fs,
-  dialog,
-  BrowserWindow,
-  getWindow: () => win,
-  getCurrentCwd: () => channelManager.getCurrentCwd(),
-});
-
-// ---------------------------------------------------------------------------
-// Window controls (custom titlebar)
-// ---------------------------------------------------------------------------
-
-ipcMain.handle("window:minimize", () => {
-  if (win) win.minimize();
-});
-ipcMain.handle("window:maximize", () => {
-  if (!win) return;
-  if (win.isMaximized()) win.unmaximize();
-  else win.maximize();
-});
-ipcMain.handle("window:close", () => {
-  if (win) win.close();
-});
-ipcMain.handle("window:flash", () => {
-  // 任务完成时窗口不在前台 → 闪烁任务栏图标提醒
-  if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true);
-});
-
-// ---------------------------------------------------------------------------
-// Projects (Codex-style multi-project sidebar)
-// ---------------------------------------------------------------------------
-
-ipcMain.handle("projects:list", () => getProjects());
-
-ipcMain.handle("projects:state", () => getProjectState());
-
-ipcMain.handle("projects:add", (_e, project) => configStore.addProject(project));
-
-ipcMain.handle("projects:remove", (_e, project) => configStore.removeProject(project));
-
-ipcMain.handle("projects:setPinned", (_e, project, pinned) =>
-  configStore.setProjectPinned(project, !!pinned)
-);
-
-ipcMain.handle("projects:reorder", (_e, projects) => configStore.reorderProjects(projects));
-
-const { registerProjectOpenerIpc } = require("./project-openers-ipc");
-registerProjectOpenerIpc({
-  ipcMain,
-  app,
-  fs,
-  path,
-  execFile,
-  spawn,
-  selectProjectOpenerCommand,
-  launchProjectOpener,
-});
-
-ipcMain.handle("clipboard:writeText", (_e, text) => {
-  if (typeof text !== "string") return { ok: false };
-  clipboard.writeText(text);
-  return { ok: true };
 });
 
 // ---------------------------------------------------------------------------
@@ -834,23 +480,15 @@ app.whenReady().then(async () => {
   let startupWarmup = Promise.resolve();
   const startupCli = resolvePiCli();
   if (startupCli) {
-    // 启动即应用「发送即落盘」补丁：确保首个 RPC 频道就在已打补丁的 pi 上运行。
-    const startupPatch = applySessionPersistPatch(path.dirname(path.dirname(startupCli)));
-    if (!startupPatch.ok) smokeLog(`session persist patch skipped: ${startupPatch.reason}`);
-    const startupReasoningPatch = applyReasoningPatch(path.dirname(path.dirname(startupCli)));
-    if (!startupReasoningPatch.ok) smokeLog(`reasoning strip patch skipped: ${startupReasoningPatch.reason}`);
-    const startupAbortCompactionPatch = applyAbortCompactionPatch(path.dirname(path.dirname(startupCli)));
-    if (!startupAbortCompactionPatch.ok) smokeLog(`abort_compaction patch skipped: ${startupAbortCompactionPatch.reason}`);
-    const startupCodexCompactionPatch = applyCodexCompactionPatch(path.dirname(path.dirname(startupCli)));
-    if (!startupCodexCompactionPatch.ok) smokeLog(`Codex remote compaction patch skipped: ${startupCodexCompactionPatch.reason}`);
+    reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), smokeLog);
     // 清理旧版补丁遗留的无消息空会话文件（补丁已改为「有消息才建文件」，此处一次性扫尾）
     listMessagelessSessions()
       .then((files) =>
         Promise.all(
           files.map(async (file) => {
-            const channel = pool.get(file);
+            const channel = channelManager.pool.get(file);
             if (channel) {
-              pool.delete(file);
+              channelManager.pool.delete(file);
               channel.client.stop();
             }
             await shell.trashItem(file);
@@ -956,5 +594,6 @@ app.on("before-quit", () => {
   dbManager.shutdown();
   visionBridge.shutdown().catch(() => {});
   sshManager.shutdown().catch(() => {});
+  if (remoteControl) remoteControl.shutdown();
   killAllChannels();
 });

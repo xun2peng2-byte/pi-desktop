@@ -1,0 +1,132 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const { registerAgentIpc } = require("../src/main/agent-ipc");
+
+function createIpc() {
+  const handlers = new Map();
+  return { handlers, ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) } };
+}
+
+function createChannel(events) {
+  return {
+    dead: false,
+    sessionFile: "/sessions/active.jsonl",
+    client: {
+      running: true,
+      sendCommand: async (command) => {
+        events.push(`command:${command.type}`);
+        if (command.type === "get_commands") {
+          return { success: true, data: { commands: [{ source: "skill", name: "skill:test", description: "Test" }] } };
+        }
+        return { success: true, data: {} };
+      },
+      stop: () => events.push("stop"),
+    },
+    bundleCache: { invalidate: () => events.push("invalidate") },
+    extrasPromise: {},
+  };
+}
+
+function createManager(channel, events) {
+  const pool = new Map([[channel.sessionFile, channel]]);
+  return {
+    pool,
+    historyStore: {
+      invalidate: (file) => events.push(`invalidate-history:${file}`),
+      readOlderPage: async () => ({ older: true }),
+      readInitialPage: async () => ({ initial: true }),
+      prepare: async () => ({ prepared: true }),
+      readMessage: async () => ({ entry: true }),
+      readToolExchange: async () => ({ exchange: true }),
+    },
+    usageStore: { query: async (filters) => ({ filters }) },
+    activeChannel: () => channel,
+    connectProject: async (cwd) => ({ cwd }),
+    prepareProject: async (cwd) => ({ cwd, prepared: true }),
+    cancelPrepareProject: (cwd) => ({ cwd, cancelled: true }),
+    switchToSession: async (file) => ({ file }),
+    newSession: async () => ({ bundle: true }),
+    forkFromUserMessage: async () => ({ sourceFile: channel.sessionFile, targetFile: "/sessions/fork.jsonl" }),
+    resetAutoContinue: () => events.push("reset"),
+    markPromptPending: () => events.push("mark"),
+    clearPromptPending: () => events.push("clear"),
+    pushPoolStatus: () => events.push("pool-status"),
+    reapPool: () => events.push("reap"),
+    poolStatus: () => ({ active: 1 }),
+  };
+}
+
+function registerFixture() {
+  const { handlers, ipcMain } = createIpc();
+  const events = [];
+  const channel = createChannel(events);
+  const channelManager = createManager(channel, events);
+  const deleted = [];
+  registerAgentIpc({
+    ipcMain,
+    fs: { existsSync: () => true },
+    shell: { trashItem: async (file) => deleted.push(file) },
+    configStore: { setPinned: (file, pinned) => events.push(`pin:${file}:${pinned}`) },
+    getAgentBridgesReady: async () => events.push("bridges-ready"),
+    channelManager,
+    listSessions: async () => [{ file: channel.sessionFile }],
+    getPinned: () => [channel.sessionFile],
+    getProjects: () => ["/project"],
+    getSessionsRoot: () => "/sessions",
+    sessionHasMessages: async () => false,
+    buildChatReferenceContext: async (_references, options) => ({ skills: await options.listSkills() }),
+  });
+  return { handlers, events, channel, channelManager, deleted };
+}
+
+test("agent IPC routes project, command, and fork operations through the channel manager", async () => {
+  const { handlers, events, channel, deleted } = registerFixture();
+  assert.deepEqual(await handlers.get("pi:connect")(null, "/project"), { ok: true, data: { cwd: "/project" } });
+  assert.deepEqual(await handlers.get("pi:prepareProject")(null, "/project"), { ok: true, cwd: "/project", prepared: true });
+  assert.deepEqual(await handlers.get("pi:cancelPrepareProject")(null, "/project"), { ok: true, cwd: "/project", cancelled: true });
+  assert.deepEqual(await handlers.get("pi:switchSession")(null, "/sessions/other.jsonl"), { ok: true, data: { file: "/sessions/other.jsonl" } });
+  assert.deepEqual(await handlers.get("pi:newSession")(), { ok: true, bundle: true });
+  assert.equal((await handlers.get("pi:forkUserMessage")(null, { discardSource: true })).sourceDiscarded, true);
+  assert.equal(await handlers.get("pi:cmd")(null, { type: "prompt" }).then((value) => value.success), true);
+  assert.equal(await handlers.get("pi:cmd")(null, { type: "set_model" }).then((value) => value.success), true);
+  assert.equal(channel.extrasPromise, null);
+  assert.deepEqual(deleted, ["/sessions/active.jsonl"]);
+  assert.deepEqual(events, [
+    "bridges-ready",
+    "bridges-ready",
+    "pin:/sessions/active.jsonl:false",
+    "invalidate-history:/sessions/active.jsonl",
+    "reset",
+    "mark",
+    "pool-status",
+    "command:prompt",
+    "invalidate",
+    "command:set_model",
+    "invalidate",
+  ]);
+});
+
+test("agent IPC validates history, references, storage, usage, and inactive commands", async () => {
+  const { handlers, events, channel, channelManager, deleted } = registerFixture();
+  assert.deepEqual(await handlers.get("sessions:list")(), { ok: true, sessions: [{ file: channel.sessionFile }], pinned: [channel.sessionFile] });
+  assert.deepEqual(await handlers.get("references:buildChatContext")(null, []), {
+    ok: true,
+    skills: [{ target: "skill:test", label: "test", description: "Test", path: "" }],
+  });
+  assert.deepEqual(await handlers.get("sessions:historyPage")(null, channel.sessionFile, 0), { ok: true, page: { older: true } });
+  assert.deepEqual(await handlers.get("sessions:initialHistory")(null, channel.sessionFile), { ok: true, page: { initial: true } });
+  assert.deepEqual(await handlers.get("sessions:prepareHistory")(null, channel.sessionFile), { ok: true, prepared: true });
+  assert.deepEqual(await handlers.get("sessions:historyMessage")(null, channel.sessionFile, "entry"), { ok: true, message: { entry: true } });
+  assert.deepEqual(await handlers.get("sessions:subagent")(null, channel.sessionFile, "tool"), { ok: true, exchange: { exchange: true } });
+  assert.deepEqual(await handlers.get("sessions:deleteIfEmpty")(null, channel.sessionFile), { ok: true, deleted: true });
+  assert.deepEqual(await handlers.get("pool:status")(), { active: 1 });
+  assert.deepEqual(await handlers.get("usage:query")(null, { range: "day" }), { ok: true, data: { filters: { range: "day" } } });
+  channelManager.activeChannel = () => null;
+  assert.deepEqual(await handlers.get("pi:cmd")(null, { type: "prompt" }), { type: "response", success: false, error: "pi 进程未运行" });
+  assert.deepEqual(await handlers.get("sessions:historyPage")(null, channel.sessionFile, 0), { ok: false, error: "会话已切换，历史分页请求已失效" });
+  assert.deepEqual(deleted, [channel.sessionFile]);
+  assert.deepEqual(events, ["command:get_commands", "stop"]);
+});

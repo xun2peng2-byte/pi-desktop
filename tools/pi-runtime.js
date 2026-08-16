@@ -12,10 +12,7 @@ const https = require("https");
 const { spawnSync } = require("child_process");
 const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 const runtimeHealthCache = require("./runtime-health-cache");
-const { applySessionPersistPatch } = require("./pi-session-persist-patch");
-const { applyReasoningPatch } = require("./pi-ai-reasoning-patch");
-const { applyAbortCompactionPatch } = require("./pi-abort-compaction-patch");
-const { applyCodexCompactionPatch } = require("./pi-codex-compaction-patch");
+const { applyPiRuntimePatches, reportPatchFailures } = require("./pi-runtime-patches");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
@@ -153,17 +150,7 @@ function swapPiDir(stagingDir) {
     throw err;
   }
   fs.rmSync(backupDir, { recursive: true, force: true });
-  // pi 每次安装/更新后重新应用「发送即落盘」补丁，避免背景更新覆盖回退。
-  const patch = applySessionPersistPatch(PI_DIR);
-  if (!patch.ok) log(`会话落盘补丁未应用：${patch.reason}`);
-  // reasoning_content 跨轮剥离补丁（DeepSeek 前缀缓存契约）同样在更新后重新应用。
-  const reasoningPatch = applyReasoningPatch(PI_DIR);
-  if (!reasoningPatch.ok) log(`reasoning 剥离补丁未应用：${reasoningPatch.reason}`);
-  // abort_compaction RPC 命令补丁（压缩提示条「跳过本次压缩」依赖它）。
-  const abortPatch = applyAbortCompactionPatch(PI_DIR);
-  if (!abortPatch.ok) log(`abort_compaction 补丁未应用：${abortPatch.reason}`);
-  const codexCompactionPatch = applyCodexCompactionPatch(PI_DIR);
-  if (!codexCompactionPatch.ok) log(`Codex 远程压缩补丁未应用：${codexCompactionPatch.reason}`);
+  reportPatchFailures(applyPiRuntimePatches(PI_DIR), (message) => log(message));
 }
 
 function vendoredVersion() {

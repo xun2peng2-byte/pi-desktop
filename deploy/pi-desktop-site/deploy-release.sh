@@ -35,6 +35,8 @@ trap rollback_on_exit EXIT
 [ -f "$INCOMING/site/index.html" ] || fail 'Site index is missing.'
 [ -f "$INCOMING/compose.yaml" ] || fail 'compose.yaml is missing.'
 [ -f "$INCOMING/nginx.conf" ] || fail 'nginx.conf is missing.'
+[ -f "$INCOMING/remote-relay/Dockerfile" ] || fail 'remote relay Dockerfile is missing.'
+[ -f "$INCOMING/remote-relay/server.js" ] || fail 'remote relay server is missing.'
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || fail 'Another PI Desktop deployment is already running.'
@@ -118,7 +120,7 @@ while IFS= read -r -d '' source; do
   relative=${source#"$INCOMING"/}
   case "$relative" in
     releases/release.json|releases/SHA256SUMS.txt) continue ;;
-    site/*|releases/*|deploy-release.sh|compose.yaml|nginx.conf) ;;
+    site/*|releases/*|remote-relay/*|deploy-release.sh|compose.yaml|nginx.conf) ;;
     *) fail "Unexpected archive path: $relative" ;;
   esac
   destination="$NEXT/$relative"

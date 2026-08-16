@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111317">
+  <title>PI Desktop - 手机远程控制</title>
+  <link rel="stylesheet" href="/remote/styles.css">
+</head>
+<body>
+  <header class="mobile-header">
+    <div class="mobile-brand"><span>π</span><strong>PI Desktop</strong></div>
+    <span id="connection-state" class="connection-state">正在准备连接</span>
+  </header>
+  <main>
+    <section id="pair-required" class="pair-required" hidden>
+      <h1>需要配对链接</h1>
+      <p>请从 PI Desktop 的手机远程控制界面扫描二维码。</p>
+    </section>
+    <section id="remote-workspace" class="remote-workspace" hidden>
+      <header class="session-header">
+        <div>
+          <p id="project-label" class="eyebrow">PI Desktop Remote</p>
+          <h1 id="session-title">正在连接会话</h1>
+        </div>
+        <button id="refresh-session" class="icon-button" type="button" title="刷新会话" aria-label="刷新会话">↻</button>
+      </header>
+      <div id="remote-notice" class="remote-notice" hidden></div>
+      <section id="interaction" class="interaction" hidden></section>
+      <section id="conversation" class="conversation" aria-live="polite"></section>
+      <section id="activity" class="activity" hidden></section>
+      <form id="prompt-form" class="prompt-form">
+        <textarea id="prompt" rows="2" placeholder="给当前会话发送消息" aria-label="发送消息"></textarea>
+        <div class="prompt-actions">
+          <button id="abort" class="button quiet" type="button">停止</button>
+          <button class="button primary" type="submit">发送</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <script src="/remote/thinking-filter.js"></script>
+  <script src="/remote/app.js"></script>
+</body>
+</html>

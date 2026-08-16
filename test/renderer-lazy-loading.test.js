@@ -10,15 +10,17 @@ const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 
 test("cold renderer defers optional panels and xterm assets", () => {
   const html = read("src/renderer/index.html");
+  const manifest = read("src/renderer/renderer-script-manifest.js");
   const lazy = read("src/renderer/lazy-panels.js");
   const terminal = read("src/renderer/terminal-panel.js");
 
-  assert.match(html, /<script src="lazy-panels\.js"><\/script>/);
+  assert.match(html, /<script src="renderer-script-manifest\.js"><\/script>/);
+  assert.match(manifest, /"lazy-panels\.js"/);
   for (const asset of [
     "git-panel.js", "db-panel.js", "provider-manager.js", "extension-manager.js", "usage-panel.js",
     "styles-git.css", "styles-db.css", "styles-usage.css", "xterm.js", "addon-fit.js", "xterm.css",
   ]) {
-    assert.equal(html.includes(asset), false, `${asset} must not load eagerly`);
+    assert.equal(manifest.includes(asset), false, `${asset} must not load eagerly`);
     assert.ok(lazy.includes(asset) || terminal.includes(asset), `${asset} must have a lazy load path`);
   }
   assert.match(lazy, /window\.GitPanel = LazyPanels\.create/);
@@ -78,13 +80,13 @@ test("session inspector keeps width and merges session files across projects", (
 });
 
 test("old sessions render indexed history before the Pi channel finishes resuming", () => {
-  const main = read("src/main/main.js");
+  const agentIpc = read("src/main/agent-ipc.js");
   const preload = read("src/main/preload.js");
   const connection = read("src/renderer/connection.js");
   const history = read("src/renderer/chat-history.js");
   const sidebar = read("src/renderer/workspace-sidebar.js");
 
-  assert.match(main, /sessions:initialHistory/);
+  assert.match(agentIpc, /sessions:initialHistory/);
   assert.match(preload, /loadInitialHistory/);
   assert.match(connection, /historyPage = null/);
   assert.ok(sidebar.indexOf("api.loadInitialHistory(file)") < sidebar.indexOf("api.switchSession(file)"));

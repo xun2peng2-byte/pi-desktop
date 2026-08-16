@@ -1,0 +1,73 @@
+:root {
+  color-scheme: dark;
+  --bg: #101215;
+  --panel: #171a1f;
+  --panel-soft: #20242b;
+  --line: #303640;
+  --text: #edf1f5;
+  --dim: #9ca7b6;
+  --accent: #4aa3ff;
+  --green: #40c97b;
+  --red: #ff6a68;
+  --yellow: #efbc4e;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { min-height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }
+body { padding-bottom: env(safe-area-inset-bottom); }
+button, textarea, input { font: inherit; }
+
+.mobile-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(16px);
+}
+.mobile-brand { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.mobile-brand span { color: var(--accent); font: 700 22px Georgia, serif; }
+.connection-state { color: var(--dim); font-size: 12px; }
+.connection-state.connected { color: var(--green); }
+.connection-state.waiting { color: var(--yellow); }
+.connection-state.error { color: var(--red); }
+
+main { width: min(860px, 100%); margin: 0 auto; padding: 18px 14px 28px; }
+.pair-required { margin: 22vh auto; max-width: 360px; text-align: center; }
+.pair-required h1 { margin: 0 0 10px; font-size: 22px; }
+.pair-required p { margin: 0; color: var(--dim); line-height: 1.6; }
+.session-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 15px; border-bottom: 1px solid var(--line); }
+.eyebrow { margin: 0 0 4px; color: var(--dim); font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-header h1 { margin: 0; font-size: 19px; }
+.icon-button { width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font-size: 20px; }
+
+.remote-notice, .interaction { margin: 16px 0; border-left: 3px solid var(--accent); background: var(--panel); padding: 12px; line-height: 1.5; }
+.remote-notice.error { border-color: var(--red); color: #ffb6b4; }
+.interaction { border-color: var(--yellow); }
+.interaction strong { display: block; }
+.interaction p { margin: 6px 0 10px; color: var(--dim); white-space: pre-wrap; }
+.interaction input, .interaction textarea { display: block; width: 100%; margin: 8px 0; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.interaction textarea { min-height: 110px; font-family: var(--mono); }
+
+.conversation { display: grid; gap: 12px; padding: 18px 0 148px; }
+.message { display: grid; gap: 5px; max-width: 94%; }
+.message strong { color: var(--dim); font-size: 12px; }
+.message pre { margin: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.55 var(--sans); }
+.message.user { justify-self: end; }
+.message.user pre { background: #173656; border-color: #275885; }
+.activity { margin: 0 0 148px; padding: 10px; color: var(--dim); border-top: 1px solid var(--line); white-space: pre-wrap; font: 11px/1.55 var(--mono); }
+
+.prompt-form { position: fixed; right: 0; bottom: 0; left: 0; display: grid; gap: 8px; width: min(860px, 100%); margin: auto; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 96%, transparent); backdrop-filter: blur(16px); }
+.prompt-form textarea { width: 100%; min-height: 48px; resize: vertical; border: 1px solid var(--line); border-radius: 7px; padding: 10px; background: var(--panel); color: var(--text); }
+.prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.button { min-height: 34px; padding: 0 13px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-soft); color: var(--text); cursor: pointer; }
+.button.primary { border-color: var(--accent); background: var(--accent); color: #06111e; font-weight: 650; }
+.button.quiet { color: var(--dim); }
+.interaction .button { margin: 4px 6px 0 0; }

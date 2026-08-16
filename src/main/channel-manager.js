@@ -23,6 +23,7 @@ function createChannelManager(deps) {
     sendToRenderer,
     getRpcEnvironment,
     smokeLog,
+    onChannelEvent,
     dev,
     historyCacheDir,
     maxChannels,
@@ -96,6 +97,10 @@ function createChannelManager(deps) {
   
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
+  }
+
+  function clearPendingUi(channel, id) {
+    if (channel && channel.pendingUi) channel.pendingUi.delete(id);
   }
 
   function channelCount() {
@@ -250,6 +255,7 @@ function createChannelManager(deps) {
     } else if (msg && msg.type === "auto_retry_end") {
       phaseChanged = setChannelPhase(channel, channel.streaming ? "thinking" : "idle") || phaseChanged;
     } else if (msg && msg.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(msg.method)) {
+      if (msg.id) channel.pendingUi.set(msg.id, msg);
       phaseChanged = setChannelPhase(channel, "waiting") || phaseChanged;
     }
     if (msg && msg.type === "agent_end") {
@@ -285,6 +291,7 @@ function createChannelManager(deps) {
       ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
       ...(autoRetryPending ? { autoRetryPending: true } : {}),
     });
+    forwardRemoteEvent(channel, msg);
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {
@@ -292,6 +299,18 @@ function createChannelManager(deps) {
           channelBundle(channel).catch(() => {});
         }
       }, 120);
+    }
+  }
+
+  function forwardRemoteEvent(channel, event) {
+    if (typeof onChannelEvent !== "function") return;
+    try {
+      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, event });
+      if (pending && typeof pending.catch === "function") {
+        pending.catch((error) => smokeLog(`remote control event failed: ${error && error.message ? error.message : error}`));
+      }
+    } catch (error) {
+      smokeLog(`remote control event failed: ${error && error.message ? error.message : error}`);
     }
   }
   
@@ -406,6 +425,7 @@ function createChannelManager(deps) {
       lastActive: now(),
       id: ++channelSeq,
       bundleCache: new AsyncRevisionCache({ maxAgeMs: 30000 }),
+      pendingUi: new Map(),
       autoContinueCount: 0, // 连续自动续跑次数（健康结束/用户干预时清零）
       pendingContinue: null, // agent_end 判定出的伪结束结论，settled 时消费
       autoContinueTimer: null, // 延时发射的续跑定时器
@@ -414,6 +434,7 @@ function createChannelManager(deps) {
     client.on("exit", (info) => {
       startingChannels.delete(channel);
       channel.dead = true;
+      channel.pendingUi.clear();
       channel.streaming = false;
       clearPromptPending(channel);
       channel.runPhase = "idle";
@@ -954,6 +975,7 @@ function createChannelManager(deps) {
   return {
     activeChannel,
     clearPromptPending,
+    clearPendingUi,
     markPromptPending,
     resetAutoContinue,
     pushPoolStatus,
@@ -973,6 +995,14 @@ function createChannelManager(deps) {
     historyStore,
     usageStore,
     pool,
+    getActiveBundle: () => {
+      const channel = activeChannel();
+      return channel ? channelBundle(channel) : null;
+    },
+    getActivePendingUi: () => {
+      const channel = activeChannel();
+      return channel ? [...channel.pendingUi.values()] : [];
+    },
     getCurrentCwd: () => runtimeState.currentCwd,
   };
 }

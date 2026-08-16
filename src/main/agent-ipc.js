@@ -1,0 +1,300 @@
+"use strict";
+
+const path = require("path");
+const { errorResult } = require("./ipc-result");
+
+const BUNDLE_MUTATING_COMMANDS = new Set([
+  "prompt",
+  "bash",
+  "compact",
+  "set_model",
+  "cycle_model",
+  "set_thinking_level",
+  "cycle_thinking_level",
+  "set_session_name",
+  "set_auto_compaction",
+  "set_auto_retry",
+]);
+
+function errorMessage(error) {
+  return String(error && error.message ? error.message : error);
+}
+
+function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
+  ipcMain.handle("pi:connect", async (_event, cwd) => {
+    try {
+      await getAgentBridgesReady();
+      return { ok: true, data: await channelManager.connectProject(cwd) };
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  ipcMain.handle("pi:prepareProject", async (_event, cwd) => {
+    try {
+      await getAgentBridgesReady();
+      return { ok: true, ...(await channelManager.prepareProject(cwd)) };
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  ipcMain.handle("pi:cancelPrepareProject", (_event, cwd) => ({
+    ok: true,
+    ...channelManager.cancelPrepareProject(cwd),
+  }));
+}
+
+function registerNavigationIpc({ ipcMain, channelManager }) {
+  ipcMain.handle("pi:switchSession", async (_event, file) => {
+    try {
+      return { ok: true, data: await channelManager.switchToSession(file) };
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  ipcMain.handle("pi:newSession", async () => {
+    try {
+      return { ok: true, ...(await channelManager.newSession()) };
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+}
+
+async function forkUserMessage(channelManager, fs, shell, configStore, selector) {
+  const result = await channelManager.forkFromUserMessage(selector || {});
+  let warning = "";
+  let sourceDiscarded = false;
+  if (selector && selector.discardSource === true && result.sourceFile) {
+    try {
+      if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
+      configStore.setPinned(result.sourceFile, false);
+      channelManager.historyStore.invalidate(result.sourceFile);
+      sourceDiscarded = true;
+    } catch (error) {
+      warning = `已切换到新的会话分支，但原会话移入回收站失败：${errorMessage(error)}`;
+    }
+  }
+  return { ok: true, ...result, warning, sourceDiscarded };
+}
+
+function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore }) {
+  ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
+    try {
+      return await forkUserMessage(channelManager, fs, shell, configStore, selector);
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+}
+
+function finishPrompt(channelManager, channel) {
+  channelManager.clearPromptPending(channel);
+  channelManager.pushPoolStatus();
+  channelManager.reapPool();
+}
+
+async function sendCommand(channelManager, command) {
+  const channel = channelManager.activeChannel();
+  if (!channel || channel.dead || !channel.client.running) {
+    return { type: "response", success: false, error: "pi 进程未运行" };
+  }
+  const isPrompt = !!(command && command.type === "prompt");
+  try {
+    if (isPrompt) {
+      channelManager.resetAutoContinue(channel);
+      channelManager.markPromptPending(channel);
+      channelManager.pushPoolStatus();
+    }
+    const response = await channel.client.sendCommand(command);
+    if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(command && command.type)) {
+      channel.bundleCache.invalidate();
+      if (command.type === "set_model" || command.type === "cycle_model") channel.extrasPromise = null;
+    }
+    if (response && response.success && command && command.type === "extension_ui_response") {
+      channelManager.clearPendingUi(channel, command.id);
+    }
+    if (isPrompt && (!response || response.success === false)) finishPrompt(channelManager, channel);
+    return response;
+  } catch (error) {
+    if (isPrompt) finishPrompt(channelManager, channel);
+    return {
+      type: "response",
+      success: false,
+      error: errorMessage(error),
+      ...(error && error.cancelled ? { cancelled: true } : {}),
+      ...(error && error.stale ? { stale: true } : {}),
+    };
+  }
+}
+
+function registerCommandIpc({ ipcMain, channelManager }) {
+  ipcMain.handle("pi:cmd", (_event, command) => sendCommand(channelManager, command));
+}
+
+function listSkills(channelManager) {
+  const channel = channelManager.activeChannel();
+  if (!channel || channel.dead || !channel.client.running) return Promise.resolve([]);
+  return channel.client.sendCommand({ type: "get_commands" }, { timeoutMs: 10000 }).then((response) => {
+    if (!response.success) return [];
+    return (response.data.commands || [])
+      .filter((command) => command && command.source === "skill" && command.name)
+      .map((command) => ({
+        target: command.name,
+        label: command.name.startsWith("skill:") ? command.name.slice("skill:".length) : command.name,
+        description: command.description || "",
+        path: command.sourceInfo && command.sourceInfo.path || "",
+      }));
+  });
+}
+
+function registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects }) {
+  ipcMain.handle("references:buildChatContext", async (_event, references) => {
+    try {
+      return {
+        ok: true,
+        ...(await buildChatReferenceContext(references, {
+          listSessions,
+          getProjects,
+          listSkills: () => listSkills(channelManager),
+          historyStore: channelManager.historyStore,
+        })),
+      };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), references: [], context: "" };
+    }
+  });
+}
+
+function validSessionFile(file, getSessionsRoot) {
+  const root = path.resolve(getSessionsRoot());
+  const target = typeof file === "string" ? path.resolve(file) : "";
+  if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
+    throw new TypeError("会话历史路径无效");
+  }
+  return target;
+}
+
+function requireActiveSession(channelManager, file, message) {
+  const active = channelManager.activeChannel();
+  if (!active || active.dead || active.sessionFile !== file) {
+    return { ok: false, error: message };
+  }
+  return null;
+}
+
+function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
+  ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
+    const inactive = requireActiveSession(channelManager, file, "会话已切换，历史分页请求已失效");
+    if (inactive) return inactive;
+    try {
+      return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:initialHistory", async (_event, file) => {
+    try {
+      return { ok: true, page: await channelManager.historyStore.readInitialPage(validSessionFile(file, getSessionsRoot)) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
+    try {
+      validSessionFile(file, getSessionsRoot);
+      return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
+    const inactive = requireActiveSession(channelManager, file, "会话已切换，工具输出请求已失效");
+    if (inactive) return inactive;
+    try {
+      return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:subagent", (_event, file, toolCallId) => readSubagent(channelManager, listSessions, file, toolCallId));
+}
+
+async function readSubagent(channelManager, listSessions, file, toolCallId) {
+  try {
+    if (typeof file !== "string" || typeof toolCallId !== "string") throw new TypeError("子代理请求无效");
+    const known = await listSessions();
+    const normalized = path.resolve(file);
+    if (!known.some((session) => path.resolve(session.file) === normalized)) throw new Error("子代理所属会话不存在");
+    return { ok: true, exchange: await channelManager.historyStore.readToolExchange(file, toolCallId) };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages }) {
+  ipcMain.handle("sessions:list", async () => {
+    try {
+      return { ok: true, sessions: await listSessions(), pinned: getPinned() };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), sessions: [], pinned: [] };
+    }
+  });
+  registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
+  registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions });
+  registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages });
+}
+
+function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages }) {
+  ipcMain.handle("sessions:setPinned", (_event, file, pinned) => configStore.setPinned(file, pinned));
+  ipcMain.handle("sessions:delete", (_event, file) => deleteSession(channelManager, fs, shell, file));
+  ipcMain.handle("sessions:deleteIfEmpty", (_event, file) => deleteEmptySession(channelManager, fs, shell, sessionHasMessages, file));
+}
+
+async function deleteSession(channelManager, fs, shell, file) {
+  try {
+    const channel = channelManager.pool.get(file);
+    if (channel) {
+      channelManager.pool.delete(file);
+      channel.client.stop();
+    }
+    if (fs.existsSync(file)) await shell.trashItem(file);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, file) {
+  try {
+    if (typeof file !== "string" || !file) return { ok: false, error: "bad file" };
+    if (!fs.existsSync(file)) return { ok: true, deleted: false };
+    if (await sessionHasMessages(file)) return { ok: true, deleted: false };
+    const channel = channelManager.pool.get(file);
+    if (channel) {
+      channelManager.pool.delete(file);
+      channel.client.stop();
+    }
+    await shell.trashItem(file);
+    return { ok: true, deleted: true };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+function registerAgentIpc(deps) {
+  registerConnectionIpc(deps);
+  registerNavigationIpc(deps);
+  registerForkIpc(deps);
+  registerCommandIpc(deps);
+  registerSessionIpc(deps);
+  deps.ipcMain.handle("pool:status", () => deps.channelManager.poolStatus());
+  deps.ipcMain.handle("usage:query", async (_event, filters) => {
+    try {
+      return { ok: true, data: await deps.channelManager.usageStore.query(filters || {}) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+}
+
+module.exports = { registerAgentIpc, sendCommand };

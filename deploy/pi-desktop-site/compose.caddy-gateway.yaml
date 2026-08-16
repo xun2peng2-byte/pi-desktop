@@ -1,0 +1,44 @@
+services:
+  remote-relay:
+    build:
+      context: ./remote-relay
+    container_name: pi-desktop-remote-relay
+    restart: unless-stopped
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - caddy-gateway
+
+  remote-site:
+    image: nginx:1.27-alpine
+    container_name: pi-desktop-remote-site
+    restart: unless-stopped
+    volumes:
+      - ./site/remote:/usr/share/nginx/html:ro
+      - ./nginx-remote.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - caddy-gateway
+
+networks:
+  caddy-gateway:
+    external: true
+    name: ${PI_DESKTOP_CADDY_NETWORK:?Set PI_DESKTOP_CADDY_NETWORK to the existing Caddy Docker network}

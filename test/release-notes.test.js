@@ -35,11 +35,13 @@ test("unseen release selection shows the current release once and catches up ski
 
 test("application and website both load the shared release notes catalog", () => {
   const renderer = fs.readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const rendererManifest = fs.readFileSync(path.join(ROOT, "src", "renderer", "renderer-script-manifest.js"), "utf8");
   const website = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "site", "index.html"), "utf8");
   const pack = fs.readFileSync(path.join(ROOT, "tools", "pack.js"), "utf8");
   const publish = fs.readFileSync(path.join(ROOT, "tools", "publish-site.js"), "utf8");
 
-  assert.match(renderer, /<script src="\.\.\/\.\.\/release-notes\.js"><\/script>/);
+  assert.match(renderer, /<script src="renderer-script-manifest\.js"><\/script>/);
+  assert.match(rendererManifest, /"\.\.\/\.\.\/release-notes\.js"/);
   assert.match(website, /<script src="\/release-notes\.js" defer><\/script>/);
   assert.match(website, /data-changelog/);
   assert.match(pack, /release-notes\.js/);

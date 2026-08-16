@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="styles-ssh.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
   <link rel="stylesheet" href="styles-terminal.css" />
+  <link rel="stylesheet" href="styles-remote-control.css" />
   <script>
     // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
     (function () {
@@ -148,6 +149,9 @@
           </button>
           <button id="btn-terminal" class="icon-btn" title="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="btn-remote-control" class="icon-btn" type="button" title="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="1.7" width="7.6" height="12.6" rx="1.8"/><path d="M7 3.4h2M7.2 12.3h1.6"/></svg>
           </button>
           <div class="picker-anchor">
             <button id="wtab-add" class="icon-btn" title="打开…">
@@ -429,6 +433,11 @@
     <div id="about-modal" class="modal about-modal"></div>
   </div>
 
+  <!-- 手机远程控制 -->
+  <div id="remote-control-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="手机远程控制">
+    <div id="remote-control-modal" class="modal remote-control-modal"></div>
+  </div>
+
   <!-- 重启中遮罩 -->
   <div id="relaunch-overlay" class="relaunch-overlay hidden">
     <div class="boot-card">
@@ -458,38 +467,7 @@
     </div>
   </div>
 
-  <script src="../../release-notes.js"></script>
-  <script src="markdown.js"></script>
-  <script src="thinking-filter.js"></script>
-  <script src="assistant-stream.js"></script>
-  <script src="memory-cache.js"></script>
-  <script src="message-errors.js"></script>
-  <script src="database-reference.js"></script>
-  <script src="chat-reference.js"></script>
-  <script src="turn-summary.js"></script>
-  <script src="app.js"></script>
-  <script src="chat-blocks.js"></script>
-  <script src="tool-activity.js"></script>
-  <script src="session-inspector.js"></script>
-  <script src="chat-history.js"></script>
-  <script src="chat-turn-navigation.js"></script>
-  <script src="chat-events.js"></script>
-  <script src="run-runtime.js"></script>
-  <script src="composer.js"></script>
-  <script src="session-controls.js"></script>
-  <script src="workspace-sidebar.js"></script>
-  <script src="extension-ui.js"></script>
-  <script src="appearance.js"></script>
-  <script src="ssh-manager.js"></script>
-  <script src="app-updates.js"></script>
-  <script src="sidebar-layout.js"></script>
-  <script src="chat-actions.js"></script>
-  <script src="connection.js"></script>
-  <script src="lazy-panels.js"></script>
-  <script src="subagent-panel.js"></script>
-  <script src="terminal-panel.js"></script>
-  <script src="tabs-view.js"></script>
-  <script src="tabs.js"></script>
-  <script src="bootstrap.js"></script>
+  <!-- 经典脚本仍共享 renderer 状态，但加载顺序集中在一个可测试的清单中。 -->
+  <script src="renderer-script-manifest.js"></script>
 </body>
 </html>

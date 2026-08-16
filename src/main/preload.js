@@ -18,6 +18,17 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("pi:event", listener);
   },
 
+  // 手机远程控制
+  remoteControlStatus: () => ipcRenderer.invoke("remoteControl:status"),
+  remoteControlConfigure: (config) => ipcRenderer.invoke("remoteControl:configure", config),
+  remoteControlStart: () => ipcRenderer.invoke("remoteControl:start"),
+  remoteControlStop: () => ipcRenderer.invoke("remoteControl:stop"),
+  onRemoteControlStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("remote-control:status", listener);
+    return () => ipcRenderer.removeListener("remote-control:status", listener);
+  },
+
   // 内嵌终端（PTY）
   terminalCreate: (options) => ipcRenderer.invoke("terminal:create", options || {}),
   terminalWrite: (id, data) => ipcRenderer.invoke("terminal:write", id, data),

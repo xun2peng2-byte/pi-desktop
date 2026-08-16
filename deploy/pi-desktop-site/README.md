@@ -8,6 +8,15 @@
 - `/downloads/*` Windows 安装/绿色包与 macOS DMG/App ZIP
 - `/update/*` Windows 增量更新包与 macOS 完整 App 更新包
 - `GET /healthz` 容器健康检查
+- `/remote/` 手机端远程控制页面，以及 `/remote-ws` 的无状态 WebSocket 中继
+
+## 手机远程控制
+
+远程控制由桌面端主动连到 `/remote-ws`，手机通过桌面端显示的一次性二维码进入 `/remote/`。中继只按随机会话 ID 转发 AES-GCM 密文，不保存消息、项目内容或配对密钥。桌面端只接受手机发送的提示、停止和当前 Pi 交互请求的响应，不会把手机页面变成通用终端。
+
+生产环境必须在 HTTPS 反向代理之后使用：手机页面需要 HTTPS 才能使用 Web Crypto，桌面配置中的中继地址必须是 `wss://`，手机页面地址必须是 `https://`。当前 `compose.yaml` 暴露的 Nginx 仍监听 80，部署时应由现有 TLS 入口终结证书并转发到该容器；未配置 TLS 时远程控制会明确拒绝启动。
+
+已有 Caddy 网关的服务器使用 `compose.caddy-gateway.yaml`，并设置 `PI_DESKTOP_CADDY_NETWORK` 为 Caddy 已加入的 Docker 网络。该清单不会监听宿主机端口；将 `caddy-remote-routes.caddyfile` 的 HTTPS 路由置于原站点的兜底 `handle` 之前即可发布 `/remote/` 和 `/remote-ws`。
 
 ## 一键发布
 
@@ -102,3 +111,14 @@ node deploy/pi-desktop-site/prepare-release.js \
 ```
 
 当前服务器使用 `xiaoixaoword-nginx:latest`（Nginx 1.27.5）。发布脚本通过 `flock` 防止并发部署；每次发布只替换当前平台片段并保留另一个平台，候选目录只保留各平台最近三个不可变安装包和更新包。`release.json` 与平台 `latest.json` 只在候选目录全部校验通过后一起切换。
+
+已有 Caddy 网关的独立远程控制部署目录为：
+
+```text
+/opt/pi-desktop-remote/
+  compose.caddy-gateway.yaml
+  nginx-remote.conf
+  caddy-remote-routes.caddyfile
+  remote-relay/
+  site/remote/
+```

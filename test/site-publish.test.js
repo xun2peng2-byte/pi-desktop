@@ -174,15 +174,18 @@ test("deployment stage includes the site, release data, and managed server confi
   const script = path.join(root, "deploy-release.sh");
   const compose = path.join(root, "compose.yaml");
   const nginx = path.join(root, "nginx.conf");
+  const remoteRelay = path.join(root, "remote-relay");
   const releaseNotes = path.join(root, "release-notes.js");
   const stage = path.join(root, "stage");
   fs.mkdirSync(site);
   fs.mkdirSync(releases);
+  fs.mkdirSync(remoteRelay);
   fs.writeFileSync(path.join(site, "index.html"), "PI Desktop");
   fs.writeFileSync(path.join(releases, "release.json"), "{}");
   fs.writeFileSync(script, "#!/bin/sh\n");
   fs.writeFileSync(compose, "services: {}\n");
   fs.writeFileSync(nginx, "server {}\n");
+  fs.writeFileSync(path.join(remoteRelay, "server.js"), "// relay\n");
   fs.writeFileSync(releaseNotes, "window.PI_RELEASE_NOTES = {};\n");
 
   createDeployStage({
@@ -192,13 +195,15 @@ test("deployment stage includes the site, release data, and managed server confi
     deployScript: script,
     composeFile: compose,
     nginxConfig: nginx,
+    remoteRelayRoot: remoteRelay,
     releaseNotesFile: releaseNotes,
   });
   assert.equal(fs.readFileSync(path.join(stage, "site", "index.html"), "utf8"), "PI Desktop");
   assert.equal(fs.readFileSync(path.join(stage, "site", "release-notes.js"), "utf8"), "window.PI_RELEASE_NOTES = {};\n");
   assert.equal(fs.readFileSync(path.join(stage, "releases", "release.json"), "utf8"), "{}");
   assert.ok(fs.existsSync(path.join(stage, "deploy-release.sh")));
-  assert.deepEqual(fs.readdirSync(stage).sort(), ["compose.yaml", "deploy-release.sh", "nginx.conf", "releases", "site"]);
+  assert.equal(fs.readFileSync(path.join(stage, "remote-relay", "server.js"), "utf8"), "// relay\n");
+  assert.deepEqual(fs.readdirSync(stage).sort(), ["compose.yaml", "deploy-release.sh", "nginx.conf", "releases", "remote-relay", "site"]);
 });
 
 test("SSH authentication failures are never retried", async (t) => {

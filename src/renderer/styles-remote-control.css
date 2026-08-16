@@ -1,0 +1,128 @@
+.remote-control-modal {
+  width: min(620px, 92vw);
+}
+
+.remote-control-modal > .remote-control-status-row {
+  margin: 4px 0 18px;
+}
+
+.remote-control-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.remote-control-status-row strong {
+  font-weight: 600;
+}
+
+.remote-control-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.remote-control-dot.waiting {
+  background: var(--yellow);
+}
+
+.remote-control-dot.connected {
+  background: var(--green);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 18%, transparent);
+}
+
+#btn-remote-control.active {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+
+.remote-pairing-view {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 22px;
+  align-items: center;
+  padding: 18px 0 20px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.remote-pairing-qr {
+  width: 180px;
+  aspect-ratio: 1;
+  padding: 9px;
+  background: #fff;
+  border-radius: var(--r-sm);
+}
+
+.remote-pairing-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.remote-pairing-details {
+  min-width: 0;
+}
+
+.remote-pairing-details p {
+  margin: 4px 0 14px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.remote-control-fields {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.remote-control-field {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.remote-control-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  outline: none;
+  background: var(--tint);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.remote-control-field input:focus {
+  border-color: var(--accent-border);
+  box-shadow: var(--ring);
+}
+
+.remote-control-field input:disabled {
+  opacity: 0.58;
+}
+
+.remote-control-error {
+  padding: 8px 10px;
+  border-left: 3px solid var(--red);
+  background: var(--diff-del-bg);
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+@media (max-width: 620px) {
+  .remote-pairing-view { grid-template-columns: 1fr; justify-items: center; }
+  .remote-pairing-details { width: 100%; }
+  .remote-control-field { grid-template-columns: 1fr; gap: 5px; }
+}

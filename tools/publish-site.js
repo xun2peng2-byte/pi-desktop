@@ -184,6 +184,7 @@ function createDeployStage(options) {
   linkTree(options.deployScript, path.join(options.stageRoot, "deploy-release.sh"));
   linkTree(options.composeFile, path.join(options.stageRoot, "compose.yaml"));
   linkTree(options.nginxConfig, path.join(options.stageRoot, "nginx.conf"));
+  if (options.remoteRelayRoot) linkTree(options.remoteRelayRoot, path.join(options.stageRoot, "remote-relay"));
   return options.stageRoot;
 }
 
@@ -203,6 +204,7 @@ function createDeployArchive(version) {
       deployScript: path.join(ROOT, "deploy", "pi-desktop-site", "deploy-release.sh"),
       composeFile: path.join(ROOT, "deploy", "pi-desktop-site", "compose.yaml"),
       nginxConfig: path.join(ROOT, "deploy", "pi-desktop-site", "nginx.conf"),
+      remoteRelayRoot: path.join(ROOT, "deploy", "pi-desktop-site", "remote-relay"),
     });
     fs.rmSync(archive, { force: true });
     run(tarExecutable(), ["-cf", archive, "-C", stageRoot, "."], "Creating the deployment archive");
