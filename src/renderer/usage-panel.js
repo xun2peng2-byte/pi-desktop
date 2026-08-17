@@ -115,7 +115,7 @@ window.UsagePanel = (() => {
     return `<div class="usage-latency-pair">
       <span>首字</span><strong class="usage-first-token${firstTokenTone}">${escapeHtml(fmtDuration(firstTokenMs))}</strong>
       <span>总耗时</span><strong>${escapeHtml(fmtDuration(totalDurationMs))}</strong>
-      <span title="输出 Token ÷（总耗时 - 首字）">TPS</span><strong>${escapeHtml(fmtTps(tokensPerSecond))}</strong>
+      <span data-tip="输出 Token ÷（总耗时 - 首字）">TPS</span><strong>${escapeHtml(fmtTps(tokensPerSecond))}</strong>
     </div>`;
   }
 
@@ -180,12 +180,12 @@ window.UsagePanel = (() => {
     const menuId = `usage-select-menu-${field}`;
     return `<div class="usage-select" data-usage-select-root>
       <button type="button" class="usage-select-trigger" data-usage-select="${field}" aria-label="${escapeHtml(label)}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${menuId}">
-        <span class="usage-select-value" title="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>
+        <span class="usage-select-value" data-tip="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>
         <span class="usage-select-caret">${icon("chevron")}</span>
       </button>
       <div id="${menuId}" class="usage-select-menu hidden" role="listbox" aria-label="${escapeHtml(label)}">
         ${options.map((option) => `<button type="button" tabindex="-1" class="usage-select-option ${option.value === selected.value ? "active" : ""}" data-usage-option="${field}" data-usage-value="${escapeHtml(option.value)}" role="option" aria-selected="${option.value === selected.value}">
-          <span title="${escapeHtml(option.label)}">${escapeHtml(option.label)}</span>
+          <span data-tip="${escapeHtml(option.label)}">${escapeHtml(option.label)}</span>
           <span class="usage-select-check">${icon("check")}</span>
         </button>`).join("")}
       </div>
@@ -233,7 +233,7 @@ window.UsagePanel = (() => {
         <label class="usage-filter-label">模型</label>
         ${renderDropdown("model", "模型", up.model, modelOptions)}
       </div>
-      <button class="icon-btn usage-refresh" data-usage-action="refresh" title="刷新用量数据">${icon("refresh")}</button>
+      <button class="icon-btn usage-refresh" data-usage-action="refresh" data-tip="刷新用量数据">${icon("refresh")}</button>
     </div>`;
   }
 
@@ -264,7 +264,7 @@ window.UsagePanel = (() => {
           <td class="mono">${escapeHtml(r.model)}</td>
           <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
           <td class="num">${fmtExactTokens(u.output)}</td>
-          <td class="num cache-num"${r.cacheDrop ? ' title="缓存命中率骤降：前缀缓存可能已被破坏（压缩/插入提醒/字段变化）"' : ""}>${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge">骤降</span>' : ""}</td>
+          <td class="num cache-num"${r.cacheDrop ? ' data-tip="缓存命中率骤降：前缀缓存可能已被破坏（压缩/插入提醒/字段变化）"' : ""}>${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge">骤降</span>' : ""}</td>
           <td class="num money">${fmtMoney(u.cost && u.cost.total)}</td>
           <td class="num usage-latency-cell">${latencyPair(r.firstTokenMs, r.totalDurationMs, r.tokensPerSecond)}</td>
           <td><span class="usage-status ${r.success ? "ok" : "error"}">${status}</span></td>
@@ -274,8 +274,8 @@ window.UsagePanel = (() => {
     </table></div><div class="usage-table-foot">
       <span>第 ${fmtExactTokens(start)}-${fmtExactTokens(end)} 条，共 ${fmtExactTokens(total)} 条</span>
       <span class="usage-page-controls">
-        <button type="button" class="icon-btn" data-usage-page="previous" title="上一页" ${up.offset <= 0 ? "disabled" : ""}>${icon("left")}</button>
-        <button type="button" class="icon-btn" data-usage-page="next" title="下一页" ${end >= total ? "disabled" : ""}>${icon("right")}</button>
+        <button type="button" class="icon-btn" data-usage-page="previous" data-tip="上一页" ${up.offset <= 0 ? "disabled" : ""}>${icon("left")}</button>
+        <button type="button" class="icon-btn" data-usage-page="next" data-tip="下一页" ${end >= total ? "disabled" : ""}>${icon("right")}</button>
       </span>
     </div>`;
   }

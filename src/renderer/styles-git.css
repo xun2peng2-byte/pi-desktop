@@ -877,3 +877,16 @@
   .gp-actions .gp-op { padding-left: 9px; padding-right: 9px; }
   .gp-branch-name { max-width: 150px; }
 }
+
+/* ---------------- 骨架屏加载态 ---------------- */
+.skeleton-list { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.skeleton-row { display: flex; gap: 10px; align-items: center; }
+.skeleton-bar {
+  height: 10px; border-radius: 5px;
+  background: var(--bg-hover);
+  animation: skeleton-pulse 1.4s ease-in-out var(--d, 0s) infinite;
+}
+.skeleton-bar.w-lg { width: 34%; }
+.skeleton-bar.w-md { width: 22%; }
+.skeleton-bar.w-sm { width: 12%; margin-left: auto; }
+@keyframes skeleton-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }

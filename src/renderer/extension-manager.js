@@ -51,7 +51,7 @@ function syncEmDiagnosisUi() {
     if (emDiagErrors.length && !dot) {
       const nextDot = document.createElement("span");
       nextDot.className = "em-dot-err";
-      nextDot.title = "有扩展加载失败";
+      PiTooltip.setText(nextDot, "有扩展加载失败");
       tabBtn.insertBefore(nextDot, tabBtn.querySelector(".em-count"));
     } else if (!emDiagErrors.length && dot) {
       dot.remove();
@@ -119,7 +119,7 @@ async function renderExtensionManager() {
   html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
   for (const t of EM_TABS) {
     const errDot =
-      t.id === "extensions" && emDiagErrors.length ? '<span class="em-dot-err" title="有扩展加载失败"></span>' : "";
+      t.id === "extensions" && emDiagErrors.length ? '<span class="em-dot-err" data-tip="有扩展加载失败"></span>' : "";
     html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" id="em-tab-${t.id}" data-tab="${t.id}" role="tab" aria-controls="em-content" aria-selected="${t.id === emTab}">${t.label}${errDot}<span class="em-count">${counts[t.id]}</span></button>`;
   }
   html += `</div><div class="em-content" id="em-content" role="tabpanel" aria-labelledby="em-tab-${emTab}"></div></div>`;
@@ -210,7 +210,7 @@ function renderCodexImportBar(type) {
       `<div class="em-import-bar">` +
       `<div class="em-import-main"><div class="em-import-title">${title}</div>` +
       `<div class="em-import-desc">${escapeHtml(desc)}</div>` +
-      `<div class="em-row-path" title="${escapeHtml(source.sourcePath || "")}">${escapeHtml(source.sourcePath || "")}</div></div>` +
+      `<div class="em-row-path" data-tip="${escapeHtml(source.sourcePath || "")}">${escapeHtml(source.sourcePath || "")}</div></div>` +
       `<button class="btn em-import-codex" data-import-type="context" ${source.exists ? "" : "disabled"}>${source.targetExists ? "覆盖导入" : "从 Codex 导入"}</button>` +
       `</div>`
     );
@@ -235,7 +235,7 @@ function renderCodexImportBar(type) {
     ? sources
         .map(
           (source) =>
-            `<div class="em-row-path" title="${escapeHtml(source.dir || "")}">${escapeHtml(source.label || "技能来源")}：${escapeHtml(source.dir || "")} · ${Number(source.selectedCount) || 0} 项</div>`
+            `<div class="em-row-path" data-tip="${escapeHtml(source.dir || "")}">${escapeHtml(source.label || "技能来源")}：${escapeHtml(source.dir || "")} · ${Number(source.selectedCount) || 0} 项</div>`
         )
         .join("")
     : `<div class="em-row-path">${escapeHtml((skills.sourceDirs || []).join(" · "))}</div>`;
@@ -306,28 +306,28 @@ function renderEmResources(container, type) {
     for (const r of items) {
       const loadErr = type === "extensions" ? errFor(r) : null;
       const badges = [];
-      if (r.origin === "settings") badges.push('<span class="pv-badge" title="来自 settings.json 显式路径">settings</span>');
-      if (r.origin === "agents") badges.push('<span class="pv-badge" title="来自 Agent Skills 通用目录">Agent Skills</span>');
-      if (r.isDir) badges.push('<span class="pv-badge" title="目录型资源">目录</span>');
+      if (r.origin === "settings") badges.push('<span class="pv-badge" data-tip="来自 settings.json 显式路径">settings</span>');
+      if (r.origin === "agents") badges.push('<span class="pv-badge" data-tip="来自 Agent Skills 通用目录">Agent Skills</span>');
+      if (r.isDir) badges.push('<span class="pv-badge" data-tip="目录型资源">目录</span>');
       if (r.missing) badges.push('<span class="em-badge-warn">路径不存在</span>');
       if (!r.enabled) badges.push('<span class="em-badge-off">已禁用</span>');
       if (loadErr) {
-        badges.push(`<button class="em-badge-err" data-errfor="${escapeHtml(r.id)}" title="点击展开 / 收起错误详情">加载失败</button>`);
+        badges.push(`<button class="em-badge-err" data-errfor="${escapeHtml(r.id)}" data-tip="点击展开 / 收起错误详情">加载失败</button>`);
       }
       html +=
         `<div class="em-row ${r.enabled ? "" : "off"}" data-id="${escapeHtml(r.id)}">` +
         (r.missing
           ? `<span class="em-switch-placeholder"></span>`
-          : `<label class="em-switch" title="${r.enabled ? "点击禁用" : "点击启用"}"><input type="checkbox" class="em-toggle" data-path="${escapeHtml(r.path)}" ${r.enabled ? "checked" : ""}><span></span></label>`) +
+          : `<label class="em-switch" data-tip="${r.enabled ? "点击禁用" : "点击启用"}"><input type="checkbox" class="em-toggle" data-path="${escapeHtml(r.path)}" ${r.enabled ? "checked" : ""}><span></span></label>`) +
         `<div class="em-row-main">` +
         `<div class="em-row-title">${escapeHtml(r.name)}${badges.join("")}</div>` +
         (r.desc ? `<div class="em-row-desc">${escapeHtml(r.desc)}</div>` : "") +
-        `<div class="em-row-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>` +
+        `<div class="em-row-path" data-tip="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>` +
         `</div>` +
-        `<button class="icon-btn em-reveal" data-path="${escapeHtml(r.deletePath || r.path)}" title="打开所在文件夹">` +
+        `<button class="icon-btn em-reveal" data-path="${escapeHtml(r.deletePath || r.path)}" data-tip="打开所在文件夹">` +
         `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>` +
         (r.deletePath
-          ? `<button class="icon-btn em-del" data-path="${escapeHtml(r.deletePath)}" data-name="${escapeHtml(r.name)}" title="删除（移入回收站）">` +
+          ? `<button class="icon-btn em-del" data-path="${escapeHtml(r.deletePath)}" data-name="${escapeHtml(r.name)}" data-tip="删除（移入回收站）">` +
             `<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 01.7-.7h1.6a.7.7 0 01.7.7v1.3M5 4.5l.5 8a1.2 1.2 0 001.2 1.1h2.6a1.2 1.2 0 001.2-1.1l.5-8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`
           : "") +
         `</div>` +
@@ -395,19 +395,19 @@ function renderEmContext(container) {
   html += '<div class="em-list">';
   for (const f of files) {
     const badge = f.active
-      ? '<span class="pv-badge" title="pi 当前实际加载的全局上下文文件">生效中</span>'
-      : `<span class="em-badge-warn" title="同目录下优先级更高的 ${escapeHtml(f.overriddenBy)} 存在，pi 不会加载本文件">未生效 · 被 ${escapeHtml(f.overriddenBy)} 覆盖</span>`;
+      ? '<span class="pv-badge" data-tip="pi 当前实际加载的全局上下文文件">生效中</span>'
+      : `<span class="em-badge-warn" data-tip="同目录下优先级更高的 ${escapeHtml(f.overriddenBy)} 存在，pi 不会加载本文件">未生效 · 被 ${escapeHtml(f.overriddenBy)} 覆盖</span>`;
     html +=
       `<div class="em-row" data-id="${escapeHtml(f.id)}">` +
       `<div class="em-row-main">` +
       `<div class="em-row-title">${escapeHtml(f.name)}${badge}</div>` +
       (f.desc ? `<div class="em-row-desc">${escapeHtml(f.desc)}</div>` : "") +
-      `<div class="em-row-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</div>` +
+      `<div class="em-row-path" data-tip="${escapeHtml(f.path)}">${escapeHtml(f.path)}</div>` +
       `</div>` +
       `<button class="btn em-edit-ctx" data-name="${escapeHtml(f.name)}">编辑</button>` +
-      `<button class="icon-btn em-reveal" data-path="${escapeHtml(f.path)}" title="打开所在文件夹">` +
+      `<button class="icon-btn em-reveal" data-path="${escapeHtml(f.path)}" data-tip="打开所在文件夹">` +
       `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>` +
-      `<button class="icon-btn em-del-ctx" data-path="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}" title="删除（移入回收站）">` +
+      `<button class="icon-btn em-del-ctx" data-path="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}" data-tip="删除（移入回收站）">` +
       `<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 01.7-.7h1.6a.7.7 0 01.7.7v1.3M5 4.5l.5 8a1.2 1.2 0 001.2 1.1h2.6a1.2 1.2 0 001.2-1.1l.5-8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
       `</div>`;
   }
@@ -605,17 +605,17 @@ function renderEmPackages(container) {
     html += '<div class="em-list">';
     for (const p of pkgs) {
       const badges = [`<span class="pv-badge">${PKG_KIND_LABEL[p.kind] || p.kind}</span>`];
-      if (p.ref) badges.push(`<span class="pv-badge" title="固定版本 / 引用">${escapeHtml(p.ref)}</span>`);
-      if (p.filtered) badges.push(`<span class="pv-badge" title="仅加载部分资源：${escapeHtml(p.filters.join(", "))}">已过滤</span>`);
+      if (p.ref) badges.push(`<span class="pv-badge" data-tip="固定版本 / 引用">${escapeHtml(p.ref)}</span>`);
+      if (p.filtered) badges.push(`<span class="pv-badge" data-tip="仅加载部分资源：${escapeHtml(p.filters.join(", "))}">已过滤</span>`);
       if (!p.installed) badges.push('<span class="em-badge-warn">未安装</span>');
       html +=
         `<div class="em-row">` +
         `<div class="em-row-main">` +
         `<div class="em-row-title mono">${escapeHtml(p.source)}${badges.join("")}</div>` +
-        (p.installPath ? `<div class="em-row-path" title="${escapeHtml(p.installPath)}">${escapeHtml(p.installPath)}</div>` : "") +
+        (p.installPath ? `<div class="em-row-path" data-tip="${escapeHtml(p.installPath)}">${escapeHtml(p.installPath)}</div>` : "") +
         `</div>` +
         (p.installed && p.installPath
-          ? `<button class="icon-btn em-reveal" data-path="${escapeHtml(p.installPath)}" title="打开安装目录">` +
+          ? `<button class="icon-btn em-reveal" data-path="${escapeHtml(p.installPath)}" data-tip="打开安装目录">` +
             `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>`
           : "") +
         `<button class="btn em-pkg-update" data-source="${escapeHtml(p.source)}" ${emPkgOp ? "disabled" : ""}>更新</button>` +
@@ -633,7 +633,7 @@ function renderEmPackages(container) {
   // 日志区：进行中实时追加；结束后保留（含失败详情展开），可手动清除
   if (emPkgOp || emPkgLog) {
     html += `<div class="em-log-head"><span>${emPkgOp ? "正在执行…" : "上次操作日志"}</span>`;
-    if (!emPkgOp) html += `<button class="em-log-clear" id="em-log-clear" title="清除日志">✕</button>`;
+    if (!emPkgOp) html += `<button class="em-log-clear" id="em-log-clear" data-tip="清除日志">✕</button>`;
     html += `</div><div class="em-log" id="em-log"></div>`;
   }
   container.innerHTML = html;

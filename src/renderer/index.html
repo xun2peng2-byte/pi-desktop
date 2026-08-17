@@ -62,20 +62,20 @@
       <span class="titlebar-title">PI Desktop</span>
     </div>
     <div class="titlebar-controls">
-      <button id="btn-immersive" class="tb-btn immersive-toggle hidden" title="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
+      <button id="btn-immersive" class="tb-btn immersive-toggle hidden" data-tip="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
         <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
         <svg class="immersive-exit-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
       </button>
-      <button id="app-relaunch" class="tb-btn restart" title="一键重启应用" aria-label="一键重启应用">
+      <button id="app-relaunch" class="tb-btn restart" data-tip="一键重启应用" aria-label="一键重启应用">
         <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10" stroke-linecap="round"/><path d="M13.2 2.6v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <button id="win-min" class="tb-btn" title="最小化">
+      <button id="win-min" class="tb-btn" data-tip="最小化">
         <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
       </button>
-      <button id="win-max" class="tb-btn" title="最大化 / 还原">
+      <button id="win-max" class="tb-btn" data-tip="最大化 / 还原">
         <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
       </button>
-      <button id="win-close" class="tb-btn close" title="关闭">
+      <button id="win-close" class="tb-btn close" data-tip="关闭">
         <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>
       </button>
     </div>
@@ -96,7 +96,7 @@
       <div class="side-section projects-section">
         <div class="side-section-head">
           <span>项目</span>
-          <button id="btn-add-project" class="icon-btn" title="添加项目文件夹">
+          <button id="btn-add-project" class="icon-btn" data-tip="添加项目文件夹">
             <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
           </button>
         </div>
@@ -106,7 +106,7 @@
       <div class="side-section grow sessions-section">
         <div class="side-section-head">
           <span>会话</span>
-          <button id="btn-new-session" class="icon-btn" title="新建会话（Ctrl+N）">
+          <button id="btn-new-session" class="icon-btn" data-tip="新建会话（Ctrl+N）">
             <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
           </button>
         </div>
@@ -121,7 +121,7 @@
     </aside>
 
     <!-- 侧边栏宽度拖拽手柄（拖拽调宽 · 双击恢复默认 · 拖到很窄松手即折叠） -->
-    <div id="sidebar-resizer" title="拖拽调整宽度 · 双击恢复默认"></div>
+    <div id="sidebar-resizer" data-tip="拖拽调整宽度 · 双击恢复默认"></div>
 
     <!-- 主区域 -->
     <main id="main">
@@ -129,38 +129,38 @@
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
         <div class="wtabs-right">
-          <button id="btn-provider-manager" class="icon-btn" type="button" title="供应商与模型管理" aria-label="供应商与模型管理">
+          <button id="btn-provider-manager" class="icon-btn" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
             <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
           </button>
-          <button id="btn-db" class="icon-btn" type="button" title="数据库（Ctrl+Shift+D）" aria-label="数据库">
+          <button id="btn-db" class="icon-btn" type="button" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
             <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           </button>
-          <button id="btn-usage-dashboard" class="icon-btn" type="button" title="Token 使用看板" aria-label="Token 使用看板">
+          <button id="btn-usage-dashboard" class="icon-btn" type="button" data-tip="Token 使用看板" aria-label="Token 使用看板">
             <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
           </button>
-          <button id="btn-extensions" class="icon-btn" type="button" title="扩展与插件管理" aria-label="扩展与插件管理">
+          <button id="btn-extensions" class="icon-btn" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
             <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
           </button>
-          <button id="btn-theme" class="icon-btn" type="button" title="主题与外观" aria-label="主题与外观">
+          <button id="btn-theme" class="icon-btn" type="button" data-tip="主题与外观" aria-label="主题与外观">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
           </button>
-          <button id="btn-about" class="icon-btn" type="button" title="关于 PI Desktop" aria-label="关于 PI Desktop">
+          <button id="btn-about" class="icon-btn" type="button" data-tip="关于 PI Desktop" aria-label="关于 PI Desktop">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
           </button>
-          <button id="btn-terminal" class="icon-btn" title="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
+          <button id="btn-terminal" class="icon-btn" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
-          <button id="btn-remote-control" class="icon-btn" type="button" title="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
+          <button id="btn-remote-control" class="icon-btn" type="button" data-tip="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="1.7" width="7.6" height="12.6" rx="1.8"/><path d="M7 3.4h2M7.2 12.3h1.6"/></svg>
           </button>
           <div class="picker-anchor">
-            <button id="wtab-add" class="icon-btn" title="打开…">
+            <button id="wtab-add" class="icon-btn" data-tip="打开…">
               <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
             </button>
             <div id="wtab-add-pop" class="picker-popover hidden"></div>
           </div>
           <div class="picker-anchor wtab-overflow-anchor">
-            <button id="wtab-overflow" class="icon-btn" title="更多标签页" aria-label="更多标签页" aria-haspopup="menu" aria-expanded="false" hidden>
+            <button id="wtab-overflow" class="icon-btn" data-tip="更多标签页" aria-label="更多标签页" aria-haspopup="menu" aria-expanded="false" hidden>
               <svg viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <div id="wtab-overflow-pop" class="picker-popover wtab-overflow-pop" role="menu" hidden></div>
@@ -173,41 +173,41 @@
       <section id="session-view">
       <header id="topbar">
         <div class="topbar-left">
-          <button id="btn-sidebar" class="icon-btn" title="折叠侧边栏（Ctrl+B）">
+          <button id="btn-sidebar" class="icon-btn" data-tip="折叠侧边栏（Ctrl+B）">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2.4"/><path d="M6.1 3v10"/></svg>
           </button>
-          <span id="conn-dot" class="conn-dot" title="连接状态"></span>
+          <span id="conn-dot" class="conn-dot" data-tip="连接状态"></span>
           <span id="session-project-label" class="session-project-label"></span>
           <svg class="session-identity-separator" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
           <input id="session-name" class="session-name" type="text" placeholder="会话名称…" spellcheck="false" />
         </div>
         <div class="topbar-right">
-          <button id="btn-inspector" class="topbar-action" type="button" title="打开会话审阅栏" aria-label="打开会话审阅栏" aria-expanded="false">
+          <button id="btn-inspector" class="topbar-action" type="button" data-tip="打开会话审阅栏" aria-label="打开会话审阅栏" aria-expanded="false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v11H3z"/><path d="M6 5.3h4M6 8h4M6 10.7h2.5"/></svg>
             <span class="topbar-action-label">审阅</span>
             <span id="inspector-badge" class="topbar-action-badge" hidden></span>
           </button>
-          <button id="btn-git" class="topbar-action" type="button" title="Git 管理（Ctrl+G）" aria-label="Git 管理">
+          <button id="btn-git" class="topbar-action" type="button" data-tip="Git 管理（Ctrl+G）" aria-label="Git 管理">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
           </button>
-          <button id="update-chip" class="update-chip hidden" title="main 分支有新提交，点击查看更新">
+          <button id="update-chip" class="update-chip hidden" data-tip="main 分支有新提交，点击查看更新">
             <span class="update-chip-dot"></span>
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
             <span id="update-chip-label">1</span>
           </button>
           <div class="picker-anchor">
-            <button id="btn-provider" class="topbar-action icon-only" type="button" title="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">
+            <button id="btn-provider" class="topbar-action icon-only" type="button" data-tip="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
               <span id="provider-picker-label" hidden>未选择</span>
             </button>
             <div id="provider-picker-list" class="picker-popover global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
           </div>
-          <button id="btn-ssh" class="topbar-action icon-only" type="button" title="SSH 连接" aria-label="SSH 连接">
+          <button id="btn-ssh" class="topbar-action icon-only" type="button" data-tip="SSH 连接" aria-label="SSH 连接">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg>
           </button>
-          <button id="btn-sound" class="topbar-action icon-only" type="button" title="完成提示音" aria-label="完成提示音"></button>
-          <button id="btn-export" class="topbar-action icon-only" type="button" title="导出 HTML 会话" aria-label="导出 HTML 会话">
+          <button id="btn-sound" class="topbar-action icon-only" type="button" data-tip="完成提示音" aria-label="完成提示音"></button>
+          <button id="btn-export" class="topbar-action icon-only" type="button" data-tip="导出 HTML 会话" aria-label="导出 HTML 会话">
             <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg>
           </button>
         </div>
@@ -217,7 +217,7 @@
       <div class="chat-surface">
       <div class="chat-scroll-region">
         <div id="chat" class="chat"></div>
-        <button id="chat-turn-nav-toggle" class="chat-turn-nav-toggle" type="button" title="打开对话记录" aria-label="打开对话记录" aria-expanded="false" hidden>
+        <button id="chat-turn-nav-toggle" class="chat-turn-nav-toggle" type="button" data-tip="打开对话记录" aria-label="打开对话记录" aria-expanded="false" hidden>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 4h8M5.2 8h8M5.2 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>
           <span id="chat-turn-nav-badge" class="chat-turn-nav-badge"></span>
         </button>
@@ -225,7 +225,7 @@
           <div class="chat-turn-nav-head">
             <div class="chat-turn-nav-title">对话记录</div>
             <span id="chat-turn-nav-count" class="chat-turn-nav-count"></span>
-            <button id="chat-turn-nav-close" class="chat-turn-nav-close" type="button" title="关闭对话记录" aria-label="关闭对话记录">
+            <button id="chat-turn-nav-close" class="chat-turn-nav-close" type="button" data-tip="关闭对话记录" aria-label="关闭对话记录">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
@@ -235,7 +235,7 @@
             <span>载入更早记录</span>
           </button>
         </aside>
-        <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" title="滚动到最新消息" aria-label="滚动到最新消息">
+        <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" data-tip="滚动到最新消息" aria-label="滚动到最新消息">
           <svg viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
@@ -255,24 +255,24 @@
         <textarea id="input" rows="1" placeholder="给 pi 发消息… 可粘贴或拖入图片、文件"></textarea>
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">
-            <button id="btn-attach" class="icon-btn" title="添加附件（支持粘贴 / 拖拽图片与文件）">
+            <button id="btn-attach" class="icon-btn" data-tip="添加附件（支持粘贴 / 拖拽图片与文件）">
               <svg viewBox="0 0 16 16"><path d="M10.8 4.6L6.4 9a1.6 1.6 0 002.3 2.3l4.4-4.4a3.4 3.4 0 00-4.8-4.8L3.9 6.5a5 5 0 007 7l4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <div class="composer-db-anchor">
-              <button id="btn-db-ref" class="icon-btn" title="引用已保存的数据库">
+              <button id="btn-db-ref" class="icon-btn" data-tip="引用已保存的数据库">
                 <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
               </button>
               <div id="db-ref-popover" class="composer-db-popover hidden"></div>
             </div>
             <div class="composer-db-anchor composer-ssh-anchor">
-              <button id="btn-ssh-ref" class="icon-btn" title="引用已保存的 SSH 连接">
+              <button id="btn-ssh-ref" class="icon-btn" data-tip="引用已保存的 SSH 连接">
                 <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>
             <div class="composer-session-controls">
               <div class="picker-anchor composer-picker-anchor">
-                <button id="model-picker" class="picker-btn" title="选择模型">
+                <button id="model-picker" class="picker-btn" data-tip="选择模型">
                   <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z"/></svg>
                   <span class="picker-label" id="model-picker-label">…</span>
                   <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
@@ -280,7 +280,7 @@
                 <div id="model-popover" class="picker-popover hidden"></div>
               </div>
               <div class="picker-anchor composer-picker-anchor">
-                <button id="thinking-picker" class="picker-btn" title="思考强度">
+                <button id="thinking-picker" class="picker-btn" data-tip="思考强度">
                   <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z"/><path d="M6.3 13.8h3.4"/></svg>
                   <span class="picker-label" id="thinking-picker-label">…</span>
                   <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
@@ -288,20 +288,20 @@
                 <div id="thinking-popover" class="picker-popover hidden"></div>
               </div>
               <div class="picker-anchor composer-stats-anchor">
-                <button id="stats" class="stats stats-btn" title="Token 使用统计（点击查看）"></button>
+                <button id="stats" class="stats stats-btn" data-tip="Token 使用统计（点击查看）"></button>
                 <div id="stats-popover" class="popover stats-popover hidden"></div>
               </div>
             </div>
-            <span id="streaming-indicator" class="streaming-indicator hidden" title="pi 正在工作">
+            <span id="streaming-indicator" class="streaming-indicator hidden" data-tip="pi 正在工作">
               <span class="braille">⠋</span><span>工作中 0.0s</span>
             </span>
           </div>
           <div class="composer-toolbar-right">
-            <button id="btn-stop" class="btn btn-stop hidden" title="中断当前任务（Esc）">
+            <button id="btn-stop" class="btn btn-stop hidden" data-tip="中断当前任务（Esc）">
               <svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/></svg>
               <span>停止</span>
             </button>
-            <button id="btn-send" class="btn-send" title="发送（Enter）">
+            <button id="btn-send" class="btn-send" data-tip="发送（Enter）">
               <svg viewBox="0 0 16 16"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
@@ -309,10 +309,10 @@
       </div>
       </div>
       <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
-        <div id="session-inspector-resizer" class="session-inspector-resizer" title="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
+        <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="session-inspector-head">
           <div class="session-inspector-title">会话审阅</div>
-          <button id="session-inspector-close" class="session-inspector-close" type="button" title="关闭审阅栏" aria-label="关闭审阅栏">
+          <button id="session-inspector-close" class="session-inspector-close" type="button" data-tip="关闭审阅栏" aria-label="关闭审阅栏">
             <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -340,23 +340,24 @@
         <div class="we-title">没有打开的标签页</div>
         <div class="we-sub">从左侧选择一个会话，或点击右上角「＋」新建</div>
         <button class="btn" id="we-new-session">新建会话</button>
+        <div class="we-recent" id="we-recent" hidden></div>
       </div>
       </div>
 
       <!-- 跨工作区的内嵌终端工具面板 -->
       <section id="terminal-panel" class="terminal-panel hidden" aria-label="终端面板">
-        <div id="terminal-resizer" class="terminal-resizer" title="拖拽调整终端高度 · 双击恢复默认"></div>
+        <div id="terminal-resizer" class="terminal-resizer" data-tip="拖拽调整终端高度 · 双击恢复默认"></div>
         <div class="terminal-panel-head">
           <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="终端列表"></div>
-          <button id="terminal-new" class="terminal-tool-btn" type="button" title="新建终端" aria-label="新建终端">
+          <button id="terminal-new" class="terminal-tool-btn" type="button" data-tip="新建终端" aria-label="新建终端">
             <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>
           </button>
           <div class="terminal-head-spacer"></div>
-          <button id="terminal-maximize" class="terminal-tool-btn" type="button" title="最大化终端面板" aria-label="最大化终端面板" aria-pressed="false">
+          <button id="terminal-maximize" class="terminal-tool-btn" type="button" data-tip="最大化终端面板" aria-label="最大化终端面板" aria-pressed="false">
             <svg class="terminal-expand-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
             <svg class="terminal-restore-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
           </button>
-          <button id="terminal-hide" class="terminal-tool-btn" type="button" title="收起终端" aria-label="收起终端">
+          <button id="terminal-hide" class="terminal-tool-btn" type="button" data-tip="收起终端" aria-label="收起终端">
             <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -452,7 +453,7 @@
     <div id="image-preview-stage" class="image-preview-stage">
       <img id="image-preview-image" class="image-preview-image" alt="图片预览" />
     </div>
-    <button id="image-preview-close" class="image-preview-close" type="button" title="关闭图片预览" aria-label="关闭图片预览">
+    <button id="image-preview-close" class="image-preview-close" type="button" data-tip="关闭图片预览" aria-label="关闭图片预览">
       <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>
     </button>
   </div>

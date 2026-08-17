@@ -201,7 +201,7 @@ window.DbPanel = (() => {
     const node = dp.nodes.get(src.id) || { expanded: false };
     let html = DbViews.sourceNode(src, node, depth);
     if (!node.expanded) return html;
-    if (node.loading) return html + DbViews.emptyNode(depth + 1, "连接中…");
+    if (node.loading) return html + DbViews.skeletonNodes(depth + 1, 3);
     if (node.error) return html + DbViews.emptyNode(depth + 1, node.error);
     if (!node.children) return html;
     if (!node.children.length) return html + DbViews.emptyNode(depth + 1, "（空）");
@@ -239,7 +239,7 @@ window.DbPanel = (() => {
     const cols = t.expanded && t.columns
       ? t.columns
           .map(
-            (c) => `<div class="dbt-node dbt-column" style="--depth:${depth + 1}" title="${escapeHtml(c.type)}${c.comment ? " — " + escapeHtml(c.comment) : ""}">
+            (c) => `<div class="dbt-node dbt-column" style="--depth:${depth + 1}" data-tip="${escapeHtml(c.type)}${c.comment ? " — " + escapeHtml(c.comment) : ""}">
               <span class="dbt-caret empty"></span>
               ${c.isPk ? '<span class="dbt-pk">' + DbViews.icon("pk") + "</span>" : DbViews.icon("column")}
               <span class="dbt-label">${escapeHtml(c.name)}</span>
@@ -256,8 +256,8 @@ window.DbPanel = (() => {
       ${t.comment ? `<span class="dbt-comment">${escapeHtml(t.comment)}</span>` : ""}
       ${t.rows != null ? `<span class="dbt-meta">${formatRows(t.rows)}</span>` : ""}
       <span class="dbt-actions">
-        <button class="dbt-act" data-action="open-table" title="查看数据">${DbViews.icon("table")}</button>
-        <button class="dbt-act" data-action="table-ddl" title="DDL">${DbViews.icon("ddl")}</button>
+        <button class="dbt-act" data-action="open-table" data-tip="查看数据">${DbViews.icon("table")}</button>
+        <button class="dbt-act" data-action="table-ddl" data-tip="DDL">${DbViews.icon("ddl")}</button>
       </span>
     </div>${cols}`;
   }

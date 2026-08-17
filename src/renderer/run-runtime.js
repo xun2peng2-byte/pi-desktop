@@ -19,8 +19,8 @@ function updateSoundButton() {
   const on = soundOn();
   els.btnSound.innerHTML = on ? ICON_BELL : ICON_BELL_OFF;
   els.btnSound.classList.toggle("muted", !on);
-  els.btnSound.title = on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）";
-  els.btnSound.setAttribute("aria-label", els.btnSound.title);
+  PiTooltip.setText(els.btnSound, on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）");
+  els.btnSound.setAttribute("aria-label", on ? "完成提示音：开" : "完成提示音：关");
 }
 
 function playDoneChime() {
@@ -149,7 +149,7 @@ function setStreaming(on) {
 function setConnDot(status) {
   els.connDot.classList.toggle("connected", status === "connected");
   els.connDot.classList.toggle("disconnected", status === "disconnected");
-  els.connDot.title = status === "connected" ? "已连接" : status === "disconnected" ? "已断开" : "连接中…";
+  PiTooltip.setText(els.connDot, status === "connected" ? "已连接" : status === "disconnected" ? "已断开" : "连接中…");
 }
 
 function stripAnsi(text) {
@@ -164,9 +164,12 @@ function setStatusEntry(key, text) {
 
 function updateStatusRight() {
   const model = state.session && state.session.model;
-  const modelLabel = model ? `${model.provider}/${model.id}` : "无模型";
-  els.statusRight.textContent = `${projectLocationLabel(state.cwd)}  ·  ${modelLabel}`;
-  els.statusRight.title = els.statusRight.textContent;
+  // state.models 里有友好名；session.model 只有 provider/id 时补查
+  const named = model && state.models.find((m) => m.provider === model.provider && m.id === model.id);
+  const modelLabel = model ? (named && named.name) || model.name || model.id : "无模型";
+  const cu = state.stats && state.stats.contextUsage;
+  const ctxLabel = cu && cu.percent != null && isFinite(cu.percent) ? `  ·  上下文 ${fmtPercent(cu.percent)}%` : "";
+  els.statusRight.textContent = `${modelLabel}${ctxLabel}`;
 }
 
 // --- 本地发送队列 --------------------------------------------------------------
@@ -213,9 +216,9 @@ function renderQueueChips() {
     chips.push(
       `<div class="queue-chip local" data-qid="${item.id}">` +
         `<span class="tag${qs.paused ? " paused" : ""}">${qs.paused ? "已暂停" : "排队"}</span>` +
-        `<span class="queue-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
-        `<button class="queue-act jump" data-act="jump" title="${jumpTitle}">${jumpText}</button>` +
-        `<button class="queue-act" data-act="recall" title="从队列移除并放回输入框">取回</button>` +
+        `<span class="queue-text" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+        `<button class="queue-act jump" data-act="jump" data-tip="${jumpTitle}">${jumpText}</button>` +
+        `<button class="queue-act" data-act="recall" data-tip="从队列移除并放回输入框">取回</button>` +
         `</div>`
     );
   }
@@ -457,8 +460,9 @@ function recallQueuedItem(qid) {
   }
   if (item.atts && item.atts.length) {
     state.pendingAttachments = item.atts.concat(state.pendingAttachments);
-    renderAttachTray();
   }
+  renderAttachTray();
+  if (typeof updateSendEnabled === "function") updateSendEnabled();
   els.input.focus();
 }
 

@@ -1,0 +1,186 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 自定义 tooltip：替代原生 title（快出现、可带 kbd 快捷键标签）。
+// 用法：data-tip="提示文本"，可选 data-kbd="Ctrl+N" / data-tip-kbd-class。
+// 纯事件委托 + 单个浮层复用，无逐元素监听。
+// ---------------------------------------------------------------------------
+
+const PiTooltip = (() => {
+  const SHOW_DELAY = 450; // 原生 title 约 1s，这里更快
+  const HIDE_DELAY = 80;
+  const EDGE = 8;
+  const AUTO_LABEL = "data-pi-tooltip-label";
+
+  const el = document.createElement("div");
+  el.className = "pi-tooltip";
+  el.setAttribute("role", "tooltip");
+  el.style.display = "none";
+  document.addEventListener("DOMContentLoaded", initialize);
+
+  let current = null; // 当前悬停目标
+  let scheduled = null; // 等待显示的目标
+  let showTimer = null;
+  let hideTimer = null;
+
+  function textOf(node) {
+    const tip = node.getAttribute("data-tip");
+    return typeof tip === "string" ? tip.trim() : "";
+  }
+
+  function target(node) {
+    return node.closest ? node.closest("[data-tip]") : null;
+  }
+
+  function syncAccessibleName(node) {
+    if (!node.matches("button[data-tip]") || node.hasAttribute("aria-labelledby")) return;
+    const tip = textOf(node);
+    if (!tip) return;
+    if (node.getAttribute(AUTO_LABEL) === "true" || !node.hasAttribute("aria-label")) {
+      if (!node.textContent.trim()) {
+        node.setAttribute("aria-label", tip);
+        node.setAttribute(AUTO_LABEL, "true");
+      }
+    }
+  }
+
+  function syncAccessibleNames(root) {
+    if (root.nodeType === Node.ELEMENT_NODE) syncAccessibleName(root);
+    if (root.querySelectorAll) root.querySelectorAll("button[data-tip]").forEach(syncAccessibleName);
+  }
+
+  function initialize() {
+    document.body.appendChild(el);
+    syncAccessibleNames(document);
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) syncAccessibleNames(node);
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
+  function clearTimers() {
+    clearTimeout(showTimer);
+    clearTimeout(hideTimer);
+    scheduled = null;
+    showTimer = null;
+    hideTimer = null;
+  }
+
+  function cancelScheduled() {
+    clearTimeout(showTimer);
+    scheduled = null;
+    showTimer = null;
+  }
+
+  function hide() {
+    clearTimers();
+    current = null;
+    el.style.display = "none";
+    el.textContent = "";
+  }
+
+  function render(node) {
+    const kbd = node.getAttribute("data-kbd");
+    el.textContent = "";
+    el.append(textOf(node));
+    if (kbd) {
+      const tag = document.createElement("kbd");
+      tag.className = "pi-tooltip-kbd";
+      tag.textContent = kbd;
+      el.append(tag);
+    }
+    el.style.display = "block";
+    // 先渲染再测量，再夹到视口内
+    const r = node.getBoundingClientRect();
+    const tw = el.offsetWidth;
+    const th = el.offsetHeight;
+    let x = r.left + r.width / 2 - tw / 2;
+    let y = r.bottom + 6;
+    if (y + th > window.innerHeight - EDGE) y = r.top - th - 6;
+    if (y < EDGE) y = EDGE;
+    x = Math.max(EDGE, Math.min(x, window.innerWidth - tw - EDGE));
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+  }
+
+  function scheduleShow(node) {
+    clearTimers();
+    const delay = current && !el.style.display.includes("none") ? 60 : SHOW_DELAY;
+    scheduled = node;
+    showTimer = setTimeout(() => {
+      scheduled = null;
+      current = node;
+      render(node);
+    }, delay);
+  }
+
+  function scheduleHide() {
+    clearTimers();
+    hideTimer = setTimeout(hide, HIDE_DELAY);
+  }
+
+  function onPointerMove(event) {
+    if (el.style.display !== "none" && event.target === el) return; // 极端情况：浮层自身
+    const node = target(event.target);
+    if (!node || !textOf(node)) {
+      if (current) scheduleHide();
+      else clearTimers();
+      return;
+    }
+    if (node === current) {
+      clearTimers();
+      return;
+    }
+    scheduleShow(node);
+  }
+
+  function onClick(event) {
+    // 点击即隐藏，避免遮挡后续浮层；按钮多在点击后打开弹层
+    if (current) hide();
+  }
+
+  function onFocusIn(event) {
+    const node = target(event.target);
+    if (node && textOf(node)) scheduleShow(node);
+  }
+
+  function onFocusOut(event) {
+    const node = target(event.target);
+    if (!node) return;
+    if (node === current) scheduleHide();
+    else if (node === scheduled) {
+      cancelScheduled();
+      if (current) scheduleHide();
+    }
+  }
+
+  function onLeave() {
+    if (current) scheduleHide();
+    else clearTimers();
+  }
+
+  function onScroll() {
+    if (current) hide(); // 滚动时原位 tooltip 会漂移，直接隐藏
+  }
+
+  document.addEventListener("pointermove", onPointerMove, { passive: true });
+  document.addEventListener("pointerdown", onClick, true);
+  document.addEventListener("pointerleave", onLeave);
+  document.addEventListener("focusin", onFocusIn);
+  document.addEventListener("focusout", onFocusOut);
+  window.addEventListener("blur", hide);
+  document.addEventListener("scroll", onScroll, true);
+
+  /** 动态内容：更新当前目标（或指定元素）的提示文本 */
+  function setText(node, text) {
+    if (!node) return;
+    if (text) node.setAttribute("data-tip", text);
+    else node.removeAttribute("data-tip");
+    if (text) syncAccessibleName(node);
+    if (node === current && text) render(node);
+    else if (node === current) hide();
+  }
+
+  return { setText, hide };
+})();

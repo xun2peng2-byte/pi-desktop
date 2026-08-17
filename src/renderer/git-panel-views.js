@@ -31,9 +31,9 @@ window.GitViews = (() => {
     const meta = statusMeta(status);
     const { dir, name } = splitPath(path);
     return (
-      `<div class="gp-file" data-key="${escapeHtml(key)}" data-kind="${kind}" title="${escapeHtml(path)}">` +
+      `<div class="gp-file" data-key="${escapeHtml(key)}" data-kind="${kind}" data-tip="${escapeHtml(path)}">` +
       `<input type="checkbox" class="gp-file-check" ${checked ? "checked" : ""} />` +
-      `<span class="gp-file-badge ${meta.cls}" title="${meta.title}">${meta.label}</span>` +
+      `<span class="gp-file-badge ${meta.cls}" data-tip="${meta.title}">${meta.label}</span>` +
       `<span class="gp-file-name">${escapeHtml(name)}</span>` +
       (dir ? `<span class="gp-file-dir">${escapeHtml(dir)}</span>` : "") +
       `</div>`
@@ -77,12 +77,12 @@ window.GitViews = (() => {
       { add: 0, del: 0 }
     );
     return (
-      `<div class="gp-change-totals" title="当前工作区相对 HEAD 的总行数变化">` +
+      `<div class="gp-change-totals" data-tip="当前工作区相对 HEAD 的总行数变化">` +
       `<span>总计</span><span class="add">+${totals.add}</span><span class="del">−${totals.del}</span>` +
       `</div>` +
-      groupHtml({ id: "staged", title: "已暂存", rows: stagedRows, actions: '<button class="gp-mini-btn" data-act="unstage-all" title="全部取消暂存">取消暂存</button>' }) +
-      groupHtml({ id: "unstaged", title: "更改", rows: unstagedRows, actions: '<button class="gp-mini-btn" data-act="stage-all" title="全部暂存">暂存</button><button class="gp-mini-btn danger" data-act="discard-all" title="丢弃所有未暂存更改（不可恢复）">丢弃</button>' }) +
-      groupHtml({ id: "untracked", title: "未跟踪", rows: untrackedRows, actions: '<button class="gp-mini-btn danger" data-act="discard-all" title="删除所有未跟踪文件（不可恢复）">丢弃</button>' })
+      groupHtml({ id: "staged", title: "已暂存", rows: stagedRows, actions: '<button class="gp-mini-btn" data-act="unstage-all" data-tip="全部取消暂存">取消暂存</button>' }) +
+      groupHtml({ id: "unstaged", title: "更改", rows: unstagedRows, actions: '<button class="gp-mini-btn" data-act="stage-all" data-tip="全部暂存">暂存</button><button class="gp-mini-btn danger" data-act="discard-all" data-tip="丢弃所有未暂存更改（不可恢复）">丢弃</button>' }) +
+      groupHtml({ id: "untracked", title: "未跟踪", rows: untrackedRows, actions: '<button class="gp-mini-btn danger" data-act="discard-all" data-tip="删除所有未跟踪文件（不可恢复）">丢弃</button>' })
     );
   }
 
@@ -91,7 +91,7 @@ window.GitViews = (() => {
     const n = String(name || "?");
     let hue = 0;
     for (const ch of n) hue = (hue * 31 + ch.codePointAt(0)) % 360;
-    return `<span class="gp-avatar" style="--av-h:${hue}" title="${escapeHtml(n)}">${escapeHtml(n.trim()[0] || "?").toUpperCase()}</span>`;
+    return `<span class="gp-avatar" style="--av-h:${hue}" data-tip="${escapeHtml(n)}">${escapeHtml(n.trim()[0] || "?").toUpperCase()}</span>`;
   }
 
   /** refs 字符串 → 徽章（本地=蓝 / 远端=灰 / 标签=黄 / HEAD 指向=实心蓝） */
@@ -127,7 +127,7 @@ window.GitViews = (() => {
     }
     return (
       `<div class="gp-hist-bar">` +
-      `<select id="gp-hist-ref" title="按分支 / 标签过滤提交">${opts}</select>` +
+      `<select id="gp-hist-ref" data-tip="按分支 / 标签过滤提交">${opts}</select>` +
       `<div class="gp-hist-search">` +
       `<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>` +
       `<input id="gp-hist-q" type="text" placeholder="搜索提交信息 / hash / 提交人…" value="${escapeHtml(query || "")}" spellcheck="false" />` +
@@ -137,8 +137,8 @@ window.GitViews = (() => {
 
   /** 提交推送状态徽章；无远端时主进程不标注 pushed 字段，不显示 */
   function pushStateBadgeHtml(c) {
-    if (c.pushed === true) return `<span class="gp-push pushed" title="已提交并推送到远端">已推送</span>`;
-    if (c.pushed === false) return `<span class="gp-push unpushed" title="已提交到本地，尚未推送到任何远端">未推送</span>`;
+    if (c.pushed === true) return `<span class="gp-push pushed" data-tip="已提交并推送到远端">已推送</span>`;
+    if (c.pushed === false) return `<span class="gp-push unpushed" data-tip="已提交到本地，尚未推送到任何远端">未推送</span>`;
     return "";
   }
 
@@ -150,7 +150,7 @@ window.GitViews = (() => {
     return commits
       .map(
         (c) =>
-          `<div class="gp-commit-row ${c.hash === selectedHash ? "sel" : ""}" data-hash="${escapeHtml(c.hash)}" title="${escapeHtml(c.hash)}">` +
+          `<div class="gp-commit-row ${c.hash === selectedHash ? "sel" : ""}" data-hash="${escapeHtml(c.hash)}" data-tip="${escapeHtml(c.hash)}">` +
           avatarHtml(c.author) +
           `<div class="gp-commit-main">` +
           `<div class="gp-commit-subject">${escapeHtml(c.subject)}${refBadgesHtml(c.refs)}</div>` +
@@ -173,8 +173,8 @@ window.GitViews = (() => {
         const { dir, name } = splitPath(f.path);
         const rename = f.oldPath ? `<span class="gp-cd-old mono">${escapeHtml(f.oldPath)} →</span>` : "";
         return (
-          `<div class="gp-cd-file" data-file="${escapeHtml(f.path)}" title="查看此提交对该文件的改动">` +
-          `<span class="gp-file-badge ${meta.cls}" title="${meta.title}">${meta.label}</span>` +
+          `<div class="gp-cd-file" data-file="${escapeHtml(f.path)}" data-tip="查看此提交对该文件的改动">` +
+          `<span class="gp-file-badge ${meta.cls}" data-tip="${meta.title}">${meta.label}</span>` +
           rename +
           `<span class="gp-file-name">${escapeHtml(name)}</span>` +
           (dir ? `<span class="gp-file-dir">${escapeHtml(dir)}</span>` : "") +
@@ -185,15 +185,15 @@ window.GitViews = (() => {
     return (
       `<div class="gp-cd-head">` +
       `<div class="gp-cd-subject">${escapeHtml(d.subject)}</div>` +
-      `<button class="icon-btn" id="gp-cd-close" title="关闭详情"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
+      `<button class="icon-btn" id="gp-cd-close" data-tip="关闭详情"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
       `</div>` +
       (d.refs ? `<div class="gp-cd-refs">${refBadgesHtml(d.refs)}</div>` : "") +
       (d.body ? `<pre class="gp-cd-body">${escapeHtml(d.body)}</pre>` : "") +
       `<div class="gp-cd-meta">` +
       `<div class="gp-cd-row"><span class="gp-cd-k">提交人</span><span class="gp-cd-v">${avatarHtml(d.author)}${escapeHtml(d.author)}${d.email ? ` <span class="gp-cd-dim">&lt;${escapeHtml(d.email)}&gt;</span>` : ""}</span></div>` +
       `<div class="gp-cd-row"><span class="gp-cd-k">时间</span><span class="gp-cd-v">${escapeHtml(d.date)} <span class="gp-cd-dim">（${escapeHtml(d.rel)}）</span></span></div>` +
-      `<div class="gp-cd-row"><span class="gp-cd-k">提交</span><span class="gp-cd-v mono gp-cd-hash" title="${escapeHtml(d.full)}">${escapeHtml(d.full)}</span>` +
-      `<button class="gp-mini-btn" id="gp-cd-copy" title="复制完整 hash">复制</button></div>` +
+      `<div class="gp-cd-row"><span class="gp-cd-k">提交</span><span class="gp-cd-v mono gp-cd-hash" data-tip="${escapeHtml(d.full)}">${escapeHtml(d.full)}</span>` +
+      `<button class="gp-mini-btn" id="gp-cd-copy" data-tip="复制完整 hash">复制</button></div>` +
       (d.merge ? `<div class="gp-cd-row"><span class="gp-cd-k">类型</span><span class="gp-cd-v">合并提交（相对第一父提交展示改动）</span></div>` : "") +
       `</div>` +
       `<div class="gp-cd-files-head">更改的文件 · ${(d.files || []).length}</div>` +
@@ -207,14 +207,14 @@ window.GitViews = (() => {
       const isCur = b.name === current;
       const chips = [];
       if (b.upstream) {
-        if (b.behind > 0) chips.push(`<span class="gp-sync behind" title="落后 ${b.upstream} ${b.behind} 个提交">↓${b.behind}</span>`);
-        if (b.ahead > 0) chips.push(`<span class="gp-sync ahead" title="领先 ${b.upstream} ${b.ahead} 个提交">↑${b.ahead}</span>`);
-        if (b.gone) chips.push(`<span class="gp-sync gone" title="上游分支已删除">⚠ 上游已删除</span>`);
+        if (b.behind > 0) chips.push(`<span class="gp-sync behind" data-tip="落后 ${b.upstream} ${b.behind} 个提交">↓${b.behind}</span>`);
+        if (b.ahead > 0) chips.push(`<span class="gp-sync ahead" data-tip="领先 ${b.upstream} ${b.ahead} 个提交">↑${b.ahead}</span>`);
+        if (b.gone) chips.push(`<span class="gp-sync gone" data-tip="上游分支已删除">⚠ 上游已删除</span>`);
       }
       const actions = isCur
         ? `<span class="gp-cur-badge">当前</span>`
         : `<button class="gp-mini-btn" data-bact="checkout" data-name="${escapeHtml(b.name)}">切换</button>` +
-          `<button class="gp-mini-btn" data-bact="merge" data-name="${escapeHtml(b.name)}" title="将 ${escapeHtml(b.name)} 合并到当前分支">合并</button>` +
+          `<button class="gp-mini-btn" data-bact="merge" data-name="${escapeHtml(b.name)}" data-tip="将 ${escapeHtml(b.name)} 合并到当前分支">合并</button>` +
           `<button class="gp-mini-btn danger" data-bact="delete" data-name="${escapeHtml(b.name)}">删除</button>`;
       return (
         `<div class="gp-branch-row ${isCur ? "cur" : ""}">` +
@@ -234,8 +234,8 @@ window.GitViews = (() => {
           `<div class="gp-branch-name"><span class="gp-ref remote">${escapeHtml(b.name)}</span></div>` +
           `<div class="gp-branch-sub">${escapeHtml(b.subject || "")}</div>` +
           `</div><div class="gp-branch-actions">` +
-          `<button class="gp-mini-btn" data-bact="checkout-remote" data-name="${escapeHtml(b.name)}" title="检出为本地跟踪分支">检出</button>` +
-          `<button class="gp-mini-btn" data-bact="merge" data-name="${escapeHtml(b.name)}" title="将 ${escapeHtml(b.name)} 合并到当前分支">合并</button>` +
+          `<button class="gp-mini-btn" data-bact="checkout-remote" data-name="${escapeHtml(b.name)}" data-tip="检出为本地跟踪分支">检出</button>` +
+          `<button class="gp-mini-btn" data-bact="merge" data-name="${escapeHtml(b.name)}" data-tip="将 ${escapeHtml(b.name)} 合并到当前分支">合并</button>` +
           `</div></div>`
       );
     return (
@@ -249,7 +249,7 @@ window.GitViews = (() => {
   function diffHtml({ file, staged, untracked, commitShort, diff, truncated }) {
     const stats = diffStats(diff || "");
     const badge = commitShort
-      ? `<span class="gp-ref local mono" title="该提交对文件的改动">${escapeHtml(commitShort)}</span>`
+      ? `<span class="gp-ref local mono" data-tip="该提交对文件的改动">${escapeHtml(commitShort)}</span>`
       : untracked
         ? `<span class="gp-file-badge untracked">?</span>`
         : staged
@@ -257,7 +257,7 @@ window.GitViews = (() => {
           : "";
     return (
       `<div class="gp-diff-head">` +
-      `<span class="gp-diff-path mono" title="${escapeHtml(file)}">${escapeHtml(file)}</span>` +
+      `<span class="gp-diff-path mono" data-tip="${escapeHtml(file)}">${escapeHtml(file)}</span>` +
       badge +
       `<span class="diff-badge"><span class="add">+${stats.add}</span><span class="del">−${stats.del}</span></span>` +
       `</div>` +
@@ -319,7 +319,7 @@ window.GitViews = (() => {
       )
       .join("");
     return (
-      `<div class="gp-pop-brow ${current ? "cur" : ""} ${expanded ? "exp" : ""}" data-name="${escapeHtml(name)}" data-kind="${kind}" title="${escapeHtml(name)}">` +
+      `<div class="gp-pop-brow ${current ? "cur" : ""} ${expanded ? "exp" : ""}" data-name="${escapeHtml(name)}" data-kind="${kind}" data-tip="${escapeHtml(name)}">` +
       `<span class="gp-pop-check">${current ? "✓" : ""}</span>` +
       `<span class="gp-pop-name">${escapeHtml(name)}</span>` +
       (upstream ? `<span class="gp-pop-upstream mono">→ ${escapeHtml(upstream)}</span>` : "") +
@@ -366,8 +366,8 @@ window.GitViews = (() => {
     const row = (kind, cls, label, tag) =>
       `<div class="gp-pop-tq-row">` +
       `<span class="gp-pop-tq-badge ${cls}">${label}</span>` +
-      `<span class="gp-pop-tq-name mono" title="${escapeHtml(tag)}">${escapeHtml(tag)}</span>` +
-      `<button class="gp-pop-actbtn" data-tqco="${escapeHtml(tag)}" title="签出 ${escapeHtml(tag)}（游离 HEAD）">签出</button>` +
+      `<span class="gp-pop-tq-name mono" data-tip="${escapeHtml(tag)}">${escapeHtml(tag)}</span>` +
+      `<button class="gp-pop-actbtn" data-tqco="${escapeHtml(tag)}" data-tip="签出 ${escapeHtml(tag)}（游离 HEAD）">签出</button>` +
       `</div>`;
     return (
       `<div class="gp-pop-tq">` +

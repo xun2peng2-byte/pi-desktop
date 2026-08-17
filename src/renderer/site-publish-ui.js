@@ -66,12 +66,12 @@ window.SitePublishUi = {
       return (
         `<div class="gp-publish-actions">` +
         `<button class="btn gp-op gp-publish-btn${busy ? " running" : ""}" id="gp-site-publish" ` +
-        `title="${running ? "查看 PI Desktop 发布进度" : "一键构建并发布 PI Desktop"}">` +
+        `data-tip="${running ? "查看 PI Desktop 发布进度" : "一键构建并发布 PI Desktop"}">` +
         (busy
           ? `<span class="spinner"></span>`
           : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.8V2.7M4.8 5.9L8 2.7l3.2 3.2M3 9.8v2.7c0 .55.45 1 1 1h8c.55 0 1-.45 1-1V9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`) +
         `<span>${label}</span></button>` +
-        `<button class="btn gp-publish-options" id="gp-site-publish-options" title="发布设置" aria-label="发布设置" ${busy ? "disabled" : ""}>` +
+        `<button class="btn gp-publish-options" id="gp-site-publish-options" data-tip="发布设置" aria-label="发布设置" ${busy ? "disabled" : ""}>` +
         `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
         `</div>`
       );
@@ -105,7 +105,7 @@ window.SitePublishUi = {
         const label = `${connection.name} · ${connection.username}@${connection.host}:${connection.port}`;
         return `<button type="button" tabindex="-1" class="pv-select-option${active ? " active" : ""}" ` +
           `data-publish-connection="${escapeHtml(connection.id)}" role="option" aria-selected="${active}">` +
-          `<span title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+          `<span data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
           `<span class="pv-select-check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.2l2.8 2.8 6.2-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`;
       }).join("");
       const selectedLabel = selected
@@ -130,7 +130,7 @@ window.SitePublishUi = {
         `<div class="pv-select gp-publish-connection-select">` +
         `<button type="button" class="pv-select-trigger" id="gp-publish-connection" data-value="${escapeHtml(selected ? selected.id : "")}" ` +
         `aria-haspopup="listbox" aria-expanded="false" aria-controls="gp-publish-connection-menu" aria-labelledby="gp-publish-connection-label gp-publish-connection-value" ${selected ? "" : "disabled"}>` +
-        `<span class="pv-select-value" id="gp-publish-connection-value" title="${escapeHtml(selectedLabel)}">${escapeHtml(selectedLabel)}</span>` +
+        `<span class="pv-select-value" id="gp-publish-connection-value" data-tip="${escapeHtml(selectedLabel)}">${escapeHtml(selectedLabel)}</span>` +
         `<span class="pv-select-caret"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>` +
         `<div class="pv-select-menu hidden" id="gp-publish-connection-menu" role="listbox" aria-labelledby="gp-publish-connection-label">${connectionOptions}</div>` +
         `</div></div>` +
@@ -232,7 +232,7 @@ window.SitePublishUi = {
       };
       const markConfigurationDirty = () => {
         startButton.disabled = true;
-        startButton.title = "请先保存发布设置";
+        PiTooltip.setText(startButton, "请先保存发布设置");
       };
       const selectConnection = (option) => {
         const connection = (status.connections || []).find((item) => item.id === option.dataset.publishConnection);
@@ -241,7 +241,7 @@ window.SitePublishUi = {
         connectionSelect.dataset.value = connection.id;
         const value = connectionSelect.querySelector(".pv-select-value");
         value.textContent = label;
-        value.title = label;
+        PiTooltip.setText(value, label);
         target.textContent = `${connection.username}@${connection.host}:${connection.port}`;
         connectionMenu.querySelectorAll(".pv-select-option").forEach((item) => {
           const active = item === option;

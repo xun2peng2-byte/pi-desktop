@@ -14,10 +14,12 @@ function renderUpdateChip() {
   els.updateChip.classList.toggle("hidden", behind === 0);
   if (behind > 0) {
     els.updateChipLabel.textContent = behind > 99 ? "99+" : String(behind);
-    els.updateChip.title =
+    PiTooltip.setText(
+      els.updateChip,
       gitStatus.mode === "http"
         ? `有新版本 v${gitStatus.latestVersion || ""}，点击查看更新`
-        : `main 分支有 ${behind} 个新提交，点击查看更新`;
+        : `main 分支有 ${behind} 个新提交，点击查看更新`
+    );
   }
 }
 
@@ -154,7 +156,7 @@ function renderUpdateDialog() {
     for (const c of s.commits) {
       html +=
         `<div class="upd-commit"><span class="upd-commit-hash mono">${escapeHtml(c.hash)}</span>` +
-        `<span class="upd-commit-msg" title="${escapeHtml(c.subject)}">${escapeHtml(c.subject)}</span>` +
+        `<span class="upd-commit-msg" data-tip="${escapeHtml(c.subject)}">${escapeHtml(c.subject)}</span>` +
         `<span class="upd-commit-meta">${escapeHtml(c.author)} · ${escapeHtml(c.ago)}</span></div>`;
     }
     html += `</div>`;

@@ -395,7 +395,7 @@ window.GitPanelEvents = {
     const latest = GitViews.latestTags(gp.branches && gp.branches.tags);
     const latestItem = (cls, label, tag) =>
       `<span class="gp-tag-latest-item"><span class="gp-pop-tq-badge ${cls}">${label}</span>` +
-      `<button type="button" class="gp-tag-latest-name mono" data-tag="${escapeHtml(tag)}" title="点击填入输入框">${escapeHtml(tag)}</button></span>`;
+      `<button type="button" class="gp-tag-latest-name mono" data-tag="${escapeHtml(tag)}" data-tip="点击填入输入框">${escapeHtml(tag)}</button></span>`;
     const latestHtml =
       latest.release || latest.dev
         ? `<div class="gp-tag-latest">` +

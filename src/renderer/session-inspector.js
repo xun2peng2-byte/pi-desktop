@@ -351,8 +351,8 @@ function renderInspectorFiles(data) {
       : "";
     return `<div class="session-inspector-file${expanded ? " expanded" : ""}">` +
       `<button type="button" class="session-inspector-file-row" data-inspector-file="${index}" aria-expanded="${expanded ? "true" : "false"}">` +
-      `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>` +
-      `<span class="session-inspector-file-path" title="${escapeHtml(file.titlePath || file.path)}">${escapeHtml(file.displayPath || file.path)}</span>` +
+      `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
+      `<span class="session-inspector-file-path" data-tip="${escapeHtml(file.titlePath || file.path)}">${escapeHtml(file.displayPath || file.path)}</span>` +
       stats +
       `<span class="session-inspector-file-chevron">${TOOL_DISCLOSURE_ICON}</span></button>` +
       detail + "</div>";
@@ -391,9 +391,9 @@ function renderInspectorActivity(data) {
     const key = isTodoTool(item.name) ? todoKeyArg(item.args) : toolKeyArg(item.args, item.name);
     const label = TOOL_LABELS[item.name] || item.name || "工具";
     return `<div class="session-inspector-activity-row">` +
-      `<span class="session-inspector-activity-status ${status.cls}" title="${status.text}"></span>` +
+      `<span class="session-inspector-activity-status ${status.cls}" data-tip="${status.text}"></span>` +
       `<span class="session-inspector-activity-copy"><b>${escapeHtml(label)}</b>` +
-      (key ? `<span title="${escapeHtml(key)}">${escapeHtml(key)}</span>` : "") +
+      (key ? `<span data-tip="${escapeHtml(key)}">${escapeHtml(key)}</span>` : "") +
       `</span><span class="session-inspector-activity-state">${status.text}</span></div>`;
   }).join("");
   return `<div class="session-inspector-summary"><span>最近 ${data.activity.length} 项操作</span></div>` +
@@ -406,10 +406,11 @@ function updateInspectorBadge(data) {
   els.inspectorBadge.hidden = !value;
   els.inspectorBadge.textContent = value > 99 ? "99+" : String(value || "");
   const needsAttention = els.btnInspector.classList.contains("needs-attention");
-  els.btnInspector.title = state.inspectorOpen
+  const tip = state.inspectorOpen
     ? "关闭会话审阅栏"
     : needsAttention ? "会话已完成，打开审阅栏" : "打开会话审阅栏";
-  els.btnInspector.setAttribute("aria-label", els.btnInspector.title);
+  PiTooltip.setText(els.btnInspector, tip);
+  els.btnInspector.setAttribute("aria-label", tip);
 }
 
 function renderSessionInspector() {

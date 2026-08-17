@@ -204,7 +204,7 @@ function refreshTurnProcess(block) {
   const header = el.querySelector(".turn-process-header");
   if (header) {
     header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
-    header.title = block.expanded ? "收起分析与执行过程" : "展开分析与执行过程";
+    PiTooltip.setText(header, block.expanded ? "收起分析与执行过程" : "展开分析与执行过程");
   }
   const label = el.querySelector(".turn-process-label");
   if (label) label.textContent = turnProcessLabel(block);
@@ -260,13 +260,13 @@ function renderTurnFiles(el, block) {
   const rows = visibleFiles.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
     const move = file.fromPath
-      ? `<span class="turn-file-from" title="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
+      ? `<span class="turn-file-from" data-tip="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
       : "";
     const expanded = !!(block.expandedFiles && block.expandedFiles.has(index));
     return `<li class="turn-file${expanded ? " expanded" : ""}">` +
-      `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
-      `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" title="${status.label}">${status.glyph}</span>` +
-      `<span class="turn-file-path">${move}<code title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
+      `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
+      `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
+      `<span class="turn-file-path">${move}<code data-tip="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
       '<span class="turn-file-stats" aria-label="行数变更">' +
       `<span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span>` +
       '</span>' +
@@ -287,7 +287,7 @@ function renderTurnFiles(el, block) {
     ? '<div class="turn-files-git-actions" role="group" aria-label="Git 审阅">' + gitProjects.map((cwd) => {
       const name = projectName(cwd);
       const title = `在 Git 中审阅 ${name}`;
-      return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
+      return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" data-tip="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
         `${TURN_GIT_ICON}<span>${escapeHtml(title)}</span></button>`;
     }).join("") + '</div>'
     : "";
@@ -337,7 +337,7 @@ function renderTurnFiles(el, block) {
         detail.replaceChildren();
       }
       button.setAttribute("aria-expanded", expanded ? "true" : "false");
-      button.title = `${expanded ? "收起" : "展开"}${file.path} 的更改详情`;
+      PiTooltip.setText(button, `${expanded ? "收起" : "展开"}${file.path} 的更改详情`);
       detail.hidden = !expanded;
       button.closest(".turn-file").classList.toggle("expanded", expanded);
       scrollToBottom();
@@ -558,7 +558,7 @@ function refreshActivityGroup(group) {
   const header = el.querySelector(".activity-header");
   if (header) {
     header.setAttribute("aria-expanded", group.expanded ? "true" : "false");
-    header.title = group.expanded ? "收起执行记录" : "展开执行记录";
+    PiTooltip.setText(header, group.expanded ? "收起执行记录" : "展开执行记录");
   }
 }
 
@@ -640,7 +640,7 @@ function appendToolBlock(toolBlock, timing) {
 function commandDetailHtml(block) {
   const command = block.args && typeof block.args.command === "string" ? block.args.command : "";
   const displayCommand = command || "（命令内容不可用）";
-  return `<span class="tool-command-detail"><span class="tool-command-prompt" aria-hidden="true">$</span><code title="${escapeHtml(displayCommand)}">${escapeHtml(displayCommand)}</code></span>`;
+  return `<span class="tool-command-detail"><span class="tool-command-prompt" aria-hidden="true">$</span><code data-tip="${escapeHtml(displayCommand)}">${escapeHtml(displayCommand)}</code></span>`;
 }
 
 function renderSubagentCard(el, block) {
@@ -759,7 +759,7 @@ function renderToolCard(el, block) {
   if (isCommand) {
     el.classList.add("tool-card-inline-command");
     el.innerHTML =
-      `<button type="button" class="tool-command-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起命令输出" : "展开命令输出"}">` +
+      `<button type="button" class="tool-command-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起命令输出" : "展开命令输出"}">` +
       statusHtml +
       commandDetailHtml(block) +
       `<span class="tool-command-chevron tool-item-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
@@ -780,7 +780,7 @@ function renderToolCard(el, block) {
   const headerClass = isChangeDisclosure ? "tool-edit-header" : "tool-detail-header";
   const chevronClass = isChangeDisclosure ? "tool-edit-chevron" : "tool-detail-chevron";
   el.innerHTML =
-    `<button type="button" class="${headerClass} tool-disclosure-header tool-inline-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起" : "展开"}${escapeHtml(detailLabel)}详情">` +
+    `<button type="button" class="${headerClass} tool-disclosure-header tool-inline-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起" : "展开"}${escapeHtml(detailLabel)}详情">` +
     statusHtml +
     nameHtml +
     `<span class="tool-keyarg">${escapeHtml(keyArg)}</span>` +

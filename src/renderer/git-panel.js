@@ -372,13 +372,13 @@ window.GitPanel = (() => {
       `<div class="gp-changes" id="gp-changes"></div>` +
       `<div class="gp-commit">` +
       `<div class="gp-commit-toolbar">` +
-      `<button class="gp-ai-btn" id="gp-ai-gen" title="根据改动内容用 AI 生成提交信息">` +
+      `<button class="gp-ai-btn" id="gp-ai-gen" data-tip="根据改动内容用 AI 生成提交信息">` +
       `<svg viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z" stroke-linejoin="round"/></svg>` +
       `<span id="gp-ai-label">AI 生成</span></button>` +
-      `<button class="icon-btn gp-ai-gear" id="gp-ai-settings" title="AI 生成设置（模型与提示词）">` +
+      `<button class="icon-btn gp-ai-gear" id="gp-ai-settings" data-tip="AI 生成设置（模型与提示词）">` +
       `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M13.3 9.4a1.7 1.7 0 00.34 1.87l.06.06a1.3 1.3 0 11-1.84 1.84l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1.03 1.56v.17a1.3 1.3 0 11-2.6 0v-.09a1.7 1.7 0 00-1.11-1.56 1.7 1.7 0 00-1.87.34l-.06.06a1.3 1.3 0 11-1.84-1.84l.06-.06A1.7 1.7 0 002.7 9.4a1.7 1.7 0 00-1.56-1.03H.97a1.3 1.3 0 110-2.6h.09A1.7 1.7 0 002.62 4.7a1.7 1.7 0 00-.34-1.87l-.06-.06a1.3 1.3 0 111.84-1.84l.06.06a1.7 1.7 0 001.87.34h.08A1.7 1.7 0 007.1 1.77V1.6a1.3 1.3 0 012.6 0v.09a1.7 1.7 0 001.03 1.56 1.7 1.7 0 001.87-.34l.06-.06a1.3 1.3 0 111.84 1.84l-.06.06a1.7 1.7 0 00-.34 1.87v.08c.27.63.94 1.03 1.63 1.03h.17a1.3 1.3 0 110 2.6h-.09c-.63 0-1.2.4-1.51 1.07z" stroke-linejoin="round"/></svg>` +
       `</button>` +
-      `<label class="gp-amend" title="修正上一次提交（amend）"><input type="checkbox" id="gp-amend" /> 修正</label>` +
+      `<label class="gp-amend" data-tip="修正上一次提交（amend）"><input type="checkbox" id="gp-amend" /> 修正</label>` +
       `</div>` +
       `<div class="gp-ai-pop hidden" id="gp-ai-pop">` +
       `<div class="gp-ai-pop-title">AI 生成设置</div>` +
@@ -390,7 +390,7 @@ window.GitPanel = (() => {
       `<textarea id="gp-msg" placeholder="提交消息…（Ctrl+Enter 提交）" spellcheck="false"></textarea>` +
       `<div class="gp-commit-btns">` +
       `<button class="btn btn-send" id="gp-commit">提交</button>` +
-      `<button class="btn" id="gp-commit-push" title="提交后推送到远端">提交并推送</button>` +
+      `<button class="btn" id="gp-commit-push" data-tip="提交后推送到远端">提交并推送</button>` +
       `</div></div></aside>` +
       `<div class="gp-right">` +
       `<div class="gp-tabs" id="gp-tabs">` +
@@ -419,7 +419,7 @@ window.GitPanel = (() => {
     const busy = !!gp.busy;
     h.innerHTML =
       `<div class="gp-title">` +
-      `<button class="gp-branch-chip" id="gp-branch-btn" title="切换 / 新建分支">` +
+      `<button class="gp-branch-chip" id="gp-branch-btn" data-tip="切换 / 新建分支">` +
       `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
       `<span class="gp-branch-name">${escapeHtml(branch)}</span>` +
       `<svg class="gp-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
@@ -429,11 +429,11 @@ window.GitPanel = (() => {
       `<div class="gp-actions">` +
       (frontendPackUi ? frontendPackUi.buttonHtml() : "") +
       (sitePublishUi ? sitePublishUi.buttonHtml() : "") +
-      `<button class="btn gp-op" id="gp-fetch" ${busy ? "disabled" : ""} title="获取远端更新（git fetch --all --prune）">获取</button>` +
-      `<button class="btn gp-op" id="gp-pull" ${busy ? "disabled" : ""} title="拉取远端提交到当前分支（git pull）">拉取</button>` +
-      `<button class="btn gp-op" id="gp-push" ${busy ? "disabled" : ""} title="推送当前分支到远端（git push）">推送</button>` +
-      `<button class="icon-btn" id="gp-refresh" title="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
-      `<button class="icon-btn" id="gp-close" title="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
+      `<button class="btn gp-op" id="gp-fetch" ${busy ? "disabled" : ""} data-tip="获取远端更新（git fetch --all --prune）">获取</button>` +
+      `<button class="btn gp-op" id="gp-pull" ${busy ? "disabled" : ""} data-tip="拉取远端提交到当前分支（git pull）">拉取</button>` +
+      `<button class="btn gp-op" id="gp-push" ${busy ? "disabled" : ""} data-tip="推送当前分支到远端（git push）">推送</button>` +
+      `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+      `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
       `</div>` +
       `<div class="gp-branch-pop hidden" id="gp-branch-pop"></div>`;
     if (gp.branchPopOpen) renderBranchPop();
@@ -480,7 +480,7 @@ window.GitPanel = (() => {
     } else if (gp.tab === "branches") {
       box.innerHTML = gp.branches
         ? GitViews.branchesHtml({ local: gp.branches.local, remote: gp.branches.remote, current: gp.status ? gp.status.branch : "" })
-        : loadingHtml("正在加载分支…");
+        : loadingHtml("正在加载分支…", { rows: 5 });
     } else {
       box.innerHTML = diffTabHtml();
     }
@@ -491,7 +491,7 @@ window.GitPanel = (() => {
     if (!box) return;
     const listHtml = gp.log
       ? GitViews.historyHtml(filteredLog(), { selectedHash: gp.detailHash })
-      : loadingHtml("正在加载提交历史…");
+      : loadingHtml("正在加载提交历史…", { rows: 8 });
     box.innerHTML =
       `<div class="gp-hist-list">` +
       GitViews.historyBarHtml({ branches: gp.branches, refValue: gp.histRef, query: gp.histQuery }) +
@@ -565,7 +565,14 @@ window.GitPanel = (() => {
     renderTabContent();
   }
 
-  function loadingHtml(text) {
+  function loadingHtml(text, { rows = 0 } = {}) {
+    if (rows) {
+      // 骨架屏：结构化列表（历史/分支）加载时用占位条替代单行 spinner，感知更快
+      const bars = Array.from({ length: rows }, (_, i) =>
+        `<div class="skeleton-row" style="--d:${i * 0.07}s"><span class="skeleton-bar w-lg"></span><span class="skeleton-bar w-md"></span><span class="skeleton-bar w-sm"></span></div>`
+      ).join("");
+      return `<div class="skeleton-list" role="status" aria-label="${escapeHtml(text)}">${bars}</div>`;
+    }
     return `<div class="pv-loading"><span class="spinner"></span><span>${text}</span></div>`;
   }
 

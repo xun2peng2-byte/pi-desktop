@@ -103,7 +103,7 @@ function syncTurnNavigation(options = {}) {
         `<span class="chat-turn-nav-meta"><span>${escapeHtml(order)}</span><time>${escapeHtml(time)}</time></span>` +
         `<span class="chat-turn-nav-prompt">${escapeHtml(turnPromptSummary(block))}</span>` +
       "</span>";
-    button.title = turnPromptSummary(block);
+    PiTooltip.setText(button, turnPromptSummary(block));
     fragment.appendChild(button);
   });
   els.chatTurnNavList.appendChild(fragment);

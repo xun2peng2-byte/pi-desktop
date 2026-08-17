@@ -46,7 +46,7 @@ async function openSshManager() {
 function sshRuntimeMarkup() {
   const runtime = state.sshRuntime || {};
   if (runtime.available && runtime.bridgeReady) {
-    return `<div class="ssh-runtime ready"><span class="ssh-runtime-dot"></span><span>sshpass 已就绪</span><span class="ssh-runtime-path mono" title="${escapeHtml(runtime.sshpassPath || "")}">${escapeHtml(runtime.sshpassPath || "")}</span></div>`;
+    return `<div class="ssh-runtime ready"><span class="ssh-runtime-dot"></span><span>sshpass 已就绪</span><span class="ssh-runtime-path mono" data-tip="${escapeHtml(runtime.sshpassPath || "")}">${escapeHtml(runtime.sshpassPath || "")}</span></div>`;
   }
   return `<div class="ssh-runtime error"><span class="ssh-runtime-dot"></span><span>${escapeHtml(runtime.error || (runtime.bridgeReady === false ? "SSH 执行代理未就绪" : "SSH 运行时不可用"))}</span></div>`;
 }
@@ -67,18 +67,18 @@ function renderSshList() {
               <span class="ssh-row-name">${escapeHtml(connection.name)}</span>
               <span class="ssh-row-endpoint mono">${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</span>
             </span>
-            <span class="ssh-row-auth" title="${connection.authType === "key" ? escapeHtml(connection.keyPath || "SSH Agent") : "密码认证"}">${connection.authType === "key" ? SSH_KEY_ICON : "密码"}</span>
+            <span class="ssh-row-auth" data-tip="${connection.authType === "key" ? escapeHtml(connection.keyPath || "SSH Agent") : "密码认证"}">${connection.authType === "key" ? SSH_KEY_ICON : "密码"}</span>
             <span class="ssh-row-status" data-ssh-status></span>
-            <button class="ssh-icon-button" data-ssh-reference title="在对话中引用" aria-label="在对话中引用">
+            <button class="ssh-icon-button" data-ssh-reference data-tip="在对话中引用" aria-label="在对话中引用">
               <svg viewBox="0 0 16 16"><path d="M6.2 9.8l3.6-3.6M5.1 11.9l-1 .1a2.4 2.4 0 01-1.7-4.1l2-2a2.4 2.4 0 013.4 0M10.9 4.1l1-.1a2.4 2.4 0 011.7 4.1l-2 2a2.4 2.4 0 01-3.4 0" stroke-linecap="round"/></svg>
             </button>
-            <button class="ssh-icon-button" data-ssh-test title="测试连接" aria-label="测试连接">
+            <button class="ssh-icon-button" data-ssh-test data-tip="测试连接" aria-label="测试连接">
               <svg viewBox="0 0 16 16"><path d="M3 8.2l3.1 3.1L13 4.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <button class="ssh-icon-button" data-ssh-edit title="编辑连接" aria-label="编辑连接">
+            <button class="ssh-icon-button" data-ssh-edit data-tip="编辑连接" aria-label="编辑连接">
               <svg viewBox="0 0 16 16"><path d="M10.8 2.8l2.4 2.4-7.6 7.6-3 .6.6-3z" stroke-linejoin="round"/></svg>
             </button>
-            <button class="ssh-icon-button danger" data-ssh-delete title="删除连接" aria-label="删除连接">
+            <button class="ssh-icon-button danger" data-ssh-delete data-tip="删除连接" aria-label="删除连接">
               <svg viewBox="0 0 16 16"><path d="M3.2 4.5h9.6M6.2 2.5h3.6M5 4.5l.6 9h4.8l.6-9" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>`).join("")}</div>`
@@ -114,7 +114,7 @@ function renderSshForm(connection) {
         sshField(editing ? "密码（留空则保持不变）" : "密码", `<input id="ssh-password" type="password" autocomplete="new-password" placeholder="${editing ? "••••••••" : "SSH 密码"}">`) +
       `</div>` +
       `<div data-ssh-auth-fields="key" ${authType === "key" ? "" : "hidden"}>` +
-        sshField("私钥", `<span class="ssh-key-input"><input id="ssh-key-path" type="text" value="${escapeHtml(source.keyPath || "")}" placeholder="SSH Agent 或私钥路径" spellcheck="false"><button type="button" data-ssh-pick-key title="选择 SSH 私钥" aria-label="选择 SSH 私钥">${SSH_FOLDER_ICON}</button></span>`) +
+        sshField("私钥", `<span class="ssh-key-input"><input id="ssh-key-path" type="text" value="${escapeHtml(source.keyPath || "")}" placeholder="SSH Agent 或私钥路径" spellcheck="false"><button type="button" data-ssh-pick-key data-tip="选择 SSH 私钥" aria-label="选择 SSH 私钥">${SSH_FOLDER_ICON}</button></span>`) +
         sshField(editing ? "私钥口令（留空则保持不变）" : "私钥口令", `<input id="ssh-passphrase" type="password" autocomplete="new-password" placeholder="可选">`) +
       `</div>` +
     `</div>` +
@@ -179,7 +179,7 @@ function renderSshImport() {
   els.sshModal.innerHTML =
     `<div class="ssh-head"><div><h3>导入本机 SSH</h3><div class="ssh-count">${connections.length} 个连接 · ${keys.length} 个私钥</div></div>` +
       `<button class="btn" data-ssh-choose-directory>${SSH_FOLDER_ICON}<span>选择文件夹</span></button></div>` +
-    `<div class="ssh-import-source"><span class="mono" title="${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}">${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}</span>${sourceState}</div>` +
+    `<div class="ssh-import-source"><span class="mono" data-tip="${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}">${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}</span>${sourceState}</div>` +
     (connections.length
       ? `<div class="ssh-import-section"><div class="ssh-import-section-head"><span>OpenSSH 连接</span><label><input type="checkbox" data-ssh-import-all checked>全选</label></div>` +
         `<div class="ssh-import-list">${connections.map((connection) => `
@@ -187,13 +187,13 @@ function renderSshImport() {
             <input type="checkbox" data-ssh-import-id="${escapeHtml(connection.id)}" checked>
             <span class="ssh-row-icon">${SSH_ICON}</span>
             <span class="ssh-row-copy"><span class="ssh-row-name">${escapeHtml(connection.name)}</span><span class="ssh-row-endpoint mono">${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</span></span>
-            <span class="ssh-import-key" title="${escapeHtml(connection.keyPath || "SSH Agent")}">${SSH_KEY_ICON}<span>${escapeHtml(connection.keyName || "SSH Agent")}</span></span>
+            <span class="ssh-import-key" data-tip="${escapeHtml(connection.keyPath || "SSH Agent")}">${SSH_KEY_ICON}<span>${escapeHtml(connection.keyName || "SSH Agent")}</span></span>
           </label>`).join("")}</div></div>`
       : `<div class="ssh-import-empty">未找到可导入的 OpenSSH 连接</div>`) +
     (keys.length
       ? `<div class="ssh-import-section"><div class="ssh-import-section-head"><span>本机私钥</span></div>` +
         `<div class="ssh-key-list">${keys.map((key) => `
-          <div class="ssh-key-row"><span class="ssh-row-icon">${SSH_KEY_ICON}</span><span class="ssh-row-copy"><span class="ssh-row-name">${escapeHtml(key.name)}</span><span class="ssh-row-endpoint mono" title="${escapeHtml(key.path)}">${escapeHtml(key.path)}</span></span><button class="btn" data-ssh-use-key="${escapeHtml(key.id)}">添加连接</button></div>`).join("")}</div></div>`
+          <div class="ssh-key-row"><span class="ssh-row-icon">${SSH_KEY_ICON}</span><span class="ssh-row-copy"><span class="ssh-row-name">${escapeHtml(key.name)}</span><span class="ssh-row-endpoint mono" data-tip="${escapeHtml(key.path)}">${escapeHtml(key.path)}</span></span><button class="btn" data-ssh-use-key="${escapeHtml(key.id)}">添加连接</button></div>`).join("")}</div></div>`
       : "") +
     `<div class="modal-buttons ssh-footer"><button class="btn" data-ssh-back>返回</button>` +
       `<button class="btn btn-send" data-ssh-import-selected ${connections.length ? "" : "disabled"}>导入 ${connections.length} 个连接</button></div>`;
@@ -370,7 +370,7 @@ async function showSshReferencePicker() {
   els.btnSshRef.classList.add("active");
   els.sshRefPopover.classList.remove("hidden");
   els.sshRefPopover.innerHTML = `
-    <div class="db-ref-pop-head"><span>引用 SSH 连接</span><button data-ssh-open title="管理 SSH 连接">${SSH_ICON}</button></div>
+    <div class="db-ref-pop-head"><span>引用 SSH 连接</span><button data-ssh-open data-tip="管理 SSH 连接">${SSH_ICON}</button></div>
     <input class="db-ref-search" type="search" placeholder="搜索已保存的 SSH 连接" spellcheck="false">
     <div class="db-ref-list"><div class="db-ref-empty"><span class="db-ref-spinner"></span>正在读取...</div></div>`;
   const result = await refreshSshConnections();

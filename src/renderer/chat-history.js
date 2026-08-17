@@ -503,6 +503,20 @@ function createBlocksFromMessages(messages, options = {}) {
       continue;
     }
 
+    if (message.role === "compactionSummary" || message.role === "branchSummary") {
+      const text = typeof message.summary === "string" ? message.summary.trim() : "";
+      if (text) {
+        blocks.push({
+          id: nextBlockId(),
+          kind: "summary",
+          text,
+          summaryType: message.role === "branchSummary" ? "branch" : "compaction",
+          expanded: false,
+        });
+      }
+      continue;
+    }
+
     // 扩展 / 自定义消息
     const text = messageText(message).trim();
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });

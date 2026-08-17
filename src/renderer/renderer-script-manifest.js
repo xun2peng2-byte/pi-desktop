@@ -2,6 +2,7 @@
 
 globalThis.PiRendererScriptManifest = Object.freeze([
   "../../release-notes.js",
+  "ui-tooltip.js",
   "markdown.js",
   "thinking-filter.js",
   "assistant-stream.js",

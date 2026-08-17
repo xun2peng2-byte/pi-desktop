@@ -21,15 +21,16 @@ async function refreshGitButton(status) {
   if (!label) return;
   if (!result || !result.ok) {
     label.textContent = "Git";
-    els.btnGit.title = "Git 管理（当前项目不是 git 仓库）";
-    els.btnGit.setAttribute("aria-label", els.btnGit.title);
+    PiTooltip.setText(els.btnGit, "Git 管理（当前项目不是 git 仓库）");
+    els.btnGit.setAttribute("aria-label", "Git 管理（当前项目不是 git 仓库）");
     return;
   }
   const branch = result.branch || "Git";
   const sync = [result.behind > 0 ? `↓${result.behind}` : "", result.ahead > 0 ? `↑${result.ahead}` : ""].filter(Boolean).join(" ");
   label.textContent = branch;
-  els.btnGit.title = `Git 管理（Ctrl+G）· ${branch}${sync ? " " + sync : ""}`;
-  els.btnGit.setAttribute("aria-label", els.btnGit.title);
+  const tip = `Git 管理（Ctrl+G）· ${branch}${sync ? " " + sync : ""}`;
+  PiTooltip.setText(els.btnGit, tip);
+  els.btnGit.setAttribute("aria-label", tip);
 }
 
 function applyConnectData(data, { retainConversation = false } = {}) {

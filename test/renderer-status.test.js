@@ -75,3 +75,27 @@ test("streaming thought label follows the current run phase", () => {
   vm.runInContext('state.runPhase = "waiting"; refreshStreamingThought()', context);
   assert.equal(label.textContent, "等待操作");
 });
+
+test("history summaries use a collapsed disclosure instead of a notice", () => {
+  const history = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-history.js"), "utf8");
+  const blocks = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8");
+  assert.match(history, /message\.role === "compactionSummary" \|\| message\.role === "branchSummary"/);
+  assert.match(history, /kind: "summary"/);
+  assert.match(blocks, /class="chat-summary-header" aria-expanded="\$\{expanded\}"/);
+  assert.match(blocks, /class="chat-summary-body"\$\{expanded \? "" : " hidden"\}/);
+});
+
+test("custom tooltips support keyboard focus and name icon-only buttons", () => {
+  const tooltip = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "ui-tooltip.js"), "utf8");
+  const publisher = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "site-publish-ui.js"), "utf8");
+  assert.match(tooltip, /document\.addEventListener\("focusin", onFocusIn\)/);
+  assert.match(tooltip, /document\.addEventListener\("focusout", onFocusOut\)/);
+  assert.match(tooltip, /node\.setAttribute\("aria-label", tip\)/);
+  assert.match(tooltip, /new MutationObserver/);
+  assert.match(tooltip, /let scheduled = null/);
+  assert.match(tooltip, /else clearTimers\(\);/);
+  assert.match(tooltip, /function cancelScheduled\(\)/);
+  assert.match(tooltip, /else if \(node === scheduled\) \{[\s\S]*cancelScheduled\(\);[\s\S]*scheduleHide\(\);/);
+  assert.doesNotMatch(publisher, /id="gp-site-publish"[\s\S]{0,180}title=/);
+  assert.match(publisher, /id="gp-site-publish"[\s\S]{0,180}data-tip=/);
+});

@@ -210,18 +210,19 @@ function renderAttachTray() {
   const atts = state.pendingAttachments;
   els.attachTray.classList.toggle("hidden", !atts.length);
   els.attachTray.innerHTML = "";
+  if (typeof updateSendEnabled === "function") updateSendEnabled();
   for (const att of atts) {
     const chip = document.createElement("div");
     chip.className = `attach-chip ${att.kind}`;
     if (att.kind === "image") {
       chip.innerHTML =
         `<button type="button" class="attach-thumb" data-image-preview aria-label="放大查看 ${escapeHtml(att.name)}"><img src="${att.previewUrl}" alt="${escapeHtml(att.name)}"></button>` +
-        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(fmtSize(att.size))}</span></span>`;
     } else if (att.kind === "database") {
       chip.innerHTML =
         `<span class="attach-db-badge">${DB_REF_ICON}</span>` +
-        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(DB_REF_TYPE_LABELS[att.type] || att.type || "数据库")} · ${escapeHtml(att.scopeLabel)}</span></span>`;
     } else if (att.kind === "context-reference") {
       const isSession = att.referenceKind === "session";
@@ -230,18 +231,18 @@ function renderAttachTray() {
       const referenceIcon = isSession ? CHAT_REF_ICON : isSkill ? SKILL_REF_ICON : PROJECT_REF_ICON;
       chip.innerHTML =
         `<span class="attach-context-badge ${att.referenceKind}">${referenceIcon}</span>` +
-        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${referenceType}${att.description ? ` · ${escapeHtml(att.description)}` : ""}</span></span>`;
     } else {
       const badge = (att.ext || "file").slice(0, 4).toUpperCase();
       chip.innerHTML =
         `<span class="attach-badge ${att.kindCls}">${escapeHtml(badge)}</span>` +
-        `<span class="attach-meta"><span class="attach-name" title="${escapeHtml(att.path)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.path)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${escapeHtml(att.typeLabel)} · ${escapeHtml(fmtSize(att.size))}</span></span>`;
     }
     const rm = document.createElement("button");
     rm.className = "attach-remove";
-    rm.title = att.kind === "database" ? "移除数据库引用" : att.kind === "context-reference" ? "移除引用" : "移除附件";
+    PiTooltip.setText(rm, att.kind === "database" ? "移除数据库引用" : att.kind === "context-reference" ? "移除引用" : "移除附件");
     rm.innerHTML = ICON_X_SM;
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((a) => a.id !== att.id);
@@ -389,7 +390,7 @@ async function showDbRefPopover() {
   els.btnDbRef.classList.add("active");
   els.dbRefPopover.classList.remove("hidden");
   els.dbRefPopover.innerHTML = `
-    <div class="db-ref-pop-head"><span>引用数据库</span><button data-db-ref-open title="打开数据库管理">${DB_REF_ICON}</button></div>
+    <div class="db-ref-pop-head"><span>引用数据库</span><button data-db-ref-open data-tip="打开数据库管理">${DB_REF_ICON}</button></div>
     <input class="db-ref-search" type="search" placeholder="搜索已保存的数据源" spellcheck="false" />
     <div class="db-ref-list"><div class="db-ref-empty"><span class="db-ref-spinner"></span>正在读取…</div></div>`;
   const result = await api.dbListSources();
@@ -800,7 +801,7 @@ async function sendCurrentInput() {
     els.btnDbRef.disabled = false;
     if (els.btnSshRef) els.btnSshRef.disabled = false;
     els.attachTray.inert = false;
-    els.btnSend.disabled = false;
+    updateSendEnabled();
   }
 }
 
@@ -868,11 +869,18 @@ els.input.addEventListener("keydown", (e) => {
   }
 });
 
+function updateSendEnabled() {
+  // 有附件时即使无文本也可发送；发送中（composerSendPending）由 sendCurrentInput 自己管理 disabled
+  els.btnSend.disabled = composerSendPending || (!els.input.value.trim() && !state.pendingAttachments.length);
+}
+
 els.input.addEventListener("input", () => {
   autogrow();
+  updateSendEnabled();
   updateContextReferencePopup();
   updateSlashPopup();
 });
+updateSendEnabled();
 
 // --- 斜杠命令 ----------------------------------------------------------------
 

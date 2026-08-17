@@ -80,9 +80,9 @@ window.DbViews = (() => {
       </div>
       <div class="dbp-top-right">
         <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
-        <button class="db-btn" data-action="new-console" title="为当前选中数据源新建 SQL 控制台">${icon("console")}<span>SQL 控制台</span></button>
-        <button class="db-icon-btn" data-action="refresh-sources" title="刷新数据源列表">${icon("refresh")}</button>
-        <button class="db-icon-btn danger-hover" data-action="close" title="关闭（Esc）">${icon("close")}</button>
+        <button class="db-btn" data-action="new-console" data-tip="为当前选中数据源新建 SQL 控制台">${icon("console")}<span>SQL 控制台</span></button>
+        <button class="db-icon-btn" data-action="refresh-sources" data-tip="刷新数据源列表">${icon("refresh")}</button>
+        <button class="db-icon-btn danger-hover" data-action="close" data-tip="关闭（Esc）">${icon("close")}</button>
       </div>
     </div>
     <div class="dbp-body">
@@ -94,7 +94,7 @@ window.DbViews = (() => {
         <div class="dbp-tree" id="dbp-tree"></div>
         <div class="dbp-side-foot" id="dbp-side-foot"></div>
       </aside>
-      <div class="dbp-side-resizer" title="拖拽调整宽度"></div>
+      <div class="dbp-side-resizer" data-tip="拖拽调整宽度"></div>
       <div class="dbp-main">
         <div class="dbp-tabs" id="dbp-tabs"></div>
         <div class="dbp-content" id="dbp-content"></div>
@@ -177,7 +177,7 @@ window.DbViews = (() => {
     <div class="dbt-node dbt-${kind}" style="--depth:${depth}" ${attrs || ""}>
       ${caret}
       ${badge || icon(iconName || "table")}
-      <span class="dbt-label" title="${e(label)}${comment ? " — " + e(comment) : ""}">${e(label)}</span>
+      <span class="dbt-label" data-tip="${e(label)}${comment ? " — " + e(comment) : ""}">${e(label)}</span>
       ${comment ? `<span class="dbt-comment">${e(comment)}</span>` : ""}
       ${meta != null && meta !== "" ? `<span class="dbt-meta">${e(meta)}</span>` : ""}
       ${actions ? `<span class="dbt-actions">${actions}</span>` : ""}
@@ -189,10 +189,10 @@ window.DbViews = (() => {
     const dot = rt.connected ? "ok" : rt.status === "error" ? "err" : "idle";
     const actions = [
       rt.connected
-        ? `<button class="dbt-act" data-action="disconnect-source" title="断开">${icon("close")}</button>`
-        : `<button class="dbt-act" data-action="connect-source" title="连接">${icon("plug")}</button>`,
-      `<button class="dbt-act" data-action="edit-source" title="编辑">${icon("edit")}</button>`,
-      `<button class="dbt-act" data-action="new-console" title="SQL 控制台">${icon("console")}</button>`,
+        ? `<button class="dbt-act" data-action="disconnect-source" data-tip="断开">${icon("close")}</button>`
+        : `<button class="dbt-act" data-action="connect-source" data-tip="连接">${icon("plug")}</button>`,
+      `<button class="dbt-act" data-action="edit-source" data-tip="编辑">${icon("edit")}</button>`,
+      `<button class="dbt-act" data-action="new-console" data-tip="SQL 控制台">${icon("console")}</button>`,
     ].join("");
     const meta = rt.connected && src.runtime.serverVersion ? src.runtime.serverVersion.split(" ")[0] : TYPE_META[src.type] ? TYPE_META[src.type].hint : "";
     return treeNode({
@@ -208,6 +208,17 @@ window.DbViews = (() => {
     return `<div class="dbt-node dbt-empty" style="--depth:${depth}"><span class="dbt-caret empty"></span><span class="dbt-comment">${e(text)}</span></div>`;
   }
 
+  /** 展开数据源/分组时的骨架占位行 */
+  function skeletonNodes(depth, count) {
+    let html = "";
+    for (let i = 0; i < count; i++) {
+      html += `<div class="dbt-node dbt-skeleton" style="--depth:${depth + 1}">` +
+        `<span class="dbt-caret empty"></span>` +
+        `<span class="skeleton-bar" style="width:${30 + ((i * 13) % 35)}%"></span></div>`;
+    }
+    return html;
+  }
+
   /** 数据源下的「激活库/schema」过滤行：点开选择器勾选可见子集 */
   function scopeRow(src, node) {
     const all = node.children || [];
@@ -215,12 +226,12 @@ window.DbViews = (() => {
     const shown = active ? all.filter((g) => active.includes(g.name)).length : all.length;
     const kindLabel = all[0] && all[0].kind === "schema" ? "Schema" : "库";
     const label = active ? `${kindLabel}：已选 ${shown}/${all.length}` : `${kindLabel}：全部 ${all.length} 个`;
-    return `<div class="dbt-node dbt-scope" style="--depth:1" data-kind="scope" data-source="${e(src.id)}" title="选择要在树中显示的${kindLabel}（仅影响显示与加载，不影响连接）">
+    return `<div class="dbt-node dbt-scope" style="--depth:1" data-kind="scope" data-source="${e(src.id)}" data-tip="选择要在树中显示的${kindLabel}（仅影响显示与加载，不影响连接）">
       <span class="dbt-caret empty"></span>
       ${icon("filter")}
       <span class="dbt-label">${e(label)}</span>
       <span class="dbt-actions">
-        <button class="dbt-act" data-action="pick-groups" title="选择显示的${kindLabel}">${icon("edit")}</button>
+        <button class="dbt-act" data-action="pick-groups" data-tip="选择显示的${kindLabel}">${icon("edit")}</button>
       </span>
     </div>`;
   }
@@ -234,7 +245,7 @@ window.DbViews = (() => {
     const titleKind = kindLabel === "Schema" ? " Schema" : kindLabel;
     const rows = all
       .map(
-        (g) => `<label class="db-pop-check" title="${e(g.name)}">
+        (g) => `<label class="db-pop-check" data-tip="${e(g.name)}">
           <input type="checkbox" data-grp-name="${e(g.name)}" ${checked(g.name) ? "checked" : ""} />
           <span>${e(g.name)}</span>
           <span class="db-pop-dim">${g.kind === "schema" ? "schema" : "db"}</span>
@@ -401,10 +412,10 @@ window.DbViews = (() => {
     return tabs
       .map(
         (t) => `
-      <div class="dbp-tab${t.id === activeId ? " active" : ""}" data-tab="${t.id}" title="${e(t.tooltip || t.title)}">
+      <div class="dbp-tab${t.id === activeId ? " active" : ""}" data-tab="${t.id}" data-tip="${e(t.tooltip || t.title)}">
         ${t.kind === "console" ? icon("console") : t.tableKind === "view" ? icon("view") : icon("table")}
         <span class="dbp-tab-label">${e(t.title)}</span>
-        ${t.dirty ? '<span class="dbp-tab-dirty" title="有待提交更改"></span>' : ""}
+        ${t.dirty ? '<span class="dbp-tab-dirty" data-tip="有待提交更改"></span>' : ""}
         <button class="dbp-tab-close" data-action="close-tab" data-tab="${t.id}">${icon("close")}</button>
       </div>`
       )
@@ -422,14 +433,14 @@ window.DbViews = (() => {
         <div class="dbg-filter">
           ${icon("filter")}
           <input class="dbg-where" placeholder="WHERE 条件，回车应用（如 status = 1 AND type = 'a'）" value="${e(tab.where || "")}" spellcheck="false" />
-          <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" title="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
+          <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" data-tip="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
         </div>
-        <button class="db-btn sm dbg-order-btn" data-gaction="order-by" title="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
+        <button class="db-btn sm dbg-order-btn" data-gaction="order-by" data-tip="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
         <span class="db-flex-spacer"></span>
-        <button class="db-icon-btn" data-gaction="refresh" title="刷新（Ctrl+R）">${icon("refresh")}</button>
-        <button class="db-icon-btn" data-gaction="ddl" title="查看 DDL">${icon("ddl")}</button>
-        <button class="db-icon-btn" data-gaction="columns" title="列显示">${icon("eye")}</button>
-        <button class="db-btn sm" data-gaction="export" title="导出当前结果">${icon("export")}<span>导出</span></button>
+        <button class="db-icon-btn" data-gaction="refresh" data-tip="刷新（Ctrl+R）">${icon("refresh")}</button>
+        <button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>
+        <button class="db-icon-btn" data-gaction="columns" data-tip="列显示">${icon("eye")}</button>
+        <button class="db-btn sm" data-gaction="export" data-tip="导出当前结果">${icon("export")}<span>导出</span></button>
       </div>
       <div class="dbg-editbar" hidden>
         <span class="dbg-pending-label"></span>
@@ -444,11 +455,11 @@ window.DbViews = (() => {
         <span class="dbg-status"></span>
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
-          <button class="db-icon-btn sm" data-gaction="page-prev" title="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
-          <button class="db-icon-btn sm" data-gaction="page-first" title="第一页" aria-label="第一页">${icon("first")}</button>
+          <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <button class="db-icon-btn sm" data-gaction="page-first" data-tip="第一页" aria-label="第一页">${icon("first")}</button>
           <span class="dbg-page-info"></span>
-          <button class="db-icon-btn sm" data-gaction="page-next" title="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
-          <button class="db-icon-btn sm" data-gaction="page-last" title="最后一页" aria-label="最后一页">${icon("last")}</button>
+          <button class="db-icon-btn sm" data-gaction="page-next" data-tip="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <button class="db-icon-btn sm" data-gaction="page-last" data-tip="最后一页" aria-label="最后一页">${icon("last")}</button>
           <select class="db-input dbg-page-size" data-gaction="page-size">
             <option value="100">100 / 页</option>
             <option value="500" selected>500 / 页</option>
@@ -472,14 +483,14 @@ window.DbViews = (() => {
     return `
     <div class="dbc-wrap">
       <div class="dbc-toolbar">
-        <button class="db-btn sm accent" data-caction="run" title="运行当前语句（Ctrl+Enter，有选中时运行选中）">${icon("play")}<span>运行</span></button>
-        <button class="db-btn sm" data-caction="run-selected" title="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
-        <button class="db-btn sm" data-caction="run-all" title="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
-        <button class="db-btn sm" data-caction="explain" title="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
-        <button class="db-btn sm" data-caction="format" title="格式化 SQL">${icon("format")}</button>
-        <button class="db-btn sm" data-caction="history" title="历史记录">${icon("history")}</button>
+        <button class="db-btn sm accent" data-caction="run" data-tip="运行当前语句（Ctrl+Enter，有选中时运行选中）">${icon("play")}<span>运行</span></button>
+        <button class="db-btn sm" data-caction="run-selected" data-tip="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
+        <button class="db-btn sm" data-caction="run-all" data-tip="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
+        <button class="db-btn sm" data-caction="explain" data-tip="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
+        <button class="db-btn sm" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
+        <button class="db-btn sm" data-caction="history" data-tip="历史记录">${icon("history")}</button>
         <span class="db-flex-spacer"></span>
-        <button class="db-btn sm ai" data-caction="ai" title="用自然语言生成 SQL">${icon("spark")}<span>AI 写 SQL</span></button>
+        <button class="db-btn sm ai" data-caction="ai" data-tip="用自然语言生成 SQL">${icon("spark")}<span>AI 写 SQL</span></button>
       </div>
       <div class="dbc-editor">
         <pre class="dbc-hl" aria-hidden="true"><code></code></pre>
@@ -506,11 +517,11 @@ window.DbViews = (() => {
     const isRows = res.columns && res.columns.length;
     const meta = err ? "错误" : isRows ? `${res.rows.length} 行` : `${res.affectedRows} 行`;
     return `
-    <div class="dbr-tab${active ? " active" : ""}${err ? " error" : ""}" data-card="${idx}" title="${e(res.sql)}">
+    <div class="dbr-tab${active ? " active" : ""}${err ? " error" : ""}" data-card="${idx}" data-tip="${e(res.sql)}">
       ${err ? icon("warn", "dbr-err-ic") : '<span class="dbr-ok-dot"></span>'}
       <span class="dbr-tab-sql">${e(shortSql(res.sql))}</span>
       <span class="dbr-tab-meta">${e(meta)}</span>
-      <button class="dbr-tab-close" data-caction="close-result" data-card="${idx}" title="关闭结果">${icon("close")}</button>
+      <button class="dbr-tab-close" data-caction="close-result" data-card="${idx}" data-tip="关闭结果">${icon("close")}</button>
     </div>`;
   }
 
@@ -520,7 +531,7 @@ window.DbViews = (() => {
       return `
       <div class="dbr-pane error${active ? " active" : ""}" data-pane="${idx}">
         <div class="dbr-head">
-          <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
+          <span class="dbr-sql" data-tip="${e(res.sql)}">${e(oneLine(res.sql))}</span>
           <span class="db-flex-spacer"></span>
           <span class="dbr-time">${res.durationMs} ms</span>
           <button class="db-btn sm ai" data-caction="ai-fix" data-card="${idx}">${icon("spark")}<span>AI 修复</span></button>
@@ -532,11 +543,11 @@ window.DbViews = (() => {
     return `
     <div class="dbr-pane${active ? " active" : ""}" data-pane="${idx}">
       <div class="dbr-head">
-        <span class="dbr-sql" title="${e(res.sql)}">${e(oneLine(res.sql))}</span>
+        <span class="dbr-sql" data-tip="${e(res.sql)}">${e(oneLine(res.sql))}</span>
         <span class="db-flex-spacer"></span>
         <span class="dbr-count">${isRows ? `${res.rows.length} 行${res.truncated ? "（截断）" : ""}` : `影响 ${res.affectedRows} 行`}</span>
         <span class="dbr-time">${res.durationMs} ms</span>
-        ${isRows ? `<button class="db-icon-btn sm" data-caction="export-result" data-card="${idx}" title="导出结果">${icon("export")}</button>` : ""}
+        ${isRows ? `<button class="db-icon-btn sm" data-caction="export-result" data-card="${idx}" data-tip="导出结果">${icon("export")}</button>` : ""}
       </div>
       <div class="dbr-body"></div>
     </div>`;
@@ -625,7 +636,7 @@ window.DbViews = (() => {
 
   return {
     icon, typeBadge, TYPE_META, driverKeyFor,
-    shell, welcome, treeNode, sourceNode, emptyNode, scopeRow, groupPicker,
+    shell, welcome, treeNode, sourceNode, emptyNode, skeletonNodes, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
     gridShell, orderLabel, consoleShell, resultTab, resultPane,
     aiDialog, aiResult, contextMenu, ddlDrawer,

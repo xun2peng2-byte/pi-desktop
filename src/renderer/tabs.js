@@ -72,6 +72,7 @@ window.WorkspaceTabs = (() => {
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
     $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
+    if (kind === "empty") renderWorkspaceEmptyRecent();
     if (kind === "git") openGitPanel(tab);
     else {
       if (window.GitPanel) window.GitPanel.clearContext(); // 离开 Git 视图（含数据库）：路由回当前项目
@@ -488,8 +489,8 @@ window.WorkspaceTabs = (() => {
       };
     });
     pop.innerHTML = TabsView.overflowMenuHtml(items);
-    btn.title = `${overflowIds.length} 个更多标签页`;
-    btn.setAttribute("aria-label", btn.title);
+    PiTooltip.setText(btn, `${overflowIds.length} 个更多标签页`);
+    btn.setAttribute("aria-label", `${overflowIds.length} 个更多标签页`);
   }
 
   function closeOverflowMenu() {
@@ -772,6 +773,7 @@ window.WorkspaceTabs = (() => {
     });
     window.addEventListener("blur", closeTabMenu);
     $("we-new-session").addEventListener("click", () => ctx.newSession());
+    bindWorkspaceEmptyRecent();
     $("btn-git").addEventListener("click", () => togglePanel("git"));
     $("btn-db").addEventListener("click", () => togglePanel("db"));
     $("btn-usage-dashboard").addEventListener("click", () => togglePanel("usage"));
@@ -793,6 +795,33 @@ window.WorkspaceTabs = (() => {
     const idx = tabs.findIndex((t) => t.id === activeId);
     const dir = e.shiftKey ? -1 : 1;
     activate(tabs[(idx + dir + tabs.length) % tabs.length].id);
+  }
+
+  function renderWorkspaceEmptyRecent() {
+    const box = $("we-recent");
+    if (!box) return;
+    const recent = [...ctx.state.sessions]
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      .slice(0, 5);
+    box.hidden = !recent.length;
+    if (!recent.length) return;
+    box.innerHTML =
+      `<div class="we-recent-title">最近会话</div>` +
+      recent.map((s) =>
+        `<button class="we-recent-item" data-file="${escapeHtml(s.file)}">` +
+        `<span class="we-recent-name">${escapeHtml(s.title || "未命名会话")}</span>` +
+        `<span class="we-recent-meta">${escapeHtml(ctx.projectName(s.cwd || ""))} · ${fmtTime(s.mtime || 0)}</span>` +
+        `</button>`
+      ).join("");
+  }
+
+  function bindWorkspaceEmptyRecent() {
+    const box = $("we-recent");
+    if (!box) return;
+    box.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-file]");
+      if (item) ctx.switchToSession(item.dataset.file);
+    });
   }
 
   function bindAddMenu() {

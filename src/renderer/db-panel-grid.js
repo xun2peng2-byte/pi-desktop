@@ -139,8 +139,8 @@ window.DbGrid = (() => {
           .filter(Boolean)
           .join(" — ");
         const commentChip = meta && meta.comment ? `<span class="dbg-col-comment">${escapeHtml(meta.comment)}</span>` : "";
-        return `<th data-col="${escapeHtml(c.name)}" class="${dir ? "sorted" : ""}" title="${escapeHtml(title)}">
-          ${pk ? '<span class="dbg-pk" title="主键">' + DbViews.icon("pk") + "</span>" : ""}
+        return `<th data-col="${escapeHtml(c.name)}" class="${dir ? "sorted" : ""}" data-tip="${escapeHtml(title)}">
+          ${pk ? '<span class="dbg-pk" data-tip="主键">' + DbViews.icon("pk") + "</span>" : ""}
           <span class="dbg-col-name">${escapeHtml(c.name)}</span>${commentChip}
           <span class="dbg-sort">${dir === "asc" ? "↑" : dir === "desc" ? "↓" : ""}</span>
         </th>`;
@@ -167,7 +167,7 @@ window.DbGrid = (() => {
         const val = change ? change.value : row[c.name];
         const isNull = change ? change.isNull : val === null;
         const cls = ["dbg-cell", change ? "edited" : "", deleted ? "deleted" : ""].join(" ");
-        return `<td class="${cls}" data-ri="${ri}" data-col="${escapeHtml(c.name)}" title="双击编辑">${cellDisplay(val, isNull)}</td>`;
+        return `<td class="${cls}" data-ri="${ri}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${cellDisplay(val, isNull)}</td>`;
       })
       .join("");
     return `<tr class="${deleted ? "row-deleted" : ""}" data-row="${ri}"><td class="dbg-rn">${ri + 1 + tab.page * tab.pageSize}</td>${cells}</tr>`;
@@ -177,7 +177,7 @@ window.DbGrid = (() => {
     const cells = cols
       .map((c) => {
         const val = nr.values[c.name];
-        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}" title="双击编辑">${cellDisplay(val, val === null || val === undefined)}</td>`;
+        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${cellDisplay(val, val === null || val === undefined)}</td>`;
       })
       .join("");
     return `<tr class="row-new" data-new="${ni}"><td class="dbg-rn">＋</td>${cells}</tr>`;
@@ -190,10 +190,10 @@ window.DbGrid = (() => {
     if (typeof val === "number") return `<span class="dbv-num">${escapeHtml(String(val))}</span>`;
     const s = String(val);
     if (looksLikeJson(s)) {
-      return `<span class="dbv-json" data-json="1" title="点击展开 JSON">${s.length > 40 ? escapeHtml(s.slice(0, 40)) + "…" : escapeHtml(s)}</span>`;
+      return `<span class="dbv-json" data-json="1" data-tip="点击展开 JSON">${s.length > 40 ? escapeHtml(s.slice(0, 40)) + "…" : escapeHtml(s)}</span>`;
     }
     if (s.length > CELL_TEXT_LIMIT) {
-      return `<span class="dbv-text" title="${escapeHtml(s)}">${escapeHtml(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
+      return `<span class="dbv-text" data-tip="${escapeHtml(s)}">${escapeHtml(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
     }
     return `<span class="dbv-text">${escapeHtml(s)}</span>`;
   }
@@ -220,7 +220,7 @@ window.DbGrid = (() => {
     }
     const total = tab.total != null ? tab.total : "?";
     const pages = pageCount(tab);
-    status.innerHTML = `${tab.pk && tab.pk.length ? "" : '<span class="dbg-nopk" title="无主键：编辑将按整行快照匹配">无声明主键</span>'}<span class="dbg-rows-label">${total} 行</span>`;
+    status.innerHTML = `${tab.pk && tab.pk.length ? "" : '<span class="dbg-nopk" data-tip="无主键：编辑将按整行快照匹配">无声明主键</span>'}<span class="dbg-rows-label">${total} 行</span>`;
     pageInfo.textContent = `${tab.page + 1} / ${pages}`;
     g.el.querySelector('[data-gaction="page-prev"]').disabled = tab.page <= 0;
     g.el.querySelector('[data-gaction="page-first"]').disabled = tab.page <= 0;
@@ -240,20 +240,20 @@ window.DbGrid = (() => {
     if (tab.readonly) {
       const news = tab.newRows ? tab.newRows.length : 0;
       bar.querySelector(".dbg-pending-label").innerHTML =
-        '<span class="dbg-nopk" title="ClickHouse 是 OLAP 数据库，行级 UPDATE/DELETE 为重量级 mutation">OLAP 只读</span>' +
+        '<span class="dbg-nopk" data-tip="ClickHouse 是 OLAP 数据库，行级 UPDATE/DELETE 为重量级 mutation">OLAP 只读</span>' +
         (news ? `<span class="dbg-pending-n">${news} 行待插入</span>` : "");
       bar.querySelector('[data-gaction="add-row"]').hidden = false;
       const submitBtn = bar.querySelector('[data-gaction="submit"]');
       submitBtn.hidden = false;
       submitBtn.disabled = !news;
-      submitBtn.title = "插入选中行（INSERT）";
+      PiTooltip.setText(submitBtn, "插入选中行（INSERT）");
       for (const act of ["revert", "delete-row"]) bar.querySelector(`[data-gaction="${act}"]`).hidden = true;
       g.panel.updateTabDirty(tab, news > 0);
       return;
     }
     const label = bar.querySelector(".dbg-pending-label");
     label.innerHTML =
-      `<button class="dbg-tx-toggle" data-gaction="tx-toggle" title="点击切换提交模式">${tab.txMode === "auto" ? "自动提交" : "手动提交"}</button>` +
+      `<button class="dbg-tx-toggle" data-gaction="tx-toggle" data-tip="点击切换提交模式">${tab.txMode === "auto" ? "自动提交" : "手动提交"}</button>` +
       (n ? `<span class="dbg-pending-n">${n} 项待定更改</span>` : '<span class="dbg-clean">无更改</span>');
     bar.querySelector('[data-gaction="submit"]').disabled = !n || tab.txMode === "auto";
     bar.querySelector('[data-gaction="revert"]').disabled = !n || tab.txMode === "auto";
@@ -311,7 +311,7 @@ window.DbGrid = (() => {
     wrap.innerHTML = `
       ${long ? `<textarea rows="3" spellcheck="false"></textarea>` : `<input type="text" spellcheck="false" />`}
       <div class="dbg-editor-bar">
-        <button class="db-btn sm" data-ed="null" title="设为 NULL">∅ NULL</button>
+        <button class="db-btn sm" data-ed="null" data-tip="设为 NULL">∅ NULL</button>
         <span class="db-flex-spacer"></span>
         <button class="db-btn sm" data-ed="cancel">取消</button>
         <button class="db-btn sm accent" data-ed="ok">确定</button>
@@ -771,7 +771,7 @@ window.DbGrid = (() => {
       <div class="dbw-item${i === cmp.index ? " active" : ""}" data-i="${i}">
         <span class="dbw-kind ${it.kind}">${it.kind === "col" ? "列" : it.kind === "op" ? "符" : "词"}</span>
         <span class="dbw-name">${escapeHtml(it.label)}</span>
-        ${it.dim ? `<span class="dbw-dim" title="${escapeHtml(it.dim)}">${escapeHtml(it.dim)}</span>` : ""}
+        ${it.dim ? `<span class="dbw-dim" data-tip="${escapeHtml(it.dim)}">${escapeHtml(it.dim)}</span>` : ""}
       </div>`
       )
       .join("");

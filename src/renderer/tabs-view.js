@@ -37,19 +37,19 @@ window.TabsView = (() => {
     const el = document.createElement("div");
     el.className = "wtab" + (opts.active ? " active" : "") + (opts.pinned ? " pinned" : "");
     el.dataset.id = opts.id;
-    el.title = opts.tooltip || opts.title;
+    PiTooltip.setText(el, opts.tooltip || opts.title);
     el.draggable = true; // 拖拽调整顺序（tabs.js 处理 drag* 事件）
     el.innerHTML =
       icon(opts.kind) +
       `<span class="wtab-title">${esc(opts.title)}</span>` +
       (opts.running
-        ? `<span class="wtab-spin" title="正在运行"></span>`
+        ? `<span class="wtab-spin" data-tip="正在运行"></span>`
         : opts.done
-          ? `<span class="wtab-dot" title="已完成，点击查看"></span>`
+          ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
           : "") +
       (opts.pinned
-        ? `<span class="wtab-pin" title="已固定">${SVGS.pin}</span>`
-        : `<button class="wtab-close" title="关闭标签页">${SVGS.close}</button>`);
+        ? `<span class="wtab-pin" data-tip="已固定">${SVGS.pin}</span>`
+        : `<button class="wtab-close" data-tip="关闭标签页">${SVGS.close}</button>`);
     return el;
   }
 
@@ -85,15 +85,15 @@ window.TabsView = (() => {
     return items
       .map(
         (it) =>
-          `<button class="wtab-overflow-item" data-id="${esc(it.id)}" role="menuitem" title="${esc(it.tooltip || it.title)}">` +
+          `<button class="wtab-overflow-item" data-id="${esc(it.id)}" role="menuitem" data-tip="${esc(it.tooltip || it.title)}">` +
           icon(it.kind) +
           `<span class="wtab-overflow-title">${esc(it.title)}</span>` +
           (it.running
-            ? `<span class="wtab-spin" title="正在运行"></span>`
+            ? `<span class="wtab-spin" data-tip="正在运行"></span>`
             : it.done
-              ? `<span class="wtab-dot" title="已完成，点击查看"></span>`
+              ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
               : "") +
-          (it.pinned ? `<span class="wtab-overflow-pin" title="已固定">${SVGS.pin}</span>` : "") +
+          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : "") +
           `</button>`
       )
       .join("");

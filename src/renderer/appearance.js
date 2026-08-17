@@ -208,8 +208,8 @@ function syncImmersiveMode(wallpaperEnabled) {
   els.btnImmersive.classList.toggle("hidden", !wallpaperEnabled);
   els.btnImmersive.classList.toggle("active", immersive);
   els.btnImmersive.setAttribute("aria-pressed", immersive ? "true" : "false");
-  els.btnImmersive.title = immersive ? "退出沉浸模式" : "进入沉浸模式";
-  els.btnImmersive.setAttribute("aria-label", els.btnImmersive.title);
+  PiTooltip.setText(els.btnImmersive, immersive ? "退出沉浸模式" : "进入沉浸模式");
+  els.btnImmersive.setAttribute("aria-label", immersive ? "退出沉浸模式" : "进入沉浸模式");
 }
 
 function contentSurfaceOpacity(surfaceOpacity) {
@@ -404,7 +404,7 @@ function renderThemePicker() {
     html += '<div class="theme-list-divider"></div><div class="popover-title theme-custom-title">已导入</div>';
     html += appearanceState.customThemes.map((theme) => {
       const dot = theme.colors["--bg"] || (theme.base === "light" ? "#ffffff" : "#161618");
-      return `<button class="theme-row ${theme.id === currentTheme ? "active" : ""}" type="button" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}">` +
+      return `<button class="theme-row ${theme.id === currentTheme ? "active" : ""}" type="button" data-theme-id="${theme.id}" data-tip="${escapeHtml(theme.name)}">` +
         `<span class="theme-dot" style="background:${dot}"></span><span class="theme-row-label">${escapeHtml(theme.name)}</span>` +
         `<span class="check">${themeCheckIcon()}</span></button>`;
     }).join("");
@@ -416,11 +416,11 @@ function renderThemePicker() {
 
   const currentAccent = getAccent();
   els.accentList.innerHTML =
-    `<button class="accent-reset ${currentAccent ? "" : "active"}" type="button" title="跟随主题" aria-label="跟随主题">` +
+    `<button class="accent-reset ${currentAccent ? "" : "active"}" type="button" data-tip="跟随主题" aria-label="跟随主题">` +
       '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2"/><path d="M4.3 11.7l7.4-7.4"/></svg></button>' +
     ACCENTS.map((accent) =>
       `<button class="accent-dot ${currentAccent && currentAccent.id === accent.id ? "active" : ""}" type="button" ` +
-      `data-accent-id="${accent.id}" style="background:${accent.color}" title="${accent.name}" aria-label="${accent.name}"></button>`
+      `data-accent-id="${accent.id}" style="background:${accent.color}" data-tip="${accent.name}" aria-label="${accent.name}"></button>`
     ).join("");
   els.accentList.querySelector(".accent-reset").addEventListener("click", () => applyAccent(null));
   els.accentList.querySelectorAll(".accent-dot").forEach((dot) => {
@@ -447,7 +447,7 @@ function renderAppearanceManager() {
         `<span class="appearance-theme-palette">${palette.map((color) => `<i style="background:${color}"></i>`).join("")}</span>` +
         `<span class="appearance-theme-copy"><b>${escapeHtml(theme.name)}</b><small>${theme.sourceFormat === "vscode" ? "VS Code" : "PI Desktop"}</small></span>` +
         `<span class="appearance-theme-check">${themeCheckIcon()}</span></button>` +
-      `<button class="appearance-icon danger" type="button" data-theme-delete="${theme.id}" title="删除主题" aria-label="删除 ${escapeHtml(theme.name)}">` +
+      `<button class="appearance-icon danger" type="button" data-theme-delete="${theme.id}" data-tip="删除主题" aria-label="删除 ${escapeHtml(theme.name)}">` +
         '<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6 2.5h4M5 6.5v5M8 6.5v5M11 6.5v5M4 4.5l.6 9h6.8l.6-9"/></svg></button></div>';
   }).join("");
   const disabled = hasImage ? "" : " disabled";
@@ -455,7 +455,7 @@ function renderAppearanceManager() {
 
   els.appearanceModal.innerHTML =
     `<div class="appearance-head"><div><h3>主题与背景</h3><div class="appearance-current">${escapeHtml((customThemeById(appearanceState.activeTheme) || THEMES.find((theme) => theme.id === appearanceState.activeTheme) || THEMES[0]).name)}</div></div>` +
-      `<button id="appearance-close" class="appearance-icon" type="button" title="关闭" aria-label="关闭">` +
+      `<button id="appearance-close" class="appearance-icon" type="button" data-tip="关闭" aria-label="关闭">` +
         '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
     `<div class="appearance-body">` +
       `<section class="appearance-section"><div class="appearance-section-head"><h4>主题文件</h4>` +
@@ -465,12 +465,12 @@ function renderAppearanceManager() {
         (customThemes ? `<div class="appearance-theme-list">${customThemes}</div>` : '<div class="appearance-empty">尚未导入主题</div>') +
       `</section>` +
       `<section class="appearance-section wallpaper-section"><div class="appearance-section-head"><h4>背景图片</h4>` +
-        `<label class="appearance-switch ${hasImage ? "" : "is-disabled"}" title="启用背景图片">` +
+        `<label class="appearance-switch ${hasImage ? "" : "is-disabled"}" data-tip="启用背景图片">` +
           `<input id="appearance-background-enabled" type="checkbox" ${background.enabled ? "checked" : ""}${disabled}><span></span></label></div>` +
         `<input id="appearance-background-file" class="appearance-file-input" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp">` +
         (hasImage
           ? `<div id="appearance-wallpaper-preview" class="appearance-wallpaper-preview"><div class="appearance-preview-image"></div><div class="appearance-preview-shell"><i></i><span></span><span></span></div></div>` +
-            `<div class="appearance-file-row"><span title="${escapeHtml(background.image.name)}">${escapeHtml(background.image.name)}</span>` +
+            `<div class="appearance-file-row"><span data-tip="${escapeHtml(background.image.name)}">${escapeHtml(background.image.name)}</span>` +
               `<div><button id="appearance-change-background" class="btn appearance-action" type="button">更换</button>` +
               `<button id="appearance-clear-background" class="btn appearance-action danger" type="button">清除</button></div></div>`
           : `<button id="appearance-pick-background" class="appearance-drop-zone" type="button">` +

@@ -243,7 +243,7 @@ function todoRowHtml(task) {
   }
   const blocked = !terminal && task.blockedBy.length > 0;
   const blockedHtml = blocked
-    ? `<span class="todo-blocked" title="被这些任务阻塞">⛔ ${task.blockedBy.map((id) => "#" + id).join(" ")}</span>`
+    ? `<span class="todo-blocked" data-tip="被这些任务阻塞">⛔ ${task.blockedBy.map((id) => "#" + id).join(" ")}</span>`
     : "";
   return `<div class="todo-row ${cls}"><span class="todo-glyph">${glyph}</span><span class="todo-subject">${subject}</span>${blockedHtml}</div>`;
 }
@@ -263,7 +263,7 @@ function renderTodoPanel() {
   root.classList.remove("hidden");
   root.classList.toggle("collapsed", collapsed);
   root.innerHTML =
-    `<button type="button" class="todo-header" aria-expanded="${collapsed ? "false" : "true"}" title="${collapsed ? "展开任务列表" : "收起任务列表"}">` +
+    `<button type="button" class="todo-header" aria-expanded="${collapsed ? "false" : "true"}" data-tip="${collapsed ? "展开任务列表" : "收起任务列表"}">` +
     '<span class="todo-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>' +
     '<span class="todo-title">任务</span>' +
     `<span class="todo-progress">${done}/${tasks.length}</span>` +
@@ -328,7 +328,7 @@ function buildBlockEl(block) {
           const label = ref.scopeLabel && ref.scopeLabel !== "当前可见结构"
             ? `${ref.label} · ${ref.scopeLabel}`
             : ref.label;
-          return `<span class="user-db-ref" title="${escapeHtml((ref.type || "数据库") + " · 不含凭据和数据行")}">` +
+          return `<span class="user-db-ref" data-tip="${escapeHtml((ref.type || "数据库") + " · 不含凭据和数据行")}">` +
             '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>' +
             `<span>${escapeHtml(label)}</span></span>`;
         })
@@ -344,7 +344,7 @@ function buildBlockEl(block) {
               ? `Skill · ${ref.cwd || ref.target}`
               : `对话 · ${projectLocationLabel(ref.cwd) || "未知项目"}`;
           const icon = project ? PROJECT_REF_ICON : skill ? SKILL_REF_ICON : CHAT_REF_ICON;
-          return `<span class="user-context-ref ${kind}" title="${escapeHtml(title)}">` +
+          return `<span class="user-context-ref ${kind}" data-tip="${escapeHtml(title)}">` +
             icon + `<span>${escapeHtml(ref.label)}</span></span>`;
         })
         .join("");
@@ -358,9 +358,9 @@ function buildBlockEl(block) {
       const actions = block.__local
         ? ""
         : '<div class="user-message-actions" aria-label="消息操作">' +
-          '<button type="button" data-user-message-action="edit" title="编辑并重新发送" aria-label="编辑并重新发送">' +
+          '<button type="button" data-user-message-action="edit" data-tip="编辑并重新发送" aria-label="编辑并重新发送">' +
           '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
-          '<button type="button" data-user-message-action="recall" title="撤回消息" aria-label="撤回消息">' +
+          '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
           '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
           '</div>';
       el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
@@ -374,6 +374,33 @@ function buildBlockEl(block) {
       el.innerHTML = `<div class="assistant-body"></div>`;
       renderAssistantBody(el.querySelector(".assistant-body"), block);
       return finalizeBlockEl(block, el);
+    }
+
+    case "summary": {
+      const el = document.createElement("div");
+      const label = block.summaryType === "branch" ? "分支摘要" : "会话摘要";
+      el.className = "chat-summary";
+      el.__chatBlock = block;
+      const expanded = block.expanded === true;
+      el.innerHTML =
+        `<button type="button" class="chat-summary-header" aria-expanded="${expanded}" data-tip="${expanded ? "收起" : "展开"}${label}">` +
+          '<span class="chat-summary-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>' +
+          `<span>${label}</span>` +
+        "</button>" +
+        `<div class="chat-summary-body"${expanded ? "" : " hidden"}></div>`;
+      el.classList.toggle("expanded", expanded);
+      if (expanded) el.querySelector(".chat-summary-body").innerHTML = Markdown.renderCached(block.text);
+      el.querySelector(".chat-summary-header").addEventListener("click", () => {
+        block.expanded = !block.expanded;
+        const header = el.querySelector(".chat-summary-header");
+        const body = el.querySelector(".chat-summary-body");
+        header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
+        PiTooltip.setText(header, `${block.expanded ? "收起" : "展开"}${label}`);
+        el.classList.toggle("expanded", block.expanded);
+        body.hidden = !block.expanded;
+        if (block.expanded && !body.hasChildNodes()) body.innerHTML = Markdown.renderCached(block.text);
+      });
+      return el;
     }
 
     case "activity": {
@@ -434,7 +461,7 @@ function buildBlockEl(block) {
       el.setAttribute("role", "toolbar");
       el.setAttribute("aria-label", "回答操作");
       el.innerHTML =
-        '<button type="button" data-assistant-action="copy" title="复制回答" aria-label="复制回答">' +
+        '<button type="button" data-assistant-action="copy" data-tip="复制回答" aria-label="复制回答">' +
         ASSISTANT_COPY_ICON +
         "</button>";
       return el;

@@ -170,7 +170,7 @@ window.DbConsole = (() => {
       <div class="dbc-cmp-item${i === index ? " active" : ""}" data-i="${i}">
         <span class="dbc-cmp-kind ${it.kind}">${it.kind === "table" ? "表" : it.kind === "col" ? "列" : "词"}</span>
         <span>${escapeHtml(it.label)}</span>
-        ${it.dim ? `<span class="dbc-cmp-dim" title="${escapeHtml(it.dim)}">${escapeHtml(it.dim)}</span>` : ""}
+        ${it.dim ? `<span class="dbc-cmp-dim" data-tip="${escapeHtml(it.dim)}">${escapeHtml(it.dim)}</span>` : ""}
       </div>`
       )
       .join("");
@@ -391,7 +391,7 @@ window.DbConsole = (() => {
   /** 结果小表格（只读，行数 ≤ 1000 由主进程截断） */
   function miniGrid(res) {
     const cols = res.columns;
-    const head = `<thead><tr><th class="dbg-rn">#</th>${cols.map((col) => `<th title="${escapeHtml(col.type || "")}">${escapeHtml(col.name)}</th>`).join("")}</tr></thead>`;
+    const head = `<thead><tr><th class="dbg-rn">#</th>${cols.map((col) => `<th data-tip="${escapeHtml(col.type || "")}">${escapeHtml(col.name)}</th>`).join("")}</tr></thead>`;
     const body = res.rows
       .map(
         (row, i) =>
@@ -405,7 +405,7 @@ window.DbConsole = (() => {
     if (v === null || v === undefined) return '<span class="dbv-null">&lt;null&gt;</span>';
     const s = typeof v === "object" ? JSON.stringify(v) : String(v);
     const t = s.length > 120 ? s.slice(0, 120) + "…" : s;
-    return `<span class="dbv-text" title="${escapeHtml(s)}">${escapeHtml(t)}</span>`;
+    return `<span class="dbv-text" data-tip="${escapeHtml(s)}">${escapeHtml(t)}</span>`;
   }
 
   function explainCurrent(c) {
@@ -450,7 +450,7 @@ window.DbConsole = (() => {
     pop.innerHTML = `<div class="db-pop-title">历史记录</div>` + (list.length
       ? list
           .map(
-            (h, i) => `<button class="db-hist-item" data-i="${i}" title="${escapeHtml(h.sql)}">
+            (h, i) => `<button class="db-hist-item" data-i="${i}" data-tip="${escapeHtml(h.sql)}">
               <span class="db-hist-dot ${h.ok ? "ok" : "err"}"></span>
               <span class="db-hist-sql">${escapeHtml(h.sql.replace(/\s+/g, " ").slice(0, 90))}</span>
               <span class="db-hist-time">${timeAgo(h.at)}</span>

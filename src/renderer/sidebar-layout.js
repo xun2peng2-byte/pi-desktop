@@ -24,7 +24,7 @@ function setSidebarCollapsed(collapsed, save = true) {
   state.sidebarCollapsed = collapsed;
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
-  els.btnSidebar.title = collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）";
+  PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）");
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
   }
@@ -147,7 +147,7 @@ function applyFileRefInfo(ref, info) {
     unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
-    chip.title = (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开";
+    PiTooltip.setText(chip, (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开");
     chip.setAttribute("aria-label", `打开${info.isDir ? "文件夹" : "文件"}：${chip.textContent || info.resolved || ""}`);
     return chip;
   }

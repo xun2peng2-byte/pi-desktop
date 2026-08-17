@@ -54,13 +54,13 @@ function projectItemEl(p, { empty = false, running = false, phase = null, pinned
     (empty
       ? EMPTY_PROJECT_ICON
       : `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>`) +
-    `<span class="project-name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
-    (running ? `<span class="project-run-phase" title="${escapeHtml(runPhaseLabel(phase))}">${escapeHtml(runPhaseLabel(phase))}</span><span class="run-spin project-run" title="${escapeHtml(runPhaseLabel(phase))}"></span>` : "") +
+    `<span class="project-name" data-tip="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
+    (running ? `<span class="project-run-phase" data-tip="${escapeHtml(runPhaseLabel(phase))}">${escapeHtml(runPhaseLabel(phase))}</span><span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>` : "") +
     (empty
       ? ""
       : `<div class="project-actions">` +
-        `<button class="project-pin" title="${pinned ? "取消固定" : "固定项目"}">${PROJECT_PIN_ICON}</button>` +
-        `<button class="project-del" title="移除项目">${ICON_X_SM}</button>` +
+        `<button class="project-pin" data-tip="${pinned ? "取消固定" : "固定项目"}">${PROJECT_PIN_ICON}</button>` +
+        `<button class="project-del" data-tip="移除项目">${ICON_X_SM}</button>` +
         `</div>`);
   el.addEventListener("click", () => switchProject(p));
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
@@ -384,7 +384,24 @@ function sessionNeedsAttention(file) {
   return !!(window.WorkspaceTabs && WorkspaceTabs.isDone && WorkspaceTabs.isDone(file));
 }
 
-function sessionItemEl(session, opts) {
+// --- Keyed 复用：签名不变的会话直接复用 DOM，避免 __pool_status__ 每次阶段变化全量重建 ---
+const sessionItemCache = new Map(); // file -> { el, sig }
+
+function sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention }) {
+  return [
+    session.file === currentFile,
+    pinned,
+    running,
+    phase || null,
+    needsAttention,
+    !!showProject,
+    session.title || "",
+    session.mtime || 0,
+    session.size || 0,
+  ].join("\u0001");
+}
+
+function buildSessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
@@ -397,10 +414,12 @@ function sessionItemEl(session, opts) {
     (needsAttention ? " needs-attention" : "");
   const projHtml =
     showProject && session.cwd
-      ? `<span class="session-proj" title="${escapeHtml(projectLocationLabel(session.cwd))}">${escapeHtml(projectName(session.cwd))}</span>`
+      ? `<span class="session-proj" data-tip="${escapeHtml(projectLocationLabel(session.cwd))}">${escapeHtml(projectName(session.cwd))}</span>`
       : "";
   if (running) el.classList.add("running");
   const size = formatSessionFileSize(session.size);
+  const absTime = session.mtime ? new Date(session.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
+  const timeHtml = `<span data-mtime="${session.mtime || 0}"${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(session.mtime)}</span>`;
   const stateMeta = running
     ? `<span class="session-state running">${escapeHtml(phase || "运行中")}</span>`
     : needsAttention
@@ -408,14 +427,14 @@ function sessionItemEl(session, opts) {
       : "";
   el.innerHTML =
     `<div class="session-main">` +
-    `<div class="session-title-row"><div class="session-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
-    (running ? `<span class="session-live" title="正在运行"></span>` : "") +
-    (needsAttention ? `<span class="session-attention" title="已完成，待查看"></span>` : "") +
+    `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
+    (running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
+    (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +
-    `<div class="session-meta">${projHtml}${stateMeta}<span>${fmtTime(session.mtime)}</span>${size ? `<span>${size}</span>` : ""}</div>` +
+    `<div class="session-meta">${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +
     `</div><div class="session-actions">` +
-    `<button class="session-pin" title="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
-    `<button class="session-del" title="删除会话">${ICON_X_SM}</button>` +
+    `<button class="session-pin" data-tip="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
+    `<button class="session-del" data-tip="删除会话">${ICON_X_SM}</button>` +
     `</div>`;
   el.addEventListener("click", () => {
     // 标签页模式：打开/激活对应会话标签；无标签管理器时退化为单视图切换
@@ -431,6 +450,23 @@ function sessionItemEl(session, opts) {
     e.stopPropagation();
     await deleteSession(session);
   });
+  return el;
+}
+
+/** keyed 入口：签名（选中/置顶/运行阶段/标题等）未变时复用旧元素，监听器随之保留 */
+function sessionItemEl(session, opts) {
+  const showProject = !!(opts && opts.showProject);
+  const currentFile = state.session && state.session.sessionFile;
+  const pinned = state.pinned.has(session.file);
+  const running = state.runningSessions.has(session.file);
+  const run = state.runDetails.get(session.file);
+  const phase = run && runPhaseLabel(run.phase);
+  const needsAttention = !running && sessionNeedsAttention(session.file);
+  const sig = sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention });
+  const cached = sessionItemCache.get(session.file);
+  if (cached && cached.sig === sig) return cached.el;
+  const el = buildSessionItemEl(session, opts);
+  sessionItemCache.set(session.file, { el, sig });
   return el;
 }
 
@@ -457,6 +493,11 @@ function renderPinnedList() {
 
 function renderSessionList() {
   renderPinnedList();
+  // 会话已不在数据集中：缓存条目一并清理，防泄漏
+  const liveFiles = new Set(state.sessions.map((s) => s.file));
+  for (const file of sessionItemCache.keys()) {
+    if (!liveFiles.has(file)) sessionItemCache.delete(file);
+  }
   const filter = state.sessionFilter.toLowerCase();
   const allItems = state.sessions.filter((s) => {
     if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
@@ -908,3 +949,14 @@ async function switchToSession(file) {
     sessionSwitching = false;
   }
 }
+
+// --- 相对时间过期刷新：keyed 复用后条目不再重建，悬挂期间统一刷新时间 span ---
+const SESSION_TIME_REFRESH_MS = 60 * 1000;
+setInterval(() => {
+  if (!document.body) return;
+  const spans = document.querySelectorAll("#session-list [data-mtime], #pinned-list [data-mtime]");
+  for (const span of spans) {
+    const mtime = Number(span.dataset.mtime);
+    if (mtime) span.textContent = fmtTime(mtime);
+  }
+}, SESSION_TIME_REFRESH_MS);

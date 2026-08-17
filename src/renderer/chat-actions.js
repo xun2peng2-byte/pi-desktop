@@ -94,9 +94,9 @@ function beginUserMessageEdit(line, block) {
   editor.innerHTML =
     '<textarea class="user-inline-editor-input" rows="1" aria-label="编辑消息"></textarea>' +
     '<div class="user-inline-editor-actions">' +
-    '<button type="button" data-user-edit-action="cancel" title="取消编辑" aria-label="取消编辑">' +
+    '<button type="button" data-user-edit-action="cancel" data-tip="取消编辑" aria-label="取消编辑">' +
     '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>' +
-    '<button type="button" data-user-edit-action="submit" title="发送修改" aria-label="发送修改">' +
+    '<button type="button" data-user-edit-action="submit" data-tip="发送修改" aria-label="发送修改">' +
     '<svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></button>' +
     '</div>';
   const textarea = editor.querySelector("textarea");
@@ -276,13 +276,13 @@ async function copyAssistantAnswer(button) {
     clearTimeout(button.__copyResetTimer);
     button.classList.add("copied");
     button.innerHTML = ASSISTANT_COPY_DONE_ICON;
-    button.title = "回答已复制";
+    PiTooltip.setText(button, "回答已复制");
     button.setAttribute("aria-label", "回答已复制");
     button.__copyResetTimer = setTimeout(() => {
       if (!button.isConnected) return;
       button.classList.remove("copied");
       button.innerHTML = ASSISTANT_COPY_ICON;
-      button.title = "复制回答";
+      PiTooltip.setText(button, "复制回答");
       button.setAttribute("aria-label", "复制回答");
     }, 1400);
   } catch (error) {

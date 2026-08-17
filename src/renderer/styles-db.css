@@ -851,3 +851,11 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
   font-size: 11px; color: var(--text-faint); font-family: "SF Mono", Menlo, Consolas, monospace;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ---------------- 骨架屏加载态（与 Git 面板共用动画定义，此处仅样式） ---------------- */
+.dbt-skeleton { align-items: center; }
+.dbt-skeleton .skeleton-bar {
+  height: 9px; border-radius: 5px;
+  background: var(--bg-hover);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}

@@ -91,7 +91,7 @@ function preferredModelForProvider(provider) {
 function updateSessionIdentity() {
   if (!els.sessionProjectLabel) return;
   els.sessionProjectLabel.textContent = projectName(state.cwd || "");
-  els.sessionProjectLabel.title = projectLocationLabel(state.cwd || "");
+  PiTooltip.setText(els.sessionProjectLabel, projectLocationLabel(state.cwd || ""));
   const entry = state.sessions.find((session) => session.file === state.activeFile);
   els.sessionName.placeholder = entry && entry.title ? entry.title : "未命名会话";
 }
@@ -111,7 +111,7 @@ function updatePickerLabels() {
   const provider = currentProviderId();
   const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";
-  els.btnProvider.title = provider ? `选择供应商（当前：${providerName}）` : "选择供应商";
+  PiTooltip.setText(els.btnProvider, provider ? `选择供应商（当前：${providerName}）` : "选择供应商");
   const cur = state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
   els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
 }
@@ -128,7 +128,7 @@ function rebuildModelPicker() {
     const searchName = `${model.name || ""} ${model.id}`.trim().toLowerCase();
     html +=
       `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
-      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" title="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
+      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
       (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
       `<span class="check">✓</span></div>`;
   }
@@ -428,4 +428,5 @@ function applyStats(data) {
   els.stats.textContent = percent != null && isFinite(percent)
     ? `上下文 ${fmtPercent(percent)}%`
     : "上下文";
+  if (typeof updateStatusRight === "function") updateStatusRight();
 }

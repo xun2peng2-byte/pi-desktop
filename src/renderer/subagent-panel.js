@@ -266,7 +266,7 @@ window.SubagentPanel = (() => {
           <div class="sa-heading-row"><h1>${esc(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
           <div class="sa-summary"><span>${esc(modeLabel(mode))}</span><span>${esc(scope)} 范围</span><span>${done}/${items.length} 完成</span>${elapsed(context) ? `<span>${formatDuration(elapsed(context))}</span>` : ""}</div>
         </div>
-        <button class="sa-icon-button sa-parent-link" title="打开所属会话" aria-label="打开所属会话">${ICONS.parent}</button>
+        <button class="sa-icon-button sa-parent-link" data-tip="打开所属会话" aria-label="打开所属会话">${ICONS.parent}</button>
       </header>
       <div class="sa-body">
         <aside class="sa-agent-list">
@@ -286,7 +286,7 @@ window.SubagentPanel = (() => {
             <span class="sa-status ${currentStatus}">${currentStatus === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(currentStatus)} ${statusLabel(currentStatus)}</span>
           </section>
           <section class="sa-section sa-task-section">
-            <div class="sa-section-title"><span>任务</span><button class="sa-inline-icon sa-copy-task" title="复制任务" aria-label="复制任务">${ICONS.copy}</button></div>
+            <div class="sa-section-title"><span>任务</span><button class="sa-inline-icon sa-copy-task" data-tip="复制任务" aria-label="复制任务">${ICONS.copy}</button></div>
             <div class="sa-task">${esc(result.task || "未记录任务内容")}</div>
           </section>
           ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${esc(error)}</span></div>` : ""}
@@ -318,7 +318,7 @@ window.SubagentPanel = (() => {
       return;
     }
     if (context.error) {
-      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${esc(context.error)}</span><button class="sa-retry" title="重试" aria-label="重试">${ICONS.retry}</button></div>`;
+      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${esc(context.error)}</span><button class="sa-retry" data-tip="重试" aria-label="重试">${ICONS.retry}</button></div>`;
       return;
     }
     try {

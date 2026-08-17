@@ -275,10 +275,10 @@ window.TerminalPanel = (() => {
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(session.id === activeId));
       tab.tabIndex = session.id === activeId ? 0 : -1;
-      tab.title = `${session.label}\n${session.cwd}`;
+      PiTooltip.setText(tab, `${session.label}\n${session.cwd}`);
       tab.innerHTML = `<span class="terminal-tab-icon"><svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/></svg></span>` +
         `<span class="terminal-tab-label"></span>` +
-        `<button class="terminal-tab-close" type="button" data-terminal-close title="关闭终端" aria-label="关闭终端"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`;
+        `<button class="terminal-tab-close" type="button" data-terminal-close data-tip="关闭终端" aria-label="关闭终端"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`;
       tab.querySelector(".terminal-tab-label").textContent = session.label;
       root.appendChild(tab);
     }
@@ -412,8 +412,8 @@ window.TerminalPanel = (() => {
     const maximized = panel().classList.contains("maximized");
     const button = $("terminal-maximize");
     button.setAttribute("aria-pressed", String(maximized));
-    button.title = maximized ? "还原终端面板" : "最大化终端面板";
-    button.setAttribute("aria-label", button.title);
+    PiTooltip.setText(button, maximized ? "还原终端面板" : "最大化终端面板");
+    button.setAttribute("aria-label", maximized ? "还原终端面板" : "最大化终端面板");
   }
 
   function setHeight(height, persist = true) {

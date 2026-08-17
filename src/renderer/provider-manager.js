@@ -152,7 +152,7 @@ async function renderProviderList() {
     `<div class="modal-buttons pv-footer">` +
     `<button class="btn" id="pv-close">关闭</button>` +
     `<div class="pv-footer-actions">` +
-    `<button class="btn" id="pv-import-cc" title="从本机 CC Switch 导入供应商">从 CC Switch 导入</button>` +
+    `<button class="btn" id="pv-import-cc" data-tip="从本机 CC Switch 导入供应商">从 CC Switch 导入</button>` +
     `<button class="btn btn-send" id="pv-add">添加供应商</button>` +
     `</div></div>`;
   m.innerHTML = html;
@@ -250,7 +250,7 @@ function renderVisionModelCard(visionModels, current) {
     `</div>` +
     `<div class="pv-vision-picker">` +
     `<div class="picker-anchor">` +
-    `<button id="pv-vision-btn" class="picker-btn" type="button" title="选择识图模型" aria-haspopup="listbox" aria-expanded="false">` +
+    `<button id="pv-vision-btn" class="picker-btn" type="button" data-tip="选择识图模型" aria-haspopup="listbox" aria-expanded="false">` +
     `<svg class="picker-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
     `<span class="picker-label" id="pv-vision-label">${escapeHtml(label)}</span>` +
     `<svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>` +
@@ -269,7 +269,7 @@ function renderGoCard(connected) {
     `<div class="pv-go-sub">首月 $5 · 之后 $10/月 · 内置精选模型：Grok 4.5 / GPT-5.6 Luna / DeepSeek V4 / Kimi K3 / GLM-5.x / Qwen3.x / MiniMax / MiMo / Hy3</div>` +
     `</div>` +
     `<div class="pv-go-actions">` +
-    `<button class="btn" id="pv-go-open" title="打开 opencode.ai/auth 官方登录页">打开官方登录页</button>` +
+    `<button class="btn" id="pv-go-open" data-tip="打开 opencode.ai/auth 官方登录页">打开官方登录页</button>` +
     `<button class="btn btn-send" id="pv-go-login">${connected ? "更新 API Key" : "粘贴 API Key 连接"}</button>` +
     (connected ? `<button class="btn pv-del" id="pv-go-logout">断开</button>` : "") +
     `</div></div>`
@@ -587,14 +587,14 @@ function renderPvApiField(value) {
     `<span class="pv-label" id="pv-api-label">API 类型</span>` +
     `<div class="pv-select">` +
     `<button type="button" class="pv-select-trigger" id="pv-api" aria-haspopup="listbox" aria-expanded="false" aria-controls="pv-api-menu" aria-labelledby="pv-api-label pv-api-value">` +
-    `<span class="pv-select-value" id="pv-api-value" title="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>` +
+    `<span class="pv-select-value" id="pv-api-value" data-tip="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>` +
     `<span class="pv-select-caret">${PV_SELECT_CHEVRON}</span>` +
     `</button>` +
     `<div class="pv-select-menu hidden" id="pv-api-menu" role="listbox" aria-labelledby="pv-api-label">` +
     PROVIDER_APIS.map(
       (apiType) =>
         `<button type="button" tabindex="-1" class="pv-select-option ${apiType.id === selected.id ? "active" : ""}" data-pv-api="${escapeHtml(apiType.id)}" role="option" aria-selected="${apiType.id === selected.id}">` +
-        `<span title="${escapeHtml(apiType.label)}">${escapeHtml(apiType.label)}</span>` +
+        `<span data-tip="${escapeHtml(apiType.label)}">${escapeHtml(apiType.label)}</span>` +
         `<span class="pv-select-check">${PV_SELECT_CHECK}</span>` +
         `</button>`
     ).join("") +
@@ -630,7 +630,7 @@ function selectPvApiOption(option) {
   const root = option.closest(".pv-select");
   const value = root.querySelector(".pv-select-value");
   value.textContent = apiType.label;
-  value.title = apiType.label;
+  PiTooltip.setText(value, apiType.label);
   root.querySelectorAll(".pv-select-option").forEach((item) => {
     const active = item === option;
     item.classList.toggle("active", active);
@@ -786,7 +786,7 @@ function modelBadges(md) {
     ? Object.entries(md.thinkingLevelMap).filter(([, value]) => value !== null && value !== undefined).map(([key]) => key)
     : [];
   if (mapKeys.length) {
-    badges.push(`<span class="pv-badge" title="思考强度映射">映射 ${escapeHtml(mapKeys.join("/"))}</span>`);
+    badges.push(`<span class="pv-badge" data-tip="思考强度映射">映射 ${escapeHtml(mapKeys.join("/"))}</span>`);
   }
   return badges.join("");
 }
@@ -840,8 +840,8 @@ function renderProviderFormUI() {
     pvField("自定义请求头（可选，每行一个 Key: Value）", `<textarea id="pv-headers" rows="2" placeholder="x-secret: $MY_SECRET">${escapeHtml(f.headersText)}</textarea>`) +
     `<div class="pm-head"><span class="pv-label">模型（${d.models.length}）</span>` +
     `<div class="pm-head-actions">` +
-    `<button class="btn" id="pm-enrich" title="补全价格、上下文、输出上限与思考配置" ${d.models.length ? "" : "disabled"}>智能补全</button>` +
-    `<button class="btn" id="pm-discover" title="从供应商接口获取可用模型">获取模型</button>` +
+    `<button class="btn" id="pm-enrich" data-tip="补全价格、上下文、输出上限与思考配置" ${d.models.length ? "" : "disabled"}>智能补全</button>` +
+    `<button class="btn" id="pm-discover" data-tip="从供应商接口获取可用模型">获取模型</button>` +
     `<button class="btn" id="pm-add">+ 添加模型</button>` +
     `</div></div>` +
     `<div class="pm-list" id="pm-list"></div>` +
@@ -1134,7 +1134,7 @@ function renderModelForm(index) {
   m.innerHTML =
     `<div class="pm-form-head">` +
     `<h3>${isEdit ? "编辑模型" : "添加模型"}</h3>` +
-    `<button class="btn" id="pm-autofill" title="自动填写价格、上下文、图片与思考配置">自动填写</button>` +
+    `<button class="btn" id="pm-autofill" data-tip="自动填写价格、上下文、图片与思考配置">自动填写</button>` +
     `</div>` +
     `<div class="pv-form">` +
     `<div class="pv-grid-2">` +
