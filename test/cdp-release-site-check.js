@@ -82,7 +82,7 @@ async function main() {
   await connect();
         await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-  await waitFor(`document.querySelectorAll(".changelog-entry").length === 27`);
+  await waitFor(`document.querySelectorAll(".changelog-entry").length === 28`);
   await evaluate(`document.documentElement.style.scrollBehavior = "auto"; true`);
   await evaluate(`Promise.all([...document.images].map((image) => {
     image.loading = "eager";
@@ -98,8 +98,8 @@ async function main() {
   await sleep(150);
 
   const desktop = await layout();
-  check("site renders every version newest first", desktop.count === 27 && desktop.versions[0] === "v1.5.12" && desktop.versions.at(-1) === "v1.0.0", desktop);
-  check("latest release is expanded with full content", desktop.open === 1 && desktop.latestItems === 5, desktop);
+  check("site renders every version newest first", desktop.count === 28 && desktop.versions[0] === "v1.5.13" && desktop.versions.at(-1) === "v1.0.0", desktop);
+  check("latest release is expanded with full content", desktop.open === 1 && desktop.latestItems === 3, desktop);
   check("desktop timeline stays inside the viewport", Math.abs(desktop.section.top) <= 2 && desktop.documentWidth <= desktop.viewport[0] && desktop.list.left >= 0 && desktop.list.right <= desktop.viewport[0], desktop);
   const desktopShot = await screenshot("changelog-desktop.png");
 

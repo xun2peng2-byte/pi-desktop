@@ -1,0 +1,13 @@
+[Unit]
+Description=PI Desktop download site
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pi-desktop-site
+ExecStart=/usr/bin/python3 /opt/pi-desktop-site/static-server.py --port 16666 --directory /opt/pi-desktop-site
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

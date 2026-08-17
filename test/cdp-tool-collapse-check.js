@@ -138,7 +138,7 @@ function writeFixture() {
     { type: "toolCall", id: "todo_batch", name: "todo_batch", arguments: todoArgs },
   ]);
   toolResult("todo_batch", "todo_batch", "Applied 2 task operations", false, todoDetails);
-  assistant([{ type: "text", text: "命令检查完成。" }], "stop");
+  assistant([{ type: "text", text: "[Completion review / completion-review] 审查结论：命令检查完成。" }], "stop");
 
   const file = path.join(dir, `2026-08-01T10-00-00-000Z_${sessionId}.jsonl`);
   fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
@@ -344,7 +344,17 @@ async function main() {
       diffLines: files?.querySelectorAll(".turn-file-detail .diff > div").length || 0,
     };
   })()`);
-  check("完成态默认只展示最终答复", completedTurn.processAria === "false" && completedTurn.hiddenProcessItems === 6 && completedTurn.visibleAssistants.length === 1 && completedTurn.visibleAssistants[0] === "命令检查完成。", completedTurn);
+  check("完成态默认只展示最终答复", completedTurn.processAria === "false" && completedTurn.hiddenProcessItems === 6 && completedTurn.visibleAssistants.length === 1 && completedTurn.visibleAssistants[0] === "Completion review", completedTurn);
+  const collapsedReview = await evaluate(`(() => {
+    const review = document.querySelector(".completion-review-header");
+    return { aria: review?.getAttribute("aria-expanded"), body: document.querySelectorAll(".completion-review-body").length };
+  })()`);
+  check("Completion review 默认收起且不挂载正文", collapsedReview.aria === "false" && collapsedReview.body === 0, collapsedReview);
+  await evaluate(`document.querySelector(".completion-review-header").click()`);
+  await waitFor(`document.querySelector(".completion-review-header").getAttribute("aria-expanded") === "true"`, 3000, "展开 Completion review");
+  const expandedReview = await evaluate(`(() => document.querySelector(".completion-review-body")?.textContent.trim() || "")()`);
+  check("Completion review 展开后显示审阅正文", expandedReview === "[Completion review / completion-review] 审查结论：命令检查完成。", expandedReview);
+  await evaluate(`document.querySelector(".completion-review-header").click()`);
   check("过程摘要包含说明与操作数量", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作"), completedTurn);
   check("文件变更独立汇总且去重", completedTurn.fileCount === "2 个文件" && completedTurn.filePaths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js", completedTurn);
   check("每个文件和总计均显示增删行数", completedTurn.fileStats.join("|") === "+1-1|+2-0" && completedTurn.totalStats === "+3-1", completedTurn);

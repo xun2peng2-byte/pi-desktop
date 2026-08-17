@@ -7,6 +7,16 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.13",
+      date: "2026-08-17",
+      title: "统一工具提示并优化会话摘要展示",
+      highlights: [
+        "界面控件统一使用自定义 Tooltip，提升提示样式与交互的一致性。",
+        "会话压缩与分支摘要支持按需展开，长会话浏览更紧凑。",
+        "Completion review 默认收起并支持展开查看，减少过程信息对最终答复的干扰。",
+      ],
+    },
+    {
       version: "1.5.12",
       date: "2026-08-14",
       title: "增强识图与供应商管理并完善发布运行时",

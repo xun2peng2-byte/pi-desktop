@@ -484,11 +484,36 @@ const ASSISTANT_COPY_ICON =
   '<path d="M15 9V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7a2 2 0 002 2h3"/></svg>';
 const ASSISTANT_COPY_DONE_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
+const COMPLETION_REVIEW_PATTERN = /^\s*\[\s*completion review\s*\/\s*completion-review\s*\]/i;
+const COMPLETION_REVIEW_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 
 function createTextEl() {
   const el = document.createElement("div");
   el.className = "md";
   return el;
+}
+
+function isCompletionReview(text) {
+  return COMPLETION_REVIEW_PATTERN.test(text);
+}
+
+function renderCompletionReview(bodyEl, block, text) {
+  const expanded = block.completionReviewExpanded === true;
+  bodyEl.classList.add("completion-review");
+  bodyEl.innerHTML =
+    `<button type="button" class="completion-review-header" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起 Completion review" : "展开 Completion review"}">` +
+      `<span class="completion-review-chevron" aria-hidden="true">${COMPLETION_REVIEW_ICON}</span>` +
+      '<span>Completion review</span>' +
+    '</button>' +
+    (expanded ? '<div class="completion-review-body md"></div>' : "");
+  const header = bodyEl.querySelector(".completion-review-header");
+  header.addEventListener("click", () => {
+    block.completionReviewExpanded = !block.completionReviewExpanded;
+    renderCompletionReview(bodyEl, block, text);
+    scrollToBottom();
+  });
+  if (expanded) bodyEl.querySelector(".completion-review-body").innerHTML = Markdown.renderCached(text);
 }
 
 function streamingThoughtLabel() {
@@ -513,6 +538,15 @@ function renderAssistantBody(bodyEl, block) {
   const visible = content.filter((p) => p.type === "text");
   const visibleTexts = stripThinkParts(visible.map((p) => p.text));
   const fileContext = visibleTexts.join("\n");
+  if (!block.streaming && isCompletionReview(fileContext)) {
+    for (const rec of block.partEls || []) {
+      if (rec.el && rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
+    }
+    block.partEls = [];
+    renderCompletionReview(bodyEl, block, fileContext);
+    return;
+  }
+  bodyEl.classList.remove("completion-review");
   if (!block.partEls) block.partEls = [];
 
   // meta 元素始终在最后（bodyEl 重建后需重新挂载）

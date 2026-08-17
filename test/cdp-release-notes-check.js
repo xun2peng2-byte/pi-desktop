@@ -88,15 +88,15 @@ async function main() {
   await waitFor(`!document.getElementById("about-overlay")?.classList.contains("hidden")`, 10000, "first-open release notes");
 
   const first = await modalLayout();
-  check("first open shows only the current update", first.title === "v1.5.12 更新内容" && first.count === 1 && first.versions[0] === "v1.5.12", first);
+  check("first open shows only the current update", first.title === "v1.5.13 更新内容" && first.count === 1 && first.versions[0] === "v1.5.13", first);
   check("desktop modal stays inside the viewport", first.modal.left >= 0 && first.modal.top >= 0 && first.modal.right <= first.viewport[0] && first.modal.bottom <= first.viewport[1], first);
   check("release content stays above the action row", first.list.bottom <= first.actions.top + 1, first);
   const firstShot = await screenshot("release-notes-first-open.png");
 
   await evaluate(`document.getElementById("release-notes-history").click()`);
-  await waitFor(`document.querySelectorAll("#about-modal .release-note").length === 27`, 5000, "release history");
+  await waitFor(`document.querySelectorAll("#about-modal .release-note").length === 28`, 5000, "release history");
   const history = await modalLayout();
-  check("history contains every formal version", history.versions[0] === "v1.5.12" && history.versions.at(-1) === "v1.0.0", history.versions);
+  check("history contains every formal version", history.versions[0] === "v1.5.13" && history.versions.at(-1) === "v1.0.0", history.versions);
   check("long history scrolls without covering actions", history.list.scrollHeight > history.list.clientHeight && history.list.bottom <= history.actions.top + 1, history);
   const historyShot = await screenshot("release-notes-history.png");
 
@@ -114,13 +114,13 @@ async function main() {
     await maybeOpenReleaseNotes();
     return { stored, hidden: document.getElementById("about-overlay").classList.contains("hidden") };
   })()`);
-  check("closing marks the current version as read", persistence.stored === "1.5.12" && persistence.hidden, persistence);
+  check("closing marks the current version as read", persistence.stored === "1.5.13" && persistence.hidden, persistence);
 
   await send("Emulation.clearDeviceMetricsOverride");
   await evaluate(`document.getElementById("btn-about").click()`);
   await waitFor(`!!document.getElementById("about-history")`, 3000, "about dialog");
   await evaluate(`document.getElementById("about-history").click()`);
-  await waitFor(`document.querySelectorAll("#about-modal .release-note").length === 27`, 3000, "history from about");
+  await waitFor(`document.querySelectorAll("#about-modal .release-note").length === 28`, 3000, "history from about");
   check("version information exposes release history", await evaluate(`document.querySelector("#about-modal h3").textContent === "历史版本更新说明"`));
 
   for (const file of [firstShot, historyShot, narrowShot]) {
