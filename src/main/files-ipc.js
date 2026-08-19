@@ -1,10 +1,19 @@
 "use strict";
 
 function registerFileIpc(deps) {
-  const { ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow, getWindow, getCurrentCwd } = deps;
+  const {
+    ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
+    getWindow, getCurrentCwd, fileAccess, spawn, platform = process.platform,
+  } = deps;
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
-    if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
+    try {
+      const external = new URL(url);
+      if (external.protocol === "https:") return shell.openExternal(external.toString());
+    } catch {
+      // Invalid URLs are rejected.
+    }
+    return undefined;
   });
   
   ipcMain.handle("shell:showItem", (_e, p) => {
@@ -15,29 +24,103 @@ function registerFileIpc(deps) {
   // ---------------------------------------------------------------------------
   // 聊天文件引用（Codex 风格文件 chip）：解析相对会话目录的路径并打开/校验
   // ---------------------------------------------------------------------------
+
+  function resolveExistingFile(payload) {
+    const info = resolveChatFile(
+      payload && payload.path,
+      payload && payload.cwd,
+      payload && payload.context
+    );
+    if (info.exists) return { info };
+    return {
+      result: {
+        ok: false,
+        exists: false,
+        resolved: info.resolved,
+        ambiguous: !!info.ambiguous,
+      },
+    };
+  }
+
+  function launchDetached(command, args, options = {}) {
+    return new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = spawn(command, args, { detached: true, stdio: "ignore", ...options });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      child.once("error", reject);
+      child.once("spawn", () => {
+        child.unref();
+        resolve();
+      });
+    });
+  }
+
+  async function chooseApplication(event, target) {
+    if (platform === "win32") {
+      await launchDetached("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target], { windowsHide: false });
+      return true;
+    }
+    const parent = BrowserWindow.fromWebContents(event.sender) || getWindow();
+    const result = await dialog.showOpenDialog(parent, {
+      title: "选择打开方式",
+      defaultPath: platform === "darwin" ? "/Applications" : "/usr/bin",
+      properties: ["openFile"],
+    });
+    if (result.canceled || !result.filePaths[0]) return false;
+    if (platform === "darwin") await launchDetached("/usr/bin/open", ["-a", result.filePaths[0], target]);
+    else await launchDetached(result.filePaths[0], [target]);
+    return true;
+  }
   
   /** Open only a path that resolves to one exact, existing filesystem entry. */
   ipcMain.handle("files:openPath", async (_e, payload) => {
     try {
-      const info = resolveChatFile(
-        payload && payload.path,
-        payload && payload.cwd,
-        payload && payload.context
-      );
-      if (!info.exists) {
-        return {
-          ok: false,
-          exists: false,
-          resolved: info.resolved,
-          ambiguous: !!info.ambiguous,
-        };
-      }
+      const { info, result } = resolveExistingFile(payload);
+      if (result) return result;
       const err = await shell.openPath(info.resolved);
       return err
         ? { ok: false, error: err, resolved: info.resolved }
         : { ok: true, resolved: info.resolved, isDir: info.isDir };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  });
+
+  ipcMain.handle("files:revealPath", (_e, payload) => {
+    try {
+      const { info, result } = resolveExistingFile(payload);
+      if (result) return result;
+      shell.showItemInFolder(info.resolved);
+      return { ok: true, resolved: info.resolved, isDir: info.isDir };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+
+  ipcMain.handle("files:copyPath", (_e, payload) => {
+    try {
+      const { info, result } = resolveExistingFile(payload);
+      if (result) return result;
+      clipboard.writeText(info.resolved);
+      return { ok: true, resolved: info.resolved, isDir: info.isDir };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+
+  ipcMain.handle("files:openWith", async (event, payload) => {
+    try {
+      const { info, result } = resolveExistingFile(payload);
+      if (result) return result;
+      if (info.isDir) return { ok: false, error: "文件夹不支持选择打开方式" };
+      const opened = await chooseApplication(event, info.resolved);
+      return opened ? { ok: true, resolved: info.resolved } : { ok: false, cancelled: true };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
     }
   });
   
@@ -130,7 +213,11 @@ function registerFileIpc(deps) {
     return [];
   }
   
-  ipcMain.handle("clipboard:readFiles", () => readClipboardFiles());
+  ipcMain.handle("clipboard:readFiles", (event) => {
+    const files = readClipboardFiles();
+    files.forEach((file) => fileAccess.authorize(event, file));
+    return files;
+  });
   
   ipcMain.handle("clipboard:readImage", () => {
     try {
@@ -144,9 +231,9 @@ function registerFileIpc(deps) {
   
   const MAX_FILE_READ = 30 * 1024 * 1024; // 30MB 原始文件上限
   
-  ipcMain.handle("files:readBase64", async (_e, filePath) => {
+  ipcMain.handle("files:readBase64", async (event, filePath) => {
     try {
-      if (typeof filePath !== "string" || !filePath) return { ok: false, error: "无效路径" };
+      fileAccess.assertAuthorized(event, filePath);
       const stat = await fs.promises.stat(filePath);
       if (!stat.isFile()) return { ok: false, error: "不是文件" };
       if (stat.size > MAX_FILE_READ) return { ok: false, error: "文件过大（>30MB）", size: stat.size };
@@ -157,9 +244,9 @@ function registerFileIpc(deps) {
     }
   });
   
-  ipcMain.handle("files:stat", async (_e, filePath) => {
+  ipcMain.handle("files:stat", async (event, filePath) => {
     try {
-      if (typeof filePath !== "string" || !filePath) return null;
+      fileAccess.assertAuthorized(event, filePath);
       const stat = await fs.promises.stat(filePath);
       if (!stat.isFile()) return null;
       return { size: stat.size, name: path.basename(filePath) };
@@ -176,6 +263,7 @@ function registerFileIpc(deps) {
       properties: ["openFile", "multiSelections"],
     });
     if (result.canceled) return [];
+    result.filePaths.forEach((file) => fileAccess.authorize(e, file));
     return result.filePaths;
   });
 }

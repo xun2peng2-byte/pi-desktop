@@ -288,7 +288,12 @@ function scheduleRender(block) {
     for (const b of pendingRenders) rerenderBlock(b);
     pendingRenders.clear();
     scrollToBottom();
-  }, 60);
+  }, 120);
+}
+
+function flushScheduledRender(block) {
+  pendingRenders.delete(block);
+  rerenderBlock(block);
 }
 
 function rebuildChat() {

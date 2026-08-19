@@ -507,8 +507,14 @@ class AppearanceStore {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) throw new TypeError("选择的主题不是文件");
     if (stat.size > MAX_THEME_BYTES) throw new RangeError("主题文件过大（上限 512KB）");
-    const document = parseJsonc(fs.readFileSync(filePath, "utf8"));
-    const fallbackName = path.basename(filePath).replace(/\.(?:jsonc?|code-workspace)$/i, "");
+    return this.importThemeText(fs.readFileSync(filePath, "utf8"), path.basename(filePath));
+  }
+
+  importThemeText(text, originalName) {
+    if (typeof text !== "string") throw new TypeError("主题文件内容无效");
+    if (Buffer.byteLength(text, "utf8") > MAX_THEME_BYTES) throw new RangeError("主题文件过大（上限 512KB）");
+    const document = parseJsonc(text);
+    const fallbackName = path.basename(String(originalName || "theme")).replace(/\.(?:jsonc?|code-workspace)$/i, "");
     const theme = normalizeTheme(document, fallbackName);
     const current = this.readPersisted();
     current.customThemes = [theme, ...current.customThemes.filter((item) => item.id !== theme.id)]
@@ -531,7 +537,12 @@ class AppearanceStore {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) throw new TypeError("选择的背景不是文件");
     if (stat.size > MAX_BACKGROUND_BYTES) throw new RangeError("背景图片过大（上限 25MB）");
-    const buffer = fs.readFileSync(filePath);
+    return this.importBackgroundBuffer(fs.readFileSync(filePath), path.basename(filePath));
+  }
+
+  importBackgroundBuffer(buffer, originalName) {
+    if (!Buffer.isBuffer(buffer)) throw new TypeError("背景图片内容无效");
+    if (buffer.length > MAX_BACKGROUND_BYTES) throw new RangeError("背景图片过大（上限 25MB）");
     const detected = detectImage(buffer);
     if (!detected) {
       throw new TypeError("图片无效；仅支持不超过 8192px、4000 万像素的 PNG、JPEG 或 WebP 文件");
@@ -547,7 +558,7 @@ class AppearanceStore {
 
     current.background.image = {
       file,
-      name: cleanLabel(path.basename(filePath), file, 120),
+      name: cleanLabel(path.basename(String(originalName || "")), file, 120),
       mime: detected.mime,
       width: detected.width,
       height: detected.height,

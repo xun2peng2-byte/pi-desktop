@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const path = require("node:path");
 const test = require("node:test");
 
 const { registerAgentIpc } = require("../src/main/agent-ipc");
@@ -127,6 +128,23 @@ test("agent IPC validates history, references, storage, usage, and inactive comm
   channelManager.activeChannel = () => null;
   assert.deepEqual(await handlers.get("pi:cmd")(null, { type: "prompt" }), { type: "response", success: false, error: "pi 进程未运行" });
   assert.deepEqual(await handlers.get("sessions:historyPage")(null, channel.sessionFile, 0), { ok: false, error: "会话已切换，历史分页请求已失效" });
-  assert.deepEqual(deleted, [channel.sessionFile]);
+  assert.deepEqual(deleted, [path.resolve(channel.sessionFile)]);
   assert.deepEqual(events, ["command:get_commands", "stop"]);
+});
+
+test("session deletion rejects files outside the session root", async () => {
+  const { handlers, deleted } = registerFixture();
+  const result = await handlers.get("sessions:delete")(null, "/outside/private.jsonl");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /路径无效/);
+  assert.deepEqual(deleted, []);
+});
+
+test("session deletion uses the canonical known path", async () => {
+  const { handlers, events, channelManager, deleted } = registerFixture();
+  const result = await handlers.get("sessions:delete")(null, "/sessions/nested/../active.jsonl");
+  assert.equal(result.ok, true);
+  assert.deepEqual(deleted, [path.resolve("/sessions/active.jsonl")]);
+  assert.equal(channelManager.pool.has("/sessions/active.jsonl"), false);
+  assert.deepEqual(events, ["stop"]);
 });

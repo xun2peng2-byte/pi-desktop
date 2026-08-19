@@ -97,6 +97,7 @@ function scanSql(sql, dialect) {
       const quote = char;
       index += 1;
       let closed = false;
+      let quoted = "";
       while (index < input.length) {
         if (input[index] === "\\" && quote === "'" && index + 1 < input.length) {
           index += 2;
@@ -104,6 +105,7 @@ function scanSql(sql, dialect) {
         }
         if (input[index] === quote) {
           if (input[index + 1] === quote) {
+            quoted += quote;
             index += 2;
             continue;
           }
@@ -111,18 +113,22 @@ function scanSql(sql, dialect) {
           closed = true;
           break;
         }
+        quoted += input[index];
         index += 1;
       }
       if (!closed) throw new Error("SQL 字符串或标识符未闭合");
-      output += " ? ";
+      const functionIdentifier = quote !== "'" && /^\s*\(/.test(input.slice(index));
+      output += functionIdentifier && /^[A-Za-z_][A-Za-z0-9_$#]*$/.test(quoted) ? ` ${quoted} ` : " ? ";
       continue;
     }
 
     if (char === "[") {
       const end = input.indexOf("]", index + 1);
       if (end < 0) throw new Error("SQL 方括号标识符未闭合");
+      const quoted = input.slice(index + 1, end);
       index = end + 1;
-      output += " ? ";
+      const functionIdentifier = /^\s*\(/.test(input.slice(index));
+      output += functionIdentifier && /^[A-Za-z_][A-Za-z0-9_$#]*$/.test(quoted) ? ` ${quoted} ` : " ? ";
       continue;
     }
 

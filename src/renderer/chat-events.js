@@ -274,7 +274,7 @@ function handleEvent(raw) {
           block.stopReason = message.stopReason;
           block.usage = message.usage;
           if (assistantMessageVisible(message)) {
-            rerenderBlock(block);
+            flushScheduledRender(block);
           } else {
             const index = state.blocks.indexOf(block);
             if (index >= 0) state.blocks.splice(index, 1);

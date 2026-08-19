@@ -17,6 +17,14 @@ function compactOutput(text: string): string {
   return `[描述已截断；仅显示前 ${MAX_OUTPUT_CHARS} 个字符]\n${text.slice(0, MAX_OUTPUT_CHARS)}`;
 }
 
+function syncToolForModel(pi: ExtensionAPI, model: { input?: readonly string[] } | undefined): void {
+  const active = pi.getActiveTools();
+  const supportsImages = model?.input?.includes("image") === true;
+  const hasTool = active.includes(TOOL_NAME);
+  if (supportsImages && hasTool) pi.setActiveTools(active.filter((name) => name !== TOOL_NAME));
+  if (!supportsImages && !hasTool) pi.setActiveTools([...active, TOOL_NAME]);
+}
+
 export default function visionToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: TOOL_NAME,
@@ -75,8 +83,6 @@ export default function visionToolsExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", async () => {
-    const active = pi.getActiveTools();
-    if (!active.includes(TOOL_NAME)) pi.setActiveTools([...active, TOOL_NAME]);
-  });
+  pi.on("session_start", (_event, ctx) => syncToolForModel(pi, ctx.model));
+  pi.on("model_select", (event) => syncToolForModel(pi, event.model));
 }

@@ -8,8 +8,10 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { normalizeBaseUrl, prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
+const { verifyManifest } = require("../src/main/update-signature");
 
 const ROOT = path.join(__dirname, "..");
+const TEST_KEYS = crypto.generateKeyPairSync("ed25519");
 
 function temporaryDirectory(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-site-"));
@@ -74,6 +76,7 @@ test("release preparation creates compatible immutable manifests", async (t) => 
     outputRoot: output,
     platform: "win32",
     arch: "x64",
+    signingKey: TEST_KEYS.privateKey,
   });
   const latest = JSON.parse(fs.readFileSync(path.join(output, "update", "win32-x64", "latest.json"), "utf8"));
   const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
@@ -84,6 +87,7 @@ test("release preparation creates compatible immutable manifests", async (t) => 
   assert.equal(latest.url, `http://154.217.241.240/update/win32-x64/app-${version}.zip`);
   assert.equal(latest.sha256, sha256(updateBytes));
   assert.equal(latest.notes, "公开发布");
+  assert.equal(verifyManifest(latest, TEST_KEYS.publicKey), latest);
   assert.equal(release.product, "PI Desktop");
   assert.equal(release.schemaVersion, 2);
   assert.equal(windows.downloads.length, 2);
@@ -116,6 +120,7 @@ test("update-only release preparation skips full downloads", async (t) => {
     platform: "win32",
     arch: "x64",
     updateOnly: true,
+    signingKey: TEST_KEYS.privateKey,
   });
   const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
   const windows = release.platforms["win32-x64"];
@@ -147,6 +152,7 @@ test("release preparation creates macOS DMG and full-app update metadata", async
   await prepareRelease({
     version, baseUrl: "https://download.example.com", notes: "Mac 发布",
     sourceRoot: source, outputRoot: output, platform: "darwin", arch: "arm64",
+    signingKey: TEST_KEYS.privateKey,
   });
   const release = JSON.parse(fs.readFileSync(path.join(output, "release.json"), "utf8"));
   const mac = release.platforms["darwin-arm64"];

@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 function loadMarkdown() {
   const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "markdown.js"), "utf8");
-  const context = { window: {} };
+  const context = { URL, window: {} };
   vm.runInNewContext(source, context, { filename: "markdown.js" });
   return context.window.Markdown;
 }
@@ -68,4 +68,23 @@ test("cached rendering preserves the exact safe markdown output", () => {
 
   assert.equal(markdown.renderCached(source), markdown.render(source));
   assert.equal(markdown.renderCached(source), markdown.render(source));
+});
+
+test("bare external links use a compact label without changing the destination", () => {
+  const html = loadMarkdown().render(
+    "参考：https://github.com/BrotatoMods/Brotato-ContentLoader?tab=readme-ov-file。"
+  );
+
+  assert.match(html, /class="external-link"/);
+  assert.match(html, /href="https:\/\/github\.com\/BrotatoMods\/Brotato-ContentLoader\?tab=readme-ov-file"/);
+  assert.match(html, /<span class="external-link-label">github\.com › BrotatoMods\/Brotato-ContentLoader<\/span>/);
+  assert.match(html, /<\/a>。<\/p>/);
+  assert.doesNotMatch(html, />https:\/\/github\.com/);
+});
+
+test("named external links keep their authored label and receive the link treatment", () => {
+  const html = loadMarkdown().render("[Create a model response](https://platform.openai.com/docs/api-reference/responses)");
+
+  assert.match(html, /class="external-link"/);
+  assert.match(html, /<span class="external-link-label">Create a model response<\/span>/);
 });

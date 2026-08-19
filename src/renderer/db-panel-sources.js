@@ -125,7 +125,13 @@ window.DbPanelSources = {
       const value = input.type === "checkbox" ? input.checked : input.value;
       if (field.startsWith("ssh.")) {
         base.ssh = base.ssh || {};
-        base.ssh[field.slice(4)] = field === "ssh.port" ? Number(value) : value;
+        const key = field.slice(4);
+        if (key === "password" || key === "passphrase") {
+          if (value) base.ssh[key] = value;
+          else delete base.ssh[key];
+        } else {
+          base.ssh[key] = field === "ssh.port" ? Number(value) : value;
+        }
       } else if (field === "port") {
         base.port = Number(value);
       } else if (field === "password") {

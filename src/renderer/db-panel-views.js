@@ -376,11 +376,11 @@ window.DbViews = (() => {
             </select>
           </label>
           <label class="db-field grow db-ssh-pw" ${ssh.authType === "key" ? "hidden" : ""}><span>SSH 密码</span>
-            <input class="db-input" data-field="ssh.password" type="password" value="${e(ssh.password || "")}" /></label>
+            <input class="db-input" data-field="ssh.password" type="password" placeholder="${ssh.hasPassword ? "（已保存，留空不变）" : ""}" value="" /></label>
           <label class="db-field grow db-ssh-key" ${ssh.authType === "key" ? "" : "hidden"}><span>私钥路径</span>
             <input class="db-input" data-field="ssh.keyPath" value="${e(ssh.keyPath || "")}" placeholder="~/.ssh/id_rsa" spellcheck="false" /></label>
           <label class="db-field db-ssh-key" ${ssh.authType === "key" ? "" : "hidden"}><span>私钥口令</span>
-            <input class="db-input" data-field="ssh.passphrase" type="password" value="${e(ssh.passphrase || "")}" /></label>
+            <input class="db-input" data-field="ssh.passphrase" type="password" placeholder="${ssh.hasPassphrase ? "（已保存，留空不变）" : ""}" value="" /></label>
         </div>
       </div>
     </div>`;

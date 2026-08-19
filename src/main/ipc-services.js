@@ -11,7 +11,12 @@ const { resolveChatFile } = require("./chat-files");
 const { launchProjectOpener: defaultLaunchProjectOpener, selectProjectOpenerCommand: defaultSelectProjectOpenerCommand } = require("./project-openers");
 
 function registerAppearance(deps) {
-  deps.registerAppearanceIpc({ ipcMain: deps.ipcMain, store: deps.appearanceStore });
+  deps.registerAppearanceIpc({
+    ipcMain: deps.ipcMain,
+    store: deps.appearanceStore,
+    dialog: deps.dialog,
+    BrowserWindow: deps.BrowserWindow,
+  });
 }
 
 function registerExtensions(deps) {
@@ -78,6 +83,9 @@ function registerFileAndOpeners(deps) {
     BrowserWindow: deps.BrowserWindow,
     getWindow: deps.getWindow,
     getCurrentCwd: () => deps.channelManager.getCurrentCwd(),
+    fileAccess: deps.fileAccess,
+    spawn: deps.spawn,
+    platform: deps.platform,
   });
   deps.registerProjectOpenerIpc({
     ipcMain: deps.ipcMain,

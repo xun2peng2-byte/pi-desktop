@@ -16,6 +16,8 @@ const { resolvePiCli } = require("../pi-path");
 const { PiRpcClient } = require("../rpc-client");
 const { createPool, isReadSql } = require("./pool");
 const { buildChatContext } = require("./chat-context");
+const { effectiveSource, mergeSourceSecrets, migrateSources, toClientSource } = require("./source-secrets");
+const { pgliteDirectory } = require("./source-storage");
 const {
   buildAgentScopeCatalog,
   DatabaseAgentBridge,
@@ -40,10 +42,17 @@ const agentPool = createPool({ loadSources, effectiveConfig, adapters: ADAPTERS 
 
 let loadConfigRef = null;
 let saveConfigRef = null;
+let secretCodecRef = null;
 
 function loadSources() {
   const cfg = loadConfigRef();
-  return cfg.dbSources && typeof cfg.dbSources === "object" ? cfg.dbSources : {};
+  const stored = cfg.dbSources && typeof cfg.dbSources === "object" ? cfg.dbSources : {};
+  const migrated = migrateSources(stored, secretCodecRef);
+  if (migrated.changed) {
+    cfg.dbSources = migrated.sources;
+    saveConfigRef(cfg);
+  }
+  return migrated.sources;
 }
 
 function persistSources(sources) {
@@ -56,19 +65,9 @@ function newId() {
   return crypto.randomBytes(6).toString("hex");
 }
 
-function decodePassword(src) {
-  if (!src.passwordEnc) return "";
-  try {
-    return Buffer.from(src.passwordEnc, "base64").toString("utf8");
-  } catch {
-    return "";
-  }
-}
-
 /** 序列化给渲染进程（密码不下发，只告知是否已保存） */
 function toClient(src) {
-  const { passwordEnc, ...rest } = src;
-  return { ...rest, hasPassword: !!passwordEnc };
+  return toClientSource(src);
 }
 
 // ---------------------------------------------------------------------------
@@ -81,10 +80,8 @@ function connStatus(id) {
 
 /** 连接配置（合并保存的密码；沙箱补数据目录） */
 function effectiveConfig(src) {
-  const cfg = { ...src, password: decodePassword(src) };
-  if (src.ssh && src.ssh.enabled) cfg.ssh = { ...src.ssh };
-  if (src.type === "pglite") cfg.filePath = path.join(app.getPath("userData"), "pglite", src.id);
-  delete cfg.passwordEnc;
+  const cfg = effectiveSource(src, secretCodecRef);
+  if (src.type === "pglite") cfg.filePath = pgliteDirectory(path, app.getPath("userData"), src);
   return cfg;
 }
 
@@ -223,9 +220,9 @@ const databaseAgentService = createDatabaseAgentService({
 const databaseAgentBridge = new DatabaseAgentBridge({
   execute: (request) => databaseAgentService.execute(request),
   getSecrets: () => Object.values(loadSources()).flatMap((source) => [
-    decodePassword(source),
-    source && source.ssh && source.ssh.password,
-    source && source.ssh && source.ssh.passphrase,
+    effectiveConfig(source).password,
+    effectiveConfig(source).ssh && effectiveConfig(source).ssh.password,
+    effectiveConfig(source).ssh && effectiveConfig(source).ssh.passphrase,
     source && source.ssh && source.ssh.keyPath,
   ]),
 });
@@ -325,12 +322,22 @@ function fail(err) {
   return out;
 }
 
-function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
+function registerIpc(options) {
+  const {
+    loadConfig, saveConfig, sendToRenderer, secretCodec,
+    ipc = ipcMain,
+    electronApp = app,
+    fileSystem = fs,
+    connectionPool = pool,
+    agentConnectionPool = agentPool,
+    adapters = ADAPTERS,
+  } = options;
   loadConfigRef = loadConfig;
   saveConfigRef = saveConfig;
+  secretCodecRef = secretCodec;
 
   const handle = (channel, fn) => {
-    ipcMain.handle(channel, async (_e, ...args) => {
+    ipc.handle(channel, async (_e, ...args) => {
       try {
         return ok(await fn(...args));
       } catch (err) {
@@ -342,31 +349,29 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
   // ---- 数据源 CRUD ----
   handle("db:listSources", () => {
     const sources = loadSources();
-    const list = Object.values(sources).map((s) => ({ ...toClient(s), runtime: connStatus(s.id) }));
+    const list = Object.values(sources).map((s) => ({ ...toClient(s), runtime: connectionPool.status(s.id) }));
     return { sources: list, drivers: drivers.statusAll() };
   });
 
   handle("db:saveSource", (source, prevId) => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) throw new TypeError("数据源无效");
     const sources = loadSources();
-    const id = source.id || prevId || newId();
-    const prev = sources[id];
-    const record = {
+    const requestedId = prevId || source.id;
+    if (requestedId && !Object.hasOwn(sources, requestedId)) throw new Error("数据源不存在");
+    const id = requestedId || newId();
+    const prev = sources[id] || null;
+    const record = mergeSourceSecrets({
       ...prev,
       ...source,
       id,
       createdAt: (prev && prev.createdAt) || Date.now(),
-    };
-    // 密码语义：undefined 保持原值；空串清除；否则更新（base64 混淆存储）
-    if (source.password === undefined) record.passwordEnc = prev ? prev.passwordEnc : undefined;
-    else if (source.password === "") delete record.passwordEnc;
-    else record.passwordEnc = Buffer.from(String(source.password), "utf8").toString("base64");
-    delete record.password;
+    }, source, prev, secretCodecRef);
     // 关键字段变化 → 旧连接作废
     sources[id] = record;
     persistSources(sources);
-    pool.disconnect(id);
-    agentPool.disconnect(id);
-    return { source: { ...toClient(record), runtime: connStatus(id) } };
+    connectionPool.disconnect(id);
+    agentConnectionPool.disconnect(id);
+    return { source: { ...toClient(record), runtime: connectionPool.status(id) } };
   });
 
   // 激活的库 / schema 子集（可见性过滤）：null = 全部；数组 = 白名单。仅改配置，不断开连接。
@@ -383,14 +388,14 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
   });
 
   handle("db:deleteSource", async (id) => {
-    await Promise.all([pool.disconnect(id), agentPool.disconnect(id)]);
     const sources = loadSources();
+    const source = typeof id === "string" && sources[id];
+    if (!source) throw new Error("数据源不存在");
+    const dir = pgliteDirectory(path, electronApp.getPath("userData"), source);
+    await Promise.all([connectionPool.disconnect(id), agentConnectionPool.disconnect(id)]);
+    if (dir) fileSystem.rmSync(dir, { recursive: true, force: true });
     delete sources[id];
     persistSources(sources);
-    if (id) {
-      const dir = path.join(app.getPath("userData"), "pglite", id);
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
     return {};
   });
 
@@ -402,13 +407,12 @@ function registerIpc({ loadConfig, saveConfig, sendToRenderer }) {
 
   // ---- 连接 ----
   handle("db:testConnection", async (source) => {
-    const adapter = ADAPTERS[source.type];
+    const adapter = adapters[source.type];
     if (!adapter) throw new Error(`未知数据源类型：${source.type}`);
-    const merged = { ...source };
-    if (merged.password === undefined && merged.id) {
-      merged.password = decodePassword(loadSources()[merged.id] || {});
-    }
-    if (merged.type === "pglite") merged.filePath = path.join(app.getPath("userData"), "pglite", merged.id || "test");
+    const stored = source.id && loadSources()[source.id];
+    const saved = stored ? effectiveConfig(stored) : {};
+    const merged = { ...saved, ...source, ssh: { ...(saved.ssh || {}), ...(source.ssh || {}) } };
+    if (merged.type === "pglite" && stored) merged.filePath = pgliteDirectory(path, app.getPath("userData"), stored);
     return adapter.testConnection(merged);
   });
 

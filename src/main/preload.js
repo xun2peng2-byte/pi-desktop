@@ -48,9 +48,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 桌面主题与背景
   getAppearance: () => ipcRenderer.invoke("appearance:get"),
   saveAppearance: (preferences) => ipcRenderer.invoke("appearance:save", preferences),
-  importAppearanceTheme: (filePath) => ipcRenderer.invoke("appearance:importTheme", filePath),
+  importAppearanceTheme: () => ipcRenderer.invoke("appearance:importTheme"),
+  importAppearanceThemeData: (payload) => ipcRenderer.invoke("appearance:importThemeData", payload),
   deleteAppearanceTheme: (id) => ipcRenderer.invoke("appearance:deleteTheme", id),
-  importBackgroundImage: (filePath) => ipcRenderer.invoke("appearance:importBackground", filePath),
+  importBackgroundImage: () => ipcRenderer.invoke("appearance:importBackground"),
+  importBackgroundImageData: (payload) => ipcRenderer.invoke("appearance:importBackgroundData", payload),
   clearBackgroundImage: () => ipcRenderer.invoke("appearance:clearBackground"),
 
   // projects & sessions
@@ -209,6 +211,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   showItem: (p) => ipcRenderer.invoke("shell:showItem", p),
   // Chat file references: context helps resolve a displayed basename against an explicit directory in the message.
   openPath: (p, cwd, context) => ipcRenderer.invoke("files:openPath", { path: p, cwd, context }),
+  revealPath: (p) => ipcRenderer.invoke("files:revealPath", { path: p }),
+  copyPath: (p) => ipcRenderer.invoke("files:copyPath", { path: p }),
+  openPathWith: (p) => ipcRenderer.invoke("files:openWith", { path: p }),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
 
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析

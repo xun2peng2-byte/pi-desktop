@@ -58,6 +58,8 @@ const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
+const { createFileAccess } = require("./file-access");
+const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -95,6 +97,9 @@ function smokeLog(msg) {
 let win = null;
 let agentBridgesReady = Promise.resolve();
 let remoteControl = null;
+const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
+const fileAccess = createFileAccess({ path });
+installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win });
 
 // ---------------------------------------------------------------------------
 // Small persisted config (projects, pinned sessions, last cwd)
@@ -131,7 +136,11 @@ const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
 const codexAccount = createCodexAccountService({
   resolvePiCli,
   getAgentDir,
-  openExternal: (url) => shell.openExternal(url),
+  openExternal: (url) => {
+    const external = httpsUrl(url);
+    if (!external) throw new Error("登录地址必须使用 HTTPS");
+    return shell.openExternal(external);
+  },
   onDeviceCode: (event) => sendToRenderer("pi:event", {
     type: "__codex_device_code__",
     userCode: event.userCode,
@@ -166,7 +175,11 @@ function createWindow() {
     },
   });
 
-  win.loadFile(path.join(__dirname, "..", "renderer", "index.html"), {
+  protectWindowNavigation(win.webContents, {
+    rendererFile,
+    openExternal: (url) => shell.openExternal(url),
+  });
+  win.loadFile(rendererFile, {
     hash: process.env.PI_DESKTOP_SMOKE_PROMPT
       ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
       : "",
@@ -185,11 +198,6 @@ function createWindow() {
   });
   win.webContents.on("did-fail-load", (_e, code, desc) => smokeLog(`did-fail-load ${code} ${desc}`));
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: "deny" };
-  });
-
   win.webContents.on("console-message", (_e, level, message) => {
     if (DEV) console.log("[renderer]", message);
     if (SMOKE_LOG) smokeLog(`[renderer:${level}] ${message}`);
@@ -201,7 +209,9 @@ function createWindow() {
   win.on("focus", () => {
     if (win && !win.isDestroyed()) win.flashFrame(false); // 聚焦后停止任务栏闪烁
   });
+  const windowId = win.webContents.id;
   win.on("closed", () => {
+    fileAccess.clear(windowId);
     win = null;
     if (remoteControl) remoteControl.stopPairing();
     killAllChannels();
@@ -230,8 +240,19 @@ const terminalManager = new TerminalManager({
 });
 terminalManager.registerIpc(ipcMain);
 
+const credentialCodec = {
+  encrypt(value) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存凭据");
+    return safeStorage.encryptString(value).toString("base64");
+  },
+  decrypt(value) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用");
+    return safeStorage.decryptString(Buffer.from(value, "base64"));
+  },
+};
+
 // 数据库管理（数据源 / 连接 / 驱动 / AI SQL）
-dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer });
+dbManager.registerIpc({ loadConfig, saveConfig, sendToRenderer, secretCodec: credentialCodec });
 
 // SSH 密码和私钥口令仅以 Electron safeStorage 密文落盘；Pi 扩展经本机令牌代理执行，
 // 无法从配置、工具参数或工具结果中读取明文凭据。
@@ -240,16 +261,7 @@ const sshManager = new SshManager({
   file: path.join(sshDataDir, "connections.json"),
   dataDir: sshDataDir,
   appRoot: APP_ROOT,
-  codec: {
-    encrypt(value) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用，无法保存 SSH 凭据");
-      return safeStorage.encryptString(value).toString("base64");
-    },
-    decrypt(value) {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error("当前系统的凭据加密服务不可用");
-      return safeStorage.decryptString(Buffer.from(value, "base64"));
-    },
-  },
+  codec: credentialCodec,
   sendToRenderer,
   homeDir: app.getPath("home"),
   pickImportDirectory: async (defaultPath) => {
@@ -426,6 +438,7 @@ const { checkForUpdatesAndNotify } = registerPlatformIpc({
   path,
   execFile,
   spawn,
+  platform: process.platform,
   getWindow: () => win,
   appearanceStore,
   extensions: extManager,
@@ -446,6 +459,7 @@ const { checkForUpdatesAndNotify } = registerPlatformIpc({
   resourceReloader,
   piMaintenance,
   codexAccount,
+  fileAccess,
 });
 
 // ---------------------------------------------------------------------------

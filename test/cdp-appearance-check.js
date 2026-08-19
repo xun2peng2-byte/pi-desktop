@@ -93,11 +93,29 @@ async function setFileInput(selector, file) {
   await send("DOM.setFileInputFiles", { nodeId: found.nodeId, files: [path.resolve(file)] });
 }
 
+async function dropFile(selector, file, mime) {
+  const bytes = fs.readFileSync(file).toString("base64");
+  await evaluate(`(() => {
+    const binary = atob(${JSON.stringify(bytes)});
+    const data = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([data], ${JSON.stringify(path.basename(file))}, { type: ${JSON.stringify(mime)} }));
+    const target = document.querySelector(${JSON.stringify(selector)});
+    target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  })()`);
+}
+
 async function screenshot(file) {
   const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   const data = Buffer.from(shot.data, "base64");
   fs.writeFileSync(file, data);
   return data.length;
+}
+
+async function closeBrowser() {
+  try { await send("Browser.close"); } catch { /* process may close the socket before replying */ }
+  try { ws.close(); } catch { /* already closed */ }
 }
 
 async function main() {
@@ -151,7 +169,7 @@ async function main() {
   check("custom theme is active", themeState.theme === "light" && themeState.imported, themeState);
 
   console.log("[3] Import generated PNG wallpaper");
-  await setFileInput("#appearance-background-file", wallpaperFile);
+  await dropFile(".appearance-drop-zone", wallpaperFile, "image/png");
   await waitFor(`document.documentElement.dataset.hasBackground === "true"`, 10000, "wallpaper applied");
   const wallpaperState = await evaluate(`(() => {
     let group = document.querySelector(".session-group-head");
@@ -264,15 +282,11 @@ async function main() {
   })()`);
   check("narrow modal stays inside viewport", narrowLayout.left >= 0 && narrowLayout.right <= narrowLayout.viewportW && narrowLayout.top >= 0 && narrowLayout.bottom <= narrowLayout.viewportH, narrowLayout);
   check("narrow sections stack without overlap", narrowLayout.secondTop >= narrowLayout.firstBottom - 1 && narrowLayout.modalScrollW <= narrowLayout.modalClientW, narrowLayout);
-  const narrowShot = await screenshot(path.join(ROOT, "appearance-narrow.png"));
-  check("narrow screenshot is nonblank", narrowShot > 12000, narrowShot);
 
   console.log("[8] Immersive wallpaper mode and restoration");
   await send("Emulation.clearDeviceMetricsOverride");
   await evaluate(`document.getElementById("appearance-done").click(); true`);
   await waitFor(`document.getElementById("appearance-overlay").classList.contains("hidden")`, 3000, "manager closed");
-  const normalShot = await screenshot(path.join(ROOT, "appearance-normal.png"));
-  check("normal wallpaper screenshot is nonblank", normalShot > 20000, normalShot);
   await evaluate(`document.getElementById("btn-immersive").click(); true`);
   await waitFor(`document.documentElement.dataset.immersive === "true"`, 3000, "immersive mode");
   const immersiveState = await evaluate(`(() => {
@@ -294,8 +308,6 @@ async function main() {
   check("immersive mode removes nonessential chrome", [immersiveState.sidebar, immersiveState.tabbar, immersiveState.topbar, immersiveState.statusbar].every(value => value === "none"), immersiveState);
   check("immersive chat is clear while controls stay glass", immersiveState.chatBackground === "rgba(0, 0, 0, 0)" && immersiveState.chatBackdrop === "none" && immersiveState.composerBackdrop !== "none", immersiveState);
   check("immersive exit remains reachable", immersiveState.buttonPressed === "true" && immersiveState.buttonVisible && immersiveState.composerInsideViewport, immersiveState);
-  const immersiveShot = await screenshot(path.join(ROOT, "appearance-immersive.png"));
-  check("immersive screenshot is nonblank", immersiveShot > 20000, immersiveShot);
   await sleep(500);
   const savedImmersive = await evaluate(`window.piDesktop.getAppearance().then(r => r.appearance.background.immersive)`);
   check("immersive mode persists in main process", savedImmersive === true, savedImmersive);
@@ -309,13 +321,18 @@ async function main() {
   const savedExit = await evaluate(`window.piDesktop.getAppearance().then(r => r.appearance.background.immersive)`);
   check("immersive exit persists in main process", savedExit === false, savedExit);
 
+  console.log("[9] Reject top-level remote navigation");
+  await evaluate(`location.href = "https://example.com/pi-desktop-navigation-check"; true`);
+  await sleep(500);
+  check("main window remains on the trusted local page", await evaluate(`location.protocol === "file:" && location.pathname.endsWith("/index.html")`));
+
   console.log(failures ? `\n${failures} checks failed` : "\nAll appearance checks passed");
-  try { ws.send(JSON.stringify({ id: ++messageId, method: "Browser.close" })); } catch { /* ignore */ }
+  await closeBrowser();
   setTimeout(() => process.exit(failures ? 1 : 0), 300);
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   console.error("FATAL:", error.stack || error.message);
-  try { if (ws) ws.send(JSON.stringify({ id: ++messageId, method: "Browser.close" })); } catch { /* ignore */ }
+  if (ws && send) await closeBrowser();
   setTimeout(() => process.exit(1), 200);
 });

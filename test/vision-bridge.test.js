@@ -129,6 +129,35 @@ test("VisionBridge surfaces vision model failures as a 400 response", async (t) 
   assert.match(result.error, /未找到 opencode 供应商配置/);
 });
 
+test("describe_image is active only for models without image input", async () => {
+  const root = path.join(__dirname, "..");
+  const extensionPath = path.join(root, "src", "main", "extensions", "vision-tools.ts");
+  const { createExtensionRuntime, loadExtensions } = await import("../vendor/pi/dist/core/extensions/loader.js");
+  const runtime = createExtensionRuntime();
+  let activeTools = ["read", "describe_image", "custom_tool"];
+  runtime.getActiveTools = () => [...activeTools];
+  runtime.setActiveTools = (names) => { activeTools = [...names]; };
+
+  const loaded = await loadExtensions([extensionPath], root, undefined, runtime);
+  assert.deepEqual(loaded.errors, []);
+  const extension = loaded.extensions[0];
+  const sessionStart = extension.handlers.get("session_start")[0];
+  const modelSelect = extension.handlers.get("model_select")[0];
+
+  await sessionStart({}, { model: { input: ["text", "image"] } });
+  assert.deepEqual(activeTools, ["read", "custom_tool"], "图像模型启动时禁用识图工具");
+
+  activeTools = ["read", "custom_tool"];
+  await sessionStart({}, { model: { input: ["text"] } });
+  assert.deepEqual(activeTools, ["read", "custom_tool", "describe_image"], "文本模型启动时启用识图工具");
+
+  await modelSelect({ model: { input: ["text", "image"] } });
+  assert.deepEqual(activeTools, ["read", "custom_tool"], "切换到图像模型时禁用识图工具");
+
+  await modelSelect({ model: { input: ["text"] } });
+  assert.deepEqual(activeTools, ["read", "custom_tool", "describe_image"], "切换回文本模型时启用识图工具");
+});
+
 test("describe_image extension loads through Pi and bridges to the vision model", async (t) => {
   const dir = tempDir(t);
   const imagePath = path.join(dir, "shot.png");

@@ -241,40 +241,54 @@ function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, 
   });
   registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
   registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions });
-  registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages });
+  registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions });
 }
 
-function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages }) {
+function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions }) {
   ipcMain.handle("sessions:setPinned", (_event, file, pinned) => configStore.setPinned(file, pinned));
-  ipcMain.handle("sessions:delete", (_event, file) => deleteSession(channelManager, fs, shell, file));
-  ipcMain.handle("sessions:deleteIfEmpty", (_event, file) => deleteEmptySession(channelManager, fs, shell, sessionHasMessages, file));
+  ipcMain.handle("sessions:delete", (_event, file) => deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, file));
+  ipcMain.handle("sessions:deleteIfEmpty", (_event, file) => deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file));
 }
 
-async function deleteSession(channelManager, fs, shell, file) {
+async function requireKnownSession(channelManager, listSessions, getSessionsRoot, file) {
+  const target = validSessionFile(file, getSessionsRoot);
+  const sessions = await listSessions();
+  const known = [...sessions.map((session) => session.file), ...channelManager.pool.keys()];
+  if (!known.some((item) => path.resolve(item) === target)) throw new Error("会话历史不存在");
+  return target;
+}
+
+function channelEntry(pool, target) {
+  const key = [...pool.keys()].find((item) => path.resolve(item) === target);
+  return key ? { key, channel: pool.get(key) } : { key: target, channel: null };
+}
+
+async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, file) {
   try {
-    const channel = channelManager.pool.get(file);
+    const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
+    const { key, channel } = channelEntry(channelManager.pool, target);
     if (channel) {
-      channelManager.pool.delete(file);
+      channelManager.pool.delete(key);
       channel.client.stop();
     }
-    if (fs.existsSync(file)) await shell.trashItem(file);
+    if (fs.existsSync(target)) await shell.trashItem(target);
     return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
 }
 
-async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, file) {
+async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file) {
   try {
-    if (typeof file !== "string" || !file) return { ok: false, error: "bad file" };
-    if (!fs.existsSync(file)) return { ok: true, deleted: false };
-    if (await sessionHasMessages(file)) return { ok: true, deleted: false };
-    const channel = channelManager.pool.get(file);
+    const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
+    if (!fs.existsSync(target)) return { ok: true, deleted: false };
+    if (await sessionHasMessages(target)) return { ok: true, deleted: false };
+    const { key, channel } = channelEntry(channelManager.pool, target);
     if (channel) {
-      channelManager.pool.delete(file);
+      channelManager.pool.delete(key);
       channel.client.stop();
     }
-    await shell.trashItem(file);
+    await shell.trashItem(target);
     return { ok: true, deleted: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };

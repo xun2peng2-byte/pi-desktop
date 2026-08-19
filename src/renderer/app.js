@@ -66,6 +66,7 @@ const els = {
   pinnedSection: $("pinned-section"),
   pinnedList: $("pinned-list"),
   projectList: $("project-list"),
+  projectFilter: $("project-filter"),
   btnAddProject: $("btn-add-project"),
   sessionList: $("session-list"),
   sessionFilter: $("session-filter"),
@@ -151,6 +152,7 @@ const state = {
   commands: [],
   sessions: [],
   pinned: new Set(), // 置顶会话文件
+  projectFilter: "",
   runningSessions: new Map(), // 正在运行的会话：file -> cwd
   runDetails: new Map(), // 各会话运行阶段：file -> { cwd, phase, startedAt }
   runStarts: new Map(), // 各会话本次运行的开始时间：file -> ms（切换重挂时计时不重置）

@@ -22,7 +22,7 @@ test("platform IPC composes feature registrars with their owned dependencies", a
     }
   }
   const deps = {
-    ipcMain: {}, app: {}, shell: {}, fs: {}, path: {}, clipboard: {}, dialog: {}, BrowserWindow: {}, execFile: () => {}, spawn: () => {},
+    ipcMain: {}, app: {}, shell: {}, fs: {}, path: {}, clipboard: {}, dialog: {}, BrowserWindow: {}, execFile: () => {}, spawn: () => {}, platform: "test-platform",
     appearanceStore: {}, extensions: {}, restartIdleChannels: () => {}, sendToRenderer: () => {}, git: {}, gitOps: {}, frontendPackager: {}, frontendPublisher: {}, sitePublisher: {}, contextCwds: new Map(), updater: {}, restartRecoveryStore: { save: () => {} }, channelManager: { killAllChannels: () => {}, runningSessions: () => [], getCurrentCwd: () => "/cwd" }, resolvePiCli: () => {}, modelsStore: {}, providerAutomation: {}, resourceReloader: {}, piMaintenance: {}, codexAccount: {}, resolveChatFile: () => {}, selectProjectOpenerCommand: () => {}, launchProjectOpener: () => {}, getWindow: () => null,
     UpdateController,
   };
@@ -45,4 +45,6 @@ test("platform IPC composes feature registrars with their owned dependencies", a
   ]);
   assert.equal(calls[2][1].getCwd({ id: 1 }), "/cwd");
   assert.equal(calls[3][1].killAllChannels, deps.channelManager.killAllChannels);
+  assert.equal(calls[6][1].spawn, deps.spawn);
+  assert.equal(calls[6][1].platform, "test-platform");
 });

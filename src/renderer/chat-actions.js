@@ -6,6 +6,73 @@
 
 let userMessageActionPending = false;
 let activeUserMessageEditor = null;
+let fileContextMenuEl = null;
+
+function closeFileContextMenu() {
+  if (!fileContextMenuEl) return;
+  fileContextMenuEl.remove();
+  fileContextMenuEl = null;
+}
+
+function updateMissingFileChip(chip, result) {
+  const raw = chip.getAttribute("data-file-path");
+  const context = chip.__fileContext || "";
+  const contextKey = chip.__fileContextKey || PiMemoryCache.textFingerprint(context);
+  const info = { t: Date.now(), exists: false, resolved: result.resolved, isDir: false };
+  filePathCache.set(fileRefCacheKey(state.cwd || "", raw, contextKey), info);
+  applyFileRefInfo(chip, info);
+}
+
+async function runFileContextAction(action, chip, resolved) {
+  if (action === "open") {
+    chip.click();
+    return;
+  }
+  if (action === "copy-path") {
+    const result = await api.copyPath(resolved);
+    if (!result || !result.ok) {
+      if (result && result.exists === false) return updateMissingFileChip(chip, result);
+      throw new Error((result && result.error) || "剪贴板写入失败");
+    }
+    toast("已复制绝对路径");
+    return;
+  }
+  const result = action === "open-with" ? await api.openPathWith(resolved) : await api.revealPath(resolved);
+  if (result && result.ok) return;
+  if (result && result.cancelled) return;
+  if (result && result.exists === false) {
+    updateMissingFileChip(chip, result);
+    return;
+  }
+  throw new Error((result && result.error) || "文件操作失败");
+}
+
+function openFileContextMenu(chip, x, y) {
+  closeFileContextMenu();
+  const resolved = chip.dataset.resolved;
+  if (!resolved) return;
+  const items = [
+    { act: "open", label: chip.classList.contains("file-chip--dir") ? "打开文件夹" : "打开" },
+    { act: "open-with", label: "选择打开方式…", disabled: chip.classList.contains("file-chip--dir") },
+    { act: "reveal", label: "在资源管理器中显示" },
+    { sep: true },
+    { act: "copy-path", label: "复制绝对路径" },
+  ];
+  const menu = document.createElement("div");
+  menu.className = "wtab-menu file-chip-ctx-menu";
+  menu.innerHTML = TabsView.ctxMenuHtml(items);
+  document.body.appendChild(menu);
+  menu.style.left = Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + "px";
+  fileContextMenuEl = menu;
+  menu.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-act]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.act;
+    closeFileContextMenu();
+    runFileContextAction(action, chip, resolved).catch((error) => toast(error.message || "文件操作失败", "error"));
+  });
+}
 
 function restoredImageAttachment(image, index) {
   const source = image && image.source && typeof image.source === "object" ? image.source : null;
@@ -348,12 +415,7 @@ els.chat.addEventListener("click", (e) => {
           applyFileRefInfo(chip, info);
           return;
         }
-        if (res && res.exists === false) {
-          const info = { t: Date.now(), exists: false, resolved: res.resolved, isDir: false };
-          filePathCache.set(key, info);
-          applyFileRefInfo(chip, info);
-          return;
-        }
+        if (res && res.exists === false) return updateMissingFileChip(chip, res);
         toast((res && res.error) || "打开文件失败", "error");
       })
       .catch(() => toast("打开文件失败", "error"))
@@ -371,6 +433,24 @@ els.chat.addEventListener("click", (e) => {
     api.openExternal(link.href);
   }
 });
+
+els.chat.addEventListener("contextmenu", (event) => {
+  const chip = event.target.closest("button.file-chip[data-file-path][data-resolved]");
+  if (!chip) {
+    closeFileContextMenu();
+    return;
+  }
+  event.preventDefault();
+  openFileContextMenu(chip, event.clientX, event.clientY);
+});
+
+document.addEventListener("click", (event) => {
+  if (fileContextMenuEl && !event.target.closest(".file-chip-ctx-menu")) closeFileContextMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeFileContextMenu();
+});
+window.addEventListener("blur", closeFileContextMenu);
 
 els.chat.addEventListener("dblclick", (event) => {
   if (event.target.closest("button, a, textarea")) return;

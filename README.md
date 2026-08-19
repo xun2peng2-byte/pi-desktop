@@ -147,6 +147,10 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 
 **发布应用更新：**
 
+更新清单使用 Ed25519 签名。唯一生产私钥默认位于
+`~/.pi-desktop/update-signing-private.pem`，也可用 `PI_UPDATE_SIGNING_KEY` 指向发布机上的同一私钥文件。
+私钥必须保存在发布机密钥存储并做离线加密备份，不能提交仓库；加载时会验证其公钥与客户端内置公钥一致，误用其他私钥会直接中止发布。
+
 ```bash
 # 1. 打包并生成增量更新产物（更新服务器地址随包写入 update.json）
 node tools/pack.js --update --update-url=https://你的服务器/update/<平台-架构>/latest.json --zip
@@ -166,6 +170,7 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 
 说明：
 - Windows 增量包排除开发期 Electron 缓存与 `vendor/`；macOS 为保证签名完整性始终更新整个 `.app`
+- macOS 对外更新必须使用 Developer ID 签名并完成 Apple 公证；客户端会拒绝 ad-hoc、发布团队不一致或未通过 Gatekeeper 的更新包
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
 - 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
 

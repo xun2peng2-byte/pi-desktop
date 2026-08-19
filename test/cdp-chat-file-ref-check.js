@@ -76,6 +76,8 @@ async function main() {
   });
 
   await send("Runtime.enable");
+  await send("Page.bringToFront");
+  await evaluate(`window.focus()`);
 
   for (let i = 0; i < 80; i++) {
     if (await evaluate(`!!window.piDesktop && !!document.getElementById("chat")`)) break;
@@ -126,6 +128,21 @@ async function main() {
       iconPadding: iconStyle?.paddingLeft,
       iconBackground: iconStyle?.backgroundColor,
     };
+    existing.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
+    const contextMenu = document.querySelector(".file-chip-ctx-menu");
+    const contextMenuActs = [...(contextMenu?.querySelectorAll("[data-act]") || [])].map((item) => item.dataset.act);
+    const contextMenuLabels = [...(contextMenu?.querySelectorAll("[data-act]") || [])].map((item) => item.textContent.trim());
+    contextMenu?.querySelector('[data-act="copy-path"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    let copiedPath = "";
+    try { copiedPath = await navigator.clipboard.readText(); } catch (error) { copiedPath = String(error); }
+
+    existing.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const closesOnOutsideClick = !document.querySelector(".file-chip-ctx-menu");
+    existing.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    const closesOnEscape = !document.querySelector(".file-chip-ctx-menu");
     const toastCount = document.querySelectorAll(".toast").length;
     missing.click();
     field.click();
@@ -143,7 +160,7 @@ async function main() {
     }
     const final = {
       existingTagBeforeClick: existing?.tagName,
-      existingTitle: existing?.title,
+      existingTip: existing?.getAttribute("data-tip"),
       existingRole: existing?.getAttribute("type"),
       existingBorderWidths: existingVisual.borderWidths,
       existingBorderRadius: existingVisual.borderRadius,
@@ -151,12 +168,17 @@ async function main() {
       existingIconWidth: existingVisual.iconWidth,
       existingIconPadding: existingVisual.iconPadding,
       existingIconBackground: existingVisual.iconBackground,
+      contextMenuActs,
+      contextMenuLabels,
+      copiedPath,
+      closesOnOutsideClick,
+      closesOnEscape,
       openingState,
       existingTagAfterMissingResolvedClick: find(names.existingName)?.tagName,
       missingTag: missing?.tagName,
       duplicateTag: duplicate?.tagName,
       spacedTag: spaced?.tagName,
-      spacedTitle: spaced?.title,
+      spacedTip: spaced?.getAttribute("data-tip"),
       buttonsAfterClick: host.querySelectorAll("button.file-chip").length,
       inertClickToastDelta,
     };
@@ -169,7 +191,7 @@ async function main() {
   check("spaced angle-link starts as an inert candidate", result.initial.spacedTag === "CODE", result.initial);
   check("no file button exists before validation", result.initial.buttons === 0, result.initial);
   check("one exact existing file becomes a button", result.final.existingTagBeforeClick === "BUTTON", result.final);
-  check("resolved title points to the real file", result.final.existingTitle === path.join(output, existingName) + "\n点击打开", result.final);
+  check("resolved tooltip points to the real file", result.final.existingTip === path.join(output, existingName) + "\n点击打开，右键查看更多操作", result.final);
   check("confirmed file uses button semantics", result.final.existingRole === "button", result.final);
   check(
     "confirmed file uses a balanced compact frame and non-monospace label",
@@ -186,13 +208,21 @@ async function main() {
       && !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(result.final.existingIconBackground || ""),
     result.final
   );
+  check(
+    "confirmed file has the requested context-menu actions",
+    result.final.contextMenuActs.join("|") === "open|open-with|reveal|copy-path"
+      && result.final.contextMenuLabels.join("|") === "打开|选择打开方式…|在资源管理器中显示|复制绝对路径",
+    result.final
+  );
+  check("copy absolute path writes the resolved target", result.final.copiedPath === path.join(output, existingName), result.final);
+  check("context menu closes on outside click and Escape", result.final.closesOnOutsideClick && result.final.closesOnEscape, result.final);
   check("click handler enters an opening state", result.final.openingState, result.final);
   check("click uses the confirmed resolved path", result.final.existingTagAfterMissingResolvedClick === "CODE", result.final);
   check("missing file stays non-clickable", result.final.missingTag === "CODE", result.final);
   check("ambiguous basename stays non-clickable", result.final.duplicateTag === "CODE", result.final);
   check(
     "spaced angle-link becomes a directly openable file button",
-    result.final.spacedTag === "BUTTON" && result.final.spacedTitle === spacedTarget + "\n点击打开",
+    result.final.spacedTag === "BUTTON" && result.final.spacedTip === spacedTarget + "\n点击打开，右键查看更多操作",
     result.final
   );
   check("missing resolved target leaves only the spaced-path button", result.final.buttonsAfterClick === 1, result.final);

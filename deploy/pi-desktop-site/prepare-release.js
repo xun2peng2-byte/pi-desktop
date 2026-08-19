@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..", "..");
+const { signManifest } = require("../../src/main/update-signature");
+const { loadUpdateSigningKey } = require("../../tools/update-signing-key");
 
 function parseArgs(argv) {
   const values = {};
@@ -126,12 +128,12 @@ async function prepareRelease(options) {
   const updateSha256 = await sha256File(updatePath);
   const publishedAt = original.publishedAt || new Date().toISOString();
   const notes = String(options.notes !== undefined ? options.notes : original.notes || "").trim();
-  const latest = {
+  const latest = signManifest({
     ...original, version, platform, arch, notes, publishedAt,
     url: publicUrl(`/update/${definition.key}/${updateName}`),
     sha256: updateSha256,
     size: fs.statSync(updatePath).size,
-  };
+  }, options.signingKey || loadUpdateSigningKey());
   writeJson(path.join(updateDir, "latest.json"), latest);
   if (definition.key === "win32-x64") {
     linkOrCopy(updatePath, path.join(outputRoot, "update", updateName));

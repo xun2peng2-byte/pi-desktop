@@ -46,7 +46,9 @@ function serveFile(file) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-test("macOS installed app update verifies and atomically replaces the complete bundle", { skip: process.platform !== "darwin" }, async (t) => {
+test("macOS installed app update verifies and atomically replaces the complete bundle", {
+  skip: process.platform !== "darwin" || process.env.PI_MAC_TEST_TEAM_SIGNED !== "1",
+}, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-mac-update-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const installed = makeBundle(path.join(root, "installed"), "1.0.0", "old");
@@ -63,6 +65,7 @@ test("macOS installed app update verifies and atomically replaces the complete b
     sha256: sha256(archive),
     packageType: "app-bundle",
     bundleName: "PI Desktop.app",
+    manifestVerified: true,
   };
   const appPath = path.join(installed, "Contents", "Resources", "app");
   const result = await updater.applyUpdate(appPath, status, {
@@ -89,9 +92,36 @@ test("macOS installed app update rejects a package with the wrong checksum", { s
   t.after(() => server.close());
   const result = await updater.applyUpdate(path.join(installed, "Contents", "Resources", "app"), {
     mode: "http", latestVersion: "2.0.0", url: `http://127.0.0.1:${server.address().port}/app.zip`,
-    sha256: "0".repeat(64), packageType: "app-bundle", bundleName: "PI Desktop.app",
+    size: fs.statSync(archive).size, sha256: "0".repeat(64), packageType: "app-bundle",
+    bundleName: "PI Desktop.app", manifestVerified: true,
   }, { platform: "darwin", bundlePath: installed, stagingRoot: path.join(root, "staging") });
   assert.equal(result.ok, false);
   assert.match(result.error, /SHA-256/);
   assert.equal(fs.readFileSync(path.join(installed, "Contents", "Resources", "app", "marker.txt"), "utf8"), "old");
+});
+
+function macRunner({ installedTeam = "TEAM123456", updateTeam = installedTeam, assessmentStatus = 0 } = {}) {
+  return (command, args) => {
+    if (command.endsWith("spctl")) return { status: assessmentStatus, stderr: assessmentStatus ? "rejected" : "accepted" };
+    if (args[0] === "--verify") return { status: 0, stderr: "" };
+    const team = args.at(-1) === "/installed" ? installedTeam : updateTeam;
+    const teamLine = team ? `TeamIdentifier=${team}\n` : "TeamIdentifier=not set\n";
+    return { status: 0, stderr: `Identifier=com.cortexkit.pi-desktop\n${teamLine}` };
+  };
+}
+
+test("macOS update publisher identity requires the same non-empty team", () => {
+  assert.doesNotThrow(() => updater.validateMacPublisher("/installed", "/update", macRunner()));
+  assert.throws(
+    () => updater.validateMacPublisher("/installed", "/update", macRunner({ updateTeam: "OTHER12345" })),
+    /发布团队不匹配/
+  );
+  assert.throws(
+    () => updater.validateMacPublisher("/installed", "/update", macRunner({ updateTeam: "" })),
+    /缺少 TeamIdentifier/
+  );
+  assert.throws(
+    () => updater.validateMacPublisher("/installed", "/update", macRunner({ assessmentStatus: 1 })),
+    /Gatekeeper\/公证/
+  );
 });

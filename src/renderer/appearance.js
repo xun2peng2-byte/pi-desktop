@@ -519,17 +519,12 @@ function openAppearanceManager() {
   els.appearanceOverlay.classList.remove("hidden");
 }
 
-function appearanceFilePath(file) {
-  const filePath = file && api.getPathForFile(file);
-  if (!filePath) throw new Error("无法读取所选文件路径");
-  return filePath;
-}
-
 async function importAppearanceThemeFile(file) {
   invalidatePendingAppearanceSave();
   try {
     els.appearanceModal.classList.add("is-busy");
-    const response = await api.importAppearanceTheme(appearanceFilePath(file));
+    if (!file || file.size > 512 * 1024) throw new Error("主题文件不能超过 512KB");
+    const response = await api.importAppearanceThemeData({ name: file.name, text: await file.text() });
     if (!response || !response.ok) throw new Error(response && response.error || "主题导入失败");
     hydrateAppearance(response.appearance);
     toast(`已导入主题「${customThemeById(appearanceState.activeTheme).name}」`, "success");
@@ -545,7 +540,22 @@ async function importBackgroundFile(file) {
   invalidatePendingAppearanceSave();
   try {
     els.appearanceModal.classList.add("is-busy");
-    const response = await api.importBackgroundImage(appearanceFilePath(file));
+    let response;
+    if (file) {
+      if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type) || file.size > 25 * 1024 * 1024) {
+        throw new Error("背景图片仅支持不超过 25MB 的 PNG、JPEG 或 WebP");
+      }
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error("背景图片读取失败"));
+        reader.readAsDataURL(file);
+      });
+      response = await api.importBackgroundImageData({ name: file.name, dataUrl });
+    } else {
+      response = await api.importBackgroundImage();
+    }
+    if (response && response.canceled) return;
     if (!response || !response.ok) throw new Error(response && response.error || "背景图片导入失败");
     hydrateAppearance(response.appearance);
     toast("背景图片已应用", "success");
@@ -629,7 +639,8 @@ function bindAppearanceManager() {
       event.preventDefault();
       event.stopPropagation();
       dropTarget.classList.remove("is-dragging");
-      if (event.dataTransfer.files[0]) importBackgroundFile(event.dataTransfer.files[0]);
+      const file = event.dataTransfer.files[0];
+      if (file) importBackgroundFile(file);
     });
   }
 

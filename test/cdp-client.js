@@ -1,6 +1,7 @@
 "use strict";
 
 function createCdpClient(socket) {
+  const REQUEST_TIMEOUT_MS = 20000;
   let requestId = 0;
   const pending = new Map();
 
@@ -9,14 +10,27 @@ function createCdpClient(socket) {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
+    clearTimeout(request.timer);
     if (message.error) request.reject(new Error(message.error.message));
     else request.resolve(message.result || {});
+  });
+
+  socket.addEventListener("close", () => {
+    for (const [id, request] of pending) {
+      clearTimeout(request.timer);
+      request.reject(new Error(`CDP connection closed while waiting for request ${id}`));
+    }
+    pending.clear();
   });
 
   function send(method, params = {}) {
     return new Promise((resolve, reject) => {
       const id = ++requestId;
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP request timed out after ${REQUEST_TIMEOUT_MS}ms: ${method}`));
+      }, REQUEST_TIMEOUT_MS);
+      pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ id, method, params }));
     });
   }

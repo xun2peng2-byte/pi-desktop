@@ -126,10 +126,10 @@ async function addImageAttachment(dataUrl, name) {
 }
 
 /** 按路径添加附件：图片文件转 base64（模型直接看图），其余文件以路径引用 */
-async function addPathAttachment(p) {
+async function addPathAttachment(p, knownSize) {
   const name = baseName(p);
   const ext = extOf(name);
-  const stat = await api.fileStat(p);
+  const stat = Number.isFinite(knownSize) ? { size: knownSize } : await api.fileStat(p);
   if (!stat) {
     toast(`文件不存在：${name}`, "error");
     return;
@@ -155,6 +155,19 @@ async function addPathAttachment(p) {
     kindCls: kind.cls,
   });
   renderAttachTray();
+}
+
+function addBrowserFile(file) {
+  const ext = extOf(file.name);
+  if (file.type.startsWith("image/") || IMAGE_MIME_BY_EXT[ext]) {
+    const reader = new FileReader();
+    reader.onload = () => addImageAttachment(reader.result, file.name);
+    reader.readAsDataURL(file);
+    return;
+  }
+  const osPath = api.getPathForFile(file);
+  if (osPath) addPathAttachment(osPath, file.size);
+  else toast(`无法获取文件路径：${file.name}`, "warning");
 }
 
 function databaseScopeLabel(ref) {
@@ -265,16 +278,7 @@ els.input.addEventListener("paste", (e) => {
     for (const item of fileItems) {
       const file = item.getAsFile();
       if (!file) continue;
-      const osPath = api.getPathForFile(file);
-      if (osPath) {
-        addPathAttachment(osPath);
-        continue;
-      }
-      if (item.type.startsWith("image/")) {
-        const reader = new FileReader();
-        reader.onload = () => addImageAttachment(reader.result, `截图-${timestampName()}.png`);
-        reader.readAsDataURL(file);
-      }
+      addBrowserFile(file);
     }
     return;
   }
@@ -322,18 +326,7 @@ window.addEventListener("drop", (e) => {
   dragDepth = 0;
   els.dropOverlay.classList.add("hidden");
   for (const file of [...(e.dataTransfer.files || [])]) {
-    const osPath = api.getPathForFile(file);
-    if (osPath) {
-      addPathAttachment(osPath);
-      continue;
-    }
-    if (file.type && file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = () => addImageAttachment(reader.result, file.name || `图片-${timestampName()}.png`);
-      reader.readAsDataURL(file);
-    } else {
-      toast(`无法获取文件路径：${file.name}`, "warning");
-    }
+    addBrowserFile(file);
   }
   els.input.focus();
 });

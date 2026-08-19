@@ -12,8 +12,9 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
-const { Readable } = require("stream");
+const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
+const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
 
 const FETCH_TIMEOUT_MS = 20000;
 const PULL_TIMEOUT_MS = 120000;
@@ -69,7 +70,7 @@ async function isGitRepoRoot(appPath) {
 /** 检查更新状态：git 仓库走 git 模式，否则走 http 模式（打包后的绿色版） */
 async function checkForUpdates(appPath, opts = {}) {
   if (!(await isGitRepoRoot(appPath))) {
-    return checkHttpUpdate(appPath, opts.currentVersion || readPkgVersion(appPath));
+    return checkHttpUpdate(appPath, opts.currentVersion || readPkgVersion(appPath), opts);
   }
 
   const base = { mode: "git", isRepo: true, behind: 0, ahead: 0, commits: [], branch: "", upstream: "", error: null, detail: null };
@@ -247,7 +248,7 @@ function compareVersions(a, b) {
 }
 
 async function httpGet(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response;
 }
@@ -256,9 +257,26 @@ async function fetchJson(url) {
   return (await httpGet(url)).json();
 }
 
-async function downloadFile(url, dest) {
+async function downloadFile(url, dest, expectedSize) {
   const response = await httpGet(url);
-  await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(dest));
+  const contentLength = Number(response.headers.get("content-length"));
+  if (Number.isSafeInteger(contentLength) && contentLength !== expectedSize) {
+    throw new Error("更新包 Content-Length 与清单不一致");
+  }
+  let received = 0;
+  const limit = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += chunk.length;
+      callback(received > expectedSize ? new Error("更新包超过清单声明大小") : null, chunk);
+    },
+  });
+  try {
+    await pipeline(Readable.fromWeb(response.body), limit, fs.createWriteStream(dest));
+  } catch (error) {
+    fs.rmSync(dest, { force: true });
+    throw error;
+  }
+  if (received !== expectedSize) throw new Error("更新包大小与清单不一致");
 }
 
 /** 更新服务器地址：环境变量 > resources/app/update.json > package.json updateUrl */
@@ -280,7 +298,7 @@ function readUpdateConfig(appPath) {
 }
 
 /** http 模式检查：GET latest.json，与当前版本比较 */
-async function checkHttpUpdate(appPath, currentVersion) {
+async function checkHttpUpdate(appPath, currentVersion, opts = {}) {
   const base = {
     mode: "http",
     isRepo: false,
@@ -310,11 +328,9 @@ async function checkHttpUpdate(appPath, currentVersion) {
   let manifest;
   try {
     manifest = await fetchJson(cfg.manifestUrl);
+    verifyManifest(manifest, opts.updatePublicKey || UPDATE_PUBLIC_KEY);
   } catch (err) {
     return { ...base, error: `获取更新信息失败：${err.message}`, detail: cfg.manifestUrl };
-  }
-  if (!manifest || !manifest.version || !manifest.url) {
-    return { ...base, error: "更新清单格式不正确（缺少 version 或 url 字段）" };
   }
   if (manifest.platform && manifest.platform !== process.platform) {
     return { ...base, error: `更新清单平台不匹配：${manifest.platform}`, detail: cfg.manifestUrl };
@@ -324,9 +340,15 @@ async function checkHttpUpdate(appPath, currentVersion) {
   }
   base.latestVersion = manifest.version;
   base.notes = typeof manifest.notes === "string" ? manifest.notes : "";
-  base.url = new URL(manifest.url, cfg.manifestUrl).toString();
-  base.sha256 = typeof manifest.sha256 === "string" ? manifest.sha256 : null;
-  base.size = Number.isSafeInteger(manifest.size) ? manifest.size : null;
+  const manifestUrl = new URL(cfg.manifestUrl);
+  const packageUrl = new URL(manifest.url, manifestUrl);
+  if (packageUrl.origin !== manifestUrl.origin) {
+    return { ...base, error: "更新包地址与更新清单不同源", detail: packageUrl.toString() };
+  }
+  base.url = packageUrl.toString();
+  base.sha256 = manifest.sha256.toLowerCase();
+  base.size = manifest.size;
+  base.manifestVerified = true;
   base.packageType = manifest.packageType || "app-files";
   base.bundleName = manifest.bundleName || "PI Desktop.app";
   if (compareVersions(manifest.version, base.currentVersion) > 0) base.behind = 1;
@@ -371,9 +393,11 @@ function fileSha256(file) {
 }
 
 async function verifyDownloadedPackage(zipPath, status) {
-  if (status.size && fs.statSync(zipPath).size !== status.size) throw new Error("更新包大小与清单不一致");
-  if (status.sha256 && !/^[a-f0-9]{64}$/i.test(status.sha256)) throw new Error("更新清单 SHA-256 格式错误");
-  if (status.sha256 && (await fileSha256(zipPath)) !== status.sha256.toLowerCase()) {
+  if (!status.manifestVerified) throw new Error("更新清单未经签名验证");
+  if (!Number.isSafeInteger(status.size) || status.size <= 0) throw new Error("更新清单缺少有效包大小");
+  if (fs.statSync(zipPath).size !== status.size) throw new Error("更新包大小与清单不一致");
+  if (!/^[a-f0-9]{64}$/i.test(status.sha256 || "")) throw new Error("更新清单 SHA-256 格式错误");
+  if ((await fileSha256(zipPath)) !== status.sha256.toLowerCase()) {
     throw new Error("更新包 SHA-256 校验失败");
   }
 }
@@ -482,7 +506,31 @@ function spawnMacHelper(scriptPath, sync) {
   return child;
 }
 
-function validateMacBundle(extractDir, status) {
+function macCodeIdentity(bundle, runCommand) {
+  const result = runCommand("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`无法读取应用签名身份：${String(result.stderr || "").trim()}`);
+  const output = String(result.stderr || result.stdout || "");
+  return {
+    identifier: /^Identifier=(.+)$/m.exec(output)?.[1]?.trim() || "",
+    teamIdentifier: /^TeamIdentifier=([A-Z0-9]+)$/m.exec(output)?.[1] || "",
+  };
+}
+
+function validateMacPublisher(installedBundle, updateBundle, runCommand = spawnSync) {
+  const signature = runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", updateBundle], { encoding: "utf8" });
+  if (signature.status !== 0) throw new Error(`应用代码签名无效：${String(signature.stderr || "").trim()}`);
+  const installed = macCodeIdentity(installedBundle, runCommand);
+  const update = macCodeIdentity(updateBundle, runCommand);
+  if (installed.identifier !== "com.cortexkit.pi-desktop" || update.identifier !== installed.identifier) {
+    throw new Error("应用 Bundle ID 不匹配");
+  }
+  if (!installed.teamIdentifier || !update.teamIdentifier) throw new Error("应用签名缺少 TeamIdentifier");
+  if (update.teamIdentifier !== installed.teamIdentifier) throw new Error("应用签名发布团队不匹配");
+  const assessment = runCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", updateBundle], { encoding: "utf8" });
+  if (assessment.status !== 0) throw new Error(`应用未通过 Gatekeeper/公证校验：${String(assessment.stderr || "").trim()}`);
+}
+
+function validateMacBundle(extractDir, status, installedBundle) {
   const requestedName = status.bundleName || "PI Desktop.app";
   const bundleName = path.basename(requestedName);
   if (!bundleName.endsWith(".app") || bundleName !== requestedName) throw new Error("更新清单应用包名称不合法");
@@ -492,12 +540,7 @@ function validateMacBundle(extractDir, status) {
   if (status.latestVersion && compareVersions(pkg.version, status.latestVersion) !== 0) {
     throw new Error(`更新包版本不一致（清单 v${status.latestVersion}，包内 v${pkg.version || "?"}）`);
   }
-  const signature = spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], { encoding: "utf8" });
-  if (signature.status !== 0) throw new Error(`应用代码签名无效：${String(signature.stderr || "").trim()}`);
-  const identity = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
-  if (!/Identifier=com\.cortexkit\.pi-desktop(?:\s|$)/.test(String(identity.stderr || identity.stdout || ""))) {
-    throw new Error("应用 Bundle ID 不匹配");
-  }
+  validateMacPublisher(installedBundle, bundle);
   return bundle;
 }
 
@@ -506,7 +549,7 @@ async function applyMacHttpUpdate(appPath, status, opts, prepared) {
   if (!target) return { ok: false, error: "无法确定当前 macOS 应用包路径", detail: appPath, steps: prepared.steps };
   let source;
   try {
-    source = validateMacBundle(prepared.extractDir, status);
+    source = validateMacBundle(prepared.extractDir, status, target);
   } catch (error) {
     return { ok: false, error: `更新包内容异常：${error.message}`, detail: null, steps: prepared.steps };
   }
@@ -539,7 +582,7 @@ async function applyHttpUpdate(appPath, status, opts = {}) {
 
   const zipPath = path.join(stagingRoot, "update.zip");
   try {
-    await downloadFile(status.url, zipPath);
+    await downloadFile(status.url, zipPath, status.size);
     await verifyDownloadedPackage(zipPath, status);
   } catch (err) {
     return { ok: false, error: `下载更新包失败：${err.message}`, detail: status.url, steps, stashed: false };
@@ -603,4 +646,7 @@ function verifyApplied(appPath, expectedVersion) {
   return compareVersions(v, expectedVersion) === 0;
 }
 
-module.exports = { checkForUpdates, pullAndUpdate, applyUpdate, compareVersions, UPDATE_EXCLUDES, UPDATE_EXCLUDE_DIRS };
+module.exports = {
+  checkForUpdates, pullAndUpdate, applyUpdate, compareVersions, validateMacPublisher,
+  UPDATE_EXCLUDES, UPDATE_EXCLUDE_DIRS,
+};

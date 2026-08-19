@@ -30,6 +30,10 @@ GUI 可选择任意已保存的 SSH 私钥或 SSH Agent 连接，密码认证连
 pnpm publish:site -- --notes="本次更新说明"
 ```
 
+更新清单由 Ed25519 私钥签名。生产私钥默认读取
+`~/.pi-desktop/update-signing-private.pem`，可通过 `PI_UPDATE_SIGNING_KEY` 指定安全挂载的同一私钥文件。
+该私钥必须做离线加密备份并注入所有发布机，不能进入仓库、发布归档或日志；工具会验证它与客户端内置公钥匹配，不匹配时拒绝构建。
+
 脚本会按顺序完成：
 
 1. 运行全部 `test/*.test.js` 单元测试。

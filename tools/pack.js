@@ -12,6 +12,8 @@ const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
+const { signManifest } = require("../src/main/update-signature");
+const { loadUpdateSigningKey } = require("./update-signing-key");
 
 function log(message) {
   process.stdout.write(`[pack] ${message}\n`);
@@ -192,7 +194,8 @@ function writeManifest(updateDir, manifestUrl, updatePackage, packageType) {
     sha256: sha256(updatePackage),
     size: fs.statSync(updatePackage).size,
   };
-  fs.writeFileSync(path.join(updateDir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  const signed = signManifest(manifest, loadUpdateSigningKey());
+  fs.writeFileSync(path.join(updateDir, "latest.json"), JSON.stringify(signed, null, 2) + "\n");
 }
 
 function createWindowsUpdate(appDir, updatePackage) {

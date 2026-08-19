@@ -491,6 +491,23 @@
 .md blockquote { border-left: 2.5px solid var(--accent-border); background: var(--tint); border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 7px 14px; margin: 9px 0; color: var(--text-dim); }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+.md a.external-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-weight: 560;
+  vertical-align: -3px;
+}
+.md a.external-link .external-link-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+}
+.md a.external-link .external-link-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Confirmed files are compact controls; unconfirmed candidates keep normal inline-code styling. */
 .md code.file-ref-candidate svg { display: none; }
 .md button.file-chip {

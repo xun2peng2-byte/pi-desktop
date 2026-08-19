@@ -92,14 +92,19 @@ function projectItemEl(p, { empty = false, running = false, phase = null, pinned
 
 function renderProjects() {
   const runningCwds = new Set(state.runningSessions.values());
-  const phaseForCwd = (cwd) => {
-    const item = [...state.runDetails.values()]
-      .filter((run) => run.cwd === cwd)
-      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))[0];
-    return item && item.phase;
+  const latestRuns = new Map();
+  for (const run of state.runDetails.values()) {
+    const current = latestRuns.get(run.cwd);
+    if (!current || (run.startedAt || 0) > (current.startedAt || 0)) latestRuns.set(run.cwd, run);
+  }
+  const filter = state.projectFilter.trim().toLowerCase();
+  const matches = (cwd) => {
+    const value = String(cwd || "").toLowerCase();
+    return !filter || projectName(cwd).toLowerCase().includes(filter) || value.includes(filter);
   };
+  const phaseForCwd = (cwd) => latestRuns.get(cwd)?.phase;
   els.projectList.innerHTML = "";
-  if (state.emptyProjectCwd) {
+  if (state.emptyProjectCwd && matches(state.emptyProjectCwd)) {
     els.projectList.appendChild(
       projectItemEl(state.emptyProjectCwd, {
         empty: true,
@@ -108,13 +113,16 @@ function renderProjects() {
       })
     );
   }
-  for (const p of state.projects) {
+  for (const p of state.projects.filter(matches)) {
     const el = projectItemEl(p, {
       running: runningCwds.has(p),
       phase: phaseForCwd(p),
       pinned: state.pinnedProjects.has(p),
     });
     els.projectList.appendChild(el);
+  }
+  if (!els.projectList.children.length) {
+    els.projectList.innerHTML = `<div class="notice" style="padding:10px 8px"><span class="pill">没有匹配的项目</span></div>`;
   }
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
 }
@@ -783,6 +791,11 @@ function refreshSessionsDebounced() {
 els.sessionFilter.addEventListener("input", () => {
   state.sessionFilter = els.sessionFilter.value;
   renderSessionList();
+});
+
+els.projectFilter.addEventListener("input", () => {
+  state.projectFilter = els.projectFilter.value;
+  renderProjects();
 });
 
 let sessionPrepareSeq = 0;

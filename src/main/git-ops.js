@@ -57,10 +57,19 @@ async function unstage(cwd, files) {
 async function discard(cwd, files) {
   assertFiles(files);
   const root = await mustRoot(cwd);
-  const r = await git.runGit(["checkout", "--", ...files], root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
-  const c = await git.runGit(["clean", "-f", "--", ...files], root);
-  if (c.code !== 0) return { ok: false, error: git.shortErr(c) };
+  const listed = await git.runGit(["ls-files", "-z", "--", ...files], root);
+  if (listed.code !== 0) return { ok: false, error: git.shortErr(listed) };
+  const trackedSet = new Set(listed.stdout.split("\0").filter(Boolean));
+  const tracked = files.filter((file) => trackedSet.has(file));
+  const untracked = files.filter((file) => !trackedSet.has(file));
+  if (tracked.length) {
+    const restored = await git.runGit(["checkout", "--", ...tracked], root);
+    if (restored.code !== 0) return { ok: false, error: git.shortErr(restored) };
+  }
+  if (untracked.length) {
+    const cleaned = await git.runGit(["clean", "-f", "--", ...untracked], root);
+    if (cleaned.code !== 0) return { ok: false, error: git.shortErr(cleaned) };
+  }
   return { ok: true };
 }
 
