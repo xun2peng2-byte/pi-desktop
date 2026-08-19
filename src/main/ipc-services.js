@@ -24,6 +24,7 @@ function registerExtensions(deps) {
     ipcMain: deps.ipcMain,
     shell: deps.shell,
     extensions: deps.extensions,
+    packageConfigs: deps.packageConfigs,
     reloadResources: deps.restartIdleChannels,
     sendToRenderer: deps.sendToRenderer,
   });

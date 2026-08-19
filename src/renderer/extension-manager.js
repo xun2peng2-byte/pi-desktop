@@ -21,6 +21,7 @@ let emPkgOpSeq = 0;
 let emDiagErrors = []; // 扩展加载错误诊断 [{ path, message }]
 let emDiagRunning = false;
 let emPkgLog = null; // 上一次包操作日志 { lines: [], error: {message, detail} | null }
+const PACKAGE_CONFIG_RENDERERS = Object.freeze({ "model-picker": renderMagicContextConfig });
 
 async function openExtensionManager() {
   els.extensionsOverlay.classList.remove("hidden");
@@ -618,6 +619,9 @@ function renderEmPackages(container) {
           ? `<button class="icon-btn em-reveal" data-path="${escapeHtml(p.installPath)}" data-tip="打开安装目录">` +
             `<svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 013.5 3h2.6l1.2 1.5h5.2A1.5 1.5 0 0114 6v5.5a1.5 1.5 0 01-1.5 1.5h-9A1.5 1.5 0 012 11.5v-7z" stroke-linejoin="round"/></svg></button>`
           : "") +
+        (p.config && p.installed
+          ? `<button class="btn em-pkg-config" data-id="${escapeHtml(p.config.id)}">配置</button>`
+          : "") +
         `<button class="btn em-pkg-update" data-source="${escapeHtml(p.source)}" ${emPkgOp ? "disabled" : ""}>更新</button>` +
         `<button class="btn em-pkg-remove" data-source="${escapeHtml(p.source)}" ${emPkgOp ? "disabled" : ""}>移除</button>` +
         `</div>`;
@@ -659,6 +663,9 @@ function renderEmPackages(container) {
   container.querySelectorAll(".em-reveal").forEach((btn) =>
     btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
   );
+  container.querySelectorAll(".em-pkg-config").forEach((btn) =>
+    btn.addEventListener("click", () => renderPackageConfig(btn.dataset.id))
+  );
   container.querySelector("#em-pkg-install").addEventListener("click", () => {
     const source = container.querySelector("#em-pkg-source").value.trim();
     if (!source) {
@@ -685,6 +692,63 @@ function renderEmPackages(container) {
       runPkgOp("remove", btn.dataset.source, `移除 ${btn.dataset.source}`);
     })
   );
+}
+
+async function renderPackageConfig(id) {
+  const m = els.extensionsModal;
+  m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取包配置…</span></div>';
+  const res = await api.pkgConfig(id);
+  if (!res || !res.ok) {
+    m.innerHTML = `<h3>包配置</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div><div class="modal-buttons"><button class="btn" id="em-back">返回</button></div>`;
+    m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+    return;
+  }
+  const render = PACKAGE_CONFIG_RENDERERS[res.kind];
+  if (!render) {
+    m.innerHTML = `<h3>包配置</h3><div class="modal-message">该包配置界面暂不可用。</div><div class="modal-buttons"><button class="btn" id="em-back">返回</button></div>`;
+    m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+    return;
+  }
+  render(res);
+}
+
+function renderMagicContextConfig(config) {
+  const m = els.extensionsModal;
+  const current = String(config.historianModel || "");
+  const models = [...state.models].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));
+  if (current && !models.some((model) => `${model.provider}/${model.id}` === current)) {
+    const [provider, ...parts] = current.split("/");
+    models.unshift({ provider, id: parts.join("/"), name: current });
+  }
+  const options = models.map((model) => {
+    const value = `${model.provider}/${model.id}`;
+    const label = model.name && model.name !== model.id ? `${model.provider} / ${model.name}` : value;
+    return `<option value="${escapeHtml(value)}" ${value === current ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  }).join("");
+  m.innerHTML =
+    `<h3>Magic Context</h3>` +
+    `<div class="modal-message">设置后台历史压缩使用的模型。配置保存在 <span class="mono">${escapeHtml(config.path)}</span>，原有其他设置会保留。</div>` +
+    `<div class="pv-form"><label class="pv-field"><span class="pv-label">历史压缩模型</span>` +
+    `<select id="em-magic-historian-model" ${models.length ? "" : "disabled"}><option value="" disabled ${current ? "" : "selected"}>选择模型</option>${options}</select></label></div>` +
+    (models.length ? "" : `<div class="em-err-banner">当前没有可用模型；请先配置供应商或重新连接会话。</div>`) +
+    `<div class="modal-buttons"><button class="btn" id="em-back">返回</button><button class="btn btn-send" id="em-save-package" ${models.length ? "" : "disabled"}>保存</button></div>`;
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  m.querySelector("#em-save-package").addEventListener("click", async () => {
+    const button = m.querySelector("#em-save-package");
+    const historianModel = m.querySelector("#em-magic-historian-model").value;
+    if (!historianModel) {
+      toast("请选择历史压缩模型", "warning");
+      return;
+    }
+    button.disabled = true;
+    const res = await api.pkgSaveConfig(config.id, { historianModel });
+    if (!res || !res.ok) {
+      button.disabled = false;
+      showErrorToast((res && res.error) || "保存失败", res && res.detail);
+      return;
+    }
+    applyExtChangeResult(res, "Magic Context 配置已保存");
+  });
 }
 
 /** 在日志区追加错误行 + 可展开的完整错误详情 */

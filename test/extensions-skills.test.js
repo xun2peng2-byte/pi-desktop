@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const extensions = require("../src/main/extensions");
+const packageConfigs = require("../src/main/package-configs");
 
 test("standard ~/.agents skills are listed and toggled without a pi-local copy", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-agents-skills-"));
@@ -46,4 +47,37 @@ test("standard ~/.agents skills are listed and toggled without a pi-local copy",
   extensions.setResourceEnabled("skills", skillFile, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8")).skills, []);
   assert.equal(extensions.scanAll().resources.skills[0].enabled, true);
+});
+
+test("Magic Context package exposes and saves its historian model configuration", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-magic-context-"));
+  const agentDir = path.join(root, "pi-agent");
+  const packageDir = path.join(agentDir, "npm", "node_modules", "@cortexkit", "pi-magic-context");
+  const commentJsonDir = path.join(agentDir, "npm", "node_modules", "comment-json");
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  fs.mkdirSync(packageDir, { recursive: true });
+  fs.mkdirSync(commentJsonDir, { recursive: true });
+  fs.writeFileSync(path.join(packageDir, "package.json"), "{}\n");
+  fs.writeFileSync(path.join(commentJsonDir, "index.js"), "exports.parse = JSON.parse; exports.stringify = JSON.stringify;\n");
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@cortexkit/pi-magic-context"] }));
+  fs.writeFileSync(path.join(agentDir, "magic-context.jsonc"), JSON.stringify({ enabled: true, historian: { thinking_level: "low" } }));
+
+  const pkg = extensions.scanAll().packages[0];
+  assert.deepEqual(pkg.config, {
+    id: "magic-context",
+    kind: "model-picker",
+    label: "Magic Context",
+    path: path.join(agentDir, "magic-context.jsonc"),
+  });
+  assert.equal(packageConfigs.getPackageConfig("magic-context").historianModel, "");
+  const saved = packageConfigs.savePackageConfig("magic-context", { historianModel: "openai/gpt-5" });
+  const config = JSON.parse(fs.readFileSync(saved.path, "utf8"));
+  assert.deepEqual(config, { enabled: true, historian: { thinking_level: "low", model: "openai/gpt-5" } });
 });

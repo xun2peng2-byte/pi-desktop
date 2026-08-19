@@ -25,6 +25,7 @@ const {
   scanCodexImport,
   importCodexResources: importFromCodex,
 } = require("./codex-import");
+const packageConfigs = require("./package-configs");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];
 
@@ -469,6 +470,7 @@ function scanPackages(settings, agentDir) {
       filters,
       installPath,
       installed: !!(installPath && statSafe(installPath)),
+      config: packageConfigs.descriptorForPackage(parsed, agentDir),
     });
   }
   return out;

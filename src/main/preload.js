@@ -125,6 +125,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   extReveal: (p) => ipcRenderer.invoke("ext:reveal", p),
   extOpenDir: (p) => ipcRenderer.invoke("ext:openDir", p),
   pkgRun: (action, source, opId) => ipcRenderer.invoke("pkg:run", action, source, opId),
+  pkgConfig: (id) => ipcRenderer.invoke("pkg:config", id),
+  pkgSaveConfig: (id, config) => ipcRenderer.invoke("pkg:saveConfig", id, config || {}),
   onPkgOutput: (callback) => {
     const listener = (_event, msg) => callback(msg);
     ipcRenderer.on("ext:pkgOutput", listener);

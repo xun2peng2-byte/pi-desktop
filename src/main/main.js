@@ -49,6 +49,7 @@ const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
 const { TerminalManager } = require("./terminal-manager");
 const extManager = require("./extensions");
+const packageConfigs = require("./package-configs");
 const updater = require("./updater");
 const git = require("./git");
 const gitOps = require("./git-ops");
@@ -442,6 +443,7 @@ const { checkForUpdatesAndNotify } = registerPlatformIpc({
   getWindow: () => win,
   appearanceStore,
   extensions: extManager,
+  packageConfigs,
   restartIdleChannels,
   sendToRenderer,
   git,

@@ -28,11 +28,19 @@ function harness(overrides = {}) {
     runPackageCommand: async () => {},
     ...overrides,
   };
+  const packageConfigs = {
+    getPackageConfig: (id) => ({ id, kind: "model-picker", historianModel: "test/model" }),
+    savePackageConfig: (id, payload) => {
+      calls.push({ id, payload });
+      return { id, kind: "model-picker", ...payload };
+    },
+  };
   let reloadCount = 0;
   registerExtensionsIpc({
     ipcMain,
     shell: { showItemInFolder() {}, openPath() {} },
     extensions,
+    packageConfigs,
     reloadResources: async () => {
       reloadCount++;
       return { bundle: { cwd: "workspace" } };
@@ -71,4 +79,19 @@ test("Codex import IPC does not reload resources after an import failure", async
 
   assert.deepEqual(result, { ok: false, error: "missing Codex context" });
   assert.equal(app.reloadCount, 0);
+});
+
+test("package configuration reads its value and reloads resources after saving", async () => {
+  const app = harness();
+  const read = await app.handlers.get("pkg:config")({}, "magic-context");
+  const saved = await app.handlers.get("pkg:saveConfig")({}, "magic-context", { historianModel: "openai/gpt-5" });
+
+  assert.deepEqual(read, { ok: true, id: "magic-context", kind: "model-picker", historianModel: "test/model" });
+  assert.deepEqual(app.calls, [{ id: "magic-context", payload: { historianModel: "openai/gpt-5" } }]);
+  assert.deepEqual(saved, {
+    ok: true,
+    config: { id: "magic-context", kind: "model-picker", historianModel: "openai/gpt-5" },
+    bundle: { cwd: "workspace" },
+  });
+  assert.equal(app.reloadCount, 1);
 });

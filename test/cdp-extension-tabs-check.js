@@ -84,6 +84,7 @@ async function main() {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   await send("Page.enable");
   await waitFor(`document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "application boot");
+  await evaluate(`document.getElementById("release-notes-close")?.click()`);
 
   await evaluate(`document.getElementById("btn-extensions").click()`);
   await waitFor(`!!document.querySelector("#extensions-modal .em-tabs")`, 30000, "extension manager scan");
@@ -116,6 +117,25 @@ async function main() {
     check(`${tab}: no scanning placeholder`, !state.loadingShown, state);
     check(`${tab}: selection and focus are retained`, state.active === tab && state.focused === tab, state);
     check(`${tab}: panel labelling and action are current`, state.labelledBy === `em-tab-${tab}` && state.action === (expectedActions[tab] || ""), state);
+  }
+
+  await switchTab("packages");
+  const magicConfig = await evaluate(`(() => {
+    const button = document.querySelector('.em-pkg-config[data-id="magic-context"]');
+    if (!button) return { found: false };
+    button.click();
+    return { found: true };
+  })()`);
+  check("Magic Context package exposes a configuration entry", magicConfig.found, magicConfig);
+  if (magicConfig.found) {
+    await waitFor(`document.querySelector("#extensions-modal #em-magic-historian-model")`, 30000, "Magic Context config form");
+    const configState = await evaluate(`(() => ({
+      title: document.querySelector("#extensions-modal h3")?.textContent,
+      modelSelect: !!document.querySelector("#em-magic-historian-model"),
+      hasBack: !!document.querySelector("#em-back"),
+      hasSave: !!document.querySelector("#em-save-package")
+    }))()`);
+    check("Magic Context configuration form renders", configState.title === "Magic Context" && configState.modelSelect && configState.hasBack && configState.hasSave, configState);
   }
 
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
