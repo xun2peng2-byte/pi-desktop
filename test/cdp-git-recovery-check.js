@@ -1,5 +1,5 @@
 // Git 提交失败交给 AI 的隔离实例验证：
-//   1) 真实 GitPanelOps 提交失败路径打开带「AI 处理并推送」的错误详情；
+//   1) 真实 GitPanelOps 提交失败路径自动启动对应仓库的 AI 处理任务；
 //   2) ANSI 控制符不会污染错误详情，恢复提示包含修复、重新提交和推送约束；
 //   3) startAgentTask 创建新会话并自动发送任务，运行状态实时出现。
 // 仅用于独立实例，不得连接用户正在运行的窗口：
@@ -54,8 +54,9 @@ async function main() {
 
   console.log("[1] Commit failure action and prompt");
   const failureState = await evaluate(`(async () => {
-    await GitPanel.load();
-    window.__gitRecoveryE2e = { agentTask: null };
+    if (typeof GitPanel.load === "function") await GitPanel.load();
+    const failedRepository = state.cwd + "/git-recovery-other-project";
+    window.__gitRecoveryE2e = { agentTask: null, failedRepository };
     const ui = GitPanel._ui;
     const original = {
       msgEl: ui.msgEl,
@@ -65,6 +66,8 @@ async function main() {
     ui.msgEl = () => ({ value: "feat: attempted commit", focus() {} });
     ui.checkedPaths = () => ["src/feature.js"];
     ui.updateCommitControls = () => {};
+    document.querySelectorAll("#toasts .toast.error").forEach((element) => element.remove());
+    const renderErrorToast = showErrorToast;
     const testContext = {
       state,
       api: {
@@ -78,7 +81,7 @@ async function main() {
       showErrorToast(title, detail, actions) {
         window.__gitRecoveryE2e.title = title;
         window.__gitRecoveryE2e.detail = detail;
-        showErrorDetail(title, detail, actions);
+        renderErrorToast(title, detail, actions);
       },
       async startAgentTask(payload) {
         window.__gitRecoveryE2e.agentTask = payload;
@@ -88,40 +91,39 @@ async function main() {
     try {
       await GitPanelOps.doCommit(
         testContext,
-        { cwd: state.cwd, committing: false, generating: false, amend: false },
-        () => {}
+        { cwd: failedRepository, committing: false, generating: false, amend: false },
+        () => {},
+        { push: true }
       );
     } finally {
       Object.assign(ui, original);
     }
-    const modal = document.getElementById("app-modal");
+    const errorToast = [...document.querySelectorAll("#toasts .toast.error")].at(-1);
     return {
       title: window.__gitRecoveryE2e.title,
       detail: window.__gitRecoveryE2e.detail,
-      buttons: [...modal.querySelectorAll("button")].map((button) => button.textContent),
-      visible: !document.getElementById("app-modal-overlay").classList.contains("hidden"),
-      overflow: modal.scrollWidth > modal.clientWidth + 1,
+      toastText: errorToast && errorToast.textContent,
+      buttons: errorToast ? [...errorToast.querySelectorAll("button")].map((button) => button.textContent) : [],
+      modalHidden: document.getElementById("app-modal-overlay").classList.contains("hidden"),
     };
   })()`);
-  check("error detail is visible", failureState.visible, failureState);
-  check("AI recovery button is present", failureState.buttons.includes("AI 处理并推送"), failureState.buttons);
+  check("failure is reported in a non-modal toast", failureState.toastText && failureState.modalHidden, failureState);
+  check("AI recovery starts automatically", await evaluate(`!!window.__gitRecoveryE2e.agentTask`));
+  check("normal recovery does not require another click", !failureState.buttons.includes("AI 处理并推送"), failureState.buttons);
   check("ANSI sequences are removed", failureState.detail === "lint-js passed\nlint-vue failed", failureState.detail);
-  check("modal has no horizontal overflow", !failureState.overflow, failureState);
 
-  const modalShot = await send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync("git-recovery-modal-check.png", Buffer.from(modalShot.data, "base64"));
-  await evaluate(`[...document.querySelectorAll("#app-modal button")].find((button) => button.textContent === "AI 处理并推送").click()`);
-  await waitFor(`!!window.__gitRecoveryE2e.agentTask`, 5000, "recovery action");
+  const toastShot = await send("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync("git-recovery-toast-check.png", Buffer.from(toastShot.data, "base64"));
   const captured = await evaluate(`({
     cwd: window.__gitRecoveryE2e.agentTask.cwd,
+    failedRepository: window.__gitRecoveryE2e.failedRepository,
     prompt: window.__gitRecoveryE2e.agentTask.prompt,
-    modalClosed: document.getElementById("app-modal-overlay").classList.contains("hidden"),
   })`);
-  check("action targets the failed repository", captured.cwd === await evaluate(`state.cwd`), captured.cwd);
-  check("action closes the error modal after dispatch", captured.modalClosed, captured);
+  check("action targets the failed repository instead of the current project", captured.cwd === captured.failedRepository, captured);
   check("prompt requires a fresh commit message", captured.prompt.includes("重新编写准确的提交信息"));
   check("prompt requires push", captured.prompt.includes("git push"));
   check("prompt forbids hook bypass", captured.prompt.includes("不得使用 --no-verify"));
+  await evaluate(`document.querySelectorAll("#toasts .toast.error").forEach((element) => element.remove())`);
 
   console.log("[2] Real task session dispatch");
   const marker = `PI_GIT_RECOVERY_E2E_${Date.now()}`;

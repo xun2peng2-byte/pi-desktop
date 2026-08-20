@@ -82,3 +82,34 @@ test("Git changes view shows aggregate added and deleted lines", () => {
   });
   assert.match(html, /gp-change-totals[^>]*>[\s\S]*\+17[\s\S]*−10/);
 });
+
+test("Git branch views expose update, push, and merge for non-current branches", () => {
+  const context = { window: {}, escapeHtml: String, renderDiff() {}, diffStats() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/git-panel-views.js"), "utf8"), context);
+  const branches = {
+    local: [
+      { name: "main", upstream: "origin/main", subject: "main" },
+      { name: "feature/api", upstream: "team/review/api", subject: "feature" },
+      { name: "draft", upstream: "", subject: "draft" },
+    ],
+    remote: [],
+    tags: [],
+  };
+  const page = context.window.GitViews.branchesHtml({ ...branches, current: "main" });
+  const popup = context.window.GitViews.branchPopBodyHtml({
+    current: "main",
+    branches,
+    query: "",
+    collapsed: new Set(),
+    form: null,
+    expandedName: "feature/api",
+  });
+
+  for (const html of [page, popup]) {
+    assert.match(html, /data-bact="update-branch" data-name="feature\/api"/);
+    assert.match(html, /data-bact="push-branch" data-name="feature\/api"/);
+    assert.match(html, /data-bact="merge" data-name="feature\/api"/);
+  }
+  assert.doesNotMatch(page, /data-bact="update-branch" data-name="draft"/);
+  assert.match(page, /data-bact="push-branch" data-name="draft"/);
+});

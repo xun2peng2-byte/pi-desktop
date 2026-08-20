@@ -33,3 +33,32 @@ test("renderer page loads the single canonical script manifest", () => {
   assert.deepEqual(files, ["renderer-script-manifest.js"]);
   assert.equal(rendererScripts().at(-1), "bootstrap.js");
 });
+
+test("all renderer toasts use the dismissible shared mount", () => {
+  const app = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
+  const updates = fs.readFileSync(path.join(rendererDir, "app-updates.js"), "utf8");
+  const start = app.indexOf("function mountToast");
+  const end = app.indexOf("\nfunction toast", start);
+  const listeners = {};
+  const close = {
+    setAttribute(name, value) { this[name] = value; },
+    addEventListener(name, listener) { listeners[name] = listener; },
+  };
+  const toast = {
+    appendChild(child) { this.close = child; },
+    remove() { this.removed = true; },
+  };
+  const context = vm.createContext({
+    document: { createElement: () => close },
+    els: { toasts: { appendChild(element) { this.toast = element; } } },
+    setTimeout() {},
+    toast,
+  });
+
+  vm.runInContext(`${app.slice(start, end)}; mountToast(toast, 5000)`, context);
+  assert.equal(toast.close["aria-label"], "关闭通知");
+  listeners.click();
+  assert.equal(toast.removed, true);
+  assert.equal((app.match(/^\s+mountToast\(el,/gm) || []).length, 2);
+  assert.match(updates, /mountToast\(el, 15000\)/);
+});

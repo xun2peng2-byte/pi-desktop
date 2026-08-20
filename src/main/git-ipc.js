@@ -52,6 +52,8 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPubli
   handle("gitproj:createTag", operations.createTag, (payload) => [payload || {}]);
   handle("gitproj:pushTag", operations.pushTag);
   handle("gitproj:deleteBranch", operations.deleteBranch, (payload) => [payload || {}]);
+  handle("gitproj:updateBranch", operations.updateBranch);
+  handle("gitproj:pushBranch", operations.pushBranch);
   handle("gitproj:merge", operations.merge);
   handle("gitproj:fetch", operations.fetchAll, () => []);
   handle("gitproj:pull", operations.pull, () => []);

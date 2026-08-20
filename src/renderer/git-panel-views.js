@@ -205,6 +205,7 @@ window.GitViews = (() => {
   function branchesHtml({ local, remote, current }) {
     const localRows = local.map((b) => {
       const isCur = b.name === current;
+      const canUpdate = b.upstream && b.remote !== "." && !b.gone;
       const chips = [];
       if (b.upstream) {
         if (b.behind > 0) chips.push(`<span class="gp-sync behind" data-tip="落后 ${b.upstream} ${b.behind} 个提交">↓${b.behind}</span>`);
@@ -214,6 +215,8 @@ window.GitViews = (() => {
       const actions = isCur
         ? `<span class="gp-cur-badge">当前</span>`
         : `<button class="gp-mini-btn" data-bact="checkout" data-name="${escapeHtml(b.name)}">切换</button>` +
+          (canUpdate ? `<button class="gp-mini-btn" data-bact="update-branch" data-name="${escapeHtml(b.name)}" data-tip="不切换工作树，快进更新 ${escapeHtml(b.name)}">更新</button>` : "") +
+          `<button class="gp-mini-btn" data-bact="push-branch" data-name="${escapeHtml(b.name)}" data-tip="推送 ${escapeHtml(b.name)} 到其远端分支">推送</button>` +
           `<button class="gp-mini-btn" data-bact="merge" data-name="${escapeHtml(b.name)}" data-tip="将 ${escapeHtml(b.name)} 合并到当前分支">合并</button>` +
           `<button class="gp-mini-btn danger" data-bact="delete" data-name="${escapeHtml(b.name)}">删除</button>`;
       return (
@@ -467,7 +470,15 @@ window.GitViews = (() => {
           acts:
             b.name === current
               ? [["new-from", "新建分支"], ["rename", "重命名"]]
-              : [["checkout", "切换"], ["new-from", "从它新建"], ["merge", "合并到当前", "", `将 ${b.name} 合并到 ${current}`], ["rename", "重命名"], ["delete", "删除", "danger"]],
+              : [
+                  ["checkout", "切换"],
+                  ...(b.upstream && b.remote !== "." && !b.gone ? [["update-branch", "更新", "", `从 ${b.upstream} 快进更新，不切换工作树`]] : []),
+                  ["push-branch", "推送", "", `推送 ${b.name} 到远端`],
+                  ["merge", "合并到当前", "", `将 ${b.name} 合并到 ${current}`],
+                  ["new-from", "从它新建"],
+                  ["rename", "重命名"],
+                  ["delete", "删除", "danger"],
+                ],
         })
       );
     const localNames = new Set(branches.local.map((b) => b.name));

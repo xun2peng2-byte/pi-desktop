@@ -27,7 +27,9 @@ const DIRECT_AGENT_EXECUTION = `## 代理执行规则
 
 禁止模型调用 \`subagent\` 工具，包括 single、parallel 和 chain 模式；也禁止模型通过其他工具或命令主动启动、触发或委派子代理。分析、实现、检索和测试均必须由当前代理直接完成，不因任务复杂、可并行或上下文较长而例外。
 
-允许用户已安装并配置的 Shadow Mind 扩展在 \`turn_end\` 后自主执行只读影子审查。模型不得主动触发 Shadow Mind、向其委派任务或把其运行结果作为完成当前任务的前置条件。`;
+允许用户已安装并配置的 Shadow Mind 扩展在 \`turn_end\` 后自主执行只读影子审查。模型不得主动触发 Shadow Mind、向其委派任务或把其运行结果作为完成当前任务的前置条件。
+
+修改软件后需要测试时，优先调用 \`test_run\`，不要手动启动可见 Electron 或固定 CDP 端口。UI 测试只能把遵守 \`PI_TEST_ROOT\` / \`PI_TEST_ARTIFACT_DIR\` 的脚本称为并发隔离测试；仍使用固定 \`C:/tmp\`、\`/tmp\` 或仓库输出路径的现有脚本不具备并发安全性。`;
 
 // 回复语言跟随用户：中文用户会话里的过渡句、阶段性总结、标题等一律中文。
 const REPLY_LANGUAGE = `## 回复语言

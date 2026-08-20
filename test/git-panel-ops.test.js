@@ -15,6 +15,7 @@ function loadOps(ui = {}) {
         msgEl: () => ({ value: "fix: original message" }),
         checkedPaths: () => ["src/app.js"],
         updateCommitControls() {},
+        renderHeader() {},
         ...ui,
       },
     },
@@ -25,10 +26,34 @@ function loadOps(ui = {}) {
   return window.GitPanelOps;
 }
 
-test("提交失败提供 AI 修复、重新提交并推送操作", async () => {
+test("非当前分支更新和推送走独立 API 并刷新完整状态", async () => {
   const ops = loadOps();
-  let errorToast = null;
-  let agentTask = null;
+  const calls = [];
+  const toasts = [];
+  const ctx = {
+    api: {
+      gitProjUpdateBranch: async (name) => { calls.push(["update", name]); return { ok: true }; },
+      gitProjPushBranch: async (name) => { calls.push(["push", name]); return { ok: true }; },
+    },
+    toast: (...args) => toasts.push(args),
+    showErrorToast() {},
+  };
+  const gp = { busy: null };
+  const refreshes = [];
+
+  await ops.doUpdateBranch(ctx, gp, (options) => refreshes.push(options), "feature/api");
+  await ops.doPushBranch(ctx, gp, (options) => refreshes.push(options), "feature/api");
+
+  assert.deepEqual(calls, [["update", "feature/api"], ["push", "feature/api"]]);
+  assert.equal(toasts.length, 2);
+  assert.deepEqual(refreshes.map((options) => options.full), [true, true]);
+  assert.equal(gp.busy, null);
+});
+
+test("所有项目提交失败后自动恢复对应仓库并尊重是否推送", async () => {
+  const ops = loadOps();
+  const errorToasts = [];
+  const agentTasks = [];
   const ctx = {
     state: { cwd: "C:\\fallback" },
     api: {
@@ -39,27 +64,53 @@ test("提交失败提供 AI 修复、重新提交并推送操作", async () => {
       }),
     },
     toast() {},
-    showErrorToast: (...args) => { errorToast = args; },
-    startAgentTask: async (payload) => { agentTask = payload; return true; },
+    showErrorToast: (...args) => { errorToasts.push(args); },
+    startAgentTask: async (payload) => { agentTasks.push(payload); return true; },
   };
-  const gp = { cwd: "C:\\repo", committing: false, generating: false, amend: false };
+  const projects = [
+    { cwd: "C:\\repo-a", push: false },
+    { cwd: "D:\\repo-b", push: true },
+  ];
 
-  await ops.doCommit(ctx, gp, () => {});
+  for (const { cwd, push } of projects) {
+    const gp = { cwd, committing: false, generating: false, amend: false };
+    await ops.doCommit(ctx, gp, () => {}, { push });
+  }
 
-  assert.equal(errorToast[0], "提交失败：pre-commit hook failed");
-  assert.equal(errorToast[1], "lint-js passed\nlint-vue failed");
-  assert.equal(errorToast[2].length, 1);
-  assert.equal(errorToast[2][0].label, "AI 处理并推送");
+  assert.equal(errorToasts.length, 2);
+  assert.equal(errorToasts[0][0], "提交失败，正在由 AI 自动处理：pre-commit hook failed");
+  assert.equal(errorToasts[0][1], "lint-js passed\nlint-vue failed");
+  assert.equal(errorToasts[0][2].length, 0);
+  assert.deepEqual(agentTasks.map((task) => task.cwd), projects.map((project) => project.cwd));
 
-  await errorToast[2][0].run();
-  assert.equal(agentTask.cwd, "C:\\repo");
-  assert.match(agentTask.prompt, /Git 提交失败/);
-  assert.match(agentTask.prompt, /pre-commit hook failed/);
-  assert.match(agentTask.prompt, /lint-vue failed/);
-  assert.doesNotMatch(agentTask.prompt, /\u001b\[/);
-  assert.match(agentTask.prompt, /重新编写准确的提交信息/);
-  assert.match(agentTask.prompt, /完成提交后执行 git push/);
-  assert.match(agentTask.prompt, /不得使用 --no-verify/);
+  const [commitTask, pushTask] = agentTasks;
+  assert.match(commitTask.prompt, /Git 提交失败/);
+  assert.match(commitTask.prompt, /pre-commit hook failed/);
+  assert.match(commitTask.prompt, /lint-vue failed/);
+  assert.doesNotMatch(commitTask.prompt, /\u001b\[/);
+  assert.match(commitTask.prompt, /重新编写准确的提交信息/);
+  assert.match(commitTask.prompt, /未授权推送，不得执行 git push/);
+  assert.match(commitTask.prompt, /不得使用 --no-verify/);
+  assert.match(pushTask.prompt, /用户执行了“提交并推送”/);
+  assert.match(pushTask.prompt, /完成提交后执行 git push/);
+});
+
+test("自动启动 AI 失败时明确报错并提供重试操作", async () => {
+  const ops = loadOps();
+  const errorToasts = [];
+  const ctx = {
+    state: { cwd: "C:\\repo" },
+    api: { gitProjCommit: async () => ({ ok: false, error: "hook failed" }) },
+    toast() {},
+    showErrorToast: (...args) => { errorToasts.push(args); },
+    startAgentTask: async () => { throw new Error("agent unavailable"); },
+  };
+
+  await ops.doCommit(ctx, { cwd: "C:\\repo", committing: false, generating: false, amend: false }, () => {});
+
+  assert.equal(errorToasts.length, 2);
+  assert.equal(errorToasts[1][0], "AI 自动处理启动失败：agent unavailable");
+  assert.equal(errorToasts[1][2][0].label, "重试 AI 处理并重新提交");
 });
 
 test("AI 恢复提示限制超长错误日志并保护无关改动", () => {
@@ -69,6 +120,7 @@ test("AI 恢复提示限制超长错误日志并保护无关改动", () => {
     message: "feat: change",
     files: ["a.js"],
     amend: true,
+    push: true,
     error: "hook failed",
     detail: `head-${"x".repeat(30000)}-tail`,
   });

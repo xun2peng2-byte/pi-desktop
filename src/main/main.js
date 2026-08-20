@@ -539,19 +539,23 @@ app.whenReady().then(async () => {
   }
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
   // 可写运行时损坏时优先联网修复，断网则从包内只读 vendor/pi 种子恢复。
-  startupWarmup.then(() => setTimeout(() => {
-    piMaintenance.ensureAndUpdate().then(({ health, update }) => {
-      if (health.action && health.action !== "none") {
-        smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
-      }
-      if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
-    }).catch((err) => {
-      smokeLog(`pi bootstrap failed: ${err && err.message}`);
-    });
-  }, 3000));
+  if (!SILENT_TEST) {
+    startupWarmup.then(() => setTimeout(() => {
+      piMaintenance.ensureAndUpdate().then(({ health, update }) => {
+        if (health.action && health.action !== "none") {
+          smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
+        }
+        if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
+      }).catch((err) => {
+        smokeLog(`pi bootstrap failed: ${err && err.message}`);
+      });
+    }, 3000));
+  }
   // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
-  setTimeout(() => checkForUpdatesAndNotify(), 8000);
-  setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
+  if (!SILENT_TEST) {
+    setTimeout(() => checkForUpdatesAndNotify(), 8000);
+    setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
+  }
   const quitMs = Number(process.env.PI_DESKTOP_SMOKE_QUIT_MS || 0);
   const shotPath = process.env.PI_DESKTOP_SMOKE_SHOT;
   if (quitMs > 0 && shotPath) {

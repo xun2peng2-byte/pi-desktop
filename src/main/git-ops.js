@@ -244,6 +244,56 @@ async function deleteBranch(cwd, { name, force = false }) {
   return { ok: true };
 }
 
+async function branchRefInfo(root, name) {
+  const fmt = "%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(push:remotename)%00%(push:remoteref)";
+  const r = await git.runGit(["for-each-ref", `--format=${fmt}`, `refs/heads/${name}`], root);
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  const [localRef, trackingRef, remote, remoteRef, track, pushRemote, pushRemoteRef] = r.stdout.replace(/\r?\n$/, "").split("\0");
+  if (localRef !== `refs/heads/${name}`) return { ok: false, error: `本地分支不存在：${name}` };
+  return { ok: true, localRef, trackingRef, remote, remoteRef, pushRemote, pushRemoteRef, gone: track.includes("gone") };
+}
+
+/** 不切换工作树，按上游 refspec 快进更新指定本地分支及其远端跟踪引用。 */
+async function updateBranch(cwd, name) {
+  assertBranchName(name);
+  const root = await mustRoot(cwd);
+  const info = await branchRefInfo(root, name);
+  if (!info.ok) return info;
+  if (!info.trackingRef) return { ok: false, error: `分支 ${name} 没有跟踪远端`, noUpstream: true };
+  if (info.remote === ".") return { ok: false, error: `分支 ${name} 跟踪的是本地分支，无法从远端更新`, localUpstream: true };
+  if (!info.remote || !info.remoteRef) return { ok: false, error: `分支 ${name} 的上游配置无效`, invalidUpstream: true };
+  if (info.gone) return { ok: false, error: `分支 ${name} 跟踪的远端分支已删除`, upstreamGone: true };
+  const refspecs = [`${info.remoteRef}:${info.localRef}`, `${info.remoteRef}:${info.trackingRef}`];
+  const r = await git.runGit(["fetch", "--atomic", "--no-tags", info.remote, ...refspecs], root, {
+    timeoutMs: git.NETWORK_TIMEOUT_MS,
+  });
+  if (r.code !== 0) {
+    const detail = (r.stderr || r.stdout || "").trim() || null;
+    return { ok: false, error: git.shortErr(r), detail, nonFastForward: /non-fast-forward|rejected/i.test(detail || "") };
+  }
+  return { ok: true, output: (r.stderr || r.stdout || "").trim() };
+}
+
+/** 用完整 refspec 推送任意本地分支；无上游时发布到 origin 同名分支。 */
+async function pushBranch(cwd, name) {
+  assertBranchName(name);
+  const root = await mustRoot(cwd);
+  const info = await branchRefInfo(root, name);
+  if (!info.ok) return info;
+  const remote = info.pushRemote || (info.remote && info.remote !== "." ? info.remote : "origin");
+  if (remote === ".") return { ok: false, error: `分支 ${name} 的推送目标是本地仓库`, localUpstream: true };
+  if (info.trackingRef && remote === info.remote && !info.remoteRef) {
+    return { ok: false, error: `分支 ${name} 的上游配置无效`, invalidUpstream: true };
+  }
+  const remoteRef = info.pushRemoteRef || (remote === info.remote && info.remoteRef ? info.remoteRef : info.localRef);
+  const args = ["push", "--porcelain"];
+  if (!info.trackingRef) args.push("--set-upstream");
+  args.push(remote, `${info.localRef}:${remoteRef}`);
+  const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || r.stdout || "").trim() || null };
+  return { ok: true, output: (r.stdout || r.stderr || "").trim() };
+}
+
 /** 在指定提交上创建标签；push 为 true 时创建后立即推送远端 */
 async function createTag(cwd, { name, hash = "", push = false }) {
   assertBranchName(name); // 标签名与分支名同规则
@@ -485,6 +535,8 @@ module.exports = {
   createBranch,
   renameBranch,
   deleteBranch,
+  updateBranch,
+  pushBranch,
   createTag,
   pushTag,
   merge,

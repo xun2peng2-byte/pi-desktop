@@ -456,6 +456,8 @@ window.GitPanelEvents = {
     if (action === "checkout") return GitPanelOps.doCheckout(env.ctx, gp, afterOp, name);
     if (action === "checkout-remote") return GitPanelOps.doCheckoutRemote(env.ctx, gp, afterOp, name);
     if (action === "checkout-tag") return checkoutTagFlow(name);
+    if (action === "update-branch") return GitPanelOps.doUpdateBranch(env.ctx, gp, afterOp, name);
+    if (action === "push-branch") return GitPanelOps.doPushBranch(env.ctx, gp, afterOp, name);
     if (action === "merge") return GitPanelOps.doMerge(env.ctx, gp, afterOp, name);
     if (action === "delete") return GitPanelOps.doDeleteBranch(env.ctx, gp, afterOp, name);
   }

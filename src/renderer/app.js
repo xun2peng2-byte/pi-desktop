@@ -190,12 +190,24 @@ const nextBlockId = () => `b${++blockSeq}`;
 // 小工具
 // ---------------------------------------------------------------------------
 
+function mountToast(el, ms) {
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("data-tip", "关闭通知");
+  close.setAttribute("aria-label", "关闭通知");
+  close.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  close.addEventListener("click", () => el.remove());
+  el.appendChild(close);
+  els.toasts.appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
 function toast(message, kind = "info", ms = 5200) {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = message;
-  els.toasts.appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  mountToast(el, ms);
 }
 
 function createErrorActionButton(action, { toastLink = false, onSuccess } = {}) {
@@ -286,8 +298,7 @@ function showErrorToast(message, detail, actions = []) {
     if (!action || typeof action.run !== "function" || !action.label) continue;
     el.appendChild(createErrorActionButton(action, { toastLink: true, onSuccess: () => el.remove() }));
   }
-  els.toasts.appendChild(el);
-  setTimeout(() => el.remove(), detail || actions.length ? 15000 : 8000);
+  mountToast(el, detail || actions.length ? 15000 : 8000);
 }
 
 function escapeHtml(s) {

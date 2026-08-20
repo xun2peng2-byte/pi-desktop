@@ -46,8 +46,7 @@ api.onGitUpdateToast((status) => {
     openUpdateDialog();
   });
   el.appendChild(link);
-  els.toasts.appendChild(el);
-  setTimeout(() => el.remove(), 15000);
+  mountToast(el, 15000);
 });
 
 function openUpdateDialog() {

@@ -129,12 +129,14 @@ async function main() {
   }
   log(`pi CLI: ${pi.source} ${pi.version ? "v" + pi.version : ""}`);
 
-  // Windows 开发运行时也准备自包含 sshpass + OpenSSH；失败不阻断聊天等非 SSH 功能。
-  try {
-    const ssh = await require("./ssh-runtime").ensureSshpass();
-    if (ssh.available) log(`SSH: sshpass v${ssh.version} + OpenSSH ${ssh.openSshVersion}${ssh.downloaded ? "（已准备）" : ""}`);
-  } catch (err) {
-    log(`sshpass 准备失败，SSH 模块暂不可用：${err.message}`);
+  if (!process.env.PI_DESKTOP_TEST_RUN) {
+    // Windows 开发运行时也准备自包含 sshpass + OpenSSH；失败不阻断聊天等非 SSH 功能。
+    try {
+      const ssh = await require("./ssh-runtime").ensureSshpass();
+      if (ssh.available) log(`SSH: sshpass v${ssh.version} + OpenSSH ${ssh.openSshVersion}${ssh.downloaded ? "（已准备）" : ""}`);
+    } catch (err) {
+      log(`sshpass 准备失败，SSH 模块暂不可用：${err.message}`);
+    }
   }
 
   // 启动应用（通过 PI_CLI_PATH 告诉主进程用哪个 pi）
@@ -144,7 +146,7 @@ async function main() {
     cwd: ROOT,
     env,
     stdio: "inherit",
-    windowsHide: false,
+    windowsHide: process.env.PI_DESKTOP_TEST_RUN !== "1",
   });
   child.on("error", (err) => {
     process.stderr.write(`[pi-desktop] 启动失败：${err.message}\n`);
@@ -156,15 +158,17 @@ async function main() {
   process.on("SIGINT", () => child.kill("SIGINT"));
   process.on("SIGTERM", () => child.kill("SIGTERM"));
 
-  // 后台静默更新 pi（不阻塞启动；下次启动生效）
-  setImmediate(async () => {
-    try {
-      const r = await require("./pi-runtime").backgroundUpdate();
-      if (r && r.updated) log(`pi 已后台更新到 v${r.version}，重启应用后生效`);
-    } catch {
-      // ignore
-    }
-  });
+  if (!process.env.PI_DESKTOP_TEST_RUN) {
+    // 后台静默更新 pi（不阻塞启动；下次启动生效）
+    setImmediate(async () => {
+      try {
+        const r = await require("./pi-runtime").backgroundUpdate();
+        if (r && r.updated) log(`pi 已后台更新到 v${r.version}，重启应用后生效`);
+      } catch {
+        // ignore
+      }
+    });
+  }
 }
 
 main().catch((err) => {

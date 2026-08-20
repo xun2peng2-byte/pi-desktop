@@ -6,11 +6,11 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function loadEvents() {
+function loadEvents(ops = {}) {
   const window = {};
   const context = {
     window,
-    GitPanelOps: {},
+    GitPanelOps: ops,
     GitViews: {},
     escapeHtml: (value) => String(value),
   };
@@ -30,11 +30,12 @@ function targetFor(matches) {
   };
 }
 
-function createHandlers(overrides = {}) {
+function createHandlers(overrides = {}, ops = {}) {
   const calls = [];
   const gp = { ctxMenu: null };
   const noop = () => {};
   const env = {
+    ctx: {},
     gp,
     panelEl: noop,
     requestClose: noop,
@@ -66,7 +67,7 @@ function createHandlers(overrides = {}) {
     openSitePublishOptions: noop,
     ...overrides,
   };
-  return { gp, calls, handlers: loadEvents().create(env) };
+  return { gp, calls, handlers: loadEvents(ops).create(env) };
 }
 
 test("Git panel click delegation reaches branch tab and commit rows", () => {
@@ -86,4 +87,18 @@ test("Git panel click delegation starts frontend packaging", () => {
   const { calls, handlers } = createHandlers();
   handlers.onPanelClick({ target: targetFor({ "button[id]": { id: "gp-frontend-pack" } }) });
   assert.deepEqual(calls, [["openFrontendPack"]]);
+});
+
+test("branch actions dispatch non-current update and push", () => {
+  const calls = [];
+  const ops = {
+    doUpdateBranch: (_ctx, _gp, _done, name) => calls.push(["update", name]),
+    doPushBranch: (_ctx, _gp, _done, name) => calls.push(["push", name]),
+  };
+  const { handlers } = createHandlers({}, ops);
+  for (const action of ["update-branch", "push-branch"]) {
+    const item = { dataset: { bact: action, name: "feature/api" } };
+    handlers.onPanelClick({ target: targetFor({ "[data-bact]": item }) });
+  }
+  assert.deepEqual(calls, [["update", "feature/api"], ["push", "feature/api"]]);
 });

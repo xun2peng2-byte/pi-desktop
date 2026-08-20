@@ -161,6 +161,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjCreateTag: (payload) => ipcRenderer.invoke("gitproj:createTag", payload),
   gitProjPushTag: (name) => ipcRenderer.invoke("gitproj:pushTag", name),
   gitProjDeleteBranch: (payload) => ipcRenderer.invoke("gitproj:deleteBranch", payload),
+  gitProjUpdateBranch: (name) => ipcRenderer.invoke("gitproj:updateBranch", name),
+  gitProjPushBranch: (name) => ipcRenderer.invoke("gitproj:pushBranch", name),
   gitProjMerge: (name) => ipcRenderer.invoke("gitproj:merge", name),
   gitProjFetch: () => ipcRenderer.invoke("gitproj:fetch"),
   gitProjPull: () => ipcRenderer.invoke("gitproj:pull"),

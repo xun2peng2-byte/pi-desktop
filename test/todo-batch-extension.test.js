@@ -16,6 +16,7 @@ const APPLY_PATCH_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", 
 const SSH_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "ssh-tools.ts");
 const DATABASE_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "database-tools.ts");
 const VISION_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "vision-tools.ts");
+const TEST_RUNNER_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "test-runner.ts");
 
 test("todo batch applies ordered mixed mutations in one atomic request", () => {
   const seeded = core.applyTodoRequest(core.initialState(), {
@@ -162,6 +163,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     SSH_TOOLS_EXTENSION_PATH,
     DATABASE_TOOLS_EXTENSION_PATH,
     VISION_TOOLS_EXTENSION_PATH,
+    TEST_RUNNER_EXTENSION_PATH,
   ]);
   const args = buildRpcArgs("C:/pi/cli.js");
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) {
@@ -177,6 +179,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
   assert.match(guidanceText, /禁止模型调用 `subagent` 工具/);
   assert.match(guidanceText, /当前代理直接完成/);
   assert.match(guidanceText, /允许用户已安装并配置的 Shadow Mind 扩展/);
+  assert.match(guidanceText, /优先调用 `test_run`/);
   assert.equal(args.filter((arg) => arg === "--append-system-prompt").length, AGENT_GUIDANCE.length);
   for (const guidance of AGENT_GUIDANCE) {
     const index = args.indexOf(guidance);

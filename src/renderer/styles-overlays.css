@@ -126,19 +126,28 @@
 
 .toasts { position: fixed; top: 54px; right: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 200; max-width: 380px; }
 .toast {
+  position: relative;
   background: var(--popover-bg);
   backdrop-filter: blur(24px) saturate(1.8);
   -webkit-backdrop-filter: blur(24px) saturate(1.8);
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--accent);
   border-radius: 14px;
-  padding: 11px 16px;
+  padding: 11px 42px 11px 16px;
   font-size: 12.5px;
   box-shadow: var(--shadow-md);
   animation: slide-in 0.28s var(--ease-spring);
   word-break: break-word;
   line-height: 1.55;
 }
+.toast-close {
+  position: absolute; top: 8px; right: 8px; display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-faint); cursor: pointer;
+}
+.toast-close:hover { color: var(--text); background: var(--bg-hover); }
+.toast-close:focus-visible { outline: none; box-shadow: var(--ring); }
+.toast-close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .toast.warning { border-left-color: var(--yellow); }
 .toast.error { border-left-color: var(--red); }
 .toast.success { border-left-color: var(--green); }

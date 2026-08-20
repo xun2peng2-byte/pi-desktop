@@ -260,20 +260,22 @@ async function workspaceChanges(cwd) {
 async function branches(cwd) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
-  const fmt = "%(refname)%00%(upstream)%00%(upstream:track)%00%(objectname:short)%00%(subject)%00%(committerdate:relative)";
+  const fmt = "%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(objectname:short)%00%(subject)%00%(committerdate:relative)";
   const [localRes, remoteRes] = await Promise.all([
     runGit(["for-each-ref", `--format=${fmt}`, "refs/heads/"], root),
     runGit(["for-each-ref", `--format=${fmt}`, "refs/remotes/"], root),
   ]);
   if (localRes.code !== 0) return { ok: false, error: shortErr(localRes) };
   const parseRefLine = (line, isRemote) => {
-    const [ref, upstream, track, hash, subject, date] = line.split("\0");
+    const [ref, upstream, remote, remoteRef, track, hash, subject, date] = line.split("\0");
     const name = ref.replace(/^refs\/(heads|remotes)\//, "");
     if (isRemote && name.endsWith("/HEAD")) return null; // origin/HEAD 符号引用
     const t = (track || "").trim();
     return {
       name,
       upstream: upstream ? upstream.replace(/^refs\/remotes\//, "") : "",
+      remote: remote || "",
+      remoteRef: remoteRef || "",
       ahead: parseInt((t.match(/ahead (\d+)/) || [])[1] || "0", 10),
       behind: parseInt((t.match(/behind (\d+)/) || [])[1] || "0", 10),
       gone: t.includes("gone"),
