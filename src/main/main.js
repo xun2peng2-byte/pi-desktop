@@ -59,6 +59,8 @@ const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
+const { IdeBridge } = require("./ide-bridge");
+const { registerIdeBridgeIpc } = require("./ide-bridge-ipc");
 const { createFileAccess } = require("./file-access");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const {
@@ -70,6 +72,7 @@ const {
 } = require("./auto-continue");
 
 const DEV = process.argv.includes("--dev");
+const IDE_SERVICE = process.argv.includes("--ide-service");
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
 if (!process.env.NODE_COMPILE_CACHE) {
@@ -98,6 +101,8 @@ function smokeLog(msg) {
 let win = null;
 let agentBridgesReady = Promise.resolve();
 let remoteControl = null;
+let ideBridge = null;
+let openProjectWith = null;
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
 const fileAccess = createFileAccess({ path });
 installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win });
@@ -334,12 +339,47 @@ const channelManager = createChannelManager({
     ...visionBridge.environment(),
   }),
   onChannelEvent: (payload) => {
-    if (remoteControl) remoteControl.forwardChannelEvent(payload);
+    if (!payload.ide) {
+      if (remoteControl) remoteControl.forwardChannelEvent(payload);
+    }
+    if (ideBridge && payload.ide) ideBridge.forwardChannelEvent(payload);
   },
   smokeLog,
   dev: DEV,
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
 });
+ideBridge = new IdeBridge({
+  stateFile: path.join(app.getPath("userData"), "ide-bridge.json"),
+  onOpenProject: (projectRoot) => openPycharmProject(projectRoot),
+  onReview: async (payload) => {
+    await agentBridgesReady;
+    const session = await channelManager.prepareIdeSession(payload.projectRoot);
+    const selection = typeof payload.code === "string" && payload.code
+      ? `\n\n选中代码（${payload.language || "未知语言"}）：\n\`\`\`${payload.language || ""}\n${payload.code}\n\`\`\``
+      : "";
+    const location = payload.filePath
+      ? `\n文件：${payload.filePath}${payload.selection ? `\n行号：${payload.selection.startLine || 1}-${payload.selection.endLine || payload.selection.startLine || 1}` : ""}`
+      : "";
+    return {
+      ...session,
+      start: async () => {
+        const response = await channelManager.sendToSession(session.sessionFile, {
+          type: "prompt",
+          message: `${payload.prompt}${location}${selection}`,
+        });
+        if (!response || response.success === false) throw new Error(response && response.error || "审查请求未被接受");
+      },
+    };
+  },
+  onCancel: async ({ sessionFile }) => {
+    if (!sessionFile) return;
+    const response = await channelManager.sendToSession(sessionFile, { type: "abort" });
+    if (!response || response.success === false) {
+      throw new Error(response && response.error || "审查停止请求未被接受");
+    }
+  },
+});
+registerIdeBridgeIpc({ ipcMain, bridge: ideBridge });
 const {
   killAllChannels,
   prepareProject,
@@ -369,6 +409,14 @@ remoteControl = new RemoteControlManager({
   defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "",
 });
 remoteControl.registerIpc(ipcMain);
+
+function openPycharmProject(projectRoot) {
+  if (typeof openProjectWith !== "function") throw new Error("项目启动器尚未就绪");
+  return openProjectWith({ id: "pycharm", dir: projectRoot }).then((result) => {
+    if (!result || result.ok !== true) throw new Error(result && result.error || "PyCharm 启动失败");
+    return result;
+  });
+}
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 const devReloader = DEV
   ? new DevReloadController({
@@ -428,7 +476,7 @@ registerAgentIpc({
 });
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();
-const { checkForUpdatesAndNotify } = registerPlatformIpc({
+const platformIpc = registerPlatformIpc({
   ipcMain,
   app,
   BrowserWindow,
@@ -463,6 +511,8 @@ const { checkForUpdatesAndNotify } = registerPlatformIpc({
   codexAccount,
   fileAccess,
 });
+openProjectWith = platformIpc.openProjectWith;
+const { checkForUpdatesAndNotify } = platformIpc;
 
 // ---------------------------------------------------------------------------
 // App lifecycle
@@ -470,6 +520,10 @@ const { checkForUpdatesAndNotify } = registerPlatformIpc({
 
 function startAgentBridges() {
   return Promise.all([
+    ideBridge.start().catch((error) => {
+      smokeLog(`IDE bridge failed: ${error && error.message}`);
+      console.error("[IDE bridge]", error);
+    }),
     sshManager.startBridge().catch((error) => {
       smokeLog(`ssh bridge failed: ${error && error.message}`);
       console.error("[ssh bridge]", error);
@@ -486,6 +540,10 @@ function startAgentBridges() {
 }
 
 app.whenReady().then(async () => {
+  if (IDE_SERVICE && !app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
   // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
   // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
   if (process.platform === "darwin" && SILENT_TEST) {
@@ -494,9 +552,9 @@ app.whenReady().then(async () => {
     const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
     if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
   }
-  createWindow();
-  const pendingRestartRecovery = restartRecoveryStore.take();
-  if (devReloader) devReloader.start();
+  if (!IDE_SERVICE) createWindow();
+  const pendingRestartRecovery = IDE_SERVICE ? [] : restartRecoveryStore.take();
+  if (devReloader && !IDE_SERVICE) devReloader.start();
   if (process.platform === "darwin" && SILENT_TEST) app.hide();
   agentBridgesReady = startAgentBridges();
   // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
@@ -507,6 +565,8 @@ app.whenReady().then(async () => {
   const startupCli = resolvePiCli();
   if (startupCli) {
     reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), smokeLog);
+  }
+  if (startupCli && !IDE_SERVICE) {
     // 清理旧版补丁遗留的无消息空会话文件（补丁已改为「有消息才建文件」，此处一次性扫尾）
     listMessagelessSessions()
       .then((files) =>
@@ -526,20 +586,22 @@ app.whenReady().then(async () => {
       })
       .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
   }
-  startupRecoveryReady = agentBridgesReady
-    .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
-    .then((result) => {
-      startupRecoveryResult = result;
-      return result;
-    });
-  if (startupCli) {
+  startupRecoveryReady = IDE_SERVICE
+    ? agentBridgesReady.then(() => startupRecoveryResult)
+    : agentBridgesReady
+      .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
+      .then((result) => {
+        startupRecoveryResult = result;
+        return result;
+      });
+  if (startupCli && !IDE_SERVICE) {
     startupWarmup = startupRecoveryReady
       .then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   }
   // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
   // 可写运行时损坏时优先联网修复，断网则从包内只读 vendor/pi 种子恢复。
-  if (!SILENT_TEST) {
+  if (!SILENT_TEST && !IDE_SERVICE) {
     startupWarmup.then(() => setTimeout(() => {
       piMaintenance.ensureAndUpdate().then(({ health, update }) => {
         if (health.action && health.action !== "none") {
@@ -552,7 +614,7 @@ app.whenReady().then(async () => {
     }, 3000));
   }
   // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
-  if (!SILENT_TEST) {
+  if (!SILENT_TEST && !IDE_SERVICE) {
     setTimeout(() => checkForUpdatesAndNotify(), 8000);
     setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
   }
@@ -607,7 +669,7 @@ app.whenReady().then(async () => {
     }, quitMs);
   }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!IDE_SERVICE && BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
@@ -625,5 +687,6 @@ app.on("before-quit", () => {
   visionBridge.shutdown().catch(() => {});
   sshManager.shutdown().catch(() => {});
   if (remoteControl) remoteControl.shutdown();
+  if (ideBridge) ideBridge.stop().catch(() => {});
   killAllChannels();
 });

@@ -80,6 +80,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
   poolStatus: () => ipcRenderer.invoke("pool:status"),
   usageQuery: (filters) => ipcRenderer.invoke("usage:query", filters || {}),
+  ideStatus: () => ipcRenderer.invoke("ide:status"),
+  ideNavigate: (payload) => ipcRenderer.invoke("ide:navigate", payload || {}),
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),

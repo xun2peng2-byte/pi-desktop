@@ -1,0 +1,19 @@
+<idea-plugin>
+    <id>com.pi.desktop.review</id>
+    <name>PI Desktop Review</name>
+    <vendor email="support@pi.local">PI Desktop</vendor>
+    <description>Use the PI Desktop agent from a PyCharm tool window.</description>
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="PI Review" anchor="right" factoryClass="com.pi.desktop.review.PiReviewToolWindowFactory" />
+        <projectService serviceImplementation="com.pi.desktop.review.PiReviewProjectService" />
+    </extensions>
+
+    <actions>
+        <action id="PI.Desktop.AskReview" class="com.pi.desktop.review.AskPiAction" text="Ask PI to Review File or Selection" description="Send the current file or selected code to PI Desktop">
+            <add-to-group group-id="EditorPopupMenu" anchor="last" />
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift P" />
+        </action>
+    </actions>
+</idea-plugin>

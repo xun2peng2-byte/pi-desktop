@@ -114,6 +114,18 @@ class EmptyUsageStore {
   }
 }
 
+class CountingCache extends AsyncRevisionCache {
+  constructor(options) {
+    super(options);
+    this.invalidations = 0;
+  }
+
+  invalidate() {
+    this.invalidations += 1;
+    super.invalidate();
+  }
+}
+
 function createHarness(stateGates = new Map(), options = {}) {
   const clients = [];
   const events = [];
@@ -129,7 +141,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     os: { totalmem: () => TEST_MEMORY_BYTES },
     resolvePiCli: () => "/pi/cli.js",
     PiRpcClient: HarnessClient,
-    AsyncRevisionCache,
+    AsyncRevisionCache: options.AsyncRevisionCache || AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
     readSessionCwd: options.readSessionCwd || (async () => "/project"),
@@ -228,6 +240,31 @@ test("pool status exposes the current agent phase", async (t) => {
   assert.deepEqual(statuses(), []);
 });
 
+test("IDE review channels stay separate from desktop channels", async (t) => {
+  const { manager } = createHarness(new Map(), { maxChannels: 4 });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const desktopSession = manager.activeChannel().sessionFile;
+  const ideSession = await manager.prepareIdeSession("/project");
+
+  assert.notEqual(ideSession.sessionFile, desktopSession);
+  assert.equal(manager.pool.get(ideSession.sessionFile).ide, true);
+  assert.deepEqual(manager.poolStatus(), []);
+});
+
+test("idle IDE channels are released by the shared memory reaper", async (t) => {
+  let clock = 0;
+  const { manager } = createHarness(new Map(), { idleChannelTtlMs: 1000, now: () => clock });
+  t.after(() => manager.killAllChannels());
+
+  const ideSession = await manager.prepareIdeSession("/project");
+  clock = 1000;
+  manager.reapPool();
+
+  assert.equal(manager.pool.has(ideSession.sessionFile), false);
+});
+
 test("重启后自动重挂并继续所有记录中的运行会话", async (t) => {
   const { clients, manager } = createHarness();
   t.after(() => manager.killAllChannels());
@@ -261,6 +298,22 @@ test("assistant response start reaches usage timing collection without streaming
   });
 
   assert.deepEqual(usageStore.events.map(({ event }) => event.type), ["message_start"]);
+});
+
+test("message deltas do not invalidate the cached bundle on every token", async (t) => {
+  const { manager } = createHarness(new Map(), { AsyncRevisionCache: CountingCache });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const cache = manager.activeChannel().bundleCache;
+  cache.invalidations = 0;
+  manager.activeChannel().client.emit("event", {
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "first" },
+  });
+  assert.equal(cache.invalidations, 0);
+  manager.activeChannel().client.emit("event", { type: "message_end", message: {} });
+  assert.equal(cache.invalidations, 1);
 });
 
 test("idle new sessions reuse the active channel", async (t) => {

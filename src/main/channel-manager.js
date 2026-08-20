@@ -36,6 +36,18 @@ function createChannelManager(deps) {
   const DEV = dev;
   const AUTO_CONTINUE_MAX = autoContinueMax;
   const PROMPT_START_GRACE_MS = 10000;
+  const BUNDLE_MUTATING_COMMANDS = new Set([
+    "prompt",
+    "bash",
+    "compact",
+    "set_model",
+    "cycle_model",
+    "set_thinking_level",
+    "cycle_thinking_level",
+    "set_session_name",
+    "set_auto_compaction",
+    "set_auto_retry",
+  ]);
 
   // ---------------------------------------------------------------------------
   // Session channel pool: one `pi --mode rpc` process per session.
@@ -48,6 +60,8 @@ function createChannelManager(deps) {
   const startingChannels = new Set();
   const projectStartInflight = new Map();
   const projectPrewarmRequests = new Map();
+  const ideChannels = new Map();
+  const ideStartInflight = new Map();
   const spareInflight = new Map();
   /** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
   const lastByProject = new Map();
@@ -153,6 +167,45 @@ function createChannelManager(deps) {
       reapPool();
     }, PROMPT_START_GRACE_MS);
   }
+
+  function finishPrompt(channel) {
+    clearPromptPending(channel);
+    pushPoolStatus();
+    reapPool();
+  }
+
+  async function sendChannelCommand(channel, command) {
+    if (!channel || channel.dead || !channel.client.running) {
+      return { type: "response", success: false, error: "pi 进程未运行" };
+    }
+    const isPrompt = !!(command && command.type === "prompt");
+    try {
+      if (isPrompt) {
+        resetAutoContinue(channel);
+        markPromptPending(channel);
+        pushPoolStatus();
+      }
+      const response = await channel.client.sendCommand(command);
+      if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(command && command.type)) {
+        channel.bundleCache.invalidate();
+        if (command.type === "set_model" || command.type === "cycle_model") channel.extrasPromise = null;
+      }
+      if (response && response.success && command && command.type === "extension_ui_response") {
+        clearPendingUi(channel, command.id);
+      }
+      if (isPrompt && (!response || response.success === false)) finishPrompt(channel);
+      return response;
+    } catch (error) {
+      if (isPrompt) finishPrompt(channel);
+      return {
+        type: "response",
+        success: false,
+        error: String(error && error.message ? error.message : error),
+        ...(error && error.cancelled ? { cancelled: true } : {}),
+        ...(error && error.stale ? { stale: true } : {}),
+      };
+    }
+  }
   
   /** 重置频道的自动续跑状态（用户发消息/新建/切换会话/健康结束时调用）。 */
   function resetAutoContinue(channel) {
@@ -203,8 +256,8 @@ function createChannelManager(deps) {
   }
   
   function forwardChannelEvent(channel, msg) {
-    // 任何会话事件都可能改变消息、统计或 get_state；下次重挂必须重新取一次。
-    channel.bundleCache.invalidate();
+    // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
+    if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
     const isAssistantStart = msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant";
     if (isAssistantStart) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd });
@@ -285,32 +338,38 @@ function createChannelManager(deps) {
     }
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
-    sendToRenderer("pi:event", {
-      __sf: channel.sessionFile,
+    if (!channel.ide) {
+      sendToRenderer("pi:event", {
+        __sf: channel.sessionFile,
+        ...msg,
+        ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
+        ...(autoRetryPending ? { autoRetryPending: true } : {}),
+      });
+    }
+    forwardExternalEvent(channel, {
       ...msg,
       ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
       ...(autoRetryPending ? { autoRetryPending: true } : {}),
     });
-    forwardRemoteEvent(channel, msg);
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {
-        if (!channel.dead && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
+        if (!channel.ide && !channel.dead && isChannelIdle(channel) && pool.get(channel.sessionFile) === channel) {
           channelBundle(channel).catch(() => {});
         }
       }, 120);
     }
   }
 
-  function forwardRemoteEvent(channel, event) {
+  function forwardExternalEvent(channel, event) {
     if (typeof onChannelEvent !== "function") return;
     try {
-      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, event });
+      const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, ide: !!channel.ide, event });
       if (pending && typeof pending.catch === "function") {
-        pending.catch((error) => smokeLog(`remote control event failed: ${error && error.message ? error.message : error}`));
+        pending.catch((error) => smokeLog(`channel event forward failed: ${error && error.message ? error.message : error}`));
       }
     } catch (error) {
-      smokeLog(`remote control event failed: ${error && error.message ? error.message : error}`);
+      smokeLog(`channel event forward failed: ${error && error.message ? error.message : error}`);
     }
   }
   
@@ -318,6 +377,7 @@ function createChannelManager(deps) {
   function poolStatus() {
     const out = [];
     for (const ch of pool.values()) {
+      if (ch.ide) continue;
       if (!isChannelBusy(ch) || !ch.sessionFile || ch.sessionFile.startsWith("ephemeral-")) continue;
       out.push({
         file: ch.sessionFile,
@@ -384,6 +444,7 @@ function createChannelManager(deps) {
   function disposeChannel(channel, reason) {
     if (!channel || channel.dead || channel.sessionFile === activeKey || !isChannelIdle(channel)) return false;
     if (channel.sessionFile && pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+    if (ideChannels.get(channel.cwd) === channel) ideChannels.delete(channel.cwd);
     if (lastByProject.get(channel.cwd) === channel.sessionFile) lastByProject.delete(channel.cwd);
     channel.spare = false;
     channel.client.stop();
@@ -415,6 +476,7 @@ function createChannelManager(deps) {
     const channel = {
       client,
       cwd,
+      ide: false,
       sessionFile: null,
       streaming: false,
       promptPending: false,
@@ -447,9 +509,10 @@ function createChannelManager(deps) {
       if (channel.sessionFile && pool.get(channel.sessionFile) === channel) {
         pool.delete(channel.sessionFile);
       }
+      if (ideChannels.get(channel.cwd) === channel) ideChannels.delete(channel.cwd);
       releaseSpareIfRedundant(channel.cwd);
       // 主动停止（切换项目/进程回收/删除会话）属于正常行为，不通知渲染进程
-      if (!info.intentional) {
+      if (!info.intentional && !channel.ide) {
         sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, ...info });
       }
       pushPoolStatus();
@@ -585,6 +648,8 @@ function createChannelManager(deps) {
     }
     for (const channel of pool.values()) channel.client.stop();
     stopStartingChannels();
+    ideChannels.clear();
+    ideStartInflight.clear();
     pool.clear();
     activeKey = null;
   }
@@ -722,7 +787,7 @@ function createChannelManager(deps) {
   function findIdleProjectChannel(cwd) {
     let channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (candidate.ide || candidate.cwd !== cwd || candidate.dead || !candidate.client.running || !isChannelIdle(candidate)) continue;
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
     return channel;
@@ -745,6 +810,41 @@ function createChannelManager(deps) {
     });
     projectStartInflight.set(cwd, launch);
     return launch.promise;
+  }
+
+  function getOrStartIdeChannel(cwd) {
+    const existing = ideChannels.get(cwd);
+    if (existing && !existing.dead && existing.client.running) return Promise.resolve(existing);
+    if (existing) ideChannels.delete(cwd);
+    const inflight = ideStartInflight.get(cwd);
+    if (inflight) return inflight;
+    const launch = spawnChannel(cwd).then((channel) => {
+      if (channel.dead || !channel.client.running) throw new Error("IDE review channel 启动后立即退出");
+      channel.ide = true;
+      ideChannels.set(cwd, channel);
+      return channel;
+    }).finally(() => {
+      if (ideStartInflight.get(cwd) === launch) ideStartInflight.delete(cwd);
+    });
+    ideStartInflight.set(cwd, launch);
+    return launch;
+  }
+
+  async function prepareIdeSession(cwd) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    const channel = await getOrStartIdeChannel(cwd);
+    if (!channel || channel.dead || !channel.client.running) throw new Error("IDE review channel 未运行");
+    channel.lastActive = now();
+    return { cwd: channel.cwd, sessionFile: channel.sessionFile };
+  }
+
+  function sendToSession(sessionFile, command) {
+    const channel = pool.get(sessionFile);
+    return sendChannelCommand(channel, command);
+  }
+
+  function sendCommand(command) {
+    return sendChannelCommand(activeChannel(), command);
   }
   
   /** 鼠标移入项目时后台准备频道和首屏；不改变当前活动项目。 */
@@ -989,6 +1089,9 @@ function createChannelManager(deps) {
     prepareProject,
     cancelPrepareProject,
     connectProject,
+    prepareIdeSession,
+    sendToSession,
+    sendCommand,
     switchToSession,
     newSession,
     forkFromUserMessage,

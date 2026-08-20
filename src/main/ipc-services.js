@@ -88,7 +88,7 @@ function registerFileAndOpeners(deps) {
     spawn: deps.spawn,
     platform: deps.platform,
   });
-  deps.registerProjectOpenerIpc({
+  return deps.registerProjectOpenerIpc({
     ipcMain: deps.ipcMain,
     app: deps.app,
     fs: deps.fs,
@@ -119,8 +119,12 @@ function registerPlatformIpc(deps) {
   registerGit(services);
   const updateController = registerUpdater(services);
   registerRuntime(services);
-  registerFileAndOpeners(services);
-  return { updateController, checkForUpdatesAndNotify: (options) => updateController.check(options) };
+  const projectOpeners = registerFileAndOpeners(services) || {};
+  return {
+    updateController,
+    openProjectWith: projectOpeners.openProjectWith,
+    checkForUpdatesAndNotify: (options) => updateController.check(options),
+  };
 }
 
 module.exports = { registerPlatformIpc };

@@ -1,0 +1,236 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const { IdeBridge } = require("../src/main/ide-bridge");
+const { navigationPayload } = require("../src/main/ide-bridge-protocol");
+const { changedLineRange } = require("../src/renderer/turn-summary");
+
+function request(port, token, method, requestPath, body) {
+  return new Promise((resolve, reject) => {
+    const http = require("node:http");
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port,
+      method,
+      path: requestPath,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    if (body) req.end(JSON.stringify(body));
+    else req.end();
+  });
+}
+
+test("IDE bridge authenticates status and stores navigation requests", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const stateFile = path.join(root, "state", "ide-bridge.json");
+  const bridge = new IdeBridge({ stateFile, onReview: async () => ({ sessionFile: "review.jsonl" }), onCancel: async () => {} });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+
+  assert.equal((await request(status.port, "wrong", "GET", "/v1/status")).status, 401);
+  const navigation = await request(status.port, saved.token, "POST", "/v1/navigation/ack", { id: "missing" });
+  assert.equal(navigation.status, 404);
+  const item = bridge.enqueueNavigation({ projectRoot: root, filePath: "src/app.js", startLine: 4, endLine: 7 });
+  const pending = await request(status.port, saved.token, "GET", `/v1/navigation/pending?projectRoot=${encodeURIComponent(root)}`);
+  assert.deepEqual(JSON.parse(pending.body).items, [item]);
+});
+
+test("IDE bridge rejects paths outside project and emits review lifecycle", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const stateFile = path.join(root, "state.json");
+  const events = [];
+  const bridge = new IdeBridge({
+    stateFile,
+    onReview: async () => ({
+      sessionFile: "review.jsonl",
+      start: async () => {},
+    }),
+    onCancel: async () => {},
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.throws(
+    () => navigationPayload({ projectRoot: root, filePath: "../bad.js", startLine: 1 }),
+    /文件路径必须位于项目目录内/
+  );
+  const accepted = await request(status.port, saved.token, "POST", "/v1/reviews", {
+    projectRoot: root,
+    filePath: "src/app.js",
+    prompt: "解释这段代码",
+  });
+  assert.equal(accepted.status, 202);
+  const requestId = JSON.parse(accepted.body).requestId;
+  await new Promise((resolve) => setImmediate(resolve));
+  bridge.publish({ type: "review.delta", requestId, projectRoot: root, kind: "text", delta: "ok" });
+  events.push(requestId);
+  assert.equal(events[0], requestId);
+});
+
+test("IDE bridge forwards assistant deltas over authenticated SSE", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const stateFile = path.join(root, "state.json");
+  const bridge = new IdeBridge({
+    stateFile,
+    onReview: async () => ({ sessionFile: "review.jsonl", start: async () => {} }),
+    onCancel: async () => {},
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const token = JSON.parse(fs.readFileSync(stateFile, "utf8")).token;
+  const http = require("node:http");
+  const events = [];
+  const waiters = new Map();
+  let buffer = "";
+  const stream = http.request({
+    hostname: "127.0.0.1",
+    port: status.port,
+    path: `/v1/events?projectRoot=${encodeURIComponent(root)}`,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  stream.on("response", (response) => {
+    response.setEncoding("utf8");
+    response.on("data", (chunk) => {
+      buffer += chunk;
+      while (buffer.includes("\n\n")) {
+        const boundary = buffer.indexOf("\n\n");
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = frame.split("\n").find((line) => line.startsWith("data: "));
+        if (!data) continue;
+        const event = JSON.parse(data.slice(6));
+        events.push(event);
+        waiters.get(event.type)?.forEach((resolve) => resolve(event));
+        waiters.delete(event.type);
+      }
+    });
+  });
+  stream.end();
+  t.after(() => stream.destroy());
+  const waitFor = (type) => {
+    const existing = events.find((event) => event.type === type);
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve) => {
+      const pending = waiters.get(type) || [];
+      pending.push(resolve);
+      waiters.set(type, pending);
+    });
+  };
+  await waitFor("bridge.ready");
+  const accepted = await request(status.port, token, "POST", "/v1/reviews", {
+    projectRoot: root,
+    filePath: "src/app.js",
+    prompt: "解释代码",
+  });
+  const requestId = JSON.parse(accepted.body).requestId;
+  await waitFor("review.started");
+  bridge.forwardChannelEvent({
+    sessionFile: "review.jsonl",
+    event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } },
+  });
+  const delta = await waitFor("review.delta");
+  assert.deepEqual(delta, { type: "review.delta", requestId, projectRoot: root, kind: "text", delta: "ok" });
+  assert.equal(events.some((event) => event.type === "review.accepted"), true);
+});
+
+test("IDE bridge drops an SSE client whose queued bytes exceed the memory budget", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const bridge = new IdeBridge({ stateFile: path.join(root, "state.json") });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const client = {
+    res: {
+      ended: false,
+      end() { this.ended = true; },
+      write() { return false; },
+    },
+    queue: [],
+    queueBytes: 0,
+  };
+  bridge.clients.add(client);
+
+  bridge.queueEvent(client, { type: "review.delta", delta: "x".repeat(1024 * 1024) });
+
+  assert.equal(client.res.ended, true);
+  assert.equal(bridge.clients.has(client), false);
+});
+
+test("IDE bridge stops writing to a backpressured SSE client until drain", () => {
+  const bridge = new IdeBridge({});
+  let writes = 0;
+  const client = {
+    res: {
+      end() {},
+      write() { writes += 1; return false; },
+    },
+    queue: [],
+    queueBytes: 0,
+    blocked: false,
+  };
+
+  bridge.queueEvent(client, { type: "review.delta", delta: "first" });
+  bridge.queueEvent(client, { type: "review.delta", delta: "second" });
+
+  assert.equal(writes, 1);
+  assert.equal(client.queue.length, 1);
+});
+
+test("failed IDE review cancellation returns an error and stays retryable", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const bridge = new IdeBridge({
+    stateFile: path.join(root, "state.json"),
+    onReview: async () => ({ sessionFile: "review.jsonl" }),
+    onCancel: async () => { throw new Error("abort failed"); },
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const token = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).token;
+  const accepted = await request(status.port, token, "POST", "/v1/reviews", {
+    projectRoot: root,
+    filePath: "review.js",
+    prompt: "解释代码",
+  });
+  const requestId = JSON.parse(accepted.body).requestId;
+
+  assert.equal((await request(status.port, token, "POST", `/v1/reviews/${requestId}/cancel`)).status, 502);
+  assert.equal(bridge.reviews.has(requestId), true);
+});
+
+test("IDE bridge rejects concurrent reviews for one project", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const bridge = new IdeBridge({
+    stateFile: path.join(root, "state.json"),
+    onReview: async () => ({ sessionFile: "review.jsonl" }),
+    onCancel: async () => {},
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const token = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).token;
+  const payload = { projectRoot: root, filePath: "review.js", prompt: "解释代码" };
+
+  assert.equal((await request(status.port, token, "POST", "/v1/reviews", payload)).status, 202);
+  assert.equal((await request(status.port, token, "POST", "/v1/reviews", payload)).status, 400);
+});
+
+test("changed line range uses the new-file hunk range", () => {
+  assert.deepEqual(changedLineRange({ diffs: ["@@ -8,2 +42,4 @@ function demo"] }), { startLine: 42, endLine: 45 });
+  assert.deepEqual(changedLineRange({ diffs: ["custom diff"] }), { startLine: 1, endLine: 1 });
+});

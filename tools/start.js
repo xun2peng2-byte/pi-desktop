@@ -146,7 +146,12 @@ async function main() {
     cwd: ROOT,
     env,
     stdio: "inherit",
-    windowsHide: process.env.PI_DESKTOP_TEST_RUN !== "1",
+    // Electron creates the first BrowserWindow in this process. On Windows,
+    // CREATE_NO_WINDOW (the implementation behind `windowsHide: true`) also
+    // makes that GUI window invisible, leaving a running but apparently stuck
+    // application. Electron itself does not open a console, so keep the child
+    // visible and only hide the helper processes spawned by the runtime code.
+    windowsHide: false,
   });
   child.on("error", (err) => {
     process.stderr.write(`[pi-desktop] 启动失败：${err.message}\n`);

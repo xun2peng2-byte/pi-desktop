@@ -264,6 +264,7 @@ function renderTurnFiles(el, block) {
       : "";
     const expanded = !!(block.expandedFiles && block.expandedFiles.has(index));
     return `<li class="turn-file${expanded ? " expanded" : ""}">` +
+      '<div class="turn-file-row">' +
       `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
       `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
       `<span class="turn-file-path">${move}<code data-tip="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
@@ -272,6 +273,8 @@ function renderTurnFiles(el, block) {
       '</span>' +
       `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
+      `<button type="button" class="turn-file-pycharm" data-turn-file-pycharm="${index}" data-tip="在 PyCharm 中打开 ${escapeHtml(file.path)}" aria-label="在 PyCharm 中打开 ${escapeHtml(file.path)}">IDE</button>` +
+      '</div>' +
       `<div class="turn-file-detail" data-turn-file-detail="${index}"${expanded ? "" : " hidden"}>${expanded ? turnFileDetailHtml(file) : ""}</div>` +
       '</li>';
   }).join("");
@@ -318,6 +321,21 @@ function renderTurnFiles(el, block) {
         block.showAllFiles = block.showAllFiles !== true;
         renderTurnFiles(el, block);
         scrollToBottom();
+        return;
+      }
+      const pycharmButton = event.target.closest("[data-turn-file-pycharm]");
+      if (pycharmButton && el.contains(pycharmButton)) {
+        const index = Number(pycharmButton.dataset.turnFilePycharm);
+        const file = (Array.isArray(block.files) ? block.files : [])[index];
+        if (!file || !window.piDesktop || typeof window.piDesktop.ideNavigate !== "function") return;
+        const range = PiTurnSummary.changedLineRange(file);
+        window.piDesktop.ideNavigate({
+          projectRoot: block.cwd || state.cwd,
+          filePath: file.path,
+          startLine: range.startLine,
+          endLine: range.endLine,
+          reason: "查看 PI 修改",
+        });
         return;
       }
       const button = event.target.closest(".turn-file-header");

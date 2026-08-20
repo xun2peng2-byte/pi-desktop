@@ -110,9 +110,9 @@ test("test runner removes private environment values while preserving task paths
   }
 });
 
-test("test launcher hides its nested Electron console", () => {
+test("test launcher keeps the Electron GUI visible on Windows", () => {
   const source = fs.readFileSync(path.join(ROOT, "tools", "start.js"), "utf8");
-  assert.match(source, /windowsHide: process\.env\.PI_DESKTOP_TEST_RUN !== "1"/);
+  assert.match(source, /windowsHide:\s*false/);
 });
 
 test("bundled extension registers the isolated test_run tool", async () => {

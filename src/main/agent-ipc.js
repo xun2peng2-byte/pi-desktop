@@ -3,19 +3,6 @@
 const path = require("path");
 const { errorResult } = require("./ipc-result");
 
-const BUNDLE_MUTATING_COMMANDS = new Set([
-  "prompt",
-  "bash",
-  "compact",
-  "set_model",
-  "cycle_model",
-  "set_thinking_level",
-  "cycle_thinking_level",
-  "set_session_name",
-  "set_auto_compaction",
-  "set_auto_retry",
-]);
-
 function errorMessage(error) {
   return String(error && error.message ? error.message : error);
 }
@@ -87,44 +74,8 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore }) {
   });
 }
 
-function finishPrompt(channelManager, channel) {
-  channelManager.clearPromptPending(channel);
-  channelManager.pushPoolStatus();
-  channelManager.reapPool();
-}
-
-async function sendCommand(channelManager, command) {
-  const channel = channelManager.activeChannel();
-  if (!channel || channel.dead || !channel.client.running) {
-    return { type: "response", success: false, error: "pi 进程未运行" };
-  }
-  const isPrompt = !!(command && command.type === "prompt");
-  try {
-    if (isPrompt) {
-      channelManager.resetAutoContinue(channel);
-      channelManager.markPromptPending(channel);
-      channelManager.pushPoolStatus();
-    }
-    const response = await channel.client.sendCommand(command);
-    if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(command && command.type)) {
-      channel.bundleCache.invalidate();
-      if (command.type === "set_model" || command.type === "cycle_model") channel.extrasPromise = null;
-    }
-    if (response && response.success && command && command.type === "extension_ui_response") {
-      channelManager.clearPendingUi(channel, command.id);
-    }
-    if (isPrompt && (!response || response.success === false)) finishPrompt(channelManager, channel);
-    return response;
-  } catch (error) {
-    if (isPrompt) finishPrompt(channelManager, channel);
-    return {
-      type: "response",
-      success: false,
-      error: errorMessage(error),
-      ...(error && error.cancelled ? { cancelled: true } : {}),
-      ...(error && error.stale ? { stale: true } : {}),
-    };
-  }
+function sendCommand(channelManager, command) {
+  return channelManager.sendCommand(command);
 }
 
 function registerCommandIpc({ ipcMain, channelManager }) {

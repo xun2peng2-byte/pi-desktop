@@ -132,7 +132,7 @@ function registerProjectOpenerIpc(deps) {
     return list.map(({ id, label, group }) => ({ id, label, group }));
   });
   
-  ipcMain.handle("projects:openWith", async (_e, payload) => {
+  async function openProjectWith(payload) {
     const id = payload && payload.id;
     const dir = payload && payload.dir;
     if (typeof dir !== "string" || !dir) return { ok: false, error: "无效目录" };
@@ -153,7 +153,10 @@ function registerProjectOpenerIpc(deps) {
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }
-  });
+  }
+
+  ipcMain.handle("projects:openWith", (_e, payload) => openProjectWith(payload));
+  return { openProjectWith };
 }
 
 module.exports = { registerProjectOpenerIpc };

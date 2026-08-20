@@ -93,6 +93,18 @@
     return { add, del };
   }
 
+  function changedLineRange(file) {
+    const diffs = Array.isArray(file && file.diffs) ? file.diffs : [];
+    for (const diff of diffs) {
+      const match = String(diff).match(/^@@[^+]*\+(\d+)(?:,(\d+))?/m);
+      if (!match) continue;
+      const startLine = Number(match[1]);
+      const count = Math.max(1, Number(match[2] || 1));
+      return { startLine, endLine: startLine + count - 1 };
+    }
+    return { startLine: 1, endLine: 1 };
+  }
+
   function makeDiff(path, before, after, label = "change") {
     const oldLines = typeof before === "string" && before ? before.split(/\r?\n/) : [];
     const newLines = typeof after === "string" && after ? after.split(/\r?\n/) : [];
@@ -262,5 +274,5 @@
     return collectChangedFiles(turnBlocks);
   }
 
-  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects };
+  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects, changedLineRange };
 });

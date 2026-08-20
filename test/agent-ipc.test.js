@@ -33,7 +33,7 @@ function createChannel(events) {
 
 function createManager(channel, events) {
   const pool = new Map([[channel.sessionFile, channel]]);
-  return {
+  const manager = {
     pool,
     historyStore: {
       invalidate: (file) => events.push(`invalidate-history:${file}`),
@@ -58,6 +58,22 @@ function createManager(channel, events) {
     reapPool: () => events.push("reap"),
     poolStatus: () => ({ active: 1 }),
   };
+  manager.sendCommand = async (command) => {
+    const active = manager.activeChannel();
+    if (!active || active.dead || !active.client.running) {
+      return { type: "response", success: false, error: "pi 进程未运行" };
+    }
+    if (command.type === "prompt") {
+      manager.resetAutoContinue(active);
+      manager.markPromptPending(active);
+      manager.pushPoolStatus();
+    }
+    const response = await active.client.sendCommand(command);
+    if (response.success && command.type === "set_model") active.extrasPromise = null;
+    if (response.success && ["prompt", "set_model"].includes(command.type)) active.bundleCache.invalidate();
+    return response;
+  };
+  return manager;
 }
 
 function registerFixture() {
