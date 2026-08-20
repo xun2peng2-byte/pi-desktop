@@ -6,6 +6,7 @@
 window.DbConsole = (() => {
   const HIST_LIMIT = 100;
   const COMPLETION_LIMIT = 60;
+  const QUERY_TIMEOUT_MS = 120000;
 
   function create({ ctx, panel, tab }) {
     const c = {
@@ -262,6 +263,7 @@ window.DbConsole = (() => {
       if (action === "run") runCurrent(c);
       else if (action === "run-selected") runSelected(c);
       else if (action === "run-all") runAll(c);
+      else if (action === "cancel") cancelQuery(c);
       else if (action === "explain") explainCurrent(c);
       else if (action === "format") formatSql(c);
       else if (action === "history") toggleHistory(c, btn);
@@ -309,17 +311,45 @@ window.DbConsole = (() => {
   async function runStatements(c, sqlList) {
     if (c.running) return;
     c.running = true;
+    c.cancelRequested = false;
+    c.activeQueryId = `${Date.now()}-${Math.random()}`;
     c.el.classList.add("running");
-    for (const sql of sqlList) {
-      const started = Date.now();
-      const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000);
-      const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
-      addResult(c, rec);
-      recordHistory(c, sql, !res.ok);
-      if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
+    try {
+      for (const sql of sqlList) {
+        const started = Date.now();
+        const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000, {
+          queryId: c.activeQueryId,
+          timeoutMs: QUERY_TIMEOUT_MS,
+        });
+        if (res && res.cancelled) {
+          c.ctx.toast("查询已停止", "info", 1800);
+          break;
+        }
+        const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
+        addResult(c, rec);
+        recordHistory(c, sql, !res.ok);
+        if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
+      }
+    } catch (error) {
+      c.ctx.showErrorToast("查询失败", error.message || String(error));
+    } finally {
+      c.running = false;
+      c.activeQueryId = null;
+      c.cancelRequested = false;
+      c.el.classList.remove("running");
     }
-    c.running = false;
-    c.el.classList.remove("running");
+  }
+
+  async function cancelQuery(c) {
+    if (!c.running || !c.activeQueryId) return;
+    c.cancelRequested = true;
+    try {
+      const res = await c.ctx.api.dbCancelQuery(c.activeQueryId);
+      if (!res || !res.ok || !res.cancelled) c.ctx.toast("查询已结束", "info", 1800);
+    } catch (error) {
+      c.cancelRequested = false;
+      c.ctx.showErrorToast("停止查询失败", error.message || String(error));
+    }
   }
 
   // ---------------------------------------------------------------------------

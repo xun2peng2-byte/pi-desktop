@@ -37,10 +37,8 @@ window.DbAi = (() => {
       if (act === "close") close(a.c);
       else if (act === "send") send(a);
       else if (act === "insert") insertSql(a);
-      else if (act === "copy") {
-        navigator.clipboard.writeText(a.lastSql || "");
-        a.c.ctx.toast("已复制", "info", 1200);
-      } else if (act === "regen") send(a);
+      else if (act === "copy") copyText(a.lastSql || "");
+      else if (act === "regen") send(a);
     });
     const input = a.el.querySelector(".db-ai-input");
     if (input) {
@@ -61,6 +59,7 @@ window.DbAi = (() => {
   }
 
   async function send(a) {
+    if (a.busy) return;
     const input = a.el.querySelector(".db-ai-input");
     const question = a.mode === "fix" ? a.lastQuestion : (input ? input.value.trim() : a.lastQuestion);
     if (a.mode === "ask" && !question) {
@@ -68,27 +67,35 @@ window.DbAi = (() => {
       return;
     }
     a.lastQuestion = question;
+    a.busy = true;
     setStatus(a, "pi 正在思考…", true);
     const tab = a.c.tab;
-    const schemaText = await a.c.panel.schemaContext(tab);
-    const res = await a.c.ctx.api.dbAiSql({
-      question,
-      dialect: tab.dialect,
-      database: tab.db || tab.schema || "",
-      schemaText,
-      errorSql: a.mode === "fix" ? a.fixSql : undefined,
-      errorMessage: a.mode === "fix" ? a.fixError : undefined,
-    });
-    if (!a.el.isConnected) return; // 已关闭
-    if (!res.ok) {
-      setStatus(a, `失败：${res.error}`, false);
-      return;
+    try {
+      const schemaText = await a.c.panel.schemaContext(tab);
+      const res = await a.c.ctx.api.dbAiSql({
+        question,
+        dialect: tab.dialect,
+        database: tab.db || tab.schema || "",
+        schemaText,
+        errorSql: a.mode === "fix" ? a.fixSql : undefined,
+        errorMessage: a.mode === "fix" ? a.fixError : undefined,
+      });
+      if (!a.el.isConnected) return;
+      if (!res.ok) {
+        setStatus(a, `失败：${res.error}`, false);
+        return;
+      }
+      setStatus(a, "", false);
+      a.lastSql = res.sql;
+      const resultEl = a.el.querySelector(".db-ai-result");
+      resultEl.hidden = false;
+      resultEl.innerHTML = DbViews.aiResult(res.sql, res.raw);
+    } catch (error) {
+      if (a.el.isConnected) setStatus(a, `失败：${error.message || error}`, false);
+    } finally {
+      a.busy = false;
+      if (a.el.isConnected) a.el.classList.remove("busy");
     }
-    setStatus(a, "", false);
-    a.lastSql = res.sql;
-    const resultEl = a.el.querySelector(".db-ai-result");
-    resultEl.hidden = false;
-    resultEl.innerHTML = DbViews.aiResult(res.sql, res.raw);
   }
 
   function insertSql(a) {

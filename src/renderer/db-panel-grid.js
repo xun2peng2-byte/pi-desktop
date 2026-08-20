@@ -401,13 +401,21 @@ window.DbGrid = (() => {
 
   async function submitNewRows(g) {
     const { ctx, tab } = g;
-    for (const nr of tab.newRows.splice(0)) {
-      const r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
+    while (tab.newRows.length) {
+      const nr = tab.newRows[0];
+      let r;
+      try {
+        r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
+      } catch (error) {
+        r = { ok: false, error: error.message || String(error) };
+      }
       if (!r.ok) {
-        tab.newRows.push(nr);
+        renderTable(g);
+        renderEditBar(g);
         ctx.showErrorToast(`插入失败：${r.error}`);
         return;
       }
+      tab.newRows.shift();
     }
     if (tab.txMode === "auto") load(g);
   }
@@ -421,7 +429,11 @@ window.DbGrid = (() => {
     const total = dirtyCount(tab);
     if (!total) return;
     let done = 0;
-    const fail = (stage, err) => ctx.showErrorToast(`${stage}失败（已提交 ${done}/${total}）：${err}`);
+    const fail = (stage, err) => {
+      renderTable(g);
+      renderEditBar(g);
+      ctx.showErrorToast(`${stage}失败（已提交 ${done}/${total}）：${err}`);
+    };
 
     for (const [ri, cols] of [...tab.edits.entries()]) {
       const row = tab.rows[ri];
@@ -435,9 +447,16 @@ window.DbGrid = (() => {
         done++;
       }
     }
-    for (const nr of tab.newRows) {
-      const r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
+    while (tab.newRows.length) {
+      const nr = tab.newRows[0];
+      let r;
+      try {
+        r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
+      } catch (error) {
+        return fail("插入", error.message || String(error));
+      }
       if (!r.ok) return fail("插入", r.error);
+      tab.newRows.shift();
       done++;
     }
     for (const ri of [...tab.deleted]) {
@@ -563,10 +582,7 @@ window.DbGrid = (() => {
 
   function copyDdl(g) {
     const pre = g.el.querySelector(".db-ddl-body");
-    if (pre) {
-      navigator.clipboard.writeText(pre.textContent);
-      g.ctx.toast("DDL 已复制", "info", 1500);
-    }
+    if (pre) copyText(pre.textContent, "DDL 已复制", 1500);
   }
 
   function toggleTxMode(g) {
@@ -675,8 +691,7 @@ window.DbGrid = (() => {
     pop.style.left = Math.max(8, Math.min(r.left - gr.left, gr.width - 480)) + "px";
     pop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     pop.querySelector('[data-act="copy"]').addEventListener("click", () => {
-      navigator.clipboard.writeText(pretty);
-      g.ctx.toast("已复制", "info", 1200);
+      copyText(pretty);
     });
     setTimeout(() => document.addEventListener("pointerdown", () => closePopovers(g), { once: true }), 0);
   }

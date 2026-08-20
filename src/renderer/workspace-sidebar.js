@@ -221,11 +221,9 @@ async function openProjectMenu(p, x, y) {
     } else if (act === "reveal") {
       api.showItem(p);
     } else if (act === "copy-path") {
-      await api.writeClipboardText(p);
-      toast("已复制绝对路径");
+      await copyText(p, "已复制绝对路径");
     } else if (act === "copy-name") {
-      await api.writeClipboardText(projectName(p));
-      toast("已复制项目名");
+      await copyText(projectName(p), "已复制项目名");
     } else if (act === "remove") {
       await removeProject(p);
     } else if (act.startsWith("ide:") || act.startsWith("term:")) {

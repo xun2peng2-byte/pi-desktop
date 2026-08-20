@@ -30,6 +30,7 @@ const ADAPTERS = { mysql, postgres, sqlite, pglite, oracle, clickhouse };
 const DB_SCOPED = new Set([mysql, sqlite, clickhouse]);
 const AI_TIMEOUT_MS = 120000;
 const AGENT_QUERY_TIMEOUT_MS = 30000;
+const PANEL_QUERY_TIMEOUT_MS = 120000;
 const MAX_ROWS_HARD_LIMIT = 10000;
 
 // 连接守卫池：数据库面板与模型工具隔离，避免共享事务 / search_path / USE 状态。
@@ -89,6 +90,7 @@ function effectiveConfig(src) {
 // 两个池各自串行：面板查询与模型工具互不改变连接级数据库、schema 或事务状态。
 const queryQueues = new Map(); // sourceId -> Promise
 const agentOperationQueues = new Map(); // sourceId -> Promise
+const activeQueries = new Map(); // queryId -> { sourceId, cancelled }
 
 function enqueueOn(queues, id, task) {
   const previous = queues.get(id) || Promise.resolve();
@@ -421,6 +423,12 @@ function registerIpc(options) {
     await Promise.all([pool.disconnect(id), agentPool.disconnect(id)]);
     return {};
   });
+  handle("db:cancelQuery", async (queryId) => {
+    const query = activeQueries.get(String(queryId || ""));
+    if (!query) return { cancelled: false };
+    query.cancelled = true;
+    return { cancelled: true };
+  });
 
   // ---- 元数据 ----
   handle("db:listDatabases", async (id) => {
@@ -458,14 +466,32 @@ function registerIpc(options) {
     return { data };
   });
 
-  handle("db:query", async (id, sql, db, schema, maxRows) => {
+  handle("db:query", async (id, sql, db, schema, maxRows, options) => {
     const mode = isReadSql(sql) ? "read" : "write";
-    const r = await enqueueQuery(id, () =>
-      pool.withRaw(id, mode, async (entry) => {
-        await applySessionScope(entry, db, schema);
-        return entry.adapter.run(entry.raw, sql);
-      })
-    );
+    const queryId = typeof options?.queryId === "string" && options.queryId ? options.queryId : newId();
+    const timeoutMs = Number(options?.timeoutMs);
+    const query = { sourceId: id, cancelled: false };
+    activeQueries.set(queryId, query);
+    let r;
+    try {
+      r = await enqueueQuery(id, () => {
+        if (query.cancelled) return { cancelled: true };
+        return pool.withRaw(id, mode, async (entry) => {
+          if (query.cancelled) return { cancelled: true };
+          await applySessionScope(entry, db, schema);
+          if (query.cancelled) return { cancelled: true };
+          return entry.adapter.run(entry.raw, sql, undefined, {
+            timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : PANEL_QUERY_TIMEOUT_MS,
+          });
+        }, { isCancelled: () => query.cancelled });
+      });
+    } catch (error) {
+      if (query.cancelled) return { cancelled: true };
+      throw error;
+    } finally {
+      activeQueries.delete(queryId);
+    }
+    if (query.cancelled || (r && r.cancelled)) return { cancelled: true };
     const limit = Math.min(Number(maxRows) || 1000, MAX_ROWS_HARD_LIMIT);
     if (r.rows.length > limit) {
       return { ...r, rows: r.rows.slice(0, limit), truncated: true };

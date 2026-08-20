@@ -232,6 +232,47 @@ test("非连接类错误：原样抛出，不重连不重放", async () => {
   assert.equal(a.runs, 1, "不应重放");
 });
 
+test("取消查询：不按连接失效策略重连或重放", async () => {
+  const a = new FakeAdapter();
+  const pool = makePool(a);
+  let cancelled = false;
+  const running = pool.withRaw(
+    "s1",
+    "read",
+    async () => {
+      await sleep(5);
+      throw { code: "ECONNRESET" };
+    },
+    { isCancelled: () => cancelled }
+  );
+  cancelled = true;
+  await assert.rejects(running, /查询已取消/);
+  assert.equal(a.runs, 0, "取消回调不应伪造重试");
+  assert.equal(a.created, 1, "取消请求不应触发连接重建");
+  assert.equal(a.closed, 0, "取消请求不应断开整个数据源连接");
+});
+
+test("取消查询不会影响同源的另一个请求", async () => {
+  const a = new FakeAdapter();
+  const pool = makePool(a);
+  let firstCancelled = false;
+  const first = pool.withRaw(
+    "s1",
+    "read",
+    async () => {
+      await sleep(5);
+      throw new Error("first query stopped");
+    },
+    { isCancelled: () => firstCancelled }
+  );
+  const second = pool.withRaw("s1", "read", TASK("SELECT 2"), { isCancelled: () => false });
+  firstCancelled = true;
+  await assert.rejects(first, /查询已取消/);
+  const result = await second;
+  assert.deepEqual(result.rows, []);
+  assert.equal(a.created, 1, "同源后续请求应复用连接");
+});
+
 test("重放二次仍失败：抛出真实错误，不无限重试", async () => {
   const a = new FakeAdapter();
   const pool = makePool(a);

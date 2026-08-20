@@ -192,7 +192,7 @@ window.TerminalPanel = (() => {
     const modifier = event.ctrlKey || event.metaKey;
     if (!modifier || !event.shiftKey) return true;
     if (event.code === "KeyC" && session.terminal.hasSelection()) {
-      navigator.clipboard.writeText(session.terminal.getSelection());
+      copyText(session.terminal.getSelection());
       return false;
     }
     if (event.code === "KeyV") {

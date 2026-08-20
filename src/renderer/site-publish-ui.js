@@ -437,8 +437,7 @@ window.SitePublishUi = {
         overlay.onclick = (event) => { if (event.target === overlay) closeModal(); };
       } else {
         modal.querySelector("#gp-publish-copy").addEventListener("click", () => {
-          navigator.clipboard.writeText(job.output || "");
-          env.ctx.toast("发布日志已复制", "info", 1600);
+          copyText(job.output || "", "发布日志已复制", 1600);
         });
         modal.querySelector("#gp-publish-done").addEventListener("click", closeModal);
         overlay.onclick = (event) => { if (event.target === overlay) closeModal(); };

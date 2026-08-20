@@ -68,10 +68,14 @@ async function queryRows(raw, sql, clickhouseSettings) {
 }
 
 /** 统一查询出口：SELECT 系走 JSON 格式，其余走 command */
-async function run(raw, sql) {
+async function run(raw, sql, params, options = {}) {
   const trimmed = sql.trim().replace(/;\s*$/, "");
-  if (SELECT_LIKE.test(trimmed)) return queryRows(raw, trimmed);
-  await raw.conn.command({ query: trimmed });
+  const timeoutSeconds = options.timeoutMs ? Math.max(1, Math.ceil(Number(options.timeoutMs) / 1000)) : 0;
+  const settings = timeoutSeconds ? { max_execution_time: timeoutSeconds } : undefined;
+  if (SELECT_LIKE.test(trimmed)) return queryRows(raw, trimmed, settings);
+  const request = { query: trimmed };
+  if (settings) request.clickhouse_settings = settings;
+  await raw.conn.command(request);
   return { columns: [], rows: [], affectedRows: 0 }; // CH 不返回影响行数
 }
 

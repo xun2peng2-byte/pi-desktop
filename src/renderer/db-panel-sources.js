@@ -109,9 +109,14 @@ window.DbPanelSources = {
   async function applyGroupSelection(src, all, selected) {
     src.activeGroups = selected.size >= all.length ? null : all.filter((n) => selected.has(n));
     renderTree();
-    const res = await env.ctx.api.dbSetActiveGroups(src.id, src.activeGroups);
-    if (!res.ok) {
-      env.ctx.showErrorToast(`保存库/schema 选择失败：${res.error}`);
+    try {
+      const res = await env.ctx.api.dbSetActiveGroups(src.id, src.activeGroups);
+      if (!res.ok) {
+        env.ctx.showErrorToast(`保存库/schema 选择失败：${res.error}`);
+        refreshSources(); // 回滚到持久化状态
+      }
+    } catch (error) {
+      env.ctx.showErrorToast(`保存库/schema 选择失败：${error.message || error}`);
       refreshSources(); // 回滚到持久化状态
     }
   }
@@ -152,7 +157,12 @@ window.DbPanelSources = {
     if (!payload) return;
     if (!payload.name || !payload.name.trim()) return env.ctx.toast("请填写名称", "warning");
     if (payload.type === "sqlite" && !payload.filePath) return env.ctx.toast("请选择 SQLite 文件", "warning");
-    const res = await env.ctx.api.dbSaveSource(payload, payload.id);
+    let res;
+    try {
+      res = await env.ctx.api.dbSaveSource(payload, payload.id);
+    } catch (error) {
+      return env.ctx.showErrorToast(`保存失败：${error.message || error}`);
+    }
     if (!res.ok) return env.ctx.showErrorToast(`保存失败：${res.error}`);
     closeDialog();
     env.ctx.toast("数据源已保存", "info", 1800);
@@ -172,17 +182,22 @@ window.DbPanelSources = {
     const resultEl = dp.dialog.el.querySelector(".db-test-result");
     resultEl.hidden = false;
     resultEl.innerHTML = `<span class="db-mini-spinner"></span><span>连接中…</span>`;
-    const res = await env.ctx.api.dbTestConnection(payload);
-    if (res.ok) {
-      resultEl.className = "db-test-result ok";
-      resultEl.innerHTML = `${DbViews.icon("check")}<span>连接成功 · ${escapeHtml(res.serverVersion || "")} · ${res.latencyMs} ms</span>`;
-    } else if (res.driverMissing) {
+    try {
+      const res = await env.ctx.api.dbTestConnection(payload);
+      if (res.ok) {
+        resultEl.className = "db-test-result ok";
+        resultEl.innerHTML = `${DbViews.icon("check")}<span>连接成功 · ${escapeHtml(res.serverVersion || "")} · ${res.latencyMs} ms</span>`;
+      } else if (res.driverMissing) {
+        resultEl.className = "db-test-result err";
+        resultEl.innerHTML = `${DbViews.icon("warn")}<span>驱动未安装</span>
+          <button class="db-btn sm accent" data-action="install-driver" data-driver="${res.driverId}">一键安装</button>`;
+      } else {
+        resultEl.className = "db-test-result err";
+        resultEl.innerHTML = `${DbViews.icon("warn")}<span>${escapeHtml(res.error)}</span>`;
+      }
+    } catch (error) {
       resultEl.className = "db-test-result err";
-      resultEl.innerHTML = `${DbViews.icon("warn")}<span>驱动未安装</span>
-        <button class="db-btn sm accent" data-action="install-driver" data-driver="${res.driverId}">一键安装</button>`;
-    } else {
-      resultEl.className = "db-test-result err";
-      resultEl.innerHTML = `${DbViews.icon("warn")}<span>${escapeHtml(res.error)}</span>`;
+      resultEl.innerHTML = `${DbViews.icon("warn")}<span>${escapeHtml(error.message || String(error))}</span>`;
     }
   }
 
@@ -383,7 +398,7 @@ window.DbPanelSources = {
       case "delete": deleteSource(src); break;
       case "open": openTableTab(src, grpName, tableName, "table"); break;
       case "ddl": showTableDdl(src, grp, tableName); break;
-      case "copy-name": navigator.clipboard.writeText(tableName); env.ctx.toast("已复制", "info", 1200); break;
+      case "copy-name": copyText(tableName); break;
     }
   }
 
@@ -407,7 +422,12 @@ window.DbPanelSources = {
   async function showTableDdl(src, grp, tableName) {
     const db = grp && grp.kind === "db" ? grp.name : null;
     const schema = grp && grp.kind === "schema" ? grp.name : null;
-    const res = await env.ctx.api.dbDdl(src.id, { db, schema, table: tableName });
+    let res;
+    try {
+      res = await env.ctx.api.dbDdl(src.id, { db, schema, table: tableName });
+    } catch (error) {
+      return env.ctx.showErrorToast(`获取 DDL 失败：${error.message || error}`);
+    }
     if (!res.ok) return env.ctx.showErrorToast(`获取 DDL 失败：${res.error}`);
     const id = `tab-${++dp.tabSeq}`;
     const tab = {

@@ -462,7 +462,7 @@ window.SubagentPanel = (() => {
       }
       if (event.target.closest(".sa-copy-task") && context) {
         const selected = selectedItem(context, resultItems(context));
-        if (selected) navigator.clipboard.writeText(selected.result.task || "");
+        if (selected) copyText(selected.result.task || "");
         return;
       }
       if (event.target.closest(".sa-retry") && context) {

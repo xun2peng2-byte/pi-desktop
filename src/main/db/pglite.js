@@ -50,7 +50,7 @@ function normalizeRow(row) {
   return out;
 }
 
-async function run(raw, sql, params) {
+async function run(raw, sql, params, options = {}) {
   const r = await raw.conn.query(sql, params);
   const columns = (r.fields || []).map((f) => ({ name: f.name, type: f.dataTypeID != null ? String(f.dataTypeID) : "" }));
   if (columns.length) return { columns, rows: (r.rows || []).map(normalizeRow) };

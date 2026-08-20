@@ -55,8 +55,7 @@ function remotePairingView(status) {
   const expiry = document.createElement("p");
   expiry.textContent = `本次配对于 ${new Date(status.expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 失效`;
   const copy = remoteButton("复制配对链接", "btn", async () => {
-    await api.writeClipboardText(status.pairUrl);
-    toast("配对链接已复制", "success", 2500);
+    await copyText(status.pairUrl, "配对链接已复制", 2500);
   });
   details.append(expiry, copy);
   view.append(qr, details);

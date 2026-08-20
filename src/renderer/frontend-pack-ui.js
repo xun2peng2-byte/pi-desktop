@@ -204,8 +204,7 @@ window.FrontendPackUi = {
         });
       } else {
         modal.querySelector("#gp-frontend-pack-copy").addEventListener("click", () => {
-          navigator.clipboard.writeText(job.output || "");
-          env.ctx.toast("打包日志已复制", "info", 1600);
+          copyText(job.output || "", "打包日志已复制", 1600);
         });
         modal.querySelector("#gp-frontend-pack-done").addEventListener("click", closeModal);
       }

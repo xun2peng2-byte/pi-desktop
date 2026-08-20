@@ -613,6 +613,9 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
   padding: 8px 12px; border-bottom: 1px solid var(--border); flex: none;
 }
 
+.dbc-toolbar [data-caction="cancel"] { display: none; }
+.dbc-wrap.running .dbc-toolbar [data-caction="cancel"] { display: inline-flex; }
+
 .dbc-editor {
   position: relative; flex: none; height: 196px;
   border-bottom: 1px solid var(--border); background: var(--code-bg);

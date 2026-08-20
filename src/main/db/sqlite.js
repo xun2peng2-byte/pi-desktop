@@ -48,7 +48,7 @@ async function probeVersion(raw) {
 }
 
 /** 统一查询出口；node:sqlite 全同步，包成 async 与其他适配器对齐 */
-async function run(raw, sql) {
+async function run(raw, sql, params, options = {}) {
   const trimmed = sql.trim();
   const verb = (trimmed.split(/\s/, 1)[0] || "").toUpperCase();
   const isSelect = /^(SELECT|WITH|PRAGMA|EXPLAIN|VALUES)$/i.test(verb);

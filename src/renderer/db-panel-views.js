@@ -486,6 +486,7 @@ window.DbViews = (() => {
         <button class="db-btn sm accent" data-caction="run" data-tip="运行当前语句（Ctrl+Enter，有选中时运行选中）">${icon("play")}<span>运行</span></button>
         <button class="db-btn sm" data-caction="run-selected" data-tip="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
         <button class="db-btn sm" data-caction="run-all" data-tip="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
+        <button class="db-btn sm danger-hover" data-caction="cancel" data-tip="停止当前查询">${icon("close")}<span>停止</span></button>
         <button class="db-btn sm" data-caction="explain" data-tip="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
         <button class="db-btn sm" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
         <button class="db-btn sm" data-caction="history" data-tip="历史记录">${icon("history")}</button>

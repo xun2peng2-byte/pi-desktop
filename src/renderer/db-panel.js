@@ -324,21 +324,26 @@ window.DbPanel = (() => {
     node.loading = true;
     node.error = null;
     renderTree();
-    const conn = await ensureConnected(src);
-    if (!conn) {
+    try {
+      const conn = await ensureConnected(src);
+      if (!conn) {
+        node.error = "未连接";
+        return;
+      }
+      const res = await ctx.api.dbListDatabases(src.id);
+      if (!res.ok) {
+        node.error = res.error;
+        if (res.driverMissing) offerDriverInstall(res.driverId);
+        return;
+      }
+      node.children = buildChildren(src, res.data);
+    } catch (error) {
+      node.error = error.message || String(error);
+      ctx.showErrorToast(`加载数据库失败：${node.error}`);
+    } finally {
       node.loading = false;
-      node.error = "未连接";
-      return renderTree();
+      renderTree();
     }
-    const res = await ctx.api.dbListDatabases(src.id);
-    node.loading = false;
-    if (!res.ok) {
-      node.error = res.error;
-      if (res.driverMissing) offerDriverInstall(res.driverId);
-      return renderTree();
-    }
-    node.children = buildChildren(src, res.data);
-    renderTree();
   }
 
   function buildChildren(src, data) {
@@ -361,11 +366,16 @@ window.DbPanel = (() => {
     renderTree();
     const db = grp.kind === "db" ? grp.name : null;
     const schema = grp.kind === "schema" ? grp.name : null;
-    const res = await ctx.api.dbListTables(src.id, db, schema);
-    grp.loading = false;
-    grp.children = res.ok ? res.tables : [];
-    if (!res.ok) ctx.showErrorToast(`加载表失败：${res.error}`);
-    renderTree();
+    try {
+      const res = await ctx.api.dbListTables(src.id, db, schema);
+      grp.children = res.ok ? res.tables : [];
+      if (!res.ok) ctx.showErrorToast(`加载表失败：${res.error}`);
+    } catch (error) {
+      ctx.showErrorToast(`加载表失败：${error.message || error}`);
+    } finally {
+      grp.loading = false;
+      renderTree();
+    }
   }
 
   async function toggleTableNode(src, grp, table) {
@@ -378,9 +388,15 @@ window.DbPanel = (() => {
     if (table.columns) return;
     const db = grp.kind === "db" ? grp.name : null;
     const schema = grp.kind === "schema" ? grp.name : null;
-    const res = await ctx.api.dbListColumns(src.id, db, schema, table.name);
-    table.columns = res.ok ? res.columns : [];
-    renderTree();
+    try {
+      const res = await ctx.api.dbListColumns(src.id, db, schema, table.name);
+      table.columns = res.ok ? res.columns : [];
+      if (!res.ok) ctx.showErrorToast(`加载列失败：${res.error}`);
+    } catch (error) {
+      ctx.showErrorToast(`加载列失败：${error.message || error}`);
+    } finally {
+      renderTree();
+    }
   }
 
   /** 确保已连接；未连接则发起连接（驱动缺失时引导安装） */
@@ -528,27 +544,31 @@ window.DbPanel = (() => {
 
   async function schemaContext(tab) {
     const key = `${tab.sourceId}|${tab.db}|${tab.schema}`;
-    let cache = dp.schemaCache.get(key);
-    if (!cache || Date.now() - cache.at > SCHEMA_CACHE_TTL) {
+    const cached = dp.schemaCache.get(key);
+    let cache = cached && Date.now() - cached.at <= SCHEMA_CACHE_TTL ? cached : null;
+    if (!cache) {
       const res = await ctx.api.dbListTables(tab.sourceId, tab.db, tab.schema);
-      cache = { tables: res.ok ? res.tables : [], at: Date.now(), columns: new Map() };
-      dp.schemaCache.set(key, cache);
+      if (!res.ok) throw new Error(res.error || "读取表结构失败");
+      cache = { tables: res.tables, at: Date.now(), columns: new Map() };
     }
+    const nextCache = { ...cache, columns: new Map(cache.columns) };
     const tables = cache.tables.slice(0, 40);
     // 焦点表优先取列
     const prioritized = [...tables].sort((a, b) => (a.name === tab.table ? -1 : b.name === tab.table ? 1 : 0));
     const withCols = prioritized.slice(0, AI_MAX_TABLES);
     await Promise.all(
       withCols.map(async (t) => {
-        if (cache.columns.has(t.name)) return;
+        if (nextCache.columns.has(t.name)) return;
         const r = await ctx.api.dbListColumns(tab.sourceId, tab.db, tab.schema, t.name);
-        cache.columns.set(t.name, r.ok ? r.columns : []);
+        if (!r.ok) throw new Error(r.error || `读取 ${t.name} 列结构失败`);
+        nextCache.columns.set(t.name, r.columns);
       })
     );
+    dp.schemaCache.set(key, nextCache);
     const lines = [];
     let size = 0;
     for (const t of tables) {
-      const cols = cache.columns.get(t.name);
+      const cols = nextCache.columns.get(t.name);
       const line = cols
         ? `${t.name}(${cols.map((c) => `${c.name} ${c.type}${c.isPk ? " PK" : ""}`).join(", ")})${t.comment ? " -- " + t.comment : ""}`
         : `-- 表 ${t.name}${t.comment ? "：" + t.comment : ""}`;

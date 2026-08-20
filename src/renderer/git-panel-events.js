@@ -49,8 +49,7 @@ window.GitPanelEvents = {
     }
     if (id === "gp-cd-copy") {
       if (gp.detail) {
-        navigator.clipboard.writeText(gp.detail.full);
-        env.ctx.toast(`已复制 ${gp.detail.short}`, "info", 1500);
+        copyText(gp.detail.full, `已复制 ${gp.detail.short}`, 1500);
       }
       return;
     }
@@ -62,8 +61,7 @@ window.GitPanelEvents = {
       closeCtxMenu();
       if (act === "tag" && menu) return openTagDialog(menu);
       if (act === "copy" && menu) {
-        navigator.clipboard.writeText(menu.hash);
-        env.ctx.toast(`已复制 ${menu.short}`, "info", 1500);
+        copyText(menu.hash, `已复制 ${menu.short}`, 1500);
         return;
       }
       return;
@@ -336,8 +334,7 @@ window.GitPanelEvents = {
       return;
     }
     if (act === "copy") {
-      navigator.clipboard.writeText(m.path);
-      env.ctx.toast("已复制相对路径", "info", 1500);
+      copyText(m.path, "已复制相对路径", 1500);
       return;
     }
     if (act === "delete") return deleteFileFlow(m);

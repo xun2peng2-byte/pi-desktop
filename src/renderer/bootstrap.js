@@ -95,4 +95,6 @@ async function boot() {
   }
 }
 
-boot();
+boot().catch((error) => {
+  bootError(`启动失败：${error && error.message ? error.message : error}\n\n请重新打开 PI Desktop。`);
+});

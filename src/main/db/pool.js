@@ -183,7 +183,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
    * 带守卫的执行入口：空闲探活 → 执行 → 连接失效自动重连（只读或 safe 错误重放一次）。
    * mode: "read" | "write"
    */
-  async function withRaw(id, mode, task) {
+  async function withRaw(id, mode, task, options = {}) {
     let entry = await requireConn(id);
 
     // 1) 空闲探活：服务器 wait_timeout / 防火墙可能已回收空闲连接
@@ -202,6 +202,9 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       if (cur && cur.raw === entry.raw) cur.lastUsedAt = Date.now();
       return result;
     } catch (err) {
+      if (options.isCancelled && options.isCancelled()) {
+        throw new Error("查询已取消");
+      }
       const cls = classifyConnError(err);
       if (!cls) throw err; // 普通 SQL 错误，原样抛出
 

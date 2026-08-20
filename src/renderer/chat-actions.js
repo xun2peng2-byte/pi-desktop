@@ -384,9 +384,11 @@ els.chat.addEventListener("click", (e) => {
   const copyBtn = e.target.closest("[data-copy]");
   if (copyBtn) {
     const code = copyBtn.closest("pre").querySelector("code");
-    navigator.clipboard.writeText(code ? code.textContent : "");
-    copyBtn.textContent = "已复制";
-    setTimeout(() => (copyBtn.textContent = "复制"), 1200);
+    copyText(code ? code.textContent : "", "").then((ok) => {
+      if (!ok || !copyBtn.isConnected) return;
+      copyBtn.textContent = "已复制";
+      setTimeout(() => (copyBtn.textContent = "复制"), 1200);
+    });
     return;
   }
   const chip = e.target.closest("button.file-chip[data-file-path], a.file-chip[data-file-path]");

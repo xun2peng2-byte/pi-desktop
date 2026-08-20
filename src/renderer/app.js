@@ -210,6 +210,20 @@ function toast(message, kind = "info", ms = 5200) {
   mountToast(el, ms);
 }
 
+async function copyText(text, successMessage = "已复制", ms = 1200) {
+  try {
+    const result = await api.writeClipboardText(String(text == null ? "" : text));
+    if (!result || !result.ok) throw new Error("剪贴板写入失败");
+    if (successMessage) toast(successMessage, "info", ms);
+    return true;
+  } catch (error) {
+    showErrorToast("复制失败", String(error && error.message ? error.message : error));
+    return false;
+  }
+}
+
+globalThis.copyText = copyText;
+
 function createErrorActionButton(action, { toastLink = false, onSuccess } = {}) {
   const button = document.createElement("button");
   button.className = toastLink ? "toast-detail-link toast-action-link" : "btn btn-send";
@@ -256,8 +270,8 @@ function showErrorDetail(title, detail, actions = []) {
   const copyBtn = document.createElement("button");
   copyBtn.className = "btn";
   copyBtn.textContent = "复制";
-  copyBtn.addEventListener("click", () => {
-    navigator.clipboard.writeText(detail);
+  copyBtn.addEventListener("click", async () => {
+    if (!await copyText(detail, "")) return;
     copyBtn.textContent = "已复制";
     setTimeout(() => (copyBtn.textContent = "复制"), 1200);
   });
