@@ -351,9 +351,19 @@ const channelManager = createChannelManager({
 ideBridge = new IdeBridge({
   stateFile: path.join(app.getPath("userData"), "ide-bridge.json"),
   onOpenProject: (projectRoot) => openPycharmProject(projectRoot),
+  getSessions: () => listSessions(),
+  getHistory: async (file) => {
+    const page = await channelManager.historyStore.readInitialPage(file);
+    return {
+      ...page,
+      messages: page.messages.map(ideHistoryMessage).filter(Boolean),
+    };
+  },
+  onNewSession: async (projectRoot) => ideSessionPayload(await channelManager.newIdeSession(projectRoot)),
+  onSwitchSession: async (projectRoot, file) => ideSessionPayload(await channelManager.switchIdeSession(projectRoot, file)),
   onReview: async (payload) => {
     await agentBridgesReady;
-    const session = await channelManager.prepareIdeSession(payload.projectRoot);
+    const session = await channelManager.prepareIdeSession(payload.projectRoot, payload.sessionFile || null);
     const selection = typeof payload.code === "string" && payload.code
       ? `\n\n选中代码（${payload.language || "未知语言"}）：\n\`\`\`${payload.language || ""}\n${payload.code}\n\`\`\``
       : "";
@@ -379,6 +389,26 @@ ideBridge = new IdeBridge({
     }
   },
 });
+
+function ideHistoryMessage(message) {
+  if (!message || !["user", "assistant", "compactionSummary", "branchSummary"].includes(message.role)) return null;
+  const content = Array.isArray(message.content)
+    ? message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n")
+    : typeof message.content === "string" ? message.content : "";
+  const text = message.role === "compactionSummary" || message.role === "branchSummary"
+    ? String(message.summary || "")
+    : content;
+  if (!text.trim()) return null;
+  return {
+    role: message.role === "user" ? "user" : message.role === "assistant" ? "assistant" : "summary",
+    text,
+    timestamp: message.timestamp || null,
+  };
+}
+
+function ideSessionPayload(session) {
+  return { ...session, file: session.sessionFile };
+}
 registerIdeBridgeIpc({ ipcMain, bridge: ideBridge });
 const {
   killAllChannels,

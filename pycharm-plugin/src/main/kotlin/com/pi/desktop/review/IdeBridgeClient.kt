@@ -20,11 +20,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReviewPayload(
     val projectRoot: String,
-    val filePath: String,
-    val selection: SelectionRange,
-    val code: String,
-    val language: String,
+    val sessionFile: String? = null,
+    val filePath: String? = null,
+    val selection: SelectionRange? = null,
+    val code: String? = null,
+    val language: String? = null,
     val prompt: String,
+    val submissionId: String,
 )
 
 data class SelectionRange(val startLine: Int, val endLine: Int, val startColumn: Int, val endColumn: Int)
@@ -38,6 +40,29 @@ data class NavigationItem(
 )
 
 data class BridgeState(val port: Int, val token: String)
+
+data class IdeSession(
+    val file: String = "",
+    val id: String? = null,
+    val cwd: String? = null,
+    val timestamp: String? = null,
+    val name: String? = null,
+    val title: String = "未命名会话",
+    val mtime: Double = 0.0,
+)
+
+data class IdeHistoryMessage(
+    val role: String = "",
+    val text: String = "",
+    val timestamp: String? = null,
+)
+
+data class IdeHistory(
+    val messages: List<IdeHistoryMessage> = emptyList(),
+    val cursor: Int = 0,
+    val hasMore: Boolean = false,
+    val total: Int = 0,
+)
 
 class IdeBridgeClient(
     private val projectRoot: String,
@@ -67,12 +92,58 @@ class IdeBridgeClient(
                     .build()
                 val response = http.send(request, HttpResponse.BodyHandlers.ofString())
                 if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
-                emit(gson.fromJson(response.body(), JsonObject::class.java).apply { addProperty("type", "review.submitted") })
+                emit(gson.fromJson(response.body(), JsonObject::class.java).apply {
+                    addProperty("type", "review.submitted")
+                    addProperty("submissionId", payload.submissionId)
+                })
             } catch (error: Exception) {
                 cachedBridge = null
-                emit(event("review.error", error.message ?: "无法连接 PI Desktop"))
+                emit(event("review.error", error.message ?: "无法连接 PI Desktop", submissionId = payload.submissionId))
             }
         }
+    }
+
+    fun listSessions(callback: (List<IdeSession>, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val response = http.send(
+                    request("/v1/sessions?projectRoot=${encode(projectRoot)}", bridge).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                val json = gson.fromJson(response.body(), JsonObject::class.java)
+                val sessions = json.getAsJsonArray("sessions")?.map { gson.fromJson(it, IdeSession::class.java) } ?: emptyList()
+                callback(sessions, null)
+            } catch (error: Exception) {
+                cachedBridge = null
+                callback(emptyList(), error.message ?: "无法读取会话列表")
+            }
+        }
+    }
+
+    fun loadHistory(file: String, callback: (IdeHistory?, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val response = http.send(
+                    request("/v1/sessions/history?projectRoot=${encode(projectRoot)}&file=${encode(file)}", bridge).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                callback(gson.fromJson(response.body(), IdeHistory::class.java), null)
+            } catch (error: Exception) {
+                callback(null, error.message ?: "无法读取会话历史")
+            }
+        }
+    }
+
+    fun newSession(callback: (IdeSession?, String?) -> Unit) {
+        postSession("/v1/sessions/new", null, callback)
+    }
+
+    fun switchSession(file: String, callback: (IdeSession?, String?) -> Unit) {
+        postSession("/v1/sessions/switch", mapOf("file" to file), callback)
     }
 
     fun cancel(requestId: String) {
@@ -281,9 +352,31 @@ class IdeBridgeClient(
 
     private fun encode(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8)
 
-    private fun event(type: String, message: String, requestId: String? = null): JsonObject = JsonObject().apply {
+    private fun postSession(path: String, body: Map<String, String>?, callback: (IdeSession?, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val payload = linkedMapOf<String, String>("projectRoot" to projectRoot).apply { if (body != null) putAll(body) }
+                val response = http.send(
+                    request(path, bridge)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload)))
+                        .build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                val json = gson.fromJson(response.body(), JsonObject::class.java)
+                callback(gson.fromJson(json.getAsJsonObject("session"), IdeSession::class.java), null)
+            } catch (error: Exception) {
+                callback(null, error.message ?: "会话操作失败")
+            }
+        }
+    }
+
+    private fun event(type: String, message: String, requestId: String? = null, submissionId: String? = null): JsonObject = JsonObject().apply {
         addProperty("type", type)
         addProperty("error", message)
         requestId?.let { addProperty("requestId", it) }
+        submissionId?.let { addProperty("submissionId", it) }
     }
 }

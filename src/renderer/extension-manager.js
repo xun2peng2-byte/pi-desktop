@@ -95,15 +95,25 @@ function applyExtChangeResult(res, msg) {
 
 function renderPycharmPluginBar(status) {
   const artifact = status && status.artifact;
+  const buildable = status && status.buildable;
   const detected = Number(status && status.detected) || 0;
   const configCount = Number(status && status.configCount) || 0;
+  const artifactBuiltAt = Number(status && status.artifactBuiltAt);
+  const buildTime = Number.isFinite(artifactBuiltAt) && artifactBuiltAt > 0
+    ? new Date(artifactBuiltAt).toLocaleString()
+    : "";
   const detail = artifact
-    ? `${detected ? `已发现 ${detected} 个 PyCharm` : "未发现 PyCharm"}${configCount ? ` · ${configCount} 个配置` : ""}`
-    : "当前安装包缺少可安装的插件 ZIP";
+    ? `${detected ? `已发现 ${detected} 个 PyCharm` : "未发现 PyCharm"}${configCount ? ` · ${configCount} 个配置` : ""}${buildTime ? ` · 最近构建于 ${buildTime}` : ""}`
+    : buildable
+      ? "尚未构建插件，点击“构建插件”生成最新 ZIP"
+      : "当前安装包缺少可安装的插件 ZIP";
   return `<div class="em-import-bar em-pycharm-import">` +
     `<div class="em-import-main"><div class="em-import-title">PyCharm 插件</div>` +
     `<div class="em-import-desc">${escapeHtml(detail)}</div></div>` +
+    `<div class="em-import-actions">` +
+    `<button class="btn em-build-pycharm" id="em-build-pycharm" ${buildable ? "" : "disabled"}>构建插件</button>` +
     `<button class="btn em-import-pycharm" id="em-import-pycharm" ${artifact ? "" : "disabled"}>一键导入 PyCharm</button>` +
+    `</div>` +
     `</div>`;
 }
 
@@ -178,6 +188,25 @@ async function renderExtensionManager() {
       showErrorToast("PyCharm 插件导入失败", error && error.message);
     } finally {
       pycharmButton.disabled = false;
+    }
+  });
+  const buildPycharmButton = m.querySelector("#em-build-pycharm");
+  if (buildPycharmButton) buildPycharmButton.addEventListener("click", async () => {
+    buildPycharmButton.disabled = true;
+    if (pycharmButton) pycharmButton.disabled = true;
+    try {
+      const result = await api.buildPycharmPlugin();
+      if (!result || !result.ok) {
+        showErrorToast((result && result.error) || "PyCharm 插件构建失败");
+        return;
+      }
+      toast(`PyCharm 插件已构建：${result.artifact || "最新 ZIP"}`, "success", 5000);
+      await renderExtensionManager();
+    } catch (error) {
+      showErrorToast("PyCharm 插件构建失败", error && error.message);
+    } finally {
+      buildPycharmButton.disabled = false;
+      if (pycharmButton) pycharmButton.disabled = false;
     }
   });
 

@@ -1,6 +1,6 @@
 plugins {
     kotlin("jvm") version "2.1.10"
-    id("org.jetbrains.intellij.platform") version "2.8.0"
+    id("org.jetbrains.intellij.platform") version "2.10.0"
 }
 
 group = "com.pi.desktop"
@@ -17,6 +17,8 @@ dependencies {
         pycharm(pycharmVersion)
     }
     implementation("com.google.code.gson:gson:2.11.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test"))
 }
 
 kotlin {
@@ -24,9 +26,14 @@ kotlin {
 }
 
 intellijPlatform {
+    instrumentCode = false
     pluginConfiguration {
         ideaVersion {
             sinceBuild = "253"
         }
     }
+}
+
+tasks.test {
+    useJUnitPlatform()
 }

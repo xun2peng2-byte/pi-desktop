@@ -31,6 +31,10 @@ class IdeBridge {
     this.stateFile = options.stateFile;
     this.onReview = options.onReview;
     this.onCancel = options.onCancel;
+    this.getSessions = options.getSessions;
+    this.getHistory = options.getHistory;
+    this.onNewSession = options.onNewSession;
+    this.onSwitchSession = options.onSwitchSession;
     this.onOpenProject = options.onOpenProject;
     this.server = null;
     this.port = null;
@@ -118,6 +122,10 @@ class IdeBridge {
       if (req.method === "GET" && url.pathname === "/v1/status") return json(res, 200, this.status());
       if (req.method === "GET" && url.pathname === "/v1/events") return this.openEvents(req, res, url);
       if (req.method === "GET" && url.pathname === "/v1/navigation/pending") return this.pendingNavigation(res, url);
+      if (req.method === "GET" && url.pathname === "/v1/sessions") return this.listSessions(res, url);
+      if (req.method === "GET" && url.pathname === "/v1/sessions/history") return this.sessionHistory(res, url);
+      if (req.method === "POST" && url.pathname === "/v1/sessions/new") return this.newSession(req, res);
+      if (req.method === "POST" && url.pathname === "/v1/sessions/switch") return this.switchSession(req, res);
       if (req.method === "POST" && url.pathname === "/v1/reviews") return this.startReview(req, res);
       if (req.method === "POST" && url.pathname === "/v1/navigation/ack") return this.ackNavigation(req, res);
       if (req.method === "POST" && /^\/v1\/reviews\/[^/]+\/cancel$/.test(url.pathname)) {
@@ -199,6 +207,76 @@ class IdeBridge {
   failReview(requestId, error) { return failReview(this, requestId, error); }
   forwardReviewEvent(requestId, event) { return forwardReviewEvent(this, requestId, event); }
 
+  async listSessions(res, url) {
+    const projectRoot = this.projectRootFromUrl(url);
+    if (typeof this.getSessions !== "function") return json(res, 200, { ok: true, sessions: [] });
+    const sessions = await this.getSessions(projectRoot);
+    json(res, 200, { ok: true, sessions: this.filterSessions(sessions, projectRoot) });
+  }
+
+  async sessionHistory(res, url) {
+    const projectRoot = this.projectRootFromUrl(url);
+    const file = url.searchParams.get("file") || "";
+    if (!(await this.hasKnownSession(file, projectRoot))) {
+      return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
+    }
+    if (typeof this.getHistory !== "function") return json(res, 200, { ok: true, messages: [], cursor: 0, hasMore: false, total: 0 });
+    json(res, 200, { ok: true, ...(await this.getHistory(file, projectRoot)) });
+  }
+
+  async newSession(req, res) {
+    const payload = await readBody(req);
+    const projectRoot = validProjectRoot(payload.projectRoot);
+    this.assertSessionIdle(projectRoot);
+    if (typeof this.onNewSession !== "function") throw new Error("IDE 会话功能不可用");
+    json(res, 200, { ok: true, session: await this.onNewSession(projectRoot) });
+  }
+
+  async switchSession(req, res) {
+    const payload = await readBody(req);
+    const projectRoot = validProjectRoot(payload.projectRoot);
+    const file = typeof payload.file === "string" ? payload.file : "";
+    if (!(await this.hasKnownSession(file, projectRoot))) {
+      return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
+    }
+    this.assertSessionIdle(projectRoot);
+    if (typeof this.onSwitchSession !== "function") throw new Error("IDE 会话功能不可用");
+    json(res, 200, { ok: true, session: await this.onSwitchSession(projectRoot, file) });
+  }
+
+  projectRootFromUrl(url) {
+    return validProjectRoot(url.searchParams.get("projectRoot") || "");
+  }
+
+  assertSessionIdle(projectRoot) {
+    const requestId = this.projectReviews.get(projectRoot);
+    if (requestId && this.reviews.has(requestId)) throw new Error("当前审查正在运行，请先停止后切换会话");
+  }
+
+  filterSessions(sessions, projectRoot) {
+    return (Array.isArray(sessions) ? sessions : []).filter((session) => {
+      if (!session || typeof session.file !== "string" || !session.file.endsWith(".jsonl")) return false;
+      if (!session.cwd) return false;
+      return samePath(session.cwd, projectRoot, this.fs);
+    }).map((session) => ({
+      file: session.file,
+      id: session.id || null,
+      cwd: session.cwd,
+      timestamp: session.timestamp || null,
+      name: session.name || null,
+      title: session.title || session.name || "未命名会话",
+      mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
+    }));
+  }
+
+  async hasKnownSession(file, projectRoot) {
+    if (!file || !file.endsWith(".jsonl") || typeof this.getSessions !== "function") return false;
+    // Session files live outside the project directory, so membership is
+    // checked against the same metadata source used by the list endpoint.
+    const sessions = this.filterSessions(await this.getSessions(projectRoot), projectRoot);
+    return sessions.some((session) => samePath(session.file, file, this.fs));
+  }
+
   forwardChannelEvent({ sessionFile, event }) {
     const requests = this.sessionReviews.get(sessionFile);
     if (!requests) return;
@@ -243,6 +321,16 @@ class IdeBridge {
 
 function eventFrame(event) {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+function samePath(left, right, fsImpl = fs) {
+  const normalize = (value) => {
+    const resolved = path.resolve(String(value)).replace(/[\\/]+$/, "");
+    let canonical = resolved;
+    try { canonical = fsImpl.realpathSync(resolved); } catch { /* 目标可能是尚未落盘的新会话。 */ }
+    return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  };
+  return normalize(left) === normalize(right);
 }
 
 module.exports = {

@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   openProjectWith: (id, dir) => ipcRenderer.invoke("projects:openWith", { id, dir }),
   openPycharmProject: (dir) => ipcRenderer.invoke("projects:openPycharm", dir),
   pycharmPluginStatus: () => ipcRenderer.invoke("pycharm:status"),
+  buildPycharmPlugin: () => ipcRenderer.invoke("pycharm:buildPlugin"),
   installPycharmPlugin: () => ipcRenderer.invoke("pycharm:installPlugin"),
   writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),

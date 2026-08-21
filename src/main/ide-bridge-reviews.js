@@ -13,15 +13,18 @@ const {
 async function startReview(bridge, req, res) {
   const payload = await readBody(req);
   const projectRoot = validProjectRoot(payload.projectRoot);
-  projectPath(projectRoot, payload.filePath || payload.path);
+  if (payload.filePath || payload.path) projectPath(projectRoot, payload.filePath || payload.path);
   if (typeof payload.prompt !== "string" || !payload.prompt.trim()) throw new Error("审查问题不能为空");
   const activeRequestId = bridge.projectReviews.get(projectRoot);
   if (activeRequestId && bridge.reviews.has(activeRequestId)) throw new Error("该项目已有审查正在运行");
   const requestId = crypto.randomUUID();
-  const review = { requestId, projectRoot, sessionFile: null, cancelled: false, tools: new Map() };
+  const submissionId = typeof payload.submissionId === "string" && payload.submissionId.trim()
+    ? payload.submissionId
+    : null;
+  const review = { requestId, submissionId, projectRoot, sessionFile: null, cancelled: false, tools: new Map() };
   bridge.reviews.set(requestId, review);
   bridge.projectReviews.set(projectRoot, requestId);
-  bridge.publish({ type: "review.accepted", requestId, projectRoot });
+  bridge.publish({ type: "review.accepted", ...reviewBase(review) });
   Promise.resolve()
     .then(() => bridge.onReview({ ...payload, projectRoot, requestId }))
     .then(async (result) => {
@@ -32,11 +35,11 @@ async function startReview(bridge, req, res) {
       }
       review.sessionFile = result.sessionFile;
       bindSession(bridge, requestId, result.sessionFile);
-      bridge.publish({ type: "review.started", requestId, projectRoot, sessionFile: result.sessionFile });
+      bridge.publish({ type: "review.started", ...reviewBase(review), sessionFile: result.sessionFile });
       if (typeof result.start === "function") await result.start();
     })
     .catch((error) => failReview(bridge, requestId, error));
-  json(res, 202, { ok: true, requestId });
+  json(res, 202, { ok: true, requestId, ...(submissionId ? { submissionId } : {}) });
 }
 
 async function cancelReview(bridge, req, res, requestId) {
@@ -55,7 +58,7 @@ async function cancelReview(bridge, req, res, requestId) {
   unbindSession(bridge, requestId, review.sessionFile);
   bridge.reviews.delete(requestId);
   if (bridge.projectReviews.get(review.projectRoot) === requestId) bridge.projectReviews.delete(review.projectRoot);
-  bridge.publish({ type: "review.cancelled", requestId, projectRoot: review.projectRoot });
+  bridge.publish({ type: "review.cancelled", ...reviewBase(review) });
   json(res, 200, { ok: true });
 }
 
@@ -63,7 +66,7 @@ function failReview(bridge, requestId, error) {
   const review = bridge.reviews.get(requestId);
   if (!review) return;
   if (!review.cancelled) {
-    bridge.publish({ type: "review.error", requestId, projectRoot: review.projectRoot, error: errorMessage(error) });
+    bridge.publish({ type: "review.error", ...reviewBase(review), error: errorMessage(error) });
   }
   unbindSession(bridge, requestId, review.sessionFile);
   bridge.reviews.delete(requestId);
@@ -84,10 +87,18 @@ function unbindSession(bridge, requestId, sessionFile) {
   if (!set.size) bridge.sessionReviews.delete(sessionFile);
 }
 
+function reviewBase(review) {
+  return {
+    requestId: review.requestId,
+    projectRoot: review.projectRoot,
+    ...(review.submissionId ? { submissionId: review.submissionId } : {}),
+  };
+}
+
 function forwardReviewEvent(bridge, requestId, event) {
   const review = bridge.reviews.get(requestId);
   if (!review || review.cancelled || !event) return;
-  const base = { requestId, projectRoot: review.projectRoot };
+  const base = reviewBase(review);
   if (event.type === "message_update") return publishDelta(bridge, base, event);
   if (event.type === "message_start" && event.message && event.message.role === "assistant") {
     return bridge.publish({ type: "review.assistant_start", ...base });

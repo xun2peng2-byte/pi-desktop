@@ -9,11 +9,16 @@ const {
   pycharmConfigRoots,
 } = require("./pycharm-support");
 
+const PYCHARM_BUILD_TIMEOUT_MS = 10 * 60 * 1000;
+const PYCHARM_BUILD_LOG_LIMIT = 4000;
+
 function registerProjectOpenerIpc(deps) {
   const {
     ipcMain, app, fs, path, execFile, spawn, dialog, BrowserWindow, getWindow, appRoot,
     platform = process.platform, selectProjectOpenerCommand, launchProjectOpener,
   } = deps;
+
+  let pycharmBuildPromise = null;
 
   // ---------------------------------------------------------------------------
   // 项目右键菜单：检测本机可用的 IDE / 终端，并可一键用其打开项目目录
@@ -239,9 +244,76 @@ function registerProjectOpenerIpc(deps) {
     const command = await resolvePycharmCommand(event);
     if (!command.ok) return command;
     const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
-    if (!artifact) return { ok: false, error: "缺少 PyCharm 插件 ZIP，请在打包前执行 pycharm-plugin 的 buildPlugin" };
+    if (!artifact) return { ok: false, error: "缺少 PyCharm 插件 ZIP，请先点击“构建插件”" };
     const roots = pycharmConfigRoots({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" });
     return { ok: true, command: command.command, artifact: path.basename(artifact), ...installPycharmPlugin({ artifact, configRoots: roots, fs, path }) };
+  }
+
+  function canBuildPycharmPlugin() {
+    return Boolean(
+      appRoot &&
+      fs.existsSync(path.join(appRoot, "tools", "build-pycharm-plugin.js")) &&
+      fs.existsSync(path.join(appRoot, "pycharm-plugin", "build.gradle.kts")),
+    );
+  }
+
+  function buildPlugin() {
+    if (!canBuildPycharmPlugin()) {
+      return Promise.resolve({ ok: false, error: "当前安装包不包含 PyCharm 插件源码，无法在此处构建" });
+    }
+    if (pycharmBuildPromise) {
+      return Promise.resolve({ ok: false, busy: true, error: "PyCharm 插件正在构建，请稍候" });
+    }
+
+    const script = path.join(appRoot, "tools", "build-pycharm-plugin.js");
+    pycharmBuildPromise = new Promise((resolve) => {
+      const stdout = [];
+      const stderr = [];
+      let child;
+      let settled = false;
+      let timer;
+      const logText = (lines) => lines.join("").slice(-PYCHARM_BUILD_LOG_LIMIT).trim();
+      const settle = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      try {
+        child = spawn(process.execPath, [script], {
+          cwd: appRoot,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        });
+      } catch (error) {
+        settle({ ok: false, error: `启动插件构建失败：${error.message || error}` });
+        return;
+      }
+
+      child.stdout?.on("data", (chunk) => stdout.push(String(chunk)));
+      child.stderr?.on("data", (chunk) => stderr.push(String(chunk)));
+      child.once("error", (error) => settle({ ok: false, error: `插件构建进程失败：${error.message || error}` }));
+      child.once("close", (code, signal) => {
+        if (code !== 0) {
+          const detail = logText(stderr) || logText(stdout);
+          settle({ ok: false, error: `构建 PyCharm 插件失败${detail ? `：${detail}` : `（退出码 ${code ?? "未知"}${signal ? `，${signal}` : ""}）`}` });
+          return;
+        }
+        const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
+        settle(artifact
+          ? { ok: true, artifact: path.basename(artifact) }
+          : { ok: false, error: "构建完成但没有生成可安装的 PyCharm 插件 ZIP" });
+      });
+      timer = setTimeout(() => {
+        child.kill();
+        settle({ ok: false, error: "构建 PyCharm 插件超时（10 分钟）" });
+      }, PYCHARM_BUILD_TIMEOUT_MS);
+    }).finally(() => {
+      pycharmBuildPromise = null;
+    });
+    return pycharmBuildPromise;
   }
 
   ipcMain.handle("projects:openWith", (event, payload) => openProjectWith(event, payload));
@@ -249,14 +321,26 @@ function registerProjectOpenerIpc(deps) {
   ipcMain.handle("pycharm:status", async () => {
     const openers = await detectProjectOpeners(false);
     const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
+    let artifactBuiltAt = null;
+    if (artifact) {
+      try {
+        const { mtimeMs } = fs.statSync(artifact);
+        if (Number.isFinite(mtimeMs)) artifactBuiltAt = mtimeMs;
+      } catch {
+        // 构建产物可能在扫描后被清理，时间显示为空即可。
+      }
+    }
     return {
       ok: true,
       detected: openers.filter((item) => item.id === "pycharm").length,
       configCount: pycharmConfigRoots({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" }).length,
       artifact: artifact ? path.basename(artifact) : null,
+      artifactBuiltAt,
+      buildable: canBuildPycharmPlugin(),
     };
   });
   ipcMain.handle("pycharm:installPlugin", installPlugin);
+  ipcMain.handle("pycharm:buildPlugin", buildPlugin);
   return { openProjectWith: (payload) => openProjectWith(null, payload) };
 }
 

@@ -35,9 +35,18 @@ async function main() {
     await waitFor(evaluate, "!!document.querySelector('#em-import-pycharm')");
     const importState = await evaluate(`(() => {
       const button = document.querySelector('#em-import-pycharm');
-      return { label: button?.textContent.trim(), disabled: !!button?.disabled, bar: !!document.querySelector('.em-pycharm-import') };
+      const build = document.querySelector('#em-build-pycharm');
+      return {
+        label: button?.textContent.trim(),
+        disabled: !!button?.disabled,
+        buildLabel: build?.textContent.trim(),
+        buildDisabled: !!build?.disabled,
+        bar: !!document.querySelector('.em-pycharm-import'),
+      };
     })()`);
-    if (importState.label !== "一键导入 PyCharm" || !importState.bar) throw new Error(`PyCharm 导入条异常: ${JSON.stringify(importState)}`);
+    if (importState.label !== "一键导入 PyCharm" || importState.buildLabel !== "构建插件" || !importState.bar) {
+      throw new Error(`PyCharm 导入条异常: ${JSON.stringify(importState)}`);
+    }
     await evaluate("document.getElementById('em-close').click()");
 
     await waitFor(evaluate, "state.cwd && inspectorWorkspace.cwd === state.cwd && !inspectorWorkspace.loading", 60000);

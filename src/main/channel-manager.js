@@ -835,12 +835,58 @@ function createChannelManager(deps) {
     return launch;
   }
 
-  async function prepareIdeSession(cwd) {
+  async function prepareIdeSession(cwd, sessionFile = null) {
     if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
     const channel = await getOrStartIdeChannel(cwd);
     if (!channel || channel.dead || !channel.client.running) throw new Error("IDE review channel 未运行");
+    if (sessionFile && channel.sessionFile !== sessionFile) await switchIdeChannel(channel, sessionFile);
     channel.lastActive = now();
     return { cwd: channel.cwd, sessionFile: channel.sessionFile };
+  }
+
+  async function switchIdeSession(cwd, sessionFile) {
+    if (typeof cwd !== "string" || !cwd || typeof sessionFile !== "string" || !sessionFile) {
+      throw new TypeError("IDE 会话参数无效");
+    }
+    const channel = await getOrStartIdeChannel(cwd);
+    await switchIdeChannel(channel, sessionFile);
+    channel.lastActive = now();
+    return { cwd: channel.cwd, sessionFile: channel.sessionFile };
+  }
+
+  async function newIdeSession(cwd) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    const channel = await getOrStartIdeChannel(cwd);
+    if (!isChannelIdle(channel)) throw new Error("IDE review channel 仍在运行");
+    const response = await channel.client.sendCommand({ type: "new_session" });
+    if (!response.success) throw new Error(response.error || "新建 IDE 会话失败");
+    if (response.data && response.data.cancelled) throw new Error("新建 IDE 会话被取消");
+    const state = await channel.client.sendCommand({ type: "get_state" });
+    const file = state.success && state.data && state.data.sessionFile;
+    if (!file) throw new Error("新建 IDE 会话未返回会话文件");
+    rekeyChannel(channel, file);
+    channel.lastActive = now();
+    return { cwd: channel.cwd, sessionFile: channel.sessionFile };
+  }
+
+  async function switchIdeChannel(channel, sessionFile) {
+    if (!channel || channel.dead || !channel.client.running) throw new Error("IDE review channel 未运行");
+    if (channel.sessionFile === sessionFile) return;
+    if (!isChannelIdle(channel)) throw new Error("IDE review channel 仍在运行");
+    const occupant = pool.get(sessionFile);
+    if (occupant && occupant !== channel) throw new Error("目标会话正在另一个频道中运行");
+    const response = await channel.client.sendCommand({ type: "switch_session", sessionPath: sessionFile });
+    if (!response.success) throw new Error(response.error || "切换 IDE 会话失败");
+    if (response.data && response.data.cancelled) throw new Error("切换 IDE 会话被取消");
+    rekeyChannel(channel, sessionFile);
+  }
+
+  function rekeyChannel(channel, sessionFile) {
+    if (channel.sessionFile && pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+    channel.sessionFile = sessionFile;
+    pool.set(sessionFile, channel);
+    channel.bundleCache.invalidate();
+    resetAutoContinue(channel);
   }
 
   function sendToSession(sessionFile, command) {
@@ -1095,6 +1141,8 @@ function createChannelManager(deps) {
     cancelPrepareProject,
     connectProject,
     prepareIdeSession,
+    switchIdeSession,
+    newIdeSession,
     sendToSession,
     sendCommand,
     switchToSession,

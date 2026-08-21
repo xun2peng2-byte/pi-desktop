@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -12,6 +13,35 @@ const {
   launchProjectOpener,
   selectProjectOpenerCommand,
 } = require("../src/main/project-openers");
+
+function pluginZip() {
+  const name = Buffer.from("META-INF/plugin.xml");
+  const contents = Buffer.from("<idea-plugin><id>com.pi.desktop.review</id></idea-plugin>");
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(contents.length, 18);
+  local.writeUInt32LE(contents.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const localEntry = Buffer.concat([local, name, contents]);
+
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(contents.length, 20);
+  central.writeUInt32LE(contents.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const centralEntry = Buffer.concat([central, name]);
+
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(centralEntry.length, 12);
+  end.writeUInt32LE(localEntry.length, 16);
+  return Buffer.concat([localEntry, centralEntry, end]);
+}
 
 test("PyCharm placeholder does not poison opener cache before manual selection", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-opener-"));
@@ -50,6 +80,83 @@ test("PyCharm placeholder does not poison opener cache before manual selection",
   assert.deepEqual(opened, { ok: true });
   assert.equal(chooserCalls, 1);
   assert.equal(launchCalls, 1);
+});
+
+test("PyCharm plugin build runs out of process, captures failures, and rejects duplicates", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-build-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "tools"));
+  fs.mkdirSync(path.join(root, "pycharm-plugin"));
+  fs.writeFileSync(path.join(root, "tools", "build-pycharm-plugin.js"), "");
+  fs.writeFileSync(path.join(root, "pycharm-plugin", "build.gradle.kts"), "");
+
+  const handlers = new Map();
+  let child;
+  registerProjectOpenerIpc({
+    ipcMain: { handle(channel, handler) { handlers.set(channel, handler); } },
+    app: { getPath() { return root; } },
+    fs,
+    path,
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    BrowserWindow: null,
+    getWindow: () => null,
+    appRoot: root,
+    platform: "test",
+    execFile(_command, _args, _options, callback) { callback(new Error("not found"), ""); },
+    spawn() {
+      child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      return child;
+    },
+    selectProjectOpenerCommand: (commands) => commands[0] || null,
+    launchProjectOpener: async () => {},
+  });
+
+  const first = handlers.get("pycharm:buildPlugin")();
+  const duplicate = await handlers.get("pycharm:buildPlugin")();
+  assert.deepEqual(duplicate, { ok: false, busy: true, error: "PyCharm 插件正在构建，请稍候" });
+  child.stderr.emit("data", "Gradle exploded");
+  child.emit("close", 1);
+  assert.deepEqual(await first, { ok: false, error: "构建 PyCharm 插件失败：Gradle exploded" });
+});
+
+test("PyCharm status reports the artifact build time and clears it when missing", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-status-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pluginRoot = path.join(root, "pycharm-plugin");
+  const artifact = path.join(pluginRoot, "pi-desktop-review.zip");
+  fs.mkdirSync(pluginRoot, { recursive: true });
+  fs.writeFileSync(artifact, pluginZip());
+  const builtAt = new Date(Date.now() - 1234);
+  fs.utimesSync(artifact, builtAt, builtAt);
+
+  const handlers = new Map();
+  registerProjectOpenerIpc({
+    ipcMain: { handle(channel, handler) { handlers.set(channel, handler); } },
+    app: { getPath() { return root; } },
+    fs,
+    path,
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    BrowserWindow: null,
+    getWindow: () => null,
+    appRoot: root,
+    platform: "test",
+    execFile(_command, _args, _options, callback) { callback(new Error("not found"), ""); },
+    spawn: () => ({ unref() {} }),
+    selectProjectOpenerCommand: (commands) => commands[0] || null,
+    launchProjectOpener: async () => {},
+  });
+
+  const status = await handlers.get("pycharm:status")();
+  assert.equal(status.artifact, "pi-desktop-review.zip");
+  assert.equal(status.artifactBuiltAt, fs.statSync(artifact).mtimeMs);
+
+  fs.rmSync(artifact);
+  const missing = await handlers.get("pycharm:status")();
+  assert.equal(missing.artifact, null);
+  assert.equal(missing.artifactBuiltAt, null);
 });
 
 test("Windows opener selection prefers native executables across command aliases", () => {

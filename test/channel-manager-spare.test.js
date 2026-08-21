@@ -181,6 +181,33 @@ test("channel manager exposes the command routing API used by agent IPC", async 
   assert.equal(clients[0].commands.at(-1).type, "set_model");
 });
 
+test("IDE session switching and creation re-key the isolated channel", async (t) => {
+  const { manager, clients } = createHarness(new Map(), { AsyncRevisionCache: CountingCache });
+  t.after(() => manager.killAllChannels());
+
+  const initial = await manager.prepareIdeSession("/project");
+  const channel = manager.pool.get(initial.sessionFile);
+  assert.ok(channel);
+
+  const switched = await manager.switchIdeSession("/project", "/sessions/history.jsonl");
+  assert.equal(switched.sessionFile, "/sessions/history.jsonl");
+  assert.equal(manager.pool.has(initial.sessionFile), false);
+  assert.equal(manager.pool.get(switched.sessionFile), channel);
+  assert.equal(channel.bundleCache.invalidations, 1);
+
+  const fresh = await manager.newIdeSession("/project");
+  assert.equal(fresh.sessionFile, "session-1-new.jsonl");
+  assert.equal(manager.pool.has(switched.sessionFile), false);
+  assert.equal(manager.pool.get(fresh.sessionFile), channel);
+  assert.equal(channel.bundleCache.invalidations, 2);
+  assert.deepEqual(clients[0].commands.map((command) => command.type), [
+    "get_state",
+    "switch_session",
+    "new_session",
+    "get_state",
+  ]);
+});
+
 test("bundles filter models to those configured in models.json", async (t) => {
   const { manager } = createHarness(new Map(), {
     readModelsConfig: () => ({
@@ -307,6 +334,17 @@ test("IDE review channels stay separate from desktop channels", async (t) => {
   assert.notEqual(ideSession.sessionFile, desktopSession);
   assert.equal(manager.pool.get(ideSession.sessionFile).ide, true);
   assert.deepEqual(manager.poolStatus(), []);
+});
+
+test("project IDE prompts reuse one session channel", async (t) => {
+  const { clients, manager } = createHarness(new Map());
+  t.after(() => manager.killAllChannels());
+
+  const first = await manager.prepareIdeSession("/project");
+  const second = await manager.prepareIdeSession("/project");
+
+  assert.equal(clients.length, 1);
+  assert.equal(second.sessionFile, first.sessionFile);
 });
 
 test("idle IDE channels are released by the shared memory reaper", async (t) => {

@@ -155,13 +155,20 @@ function findPycharmPluginArtifact({ appRoot, env = process.env, fs = nodeFs, pa
     if (candidate === distributions) {
       let names;
       try { names = fs.readdirSync(candidate).filter((name) => name.endsWith(".zip")).sort().reverse(); } catch { names = []; }
-      const found = names.find((name) => fs.statSync(path.join(candidate, name)).isFile());
+      const found = names.find((name) => {
+        const file = path.join(candidate, name);
+        return isPycharmPluginFile(file, { fs });
+      });
       if (found) return path.join(candidate, found);
-    } else if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    } else if (isPycharmPluginFile(candidate, { fs })) {
       return candidate;
     }
   }
   return null;
+}
+
+function isPycharmPluginFile(file, { fs = nodeFs } = {}) {
+  try { return fs.statSync(file).isFile() && isPycharmPluginArchive(fs.readFileSync(file)); } catch { return false; }
 }
 
 function zipEntries(buffer) {
@@ -203,6 +210,20 @@ function zipEntryData(buffer, entry) {
   throw new Error(`不支持 ZIP 压缩方式 ${entry.compression}`);
 }
 
+function isPycharmPluginArchive(buffer) {
+  const entries = zipEntries(buffer);
+  if (entries.some((entry) => safeZipName(entry.name) === "META-INF/plugin.xml")) return true;
+  return entries.some((entry) => {
+    const name = safeZipName(entry.name);
+    if (entry.name.endsWith("/") || !/(^|\/)lib\/[^/]+\.jar$/i.test(name)) return false;
+    try {
+      return isPycharmPluginArchive(zipEntryData(buffer, entry));
+    } catch {
+      return false;
+    }
+  });
+}
+
 function safeZipName(name) {
   const normalized = String(name || "").replace(/\\/g, "/");
   if (!normalized || normalized.startsWith("/") || /^[a-z]:\//i.test(normalized)) throw new Error("PyCharm 插件 ZIP 包含非法路径");
@@ -215,7 +236,7 @@ function extractPycharmPlugin(artifact, destination, { fs = nodeFs, path = nodeP
   for (const entry of zipEntries(buffer)) {
     const name = safeZipName(entry.name);
     const target = path.join(destination, name);
-    if (entry.name.endsWith("/")) {
+    if (name.endsWith("/")) {
       fs.mkdirSync(target, { recursive: true });
       continue;
     }
@@ -225,34 +246,106 @@ function extractPycharmPlugin(artifact, destination, { fs = nodeFs, path = nodeP
 }
 
 function pluginRoot(staging, { fs = nodeFs, path = nodePath } = {}) {
-  const direct = path.join(staging, "META-INF", "plugin.xml");
-  if (fs.existsSync(direct)) return staging;
+  if (hasPycharmPluginDescriptor(staging, { fs, path })) return staging;
   const children = fs.readdirSync(staging, { withFileTypes: true }).filter((entry) => entry.isDirectory());
   if (children.length !== 1) return null;
   const nested = path.join(staging, children[0].name);
-  return fs.existsSync(path.join(nested, "META-INF", "plugin.xml")) ? nested : null;
+  return hasPycharmPluginDescriptor(nested, { fs, path }) ? nested : null;
+}
+
+function hasPycharmPluginDescriptor(root, { fs = nodeFs, path = nodePath } = {}) {
+  const descriptor = path.join(root, "META-INF", "plugin.xml");
+  try {
+    if (fs.statSync(descriptor).isFile()) return true;
+  } catch {
+    // 缺少描述文件或条目不是可读文件。
+  }
+  let entries;
+  try { entries = fs.readdirSync(path.join(root, "lib"), { withFileTypes: true }); } catch { return false; }
+  return entries.some((entry) => {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".jar")) return false;
+    try { return isPycharmPluginArchive(fs.readFileSync(path.join(root, "lib", entry.name))); } catch { return false; }
+  });
+}
+
+function pathExists(target, fs = nodeFs) {
+  try { fs.lstatSync(target); return true; } catch { return false; }
+}
+
+function removePycharmPath(target, fs = nodeFs) {
+  fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+function replacePycharmPlugin(source, destination, { fs = nodeFs, path = nodePath } = {}) {
+  const backup = `${destination}.backup-${process.pid}-${Date.now()}`;
+  let oldMoved = false;
+  let newMoved = false;
+  try {
+    if (pathExists(destination, fs)) {
+      fs.renameSync(destination, backup);
+      oldMoved = true;
+    }
+    fs.renameSync(source, destination);
+    newMoved = true;
+    if (!hasPycharmPluginDescriptor(destination, { fs, path })) throw new Error("PyCharm 插件目录校验失败");
+    return { backup: oldMoved ? backup : null, destination };
+  } catch (error) {
+    if (newMoved && pathExists(destination, fs)) {
+      try { removePycharmPath(destination, fs); } catch { /* 保留原始安装错误。 */ }
+    }
+    if (oldMoved && !pathExists(destination, fs)) {
+      try { fs.renameSync(backup, destination); } catch { /* 原目录无法恢复时保留原始错误。 */ }
+    }
+    throw error;
+  }
+}
+
+function commitPycharmReplacement(replacement, fs = nodeFs) {
+  if (!replacement.backup) return;
+  try { removePycharmPath(replacement.backup, fs); } catch { /* 新插件已安装，遗留备份不阻断导入。 */ }
+}
+
+function rollbackPycharmReplacement(replacement, fs = nodeFs) {
+  if (pathExists(replacement.destination, fs)) removePycharmPath(replacement.destination, fs);
+  if (replacement.backup && pathExists(replacement.backup, fs)) {
+    fs.renameSync(replacement.backup, replacement.destination);
+  }
 }
 
 function installPycharmPlugin({ artifact, configRoots, fs = nodeFs, path = nodePath } = {}) {
   if (!artifact || !fs.existsSync(artifact)) throw new Error("缺少 PyCharm 插件 ZIP，请先完成插件构建");
   if (!configRoots.length) throw new Error("未找到 PyCharm 配置目录，请先启动一次 PyCharm 后重试");
   const installed = [];
-  for (const configRoot of configRoots) {
-    const pluginsRoot = path.join(configRoot, "plugins");
-    fs.mkdirSync(pluginsRoot, { recursive: true });
-    const staging = fs.mkdtempSync(path.join(pluginsRoot, ".pi-desktop-review-"));
-    try {
-      extractPycharmPlugin(artifact, staging, { fs, path });
-      const source = pluginRoot(staging, { fs, path });
-      if (!source) throw new Error("PyCharm 插件 ZIP 缺少 META-INF/plugin.xml");
-      const destination = path.join(pluginsRoot, PYCHARM_PLUGIN_DESTINATION.replace(/\.zip$/i, ""));
-      fs.rmSync(destination, { recursive: true, force: true });
-      fs.renameSync(source, destination);
-      if (!fs.existsSync(path.join(destination, "META-INF", "plugin.xml"))) throw new Error("PyCharm 插件目录校验失败");
-      installed.push(destination);
-    } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
+  const replacements = [];
+  try {
+    for (const configRoot of configRoots) {
+      const pluginsRoot = path.join(configRoot, "plugins");
+      fs.mkdirSync(pluginsRoot, { recursive: true });
+      const staging = fs.mkdtempSync(path.join(pluginsRoot, ".pi-desktop-review-"));
+      try {
+        extractPycharmPlugin(artifact, staging, { fs, path });
+        const source = pluginRoot(staging, { fs, path });
+        if (!source) throw new Error("PyCharm 插件 ZIP 缺少 META-INF/plugin.xml");
+        const destination = path.join(pluginsRoot, PYCHARM_PLUGIN_DESTINATION.replace(/\.zip$/i, ""));
+        try {
+          replacements.push(replacePycharmPlugin(source, destination, { fs, path }));
+        } catch (error) {
+          if (error?.code === "EPERM" || error?.code === "EACCES") {
+            throw new Error(`无法覆盖现有 PyCharm 插件目录：${destination}。PyCharm 可能正在运行并锁定该目录，请关闭 PyCharm 后重试（${error.code}）`);
+          }
+          throw error;
+        }
+        installed.push(destination);
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
     }
+    for (const replacement of replacements) commitPycharmReplacement(replacement, fs);
+  } catch (error) {
+    for (const replacement of replacements.reverse()) {
+      try { rollbackPycharmReplacement(replacement, fs); } catch { /* 保留首个安装错误。 */ }
+    }
+    throw error;
   }
   return { installed, restartRequired: true };
 }
