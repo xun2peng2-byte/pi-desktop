@@ -1408,3 +1408,6 @@ function applyModelsChangeResult(res, msg) {
   rebuildModelPicker();
   renderProviderList();
 }
+
+// 懒加载入口显式注册，避免代理函数在不同 Chromium 全局环境下无法被替换。
+window.openProviderManager = openProviderManager;

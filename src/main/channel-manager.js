@@ -869,6 +869,36 @@ function createChannelManager(deps) {
     return { cwd: channel.cwd, sessionFile: channel.sessionFile };
   }
 
+  async function getIdeSessionOptions(cwd, sessionFile = null) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    const channel = await getOrStartIdeChannel(cwd);
+    if (sessionFile && channel.sessionFile !== sessionFile) await switchIdeChannel(channel, sessionFile);
+    channel.lastActive = now();
+    const bundle = await channelBundle(channel);
+    return {
+      sessionFile: channel.sessionFile,
+      currentModel: bundle.state && bundle.state.model ? bundle.state.model : null,
+      models: bundle.models,
+      providerNames: bundle.providerNames,
+      providerMeta: bundle.providerMeta,
+    };
+  }
+
+  async function setIdeModel(cwd, sessionFile, provider, modelId) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
+      throw new TypeError("模型参数无效");
+    }
+    const channel = await getOrStartIdeChannel(cwd);
+    if (!isChannelIdle(channel)) throw new Error("当前审查正在运行，请先停止后切换模型");
+    if (sessionFile && channel.sessionFile !== sessionFile) await switchIdeChannel(channel, sessionFile);
+    const response = await channel.client.sendCommand({ type: "set_model", provider, modelId });
+    if (!response.success) throw new Error(response.error || "模型切换失败");
+    channel.bundleCache.invalidate();
+    channel.lastActive = now();
+    return { sessionFile: channel.sessionFile, model: response.data || null };
+  }
+
   async function switchIdeChannel(channel, sessionFile) {
     if (!channel || channel.dead || !channel.client.running) throw new Error("IDE review channel 未运行");
     if (channel.sessionFile === sessionFile) return;
@@ -1143,6 +1173,8 @@ function createChannelManager(deps) {
     prepareIdeSession,
     switchIdeSession,
     newIdeSession,
+    getIdeSessionOptions,
+    setIdeModel,
     sendToSession,
     sendCommand,
     switchToSession,

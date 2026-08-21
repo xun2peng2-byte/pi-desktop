@@ -8,6 +8,7 @@
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="PI Review" anchor="right" factoryClass="com.pi.desktop.review.PiReviewToolWindowFactory" />
         <projectService serviceImplementation="com.pi.desktop.review.PiReviewProjectService" />
+        <postStartupActivity implementation="com.pi.desktop.review.PiReviewStartupActivity" />
     </extensions>
 
     <actions>

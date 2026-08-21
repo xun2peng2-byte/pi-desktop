@@ -64,6 +64,26 @@ data class IdeHistory(
     val total: Int = 0,
 )
 
+data class IdeModel(
+    val provider: String = "",
+    val id: String = "",
+    val name: String = "",
+    val reasoning: Boolean = false,
+)
+
+data class IdeProviderMeta(
+    val family: String = "",
+    val keyLabel: String = "",
+)
+
+data class IdeSessionOptions(
+    val sessionFile: String? = null,
+    val currentModel: IdeModel? = null,
+    val models: List<IdeModel> = emptyList(),
+    val providerNames: Map<String, String> = emptyMap(),
+    val providerMeta: Map<String, IdeProviderMeta> = emptyMap(),
+)
+
 class IdeBridgeClient(
     private val projectRoot: String,
     private val onEvent: (JsonObject) -> Unit,
@@ -144,6 +164,50 @@ class IdeBridgeClient(
 
     fun switchSession(file: String, callback: (IdeSession?, String?) -> Unit) {
         postSession("/v1/sessions/switch", mapOf("file" to file), callback)
+    }
+
+    fun loadOptions(sessionFile: String?, callback: (IdeSessionOptions?, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val suffix = sessionFile?.takeIf { it.isNotBlank() }?.let { "&sessionFile=${encode(it)}" } ?: ""
+                val response = http.send(
+                    request("/v1/sessions/options?projectRoot=${encode(projectRoot)}$suffix", bridge).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                callback(gson.fromJson(response.body(), JsonObject::class.java).let { json ->
+                    gson.fromJson(json, IdeSessionOptions::class.java)
+                }, null)
+            } catch (error: Exception) {
+                callback(null, error.message ?: "无法读取模型选项")
+            }
+        }
+    }
+
+    fun setModel(provider: String, modelId: String, callback: (IdeModel?, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val payload = mapOf(
+                    "projectRoot" to projectRoot,
+                    "provider" to provider,
+                    "modelId" to modelId,
+                )
+                val response = http.send(
+                    request("/v1/sessions/model", bridge)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload)))
+                        .build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                val json = gson.fromJson(response.body(), JsonObject::class.java)
+                callback(json.getAsJsonObject("model")?.let { gson.fromJson(it, IdeModel::class.java) }, null)
+            } catch (error: Exception) {
+                callback(null, error.message ?: "模型切换失败")
+            }
+        }
     }
 
     fun cancel(requestId: String) {

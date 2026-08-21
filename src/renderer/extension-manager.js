@@ -66,6 +66,9 @@ function closeExtensionManager() {
   els.input.focus();
 }
 
+// 懒加载入口显式注册，避免代理函数在不同 Chromium 全局环境下无法被替换。
+window.openExtensionManager = openExtensionManager;
+
 els.extensionsOverlay.addEventListener("click", (e) => {
   if (e.target === els.extensionsOverlay) closeExtensionManager();
 });

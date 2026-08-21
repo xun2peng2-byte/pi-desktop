@@ -302,9 +302,13 @@ function registerProjectOpenerIpc(deps) {
           return;
         }
         const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
-        settle(artifact
-          ? { ok: true, artifact: path.basename(artifact) }
-          : { ok: false, error: "构建完成但没有生成可安装的 PyCharm 插件 ZIP" });
+        if (!artifact) {
+          settle({ ok: false, error: "构建完成但没有生成可安装的 PyCharm 插件 ZIP" });
+          return;
+        }
+        const artifactBuiltAt = Date.now();
+        fs.utimesSync(artifact, new Date(artifactBuiltAt), new Date(artifactBuiltAt));
+        settle({ ok: true, artifact: path.basename(artifact), artifactBuiltAt });
       });
       timer = setTimeout(() => {
         child.kill();
@@ -319,7 +323,7 @@ function registerProjectOpenerIpc(deps) {
   ipcMain.handle("projects:openWith", (event, payload) => openProjectWith(event, payload));
   ipcMain.handle("projects:openPycharm", (event, dir) => openProjectWith(event, { id: "pycharm", dir }));
   ipcMain.handle("pycharm:status", async () => {
-    const openers = await detectProjectOpeners(false);
+    const openers = await detectProjectOpeners(true);
     const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
     let artifactBuiltAt = null;
     if (artifact) {

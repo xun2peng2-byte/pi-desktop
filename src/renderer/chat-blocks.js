@@ -21,25 +21,6 @@ function renderEmptyState() {
   const unavailable = !pending && !state.connected;
   const emptyProject = isEmptyProjectCwd(state.cwd);
   const location = projectLocationLabel(state.cwd);
-  const suggestions = emptyProject
-    ? `<button class="suggestion-chip" data-q="帮我分析这个技术问题，并给出可执行的解决思路">
-          <span class="suggestion-title">分析技术问题</span><span class="suggestion-sub">定位 · 方案</span>
-        </button>
-        <button class="suggestion-chip" data-q="比较几种可行的实现方案，说明各自的取舍">
-          <span class="suggestion-title">比较实现方案</span><span class="suggestion-sub">选型 · 取舍</span>
-        </button>
-        <button class="suggestion-chip" data-q="帮我把这个需求拆成清晰的实现步骤和验收标准">
-          <span class="suggestion-title">拆解需求</span><span class="suggestion-sub">步骤 · 验收</span>
-        </button>`
-    : `<button class="suggestion-chip" data-q="介绍一下这个项目的整体结构、入口和核心模块">
-          <span class="suggestion-title">项目结构概览</span><span class="suggestion-sub">入口 · 核心模块</span>
-        </button>
-        <button class="suggestion-chip" data-q="检查最近的改动，找出潜在问题并给出修复建议">
-          <span class="suggestion-title">审查最近改动</span><span class="suggestion-sub">潜在问题 · 修复建议</span>
-        </button>
-        <button class="suggestion-chip" data-q="为核心逻辑补充单元测试，先分析现有测试覆盖情况">
-          <span class="suggestion-title">补充单元测试</span><span class="suggestion-sub">先分析覆盖情况</span>
-        </button>`;
   els.chat.innerHTML = `
     <div class="chat-empty">
       <span class="empty-logo">π</span>
@@ -53,17 +34,7 @@ function renderEmptyState() {
           : emptyProject
             ? `pi 已就绪。<br>当前对话不绑定项目目录。`
             : `pi 已在 <b>${escapeHtml(location)}</b> 就绪。<br>可以让它读代码、修 bug、跑命令、做重构。`}</p>
-      <div class="empty-suggestions" ${pending || unavailable ? "hidden" : ""}>
-        ${suggestions}
-      </div>
     </div>`;
-  els.chat.querySelectorAll(".suggestion-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      els.input.value = chip.dataset.q;
-      autogrow();
-      els.input.focus();
-    });
-  });
   stickToBottom = true;
   updateChatScrollButton();
 }
@@ -313,7 +284,7 @@ function finalizeBlockEl(block, el) {
 function buildBlockEl(block) {
   switch (block.kind) {
     case "user": {
-      // pi CLI 风格：❯ 前缀 + 纯文本，不用气泡
+      // 用户消息保持轻量气泡，避免和工具、文件结果混成同一种卡片。
       const el = document.createElement("div");
       el.className = "msg-user-line";
       el.__chatBlock = block;
@@ -363,7 +334,7 @@ function buildBlockEl(block) {
           '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
           '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
           '</div>';
-      el.innerHTML = `<span class="user-chevron">❯</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
+      el.innerHTML = `<span class="user-role">你</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
       return finalizeBlockEl(block, el);
     }
 

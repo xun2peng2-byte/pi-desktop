@@ -296,6 +296,11 @@ button { font-family: var(--sans); }
 .icon-btn.muted { color: var(--text-faint); }
 .icon-btn.active { color: var(--accent); background: var(--accent-soft); }
 
+/* 工作区全局入口：保留图标识别，同时让供应商/插件不再依赖 tooltip 才能找到。 */
+.workspace-global-action { gap: 5px; padding: 0 8px; color: var(--text-dim); font-size: 11px; }
+.workspace-global-action svg { width: 14px; height: 14px; }
+.workspace-global-action:hover { color: var(--text); }
+
 /* ---------------- 侧边栏 ---------------- */
 
 #sidebar {
@@ -353,7 +358,7 @@ body.col-resizing * { cursor: col-resize !important; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 8px;
+  padding: 0 9px 8px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0;
@@ -427,7 +432,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-filter {
   width: 100%;
   padding: 7px 11px 7px 31px;
-  background: var(--tint);
+  background: color-mix(in srgb, var(--bg) 42%, transparent);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   color: var(--text);
@@ -487,7 +492,7 @@ body.col-resizing * { cursor: col-resize !important; }
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 8px 10px 8px 13px;
+  padding: 9px 10px 9px 13px;
   border: 1px solid transparent;
   border-radius: var(--r-md);
   cursor: pointer;
@@ -496,7 +501,7 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .session-item:hover { background: var(--bg-hover); }
 .session-item.active {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-sidebar));
   border-color: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .session-item.needs-attention:not(.active) { background: color-mix(in srgb, var(--green) 5%, transparent); }
@@ -515,7 +520,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-main { flex: 1; min-width: 0; }
 
 .session-title {
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.45;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -525,7 +530,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-meta {
   margin-top: 2.5px;
   font-size: 11px;
-  color: var(--text-faint);
+  color: color-mix(in srgb, var(--text-faint) 88%, transparent);
   display: flex;
   align-items: center;
   gap: 6px;

@@ -122,6 +122,51 @@ test("PyCharm plugin build runs out of process, captures failures, and rejects d
   assert.deepEqual(await first, { ok: false, error: "构建 PyCharm 插件失败：Gradle exploded" });
 });
 
+test("PyCharm plugin build updates the artifact event time after a reused ZIP", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-build-time-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const distributions = path.join(root, "pycharm-plugin", "build", "distributions");
+  fs.mkdirSync(path.join(root, "tools"));
+  fs.mkdirSync(distributions, { recursive: true });
+  fs.writeFileSync(path.join(root, "tools", "build-pycharm-plugin.js"), "");
+  fs.writeFileSync(path.join(root, "pycharm-plugin", "build.gradle.kts"), "");
+  const artifact = path.join(distributions, "pi-pycharm-plugin-0.1.0.zip");
+  fs.writeFileSync(artifact, pluginZip());
+  const oldTime = new Date(Date.now() - 60_000);
+  fs.utimesSync(artifact, oldTime, oldTime);
+
+  const handlers = new Map();
+  let child;
+  registerProjectOpenerIpc({
+    ipcMain: { handle(channel, handler) { handlers.set(channel, handler); } },
+    app: { getPath() { return root; } },
+    fs,
+    path,
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    BrowserWindow: null,
+    getWindow: () => null,
+    appRoot: root,
+    platform: "test",
+    execFile(_command, _args, _options, callback) { callback(new Error("not found"), ""); },
+    spawn() {
+      child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      return child;
+    },
+    selectProjectOpenerCommand: (commands) => commands[0] || null,
+    launchProjectOpener: async () => {},
+  });
+
+  const build = handlers.get("pycharm:buildPlugin")();
+  child.emit("close", 0);
+  const result = await build;
+  assert.equal(result.ok, true);
+  assert.ok(result.artifactBuiltAt > oldTime.getTime());
+  assert.ok(fs.statSync(artifact).mtimeMs >= result.artifactBuiltAt - 2);
+});
+
 test("PyCharm status reports the artifact build time and clears it when missing", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-status-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

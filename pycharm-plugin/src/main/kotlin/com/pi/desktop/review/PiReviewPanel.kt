@@ -1,6 +1,7 @@
 package com.pi.desktop.review
 
 import com.google.gson.JsonObject
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -25,52 +26,78 @@ import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JButton
+import javax.swing.JMenuItem
 import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
+import javax.swing.Scrollable
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.JTextPane
 import javax.swing.JSplitPane
 import javax.swing.KeyStroke
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.UIManager
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
+import javax.swing.text.SimpleAttributeSet
+import javax.swing.text.StyleConstants
 
-class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)), com.intellij.openapi.Disposable {
+class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), com.intellij.openapi.Disposable {
     private companion object {
         const val MAX_OUTPUT_CHARS = 200_000
         const val EMPTY_CARD = "empty"
         const val OUTPUT_CARD = "output"
         const val DEFAULT_CONTEXT_PROMPT = "解释这段代码，并指出潜在问题"
+        const val SIDEBAR_WIDTH = 220
+        const val SIDEBAR_ANIMATION_DURATION_MS = 160
+        const val SIDEBAR_ANIMATION_INTERVAL_MS = 16
     }
 
-    private val output = JTextArea()
-    private val prompt = PromptArea("询问当前项目，或从编辑器发送选中的代码…")
+    private val output = ConversationView(MAX_OUTPUT_CHARS)
+    private val prompt = PromptArea("询问 PI，或选中代码后快速提问…")
     private val status = JLabel("正在连接 PI Desktop…")
     private val statusDot = StatusDot(ReviewStatus.CONNECTING)
-    private val ask = ReviewButton("Ask PI", primary = true)
-    private val stop = ReviewButton("停止", primary = false)
+    private val ask = ReviewButton(primary = true, width = 34, icon = AllIcons.General.ArrowUp)
+    private val stop = ReviewButton(primary = false, width = 34, icon = AllIcons.Actions.Cancel)
     private val outputCards = JPanel(CardLayout())
     private val contextBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
     private val contextLabel = JLabel()
-    private val contextClear = ReviewButton("×", primary = false, width = 28)
+    private val contextClear = ReviewButton(primary = false, width = 28, icon = AllIcons.Actions.Close)
+    private val contextPreview = JTextArea()
+    private val contextPreviewScroll = JScrollPane(contextPreview)
     private val changesPanel = JPanel()
     private val changesScroll = JScrollPane(changesPanel)
-    private val sessionSearch = JTextField()
+    private val sessionSearch = HintTextField("搜索会话")
     private val sessionRows = JPanel()
     private val sessionTitle = JLabel("新会话")
     private val sessionCount = JLabel()
-    private val newSession = ReviewButton("+", primary = false, width = 32)
-    private val refreshSessions = ReviewButton("↻", primary = false, width = 32)
+    private val newSession = ReviewButton(primary = false, width = 32, icon = AllIcons.General.Add)
+    private val chatNewSession = ReviewButton(primary = false, width = 32, icon = AllIcons.General.Add)
+    private val refreshSessions = ReviewButton(primary = false, width = 32, icon = AllIcons.Actions.Refresh)
+    private val sidebarToggle = ReviewButton(primary = false, width = 30, icon = AllIcons.Actions.Back)
+    private val changesToggle = ReviewButton(primary = false, width = 170, icon = AllIcons.Actions.Expandall)
+    private val providerPicker = ReviewButton(primary = false, width = 104, icon = AllIcons.General.Settings)
+    private val modelPicker = ReviewButton(primary = false, width = 148, icon = AllIcons.Nodes.Module)
+    private val changesView = JPanel(BorderLayout(0, 4))
     private var sessions: List<IdeSession> = emptyList()
     private var activeSessionFile: String? = null
     private var sessionOperation = 0
     private var sessionBusy = false
+    private var sidebarOpen = false
+    private var sidebarAnimation: Timer? = null
+    private var changesExpanded = false
+    private var changedFileCount = 0
+    private val changedPaths = linkedSetOf<String>()
+    private var sessionOptions: IdeSessionOptions? = null
+    private var modelBusy = false
     @Volatile private var activeRequestId: String? = null
     @Volatile private var activeSubmissionId: String? = null
     @Volatile private var requestInFlight = false
@@ -80,66 +107,23 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
 
     init {
         background = uiColor("Panel.background", Color(0x1E, 0x1F, 0x22))
-        border = BorderFactory.createEmptyBorder(14, 14, 12, 14)
+        border = BorderFactory.createEmptyBorder(8, 10, 10, 10)
 
-        output.isEditable = false
-        output.lineWrap = true
-        output.wrapStyleWord = true
-        output.font = UIManager.getFont("EditorPane.font")?.deriveFont(13f)
-            ?: Font(Font.SANS_SERIF, Font.PLAIN, 13)
-        output.foreground = uiColor("EditorPane.foreground", uiColor("Label.foreground", Color.LIGHT_GRAY))
         output.background = uiColor("EditorPane.background", uiColor("TextArea.background", background))
-        output.caretColor = uiColor("TextField.caretForeground", output.foreground)
-        output.margin = Insets(14, 16, 14, 16)
-
-        val header = JPanel(BorderLayout(10, 0)).apply {
-            isOpaque = false
-            border = BorderFactory.createEmptyBorder(0, 2, 0, 2)
-            toolTipText = project.basePath
-        }
-        val identity = JPanel().apply {
-            isOpaque = false
-            layout = BoxLayout(this, BoxLayout.X_AXIS)
-        }
-        val titleGroup = JPanel().apply {
-            isOpaque = false
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-        }
-        val title = JLabel("PI Desktop").apply {
-            font = font.deriveFont(Font.BOLD, 15f)
-            foreground = uiColor("Label.foreground", Color(0xF2, 0xF4, 0xF8))
-        }
-        val projectLabel = JLabel(project.name).apply {
-            font = font.deriveFont(Font.PLAIN, 11f)
-            foreground = uiColor("Label.disabledForeground", Color(0x91, 0x98, 0xA5))
-            toolTipText = project.basePath
-        }
-        titleGroup.add(title)
-        titleGroup.add(Box.createVerticalStrut(2))
-        titleGroup.add(projectLabel)
-        identity.add(BrandMark())
-        identity.add(Box.createHorizontalStrut(9))
-        identity.add(titleGroup)
-        header.add(identity, BorderLayout.WEST)
-        header.add(JLabel("PROJECT REVIEW").apply {
-            font = Font(Font.MONOSPACED, Font.BOLD, 9)
-            foreground = uiColor("Label.disabledForeground", Color(0x76, 0x7D, 0x88))
-        }, BorderLayout.EAST)
+        output.minimumSize = Dimension(0, 0)
 
         val emptyState = JPanel().apply {
             isOpaque = false
-            border = BorderFactory.createEmptyBorder(24, 20, 24, 20)
+            border = BorderFactory.createEmptyBorder(20, 16, 20, 16)
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             add(Box.createVerticalGlue())
-            add(BrandMark(42).apply { alignmentX = CENTER_ALIGNMENT })
-            add(Box.createVerticalStrut(13))
-            add(JLabel("开始审查").apply {
+            add(JLabel("开始新的对话").apply {
                 alignmentX = CENTER_ALIGNMENT
-                font = font.deriveFont(Font.BOLD, 14f)
+                font = font.deriveFont(Font.BOLD, 15f)
                 foreground = uiColor("Label.foreground", Color(0xE8, 0xEA, 0xED))
             })
             add(Box.createVerticalStrut(5))
-            add(JLabel("向 PI Desktop 询问 ${project.name} 中的代码").apply {
+            add(JLabel("在 ${project.name} 中询问、审查和修改代码").apply {
                 alignmentX = CENTER_ALIGNMENT
                 horizontalAlignment = SwingConstants.CENTER
                 font = font.deriveFont(Font.PLAIN, 12f)
@@ -153,6 +137,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         outputScroll.background = output.background
         outputScroll.viewport.background = output.background
         outputScroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+        outputScroll.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+        outputScroll.minimumSize = Dimension(0, 0)
         changesPanel.isOpaque = false
         changesPanel.layout = BoxLayout(changesPanel, BoxLayout.Y_AXIS)
         changesScroll.border = BorderFactory.createEmptyBorder()
@@ -163,38 +149,84 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         changesScroll.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
         changesScroll.preferredSize = Dimension(10, 0)
         changesScroll.isVisible = false
+        changesToggle.isVisible = false
+        changesToggle.toolTipText = "展开或收起文件改动"
+        changesToggle.addActionListener {
+            changesExpanded = !changesExpanded
+            changesScroll.isVisible = changesExpanded
+            changesToggle.icon = if (changesExpanded) AllIcons.Actions.Collapseall else AllIcons.Actions.Expandall
+            changesScroll.revalidate()
+            changesView.revalidate()
+            changesView.repaint()
+        }
+        changesView.isOpaque = false
+        changesView.isVisible = false
+        changesView.add(changesToggle, BorderLayout.NORTH)
+        changesView.add(changesScroll, BorderLayout.CENTER)
         val outputView = JPanel(BorderLayout(0, 8)).apply {
             isOpaque = false
             add(outputScroll, BorderLayout.CENTER)
-            add(changesScroll, BorderLayout.SOUTH)
+            add(changesView, BorderLayout.SOUTH)
         }
         outputCards.isOpaque = false
         outputCards.background = output.background
         outputCards.border = BorderFactory.createEmptyBorder()
         outputCards.add(emptyState, EMPTY_CARD)
         outputCards.add(outputView, OUTPUT_CARD)
-        outputCards.minimumSize = Dimension(240, 140)
+        outputCards.minimumSize = Dimension(0, 140)
 
         prompt.lineWrap = true
         prompt.wrapStyleWord = true
         prompt.toolTipText = "输入项目级问题；从编辑器触发 Ask PI 时会附加当前文件或选区"
         prompt.font = UIManager.getFont("TextArea.font")?.deriveFont(13f)
             ?: Font(Font.SANS_SERIF, Font.PLAIN, 13)
-        prompt.foreground = uiColor("TextArea.foreground", uiColor("Label.foreground", Color.LIGHT_GRAY))
-        prompt.background = output.background
+        prompt.foreground = uiColor(
+            "TextField.foreground",
+            uiColor("EditorPane.foreground", Color(0xE8, 0xEA, 0xED)),
+        )
+        prompt.background = uiColor("TextField.background", uiColor("TextArea.background", output.background))
         prompt.caretColor = uiColor("TextField.caretForeground", prompt.foreground)
-        prompt.margin = Insets(13, 14, 13, 14)
+        prompt.margin = Insets(10, 12, 10, 12)
         val promptScroll = JScrollPane(prompt).apply {
-            preferredSize = Dimension(260, 92)
-            border = RoundedBorder(uiColor("Component.border", Color(0x3A, 0x3D, 0x43)), 10)
+            preferredSize = Dimension(10, 86)
+            minimumSize = Dimension(0, 70)
+            border = RoundedBorder(uiColor("Component.border", Color(0x3A, 0x3D, 0x43)), 7)
             viewportBorder = BorderFactory.createEmptyBorder()
-            background = output.background
-            viewport.background = output.background
+            background = prompt.background
+            viewport.background = prompt.background
             horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         }
 
+        contextPreview.isEditable = false
+        contextPreview.lineWrap = false
+        contextPreview.wrapStyleWord = false
+        contextPreview.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        contextPreview.foreground = uiColor(
+            "EditorPane.foreground",
+            uiColor("TextArea.foreground", Color(0xE8, 0xEA, 0xED)),
+        )
+        contextPreview.background = uiColor("EditorPane.background", Color(0x24, 0x27, 0x2C))
+        contextPreview.caretColor = contextPreview.foreground
+        contextPreview.margin = Insets(8, 10, 8, 10)
+        contextPreview.toolTipText = "已附加的代码上下文，可滚动查看并复制"
+        contextPreviewScroll.apply {
+            preferredSize = Dimension(10, 116)
+            minimumSize = Dimension(0, 64)
+            border = RoundedBorder(uiColor("Component.border", Color(0x3A, 0x3D, 0x43)), 7)
+            viewportBorder = BorderFactory.createEmptyBorder()
+            background = contextPreview.background
+            viewport.background = contextPreview.background
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            isVisible = false
+        }
+
         contextBar.isOpaque = false
-        contextBar.border = BorderFactory.createEmptyBorder(0, 4, 0, 4)
+        contextBar.border = BorderFactory.createCompoundBorder(
+            RoundedBorder(uiColor("Component.border", Color(0x3A, 0x3D, 0x43)), 6),
+            BorderFactory.createEmptyBorder(3, 7, 3, 3),
+        )
+        contextBar.background = uiColor("TextArea.background", output.background)
         contextBar.isVisible = false
         contextBar.add(JLabel("上下文").apply {
             font = Font(Font.SANS_SERIF, Font.BOLD, 10)
@@ -207,9 +239,30 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         contextClear.addActionListener { clearContext() }
         contextBar.add(contextClear)
 
-        ask.toolTipText = "发送项目消息；从编辑器触发可附加当前代码"
+        providerPicker.text = "供应商"
+        providerPicker.toolTipText = "选择供应商"
+        modelPicker.text = "模型"
+        modelPicker.toolTipText = "选择模型"
+        providerPicker.addActionListener { showProviderPicker() }
+        modelPicker.addActionListener { showModelPicker() }
+        val selectors = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+            isOpaque = false
+            add(providerPicker)
+            add(modelPicker)
+        }
+        val composerTop = JPanel().apply {
+            isOpaque = false
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(contextBar)
+            add(contextPreviewScroll)
+            add(selectors)
+        }
+
+        ask.toolTipText = "发送消息（Enter）"
         ask.addActionListener { askProject() }
-        stop.toolTipText = "停止当前 PI Desktop 请求"
+        chatNewSession.toolTipText = "新建会话"
+        chatNewSession.addActionListener { createSession() }
+        stop.toolTipText = "停止当前生成"
         stop.addActionListener {
             activeRequestId?.let {
                 setStatus("正在停止…", ReviewStatus.WARNING)
@@ -229,52 +282,66 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             status.foreground = uiColor("Label.disabledForeground", Color(0x91, 0x98, 0xA5))
             add(status)
         }
-        val shortcut = JLabel("Ctrl+Enter").apply {
-            font = Font(Font.MONOSPACED, Font.PLAIN, 10)
-            foreground = uiColor("Label.disabledForeground", Color(0x76, 0x7D, 0x88))
-        }
         val footer = JPanel(BorderLayout(8, 0)).apply {
             isOpaque = false
             border = BorderFactory.createEmptyBorder(2, 2, 0, 2)
             add(footerStatus, BorderLayout.CENTER)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply {
                 isOpaque = false
-                add(shortcut)
                 add(buttons)
             }, BorderLayout.EAST)
         }
-        val composerBottom = JPanel(BorderLayout(0, 6)).apply {
-            isOpaque = false
-            add(footer, BorderLayout.CENTER)
-        }
-        val composer = JPanel(BorderLayout(0, 8)).apply {
-            isOpaque = false
-            add(contextBar, BorderLayout.NORTH)
+        val composer = SurfacePanel(
+            uiColor("TextArea.background", output.background),
+            uiColor("Component.border", Color(0x3A, 0x3D, 0x43)),
+            uiColor("ProgressBar.foreground", Color(0x3D, 0xC9, 0x6E)),
+            10,
+        ).apply {
+            layout = BorderLayout(0, 8)
+            border = BorderFactory.createEmptyBorder(7, 9, 6, 9)
+            minimumSize = Dimension(0, 118)
+            add(composerTop, BorderLayout.NORTH)
             add(promptScroll, BorderLayout.CENTER)
-            add(composerBottom, BorderLayout.SOUTH)
+            add(footer, BorderLayout.SOUTH)
         }
+        prompt.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(event: FocusEvent) {
+                composer.setFocused(true)
+            }
 
+            override fun focusLost(event: FocusEvent) {
+                composer.setFocused(false)
+            }
+        })
+
+        prompt.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ENTER"), "ask")
         prompt.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ctrl ENTER"), "ask")
+        prompt.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke("shift ENTER"), "insert-break")
         prompt.actionMap.put("ask", object : AbstractAction() {
             override fun actionPerformed(event: java.awt.event.ActionEvent?) = askProject()
         })
 
         val chatHeader = JPanel(BorderLayout(8, 0)).apply {
             isOpaque = false
-            border = BorderFactory.createEmptyBorder(0, 2, 2, 2)
+            border = BorderFactory.createEmptyBorder(0, 4, 6, 4)
+            preferredSize = Dimension(10, 34)
             add(JPanel().apply {
                 isOpaque = false
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
-                sessionTitle.font = sessionTitle.font.deriveFont(Font.BOLD, 13f)
+                sessionTitle.font = sessionTitle.font.deriveFont(Font.BOLD, 12f)
                 sessionTitle.foreground = uiColor("Label.foreground", Color(0xE8, 0xEA, 0xED))
                 add(sessionTitle)
-                add(JLabel(project.basePath ?: "").apply {
+                add(JLabel(project.name).apply {
                     font = font.deriveFont(Font.PLAIN, 10f)
                     foreground = uiColor("Label.disabledForeground", Color(0x76, 0x7D, 0x88))
+                    toolTipText = project.basePath
                 })
             }, BorderLayout.WEST)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
                 isOpaque = false
+                sidebarToggle.toolTipText = "打开会话列表"
+                add(sidebarToggle)
+                add(chatNewSession)
                 refreshSessions.toolTipText = "刷新会话列表"
                 refreshSessions.addActionListener { refreshSessionList() }
                 add(refreshSessions)
@@ -282,6 +349,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         }
         val chat = JPanel(BorderLayout(0, 8)).apply {
             isOpaque = false
+            minimumSize = Dimension(0, 0)
             add(chatHeader, BorderLayout.NORTH)
             add(outputCards, BorderLayout.CENTER)
             add(composer, BorderLayout.SOUTH)
@@ -290,18 +358,59 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             isOpaque = false
             border = BorderFactory.createEmptyBorder()
             dividerSize = 1
-            dividerLocation = 194
+            dividerLocation = 0
             resizeWeight = 0.0
+            minimumSize = Dimension(0, 0)
         }
-        add(header, BorderLayout.NORTH)
+        split.leftComponent.isVisible = false
+        split.dividerSize = 0
+        sidebarToggle.icon = AllIcons.Actions.Forward
+        sidebarToggle.toolTipText = "打开会话列表"
+        sidebarToggle.addActionListener {
+            setSidebarOpen(split, !sidebarOpen)
+        }
         add(split, BorderLayout.CENTER)
         showEmptyState()
         updateActions()
         client.start()
         refreshSessionList()
+        refreshSessionOptions()
     }
 
-    fun askSelection(editor: Editor?) {
+    private fun setSidebarOpen(split: JSplitPane, open: Boolean) {
+        sidebarAnimation?.stop()
+        sidebarOpen = open
+        if (open) {
+            split.leftComponent.isVisible = true
+            split.dividerSize = 1
+        }
+        val start = split.dividerLocation
+        val target = if (open) SIDEBAR_WIDTH else 0
+        val startedAt = System.currentTimeMillis()
+        sidebarAnimation = Timer(SIDEBAR_ANIMATION_INTERVAL_MS) {
+            val elapsed = (System.currentTimeMillis() - startedAt).toInt()
+            val progress = (elapsed.toFloat() / SIDEBAR_ANIMATION_DURATION_MS).coerceAtMost(1f)
+            val eased = 1f - (1f - progress) * (1f - progress) * (1f - progress)
+            split.dividerLocation = start + ((target - start) * eased).toInt()
+            if (progress >= 1f) {
+                sidebarAnimation?.stop()
+                sidebarAnimation = null
+                if (!open) {
+                    split.leftComponent.isVisible = false
+                    split.dividerSize = 0
+                }
+            }
+            split.revalidate()
+            split.repaint()
+        }.apply {
+            isRepeats = true
+            start()
+        }
+        sidebarToggle.icon = if (open) AllIcons.Actions.Back else AllIcons.Actions.Forward
+        sidebarToggle.toolTipText = if (open) "收起会话列表" else "打开会话列表"
+    }
+
+    fun askSelection(editor: Editor?, suggestedPrompt: String? = null, submitImmediately: Boolean = false) {
         if (requestInFlight || activeRequestId != null) {
             setStatus("当前请求仍在运行", ReviewStatus.WARNING)
             return
@@ -315,19 +424,113 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         }
         pendingContext = context
         contextLabel.text = "${context.fileName} · L${context.selection.startLine}-${context.selection.endLine}"
+        contextPreview.text = context.code
+        contextPreview.caretPosition = 0
         contextBar.isVisible = true
+        contextPreviewScroll.isVisible = true
         contextBar.revalidate()
         contextBar.repaint()
-        if (prompt.text.isBlank()) prompt.text = DEFAULT_CONTEXT_PROMPT
-        prompt.requestFocusInWindow()
-        setStatus("已附加代码上下文，等待提问", ReviewStatus.READY)
+        contextPreviewScroll.revalidate()
+        revalidate()
+        if (submitImmediately) {
+            prompt.text = suggestedPrompt.orEmpty()
+        } else {
+            prompt.text = suggestedPrompt.orEmpty()
+            prompt.caretPosition = prompt.document.length
+        }
+        if (submitImmediately) {
+            submitPrompt(editor)
+        } else {
+            prompt.requestFocusInWindow()
+            setStatus("已附加代码上下文，等待提问", ReviewStatus.READY)
+        }
     }
 
     fun askProject() {
         submitPrompt(null)
     }
 
-    override fun dispose() = client.dispose()
+    private fun refreshSessionOptions() {
+        val requestedFile = activeSessionFile
+        client.loadOptions(null) { options, error ->
+            SwingUtilities.invokeLater {
+                if (requestedFile != activeSessionFile) return@invokeLater
+                if (error != null || options == null) {
+                    if (!requestInFlight && activeRequestId == null) setStatus("模型选项暂不可用", ReviewStatus.WARNING)
+                    return@invokeLater
+                }
+                sessionOptions = options
+                if (!options.sessionFile.isNullOrBlank()) activeSessionFile = options.sessionFile
+                updatePickerLabels()
+            }
+        }
+    }
+
+    private fun updatePickerLabels() {
+        val options = sessionOptions
+        val current = options?.currentModel
+        val provider = current?.provider.orEmpty()
+        providerPicker.text = options?.providerNames?.get(provider)?.ifBlank { provider }
+            ?: provider.ifBlank { "供应商" }
+        modelPicker.text = current?.name?.ifBlank { current.id } ?: "模型"
+        providerPicker.toolTipText = if (provider.isBlank()) "选择供应商" else "当前供应商：$provider"
+        modelPicker.toolTipText = if (current == null) "选择模型" else "当前模型：${current.provider}/${current.id}"
+    }
+
+    private fun showProviderPicker() {
+        val options = sessionOptions ?: return refreshSessionOptions()
+        val menu = JPopupMenu()
+        options.models.groupBy { it.provider }.entries.sortedBy { providerLabel(it.key, options) }.forEach { (provider, models) ->
+            menu.add(JMenuItem("${providerLabel(provider, options)}  ·  ${models.size} 个模型").apply {
+                addActionListener { chooseModel(models.first()) }
+            })
+        }
+        if (menu.componentCount == 0) menu.add(JMenuItem("没有可用供应商").apply { isEnabled = false })
+        menu.show(providerPicker, 0, providerPicker.height)
+    }
+
+    private fun showModelPicker() {
+        val options = sessionOptions ?: return refreshSessionOptions()
+        val menu = JPopupMenu()
+        options.models.sortedWith(compareBy<IdeModel> { providerLabel(it.provider, options) }.thenBy { it.name.ifBlank { it.id } })
+            .forEach { model ->
+                menu.add(JMenuItem("${providerLabel(model.provider, options)}  /  ${model.name.ifBlank { model.id }}").apply {
+                    addActionListener { chooseModel(model) }
+                })
+            }
+        if (menu.componentCount == 0) menu.add(JMenuItem("没有可用模型").apply { isEnabled = false })
+        menu.show(modelPicker, 0, modelPicker.height)
+    }
+
+    private fun providerLabel(provider: String, options: IdeSessionOptions): String =
+        options.providerNames[provider]?.ifBlank { provider } ?: provider
+
+    private fun chooseModel(model: IdeModel) {
+        if (modelBusy || requestInFlight || activeRequestId != null) return
+        modelBusy = true
+        updateActions()
+        setStatus("正在切换模型…", ReviewStatus.WAITING)
+        client.setModel(model.provider, model.id) { selected, error ->
+            SwingUtilities.invokeLater {
+                modelBusy = false
+                if (error != null || selected == null) {
+                    updateActions()
+                    setStatus(error ?: "模型切换失败", ReviewStatus.ERROR)
+                    return@invokeLater
+                }
+                sessionOptions = sessionOptions?.copy(currentModel = selected)
+                updatePickerLabels()
+                updateActions()
+                setStatus("已切换：${selected.name.ifBlank { selected.id }}", ReviewStatus.READY)
+            }
+        }
+    }
+
+    override fun dispose() {
+        sidebarAnimation?.stop()
+        sidebarAnimation = null
+        client.dispose()
+    }
 
     private fun createSessionSidebar(): JPanel {
         sessionSearch.toolTipText = "搜索历史会话"
@@ -363,6 +566,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             background = output.background
             viewport.background = output.background
             horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            minimumSize = Dimension(0, 0)
         }
         val top = JPanel(BorderLayout(0, 8)).apply {
             isOpaque = false
@@ -403,23 +608,9 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             query.isEmpty() || it.title.lowercase().contains(query) || (it.name ?: "").lowercase().contains(query)
         }
         visible.forEach { session ->
-            val selected = session.file == activeSessionFile
-            val row = JButton("<html><div style='width:150px'><b>${escapeHtml(session.title)}</b><br><font color='#8b93a1'>${escapeHtml(sessionDate(session))}</font></div></html>").apply {
-                horizontalAlignment = SwingConstants.LEFT
-                verticalAlignment = SwingConstants.CENTER
-                isContentAreaFilled = false
-                isBorderPainted = false
-                isFocusPainted = false
-                isOpaque = selected
-                background = uiColor("List.selectionBackground", Color(0x2B, 0x35, 0x45))
-                foreground = uiColor("Label.foreground", Color(0xD8, 0xDC, 0xE4))
-                border = BorderFactory.createEmptyBorder(7, 8, 7, 4)
-                maximumSize = Dimension(Int.MAX_VALUE, 52)
-                toolTipText = session.file
-                addActionListener { selectSession(session) }
-            }
+            val row = SessionRow(session, session.file == activeSessionFile) { selectSession(session) }
             sessionRows.add(row)
-            sessionRows.add(Box.createVerticalStrut(2))
+            sessionRows.add(Box.createVerticalStrut(4))
         }
         if (visible.isEmpty()) {
             sessionRows.add(JLabel(if (query.isEmpty()) "还没有历史会话" else "没有匹配会话").apply {
@@ -449,11 +640,12 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
                 }
                 activeSessionFile = session.file
                 sessionTitle.text = session.title.ifBlank { "新会话" }
-                output.text = ""
+                output.clearConversation()
                 resetChanges()
                 showEmptyState()
                 setStatus("新会话已准备", ReviewStatus.READY)
                 refreshSessionList()
+                refreshSessionOptions()
                 prompt.requestFocusInWindow()
             }
         }
@@ -481,10 +673,11 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
                 }
                 activeSessionFile = switched.file
                 sessionTitle.text = session.title.ifBlank { "新会话" }
-                output.text = ""
+                output.clearConversation()
                 resetChanges()
                 showEmptyState()
                 renderSessionRows()
+                refreshSessionOptions()
                 loadHistory(switched.file)
             }
         }
@@ -498,32 +691,22 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
                     setStatus(error ?: "无法读取会话历史", ReviewStatus.ERROR)
                     return@invokeLater
                 }
-                output.text = history.messages.joinToString("\n\n") { message ->
+                output.clearConversation()
+                history.messages.forEach { message ->
                     when (message.role) {
-                        "user" -> "你\n${message.text}"
-                        "summary" -> "会话摘要\n${message.text}"
-                        else -> "PI Desktop\n${message.text}"
+                        "user" -> output.appendUserMessage(message.text)
+                        "summary" -> output.appendSystemMessage("会话摘要", message.text)
+                        else -> output.appendAssistantMessage(message.text)
                     }
                 }
-                if (output.text.isNotBlank()) {
+                if (output.hasConversation()) {
                     (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
-                    output.caretPosition = output.document.length
+                    output.scrollToBottom()
                 }
                 setStatus("历史会话", ReviewStatus.READY)
             }
         }
     }
-
-    private fun escapeHtml(value: String): String = value
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-
-    private fun sessionDate(session: IdeSession): String = session.timestamp
-        ?.replace('T', ' ')
-        ?.take(16)
-        ?: "历史会话"
 
     private fun submitPrompt(editor: Editor?) {
         if (requestInFlight || activeRequestId != null) {
@@ -562,24 +745,37 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
                 submissionId = submissionId,
             )
         )
-        append("\n你\n$message\n\n")
+        output.appendUserMessage(message)
+        (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
         prompt.text = ""
         pendingContext = null
+        contextPreview.text = ""
         contextBar.isVisible = false
+        contextPreviewScroll.isVisible = false
+        revalidate()
         setStatus("正在发送…", ReviewStatus.WAITING)
     }
 
     private fun clearContext() {
         pendingContext = null
+        contextPreview.text = ""
         contextBar.isVisible = false
+        contextPreviewScroll.isVisible = false
         contextBar.revalidate()
         contextBar.repaint()
+        revalidate()
         setStatus("已移除代码上下文", ReviewStatus.IDLE)
         prompt.requestFocusInWindow()
     }
 
     private fun resetChanges() {
         changesPanel.removeAll()
+        changesExpanded = false
+        changedFileCount = 0
+        changedPaths.clear()
+        changesToggle.text = ""
+        changesToggle.icon = AllIcons.Actions.Expandall
+        changesView.isVisible = false
         changesScroll.isVisible = false
         changesScroll.preferredSize = Dimension(10, 0)
         changesPanel.revalidate()
@@ -654,7 +850,6 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             }
             "review.change" -> if (matches(event)) appendChanges(event)
             "review.completed" -> if (matches(event)) {
-                append("\n")
                 finishRequest("审查完成", ReviewStatus.SUCCESS)
                 refreshSessionList()
             }
@@ -662,10 +857,12 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
                 finishRequest("已停止", ReviewStatus.IDLE)
             }
             "review.error" -> if (matchesReviewError(event)) {
-                append("\n错误：${event.get("error")?.asString ?: "未知错误"}\n")
+                output.appendSystemMessage("错误", event.get("error")?.asString ?: "未知错误")
+                (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
                 finishRequest("请求失败", ReviewStatus.ERROR)
             }
             "bridge.error" -> {
+                output.finishAssistant()
                 requestInFlight = false
                 activeRequestId = null
                 activeSubmissionId = null
@@ -678,6 +875,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
     }
 
     private fun finishRequest(label: String, state: ReviewStatus) {
+        output.finishAssistant()
         requestInFlight = false
         activeRequestId = null
         activeSubmissionId = null
@@ -692,11 +890,14 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
     }
 
     private fun updateActions() {
-        val active = requestInFlight || activeRequestId != null || sessionBusy
+        val active = requestInFlight || activeRequestId != null || sessionBusy || modelBusy
         ask.isEnabled = !active
         stop.isEnabled = activeRequestId != null
         newSession.isEnabled = !active
+        chatNewSession.isEnabled = !active
         refreshSessions.isEnabled = !sessionBusy
+        providerPicker.isEnabled = !active
+        modelPicker.isEnabled = !active
     }
 
     private fun toolStatus(name: String?): String = when (name?.lowercase()) {
@@ -713,7 +914,10 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
 
     private fun flushDelta() {
         val text = pendingDelta.drain()
-        if (text.isNotEmpty()) append(text)
+        if (text.isNotEmpty()) {
+            output.appendAssistantDelta(text)
+            (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
+        }
     }
 
     private fun matches(event: JsonObject): Boolean {
@@ -740,6 +944,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         event.getAsJsonArray("files")?.forEach { file ->
             val item = file.asJsonObject
             val path = item.get("path")?.asString?.takeIf { it.isNotBlank() } ?: return@forEach
+            if (changedPaths.add(path)) changedFileCount = changedPaths.size
             val diff = item.get("diff")?.asString.orEmpty()
             val row = JPanel(BorderLayout(8, 0)).apply {
                 isOpaque = false
@@ -776,10 +981,14 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
             changesPanel.add(Box.createVerticalStrut(6))
         }
         if (changesPanel.componentCount == 0) return
-        changesScroll.isVisible = true
+        changesToggle.text = "已修改 $changedFileCount 个文件"
+        changesToggle.isVisible = true
+        changesView.isVisible = true
+        changesScroll.isVisible = changesExpanded
         changesPanel.revalidate()
-        changesScroll.preferredSize = Dimension(10, minOf(180, changesPanel.preferredSize.height))
+        changesScroll.preferredSize = Dimension(10, minOf(160, changesPanel.preferredSize.height))
         changesScroll.revalidate()
+        changesView.revalidate()
         outputCards.revalidate()
         outputCards.repaint()
     }
@@ -834,14 +1043,6 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
         (outputCards.layout as CardLayout).show(outputCards, EMPTY_CARD)
     }
 
-    private fun append(text: String) {
-        (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
-        output.append(text)
-        val overflow = output.document.length - MAX_OUTPUT_CHARS
-        if (overflow > 0) output.replaceRange("", 0, overflow)
-        output.caretPosition = output.document.length
-    }
-
     private data class EditorContext(
         val fileName: String,
         val filePath: String,
@@ -851,19 +1052,430 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 12)),
     )
 }
 
-private fun uiColor(key: String, fallback: Color): Color = UIManager.getColor(key) ?: fallback
+private class ConversationView(private val maxChars: Int) : JPanel(), Scrollable {
+    private var assistantMessage: ConversationMessage? = null
+    private var contentChars = 0
 
-private class ReviewButton(
-    text: String,
-    private val primary: Boolean,
-    width: Int = if (primary) 92 else 76,
-) : JButton(text) {
+    init {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = false
+        border = BorderFactory.createEmptyBorder(14, 18, 20, 18)
+    }
+
+    fun clearConversation() {
+        removeAll()
+        assistantMessage = null
+        contentChars = 0
+        revalidate()
+        repaint()
+    }
+
+    fun hasConversation(): Boolean = contentChars > 0
+
+    fun appendUserMessage(text: String) {
+        assistantMessage = null
+        appendMessage(ConversationMessage("你", ConversationTone.USER), text)
+    }
+
+    fun appendAssistantDelta(text: String) {
+        val message = assistantMessage ?: ConversationMessage("PI Desktop", ConversationTone.ASSISTANT).also {
+            assistantMessage = it
+            addMessage(it)
+        }
+        message.setGenerating(true)
+        appendText(message, text)
+        scrollToBottom()
+    }
+
+    fun appendAssistantMessage(text: String) {
+        assistantMessage = null
+        appendMessage(ConversationMessage("PI Desktop", ConversationTone.ASSISTANT), text)
+    }
+
+    fun appendSystemMessage(label: String, text: String) {
+        assistantMessage = null
+        appendMessage(ConversationMessage(label, ConversationTone.SYSTEM), text)
+    }
+
+    fun finishAssistant() {
+        assistantMessage?.setGenerating(false)
+        assistantMessage = null
+    }
+
+    fun scrollToBottom() {
+        revalidate()
+        SwingUtilities.invokeLater {
+            scrollRectToVisible(java.awt.Rectangle(0, height, 1, 1))
+        }
+    }
+
+    override fun getPreferredScrollableViewportSize(): Dimension = Dimension(420, 400)
+
+    override fun getScrollableUnitIncrement(visibleRect: java.awt.Rectangle, orientation: Int, direction: Int): Int = 22
+
+    override fun getScrollableBlockIncrement(visibleRect: java.awt.Rectangle, orientation: Int, direction: Int): Int =
+        (visibleRect.height - 22).coerceAtLeast(22)
+
+    override fun getScrollableTracksViewportWidth(): Boolean = true
+
+    override fun getScrollableTracksViewportHeight(): Boolean = false
+
+    private fun appendMessage(message: ConversationMessage, text: String) {
+        addMessage(message)
+        appendText(message, text)
+        message.finish()
+        scrollToBottom()
+    }
+
+    private fun addMessage(message: ConversationMessage) {
+        message.alignmentX = if (message.isUser()) RIGHT_ALIGNMENT else LEFT_ALIGNMENT
+        add(message)
+        add(Box.createVerticalStrut(if (message.isUser()) 12 else 18))
+        revalidate()
+    }
+
+    private fun appendText(message: ConversationMessage, text: String) {
+        val remaining = maxChars - contentChars
+        if (remaining <= 0 || text.isEmpty()) return
+        val value = text.take(remaining)
+        message.append(value)
+        contentChars += value.length
+    }
+}
+
+private enum class ConversationTone {
+    USER,
+    ASSISTANT,
+    SYSTEM,
+}
+
+private class ConversationMessage(
+    label: String,
+    private val tone: ConversationTone,
+) : JPanel(BorderLayout(0, 4)) {
+    private val header = JLabel(label)
+    private val body = JTextPane()
+    private val pendingLine = StringBuilder()
+    private var inCodeBlock = false
+
+    init {
+        isOpaque = false
+        maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+        border = messageBorder()
+        when (tone) {
+            ConversationTone.USER -> header.isVisible = false
+            ConversationTone.ASSISTANT -> {
+                header.isVisible = false
+                header.font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+                header.foreground = uiColor("ProgressBar.foreground", Color(0x3D, 0xC9, 0x6E))
+                add(header, BorderLayout.NORTH)
+            }
+            ConversationTone.SYSTEM -> {
+                header.font = Font(Font.SANS_SERIF, Font.BOLD, 10)
+                header.foreground = labelColor()
+                add(header, BorderLayout.NORTH)
+            }
+        }
+        body.isEditable = false
+        body.isOpaque = false
+        body.isFocusable = false
+        body.font = UIManager.getFont("EditorPane.font")?.deriveFont(13f)
+            ?: Font(Font.SANS_SERIF, Font.PLAIN, 13)
+        body.foreground = if (tone == ConversationTone.USER) {
+            uiColor("EditorPane.foreground", Color(0xF2, 0xF4, 0xF8))
+        } else {
+            uiColor("EditorPane.foreground", Color(0xD8, 0xDC, 0xE4))
+        }
+        body.margin = Insets(0, 0, 0, 0)
+        add(body, BorderLayout.CENTER)
+    }
+
+    fun isUser(): Boolean = tone == ConversationTone.USER
+
+    override fun getMaximumSize(): Dimension {
+        val size = super.getMaximumSize()
+        if (tone != ConversationTone.USER) return size
+        val parentWidth = parent?.width ?: return size
+        return Dimension((parentWidth * 0.82f).toInt().coerceAtLeast(120), size.height)
+    }
+
+    fun append(text: String) {
+        pendingLine.append(text)
+        while (true) {
+            val newline = pendingLine.indexOf("\n")
+            if (newline < 0) break
+            appendLine(pendingLine.substring(0, newline + 1))
+            pendingLine.delete(0, newline + 1)
+        }
+        revalidate()
+    }
+
+    fun finish() {
+        if (pendingLine.isNotEmpty()) {
+            appendLine(pendingLine.toString())
+            pendingLine.setLength(0)
+        }
+    }
+
+    private fun appendLine(line: String) {
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```")) {
+            inCodeBlock = !inCodeBlock
+            return
+        }
+        val heading = !inCodeBlock && trimmed.startsWith("#")
+        val bullet = !inCodeBlock && (trimmed.startsWith("- ") || trimmed.startsWith("* "))
+        val table = !inCodeBlock && trimmed.startsWith("|")
+        val content = when {
+            heading -> trimmed.dropWhile { it == '#' }.trimStart() + if (line.endsWith("\n")) "\n" else ""
+            bullet -> "• ${trimmed.drop(2)}"
+                .let { if (line.endsWith("\n")) "$it\n" else it }
+            else -> line
+        }
+        val attributes = SimpleAttributeSet()
+        StyleConstants.setFontFamily(attributes, if (inCodeBlock || table) Font.MONOSPACED else body.font.family)
+        StyleConstants.setFontSize(attributes, when {
+            heading -> 14
+            inCodeBlock || table -> 12
+            else -> 13
+        })
+        StyleConstants.setBold(attributes, heading)
+        StyleConstants.setForeground(attributes, body.foreground)
+        if (inCodeBlock || table) {
+            StyleConstants.setBackground(
+                attributes,
+                uiColor("TextArea.background", Color(0x24, 0x27, 0x2C)).brighter(),
+            )
+        }
+        val document = body.styledDocument
+        val start = document.length
+        appendInline(content, attributes)
+        val paragraph = SimpleAttributeSet()
+        StyleConstants.setSpaceAbove(paragraph, if (heading) 6f else 2f)
+        StyleConstants.setSpaceBelow(paragraph, if (heading) 3f else 1f)
+        if (bullet) {
+            StyleConstants.setLeftIndent(paragraph, 10f)
+            StyleConstants.setFirstLineIndent(paragraph, -8f)
+        }
+        document.setParagraphAttributes(start, (document.length - start).coerceAtLeast(1), paragraph, false)
+        body.caretPosition = document.length
+    }
+
+    private fun appendInline(text: String, base: SimpleAttributeSet) {
+        val document = body.styledDocument
+        val pattern = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*)")
+        var cursor = 0
+        pattern.findAll(text).forEach { match ->
+            if (match.range.first > cursor) document.insertString(document.length, text.substring(cursor, match.range.first), base)
+            val token = match.value
+            val value = if (token.startsWith("`")) token.substring(1, token.length - 1) else token.substring(2, token.length - 2)
+            val attributes = SimpleAttributeSet(base)
+            if (token.startsWith("`")) {
+                StyleConstants.setFontFamily(attributes, Font.MONOSPACED)
+                StyleConstants.setFontSize(attributes, 12)
+                StyleConstants.setBackground(attributes, uiColor("TextArea.background", Color(0x24, 0x27, 0x2C)).brighter())
+            } else {
+                StyleConstants.setBold(attributes, true)
+            }
+            document.insertString(document.length, value, attributes)
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) document.insertString(document.length, text.substring(cursor), base)
+    }
+
+    fun setGenerating(generating: Boolean) {
+        if (tone != ConversationTone.ASSISTANT) return
+        header.text = "正在生成…"
+        header.isVisible = generating
+    }
+
+    override fun paintComponent(graphics: Graphics) {
+        super.paintComponent(graphics)
+        if (tone == ConversationTone.ASSISTANT) return
+        val canvas = graphics.create() as Graphics2D
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        canvas.color = messageBackground()
+        canvas.fillRoundRect(0, 0, width - 1, height - 1, 12, 12)
+        canvas.dispose()
+    }
+
+    private fun messageBorder(): javax.swing.border.Border = when (tone) {
+        ConversationTone.USER -> BorderFactory.createCompoundBorder(
+            RoundedBorder(uiColor("Component.border", Color(0x3A, 0x3D, 0x43)), 12),
+            BorderFactory.createEmptyBorder(9, 14, 9, 14),
+        )
+        ConversationTone.SYSTEM -> BorderFactory.createCompoundBorder(
+            RoundedBorder(Color(0xE0, 0x6C, 0x75, 90), 8),
+            BorderFactory.createEmptyBorder(9, 11, 9, 11),
+        )
+        ConversationTone.ASSISTANT -> BorderFactory.createEmptyBorder(2, 0, 0, 0)
+    }
+
+    private fun messageBackground(): Color = when (tone) {
+        ConversationTone.USER -> uiColor("TextArea.background", Color(0x24, 0x27, 0x2C))
+        ConversationTone.SYSTEM -> Color(0xE0, 0x6C, 0x75, 18)
+        ConversationTone.ASSISTANT -> Color(0, 0, 0, 0)
+    }
+
+    private fun labelColor(): Color = when (tone) {
+        ConversationTone.USER -> uiColor("ProgressBar.foreground", Color(0x3D, 0xC9, 0x6E))
+        ConversationTone.SYSTEM -> Color(0xE0, 0x6C, 0x75)
+        ConversationTone.ASSISTANT -> uiColor("Label.foreground", Color(0xF2, 0xF4, 0xF8))
+    }
+}
+
+private class SessionRow(
+    private val session: IdeSession,
+    private val selected: Boolean,
+    onClick: () -> Unit,
+) : JButton() {
+    private companion object {
+        const val ROW_HEIGHT = 50
+        const val HORIZONTAL_PADDING = 12
+        const val CORNER_RADIUS = 8
+    }
+
     init {
         isContentAreaFilled = false
         isBorderPainted = false
         isFocusPainted = false
         isOpaque = false
-        margin = Insets(0, 14, 0, 14)
+        preferredSize = Dimension(0, ROW_HEIGHT)
+        minimumSize = Dimension(0, ROW_HEIGHT)
+        maximumSize = Dimension(Int.MAX_VALUE, ROW_HEIGHT)
+        toolTipText = listOfNotNull(session.title.takeIf { it.isNotBlank() }, session.file).joinToString("\n")
+        cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+        addActionListener { onClick() }
+    }
+
+    override fun paintComponent(graphics: Graphics) {
+        val canvas = graphics.create() as Graphics2D
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        val panel = uiColor("Panel.background", Color(0x1E, 0x1F, 0x22))
+        val selection = uiColor("List.selectionBackground", Color(0x2B, 0x35, 0x45))
+        canvas.color = when {
+            selected -> selection
+            model.isRollover -> uiColor("List.hoverBackground", selection.darker())
+            else -> panel
+        }
+        canvas.fillRoundRect(0, 0, width - 1, height - 1, CORNER_RADIUS, CORNER_RADIUS)
+        canvas.font = UIManager.getFont("Label.font")?.deriveFont(Font.BOLD, 12f)
+            ?: Font(Font.SANS_SERIF, Font.BOLD, 12)
+        canvas.color = uiColor("Label.foreground", Color(0xD8, 0xDC, 0xE4))
+        val title = ellipsize(session.title.ifBlank { "未命名会话" }, canvas.fontMetrics, width - HORIZONTAL_PADDING * 2)
+        canvas.drawString(title, HORIZONTAL_PADDING, 20)
+        canvas.font = Font(Font.MONOSPACED, Font.PLAIN, 10)
+        canvas.color = uiColor("Label.disabledForeground", Color(0x91, 0x98, 0xA5))
+        canvas.drawString(sessionRelativeTime(session.mtime), HORIZONTAL_PADDING, height - 12)
+        if (hasFocus()) {
+            canvas.color = uiColor("Component.focusColor", Color(0x3D, 0x86, 0xD9))
+            canvas.drawRoundRect(0, 0, width - 2, height - 2, CORNER_RADIUS, CORNER_RADIUS)
+        }
+        canvas.dispose()
+    }
+
+    private fun ellipsize(text: String, metrics: java.awt.FontMetrics, maxWidth: Int): String {
+        if (maxWidth <= 0) return ""
+        var value = text
+        while (value.isNotEmpty() && metrics.stringWidth("$value…") > maxWidth) value = value.dropLast(1)
+        return if (value == text) value else "$value…"
+    }
+}
+
+private const val SECONDS_PER_MINUTE = 60L
+private const val MINUTES_PER_HOUR = 60L
+private const val HOURS_PER_DAY = 24L
+private const val DAYS_PER_WEEK = 7L
+
+private fun sessionRelativeTime(mtime: Double): String {
+    val timestamp = mtime.toLong()
+    if (timestamp <= 0) return "历史会话"
+    val elapsed = java.time.Duration.between(
+        java.time.Instant.ofEpochMilli(timestamp),
+        java.time.Instant.now(),
+    ).seconds.coerceAtLeast(0)
+    val minutes = elapsed / SECONDS_PER_MINUTE
+    return when {
+        minutes < 1 -> "刚刚"
+        minutes < MINUTES_PER_HOUR -> "${minutes}分钟前"
+        minutes < MINUTES_PER_HOUR * HOURS_PER_DAY -> "${minutes / MINUTES_PER_HOUR}小时前"
+        minutes < MINUTES_PER_HOUR * HOURS_PER_DAY * DAYS_PER_WEEK -> "${minutes / (MINUTES_PER_HOUR * HOURS_PER_DAY)}天前"
+        else -> java.time.Instant.ofEpochMilli(timestamp)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd"))
+    }
+}
+
+private fun uiColor(key: String, fallback: Color): Color = UIManager.getColor(key) ?: fallback
+
+private class SurfacePanel(
+    private val fillColor: Color,
+    private val borderColor: Color,
+    private val focusedBorderColor: Color,
+    private val radius: Int,
+) : JPanel() {
+    private var focused = false
+
+    init {
+        isOpaque = false
+    }
+
+    fun setFocused(value: Boolean) {
+        focused = value
+        repaint()
+    }
+
+    override fun paintComponent(graphics: Graphics) {
+        super.paintComponent(graphics)
+        val canvas = graphics.create() as Graphics2D
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        canvas.color = fillColor
+        canvas.fillRoundRect(0, 0, width - 1, height - 1, radius, radius)
+        canvas.color = if (focused) focusedBorderColor else borderColor
+        canvas.drawRoundRect(0, 0, width - 1, height - 1, radius, radius)
+        canvas.dispose()
+    }
+}
+
+private class HintTextField(private val placeholder: String) : JTextField() {
+    init {
+        document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(event: DocumentEvent) = repaint()
+            override fun removeUpdate(event: DocumentEvent) = repaint()
+            override fun changedUpdate(event: DocumentEvent) = repaint()
+        })
+        addFocusListener(object : FocusAdapter() {
+            override fun focusGained(event: FocusEvent) = repaint()
+            override fun focusLost(event: FocusEvent) = repaint()
+        })
+    }
+
+    override fun paintComponent(graphics: Graphics) {
+        super.paintComponent(graphics)
+        if (text.isNotEmpty() || hasFocus()) return
+        val canvas = graphics.create() as Graphics2D
+        canvas.font = font
+        canvas.color = uiColor("TextField.placeholderForeground", Color(0x76, 0x7D, 0x88))
+        val baseline = (height - canvas.fontMetrics.height) / 2 - canvas.fontMetrics.ascent
+        canvas.drawString(placeholder, insets.left, baseline)
+        canvas.dispose()
+    }
+}
+
+private class ReviewButton(
+    text: String = "",
+    private val primary: Boolean,
+    width: Int = if (primary) 92 else 76,
+    icon: Icon? = null,
+) : JButton(text) {
+    init {
+        this.icon = icon
+        isContentAreaFilled = false
+        isBorderPainted = false
+        isFocusPainted = false
+        isOpaque = false
+        margin = if (icon == null) Insets(0, 14, 0, 14) else Insets(0, 8, 0, 8)
+        iconTextGap = 6
         preferredSize = Dimension(width, 32)
         font = font.deriveFont(Font.PLAIN, 12.5f)
         cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
@@ -908,30 +1520,6 @@ private class RoundedBorder(private val color: Color, private val radius: Int) :
         canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         canvas.color = color
         canvas.draw(RoundRectangle2D.Float(x + 0.5f, y + 0.5f, width - 1f, height - 1f, radius.toFloat(), radius.toFloat()))
-        canvas.dispose()
-    }
-}
-
-private class BrandMark(private val size: Int = 28) : JComponent() {
-    init {
-        isOpaque = false
-        preferredSize = Dimension(size, size)
-        minimumSize = preferredSize
-        maximumSize = preferredSize
-    }
-
-    override fun paintComponent(graphics: Graphics) {
-        val canvas = graphics.create() as Graphics2D
-        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val accent = uiColor("Button.defaultBackground", uiColor("ProgressBar.foreground", Color(0x3D, 0x86, 0xD9)))
-        canvas.color = accent
-        canvas.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), 8f, 8f))
-        canvas.color = Color.WHITE
-        canvas.font = Font(Font.SERIF, Font.BOLD, (size * 0.58f).toInt())
-        val metrics = canvas.fontMetrics
-        val mark = "π"
-        val baseline = centeredTextBaseline(height, metrics.ascent, metrics.descent)
-        canvas.drawString(mark, (width - metrics.stringWidth(mark)) / 2, baseline)
         canvas.dispose()
     }
 }

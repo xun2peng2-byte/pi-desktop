@@ -173,6 +173,59 @@ test("IDE bridge filters sessions, protects history by project, and blocks sessi
   );
 });
 
+test("IDE bridge exposes IDE model options and switches the selected model", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-models-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-models-other-"));
+  const stateFile = path.join(root, "state.json");
+  const sessionFile = path.join(root, "session.jsonl");
+  const foreignFile = path.join(other, "foreign.jsonl");
+  let changed;
+  const bridge = new IdeBridge({
+    stateFile,
+    getSessions: async () => [
+      { file: sessionFile, cwd: root, title: "当前会话", mtime: 1 },
+      { file: foreignFile, cwd: other, title: "其他会话", mtime: 1 },
+    ],
+    getSessionOptions: async (_projectRoot, file) => ({
+      sessionFile: file || sessionFile,
+      currentModel: { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
+      models: [{ provider: "openai", id: "gpt-4o", name: "GPT-4o" }],
+      providerNames: { openai: "OpenAI" },
+      providerMeta: {},
+    }),
+    onSetModel: async (payload) => {
+      changed = payload;
+      return { sessionFile, model: { provider: payload.provider, id: payload.modelId, name: "切换后模型" } };
+    },
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const token = JSON.parse(fs.readFileSync(stateFile, "utf8")).token;
+  const query = `?projectRoot=${encodeURIComponent(root)}&sessionFile=${encodeURIComponent(sessionFile)}`;
+
+  const options = await request(status.port, token, "GET", `/v1/sessions/options${query}`);
+  assert.equal(options.status, 200);
+  assert.equal(JSON.parse(options.body).currentModel.id, "gpt-4o");
+  assert.equal((await request(
+    status.port,
+    token,
+    "GET",
+    `/v1/sessions/options?projectRoot=${encodeURIComponent(root)}&sessionFile=${encodeURIComponent(foreignFile)}`,
+  )).status, 404);
+
+  const changedResponse = await request(status.port, token, "POST", "/v1/sessions/model", {
+    projectRoot: root,
+    sessionFile,
+    provider: "openai",
+    modelId: "gpt-4.1",
+  });
+  assert.equal(changedResponse.status, 200);
+  assert.equal(changed.modelId, "gpt-4.1");
+  assert.equal(JSON.parse(changedResponse.body).model.id, "gpt-4.1");
+});
+
 test("IDE bridge resolves symlinked project cwd when listing sessions", async (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-symlink-"));
   const root = path.join(parent, "project");

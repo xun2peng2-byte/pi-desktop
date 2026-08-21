@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { createRequire } = require("module");
 const { getAgentDir } = require("./sessions");
@@ -14,8 +15,17 @@ function magicContextPackageFile(agentDir) {
   return path.join(agentDir, "npm", "node_modules", "@cortexkit", "pi-magic-context", "package.json");
 }
 
-function magicContextConfigPath(agentDir) {
-  return path.join(agentDir, MAGIC_CONTEXT_CONFIG_FILE);
+function magicContextConfigHome() {
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME;
+  if (xdgConfigHome && path.isAbsolute(xdgConfigHome)) return xdgConfigHome;
+  const home = process.platform === "win32"
+    ? process.env.USERPROFILE || process.env.HOME || os.homedir()
+    : process.env.HOME || os.homedir();
+  return path.join(home, ".config");
+}
+
+function magicContextConfigPath() {
+  return path.join(magicContextConfigHome(), "cortexkit", MAGIC_CONTEXT_CONFIG_FILE);
 }
 
 function magicContextIsInstalled(agentDir) {

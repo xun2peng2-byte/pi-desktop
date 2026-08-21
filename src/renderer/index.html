@@ -133,8 +133,9 @@
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
         <div class="wtabs-right">
-          <button id="btn-provider-manager" class="icon-btn" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
+          <button id="btn-provider-manager" class="icon-btn workspace-global-action" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
             <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
+            <span>供应商</span>
           </button>
           <button id="btn-db" class="icon-btn" type="button" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
             <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
@@ -142,8 +143,9 @@
           <button id="btn-usage-dashboard" class="icon-btn" type="button" data-tip="Token 使用看板" aria-label="Token 使用看板">
             <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
           </button>
-          <button id="btn-extensions" class="icon-btn" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
+          <button id="btn-extensions" class="icon-btn workspace-global-action" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
             <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
+            <span>插件</span>
           </button>
           <button id="btn-theme" class="icon-btn" type="button" data-tip="主题与外观" aria-label="主题与外观">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
@@ -201,9 +203,9 @@
             <span id="update-chip-label">1</span>
           </button>
           <div class="picker-anchor">
-            <button id="btn-provider" class="topbar-action icon-only" type="button" data-tip="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">
+            <button id="btn-provider" class="topbar-action" type="button" data-tip="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
-              <span id="provider-picker-label" hidden>未选择</span>
+              <span id="provider-picker-label">供应商</span>
             </button>
             <div id="provider-picker-list" class="picker-popover global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
           </div>

@@ -361,6 +361,9 @@ ideBridge = new IdeBridge({
   },
   onNewSession: async (projectRoot) => ideSessionPayload(await channelManager.newIdeSession(projectRoot)),
   onSwitchSession: async (projectRoot, file) => ideSessionPayload(await channelManager.switchIdeSession(projectRoot, file)),
+  getSessionOptions: async (projectRoot, sessionFile) => channelManager.getIdeSessionOptions(projectRoot, sessionFile),
+  onSetModel: async ({ projectRoot, sessionFile, provider, modelId }) =>
+    channelManager.setIdeModel(projectRoot, sessionFile, provider, modelId),
   onReview: async (payload) => {
     await agentBridgesReady;
     const session = await channelManager.prepareIdeSession(payload.projectRoot, payload.sessionFile || null);

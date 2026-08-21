@@ -35,6 +35,8 @@ class IdeBridge {
     this.getHistory = options.getHistory;
     this.onNewSession = options.onNewSession;
     this.onSwitchSession = options.onSwitchSession;
+    this.getSessionOptions = options.getSessionOptions;
+    this.onSetModel = options.onSetModel;
     this.onOpenProject = options.onOpenProject;
     this.server = null;
     this.port = null;
@@ -124,8 +126,10 @@ class IdeBridge {
       if (req.method === "GET" && url.pathname === "/v1/navigation/pending") return this.pendingNavigation(res, url);
       if (req.method === "GET" && url.pathname === "/v1/sessions") return this.listSessions(res, url);
       if (req.method === "GET" && url.pathname === "/v1/sessions/history") return this.sessionHistory(res, url);
+      if (req.method === "GET" && url.pathname === "/v1/sessions/options") return this.sessionOptions(req, res, url);
       if (req.method === "POST" && url.pathname === "/v1/sessions/new") return this.newSession(req, res);
       if (req.method === "POST" && url.pathname === "/v1/sessions/switch") return this.switchSession(req, res);
+      if (req.method === "POST" && url.pathname === "/v1/sessions/model") return this.setModel(req, res);
       if (req.method === "POST" && url.pathname === "/v1/reviews") return this.startReview(req, res);
       if (req.method === "POST" && url.pathname === "/v1/navigation/ack") return this.ackNavigation(req, res);
       if (req.method === "POST" && /^\/v1\/reviews\/[^/]+\/cancel$/.test(url.pathname)) {
@@ -224,6 +228,16 @@ class IdeBridge {
     json(res, 200, { ok: true, ...(await this.getHistory(file, projectRoot)) });
   }
 
+  async sessionOptions(req, res, url) {
+    const projectRoot = this.projectRootFromUrl(url);
+    const sessionFile = url.searchParams.get("sessionFile") || null;
+    if (sessionFile && !(await this.hasKnownSession(sessionFile, projectRoot))) {
+      return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
+    }
+    if (typeof this.getSessionOptions !== "function") throw new Error("IDE 模型功能不可用");
+    json(res, 200, { ok: true, ...(await this.getSessionOptions(projectRoot, sessionFile)) });
+  }
+
   async newSession(req, res) {
     const payload = await readBody(req);
     const projectRoot = validProjectRoot(payload.projectRoot);
@@ -242,6 +256,27 @@ class IdeBridge {
     this.assertSessionIdle(projectRoot);
     if (typeof this.onSwitchSession !== "function") throw new Error("IDE 会话功能不可用");
     json(res, 200, { ok: true, session: await this.onSwitchSession(projectRoot, file) });
+  }
+
+  async setModel(req, res) {
+    const payload = await readBody(req);
+    const projectRoot = validProjectRoot(payload.projectRoot);
+    const sessionFile = typeof payload.sessionFile === "string" ? payload.sessionFile : "";
+    if (sessionFile && !(await this.hasKnownSession(sessionFile, projectRoot))) {
+      return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
+    }
+    if (typeof payload.provider !== "string" || !payload.provider.trim()) throw new Error("供应商参数无效");
+    if (typeof payload.modelId !== "string" || !payload.modelId.trim()) throw new Error("模型参数无效");
+    if (typeof this.onSetModel !== "function") throw new Error("IDE 模型功能不可用");
+    json(res, 200, {
+      ok: true,
+      ...(await this.onSetModel({
+        projectRoot,
+        sessionFile: sessionFile || null,
+        provider: payload.provider,
+        modelId: payload.modelId,
+      })),
+    });
   }
 
   projectRootFromUrl(url) {

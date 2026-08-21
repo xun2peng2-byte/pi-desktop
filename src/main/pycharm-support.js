@@ -112,7 +112,7 @@ function findPycharmExecutables(options = {}) {
 function parseRegistryInstallLocations(output) {
   return String(output || "")
     .split(/\r?\n/)
-    .map((line) => line.match(/^\s*(?:InstallLocation|InstallDir)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/i))
+    .map((line) => line.match(/^\s*(?:\([^)]*\)|InstallLocation|InstallDir)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/i))
     .filter(Boolean)
     .map((match) => match[1]);
 }

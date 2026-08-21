@@ -55,26 +55,32 @@ test("Magic Context package exposes and saves its historian model configuration"
   const packageDir = path.join(agentDir, "npm", "node_modules", "@cortexkit", "pi-magic-context");
   const commentJsonDir = path.join(agentDir, "npm", "node_modules", "comment-json");
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
   t.after(() => {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
     fs.rmSync(root, { recursive: true, force: true });
   });
 
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.XDG_CONFIG_HOME = path.join(root, "config");
   fs.mkdirSync(packageDir, { recursive: true });
   fs.mkdirSync(commentJsonDir, { recursive: true });
   fs.writeFileSync(path.join(packageDir, "package.json"), "{}\n");
   fs.writeFileSync(path.join(commentJsonDir, "index.js"), "exports.parse = JSON.parse; exports.stringify = JSON.stringify;\n");
   fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@cortexkit/pi-magic-context"] }));
-  fs.writeFileSync(path.join(agentDir, "magic-context.jsonc"), JSON.stringify({ enabled: true, historian: { thinking_level: "low" } }));
+  const configFile = path.join(process.env.XDG_CONFIG_HOME, "cortexkit", "magic-context.jsonc");
+  fs.mkdirSync(path.dirname(configFile), { recursive: true });
+  fs.writeFileSync(configFile, JSON.stringify({ enabled: true, historian: { thinking_level: "low" } }));
 
   const pkg = extensions.scanAll().packages[0];
   assert.deepEqual(pkg.config, {
     id: "magic-context",
     kind: "model-picker",
     label: "Magic Context",
-    path: path.join(agentDir, "magic-context.jsonc"),
+    path: configFile,
   });
   assert.equal(packageConfigs.getPackageConfig("magic-context").historianModel, "");
   const saved = packageConfigs.savePackageConfig("magic-context", { historianModel: "openai/gpt-5" });

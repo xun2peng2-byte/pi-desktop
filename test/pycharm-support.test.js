@@ -59,6 +59,9 @@ test("PyCharm discovery includes platform roots and registry output is parsed", 
   assert.deepEqual(parseRegistryInstallLocations("InstallLocation    REG_SZ    C:\\Program Files\\JetBrains\\PyCharm 2025.3\n"), [
     "C:\\Program Files\\JetBrains\\PyCharm 2025.3",
   ]);
+  assert.deepEqual(parseRegistryInstallLocations("(localized-default)    REG_SZ    D:\\PyCharm 2026.2.1\n"), [
+    "D:\\PyCharm 2026.2.1",
+  ]);
 });
 
 test("PyCharm plugin installation extracts and validates the plugin directory", (t) => {
