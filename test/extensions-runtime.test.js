@@ -8,6 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { diagnoseExtensions, runPackageCommand } = require("../src/main/extensions-runtime");
+const { resolveNodeForSpawn } = require("../tools/node-runtime");
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-ext-runtime-"));
@@ -49,6 +50,42 @@ test("extension diagnostics and package commands resolve the agent directory", {
   const output = [];
   assert.deepEqual(await runPackageCommand("update", null, (line) => output.push(line)), { ok: true });
   assert.match(output.join("\n"), /update --extensions/);
+});
+
+test("package commands expose bundled npm beside the Node runtime", { timeout: 10000 }, async (t) => {
+  const dir = tempDir(t);
+  const cli = path.join(dir, "fake-pi-cli.js");
+  const nodeExe = resolveNodeForSpawn();
+  const crossSpawnPath = path.join(__dirname, "..", "vendor", "pi", "node_modules", "cross-spawn");
+  assert.ok(nodeExe, "a Node runtime is required for this test");
+  fs.writeFileSync(
+    cli,
+    [
+      '"use strict";',
+      `const crossSpawn = require(${JSON.stringify(crossSpawnPath)});`,
+      "const result = crossSpawn.sync(\"npm\", [\"--version\"], { encoding: \"utf8\", windowsHide: true });",
+      "if (result.error || result.status !== 0) {",
+      "  process.stderr.write((result.error && result.error.message) || result.stderr || \"npm failed\");",
+      "  process.exitCode = 1;",
+      "} else {",
+      "  process.stdout.write(result.stdout.trim() + \"\\n\");",
+      "}",
+      "",
+    ].join("\n")
+  );
+  setEnv(t, "PI_CLI_PATH", cli);
+  setEnv(t, "PI_CODING_AGENT_DIR", dir);
+  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") || "PATH";
+  const previousPath = process.env[pathKey];
+  process.env[pathKey] = "";
+  t.after(() => {
+    if (previousPath === undefined) delete process.env[pathKey];
+    else process.env[pathKey] = previousPath;
+  });
+
+  const output = [];
+  assert.deepEqual(await runPackageCommand("update", null, (line) => output.push(line)), { ok: true });
+  assert.match(output.join("\n"), /^\d+\.\d+\.\d+$/m);
 });
 
 test("extension deletion keeps Electron shell in the resource module", async (t) => {

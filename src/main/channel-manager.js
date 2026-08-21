@@ -764,7 +764,12 @@ function createChannelManager(deps) {
     const startedAt = Date.now();
     return channel.bundleCache.get(() => buildChannelBundle(channel)).then((bundle) => {
       smokeLog(`channel bundle ${cached ? "hit" : "miss"} ${Date.now() - startedAt}ms sf=${channel.sessionFile}`);
-      return bundle;
+      // UI requests live outside the cached session bundle. Re-attach them so a
+      // renderer reload can restore a confirmation that is still pending in RPC.
+      return {
+        ...bundle,
+        pendingUi: [...channel.pendingUi.values()],
+      };
     });
   }
   

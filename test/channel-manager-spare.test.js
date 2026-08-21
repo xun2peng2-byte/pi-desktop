@@ -168,6 +168,19 @@ function createHarness(stateGates = new Map(), options = {}) {
   return { clients, manager, usageStore: manager.usageStore, events };
 }
 
+test("channel manager exposes the command routing API used by agent IPC", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  assert.equal(typeof manager.sendCommand, "function");
+  await manager.connectProject("/project");
+
+  const response = await manager.sendCommand({ type: "set_model" });
+
+  assert.equal(response.success, true);
+  assert.equal(clients[0].commands.at(-1).type, "set_model");
+});
+
 test("bundles filter models to those configured in models.json", async (t) => {
   const { manager } = createHarness(new Map(), {
     readModelsConfig: () => ({
@@ -211,6 +224,49 @@ test("channel bundles expose configured provider display names", async (t) => {
     routercode: { family: "routercode", keyLabel: "" },
     unnamed: { family: "unnamed", keyLabel: "" },
   });
+});
+
+test("channel bundles restore pending extension UI requests after a renderer reload", async (t) => {
+  const { manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  const request = {
+    type: "extension_ui_request",
+    id: "shadow-confirm-1",
+    method: "confirm",
+    title: "Create Shadow Mind",
+    message: "Create code-reviewer in the global registry?",
+  };
+  channel.client.emit("event", request);
+
+  const bundle = await manager.connectProject("/project");
+
+  assert.deepEqual(bundle.pendingUi, [request]);
+});
+
+test("successful extension UI responses clear the channel pending request", async (t) => {
+  const { manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  channel.client.emit("event", {
+    type: "extension_ui_request",
+    id: "shadow-confirm-2",
+    method: "confirm",
+    title: "Create Shadow Mind",
+  });
+
+  const response = await manager.sendCommand({
+    type: "extension_ui_response",
+    id: "shadow-confirm-2",
+    confirmed: true,
+  });
+
+  assert.equal(response.success, true);
+  assert.deepEqual(manager.getActivePendingUi(), []);
 });
 
 function startActiveRun(manager) {

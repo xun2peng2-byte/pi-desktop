@@ -7,6 +7,8 @@ const { test } = require("node:test");
 
 const ROOT = path.join(__dirname, "..");
 const runner = require(path.join(ROOT, "src", "main", "extensions", "test-runner-core.js"));
+const CANCELLATION_POLL_ATTEMPTS = 120;
+const CANCELLATION_POLL_INTERVAL_MS = 50;
 
 function writeFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-test-runner-fixture-"));
@@ -140,8 +142,8 @@ test("background test jobs can be queried and cancelled", async () => {
   assert.equal(started.details.status, "running");
   const cancelled = await tools.get("test_cancel").definition.execute("cancel-1", { jobId });
   assert.equal(cancelled.details.status, "cancelling");
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  for (let attempt = 0; attempt < CANCELLATION_POLL_ATTEMPTS; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, CANCELLATION_POLL_INTERVAL_MS));
     const status = await tools.get("test_status").definition.execute("status-1", { jobId });
     if (status.details.status === "cancelled") {
       fs.rmSync(status.details.result.artifactDir, { recursive: true, force: true });

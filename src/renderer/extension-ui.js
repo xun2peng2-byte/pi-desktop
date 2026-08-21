@@ -6,8 +6,11 @@
 
 const modalQueue = [];
 let modalOpen = false;
+let activeModalId = null;
+let activeModalCancel = null;
 
 function handleExtensionUi(req) {
+  if (req && req.id && (req.id === activeModalId || modalQueue.some((item) => item && item.id === req.id))) return;
   switch (req.method) {
     case "select":
     case "confirm":
@@ -52,16 +55,20 @@ function pumpModal() {
   if (modalOpen || !modalQueue.length) return;
   modalOpen = true;
   const req = modalQueue.shift();
+  activeModalId = req.id || null;
   const m = els.modal;
   m.innerHTML = "";
 
   const close = (payload) => {
+    activeModalCancel = null;
+    activeModalId = null;
     respondExtUi(req.id, payload);
     els.modalOverlay.classList.add("hidden");
     modalOpen = false;
     els.input.focus();
     pumpModal();
   };
+  activeModalCancel = () => close({ cancelled: true });
 
   const title = document.createElement("h3");
   title.textContent = req.title || "";
@@ -125,9 +132,17 @@ function pumpModal() {
 }
 
 els.modalOverlay.addEventListener("click", (e) => {
-  if (e.target === els.modalOverlay) {
-    els.modalOverlay.classList.add("hidden");
-    modalOpen = false;
-    pumpModal();
-  }
+  if (e.target === els.modalOverlay) activeModalCancel?.();
 });
+
+// Clear renderer-only modal state when a channel exits or its session is
+// reattached. The RPC side owns the pending request and will replay it when
+// the active bundle still contains it.
+function resetExtensionUi() {
+  modalQueue.length = 0;
+  activeModalCancel = null;
+  activeModalId = null;
+  modalOpen = false;
+  els.modalOverlay.classList.add("hidden");
+  els.modal.innerHTML = "";
+}

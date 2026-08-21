@@ -66,6 +66,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 项目右键菜单：已检测到的 IDE/终端列表 + 用其打开项目目录
   listProjectOpeners: (force) => ipcRenderer.invoke("projects:listOpeners", { force: !!force }),
   openProjectWith: (id, dir) => ipcRenderer.invoke("projects:openWith", { id, dir }),
+  openPycharmProject: (dir) => ipcRenderer.invoke("projects:openPycharm", dir),
+  pycharmPluginStatus: () => ipcRenderer.invoke("pycharm:status"),
+  installPycharmPlugin: () => ipcRenderer.invoke("pycharm:installPlugin"),
   writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),

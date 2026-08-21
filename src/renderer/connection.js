@@ -106,6 +106,12 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   refreshGitButton();
   // 工作区标签栏：活动会话对齐标签（新建/切换/重命名落盘后都会走到这里）
   if (window.WorkspaceTabs) WorkspaceTabs.sync();
+  // The RPC child can outlive a renderer reload while waiting for extension UI.
+  // Restore those requests so a pending write confirmation is not orphaned.
+  if (typeof resetExtensionUi === "function") resetExtensionUi();
+  for (const request of Array.isArray(data.pendingUi) ? data.pendingUi : []) {
+    if (typeof handleExtensionUi === "function") handleExtensionUi(request);
+  }
 }
 
 // ---------------------------------------------------------------------------

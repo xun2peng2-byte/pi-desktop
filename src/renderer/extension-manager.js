@@ -93,6 +93,20 @@ function applyExtChangeResult(res, msg) {
   renderExtensionManager();
 }
 
+function renderPycharmPluginBar(status) {
+  const artifact = status && status.artifact;
+  const detected = Number(status && status.detected) || 0;
+  const configCount = Number(status && status.configCount) || 0;
+  const detail = artifact
+    ? `${detected ? `已发现 ${detected} 个 PyCharm` : "未发现 PyCharm"}${configCount ? ` · ${configCount} 个配置` : ""}`
+    : "当前安装包缺少可安装的插件 ZIP";
+  return `<div class="em-import-bar em-pycharm-import">` +
+    `<div class="em-import-main"><div class="em-import-title">PyCharm 插件</div>` +
+    `<div class="em-import-desc">${escapeHtml(detail)}</div></div>` +
+    `<button class="btn em-import-pycharm" id="em-import-pycharm" ${artifact ? "" : "disabled"}>一键导入 PyCharm</button>` +
+    `</div>`;
+}
+
 async function renderExtensionManager() {
   const m = els.extensionsModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
@@ -104,6 +118,8 @@ async function renderExtensionManager() {
     return;
   }
   emData = res;
+  let pycharmStatus = null;
+  try { pycharmStatus = await api.pycharmPluginStatus(); } catch { pycharmStatus = null; }
 
   const counts = {};
   for (const t of EM_TABS) {
@@ -117,6 +133,7 @@ async function renderExtensionManager() {
 
   let html = `<h3>扩展与插件</h3>`;
   html += `<div class="modal-message">管理 pi 本体之外的所有附加内容（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。改动保存后 pi 自动热重启生效。</div>`;
+  html += renderPycharmPluginBar(pycharmStatus);
   html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
   for (const t of EM_TABS) {
     const errDot =
@@ -145,6 +162,24 @@ async function renderExtensionManager() {
   });
   m.querySelector("#em-open-dir").addEventListener("click", () => api.extOpenDir(res.agentDir));
   bindEmTabAction();
+  const pycharmButton = m.querySelector("#em-import-pycharm");
+  if (pycharmButton) pycharmButton.addEventListener("click", async () => {
+    pycharmButton.disabled = true;
+    try {
+      const result = await api.installPycharmPlugin();
+      if (result && result.cancelled) return;
+      if (!result || !result.ok) {
+        showErrorToast((result && result.error) || "PyCharm 插件导入失败");
+        return;
+      }
+      toast("PyCharm 插件已导入，重启 PyCharm 后生效", "success", 5000);
+      await renderExtensionManager();
+    } catch (error) {
+      showErrorToast("PyCharm 插件导入失败", error && error.message);
+    } finally {
+      pycharmButton.disabled = false;
+    }
+  });
 
   renderEmContent();
 }

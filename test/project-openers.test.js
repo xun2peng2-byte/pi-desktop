@@ -6,11 +6,51 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
+const { registerProjectOpenerIpc } = require("../src/main/project-openers-ipc");
 const {
   createProjectOpenerSpawnSpec,
   launchProjectOpener,
   selectProjectOpenerCommand,
 } = require("../src/main/project-openers");
+
+test("PyCharm placeholder does not poison opener cache before manual selection", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-opener-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, "project");
+  const pycharm = path.join(root, "pycharm");
+  fs.mkdirSync(project);
+  fs.writeFileSync(pycharm, "launcher");
+  const handlers = new Map();
+  let chooserCalls = 0;
+  let launchCalls = 0;
+  registerProjectOpenerIpc({
+    ipcMain: { handle(channel, handler) { handlers.set(channel, handler); } },
+    app: { getPath() { return root; } },
+    fs,
+    path,
+    dialog: {
+      showOpenDialog: async () => {
+        chooserCalls++;
+        return { canceled: false, filePaths: [pycharm] };
+      },
+    },
+    BrowserWindow: null,
+    getWindow: () => null,
+    appRoot: root,
+    platform: "test",
+    execFile(_command, _args, _options, callback) { callback(new Error("not found"), ""); },
+    spawn: () => ({ unref() {} }),
+    selectProjectOpenerCommand: (commands) => commands[0] || null,
+    launchProjectOpener: async () => { launchCalls++; },
+  });
+
+  const visible = await handlers.get("projects:listOpeners")({}, {});
+  assert.equal(visible.some((item) => item.id === "pycharm"), true);
+  const opened = await handlers.get("projects:openPycharm")({ sender: {} }, project);
+  assert.deepEqual(opened, { ok: true });
+  assert.equal(chooserCalls, 1);
+  assert.equal(launchCalls, 1);
+});
 
 test("Windows opener selection prefers native executables across command aliases", () => {
   assert.equal(

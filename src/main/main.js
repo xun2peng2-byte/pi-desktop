@@ -485,6 +485,7 @@ const platformIpc = registerPlatformIpc({
   shell,
   fs,
   path,
+  appRoot: APP_ROOT,
   execFile,
   spawn,
   platform: process.platform,

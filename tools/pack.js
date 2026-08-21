@@ -14,6 +14,7 @@ const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
 const { signManifest } = require("../src/main/update-signature");
 const { loadUpdateSigningKey } = require("./update-signing-key");
+const { findPycharmPluginArtifact, PYCHARM_PLUGIN_DESTINATION } = require("../src/main/pycharm-support");
 
 function log(message) {
   process.stdout.write(`[pack] ${message}\n`);
@@ -44,6 +45,30 @@ function ensureElectron(vendorDir) {
   if (fs.existsSync(electronRuntime(vendorDir))) return;
   run(process.execPath, ["tools/prepare-electron.js"], "准备 Electron");
   if (!fs.existsSync(electronRuntime(vendorDir))) throw new Error(`没有 ${PLATFORM_KEY} Electron 运行时`);
+}
+
+function buildPycharmPlugin() {
+  const wrapper = path.join(ROOT, "pycharm-plugin", process.platform === "win32" ? "gradlew.bat" : "gradlew");
+  const command = process.env.PI_DESKTOP_GRADLE || (fs.existsSync(wrapper) ? wrapper : process.platform === "win32" ? "gradle.bat" : "gradle");
+  try {
+    run(command, ["-p", "pycharm-plugin", "buildPlugin", "--no-daemon"], "构建 PyCharm 插件");
+  } catch (error) {
+    throw new Error(`构建 PyCharm 插件失败：${error.message || error}。请安装 JDK 21 和 Gradle`);
+  }
+  const artifact = findPycharmPluginArtifact({ appRoot: ROOT, env: process.env, fs, path });
+  if (!artifact) throw new Error("PyCharm 插件构建完成但没有生成 build/distributions/*.zip");
+  return artifact;
+}
+
+function copyPycharmPlugin(appDir) {
+  const artifact = findPycharmPluginArtifact({ appRoot: ROOT, env: process.env, fs, path });
+  if (!artifact) {
+    throw new Error("缺少 PyCharm 插件 ZIP；请先运行 pnpm run build:pycharm-plugin，再重新打包");
+  }
+  const destination = path.join(appDir, "pycharm-plugin", PYCHARM_PLUGIN_DESTINATION);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.copyFileSync(artifact, destination);
+  log(`已内置 PyCharm 插件（${path.basename(artifact)}）`);
 }
 
 function removeDevelopmentAssets(appDir) {
@@ -80,6 +105,7 @@ function copyApplication(appDir) {
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
   copy(path.join(ROOT, "assets"), path.join(appDir, "assets"));
   copy(path.join(ROOT, "tools"), path.join(appDir, "tools"));
+  copyPycharmPlugin(appDir);
   copy(path.join(ROOT, "vendor", "pi"), path.join(appDir, "vendor", "pi"));
   normalizePackageSymlinks(path.join(appDir, "vendor", "pi"));
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
@@ -284,4 +310,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { copyRuntimeDependencies, removeDevelopmentAssets };
+module.exports = { buildPycharmPlugin, copyPycharmPlugin, copyRuntimeDependencies, removeDevelopmentAssets };

@@ -159,6 +159,27 @@ class PiRpcClient extends EventEmitter {
   /** Send a command and wait for its response. */
   sendCommand(cmd, { timeoutMs = 0 } = {}) {
     if (!this.proc) return Promise.reject(new Error("pi rpc is not running"));
+    // RPC handles extension UI responses out-of-band: it uses the original
+    // request id and deliberately emits no response line. Do not replace that
+    // id with our normal command correlation id or wait for an ack that cannot
+    // exist; a successful stdin write is the local acknowledgement.
+    if (cmd && cmd.type === "extension_ui_response") {
+      let line;
+      try {
+        line = JSON.stringify(cmd) + "\n";
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return new Promise((resolve, reject) => {
+        this.proc.stdin.write(line, (err) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve({ type: "response", command: cmd.type, success: true });
+        });
+      });
+    }
     const id = `app-${this.nextId++}`;
     const message = { ...cmd, id };
     let line;

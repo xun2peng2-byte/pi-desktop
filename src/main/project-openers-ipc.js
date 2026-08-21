@@ -1,7 +1,19 @@
 "use strict";
 
+const {
+  findPycharmExecutables,
+  findPycharmPluginArtifact,
+  installPycharmPlugin,
+  normalizePycharmExecutable,
+  parseRegistryInstallLocations,
+  pycharmConfigRoots,
+} = require("./pycharm-support");
+
 function registerProjectOpenerIpc(deps) {
-  const { ipcMain, app, fs, path, execFile, spawn, selectProjectOpenerCommand, launchProjectOpener } = deps;
+  const {
+    ipcMain, app, fs, path, execFile, spawn, dialog, BrowserWindow, getWindow, appRoot,
+    platform = process.platform, selectProjectOpenerCommand, launchProjectOpener,
+  } = deps;
 
   // ---------------------------------------------------------------------------
   // 项目右键菜单：检测本机可用的 IDE / 终端，并可一键用其打开项目目录
@@ -25,19 +37,19 @@ function registerProjectOpenerIpc(deps) {
   ];
   
   const PROJECT_TERMINAL_DEFS =
-    process.platform === "win32"
+    platform === "win32"
       ? [
           { id: "wt", label: "Windows Terminal", bins: ["wt"] },
           { id: "powershell", label: "PowerShell", bins: ["powershell"] },
           { id: "cmd", label: "命令提示符 (cmd)", bins: ["cmd"] },
         ]
-      : process.platform === "darwin"
+        : platform === "darwin"
         ? [{ id: "iterm", label: "iTerm", bins: ["iterm"] }]
         : [];
   
   function commandsOnPath(bin) {
     return new Promise((resolve) => {
-      const cmd = process.platform === "win32" ? "where" : "which";
+      const cmd = platform === "win32" ? "where" : "which";
       execFile(cmd, [bin], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
         if (err || !stdout) return resolve([]);
         resolve(stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
@@ -47,8 +59,9 @@ function registerProjectOpenerIpc(deps) {
   
   /** Windows: JetBrains Toolbox 会在 %LOCALAPPDATA%\\JetBrains\\Toolbox\\scripts 下生成启动脚本。 */
   function toolboxScriptFor(pattern) {
-    if (process.platform !== "win32" || !pattern) return null;
-    const roots = [process.env.LOCALAPPDATA, app.getPath("appData")].filter(Boolean);
+    if (platform !== "win32" || !pattern) return null;
+    const appData = app && typeof app.getPath === "function" ? app.getPath("appData") : null;
+    const roots = [process.env.LOCALAPPDATA, appData].filter(Boolean);
     for (const root of [...new Set(roots)]) {
       try {
         const dir = path.join(root, "JetBrains", "Toolbox", "scripts");
@@ -62,6 +75,35 @@ function registerProjectOpenerIpc(deps) {
     }
     return null;
   }
+
+  function registryInstallLocations() {
+    if (platform !== "win32") return Promise.resolve([]);
+    const roots = [
+      "HKCU\\Software\\JetBrains",
+      "HKLM\\Software\\JetBrains",
+      "HKLM\\Software\\WOW6432Node\\JetBrains",
+    ];
+    return Promise.all(roots.map((root) => new Promise((resolve) => {
+      execFile("reg.exe", ["query", root, "/s"], { windowsHide: true, timeout: 4000 }, (_error, stdout) => {
+        resolve(parseRegistryInstallLocations(stdout));
+      });
+    }))).then((locations) => locations.flat());
+  }
+
+  async function pycharmCommands() {
+    const pathCommands = (await Promise.all(["pycharm", "pycharm64"].map((bin) => commandsOnPath(bin)))).flat();
+    const toolbox = toolboxScriptFor(/^pycharm/i);
+    const registryCommands = (await registryInstallLocations()).flatMap((location) => {
+      const executable = normalizePycharmExecutable(location, { platform, fs, path });
+      return executable ? [executable] : [];
+    });
+    return [...new Set([
+      ...pathCommands,
+      ...(toolbox ? [toolbox] : []),
+      ...findPycharmExecutables({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" }),
+      ...registryCommands,
+    ])];
+  }
   
   /** 探测一次并缓存（OpenFileInfo 很少变化）；force 可强制重扫 */
   let openersCache = null;
@@ -73,12 +115,17 @@ function registerProjectOpenerIpc(deps) {
     ];
     const found = await Promise.all(
       defs.map(async (d) => {
+        if (d.id === "pycharm") {
+          const candidates = await pycharmCommands();
+          const bin = selectProjectOpenerCommand(candidates, platform);
+          return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
+        }
         const candidates = [];
         for (const b of d.bins) {
           // Windows 要检查全部别名，以便让 pycharm64.exe 优先于 pycharm.bat。
           // eslint-disable-next-line no-await-in-loop
           candidates.push(...(await commandsOnPath(b)));
-          if (process.platform !== "win32" && candidates.length) break;
+          if (platform !== "win32" && candidates.length) break;
         }
         let bin = selectProjectOpenerCommand(candidates);
         if (!bin && d.toolboxScript) bin = toolboxScriptFor(d.toolboxScript);
@@ -127,12 +174,39 @@ function registerProjectOpenerIpc(deps) {
   }
   
   ipcMain.handle("projects:listOpeners", async (_e, payload) => {
-    const list = await detectProjectOpeners(!!(payload && payload.force));
+    const list = [...await detectProjectOpeners(!!(payload && payload.force))];
+    if (!list.some((item) => item.id === "pycharm")) {
+      list.push({ id: "pycharm", label: "PyCharm", group: "ide", selectable: true });
+    }
     // 不向前台暴露内部 bin 路径；打开时由主进程按 id 查缓存，避免渲染层伪造命令路径
     return list.map(({ id, label, group }) => ({ id, label, group }));
   });
   
-  async function openProjectWith(payload) {
+  function choosePycharmExecutable(event) {
+    const parent = event && event.sender && BrowserWindow
+      ? BrowserWindow.fromWebContents(event.sender) || getWindow()
+      : getWindow();
+    return dialog.showOpenDialog(parent, {
+      title: "选择 PyCharm",
+      defaultPath: platform === "win32" ? process.env.ProgramFiles : platform === "darwin" ? "/Applications" : "/opt",
+      properties: ["openFile", "openDirectory"],
+      filters: platform === "win32" ? [{ name: "PyCharm", extensions: ["exe", "bat", "cmd"] }] : [],
+    }).then((result) => {
+      if (result.canceled || !result.filePaths[0]) return { cancelled: true };
+      const command = normalizePycharmExecutable(result.filePaths[0], { platform, fs, path });
+      if (!command) return { ok: false, error: "所选路径不是有效的 PyCharm 可执行文件或应用" };
+      return { ok: true, command };
+    });
+  }
+
+  async function resolvePycharmCommand(event) {
+    const list = await detectProjectOpeners(false);
+    const detected = list.find((item) => item.id === "pycharm" && item.bin);
+    if (detected) return { ok: true, command: detected.bin };
+    return choosePycharmExecutable(event);
+  }
+
+  async function openProjectWith(event, payload) {
     const id = payload && payload.id;
     const dir = payload && payload.dir;
     if (typeof dir !== "string" || !dir) return { ok: false, error: "无效目录" };
@@ -144,7 +218,13 @@ function registerProjectOpenerIpc(deps) {
       return { ok: false, error: "目录不存在" };
     }
     const list = await detectProjectOpeners(false);
-    const opener = list.find((o) => o.id === id);
+    let opener = list.find((o) => o.id === id);
+    if (!opener && id === "pycharm") {
+      const selected = await choosePycharmExecutable(event);
+      if (!selected.ok) return selected;
+      opener = { id: "pycharm", group: "ide", bin: selected.command };
+      openersCache = [...list, opener];
+    }
     if (!opener) return { ok: false, error: "该程序未检测到或已被移除" };
     try {
       if (opener.group === "terminal") openTerminalIn(opener.id, resolved);
@@ -155,8 +235,29 @@ function registerProjectOpenerIpc(deps) {
     }
   }
 
-  ipcMain.handle("projects:openWith", (_e, payload) => openProjectWith(payload));
-  return { openProjectWith };
+  async function installPlugin(event) {
+    const command = await resolvePycharmCommand(event);
+    if (!command.ok) return command;
+    const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
+    if (!artifact) return { ok: false, error: "缺少 PyCharm 插件 ZIP，请在打包前执行 pycharm-plugin 的 buildPlugin" };
+    const roots = pycharmConfigRoots({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" });
+    return { ok: true, command: command.command, artifact: path.basename(artifact), ...installPycharmPlugin({ artifact, configRoots: roots, fs, path }) };
+  }
+
+  ipcMain.handle("projects:openWith", (event, payload) => openProjectWith(event, payload));
+  ipcMain.handle("projects:openPycharm", (event, dir) => openProjectWith(event, { id: "pycharm", dir }));
+  ipcMain.handle("pycharm:status", async () => {
+    const openers = await detectProjectOpeners(false);
+    const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
+    return {
+      ok: true,
+      detected: openers.filter((item) => item.id === "pycharm").length,
+      configCount: pycharmConfigRoots({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" }).length,
+      artifact: artifact ? path.basename(artifact) : null,
+    };
+  });
+  ipcMain.handle("pycharm:installPlugin", installPlugin);
+  return { openProjectWith: (payload) => openProjectWith(null, payload) };
 }
 
 module.exports = { registerProjectOpenerIpc };

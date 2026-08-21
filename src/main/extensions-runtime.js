@@ -11,6 +11,19 @@ function nodeRuntimeEnv() {
   const sys = resolveNodeForSpawn();
   if (sys) {
     delete env.ELECTRON_RUN_AS_NODE;
+    // Pi's package manager invokes the configured npm command as a child
+    // process. The bundled npm.cmd/npm lives beside the bundled Node and is
+    // not necessarily available on the user's PATH.
+    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") || "PATH";
+    const currentPath = env[pathKey] || "";
+    const runtimeDir = path.dirname(sys);
+    const pathEntries = currentPath.split(path.delimiter).filter(Boolean);
+    const alreadyIncluded = pathEntries.some((entry) =>
+      process.platform === "win32"
+        ? entry.toLowerCase() === runtimeDir.toLowerCase()
+        : entry === runtimeDir
+    );
+    if (!alreadyIncluded) env[pathKey] = [runtimeDir, currentPath].filter(Boolean).join(path.delimiter);
     return { runtimeEnv: env, nodeExecutable: () => sys };
   }
   env.ELECTRON_RUN_AS_NODE = "1";

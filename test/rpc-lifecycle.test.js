@@ -28,6 +28,37 @@ test("intentional RPC stops reject pending commands as expected cancellation", (
   assert.notEqual(rejected.message, "pi rpc stopped");
 });
 
+test("extension UI responses keep their request id and acknowledge after stdin write", async () => {
+  const client = new PiRpcClient();
+  let written = null;
+  client.proc = {
+    stdin: {
+      write(line, callback) {
+        written = JSON.parse(line);
+        callback();
+      },
+    },
+  };
+
+  const response = await client.sendCommand({
+    type: "extension_ui_response",
+    id: "ui-request-1",
+    confirmed: true,
+  });
+
+  assert.deepEqual(written, {
+    type: "extension_ui_response",
+    id: "ui-request-1",
+    confirmed: true,
+  });
+  assert.deepEqual(response, {
+    type: "response",
+    command: "extension_ui_response",
+    success: true,
+  });
+  assert.equal(client.pending.size, 0);
+});
+
 test("IPC error results preserve cancellation and stale navigation flags", () => {
   const error = new Error("cancelled");
   error.cancelled = true;

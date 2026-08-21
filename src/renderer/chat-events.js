@@ -104,6 +104,7 @@ function handleEvent(raw) {
 
     case "__rpc_exit__": {
       // 只有当前活动会话的意外退出才提示（主动停止已被主进程过滤）
+      if (typeof resetExtensionUi === "function") resetExtensionUi();
       if (!state.connected) return;
       state.connected = false;
       setConnDot("disconnected");
