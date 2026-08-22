@@ -197,6 +197,10 @@ test("IDE bridge exposes IDE model options and switches the selected model", asy
       changed = payload;
       return { sessionFile, model: { provider: payload.provider, id: payload.modelId, name: "切换后模型" } };
     },
+    onSetThinkingLevel: async (payload) => {
+      changed = payload;
+      return { sessionFile, thinkingLevel: payload.level };
+    },
   });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   t.after(() => fs.rmSync(other, { recursive: true, force: true }));
@@ -224,6 +228,22 @@ test("IDE bridge exposes IDE model options and switches the selected model", asy
   assert.equal(changedResponse.status, 200);
   assert.equal(changed.modelId, "gpt-4.1");
   assert.equal(JSON.parse(changedResponse.body).model.id, "gpt-4.1");
+
+  const thinkingResponse = await request(status.port, token, "POST", "/v1/sessions/thinking", {
+    projectRoot: root,
+    sessionFile,
+    level: "high",
+  });
+  assert.equal(thinkingResponse.status, 200);
+  assert.equal(changed.level, "high");
+  assert.equal(JSON.parse(thinkingResponse.body).thinkingLevel, "high");
+
+  const badThinking = await request(status.port, token, "POST", "/v1/sessions/thinking", {
+    projectRoot: root,
+    sessionFile,
+    level: "",
+  });
+  assert.equal(badThinking.status, 400);
 });
 
 test("IDE bridge resolves symlinked project cwd when listing sessions", async (t) => {

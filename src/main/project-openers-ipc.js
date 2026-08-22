@@ -3,10 +3,10 @@
 const {
   findPycharmExecutables,
   findPycharmPluginArtifact,
-  installPycharmPlugin,
   normalizePycharmExecutable,
   parseRegistryInstallLocations,
   pycharmConfigRoots,
+  restartPycharmPlugin,
 } = require("./pycharm-support");
 
 const PYCHARM_BUILD_TIMEOUT_MS = 10 * 60 * 1000;
@@ -246,7 +246,20 @@ function registerProjectOpenerIpc(deps) {
     const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
     if (!artifact) return { ok: false, error: "缺少 PyCharm 插件 ZIP，请先点击“构建插件”" };
     const roots = pycharmConfigRoots({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" });
-    return { ok: true, command: command.command, artifact: path.basename(artifact), ...installPycharmPlugin({ artifact, configRoots: roots, fs, path }) };
+    try {
+      const outcome = await restartPycharmPlugin({
+        artifact,
+        configRoots: roots,
+        command: command.command,
+        platform,
+        fs,
+        path,
+        spawn,
+      });
+      return { ok: true, command: command.command, artifact: path.basename(artifact), ...outcome };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
   }
 
   function canBuildPycharmPlugin() {

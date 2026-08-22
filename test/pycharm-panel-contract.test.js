@@ -44,3 +44,10 @@ test("PyCharm panel uses the session sidebar instead of quick prompts", () => {
   assert.match(panel, /sessionFile = activeSessionFile/);
 });
 
+test("PyCharm panel keeps session actions locked until history is loaded", () => {
+  const start = panel.indexOf("private fun loadHistory");
+  const end = panel.indexOf("private fun submitPrompt", start);
+  const history = panel.slice(start, end);
+  assert.match(history, /if \(file != activeSessionFile\) return@invokeLater\s*sessionBusy = false\s*updateActions\(\)/s);
+});
+

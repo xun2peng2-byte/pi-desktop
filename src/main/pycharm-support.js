@@ -2,8 +2,11 @@
 
 const nodeFs = require("node:fs");
 const nodePath = require("node:path");
-const zlib = require("node:zlib");
+const nodeUtil = require("node:util");
+const nodeZlib = require("node:zlib");
+const { execFile: nodeExecFile, spawn: nodeSpawn } = require("node:child_process");
 
+const execFileAsync = nodeUtil.promisify(nodeExecFile);
 const PYCHARM_EXECUTABLE_NAMES = Object.freeze([
   "pycharm64.exe",
   "pycharm.exe",
@@ -15,6 +18,16 @@ const PYCHARM_EXECUTABLE_NAMES = Object.freeze([
 ]);
 const PYCHARM_SCAN_DEPTH = 6;
 const PYCHARM_PLUGIN_DESTINATION = "pi-desktop-review.zip";
+const PYCHARM_GRACEFUL_STOP_MS = 6000;
+const PYCHARM_FORCE_STOP_MS = 4000;
+const PYCHARM_STOP_POLL_MS = 250;
+const PYCHARM_RESTART_SETTLE_MS = 400;
+const WINDOWS_SCRIPT_EXTENSIONS = new Set([".bat", ".cmd"]);
+const PYCHARM_PROCESS_QUERY = [
+  "$rows = Get-CimInstance Win32_Process -Filter \"Name LIKE 'pycharm%.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine",
+  "$rows | ConvertTo-Json -Compress",
+].join("; ");
+const PYCHARM_COMMAND_ENV = "PI_DESKTOP_PYCHARM_COMMAND";
 
 function unique(values) {
   return [...new Set(values.filter(Boolean).map((value) => String(value)))];
@@ -206,7 +219,7 @@ function zipEntryData(buffer, entry) {
   const start = local + 30 + nameSize + extraSize;
   const compressed = buffer.subarray(start, start + entry.compressedSize);
   if (entry.compression === 0) return compressed;
-  if (entry.compression === 8) return zlib.inflateRawSync(compressed);
+  if (entry.compression === 8) return nodeZlib.inflateRawSync(compressed);
   throw new Error(`不支持 ZIP 压缩方式 ${entry.compression}`);
 }
 
@@ -312,9 +325,15 @@ function rollbackPycharmReplacement(replacement, fs = nodeFs) {
   }
 }
 
-function installPycharmPlugin({ artifact, configRoots, fs = nodeFs, path = nodePath } = {}) {
+function assertPycharmPluginInstallable({ artifact, configRoots, fs = nodeFs } = {}) {
   if (!artifact || !fs.existsSync(artifact)) throw new Error("缺少 PyCharm 插件 ZIP，请先完成插件构建");
-  if (!configRoots.length) throw new Error("未找到 PyCharm 配置目录，请先启动一次 PyCharm 后重试");
+  if (!Array.isArray(configRoots) || !configRoots.length) {
+    throw new Error("未找到 PyCharm 配置目录，请先启动一次 PyCharm 后重试");
+  }
+}
+
+function installPycharmPlugin({ artifact, configRoots, fs = nodeFs, path = nodePath } = {}) {
+  assertPycharmPluginInstallable({ artifact, configRoots, fs });
   const installed = [];
   const replacements = [];
   try {
@@ -350,14 +369,182 @@ function installPycharmPlugin({ artifact, configRoots, fs = nodeFs, path = nodeP
   return { installed, restartRequired: true };
 }
 
+function runProcessCommand(file, args, { execFile = execFileAsync, allowExitCodes = [] } = {}) {
+  return execFile(file, args, { windowsHide: true, timeout: 15 * 1000 })
+    .then((result) => ({ stdout: String((result && result.stdout) || "") }))
+    .catch((error) => {
+      if (!allowExitCodes.includes(error && error.code)) throw error;
+      return { stdout: String((error && error.stdout) || "") };
+    });
+}
+
+const delayMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function parsePycharmProcessPids(stdout, { command, path = nodePath } = {}) {
+  const parsed = JSON.parse(String(stdout || "").trim() || "[]");
+  const processes = parsed == null ? [] : Array.isArray(parsed) ? parsed : [parsed];
+  const pathApi = path.win32 || path;
+  const target = pathApi.normalize(pathApi.resolve(command));
+  const targetLower = target.toLowerCase();
+  const targetDir = pathApi.dirname(target).toLowerCase();
+  const isScript = WINDOWS_SCRIPT_EXTENSIONS.has(pathApi.extname(target).toLowerCase());
+  return [...new Set(processes
+    .filter((process) => {
+      const executable = String(process && process.ExecutablePath || "");
+      if (!executable) return false;
+      const executablePath = pathApi.normalize(pathApi.resolve(executable));
+      if (executablePath.toLowerCase() === targetLower) return true;
+      if (!isScript) return false;
+      const sameInstall = pathApi.dirname(executablePath).toLowerCase() === targetDir
+        && /^pycharm(?:64)?\.exe$/i.test(pathApi.basename(executablePath));
+      const commandLine = String(process.CommandLine || "").replaceAll("/", "\\").toLowerCase();
+      return sameInstall || commandLine.includes(targetLower);
+    })
+    .map((process) => Number(process && process.ProcessId))
+    .filter((pid) => Number.isInteger(pid) && pid > 0))];
+}
+
+function escapePgrepPattern(value) {
+  return String(value).replace(/[.+*?^${}()|[\]\\]/g, "\\$&");
+}
+
+function pycharmProcessMarker(command, { path = nodePath } = {}) {
+  if (typeof command !== "string" || !command) return null;
+  return path.resolve(command, "..", "..");
+}
+
+async function listPycharmPids({ platform = process.platform, command, path = nodePath, execFile } = {}) {
+  if (platform === "win32") {
+    if (!command) throw new TypeError("PyCharm executable is required");
+    const { stdout } = await runProcessCommand(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", PYCHARM_PROCESS_QUERY],
+      { execFile },
+    );
+    return parsePycharmProcessPids(stdout, { command, path });
+  }
+  const marker = pycharmProcessMarker(command, { path });
+  if (!marker) return [];
+  const { stdout } = await runProcessCommand(
+    "pgrep",
+    ["-f", escapePgrepPattern(marker)],
+    { execFile, allowExitCodes: [1] },
+  );
+  return String(stdout || "")
+    .split(/\s+/)
+    .map((value) => Number(value))
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+}
+
+async function stopPycharmProcesses({ platform = process.platform, command, path = nodePath, execFile } = {}) {
+  let pids = await listPycharmPids({ platform, command, path, execFile });
+  if (!pids.length) return { stopped: false, pids: [] };
+  const signal = async (pid, force) => {
+    if (platform === "win32") {
+      const args = force ? ["/F", "/T", "/PID", String(pid)] : ["/PID", String(pid)];
+      await runProcessCommand("taskkill", args, { execFile });
+      return;
+    }
+    await runProcessCommand("kill", force ? ["-9", String(pid)] : [String(pid)], { execFile });
+  };
+  for (const pid of pids) await signal(pid, false);
+  const gracefulDeadline = Date.now() + PYCHARM_GRACEFUL_STOP_MS;
+  while (Date.now() < gracefulDeadline) {
+    pids = await listPycharmPids({ platform, command, path, execFile });
+    if (!pids.length) break;
+    await delayMs(PYCHARM_STOP_POLL_MS);
+  }
+  if (pids.length) {
+    for (const pid of pids) await signal(pid, true);
+    const forceDeadline = Date.now() + PYCHARM_FORCE_STOP_MS;
+    while (Date.now() < forceDeadline) {
+      pids = await listPycharmPids({ platform, command, path, execFile });
+      if (!pids.length) break;
+      await delayMs(PYCHARM_STOP_POLL_MS);
+    }
+  }
+  if (pids.length) {
+    throw new Error(`无法关闭正在运行的 PyCharm（PID ${pids.join(", ")}），请手动退出 PyCharm 后重试`);
+  }
+  return { stopped: true, pids: [] };
+}
+
+function launchPycharm(command, {
+  platform = process.platform,
+  path = nodePath,
+  env = process.env,
+  spawn = nodeSpawn,
+} = {}) {
+  const isScript = platform === "win32" && WINDOWS_SCRIPT_EXTENSIONS.has(path.extname(command).toLowerCase());
+  const baseOptions = { detached: true, stdio: "ignore", windowsHide: platform === "win32" };
+  const baseEnv = env || process.env;
+  const spec = isScript
+    ? {
+        command: baseEnv.ComSpec || baseEnv.COMSPEC || "cmd.exe",
+        args: ["/d", "/s", "/c", `""%${PYCHARM_COMMAND_ENV}%""`],
+        options: {
+          ...baseOptions,
+          env: { ...baseEnv, [PYCHARM_COMMAND_ENV]: command },
+          windowsVerbatimArguments: true,
+        },
+      }
+    : { command, args: [], options: baseOptions };
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(spec.command, spec.args, spec.options);
+    } catch (error) {
+      reject(new Error(`重新启动 PyCharm 失败：${(error && error.message) || error}`));
+      return;
+    }
+    child.once("error", (error) => reject(new Error(`重新启动 PyCharm 失败：${error.message || error}`)));
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+async function restartPycharmPlugin({
+  artifact,
+  configRoots,
+  command,
+  platform = process.platform,
+  fs = nodeFs,
+  path = nodePath,
+  execFile,
+  spawn,
+  settleMs = PYCHARM_RESTART_SETTLE_MS,
+} = {}) {
+  assertPycharmPluginInstallable({ artifact, configRoots, fs });
+  const stop = await stopPycharmProcesses({ platform, command, path, execFile });
+  let install;
+  try {
+    if (stop.stopped && settleMs > 0) {
+      // 进程退出后句柄释放存在延迟，稍等片刻再覆盖插件目录。
+      await delayMs(settleMs);
+    }
+    install = installPycharmPlugin({ artifact, configRoots, fs, path });
+  } catch (error) {
+    if (stop.stopped) await launchPycharm(command, { platform, path, spawn });
+    throw error;
+  }
+  if (stop.stopped) await launchPycharm(command, { platform, path, spawn });
+  return { ...install, restarted: stop.stopped };
+}
+
 module.exports = {
   PYCHARM_EXECUTABLE_NAMES,
   PYCHARM_PLUGIN_DESTINATION,
   findPycharmExecutables,
   findPycharmPluginArtifact,
   installPycharmPlugin,
+  listPycharmPids,
   normalizePycharmExecutable,
+  parsePycharmProcessPids,
   parseRegistryInstallLocations,
   pycharmConfigRoots,
   pycharmSearchRoots,
+  restartPycharmPlugin,
+  stopPycharmProcesses,
 };

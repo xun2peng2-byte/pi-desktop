@@ -37,6 +37,7 @@ class IdeBridge {
     this.onSwitchSession = options.onSwitchSession;
     this.getSessionOptions = options.getSessionOptions;
     this.onSetModel = options.onSetModel;
+    this.onSetThinkingLevel = options.onSetThinkingLevel;
     this.onOpenProject = options.onOpenProject;
     this.server = null;
     this.port = null;
@@ -130,6 +131,7 @@ class IdeBridge {
       if (req.method === "POST" && url.pathname === "/v1/sessions/new") return this.newSession(req, res);
       if (req.method === "POST" && url.pathname === "/v1/sessions/switch") return this.switchSession(req, res);
       if (req.method === "POST" && url.pathname === "/v1/sessions/model") return this.setModel(req, res);
+      if (req.method === "POST" && url.pathname === "/v1/sessions/thinking") return this.setThinkingLevel(req, res);
       if (req.method === "POST" && url.pathname === "/v1/reviews") return this.startReview(req, res);
       if (req.method === "POST" && url.pathname === "/v1/navigation/ack") return this.ackNavigation(req, res);
       if (req.method === "POST" && /^\/v1\/reviews\/[^/]+\/cancel$/.test(url.pathname)) {
@@ -275,6 +277,25 @@ class IdeBridge {
         sessionFile: sessionFile || null,
         provider: payload.provider,
         modelId: payload.modelId,
+      })),
+    });
+  }
+
+  async setThinkingLevel(req, res) {
+    const payload = await readBody(req);
+    const projectRoot = validProjectRoot(payload.projectRoot);
+    const sessionFile = typeof payload.sessionFile === "string" ? payload.sessionFile : "";
+    if (sessionFile && !(await this.hasKnownSession(sessionFile, projectRoot))) {
+      return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
+    }
+    if (typeof payload.level !== "string" || !payload.level.trim()) throw new Error("思考强度参数无效");
+    if (typeof this.onSetThinkingLevel !== "function") throw new Error("IDE 思考强度功能不可用");
+    json(res, 200, {
+      ok: true,
+      ...(await this.onSetThinkingLevel({
+        projectRoot,
+        sessionFile: sessionFile || null,
+        level: payload.level,
       })),
     });
   }

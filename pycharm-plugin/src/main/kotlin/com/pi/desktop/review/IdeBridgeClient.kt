@@ -82,6 +82,8 @@ data class IdeSessionOptions(
     val models: List<IdeModel> = emptyList(),
     val providerNames: Map<String, String> = emptyMap(),
     val providerMeta: Map<String, IdeProviderMeta> = emptyMap(),
+    val thinkingLevels: List<String> = emptyList(),
+    val currentThinkingLevel: String = "off",
 )
 
 class IdeBridgeClient(
@@ -206,6 +208,31 @@ class IdeBridgeClient(
                 callback(json.getAsJsonObject("model")?.let { gson.fromJson(it, IdeModel::class.java) }, null)
             } catch (error: Exception) {
                 callback(null, error.message ?: "模型切换失败")
+            }
+        }
+    }
+
+    fun setThinkingLevel(level: String, sessionFile: String?, callback: (String?, String?) -> Unit) {
+        executor.execute {
+            try {
+                val bridge = ensureBridge()
+                val payload = buildMap {
+                    put("projectRoot", projectRoot)
+                    put("level", level)
+                    sessionFile?.takeIf { it.isNotBlank() }?.let { put("sessionFile", it) }
+                }
+                val response = http.send(
+                    request("/v1/sessions/thinking", bridge)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload)))
+                        .build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
+                val json = gson.fromJson(response.body(), JsonObject::class.java)
+                callback(json.get("thinkingLevel")?.takeIf { it.isJsonPrimitive }?.asString ?: level, null)
+            } catch (error: Exception) {
+                callback(null, error.message ?: "思考强度切换失败")
             }
         }
     }

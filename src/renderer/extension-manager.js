@@ -185,7 +185,11 @@ async function renderExtensionManager() {
         showErrorToast((result && result.error) || "PyCharm 插件导入失败");
         return;
       }
-      toast("PyCharm 插件已导入，重启 PyCharm 后生效", "success", 5000);
+      toast(
+        result.restarted ? "已替换 PyCharm 插件并自动重启 PyCharm" : "PyCharm 插件已导入，重启 PyCharm 后生效",
+        "success",
+        5000,
+      );
       await renderExtensionManager();
     } catch (error) {
       showErrorToast("PyCharm 插件导入失败", error && error.message);

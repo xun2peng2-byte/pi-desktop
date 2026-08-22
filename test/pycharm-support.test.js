@@ -5,14 +5,17 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { EventEmitter } = require("node:events");
 const zlib = require("node:zlib");
 
 const {
   findPycharmPluginArtifact,
   installPycharmPlugin,
   normalizePycharmExecutable,
+  parsePycharmProcessPids,
   parseRegistryInstallLocations,
   pycharmSearchRoots,
+  restartPycharmPlugin,
 } = require("../src/main/pycharm-support");
 
 function zipFile(entries) {
@@ -226,6 +229,199 @@ test("PyCharm artifact discovery skips invalid newer distribution ZIPs", (t) => 
     path.join(distributions, "a-valid-plugin.zip"),
   );
 });
+
+test("PyCharm process output is filtered to the selected installation", () => {
+  const command = "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe";
+  const stdout = JSON.stringify([
+    { ProcessId: 4242, ExecutablePath: command, CommandLine: command },
+    { ProcessId: 8484, ExecutablePath: "C:\\Other\\PyCharm\\bin\\pycharm64.exe", CommandLine: "" },
+    { ProcessId: 1, ExecutablePath: "C:\\Windows\\explorer.exe", CommandLine: "" },
+  ]);
+  assert.deepEqual(parsePycharmProcessPids(stdout, { command, path }), [4242]);
+  assert.deepEqual(parsePycharmProcessPids("", { command, path }), []);
+});
+
+function fakeProcessRunner({ runningPids, onKill }) {
+  const calls = [];
+  const execFile = async (file, args) => {
+    calls.push([file, ...args]);
+    if (file === "powershell.exe") {
+      const rows = runningPids.value.map((pid) => ({
+        ProcessId: pid,
+        ExecutablePath: "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe",
+        CommandLine: "",
+      }));
+      return { stdout: JSON.stringify(rows) };
+    }
+    if (file === "taskkill") {
+      const pid = Number(args.at(-1));
+      if (onKill) onKill(pid, args.includes("/F"));
+      return { stdout: "" };
+    }
+    return { stdout: "" };
+  };
+  return { calls, execFile };
+}
+
+function fakeSpawn(launched) {
+  return (command) => {
+    if (launched) launched.push(command);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  };
+}
+
+test("PyCharm restart closes a running instance, replaces the plugin and relaunches", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-restart-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const artifact = path.join(root, "plugin.zip");
+  const config = path.join(root, "PyCharm2025.3");
+  const destination = path.join(config, "plugins", "pi-desktop-review");
+  fs.mkdirSync(path.join(destination, "META-INF"), { recursive: true });
+  fs.writeFileSync(path.join(destination, "META-INF", "plugin.xml"), "old");
+  fs.writeFileSync(artifact, zipFile([
+    ["META-INF/plugin.xml", "<idea-plugin><id>com.pi.desktop.review</id></idea-plugin>", 0],
+    ["new.txt", "new", 0],
+  ]));
+
+  const runningPids = { value: [4242] };
+  const runner = fakeProcessRunner({
+    runningPids,
+    onKill: (pid) => {
+      runningPids.value = runningPids.value.filter((candidate) => candidate !== pid);
+    },
+  });
+  const launched = [];
+  const result = await restartPycharmPlugin({
+    artifact,
+    configRoots: [config],
+    command: "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe",
+    platform: "win32",
+    fs,
+    path,
+    execFile: runner.execFile,
+    spawn: fakeSpawn(launched),
+    settleMs: 0,
+  });
+
+  assert.equal(result.restarted, true);
+  assert.deepEqual(result.installed, [destination]);
+  assert.equal(fs.readFileSync(path.join(destination, "new.txt"), "utf8"), "new");
+  assert.deepEqual(launched, ["C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe"]);
+  assert.ok(runner.calls.some(([file, , pid]) => file === "taskkill" && pid === "4242"));
+});
+
+test("PyCharm restart relaunches the stopped instance when installation fails", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-restart-rollback-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const artifact = path.join(root, "plugin.zip");
+  const config = path.join(root, "PyCharm2025.3");
+  const destination = path.join(config, "plugins", "pi-desktop-review");
+  fs.mkdirSync(path.join(destination, "META-INF"), { recursive: true });
+  fs.writeFileSync(path.join(destination, "old.txt"), "old");
+  fs.writeFileSync(artifact, zipFile([
+    ["META-INF/plugin.xml", "<idea-plugin><id>com.pi.desktop.review</id></idea-plugin>", 0],
+  ]));
+  const lockedFs = {
+    ...fs,
+    renameSync(source, target) {
+      if (source.includes(".pi-desktop-review-") && target === destination) {
+        const error = new Error("locked");
+        error.code = "EPERM";
+        throw error;
+      }
+      return fs.renameSync(source, target);
+    },
+  };
+  const runningPids = { value: [4242] };
+  const runner = fakeProcessRunner({
+    runningPids,
+    onKill: (pid) => {
+      runningPids.value = runningPids.value.filter((candidate) => candidate !== pid);
+    },
+  });
+  const launched = [];
+  await assert.rejects(
+    restartPycharmPlugin({
+      artifact,
+      configRoots: [config],
+      command: "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe",
+      platform: "win32",
+      fs: lockedFs,
+      path,
+      execFile: runner.execFile,
+      spawn: fakeSpawn(launched),
+      settleMs: 0,
+    }),
+    /关闭 PyCharm 后重试.*EPERM/,
+  );
+  assert.deepEqual(launched, ["C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe"]);
+  assert.equal(fs.readFileSync(path.join(destination, "old.txt"), "utf8"), "old");
+});
+
+test("PyCharm restart skips stopping and launching when PyCharm is not running", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-restart-idle-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const artifact = path.join(root, "plugin.zip");
+  const config = path.join(root, "PyCharm2025.3");
+  fs.writeFileSync(artifact, zipFile([
+    ["META-INF/plugin.xml", "<idea-plugin><id>com.pi.desktop.review</id></idea-plugin>", 0],
+  ]));
+
+  const runner = fakeProcessRunner({ runningPids: { value: [] } });
+  const launched = [];
+  const result = await restartPycharmPlugin({
+    artifact,
+    configRoots: [config],
+    command: "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe",
+    platform: "win32",
+    fs,
+    path,
+    execFile: runner.execFile,
+    spawn: fakeSpawn(launched),
+    settleMs: 0,
+  });
+
+  assert.equal(result.restarted, false);
+  assert.equal(launched.length, 0);
+  assert.ok(!runner.calls.some(([file]) => file === "taskkill"));
+  assert.equal(fs.existsSync(path.join(config, "plugins", "pi-desktop-review", "META-INF", "plugin.xml")), true);
+});
+
+test("PyCharm restart falls back to a force kill when graceful close stalls", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-restart-force-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const artifact = path.join(root, "plugin.zip");
+  const config = path.join(root, "PyCharm2025.3");
+  fs.writeFileSync(artifact, zipFile([
+    ["META-INF/plugin.xml", "<idea-plugin><id>com.pi.desktop.review</id></idea-plugin>", 0],
+  ]));
+
+  const runningPids = { value: [4242] };
+  const runner = fakeProcessRunner({
+    runningPids,
+    onKill: (pid, force) => {
+      if (force) runningPids.value = runningPids.value.filter((candidate) => candidate !== pid);
+    },
+  });
+
+  const result = await restartPycharmPlugin({
+    artifact,
+    configRoots: [config],
+    command: "C:\\Program Files\\JetBrains\\PyCharm\\bin\\pycharm64.exe",
+    platform: "win32",
+    fs,
+    path,
+    execFile: runner.execFile,
+    spawn: fakeSpawn(),
+    settleMs: 0,
+  });
+
+  assert.equal(result.restarted, true);
+  assert.ok(runner.calls.some((call) => call[0] === "taskkill" && call.includes("/F")));
+}, { timeout: 30 * 1000 });
 
 test("PyCharm executable normalization accepts a macOS application bundle", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-app-"));

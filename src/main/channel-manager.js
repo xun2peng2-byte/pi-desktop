@@ -881,7 +881,22 @@ function createChannelManager(deps) {
       models: bundle.models,
       providerNames: bundle.providerNames,
       providerMeta: bundle.providerMeta,
+      thinkingLevels: Array.isArray(bundle.thinkingLevels) && bundle.thinkingLevels.length ? bundle.thinkingLevels : ["off"],
+      currentThinkingLevel: (bundle.state && bundle.state.thinkingLevel) || "off",
     };
+  }
+
+  async function setIdeThinkingLevel(cwd, sessionFile, level) {
+    if (typeof cwd !== "string" || !cwd) throw new TypeError("项目路径无效");
+    if (typeof level !== "string" || !level.trim()) throw new TypeError("思考强度参数无效");
+    const channel = await getOrStartIdeChannel(cwd);
+    if (!isChannelIdle(channel)) throw new Error("当前审查正在运行，请先停止后切换思考强度");
+    if (sessionFile && channel.sessionFile !== sessionFile) await switchIdeChannel(channel, sessionFile);
+    const response = await channel.client.sendCommand({ type: "set_thinking_level", level });
+    if (!response.success) throw new Error(response.error || "思考强度切换失败");
+    channel.bundleCache.invalidate();
+    channel.lastActive = now();
+    return { sessionFile: channel.sessionFile, thinkingLevel: level };
   }
 
   async function setIdeModel(cwd, sessionFile, provider, modelId) {
@@ -1175,6 +1190,7 @@ function createChannelManager(deps) {
     newIdeSession,
     getIdeSessionOptions,
     setIdeModel,
+    setIdeThinkingLevel,
     sendToSession,
     sendCommand,
     switchToSession,
