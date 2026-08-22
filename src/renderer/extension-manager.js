@@ -20,29 +20,78 @@ let emPkgOp = null; // 进行中的包操作 { opId, label }
 let emPkgOpSeq = 0;
 let emDiagErrors = []; // 扩展加载错误诊断 [{ path, message }]
 let emDiagRunning = false;
+let emDiagPendingSeq = null;
+let emDiagRequestSeq = 0;
 let emPkgLog = null; // 上一次包操作日志 { lines: [], error: {message, detail} | null }
+let emRenderSeq = 0;
 const PACKAGE_CONFIG_RENDERERS = Object.freeze({ "model-picker": renderMagicContextConfig });
+
+function emErrorResult(error, fallback) {
+  const message = error && error.message
+    ? error.message
+    : error == null
+      ? fallback
+      : String(error);
+  return {
+    ok: false,
+    error: message,
+    detail: error && error.detail ? String(error.detail) : null,
+  };
+}
+
+async function emApiCall(task, fallback) {
+  try {
+    return await task();
+  } catch (error) {
+    return emErrorResult(error, fallback);
+  }
+}
+
+function emFireAndForget(task, fallback) {
+  void Promise.resolve()
+    .then(task)
+    .catch((error) => {
+      const result = emErrorResult(error, fallback);
+      showErrorToast(result.error, result.detail);
+    });
+}
+
+function isCurrentEmRender(seq) {
+  return seq === emRenderSeq && !els.extensionsOverlay.classList.contains("hidden");
+}
 
 async function openExtensionManager() {
   els.extensionsOverlay.classList.remove("hidden");
-  await renderExtensionManager();
-  runEmDiagnose(); // 异步诊断扩展加载错误，不阻塞界面
+  const seq = await renderExtensionManager();
+  if (seq && isCurrentEmRender(seq)) runEmDiagnose(seq); // 异步诊断扩展加载错误，不阻塞界面
 }
 
 /** 起短命 RPC 进程诊断扩展加载错误（坏扩展会导致 pi 直接退出） */
-async function runEmDiagnose() {
-  if (emDiagRunning) return;
+async function runEmDiagnose(renderSeq = emRenderSeq) {
+  if (emDiagRunning) {
+    emDiagPendingSeq = renderSeq;
+    return;
+  }
+  const requestSeq = ++emDiagRequestSeq;
+  let errors = [];
   emDiagRunning = true;
   try {
     const res = await api.extDiagnose();
-    emDiagErrors = (res && res.errors) || [];
+    errors = (res && res.errors) || [];
   } catch {
-    emDiagErrors = [];
+    errors = [];
   } finally {
     emDiagRunning = false;
+    if (requestSeq === emDiagRequestSeq && isCurrentEmRender(renderSeq)) {
+      emDiagErrors = errors;
+      syncEmDiagnosisUi();
+    }
+    const pendingSeq = emDiagPendingSeq;
+    emDiagPendingSeq = null;
+    if (pendingSeq != null && pendingSeq !== renderSeq && isCurrentEmRender(pendingSeq)) {
+      void runEmDiagnose(pendingSeq);
+    }
   }
-  if (els.extensionsOverlay.classList.contains("hidden")) return;
-  syncEmDiagnosisUi();
 }
 
 function syncEmDiagnosisUi() {
@@ -62,6 +111,9 @@ function syncEmDiagnosisUi() {
 }
 
 function closeExtensionManager() {
+  emRenderSeq += 1;
+  emDiagRequestSeq += 1;
+  emDiagPendingSeq = null;
   els.extensionsOverlay.classList.add("hidden");
   els.input.focus();
 }
@@ -93,7 +145,7 @@ function applyExtChangeResult(res, msg) {
   } else {
     toast(`${msg}；运行中的会话结束后生效`, "info", 4000);
   }
-  renderExtensionManager();
+  void renderExtensionManager();
 }
 
 function renderPycharmPluginBar(status) {
@@ -121,18 +173,23 @@ function renderPycharmPluginBar(status) {
 }
 
 async function renderExtensionManager() {
+  if (els.extensionsOverlay.classList.contains("hidden")) return null;
+  const seq = ++emRenderSeq;
   const m = els.extensionsModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
-  const res = await api.extScan();
+  const res = await emApiCall(() => api.extScan(), "扩展扫描失败");
+  if (!isCurrentEmRender(seq)) return null;
   if (!res || !res.ok) {
     m.innerHTML = `<h3>扩展与插件</h3><div class="modal-message">扫描失败：${escapeHtml((res && res.error) || "未知错误")}</div>` +
       `<div class="modal-buttons"><button class="btn" id="em-close">关闭</button></div>`;
     m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
-    return;
+    return seq;
   }
   emData = res;
   let pycharmStatus = null;
-  try { pycharmStatus = await api.pycharmPluginStatus(); } catch { pycharmStatus = null; }
+  const pycharmResult = await emApiCall(() => api.pycharmPluginStatus(), "PyCharm 插件状态读取失败");
+  if (!isCurrentEmRender(seq)) return null;
+  if (pycharmResult && pycharmResult.ok !== false) pycharmStatus = pycharmResult;
 
   const counts = {};
   for (const t of EM_TABS) {
@@ -170,10 +227,12 @@ async function renderExtensionManager() {
   );
   m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
   m.querySelector("#em-refresh").addEventListener("click", async () => {
-    await renderExtensionManager();
-    runEmDiagnose();
+    const refreshSeq = await renderExtensionManager();
+    if (refreshSeq && isCurrentEmRender(refreshSeq)) runEmDiagnose(refreshSeq);
   });
-  m.querySelector("#em-open-dir").addEventListener("click", () => api.extOpenDir(res.agentDir));
+  m.querySelector("#em-open-dir").addEventListener("click", () => {
+    emFireAndForget(() => api.extOpenDir(res.agentDir), "打开配置目录失败");
+  });
   bindEmTabAction();
   const pycharmButton = m.querySelector("#em-import-pycharm");
   if (pycharmButton) pycharmButton.addEventListener("click", async () => {
@@ -218,6 +277,7 @@ async function renderExtensionManager() {
   });
 
   renderEmContent();
+  return seq;
 }
 
 function renderEmTabAction() {
@@ -344,7 +404,10 @@ function bindCodexImport(container, type) {
     }
 
     button.disabled = true;
-    const res = await api.extImportCodex(type, { overwrite });
+    const res = await emApiCall(
+      () => api.extImportCodex(type, { overwrite }),
+      "Codex 导入失败",
+    );
     if (!res || !res.ok) {
       button.disabled = false;
       showErrorToast((res && res.error) || "Codex 导入失败", res && res.detail);
@@ -426,17 +489,27 @@ function renderEmResources(container, type) {
       const filePath = input.dataset.path;
       const enabled = input.checked;
       input.disabled = true;
-      const res = await api.extSetEnabled(type, filePath, enabled);
-      if (!res || !res.ok) {
-        showErrorToast((res && res.error) || "操作失败", res && res.detail);
-        renderExtensionManager();
-        return;
+      try {
+        const res = await emApiCall(
+          () => api.extSetEnabled(type, filePath, enabled),
+          "操作失败",
+        );
+        if (!res || !res.ok) {
+          showErrorToast((res && res.error) || "操作失败", res && res.detail);
+          input.checked = !enabled;
+          void renderExtensionManager();
+          return;
+        }
+        applyExtChangeResult(res, enabled ? "已启用" : "已禁用");
+      } finally {
+        input.disabled = false;
       }
-      applyExtChangeResult(res, enabled ? "已启用" : "已禁用");
     })
   );
   container.querySelectorAll(".em-reveal").forEach((btn) =>
-    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+    btn.addEventListener("click", () => {
+      emFireAndForget(() => api.extReveal(btn.dataset.path), "打开所在文件夹失败");
+    })
   );
   container.querySelectorAll(".em-del").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -447,7 +520,7 @@ function renderEmResources(container, type) {
         danger: true,
       });
       if (!ok) return;
-      const res = await api.extDelete(btn.dataset.path);
+      const res = await emApiCall(() => api.extDelete(btn.dataset.path), "删除失败");
       if (!res || !res.ok) {
         showErrorToast((res && res.error) || "删除失败", res && res.detail);
         return;
@@ -511,7 +584,9 @@ function renderEmContext(container) {
     btn.addEventListener("click", () => renderContextEditor(btn.dataset.name, contextTemplate(btn.dataset.name), true))
   );
   container.querySelectorAll(".em-reveal").forEach((btn) =>
-    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+    btn.addEventListener("click", () => {
+      emFireAndForget(() => api.extReveal(btn.dataset.path), "打开所在文件夹失败");
+    })
   );
   container.querySelectorAll(".em-del-ctx").forEach((btn) =>
     btn.addEventListener("click", async () => {
@@ -522,7 +597,7 @@ function renderEmContext(container) {
         danger: true,
       });
       if (!ok) return;
-      const res = await api.extDelete(btn.dataset.path);
+      const res = await emApiCall(() => api.extDelete(btn.dataset.path), "删除失败");
       if (!res || !res.ok) {
         showErrorToast((res && res.error) || "删除失败", res && res.detail);
         return;
@@ -565,13 +640,16 @@ function renderContextEditor(name, content, isNew) {
   m.querySelector("#em-save-ctx").addEventListener("click", async () => {
     const saveBtn = m.querySelector("#em-save-ctx");
     saveBtn.disabled = true;
-    const res = await api.extSaveContext(name, ta.value);
-    if (!res || !res.ok) {
+    try {
+      const res = await emApiCall(() => api.extSaveContext(name, ta.value), "保存失败");
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "保存失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已保存 ${name}`);
+    } finally {
       saveBtn.disabled = false;
-      showErrorToast((res && res.error) || "保存失败", res && res.detail);
-      return;
     }
-    applyExtChangeResult(res, `已保存 ${name}`);
   });
 }
 
@@ -597,15 +675,19 @@ function renderCreateExtensionForm() {
       toast("请输入扩展名称", "warning");
       return;
     }
-    m.querySelector("#em-create").disabled = true;
-    const res = await api.extCreate(name);
-    if (!res || !res.ok) {
-      m.querySelector("#em-create").disabled = false;
-      showErrorToast((res && res.error) || "创建失败", res && res.detail);
-      return;
+    const createBtn = m.querySelector("#em-create");
+    createBtn.disabled = true;
+    try {
+      const res = await emApiCall(() => api.extCreate(name), "创建失败");
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "创建失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已创建扩展「${name}」`);
+      emFireAndForget(() => api.extReveal(res.file), "打开扩展文件夹失败");
+    } finally {
+      createBtn.disabled = false;
     }
-    applyExtChangeResult(res, `已创建扩展「${name}」`);
-    api.extReveal(res.file);
   };
   m.querySelector("#em-create").addEventListener("click", submit);
   input.addEventListener("keydown", (e) => {
@@ -648,14 +730,21 @@ function renderCreatePromptForm() {
       toast("请输入提示词内容", "warning");
       return;
     }
-    m.querySelector("#em-create").disabled = true;
-    const res = await api.extCreatePrompt(name, { description, content });
-    if (!res || !res.ok) {
-      m.querySelector("#em-create").disabled = false;
-      showErrorToast((res && res.error) || "创建失败", res && res.detail);
-      return;
+    const createBtn = m.querySelector("#em-create");
+    createBtn.disabled = true;
+    try {
+      const res = await emApiCall(
+        () => api.extCreatePrompt(name, { description, content }),
+        "创建失败",
+      );
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "创建失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, `已创建提示词「${name.replace(/\.md$/i, "")}」`);
+    } finally {
+      createBtn.disabled = false;
     }
-    applyExtChangeResult(res, `已创建提示词「${name.replace(/\.md$/i, "")}」`);
   };
   m.querySelector("#em-create").addEventListener("click", submit);
   [nameInput, descInput, contentInput].forEach((el) =>
@@ -732,7 +821,9 @@ function renderEmPackages(container) {
     });
   }
   container.querySelectorAll(".em-reveal").forEach((btn) =>
-    btn.addEventListener("click", () => api.extReveal(btn.dataset.path))
+    btn.addEventListener("click", () => {
+      emFireAndForget(() => api.extReveal(btn.dataset.path), "打开安装目录失败");
+    })
   );
   container.querySelectorAll(".em-pkg-config").forEach((btn) =>
     btn.addEventListener("click", () => renderPackageConfig(btn.dataset.id))
@@ -766,9 +857,12 @@ function renderEmPackages(container) {
 }
 
 async function renderPackageConfig(id) {
+  if (els.extensionsOverlay.classList.contains("hidden")) return;
+  const seq = ++emRenderSeq;
   const m = els.extensionsModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取包配置…</span></div>';
-  const res = await api.pkgConfig(id);
+  const res = await emApiCall(() => api.pkgConfig(id), "读取包配置失败");
+  if (!isCurrentEmRender(seq)) return;
   if (!res || !res.ok) {
     m.innerHTML = `<h3>包配置</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div><div class="modal-buttons"><button class="btn" id="em-back">返回</button></div>`;
     m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
@@ -812,13 +906,19 @@ function renderMagicContextConfig(config) {
       return;
     }
     button.disabled = true;
-    const res = await api.pkgSaveConfig(config.id, { historianModel });
-    if (!res || !res.ok) {
+    try {
+      const res = await emApiCall(
+        () => api.pkgSaveConfig(config.id, { historianModel }),
+        "保存失败",
+      );
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "保存失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, "Magic Context 配置已保存");
+    } finally {
       button.disabled = false;
-      showErrorToast((res && res.error) || "保存失败", res && res.detail);
-      return;
     }
-    applyExtChangeResult(res, "Magic Context 配置已保存");
   });
 }
 
@@ -850,7 +950,11 @@ async function runPkgOp(action, source, label) {
   emPkgOp = { opId: ++emPkgOpSeq, label };
   emPkgLog = { lines: [`$ pi ${action}${source ? " " + source : " --extensions"}`], error: null };
   renderEmContent(); // 重新渲染以禁用按钮、显示日志框
-  const res = await api.pkgRun(action, source, emPkgOp.opId);
+  const operationId = emPkgOp.opId;
+  const res = await emApiCall(
+    () => api.pkgRun(action, source, operationId),
+    "包操作失败",
+  );
   const failed = !res || !res.ok;
   if (failed) {
     emPkgLog.error = {
@@ -862,7 +966,7 @@ async function runPkgOp(action, source, label) {
   }
   emPkgOp = null;
   if (failed) {
-    renderExtensionManager(); // 重扫数据并恢复日志（含可展开错误）
+    void renderExtensionManager(); // 重扫数据并恢复日志（含可展开错误）
     showErrorToast(`${label}失败`, emPkgLog.error.detail || emPkgLog.error.message);
     return;
   }
