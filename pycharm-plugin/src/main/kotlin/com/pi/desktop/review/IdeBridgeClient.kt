@@ -33,6 +33,7 @@ data class SelectionRange(val startLine: Int, val endLine: Int, val startColumn:
 
 data class NavigationItem(
     val id: String,
+    val projectRoot: String = "",
     val filePath: String,
     val line: Int,
     val endLine: Int,
@@ -53,7 +54,18 @@ data class IdeSession(
 
 data class IdeHistoryMessage(
     val role: String = "",
+    val type: String? = null,
     val text: String = "",
+    val toolCallId: String? = null,
+    val toolName: String? = null,
+    val name: String? = null,
+    val args: JsonObject? = null,
+    val output: String = "",
+    val isError: Boolean = false,
+    val collapsed: Boolean = true,
+    val completed: Boolean = false,
+    val toolStart: Boolean = false,
+    val toolEnd: Boolean = false,
     val timestamp: String? = null,
 )
 
@@ -144,12 +156,13 @@ class IdeBridgeClient(
         }
     }
 
-    fun loadHistory(file: String, callback: (IdeHistory?, String?) -> Unit) {
+    fun loadHistory(file: String, cursor: Int? = null, callback: (IdeHistory?, String?) -> Unit) {
         executor.execute {
             try {
                 val bridge = ensureBridge()
+                val cursorQuery = cursor?.let { "&cursor=$it" } ?: ""
                 val response = http.send(
-                    request("/v1/sessions/history?projectRoot=${encode(projectRoot)}&file=${encode(file)}", bridge).GET().build(),
+                    request("/v1/sessions/history?projectRoot=${encode(projectRoot)}&file=${encode(file)}$cursorQuery", bridge).GET().build(),
                     HttpResponse.BodyHandlers.ofString(),
                 )
                 if (response.statusCode() !in 200..299) throw IllegalStateException(response.body())
@@ -242,7 +255,8 @@ class IdeBridgeClient(
             try {
                 val bridge = ensureBridge()
                 val request = request("/v1/reviews/$requestId/cancel", bridge)
-                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(mapOf("projectRoot" to projectRoot))))
                     .build()
                 val response = http.send(request, HttpResponse.BodyHandlers.ofString())
                 if (response.statusCode() !in 200..299) {
@@ -316,13 +330,13 @@ class IdeBridgeClient(
         }
     }
 
-    fun acknowledge(id: String) {
+    fun acknowledge(id: String, projectRoot: String) {
         executor.execute {
             try {
                 val bridge = loadState()
                 val request = request("/v1/navigation/ack", bridge)
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(mapOf("id" to id))))
+                    .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(mapOf("id" to id, "projectRoot" to projectRoot))))
                     .build()
                 val response = http.send(request, HttpResponse.BodyHandlers.discarding())
                 if (response.statusCode() !in 200..299 && response.statusCode() != 404) {

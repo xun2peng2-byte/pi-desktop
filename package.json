@@ -9,6 +9,7 @@
     "start": "node tools/start.js",
     "dev": "node tools/start.js --dev",
     "prepare-electron": "node tools/prepare-electron.js",
+    "build:native-usage": "node tools/build-native-usage.js",
     "build:pycharm-plugin": "node tools/build-pycharm-plugin.js",
     "pack": "node tools/pack.js",
     "pack:zip": "node tools/pack.js --zip",

@@ -15,6 +15,12 @@ const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune")
 const { signManifest } = require("../src/main/update-signature");
 const { loadUpdateSigningKey } = require("./update-signing-key");
 const { findPycharmPluginArtifact, PYCHARM_PLUGIN_DESTINATION } = require("../src/main/pycharm-support");
+const {
+  NATIVE_ROOT,
+  nativeUsageParserDir,
+  platformDirName,
+  verifyNativeUsageParserBundle,
+} = require("../src/main/usage-native");
 
 function log(message) {
   process.stdout.write(`[pack] ${message}\n`);
@@ -358,13 +364,39 @@ async function copySshRuntime(appDir) {
   log(`已内置 sshpass ${prepared.version || ""}（${runtime.platformDirName()}）`);
 }
 
+function prepareNativeUsageParser() {
+  if (process.env.PI_DESKTOP_SKIP_NATIVE === "1") return;
+  const { buildNativeUsageParser } = require("./build-native-usage");
+  buildNativeUsageParser({ required: false });
+}
+
+function copyNativeUsageParser(appDir) {
+  let verified;
+  try {
+    verified = verifyNativeUsageParserBundle({ appRoot: ROOT });
+  } catch (error) {
+    log(`Rust 用量解析器未纳入包：${error.message || error}；运行时使用 JavaScript 回退`);
+    return false;
+  }
+  if (!verified.available) {
+    log("未找到有效 Rust 用量解析器；运行时使用 JavaScript 回退");
+    return false;
+  }
+  const source = nativeUsageParserDir(ROOT);
+  copy(source, path.join(appDir, NATIVE_ROOT, platformDirName()));
+  log(`已内置 Rust 用量解析器（${platformDirName()}）`);
+  return true;
+}
+
 async function populateApp(appDir, manifestUrl) {
   const piCli = path.join(ROOT, "vendor", "pi", "dist", "cli.js");
   if (!fs.existsSync(piCli)) throw new Error("vendor/pi 不存在；先运行一次 pnpm start");
   fs.mkdirSync(appDir, { recursive: true });
+  prepareNativeUsageParser();
   copyApplication(appDir);
   await copyNodeRuntime(appDir);
   await copySshRuntime(appDir);
+  copyNativeUsageParser(appDir);
   if (manifestUrl) {
     fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl, platform: PLATFORM_KEY }, null, 2) + "\n");
   }
@@ -519,8 +551,10 @@ module.exports = {
   buildPycharmPlugin,
   copyPycharmPlugin,
   copyRuntimeDependencies,
+  copyNativeUsageParser,
   findJavaHome,
   findGradleCommand,
+  prepareNativeUsageParser,
   javaMajorVersion,
   removeDevelopmentAssets,
   run,

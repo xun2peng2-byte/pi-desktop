@@ -10,6 +10,11 @@ const {
   prunePackagedBundle,
   verifyPackagedBundle,
 } = require("../tools/package-prune");
+const {
+  nativeUsageParserDir,
+  nativeUsageParserPath,
+  verifyNativeUsageParserBundle,
+} = require("../src/main/usage-native");
 
 function write(file, contents = "x") {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -82,4 +87,15 @@ test("packaged bundle verification rejects duplicate offline Pi payloads", (t) =
 
   fs.rmSync(path.join(appDir, "assets", "pi-runtime-v0.1.0-win32-x64.tar.gz"));
   assert.equal(verifyPackagedBundle({ appDir, bundleRoot }), true);
+});
+
+test("packaged verification allows missing Rust worker but rejects partial worker directories", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-package-"));
+  const appDir = path.join(root, "resources", "app");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  assert.deepEqual(verifyNativeUsageParserBundle({ appRoot: appDir }), { available: false, missing: true });
+  fs.mkdirSync(nativeUsageParserDir(appDir), { recursive: true });
+  fs.writeFileSync(nativeUsageParserPath(appDir), "partial");
+  assert.throws(() => verifyNativeUsageParserBundle({ appRoot: appDir }), /SOURCE\.json/);
 });

@@ -245,7 +245,6 @@
   0%, 100% { border-color: var(--border); box-shadow: none; }
   24%, 72% { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-soft); }
 }
-.user-role { flex: none; color: var(--accent); font-size: 11px; font-weight: 650; line-height: 1.8; }
 .msg-user-line .user-text { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.68; font-weight: 450; }
 .message-image-trigger {
   display: block;

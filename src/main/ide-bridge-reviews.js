@@ -7,6 +7,9 @@ const {
   json,
   projectPath,
   readBody,
+  safeToolArgs,
+  safeToolOutput,
+  samePath,
   validProjectRoot,
 } = require("./ide-bridge-protocol");
 
@@ -43,9 +46,12 @@ async function startReview(bridge, req, res) {
 }
 
 async function cancelReview(bridge, req, res, requestId) {
-  await readBody(req);
+  const payload = await readBody(req);
+  const projectRoot = validProjectRoot(payload.projectRoot);
   const review = bridge.reviews.get(requestId);
-  if (!review) return json(res, 404, { ok: false, error: "审查请求不存在" });
+  if (!review || !samePath(review.projectRoot, projectRoot, bridge.fs)) {
+    return json(res, 404, { ok: false, error: "审查请求不存在或不属于当前项目" });
+  }
   if (review.canceling) return json(res, 409, { ok: false, error: "审查正在停止" });
   review.canceling = true;
   try {
@@ -105,7 +111,13 @@ function forwardReviewEvent(bridge, requestId, event) {
   }
   if (event.type === "tool_execution_start") {
     review.tools.set(event.toolCallId, { name: event.toolName, args: event.args || {} });
-    return bridge.publish({ type: "review.tool_start", ...base, toolCallId: event.toolCallId, name: event.toolName });
+    return bridge.publish({
+      type: "review.tool_start",
+      ...base,
+      toolCallId: event.toolCallId,
+      name: event.toolName,
+      args: safeToolArgs(event.args),
+    });
   }
   if (event.type === "tool_execution_end") return publishToolEnd(bridge, review, base, event);
   if (event.type === "agent_end") return bridge.publish({ type: "review.agent_end", ...base });
@@ -128,7 +140,15 @@ function publishToolEnd(bridge, review, base, event) {
   review.tools.delete(event.toolCallId);
   const files = collectToolChanges(event, start);
   if (files.length) bridge.publish({ type: "review.change", ...base, files });
-  bridge.publish({ type: "review.tool_end", ...base, toolCallId: event.toolCallId, name: start.name || event.toolName, error: !!event.isError });
+  bridge.publish({
+    type: "review.tool_end",
+    ...base,
+    toolCallId: event.toolCallId,
+    name: start.name || event.toolName,
+    args: safeToolArgs(start.args),
+    output: safeToolOutput(event.result || event.output),
+    error: !!event.isError,
+  });
 }
 
 module.exports = { cancelReview, failReview, forwardReviewEvent, startReview };

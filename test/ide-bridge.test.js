@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { IdeBridge } = require("../src/main/ide-bridge");
-const { navigationPayload } = require("../src/main/ide-bridge-protocol");
+const { navigationPayload, safeToolArgs, safeToolOutput } = require("../src/main/ide-bridge-protocol");
 const { changedLineRange } = require("../src/renderer/turn-summary");
 
 function request(port, token, method, requestPath, body) {
@@ -35,19 +35,45 @@ function request(port, token, method, requestPath, body) {
 
 test("IDE bridge authenticates status and stores navigation requests", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-other-"));
   const stateFile = path.join(root, "state", "ide-bridge.json");
   const bridge = new IdeBridge({ stateFile, onReview: async () => ({ sessionFile: "review.jsonl" }), onCancel: async () => {} });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
   t.after(() => bridge.stop());
   const status = await bridge.start();
   const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 
   assert.equal((await request(status.port, "wrong", "GET", "/v1/status")).status, 401);
-  const navigation = await request(status.port, saved.token, "POST", "/v1/navigation/ack", { id: "missing" });
+  const navigation = await request(status.port, saved.token, "POST", "/v1/navigation/ack", { id: "missing", projectRoot: root });
   assert.equal(navigation.status, 404);
   const item = bridge.enqueueNavigation({ projectRoot: root, filePath: "src/app.js", startLine: 4, endLine: 7 });
+  const missingRoot = await request(status.port, saved.token, "GET", "/v1/navigation/pending");
+  assert.equal(missingRoot.status, 400);
+  const foreignItem = bridge.enqueueNavigation({ projectRoot: other, filePath: "src/other.js", startLine: 2 });
+  const foreignAck = await request(status.port, saved.token, "POST", "/v1/navigation/ack", { id: item.id, projectRoot: other });
+  assert.equal(foreignAck.status, 404);
   const pending = await request(status.port, saved.token, "GET", `/v1/navigation/pending?projectRoot=${encodeURIComponent(root)}`);
   assert.deepEqual(JSON.parse(pending.body).items, [item]);
+  const acknowledged = await request(status.port, saved.token, "POST", "/v1/navigation/ack", { id: item.id, projectRoot: root });
+  assert.equal(acknowledged.status, 200);
+  const afterAck = await request(status.port, saved.token, "GET", `/v1/navigation/pending?projectRoot=${encodeURIComponent(root)}`);
+  assert.deepEqual(JSON.parse(afterAck.body).items, []);
+  const foreignPending = await request(status.port, saved.token, "GET", `/v1/navigation/pending?projectRoot=${encodeURIComponent(other)}`);
+  assert.deepEqual(JSON.parse(foreignPending.body).items, [foreignItem]);
+});
+
+test("IDE bridge redacts credentials inside ordinary tool argument strings", () => {
+  const secret = "super-secret-value-123";
+  const args = safeToolArgs({
+    command: `curl -H 'Authorization: Bearer ${secret}' --password "two words ${secret}" clientSecret=${secret} refreshToken=${secret} authToken=${secret} accessToken=${secret} apiKey=${secret} privateKey=${secret} sessionToken=${secret}`,
+    input: `TOKEN=${secret}`,
+    nested: { apiKey: secret, clientSecret: secret, refreshToken: secret },
+  });
+  const serialized = JSON.stringify(args);
+  assert.doesNotMatch(serialized, new RegExp(secret, "g"));
+  assert.match(serialized, /已隐藏/);
+  assert.equal(safeToolOutput(`Authorization: Bearer ${secret}`), "Authorization: Bearer [已隐藏]");
 });
 
 test("IDE bridge rejects paths outside project and emits review lifecycle", async (t) => {
@@ -345,6 +371,61 @@ test("IDE bridge forwards assistant deltas over authenticated SSE", async (t) =>
   assert.equal(events.some((event) => event.type === "review.accepted"), true);
 });
 
+test("IDE bridge requires project-scoped SSE and isolates project events", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-sse-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-sse-other-"));
+  const bridge = new IdeBridge({ stateFile: path.join(root, "state.json") });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  t.after(() => bridge.stop());
+  const status = await bridge.start();
+  const token = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).token;
+
+  const missingRoot = await request(status.port, token, "GET", "/v1/events");
+  assert.equal(missingRoot.status, 400);
+
+  const received = (projectRoot) => ({
+    projectRoot,
+    queue: [],
+    queueBytes: 0,
+    blocked: true,
+    res: { end() {} },
+  });
+  const local = received(root);
+  const foreign = received(other);
+  bridge.clients.add(local);
+  bridge.clients.add(foreign);
+  bridge.publish({ type: "review.delta", projectRoot: other, delta: "foreign" });
+
+  assert.equal(local.queue.length, 0);
+  assert.equal(foreign.queue.length, 1);
+  assert.match(foreign.queue[0], /foreign/);
+});
+
+test("IDE bridge routes SSE events through symlinked project roots", () => {
+  const base = path.join(path.parse(process.cwd()).root, "pi-ide-symlink");
+  const canonical = path.join(base, "actual");
+  const link = path.join(base, "link");
+  const bridge = new IdeBridge({
+    fs: {
+      realpathSync(value) { return value === link ? canonical : value; },
+    },
+  });
+  const client = {
+    projectRoot: canonical,
+    queue: [],
+    queueBytes: 0,
+    blocked: true,
+    res: { end() {} },
+  };
+  bridge.clients.add(client);
+
+  bridge.publish({ type: "review.delta", projectRoot: link, delta: "linked" });
+
+  assert.equal(client.queue.length, 1);
+  assert.match(client.queue[0], /linked/);
+});
+
 test("IDE bridge drops an SSE client whose queued bytes exceed the memory budget", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
   const bridge = new IdeBridge({ stateFile: path.join(root, "state.json") });
@@ -388,12 +469,14 @@ test("IDE bridge stops writing to a backpressured SSE client until drain", () =>
 
 test("failed IDE review cancellation returns an error and stays retryable", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ide-other-"));
   const bridge = new IdeBridge({
     stateFile: path.join(root, "state.json"),
     onReview: async () => ({ sessionFile: "review.jsonl" }),
     onCancel: async () => { throw new Error("abort failed"); },
   });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
   t.after(() => bridge.stop());
   const status = await bridge.start();
   const token = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).token;
@@ -404,7 +487,8 @@ test("failed IDE review cancellation returns an error and stays retryable", asyn
   });
   const requestId = JSON.parse(accepted.body).requestId;
 
-  assert.equal((await request(status.port, token, "POST", `/v1/reviews/${requestId}/cancel`)).status, 502);
+  assert.equal((await request(status.port, token, "POST", `/v1/reviews/${requestId}/cancel`, { projectRoot: other })).status, 404);
+  assert.equal((await request(status.port, token, "POST", `/v1/reviews/${requestId}/cancel`, { projectRoot: root })).status, 502);
   assert.equal(bridge.reviews.has(requestId), true);
 });
 

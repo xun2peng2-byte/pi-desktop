@@ -11,9 +11,73 @@ const MAX_EVENT_QUEUE = 256;
 const MAX_EVENT_QUEUE_BYTES = 1024 * 1024;
 const MAX_NAVIGATION_QUEUE = 128;
 const MAX_DIFF_BYTES = 64 * 1024;
+const MAX_TOOL_TEXT = 12 * 1024;
+const REDACTED_TOOL_VALUE = "[已隐藏]";
+// The optional separator also matches camelCase names such as clientSecret and apiKey.
+const SENSITIVE_KEY = /(password|passwd|passphrase|secret|token|authorization|auth[-_]?token|authToken|api[-_]?key|apiKey|access[-_]?token|accessToken|private[-_]?key|privateKey|client[-_]?secret|clientSecret|refresh[-_]?token|refreshToken|session[-_]?token|sessionToken|credential)/i;
+const TOOL_OUTPUT_ASSIGNMENT = /(\b(?:password|passwd|passphrase|secret|token|authorization|auth[-_]?token|authToken|api[-_]?key|apiKey|access[-_]?token|accessToken|private[-_]?key|privateKey|client[-_]?secret|clientSecret|refresh[-_]?token|refreshToken|session[-_]?token|sessionToken|credential)\b\s*)([:=]\s*)(Bearer\s+)?("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}&\]]+)/gi;
+const TOOL_OUTPUT_FLAG = /(--?(?:password|passwd|passphrase|secret|token|authorization|auth[-_]?token|authToken|api[-_]?key|apiKey|access[-_]?token|accessToken|private[-_]?key|privateKey|client[-_]?secret|clientSecret|refresh[-_]?token|refreshToken|session[-_]?token|sessionToken|credential)(?:=|\s+))(Bearer\s+)?("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}&\]]+)/gi;
+const TOOL_OUTPUT_BEARER = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)/gi;
+const TOOL_OUTPUT_TOKEN = /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g;
 
 function errorMessage(error) {
   return String(error && error.message ? error.message : error || "未知错误");
+}
+
+function truncateToolText(value) {
+  const text = typeof value === "string" ? value : String(value ?? "");
+  return text.length > MAX_TOOL_TEXT ? `${text.slice(0, MAX_TOOL_TEXT)}\n…（输出已截断）` : text;
+}
+
+function redactCapturedValue(value) {
+  const quote = value && value[0];
+  return quote === '"' || quote === "'" ? `${quote}${REDACTED_TOOL_VALUE}${quote}` : REDACTED_TOOL_VALUE;
+}
+
+function redactToolText(value) {
+  return String(value ?? "")
+    .replace(TOOL_OUTPUT_ASSIGNMENT, (_match, key, separator, scheme, captured) => `${key}${separator}${scheme || ""}${redactCapturedValue(captured)}`)
+    .replace(TOOL_OUTPUT_FLAG, (_match, prefix, scheme, captured) => `${prefix}${scheme || ""}${redactCapturedValue(captured)}`)
+    .replace(TOOL_OUTPUT_BEARER, (_match, prefix) => `${prefix}${REDACTED_TOOL_VALUE}`)
+    .replace(TOOL_OUTPUT_TOKEN, REDACTED_TOOL_VALUE);
+}
+
+function safeToolValue(value, depth = 0) {
+  if (value == null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return truncateToolText(redactToolText(value));
+  if (depth >= 4) return "[已省略]";
+  if (Array.isArray(value)) return value.slice(0, 80).map((item) => safeToolValue(item, depth + 1));
+  if (typeof value === "object") {
+    const output = {};
+    for (const [key, item] of Object.entries(value).slice(0, 120)) {
+      output[key] = SENSITIVE_KEY.test(key) ? "[已隐藏]" : safeToolValue(item, depth + 1);
+    }
+    return output;
+  }
+  return String(value);
+}
+
+function safeToolArgs(args) {
+  const value = safeToolValue(args || {});
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function toolOutputText(result) {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  if (typeof result.output === "string") return result.output;
+  if (typeof result.result === "string") return result.result;
+  if (Array.isArray(result.content)) {
+    return result.content
+      .filter((part) => part && part.type === "text")
+      .map((part) => part.text || "")
+      .join("\n");
+  }
+  return "";
+}
+
+function safeToolOutput(result) {
+  return truncateToolText(redactToolText(toolOutputText(result)));
 }
 
 function json(res, status, body) {
@@ -47,6 +111,16 @@ function validProjectRoot(root) {
   const stat = fs.statSync(resolved);
   if (!stat.isDirectory()) throw new TypeError("项目目录不是文件夹");
   return resolved;
+}
+
+function samePath(left, right, fsImpl = fs) {
+  const normalize = (value) => {
+    const resolved = path.resolve(String(value)).replace(/[\\/]+$/, "");
+    let canonical = resolved;
+    try { canonical = fsImpl.realpathSync(resolved); } catch { /* 目标可能是尚未落盘的新会话。 */ }
+    return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  };
+  return normalize(left) === normalize(right);
 }
 
 function navigationPayload(input) {
@@ -164,6 +238,9 @@ module.exports = {
   navigationPayload,
   projectPath,
   readBody,
+  safeToolArgs,
+  safeToolOutput,
+  samePath,
   sameToken,
   validProjectRoot,
 };

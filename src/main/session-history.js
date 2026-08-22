@@ -35,7 +35,7 @@ class SessionHistoryStore {
    * @param {string} file 会话 JSONL 的绝对路径。
    * @returns {Promise<object>} 消息页、游标和总数。
    */
-  async readInitialPage(file) {
+  async readInitialPage(file, options = {}) {
     validateFile(file);
     const stat = await fsp.stat(file);
     let snapshot = this.cache.get(file);
@@ -49,7 +49,7 @@ class SessionHistoryStore {
     this.touch(file, snapshot);
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
-    const page = await readPage(snapshot, end, end - start);
+    const page = await readPage(snapshot, end, end - start, options);
     if (changed) this.queuePersist(snapshot);
     return page;
   }
@@ -79,7 +79,7 @@ class SessionHistoryStore {
    * @param {number} cursor 上一页返回的起始游标。
    * @returns {Promise<object>} 更早的消息页。
    */
-  async readOlderPage(file, cursor) {
+  async readOlderPage(file, cursor, options = {}) {
     validateFile(file);
     validateCursor(cursor);
     let snapshot = this.cache.get(file);
@@ -89,7 +89,7 @@ class SessionHistoryStore {
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
-    return readPage(snapshot, Math.min(cursor, snapshot.entries.length), this.pageSize);
+    return readPage(snapshot, Math.min(cursor, snapshot.entries.length), this.pageSize, options);
   }
 
   /**
@@ -365,10 +365,10 @@ function contextEntries(branch) {
  * @param {number} endExclusive 当前页结束游标。
  * @param {number} pageSize 每页最大条目数。
  */
-async function readPage(snapshot, endExclusive, pageSize) {
+async function readPage(snapshot, endExclusive, pageSize, options = {}) {
   const start = Math.max(0, endExclusive - pageSize);
   const descriptors = snapshot.entries.slice(start, endExclusive);
-  const messages = await readMessages(snapshot.file, descriptors);
+  const messages = await readMessages(snapshot.file, descriptors, options.lazyTools !== false);
   const nextEntry = snapshot.entries[endExclusive];
   return {
     messages,

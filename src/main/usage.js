@@ -8,6 +8,7 @@ const fsp = require("fs/promises");
 const path = require("path");
 const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
+const { parseSessionFilesNative } = require("./usage-native");
 const {
   COMPACT,
   addCompactUsage,
@@ -27,6 +28,7 @@ const {
 } = require("./usage-records");
 
 const MAX_REQUESTS = 10000;
+const DEFAULT_NATIVE_MIN_BYTES = 64 * 1024 * 1024;
 // 缓存命中率骤降检测（含判定常量）在 usage-records，可单测。
 const { markCacheDrops } = require("./usage-records");
 
@@ -187,6 +189,55 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     tokensPerSecond: calculateTokensPerSecond(u.output, first, total),
     latencyMs: total == null ? 0 : total,
   };
+}
+
+const NATIVE_SOURCE_TYPES = new Set(["assistant", "tool", "compaction", "branchSummary"]);
+const NATIVE_RECORD_FIELDS = [
+  "entryId", "timestamp", "provider", "model", "usage", "sourceType", "success", "status",
+  "stopReason", "firstTokenMs", "totalDurationMs", "summary", "tokensBefore",
+];
+
+// Native parsing deliberately stops before pricing and compact-record identity.
+// Rebuilding records here keeps the JS and Rust paths on the same dedupe/query contract.
+function nativeSessionToParsed(session, file) {
+  if (!session || session.file !== file || !Array.isArray(session.records) ||
+    !Object.prototype.hasOwnProperty.call(session, "cwd") ||
+    !Object.prototype.hasOwnProperty.call(session, "sessionName") ||
+    (session.cwd != null && typeof session.cwd !== "string") ||
+    (session.sessionName != null && typeof session.sessionName !== "string")) return null;
+  const cwd = session.cwd || null;
+  const sessionName = session.sessionName || null;
+  const records = [];
+  for (const raw of session.records) {
+    if (!raw || typeof raw !== "object" || NATIVE_RECORD_FIELDS.some((field) => !Object.prototype.hasOwnProperty.call(raw, field))) return null;
+    if (!NATIVE_SOURCE_TYPES.has(raw.sourceType) || typeof raw.provider !== "string" || typeof raw.model !== "string") return null;
+    if (typeof raw.timestamp !== "number" || !Number.isFinite(raw.timestamp)) return null;
+    if (!raw.usage || typeof raw.usage !== "object" || Array.isArray(raw.usage)) return null;
+    if (typeof raw.success !== "boolean" || typeof raw.status !== "number" || !Number.isFinite(raw.status)) return null;
+    const firstTokenMs = raw.firstTokenMs == null ? null : Number(raw.firstTokenMs);
+    const totalDurationMs = raw.totalDurationMs == null ? null : Number(raw.totalDurationMs);
+    if ((firstTokenMs != null && !Number.isFinite(firstTokenMs)) ||
+      (totalDurationMs != null && !Number.isFinite(totalDurationMs))) return null;
+    records.push(buildRecord({
+      file,
+      cwd,
+      sessionName,
+      entryId: raw.entryId,
+      timestamp: raw.timestamp,
+      provider: raw.provider,
+      model: raw.model,
+      usage: raw.usage,
+      sourceType: raw.sourceType,
+      success: raw.success,
+      status: raw.status,
+      stopReason: raw.stopReason,
+      firstTokenMs,
+      totalDurationMs,
+      summary: raw.summary,
+      tokensBefore: raw.tokensBefore,
+    }));
+  }
+  return { file, cwd, sessionName, records };
 }
 
 function createSessionParser(file) {
@@ -378,10 +429,15 @@ function aggregateRecords(records, filters = {}) {
 }
 
 class UsageStore {
-  constructor({ getRoot, getProviderName, getModelPricing } = {}) {
+  constructor({ getRoot, getProviderName, getModelPricing, nativeParser, nativeMinBytes } = {}) {
     this.getRoot = getRoot || (() => "");
     this.getProviderName = getProviderName || ((provider) => provider);
     this.getModelPricing = getModelPricing || (() => null);
+    this.nativeParser = nativeParser === undefined ? parseSessionFilesNative : nativeParser;
+    this.nativeMinBytes = nativeMinBytes === undefined
+      ? (nativeParser === undefined ? DEFAULT_NATIVE_MIN_BYTES : 0)
+      : Math.max(0, Number(nativeMinBytes) || 0);
+    this.nativeDisabled = false;
     this.cache = new Map();
     this.live = new Map();
     this.lastIdentity = new Map();
@@ -572,7 +628,7 @@ class UsageStore {
       const files = await findSessionFiles(root);
       const seen = new Set(files);
       for (const file of this.cache.keys()) if (!seen.has(file)) this.cache.delete(file);
-      const entries = await mapConcurrent(files, async (file) => {
+      const states = await mapConcurrent(files, async (file) => {
         let stat;
         try {
           stat = await fsp.stat(file);
@@ -580,15 +636,41 @@ class UsageStore {
           return null;
         }
         const hit = this.cache.get(file);
-        if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.data;
-        let data;
+        return {
+          file,
+          stat,
+          cached: hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.data : null,
+        };
+      });
+      const misses = states.filter((state) => state && !state.cached);
+      let nativeSessions = new Map();
+      const missBytes = misses.reduce((total, state) => total + state.stat.size, 0);
+      // ponytail: one-shot JSON IPC has a fixed serialization cost; use it for 64 MiB+ batches until a persistent/compact worker exists.
+      const nativeMisses = missBytes >= this.nativeMinBytes ? misses : [];
+      if (nativeMisses.length && this.nativeParser && !this.nativeDisabled) {
         try {
-          data = await parseSessionFile(file);
+          const result = await this.nativeParser(nativeMisses.map((state) => state.file));
+          if (result instanceof Map) nativeSessions = result;
+          else this.nativeDisabled = true;
         } catch {
-          return null;
+          // A native worker is an optimization only. The JS parser remains authoritative.
+          this.nativeDisabled = true;
+        }
+      }
+
+      const entries = await mapConcurrent(states, async (state) => {
+        if (!state) return null;
+        if (state.cached) return state.cached;
+        let data = nativeSessionToParsed(nativeSessions.get(state.file), state.file);
+        if (!data) {
+          try {
+            data = await parseSessionFile(state.file);
+          } catch {
+            return null;
+          }
         }
         const compact = compactSession(data);
-        this.cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, data: compact });
+        this.cache.set(state.file, { mtimeMs: state.stat.mtimeMs, size: state.stat.size, data: compact });
         return compact;
       });
       return entries.filter(Boolean);
@@ -781,9 +863,12 @@ class UsageStore {
 
 module.exports = {
   UsageStore,
+  DEFAULT_NATIVE_MIN_BYTES,
   aggregateRecords,
   parseSessionLines,
   parseSessionFile,
+  buildRecord,
+  nativeSessionToParsed,
   usageShape,
   repriceUsage,
   finalizeTotals,

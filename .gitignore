@@ -5,6 +5,8 @@ pycharm-plugin/.gradle/
 pycharm-plugin/.intellijPlatform/
 pycharm-plugin/build/
 vendor/
+runtime/native/
+native/usage-parser/target/
 tools/release.config.json
 *.log
 

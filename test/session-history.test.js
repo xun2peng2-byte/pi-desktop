@@ -100,6 +100,36 @@ test("工具结果正文延迟到单条读取", async () => {
   assert.deepEqual(full.content, toolResult.message.content);
 });
 
+test("向上翻页时也保留工具结果正文", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const file = await writeSession(dir, [
+    { type: "session", id: "session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir },
+    messageEntry("prompt", null, "run"),
+    {
+      type: "message",
+      id: "call-entry",
+      parentId: "prompt",
+      timestamp: "2026-01-01T00:00:01.000Z",
+      message: { role: "assistant", content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "src/App.kt" } }] },
+    },
+    {
+      type: "message",
+      id: "result-entry",
+      parentId: "call-entry",
+      timestamp: "2026-01-01T00:00:02.000Z",
+      message: { role: "toolResult", toolCallId: "call", toolName: "read", content: [{ type: "text", text: "older output" }] },
+    },
+    messageEntry("latest", "result-entry", "latest question"),
+  ]);
+  const store = new SessionHistoryStore({ pageSize: 1 });
+  const latest = await store.readInitialPage(file, { lazyTools: false });
+  const older = await store.readOlderPage(file, latest.cursor, { lazyTools: false });
+
+  assert.equal(latest.messages[0].content, "latest question");
+  assert.equal(older.messages[0].role, "toolResult");
+  assert.deepEqual(older.messages[0].content, [{ type: "text", text: "older output" }]);
+});
+
 test("直接命令输出也延迟到首次展开读取", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
   const bashMessage = {

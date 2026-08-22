@@ -60,6 +60,7 @@ const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = req
 const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
 const { IdeBridge } = require("./ide-bridge");
+const { ideHistoryMessages } = require("./ide-history");
 const { registerIdeBridgeIpc } = require("./ide-bridge-ipc");
 const { createFileAccess } = require("./file-access");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
@@ -352,11 +353,13 @@ ideBridge = new IdeBridge({
   stateFile: path.join(app.getPath("userData"), "ide-bridge.json"),
   onOpenProject: (projectRoot) => openPycharmProject(projectRoot),
   getSessions: () => listSessions(),
-  getHistory: async (file) => {
-    const page = await channelManager.historyStore.readInitialPage(file);
+  getHistory: async (file, _projectRoot, cursor) => {
+    const page = cursor == null
+      ? await channelManager.historyStore.readInitialPage(file, { lazyTools: false })
+      : await channelManager.historyStore.readOlderPage(file, cursor, { lazyTools: false });
     return {
       ...page,
-      messages: page.messages.map(ideHistoryMessage).filter(Boolean),
+      messages: ideHistoryMessages(page.messages),
     };
   },
   onNewSession: async (projectRoot) => ideSessionPayload(await channelManager.newIdeSession(projectRoot)),
@@ -394,22 +397,6 @@ ideBridge = new IdeBridge({
     }
   },
 });
-
-function ideHistoryMessage(message) {
-  if (!message || !["user", "assistant", "compactionSummary", "branchSummary"].includes(message.role)) return null;
-  const content = Array.isArray(message.content)
-    ? message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n")
-    : typeof message.content === "string" ? message.content : "";
-  const text = message.role === "compactionSummary" || message.role === "branchSummary"
-    ? String(message.summary || "")
-    : content;
-  if (!text.trim()) return null;
-  return {
-    role: message.role === "user" ? "user" : message.role === "assistant" ? "assistant" : "summary",
-    text,
-    timestamp: message.timestamp || null,
-  };
-}
 
 function ideSessionPayload(session) {
   return { ...session, file: session.sessionFile };

@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { PYCHARM_PLUGIN_DESTINATION } = require("../src/main/pycharm-support");
+const { verifyNativeUsageParserBundle } = require("../src/main/usage-native");
 
 function treeBytes(target) {
   let total = 0;
@@ -175,6 +176,13 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   }
   if (fs.existsSync(path.join(appDir, "vendor", "pi", "docs"))) errors.push("Pi 种子仍包含 docs");
   if (fs.existsSync(path.join(appDir, "vendor", "pi", "examples"))) errors.push("Pi 种子仍包含 examples");
+
+  try {
+    verifyNativeUsageParserBundle({ appRoot: appDir, platform, arch });
+  } catch (error) {
+    errors.push(error.message || String(error));
+  }
+
   const offlineAssets = fs.existsSync(path.join(appDir, "assets"))
     ? fs.readdirSync(path.join(appDir, "assets")).filter((name) => /^pi-runtime-.*\.tar\.gz$/i.test(name))
     : [];

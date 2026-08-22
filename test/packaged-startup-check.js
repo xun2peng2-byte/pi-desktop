@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { verifyNativeUsageParserBundle } = require("../src/main/usage-native");
 
 const appRoot = path.resolve(process.env.PACKAGED_APP || "C:/tmp/pi-desktop-install-check");
 const executable = path.join(appRoot, "pi-desktop.exe");
@@ -78,6 +79,11 @@ async function main() {
   for (const file of required) {
     if (!fs.existsSync(file)) throw new Error(`打包文件缺失：${file}`);
   }
+  const nativeUsage = verifyNativeUsageParserBundle({
+    appRoot: path.join(appRoot, "resources", "app"),
+    platform: "win32",
+    arch: "x64",
+  });
   const bundledNode = findFile(path.join(appRoot, "resources", "app", "vendor", "node", "win-x64"), "node.exe");
   if (!bundledNode) throw new Error("打包文件缺少便携 Node");
 
@@ -118,6 +124,7 @@ async function main() {
     process.stdout.write(`打包应用已在无 Node PATH 环境启动：${pageTitles.join(", ")}\n`);
     process.stdout.write("Pi RPC 频道已完成 get_state 与首屏加载\n");
     process.stdout.write(`便携 Node：${bundledNode}\n`);
+    process.stdout.write(`Rust 用量解析器：${nativeUsage.available ? "已校验" : "JavaScript 回退"}\n`);
   } finally {
     spawnSync("C:/Windows/System32/taskkill.exe", ["/F", "/T", "/PID", String(child.pid)], {
       stdio: "ignore",

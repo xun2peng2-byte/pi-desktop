@@ -65,7 +65,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private val prompt = PromptArea("询问 PI，或选中代码后发送…")
     private val status = JLabel("正在连接 PI Desktop…")
     private val statusDot = StatusDot(ReviewStatus.CONNECTING)
-    private val ask = ReviewButton(primary = true, width = 34, icon = AllIcons.General.ArrowUp)
+    private val ask = ReviewButton(primary = true, width = 38, icon = AllIcons.General.ArrowUp, circle = true)
     private val stop = ReviewButton(primary = false, width = 34, icon = AllIcons.Actions.Cancel)
     private val outputCards = JPanel(CardLayout())
     private val contextBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
@@ -84,12 +84,13 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private val refreshSessions = ReviewButton(primary = false, width = 32, icon = AllIcons.Actions.Refresh)
     private val sidebarToggle = ReviewButton(primary = false, width = 30, icon = AllIcons.Actions.Back)
     private val changesToggle = ReviewButton(primary = false, width = 170, icon = AllIcons.Actions.Expandall)
-    private val providerPicker = ReviewButton(primary = false, width = 104, icon = AllIcons.General.Settings)
-    private val modelPicker = ReviewButton(primary = false, width = 148, icon = AllIcons.Nodes.Module)
-    private val thinkingPicker = ReviewButton(primary = false, width = 110, icon = AllIcons.Actions.IntentionBulb)
+    private val providerPicker = ReviewButton(primary = false, width = 118, icon = AllIcons.General.Settings, flat = true)
+    private val modelPicker = ReviewButton(primary = false, width = 154, icon = AllIcons.Nodes.Module, flat = true)
+    private val thinkingPicker = ReviewButton(primary = false, width = 120, icon = AllIcons.Actions.IntentionBulb, flat = true)
     private val changesView = JPanel(BorderLayout(0, 4))
     private var sessions: List<IdeSession> = emptyList()
     private var activeSessionFile: String? = null
+    private var historyLoadedFile: String? = null
     private var sessionOperation = 0
     private var sessionBusy = false
     private var sidebarOpen = false
@@ -97,7 +98,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private var sidebarOffset = -(SIDEBAR_WIDTH + SIDEBAR_SHADOW)
     private val sidebarPanel = createSessionSidebar()
     private val sidebarScrim = javax.swing.JPanel().apply {
-        isOpaque = false
+        isOpaque = true
+        background = Palette.surface
         isVisible = false
         addMouseListener(object : java.awt.event.MouseAdapter() {
             override fun mousePressed(event: java.awt.event.MouseEvent) {
@@ -121,13 +123,16 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
 
     init {
         background = Palette.background
+        isOpaque = true
         border = BorderFactory.createEmptyBorder(8, 10, 10, 10)
 
         output.background = Palette.background
+        output.isOpaque = true
         output.minimumSize = Dimension(0, 0)
 
         val emptyState = JPanel().apply {
-            isOpaque = false
+            isOpaque = true
+            background = Palette.background
             border = BorderFactory.createEmptyBorder(20, 16, 20, 16)
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             add(Box.createVerticalGlue())
@@ -146,19 +151,24 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             add(Box.createVerticalGlue())
         }
         val outputScroll = JScrollPane(output)
+        outputScroll.isOpaque = true
         outputScroll.border = BorderFactory.createEmptyBorder()
         outputScroll.viewportBorder = BorderFactory.createEmptyBorder()
         outputScroll.background = output.background
         outputScroll.viewport.background = output.background
+        outputScroll.viewport.isOpaque = true
         outputScroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         outputScroll.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
         outputScroll.minimumSize = Dimension(0, 0)
-        changesPanel.isOpaque = false
+        changesPanel.isOpaque = true
+        changesPanel.background = Palette.background
         changesPanel.layout = BoxLayout(changesPanel, BoxLayout.Y_AXIS)
         changesScroll.border = BorderFactory.createEmptyBorder()
         changesScroll.viewportBorder = BorderFactory.createEmptyBorder()
         changesScroll.background = output.background
         changesScroll.viewport.background = output.background
+        changesScroll.isOpaque = true
+        changesScroll.viewport.isOpaque = true
         changesScroll.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
         changesScroll.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
         changesScroll.preferredSize = Dimension(10, 0)
@@ -173,17 +183,19 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             changesView.revalidate()
             changesView.repaint()
         }
-        changesView.isOpaque = false
+        changesView.isOpaque = true
+        changesView.background = Palette.background
         changesView.isVisible = false
         changesView.add(changesToggle, BorderLayout.NORTH)
         changesView.add(changesScroll, BorderLayout.CENTER)
         val outputView = JPanel(BorderLayout(0, 8)).apply {
-            isOpaque = false
+            isOpaque = true
+            background = Palette.background
             add(outputScroll, BorderLayout.CENTER)
             add(changesView, BorderLayout.SOUTH)
         }
-        outputCards.isOpaque = false
-        outputCards.background = output.background
+        outputCards.isOpaque = true
+        outputCards.background = Palette.background
         outputCards.border = BorderFactory.createEmptyBorder()
         outputCards.add(emptyState, EMPTY_CARD)
         outputCards.add(outputView, OUTPUT_CARD)
@@ -199,8 +211,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         prompt.caretColor = prompt.foreground
         prompt.margin = Insets(10, 12, 10, 12)
         val promptScroll = JScrollPane(prompt).apply {
-            preferredSize = Dimension(10, 86)
-            minimumSize = Dimension(0, 70)
+            preferredSize = Dimension(10, 116)
+            minimumSize = Dimension(0, 92)
             border = BorderFactory.createEmptyBorder(0, 3, 0, 3)
             viewportBorder = BorderFactory.createEmptyBorder()
             background = prompt.background
@@ -256,9 +268,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         providerPicker.addActionListener { showProviderPicker() }
         modelPicker.addActionListener { showModelPicker() }
         thinkingPicker.addActionListener { showThinkingPicker() }
-        val selectors = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+        val selectors = JPanel(FlowLayout(FlowLayout.LEFT, 2, 0)).apply {
             isOpaque = false
-            add(providerPicker)
             add(modelPicker)
             add(thinkingPicker)
         }
@@ -288,7 +299,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         }
         val footer = JPanel(BorderLayout(8, 0)).apply {
             isOpaque = false
-            border = BorderFactory.createEmptyBorder(4, 2, 0, 2)
+            border = BorderFactory.createEmptyBorder(5, 2, 0, 2)
             add(selectors, BorderLayout.WEST)
             add(buttons, BorderLayout.EAST)
         }
@@ -296,11 +307,11 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             Palette.surface,
             Palette.border,
             uiColor("ProgressBar.foreground", Color(0x3D, 0xC9, 0x6E)),
-            10,
+            14,
         ).apply {
-            layout = BorderLayout(0, 8)
-            border = BorderFactory.createEmptyBorder(7, 9, 6, 9)
-            minimumSize = Dimension(0, 118)
+            layout = BorderLayout(0, 10)
+            border = BorderFactory.createEmptyBorder(10, 12, 8, 12)
+            minimumSize = Dimension(0, 148)
             add(composerTop, BorderLayout.NORTH)
             add(promptScroll, BorderLayout.CENTER)
             add(footer, BorderLayout.SOUTH)
@@ -337,22 +348,23 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
 
         val chatHeader = JPanel(BorderLayout(8, 0)).apply {
             isOpaque = false
-            border = BorderFactory.createEmptyBorder(0, 4, 6, 4)
-            preferredSize = Dimension(10, 34)
+            border = BorderFactory.createEmptyBorder(0, 4, 8, 4)
+            preferredSize = Dimension(10, 42)
             add(JPanel().apply {
                 isOpaque = false
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
-                sessionTitle.font = sessionTitle.font.deriveFont(Font.BOLD, 12f)
+                sessionTitle.font = sessionTitle.font.deriveFont(Font.BOLD, 14f)
                 sessionTitle.foreground = Palette.text
                 add(sessionTitle)
                 add(JLabel(project.name).apply {
-                    font = font.deriveFont(Font.PLAIN, 10f)
+                    font = font.deriveFont(Font.PLAIN, 11f)
                     foreground = Palette.textFaint
                     toolTipText = project.basePath
                 })
             }, BorderLayout.WEST)
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
                 isOpaque = false
+                add(providerPicker)
                 sidebarToggle.toolTipText = "打开会话列表"
                 add(sidebarToggle)
                 add(chatNewSession)
@@ -375,7 +387,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                 sidebarPanel.bounds = java.awt.Rectangle(sidebarOffset, 0, SIDEBAR_WIDTH + SIDEBAR_SHADOW, height)
             }
         }.apply {
-            isOpaque = false
+        isOpaque = true
+        background = Palette.surface
             add(chat, java.lang.Integer.valueOf(0))
             add(sidebarScrim, java.lang.Integer.valueOf(50))
             add(sidebarPanel, java.lang.Integer.valueOf(100))
@@ -479,7 +492,11 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                     return@invokeLater
                 }
                 sessionOptions = options
-                if (!options.sessionFile.isNullOrBlank()) activeSessionFile = options.sessionFile
+                if (!options.sessionFile.isNullOrBlank()) {
+                    val optionFile = options.sessionFile
+                    if (activeSessionFile != optionFile) historyLoadedFile = null
+                    activeSessionFile = optionFile
+                }
                 updatePickerLabels()
             }
         }
@@ -514,14 +531,17 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private fun showModelPicker() {
         val options = sessionOptions ?: return refreshSessionOptions()
         val menu = JPopupMenu()
-        options.models.sortedWith(compareBy<IdeModel> { providerLabel(it.provider, options) }.thenBy { it.name.ifBlank { it.id } })
+        val provider = options.currentModel?.provider.orEmpty()
+        options.models.filter { provider.isBlank() || it.provider == provider }
+            .sortedBy { it.name.ifBlank { it.id } }
             .forEach { model ->
-                menu.add(JMenuItem("${providerLabel(model.provider, options)}  /  ${model.name.ifBlank { model.id }}").apply {
+                menu.add(JMenuItem(model.name.ifBlank { model.id }).apply {
                     addActionListener { chooseModel(model) }
                 })
             }
         if (menu.componentCount == 0) menu.add(JMenuItem("没有可用模型").apply { isEnabled = false })
-        menu.show(modelPicker, 0, modelPicker.height)
+        menu.pack()
+        menu.show(modelPicker, 0, -menu.preferredSize.height - 6)
     }
 
     private fun providerLabel(provider: String, options: IdeSessionOptions): String =
@@ -570,7 +590,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                 addActionListener { chooseThinkingLevel(level) }
             })
         }
-        menu.show(thinkingPicker, 0, thinkingPicker.height)
+        menu.pack()
+        menu.show(thinkingPicker, 0, -menu.preferredSize.height - 6)
     }
 
     private fun chooseThinkingLevel(level: String) {
@@ -616,7 +637,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             canvas.dispose()
         }
     }.apply {
-        isOpaque = false
+        isOpaque = true
+        background = Palette.surface
         border = BorderFactory.createEmptyBorder(12, 10, 10, 8)
 
         sessionSearch.toolTipText = "搜索历史会话"
@@ -644,13 +666,16 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             add(sessionCount, BorderLayout.CENTER)
             add(newSession, BorderLayout.EAST)
         }
-        sessionRows.isOpaque = false
+        sessionRows.isOpaque = true
+        sessionRows.background = Palette.surface
         sessionRows.layout = BoxLayout(sessionRows, BoxLayout.Y_AXIS)
         val scroll = JScrollPane(sessionRows).apply {
-            isOpaque = false
+            isOpaque = true
+            background = Palette.surface
             border = BorderFactory.createEmptyBorder()
             viewportBorder = BorderFactory.createEmptyBorder()
-            viewport.isOpaque = false
+            viewport.isOpaque = true
+            viewport.background = Palette.surface
             horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
             verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
             minimumSize = Dimension(0, 0)
@@ -694,7 +719,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         }
         if (visible.isEmpty()) {
             val empty = JPanel().apply {
-                isOpaque = false
+                isOpaque = true
+                background = Palette.surface
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
                 border = BorderFactory.createEmptyBorder(28, 8, 8, 4)
                 add(JLabel(if (query.isEmpty()) "还没有会话" else "没有匹配会话").apply {
@@ -731,6 +757,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                     return@invokeLater
                 }
                 activeSessionFile = session.file
+                historyLoadedFile = null
                 sessionTitle.text = session.title.ifBlank { "新会话" }
                 if (sidebarOpen) setSidebarOpen(false)
                 output.clearConversation()
@@ -745,7 +772,15 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     }
 
     private fun selectSession(session: IdeSession) {
-        if (session.file == activeSessionFile) return
+        if (session.file == activeSessionFile) {
+            if (historyLoadedFile == session.file) return
+            if (sessionBusy) return
+            sessionBusy = true
+            updateActions()
+            setStatus("正在读取会话…", ReviewStatus.WAITING)
+            loadHistory(session.file)
+            return
+        }
         if (requestInFlight || activeRequestId != null || sessionBusy || modelBusy || thinkingBusy) {
             setStatus("当前请求仍在运行", ReviewStatus.WARNING)
             return
@@ -765,6 +800,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                     return@invokeLater
                 }
                 activeSessionFile = switched.file
+                historyLoadedFile = null
                 sessionTitle.text = session.title.ifBlank { "新会话" }
                 if (sidebarOpen) setSidebarOpen(false)
                 output.clearConversation()
@@ -784,6 +820,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                 sessionBusy = false
                 updateActions()
                 if (error != null || history == null) {
+                    historyLoadedFile = null
                     setStatus(error ?: "无法读取会话历史", ReviewStatus.ERROR)
                     return@invokeLater
                 }
@@ -792,9 +829,11 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                     when (message.role) {
                         "user" -> output.appendUserMessage(message.text)
                         "summary" -> output.appendSystemMessage("会话摘要", message.text)
-                        else -> output.appendAssistantMessage(message.text)
+                        "tool" -> output.appendToolMessage(message)
+                        else -> if (message.text.isNotBlank()) output.appendAssistantMessage(message.text)
                     }
                 }
+                historyLoadedFile = file
                 if (output.hasConversation()) {
                     (outputCards.layout as CardLayout).show(outputCards, OUTPUT_CARD)
                     output.scrollToBottom()
@@ -933,8 +972,23 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
                 }
             }
             "review.assistant_start" -> if (matches(event)) setStatus("PI Desktop 正在生成回复…", ReviewStatus.RUNNING)
-            "review.tool_start" -> if (matches(event)) setStatus(toolStatus(event.get("name")?.asString), ReviewStatus.RUNNING)
-            "review.tool_end" -> if (matches(event)) setStatus("PI Desktop 正在处理…", ReviewStatus.RUNNING)
+            "review.tool_start" -> if (matches(event)) {
+                output.appendToolStart(
+                    event.get("toolCallId")?.asString,
+                    event.get("name")?.asString ?: "tool",
+                    event.get("args")?.takeIf { it.isJsonObject }?.asJsonObject,
+                )
+                setStatus(toolStatus(event.get("name")?.asString), ReviewStatus.RUNNING)
+            }
+            "review.tool_end" -> if (matches(event)) {
+                output.finishTool(
+                    event.get("toolCallId")?.asString,
+                    event.get("name")?.asString ?: "tool",
+                    event.get("output")?.asString.orEmpty(),
+                    event.get("error")?.asBoolean == true,
+                )
+                setStatus("PI Desktop 正在处理…", ReviewStatus.RUNNING)
+            }
             "review.agent_end" -> if (matches(event)) setStatus("正在整理审查结果…", ReviewStatus.WAITING)
             "review.started" -> if (matches(event)) {
                 event.get("sessionFile")?.asString?.takeIf { it.isNotBlank() }?.let { file ->
@@ -1133,7 +1187,8 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private fun navigate(event: JsonObject) {
         val path = event.get("filePath")?.asString ?: return
         if (openPath(path, event.get("line")?.asInt ?: 1, event.get("column")?.asInt ?: 1)) {
-            event.get("ackId")?.asString?.let(client::acknowledge)
+            val projectRoot = event.get("projectRoot")?.asString?.takeIf { it.isNotBlank() }
+            event.get("id")?.asString?.let { id -> projectRoot?.let { client.acknowledge(id, it) } }
         }
     }
 
@@ -1150,32 +1205,42 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     )
 }
 
-private class ConversationView(private val maxChars: Int) : JPanel(), Scrollable {
+private const val MAX_TOOL_DETAIL_CHARS = 12_000
+
+internal class ConversationView(private val maxChars: Int) : JPanel(), Scrollable {
+
     private var assistantMessage: ConversationMessage? = null
+    private var toolProcess: ToolProcessMessage? = null
     private var contentChars = 0
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
-        isOpaque = false
+        isOpaque = true
+        background = Palette.background
         border = BorderFactory.createEmptyBorder(14, 18, 20, 18)
     }
 
     fun clearConversation() {
         removeAll()
         assistantMessage = null
+        toolProcess = null
         contentChars = 0
         revalidate()
         repaint()
     }
 
-    fun hasConversation(): Boolean = contentChars > 0
+    fun hasConversation(): Boolean = componentCount > 0
+
+    internal fun contentLength(): Int = contentChars
 
     fun appendUserMessage(text: String) {
         assistantMessage = null
+        toolProcess = null
         appendMessage(ConversationMessage("你", ConversationTone.USER), text)
     }
 
     fun appendAssistantDelta(text: String) {
+        toolProcess = null
         val message = assistantMessage ?: ConversationMessage("PI Desktop", ConversationTone.ASSISTANT).also {
             assistantMessage = it
             addMessage(it)
@@ -1187,17 +1252,60 @@ private class ConversationView(private val maxChars: Int) : JPanel(), Scrollable
 
     fun appendAssistantMessage(text: String) {
         assistantMessage = null
+        toolProcess = null
         appendMessage(ConversationMessage("PI Desktop", ConversationTone.ASSISTANT), text)
     }
 
     fun appendSystemMessage(label: String, text: String) {
         assistantMessage = null
+        toolProcess = null
         appendMessage(ConversationMessage(label, ConversationTone.SYSTEM), text)
+    }
+
+    fun appendToolMessage(message: IdeHistoryMessage) {
+        assistantMessage = null
+        val process = toolProcess ?: ToolProcessMessage().also {
+            toolProcess = it
+            addMessage(it)
+        }
+        val delta = process.addTool(
+            message.toolCallId,
+            message.toolName ?: message.name ?: "tool",
+            message.args?.toString().orEmpty(),
+            message.output,
+            message.isError,
+            message.completed,
+            maxChars - contentChars,
+        )
+        contentChars += delta
+        scrollToBottom()
+    }
+
+    fun appendToolStart(toolCallId: String?, name: String, args: JsonObject?) {
+        assistantMessage = null
+        val process = toolProcess ?: ToolProcessMessage().also {
+            toolProcess = it
+            addMessage(it)
+        }
+        val delta = process.addTool(toolCallId, name, args?.toString().orEmpty(), "", false, false, maxChars - contentChars)
+        contentChars += delta
+        scrollToBottom()
+    }
+
+    fun finishTool(toolCallId: String?, name: String, output: String, isError: Boolean) {
+        val process = toolProcess ?: ToolProcessMessage().also {
+            toolProcess = it
+            addMessage(it)
+        }
+        val delta = process.finishTool(toolCallId, name, output, isError, maxChars - contentChars)
+        contentChars += delta
+        scrollToBottom()
     }
 
     fun finishAssistant() {
         assistantMessage?.setGenerating(false)
         assistantMessage = null
+        toolProcess = null
     }
 
     fun scrollToBottom() {
@@ -1225,19 +1333,178 @@ private class ConversationView(private val maxChars: Int) : JPanel(), Scrollable
         scrollToBottom()
     }
 
-    private fun addMessage(message: ConversationMessage) {
-        message.alignmentX = if (message.isUser()) RIGHT_ALIGNMENT else LEFT_ALIGNMENT
+    private fun addMessage(message: JComponent) {
+        message.alignmentX = LEFT_ALIGNMENT
         add(message)
-        add(Box.createVerticalStrut(if (message.isUser()) 12 else 18))
+        add(Box.createVerticalStrut(if (message is ConversationMessage && message.isUser()) 12 else 18))
         revalidate()
     }
 
     private fun appendText(message: ConversationMessage, text: String) {
-        val remaining = maxChars - contentChars
-        if (remaining <= 0 || text.isEmpty()) return
-        val value = text.take(remaining)
+        val value = takeOutput(text)
+        if (value.isEmpty()) return
         message.append(value)
+    }
+
+    private fun takeOutput(text: String): String {
+        val remaining = maxChars - contentChars
+        if (remaining <= 0 || text.isEmpty()) return ""
+        val value = text.take(remaining)
         contentChars += value.length
+        return value
+    }
+
+}
+
+private class ToolProcessMessage : JPanel(BorderLayout(0, 5)) {
+    private val header = JButton()
+    private val body = JPanel()
+    private val tools = mutableListOf<ToolRow>()
+    private var expanded = false
+
+    init {
+        isOpaque = true
+        background = Palette.background
+        maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+        header.isContentAreaFilled = false
+        header.isBorderPainted = false
+        header.isFocusPainted = false
+        header.horizontalAlignment = SwingConstants.LEFT
+        header.foreground = Palette.textDim
+        header.font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+        header.margin = Insets(4, 4, 4, 4)
+        header.addActionListener {
+            expanded = !expanded
+            body.isVisible = expanded
+            refreshHeader()
+            revalidate()
+            repaint()
+        }
+        body.isOpaque = false
+        body.layout = BoxLayout(body, BoxLayout.Y_AXIS)
+        body.border = BorderFactory.createEmptyBorder(0, 12, 0, 0)
+        body.isVisible = false
+        add(header, BorderLayout.NORTH)
+        add(body, BorderLayout.CENTER)
+        refreshHeader()
+    }
+
+    fun addTool(
+        id: String?,
+        name: String,
+        args: String,
+        output: String,
+        isError: Boolean,
+        completed: Boolean,
+        availableChars: Int,
+    ): Int {
+        val row = tools.firstOrNull { id != null && it.toolCallId == id }
+            ?: tools.lastOrNull { id == null && !it.completed }?.also { it.toolCallId = id }
+            ?: ToolRow(id, name).also {
+                tools += it
+                body.add(it)
+                body.add(Box.createVerticalStrut(4))
+            }
+        val previousChars = row.detailLength()
+        val capacity = (availableChars + previousChars).coerceAtLeast(0)
+        val nextArgs = args.take(MAX_TOOL_DETAIL_CHARS).take(capacity)
+        val nextOutput = output.take(MAX_TOOL_DETAIL_CHARS).take((capacity - nextArgs.length).coerceAtLeast(0))
+        row.toolName = name
+        row.args = nextArgs
+        row.output = nextOutput
+        row.isError = isError
+        row.completed = completed
+        row.refresh()
+        refreshHeader()
+        revalidate()
+        return row.detailLength() - previousChars
+    }
+
+    fun finishTool(id: String?, name: String, output: String, isError: Boolean, availableChars: Int): Int {
+        val row = tools.firstOrNull { id != null && it.toolCallId == id }
+            ?: tools.lastOrNull { !it.completed }
+        if (row != null) {
+            val previousChars = row.detailLength()
+            val capacity = (availableChars + previousChars).coerceAtLeast(0)
+            row.output = output.take(MAX_TOOL_DETAIL_CHARS).take((capacity - row.args.length).coerceAtLeast(0))
+            row.toolName = name
+            row.isError = isError
+            row.completed = true
+            row.refresh()
+            refreshHeader()
+            return row.detailLength() - previousChars
+        } else {
+            return addTool(id, name, "", output, isError, true, availableChars)
+        }
+    }
+
+    private fun refreshHeader() {
+        val failed = tools.count { it.isError }
+        val suffix = if (failed == 0) "" else " · $failed 项失败"
+        header.text = "${if (expanded) "⌄" else "›"} 分析与执行过程 · ${tools.size} 项$suffix"
+    }
+}
+
+private class ToolRow(
+    var toolCallId: String?,
+    var toolName: String,
+) : JPanel(BorderLayout(0, 4)) {
+    var args: String = ""
+    var output: String = ""
+    var isError: Boolean = false
+    var completed: Boolean = false
+    private var expanded = false
+    private val header = JButton()
+    private val detail = JTextArea()
+
+    init {
+        isOpaque = true
+        background = Palette.surface
+        border = BorderFactory.createCompoundBorder(
+            RoundedBorder(Palette.border, 6),
+            BorderFactory.createEmptyBorder(3, 7, 3, 7),
+        )
+        maximumSize = Dimension(Int.MAX_VALUE, 36)
+        header.isContentAreaFilled = false
+        header.isBorderPainted = false
+        header.isFocusPainted = false
+        header.horizontalAlignment = SwingConstants.LEFT
+        header.margin = Insets(2, 0, 2, 0)
+        header.addActionListener {
+            expanded = !expanded
+            detail.isVisible = expanded
+            maximumSize = Dimension(Int.MAX_VALUE, if (expanded) 220 else 36)
+            refresh()
+            revalidate()
+        }
+        detail.isEditable = false
+        detail.lineWrap = true
+        detail.wrapStyleWord = false
+        detail.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        detail.foreground = Palette.textDim
+        detail.background = Palette.codeBg
+        detail.margin = Insets(7, 8, 7, 8)
+        detail.isVisible = false
+        add(header, BorderLayout.NORTH)
+        add(detail, BorderLayout.CENTER)
+        refresh()
+    }
+
+    fun detailLength(): Int = args.length + output.length
+
+    fun refresh() {
+        val state = when {
+            isError -> "✗"
+            !completed -> "…"
+            else -> "✓"
+        }
+        header.foreground = if (isError) Color(0xE0, 0x6C, 0x75) else Palette.text
+        header.text = "$state  $toolName${if (expanded) "  ⌃" else "  ⌄"}"
+        detail.text = buildString {
+            if (args.isNotBlank() && args != "{}") append("参数\n").append(args).append('\n')
+            if (output.isNotBlank()) append(if (isError) "错误\n" else "输出\n").append(output)
+            if (isEmpty()) append(if (completed) "无输出" else "执行中…")
+        }
     }
 }
 
@@ -1674,6 +1941,8 @@ private class ReviewButton(
     private val primary: Boolean,
     width: Int = if (primary) 92 else 76,
     icon: Icon? = null,
+    private val flat: Boolean = false,
+    private val circle: Boolean = false,
 ) : JButton(text) {
     init {
         this.icon = icon
@@ -1683,7 +1952,7 @@ private class ReviewButton(
         isOpaque = false
         margin = if (icon == null) Insets(0, 14, 0, 14) else Insets(0, 8, 0, 8)
         iconTextGap = 6
-        preferredSize = Dimension(width, 32)
+        preferredSize = Dimension(width, if (circle) width else 32)
         font = font.deriveFont(Font.PLAIN, 12.5f)
         cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
     }
@@ -1699,14 +1968,19 @@ private class ReviewButton(
             primary && model.isPressed -> accent.darker()
             primary && model.isRollover -> accent.brighter()
             primary -> accent
+            flat && model.isRollover -> uiColor("Component.focusColor", panel)
+            flat -> Color(0, 0, 0, 0)
             model.isPressed -> uiColor("Button.selectBackground", panel)
             model.isRollover -> uiColor("Component.focusColor", panel)
             else -> panel
         }
         canvas.color = fill
-        canvas.fill(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 8f, 8f))
-        canvas.color = if (primary && isEnabled) accent else border
-        canvas.draw(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 8f, 8f))
+        val radius = if (circle) width.toFloat() else 8f
+        canvas.fill(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, radius, radius))
+        if (!flat || primary) {
+            canvas.color = if (primary && isEnabled) accent else border
+            canvas.draw(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, radius, radius))
+        }
         foreground = when {
             !isEnabled -> uiColor("Button.disabledText", Color(0x69, 0x6F, 0x7A))
             primary -> Color.WHITE

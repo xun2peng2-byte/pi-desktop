@@ -334,7 +334,7 @@ function buildBlockEl(block) {
           '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
           '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
           '</div>';
-      el.innerHTML = `<span class="user-role">你</span><div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
+      el.innerHTML = `<div class="user-text">${userCopy}${imgs}${refTray}</div>${actions}${visionPending}`;
       return finalizeBlockEl(block, el);
     }
 

@@ -16,6 +16,7 @@ const {
   projectPath,
   readBody,
   sameToken,
+  samePath,
   validProjectRoot,
 } = require("./ide-bridge-protocol");
 const {
@@ -97,7 +98,7 @@ class IdeBridge {
       port: this.port,
       pid: process.pid,
       protocolVersion: PROTOCOL_VERSION,
-      eventPath: this.port ? eventPath("") : null,
+      eventPath: null,
     };
   }
   writeState() {
@@ -144,8 +145,7 @@ class IdeBridge {
   }
 
   openEvents(req, res, url) {
-    const requestedRoot = url.searchParams.get("projectRoot") || "";
-    const projectRoot = requestedRoot ? validProjectRoot(requestedRoot) : "";
+    const projectRoot = validProjectRoot(url.searchParams.get("projectRoot") || "");
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-store",
@@ -155,7 +155,7 @@ class IdeBridge {
     const client = {
       req,
       res,
-      projectRoot: projectRoot ? path.resolve(projectRoot) : "",
+      projectRoot,
       queue: [],
       queueBytes: 0,
       blocked: false,
@@ -199,11 +199,10 @@ class IdeBridge {
   }
 
   publish(event) {
-    const root = event && event.projectRoot ? path.resolve(event.projectRoot) : "";
+    const root = event && typeof event.projectRoot === "string" ? event.projectRoot : "";
     const frame = eventFrame(event);
     for (const client of this.clients) {
-      if (client.projectRoot && root && client.projectRoot !== root) continue;
-      if (client.projectRoot && !root) continue;
+      if (!root || !samePath(client.projectRoot, root, this.fs)) continue;
       this.queueFrame(client, frame);
     }
   }
@@ -227,7 +226,12 @@ class IdeBridge {
       return json(res, 404, { ok: false, error: "会话不存在或不属于当前项目" });
     }
     if (typeof this.getHistory !== "function") return json(res, 200, { ok: true, messages: [], cursor: 0, hasMore: false, total: 0 });
-    json(res, 200, { ok: true, ...(await this.getHistory(file, projectRoot)) });
+    const cursorText = url.searchParams.get("cursor");
+    const cursor = cursorText == null || cursorText === "" ? null : Number(cursorText);
+    if (cursor != null && (!Number.isSafeInteger(cursor) || cursor < 0)) {
+      return json(res, 400, { ok: false, error: "历史游标无效" });
+    }
+    json(res, 200, { ok: true, ...(await this.getHistory(file, projectRoot, cursor)) });
   }
 
   async sessionOptions(req, res, url) {
@@ -354,22 +358,23 @@ class IdeBridge {
   }
 
   hasProjectClient(projectRoot) {
-    const root = path.resolve(projectRoot);
-    return [...this.clients].some((client) => client.projectRoot === root);
+    return [...this.clients].some((client) => samePath(client.projectRoot, projectRoot, this.fs));
   }
 
   pendingNavigation(res, url) {
-    const root = url.searchParams.get("projectRoot");
-    const projectRoot = root ? validProjectRoot(root) : "";
-    const items = this.navigation.filter((item) => !projectRoot || item.projectRoot === projectRoot);
+    const projectRoot = validProjectRoot(url.searchParams.get("projectRoot") || "");
+    const items = this.navigation.filter((item) => samePath(item.projectRoot, projectRoot, this.fs));
     json(res, 200, { ok: true, items });
   }
 
   async ackNavigation(req, res) {
     const payload = await readBody(req);
-    const id = String(payload.id || "");
-    const index = this.navigation.findIndex((item) => item.id === id);
-    if (index < 0) return json(res, 404, { ok: false, error: "导航请求不存在" });
+    const projectRoot = validProjectRoot(payload.projectRoot);
+    const id = typeof payload.id === "string" ? payload.id : "";
+    const index = this.navigation.findIndex(
+      (item) => item.id === id && samePath(item.projectRoot, projectRoot, this.fs),
+    );
+    if (index < 0) return json(res, 404, { ok: false, error: "导航请求不存在或不属于当前项目" });
     this.navigation.splice(index, 1);
     json(res, 200, { ok: true });
   }
@@ -377,16 +382,6 @@ class IdeBridge {
 
 function eventFrame(event) {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-}
-
-function samePath(left, right, fsImpl = fs) {
-  const normalize = (value) => {
-    const resolved = path.resolve(String(value)).replace(/[\\/]+$/, "");
-    let canonical = resolved;
-    try { canonical = fsImpl.realpathSync(resolved); } catch { /* 目标可能是尚未落盘的新会话。 */ }
-    return process.platform === "win32" ? canonical.toLowerCase() : canonical;
-  };
-  return normalize(left) === normalize(right);
 }
 
 module.exports = {
