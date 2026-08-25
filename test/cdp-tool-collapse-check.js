@@ -355,7 +355,7 @@ async function main() {
   const expandedReview = await evaluate(`(() => document.querySelector(".completion-review-body")?.textContent.trim() || "")()`);
   check("Completion review 展开后显示审阅正文", expandedReview === "[Completion review / completion-review] 审查结论：命令检查完成。", expandedReview);
   await evaluate(`document.querySelector(".completion-review-header").click()`);
-  check("过程摘要包含说明与操作数量", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作"), completedTurn);
+  check("过程摘要包含说明与操作数量且不显示失败", completedTurn.processLabel.includes("3 条说明") && completedTurn.processLabel.includes("8 项操作") && !completedTurn.processLabel.includes("项失败"), completedTurn);
   check("文件变更独立汇总且去重", completedTurn.fileCount === "2 个文件" && completedTurn.filePaths.join("|") === "src/renderer/tool-activity.js|C:/tmp/generated.js", completedTurn);
   check("每个文件和总计均显示增删行数", completedTurn.fileStats.join("|") === "+1-1|+2-0" && completedTurn.totalStats === "+3-1", completedTurn);
   check("文件汇总提供当前改动项目的 Git 快捷按钮", completedTurn.gitProjects.join("|") === FIXTURE_CWD, completedTurn);
@@ -502,7 +502,7 @@ async function main() {
   })()`);
   const privateFragments = ["rg -n tool", "src/renderer/app.js", "generated-one", "missing-script", "printf", "检查聚合", "验证折叠"];
   check("三段说明后各有一条执行记录", collapsedGroups.groups === 3 && collapsedGroups.tools === 0 && collapsedGroups.sequence.join(",") === "assistant,activity,assistant,activity,assistant,activity,assistant", collapsedGroups);
-  check("连续纯工具消息合并为 5/2/1 三个批次", collapsedGroups.summaries.join("|") === "已执行 5 项操作|已执行 2 项操作 · 1 项失败|已执行 1 项操作" && collapsedGroups.tasks[2] === "任务 0/2", collapsedGroups);
+  check("连续纯工具消息合并为 5/2/1 三个批次", collapsedGroups.summaries.join("|") === "已执行 5 项操作|已执行 2 项操作|已执行 1 项操作" && collapsedGroups.tasks[2] === "任务 0/2", collapsedGroups);
   check("三组均使用原生收起按钮", collapsedGroups.headerTags.every((tag) => tag === "BUTTON") && collapsedGroups.arias.every((aria) => aria === "false"), collapsedGroups);
   check("收起 DOM 不含任何工具详情", collapsedGroups.texts.every((text) => privateFragments.every((fragment) => !text.includes(fragment))), collapsedGroups);
   check("任务面板在输入框上方默认折叠", !collapsedGroups.panel.hidden && collapsedGroups.panel.aria === "false" && collapsedGroups.panel.progress === "0/2" && collapsedGroups.panel.rows === 0 && collapsedGroups.panel.directAboveComposer, collapsedGroups);
@@ -751,11 +751,13 @@ async function main() {
       tools: document.querySelectorAll(".tool-card").length,
       summary: group.querySelector(".activity-summary").textContent,
       header: group.querySelector(".activity-header").textContent,
+      summaryColor: getComputedStyle(group.querySelector(".activity-summary")).color,
+      normalSummaryColor: getComputedStyle(groups[0].querySelector(".activity-summary")).color,
       status: group.className,
       previousKind: state.blocks[state.blocks.indexOf(state.currentActivityGroup) - 1]?.kind || "",
     };
   })()`);
-  check("新说明后失败命令单独成组", failedCollapsed.groups === 5 && failedCollapsed.tools === 0 && failedCollapsed.summary === "已执行 1 项操作 · 1 项失败" && !failedCollapsed.header.includes("failing-command") && failedCollapsed.status.includes("st-error") && failedCollapsed.previousKind === "assistant", failedCollapsed);
+  check("失败命令折叠时不在外层显示错误", failedCollapsed.groups === 5 && failedCollapsed.tools === 0 && failedCollapsed.summary === "已执行 1 项操作" && failedCollapsed.summaryColor === failedCollapsed.normalSummaryColor && !failedCollapsed.header.includes("failing-command") && failedCollapsed.status.includes("st-error") && failedCollapsed.previousKind === "assistant", failedCollapsed);
 
   const failed = await evaluate(`(() => {
     [...document.querySelectorAll(".activity-header")].at(-1).click();
@@ -771,11 +773,14 @@ async function main() {
       collapsed,
       body: card.querySelector(".tool-body").textContent,
       aria: card.querySelector(".tool-command-header").getAttribute("aria-expanded"),
+      commandColor: getComputedStyle(card.querySelector(".tool-command-detail")).color,
+      outputColor: getComputedStyle(card.querySelector(".tool-output.error")).color,
+      outerColor: getComputedStyle(document.querySelector(".activity-summary")).color,
       widthOk: card.scrollWidth <= card.clientWidth + 1,
     };
   })()`);
   check("失败命令行保留错误状态且输出默认收起", failed.collapsed.command.includes("failing-command") && failed.collapsed.body === "" && failed.collapsed.aria === "false" && failed.collapsed.status.includes("st-error"), failed);
-  check("展开失败命令后显示错误输出", failed.body.includes("synthetic failure") && failed.aria === "true", failed);
+  check("展开失败命令后仅错误行显示红色", failed.body.includes("synthetic failure") && failed.aria === "true" && failed.commandColor !== failed.outerColor && failed.outputColor !== failed.outerColor, failed);
   check("执行记录内部没有横向溢出", failed.widthOk, failed);
 
   await evaluate(`(() => { applyTheme("dark"); if (document.activeElement) document.activeElement.blur(); })()`);

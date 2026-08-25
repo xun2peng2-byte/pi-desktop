@@ -302,7 +302,7 @@ async function main() {
       body: card.querySelector(".tool-body").textContent,
     };
   })()`);
-  check("失败仍留在同一请求执行组", failed.collapsed.groups === 2 && failed.collapsed.items === 2 && failed.collapsed.summary.includes("1 项失败") && failed.collapsed.status.includes("st-error"), failed);
+  check("失败仍留在同一请求执行组且外层不显示错误", failed.collapsed.groups === 2 && failed.collapsed.items === 2 && failed.collapsed.summary === "已执行 2 项操作" && failed.collapsed.status.includes("st-error"), failed);
   check("失败 batch 未提交第一步更新", failed.collapsed.state.tasks[2].status === "in_progress" && failed.collapsed.task === "任务 2/3", failed);
   check("错误任务也默认单行收起", failed.inline && failed.nested === 1 && failed.aria === "false" && failed.status.includes("st-error") && failed.body === "", failed);
 

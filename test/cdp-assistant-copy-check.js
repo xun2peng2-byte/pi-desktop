@@ -69,6 +69,11 @@ async function main() {
     60000,
     "app startup"
   );
+  await waitFor(
+    `state.connected && !state.projectConnecting && !state.sessionPreparing`,
+    60000,
+    "session ready"
+  );
   await send("Page.bringToFront");
   await evaluate(`(() => {
     window.focus();
@@ -84,6 +89,7 @@ async function main() {
 
   const expected = "**已完成**\n\n- 保留 Markdown\n\n```js\nconst copied = true;\n```";
   const fixture = await evaluate(`(() => {
+    state.activeFile = state.activeFile || "copy-fixture";
     clearChat();
     handleEvent({ type: "agent_start" });
     handleEvent({
@@ -126,10 +132,12 @@ async function main() {
     handleEvent({ type: "message_end", message: final });
     return {
       actionsBeforeSettle: document.querySelectorAll(".assistant-actions").length,
+      userCopyBeforeSettle: document.querySelectorAll('[data-user-message-action="copy"]').length,
       visibleThinkingBeforeSettle: /native-secret|inline-secret|cross-part-secret/.test(els.chat.textContent),
     };
   })()`);
   check("copy action stays hidden while the turn is still running", fixture.actionsBeforeSettle === 0, fixture);
+  check("user message has a copy action", fixture.userCopyBeforeSettle === 1, fixture);
   check("thinking content is never rendered", !fixture.visibleThinkingBeforeSettle, fixture);
 
   const completed = await evaluate(`(() => {
@@ -140,7 +148,7 @@ async function main() {
     return {
       blocks,
       actionCount: document.querySelectorAll(".assistant-actions").length,
-      buttonTitle: button && button.title,
+      buttonLabel: button && button.getAttribute("aria-label"),
       buttonWidth: button && button.getBoundingClientRect().width,
       actionsOverflow: actions && actions.scrollWidth - actions.clientWidth,
       visibleThinking: /native-secret|inline-secret|cross-part-secret/.test(els.chat.textContent),
@@ -149,14 +157,17 @@ async function main() {
   const finalIndex = completed.blocks.lastIndexOf("assistant");
   const filesIndex = completed.blocks.lastIndexOf("turnFiles");
   const actionsIndex = completed.blocks.lastIndexOf("turnActions");
-  check("one copy action appears after completion", completed.actionCount === 1 && completed.buttonTitle === "复制回答", completed);
+  check("one copy action appears after completion", completed.actionCount === 1 && completed.buttonLabel === "复制回答", completed);
   check("copy action follows the final answer and file summary", finalIndex < filesIndex && filesIndex < actionsIndex, completed.blocks);
   check("copy control has stable dimensions without overflow", completed.buttonWidth === 28 && completed.actionsOverflow <= 1, completed);
   check("completed answer still hides all thinking content", !completed.visibleThinking, completed);
-  await capture("pi-desktop-assistant-copy.png");
 
   await send("Page.bringToFront");
   await evaluate(`window.focus()`);
+  await evaluate(`document.querySelector('[data-user-message-action="copy"]').click()`);
+  await sleep(150);
+  const copiedUser = await evaluate(`navigator.clipboard.readText().catch((error) => "READ_FAILED:" + error.message)`);
+  check("copy action preserves the visible user message", copiedUser === "实现复制回答", { copiedUser });
   await evaluate(`document.querySelector('[data-assistant-action="copy"]').click()`);
   await waitFor(
     `document.querySelector('[data-assistant-action="copy"]').getAttribute("aria-label") === "回答已复制"`,
@@ -165,6 +176,7 @@ async function main() {
   );
   const copied = await evaluate(`navigator.clipboard.readText().catch((error) => "READ_FAILED:" + error.message)`);
   check("clipboard preserves answer Markdown and excludes thinking", copied === expected, { copied, expected });
+  await capture("pi-desktop-assistant-copy.png");
 
   await evaluate(`(() => {
     buildBlocksFromMessages([

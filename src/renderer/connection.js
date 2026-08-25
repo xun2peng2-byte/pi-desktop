@@ -48,7 +48,9 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     renderProjects();
     renderSessionList();
   }
-  state.session = data.state;
+  state.session = data.state
+    ? { ...data.state, kernel: data.kernel || data.state.kernel || null }
+    : data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   const history = data.history || {
     cursor: 0,
@@ -67,6 +69,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   state.stats = null;
   els.stats.textContent = "";
   if (data.stats) applyStats(data.stats);
+  renderSessionKernelLabel(state.session && state.session.kernel);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   setStreaming(connectedStreaming);
   setRunPhase(connectedStreaming ? "thinking" : null);
@@ -149,6 +152,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.todo = null;
   els.stats.textContent = "";
   els.sessionName.value = (session && session.sessionName) || "";
+  renderSessionKernelLabel(session && session.kernel);
   const streaming = !!(session && session.isStreaming);
   setStreaming(streaming);
   setRunPhase(streaming ? "thinking" : null);

@@ -335,6 +335,14 @@
 .pv-go-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .pv-go-actions .btn { padding: 6px 12px; font-size: 12px; }
 .pv-go.connected { border-color: var(--success-border, var(--border-strong)); }
+.pv-kernel-controls {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 440px; min-width: min(100%, 440px);
+}
+.pv-kernel-select { flex: 0 1 190px; min-width: 160px; }
+.pv-kernel-permission { display: flex; align-items: center; gap: 7px; flex: 0 1 210px; min-width: 190px; }
+.pv-kernel-field-label { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
+.pv-kernel-permission-select { flex: 1; min-width: 0; }
+.pv-kernel-controls .pv-input { flex: 1 1 220px; min-width: 0; margin-bottom: 0; }
 .pv-codex { background: var(--tint); }
 .codex-usage-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 2px 12px; color: var(--text-dim); font-size: 12px; }
 .codex-usage-list { max-height: 56vh; overflow-y: auto; border-top: 1px solid var(--border); margin-bottom: 14px; }
@@ -457,6 +465,10 @@
   .pv-grid-2, .pm-cost-grid, .pm-tlm-grid { grid-template-columns: 1fr; }
   .pm-head { align-items: flex-start; flex-direction: column; }
   .pm-head-actions { width: 100%; justify-content: flex-start; }
+  .pv-kernel-controls { align-items: stretch; flex-direction: column; min-width: 100%; }
+  .pv-kernel-select { flex-basis: auto; width: 100%; }
+  .pv-kernel-permission { width: 100%; min-width: 100%; }
+  .pv-kernel-controls .pv-input { flex-basis: auto; width: 100%; }
   .pv-footer { align-items: stretch; flex-direction: column-reverse; }
   .pv-footer-actions { width: 100%; }
   .pv-footer-actions .btn { flex: 1; }

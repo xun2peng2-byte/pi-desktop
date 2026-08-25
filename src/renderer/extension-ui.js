@@ -47,6 +47,20 @@ function handleExtensionUi(req) {
   }
 }
 
+function resolveExtensionUi(id) {
+  if (!id) return;
+  for (let index = modalQueue.length - 1; index >= 0; index -= 1) {
+    if (modalQueue[index] && modalQueue[index].id === id) modalQueue.splice(index, 1);
+  }
+  if (activeModalId !== id) return;
+  activeModalCancel = null;
+  activeModalId = null;
+  modalOpen = false;
+  els.modalOverlay.classList.add("hidden");
+  els.modal.innerHTML = "";
+  pumpModal();
+}
+
 function respondExtUi(id, payload) {
   api.command({ type: "extension_ui_response", id, ...payload });
 }

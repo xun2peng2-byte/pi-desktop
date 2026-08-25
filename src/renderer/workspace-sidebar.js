@@ -390,10 +390,16 @@ function sessionNeedsAttention(file) {
   return !!(window.WorkspaceTabs && WorkspaceTabs.isDone && WorkspaceTabs.isDone(file));
 }
 
+function sessionKernelDisplay(kernel) {
+  if (typeof agentKernelLabel === "function") return agentKernelLabel(kernel);
+  return kernel === "pi" ? "内置 Pi" : kernel === "codex" ? "本机 Codex" : "未知内核";
+}
+
 // --- Keyed 复用：签名不变的会话直接复用 DOM，避免 __pool_status__ 每次阶段变化全量重建 ---
 const sessionItemCache = new Map(); // file -> { el, sig }
 
 function sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention }) {
+  const kernel = session.kernel || (session.file === currentFile && state.session && state.session.kernel) || "unknown";
   return [
     session.file === currentFile,
     pinned,
@@ -404,12 +410,14 @@ function sessionItemSig(session, { showProject, currentFile, pinned, running, ph
     session.title || "",
     session.mtime || 0,
     session.size || 0,
+    kernel,
   ].join("\u0001");
 }
 
 function buildSessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
+  const kernel = session.kernel || (session.file === currentFile && state.session && state.session.kernel) || null;
   const pinned = state.pinned.has(session.file);
   const running = state.runningSessions.has(session.file);
   const run = state.runDetails.get(session.file);
@@ -434,6 +442,7 @@ function buildSessionItemEl(session, opts) {
   el.innerHTML =
     `<div class="session-main">` +
     `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
+    `<span class="session-kernel-badge ${kernel || "unknown"}" data-tip="Agent 内核：${escapeHtml(sessionKernelDisplay(kernel))}">${escapeHtml(sessionKernelDisplay(kernel))}</span>` +
     (running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
     (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +
@@ -507,7 +516,8 @@ function renderSessionList() {
   const filter = state.sessionFilter.toLowerCase();
   const allItems = state.sessions.filter((s) => {
     if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
-    if (filter && !(s.title || "").toLowerCase().includes(filter)) return false;
+    const kernelLabel = sessionKernelDisplay(s.kernel || (s.file === state.activeFile && state.session && state.session.kernel));
+    if (filter && ![s.title, s.name, kernelLabel].some((value) => String(value || "").toLowerCase().includes(filter))) return false;
     return true;
   });
   const items = allItems.filter((s) => !state.cwd || !s.cwd || s.cwd === state.cwd);
@@ -890,12 +900,19 @@ async function startAgentTask({ cwd, prompt } = {}) {
 
 els.btnNewSession.addEventListener("click", () => beginNewSession());
 
-let sessionSwitching = false; // 防止快速连点造成并发切换
+let sessionSwitching = false;
+let sessionSwitchPromise = null;
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
   if (state.activeFile === file && !state.projectConnecting) return true;
-  if (sessionSwitching) return false;
+  // 连续点击标签时排队到当前切换完成；返回失败会被标签层当作失效会话并删除。
+  if (sessionSwitching && sessionSwitchPromise) {
+    return sessionSwitchPromise.then(() => switchToSession(file));
+  }
   sessionSwitching = true;
+  let resolveSessionSwitch;
+  const switchDone = new Promise((resolve) => { resolveSessionSwitch = resolve; });
+  sessionSwitchPromise = switchDone;
   let operation = null;
   let completed = false;
   let renderedHistoryPage = null;
@@ -916,6 +933,7 @@ async function switchToSession(file) {
         ...(state.session || {}),
         sessionFile: file,
         sessionName: (listed && listed.name) || null,
+        kernel: (listed && listed.kernel) || null,
         isStreaming: state.runningSessions.has(file),
       };
       resetConversationView(file, {
@@ -941,6 +959,7 @@ async function switchToSession(file) {
           !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
           historyPageMatchesBundle(renderedHistoryPage, res.data);
         applyConnectData(res.data, { retainConversation });
+        if (state.activeFile === file) scrollToBottom(true);
         cleanupEmptySession(prev); // 离开的空会话自动删除
         renderSessionList();
         return true;
@@ -958,6 +977,10 @@ async function switchToSession(file) {
     }
     hideChatLoading();
     sessionSwitching = false;
+    if (sessionSwitchPromise === switchDone) {
+      sessionSwitchPromise = null;
+      resolveSessionSwitch();
+    }
   }
 }
 

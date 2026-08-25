@@ -33,7 +33,7 @@ async function waitFor(predicate) {
 }
 
 class FakeClient extends EventEmitter {
-  constructor(clients, stateGates) {
+  constructor(clients, stateGates, initialState = {}) {
     super();
     this.id = clients.length + 1;
     this.sessionFile = `session-${this.id}.jsonl`;
@@ -42,6 +42,8 @@ class FakeClient extends EventEmitter {
     this.stopped = false;
     this.commands = [];
     this.forkGate = null;
+    this.metadataHasMessages = false;
+    this.stateData = { ...initialState };
     clients.push(this);
   }
 
@@ -58,6 +60,8 @@ class FakeClient extends EventEmitter {
     this.commands.push(command);
     if (command.type === "new_session") {
       this.sessionFile = `session-${this.id}-new.jsonl`;
+      this.metadataHasMessages = false;
+      this.stateData = { ...this.stateData, model: null, thinkingLevel: "off" };
       return { success: true, data: {} };
     }
     if (command.type === "switch_session") {
@@ -70,7 +74,7 @@ class FakeClient extends EventEmitter {
         this.stateGate = null;
         await gate;
       }
-      return { success: true, data: { sessionFile: this.sessionFile } };
+      return { success: true, data: { sessionFile: this.sessionFile, ...this.stateData } };
     }
     if (command.type === "get_available_models") {
       return { success: true, data: { models: this.availableModels || [] } };
@@ -90,9 +94,30 @@ class FakeClient extends EventEmitter {
     if (command.type === "get_available_thinking_levels") {
       return { success: true, data: { levels: ["off"] } };
     }
+    if (command.type === "set_model") {
+      this.stateData.model = { provider: command.provider, id: command.modelId };
+      return { success: true, data: this.stateData.model };
+    }
+    if (command.type === "set_thinking_level") {
+      this.stateData.thinkingLevel = command.level;
+      return { success: true, data: { thinkingLevel: command.level } };
+    }
     if (command.type === "get_commands") return { success: true, data: { commands: [] } };
+    if (command.type === "prompt") this.metadataHasMessages = true;
     if (command.type === "get_messages") return { success: true, data: { messages: [] } };
     return { success: true, data: {} };
+  }
+
+  getSessionMetadata() {
+    return {
+      file: this.sessionFile,
+      id: this.sessionFile,
+      cwd: "/project",
+      title: this.metadataHasMessages ? "prompt" : "(empty session)",
+      hasMessages: this.metadataHasMessages,
+      named: false,
+      kernel: "codex",
+    };
   }
 
   stop() {
@@ -132,12 +157,12 @@ function createHarness(stateGates = new Map(), options = {}) {
   const availableModels = options.availableModels || [];
   class HarnessClient extends FakeClient {
     constructor() {
-      super(clients, stateGates);
+      super(clients, stateGates, options.initialState);
       this.availableModels = availableModels;
     }
   }
   const manager = createChannelManager({
-    fs: { existsSync: () => false },
+    fs: { existsSync: options.existsSync || (() => false) },
     os: { totalmem: () => TEST_MEMORY_BYTES },
     resolvePiCli: () => "/pi/cli.js",
     PiRpcClient: HarnessClient,
@@ -146,10 +171,13 @@ function createHarness(stateGates = new Map(), options = {}) {
     isChannelIdle,
     readSessionCwd: options.readSessionCwd || (async () => "/project"),
     getSessionsRoot: () => "/sessions",
+    getAgentKernel: options.getAgentKernel,
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
     readModelsConfig: options.readModelsConfig || (() => ({ providers: {} })),
     rememberCwd() {},
+    rememberSessionKernel: options.rememberSessionKernel,
+    rememberCodexSession: options.rememberCodexSession,
     detectPrematureEnd: () => ({ trigger: false }),
     continuePrompt: () => "continue",
     restartContinuePrompt: () => "restarted",
@@ -181,6 +209,25 @@ test("channel manager exposes the command routing API used by agent IPC", async 
   assert.equal(clients[0].commands.at(-1).type, "set_model");
 });
 
+test("Codex does not persist an empty channel until it has a user turn", async (t) => {
+  const persisted = [];
+  const { manager, clients } = createHarness(new Map(), {
+    existsSync: () => false,
+    getAgentKernel: () => ({ id: "codex", path: process.execPath, permissionMode: "workspace" }),
+    rememberSessionKernel: (...args) => persisted.push({ type: "kernel", args }),
+    rememberCodexSession: (session) => persisted.push({ type: "session", session }),
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  assert.equal(clients.length, 1);
+  assert.deepEqual(persisted, []);
+
+  await manager.sendCommand({ type: "prompt", message: "hello" });
+  clients[0].emit("event", { type: "message_start", message: { role: "user", content: "hello" } });
+  assert.equal(persisted.filter((entry) => entry.type === "session").length, 1);
+  assert.equal(persisted.find((entry) => entry.type === "session").session.title, "prompt");
+});
 test("bundles filter models to those configured in models.json", async (t) => {
   const { manager } = createHarness(new Map(), {
     readModelsConfig: () => ({
@@ -358,6 +405,31 @@ test("idle new sessions reuse the active channel", async (t) => {
   assert.equal(clients.length, 1);
   assert.equal(manager.activeChannel(), active);
   assert.equal(manager.activeChannel().sessionFile, "session-1-new.jsonl");
+});
+
+test("new sessions inherit the active model and thinking level", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: {
+      model: { provider: "router", id: "model-selected", name: "Selected" },
+      thinkingLevel: "high",
+    },
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await manager.newSession();
+
+  const types = clients[0].commands.map((command) => command.type);
+  const newSessionIndex = types.indexOf("new_session");
+  assert.ok(newSessionIndex >= 0);
+  assert.deepEqual(types.slice(newSessionIndex, newSessionIndex + 3), [
+    "new_session",
+    "set_model",
+    "set_thinking_level",
+  ]);
+  const state = await clients[0].sendCommand({ type: "get_state" });
+  assert.equal(state.data.model.id, "model-selected");
+  assert.equal(state.data.thinkingLevel, "high");
 });
 
 test("a running active session prepares a channel for instant new-session takeover", async (t) => {

@@ -351,6 +351,8 @@ function handleEvent(raw) {
       if (block.startedAt) block.duration = (endedAt - block.startedAt) / 1000;
       block.output = resultText(event.result);
       block.details = (event.result && event.result.details) || null;
+      block.exitCode = event.result && (event.result.exitCode ?? event.result.exit_code ?? block.exitCode);
+      block.cancelled = !!(event.result && event.result.cancelled);
       const logicalError = !!event.isError || !!(block.details && block.details.error);
       block.status = logicalError ? "error" : "done";
       if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
@@ -435,6 +437,10 @@ function handleEvent(raw) {
 
     case "extension_ui_request":
       handleExtensionUi(event);
+      return;
+
+    case "codex_ui_resolved":
+      if (typeof resolveExtensionUi === "function") resolveExtensionUi(event.id);
       return;
 
     case "bash_execution_update":

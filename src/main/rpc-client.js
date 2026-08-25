@@ -40,7 +40,7 @@ function createRpcStoppedError() {
   return error;
 }
 
-class PiRpcClient extends EventEmitter {
+class PiAdapter extends EventEmitter {
   constructor() {
     super();
     this.proc = null;
@@ -235,7 +235,8 @@ class PiRpcClient extends EventEmitter {
 }
 
 module.exports = {
-  PiRpcClient,
+  PiAdapter,
+  PiRpcClient: PiAdapter,
   DESKTOP_EXTENSION_PATHS,
   RPC_STOPPED_CODE,
   buildRpcArgs,

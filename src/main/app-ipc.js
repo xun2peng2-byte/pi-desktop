@@ -1,6 +1,6 @@
 "use strict";
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus }) {
   ipcMain.handle("app:init", async () => {
     await getStartupRecoveryReady();
     const config = loadConfig();
@@ -8,6 +8,8 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupReco
     const projectState = getProjectState();
     return {
       piFound: !!cliPath,
+      ...(typeof getAgentKernel === "function" ? { agentKernel: getAgentKernel() } : {}),
+      ...(typeof getAgentKernelStatus === "function" ? { agentKernelStatus: getAgentKernelStatus() } : {}),
       cliPath,
       cwd: config.lastCwd || process.cwd(),
       emptyProjectCwd,
@@ -67,12 +69,27 @@ function registerClipboardIpc({ ipcMain, clipboard }) {
   });
 }
 
+function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateAgentKernel, channelManager }) {
+  ipcMain.handle("agentKernel:get", () => getAgentKernel());
+  ipcMain.handle("agentKernel:set", async (_event, config) => {
+    try {
+      const next = typeof validateAgentKernel === "function" ? validateAgentKernel(config) : config;
+      await channelManager.setKernel(next);
+      saveAgentKernel(next);
+      return { ok: true, kernel: next };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+}
+
 function registerAppIpc(deps) {
   registerInitIpc(deps);
   registerFolderIpc(deps);
   registerWindowIpc(deps);
   registerProjectIpc(deps);
   registerClipboardIpc(deps);
+  registerKernelIpc(deps);
 }
 
 module.exports = { registerAppIpc };

@@ -105,6 +105,109 @@ class AppConfigStore {
     });
   }
 
+  getSessionKernel(file) {
+    if (typeof file !== "string" || !file) return null;
+    const value = this.read().sessionKernels;
+    const kernel = value && typeof value === "object" ? value[file] : null;
+    return kernel === "pi" || kernel === "codex" ? kernel : null;
+  }
+
+  setSessionKernel(file, kernel) {
+    if (typeof file !== "string" || !file || !["pi", "codex"].includes(kernel)) return null;
+    return this.update((config) => {
+      config.sessionKernels = config.sessionKernels && typeof config.sessionKernels === "object"
+        ? config.sessionKernels
+        : {};
+      config.sessionKernels[file] = kernel;
+      return kernel;
+    });
+  }
+
+  getCodexSessions() {
+    const value = this.read().codexSessions;
+    if (!value || typeof value !== "object") return [];
+    return Object.values(value)
+      .filter((session) => session && typeof session.file === "string" && session.file.startsWith("codex-"))
+      .map((session) => ({
+        file: session.file,
+        id: typeof session.id === "string" ? session.id : session.file.slice("codex-".length),
+        cwd: typeof session.cwd === "string" ? session.cwd : "",
+        timestamp: typeof session.timestamp === "string" ? session.timestamp : null,
+        name: typeof session.name === "string" ? session.name : null,
+        title: typeof session.title === "string" && session.title ? session.title : "(empty session)",
+        model: session.model && typeof session.model === "object" && typeof session.model.id === "string"
+          ? { ...session.model, supportedReasoningEfforts: Array.isArray(session.model.supportedReasoningEfforts) ? [...session.model.supportedReasoningEfforts] : [] }
+          : null,
+        thinkingLevel: typeof session.thinkingLevel === "string" && session.thinkingLevel ? session.thinkingLevel : "off",
+        mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
+        size: Number.isSafeInteger(session.size) ? session.size : 0,
+        kernel: "codex",
+      }))
+      .filter((session) => session.title !== "(empty session)" || !!session.name)
+      .sort((a, b) => b.mtime - a.mtime);
+  }
+
+  setCodexSession(session) {
+    if (!session || typeof session !== "object") return null;
+    const file = typeof session.file === "string" ? session.file.trim() : "";
+    if (!file.startsWith("codex-")) return null;
+    const now = Date.now();
+    const next = {
+      file,
+      id: typeof session.id === "string" && session.id ? session.id : file.slice("codex-".length),
+      cwd: typeof session.cwd === "string" ? session.cwd : "",
+      timestamp: typeof session.timestamp === "string" ? session.timestamp : new Date(now).toISOString(),
+      name: typeof session.name === "string" ? session.name : null,
+      title: typeof session.title === "string" && session.title ? session.title : "(empty session)",
+      model: session.model && typeof session.model === "object" && typeof session.model.id === "string"
+        ? {
+            id: session.model.id,
+            name: typeof session.model.name === "string" ? session.model.name : session.model.id,
+            provider: typeof session.model.provider === "string" ? session.model.provider : "openai-codex",
+            reasoning: session.model.reasoning === true,
+            supportedReasoningEfforts: Array.isArray(session.model.supportedReasoningEfforts)
+              ? session.model.supportedReasoningEfforts.filter((item) => typeof item === "string")
+              : [],
+          }
+        : null,
+      thinkingLevel: typeof session.thinkingLevel === "string" && session.thinkingLevel ? session.thinkingLevel : "off",
+      mtime: Number.isFinite(session.mtime) ? session.mtime : now,
+      size: Number.isSafeInteger(session.size) ? session.size : 0,
+      kernel: "codex",
+    };
+    return this.update((config) => {
+      config.codexSessions = config.codexSessions && typeof config.codexSessions === "object"
+        ? config.codexSessions
+        : {};
+      config.sessionKernels = config.sessionKernels && typeof config.sessionKernels === "object"
+        ? config.sessionKernels
+        : {};
+      config.sessionKernels[file] = "codex";
+      const previous = config.codexSessions[file] && typeof config.codexSessions[file] === "object"
+        ? config.codexSessions[file]
+        : {};
+      config.codexSessions[file] = {
+        ...previous,
+        ...next,
+        name: next.name || previous.name || null,
+        title: next.title !== "(empty session)" ? next.title : previous.title || next.title,
+        model: next.model || previous.model || null,
+        thinkingLevel: next.thinkingLevel || previous.thinkingLevel || "off",
+      };
+      return config.codexSessions[file];
+    });
+  }
+
+  removeCodexSession(file) {
+    if (typeof file !== "string" || !file.startsWith("codex-")) return false;
+    return this.update((config) => {
+      const existed = !!(config.codexSessions && typeof config.codexSessions === "object" && config.codexSessions[file]);
+      if (existed) delete config.codexSessions[file];
+      if (config.sessionKernels && typeof config.sessionKernels === "object") delete config.sessionKernels[file];
+      return existed;
+    });
+  }
+
   getProjectState() {
     const config = this.read();
     const state = this.normalizeProjectState(config);

@@ -58,6 +58,50 @@ test("AppConfigStore owns project order plus pinned projects and sessions", (t) 
   });
 });
 
+test("AppConfigStore persists Codex sessions with a kernel mapping", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+
+  const saved = store.setCodexSession({
+    file: "codex-thread-1",
+    id: "thread-1",
+    cwd: path.join(dir, "project"),
+    title: "Fix persistence",
+    mtime: 42,
+  });
+
+  assert.equal(saved.file, "codex-thread-1");
+  assert.equal(store.getSessionKernel("codex-thread-1"), "codex");
+  assert.deepEqual(store.getCodexSessions(), [{
+    file: "codex-thread-1",
+    id: "thread-1",
+    cwd: path.join(dir, "project"),
+    timestamp: saved.timestamp,
+    name: null,
+    title: "Fix persistence",
+    model: null,
+    thinkingLevel: "off",
+    mtime: 42,
+    size: 0,
+    kernel: "codex",
+  }]);
+
+  assert.equal(store.removeCodexSession("codex-thread-1"), true);
+  assert.deepEqual(store.getCodexSessions(), []);
+  assert.equal(store.getSessionKernel("codex-thread-1"), null);
+});
+
+test("AppConfigStore hides legacy unnamed empty Codex sessions", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+  store.write({ codexSessions: {
+    "codex-empty": { file: "codex-empty", title: "(empty session)", name: null },
+    "codex-named": { file: "codex-named", title: "(empty session)", name: "Scratch" },
+  } });
+
+  assert.deepEqual(store.getCodexSessions().map((session) => session.file), ["codex-named"]);
+});
+
 test("AppConfigStore remembers an empty workspace without treating it as a project", (t) => {
   const dir = tempDir(t);
   const project = path.join(dir, "project");

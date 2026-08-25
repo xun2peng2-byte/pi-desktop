@@ -63,6 +63,7 @@ const els = {
   appearanceOverlay: $("appearance-overlay"),
   appearanceModal: $("appearance-modal"),
   sessionName: $("session-name"),
+  sessionKernelLabel: $("session-kernel-label"),
   pinnedSection: $("pinned-section"),
   pinnedList: $("pinned-list"),
   projectList: $("project-list"),
@@ -181,7 +182,24 @@ const state = {
   sshConnections: [], // 已保存 SSH 连接（不含密码）
   sshRuntime: null,
   bootReady: false,
+  agentKernel: { id: "pi", path: "" },
 };
+
+function agentKernelLabel(kernel) {
+  const id = typeof kernel === "object" && kernel ? kernel.id : kernel;
+  return id === "pi" ? "内置 Pi" : id === "codex" ? "本机 Codex" : "未知内核";
+}
+
+function renderSessionKernelLabel(kernel) {
+  if (!els.sessionKernelLabel) return;
+  const id = typeof kernel === "object" && kernel ? kernel.id : kernel;
+  els.sessionKernelLabel.textContent = agentKernelLabel(id);
+  els.sessionKernelLabel.dataset.kernel = id === "pi" || id === "codex" ? id : "unknown";
+  els.sessionKernelLabel.dataset.tip = `Agent 内核：${agentKernelLabel(id)}`;
+}
+
+globalThis.agentKernelLabel = agentKernelLabel;
+globalThis.renderSessionKernelLabel = renderSessionKernelLabel;
 
 let blockSeq = 0;
 const nextBlockId = () => `b${++blockSeq}`;

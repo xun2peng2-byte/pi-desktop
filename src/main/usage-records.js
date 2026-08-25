@@ -144,6 +144,7 @@ function compactSession(session) {
     file: session.file,
     cwd: session.cwd,
     sessionName: session.sessionName,
+    kernel: session.kernel || null,
     records: session.records.map(compactRecord),
   };
 }
@@ -172,6 +173,7 @@ function expandCachedRecord(item, session) {
     file: session.file,
     cwd: session.cwd || null,
     sessionName: session.sessionName || null,
+    kernel: session.kernel || null,
     timestamp: item[COMPACT.TIMESTAMP],
     provider: item[COMPACT.PROVIDER],
     model: item[COMPACT.MODEL],

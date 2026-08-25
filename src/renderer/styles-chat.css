@@ -584,8 +584,6 @@
 .activity-group.expanded .activity-chevron { transform: rotate(90deg); }
 .activity-group.st-running .activity-icon,
 .activity-group.st-running .activity-summary { animation: command-breathe 1.65s ease-in-out infinite; }
-.activity-group.st-error .activity-icon,
-.activity-group.st-error .activity-summary { color: color-mix(in srgb, var(--red) 72%, var(--text-faint)); }
 .activity-body { display: none; margin: 2px 0 5px 17px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); }
 .activity-group.expanded .activity-body { display: flex; flex-direction: column; gap: 1px; }
 .activity-body > .tool-card { max-width: none; margin: 0; }
