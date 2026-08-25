@@ -85,6 +85,11 @@ test("history summaries use a collapsed disclosure instead of a notice", () => {
   assert.match(blocks, /class="chat-summary-body"\$\{expanded \? "" : " hidden"\}/);
 });
 
+test("switching sessions forces the restored conversation to its latest message", () => {
+  const sidebar = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "workspace-sidebar.js"), "utf8");
+  assert.match(sidebar, /applyConnectData\(res\.data, \{ retainConversation \}\);\s*if \(state\.activeFile === file\) scrollToBottom\(true\);/);
+});
+
 test("custom tooltips support keyboard focus and name icon-only buttons", () => {
   const tooltip = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "ui-tooltip.js"), "utf8");
   const publisher = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "site-publish-ui.js"), "utf8");

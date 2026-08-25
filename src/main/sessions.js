@@ -20,6 +20,28 @@ let metaCacheFile = null;
 let metaCacheLoaded = false;
 let metaCacheDirty = false;
 let metaCacheSavePromise = Promise.resolve();
+let sessionKernelResolver = null;
+let externalSessionResolver = null;
+
+function configureSessionKernelResolver(resolver) {
+  sessionKernelResolver = typeof resolver === "function" ? resolver : null;
+}
+
+function configureExternalSessionResolver(resolver) {
+  externalSessionResolver = typeof resolver === "function" ? resolver : null;
+}
+
+function resolveSessionKernel(file) {
+  try {
+    const kernel = sessionKernelResolver ? sessionKernelResolver(file) : null;
+    if (kernel === "pi" || kernel === "codex") return kernel;
+    // Filesystem-backed sessions are Pi sessions. Codex sessions use the
+    // virtual codex-<threadId> index and never reach this path.
+    return typeof file === "string" && !file.startsWith("codex-") ? "pi" : null;
+  } catch {
+    return typeof file === "string" && !file.startsWith("codex-") ? "pi" : null;
+  }
+}
 
 function getAgentDir() {
   return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
@@ -59,6 +81,7 @@ async function readSessionMeta(file) {
   let header = null;
   let name = null;
   let title = null;
+  let kernel = null;
   let lines = 0;
   try {
     for await (const line of rl) {
@@ -74,6 +97,7 @@ async function readSessionMeta(file) {
         if (entry.type === "session") header = entry;
         else continue; // header must be first
       }
+      if (entry.type === "session" && (entry.kernel === "pi" || entry.kernel === "codex")) kernel = entry.kernel;
       if (entry.type === "session_info" && entry.name) name = entry.name;
       if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
         title = sessionTitleFromMessage(entry.message) || null;
@@ -94,6 +118,7 @@ async function readSessionMeta(file) {
     timestamp: header.timestamp || null,
     name,
     title: name || title || "(empty session)",
+    ...(kernel ? { kernel } : {}),
   };
 }
 
@@ -169,6 +194,7 @@ async function sessionListEntry(file) {
     }
   }
   if (!meta) return null;
+  const kernel = meta.kernel || resolveSessionKernel(file);
   return {
     file,
     id: meta.id,
@@ -178,6 +204,7 @@ async function sessionListEntry(file) {
     title: meta.title,
     mtime: stat.mtimeMs,
     size: stat.size,
+    ...(kernel ? { kernel } : {}),
   };
 }
 
@@ -195,6 +222,28 @@ async function listSessions() {
   }
   const entries = await mapConcurrent(files, sessionListEntry);
   const sessions = entries.filter(Boolean);
+  if (externalSessionResolver) {
+    try {
+      const external = await externalSessionResolver();
+      const known = new Set(sessions.map((session) => session.file));
+      for (const session of Array.isArray(external) ? external : []) {
+        if (!session || typeof session.file !== "string" || known.has(session.file)) continue;
+        sessions.push({
+          file: session.file,
+          id: session.id || null,
+          cwd: session.cwd || null,
+          timestamp: session.timestamp || null,
+          name: session.name || null,
+          title: session.title || "(empty session)",
+          mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
+          size: Number.isSafeInteger(session.size) ? session.size : 0,
+          ...(session.kernel ? { kernel: session.kernel } : {}),
+        });
+      }
+    } catch {
+      // External indexes are best-effort; filesystem sessions remain available.
+    }
+  }
   sessions.sort((a, b) => b.mtime - a.mtime);
   await persistMetadataCache();
   return sessions;
@@ -262,6 +311,8 @@ async function listMessagelessSessions() {
 
 module.exports = {
   configureSessionMetadataCache,
+  configureSessionKernelResolver,
+  configureExternalSessionResolver,
   listSessions,
   readSessionCwd,
   sessionHasMessages,

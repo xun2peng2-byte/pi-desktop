@@ -143,7 +143,7 @@ function applyHistoryPage(page) {
 
 /** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
 function prependHistoryMessages(messages, page) {
-  const built = createBlocksFromMessages(messages, page);
+  const built = createBlocksFromMessages(messages, page || {});
   const joinsPartialTurn = !!(page && page.partialEnd && state.history.partialStart);
   mergeToolBlocksAtBoundary(built);
   mergeActivityGroupsAtBoundary(built, page);
@@ -464,7 +464,7 @@ function createBlocksFromMessages(messages, options = {}) {
           kind: "tool",
           toolCallId: message.toolCallId,
           name: message.toolName || "tool",
-          args: {},
+          args: message.args && typeof message.args === "object" ? message.args : {},
           status: "done",
           output: "",
           details: null,
@@ -476,6 +476,8 @@ function createBlocksFromMessages(messages, options = {}) {
       toolBlock.output = resultText(message);
       toolBlock.details = message.details || null;
       toolBlock.status = message.isError || (toolBlock.details && toolBlock.details.error) ? "error" : "done";
+      toolBlock.exitCode = toolBlock.details && (toolBlock.details.exitCode ?? toolBlock.details.exit_code);
+      toolBlock.cancelled = !!(toolBlock.details && toolBlock.details.cancelled);
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
       const endedAt = timestampMs(message.timestamp);

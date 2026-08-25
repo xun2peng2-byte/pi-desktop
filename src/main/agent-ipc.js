@@ -125,6 +125,10 @@ function validSessionFile(file, getSessionsRoot) {
   return target;
 }
 
+function isCodexSessionFile(file) {
+  return typeof file === "string" && /^codex-[A-Za-z0-9_-]+$/.test(file);
+}
+
 function requireActiveSession(channelManager, file, message) {
   const active = channelManager.activeChannel();
   if (!active || active.dead || active.sessionFile !== file) {
@@ -135,6 +139,7 @@ function requireActiveSession(channelManager, file, message) {
 
 function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
+    if (isCodexSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
     const inactive = requireActiveSession(channelManager, file, "会话已切换，历史分页请求已失效");
     if (inactive) return inactive;
     try {
@@ -145,6 +150,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:initialHistory", async (_event, file) => {
     try {
+      if (isCodexSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
       return { ok: true, page: await channelManager.historyStore.readInitialPage(validSessionFile(file, getSessionsRoot)) };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -152,6 +158,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
     try {
+      if (isCodexSessionFile(file)) return { ok: true, prepared: true };
       validSessionFile(file, getSessionsRoot);
       return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
     } catch (error) {
@@ -159,6 +166,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
     }
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
+    if (isCodexSessionFile(file)) return { ok: false, error: "Codex session history is loaded by the kernel" };
     const inactive = requireActiveSession(channelManager, file, "会话已切换，工具输出请求已失效");
     if (inactive) return inactive;
     try {
@@ -202,14 +210,19 @@ function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, config
 }
 
 async function requireKnownSession(channelManager, listSessions, getSessionsRoot, file) {
-  const target = validSessionFile(file, getSessionsRoot);
+  const target = isCodexSessionFile(file) ? file : validSessionFile(file, getSessionsRoot);
   const sessions = await listSessions();
   const known = [...sessions.map((session) => session.file), ...channelManager.pool.keys()];
+  if (isCodexSessionFile(target)) {
+    if (!known.includes(target)) throw new Error("Codex session history does not exist");
+    return target;
+  }
   if (!known.some((item) => path.resolve(item) === target)) throw new Error("会话历史不存在");
   return target;
 }
 
 function channelEntry(pool, target) {
+  if (isCodexSessionFile(target)) return { key: target, channel: pool.get(target) || null };
   const key = [...pool.keys()].find((item) => path.resolve(item) === target);
   return key ? { key, channel: pool.get(key) } : { key: target, channel: null };
 }
@@ -219,8 +232,13 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
     const { key, channel } = channelEntry(channelManager.pool, target);
     if (channel) {
+      if (isCodexSessionFile(target)) await channel.client.sendCommand({ type: "delete_session" });
       channelManager.pool.delete(key);
       channel.client.stop();
+    }
+    if (isCodexSessionFile(target)) {
+      if (typeof channelManager.forgetCodexSession === "function") channelManager.forgetCodexSession(target);
+      return { ok: true };
     }
     if (fs.existsSync(target)) await shell.trashItem(target);
     return { ok: true };
@@ -232,6 +250,18 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
 async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file) {
   try {
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
+    if (isCodexSessionFile(target)) {
+      const entry = (await listSessions()).find((session) => session.file === target);
+      if (!entry || entry.title !== "(empty session)") return { ok: true, deleted: false };
+      const { key, channel } = channelEntry(channelManager.pool, target);
+      if (channel) {
+        await channel.client.sendCommand({ type: "delete_session" });
+        channelManager.pool.delete(key);
+        channel.client.stop();
+      }
+      if (typeof channelManager.forgetCodexSession === "function") channelManager.forgetCodexSession(target);
+      return { ok: true, deleted: true };
+    }
     if (!fs.existsSync(target)) return { ok: true, deleted: false };
     if (await sessionHasMessages(target)) return { ok: true, deleted: false };
     const { key, channel } = channelEntry(channelManager.pool, target);

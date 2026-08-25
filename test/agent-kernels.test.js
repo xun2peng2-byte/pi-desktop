@@ -1,0 +1,77 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const {
+  KERNELS,
+  approvalPolicyForMode,
+  kernelConfig,
+  normalizePermissionMode,
+  permissionProfileForMode,
+  sandboxModeForMode,
+  sandboxPolicyForMode,
+  resolveKernelExecutable,
+  buildKernelLaunch,
+  capabilityError,
+} = require("../src/main/agent-kernels");
+
+test("normalizes kernels and keeps Pi as the default", () => {
+  assert.deepEqual(kernelConfig(), { id: "pi", path: "" });
+  assert.deepEqual(kernelConfig({ id: "unknown", path: "x" }), { id: "pi", path: "x" });
+  assert.deepEqual(kernelConfig({ id: "codex" }), { id: "codex", path: "", permissionMode: "workspace" });
+  assert.equal(normalizePermissionMode(":read-only"), "read-only");
+  assert.equal(normalizePermissionMode("danger-full-access"), "full-access");
+  assert.equal(permissionProfileForMode("full-access"), ":danger-full-access");
+  assert.equal(permissionProfileForMode("unknown"), ":workspace");
+  assert.deepEqual(sandboxPolicyForMode("read-only"), { type: "readOnly" });
+  assert.deepEqual(sandboxPolicyForMode("full-access"), { type: "dangerFullAccess" });
+  assert.deepEqual(sandboxPolicyForMode("unknown"), { type: "workspaceWrite" });
+  assert.equal(sandboxModeForMode("read-only"), "read-only");
+  assert.equal(sandboxModeForMode("full-access"), "danger-full-access");
+  assert.equal(sandboxModeForMode("unknown"), "workspace-write");
+  assert.equal(approvalPolicyForMode("full-access"), "never");
+  assert.equal(approvalPolicyForMode("workspace"), "on-request");
+  assert.equal(KERNELS.codex.capabilities.history, true);
+  assert.equal(KERNELS.codex.capabilities.model, true);
+  assert.equal(KERNELS.codex.capabilities.thinking, true);
+});
+
+test("Windows fallback finds the user bin when PATH does not contain Codex", () => {
+  const home = process.env.USERPROFILE || process.env.HOME || "C:\\Users\\tester";
+  const found = require("../src/main/agent-kernels").findOnPath("codex", "win32", {
+    existsSync: (file) => file === `${home}\\bin\\codex.cmd`,
+  }, () => { throw new Error("PATH miss"); });
+  assert.equal(found, `${home}\\bin\\codex.cmd`);
+});
+
+test("non-Windows PATH lookup uses the injected resolver", () => {
+  const found = require("../src/main/agent-kernels").findOnPath("codex", "linux", {
+    existsSync: () => false,
+  }, (command, args) => {
+    assert.equal(command, "which");
+    assert.deepEqual(args, ["codex"]);
+    return "/usr/local/bin/codex\n";
+  });
+  assert.equal(found, "/usr/local/bin/codex");
+});
+
+test("custom CLI paths must be absolute and existing", () => {
+  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "codex.exe" }, { fsImpl: { existsSync: () => true } }), /绝对路径/);
+  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "C:\\missing.exe" }, { fsImpl: { existsSync: () => false } }), /不存在/);
+  assert.equal(resolveKernelExecutable({ id: "codex", path: "C:\\codex.exe" }, { fsImpl: { existsSync: () => true } }), "C:\\codex.exe");
+  assert.deepEqual(buildKernelLaunch({ id: "codex", path: "C:\\codex.exe" }, { fsImpl: { existsSync: () => true }, platform: "win32" }).args, ["app-server"]);
+  assert.equal(buildKernelLaunch({ id: "codex", path: "C:\\codex.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("codex.cmd") || file.endsWith("codex.js") }, platform: "win32" }).args.at(-1), "app-server");
+  const nativeCodex = buildKernelLaunch({ id: "codex", path: "C:\\codex.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("codex.cmd") || file.endsWith("codex.js") || file.endsWith("codex.exe") }, platform: "win32" });
+  assert.match(nativeCodex.executable, /codex\.exe$/i);
+  assert.deepEqual(nativeCodex.args, ["app-server"]);
+  const customCmd = buildKernelLaunch({ id: "codex", path: "C:\\tools\\custom-agent.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("custom-agent.cmd") }, platform: "win32" });
+  assert.equal(customCmd.executable, process.env.ComSpec || "cmd.exe");
+  assert.deepEqual(customCmd.args, ["/d", "/s", "/c", 'call "C:\\tools\\custom-agent.cmd" app-server']);
+  assert.throws(() => buildKernelLaunch({ id: "codex", path: "C:\\bad&name.cmd" }, { fsImpl: { existsSync: () => true }, platform: "win32" }), /不安全字符/);
+});
+
+test("unsupported capabilities are machine-readable", () => {
+  const error = capabilityError("codex", "history");
+  assert.equal(error.code, "AGENT_CAPABILITY_UNSUPPORTED");
+  assert.equal(error.capability, "history");
+});

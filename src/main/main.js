@@ -33,10 +33,14 @@ const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
+const { createAgentAdapter } = require("./agent-adapter");
+const { kernelConfig, resolveKernelExecutable } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
   configureSessionMetadataCache,
+  configureSessionKernelResolver,
+  configureExternalSessionResolver,
   listSessions,
   readSessionCwd,
   sessionHasMessages,
@@ -47,6 +51,7 @@ const {
 const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
+const { resolveCodexSessionsRoot } = require("./codex-usage");
 const { TerminalManager } = require("./terminal-manager");
 const extManager = require("./extensions");
 const packageConfigs = require("./package-configs");
@@ -120,12 +125,35 @@ const configStore = new AppConfigStore(
   { excludedProjects: [emptyProjectCwd] }
 );
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
+configureSessionKernelResolver((file) => configStore.getSessionKernel(file));
+configureExternalSessionResolver(() => configStore.getCodexSessions());
 const appearanceStore = new AppearanceStore({
   configStore,
   assetDir: path.join(app.getPath("userData"), "appearance"),
 });
 const loadConfig = () => configStore.read();
 const saveConfig = (config) => configStore.write(config);
+const getAgentKernel = () => kernelConfig(loadConfig().agentKernel);
+const getAgentKernelStatus = () => {
+  const kernel = getAgentKernel();
+  if (kernel.id === "pi") return { kernel, available: !!resolvePiCli(), executable: resolvePiCli() || null, error: null };
+  try {
+    const executable = resolveKernelExecutable(kernel);
+    return { kernel, available: true, executable, error: null };
+  } catch (error) {
+    return { kernel, available: false, executable: null, error: String(error && error.message ? error.message : error) };
+  }
+};
+const validateAgentKernel = (value) => {
+  const next = kernelConfig(value);
+  if (next.id !== "pi") resolveKernelExecutable(next);
+  return next;
+};
+const saveAgentKernel = (value) => {
+  const next = validateAgentKernel(value);
+  configStore.update((config) => { config.agentKernel = next; });
+  return next;
+};
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
@@ -319,15 +347,25 @@ const channelManager = createChannelManager({
   os,
   resolvePiCli,
   PiRpcClient,
+  createAgentAdapter,
+  getAgentKernel,
+  getAgentKernelStatus,
   AsyncRevisionCache,
   isChannelBusy,
   isChannelIdle,
   readSessionCwd,
   getSessionsRoot: require("./sessions").getSessionsRoot,
+  getCodexUsageRoot: resolveCodexSessionsRoot,
   SessionHistoryStore,
   UsageStore,
   readModelsConfig,
   rememberCwd,
+  rememberSessionKernel: (file, kernel) => configStore.setSessionKernel(file, kernel),
+  rememberCodexSession: (session) => configStore.setCodexSession(session),
+  forgetCodexSession: (file) => configStore.removeCodexSession(file),
+  getCodexSession: (file) => configStore.getCodexSessions().find((session) => session.file === file) || null,
+  getSessionKernel: (file) => configStore.getSessionKernel(file)
+    || (typeof file === "string" && !file.startsWith("codex-") ? "pi" : null),
   detectPrematureEnd,
   continuePrompt,
   restartContinuePrompt,
@@ -475,6 +513,10 @@ registerAppIpc({
   getStartupRecoveryResult: () => startupRecoveryResult,
   loadConfig,
   resolvePiCli,
+  getAgentKernel,
+  getAgentKernelStatus,
+  saveAgentKernel,
+  validateAgentKernel,
   getProjects,
   getProjectState,
   configStore,
