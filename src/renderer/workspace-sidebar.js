@@ -900,12 +900,19 @@ async function startAgentTask({ cwd, prompt } = {}) {
 
 els.btnNewSession.addEventListener("click", () => beginNewSession());
 
-let sessionSwitching = false; // 防止快速连点造成并发切换
+let sessionSwitching = false;
+let sessionSwitchPromise = null;
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
   if (state.activeFile === file && !state.projectConnecting) return true;
-  if (sessionSwitching) return false;
+  // 连续点击标签时排队到当前切换完成；返回失败会被标签层当作失效会话并删除。
+  if (sessionSwitching && sessionSwitchPromise) {
+    return sessionSwitchPromise.then(() => switchToSession(file));
+  }
   sessionSwitching = true;
+  let resolveSessionSwitch;
+  const switchDone = new Promise((resolve) => { resolveSessionSwitch = resolve; });
+  sessionSwitchPromise = switchDone;
   let operation = null;
   let completed = false;
   let renderedHistoryPage = null;
@@ -970,6 +977,10 @@ async function switchToSession(file) {
     }
     hideChatLoading();
     sessionSwitching = false;
+    if (sessionSwitchPromise === switchDone) {
+      sessionSwitchPromise = null;
+      resolveSessionSwitch();
+    }
   }
 }
 

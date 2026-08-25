@@ -329,6 +329,11 @@ function buildBlockEl(block) {
       const actions = block.__local
         ? ""
         : '<div class="user-message-actions" aria-label="消息操作">' +
+          (block.text
+            ? '<button type="button" data-user-message-action="copy" data-tip="复制消息" aria-label="复制消息">' +
+              ASSISTANT_COPY_ICON +
+              '</button>'
+            : "") +
           '<button type="button" data-user-message-action="edit" data-tip="编辑并重新发送" aria-label="编辑并重新发送">' +
           '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
           '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +

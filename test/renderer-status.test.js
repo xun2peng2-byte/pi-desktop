@@ -90,6 +90,67 @@ test("switching sessions forces the restored conversation to its latest message"
   assert.match(sidebar, /applyConnectData\(res\.data, \{ retainConversation \}\);\s*if \(state\.activeFile === file\) scrollToBottom\(true\);/);
 });
 
+test("rapid session tab switches queue instead of deleting the clicked tab", async () => {
+  const sidebar = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "workspace-sidebar.js"), "utf8");
+  const start = sidebar.indexOf("let sessionSwitching = false;");
+  const end = sidebar.indexOf("\n// --- 相对时间过期刷新", start);
+  let releaseFirst;
+  const calls = [];
+  const firstSwitch = new Promise((resolve) => { releaseFirst = resolve; });
+  const state = {
+    activeFile: "session-a",
+    projectConnecting: false,
+    sessionPreparing: false,
+    session: null,
+    isStreaming: false,
+    activeMsgCount: 1,
+    runningSessions: new Map(),
+    sessions: [],
+  };
+  const context = vm.createContext({
+    api: {
+      loadInitialHistory: async () => ({ ok: false }),
+      switchSession: (file) => {
+        calls.push(file);
+        return calls.length === 1
+          ? firstSwitch
+          : Promise.resolve({ ok: true, data: { state: { sessionFile: file, isStreaming: false } } });
+      },
+    },
+    state,
+    ensureProjectReady: async () => true,
+    invalidatePendingNewSession: () => null,
+    snapshotActiveSession: () => ({ file: state.activeFile, empty: false }),
+    showChatLoading() {},
+    hideChatLoading() {},
+    resetConversationView() {},
+    historyPageMatchesBundle: () => false,
+    applyConnectData: (data) => { state.activeFile = data.state.sessionFile; },
+    scrollToBottom() {},
+    cleanupEmptySession() {},
+    renderSessionList() {},
+    toast() {},
+  });
+  vm.runInContext(`let sessionPreparePromise = null; let forceCleanupFile = null;\n${sidebar.slice(start, end)}`, context);
+
+  const first = vm.runInContext('switchToSession("session-b")', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = vm.runInContext('switchToSession("session-c")', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["session-b"]);
+
+  let secondSettled = false;
+  second.then(() => { secondSettled = true; });
+  await Promise.resolve();
+  assert.equal(secondSettled, false);
+
+  releaseFirst({ ok: true, data: { state: { sessionFile: "session-b", isStreaming: false } } });
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  assert.deepEqual(calls, ["session-b", "session-c"]);
+  assert.equal(state.activeFile, "session-c");
+});
+
 test("custom tooltips support keyboard focus and name icon-only buttons", () => {
   const tooltip = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "ui-tooltip.js"), "utf8");
   const publisher = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "site-publish-ui.js"), "utf8");

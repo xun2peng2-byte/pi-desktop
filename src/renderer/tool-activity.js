@@ -169,15 +169,13 @@ const TURN_GIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" s
 function turnProcessMetrics(block) {
   let notes = 0;
   let operations = 0;
-  let failed = 0;
   for (const item of block.items || []) {
     if (item.kind === "assistant") notes++;
     if (item.kind === "activity") {
       operations += (item.items || []).length;
-      failed += (item.items || []).filter((tool) => tool.status === "error").length;
     }
   }
-  return { notes, operations, failed };
+  return { notes, operations };
 }
 
 function turnProcessLabel(block) {
@@ -185,7 +183,6 @@ function turnProcessLabel(block) {
   const parts = [];
   if (metrics.notes) parts.push(`${metrics.notes} 条说明`);
   if (metrics.operations) parts.push(`${metrics.operations} 项操作`);
-  if (metrics.failed) parts.push(`${metrics.failed} 项失败`);
   return parts.length ? `分析与执行过程 · ${parts.join(" · ")}` : "分析与执行过程";
 }
 
@@ -555,7 +552,6 @@ function activityTodoProgress(group) {
 
 function activityGroupSummary(group, metrics) {
   if (metrics.status === "running") return `正在执行 ${metrics.count} 项操作`;
-  if (metrics.failed) return `已执行 ${metrics.count} 项操作 · ${metrics.failed} 项失败`;
   return `已执行 ${metrics.count} 项操作`;
 }
 

@@ -324,7 +324,8 @@ async function recallUserMessage(block) {
 }
 
 function runUserMessageAction(block, action, line) {
-  if (action === "edit") beginUserMessageEdit(line, block);
+  if (action === "copy") copyText(block && block.text, "消息已复制");
+  else if (action === "edit") beginUserMessageEdit(line, block);
   else if (action === "recall") recallUserMessage(block);
 }
 
