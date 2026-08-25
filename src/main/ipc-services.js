@@ -2,6 +2,7 @@
 
 const { registerAppearanceIpc } = require("./appearance-ipc");
 const { registerExtensionsIpc } = require("./extensions-ipc");
+const { registerPycharmPluginIpc } = require("./pycharm-plugin-ipc");
 const { registerGitIpc } = require("./git-ipc");
 const { UpdateController } = require("./update-controller");
 const { registerRuntimeIpc } = require("./runtime-ipc");
@@ -27,6 +28,13 @@ function registerExtensions(deps) {
     packageConfigs: deps.packageConfigs,
     reloadResources: deps.restartIdleChannels,
     sendToRenderer: deps.sendToRenderer,
+  });
+  deps.registerPycharmPluginIpc({
+    ipcMain: deps.ipcMain,
+    appRoot: deps.appRoot,
+    resolveNode: deps.resolveNode,
+    sendToRenderer: deps.sendToRenderer,
+    spawn: deps.spawn,
   });
 }
 
@@ -110,6 +118,7 @@ function registerPlatformIpc(deps) {
     ...deps,
     registerAppearanceIpc: deps.registerAppearanceIpc || registerAppearanceIpc,
     registerExtensionsIpc: deps.registerExtensionsIpc || registerExtensionsIpc,
+    registerPycharmPluginIpc: deps.registerPycharmPluginIpc || registerPycharmPluginIpc,
     registerGitIpc: deps.registerGitIpc || registerGitIpc,
     UpdateController: deps.UpdateController || UpdateController,
     registerRuntimeIpc: deps.registerRuntimeIpc || registerRuntimeIpc,

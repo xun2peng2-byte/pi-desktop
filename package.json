@@ -10,7 +10,6 @@
     "dev": "node tools/start.js --dev",
     "prepare-electron": "node tools/prepare-electron.js",
     "build:native-usage": "node tools/build-native-usage.js",
-    "build:pycharm-plugin": "node tools/build-pycharm-plugin.js",
     "pack": "node tools/pack.js",
     "pack:zip": "node tools/pack.js --zip",
     "pack:dmg": "node tools/pack.js --zip --dmg",
@@ -22,7 +21,9 @@
     "lint": "eslint \"src/**/*.js\" \"tools/**/*.js\" \"test/*.test.js\" eslint.config.js",
     "test:unit": "node --test test/*.test.js",
     "test:coverage": "node --experimental-test-coverage --test --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js",
-    "smoke": "node test/rpc-smoke.js"
+    "smoke": "node test/rpc-smoke.js",
+    "pycharm:package": "node tools/pycharm-plugin.js package",
+    "pycharm:import": "node tools/pycharm-plugin.js import"
   },
   "license": "MIT",
   "updateUrl": "",

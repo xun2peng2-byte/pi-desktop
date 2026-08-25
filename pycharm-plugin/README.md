@@ -1,15 +1,24 @@
-# PI Desktop PyCharm Plugin
+# Pi for PyCharm
 
-The desktop package expects the built plugin archive at
-`pycharm-plugin/build/distributions/*.zip`.
+This plugin launches the local Pi CLI directly in RPC mode. PI Desktop is not
+required at runtime or at build time.
 
-Build it before packaging:
+Build and package it from the repository root:
 
 ```text
-pnpm run build:pycharm-plugin
-pnpm run pack:zip
+pnpm run pycharm:package
 ```
 
-The build requires JDK 21 and Gradle. CI and release machines must install
-those tools before running the package command. `pack.js` does not invoke
-Gradle implicitly; a missing archive stops packaging with an actionable error.
+Import the newest package into detected PyCharm installations with one command:
+
+```text
+pnpm run pycharm:import
+```
+
+Use `pnpm run pycharm:import -- --pycharm <path>` to target one installation,
+or add `--no-build` to reuse an existing package. The import command replaces
+only this plugin's directory and does not require PI Desktop. Restart PyCharm
+after importing.
+
+The build requires JDK 21 and Gradle. Configure the Pi executable in the plugin
+settings, or make `pi`/`pi.cmd` available on `PATH`.

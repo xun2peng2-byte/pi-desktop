@@ -8,7 +8,6 @@ import com.intellij.ui.content.ContentFactory
 class PiReviewToolWindowFactory : ToolWindowFactory {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val panel = PiReviewPanel(project)
-        project.getService(PiReviewProjectService::class.java).attach(panel)
         toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(panel, "", false))
     }
 }

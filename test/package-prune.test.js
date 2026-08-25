@@ -44,7 +44,6 @@ function fixture(t) {
   fs.mkdirSync(path.join(appDir, "vendor", "node", "win-x64", "node", "bin"), { recursive: true });
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack"), "shim");
   write(path.join(appDir, "tools", "pi-runtime-worker.js"));
-  write(path.join(appDir, "pycharm-plugin", "pi-desktop-review.zip"), "plugin");
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${process.platform}-${process.arch}`);
   for (const executable of process.platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
     write(path.join(sshRuntime, executable));

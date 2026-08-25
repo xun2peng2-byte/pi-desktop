@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.intellij.platform") version "2.10.0"
 }
 
-group = "com.pi.desktop"
+group = "com.pi.jetbrains"
 version = "0.1.0"
 val pycharmVersion = providers.gradleProperty("pycharmVersion").orElse("2025.3.2").get()
 

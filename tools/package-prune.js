@@ -2,7 +2,6 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { PYCHARM_PLUGIN_DESTINATION } = require("../src/main/pycharm-support");
 const { verifyNativeUsageParserBundle } = require("../src/main/usage-native");
 
 function treeBytes(target) {
@@ -139,7 +138,6 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   const expectedPrebuild = path.join(nodePty, "prebuilds", `${platform}-${arch}`);
   if (!fs.existsSync(path.join(appDir, "vendor", "pi", "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
   if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
-  if (!fs.existsSync(path.join(appDir, "pycharm-plugin", PYCHARM_PLUGIN_DESTINATION))) errors.push("缺少 PyCharm 插件 ZIP");
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${platform}-${arch}`);
   for (const executable of platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
     if (!fs.existsSync(path.join(sshRuntime, executable))) errors.push(`缺少 SSH 运行时 ${executable}`);

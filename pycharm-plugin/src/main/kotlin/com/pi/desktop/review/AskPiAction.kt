@@ -15,7 +15,7 @@ class AskPiAction : AnAction(), DumbAware {
     override fun actionPerformed(event: AnActionEvent) {
         val project = event.project ?: return
         val editor = event.getData(CommonDataKeys.EDITOR)
-        ToolWindowManager.getInstance(project).getToolWindow("PI Review")?.show {
+        ToolWindowManager.getInstance(project).getToolWindow("Pi")?.show {
             project.getService(PiReviewProjectService::class.java).askSelection(editor)
         }
     }

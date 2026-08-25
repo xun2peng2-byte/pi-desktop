@@ -357,15 +357,12 @@ function renderInspectorFiles(data) {
       `<span class="session-inspector-file-chevron">${TOOL_DISCLOSURE_ICON}</span></button>` +
       detail + "</div>";
   }).join("");
-  const projectActions = [...new Set(files.map((file) => file.cwd).filter(Boolean))].map((cwd) =>
-    `<button type="button" class="session-inspector-git session-inspector-pycharm" data-inspector-action="pycharm" data-inspector-pycharm-cwd="${escapeHtml(cwd)}">在 PyCharm 中审阅 ${escapeHtml(projectName(cwd))}</button>`
-  ).join("");
   return `<div class="session-inspector-summary">` +
     `<span>${files.length} 个文件</span>` +
     (hasStats ? `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` : "") +
     `<span class="session-inspector-git-actions">${[...new Set(files.map((file) => file.cwd).filter(Boolean))].map((cwd) =>
       `<button type="button" class="session-inspector-git" data-inspector-action="git" data-inspector-git-cwd="${escapeHtml(cwd)}">在 Git 中审阅 ${escapeHtml(projectName(cwd))}</button>`
-    ).join("")}${projectActions}</span></div>` +
+    ).join("")}</span></div>` +
     `<div class="session-inspector-files">${rows}</div>`;
 }
 
@@ -492,20 +489,6 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   const gitButton = event.target.closest('[data-inspector-action="git"]');
   if (gitButton) {
     if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(gitButton.dataset.inspectorGitCwd || state.cwd || null);
-    return;
-  }
-  const pycharmButton = event.target.closest('[data-inspector-action="pycharm"]');
-  if (pycharmButton) {
-    const cwd = pycharmButton.dataset.inspectorPycharmCwd || state.cwd || "";
-    pycharmButton.disabled = true;
-    try {
-      const result = await api.openPycharmProject(cwd);
-      if (!result || (!result.ok && !result.cancelled)) toast((result && result.error) || "在 PyCharm 中打开失败", "error");
-    } catch (error) {
-      toast(error && error.message ? error.message : "在 PyCharm 中打开失败", "error");
-    } finally {
-      pycharmButton.disabled = false;
-    }
     return;
   }
   const fileButton = event.target.closest("[data-inspector-file]");

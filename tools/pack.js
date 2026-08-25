@@ -14,7 +14,6 @@ const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
 const { signManifest } = require("../src/main/update-signature");
 const { loadUpdateSigningKey } = require("./update-signing-key");
-const { findPycharmPluginArtifact, PYCHARM_PLUGIN_DESTINATION } = require("../src/main/pycharm-support");
 const {
   NATIVE_ROOT,
   nativeUsageParserDir,
@@ -107,124 +106,6 @@ function commandOnPath(names, environment = process.env) {
   return null;
 }
 
-function findFiles(root, names, depth = 3) {
-  if (!root || depth < 0) return [];
-  let entries;
-  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
-  const found = [];
-  for (const entry of entries) {
-    const file = path.join(root, entry.name);
-    if (entry.isFile() && names.includes(entry.name.toLowerCase())) found.push(file);
-    if (entry.isDirectory() && depth > 0) found.push(...findFiles(file, names, depth - 1));
-  }
-  return found;
-}
-
-function isJavaHome(candidate) {
-  if (!candidate) return false;
-  const executable = process.platform === "win32" ? "java.exe" : "java";
-  return fs.existsSync(path.join(candidate, "bin", executable));
-}
-
-function javaMajorVersion(candidate) {
-  if (!isJavaHome(candidate)) return null;
-  try {
-    const release = fs.readFileSync(path.join(candidate, "release"), "utf8");
-    const value = release.match(/^JAVA_VERSION="([^"]+)"/m)?.[1];
-    if (value) {
-      const major = Number(value.startsWith("1.") ? value.split(".")[1] : value.split(/[.-]/)[0]);
-      if (Number.isInteger(major)) return major;
-    }
-  } catch {
-    // Older JDK layouts may not expose a release file.
-  }
-  const executable = path.join(candidate, "bin", process.platform === "win32" ? "java.exe" : "java");
-  const result = spawnSync(executable, ["-version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  const output = `${result.stdout || ""}\n${result.stderr || ""}`;
-  const value = output.match(/version\s+["'](?:1\.)?(\d+)/i)?.[1];
-  return value ? Number(value) : null;
-}
-
-function javaHomeFromCommand(command) {
-  if (!command) return null;
-  return path.dirname(path.dirname(command));
-}
-
-function javaCandidates(environment = process.env) {
-  const configured = environment.JAVA_HOME || environment.JDK_HOME;
-  const fromPath = javaHomeFromCommand(commandOnPath(
-    process.platform === "win32" ? ["java.exe", "java"] : ["java"],
-    environment,
-  ));
-  const candidates = [configured, fromPath].filter(isJavaHome);
-
-  if (process.platform !== "win32") return candidates;
-  const programFiles = environment.ProgramFiles || "C:\\Program Files";
-  const localAppData = environment.LOCALAPPDATA || "";
-  const userHome = environment.USERPROFILE || environment.HOME || "";
-  const roots = [
-    path.join(programFiles, "Eclipse Adoptium"),
-    path.join(programFiles, "Java"),
-    path.join(programFiles, "Microsoft"),
-    path.join(programFiles, "Amazon Corretto"),
-    path.join(programFiles, "JetBrains"),
-    path.join(localAppData, "Programs", "Eclipse Adoptium"),
-    path.join(localAppData, "JetBrains", "Toolbox", "apps"),
-    path.join(userHome, ".jdks"),
-  ].filter(Boolean);
-  const executable = process.platform === "win32" ? "java.exe" : "java";
-  const discovered = roots.flatMap((root) => findFiles(root, [executable], 8).map(javaHomeFromCommand));
-  candidates.push(...[...roots, ...discovered].filter(isJavaHome));
-  return [...new Set(candidates)];
-}
-
-function findJavaHome(environment = process.env) {
-  const candidates = javaCandidates(effectiveEnvironment(environment));
-  return candidates.find((candidate) => javaMajorVersion(candidate) === 21) || null;
-}
-
-function javaVersionSummary(environment = process.env) {
-  const versions = javaCandidates(effectiveEnvironment(environment)).map((candidate) => `${candidate}=${javaMajorVersion(candidate) || "未知"}`);
-  return versions.length ? versions.join(", ") : "未发现可执行的 Java";
-}
-
-function findGradleCommand(environment = process.env) {
-  environment = effectiveEnvironment(environment);
-  const configured = String(environment.PI_DESKTOP_GRADLE || "").trim().replace(/^['"]|['"]$/g, "");
-  if (configured) {
-    const configuredPath = /[\\/]/.test(configured) || /\.(?:bat|cmd|exe)$/i.test(configured)
-      ? path.resolve(ROOT, configured)
-      : commandOnPath([configured], environment);
-    if (configuredPath) {
-      try {
-        if (fs.statSync(configuredPath).isFile()) return configuredPath;
-      } catch { /* 失效配置继续走其他 Gradle 探测路径。 */ }
-    }
-  }
-  const wrapper = path.join(ROOT, "pycharm-plugin", process.platform === "win32" ? "gradlew.bat" : "gradlew");
-  if (fs.existsSync(wrapper)) return wrapper;
-
-  const fromPath = commandOnPath(
-    process.platform === "win32" ? ["gradle.bat", "gradle.cmd", "gradle"] : ["gradle"],
-    environment,
-  );
-  if (fromPath) return fromPath;
-
-  const userHome = environment.USERPROFILE || environment.HOME || "";
-  const gradleHome = environment.GRADLE_HOME;
-  const gradleUserHome = environment.GRADLE_USER_HOME || path.join(userHome, ".gradle");
-  const roots = [
-    gradleHome,
-    process.platform === "win32" ? path.join(environment.ProgramFiles || "C:\\Program Files", "Gradle") : "/opt/gradle",
-    path.join(environment.LOCALAPPDATA || "", "Programs", "Gradle"),
-    path.join(userHome, "scoop", "apps", "gradle", "current"),
-    path.join(gradleUserHome, "wrapper", "dists"),
-    path.join(gradleUserHome, "pi-desktop"),
-  ].filter(Boolean);
-  const names = process.platform === "win32" ? ["gradle.bat", "gradle.cmd"] : ["gradle"];
-  return roots.flatMap((root) => findFiles(root, names, 7))[0] || null;
-}
-
 function finishRun(result, label) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${label}失败（退出码 ${result.status}）`);
@@ -249,37 +130,6 @@ function ensureElectron(vendorDir) {
   if (fs.existsSync(electronRuntime(vendorDir))) return;
   run(process.execPath, ["tools/prepare-electron.js"], "准备 Electron");
   if (!fs.existsSync(electronRuntime(vendorDir))) throw new Error(`没有 ${PLATFORM_KEY} Electron 运行时`);
-}
-
-function buildPycharmPlugin() {
-  const environment = effectiveEnvironment({ ...process.env });
-  const javaHome = findJavaHome(environment);
-  const command = findGradleCommand(environment);
-  const missing = [];
-  if (!javaHome) missing.push(`未找到 JDK 21（检测到：${javaVersionSummary(environment)}；当前 PATH：${environment.PATH || "空"}）`);
-  if (!command) missing.push(`未找到 Gradle（未发现 gradlew、GRADLE_HOME/GRADLE_USER_HOME 或 PATH 中的 gradle；当前 PATH：${environment.PATH || "空"}）`);
-  if (missing.length) throw new Error(missing.join("\n"));
-  environment.JAVA_HOME = javaHome;
-  environment.PATH = [path.join(javaHome, "bin"), environment.PATH].filter(Boolean).join(path.delimiter);
-  try {
-    run(command, ["-p", "pycharm-plugin", "buildPlugin", "--no-daemon"], "构建 PyCharm 插件", environment);
-  } catch (error) {
-    throw new Error(`构建 PyCharm 插件失败：${error.message || error}。请安装 JDK 21 和 Gradle`);
-  }
-  const artifact = findPycharmPluginArtifact({ appRoot: ROOT, env: process.env, fs, path });
-  if (!artifact) throw new Error("PyCharm 插件构建完成但没有生成 build/distributions/*.zip");
-  return artifact;
-}
-
-function copyPycharmPlugin(appDir, appRoot = ROOT) {
-  const artifact = findPycharmPluginArtifact({ appRoot, env: process.env, fs, path });
-  if (!artifact) {
-    throw new Error("缺少 PyCharm 插件 ZIP；请先运行 pnpm run build:pycharm-plugin，再重新打包");
-  }
-  const destination = path.join(appDir, "pycharm-plugin", PYCHARM_PLUGIN_DESTINATION);
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.copyFileSync(artifact, destination);
-  log(`已内置 PyCharm 插件（${path.basename(artifact)}）`);
 }
 
 function removeDevelopmentAssets(appDir) {
@@ -316,7 +166,6 @@ function copyApplication(appDir) {
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
   copy(path.join(ROOT, "assets"), path.join(appDir, "assets"));
   copy(path.join(ROOT, "tools"), path.join(appDir, "tools"));
-  copyPycharmPlugin(appDir);
   copy(path.join(ROOT, "vendor", "pi"), path.join(appDir, "vendor", "pi"));
   normalizePackageSymlinks(path.join(appDir, "vendor", "pi"));
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
@@ -548,14 +397,9 @@ if (require.main === module) {
 }
 
 module.exports = {
-  buildPycharmPlugin,
-  copyPycharmPlugin,
   copyRuntimeDependencies,
   copyNativeUsageParser,
-  findJavaHome,
-  findGradleCommand,
   prepareNativeUsageParser,
-  javaMajorVersion,
   removeDevelopmentAssets,
   run,
 };

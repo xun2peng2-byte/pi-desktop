@@ -67,9 +67,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   listProjectOpeners: (force) => ipcRenderer.invoke("projects:listOpeners", { force: !!force }),
   openProjectWith: (id, dir) => ipcRenderer.invoke("projects:openWith", { id, dir }),
   openPycharmProject: (dir) => ipcRenderer.invoke("projects:openPycharm", dir),
-  pycharmPluginStatus: () => ipcRenderer.invoke("pycharm:status"),
-  buildPycharmPlugin: () => ipcRenderer.invoke("pycharm:buildPlugin"),
-  installPycharmPlugin: () => ipcRenderer.invoke("pycharm:installPlugin"),
   writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
@@ -84,8 +81,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
   poolStatus: () => ipcRenderer.invoke("pool:status"),
   usageQuery: (filters) => ipcRenderer.invoke("usage:query", filters || {}),
-  ideStatus: () => ipcRenderer.invoke("ide:status"),
-  ideNavigate: (payload) => ipcRenderer.invoke("ide:navigate", payload || {}),
 
   // 自定义供应商与模型（models.json）
   readModelsConfig: () => ipcRenderer.invoke("modelsConfig:read"),
@@ -137,6 +132,12 @@ contextBridge.exposeInMainWorld("piDesktop", {
     const listener = (_event, msg) => callback(msg);
     ipcRenderer.on("ext:pkgOutput", listener);
     return () => ipcRenderer.removeListener("ext:pkgOutput", listener);
+  },
+  pycharmPluginRun: (action, operationId) => ipcRenderer.invoke("pycharmPlugin:run", action, operationId),
+  onPycharmPluginOutput: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("pycharm-plugin:output", listener);
+    return () => ipcRenderer.removeListener("pycharm-plugin:output", listener);
   },
 
   // 关于窗口：版本信息 + pi 更新

@@ -5,49 +5,53 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const panel = fs.readFileSync(
-  path.join(__dirname, "..", "pycharm-plugin", "src", "main", "kotlin", "com", "pi", "desktop", "review", "PiReviewPanel.kt"),
-  "utf8",
-);
+const pluginRoot = path.join(__dirname, "..", "pycharm-plugin", "src", "main", "kotlin", "com", "pi", "desktop", "review");
+const read = (name) => fs.readFileSync(path.join(pluginRoot, name), "utf8");
+const panel = read("PiReviewPanel.kt");
+const rpc = read("PiRpcClient.kt");
+const events = read("PiEventAssembler.kt");
 
-test("PyCharm panel drains each delta before the next terminal event", () => {
-  const start = panel.indexOf("private fun queueDelta");
-  const end = panel.indexOf("private fun matches", start);
-  assert.notEqual(start, -1);
-  assert.notEqual(end, -1);
-  const queue = panel.slice(start, end);
-  assert.match(queue, /pendingDelta\.append\(text\)\s*flushDelta\(\)/s);
-  assert.doesNotMatch(queue, /invokeLater/);
+test("Pi RPC reads delta-only assistant events", () => {
+  assert.match(events, /assistantMessageEvent/);
+  assert.match(events, /contentIndex/);
+  assert.match(events, /TreeMap<Int, StringBuilder>/);
+  assert.match(events, /text_delta.*?delta/s);
+  assert.match(events, /thinking_delta.*?delta/s);
+  assert.match(rpc, /onEvent\(value\)/);
+  assert.match(read("PiJsonlFramer.kt"), /append\(chunk\)/);
 });
 
-test("PyCharm panel serializes stream events through the EDT", () => {
-  assert.match(panel, /private fun handleEvent\(event: JsonObject\) \{\s*SwingUtilities\.invokeLater \{ handleEventOnEdt\(event\) \}/s);
-  assert.match(panel, /"review\.delta" -> if \(matches\(event\)\)/);
-  assert.doesNotMatch(panel, /SwingUtilities\.invokeLater \{ flushDelta\(\) \}/);
+test("Pi RPC process keeps project resources explicit and supports Windows commands", () => {
+  const settings = read("PiSettings.kt");
+  assert.match(settings, /--approve/);
+  assert.match(settings, /--no-approve/);
+  assert.match(settings, /cmd\.exe/);
 });
 
-test("PyCharm panel keeps context and file changes interactive", () => {
-  assert.match(panel, /pendingContext = context/);
-  assert.match(panel, /contextClear\.addActionListener \{ clearContext\(\) \}/);
-  assert.match(panel, /changesScroll\.isVisible = true/);
-  assert.match(panel, /showDiff\(path, diff\)/);
-  assert.match(panel, /resetChanges\(\)/);
+test("Pi RPC binds requests by id and fails non-success responses", () => {
+  assert.match(rpc, /pending\[id\] = future/);
+  assert.match(rpc, /pending\.remove\(id\)\?\.complete\(value\)/);
+  assert.match(read("PiRpcProtocol.kt"), /internal fun JsonObject\.requireSuccess/);
 });
 
-test("PyCharm panel uses the session sidebar instead of quick prompts", () => {
-  assert.doesNotMatch(panel, /快速提问|quickPromptButton|selectPrompt/);
-  assert.match(panel, /private val sessionSearch = JTextField\(\)/);
-  assert.match(panel, /client\.listSessions/);
-  assert.match(panel, /client\.loadHistory/);
-  assert.match(panel, /client\.newSession/);
-  assert.match(panel, /client\.switchSession/);
-  assert.match(panel, /sessionFile = activeSessionFile/);
+test("panel serializes event rendering through the Swing EDT", () => {
+  assert.match(panel, /SwingUtilities\.invokeLater\s*\{/);
+  assert.match(panel, /else -> assembler\.accept\(event\)/);
+  assert.match(panel, /service\.subscribe\(::receive\)/);
 });
 
-test("PyCharm panel keeps session actions locked until history is loaded", () => {
-  const start = panel.indexOf("private fun loadHistory");
-  const end = panel.indexOf("private fun submitPrompt", start);
-  const history = panel.slice(start, end);
-  assert.match(history, /if \(file != activeSessionFile\) return@invokeLater\s*sessionBusy = false\s*updateActions\(\)/s);
+test("panel keeps native context, session recovery, and file diffs interactive", () => {
+  assert.match(panel, /PiContextReader\.read/);
+  assert.match(panel, /PiSessionCatalog\.list/);
+  assert.match(panel, /service\.switchSession/);
+  assert.match(panel, /changed\.showDiff/);
+  assert.match(read("PiChangeTracker.kt"), /refreshAndFindFileByPath/);
+});
+
+test("standalone plugin has no Desktop Bridge client or quick-prompt path", () => {
+  const files = fs.readdirSync(pluginRoot).filter((name) => name.endsWith(".kt"));
+  assert.equal(files.includes("IdeBridgeClient.kt"), false);
+  assert.doesNotMatch(panel, /quickPrompt|IdeBridge|ide-bridge|\.ide-service/);
+  assert.match(read("PiReviewProjectService.kt"), /PiRpcClient/);
 });
 

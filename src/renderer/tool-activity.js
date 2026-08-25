@@ -273,7 +273,6 @@ function renderTurnFiles(el, block) {
       '</span>' +
       `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
-      `<button type="button" class="turn-file-pycharm" data-turn-file-pycharm="${index}" data-tip="在 PyCharm 中打开 ${escapeHtml(file.path)}" aria-label="在 PyCharm 中打开 ${escapeHtml(file.path)}">IDE</button>` +
       '</div>' +
       `<div class="turn-file-detail" data-turn-file-detail="${index}"${expanded ? "" : " hidden"}>${expanded ? turnFileDetailHtml(file) : ""}</div>` +
       '</li>';
@@ -321,21 +320,6 @@ function renderTurnFiles(el, block) {
         block.showAllFiles = block.showAllFiles !== true;
         renderTurnFiles(el, block);
         scrollToBottom();
-        return;
-      }
-      const pycharmButton = event.target.closest("[data-turn-file-pycharm]");
-      if (pycharmButton && el.contains(pycharmButton)) {
-        const index = Number(pycharmButton.dataset.turnFilePycharm);
-        const file = (Array.isArray(block.files) ? block.files : [])[index];
-        if (!file || !window.piDesktop || typeof window.piDesktop.ideNavigate !== "function") return;
-        const range = PiTurnSummary.changedLineRange(file);
-        window.piDesktop.ideNavigate({
-          projectRoot: block.cwd || state.cwd,
-          filePath: file.path,
-          startLine: range.startLine,
-          endLine: range.endLine,
-          reason: "查看 PI 修改",
-        });
         return;
       }
       const button = event.target.closest(".turn-file-header");
