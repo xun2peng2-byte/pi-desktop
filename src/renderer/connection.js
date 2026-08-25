@@ -45,7 +45,6 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   // 跨项目加载会话（如点击其他项目的置顶会话）→ 跟随会话所属项目
   if (data.cwd && data.cwd !== state.cwd) {
     state.cwd = data.cwd;
-    renderProjects();
     renderSessionList();
   }
   state.session = data.state
@@ -209,7 +208,6 @@ async function connectTo(cwd, startupSessions = null) {
   state.connected = false;
   state.projectConnecting = true;
   updateStatusRight();
-  renderProjects();
   renderSessionList();
   setConnDot("connecting");
   setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
@@ -247,7 +245,6 @@ async function connectTo(cwd, startupSessions = null) {
       .then(() => {
         if (seq !== projectConnectSeq || cwd !== state.cwd) return;
         renderSessionList();
-        renderProjects();
       })
       .catch(() => {});
     // 启动恢复标签依赖会话列表；普通项目切换不应被这些附属 IPC 阻塞。

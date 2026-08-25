@@ -7,12 +7,16 @@
 let projectPrepareTimer = null;
 let projectPrepareTarget = null;
 let projectDragCwd = null;
+const expandedProjectCwds = new Set();
+const RECENT_SESSION_LIMIT = 20;
 
 const PROJECT_PIN_ICON =
   '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>';
 
-const EMPTY_PROJECT_ICON =
-  '<svg class="project-icon" viewBox="0 0 16 16"><path d="M3 3.2h10a1.5 1.5 0 011.5 1.5v5.8A1.5 1.5 0 0113 12H7l-3.5 2.5V12H3a1.5 1.5 0 01-1.5-1.5V4.7A1.5 1.5 0 013 3.2z" stroke-linejoin="round"/></svg>';
+const PROJECT_CHAT_ICON =
+  '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/><path d="M8 5v3M6.5 6.5h3" stroke-linecap="round"/></svg>';
+const PROJECT_EXPAND_ICON =
+  '<svg class="project-expand-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function scheduleProjectPrepare(cwd) {
   clearTimeout(projectPrepareTimer);
@@ -34,35 +38,41 @@ function cancelProjectPrepare(cwd) {
   projectPrepareTarget = null;
 }
 
-function projectItemEl(p, { empty = false, running = false, phase = null, pinned = false } = {}) {
+function projectItemEl(p, { running = false, phase = null, pinned = false, expanded = false } = {}) {
   const el = document.createElement("div");
   el.className =
     "project-item" +
-    (empty ? " empty-project-item" : "") +
     (pinned ? " pinned" : "") +
     (p === state.cwd ? " active" : "") +
-    (running ? " running" : "");
+    (running ? " running" : "") +
+    (expanded ? " expanded" : "");
   el.dataset.cwd = p;
-  if (empty) el.dataset.projectKind = "empty";
-  else {
-    el.dataset.pinned = pinned ? "true" : "false";
-    el.draggable = true;
-  }
-  const name = empty ? "空项目" : projectName(p);
-  const title = empty ? "空项目（不绑定项目目录）" : p;
+  el.dataset.expanded = expanded ? "true" : "false";
+  el.setAttribute("aria-expanded", expanded ? "true" : "false");
+  el.dataset.pinned = pinned ? "true" : "false";
+  el.draggable = true;
   el.innerHTML =
-    (empty
-      ? EMPTY_PROJECT_ICON
-      : `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>`) +
-    `<span class="project-name" data-tip="${escapeHtml(title)}">${escapeHtml(name)}</span>` +
+    PROJECT_EXPAND_ICON +
+    `<svg class="project-icon" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>` +
+    `<span class="project-name" data-tip="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
     (running ? `<span class="project-run-phase" data-tip="${escapeHtml(runPhaseLabel(phase))}">${escapeHtml(runPhaseLabel(phase))}</span><span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>` : "") +
-    (empty
-      ? ""
-      : `<div class="project-actions">` +
-        `<button class="project-pin" data-tip="${pinned ? "取消固定" : "固定项目"}">${PROJECT_PIN_ICON}</button>` +
-        `<button class="project-del" data-tip="移除项目">${ICON_X_SM}</button>` +
-        `</div>`);
-  el.addEventListener("click", () => switchProject(p));
+    `<div class="project-actions">` +
+      `<button class="project-new-session" data-tip="在此项目中新建会话" aria-label="在此项目中新建会话">${PROJECT_CHAT_ICON}</button>` +
+      `<button class="project-pin" data-tip="${pinned ? "取消固定" : "固定项目"}">${PROJECT_PIN_ICON}</button>` +
+      `<button class="project-del" data-tip="移除项目">${ICON_X_SM}</button>` +
+      `</div>`;
+  el.addEventListener("click", () => {
+    const isCurrent = p === state.cwd && !state.projectConnecting;
+    if (isCurrent) {
+      if (expandedProjectCwds.has(p)) expandedProjectCwds.delete(p);
+      else expandedProjectCwds.add(p);
+      renderProjects();
+      return;
+    }
+    expandedProjectCwds.add(p);
+    renderProjects();
+    switchProject(p);
+  });
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
   el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
   el.addEventListener("pointerdown", (event) => {
@@ -73,21 +83,63 @@ function projectItemEl(p, { empty = false, running = false, phase = null, pinned
     cancelProjectPrepare(p);
     api.prepareProject(p).catch(() => {});
   });
-  if (!empty) {
-    el.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      openProjectMenu(p, e.clientX, e.clientY);
-    });
-    el.querySelector(".project-pin").addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await toggleProjectPinned(p);
-    });
-    el.querySelector(".project-del").addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await removeProject(p);
-    });
-  }
+  el.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openProjectMenu(p, e.clientX, e.clientY);
+  });
+  el.querySelector(".project-new-session").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await createProjectSession(p);
+  });
+  el.querySelector(".project-pin").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await toggleProjectPinned(p);
+  });
+  el.querySelector(".project-del").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await removeProject(p);
+  });
   return el;
+}
+
+function sessionMatchesFilter(session, filter) {
+  if (!filter) return true;
+  const kernelLabel = sessionKernelDisplay(
+    session.kernel || (session.file === state.activeFile && state.session && state.session.kernel)
+  );
+  return [session.title, session.name, kernelLabel]
+    .some((value) => String(value || "").toLowerCase().includes(filter));
+}
+
+function sessionsForProject(cwd) {
+  const filter = state.sessionFilter.toLowerCase();
+  return state.sessions.filter((session) =>
+    session.cwd === cwd &&
+    !state.pinned.has(session.file) &&
+    sessionMatchesFilter(session, filter)
+  );
+}
+
+function renderProjectSessions(cwd) {
+  const container = document.createElement("div");
+  container.className = "project-sessions";
+  container.dataset.cwd = cwd;
+  const sessions = sessionsForProject(cwd);
+  if (!sessions.length) {
+    container.innerHTML = '<div class="project-session-empty">暂无会话</div>';
+    return container;
+  }
+  for (const session of sessions) container.appendChild(sessionItemEl(session, { placement: `project:${cwd}` }));
+  return container;
+}
+
+function renderProjectGroup(cwd, options) {
+  const group = document.createElement("div");
+  group.className = "project-group";
+  group.dataset.cwd = cwd;
+  group.appendChild(projectItemEl(cwd, options));
+  if (options.expanded) group.appendChild(renderProjectSessions(cwd));
+  return group;
 }
 
 function renderProjects() {
@@ -104,22 +156,13 @@ function renderProjects() {
   };
   const phaseForCwd = (cwd) => latestRuns.get(cwd)?.phase;
   els.projectList.innerHTML = "";
-  if (state.emptyProjectCwd && matches(state.emptyProjectCwd)) {
-    els.projectList.appendChild(
-      projectItemEl(state.emptyProjectCwd, {
-        empty: true,
-        running: runningCwds.has(state.emptyProjectCwd),
-        phase: phaseForCwd(state.emptyProjectCwd),
-      })
-    );
-  }
   for (const p of state.projects.filter(matches)) {
-    const el = projectItemEl(p, {
+    els.projectList.appendChild(renderProjectGroup(p, {
       running: runningCwds.has(p),
       phase: phaseForCwd(p),
       pinned: state.pinnedProjects.has(p),
-    });
-    els.projectList.appendChild(el);
+      expanded: expandedProjectCwds.has(p),
+    }));
   }
   if (!els.projectList.children.length) {
     els.projectList.innerHTML = `<div class="notice" style="padding:10px 8px"><span class="pill">没有匹配的项目</span></div>`;
@@ -130,8 +173,7 @@ function renderProjects() {
 // --- 项目右键菜单：新建会话 / Git / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
 
 const PROJ_MENU_SVGS = {
-  chat:
-    '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>',
+  chat: PROJECT_CHAT_ICON,
   git:
     '<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>',
   code:
@@ -252,6 +294,9 @@ function applyProjectState(next) {
   if (!next || !Array.isArray(next.projects) || !Array.isArray(next.pinnedProjects)) return false;
   state.projects = next.projects;
   state.pinnedProjects = new Set(next.pinnedProjects);
+  for (const cwd of expandedProjectCwds) {
+    if (!state.projects.includes(cwd)) expandedProjectCwds.delete(cwd);
+  }
   return true;
 }
 
@@ -294,8 +339,15 @@ function endProjectDrag() {
   els.projectList.querySelectorAll(".project-item.dragging").forEach((item) => item.classList.remove("dragging"));
 }
 
+function projectItemForTarget(target) {
+  const direct = target.closest(".project-item");
+  if (direct) return direct;
+  const group = target.closest(".project-group");
+  return group ? group.querySelector(":scope > .project-item") : null;
+}
+
 els.projectList.addEventListener("dragstart", (event) => {
-  const item = event.target.closest(".project-item:not(.empty-project-item)");
+  const item = event.target.closest(".project-item");
   if (!item || event.target.closest(".project-actions")) {
     event.preventDefault();
     return;
@@ -313,7 +365,7 @@ els.projectList.addEventListener("dragover", (event) => {
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
   clearProjectDropMarks();
-  const over = event.target.closest(".project-item:not(.empty-project-item)");
+  const over = projectItemForTarget(event.target);
   if (!over || over.dataset.cwd === projectDragCwd) {
     if (!over) els.projectList.classList.add("drop-end");
     return;
@@ -326,7 +378,7 @@ els.projectList.addEventListener("drop", (event) => {
   if (!projectDragCwd) return;
   event.preventDefault();
   const srcCwd = projectDragCwd;
-  const over = event.target.closest(".project-item:not(.empty-project-item)");
+  const over = projectItemForTarget(event.target);
   if (over && over.dataset.cwd === srcCwd) {
     endProjectDrag();
     return;
@@ -345,14 +397,24 @@ els.projectList.addEventListener("drop", (event) => {
 els.projectList.addEventListener("dragend", endProjectDrag);
 
 async function switchProject(p) {
+  if (!expandedProjectCwds.has(p)) {
+    expandedProjectCwds.add(p);
+    renderProjects();
+  }
   if (p === state.cwd && !state.projectConnecting) return true;
   // 项目导航先在本地立即生效；目标频道在后台连接，发送时会等待它就绪。
   return connectTo(p);
 }
 
+async function createProjectSession(p) {
+  if (!(await switchProject(p))) return false;
+  return beginNewSession();
+}
+
 async function removeProject(p) {
   state.projects = await api.removeProject(p);
   state.pinnedProjects.delete(p);
+  expandedProjectCwds.delete(p);
   if (p === state.cwd && state.projects.length) {
     await connectTo(state.projects[0]);
     return;
@@ -396,7 +458,7 @@ function sessionKernelDisplay(kernel) {
 }
 
 // --- Keyed 复用：签名不变的会话直接复用 DOM，避免 __pool_status__ 每次阶段变化全量重建 ---
-const sessionItemCache = new Map(); // file -> { el, sig }
+const sessionItemCache = new Map(); // placement + file -> { file, el, sig }
 
 function sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention }) {
   const kernel = session.kernel || (session.file === currentFile && state.session && state.session.kernel) || "unknown";
@@ -471,6 +533,7 @@ function buildSessionItemEl(session, opts) {
 /** keyed 入口：签名（选中/置顶/运行阶段/标题等）未变时复用旧元素，监听器随之保留 */
 function sessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
+  const placement = (opts && opts.placement) || (showProject ? "pinned" : "recent");
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
   const running = state.runningSessions.has(session.file);
@@ -478,10 +541,11 @@ function sessionItemEl(session, opts) {
   const phase = run && runPhaseLabel(run.phase);
   const needsAttention = !running && sessionNeedsAttention(session.file);
   const sig = sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention });
-  const cached = sessionItemCache.get(session.file);
+  const cacheKey = `${placement}\u0000${session.file}`;
+  const cached = sessionItemCache.get(cacheKey);
   if (cached && cached.sig === sig) return cached.el;
   const el = buildSessionItemEl(session, opts);
-  sessionItemCache.set(session.file, { el, sig });
+  sessionItemCache.set(cacheKey, { file: session.file, el, sig });
   return el;
 }
 
@@ -510,17 +574,15 @@ function renderSessionList() {
   renderPinnedList();
   // 会话已不在数据集中：缓存条目一并清理，防泄漏
   const liveFiles = new Set(state.sessions.map((s) => s.file));
-  for (const file of sessionItemCache.keys()) {
-    if (!liveFiles.has(file)) sessionItemCache.delete(file);
+  for (const [key, cached] of sessionItemCache) {
+    if (!liveFiles.has(cached.file)) sessionItemCache.delete(key);
   }
   const filter = state.sessionFilter.toLowerCase();
   const allItems = state.sessions.filter((s) => {
     if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
-    const kernelLabel = sessionKernelDisplay(s.kernel || (s.file === state.activeFile && state.session && state.session.kernel));
-    if (filter && ![s.title, s.name, kernelLabel].some((value) => String(value || "").toLowerCase().includes(filter))) return false;
-    return true;
+    return sessionMatchesFilter(s, filter);
   });
-  const items = allItems.filter((s) => !state.cwd || !s.cwd || s.cwd === state.cwd);
+  const scopedItems = allItems.filter((s) => !state.cwd || !s.cwd || s.cwd === state.cwd);
 
   els.sessionList.innerHTML = "";
   const frag = document.createDocumentFragment();
@@ -532,14 +594,15 @@ function renderSessionList() {
     frag.appendChild(head);
     for (const session of sessions) frag.appendChild(sessionItemEl(session, opts));
   };
-  const runningItems = items.filter((session) => state.runningSessions.has(session.file));
-  // 已结束的后台会话需要跨项目可见；普通历史会话仍跟随当前项目。
+  const runningItems = scopedItems.filter((session) => state.runningSessions.has(session.file));
+  // 已结束的后台会话跨项目可见；普通最近会话也作为跨项目入口展示。
   const attentionItems = allItems.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
-  const recentItems = items.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
+  const recentItems = allItems.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
   appendStatusGroup("运行中", runningItems, "running");
-  appendStatusGroup("待查看", attentionItems, "attention", { showProject: true });
+  appendStatusGroup("待查看", attentionItems, "attention", { showProject: true, placement: "attention" });
   let lastGroup = null;
-  for (const s of recentItems.slice(0, Math.max(0, 200 - runningItems.length - attentionItems.length))) {
+  const recentVisible = recentItems.slice(0, RECENT_SESSION_LIMIT);
+  for (const s of recentVisible) {
     const g = sessionDayGroup(s.mtime);
     if (g !== lastGroup) {
       lastGroup = g;
@@ -552,9 +615,9 @@ function renderSessionList() {
   }
   els.sessionList.appendChild(frag);
 
-  const visibleCount = new Set([...items, ...attentionItems].map((session) => session.file)).size;
+  const visibleCount = new Set([...runningItems, ...attentionItems, ...recentVisible].map((session) => session.file)).size;
   if (!visibleCount) {
-    const label = isEmptyProjectCwd(state.cwd) ? "空项目还没有会话" : "该项目还没有会话";
+    const label = "暂无最近会话";
     els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
   const projectRunningCount = [...state.runningSessions.values()].filter((cwd) => cwd === state.cwd).length;
@@ -563,6 +626,7 @@ function renderSessionList() {
   els.sidebarFooter.textContent =
     `共 ${visibleCount} 个会话` + (attentionCount ? ` · ${attentionCount} 个待查看` : "") +
     `\n运行中：当前项目 ${projectRunningCount} · 全部 ${totalRunningCount}`;
+  renderProjects();
   if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题 / 运行标记随列表刷新
 }
 
@@ -610,7 +674,6 @@ async function refreshPoolStatus(render = true) {
   const changed = applyRunningSessions(running);
   if (render && changed) {
     renderSessionList();
-    renderProjects();
   }
 }
 

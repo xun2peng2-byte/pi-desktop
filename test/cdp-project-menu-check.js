@@ -12,9 +12,9 @@ const { createCdpClient } = require("./cdp-client");
 const PORT = process.env.CDP_PORT || 9555;
 const fs = require("fs");
 const PROJECT_ITEM_EXPRESSION =
-  'document.querySelector("#project-list .project-item:not(.empty-project-item):not(.active)") || ' +
-  'document.querySelector("#project-list .project-item:not(.empty-project-item).active") || ' +
-  'document.querySelector("#project-list .project-item:not(.empty-project-item)")';
+  'document.querySelector("#project-list .project-item:not(.active)") || ' +
+  'document.querySelector("#project-list .project-item.active") || ' +
+  'document.querySelector("#project-list .project-item")';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;

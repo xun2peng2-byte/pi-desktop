@@ -116,7 +116,7 @@ const emptyProjectCwd = path.join(app.getPath("userData"), "empty-project");
 fs.mkdirSync(emptyProjectCwd, { recursive: true });
 const configStore = new AppConfigStore(
   path.join(app.getPath("userData"), "pi-desktop-config.json"),
-  process.cwd(),
+  emptyProjectCwd,
   { excludedProjects: [emptyProjectCwd] }
 );
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
@@ -550,7 +550,7 @@ app.whenReady().then(async () => {
   // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
   // 同一条 projectStartInflight，不会重复启动频道。
   const startupConfig = loadConfig();
-  const startupCwd = startupConfig.lastCwd || process.cwd();
+  const startupCwd = startupConfig.lastCwd || emptyProjectCwd;
   let startupWarmup = Promise.resolve();
   const startupCli = resolvePiCli();
   if (startupCli) {

@@ -92,3 +92,26 @@ test("app IPC exposes startup state and routes shell controls", async () => {
     "clipboard:copied",
   ]);
 });
+
+test("app IPC defaults startup cwd to the empty workspace", async () => {
+  const { handlers, ipcMain } = createIpc();
+  registerAppIpc({
+    ipcMain,
+    app: { getPath: () => "/home" },
+    BrowserWindow: { fromWebContents: () => null },
+    dialog: {},
+    clipboard: {},
+    getWindow: () => null,
+    getStartupRecoveryReady: async () => {},
+    getStartupRecoveryResult: () => null,
+    loadConfig: () => ({}),
+    resolvePiCli: () => null,
+    getProjectState: () => ({ projects: [], pinnedProjects: [] }),
+    configStore: {},
+    appearanceStore: { getState: () => ({}) },
+    emptyProjectCwd: "/empty",
+    channelManager: {},
+  });
+
+  assert.equal((await handlers.get("app:init")()).cwd, "/empty");
+});

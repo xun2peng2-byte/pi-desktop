@@ -11,7 +11,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupReco
       ...(typeof getAgentKernel === "function" ? { agentKernel: getAgentKernel() } : {}),
       ...(typeof getAgentKernelStatus === "function" ? { agentKernelStatus: getAgentKernelStatus() } : {}),
       cliPath,
-      cwd: config.lastCwd || process.cwd(),
+      cwd: config.lastCwd || emptyProjectCwd,
       emptyProjectCwd,
       recentCwds: config.recentCwds || [],
       projects: projectState.projects,

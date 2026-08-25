@@ -97,7 +97,6 @@ function handleEvent(raw) {
       // 运行指示：主进程推送的运行中会话清单（跨项目）
       if (applyRunningSessions(event.running || [])) {
         renderSessionList();
-        renderProjects();
       }
       return;
     }

@@ -1,10 +1,12 @@
-// 空项目对话测试：须连接到独立的 PI Desktop CDP 实例。
-// 验证固定入口、项目数据隔离，以及空项目中新建会话的完整 RPC 链路。
+// 默认空工作区测试：须连接到独立的 PI Desktop CDP 实例。
+// 验证空工作区不作为项目行展示，以及默认和项目快捷入口的新建会话链路。
 "use strict";
 
+const path = require("node:path");
 const { createCdpClient } = require("./cdp-client");
 
 const PORT = process.env.CDP_PORT || 9561;
+const TEST_PROJECT = path.resolve(__dirname, "..");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
 let send;
@@ -43,22 +45,23 @@ async function main() {
     ws.onopen = resolve;
     ws.onerror = reject;
   });
-  check("应用启动完成", await waitFor("state.bootReady === true"));
+  check("应用启动完成", await waitFor("typeof state !== 'undefined' && state.bootReady === true"));
   const initial = await evaluate(`(() => {
-    const item = document.querySelector('[data-project-kind="empty"]');
+    const items = [...document.querySelectorAll('#project-list .project-item')];
     return {
       cwd: state.emptyProjectCwd,
-      label: item && item.querySelector('.project-name').textContent,
-      removable: !!(item && item.querySelector('.project-del')),
+      emptyRow: !!document.querySelector('[data-project-kind="empty"]'),
+      quickButtons: items.filter((item) => item.querySelector('.project-new-session')).length,
+      projectRows: items.length,
       listed: state.projects.includes(state.emptyProjectCwd),
     };
   })()`);
-  check("侧栏显示固定空项目入口", !!initial.cwd && initial.label === "空项目", JSON.stringify(initial));
-  check("空项目不可移除且不混入项目数据", !initial.removable && !initial.listed, JSON.stringify(initial));
+  check("默认连接到空工作区且不显示空项目行", !!initial.cwd && !initial.emptyRow, JSON.stringify(initial));
+  check("每个项目都有快捷新建按钮", initial.quickButtons === initial.projectRows, JSON.stringify(initial));
+  check("空工作区不混入项目数据", !initial.listed, JSON.stringify(initial));
 
-  await evaluate(`document.querySelector('[data-project-kind="empty"]').click()`);
   check(
-    "空项目工作区连接成功",
+    "默认空工作区连接成功",
     await waitFor("state.connected === true && state.cwd === state.emptyProjectCwd"),
     await evaluate("state.cwd")
   );
@@ -66,7 +69,11 @@ async function main() {
     status: document.getElementById('status-right').textContent,
     body: (document.querySelector('#chat .chat-empty p') || {}).textContent || '',
   })`);
-  check("界面隐藏内部工作目录", emptyUi.status.startsWith("空项目  ·") && emptyUi.body.includes("不绑定项目目录"), JSON.stringify(emptyUi));
+  check(
+    "界面隐藏内部工作目录",
+    !emptyUi.status.includes(initial.cwd) && !emptyUi.body.includes(initial.cwd) && emptyUi.body.includes("不绑定项目目录"),
+    JSON.stringify(emptyUi)
+  );
 
   await evaluate(`document.getElementById('btn-new-session').click()`);
   check(
@@ -77,6 +84,20 @@ async function main() {
   check(
     "新会话仍绑定空项目上下文",
     await evaluate("state.connected === true && state.cwd === state.emptyProjectCwd && state.session.sessionFile === state.activeFile")
+  );
+
+  await evaluate(`(async () => {
+    if (!state.projects.includes(${JSON.stringify(TEST_PROJECT)})) {
+      state.projects = await window.piDesktop.addProject(${JSON.stringify(TEST_PROJECT)});
+    }
+    renderProjects();
+  })()`);
+  await waitFor(`!!document.querySelector('#project-list .project-item[data-cwd=' + JSON.stringify(${JSON.stringify(TEST_PROJECT)}) + '] .project-new-session')`);
+  await evaluate(`document.querySelector('#project-list .project-item[data-cwd=' + JSON.stringify(${JSON.stringify(TEST_PROJECT)}) + '] .project-new-session')?.click()`);
+  check(
+    "项目快捷按钮创建当前项目会话",
+    await waitFor(`state.connected === true && state.cwd === ${JSON.stringify(TEST_PROJECT)} && !state.sessionPreparing && !!state.activeFile`),
+    await evaluate("({ cwd: state.cwd, file: state.activeFile })")
   );
 
   console.log(failures ? `\n${failures} 项失败` : "\n全部通过");
