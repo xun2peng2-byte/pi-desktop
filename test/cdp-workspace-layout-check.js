@@ -5,7 +5,7 @@ const { createCdpClient } = require("./cdp-client");
 
 const fs = require("fs");
 const PORT = process.env.CDP_PORT || 9666;
-const SCREENSHOT_DIR = process.env.CDP_SCREENSHOT_DIR || "C:/tmp";
+const SCREENSHOT_DIR = process.env.CDP_SCREENSHOT_DIR || process.env.PI_TEST_ARTIFACT_DIR || "C:/tmp";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
@@ -93,7 +93,7 @@ async function main() {
   assert(wide.topbar.height <= 44, `顶部栏过高: ${wide.topbar.height}px`);
   assert(wide.topbarActions.join(",") === "btn-inspector,btn-git,btn-provider,btn-ssh,btn-sound,btn-export",
     `会话工具未与审阅并列: ${wide.topbarActions}`);
-  assert(wide.tabbarTools.join(",") === "btn-provider-manager,btn-db,btn-usage-dashboard,btn-extensions,btn-theme,btn-about,btn-terminal,wtab-add",
+  assert(wide.tabbarTools.join(",") === "btn-provider-manager,btn-db,btn-usage-dashboard,btn-extensions,btn-theme,btn-about,btn-terminal,btn-remote-control,wtab-add",
     `全局模块未与终端并列: ${wide.tabbarTools}`);
   assert(wide.chat.width >= 760, `宽屏聊天区过窄: ${wide.chat.width}px`);
   assert(wide.inspector.width >= 290 && wide.inspector.width <= 330, `审阅栏宽度异常: ${wide.inspector.width}px`);
@@ -341,7 +341,7 @@ async function main() {
   const wideScreenshot = await screenshot("pi-workspace-layout-wide.png");
 
   const sidebar = await evaluate(`(() => {
-    const cwd = state.cwd || "C:/tmp/layout-check";
+    const cwd = state.emptyProjectCwd;
     state.cwd = cwd;
     state.sessions = [
       { file: "C:/tmp/layout-running.jsonl", cwd, title: "后台执行中的会话", mtime: Date.now(), size: 164000 },
@@ -365,11 +365,11 @@ async function main() {
     };
   })()`);
   assert(sidebar.groups[0] === "运行中1", `运行中分组异常: ${sidebar.groups}`);
-  assert(sidebar.groups[1] === "待查看2", `待查看分组异常: ${sidebar.groups}`);
-  assert(sidebar.running === 1 && sidebar.attention === 2, "会话状态样式未渲染");
-  assert(sidebar.attentionProjects.length === 2, `跨项目已结束会话未显示项目名: ${sidebar.attentionProjects}`);
+  assert(sidebar.groups[1] === "待查看1", `待查看分组异常: ${sidebar.groups}`);
+  assert(sidebar.running === 1 && sidebar.attention === 1, "会话状态样式未渲染");
+  assert(sidebar.attentionProjects.length === 0, `无项目最近会话不应显示项目名: ${sidebar.attentionProjects}`);
   assert(sidebar.sizes.every((text) => !text.includes("kKB")), `文件大小格式未修正: ${sidebar.sizes}`);
-  assert(sidebar.footer.includes("2 个待查看"), `已结束会话统计异常: ${sidebar.footer}`);
+  assert(sidebar.footer.includes("1 个待查看"), `已结束会话统计异常: ${sidebar.footer}`);
   assert(sidebar.footer.includes("运行中：当前项目 1 · 全部 2"), `运行中统计异常: ${sidebar.footer}`);
   assert(sidebar.footerFits, `侧栏底部统计溢出: ${sidebar.footer}`);
   await setViewport(900, 760);

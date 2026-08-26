@@ -20,5 +20,8 @@ or add `--no-build` to reuse an existing package. The import command replaces
 only this plugin's directory and does not require PI Desktop. Restart PyCharm
 after importing.
 
-The build requires JDK 21 and Gradle. Configure the Pi executable in the plugin
-settings, or make `pi`/`pi.cmd` available on `PATH`.
+The build requires JDK 21. The desktop tool detects JDK 21 installations and
+Gradle from `PI_GRADLE`, `gradlew`, `PATH`, `GRADLE_HOME`, and the local Gradle
+cache. If none is available, install Gradle or set `PI_GRADLE` to its executable.
+Configure the Pi executable in the plugin settings, or make `pi`/`pi.cmd`
+available on `PATH`.

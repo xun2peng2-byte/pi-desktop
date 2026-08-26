@@ -65,29 +65,197 @@ function printHelp() {
   ].join("\n") + "\n");
 }
 
-function run(command, args, cwd = ROOT) {
-  const isBatch = process.platform === "win32" && /\.(?:bat|cmd)$/i.test(command);
-  const quoteWindows = (value) => /[\s&|<>^]/.test(value)
-    ? `"${String(value).replace(/"/g, '\\"')}"`
-    : String(value);
-  const result = isBatch
-    ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `${quoteWindows(command)} ${args.map(quoteWindows).join(" ")}`], {
-      cwd,
-      stdio: "inherit",
+function commandOnPath(names, env = process.env) {
+  const resolver = process.platform === "win32" ? "where.exe" : "which";
+  for (const name of names) {
+    const result = spawnSync(resolver, [name], {
+      encoding: "utf8",
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-    })
-    : spawnSync(command, args, { cwd, stdio: "inherit", windowsHide: true });
-  if (result.error) fail(`${command} failed: ${result.error.message}`);
-  if (result.status !== 0) fail(`${command} exited with code ${result.status}`);
+    });
+    if (result.error || result.status !== 0) continue;
+    const found = String(result.stdout || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((file) => file && fs.existsSync(file));
+    if (found) return found;
+  }
+  return null;
 }
 
-function gradleCommand() {
-  return process.env.PI_GRADLE || (process.platform === "win32" ? "gradle.bat" : "gradle");
+function findFiles(root, names, depth = 3) {
+  if (!root || depth < 0) return [];
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (const entry of entries) {
+    const file = path.join(root, entry.name);
+    if (entry.isFile() && names.includes(entry.name.toLowerCase())) found.push(file);
+    if (entry.isDirectory() && depth > 0) found.push(...findFiles(file, names, depth - 1));
+  }
+  return found;
+}
+
+function isJavaHome(candidate) {
+  if (!candidate) return false;
+  const executable = process.platform === "win32" ? "java.exe" : "java";
+  return fs.existsSync(path.join(candidate, "bin", executable));
+}
+
+function javaMajorVersion(candidate) {
+  if (!isJavaHome(candidate)) return null;
+  try {
+    const release = fs.readFileSync(path.join(candidate, "release"), "utf8");
+    const value = release.match(/^JAVA_VERSION="([^"]+)"/m)?.[1];
+    if (value) {
+      const major = Number(value.startsWith("1.") ? value.split(".")[1] : value.split(/[.-]/)[0]);
+      if (Number.isInteger(major)) return major;
+    }
+  } catch {
+    // Older JDK layouts may not expose a release file.
+  }
+  const executable = path.join(candidate, "bin", process.platform === "win32" ? "java.exe" : "java");
+  const result = spawnSync(executable, ["-version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`;
+  const value = output.match(/version\s+["'](?:1\.)?(\d+)/i)?.[1];
+  return value ? Number(value) : null;
+}
+
+function javaHomeFromCommand(command) {
+  return command ? path.dirname(path.dirname(command)) : null;
+}
+
+function javaCandidates(env = process.env) {
+  const configured = env.JAVA_HOME || env.JDK_HOME;
+  const fromPath = javaHomeFromCommand(commandOnPath(
+    process.platform === "win32" ? ["java.exe", "java"] : ["java"],
+    env,
+  ));
+  const candidates = [configured, fromPath].filter(isJavaHome);
+  if (process.platform !== "win32") return candidates;
+
+  const programFiles = env.ProgramFiles || "C:\\Program Files";
+  const localAppData = env.LOCALAPPDATA || "";
+  const userHome = env.USERPROFILE || env.HOME || "";
+  const roots = [
+    path.join(programFiles, "Eclipse Adoptium"),
+    path.join(programFiles, "Java"),
+    path.join(programFiles, "Microsoft"),
+    path.join(programFiles, "Amazon Corretto"),
+    path.join(programFiles, "JetBrains"),
+    path.join(localAppData, "Programs", "Eclipse Adoptium"),
+    path.join(localAppData, "JetBrains", "Toolbox", "apps"),
+    path.join(userHome, ".jdks"),
+  ].filter(Boolean);
+  const executable = process.platform === "win32" ? "java.exe" : "java";
+  const discovered = roots.flatMap((root) => findFiles(root, [executable], 8).map(javaHomeFromCommand));
+  candidates.push(...[...roots, ...discovered].filter(isJavaHome));
+  return [...new Set(candidates)];
+}
+
+function findJavaHome(env = process.env) {
+  return javaCandidates(env).find((candidate) => javaMajorVersion(candidate) === 21) || null;
+}
+
+function javaVersionSummary(env = process.env) {
+  const versions = javaCandidates(env).map((candidate) => `${candidate}=${javaMajorVersion(candidate) || "未知"}`);
+  return versions.length ? versions.join(", ") : "未发现可执行的 Java";
+}
+
+function effectiveEnvironment(env = process.env) {
+  return { ...env };
+}
+
+function findGradleCommand(env = process.env) {
+  const configured = String(env.PI_GRADLE || env.PI_DESKTOP_GRADLE || "").trim().replace(/^['"]|['"]$/g, "");
+  if (configured) {
+    const configuredPath = /[\\/]/.test(configured) || /\.(?:bat|cmd|exe)$/i.test(configured)
+      ? path.resolve(ROOT, configured)
+      : commandOnPath([configured], env);
+    try {
+      if (configuredPath && fs.statSync(configuredPath).isFile()) return configuredPath;
+    } catch {
+      // Continue with the other Gradle locations when the override is stale.
+    }
+  }
+  const wrapper = path.join(PLUGIN_ROOT, process.platform === "win32" ? "gradlew.bat" : "gradlew");
+  if (fs.existsSync(wrapper)) return wrapper;
+
+  const fromPath = commandOnPath(
+    process.platform === "win32" ? ["gradle.bat", "gradle.cmd", "gradle"] : ["gradle"],
+    env,
+  );
+  if (fromPath) return fromPath;
+
+  const userHome = env.USERPROFILE || env.HOME || "";
+  const gradleHome = env.GRADLE_HOME;
+  const gradleUserHome = env.GRADLE_USER_HOME || path.join(userHome, ".gradle");
+  const roots = [
+    gradleHome,
+    process.platform === "win32" ? path.join(env.ProgramFiles || "C:\\Program Files", "Gradle") : "/opt/gradle",
+    path.join(env.LOCALAPPDATA || "", "Programs", "Gradle"),
+    path.join(userHome, "scoop", "apps", "gradle", "current"),
+    path.join(gradleUserHome, "wrapper", "dists"),
+    path.join(gradleUserHome, "pi-desktop"),
+  ].filter(Boolean);
+  const names = process.platform === "win32" ? ["gradle.bat", "gradle.cmd"] : ["gradle"];
+  return roots.flatMap((root) => findFiles(root, names, 7))[0] || null;
+}
+
+function finishRun(result, label) {
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${label} exited with code ${result.status}`);
+}
+
+function run(command, args, cwd = ROOT, env = process.env) {
+  const isBatch = process.platform === "win32" && /\.(?:bat|cmd)$/i.test(command);
+  const options = { cwd, stdio: "inherit", env, windowsHide: true };
+  if (!isBatch) return finishRun(spawnSync(command, args, options), command);
+
+  const requiresLocalBatch = /[\\/]/.test(command) || /["\r\n&|<>^;]/.test(command);
+  if (requiresLocalBatch) {
+    const resolvedCommand = path.resolve(command);
+    let stat;
+    try { stat = fs.statSync(resolvedCommand); } catch { stat = null; }
+    if (!stat?.isFile()) throw new Error("Windows 批处理命令不是文件");
+  }
+  const batchEnv = { ...env, PI_DESKTOP_BATCH_COMMAND: requiresLocalBatch ? path.resolve(command) : command };
+  const argumentTokens = args.map((value, index) => {
+    const text = String(value);
+    if (/["\r\n]/.test(text)) throw new Error("Windows 批处理参数无法安全引用");
+    const name = `PI_DESKTOP_BATCH_ARG_${index}`;
+    batchEnv[name] = text;
+    return `"%${name}%"`;
+  });
+  const commandLine = `""%PI_DESKTOP_BATCH_COMMAND%"${argumentTokens.length ? ` ${argumentTokens.join(" ")}` : ""}"`;
+  return finishRun(spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/v:off", "/s", "/c", commandLine], {
+    ...options,
+    env: batchEnv,
+    windowsVerbatimArguments: true,
+  }), command);
 }
 
 function buildPlugin() {
   log("Building standalone plugin...");
-  run(gradleCommand(), ["buildPlugin", "--no-daemon"], PLUGIN_ROOT);
+  const env = effectiveEnvironment({ ...process.env });
+  const javaHome = findJavaHome(env);
+  const command = findGradleCommand(env);
+  const missing = [];
+  if (!javaHome) missing.push(`未找到 JDK 21（检测到：${javaVersionSummary(env)}；当前 PATH：${env.PATH || "空"}）`);
+  if (!command) missing.push(`未找到 Gradle（未发现 gradlew、GRADLE_HOME/GRADLE_USER_HOME 或 PATH 中的 gradle；当前 PATH：${env.PATH || "空"}）`);
+  if (missing.length) fail(missing.join("\n"));
+  env.JAVA_HOME = javaHome;
+  env.PATH = [path.join(javaHome, "bin"), env.PATH].filter(Boolean).join(path.delimiter);
+  try {
+    run(command, ["buildPlugin", "--no-daemon"], PLUGIN_ROOT, env);
+  } catch (error) {
+    fail(`构建 PyCharm 插件失败：${error.message || error}。请检查 JDK 21、Gradle 及网络依赖`);
+  }
 }
 
 function newestArchive() {
@@ -157,19 +325,20 @@ function targets(options) {
   return installations;
 }
 
-function javaTool() {
+function javaTool(env = process.env) {
   const name = process.platform === "win32" ? "jar.exe" : "jar";
-  return process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", name) : name;
+  const javaHome = findJavaHome(env) || env.JAVA_HOME;
+  return javaHome ? path.join(javaHome, "bin", name) : name;
 }
 
-function archiveEntries(archive) {
-  const result = spawnSync(javaTool(), ["tf", archive], { encoding: "utf8", windowsHide: true });
+function archiveEntries(archive, env = process.env) {
+  const result = spawnSync(javaTool(env), ["tf", archive], { encoding: "utf8", windowsHide: true });
   if (result.error || result.status !== 0) fail(`Invalid PyCharm plugin ZIP: ${archive}`);
   return String(result.stdout).split(/\r?\n/).filter(Boolean);
 }
 
-function validateArchive(archive) {
-  for (const entry of archiveEntries(archive)) {
+function validateArchive(archive, env = process.env) {
+  for (const entry of archiveEntries(archive, env)) {
     const normalized = entry.replace(/\\/g, "/");
     if (normalized.startsWith("/") || /^[a-z]:\//i.test(normalized) || normalized.split("/").includes("..")) {
       fail(`Plugin ZIP contains an unsafe path: ${entry}`);
@@ -177,7 +346,7 @@ function validateArchive(archive) {
   }
 }
 
-function hasDescriptor(directory) {
+function hasDescriptor(directory, env = process.env) {
   if (fs.existsSync(path.join(directory, "META-INF", "plugin.xml"))) return true;
   let jars;
   try {
@@ -186,28 +355,28 @@ function hasDescriptor(directory) {
     return false;
   }
   return jars.some((name) => {
-    const result = spawnSync(javaTool(), ["tf", path.join(directory, "lib", name)], { encoding: "utf8", windowsHide: true });
+    const result = spawnSync(javaTool(env), ["tf", path.join(directory, "lib", name)], { encoding: "utf8", windowsHide: true });
     return result.status === 0 && String(result.stdout).split(/\r?\n/).includes("META-INF/plugin.xml");
   });
 }
 
-function extractedPlugin(staging) {
-  if (hasDescriptor(staging)) return staging;
+function extractedPlugin(staging, env = process.env) {
+  if (hasDescriptor(staging, env)) return staging;
   const children = fs.readdirSync(staging, { withFileTypes: true }).filter((entry) => entry.isDirectory());
   if (children.length === 1) {
     const nested = path.join(staging, children[0].name);
-    if (hasDescriptor(nested)) return nested;
+    if (hasDescriptor(nested, env)) return nested;
   }
   fail("Plugin ZIP does not contain META-INF/plugin.xml");
 }
 
-function replaceDirectory(source, destination) {
+function replaceDirectory(source, destination, env = process.env) {
   const backup = `${destination}.backup-${process.pid}`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   if (fs.existsSync(destination)) fs.renameSync(destination, backup);
   try {
     fs.renameSync(source, destination);
-    if (!hasDescriptor(destination)) fail("Installed plugin failed descriptor validation");
+    if (!hasDescriptor(destination, env)) fail("Installed plugin failed descriptor validation");
     fs.rmSync(backup, { recursive: true, force: true });
   } catch (error) {
     fs.rmSync(destination, { recursive: true, force: true });
@@ -217,7 +386,7 @@ function replaceDirectory(source, destination) {
 }
 
 function installArchive(archive, executable, dryRun, env = process.env) {
-  validateArchive(archive);
+  validateArchive(archive, env);
   const pluginsRoot = path.join(dataRoot(executable, env), "plugins");
   const destination = path.join(pluginsRoot, "pi-pycharm-plugin");
   log(`${dryRun ? "Would install" : "Installing"} ${archive} -> ${destination}`);
@@ -225,8 +394,8 @@ function installArchive(archive, executable, dryRun, env = process.env) {
   fs.mkdirSync(pluginsRoot, { recursive: true });
   const staging = fs.mkdtempSync(path.join(pluginsRoot, ".pi-pycharm-plugin-"));
   try {
-    run(javaTool(), ["xf", archive], staging);
-    replaceDirectory(extractedPlugin(staging), destination);
+    run(javaTool(env), ["xf", archive], staging, env);
+    replaceDirectory(extractedPlugin(staging, env), destination, env);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -255,4 +424,13 @@ if (require.main === module) {
   }
 }
 
-module.exports = { dataRoot, installArchive, newestArchive, parseArgs, targets };
+module.exports = {
+  dataRoot,
+  findGradleCommand,
+  findJavaHome,
+  installArchive,
+  javaMajorVersion,
+  newestArchive,
+  parseArgs,
+  targets,
+};

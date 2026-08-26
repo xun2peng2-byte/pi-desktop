@@ -8,7 +8,9 @@ let projectPrepareTimer = null;
 let projectPrepareTarget = null;
 let projectDragCwd = null;
 const expandedProjectCwds = new Set();
+const expandedProjectSessionCwds = new Set();
 const RECENT_SESSION_LIMIT = 20;
+const PROJECT_SESSION_LIMIT = 5;
 
 const PROJECT_PIN_ICON =
   '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>';
@@ -62,16 +64,10 @@ function projectItemEl(p, { running = false, phase = null, pinned = false, expan
       `<button class="project-del" data-tip="移除项目">${ICON_X_SM}</button>` +
       `</div>`;
   el.addEventListener("click", () => {
-    const isCurrent = p === state.cwd && !state.projectConnecting;
-    if (isCurrent) {
-      if (expandedProjectCwds.has(p)) expandedProjectCwds.delete(p);
-      else expandedProjectCwds.add(p);
-      renderProjects();
-      return;
-    }
-    expandedProjectCwds.add(p);
+    if (expandedProjectCwds.has(p)) expandedProjectCwds.delete(p);
+    else expandedProjectCwds.add(p);
     renderProjects();
-    switchProject(p);
+    if (p !== state.cwd || state.projectConnecting) switchProject(p);
   });
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
   el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
@@ -111,6 +107,12 @@ function sessionMatchesFilter(session, filter) {
     .some((value) => String(value || "").toLowerCase().includes(filter));
 }
 
+// Project sessions live below their project; Recent is reserved for sessions
+// that do not have a default project location.
+function isRecentUnscopedSession(session) {
+  return !session || !session.cwd || isEmptyProjectCwd(session.cwd);
+}
+
 function sessionsForProject(cwd) {
   const filter = state.sessionFilter.toLowerCase();
   return state.sessions.filter((session) =>
@@ -129,7 +131,27 @@ function renderProjectSessions(cwd) {
     container.innerHTML = '<div class="project-session-empty">暂无会话</div>';
     return container;
   }
-  for (const session of sessions) container.appendChild(sessionItemEl(session, { placement: `project:${cwd}` }));
+  const expanded = expandedProjectSessionCwds.has(cwd);
+  const visibleSessions = expanded ? sessions : sessions.slice(0, PROJECT_SESSION_LIMIT);
+  for (const session of visibleSessions) {
+    container.appendChild(sessionItemEl(session, { placement: `project:${cwd}` }));
+  }
+  if (sessions.length > PROJECT_SESSION_LIMIT) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "project-session-more" + (expanded ? " expanded" : "");
+    more.setAttribute("aria-expanded", expanded ? "true" : "false");
+    more.innerHTML =
+      `<span>${expanded ? "收起" : `展开显示（${sessions.length - PROJECT_SESSION_LIMIT}）`}</span>` +
+      PROJECT_EXPAND_ICON;
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (expanded) expandedProjectSessionCwds.delete(cwd);
+      else expandedProjectSessionCwds.add(cwd);
+      renderProjects();
+    });
+    container.appendChild(more);
+  }
   return container;
 }
 
@@ -253,8 +275,7 @@ async function openProjectMenu(p, x, y) {
     closeProjectMenu();
 
     if (act === "new-session") {
-      if (!isActive) switchProject(p);
-      els.btnNewSession.click();
+      await createProjectSession(p);
     } else if (act === "open-git") {
       if (window.WorkspaceTabs) window.WorkspaceTabs.openGitTab(p);
       else if (window.GitPanel) window.GitPanel.openContext(p);
@@ -296,6 +317,9 @@ function applyProjectState(next) {
   state.pinnedProjects = new Set(next.pinnedProjects);
   for (const cwd of expandedProjectCwds) {
     if (!state.projects.includes(cwd)) expandedProjectCwds.delete(cwd);
+  }
+  for (const cwd of expandedProjectSessionCwds) {
+    if (!state.projects.includes(cwd)) expandedProjectSessionCwds.delete(cwd);
   }
   return true;
 }
@@ -397,10 +421,6 @@ els.projectList.addEventListener("drop", (event) => {
 els.projectList.addEventListener("dragend", endProjectDrag);
 
 async function switchProject(p) {
-  if (!expandedProjectCwds.has(p)) {
-    expandedProjectCwds.add(p);
-    renderProjects();
-  }
   if (p === state.cwd && !state.projectConnecting) return true;
   // 项目导航先在本地立即生效；目标频道在后台连接，发送时会等待它就绪。
   return connectTo(p);
@@ -415,6 +435,7 @@ async function removeProject(p) {
   state.projects = await api.removeProject(p);
   state.pinnedProjects.delete(p);
   expandedProjectCwds.delete(p);
+  expandedProjectSessionCwds.delete(p);
   if (p === state.cwd && state.projects.length) {
     await connectTo(state.projects[0]);
     return;
@@ -580,9 +601,8 @@ function renderSessionList() {
   const filter = state.sessionFilter.toLowerCase();
   const allItems = state.sessions.filter((s) => {
     if (state.pinned.has(s.file)) return false; // 置顶会话统一在顶部置顶区
-    return sessionMatchesFilter(s, filter);
+    return isRecentUnscopedSession(s) && sessionMatchesFilter(s, filter);
   });
-  const scopedItems = allItems.filter((s) => !state.cwd || !s.cwd || s.cwd === state.cwd);
 
   els.sessionList.innerHTML = "";
   const frag = document.createDocumentFragment();
@@ -594,12 +614,11 @@ function renderSessionList() {
     frag.appendChild(head);
     for (const session of sessions) frag.appendChild(sessionItemEl(session, opts));
   };
-  const runningItems = scopedItems.filter((session) => state.runningSessions.has(session.file));
-  // 已结束的后台会话跨项目可见；普通最近会话也作为跨项目入口展示。
+  const runningItems = allItems.filter((session) => state.runningSessions.has(session.file));
   const attentionItems = allItems.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
   const recentItems = allItems.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
   appendStatusGroup("运行中", runningItems, "running");
-  appendStatusGroup("待查看", attentionItems, "attention", { showProject: true, placement: "attention" });
+  appendStatusGroup("待查看", attentionItems, "attention");
   let lastGroup = null;
   const recentVisible = recentItems.slice(0, RECENT_SESSION_LIMIT);
   for (const s of recentVisible) {
@@ -961,7 +980,13 @@ async function startAgentTask({ cwd, prompt } = {}) {
   return true;
 }
 
-els.btnNewSession.addEventListener("click", () => beginNewSession());
+function createUnscopedSession() {
+  if (!state.emptyProjectCwd) return Promise.resolve(false);
+  if (state.cwd === state.emptyProjectCwd && !state.projectConnecting) return beginNewSession();
+  return createProjectSession(state.emptyProjectCwd);
+}
+
+els.btnNewSession.addEventListener("click", () => createUnscopedSession());
 
 let sessionSwitching = false;
 let sessionSwitchPromise = null;

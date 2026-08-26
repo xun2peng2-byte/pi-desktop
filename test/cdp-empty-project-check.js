@@ -92,12 +92,23 @@ async function main() {
     }
     renderProjects();
   })()`);
-  await waitFor(`!!document.querySelector('#project-list .project-item[data-cwd=' + JSON.stringify(${JSON.stringify(TEST_PROJECT)}) + '] .project-new-session')`);
-  await evaluate(`document.querySelector('#project-list .project-item[data-cwd=' + JSON.stringify(${JSON.stringify(TEST_PROJECT)}) + '] .project-new-session')?.click()`);
+  await waitFor(`!![...document.querySelectorAll("#project-list .project-item")]
+    .find((item) => item.dataset.cwd === ${JSON.stringify(TEST_PROJECT)})?.querySelector(".project-new-session")`);
+  await evaluate(`([...document.querySelectorAll("#project-list .project-item")]
+    .find((item) => item.dataset.cwd === ${JSON.stringify(TEST_PROJECT)}))?.querySelector(".project-new-session")?.click()`);
   check(
     "项目快捷按钮创建当前项目会话",
     await waitFor(`state.connected === true && state.cwd === ${JSON.stringify(TEST_PROJECT)} && !state.sessionPreparing && !!state.activeFile`),
     await evaluate("({ cwd: state.cwd, file: state.activeFile })")
+  );
+
+  const projectSessionFile = await evaluate("state.activeFile");
+  await evaluate(`document.getElementById("btn-new-session").click()`);
+  check(
+    "最近加号创建无项目会话",
+    await waitFor(`state.connected === true && state.cwd === state.emptyProjectCwd && !state.sessionPreparing &&
+      !!state.activeFile && state.activeFile !== ${JSON.stringify(projectSessionFile)}`),
+    await evaluate("({ cwd: state.cwd, emptyProjectCwd: state.emptyProjectCwd, file: state.activeFile })")
   );
 
   console.log(failures ? `\n${failures} 项失败` : "\n全部通过");

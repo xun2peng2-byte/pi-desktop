@@ -322,6 +322,15 @@ button { font-family: var(--sans); }
   pointer-events: none;
 }
 
+/* Projects and Recent are one navigable surface, like the Codex sidebar. */
+#sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
 /* 侧边栏宽度拖拽手柄 */
 #sidebar-resizer {
   width: 7px;
@@ -369,10 +378,14 @@ body.col-resizing * { cursor: col-resize !important; }
 .head-deco { width: 11px; height: 11px; color: var(--text-faint); opacity: 0.7; }
 
 /* 置顶会话列表（跨项目，位于项目之上） */
-.pinned-list { overflow-y: auto; max-height: 180px; }
+.pinned-list { overflow: visible; }
 
 /* 项目列表 */
-.project-list { overflow-y: auto; max-height: min(56vh, 520px); }
+.side-section.projects-section {
+  flex: none;
+  overflow: visible;
+}
+.project-list { overflow: visible; }
 .project-group { min-width: 0; }
 
 .project-item {
@@ -432,6 +445,24 @@ body.col-resizing * { cursor: col-resize !important; }
   border-radius: 8px;
 }
 .project-session-empty { padding: 5px 8px 8px; color: var(--text-faint); font-size: 11px; }
+.project-session-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.project-session-more:hover { color: var(--text); background: var(--accent-soft); }
+.project-session-more .project-expand-icon { width: 10px; height: 10px; }
+.project-session-more.expanded .project-expand-icon { transform: rotate(90deg); }
 
 /* 会话搜索 */
 .session-filter-wrap { position: relative; margin: 0 2px 10px; }
@@ -460,7 +491,8 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-filter:focus { border-color: var(--accent-border); box-shadow: var(--ring); background: var(--bg-elevated); }
 
 /* 会话列表 */
-.session-list { flex: 1; overflow-y: auto; padding: 0 2px 8px; }
+.side-section.sessions-section { flex: none; min-height: 0; overflow: visible; }
+.session-list { overflow: visible; padding: 0 2px 8px; }
 
 /* 日期分组标题（吸顶） */
 .session-group-head {

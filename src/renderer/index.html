@@ -84,6 +84,7 @@
   <div id="app">
     <!-- 侧边栏 -->
     <aside id="sidebar">
+      <div id="sidebar-scroll">
       <!-- 置顶会话：跨项目，位于项目之上 -->
       <div class="side-section pinned-section" id="pinned-section" hidden>
         <div class="side-section-head">
@@ -110,7 +111,7 @@
       <div class="side-section grow sessions-section">
         <div class="side-section-head">
           <span>最近</span>
-          <button id="btn-new-session" class="icon-btn" data-tip="新建会话（Ctrl+N）">
+          <button id="btn-new-session" class="icon-btn" data-tip="新建无项目会话（Ctrl+N）" aria-label="新建无项目会话">
             <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
           </button>
         </div>
@@ -121,6 +122,7 @@
         <div id="session-list" class="session-list"></div>
       </div>
 
+      </div>
       <div class="sidebar-footer" id="sidebar-footer"></div>
     </aside>
 
