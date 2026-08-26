@@ -11,7 +11,7 @@ function hasPendingChannelWork(channel) {
     clientPending && typeof clientPending.size === "number" && clientPending.size > 0
   );
   const hasPendingBundle = !!(channel.bundleCache && channel.bundleCache.pending);
-  return hasPendingRpc || hasPendingBundle;
+  return hasPendingRpc || hasPendingBundle || !!channel.operationTail;
 }
 
 function isChannelIdle(channel) {

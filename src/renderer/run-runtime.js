@@ -180,14 +180,18 @@ function updateStatusRight() {
 let queueSeq = 0;
 let jumpPending = null; // 已点「插队」、等待当前回复中断后立即发送的队列项
 
-function queueState() {
-  const key = state.activeFile || "__pending__";
+function queueStateForFile(file) {
+  const key = file || "__pending__";
   let qs = state.sendQueues.get(key);
   if (!qs) {
     qs = { items: [], paused: false };
     state.sendQueues.set(key, qs);
   }
   return qs;
+}
+
+function queueState() {
+  return queueStateForFile(state.activeFile);
 }
 
 function pruneEmptySendQueues() {
@@ -336,12 +340,7 @@ async function sendQueueItem(item) {
     }
     // 识图期间切走了会话：消息放回原会话的队列，不把问题发进别的会话；切回后自动续发
     if (state.activeFile !== sendFile) {
-      let q = state.sendQueues.get(sendFile);
-      if (!q) {
-        q = { items: [], paused: false };
-        state.sendQueues.set(sendFile, q);
-      }
-      q.items.unshift(item);
+      queueStateForFile(sendFile).items.unshift(item);
       renderQueueChips();
       toast("会话已切换，消息仍保留在队列中", "warning", 3000);
       return false;
@@ -350,9 +349,13 @@ async function sendQueueItem(item) {
   // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
   // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
   if (state.autoThinking && state.session && state.session.model && state.session.model.reasoning) {
-    await api.command({ type: "set_thinking_level", level: autoThinkingLevel(message) });
+    await api.command({
+      type: "set_thinking_level",
+      level: autoThinkingLevel(message),
+      __sessionFile: sendFile,
+    });
   }
-  const cmd = { type: "prompt", message };
+  const cmd = { type: "prompt", message, __sessionFile: sendFile };
   if (images && images.length) cmd.images = images;
   const res = await api.command(cmd);
   if (!res || res.success === false) {
@@ -365,7 +368,7 @@ async function sendQueueItem(item) {
         if (pendingVisionBlock.el) pendingVisionBlock.el.remove();
       }
     }
-    queueState().items.unshift(item);
+    queueStateForFile(sendFile).items.unshift(item);
     renderQueueChips();
     if (!res || (!res.cancelled && !res.stale)) {
       toast((res && res.error) || "消息被拒绝", "error");

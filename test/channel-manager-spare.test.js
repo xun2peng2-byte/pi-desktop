@@ -42,6 +42,11 @@ class FakeClient extends EventEmitter {
     this.stopped = false;
     this.commands = [];
     this.forkGate = null;
+    this.forkMessagesGate = null;
+    this.switchGate = null;
+    this.setModelGate = null;
+    this.ignoreSwitch = false;
+    this.failNextState = false;
     this.metadataHasMessages = false;
     this.stateData = { ...initialState };
     clients.push(this);
@@ -65,10 +70,19 @@ class FakeClient extends EventEmitter {
       return { success: true, data: {} };
     }
     if (command.type === "switch_session") {
-      this.sessionFile = command.sessionPath;
+      if (this.switchGate) {
+        const gate = this.switchGate;
+        this.switchGate = null;
+        await gate;
+      }
+      if (!this.ignoreSwitch) this.sessionFile = command.sessionPath;
       return { success: true, data: {} };
     }
     if (command.type === "get_state") {
+      if (this.failNextState) {
+        this.failNextState = false;
+        return { success: false, error: "state unavailable" };
+      }
       if (this.stateGate) {
         const gate = this.stateGate;
         this.stateGate = null;
@@ -89,12 +103,22 @@ class FakeClient extends EventEmitter {
       return { success: true, data: { text: "original", cancelled: false } };
     }
     if (command.type === "get_fork_messages") {
+      if (this.forkMessagesGate) {
+        const gate = this.forkMessagesGate;
+        this.forkMessagesGate = null;
+        await gate;
+      }
       return { success: true, data: { messages: [{ entryId: "latest-user", text: "same text" }] } };
     }
     if (command.type === "get_available_thinking_levels") {
       return { success: true, data: { levels: ["off"] } };
     }
     if (command.type === "set_model") {
+      if (this.setModelGate) {
+        const gate = this.setModelGate;
+        this.setModelGate = null;
+        await gate;
+      }
       this.stateData.model = { provider: command.provider, id: command.modelId };
       return { success: true, data: this.stateData.model };
     }
@@ -422,11 +446,31 @@ test("new sessions inherit the active model and thinking level", async (t) => {
   const types = clients[0].commands.map((command) => command.type);
   const newSessionIndex = types.indexOf("new_session");
   assert.ok(newSessionIndex >= 0);
-  assert.deepEqual(types.slice(newSessionIndex, newSessionIndex + 3), [
+  assert.deepEqual(types.slice(newSessionIndex, newSessionIndex + 5), [
     "new_session",
+    "get_state",
     "set_model",
     "set_thinking_level",
+    "get_state",
   ]);
+  const state = await clients[0].sendCommand({ type: "get_state" });
+  assert.equal(state.data.model.id, "model-selected");
+  assert.equal(state.data.thinkingLevel, "high");
+});
+
+test("new sessions inherit the session cache when a live state read fails", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: {
+      model: { provider: "router", id: "model-selected", name: "Selected" },
+      thinkingLevel: "high",
+    },
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  clients[0].failNextState = true;
+  await manager.newSession();
+
   const state = await clients[0].sendCommand({ type: "get_state" });
   assert.equal(state.data.model.id, "model-selected");
   assert.equal(state.data.thinkingLevel, "high");
@@ -482,6 +526,75 @@ test("session switching reuses an idle channel from the target project", async (
   assert.ok(warm.client.commands.some(
     (command) => command.type === "switch_session" && command.sessionPath === "/sessions/project-a-next.jsonl"
   ));
+});
+
+test("session activation rejects a state response for another session", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const sourceFile = manager.activeChannel().sessionFile;
+  clients[0].ignoreSwitch = true;
+
+  await assert.rejects(
+    manager.switchToSession("/sessions/target.jsonl"),
+    (error) => error && error.code === "PI_SESSION_STATE_SYNC_FAILED"
+  );
+  assert.equal(manager.activeChannel(), undefined);
+  assert.equal(clients[0].running, false);
+  assert.equal(manager.pool.has(sourceFile), false);
+  assert.equal(manager.pool.has("/sessions/target.jsonl"), false);
+});
+
+test("a targeted setting queued behind session rekey becomes stale", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const sourceFile = manager.activeChannel().sessionFile;
+  const switchGate = deferred();
+  clients[0].switchGate = switchGate.promise;
+  const switching = manager.switchToSession("/sessions/target.jsonl");
+  await waitFor(() => clients[0].commands.some((command) => command.type === "switch_session"));
+  const setting = manager.sendCommand({
+    type: "set_model",
+    provider: "router",
+    modelId: "model-selected",
+    __sessionFile: sourceFile,
+  });
+  await nextTurn();
+
+  assert.equal(clients[0].commands.some((command) => command.type === "set_model"), false);
+  switchGate.resolve();
+  await switching;
+  assert.equal((await setting).stale, true);
+  assert.equal(clients[0].commands.some((command) => command.type === "set_model"), false);
+});
+
+test("navigation waits for an in-flight targeted setting on the same channel", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const file = manager.activeChannel().sessionFile;
+  const stateReadsBefore = clients[0].commands.filter((command) => command.type === "get_state").length;
+  const gate = deferred();
+  clients[0].setModelGate = gate.promise;
+  const setting = manager.sendCommand({
+    type: "set_model",
+    provider: "router",
+    modelId: "model-selected",
+    __sessionFile: file,
+  });
+  await waitFor(() => clients[0].commands.some((command) => command.type === "set_model"));
+
+  const navigation = manager.connectProject("/project");
+  await nextTurn();
+  assert.equal(clients[0].commands.filter((command) => command.type === "get_state").length, stateReadsBefore);
+  gate.resolve();
+  await setting;
+  await navigation;
+  assert.ok(clients[0].commands.filter((command) => command.type === "get_state").length > stateReadsBefore);
 });
 
 test("new-session claims an in-flight standby instead of spawning a third channel", async (t) => {
@@ -649,6 +762,7 @@ test("forking a user message re-keys and keeps the active channel", async (t) =>
 
   await manager.connectProject("/project");
   const active = manager.activeChannel();
+  const stateReads = clients[0].commands.filter((command) => command.type === "get_state").length;
   const result = await manager.forkFromUserMessage({ entryId: "user-entry" });
 
   assert.equal(clients.length, 1);
@@ -656,6 +770,10 @@ test("forking a user message re-keys and keeps the active channel", async (t) =>
   assert.equal(result.sourceFile, "session-1.jsonl");
   assert.equal(result.targetFile, "session-1-fork.jsonl");
   assert.equal(result.bundle.state.sessionFile, "session-1-fork.jsonl");
+  assert.equal(
+    clients[0].commands.filter((command) => command.type === "get_state").length - stateReads,
+    1
+  );
   assert.deepEqual([...manager.pool.keys()], ["session-1-fork.jsonl"]);
   assert.ok(clients[0].commands.some((command) => command.type === "fork" && command.entryId === "user-entry"));
 });
@@ -668,6 +786,23 @@ test("forking a live duplicate resolves the newest matching user entry", async (
   await manager.forkFromUserMessage({ rawText: "same text" });
 
   assert.ok(clients[0].commands.some((command) => command.type === "fork" && command.entryId === "latest-user"));
+});
+
+test("message resolution cannot cross a concurrent navigation", async (t) => {
+  const { clients, manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const gate = deferred();
+  clients[0].forkMessagesGate = gate.promise;
+  const pendingFork = manager.forkFromUserMessage({ rawText: "same text" });
+  await waitFor(() => clients[0].commands.some((command) => command.type === "get_fork_messages"));
+
+  await manager.connectProject("/other-project");
+  gate.resolve();
+
+  await assert.rejects(pendingFork, (error) => error && error.stale === true);
+  assert.equal(clients[0].commands.some((command) => command.type === "fork"), false);
 });
 
 test("a late message fork cannot replace a newer project selection", async (t) => {

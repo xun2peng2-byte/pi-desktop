@@ -38,6 +38,11 @@ test("channels with pending RPC or bundle work are not reusable idle channels", 
   assert.equal(isChannelIdle(channel), false);
 
   channel.bundleCache.pending = null;
+  channel.operationTail = Promise.resolve();
+  assert.equal(hasPendingChannelWork(channel), true);
+  assert.equal(isChannelIdle(channel), false);
+
+  channel.operationTail = null;
   assert.equal(hasPendingChannelWork(channel), false);
   assert.equal(isChannelIdle(channel), true);
 });

@@ -218,6 +218,10 @@ function toggleProviderSwitcher() {
 }
 
 async function chooseProvider(provider) {
+  const targetCwd = state.cwd;
+  const targetFile = state.activeFile;
+  if (!(await ensureConversationReady())) return;
+  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (provider === currentProviderId()) {
     closeAllPopovers();
     return;
@@ -230,20 +234,27 @@ async function chooseProvider(provider) {
   }
   await chooseModel(provider, model.id, {
     status: "正在切换供应商…",
+    targetCwd,
+    targetFile,
     success: (selected) => `已切换供应商：${providerName} · ${selected.name || selected.id}`,
   });
 }
 
 async function chooseModel(provider, modelId, options = {}) {
   closeAllPopovers();
-  if (!(await ensureProjectReady())) return;
+  const targetCwd = options.targetCwd !== undefined ? options.targetCwd : state.cwd;
+  const targetFile = options.targetFile !== undefined ? options.targetFile : state.activeFile;
+  if (!(await ensureConversationReady())) return;
+  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   setStatusEntry("model", options.status || "正在切换模型…");
-  const res = await api.command({ type: "set_model", provider, modelId });
+  const res = await api.command({ type: "set_model", provider, modelId, __sessionFile: targetFile });
   setStatusEntry("model", null);
+  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (res && res.success) {
     state.session = { ...state.session, model: res.data };
     lastModelByProvider.set(res.data.provider, res.data.id);
-    const levels = await api.command({ type: "get_available_thinking_levels" });
+    const levels = await api.command({ type: "get_available_thinking_levels", __sessionFile: targetFile });
+    if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     if (levels && levels.success) {
       state.thinkingLevels = levels.data.levels;
       rebuildThinkingPicker();
@@ -283,15 +294,19 @@ function rebuildThinkingPicker() {
 
 async function chooseThinkingLevel(level) {
   closeAllPopovers();
-  if (!(await ensureProjectReady())) return;
+  const targetCwd = state.cwd;
+  const targetFile = state.activeFile;
+  if (!(await ensureConversationReady())) return;
+  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (level === "auto") {
     state.autoThinking = true;
     rebuildThinkingPicker();
     return;
   }
-  state.autoThinking = false;
-  const res = await api.command({ type: "set_thinking_level", level });
+  const res = await api.command({ type: "set_thinking_level", level, __sessionFile: targetFile });
   if (res && res.success) {
+    if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
+    state.autoThinking = false;
     state.session = { ...state.session, thinkingLevel: level };
     rebuildThinkingPicker();
   } else if (!res || (!res.cancelled && !res.stale)) {

@@ -34,6 +34,16 @@ test("renderer page loads the single canonical script manifest", () => {
   assert.equal(rendererScripts().at(-1), "bootstrap.js");
 });
 
+test("session-bound renderer commands carry their captured session file", () => {
+  const controls = fs.readFileSync(path.join(rendererDir, "session-controls.js"), "utf8");
+  const runtime = fs.readFileSync(path.join(rendererDir, "run-runtime.js"), "utf8");
+
+  assert.match(controls, /type: "set_model", provider, modelId, __sessionFile: targetFile/);
+  assert.match(controls, /type: "set_thinking_level", level, __sessionFile: targetFile/);
+  assert.match(runtime, /type: "prompt", message, __sessionFile: sendFile/);
+  assert.equal((runtime.match(/queueStateForFile\(sendFile\)\.items\.unshift\(item\)/g) || []).length, 2);
+});
+
 test("all renderer toasts use the dismissible shared mount", () => {
   const app = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
   const updates = fs.readFileSync(path.join(rendererDir, "app-updates.js"), "utf8");
