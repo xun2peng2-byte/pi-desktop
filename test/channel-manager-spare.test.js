@@ -76,6 +76,13 @@ class FakeClient extends EventEmitter {
         await gate;
       }
       if (!this.ignoreSwitch) this.sessionFile = command.sessionPath;
+      if (this.switchResetsState) {
+        this.stateData = {
+          model: { provider: "first", id: "default-model" },
+          thinkingLevel: "off",
+          messageCount: 0,
+        };
+      }
       return { success: true, data: {} };
     }
     if (command.type === "get_state") {
@@ -178,11 +185,13 @@ class CountingCache extends AsyncRevisionCache {
 function createHarness(stateGates = new Map(), options = {}) {
   const clients = [];
   const events = [];
+  const recordedSelections = [];
   const availableModels = options.availableModels || [];
   class HarnessClient extends FakeClient {
     constructor() {
       super(clients, stateGates, options.initialState);
       this.availableModels = availableModels;
+      this.switchResetsState = options.switchResetsState || false;
     }
   }
   const manager = createChannelManager({
@@ -199,6 +208,12 @@ function createHarness(stateGates = new Map(), options = {}) {
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
     readModelsConfig: options.readModelsConfig || (() => ({ providers: {} })),
+    getLastSelectedModel: options.getLastSelectedModel || (() => null),
+    rememberLastSelectedModel: options.rememberLastSelectedModel
+      || ((provider, modelId, kernel) => {
+        recordedSelections.push({ provider, modelId, kernel });
+        return true;
+      }),
     rememberCwd() {},
     rememberSessionKernel: options.rememberSessionKernel,
     rememberCodexSession: options.rememberCodexSession,
@@ -217,7 +232,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     idleChannelTtlMs: options.idleChannelTtlMs,
     now: options.now,
   });
-  return { clients, manager, usageStore: manager.usageStore, events };
+  return { clients, manager, usageStore: manager.usageStore, events, recordedSelections };
 }
 
 test("channel manager exposes the command routing API used by agent IPC", async (t) => {
@@ -456,6 +471,80 @@ test("new sessions inherit the active model and thinking level", async (t) => {
   const state = await clients[0].sendCommand({ type: "get_state" });
   assert.equal(state.data.model.id, "model-selected");
   assert.equal(state.data.thinkingLevel, "high");
+});
+
+test("a user model switch is remembered as the last selection", async (t) => {
+  const { manager, recordedSelections } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await manager.sendCommand({ type: "set_model", provider: "router", modelId: "model-selected" });
+
+  assert.deepEqual(recordedSelections, [
+    { provider: "router", modelId: "model-selected", kernel: "pi" },
+  ]);
+});
+
+test("fresh channels restore the remembered model selection on empty sessions", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: {
+      model: { provider: "first", id: "default-model" },
+      thinkingLevel: "off",
+      messageCount: 0,
+    },
+    getLastSelectedModel: () => ({ provider: "router", modelId: "model-selected", kernel: "pi" }),
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+
+  const state = await clients[0].sendCommand({ type: "get_state" });
+  assert.equal(state.data.model.id, "model-selected");
+  assert.equal(state.data.model.provider, "router");
+  assert.ok(clients[0].commands.some(
+    (command) => command.type === "set_model" && command.modelId === "model-selected" && command.provider === "router"
+  ));
+});
+
+test("fresh channels keep a session's own model when it already has messages", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: {
+      model: { provider: "router", id: "session-model" },
+      thinkingLevel: "high",
+      messageCount: 3,
+    },
+    getLastSelectedModel: () => ({ provider: "router", modelId: "model-selected", kernel: "pi" }),
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+
+  const state = await clients[0].sendCommand({ type: "get_state" });
+  assert.equal(state.data.model.id, "session-model");
+  assert.equal(clients[0].commands.some((command) => command.type === "set_model"), false);
+});
+
+test("switching back to an unsaved empty session restores the remembered model", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: {
+      model: { provider: "router", id: "model-selected", name: "Selected" },
+      thinkingLevel: "high",
+      messageCount: 0,
+    },
+    switchResetsState: true,
+    getLastSelectedModel: () => ({ provider: "router", modelId: "model-selected", kernel: "pi" }),
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const bundle = await manager.switchToSession("/sessions/empty-target.jsonl");
+
+  assert.equal(bundle.state.model.id, "model-selected");
+  const switchIndex = clients[0].commands.findIndex((command) => command.type === "switch_session");
+  const restoreIndex = clients[0].commands.findIndex(
+    (command) => switchIndex >= 0 && command.type === "set_model" && command.modelId === "model-selected"
+  );
+  assert.ok(switchIndex >= 0 && restoreIndex > switchIndex);
 });
 
 test("new sessions inherit the session cache when a live state read fails", async (t) => {

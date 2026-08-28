@@ -105,6 +105,37 @@ class AppConfigStore {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // 最后选用的供应商/模型配置（跨会话、跨频道重启持久化）
+  // 空会话（未发过消息）的模型选择只存在于 pi 进程内存里，频道一旦重启就丢；
+  // 这里把用户最后一次选择落盘，供新频道/空会话恢复。
+  // ---------------------------------------------------------------------------
+
+  getLastSelectedModel(kernel = null) {
+    const value = this.read().lastSelectedModel;
+    if (!value || typeof value !== "object") return null;
+    const provider = typeof value.provider === "string" ? value.provider : "";
+    const modelId = typeof value.modelId === "string" ? value.modelId : "";
+    if (!provider || !modelId) return null;
+    if (kernel && value.kernel !== kernel) return null;
+    return { provider, modelId, kernel: typeof value.kernel === "string" ? value.kernel : null };
+  }
+
+  rememberLastSelectedModel(provider, modelId, kernel = null) {
+    if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
+      return false;
+    }
+    return this.update((config) => {
+      config.lastSelectedModel = {
+        provider,
+        modelId,
+        ...(typeof kernel === "string" && kernel ? { kernel } : {}),
+        timestamp: Date.now(),
+      };
+      return true;
+    });
+  }
+
   getSessionKernel(file) {
     if (typeof file !== "string" || !file) return null;
     const value = this.read().sessionKernels;

@@ -19,6 +19,8 @@ function createChannelManager(deps) {
     SessionHistoryStore,
     UsageStore,
     readModelsConfig,
+    getLastSelectedModel,
+    rememberLastSelectedModel,
     rememberCwd,
     rememberSessionKernel,
     rememberCodexSession,
@@ -158,6 +160,9 @@ function createChannelManager(deps) {
       next.model = { ...settings.model };
     }
     if (typeof settings.thinkingLevel === "string" && settings.thinkingLevel) next.thinkingLevel = settings.thinkingLevel;
+    // 会话是否有消息决定模型选择是否已落盘：空会话的 set_model 只在内存里，
+    // 频道重启后需要用「最后一次选择」补回（见 applyRememberedModelIfEmpty）。
+    if (typeof settings.messageCount === "number") next.messageCount = settings.messageCount;
     return Object.keys(next).length ? next : null;
   }
 
@@ -250,7 +255,7 @@ function createChannelManager(deps) {
   }
 
   async function restoreChannelSettings(channel, settings, { requestSeq, sessionFile } = {}) {
-    if (!channel || !settings) return;
+    if (!channel) return;
     const expectedFile = sessionFile || channel.sessionFile;
     const assertRestoreTarget = () => {
       if (requestSeq != null) assertCurrentNavigation(requestSeq, "新会话恢复请求已过期");
@@ -259,7 +264,12 @@ function createChannelManager(deps) {
       error.stale = true;
       throw error;
     };
-    const model = settings.model;
+    // remembered（用户最后一次明确选择）优先于 previousSettings：
+    // pi 冷启动的 get_state 返回的是默认模型（不是用户选择），如果把它当
+    // previousSettings 传进来会覆盖掉 remembered。只有 remembered 不存在时
+    // （用户从未选择过模型）才用 previousSettings 里的（通常也是默认）。
+    const remembered = rememberedModelSelection(channel.kernel);
+    const model = remembered || (settings && settings.model);
     if (model && typeof model.id === "string" && model.id) {
       try {
         assertRestoreTarget();
@@ -273,10 +283,11 @@ function createChannelManager(deps) {
         else smokeLog(`new_session model restore failed: ${(response && response.error) || "unknown error"}`);
       } catch (error) {
         if (error && error.stale) throw error;
+        // 恢复失败（模型已不可用等）不阻断新建会话，落回 pi 默认模型。
         smokeLog(`new_session model restore failed: ${error && error.message ? error.message : error}`);
       }
     }
-    if (typeof settings.thinkingLevel === "string" && settings.thinkingLevel) {
+    if (settings && typeof settings.thinkingLevel === "string" && settings.thinkingLevel) {
       try {
         assertRestoreTarget();
         const response = await channel.client.sendCommand({ type: "set_thinking_level", level: settings.thinkingLevel });
@@ -292,6 +303,49 @@ function createChannelManager(deps) {
   
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 最后一次选择的模型：跨频道重启/应用重启持久。
+  // 空会话（未发过任何消息）的 model_change 不会落盘（发送即落盘补丁），
+  // 模型选择只存在 pi 进程内存里；频道重启（供应商保存热重启、空闲回收、
+  // 进程崩溃重连）后会退回默认模型。这里在用户 set_model 成功时记入磁盘，
+  // 并在频道落到空会话时补回，保证「选过的供应商/模型」不再丢失。
+  // ---------------------------------------------------------------------------
+
+  function rememberedModelSelection(kernel) {
+    const remembered = typeof getLastSelectedModel === "function" ? getLastSelectedModel(kernel) : null;
+    if (!remembered || typeof remembered !== "object") return null;
+    const provider = typeof remembered.provider === "string" ? remembered.provider : "";
+    const modelId = typeof remembered.modelId === "string" ? remembered.modelId : "";
+    return provider && modelId ? { provider, id: modelId } : null;
+  }
+
+  function sameModelSelection(a, b) {
+    return !!(a && b && a.provider === b.provider && a.id === b.id);
+  }
+
+  /** 把「最后一次选择」应用到空会话：已同款或会话已有消息时不动。 */
+  async function applyRememberedModelIfEmpty(channel) {
+    if (!channel || channel.dead || !channel.client.running) return false;
+    const remembered = rememberedModelSelection(channel.kernel);
+    if (!remembered) return false;
+    const settings = channel.settings;
+    // 已有消息的会话：模型选择已随会话文件落盘，resume 时 pi 自己会恢复。
+    if (!settings || (typeof settings.messageCount === "number" && settings.messageCount > 0)) return false;
+    if (sameModelSelection(settings.model, remembered)) return false;
+    const response = await channel.client.sendCommand({
+      type: "set_model",
+      provider: remembered.provider,
+      modelId: remembered.id,
+    });
+    if (!response || !response.success) {
+      smokeLog(`remembered model apply failed: ${(response && response.error) || "unknown error"}`);
+      return false;
+    }
+    rememberChannelSettings(channel, { model: response.data || remembered });
+    channel.bundleCache.invalidate();
+    return true;
   }
 
   function clearPendingUi(channel, id) {
@@ -402,8 +456,13 @@ function createChannelManager(deps) {
         if (wireCommand.type === "set_model" || wireCommand.type === "cycle_model") channel.extrasPromise = null;
       }
       if (response && response.success && wireCommand && wireCommand.type === "set_model") {
+        const applied = response.data || { provider: wireCommand.provider, id: wireCommand.modelId };
+        // 用户主动切换模型 → 记入磁盘，空会话频道重启后据此恢复
+        if (applied && applied.provider && applied.id && typeof rememberLastSelectedModel === "function") {
+          rememberLastSelectedModel(applied.provider, applied.id, channel.kernel);
+        }
         rememberChannelSettings(channel, {
-          model: response.data || { provider: wireCommand.provider, id: wireCommand.modelId },
+          model: applied,
         });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
         rememberChannelSettings(channel, { thinkingLevel: wireCommand.level });
@@ -799,6 +858,15 @@ function createChannelManager(deps) {
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
       replaceSessionSettings(channel, stateRes.data);
       rememberChannelSessionKernel(channel);
+      // 新频道初始会话是空会话：补回用户最后一次选择的供应商/模型，
+      // 保证供应商保存热重启、空闲回收、崩溃重连后不再退回默认模型。
+      if (kernel.id === "pi" && !initialCodexSession) {
+        try {
+          await applyRememberedModelIfEmpty(channel);
+        } catch (error) {
+          smokeLog(`remembered model apply failed: ${error && error.message ? error.message : error}`);
+        }
+      }
       pool.set(channel.sessionFile, channel);
       return channel;
     } catch (err) {
@@ -1181,7 +1249,26 @@ function createChannelManager(deps) {
         clearOnFailure: true,
         expectedSessionFile: file,
       });
-      if (!syncedSettings.ok) stopUnusableChannel(channel);
+      if (!syncedSettings.ok) {
+        stopUnusableChannel(channel);
+        return { response, syncedSettings };
+      }
+      // 切到空会话（文件未落盘，无消息）：模型选择不在会话文件里，补回最后一次选择。
+      // 补回后重新同步一次，让调用方拿到含恢复模型的 stateResponse。
+      try {
+        if (await applyRememberedModelIfEmpty(channel)) {
+          const resynced = await syncSessionSettings(channel, {
+            clearOnFailure: true,
+            expectedSessionFile: file,
+          });
+          if (resynced.ok) return { response, syncedSettings: resynced };
+          stopUnusableChannel(channel);
+          return { response, syncedSettings: resynced };
+        }
+      } catch (error) {
+        if (error && error.stale) throw error;
+        smokeLog(`remembered model apply failed: ${error && error.message ? error.message : error}`);
+      }
       return { response, syncedSettings };
     });
   }
@@ -1194,6 +1281,12 @@ function createChannelManager(deps) {
   }
 
   async function restoreNewSessionSettings(channel, previousSettings, requestSeq) {
+    // 如果当前频道是空会话（无消息），应用 remembered model。
+    try {
+      await applyRememberedModelIfEmpty(channel);
+    } catch (error) {
+      smokeLog(`remembered model apply failed: ${error && error.message ? error.message : error}`);
+    }
     requireSyncedSettings(
       await syncSessionSettings(channel, { clearOnFailure: true, expectedSessionFile: null }),
       "新会话状态读取失败"

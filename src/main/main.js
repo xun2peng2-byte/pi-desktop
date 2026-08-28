@@ -354,6 +354,8 @@ const channelManager = createChannelManager({
   SessionHistoryStore,
   UsageStore,
   readModelsConfig,
+  getLastSelectedModel: (kernel) => configStore.getLastSelectedModel(kernel),
+  rememberLastSelectedModel: (provider, modelId, kernel) => configStore.rememberLastSelectedModel(provider, modelId, kernel),
   rememberCwd,
   rememberSessionKernel: (file, kernel) => configStore.setSessionKernel(file, kernel),
   rememberCodexSession: (session) => configStore.setCodexSession(session),
