@@ -296,6 +296,10 @@
                 </button>
                 <div id="thinking-popover" class="picker-popover hidden"></div>
               </div>
+              <button id="codex-fast-toggle" class="picker-btn codex-fast-toggle" type="button" role="switch" aria-checked="false" aria-label="Codex Fast 模式" data-tip="Fast 模式仅限已登录 Codex 官方账户" disabled>
+                <svg class="picker-icon codex-fast-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 1.8L3.7 8.2h3.5l-.6 6 5.7-7.4H8.8l.6-5z" stroke-linejoin="round"/></svg>
+                <span class="picker-label">Fast</span>
+              </button>
               <div class="picker-anchor composer-stats-anchor">
                 <button id="stats" class="stats stats-btn" data-tip="Token 使用统计（点击查看）"></button>
                 <div id="stats-popover" class="popover stats-popover hidden"></div>
@@ -317,6 +321,7 @@
         </div>
       </div>
       </div>
+      </div>
       <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
         <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="session-inspector-head">
@@ -328,7 +333,6 @@
         <div id="session-inspector-tabs" class="session-inspector-tabs" role="tablist" aria-label="审阅内容"></div>
         <div id="session-inspector-body" class="session-inspector-body"></div>
       </aside>
-      </div>
       </section>
 
       <!-- Git 管理面板（标签页，PyCharm Commit 工具窗风格） -->
