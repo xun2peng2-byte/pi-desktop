@@ -129,19 +129,10 @@ function isCodexSessionFile(file) {
   return typeof file === "string" && /^codex-[A-Za-z0-9_-]+$/.test(file);
 }
 
-function requireActiveSession(channelManager, file, message) {
-  const active = channelManager.activeChannel();
-  if (!active || active.dead || active.sessionFile !== file) {
-    return { ok: false, error: message };
-  }
-  return null;
-}
-
 function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
+  // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
     if (isCodexSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
-    const inactive = requireActiveSession(channelManager, file, "会话已切换，历史分页请求已失效");
-    if (inactive) return inactive;
     try {
       return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
     } catch (error) {
@@ -167,8 +158,6 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
     if (isCodexSessionFile(file)) return { ok: false, error: "Codex session history is loaded by the kernel" };
-    const inactive = requireActiveSession(channelManager, file, "会话已切换，工具输出请求已失效");
-    if (inactive) return inactive;
     try {
       return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
     } catch (error) {

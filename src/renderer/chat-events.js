@@ -245,7 +245,14 @@ function handleEvent(raw) {
 
     case "message_update": {
       let block = state.currentAssistant;
-      const message = event.message || (block && AssistantStream.apply(block.message, event.assistantMessageEvent));
+      let message = event.message;
+      if (!message && block) message = AssistantStream.apply(block.message, event.assistantMessageEvent);
+      if (!message && !block && event.assistantMessageEvent) {
+        // 中途切入流式会话，漏掉了 message_start：建空壳累积增量，
+        // message_end 会用完整消息替换；否则整段输出永久丢失。
+        message = AssistantStream.apply({ role: "assistant", content: [] }, event.assistantMessageEvent);
+        state.activeMsgCount++;
+      }
       if (!message || message.role !== "assistant") return;
       if (!block) {
         block = newAssistantBlock(message, true);
@@ -266,8 +273,15 @@ function handleEvent(raw) {
       const message = event.message;
       if (!message) return;
       if (message.role === "assistant") {
-        const block = state.currentAssistant;
+        let block = state.currentAssistant;
         trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
+        if (!block && assistantMessageVisible(message)) {
+          // 漏掉了 message_start（如中途切入流式会话）：用完整消息建块，否则输出永久丢失。
+          block = newAssistantBlock(message, false);
+          state.activeMsgCount++;
+          state.currentAssistant = block;
+          appendBlock(block);
+        }
         if (block) {
           block.message = message;
           block.streaming = false;

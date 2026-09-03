@@ -1,28 +1,34 @@
 package com.pi.desktop.review
 
 import com.google.gson.JsonObject
-import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.Insets
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
+import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JPanel
-import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.UIManager
 
+/**
+ * Copilot 风格的消息流：圆角气泡 + ``` 代码围栏单独成块等宽渲染。
+ */
 internal class PiConversationView : JPanel() {
     private var assistantText: JTextArea? = null
     private var thinkingText: JTextArea? = null
     private var toolOutput: JTextArea? = null
+    private var refsRow: JPanel? = null
+    var onOpenFile: ((PiFileRef) -> Unit)? = null
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = true
         background = color("Panel.background", Color(0x25, 0x27, 0x2B))
-        border = BorderFactory.createEmptyBorder(14, 16, 20, 16)
+        border = BorderFactory.createEmptyBorder(10, 12, 16, 12)
     }
 
     fun clear() {
@@ -30,20 +36,25 @@ internal class PiConversationView : JPanel() {
         assistantText = null
         thinkingText = null
         toolOutput = null
+        refsRow = null
         revalidate()
         repaint()
     }
 
-    fun appendUser(text: String) = appendBlock("你", text, color("TextField.foreground", Color.WHITE))
+    fun appendUser(text: String) = appendBubble("你", text, bubbleTint(0x2E, 0x3B, 0x4E))
 
     fun startAssistant() {
+        refsRow = null
+        val panel = bubblePanel(bubbleTint(0x2A, 0x2D, 0x33))
         assistantText = textArea(color("TextField.foreground", Color.WHITE))
         thinkingText = textArea(color("Label.disabledForeground", Color(0x9A, 0xA0, 0xAA))).also {
             it.font = it.font.deriveFont(Font.ITALIC, 11f)
         }
-        add(label("Pi", color("ProgressBar.foreground", Color(0x55, 0xD1, 0x7A))))
-        add(thinkingText)
-        add(assistantText)
+        panel.add(roleLabel("Pi"))
+        panel.add(thinkingText)
+        panel.add(assistantText)
+        add(panel)
+        add(javax.swing.Box.createVerticalStrut(8))
         finishBlock()
     }
 
@@ -72,16 +83,13 @@ internal class PiConversationView : JPanel() {
     }
 
     fun appendToolStart(name: String, args: JsonObject?) {
-        val panel = JPanel(BorderLayout(0, 3)).apply {
-            isOpaque = false
-            border = BorderFactory.createEmptyBorder(8, 0, 3, 0)
-        }
-        panel.add(label("工具 · $name", color("Label.disabledForeground", Color(0xA4, 0xAA, 0xB3))), BorderLayout.NORTH)
+        val panel = bubblePanel(bubbleTint(0x2A, 0x2D, 0x33))
+        panel.add(roleLabel("工具 · $name"))
         toolOutput = textArea(color("Label.disabledForeground", Color(0xA4, 0xAA, 0xB3))).also {
             it.text = args?.toString().orEmpty()
             it.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
         }
-        panel.add(toolOutput, BorderLayout.CENTER)
+        panel.add(toolOutput)
         add(panel)
         finishBlock()
     }
@@ -98,23 +106,91 @@ internal class PiConversationView : JPanel() {
         finishBlock()
     }
 
-    fun appendError(message: String) = appendBlock("错误", message, Color(0xE5, 0x7B, 0x7B))
+    fun appendError(message: String) = appendBubble("错误", message, bubbleTint(0x4E, 0x2E, 0x2E))
+
+    fun showReferences(refs: List<PiFileRef>) {
+        refsRow?.let { remove(it) }
+        refsRow = null
+        if (refs.isEmpty()) {
+            revalidate()
+            repaint()
+            return
+        }
+        val row = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+            border = BorderFactory.createEmptyBorder(2, 0, 8, 0)
+            add(JLabel("相关位置：").apply {
+                foreground = color("Label.disabledForeground", Color(0x9A, 0xA0, 0xAA))
+                font = font.deriveFont(11f)
+            })
+        }
+        refs.forEach { ref ->
+            row.add(JButton(ref.toString()).apply {
+                toolTipText = "在编辑器中打开"
+                margin = Insets(1, 6, 1, 6)
+                font = font.deriveFont(11f)
+                addActionListener { onOpenFile?.invoke(ref) }
+            })
+        }
+        refsRow = row
+        add(row)
+        revalidate()
+        repaint()
+    }
 
     fun loadMessages(messages: List<JsonObject>) {
         clear()
         messages.forEach { message ->
             when (message.string("role")) {
                 "user" -> appendUser(contentText(message))
-                "assistant" -> appendBlock("Pi", contentText(message), color("TextField.foreground", Color.WHITE))
-                "toolResult" -> appendBlock("工具结果", contentText(message), color("Label.disabledForeground", Color(0xA4, 0xAA, 0xB3)))
+                "assistant" -> appendBubble("Pi", contentText(message), bubbleTint(0x2A, 0x2D, 0x33))
+                "toolResult" -> appendBubble("工具结果", contentText(message), bubbleTint(0x2A, 0x2D, 0x33))
             }
         }
     }
 
-    private fun appendBlock(title: String, text: String, foreground: Color) {
-        add(label(title, foreground))
-        add(textArea(foreground).also { it.text = text })
+    private fun appendBubble(title: String, text: String, bubble: Color) {
+        val panel = bubblePanel(bubble)
+        panel.add(roleLabel(title))
+        renderMarkdownLite(panel, text, bubble)
+        add(panel)
+        add(javax.swing.Box.createVerticalStrut(8))
         finishBlock()
+    }
+
+    private fun bubblePanel(bubble: Color) = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = true
+        background = bubble
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(Color(0xFF, 0xFF, 0xFF, 18), 1, true),
+            BorderFactory.createEmptyBorder(8, 10, 8, 10),
+        )
+        alignmentX = LEFT_ALIGNMENT
+    }
+
+    private fun renderMarkdownLite(parent: JPanel, text: String, bubble: Color) {
+        val parts = text.split("```")
+        parts.forEachIndexed { index, part ->
+            if (index % 2 == 1) parent.add(codeBlock(part.trim('\n'), bubble))
+            else if (part.isNotBlank()) parent.add(textArea(color("TextField.foreground", Color.WHITE)).also { it.text = part.trim() })
+        }
+    }
+
+    private fun codeBlock(code: String, bubble: Color) = JPanel(java.awt.BorderLayout()).apply {
+        isOpaque = true
+        background = bubble.darker()
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(Color(0xFF, 0xFF, 0xFF, 24), 1, true),
+            BorderFactory.createEmptyBorder(7, 9, 7, 9),
+        )
+        alignmentX = LEFT_ALIGNMENT
+        add(textArea(Color(0xE6, 0xE6, 0xE6)).apply {
+            text = code
+            font = Font(Font.MONOSPACED, Font.PLAIN, 12)
+            background = bubble.darker()
+        })
     }
 
     private fun textArea(foreground: Color) = JTextArea().apply {
@@ -124,20 +200,26 @@ internal class PiConversationView : JPanel() {
         wrapStyleWord = true
         this.foreground = foreground
         font = UIManager.getFont("TextArea.font")?.deriveFont(13f) ?: Font(Font.SANS_SERIF, Font.PLAIN, 13)
-        border = BorderFactory.createEmptyBorder(2, 0, 8, 0)
+        border = BorderFactory.createEmptyBorder(2, 0, 6, 0)
         alignmentX = LEFT_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
     }
 
-    private fun label(text: String, foreground: Color) = JLabel(text).apply {
-        this.foreground = foreground
+    private fun roleLabel(text: String) = JLabel(text).apply {
+        foreground = color("Label.disabledForeground", Color(0x9A, 0xA0, 0xAA))
         font = font.deriveFont(Font.BOLD, 11f)
         alignmentX = LEFT_ALIGNMENT
+        border = BorderFactory.createEmptyBorder(0, 0, 4, 0)
     }
 
     private fun finishBlock() {
         revalidate()
         repaint()
+    }
+
+    private fun bubbleTint(r: Int, g: Int, b: Int): Color {
+        val base = color("Panel.background", Color(0x25, 0x27, 0x2B))
+        return Color((base.red + r) / 2, (base.green + g) / 2, (base.blue + b) / 2)
     }
 
     private fun contentText(message: JsonObject): String {
@@ -153,4 +235,3 @@ internal class PiConversationView : JPanel() {
 
     private fun color(key: String, fallback: Color): Color = UIManager.getColor(key) ?: fallback
 }
-

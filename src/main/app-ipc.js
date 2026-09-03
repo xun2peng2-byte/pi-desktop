@@ -37,17 +37,27 @@ function registerFolderIpc({ ipcMain, BrowserWindow, dialog, getWindow, app, cha
   });
 }
 
-function registerWindowIpc({ ipcMain, getWindow }) {
-  ipcMain.handle("window:minimize", () => getWindow()?.minimize());
-  ipcMain.handle("window:maximize", () => {
-    const window = getWindow();
+function registerWindowIpc({ ipcMain, BrowserWindow, getWindow }) {
+  // 多窗口：窗口控制作用于发起调用的窗口（小窗的最小化/关闭不再误操作主窗口）。
+  const senderWindow = (event) => {
+    try {
+      const fromSender = event && event.sender && BrowserWindow && BrowserWindow.fromWebContents(event.sender);
+      if (fromSender && !fromSender.isDestroyed()) return fromSender;
+    } catch {
+      /* 回落到主窗口 */
+    }
+    return getWindow();
+  };
+  ipcMain.handle("window:minimize", (event) => senderWindow(event)?.minimize());
+  ipcMain.handle("window:maximize", (event) => {
+    const window = senderWindow(event);
     if (!window) return;
     if (window.isMaximized()) window.unmaximize();
     else window.maximize();
   });
-  ipcMain.handle("window:close", () => getWindow()?.close());
-  ipcMain.handle("window:flash", () => {
-    const window = getWindow();
+  ipcMain.handle("window:close", (event) => senderWindow(event)?.close());
+  ipcMain.handle("window:flash", (event) => {
+    const window = senderWindow(event);
     if (window && !window.isDestroyed() && !window.isFocused()) window.flashFrame(true);
   });
 }

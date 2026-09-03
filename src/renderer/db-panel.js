@@ -22,6 +22,7 @@ window.DbPanel = (() => {
     schemaCache: new Map(), // `${id}|${db}|${schema}` -> { tables, at }
     tabSeq: 0,
     treeScroll: 0,
+    sideCollapsed: (() => { try { return localStorage.getItem("db.sideCollapsed") === "1"; } catch { return false; } })(),
     ctxId: null, // 当前上下文（= 工作区标签 id）；多数据库标签各自持有视图状态
   };
 
@@ -117,6 +118,7 @@ window.DbPanel = (() => {
     dp.open = true;
     panelEl().classList.remove("hidden");
     panelEl().innerHTML = DbViews.shell();
+    applySideCollapsed();
     const filterInput = panelEl().querySelector(".dbp-tree-filter");
     if (filterInput) filterInput.value = dp.filter;
     renderTree();
@@ -629,6 +631,7 @@ window.DbPanel = (() => {
         ctx.toast("先在左侧选中一个数据源", "warning", 2200);
         break;
       case "refresh-sources": refreshSources(); break;
+      case "toggle-side": toggleSide(); break;
       case "close-tab": closeTab(act.dataset.tab); break;
       case "toggle-node": toggleNode(nodeEl); break;
       case "open-table":
@@ -801,8 +804,19 @@ window.DbPanel = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // 侧边栏宽度拖拽
+  // 侧边栏宽度拖拽 / 折叠
   // ---------------------------------------------------------------------------
+
+  function applySideCollapsed() {
+    const body = panelEl().querySelector(".dbp-body");
+    if (body) body.classList.toggle("side-collapsed", !!dp.sideCollapsed);
+  }
+
+  function toggleSide() {
+    dp.sideCollapsed = !dp.sideCollapsed;
+    try { localStorage.setItem("db.sideCollapsed", dp.sideCollapsed ? "1" : "0"); } catch {}
+    applySideCollapsed();
+  }
 
   function bindResizer() {
     panelEl().addEventListener("pointerdown", (e) => {

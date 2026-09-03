@@ -993,6 +993,38 @@ els.btnNewSession.addEventListener("click", () => createUnscopedSession());
 
 let sessionSwitching = false;
 let sessionSwitchPromise = null;
+
+/** 索引页的历史元数据（去掉 messages，与 bundle history 同形）。 */
+function pageHistoryMeta(page) {
+  return {
+    cursor: page.cursor || 0,
+    hasMore: !!page.hasMore,
+    total: page.total || 0,
+    remaining: page.remaining || 0,
+    partialStart: !!page.partialStart,
+    partialEnd: !!page.partialEnd,
+  };
+}
+
+/**
+ * 后到达的索引首屏比当前视图更新（条目更多）时，原地升级会话内容。
+ * 覆盖场景：switchSession 命中了运行完成前的旧 bundle 快照并先落地，
+ * 索引页随后才到。仅在同会话、已 settled 时升级；流式中的会话由实时事件接管。
+ */
+function adoptFreshHistoryPage(file, page) {
+  if (!page || state.activeFile !== file || state.isStreaming || state.projectConnecting) return false;
+  const currentTotal = state.history && Number.isFinite(state.history.total) ? state.history.total : 0;
+  if (!Number.isFinite(page.total) || page.total <= currentTotal) return false;
+  state.activeMsgCount = page.total;
+  state.history = { ...pageHistoryMeta(page), loading: false };
+  resetTurnNavigator();
+  buildBlocksFromMessages(page.messages || [], { ...state.history, isStreaming: false });
+  rebuildChat();
+  scrollToBottom(true);
+  if (typeof finalizeSettledTurnPresentation === "function") finalizeSettledTurnPresentation();
+  return true;
+}
+
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
   if (state.activeFile === file && !state.projectConnecting) return true;
@@ -1007,6 +1039,7 @@ async function switchToSession(file) {
   let operation = null;
   let completed = false;
   let renderedHistoryPage = null;
+  let latestHistoryPage = null; // 本次切换收到的最新索引首屏（可能晚于 bundle 到达）
   try {
     const interruptedPrev = invalidatePendingNewSession();
     if (!(await ensureProjectReady())) return false;
@@ -1019,7 +1052,15 @@ async function switchToSession(file) {
     showChatLoading("正在加载会话…");
     const listed = state.sessions.find((session) => session.file === file);
     api.loadInitialHistory(file).then((response) => {
-      if (completed || sessionPreparePromise !== operation || !response || !response.ok) return;
+      if (!response || !response.ok) return;
+      latestHistoryPage = response.page;
+      if (completed) {
+        // switchSession 已先返回并落地：索引页更新则直接升级视图，
+        // 旧 bundle 快照不得覆盖刚完成的回答（是否接管由 adopt 内的状态守卫判定）。
+        adoptFreshHistoryPage(file, response.page);
+        return;
+      }
+      if (sessionPreparePromise !== operation) return;
       const optimisticSession = {
         ...(state.session || {}),
         sessionFile: file,
@@ -1045,11 +1086,26 @@ async function switchToSession(file) {
       }
       completed = true;
       if (res && res.ok) {
-        const retainConversation =
-          state.activeFile === file &&
-          !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
-          historyPageMatchesBundle(renderedHistoryPage, res.data);
-        applyConnectData(res.data, { retainConversation });
+        const freshPage = latestHistoryPage;
+        const bundleTotal = res.data && res.data.history ? res.data.history.total : NaN;
+        const pageTotal = freshPage ? freshPage.total : NaN;
+        // bundle 是运行完成前的旧快照（条目更少）：只采用它的会话元数据，
+        // 聊天内容保留更新的索引页，避免旧快照覆盖刚完成的长回答。
+        // 仅在仍停留在本会话时接管，防止覆盖更新的导航流程。
+        const bundleOlder = state.activeFile === file
+          && Number.isFinite(bundleTotal) && Number.isFinite(pageTotal) && pageTotal > bundleTotal;
+        if (bundleOlder) {
+          applyConnectData(
+            { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage) },
+            { retainConversation: true }
+          );
+        } else {
+          const retainConversation =
+            state.activeFile === file &&
+            !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
+            historyPageMatchesBundle(renderedHistoryPage, res.data);
+          applyConnectData(res.data, { retainConversation });
+        }
         if (state.activeFile === file) scrollToBottom(true);
         cleanupEmptySession(prev); // 离开的空会话自动删除
         renderSessionList();

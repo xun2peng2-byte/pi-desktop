@@ -87,7 +87,8 @@ test("history summaries use a collapsed disclosure instead of a notice", () => {
 
 test("switching sessions forces the restored conversation to its latest message", () => {
   const sidebar = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "workspace-sidebar.js"), "utf8");
-  assert.match(sidebar, /applyConnectData\(res\.data, \{ retainConversation \}\);\s*if \(state\.activeFile === file\) scrollToBottom\(true\);/);
+  // bundle 比索引页旧时会走另一条分支，两条分支之后都必须强制回到最新消息。
+  assert.match(sidebar, /applyConnectData\(res\.data, \{ retainConversation \}\);\s*\}\s*if \(state\.activeFile === file\) scrollToBottom\(true\);/);
 });
 
 test("rapid session tab switches queue instead of deleting the clicked tab", async () => {

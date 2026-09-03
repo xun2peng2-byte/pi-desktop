@@ -52,6 +52,7 @@ internal class PiRpcClient(
                         windows = PiExecutableResolver.isWindows(),
                         comSpec = System.getenv("ComSpec") ?: "cmd.exe",
                         approveProjectResources = PiSettings.approveProjectResources(project),
+                        readOnly = PiSettings.isReadOnly(project),
                     ),
                 ),
             ).directory(File(project.basePath ?: "."))

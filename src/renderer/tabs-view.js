@@ -21,6 +21,8 @@ window.TabsView = (() => {
       '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>',
     pin:
       '<svg viewBox="0 0 16 16"><path d="M9.6 2.2l4.2 4.2-1.1 1.1-1.7-.4-2.3 2.3.4 1.7-1.1 1.1-4.2-4.2 1.1-1.1 1.7.4 2.3-2.3-.4-1.7z" stroke-linejoin="round"/><path d="M5.2 10.8L2.4 13.6" stroke-linecap="round"/></svg>',
+    popout:
+      '<svg viewBox="0 0 16 16"><path d="M6.5 2.5h6a1 1 0 011 1v6" stroke-linecap="round"/><rect x="2.5" y="5" width="8" height="8" rx="1.5"/></svg>',
   };
 
   function icon(kind) {

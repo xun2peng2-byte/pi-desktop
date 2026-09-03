@@ -106,16 +106,17 @@ function toolPatch(block) {
 }
 
 function resultText(result) {
-  if (!result) return "";
-  if (typeof result === "string") return result;
-  if (typeof result.output === "string") return result.output;
-  if (Array.isArray(result.content)) {
-    return result.content
+  let text = "";
+  if (!result) text = "";
+  else if (typeof result === "string") text = result;
+  else if (typeof result.output === "string") text = result.output;
+  else if (Array.isArray(result.content)) {
+    text = result.content
       .filter((c) => c && c.type === "text")
       .map((c) => c.text || "")
       .join("\n");
   }
-  return "";
+  return PiThinkingFilter.stripDcpTags(text);
 }
 
 // --- todo 面板（rpiv-todo 扩展支持） --------------------------------------------

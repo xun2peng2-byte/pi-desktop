@@ -11,8 +11,19 @@
     </extensions>
 
     <actions>
-        <action id="Pi.Ask" class="com.pi.desktop.review.AskPiAction" text="Ask Pi About File or Selection" description="Send the current file or selected code to Pi">
+        <group id="Pi.EditorGroup" text="Pi" description="Pi AI 操作" popup="true">
             <add-to-group group-id="EditorPopupMenu" anchor="last" />
+            <action id="Pi.Ask" class="com.pi.desktop.review.AskPiAction" text="询问 Pi（附带选区）" description="把当前文件或选区发给 Pi" />
+            <separator />
+            <action id="Pi.Explain" class="com.pi.desktop.review.PiPresetAction" text="解释这段代码" description="解释选区代码的作用、关键逻辑和风险" />
+            <action id="Pi.Trace" class="com.pi.desktop.review.PiPresetAction" text="追踪调用关系" description="找出选中符号的定义、调用方和被调用方" />
+            <action id="Pi.Stack" class="com.pi.desktop.review.PiPresetAction" text="分析报错堆栈" description="分析选区中的报错或调用栈根因" />
+            <action id="Pi.Summarize" class="com.pi.desktop.review.PiPresetAction" text="总结当前文件" description="总结当前文件的职责、结构和接口" />
+        </group>
+        <action id="Pi.Focus" class="com.pi.desktop.review.PiPresetAction" text="聚焦 Pi 输入框" description="打开 Pi 侧栏并聚焦输入框（附带当前选区）">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt I" />
+        </action>
+        <action id="Pi.AskShortcut" class="com.pi.desktop.review.AskPiAction" text="Ask Pi About File or Selection" description="Send the current file or selected code to Pi">
             <keyboard-shortcut keymap="$default" first-keystroke="alt shift P" />
         </action>
     </actions>

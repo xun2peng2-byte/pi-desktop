@@ -199,6 +199,8 @@ function renderSessionKernelLabel(kernel) {
   els.sessionKernelLabel.textContent = agentKernelLabel(id);
   els.sessionKernelLabel.dataset.kernel = id === "pi" || id === "codex" ? id : "unknown";
   els.sessionKernelLabel.dataset.tip = `Agent 内核：${agentKernelLabel(id)}`;
+  // 默认即 pi，不占顶栏位置；非常驻内核（codex）才亮标
+  els.sessionKernelLabel.hidden = !id || id === "pi";
 }
 
 globalThis.agentKernelLabel = agentKernelLabel;
@@ -341,7 +343,11 @@ function escapeHtml(s) {
 }
 
 const CHAT_BOTTOM_THRESHOLD = 80;
+// 贴底重试窗口：覆盖 content-visibility 把屏幕外内容渲染出来所需的若干帧。
+const CHAT_BOTTOM_SETTLE_MS = 1500;
 let stickToBottom = true;
+let bottomSettleRaf = 0;
+let bottomSettleUntil = 0;
 
 function chatBottomDistance() {
   const el = els.chat;
@@ -354,9 +360,17 @@ function updateChatScrollButton() {
 }
 
 els.chat.addEventListener("scroll", () => {
-  stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
+  // 贴底补偿期间的 scroll 事件几乎都不是用户意图：重建聊天清空 DOM 会把 scrollTop
+  // 复位，补偿自己写入的 scrollTop 也会触发 scroll。这些事件如果参与判定，
+  // 会在内容真正撑开之前把 stickToBottom 判成 false，贴底就再也执行不了。
+  // 真正的用户滚动一定先经过 wheel / 触摸 / 按键 / 拖拽滚动条，那里已经取消了补偿。
+  if (!bottomSettleRaf) stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
   updateChatScrollButton();
 });
+// 用户一有主动滚动的动作就交还控制权，别把人硬拽回底部。
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  els.chat.addEventListener(type, cancelBottomSettle, { passive: true });
+}
 els.chat.addEventListener("load", (event) => {
   if (event.target instanceof HTMLImageElement) scrollToBottom();
 }, true);
@@ -365,9 +379,44 @@ els.chatScrollBottom.addEventListener("click", () => {
   scrollToBottom(true);
 });
 
+function cancelBottomSettle() {
+  if (bottomSettleRaf) cancelAnimationFrame(bottomSettleRaf);
+  bottomSettleRaf = 0;
+  bottomSettleUntil = 0;
+}
+
+/**
+ * 聊天块用了 content-visibility: auto：屏幕外的块先按 contain-intrinsic-size 占位
+ * 参与布局，浏览器要到后面的帧才真正渲染它们。所以刚重建完聊天时同步读到的
+ * scrollHeight 还是占位高度，一次性赋值只会贴到「占位版」的底部，等真实高度撑开后
+ * 就停在半路——回答越长偏得越远，表现就是切回会话只看到开头、看不见模型输出。
+ * 这里在随后的一小段时间里跟着变化的高度持续贴底；用户一动手就由
+ * cancelBottomSettle 交还控制权。
+ */
+function settleScrollToBottom() {
+  bottomSettleUntil = performance.now() + CHAT_BOTTOM_SETTLE_MS;
+  if (bottomSettleRaf) return;
+  let lastHeight = -1;
+  const step = () => {
+    bottomSettleRaf = 0;
+    if (!stickToBottom) return; // 已经不该贴底了（如跳转到某一轮）
+    const height = els.chat.scrollHeight;
+    if (height !== lastHeight) {
+      lastHeight = height;
+      els.chat.scrollTop = height;
+      updateChatScrollButton();
+    }
+    if (performance.now() < bottomSettleUntil) bottomSettleRaf = requestAnimationFrame(step);
+  };
+  bottomSettleRaf = requestAnimationFrame(step);
+}
+
 function scrollToBottom(force) {
   if (force) stickToBottom = true;
-  if (force || stickToBottom) els.chat.scrollTop = els.chat.scrollHeight;
+  if (force || stickToBottom) {
+    els.chat.scrollTop = els.chat.scrollHeight;
+    settleScrollToBottom();
+  }
   updateChatScrollButton();
 }
 

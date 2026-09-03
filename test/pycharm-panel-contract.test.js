@@ -55,3 +55,31 @@ test("standalone plugin has no Desktop Bridge client or quick-prompt path", () =
   assert.match(read("PiReviewProjectService.kt"), /PiRpcClient/);
 });
 
+test("reading mode stays read-only and token-cheap", () => {
+  const settings = read("PiSettings.kt");
+  assert.match(settings, /--exclude-tools/);
+  assert.match(settings, /edit,write/);
+  assert.match(settings, /--append-system-prompt/);
+  assert.match(settings, /getBoolean\(READONLY_KEY, true\)/);
+  assert.match(read("PiRpcClient.kt"), /readOnly = PiSettings\.isReadOnly\(project\)/);
+  assert.match(read("PiContext.kt"), /MAX_CONTEXT_CHARS = 8000/);
+  assert.match(read("PiPresetAction.kt"), /只做只读分析/);
+});
+
+test("reading presets cover explain, trace, stack, and summarize", () => {
+  const preset = read("PiPresetAction.kt");
+  assert.match(preset, /Pi\.Summarize/);
+  assert.match(preset, /Pi\.Trace/);
+  assert.match(preset, /Pi\.Stack/);
+  assert.match(preset, /Pi\.Explain/);
+  assert.doesNotMatch(preset, /Pi\.Fix|Pi\.Tests|Pi\.Doc/);
+});
+
+test("assistant file references become clickable editor jumps", () => {
+  assert.match(read("PiFileRefs.kt"), /MAX_REFS = 6/);
+  assert.match(panel, /PiFileRefs\.extract\(lastAssistantText\)/);
+  assert.match(panel, /conversation\.showReferences/);
+  assert.match(panel, /OpenFileDescriptor/);
+  assert.match(read("PiConversationView.kt"), /fun showReferences/);
+});
+

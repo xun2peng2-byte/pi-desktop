@@ -37,7 +37,6 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private val changes = JPanel()
     private val send = JButton("发送", AllIcons.General.ArrowUp)
     private val stop = JButton("停止", AllIcons.Actions.Cancel)
-    private val newSession = JButton("新会话", AllIcons.General.Add)
     private val changed = PiChangeTracker(project)
     private var context: EditorContext? = null
     private var sessionName = ""
@@ -46,10 +45,11 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
     private var modelBusy = false
     private var thinkingBusy = false
     private var unsubscribe: (() -> Unit)? = null
+    private var lastAssistantText = ""
     private val assembler = PiEventAssembler(
         onUser = { conversation.appendUser(it) },
         onAssistantStart = { conversation.startAssistant() },
-        onText = { conversation.setAssistantText(it) },
+        onText = { lastAssistantText = it; conversation.setAssistantText(it) },
         onThinking = { conversation.setThinking(it) },
         onToolStart = { id, name, args ->
             conversation.appendToolStart(name, args)
@@ -61,7 +61,13 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
             renderChanges()
         },
         onAssistantEnd = { status.text = "Pi 正在整理结果…" },
-        onSettled = { changed.finish(); setStreaming(false); status.text = "Pi 已就绪" },
+        onSettled = {
+            changed.finish()
+            setStreaming(false)
+            status.text = "Pi 已就绪"
+            conversation.showReferences(PiFileRefs.extract(lastAssistantText))
+            lastAssistantText = ""
+        },
         onError = { changed.finish(); conversation.appendError(it); setStreaming(false); status.text = "Pi 返回错误" },
     )
 
@@ -86,6 +92,10 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         prompt.requestFocusInWindow()
     }
 
+    fun focusComposer() {
+        prompt.requestFocusInWindow()
+    }
+
     override fun dispose() {
         unsubscribe?.invoke()
         unsubscribe = null
@@ -93,6 +103,7 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
 
     private fun buildUi() {
         add(header(), BorderLayout.NORTH)
+        conversation.onOpenFile = ::openRef
         val scroll = JScrollPane(conversation).apply {
             border = BorderFactory.createEmptyBorder()
             horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
@@ -121,23 +132,38 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         }
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
             isOpaque = false
-                add(modelPicker)
-                add(thinkingPicker)
-                add(JButton("命名").apply { addActionListener { nameSession() } })
-                add(JButton("恢复", AllIcons.Actions.Redo).apply { addActionListener { resumeSession() } })
-            add(newSession.apply { addActionListener { createSession() } })
-            add(JButton("配置", AllIcons.General.Settings).apply { addActionListener { chooseExecutable() } })
+            add(modelPicker.apply { toolTipText = "模型"; maximumSize = Dimension(150, 28) })
+            add(thinkingPicker.apply { toolTipText = "思考深度"; maximumSize = Dimension(110, 28) })
+            add(iconButton(AllIcons.General.Add, "新会话") { createSession() })
+            add(iconButton(AllIcons.Actions.Redo, "恢复历史会话") { resumeSession() })
+            add(iconButton(AllIcons.Actions.Edit, "重命名会话") { nameSession() })
+            add(iconButton(AllIcons.General.Settings, "配置 Pi 可执行文件") { chooseExecutable() })
         }
         add(left, BorderLayout.WEST)
         add(right, BorderLayout.EAST)
+    }
+
+    private fun iconButton(icon: javax.swing.Icon, tip: String, onClick: () -> Unit) = JButton(icon).apply {
+        toolTipText = tip
+        margin = Insets(2, 4, 2, 4)
+        addActionListener { onClick() }
     }
 
     private fun composer(): JPanel = JPanel(BorderLayout(0, 5)).apply {
         isOpaque = false
         val contextBar = JPanel(FlowLayout(FlowLayout.LEFT, 5, 0)).apply {
             isOpaque = false
-            add(JBLabel("上下文:"))
-            add(contextLabel)
+            add(JButton("＋ 上下文").apply {
+                toolTipText = "附加当前编辑器选区作为上下文"
+                margin = Insets(1, 6, 1, 6)
+                addActionListener { askSelection(null) }
+            })
+            add(contextLabel.apply {
+                border = BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(java.awt.Color(0x55, 0xD1, 0x7A, 90), 1, true),
+                    BorderFactory.createEmptyBorder(2, 8, 2, 8),
+                )
+            })
             add(JButton(AllIcons.Actions.Close).apply {
                 toolTipText = "移除上下文"
                 margin = Insets(2, 4, 2, 4)
@@ -152,7 +178,10 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         prompt.actionMap.put("pi-send", object : javax.swing.AbstractAction() {
             override fun actionPerformed(event: java.awt.event.ActionEvent?) = submit()
         })
-        val input = JScrollPane(prompt).apply { preferredSize = Dimension(10, 94) }
+        val input = JScrollPane(prompt).apply {
+            preferredSize = Dimension(10, 94)
+            border = BorderFactory.createLineBorder(java.awt.Color(0xFF, 0xFF, 0xFF, 30), 1, true)
+        }
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 5, 0)).apply {
             isOpaque = false
             add(stop.apply { addActionListener { abort() } })
@@ -377,18 +406,34 @@ class PiReviewPanel(private val project: Project) : JPanel(BorderLayout(0, 8)), 
         changes.repaint()
     }
 
+    private fun openRef(ref: PiFileRef) {
+        val base = project.basePath?.let(Path::of) ?: return
+        val path = Path.of(ref.path).let { if (it.isAbsolute) it.normalize() else base.resolve(it).normalize() }
+        val file = com.intellij.openapi.vfs.VirtualFileManager.getInstance()
+            .findFileByNioPath(path) ?: return
+        com.intellij.openapi.fileEditor.OpenFileDescriptor(
+            project, file, (ref.line - 1).coerceAtLeast(0), 0,
+        ).navigate(true)
+    }
+
     private fun chooseExecutable() {
         if (isBusy()) return
         val chooser = JFileChooser().apply { dialogTitle = "选择 Pi 可执行文件" }
         if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return
         val approveResources = JCheckBox("允许加载当前项目的 .pi 资源", PiSettings.approveProjectResources(project))
+        val readOnly = JCheckBox("只读模式：禁用改代码工具（看代码用，省 token）", PiSettings.isReadOnly(project))
         val options = JPanel(BorderLayout(0, 8)).apply {
             add(JLabel("Pi 会在项目目录中加载已启用的 skills、extensions 和 themes。"), BorderLayout.NORTH)
-            add(approveResources, BorderLayout.CENTER)
+            add(JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                add(approveResources)
+                add(readOnly)
+            }, BorderLayout.CENTER)
         }
         if (JOptionPane.showConfirmDialog(this, options, "Pi 项目资源", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
         PiSettings.setExecutable(chooser.selectedFile.absolutePath)
         PiSettings.setApproveProjectResources(project, approveResources.isSelected)
+        PiSettings.setReadOnly(project, readOnly.isSelected)
         service.restart()
         status.text = "Pi 配置已更新，下次发送时生效"
     }

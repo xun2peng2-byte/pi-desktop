@@ -46,6 +46,8 @@ window.DbViews = (() => {
     null: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M4.2 11.8L11.8 4.2" stroke-linecap="round"/></svg>',
     first: '<svg viewBox="0 0 16 16"><path d="M11 4.5L7 8l4 3.5M4.5 3.5v9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     last: '<svg viewBox="0 0 16 16"><path d="M5 4.5L9 8l-4 3.5M11.5 3.5v9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    collapse: '<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    expand: '<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
 
   function icon(name, cls) {
@@ -90,11 +92,13 @@ window.DbViews = (() => {
         <div class="dbp-side-search">
           ${icon("search")}
           <input class="dbp-tree-filter" type="text" placeholder="搜索表、视图、列…" spellcheck="false" />
+          <button class="db-icon-btn sm dbp-side-toggle" data-action="toggle-side" data-tip="折叠侧边栏">${icon("collapse")}</button>
         </div>
         <div class="dbp-tree" id="dbp-tree"></div>
         <div class="dbp-side-foot" id="dbp-side-foot"></div>
       </aside>
       <div class="dbp-side-resizer" data-tip="拖拽调整宽度"></div>
+      <button class="dbp-side-expand" data-action="toggle-side" data-tip="展开侧边栏">${icon("expand")}</button>
       <div class="dbp-main">
         <div class="dbp-tabs" id="dbp-tabs"></div>
         <div class="dbp-content" id="dbp-content"></div>

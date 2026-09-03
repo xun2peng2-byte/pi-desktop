@@ -4,6 +4,15 @@
 const THINKING_TAG_NAMES = ["think", "thinking", "analysis", "reasoning", "thought"];
 const THINKING_TAG_RE = /<\s*(\/?)\s*(think|thinking|analysis|reasoning|thought)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
 
+// DCP（dynamic-context-pruning）扩展注入的环境元数据：消息尾定位标签与系统提醒。
+// 只做展示层过滤，不改动会话原文。
+const DCP_TAG_RE = /<dcp-id>[\s\S]*?<\/dcp-id>|<dcp-system-reminder>[\s\S]*?<\/dcp-system-reminder>/g;
+
+function stripDcpTags(text) {
+  if (text == null) return "";
+  return String(text).replace(DCP_TAG_RE, "");
+}
+
 function isThinkingTagNamePrefix(fragment) {
   const match = fragment.match(/^<\s*\/?\s*([a-z]+)/i);
   if (!match) return fragment === "<" || /^<\s*\/?\s*$/i.test(fragment);
@@ -26,7 +35,7 @@ function incompleteTagStart(text) {
  * sanitized in order without exposing a partial reasoning block.
  */
 function stripThinking(text, state = { depth: 0, pending: "" }) {
-  const source = `${state.pending || ""}${text == null ? "" : String(text)}`;
+  const source = `${state.pending || ""}${stripDcpTags(text)}`;
   state.pending = "";
 
   const pendingStart = incompleteTagStart(source);
@@ -75,6 +84,6 @@ function visibleMessageText(message) {
 
 // Keep the browser global lexical scope collision-free: app.js also exposes a
 // top-level `api` handle for the Electron preload bridge.
-const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText };
+const thinkingFilterApi = { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags };
 if (typeof module !== "undefined" && module.exports) module.exports = thinkingFilterApi;
 if (typeof window !== "undefined") window.PiThinkingFilter = thinkingFilterApi;

@@ -101,12 +101,13 @@ function smokeLog(msg) {
 }
 
 let win = null;
+const windows = new Set(); // 主窗口 + 拆分出去的小窗：共享同一频道池与后端
 let agentBridgesReady = Promise.resolve();
 let remoteControl = null;
 let openProjectWith = null;
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
 const fileAccess = createFileAccess({ path });
-installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win });
+installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows: () => [...windows] });
 
 // ---------------------------------------------------------------------------
 // Small persisted config (projects, pinned sessions, last cwd)
@@ -186,17 +187,22 @@ const visionBridge = new VisionBridge({ readModelsConfig });
 // Window
 // ---------------------------------------------------------------------------
 
-function createWindow() {
-  win = new BrowserWindow({
-    width: 1400,
-    height: 880,
-    minWidth: 1000,
-    minHeight: 640,
+// opts: { hash, mini, width, height, x, y }；mini 为标签页拆分出去的小窗（小尺寸 + 默认置顶）。
+function createWindow(opts = {}) {
+  const mini = !!opts.mini;
+  const target = new BrowserWindow({
+    width: opts.width || (mini ? 460 : 1400),
+    height: opts.height || (mini ? 740 : 880),
+    minWidth: mini ? 340 : 1000,
+    minHeight: mini ? 480 : 640,
+    x: opts.x,
+    y: opts.y,
     backgroundColor: "#0c0c0e",
     title: "PI Desktop",
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     frame: false, // custom titlebar
     show: !SILENT_TEST, // 自动化测试默认隐藏窗口，不打扰用户
+    alwaysOnTop: mini, // 小窗默认置顶，盯着任务跑时不被盖住
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -206,49 +212,58 @@ function createWindow() {
       autoplayPolicy: "no-user-gesture-required", // 完成提示音无需用户手势
     },
   });
+  if (!mini) win = target;
+  else target.setTitle("PI Desktop · 小窗"); // 小窗标题区分，品牌字面量保留给主窗口
+  windows.add(target);
 
-  protectWindowNavigation(win.webContents, {
+  protectWindowNavigation(target.webContents, {
     rendererFile,
     openExternal: (url) => shell.openExternal(url),
   });
-  win.loadFile(rendererFile, {
-    hash: process.env.PI_DESKTOP_SMOKE_PROMPT
-      ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
-      : "",
+  target.loadFile(rendererFile, {
+    hash: opts.hash != null
+      ? opts.hash
+      : process.env.PI_DESKTOP_SMOKE_PROMPT
+        ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
+        : "",
   });
-  if (DEV) win.webContents.openDevTools({ mode: "detach" });
+  if (DEV) target.webContents.openDevTools({ mode: "detach" });
 
-  smokeLog("window created");
-  win.webContents.on("did-finish-load", () => {
+  smokeLog(mini ? "popout window created" : "window created");
+  target.webContents.on("did-finish-load", () => {
     smokeLog("did-finish-load");
     const smokeTheme = process.env.PI_DESKTOP_SMOKE_THEME;
     if (smokeTheme) {
-      win.webContents.executeJavaScript(
+      target.webContents.executeJavaScript(
         `document.documentElement.dataset.theme = ${JSON.stringify(smokeTheme)};`
       );
     }
   });
-  win.webContents.on("did-fail-load", (_e, code, desc) => smokeLog(`did-fail-load ${code} ${desc}`));
+  target.webContents.on("did-fail-load", (_e, code, desc) => smokeLog(`did-fail-load ${code} ${desc}`));
 
-  win.webContents.on("console-message", (_e, level, message) => {
+  target.webContents.on("console-message", (_e, level, message) => {
     if (DEV) console.log("[renderer]", message);
     if (SMOKE_LOG) smokeLog(`[renderer:${level}] ${message}`);
   });
-  win.webContents.on("render-process-gone", (_e, details) => {
+  target.webContents.on("render-process-gone", (_e, details) => {
     console.error("[renderer gone]", details);
   });
 
-  win.on("focus", () => {
-    if (win && !win.isDestroyed()) win.flashFrame(false); // 聚焦后停止任务栏闪烁
+  target.on("focus", () => {
+    if (!target.isDestroyed()) target.flashFrame(false); // 聚焦后停止任务栏闪烁
   });
-  const windowId = win.webContents.id;
-  win.on("closed", () => {
+  const windowId = target.webContents.id;
+  target.on("closed", () => {
+    windows.delete(target);
     fileAccess.clear(windowId);
-    win = null;
-    if (remoteControl) remoteControl.stopPairing();
-    killAllChannels();
-    terminalManager.killAll();
+    if (target === win) {
+      win = null;
+      if (remoteControl) remoteControl.stopPairing();
+      killAllChannels();
+      terminalManager.killAll();
+    }
   });
+  return target;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,8 +274,37 @@ function createWindow() {
 const contextCwds = new Map(); // webContents.id -> Git 标签绑定的仓库目录
 
 function sendToRenderer(channel, payload) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  // 多窗口广播：主窗口与拆分出去的小窗各自按 activeFile 过滤，只消费属于自己的会话事件。
+  for (const target of [...windows]) {
+    if (target && !target.isDestroyed()) target.webContents.send(channel, payload);
+  }
 }
+
+// ---------------------------------------------------------------------------
+// 标签页拆分到小窗：渲染层先把标签快照写入 localStorage（key 见 tabs.js），
+// 主进程按 nonce 建小窗并落在拖放点附近；小窗启动后认领快照、只打开这一个标签。
+// ---------------------------------------------------------------------------
+
+ipcMain.handle("window:detachTab", (event, payload) => {
+  const data = payload && typeof payload === "object" ? payload : {};
+  const nonce = typeof data.nonce === "string" ? data.nonce : "";
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const anchor = sender && !sender.isDestroyed() ? sender.getBounds() : { x: 120, y: 80 };
+  const POPOUT_WIDTH = 460;
+  let x = Number.isFinite(data.x) ? Math.round(data.x) - Math.round(POPOUT_WIDTH / 2) : anchor.x + 64;
+  let y = Number.isFinite(data.y) ? Math.round(data.y) - 60 : anchor.y + 64;
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  createWindow({
+    mini: true,
+    width: POPOUT_WIDTH,
+    height: 740,
+    x,
+    y,
+    hash: nonce ? `#popout=${encodeURIComponent(nonce)}` : "",
+  });
+  return { ok: true };
+});
 
 const terminalManager = new TerminalManager({
   pty: require("node-pty"),

@@ -84,7 +84,10 @@ async function boot() {
   if (recovery && recovery.failed && recovery.failed.length) {
     toast(`${recovery.failed.length} 个会话未能自动继续，请检查会话状态`, "warning", 7000);
   }
-  WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
+  // 小窗启动（#popout=nonce）时认领拆分出去的标签，否则恢复主窗口布局。
+  if (!WorkspaceTabs.claimPopout()) {
+    WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
+  }
   await appearanceReady;
   api.gitGetStatus().then((s) => {
     if (s && s.behind > 0) {
@@ -92,7 +95,7 @@ async function boot() {
       renderUpdateChip();
     }
   });
-  if (!SMOKE) await maybeOpenReleaseNotes();
+  if (!SMOKE && !document.body.classList.contains("popout")) await maybeOpenReleaseNotes();
   if (SMOKE) {
     window.__piSmoke = { switchTo: (f) => switchToSession(f), connectTo: (cwd) => connectTo(cwd) };
     console.log("[smoke] connected, sending prompt");

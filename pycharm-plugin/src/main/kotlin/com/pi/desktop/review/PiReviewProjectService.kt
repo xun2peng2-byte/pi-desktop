@@ -53,13 +53,16 @@ class PiReviewProjectService(private val project: Project) : Disposable {
         addProperty("sessionPath", path)
     })
 
-    fun askSelection(editor: Editor?, prompt: String? = null, submitImmediately: Boolean = false) {
-        val value = panel
+    fun askSelection(editor: Editor?, prompt: String? = null, submitImmediately: Boolean = false) {        val value = panel
         if (value == null) {
             if (editor != null) pendingSelection = SelectionRequest(editor, prompt, submitImmediately)
             return
         }
         value.askSelection(editor, prompt, submitImmediately)
+    }
+
+    fun focusComposer() {
+        panel?.focusComposer()
     }
 
     override fun dispose() {

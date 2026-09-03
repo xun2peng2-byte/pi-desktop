@@ -8,6 +8,9 @@ window.WorkspaceTabs = (() => {
   "use strict";
 
   const STORAGE_KEY = "piDesktop.workspaceTabs";
+  const POPOUT_REQ_KEY = "piDesktop.popoutRequest"; // 主窗口写入标签快照 → 小窗启动时认领（localStorage 跨窗口共享）
+  const POPOUT_NONCE_RE = /^#popout=(.+)$/;
+  const IS_POPOUT = POPOUT_NONCE_RE.test(location.hash || ""); // 小窗模式：单标签 + 独立存储，不与主窗口布局互踩
 
   let ctx = null; // { api, state, els, toast, switchToSession, newSession, openGitTabPicker, projectName }
   let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage'|'subagent', file?, cwd?, toolCallId?}]
@@ -33,6 +36,8 @@ window.WorkspaceTabs = (() => {
   function persist() {
     if (!restored) return;
     try {
+      // 小窗用 sessionStorage：各窗口独立，互不覆盖主窗口布局。
+      const store = IS_POPOUT ? sessionStorage : localStorage;
       // id 一并保存：数据库标签恢复时会重新编号，active 需按旧 id → 新 id 映射找回
       const data = {
         tabs: tabs.map((t) => ({
@@ -42,7 +47,7 @@ window.WorkspaceTabs = (() => {
         })),
         active: activeId,
       };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      store.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch (e) {
       /* 隐私模式等场景下忽略 */
     }
@@ -50,7 +55,8 @@ window.WorkspaceTabs = (() => {
 
   function loadPersisted() {
     try {
-      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      const store = IS_POPOUT ? sessionStorage : localStorage;
+      const raw = JSON.parse(store.getItem(STORAGE_KEY) || "null");
       return raw && Array.isArray(raw.tabs) ? raw : null;
     } catch (e) {
       return null;
@@ -627,7 +633,110 @@ window.WorkspaceTabs = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // 右键菜单：固定 / 重命名 / 关闭
+  // 拆分到小窗：右键菜单「在小窗中打开」/ 标签拖出窗口外松手 → 独立小窗只打开这一个标签。
+  // 快照经 localStorage 摆渡（跨窗口共享），小窗启动时按 nonce 认领并删除。
+  // ---------------------------------------------------------------------------
+
+  function popoutNonce() {
+    const m = POPOUT_NONCE_RE.exec(location.hash || "");
+    if (!m) return "";
+    try {
+      return decodeURIComponent(m[1]);
+    } catch (e) {
+      return m[1];
+    }
+  }
+
+  async function detachTab(id, point) {
+    const t = byId(id);
+    if (!t) return;
+    if (!ctx.api || typeof ctx.api.detachTab !== "function") {
+      ctx.toast("当前版本不支持拆分小窗", "error");
+      return;
+    }
+    if (t.kind === "session" && t.file && String(t.file).startsWith("ephemeral-")) {
+      ctx.toast("空会话先发送一条消息后再拆分到小窗", "warning");
+      return;
+    }
+    if (t.kind !== "session" && t.kind !== "git" && t.kind !== "db" && t.kind !== "usage") {
+      ctx.toast("该标签暂不支持拆分到小窗", "warning");
+      return;
+    }
+    const nonce = `popout-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const snapshot = {
+      kind: t.kind, file: t.file || null, cwd: t.cwd || null,
+      title: t.customTitle || null, pinned: !!t.pinned,
+    };
+    try {
+      localStorage.setItem(POPOUT_REQ_KEY, JSON.stringify({ nonce, tab: snapshot }));
+    } catch (e) {
+      ctx.toast("拆分小窗失败：无法暂存标签信息", "error");
+      return;
+    }
+    let res = null;
+    try {
+      res = await ctx.api.detachTab({ nonce, x: point && point.x, y: point && point.y });
+    } catch (e) {
+      res = { ok: false };
+    }
+    if (!res || res.ok === false) {
+      try {
+        localStorage.removeItem(POPOUT_REQ_KEY);
+      } catch (e) {}
+      ctx.toast((res && res.error) || "拆分小窗失败", "error");
+      return;
+    }
+    closeTab(id);
+  }
+
+  // 小窗启动入口（bootstrap 中替代 restore 调用）：认领快照并只打开这一个标签。
+  // 快照丢失（如手动构造 hash）时退化为空小窗，不碰主窗口布局。
+  function claimPopout() {
+    const nonce = popoutNonce();
+    if (!nonce) return false;
+    let snapshot = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(POPOUT_REQ_KEY) || "null");
+      if (raw && raw.nonce === nonce && raw.tab) {
+        snapshot = raw.tab;
+        localStorage.removeItem(POPOUT_REQ_KEY);
+      }
+    } catch (e) {}
+    document.body.classList.add("popout");
+    restored = true;
+    if (snapshot) openPopoutTab(snapshot);
+    else render();
+    return true;
+  }
+
+  function openPopoutTab(snap) {
+    let tab = null;
+    if (snap.kind === "session" && snap.file) tab = { id: sessionId(snap.file), kind: "session", file: snap.file };
+    else if (snap.kind === "git") {
+      const cwd = snap.cwd || ctx.state.cwd || null;
+      tab = { id: gitTabId(cwd), kind: "git", cwd };
+    } else if (snap.kind === "db") tab = { id: `db:${++dbTabSeq}`, kind: "db" };
+    else if (snap.kind === "usage") tab = byId("usage:dashboard") || { id: "usage:dashboard", kind: "usage" };
+    if (!tab) {
+      render();
+      return;
+    }
+    if (snap.title) tab.customTitle = snap.title;
+    if (snap.pinned) tab.pinned = true;
+    tabs = [tab];
+    activate(tab.id);
+  }
+
+  // 标签拖出窗口外松手 → 拆分到小窗（取消的拖拽屏幕坐标为 0，不过滤会误触）。
+  function isDragOutsideWindow(e) {
+    if (!e || (!e.screenX && !e.screenY)) return false;
+    const MARGIN = 16;
+    return e.clientX < -MARGIN || e.clientY < -MARGIN
+      || e.clientX > window.innerWidth + MARGIN || e.clientY > window.innerHeight + MARGIN;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 右键菜单：固定 / 重命名 / 小窗 / 关闭
   // ---------------------------------------------------------------------------
 
   function openTabMenu(id, x, y) {
@@ -640,6 +749,7 @@ window.WorkspaceTabs = (() => {
     menuEl.innerHTML = TabsView.ctxMenuHtml([
       { act: "pin", label: t.pinned ? "取消固定" : "固定标签页", icon: TabsView.SVGS.pin },
       { act: "rename", label: "重命名…" },
+      { act: "popout", label: "在小窗中打开", icon: TabsView.SVGS.popout },
       { sep: true },
       { act: "close", label: "关闭标签页", icon: TabsView.SVGS.close, disabled: !!t.pinned },
       ...(canDeleteSession ? [{ act: "delete", label: "删除会话", danger: true }] : []),
@@ -657,6 +767,7 @@ window.WorkspaceTabs = (() => {
       closeTabMenu();
       if (act === "pin") togglePin(id);
       else if (act === "rename") startRename(id);
+      else if (act === "popout") detachTab(id);
       else if (act === "close") closeTab(id);
       else if (act === "delete") deleteActiveSessionTab(t);
     });
@@ -699,7 +810,12 @@ window.WorkspaceTabs = (() => {
       }
       endDrag();
     });
-    box.addEventListener("dragend", endDrag);
+    box.addEventListener("dragend", (e) => {
+      const id = dragId;
+      const outside = !!id && isDragOutsideWindow(e);
+      endDrag();
+      if (outside) detachTab(id, { x: e.screenX, y: e.screenY });
+    });
   }
 
   function moveTab(srcId, targetId, before) {
@@ -899,5 +1015,6 @@ window.WorkspaceTabs = (() => {
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
     isActive, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
+    detachTab, claimPopout,
   };
 })();

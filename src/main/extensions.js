@@ -24,7 +24,7 @@ const {
   resolveAgentsSkillsDir,
   scanCodexImport,
   importCodexResources: importFromCodex,
-} = require("./extensions-stub");
+} = require("./codex-import");
 const packageConfigs = require("./package-configs");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];

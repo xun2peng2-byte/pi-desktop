@@ -27,4 +27,21 @@ class PiProcessCommandTest {
             ),
         )
     }
+
+    @Test
+    fun readOnlyModeExcludesWriteToolsAndAppendsReaderPrompt() {
+        val command = PiProcessCommand.build(
+            "pi",
+            PiProcessOptions(windows = false, comSpec = "cmd.exe", approveProjectResources = false, readOnly = true),
+        )
+
+        assertEquals(
+            listOf(
+                "pi", "--mode", "rpc", "--no-approve",
+                "--exclude-tools", "edit,write",
+                "--append-system-prompt", PiProcessCommand.READONLY_SYSTEM_PROMPT,
+            ),
+            command,
+        )
+    }
 }

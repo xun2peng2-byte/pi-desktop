@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { stripThinking, stripThinkingParts, visibleMessageText } = require("../src/renderer/thinking-filter");
+const { stripThinking, stripThinkingParts, visibleMessageText, stripDcpTags } = require("../src/renderer/thinking-filter");
 
 test("过滤 <think> 和 <thinking> 内联内容，但保留正常文本", () => {
   assert.equal(stripThinking("before <think>hidden</think> after"), "before  after");
@@ -43,4 +43,22 @@ test("可复制回答保留 Markdown，并排除原生及跨 part 思考内容",
 
 test("可复制回答兼容字符串 content", () => {
   assert.equal(visibleMessageText({ content: "before<think>hidden</think>after" }), "beforeafter");
+});
+
+test("过滤 DCP 定位标签与系统提醒，保留正常文本", () => {
+  assert.equal(stripDcpTags("hello\n\n<dcp-id>m033</dcp-id>"), "hello\n\n");
+  assert.equal(
+    stripDcpTags("<dcp-system-reminder>\nnudge\n</dcp-system-reminder>after"),
+    "after"
+  );
+  assert.equal(stripDcpTags("<dcp-id>m001</dcp-id>"), "");
+});
+
+test("助手可见文本排除 DCP 标签：纯标签消息视为空", () => {
+  const onlyTag = visibleMessageText({ content: [{ type: "text", text: "\n<dcp-id>m033</dcp-id>" }] });
+  assert.equal(onlyTag.trim(), "");
+  assert.equal(
+    visibleMessageText({ content: "结论\n\n<dcp-id>m037</dcp-id>" }),
+    "结论\n\n"
+  );
 });

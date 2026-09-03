@@ -38,18 +38,23 @@ internal object PiContextReader {
 }
 
 internal object PiPromptBuilder {
+    // ponytail: 选区超长直接截断并注明，防一贴几万字烧 token
+    internal const val MAX_CONTEXT_CHARS = 8000
+
     fun build(prompt: String, context: EditorContext?): String {
         if (context == null) return prompt
         val question = prompt.ifBlank { "请处理当前代码上下文" }
         if (context.code == null) return "$question\n\n当前 IDE 上下文：\n文件：${context.relativePath}"
+        val snippet = context.code.take(MAX_CONTEXT_CHARS)
+        val truncated = if (context.code.length > MAX_CONTEXT_CHARS) "\n（注：选区过长，已截断前 $MAX_CONTEXT_CHARS 字符）" else ""
         val location = "${context.relativePath}:${context.startLine}-${context.endLine}"
         return buildString {
             append(question)
             append("\n\n当前 IDE 上下文：")
             append("\n文件：").append(location)
             append("\n语言：").append(context.language)
-            append("\n选区代码：\n```").append(context.code)
-            append("\n```")
+            append("\n选区代码：\n```").append(snippet)
+            append("\n```").append(truncated)
         }
     }
 }

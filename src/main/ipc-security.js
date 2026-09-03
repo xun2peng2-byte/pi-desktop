@@ -21,14 +21,19 @@ function httpsUrl(value) {
   }
 }
 
-function installIpcSenderGuard(ipcMain, { rendererFile, getWindow }) {
+function isTrustedSender(event, rendererFile, getWindow, getWindows) {
+  if (!event || !isTrustedRendererUrl(event.senderFrame && event.senderFrame.url, rendererFile)) return false;
+  const main = typeof getWindow === "function" ? getWindow() : null;
+  if (main && !main.isDestroyed() && event.sender === main.webContents) return true;
+  // 拆分出去的小窗与主窗口同源同文件，同样可信。
+  const all = typeof getWindows === "function" ? getWindows() : null;
+  return !!((all || []).some((candidate) => candidate && !candidate.isDestroyed() && event.sender === candidate.webContents));
+}
+
+function installIpcSenderGuard(ipcMain, { rendererFile, getWindow, getWindows }) {
   const register = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) => register(channel, (event, ...args) => {
-    const window = getWindow();
-    const trusted = window && !window.isDestroyed()
-      && event && event.sender === window.webContents
-      && isTrustedRendererUrl(event.senderFrame && event.senderFrame.url, rendererFile);
-    if (!trusted) throw new Error(`拒绝来自非应用页面的 IPC：${channel}`);
+    if (!isTrustedSender(event, rendererFile, getWindow, getWindows)) throw new Error(`拒绝来自非应用页面的 IPC：${channel}`);
     return listener(event, ...args);
   });
 }

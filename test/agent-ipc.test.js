@@ -143,7 +143,9 @@ test("agent IPC validates history, references, storage, usage, and inactive comm
   assert.deepEqual(await handlers.get("usage:query")(null, { range: "day" }), { ok: true, data: { filters: { range: "day" } } });
   channelManager.activeChannel = () => null;
   assert.deepEqual(await handlers.get("pi:cmd")(null, { type: "prompt" }), { type: "response", success: false, error: "pi 进程未运行" });
-  assert.deepEqual(await handlers.get("sessions:historyPage")(null, channel.sessionFile, 0), { ok: false, error: "会话已切换，历史分页请求已失效" });
+  // 多窗口：历史分页不再要求目标等于全局活动频道，各窗口按自己的 activeFile 过滤迟到响应。
+  assert.deepEqual(await handlers.get("sessions:historyPage")(null, channel.sessionFile, 0), { ok: true, page: { older: true } });
+  assert.deepEqual(await handlers.get("sessions:historyMessage")(null, channel.sessionFile, "entry"), { ok: true, message: { entry: true } });
   assert.deepEqual(deleted, [path.resolve(channel.sessionFile)]);
   assert.deepEqual(events, ["command:get_commands", "stop"]);
 });

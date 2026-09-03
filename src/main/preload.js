@@ -280,4 +280,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   maximize: () => ipcRenderer.invoke("window:maximize"),
   closeWindow: () => ipcRenderer.invoke("window:close"),
   flashFrame: () => ipcRenderer.invoke("window:flash"),
+  // 标签页拆分到小窗：payload { nonce, x?, y? }，标签快照见 tabs.js，经 localStorage 传递
+  detachTab: (payload) => ipcRenderer.invoke("window:detachTab", payload || {}),
 });
