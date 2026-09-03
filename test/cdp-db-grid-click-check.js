@@ -35,8 +35,23 @@ async function waitFor(expr, timeoutMs = 30000, label = expr) {
 }
 
 async function shot(file) {
-  const { data } = await send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync(file, Buffer.from(data, "base64"));
+  try {
+    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(file, Buffer.from(data, "base64"));
+  } catch (e) {
+    console.log(`  （截图跳过：${e.message}）`); // 截图为调试产物，不影响断言结果
+  }
+}
+
+// 关闭启动后可能弹出的发行说明等模态框（会遮挡 elementFromPoint 命中测试）
+async function dismissModals() {
+  await evaluate(`(() => {
+    for (const m of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
+      const btn = [...m.querySelectorAll("button")].pop();
+      if (btn) btn.click();
+    }
+  })()`);
+  await sleep(300);
 }
 
 async function main() {
@@ -50,6 +65,8 @@ async function main() {
   await send("Page.enable");
 
   console.log("== 打开数据库面板并造数据 ==");
+  fs.mkdirSync("C:/tmp", { recursive: true });
+  if (!fs.existsSync("C:/tmp/dbgrid-e2e.sqlite")) fs.writeFileSync("C:/tmp/dbgrid-e2e.sqlite", ""); // sqlite 源要求文件已存在
   await waitFor(`!!window.WorkspaceTabs && document.getElementById("boot-screen").classList.contains("hidden")`, 60000);
   await evaluate(`(() => { if (document.getElementById("db-panel").classList.contains("hidden")) WorkspaceTabs.togglePanel("db"); })()`);
   await waitFor(`document.getElementById("db-panel").classList.contains("hidden") === false && !!document.getElementById("dbp-tree")`);
@@ -103,6 +120,7 @@ async function main() {
   })()`);
   await waitFor(`!!document.querySelector(".dbg-table tbody tr td[data-ri]")`, 30000, "表格行渲染");
   await sleep(400);
+  await dismissModals();
 
   console.log("== 遮挡与点击验证 ==");
   const env = await evaluate(`(() => {

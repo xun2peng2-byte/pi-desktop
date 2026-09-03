@@ -18,13 +18,13 @@ const os = require("os");
 const { shell } = require("electron");
 
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
-// 被注册成 GUI 应用（Dock 多出“exec”图标）；找不到则回退 Electron-as-Node。
+// 被注册成 GUI 应用（Dock 多出"exec"图标）；找不到则回退 Electron-as-Node。
 const { getAgentDir } = require("./sessions");
 const {
   resolveAgentsSkillsDir,
   scanCodexImport,
   importCodexResources: importFromCodex,
-} = require("./codex-import");
+} = require("./extensions-stub");
 const packageConfigs = require("./package-configs");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];

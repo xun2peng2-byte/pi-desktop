@@ -44,6 +44,15 @@ test("session-bound renderer commands carry their captured session file", () => 
   assert.equal((runtime.match(/queueStateForFile\(sendFile\)\.items\.unshift\(item\)/g) || []).length, 2);
 });
 
+test("Codex Fast control sits beside thinking strength and is OAuth-gated", () => {
+  const html = fs.readFileSync(path.join(rendererDir, "index.html"), "utf8");
+  const controls = fs.readFileSync(path.join(rendererDir, "session-controls.js"), "utf8");
+  assert.ok(html.indexOf('id="thinking-picker"') < html.indexOf('id="codex-fast-toggle"'));
+  assert.match(html, /id="codex-fast-toggle"[^>]+role="switch"/);
+  assert.match(controls, /state\.codexAccountConnected === true/);
+  assert.match(controls, /api\.setCodexFastMode\(enabled\)/);
+});
+
 test("all renderer toasts use the dismissible shared mount", () => {
   const app = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
   const updates = fs.readFileSync(path.join(rendererDir, "app-updates.js"), "utf8");

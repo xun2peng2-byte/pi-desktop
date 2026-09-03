@@ -98,7 +98,7 @@ async function main() {
   assert(wide.chat.width >= 760, `宽屏聊天区过窄: ${wide.chat.width}px`);
   assert(wide.inspector.width >= 290 && wide.inspector.width <= 330, `审阅栏宽度异常: ${wide.inspector.width}px`);
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
-  assert(wide.composerControls.length === 3, "模型、思考强度、上下文未全部移入输入框");
+  assert(wide.composerControls.length === 4 && wide.composerControls[2] === "codex-fast-toggle", "模型、思考强度、Fast、上下文未全部移入输入框");
 
   const globalModules = await evaluate(`(async () => {
     const sessionView = document.getElementById("session-view");

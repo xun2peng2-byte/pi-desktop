@@ -77,7 +77,15 @@ window.LazyPanels = (() => {
           loadPromise = loadSequential(paths)
             .then(() => {
               const loaded = window[name];
-              if (!loaded || loaded === proxy) throw new Error(`${label}模块未注册`);
+              if (!loaded || loaded === proxy) {
+                console.error(`[LazyPanels] ${label}模块未注册:`, {
+                  name,
+                  paths,
+                  loaded: loaded,
+                  isProxy: loaded === proxy,
+                });
+                throw new Error(`${label}模块未注册`);
+              }
               actual = loaded;
               if (context) actual.init(context);
               return actual;

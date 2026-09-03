@@ -35,7 +35,7 @@ const WINDOWS_TEXT_ENCODING_INSTRUCTIONS = [
 // Codex app-server speaks JSON-RPC over JSONL. The rest of PI Desktop speaks
 // the Pi RPC event dialect, so this adapter owns all protocol translation.
 class CodexAdapter extends EventEmitter {
-  constructor({ executable, env, permissionMode = "workspace", spawnFn = spawn, fsImpl = fs, platform = process.platform } = {}) {
+  constructor({ executable, env, permissionMode = "workspace", fastMode = false, spawnFn = spawn, fsImpl = fs, platform = process.platform } = {}) {
     super();
     this.executable = executable;
     this.extraEnv = env || {};
@@ -43,6 +43,7 @@ class CodexAdapter extends EventEmitter {
     this.fsImpl = fsImpl;
     this.platform = platform;
     this.permissionMode = normalizePermissionMode(permissionMode);
+    this.fastMode = fastMode === true;
     this.proc = null;
     this.pending = new Map();
     this.serverRequests = new Map();
@@ -76,6 +77,11 @@ class CodexAdapter extends EventEmitter {
   }
 
   get running() { return !!this.proc; }
+
+  setFastMode(enabled) {
+    this.fastMode = enabled === true;
+    return this.fastMode;
+  }
 
   start({ cwd }) {
     this.stop();
@@ -438,6 +444,7 @@ class CodexAdapter extends EventEmitter {
       sandbox: sandboxModeForMode(this.permissionMode),
       approvalPolicy: approvalPolicyForMode(this.permissionMode),
       developerInstructions,
+      serviceTier: this.fastMode ? "priority" : null,
     }, { timeoutMs: 30000 })
       .then((response) => {
         const thread = response.data && response.data.thread;
@@ -495,6 +502,7 @@ class CodexAdapter extends EventEmitter {
           approvalPolicy: approvalPolicyForMode(this.permissionMode),
           ...(this.model && this.model.id ? { model: this.model.id } : {}),
           ...(this.effort && this.effort !== "off" ? { effort: this.effort } : {}),
+          serviceTier: this.fastMode ? "priority" : null,
         }, options);
         const turn = response.data && response.data.turn;
         this.turnId = turn && turn.id ? String(turn.id) : null;

@@ -12,18 +12,22 @@ window.DbGrid = (() => {
       ctx, panel, tab,
       el: document.createElement("div"),
       loading: false,
-      selectedRow: -1,
+      selectedRows: new Set(), // 多选行（页内行号）；anchorRow 为 Shift 连选锚点
+      anchorRow: -1,
+      dragSel: null, // 按住拖拽框选行：{ anchor, moved }
+      suppressRnClick: false,
       editor: null, // { rowIdx, col, input }
       seq: 0,
     };
     g.el.className = "dbg";
+    g.el.tabIndex = -1; // 让 Delete / Alt+Insert 等快捷键可冒泡到网格
     g.el.innerHTML = DbViews.gridShell(tab);
     bindEvents(g);
     load(g);
     return {
       el: g.el,
       refresh: () => load(g),
-      dispose: () => {},
+      dispose: () => closeRowMenu(g),
       isDirty: () => dirtyCount(tab) > 0,
     };
   }
@@ -95,7 +99,8 @@ window.DbGrid = (() => {
     tab.edits.clear();
     tab.newRows = [];
     tab.deleted.clear();
-    g.selectedRow = -1;
+    g.selectedRows.clear();
+    g.anchorRow = -1;
     renderTable(g);
     renderStatus(g);
     renderEditBar(g);
@@ -125,6 +130,7 @@ window.DbGrid = (() => {
     table.querySelectorAll("th[data-col]").forEach((th) => {
       th.addEventListener("click", () => toggleSort(g, th.dataset.col));
     });
+    applySelection(g);
   }
 
   function theadHtml(tab, cols) {
@@ -176,8 +182,10 @@ window.DbGrid = (() => {
   function newRowHtml(tab, cols, nr, ni) {
     const cells = cols
       .map((c) => {
-        const val = nr.values[c.name];
-        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${cellDisplay(val, val === null || val === undefined)}</td>`;
+        // 未填的列显示 <默认>：INSERT 时该列不出现，走 DEFAULT（自增列因此能正常工作）
+        const unset = !(c.name in nr.values);
+        const disp = unset ? '<span class="dbv-null">&lt;默认&gt;</span>' : cellDisplay(nr.values[c.name], nr.values[c.name] === null);
+        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${disp}</td>`;
       })
       .join("");
     return `<tr class="row-new" data-new="${ni}"><td class="dbg-rn">＋</td>${cells}</tr>`;
@@ -255,9 +263,15 @@ window.DbGrid = (() => {
     label.innerHTML =
       `<button class="dbg-tx-toggle" data-gaction="tx-toggle" data-tip="点击切换提交模式">${tab.txMode === "auto" ? "自动提交" : "手动提交"}</button>` +
       (n ? `<span class="dbg-pending-n">${n} 项待定更改</span>` : '<span class="dbg-clean">无更改</span>');
-    bar.querySelector('[data-gaction="submit"]').disabled = !n || tab.txMode === "auto";
-    bar.querySelector('[data-gaction="revert"]').disabled = !n || tab.txMode === "auto";
-    bar.querySelector('[data-gaction="delete-row"]').disabled = g.selectedRow < 0;
+    // 自动提交模式下单元格编辑已即时落库，仅新行仍需显式提交
+    const pendingNews = tab.newRows ? tab.newRows.length : 0;
+    bar.querySelector('[data-gaction="submit"]').disabled = tab.txMode === "auto" ? !pendingNews : !n;
+    bar.querySelector('[data-gaction="revert"]').disabled = tab.txMode === "auto" ? !pendingNews : !n;
+    const delBtn = bar.querySelector('[data-gaction="delete-row"]');
+    const selN = g.selectedRows.size;
+    delBtn.disabled = !selN;
+    delBtn.querySelector(".dbg-del-label").textContent = selN > 1 ? `删除 ${selN} 行` : "删除行";
+    delBtn.setAttribute("data-tip", "删除选中行（Delete；手动提交模式下为标记，再按一次取消）");
     g.panel.updateTabDirty(tab, n > 0);
   }
 
@@ -308,39 +322,52 @@ window.DbGrid = (() => {
     const wrap = document.createElement("div");
     wrap.className = "dbg-editor";
     const long = !curIsNull && String(cur).length > 60;
-    wrap.innerHTML = `
-      ${long ? `<textarea rows="3" spellcheck="false"></textarea>` : `<input type="text" spellcheck="false" />`}
-      <div class="dbg-editor-bar">
-        <button class="db-btn sm" data-ed="null" data-tip="设为 NULL">∅ NULL</button>
-        <span class="db-flex-spacer"></span>
-        <button class="db-btn sm" data-ed="cancel">取消</button>
-        <button class="db-btn sm accent" data-ed="ok">确定</button>
-      </div>`;
+    // PyCharm 式内联编辑：输入框直接填满单元格，无按钮条；Enter/点别处提交，Esc 取消，Ctrl+Shift+N 写 NULL
+    wrap.innerHTML = long ? `<textarea rows="3" spellcheck="false"></textarea>` : `<input type="text" spellcheck="false" />`;
     td.appendChild(wrap);
     td.classList.add("editing");
     const input = wrap.querySelector(long ? "textarea" : "input");
     input.value = curIsNull ? "" : String(cur);
-    input.placeholder = "NULL（留空即 NULL）";
+    // 新行留空 = 不设该列（INSERT 走 DEFAULT）；改已有行留空 = 写 NULL
+    input.placeholder = isNew ? "留空=默认值 · Ctrl+Shift+N 写 NULL" : "留空即 NULL";
+    input.title = "Enter 提交 · Tab 下一格 · Ctrl+Shift+N 写 NULL · Esc 取消 · 点别处自动提交";
     input.focus();
     input.select();
-    // isNull 仅在显式点「∅ NULL」或留空提交时成立；输入任意字符即为具体值
+    // isNull 仅在 Ctrl+Shift+N 或已有行留空提交时成立；输入任意字符即为具体值
     g.editor = { ri, ni, col, input, wrap, isNull: false };
-
-    wrap.querySelector('[data-ed="ok"]').addEventListener("click", () => commitEditor(g));
-    wrap.querySelector('[data-ed="cancel"]').addEventListener("click", () => closeEditor(g, true));
-    wrap.querySelector('[data-ed="null"]').addEventListener("click", () => {
-      g.editor.isNull = true;
-      commitEditor(g);
+    const myEd = g.editor;
+    // 点别处即提交；用 myEd 守卫避免 Tab/Enter 转场到新编辑器后的误提交
+    input.addEventListener("blur", () => {
+      if (g.editor === myEd) commitEditor(g);
     });
-    input.addEventListener("keydown", (ev) => {
+    input.addEventListener("keydown", async (ev) => {
       const isArea = input.tagName === "TEXTAREA";
       if (ev.key === "Escape") {
         ev.stopPropagation();
         closeEditor(g, true);
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === "n" || ev.key === "N")) {
+        // 无按钮后的写 NULL 入口（新行留空=DEFAULT，显式 NULL 只能走这里）
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!g.editor) return;
+        g.editor.isNull = true;
+        const nullNi = g.editor.ni;
+        await commitEditor(g);
+        // 自动提交模式：新行写 NULL 后即落库（与回车一致）
+        if (nullNi !== null && nullNi !== undefined && g.tab.txMode === "auto") await submitNewRows(g);
+      } else if (ev.key === "Tab") {
+        // DataGrip 式连续录入：Tab 下一格、Shift+Tab 上一格、行尾 Tab 到下一行（新行行尾再增一行）
+        ev.preventDefault();
+        ev.stopPropagation();
+        const { ri, ni, col } = g.editor;
+        await commitEditor(g);
+        await moveCellEditor(g, ri, ni, col, ev.shiftKey ? -1 : 1);
       } else if (ev.key === "Enter" && (!isArea || ev.ctrlKey || ev.metaKey)) {
         ev.preventDefault();
-        g.editor.isNull = false;
-        commitEditor(g);
+        const ni = g.editor.ni;
+        await commitEditor(g);
+        // 自动提交模式：新行回车即落库
+        if (ni !== null && ni !== undefined && g.tab.txMode === "auto") await submitNewRows(g);
       }
     });
   }
@@ -354,24 +381,72 @@ window.DbGrid = (() => {
     g.editor = null;
   }
 
-  function commitEditor(g) {
+  async function commitEditor(g) {
     const ed = g.editor;
     if (!ed) return;
     const { tab } = g;
     const value = ed.input.value;
     const isNull = ed.isNull || value === "";
     closeEditor(g, false);
-    applyEdit(g, ed.ri, ed.ni, ed.col, isNull ? null : value, isNull);
+    // 新行留空 = 从 values 里去掉该列（INSERT 语句不出现此列，走 DEFAULT；自增主键因此免填）
+    if (ed.ni !== null && ed.ni !== undefined && value === "" && !ed.isNull) {
+      delete tab.newRows[ed.ni].values[ed.col];
+      renderTable(g);
+      renderEditBar(g);
+      return;
+    }
+    await applyEdit(g, ed.ri, ed.ni, ed.col, isNull ? null : value, isNull);
+  }
+
+  /** Tab/Shift+Tab 在可见单元格间移动编辑器；跨行：已有行 → 下一已有行 → 新行；新行行尾 → 再增一行 */
+  async function moveCellEditor(g, ri, ni, col, dir) {
+    const { tab } = g;
+    const cols = tab.columns.filter((c) => !tab.hiddenCols.has(c.name)).map((c) => c.name);
+    const ci = cols.indexOf(col);
+    if (ci < 0) return;
+    const isNew = ni !== null && ni !== undefined;
+    let tRi = ri;
+    let tNi = ni;
+    let tCi = ci + dir;
+    if (tCi >= cols.length) {
+      if (isNew) {
+        if (ni === tab.newRows.length - 1) {
+          if (tab.txMode === "auto") await submitNewRows(g); // 离开新行即落库（自动模式）
+          addRow(g); // 连续录入
+          return;
+        }
+        tNi = ni + 1;
+      } else if (ri < tab.rows.length - 1) {
+        tRi = ri + 1;
+        tNi = null;
+      } else if (tab.newRows.length) {
+        tRi = null;
+        tNi = 0;
+      } else return;
+      tCi = 0;
+    } else if (tCi < 0) {
+      if (isNew && ni > 0) {
+        tNi = ni - 1;
+      } else if (!isNew && ri > 0) {
+        tRi = ri - 1;
+      } else return;
+      tCi = cols.length - 1;
+    }
+    const sel = tNi !== null && tNi !== undefined
+      ? `td[data-ni="${tNi}"][data-col="${CSS.escape(cols[tCi])}"]`
+      : `td[data-ri="${tRi}"][data-col="${CSS.escape(cols[tCi])}"]`;
+    const td = g.el.querySelector(sel);
+    if (td) openEditor(g, td);
   }
 
   /** 记录一次单元格更改；自动提交模式直接落库 */
   async function applyEdit(g, ri, ni, col, value, isNull) {
     const { ctx, tab } = g;
     if (ni !== null && ni !== undefined) {
+      // 新行编辑一律先缓冲：自动提交模式在回车 / Tab 离开该行时落库（避免每改一格就 INSERT 出一条残缺行）
       tab.newRows[ni].values[col] = isNull ? null : value;
       renderTable(g);
       renderEditBar(g);
-      if (tab.txMode === "auto") await submitNewRows(g);
       return;
     }
     let rowEdits = tab.edits.get(ri);
@@ -403,6 +478,10 @@ window.DbGrid = (() => {
     const { ctx, tab } = g;
     while (tab.newRows.length) {
       const nr = tab.newRows[0];
+      if (!Object.keys(nr.values).length) {
+        tab.newRows.shift(); // 未填任何列的空行不落库（防“添加行后反悔”被提交成全 DEFAULT 幻影行）
+        continue;
+      }
       let r;
       try {
         r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
@@ -417,7 +496,7 @@ window.DbGrid = (() => {
       }
       tab.newRows.shift();
     }
-    if (tab.txMode === "auto") load(g);
+    if (tab.txMode === "auto") await load(g);
   }
 
   // ---------------------------------------------------------------------------
@@ -449,6 +528,10 @@ window.DbGrid = (() => {
     }
     while (tab.newRows.length) {
       const nr = tab.newRows[0];
+      if (!Object.keys(nr.values).length) {
+        tab.newRows.shift(); // 空行不落库
+        continue;
+      }
       let r;
       try {
         r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
@@ -478,35 +561,174 @@ window.DbGrid = (() => {
     load(g);
   }
 
-  function addRow(g) {
+  function addRow(g, baseValues) {
     const { tab } = g;
-    tab.newRows.push({ values: {} });
+    tab.newRows.push({ values: baseValues ? { ...baseValues } : {} });
     renderTable(g);
     renderEditBar(g);
     const tr = g.el.querySelector(`tr[data-new="${tab.newRows.length - 1}"]`);
-    if (tr) tr.scrollIntoView({ block: "nearest" });
+    if (tr) {
+      tr.scrollIntoView({ block: "nearest" });
+      const td = tr.querySelector("td.dbg-cell");
+      if (td) openEditor(g, td); // 即添即输：直接打开第一个单元格的编辑器
+    }
   }
 
-  async function deleteRow(g) {
+  /** 克隆一行为待插入新行（DataGrip Clone Row）；自增列不复制，交给 DEFAULT */
+  function cloneRow(g, ri) {
+    const { tab } = g;
+    const row = tab.rows[ri];
+    if (!row) return;
+    const values = {};
+    for (const c of tab.columns) {
+      const meta = tab.colMetaMap && tab.colMetaMap.get(c.name);
+      if (meta && /auto_increment|identity/i.test(meta.extra || "")) continue;
+      values[c.name] = row[c.name];
+    }
+    addRow(g, values);
+  }
+
+  /** 删除所有选中行：自动提交模式立即落库；手动模式为标记/取消标记（提交时生效） */
+  async function deleteSelected(g) {
     const { ctx, tab } = g;
-    const ri = g.selectedRow;
-    if (ri < 0 || !tab.rows[ri]) return;
+    if (tab.readonly) return;
+    const list = [...g.selectedRows].filter((ri) => tab.rows[ri]).sort((a, b) => a - b);
+    if (!list.length) return;
     if (tab.txMode === "auto") {
-      const ok = await ctx.confirmDialog({ title: "删除行", message: `确认删除第 ${ri + 1 + tab.page * tab.pageSize} 行？该操作立即生效。`, okText: "删除", danger: true });
-      if (!ok) return;
-      const row = tab.rows[ri];
-      const r = await ctx.api.dbDeleteRow(tab.sourceId, {
-        db: tab.db, schema: tab.schema, table: tab.table,
-        pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
+      const ok = await ctx.confirmDialog({
+        title: "删除行",
+        message: `确认删除选中的 ${list.length} 行？该操作立即生效。`,
+        okText: "删除",
+        danger: true,
       });
-      if (!r.ok) return ctx.showErrorToast(`删除失败：${r.error}`);
-      ctx.toast("已删除", "info", 1500);
+      if (!ok) return;
+      let done = 0;
+      for (const ri of list) {
+        const row = tab.rows[ri];
+        const r = await ctx.api.dbDeleteRow(tab.sourceId, {
+          db: tab.db, schema: tab.schema, table: tab.table,
+          pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
+        });
+        if (!r.ok) {
+          ctx.showErrorToast(`删除失败（已删 ${done}/${list.length}）：${r.error}`);
+          load(g);
+          return;
+        }
+        done++;
+      }
+      ctx.toast(`已删除 ${done} 行`, "info", 1500);
       load(g);
       return;
     }
-    tab.deleted.has(ri) ? tab.deleted.delete(ri) : tab.deleted.add(ri);
+    const allMarked = list.every((ri) => tab.deleted.has(ri));
+    for (const ri of list) (allMarked ? tab.deleted.delete(ri) : tab.deleted.add(ri));
     renderTable(g);
     renderEditBar(g);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 行选择（点行号；Shift 连选 / Ctrl 多选 / 任意位置拖拽框选 / Ctrl+A 全选本页）
+  // ---------------------------------------------------------------------------
+
+  function selectRow(g, ri, ev) {
+    const s = g.selectedRows;
+    if (ev.shiftKey && g.anchorRow >= 0) {
+      rangeSelect(g, g.anchorRow, ri);
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey) {
+      s.has(ri) ? s.delete(ri) : s.add(ri);
+      g.anchorRow = ri;
+    } else {
+      s.clear();
+      s.add(ri);
+      g.anchorRow = ri;
+    }
+    applySelection(g);
+    renderEditBar(g);
+    g.el.focus({ preventScroll: true });
+  }
+
+  function rangeSelect(g, a, b) {
+    g.selectedRows.clear();
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) g.selectedRows.add(i);
+    g.anchorRow = a; // 框选后锚点跟到框选起点，后续 Shift 点选从这里连选
+    applySelection(g);
+    renderEditBar(g);
+    g.el.focus({ preventScroll: true });
+  }
+
+  /** Ctrl+A 全选本页（只含已落库行，不含底部待插入新行） */
+  function selectAll(g) {
+    const n = (g.tab.rows || []).length;
+    if (!n) return;
+    g.selectedRows.clear();
+    for (let i = 0; i < n; i++) g.selectedRows.add(i);
+    g.anchorRow = 0;
+    applySelection(g);
+    renderEditBar(g);
+    g.el.focus({ preventScroll: true });
+  }
+
+  function applySelection(g) {
+    g.el.querySelectorAll("tr[data-row]").forEach((tr) => {
+      tr.classList.toggle("selected", g.selectedRows.has(Number(tr.dataset.row)));
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 行右键菜单（复用面板 .db-ctx 样式）
+  // ---------------------------------------------------------------------------
+
+  function showRowMenu(g, x, y, tr) {
+    closeRowMenu(g);
+    const { tab } = g;
+    const isNew = tr.dataset.new !== undefined;
+    const n = g.selectedRows.size;
+    let items;
+    if (isNew) {
+      items = [
+        { id: "add", label: "添加行", icon: "plus" },
+        { id: "drop-new", label: "移除此新行", icon: "close", danger: true },
+      ];
+    } else if (tab.readonly) {
+      items = [{ id: "add", label: "添加行", icon: "plus" }];
+    } else {
+      items = [
+        { id: "add", label: "添加行", icon: "plus" },
+        { id: "clone", label: "克隆此行", icon: "copy" },
+        "-",
+        { id: "del", label: n > 1 ? `删除选中的 ${n} 行` : "删除此行", icon: "trash", danger: true },
+      ];
+    }
+    const menu = document.createElement("div");
+    menu.className = "db-ctx-wrap";
+    menu.innerHTML = DbViews.contextMenu(items);
+    document.body.appendChild(menu);
+    const rect = menu.firstElementChild.getBoundingClientRect();
+    menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + "px";
+    menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + "px";
+    menu.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ctx]");
+      if (!btn) return;
+      closeRowMenu(g);
+      const id = btn.dataset.ctx;
+      if (id === "add") addRow(g);
+      else if (id === "clone") cloneRow(g, Number(tr.dataset.row));
+      else if (id === "del") deleteSelected(g);
+      else if (id === "drop-new") {
+        tab.newRows.splice(Number(tr.dataset.new), 1);
+        renderTable(g);
+        renderEditBar(g);
+      }
+    });
+    setTimeout(() => document.addEventListener("pointerdown", () => closeRowMenu(g), { once: true }), 0);
+  }
+
+  function closeRowMenu(g) {
+    if (g && g.rowMenu) g.rowMenu = null;
+    // 与面板共用同一兜底：全局同时只存在一个右键菜单
+    document.querySelectorAll(".db-ctx-wrap").forEach((m) => m.remove());
   }
 
   // ---------------------------------------------------------------------------
@@ -856,18 +1078,57 @@ window.DbGrid = (() => {
         handleAction(g, act.dataset.gaction);
         return;
       }
+      if (g.suppressRnClick) {
+        g.suppressRnClick = false; // 拖选结束后的那一次 click 不再折叠选区 / 展开 JSON
+        return;
+      }
       const rn = ev.target.closest("td.dbg-rn");
       if (rn) {
         const tr = rn.closest("tr[data-row]");
         if (!tr) return;
-        g.el.querySelectorAll("tr.selected").forEach((t) => t.classList.remove("selected"));
-        tr.classList.add("selected");
-        g.selectedRow = Number(tr.dataset.row);
-        renderEditBar(g);
+        selectRow(g, Number(tr.dataset.row), ev);
         return;
       }
       const td = ev.target.closest("td.dbg-cell");
       if (td && ev.target.closest('[data-json="1"]')) showCellDetail(g, td);
+    });
+
+    // PyCharm 式框选：行号列或数据单元格按住拖拽即框选连续行；Ctrl 按住时不启动（保留多选切换语义）
+    el.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      if (ev.ctrlKey || ev.metaKey) return;
+      if (ev.target.closest("input, textarea, select, button, a, .dbg-editor")) return;
+      const tr = ev.target.closest("tr[data-row]");
+      if (!tr) return;
+      const ri = Number(tr.dataset.row);
+      g.dragSel = { anchor: ev.shiftKey && g.anchorRow >= 0 ? g.anchorRow : ri, moved: false };
+    });
+    el.addEventListener("pointerover", (ev) => {
+      if (!g.dragSel || !(ev.buttons & 1)) return;
+      const tr = ev.target.closest("tr[data-row]");
+      if (!tr) return;
+      const ri = Number(tr.dataset.row);
+      if (!g.dragSel.moved && ri === g.dragSel.anchor) return; // 同行内移动不碰选区（不干扰文本选择/双击）
+      g.dragSel.moved = true;
+      rangeSelect(g, g.dragSel.anchor, ri);
+    });
+    const endDrag = () => {
+      if (g.dragSel && g.dragSel.moved) g.suppressRnClick = true;
+      g.dragSel = null;
+    };
+    el.addEventListener("pointerup", endDrag);
+    el.addEventListener("pointercancel", endDrag);
+
+    el.addEventListener("contextmenu", (ev) => {
+      const tr = ev.target.closest("tr[data-row], tr[data-new]");
+      if (!tr) return;
+      ev.preventDefault();
+      ev.stopPropagation(); // 面板级 contextmenu 会全局清菜单，不能让它收到
+      // 右键未选中的行 → 先把它变成唯一选中行（与 DataGrip 一致）
+      if (tr.dataset.row !== undefined && !g.selectedRows.has(Number(tr.dataset.row))) {
+        selectRow(g, Number(tr.dataset.row), ev);
+      }
+      showRowMenu(g, ev.clientX, ev.clientY, tr);
     });
 
     el.addEventListener("dblclick", (ev) => {
@@ -893,8 +1154,8 @@ window.DbGrid = (() => {
     el.addEventListener("change", (ev) => {
       const sel = ev.target.closest(".dbg-page-size");
       if (sel) {
-        tab.pageSize = Number(sel.value) || 500;
-        tab.page = 0;
+        g.tab.pageSize = Number(sel.value) || 500;
+        g.tab.page = 0;
         load(g);
       }
     });
@@ -903,6 +1164,23 @@ window.DbGrid = (() => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "r") {
         ev.preventDefault();
         load(g);
+        return;
+      }
+      if (ev.target.closest("input, textarea, select, .dbg-editor")) return; // 编辑器内的按键归编辑器
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === "a" || ev.key === "A")) {
+        ev.preventDefault();
+        selectAll(g);
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        submit(g);
+      } else if (ev.key === "Delete" || ev.key === "Backspace") {
+        if (g.selectedRows.size) {
+          ev.preventDefault();
+          deleteSelected(g);
+        }
+      } else if (ev.altKey && ev.key === "Insert") {
+        ev.preventDefault();
+        addRow(g);
       }
     });
   }
@@ -920,7 +1198,7 @@ window.DbGrid = (() => {
       case "page-last": tab.page = pageCount(tab) - 1; load(g); break;
       case "page-size": break; // change 事件处理
       case "add-row": addRow(g); break;
-      case "delete-row": deleteRow(g); break;
+      case "delete-row": deleteSelected(g); break;
       case "submit": submit(g); break;
       case "revert": revert(g); break;
       case "export": showExportPopover(g); break;

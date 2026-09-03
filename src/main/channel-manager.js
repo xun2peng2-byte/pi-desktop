@@ -10,6 +10,7 @@ function createChannelManager(deps) {
     PiRpcClient,
     createAgentAdapter,
     getAgentKernel,
+    getCodexFastMode,
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
@@ -779,7 +780,13 @@ function createChannelManager(deps) {
       );
     }
     const client = typeof createAgentAdapter === "function"
-      ? createAgentAdapter({ kernel, PiRpcClient, executable, permissionMode: kernel.permissionMode })
+      ? createAgentAdapter({
+        kernel,
+        PiRpcClient,
+        executable,
+        permissionMode: kernel.permissionMode,
+        fastMode: kernel.id === "codex" && typeof getCodexFastMode === "function" && getCodexFastMode() === true,
+      })
       : new PiRpcClient();
     const channel = {
       client,
@@ -898,6 +905,16 @@ function createChannelManager(deps) {
     activeKernelId = next.id;
     pushPoolStatus();
     return { kernel: next.id };
+  }
+
+  async function setCodexFastMode(enabled) {
+    const fastMode = enabled === true;
+    for (const channel of pool.values()) {
+      if (channel.kernel === "codex" && channel.client && typeof channel.client.setFastMode === "function") {
+        channel.client.setFastMode(fastMode);
+      }
+    }
+    return { fastMode };
   }
 
   // 备用频道只覆盖活动会话运行期间的冷启动窗口；空闲活动频道本身即可新建会话。
@@ -1572,6 +1589,16 @@ function createChannelManager(deps) {
     if (!isChannelIdle(channel)) throw new Error("当前会话仍在运行，请先停止后再编辑或撤回消息");
 
     const sourceFile = channel.sessionFile;
+    // fork 会把历史截断到被编辑消息的 parent：首条消息前 fork 时 path 为空，
+    // pi 按无历史会话重建 runtime，模型回落到默认供应商（如 routercode）。先记住源会话设置，fork 后补回。
+    const sourceSettings = cloneSessionSettings(channel.settings)
+      || cloneSessionSettings(sessionSettings.get(sourceFile));
+    const sourceModel = sourceSettings && sourceSettings.model && sourceSettings.model.id
+      ? { ...sourceSettings.model }
+      : null;
+    const sourceThinking = sourceSettings && typeof sourceSettings.thinkingLevel === "string"
+      ? sourceSettings.thinkingLevel
+      : null;
     let forked;
     try {
       forked = await forkChannel(channel, sourceFile, selector, requestSeq);
@@ -1586,6 +1613,41 @@ function createChannelManager(deps) {
       "消息分支请求已过期",
       forked.settings
     );
+    // 编辑重发应当沿用原供应商/模型，而不是静默切到默认供应商。
+    try {
+      const cur = bundle && bundle.state && bundle.state.model;
+      if (sourceModel && sourceModel.provider && sourceModel.id
+        && (!cur || cur.provider !== sourceModel.provider || cur.id !== sourceModel.id)) {
+        const restored = await runChannelOperation(channel, () =>
+          channel.client.sendCommand({
+            type: "set_model",
+            provider: sourceModel.provider,
+            modelId: sourceModel.id,
+          }, { timeoutMs: 30000 }));
+        if (restored && restored.success) {
+          const applied = restored.data || sourceModel;
+          rememberChannelSettings(channel, { model: applied });
+          if (typeof rememberLastSelectedModel === "function") {
+            try { rememberLastSelectedModel(applied.provider, applied.id, channel.kernel); } catch { /* 持久化失败不阻断 */ }
+          }
+          if (bundle && bundle.state) bundle.state.model = applied;
+          channel.bundleCache.invalidate();
+        } else {
+          smokeLog(`fork model restore failed: ${(restored && restored.error) || "unknown error"}`);
+        }
+      }
+      if (sourceThinking && bundle && bundle.state && bundle.state.thinkingLevel !== sourceThinking) {
+        const r = await runChannelOperation(channel, () =>
+          channel.client.sendCommand({ type: "set_thinking_level", level: sourceThinking }, { timeoutMs: 30000 }));
+        if (r && r.success) {
+          rememberChannelSettings(channel, { thinkingLevel: sourceThinking });
+          bundle.state.thinkingLevel = sourceThinking;
+          channel.bundleCache.invalidate();
+        }
+      }
+    } catch (error) {
+      smokeLog(`fork settings restore failed: ${error && error.message ? error.message : error}`);
+    }
     return {
       sourceFile,
       targetFile: forked.targetFile,
@@ -1630,6 +1692,7 @@ function createChannelManager(deps) {
     getCurrentCwd: () => runtimeState.currentCwd,
     forgetCodexSession: (file) => typeof forgetCodexSession === "function" ? forgetCodexSession(file) : false,
     setKernel,
+    setCodexFastMode,
   };
 }
 

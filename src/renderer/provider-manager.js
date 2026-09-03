@@ -208,6 +208,17 @@ async function renderProviderList() {
   if (codexUsage) codexUsage.addEventListener("click", openCodexUsage);
   const codexLogout = m.querySelector("#pv-codex-logout");
   if (codexLogout) codexLogout.addEventListener("click", disconnectCodex);
+  const codexFast = m.querySelector("#pv-codex-fast");
+  if (codexFast) codexFast.addEventListener("change", async () => {
+    codexFast.disabled = true;
+    const result = await api.setCodexFastMode(codexFast.checked);
+    if (!result || !result.ok) {
+      codexFast.checked = !codexFast.checked;
+      showErrorToast((result && result.error) || "Fast 模式设置失败", result && result.detail);
+    }
+    codexFast.disabled = false;
+    renderProviderList();
+  });
   const goOpen = m.querySelector("#pv-go-open");
   if (goOpen) goOpen.addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
   const visionBtn = m.querySelector("#pv-vision-btn");
@@ -468,13 +479,15 @@ function renderGoCard(connected) {
 function renderCodexCard(status) {
   const connected = !!(status && status.ok && status.connected);
   const error = status && !status.ok ? `账户状态读取失败：${status.error || "未知错误"}` : null;
+  const fastMode = connected && status.fastMode === true;
   return (
     `<div class="pv-go pv-codex${connected ? " connected" : ""}">` +
     `<div class="pv-go-main">` +
     `<div class="pv-go-title">Codex · ChatGPT 订阅${connected ? '<span class="pv-badge">已登录</span>' : ""}</div>` +
     `<div class="pv-go-sub">${escapeHtml(error || (connected ? "ChatGPT OAuth · 凭据由 Pi 自动刷新" : "使用 ChatGPT Plus / Pro 账户登录"))}</div>` +
     `</div><div class="pv-go-actions">` +
-    (connected ? `<button class="btn btn-send" id="pv-codex-usage">查看额度</button>` : "") +
+    (connected ? `<button class="btn btn-send" id="pv-codex-usage">查看额度</button>` +
+      `<label class="pv-codex-fast"><input type="checkbox" id="pv-codex-fast"${fastMode ? " checked" : ""}> Fast</label>` : "") +
     `<button class="btn${connected ? "" : " btn-send"}" id="pv-codex-login">${connected ? "重新登录" : "登录 Codex"}</button>` +
     (connected ? `<button class="btn pv-del" id="pv-codex-logout">退出</button>` : "") +
     `</div></div>`
@@ -1598,6 +1611,7 @@ function applyModelsChangeResult(res, msg) {
     toast(`${msg}；运行中的会话结束后生效，新会话立即生效`, "info", 4500);
   }
   rebuildModelPicker();
+  if (typeof refreshCodexStatus === "function") refreshCodexStatus();
   renderProviderList();
 }
 

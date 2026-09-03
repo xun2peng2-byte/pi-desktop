@@ -52,12 +52,13 @@ async function main() {
       title: card.querySelector(".pv-go-title").textContent.trim(),
       login: card.querySelector("#pv-codex-login").textContent.trim(),
       hasUsage: !!card.querySelector("#pv-codex-usage"),
+      hasFast: !!card.querySelector("#pv-codex-fast"),
     };
   })()`);
-  check("disconnected card offers Codex login", disconnected.title.includes("Codex") && disconnected.login === "登录 Codex" && !disconnected.hasUsage, disconnected);
+  check("disconnected card offers Codex login", disconnected.title.includes("Codex") && disconnected.login === "登录 Codex" && !disconnected.hasUsage && !disconnected.hasFast, disconnected);
 
-  const connectedHtml = await evaluate(`renderCodexCard({ ok: true, connected: true })`);
-  check("connected card offers usage and logout", connectedHtml.includes("已登录") && connectedHtml.includes("查看额度") && connectedHtml.includes("退出"), connectedHtml);
+  const connectedHtml = await evaluate(`renderCodexCard({ ok: true, connected: true, fastMode: true })`);
+  check("connected card offers usage, Fast, and logout", connectedHtml.includes("已登录") && connectedHtml.includes("查看额度") && connectedHtml.includes('id="pv-codex-fast"') && connectedHtml.includes("checked") && connectedHtml.includes("退出"), connectedHtml);
 
   await evaluate(`renderCodexUsage({
     planType: "pro",

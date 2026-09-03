@@ -7,6 +7,18 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.14",
+      date: "2026-08-26",
+      title: "增强多内核会话、PyCharm 集成与项目工作区",
+      highlights: [
+        "支持在 Pi 与 Codex 会话内核之间切换，并保留对应的历史会话与用量信息。",
+        "PyCharm 插件改为独立 Pi CLI 集成，提供代码审查面板、项目上下文、会话管理和配置入口。",
+        "项目会话按所属项目分组，最近列表聚焦无项目会话，支持折叠、展开和更清晰的新建入口。",
+        "增强数据库连接恢复、扩展管理、Git 操作与更新安全校验，提升长时间工作稳定性。",
+        "优化侧栏滚动、会话状态展示和原生用量解析，改善大项目与长会话使用体验。",
+      ],
+    },
+    {
       version: "1.5.13",
       date: "2026-08-17",
       title: "统一工具提示并优化会话摘要展示",

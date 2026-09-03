@@ -136,6 +136,17 @@ class AppConfigStore {
     });
   }
 
+  getCodexFastMode() {
+    return this.read().codexFastMode === true;
+  }
+
+  setCodexFastMode(enabled) {
+    return this.update((config) => {
+      config.codexFastMode = enabled === true;
+      return config.codexFastMode;
+    });
+  }
+
   getSessionKernel(file) {
     if (typeof file !== "string" || !file) return null;
     const value = this.read().sessionKernels;

@@ -445,3 +445,81 @@ function applyStats(data) {
     : "上下文";
   if (typeof updateStatusRight === "function") updateStatusRight();
 }
+
+// ---------------------------------------------------------------------------
+// Codex Fast 模式开关
+// ---------------------------------------------------------------------------
+
+let codexAccountStatus = { connected: false, fastMode: false };
+
+async function refreshCodexStatus() {
+  try {
+    const result = await api.getCodexAccountStatus();
+    if (result && result.ok) {
+      codexAccountStatus = result;
+      state.codexAccountConnected = result.connected === true;
+      state.codexFastMode = result.fastMode === true;
+      updateCodexFastToggle();
+    }
+  } catch (error) {
+    console.error("[codex status]", error);
+  }
+}
+
+function updateCodexFastToggle() {
+  const toggle = els.codexFastToggle;
+  if (!toggle) return;
+
+  const connected = state.codexAccountConnected === true;
+  const fastMode = state.codexFastMode === true;
+
+  toggle.disabled = !connected;
+  toggle.setAttribute("aria-checked", fastMode ? "true" : "false");
+  toggle.classList.toggle("active", fastMode);
+
+  if (!connected) {
+    toggle.setAttribute("data-tip", "Fast 模式仅限已登录 Codex 官方账户");
+  } else {
+    toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
+  }
+}
+
+els.codexFastToggle.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const toggle = els.codexFastToggle;
+  if (toggle.disabled) {
+    toast("请先登录 Codex 账户以使用 Fast 模式", "warning");
+    return;
+  }
+
+  const enabled = state.codexFastMode !== true;
+  toggle.disabled = true;
+
+  try {
+    const result = await api.setCodexFastMode(enabled);
+    if (result && result.ok) {
+      codexAccountStatus.fastMode = result.fastMode === true;
+      state.codexFastMode = result.fastMode === true;
+      updateCodexFastToggle();
+      toast(
+        state.codexFastMode ? "已开启 Fast 模式" : "已关闭 Fast 模式",
+        "info",
+        2000
+      );
+    } else {
+      throw new Error((result && result.error) || "设置 Fast 模式失败");
+    }
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    if (message.includes("CODEX_FAST_REQUIRES_OAUTH")) {
+      toast("只有已登录 Codex 官方账户才能使用 Fast 模式", "error");
+    } else {
+      showErrorToast("设置 Fast 模式失败", message);
+    }
+  } finally {
+    toggle.disabled = !state.codexAccountConnected;
+  }
+});
+
+// 初始加载时检查 Codex 状态
+refreshCodexStatus();

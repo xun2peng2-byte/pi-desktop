@@ -614,10 +614,13 @@ function renderSessionList() {
     frag.appendChild(head);
     for (const session of sessions) frag.appendChild(sessionItemEl(session, opts));
   };
-  const runningItems = allItems.filter((session) => state.runningSessions.has(session.file));
+  // 运行中分组跨项目展示：运行会话必须随时可达，不受「最近=无项目」限制
+  const runningItems = state.sessions.filter((s) =>
+    !state.pinned.has(s.file) && state.runningSessions.has(s.file) && sessionMatchesFilter(s, filter)
+  );
   const attentionItems = allItems.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
   const recentItems = allItems.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
-  appendStatusGroup("运行中", runningItems, "running");
+  appendStatusGroup("运行中", runningItems, "running", { showProject: true, placement: "running" });
   appendStatusGroup("待查看", attentionItems, "attention");
   let lastGroup = null;
   const recentVisible = recentItems.slice(0, RECENT_SESSION_LIMIT);

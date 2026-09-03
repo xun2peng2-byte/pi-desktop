@@ -49,6 +49,7 @@ class FakeClient extends EventEmitter {
     this.failNextState = false;
     this.metadataHasMessages = false;
     this.stateData = { ...initialState };
+    this.forkModel = null;
     clients.push(this);
   }
 
@@ -107,6 +108,7 @@ class FakeClient extends EventEmitter {
         await gate;
       }
       this.sessionFile = `session-${this.id}-fork.jsonl`;
+      if (this.forkModel) this.stateData.model = this.forkModel;
       return { success: true, data: { text: "original", cancelled: false } };
     }
     if (command.type === "get_fork_messages") {
@@ -192,6 +194,7 @@ function createHarness(stateGates = new Map(), options = {}) {
       super(clients, stateGates, options.initialState);
       this.availableModels = availableModels;
       this.switchResetsState = options.switchResetsState || false;
+      this.forkModel = options.forkModel || null;
     }
   }
   const manager = createChannelManager({
@@ -865,6 +868,21 @@ test("forking a user message re-keys and keeps the active channel", async (t) =>
   );
   assert.deepEqual([...manager.pool.keys()], ["session-1-fork.jsonl"]);
   assert.ok(clients[0].commands.some((command) => command.type === "fork" && command.entryId === "user-entry"));
+});
+
+test("forking a user message restores the source model after Pi rebinds the branch", async (t) => {
+  const { clients, manager } = createHarness(new Map(), {
+    initialState: { model: { provider: "opencode", id: "glm-5.3-flash" } },
+    forkModel: { provider: "routercode", id: "gpt-5.6-sol" },
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const result = await manager.forkFromUserMessage({ entryId: "user-entry" });
+
+  assert.equal(result.bundle.state.model.provider, "opencode");
+  assert.equal(result.bundle.state.model.id, "glm-5.3-flash");
+  assert.ok(clients[0].commands.some((command) => command.type === "set_model" && command.provider === "opencode"));
 });
 
 test("forking a live duplicate resolves the newest matching user entry", async (t) => {

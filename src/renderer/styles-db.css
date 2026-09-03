@@ -522,10 +522,18 @@
   font-variant-numeric: tabular-nums; cursor: pointer; user-select: none;
   background: var(--bg-panel);
 }
+.dbg-rn:hover { color: var(--text); background: var(--bg-hover); }
+.dbg-table tbody tr.selected .dbg-rn { color: var(--accent); font-weight: 650; }
+.dbg:focus { outline: none; }
+.dbg-keys {
+  color: var(--text-faint); font-size: 10.5px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
 .dbg-cell { cursor: cell; }
 .dbg-cell.edited { box-shadow: inset 2px 0 0 var(--yellow); }
 .dbg-cell.new { box-shadow: inset 2px 0 0 var(--green); }
-.dbg-cell.editing { padding: 0 !important; overflow: visible; }
+.dbg-cell.editing { padding: 0 !important; overflow: hidden; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.dbg-cell.editing > span { display: none; } /* 编辑中藏起原展示文字，输入框即原位唯一内容 */
 tr.row-deleted td { opacity: 0.45; text-decoration: line-through; }
 tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
 
@@ -545,19 +553,15 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
 .dbv-text { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
 .dbv-more { color: var(--text-faint); }
 
-/* 单元格内联编辑器 */
-.dbg-editor {
-  position: absolute; left: 0; top: 0; z-index: 5; min-width: 220px;
-  background: var(--bg-elevated); border: 1px solid var(--accent-border);
-  border-radius: 8px; box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-glow);
-  padding: 6px; display: flex; flex-direction: column; gap: 6px;
-}
+/* 单元格内联编辑器（PyCharm 式：格内原位改，输入框与单元格视觉一致，仅描边提示编辑中） */
+.dbg-editor { display: contents; }
 .dbg-editor input, .dbg-editor textarea {
-  border: none; background: var(--bg); color: var(--text); outline: none;
-  font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px;
-  padding: 5px 8px; border-radius: 5px; resize: vertical; min-width: 200px;
+  display: block; width: 100%; box-sizing: border-box;
+  margin: 0; border: none; outline: none; resize: none;
+  background: transparent; color: inherit;
+  font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; line-height: inherit;
+  padding: 6px 12px;
 }
-.dbg-editor-bar { display: flex; gap: 6px; align-items: center; }
 
 .dbg-footer {
   display: flex; align-items: center; gap: 10px;

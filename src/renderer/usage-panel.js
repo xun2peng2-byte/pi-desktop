@@ -16,7 +16,6 @@ window.UsagePanel = (() => {
     customTo: "",
     provider: "all",
     model: "all",
-    kernel: "all",
     data: null,
     loading: false,
     timer: null,
@@ -197,7 +196,6 @@ window.UsagePanel = (() => {
     const d = up.data || {};
     const providers = (d.filters && d.filters.providers) || [];
     const models = (d.filters && d.filters.models) || [];
-    const kernels = (d.filters && d.filters.kernels) || [];
     const rangeOptions = [
       { value: "today", label: "今天" },
       { value: "7d", label: "最近 7 天" },
@@ -217,10 +215,6 @@ window.UsagePanel = (() => {
           label: `${model.providerName || model.provider} / ${model.model}`,
         })),
     ];
-    const kernelOptions = [
-      { value: "all", label: "全部内核" },
-      ...kernels.map((kernel) => ({ value: kernel.id, label: kernel.name || kernel.id })),
-    ];
     return `<div class="usage-filterbar">
       <div class="usage-filter-group usage-range-filter">
         <label class="usage-filter-label">时间</label>
@@ -238,10 +232,6 @@ window.UsagePanel = (() => {
       <div class="usage-filter-group usage-model-filter">
         <label class="usage-filter-label">模型</label>
         ${renderDropdown("model", "模型", up.model, modelOptions)}
-      </div>
-      <div class="usage-filter-group usage-kernel-filter">
-        <label class="usage-filter-label">内核</label>
-        ${renderDropdown("kernel", "Agent 内核", up.kernel, kernelOptions)}
       </div>
       <button class="icon-btn usage-refresh" data-usage-action="refresh" data-tip="刷新用量数据">${icon("refresh")}</button>
     </div>`;
@@ -432,7 +422,6 @@ window.UsagePanel = (() => {
       to: current.to,
       provider: up.provider,
       model: up.model,
-      kernel: up.kernel,
       limit: REQUEST_PAGE_SIZE,
       offset: up.tab === "requests" ? up.offset : 0,
       includeRequests: up.tab === "requests",
@@ -440,7 +429,7 @@ window.UsagePanel = (() => {
   }
 
   function queryKey(params) {
-    return JSON.stringify([params.from, params.to, params.provider, params.model, params.kernel, params.limit, params.offset, params.includeRequests]);
+    return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit, params.offset, params.includeRequests]);
   }
 
   async function refresh() {
@@ -480,10 +469,6 @@ window.UsagePanel = (() => {
           }
           if (up.model !== "all" && !(available.models || []).some((m) => m.id === up.model)) {
             up.model = "all";
-            up.refreshQueued = true;
-          }
-          if (up.kernel !== "all" && !(available.kernels || []).some((k) => k.id === up.kernel)) {
-            up.kernel = "all";
             up.refreshQueued = true;
           }
         }
@@ -553,8 +538,6 @@ window.UsagePanel = (() => {
       up.model = "all";
     } else if (field === "model") {
       up.model = value;
-    } else if (field === "kernel") {
-      up.kernel = value;
     }
     up.offset = 0;
     closeDropdown();
@@ -671,7 +654,6 @@ window.UsagePanel = (() => {
     up.loading = false;
     up.data = null;
     up.offset = 0;
-    up.kernel = "all";
     clearTimeout(up.timer);
     clearInterval(up.pollTimer);
     up.pollTimer = null;

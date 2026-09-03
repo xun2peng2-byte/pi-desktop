@@ -344,6 +344,8 @@
 .pv-kernel-permission-select { flex: 1; min-width: 0; }
 .pv-kernel-controls .pv-input { flex: 1 1 220px; min-width: 0; margin-bottom: 0; }
 .pv-codex { background: var(--tint); }
+.pv-codex-fast { display: inline-flex; align-items: center; gap: 5px; color: var(--text-dim); font-size: 12px; }
+.pv-codex-fast input { accent-color: var(--accent); }
 .codex-usage-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 2px 12px; color: var(--text-dim); font-size: 12px; }
 .codex-usage-list { max-height: 56vh; overflow-y: auto; border-top: 1px solid var(--border); margin-bottom: 14px; }
 .codex-limit { padding: 13px 2px; border-bottom: 1px solid var(--border); }

@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   getCodexUsage: () => ipcRenderer.invoke("codexAccount:usage"),
   loginCodex: () => ipcRenderer.invoke("codexAccount:login"),
   logoutCodex: () => ipcRenderer.invoke("codexAccount:logout"),
+  setCodexFastMode: (enabled) => ipcRenderer.invoke("codexAccount:setFastMode", enabled === true),
   describeImages: (text, images) => ipcRenderer.invoke("vision:describe", { text, images }),
   visionStream: (text, images, file) => ipcRenderer.invoke("vision:stream", { text, images, file }),
   discoverProviderModels: (cfg) => ipcRenderer.invoke("modelsConfig:discover", cfg),

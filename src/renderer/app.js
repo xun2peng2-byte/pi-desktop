@@ -42,6 +42,7 @@ const els = {
   thinkingPicker: $("thinking-picker"),
   thinkingPickerLabel: $("thinking-picker-label"),
   thinkingPopover: $("thinking-popover"),
+  codexFastToggle: $("codex-fast-toggle"),
   sessionProjectLabel: $("session-project-label"),
   stats: $("stats"),
   statsPopover: $("stats-popover"),
@@ -137,6 +138,8 @@ const state = {
   projects: [],
   pinnedProjects: new Set(),
   connected: false,
+  codexAccountConnected: false,
+  codexFastMode: false,
   projectConnecting: false,
   sessionPreparing: false, // 新会话前端已切换，后端 new_session 尚未完成
   sendPreparing: false, // 用户已提交，正在等待项目/会话后端就绪

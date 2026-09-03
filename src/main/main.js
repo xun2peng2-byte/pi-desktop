@@ -177,6 +177,8 @@ const codexAccount = createCodexAccountService({
     verificationUri: event.verificationUri,
   }),
 });
+const getCodexFastMode = () => configStore.getCodexFastMode();
+const setCodexFastMode = async (enabled) => configStore.setCodexFastMode(enabled);
 const readModelsConfig = () => modelsStore.read();
 const visionBridge = new VisionBridge({ readModelsConfig });
 
@@ -345,6 +347,7 @@ const channelManager = createChannelManager({
   createAgentAdapter,
   getAgentKernel,
   getAgentKernelStatus,
+  getCodexFastMode,
   AsyncRevisionCache,
   isChannelBusy,
   isChannelIdle,
@@ -509,6 +512,8 @@ const platformIpc = registerPlatformIpc({
   piMaintenance,
   resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
   codexAccount,
+  getCodexFastMode,
+  setCodexFastMode,
   fileAccess,
 });
 openProjectWith = platformIpc.openProjectWith;

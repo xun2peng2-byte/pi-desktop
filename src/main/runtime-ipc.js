@@ -31,6 +31,8 @@ function registerRuntimeIpc({
   sendToRenderer,
   channelManager,
   codexAccount,
+  getCodexFastMode,
+  setCodexFastMode,
 }) {
   const notifyUsagePricingChanged = () => {
     if (typeof sendToRenderer === "function") {
@@ -70,7 +72,30 @@ function registerRuntimeIpc({
     if (!codexAccount) throw new Error("Codex 账户服务不可用");
     return codexAccount;
   };
-  registerResultHandler(ipcMain, "codexAccount:status", () => requireCodexAccount().status());
+  registerResultHandler(ipcMain, "codexAccount:status", async () => {
+    const status = await requireCodexAccount().status();
+    return {
+      ...status,
+      ...(typeof getCodexFastMode === "function"
+        ? { fastMode: status && status.connected === true && getCodexFastMode() === true }
+        : {}),
+    };
+  });
+  registerResultHandler(ipcMain, "codexAccount:setFastMode", async (_event, enabled) => {
+    const fastMode = enabled === true;
+    const status = fastMode ? await requireCodexAccount().status() : null;
+    if (fastMode && (!status || status.connected !== true)) {
+      const error = new Error("只有已登录 Codex 官方账户才能使用 Fast 模式");
+      error.code = "CODEX_FAST_REQUIRES_OAUTH";
+      throw error;
+    }
+    if (typeof setCodexFastMode !== "function") throw new Error("Codex Fast 设置不可用");
+    await setCodexFastMode(fastMode);
+    const active = channelManager && typeof channelManager.setCodexFastMode === "function"
+      ? await channelManager.setCodexFastMode(fastMode)
+      : {};
+    return { ...active, fastMode };
+  });
   registerResultHandler(ipcMain, "codexAccount:usage", () => requireCodexAccount().usage());
   registerResultHandler(ipcMain, "codexAccount:login", async () => ({
     ...(await requireCodexAccount().login()),
@@ -78,6 +103,10 @@ function registerRuntimeIpc({
   }));
   registerResultHandler(ipcMain, "codexAccount:logout", async () => ({
     ...(await requireCodexAccount().logout()),
+    ...(typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {}),
+    ...(channelManager && typeof channelManager.setCodexFastMode === "function"
+      ? await channelManager.setCodexFastMode(false)
+      : {}),
     ...(await resourceReloader.restartIdleChannels()),
   }));
 

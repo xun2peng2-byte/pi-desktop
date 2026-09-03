@@ -91,6 +91,17 @@ test("AppConfigStore persists Codex sessions with a kernel mapping", (t) => {
   assert.equal(store.getSessionKernel("codex-thread-1"), null);
 });
 
+test("AppConfigStore persists the Codex Fast mode preference", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+
+  assert.equal(store.getCodexFastMode(), false);
+  assert.equal(store.setCodexFastMode(true), true);
+  assert.equal(store.getCodexFastMode(), true);
+  assert.equal(store.setCodexFastMode(false), false);
+  assert.equal(store.getCodexFastMode(), false);
+});
+
 test("AppConfigStore hides legacy unnamed empty Codex sessions", (t) => {
   const dir = tempDir(t);
   const store = new AppConfigStore(path.join(dir, "config.json"), dir);
@@ -580,4 +591,43 @@ test("Codex account IPC exposes status, OAuth login, usage, and logout", async (
   assert.deepEqual(await handlers.get("codexAccount:logout")({}), { ok: true, connected: false, restarted: true });
   assert.deepEqual(calls, ["login", "logout"]);
   assert.equal(restarts, 2);
+});
+
+test("Codex Fast mode IPC persists the preference and updates live channels", async () => {
+  const handlers = new Map();
+  let fastMode = false;
+  let connected = false;
+  let updated;
+  registerRuntimeIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    app: { getVersion: () => "1.0.0" },
+    resolvePiCli: () => null,
+    modelsStore: { read: () => ({ providers: {} }) },
+    providerAutomation: {},
+    resourceReloader: {},
+    piMaintenance: {},
+    sendToRenderer: () => {},
+    codexAccount: { status: async () => ({ connected }) },
+    getCodexFastMode: () => fastMode,
+    setCodexFastMode: (value) => { fastMode = value; return fastMode; },
+    channelManager: {
+      setCodexFastMode: (value) => {
+        updated = value;
+        return { fastMode: value, updated: 2 };
+      },
+    },
+  });
+
+  assert.deepEqual(await handlers.get("codexAccount:status")({}), { ok: true, connected: false, fastMode: false });
+  const rejected = await handlers.get("codexAccount:setFastMode")({}, true);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /官方账户/);
+  connected = true;
+  assert.deepEqual(await handlers.get("codexAccount:setFastMode")({}, true), {
+    ok: true,
+    fastMode: true,
+    updated: 2,
+  });
+  assert.equal(fastMode, true);
+  assert.equal(updated, true);
 });

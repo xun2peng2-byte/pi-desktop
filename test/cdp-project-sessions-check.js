@@ -106,6 +106,34 @@ async function main() {
       sessionFixture
     );
 
+    const runningGroup = await evaluate(`(() => {
+      const cwd = ${JSON.stringify(project)};
+      state.runningSessions = new Map([
+        [cwd + "\\session-0.jsonl", cwd],
+        ["other-project-session.jsonl", cwd + "-other"],
+      ]);
+      renderSessionList();
+      const group = [...document.querySelectorAll("#session-list .session-status-group.running")]
+        .find((head) => head.textContent.includes("运行中"));
+      const titles = [];
+      let node = group?.nextElementSibling;
+      while (node && !node.classList.contains("session-group-head")) {
+        const title = node.querySelector?.(".session-title");
+        if (title) titles.push(title.textContent.trim());
+        node = node.nextElementSibling;
+      }
+      state.runningSessions = new Map();
+      renderSessionList();
+      return { hasGroup: !!group, titles };
+    })()`);
+    check(
+      "运行中分组跨项目展示项目会话",
+      runningGroup.hasGroup &&
+        runningGroup.titles.includes("项目会话 0") &&
+        runningGroup.titles.includes("其他项目会话"),
+      runningGroup
+    );
+
     const expandedProject = await evaluate(`(() => {
       const item = [...document.querySelectorAll("#project-list .project-item")]
         .find((candidate) => candidate.dataset.cwd === ${JSON.stringify(project)});

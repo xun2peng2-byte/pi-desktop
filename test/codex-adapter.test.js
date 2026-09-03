@@ -102,6 +102,28 @@ test("Codex sends the selected permission profile on thread and turn start", asy
   adapter.stop();
 });
 
+test("Codex sends the Fast service tier on thread and turn start", async () => {
+  const proc = protocolProcess();
+  const adapter = new CodexAdapter({
+    executable: "C:\\codex.exe",
+    fastMode: true,
+    spawnFn: () => proc,
+    fsImpl: { existsSync: () => true },
+  });
+  await adapter.start({ cwd: "C:\\project" });
+  await adapter.sendCommand({ type: "prompt", message: "fast" });
+  const thread = proc.writes.find((item) => item.method === "thread/start");
+  const turn = proc.writes.find((item) => item.method === "turn/start");
+  assert.equal(thread.params.serviceTier, "priority");
+  assert.equal(turn.params.serviceTier, "priority");
+  proc.stdout.emit("data", Buffer.from(JSON.stringify({ method: "turn/completed", params: {} }) + "\n"));
+  adapter.setFastMode(false);
+  await adapter.sendCommand({ type: "new_session" });
+  const nextThread = proc.writes.filter((item) => item.method === "thread/start").at(-1);
+  assert.equal(nextThread.params.serviceTier, null);
+  adapter.stop();
+});
+
 test("Codex adds Windows UTF-8 file and stdout guidance", async () => {
   const proc = protocolProcess();
   const adapter = new CodexAdapter({

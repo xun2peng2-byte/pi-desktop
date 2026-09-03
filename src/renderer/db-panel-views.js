@@ -445,14 +445,15 @@ window.DbViews = (() => {
       <div class="dbg-editbar" hidden>
         <span class="dbg-pending-label"></span>
         <span class="db-flex-spacer"></span>
-        <button class="db-btn sm" data-gaction="add-row">${icon("plus")}<span>行</span></button>
-        <button class="db-btn sm" data-gaction="delete-row" disabled>${icon("minus")}<span>行</span></button>
-        <button class="db-btn sm accent" data-gaction="submit" disabled>${icon("check")}<span>提交</span></button>
-        <button class="db-btn sm" data-gaction="revert" disabled>${icon("revert")}<span>回滚</span></button>
+        <button class="db-btn sm" data-gaction="add-row" data-tip="添加一行（Alt+Insert）：即添即输，Tab 跳下一格，行尾 Tab 再增一行；右键可克隆现有行">${icon("plus")}<span>添加行</span></button>
+        <button class="db-btn sm danger-hover" data-gaction="delete-row" disabled data-tip="删除选中行（Delete）；拖拽框选 / Ctrl+A 全选本页 / Shift 连选 / Ctrl 多选">${icon("minus")}<span class="dbg-del-label">删除行</span></button>
+        <button class="db-btn sm accent" data-gaction="submit" disabled data-tip="提交待定更改（Ctrl+Enter）">${icon("check")}<span>提交</span></button>
+        <button class="db-btn sm" data-gaction="revert" disabled data-tip="放弃所有待定更改">${icon("revert")}<span>回滚</span></button>
       </div>
       <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
       <div class="dbg-footer">
         <span class="dbg-status"></span>
+        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· 拖拽框选 / Ctrl+A 全选本页 / Shift 连选 / Ctrl 多选 · Delete 删除 · 右键行菜单</span>
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>

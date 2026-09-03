@@ -192,6 +192,25 @@ test("catalog enrichment preserves manual values unless overwrite is explicit", 
   assert.equal(replaced.models[0].cost.input, 2.5);
 });
 
+test("catalog enrichment preserves Anthropic adaptive thinking compatibility", () => {
+  const result = enrichFromCatalog(
+    [{ id: "claude-sonnet-4-6" }],
+    { api: "anthropic-messages", baseUrl: "https://anthropic.example" },
+    [{
+      id: "claude-sonnet-4-6",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      reasoning: true,
+      thinkingLevelMap: { max: "max" },
+      compat: { forceAdaptiveThinking: true },
+    }]
+  );
+
+  assert.equal(result.models[0].reasoning, true);
+  assert.deepEqual(result.models[0].thinkingLevelMap, { max: "max" });
+  assert.deepEqual(result.models[0].compat, { forceAdaptiveThinking: true });
+});
+
 test("CC Switch conversion handles Codex TOML and Claude environment models", () => {
   const codexSettings = {
     auth: { OPENAI_API_KEY: "codex-key" },
