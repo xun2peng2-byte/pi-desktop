@@ -175,6 +175,41 @@ test("assistant 无显式模型时按 model_change 时间线归属", () => {
   assert.equal(records[1].provider, "openai");
 });
 
+test("thinking_level_change 按时间线归属思考强度", async () => {
+  const thinking = (id, parentId, at, thinkingLevel) => ({
+    type: "thinking_level_change", id, parentId, timestamp: new Date(at).toISOString(), thinkingLevel,
+  });
+  const lines = [
+    sessionEntry(),
+    modelChange("ctaigw", "kimi-k3"),
+    thinking("t1", "m1", T1, "low"),
+    messageEntry("e1", "t1", { role: "user", content: [{ type: "text", text: "x" }], timestamp: T1 }),
+    messageEntry("e2", "e1", {
+      role: "assistant", content: [], provider: "ctaigw", model: "kimi-k3",
+      usage: USAGE1, stopReason: "stop", timestamp: T1,
+    }, T2),
+    thinking("t2", "e2", T3, "max"),
+    messageEntry("e3", "t2", { role: "user", content: [{ type: "text", text: "y" }], timestamp: T3 }),
+    messageEntry("e4", "e3", {
+      role: "assistant", content: [], provider: "ctaigw", model: "kimi-k3",
+      usage: USAGE2, stopReason: "stop", timestamp: T3,
+    }, T4),
+  ];
+  const { records } = parseSessionLines(lines.map((e) => JSON.stringify(e)), "F:/t.jsonl");
+  assert.equal(records.length, 2);
+  assert.equal(records[0].thinkingLevel, "low");
+  assert.equal(records[1].thinkingLevel, "max");
+
+  // query 经 compact 往返后仍保留思考强度
+  const root = await tmpRoot();
+  await fsp.writeFile(path.join(root, "s1.jsonl"), lines.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const result = await makeStore(root).query({});
+  assert.equal(result.requests.length, 2);
+  assert.equal(result.requests[1].thinkingLevel, "low");
+  assert.equal(result.requests[0].thinkingLevel, "max");
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
 test("工具请求失败计为未成功", () => {
   const lines = [
     sessionEntry(),

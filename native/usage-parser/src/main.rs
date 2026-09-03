@@ -11,6 +11,7 @@ struct SessionParser {
     session_name: Option<Value>,
     last_event_at: f64,
     timeline: Vec<(f64, Value, Value)>,
+    thinking_timeline: Vec<(f64, Value)>,
     records: Vec<Value>,
 }
 
@@ -22,6 +23,7 @@ impl SessionParser {
             session_name: None,
             last_event_at: 0.0,
             timeline: Vec::new(),
+            thinking_timeline: Vec::new(),
             records: Vec::new(),
         }
     }
@@ -48,6 +50,21 @@ impl SessionParser {
             }
         }
         found.unwrap_or_else(|| (unknown(), unknown()))
+    }
+
+    fn infer_thinking_level(&self, at: f64, explicit: Option<&Value>) -> Value {
+        if let Some(level) = thinking_value(explicit) {
+            return level;
+        }
+        let mut found = None;
+        for (timestamp, level) in &self.thinking_timeline {
+            if *timestamp <= at {
+                found = Some(level.clone());
+            } else {
+                break;
+            }
+        }
+        found.unwrap_or(Value::Null)
     }
 
     fn parse_line(&mut self, raw: &str) -> Result<(), String> {
@@ -79,7 +96,7 @@ impl SessionParser {
         }
 
         let entry_at = match entry_type {
-            "message" | "model_change" | "compaction" | "branch_summary" => timestamp_ms(object.get("timestamp"))
+            "message" | "model_change" | "thinking_level_change" | "compaction" | "branch_summary" => timestamp_ms(object.get("timestamp"))
                 .map_err(|_| "会话记录包含无法解析的 timestamp".to_string())?,
             _ => 0.0,
         };
@@ -91,6 +108,14 @@ impl SessionParser {
             let model = first_truthy(object.get("modelId"), object.get("model"));
             self.timeline
                 .push((timeline_at, provider, value_or_unknown(model)));
+            return Ok(());
+        }
+
+        if entry_type == "thinking_level_change" {
+            let timeline_at = required_timestamp(object.get("timestamp"), "thinking_level_change")?;
+            if let Some(level) = thinking_value(object.get("thinkingLevel")) {
+                self.thinking_timeline.push((timeline_at, level));
+            }
             return Ok(());
         }
 
@@ -133,6 +158,7 @@ impl SessionParser {
                     total_duration,
                     None,
                     None,
+                    self.infer_thinking_level(at, message.get("thinkingLevel")),
                 ));
                 return Ok(());
             }
@@ -164,6 +190,7 @@ impl SessionParser {
                     total_duration,
                     None,
                     None,
+                    self.infer_thinking_level(at, message.get("thinkingLevel")),
                 ));
             }
             return Ok(());
@@ -192,6 +219,7 @@ impl SessionParser {
                 None,
                 object.get("summary"),
                 object.get("tokensBefore"),
+                self.infer_thinking_level(at, object.get("thinkingLevel")),
             ));
             self.last_event_at = self.last_event_at.max(at);
         }
@@ -220,6 +248,7 @@ fn raw_record(
     total_duration_ms: Option<f64>,
     summary: Option<&Value>,
     tokens_before: Option<&Value>,
+    thinking_level: Value,
 ) -> Value {
     let mut record = Map::new();
     record.insert(
@@ -247,6 +276,7 @@ fn raw_record(
         "tokensBefore".to_string(),
         tokens_before.cloned().unwrap_or(Value::Null),
     );
+    record.insert("thinkingLevel".to_string(), thinking_level);
     Value::Object(record)
 }
 
@@ -288,6 +318,13 @@ fn first_truthy<'a>(first: Option<&'a Value>, second: Option<&'a Value>) -> Opti
         first
     } else {
         second
+    }
+}
+
+fn thinking_value(value: Option<&Value>) -> Option<Value> {
+    match value {
+        Some(Value::String(level)) if !level.is_empty() => Some(Value::String(level.clone())),
+        _ => None,
     }
 }
 

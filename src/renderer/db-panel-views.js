@@ -453,7 +453,7 @@ window.DbViews = (() => {
       <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
       <div class="dbg-footer">
         <span class="dbg-status"></span>
-        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· 拖拽框选 / Ctrl+A 全选本页 / Shift 连选 / Ctrl 多选 · Delete 删除 · 右键行菜单</span>
+        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· 点任意行只留该行 / 拖拽框选 / Ctrl+A 全选 / Shift 连选 / Ctrl 多选 · 点空白处 / Esc 清空选择 · Delete 删除 · 右键行菜单</span>
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>

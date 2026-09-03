@@ -136,10 +136,6 @@
 .usage-status.ok { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
 .usage-status.error { color: var(--red); background: color-mix(in srgb, var(--red) 13%, transparent); }
 .usage-source { color: var(--text-faint); }
-.usage-kernel-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 7px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-dim); font-size: 10px; font-weight: 650; }
-.usage-kernel-badge.pi { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
-.usage-kernel-badge.codex { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--border)); background: color-mix(in srgb, var(--green) 9%, transparent); }
-.usage-kernel-badge.unknown { color: var(--text-faint); }
 .usage-table-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 38px; padding: 4px 3px; color: var(--text-faint); font-size: 10.5px; }
 .usage-page-controls { display: inline-flex; gap: 4px; }
 .usage-page-controls .icon-btn { width: 28px; height: 28px; }

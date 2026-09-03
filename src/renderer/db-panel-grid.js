@@ -449,6 +449,20 @@ window.DbGrid = (() => {
       renderEditBar(g);
       return;
     }
+    const row = tab.rows[ri];
+    const orig = row ? row[col] : undefined;
+    const origIsNull = orig === null || orig === undefined;
+    // 未改动不记脏：输入框值恒为字符串，需与原值字符串化比对（数字 1 vs "1" 不算改）
+    if ((origIsNull && isNull) || (!origIsNull && !isNull && String(orig) === String(value))) {
+      const prev = tab.edits.get(ri);
+      if (prev && col in prev) {
+        delete prev[col];
+        if (!Object.keys(prev).length) tab.edits.delete(ri);
+        renderTable(g);
+        renderEditBar(g);
+      }
+      return;
+    }
     let rowEdits = tab.edits.get(ri);
     if (!rowEdits) {
       rowEdits = {};
@@ -456,7 +470,6 @@ window.DbGrid = (() => {
     }
     rowEdits[col] = { value, isNull };
     if (tab.txMode === "auto") {
-      const row = tab.rows[ri];
       const r = await ctx.api.dbUpdateCell(tab.sourceId, {
         db: tab.db, schema: tab.schema, table: tab.table, column: col, value, isNull,
         pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
@@ -668,6 +681,23 @@ window.DbGrid = (() => {
     applySelection(g);
     renderEditBar(g);
     g.el.focus({ preventScroll: true });
+  }
+
+  /** 清空行选择（点空白处 / Esc） */
+  function clearSelection(g) {
+    if (!g.selectedRows.size) return;
+    g.selectedRows.clear();
+    g.anchorRow = -1;
+    applySelection(g);
+    renderEditBar(g);
+  }
+
+  /** 同格内拖选文字（没跨行）后跟着的那次 click：不折叠多选 */
+  function wasTextDrag(g, ev) {
+    const d = g.lastDown;
+    g.lastDown = null;
+    if (!d || (!ev.clientX && !ev.clientY)) return false;
+    return Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 6;
   }
 
   function applySelection(g) {
@@ -1090,12 +1120,30 @@ window.DbGrid = (() => {
         return;
       }
       const td = ev.target.closest("td.dbg-cell");
-      if (td && ev.target.closest('[data-json="1"]')) showCellDetail(g, td);
+      if (td) {
+        const tr = td.closest("tr[data-row]");
+        // 点数据格即选中该行（与点行号同语义：Shift 连选 / Ctrl 点选）；同格拖选文字不碰选区
+        if (tr && !ev.target.closest("input, textarea, select, button, a, .dbg-editor") && !wasTextDrag(g, ev)) {
+          selectRow(g, Number(tr.dataset.row), ev);
+        }
+        if (ev.target.closest('[data-json="1"]')) showCellDetail(g, td);
+        return;
+      }
+      // 点空白处（末行下方 / 空结果提示 / 底部栏空隙）清空选择；表头、工具栏、弹层不管这里
+      if (
+        !ev.target.closest(
+          "tr[data-row], tr[data-new], thead, input, textarea, select, button, a, .dbg-editor, .dbg-toolbar, .db-ctx-wrap, .db-ddl-wrap, .dbg-where-pop, .dbg-sort-pop, .dbg-export-pop, .dbg-cols-pop, [data-gaction]"
+        ) &&
+        ev.target.closest(".dbg-scroll, .dbg-footer")
+      ) {
+        clearSelection(g);
+      }
     });
 
     // PyCharm 式框选：行号列或数据单元格按住拖拽即框选连续行；Ctrl 按住时不启动（保留多选切换语义）
     el.addEventListener("pointerdown", (ev) => {
       if (ev.button !== undefined && ev.button !== 0) return;
+      if (ev.target.closest("tr[data-row]")) g.lastDown = { x: ev.clientX, y: ev.clientY };
       if (ev.ctrlKey || ev.metaKey) return;
       if (ev.target.closest("input, textarea, select, button, a, .dbg-editor")) return;
       const tr = ev.target.closest("tr[data-row]");
@@ -1177,6 +1225,12 @@ window.DbGrid = (() => {
         if (g.selectedRows.size) {
           ev.preventDefault();
           deleteSelected(g);
+        }
+      } else if (ev.key === "Escape") {
+        if (g.selectedRows.size) {
+          ev.preventDefault();
+          ev.stopPropagation(); // 别冒到面板级 Esc（会关闭整个数据库面板），只清空选择
+          clearSelection(g);
         }
       } else if (ev.altKey && ev.key === "Insert") {
         ev.preventDefault();

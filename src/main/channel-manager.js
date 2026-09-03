@@ -562,15 +562,15 @@ function createChannelManager(deps) {
     if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
     const isAssistantStart = msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant";
     if (isAssistantStart) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
     } else if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     } else if (msg && msg.type === "compaction_end" && msg.result && msg.result.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     } else if (msg && msg.type === "session_tree" && msg.summaryEntry && msg.summaryEntry.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
     let phaseChanged = false;

@@ -55,6 +55,7 @@ function writeFixture(root) {
     { type: "session", id: "s1", cwd: root, timestamp: new Date(t0).toISOString() },
     { type: "session_info", name: "Native fixture" },
     { type: "model_change", timestamp: new Date(t0 + 100).toISOString(), provider: "p1", modelId: "m1" },
+    { type: "thinking_level_change", timestamp: new Date(t0 + 500).toISOString(), thinkingLevel: "high" },
     message("u1", "s1", { role: "user", timestamp: t0 + 1000, content: [{ type: "text", text: "hello" }] }, t0 + 1000),
     message("a1", "u1", {
       role: "assistant", timestamp: t0 + 1000, provider: "p1", model: "m1",

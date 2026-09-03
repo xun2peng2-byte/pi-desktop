@@ -46,6 +46,10 @@ function normalizeKernelId(value) {
   return value === "pi" || value === "codex" ? value : null;
 }
 
+function normalizeThinkingLevel(value) {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 function recordKey(record) {
   if (record.entryId) return `${record.file || ""}:${record.entryId}`;
   return recordFingerprint(record);
@@ -167,7 +171,18 @@ function inferProviderModel(timeline, at, explicitProvider, explicitModel) {
     : { provider: "unknown", model: "unknown" };
 }
 
-function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore, kernel }) {
+function inferThinkingLevel(timeline, at, explicitLevel) {
+  const explicit = normalizeThinkingLevel(explicitLevel);
+  if (explicit) return explicit;
+  let found = null;
+  for (const change of timeline) {
+    if (change.timestamp <= at) found = change;
+    else break;
+  }
+  return found ? normalizeThinkingLevel(found.level) : null;
+}
+
+function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore, kernel, thinkingLevel }) {
   const u = usageShape(usage);
   const first = optionalDuration(firstTokenMs);
   const total = optionalDuration(totalDurationMs === undefined ? latencyMs : totalDurationMs);
@@ -178,6 +193,7 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     cwd: cwd || null,
     sessionName: sessionName || null,
     kernel: normalizeKernelId(kernel),
+    thinkingLevel: normalizeThinkingLevel(thinkingLevel),
     timestamp,
     provider: provider || "unknown",
     model: model || "unknown",
@@ -242,6 +258,8 @@ function nativeSessionToParsed(session, file) {
       summary: raw.summary,
       tokensBefore: raw.tokensBefore,
       kernel: session.kernel,
+      // Native 解析器可能尚无 thinkingLevel（旧二进制兼容）：缺失即 null。
+      thinkingLevel: raw.thinkingLevel,
     }));
   }
   return { file, cwd, sessionName, kernel: normalizeKernelId(session.kernel), records };
@@ -290,6 +308,7 @@ function codexSessionToParsed(session, file) {
       summary: raw.summary,
       tokensBefore: raw.tokensBefore,
       kernel: "codex",
+      thinkingLevel: raw.thinkingLevel,
     }));
   }
   return { file, cwd: session.cwd || null, sessionName: session.sessionName || null, kernel: "codex", records };
@@ -303,6 +322,7 @@ function createSessionParser(file) {
     kernel: null,
     lastEventAt: 0,
     timeline: [],
+    thinkingTimeline: [],
     records: [],
   };
 }
@@ -335,6 +355,11 @@ function parseSessionLine(parser, raw) {
     });
     return;
   }
+  if (entry.type === "thinking_level_change") {
+    const level = normalizeThinkingLevel(entry.thinkingLevel);
+    if (level && entryAt > 0) parser.thinkingTimeline.push({ timestamp: entryAt, level });
+    return;
+  }
   if (entry.type === "message") {
     const message = entry.message || {};
     const at = timestampMs(message.timestamp) || entryAt || parser.lastEventAt;
@@ -358,6 +383,7 @@ function parseSessionLine(parser, raw) {
           stopReason: message.stopReason,
           totalDurationMs: entryAt && entryAt >= at ? entryAt - at : null,
           kernel: parser.kernel,
+          thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, message.thinkingLevel),
         })
       );
       return;
@@ -379,6 +405,7 @@ function parseSessionLine(parser, raw) {
           stopReason: message.isError ? "error" : "stop",
           totalDurationMs: previousEventAt && completedAt >= previousEventAt ? completedAt - previousEventAt : null,
           kernel: parser.kernel,
+          thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, message.thinkingLevel),
         })
       );
     }
@@ -403,6 +430,7 @@ function parseSessionLine(parser, raw) {
         success: true,
         stopReason: "stop",
         kernel: parser.kernel,
+        thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, entry.thinkingLevel),
       })
     );
     parser.lastEventAt = Math.max(parser.lastEventAt, at);
@@ -623,11 +651,14 @@ class UsageStore {
     let record = null;
     const known = this.lastIdentity.get(file) || {};
     const kernel = normalizeKernelId(event.kernel) || normalizeKernelId(known.kernel) || normalizeKernelId(this.getSessionKernel(file));
+    const thinkingLevel = normalizeThinkingLevel(event.thinkingLevel)
+      || normalizeThinkingLevel(event.message && event.message.thinkingLevel)
+      || normalizeThinkingLevel(known.thinkingLevel);
     if (event.type === "message_end" && message && message.usage) {
       const at = timestampMs(message.timestamp) || observedAt;
       const provider = message.provider || known.provider;
       const model = message.model || known.model;
-      if (provider || model || kernel) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", kernel });
+      if (provider || model || kernel) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", kernel, thinkingLevel });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
       const firstTokenMs = matchingPending ? matchingPending.firstResponseAt - at : null;
@@ -646,6 +677,7 @@ class UsageStore {
         firstTokenMs,
         totalDurationMs: message.role === "assistant" ? observedAt - at : event.durationMs,
         kernel,
+        thinkingLevel,
       });
     } else if (event.type === "compaction_end" && event.result && event.result.usage) {
       const provider = event.result.provider || known.provider;
@@ -663,6 +695,7 @@ class UsageStore {
         success: !event.aborted,
         stopReason: event.aborted ? "aborted" : "stop",
         kernel,
+        thinkingLevel,
       });
     } else if (event.type === "session_tree" && event.summaryEntry && event.summaryEntry.usage) {
       // 分支摘要：pi 通过 session_tree 事件带出 branch_summary 条目
@@ -683,6 +716,7 @@ class UsageStore {
         success: true,
         stopReason: "stop",
         kernel,
+        thinkingLevel,
       });
     }
     if (!record) return;
@@ -987,6 +1021,7 @@ module.exports = {
   recordFingerprint,
   calculateTokensPerSecond,
   normalizeKernelId,
+  normalizeThinkingLevel,
   TIMING_FILE_NAME,
   TIMING_SCHEMA_VERSION,
 };

@@ -254,15 +254,15 @@ window.UsagePanel = (() => {
     const start = Math.min(total, up.offset + 1);
     const end = Math.min(total, up.offset + rows.length);
     return `<div class="usage-table-wrap"><table class="usage-table usage-request-table">
-      <thead><tr><th>时间</th><th>内核</th><th>Provider</th><th>计费模型</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟 / TPS</th><th>状态</th><th>来源</th></tr></thead>
+      <thead><tr><th>时间</th><th>Provider</th><th>计费模型</th><th>思考强度</th><th class="num">输入</th><th class="num">输出</th><th class="num">缓存</th><th class="num">总成本</th><th class="num">延迟 / TPS</th><th>状态</th><th>来源</th></tr></thead>
       <tbody>${rows.map((r) => {
         const u = r.usage || {};
         const status = r.success ? "成功" : "失败";
         return `<tr${r.cacheDrop ? ' class="usage-cache-drop"' : ""}>
           <td class="mono">${fmtDateTime(r.timestamp)}</td>
-          <td><span class="usage-kernel-badge ${r.kernel || "unknown"}">${escapeHtml(r.kernel === "pi" ? "内置 Pi" : r.kernel === "codex" ? "本机 Codex" : "未知内核")}</span></td>
           <td>${escapeHtml(r.providerName || r.provider)}</td>
           <td class="mono">${escapeHtml(r.model)}</td>
+          <td>${escapeHtml(r.thinkingLevel || "-")}</td>
           <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
           <td class="num">${fmtExactTokens(u.output)}</td>
           <td class="num cache-num"${r.cacheDrop ? ' data-tip="缓存命中率骤降：前缀缓存可能已被破坏（压缩/插入提醒/字段变化）"' : ""}>${fmtExactTokens(u.cacheRead)}${r.cacheDrop ? '<span class="usage-drop-badge">骤降</span>' : ""}</td>

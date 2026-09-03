@@ -25,6 +25,7 @@ const COMPACT = Object.freeze({
   TOTAL_DURATION_MS: 20,
   SUMMARY_FINGERPRINT: 21,
   TOKENS_BEFORE: 22,
+  THINKING_LEVEL: 23,
 });
 
 function finiteNumber(value) {
@@ -136,6 +137,7 @@ function compactRecord(record) {
     optionalDuration(record.totalDurationMs),
     record.summaryFingerprint || (record.summary ? textFingerprint(record.summary) : null),
     finiteNumber(record.tokensBefore),
+    record.thinkingLevel || null,
   ];
 }
 
@@ -174,6 +176,7 @@ function expandCachedRecord(item, session) {
     cwd: session.cwd || null,
     sessionName: session.sessionName || null,
     kernel: session.kernel || null,
+    thinkingLevel: item[COMPACT.THINKING_LEVEL] || null,
     timestamp: item[COMPACT.TIMESTAMP],
     provider: item[COMPACT.PROVIDER],
     model: item[COMPACT.MODEL],

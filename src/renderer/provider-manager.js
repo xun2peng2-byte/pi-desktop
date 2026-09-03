@@ -81,13 +81,12 @@ els.providersOverlay.addEventListener("click", (e) => {
 async function renderProviderList() {
   const m = els.providersModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>';
-  const [res, codex, kernel] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus(), api.getAgentKernel()]);
+  const [res, codex] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus()]);
   if (!res || !res.ok) {
     m.innerHTML = `<h3>自定义供应商与模型</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div>`;
     return;
   }
   const providers = res.providers || {};
-  state.agentKernel = kernel || { id: "pi", path: "" };
   const ids = Object.keys(providers);
   state.providerNames = {};
   state.providerMeta = {};
@@ -108,7 +107,6 @@ async function renderProviderList() {
   updatePickerLabels();
 
   let html = `<h3>自定义供应商与模型</h3>`;
-  html += renderKernelCard(state.agentKernel);
   html += `<div class="modal-message">保存在 <span class="mono">${escapeHtml(res.path)}</span>；保存后 pi 自动热重启，新供应商即刻可用。</div>`;
   if (res.error) {
     html += `<div class="pv-error">models.json 存在语法错误（保存任一供应商将修复重建）：${escapeHtml(res.error)}</div>`;
@@ -160,46 +158,6 @@ async function renderProviderList() {
   m.innerHTML = html;
 
   m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
-  const kernelSelect = m.querySelector("#agent-kernel-select");
-  const kernelPath = m.querySelector("#agent-kernel-path");
-  const kernelPermissionSelect = m.querySelector("#agent-kernel-permission-select");
-  let kernelSwitchPromise = null;
-  const switchKernel = () => {
-    if (kernelSwitchPromise) return kernelSwitchPromise;
-    kernelSwitchPromise = (async () => {
-      const kernelId = kernelSelect ? kernelSelect.dataset.value || "pi" : "pi";
-      const permissionMode = kernelPermissionSelect ? kernelPermissionSelect.dataset.value || "workspace" : "workspace";
-      const result = await api.setAgentKernel({
-        id: kernelId,
-        path: kernelPath ? kernelPath.value.trim() : "",
-        permissionMode,
-      });
-      if (!result || !result.ok) {
-        toast(`Agent 内核切换失败：${(result && result.error) || "未知错误"}`, "error");
-        return;
-      }
-      state.agentKernel = result.kernel;
-      // Reconnect the active project after the old kernel pool is torn down.
-      if (state.cwd) {
-        const reconnect = await api.connect(state.cwd);
-        if (reconnect && reconnect.ok && reconnect.data) applyConnectData(reconnect.data);
-        else {
-          state.connected = false;
-          if (typeof setConnDot === "function") setConnDot("disconnected");
-          if (typeof setStreaming === "function") setStreaming(false);
-          toast(`Agent kernel switched, but project reconnect failed: ${(reconnect && reconnect.error) || "unknown error"}`, "error", 8000);
-        }
-      }
-      toast(`已切换到${kernelSelect.querySelector(".pv-select-value").textContent}`, "info", 3000);
-    })().finally(() => { kernelSwitchPromise = null; });
-    return kernelSwitchPromise;
-  };
-  if (kernelSelect) bindAgentKernelSelect(kernelSelect.closest(".pv-select"), switchKernel);
-  if (kernelPermissionSelect) bindAgentPermissionSelect(kernelPermissionSelect.closest(".pv-select"), switchKernel);
-  if (kernelPath && kernelSelect) kernelPath.addEventListener("change", () => {
-    // Editing a same-kernel executable path is a real runtime change too.
-    switchKernel();
-  });
   m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
   m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
   const codexLogin = m.querySelector("#pv-codex-login");
@@ -270,153 +228,6 @@ async function renderProviderList() {
   m.querySelectorAll(".pv-del").forEach((btn) =>
     btn.addEventListener("click", () => deleteProvider(btn.dataset.id))
   );
-}
-
-function renderKernelCard(current) {
-  const selected = current && current.id === "codex" ? "codex" : "pi";
-  const customPath = current && typeof current.path === "string" ? current.path : "";
-  const rawPermissionMode = current && typeof current.permissionMode === "string" ? current.permissionMode : "";
-  const permissionMode = ["read-only", "workspace", "full-access"].includes(rawPermissionMode) ? rawPermissionMode : "workspace";
-  const permissionLabels = { "read-only": "只读", workspace: "工作区", "full-access": "完全访问" };
-  const selectedPermissionLabel = permissionLabels[permissionMode] || permissionLabels.workspace;
-  const selectedLabel = selected === "codex" ? "本机 Codex" : "内置 Pi";
-  return (
-    `<div class="pv-go pv-kernel">` +
-    `<div class="pv-go-main"><div class="pv-go-title">Agent 内核</div><div class="pv-go-sub">切换后新建或重新进入的会话使用所选 CLI；运行中的旧会话会停止。</div></div>` +
-    `<div class="pv-kernel-controls">` +
-    `<div class="pv-select pv-kernel-select">` +
-    `<button type="button" class="pv-select-trigger" id="agent-kernel-select" data-value="${selected}" aria-label="Agent 内核" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-kernel-menu">` +
-    `<span class="pv-select-value" data-tip="${selectedLabel}">${selectedLabel}</span>` +
-    `<span class="pv-select-caret">${PV_SELECT_CHEVRON}</span>` +
-    `</button>` +
-    `<div class="pv-select-menu hidden" id="agent-kernel-menu" role="listbox" aria-label="Agent 内核">` +
-    `<button type="button" tabindex="-1" class="pv-select-option${selected === "pi" ? " active" : ""}" data-agent-kernel="pi" role="option" aria-selected="${selected === "pi"}"><span>内置 Pi</span><span class="pv-select-check">${PV_SELECT_CHECK}</span></button>` +
-    `<button type="button" tabindex="-1" class="pv-select-option${selected === "codex" ? " active" : ""}" data-agent-kernel="codex" role="option" aria-selected="${selected === "codex"}"><span>本机 Codex</span><span class="pv-select-check">${PV_SELECT_CHECK}</span></button>` +
-    `</div></div>` +
-    `<div class="pv-kernel-permission">` +
-    `<span class="pv-kernel-field-label">Codex 权限</span>` +
-    `<div class="pv-select pv-kernel-permission-select">` +
-    `<button type="button" class="pv-select-trigger" id="agent-kernel-permission-select" data-value="${escapeHtml(permissionMode)}" aria-label="Codex 权限" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-kernel-permission-menu">` +
-    `<span class="pv-select-value">${selectedPermissionLabel}</span>` +
-    `<span class="pv-select-caret">${PV_SELECT_CHEVRON}</span>` +
-    `</button>` +
-    `<div class="pv-select-menu hidden" id="agent-kernel-permission-menu" role="listbox" aria-label="Codex 权限">` +
-    `<button type="button" tabindex="-1" class="pv-select-option${permissionMode === "read-only" ? " active" : ""}" data-agent-permission="read-only" role="option" aria-selected="${permissionMode === "read-only"}"><span>只读</span><span class="pv-select-check">${PV_SELECT_CHECK}</span></button>` +
-    `<button type="button" tabindex="-1" class="pv-select-option${permissionMode === "workspace" ? " active" : ""}" data-agent-permission="workspace" role="option" aria-selected="${permissionMode === "workspace"}"><span>工作区</span><span class="pv-select-check">${PV_SELECT_CHECK}</span></button>` +
-    `<button type="button" tabindex="-1" class="pv-select-option${permissionMode === "full-access" ? " active" : ""}" data-agent-permission="full-access" role="option" aria-selected="${permissionMode === "full-access"}"><span>完全访问</span><span class="pv-select-check">${PV_SELECT_CHECK}</span></button>` +
-    `</div></div></div>` +
-    `<input id="agent-kernel-path" class="pv-input" type="text" value="${escapeHtml(customPath)}" placeholder="Codex 绝对路径（可留空）" aria-label="Codex CLI 绝对路径" />` +
-    `</div></div>`
-  );
-}
-
-function closeAgentKernelSelect({ restoreFocus = false, root = null } = {}) {
-  const triggers = root
-    ? [root.querySelector(".pv-select-trigger")]
-    : [...els.providersModal.querySelectorAll(".pv-kernel-controls .pv-select-trigger")];
-  triggers.filter(Boolean).forEach((trigger) => {
-    if (trigger.getAttribute("aria-expanded") !== "true") return;
-    trigger.setAttribute("aria-expanded", "false");
-    trigger.closest(".pv-select").querySelector(".pv-select-menu").classList.add("hidden");
-    if (restoreFocus) trigger.focus();
-  });
-}
-
-function openAgentKernelSelect(root, focusTarget = "selected") {
-  const trigger = root.querySelector(".pv-select-trigger");
-  const menu = root.querySelector(".pv-select-menu");
-  if (!trigger || !menu) return;
-  trigger.setAttribute("aria-expanded", "true");
-  menu.classList.remove("hidden");
-  const options = [...menu.querySelectorAll(".pv-select-option")];
-  const target = focusTarget === "first"
-    ? options[0]
-    : focusTarget === "last"
-      ? options.at(-1)
-      : menu.querySelector(".pv-select-option.active") || options[0];
-  if (target) target.focus();
-}
-
-function bindAgentSelect(root, onChange, dataKey, triggerId) {
-  if (!root) return;
-  const trigger = root.querySelector(triggerId || ".pv-select-trigger");
-  const options = [...root.querySelectorAll(".pv-select-option")];
-  if (!trigger || !options.length) return;
-
-  const selectOption = (option) => {
-    const value = option.dataset[dataKey];
-    if (!value) return;
-    const changed = trigger.dataset.value !== value;
-    const label = option.querySelector("span")?.textContent.trim() || "";
-    trigger.dataset.value = value;
-    const valueNode = trigger.querySelector(".pv-select-value");
-    valueNode.textContent = label;
-    valueNode.setAttribute("data-tip", label);
-    options.forEach((item) => {
-      const active = item === option;
-      item.classList.toggle("active", active);
-      item.setAttribute("aria-selected", String(active));
-    });
-    closeAgentKernelSelect({ restoreFocus: true, root });
-    if (changed) onChange(value);
-  };
-
-  trigger.addEventListener("click", () => {
-    if (trigger.getAttribute("aria-expanded") === "true") closeAgentKernelSelect({ root });
-    else {
-      closeAgentKernelSelect();
-      openAgentKernelSelect(root);
-    }
-  });
-  options.forEach((option) => option.addEventListener("click", () => selectOption(option)));
-  root.addEventListener("keydown", (e) => {
-    const option = e.target.closest(".pv-select-option");
-    if (!option) {
-      if (["Enter", " "].includes(e.key)) {
-        e.preventDefault();
-        if (trigger.getAttribute("aria-expanded") === "true") closeAgentKernelSelect({ root });
-        else {
-          closeAgentKernelSelect();
-          openAgentKernelSelect(root);
-        }
-      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-        e.preventDefault();
-        const focusTarget = e.key === "ArrowUp" || e.key === "End" ? "last" : e.key === "Home" ? "first" : "selected";
-        openAgentKernelSelect(root, focusTarget);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closeAgentKernelSelect({ restoreFocus: true, root });
-      }
-      return;
-    }
-
-    const index = options.indexOf(option);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      options[(index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
-    } else if (e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      options[e.key === "Home" ? 0 : options.length - 1].focus();
-    } else if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      selectOption(option);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeAgentKernelSelect({ restoreFocus: true, root });
-    } else if (e.key === "Tab") {
-      closeAgentKernelSelect({ root });
-    }
-  });
-}
-
-function bindAgentKernelSelect(root, onChange) {
-  return bindAgentSelect(root, onChange, "agentKernel", "#agent-kernel-select");
-}
-
-function bindAgentPermissionSelect(root, onChange) {
-  return bindAgentSelect(root, onChange, "agentPermission", "#agent-kernel-permission-select");
 }
 
 function renderVisionModelCard(visionModels, current) {
@@ -896,7 +707,6 @@ function bindPvApiSelect() {
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest || !e.target.closest(".pv-select")) {
     closePvApiSelect();
-    closeAgentKernelSelect();
   }
 });
 
