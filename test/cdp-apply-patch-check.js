@@ -157,6 +157,43 @@ async function main() {
   check("completion retains the expanded patch", completed.classes.includes("st-done") && completed.bodyText.includes("module.exports"), completed);
   check("completion still avoids raw JSON arguments", !completed.hasArgsJson, completed);
 
+  const failed = await evaluate(`(() => {
+    const patch = [
+      "*** Begin Patch",
+      "*** Begin Patch",
+      "*** Update File: src/existing-module.js",
+      "@@",
+      "-const oldValue = 0;",
+      "+const oldValue = 1;",
+      "*** End Patch",
+    ].join("\\n");
+    handleEvent({
+      type: "tool_execution_start",
+      toolCallId: "apply_patch_error_e2e",
+      toolName: "apply_patch",
+      args: { patch },
+    });
+    handleEvent({
+      type: "tool_execution_end",
+      toolCallId: "apply_patch_error_e2e",
+      toolName: "apply_patch",
+      isError: true,
+      result: { content: [{ type: "text", text: "The first line must be '*** Begin Patch'" }] },
+    });
+    const card = document.querySelector('[data-tool-call-id="apply_patch_error_e2e"]');
+    card.querySelector(".tool-inline-header").click();
+    return {
+      classes: card.className,
+      badge: card.querySelector(".diff-badge"),
+      body: card.querySelector(".tool-body").textContent,
+      hasDiff: !!card.querySelector(".diff"),
+    };
+  })()`);
+  check("failed patch keeps the error state", failed.classes.includes("st-error"), failed);
+  check("failed patch does not show proposed diff stats", !failed.badge, failed);
+  check("failed patch explains that no files were applied", failed.body.includes("补丁未应用") && failed.body.includes("The first line"), failed);
+  check("failed patch does not render the proposal as an applied diff", !failed.hasDiff, failed);
+
   await capture("pi-desktop-apply-patch-check.png");
   if (failures) throw new Error(`${failures} apply_patch rendering checks failed`);
   console.log("[apply-patch] PASS");

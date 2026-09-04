@@ -8,6 +8,7 @@
       在 PyCharm 里用 Pi 读代码、做 code review。默认只读，不会改动任何文件。
       <ul>
         <li>一键审查未提交改动、当前文件或选区</li>
+        <li>选中代码就会浮出「解释 / 审查」按钮，点一下直接进侧栏</li>
         <li>回答里的 <code>路径:行号</code> 可直接点击跳转</li>
         <li>Markdown 渲染 + 语法高亮，配色跟随 IDE 主题</li>
       </ul>
@@ -20,6 +21,7 @@
                     anchor="right"
                     icon="/icons/pi.svg"
                     factoryClass="com.pi.review.ui.PiToolWindowFactory"/>
+        <editorFactoryListener implementation="com.pi.review.ui.PiSelectionHintInstaller"/>
         <applicationConfigurable parentId="tools"
                                  instance="com.pi.review.service.PiConfigurable"
                                  id="com.pi.review.settings"

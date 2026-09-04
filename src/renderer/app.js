@@ -69,9 +69,11 @@ const els = {
   pinnedList: $("pinned-list"),
   projectList: $("project-list"),
   projectFilter: $("project-filter"),
+  btnToggleProjects: $("btn-toggle-projects"),
   btnAddProject: $("btn-add-project"),
   sessionList: $("session-list"),
   sessionFilter: $("session-filter"),
+  btnActiveSessions: $("btn-active-sessions"),
   btnNewSession: $("btn-new-session"),
   connDot: $("conn-dot"),
   sidebar: $("sidebar"),
@@ -163,6 +165,8 @@ const state = {
   runPhase: null, // 当前会话运行阶段
   runStartedAt: null,
   sessionFilter: "",
+  sessionActiveOnly: false, // 只看运行中 / 待查看
+  projectsCollapsed: false, // 项目栏折叠
   sidebarCollapsed: false, // 侧边栏折叠状态
   blocks: [], // 聊天块（按展示顺序）
   toolBlocks: new Map(), // toolCallId -> activityGroup 内的工具块

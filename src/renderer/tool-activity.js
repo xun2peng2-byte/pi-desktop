@@ -718,10 +718,11 @@ function renderToolCard(el, block) {
   const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
 
   const patch = toolPatch(block);
+  const failedPatch = block.name === "apply_patch" && block.status === "error";
 
   // diff 统计徽章（+增 −删）
   let stats = null;
-  if (patch) stats = diffStats(patch);
+  if (patch && !failedPatch) stats = diffStats(patch);
   else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
     stats = { add: textLineCount(block.args.content), del: 0 };
   }
@@ -808,12 +809,18 @@ function renderToolBody(body, block, options = {}) {
     return;
   }
   const patch = toolPatch(block);
+  const failedPatch = block.name === "apply_patch" && block.status === "error";
   // 正文规则：命令显示完整命令与输出；编辑/新文件显示 diff（增绿删红）；
   // write 无 patch 时预览文件内容；其余工具显示参数 JSON + 输出
   let argsHtml = block.name === "bash" && includeCommand ? commandDetailHtml(block) : "";
   let outputHtml = "";
   let exitHtml = "";
-  if (patch) {
+  if (failedPatch) {
+    const errorText = block.details && typeof block.details.error === "string"
+      ? block.details.error
+      : block.output || "工具执行失败";
+    outputHtml = `<div class="tool-output error">补丁未应用\n${escapeHtml(errorText)}</div>`;
+  } else if (patch) {
     outputHtml = `<div class="diff">${renderDiff(patch)}</div>`;
   } else if (block.name === "write" && block.args && typeof block.args.content === "string" && block.args.content) {
     outputHtml = `<div class="tool-output">${escapeHtml(block.args.content)}</div>`;

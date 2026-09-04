@@ -375,6 +375,12 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .side-section-head .icon-btn { min-width: 24px; height: 24px; border-radius: 7px; }
 .side-section-head .icon-btn svg { width: 13px; height: 13px; }
+.head-actions { display: inline-flex; align-items: center; gap: 2px; }
+/* 项目栏一键折叠：隐藏搜索 + 列表，头部按钮箭头转向 */
+.projects-section.collapsed .project-filter-wrap,
+.projects-section.collapsed .project-list { display: none; }
+#btn-toggle-projects svg { transition: transform 0.15s var(--ease); }
+.projects-section.collapsed #btn-toggle-projects svg { transform: rotate(-90deg); }
 .head-deco { width: 11px; height: 11px; color: var(--text-faint); opacity: 0.7; }
 
 /* 置顶会话列表（跨项目，位于项目之上） */

@@ -19,6 +19,8 @@ internal class PiSettings : SimplePersistentStateComponent<PiSettings.State>(Sta
         var extraSystemPrompt by string()
         var showThinking by property(true)
         var showTools by property(true)
+        /** 选中代码时在编辑器里浮出「解释/审查」小按钮。 */
+        var showSelectionHint by property(true)
         var fontScale by property(100)
         var defaultModel by string()
         var defaultThinkingLevel by string()

@@ -82,6 +82,11 @@ internal class PiConfigurable : BoundConfigurable("Pi Review") {
                     checkBox("显示工具调用")
                         .bindSelected({ state.showTools }, { state.showTools = it })
                 }
+                row {
+                    checkBox("选中代码时显示浮动按钮")
+                        .bindSelected({ state.showSelectionHint }, { state.showSelectionHint = it })
+                        .comment("在选区末尾浮出「解释 / 审查」小胶囊，点一下直接进侧栏。")
+                }
                 row("对话区字号：") {
                     intTextField(70..180)
                         .bindIntText({ state.fontScale }, { state.fontScale = it })

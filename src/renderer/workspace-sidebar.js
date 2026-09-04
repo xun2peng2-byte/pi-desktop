@@ -619,11 +619,15 @@ function renderSessionList() {
     !state.pinned.has(s.file) && state.runningSessions.has(s.file) && sessionMatchesFilter(s, filter)
   );
   const attentionItems = allItems.filter((session) => !state.runningSessions.has(session.file) && sessionNeedsAttention(session.file));
-  const recentItems = allItems.filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file));
+  // 只看运行中 / 待查看：隐藏按日期分组的普通会话
+  const recentVisible = state.sessionActiveOnly
+    ? []
+    : allItems
+        .filter((session) => !state.runningSessions.has(session.file) && !sessionNeedsAttention(session.file))
+        .slice(0, RECENT_SESSION_LIMIT);
   appendStatusGroup("运行中", runningItems, "running", { showProject: true, placement: "running" });
   appendStatusGroup("待查看", attentionItems, "attention");
   let lastGroup = null;
-  const recentVisible = recentItems.slice(0, RECENT_SESSION_LIMIT);
   for (const s of recentVisible) {
     const g = sessionDayGroup(s.mtime);
     if (g !== lastGroup) {
@@ -639,7 +643,7 @@ function renderSessionList() {
 
   const visibleCount = new Set([...runningItems, ...attentionItems, ...recentVisible].map((session) => session.file)).size;
   if (!visibleCount) {
-    const label = "暂无最近会话";
+    const label = state.sessionActiveOnly ? "暂无运行中或待查看会话" : "暂无最近会话";
     els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
   }
   const projectRunningCount = [...state.runningSessions.values()].filter((cwd) => cwd === state.cwd).length;
@@ -880,6 +884,40 @@ function refreshSessionsDebounced() {
   clearTimeout(sessionsTimer);
   sessionsTimer = setTimeout(refreshSessions, 1200);
 }
+
+// --- 项目栏折叠 / 只看运行中·待查看 ---
+
+function setProjectsCollapsed(collapsed) {
+  state.projectsCollapsed = !!collapsed;
+  const section = els.projectList.closest(".projects-section");
+  if (section) section.classList.toggle("collapsed", state.projectsCollapsed);
+  if (els.btnToggleProjects) {
+    els.btnToggleProjects.classList.toggle("active", state.projectsCollapsed);
+    els.btnToggleProjects.dataset.tip = state.projectsCollapsed ? "展开项目栏" : "折叠项目栏";
+  }
+  try {
+    localStorage.setItem("pi.projectsCollapsed", state.projectsCollapsed ? "1" : "0");
+  } catch { /* 忽略持久化失败 */ }
+}
+
+function setSessionActiveOnly(on) {
+  state.sessionActiveOnly = !!on;
+  if (els.btnActiveSessions) {
+    els.btnActiveSessions.classList.toggle("active", state.sessionActiveOnly);
+    els.btnActiveSessions.dataset.tip = state.sessionActiveOnly ? "显示全部会话" : "只看运行中 / 待查看";
+  }
+  renderSessionList();
+}
+
+if (els.btnToggleProjects) {
+  els.btnToggleProjects.addEventListener("click", () => setProjectsCollapsed(!state.projectsCollapsed));
+}
+if (els.btnActiveSessions) {
+  els.btnActiveSessions.addEventListener("click", () => setSessionActiveOnly(!state.sessionActiveOnly));
+}
+try {
+  if (localStorage.getItem("pi.projectsCollapsed") === "1") setProjectsCollapsed(true);
+} catch { /* 忽略持久化失败 */ }
 
 els.sessionFilter.addEventListener("input", () => {
   state.sessionFilter = els.sessionFilter.value;
