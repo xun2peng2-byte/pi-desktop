@@ -130,6 +130,60 @@ function javaHomeFromCommand(command) {
   return command ? path.dirname(path.dirname(command)) : null;
 }
 
+function macJavaHomes(env = process.env) {
+  // /usr/libexec/java_home 只认注册过的 JDK；brew 的 keg-only 安装和 IDE 自带的 JBR 都要单独找
+  const found = [];
+  const result = spawnSync("/usr/libexec/java_home", ["-V"], {
+    encoding: "utf8",
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`;
+  for (const line of output.split(/\r?\n/)) {
+    const home = line.match(/\s(\/\S+)\s*$/)?.[1];
+    if (home) found.push(home);
+  }
+  return found;
+}
+
+function unixJavaRoots(env = process.env) {
+  const userHome = env.HOME || "";
+  const roots = [
+    ...macJavaHomes(env),
+    path.join(userHome, ".jdks"),
+    "/Library/Java/JavaVirtualMachines",
+    "/usr/lib/jvm",
+    "/opt/homebrew/opt",
+    "/usr/local/opt",
+  ].filter(Boolean);
+  const homes = [];
+  for (const root of roots) {
+    if (isJavaHome(root)) {
+      homes.push(root);
+      continue;
+    }
+    let entries = [];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const base = path.join(root, entry.name);
+      for (const suffix of ["", "Contents/Home", "libexec/openjdk.jdk/Contents/Home"]) {
+        const candidate = suffix ? path.join(base, suffix) : base;
+        if (isJavaHome(candidate)) homes.push(candidate);
+      }
+    }
+  }
+  // IDE 自带的 JBR 也是一套完整 JDK，实在没别的就用它
+  for (const app of ["/Applications/PyCharm.app", "/Applications/IntelliJ IDEA.app"]) {
+    const jbr = path.join(app, "Contents", "jbr", "Contents", "Home");
+    if (isJavaHome(jbr)) homes.push(jbr);
+  }
+  return homes;
+}
+
 function javaCandidates(env = process.env) {
   const configured = env.JAVA_HOME || env.JDK_HOME;
   const fromPath = javaHomeFromCommand(commandOnPath(
@@ -137,7 +191,10 @@ function javaCandidates(env = process.env) {
     env,
   ));
   const candidates = [configured, fromPath].filter(isJavaHome);
-  if (process.platform !== "win32") return candidates;
+  if (process.platform !== "win32") {
+    candidates.push(...unixJavaRoots(env).filter(isJavaHome));
+    return [...new Set(candidates)];
+  }
 
   const programFiles = env.ProgramFiles || "C:\\Program Files";
   const localAppData = env.LOCALAPPDATA || "";
@@ -158,8 +215,16 @@ function javaCandidates(env = process.env) {
   return [...new Set(candidates)];
 }
 
+/**
+ * Gradle 自己只要 JDK 17+ 就能跑；编译用的 21 由 toolchain（foojay resolver）解决。
+ * 所以这里不再强求恰好 21，有 21 优先用，没有就退而求其次挑最新的 17+。
+ */
 function findJavaHome(env = process.env) {
-  return javaCandidates(env).find((candidate) => javaMajorVersion(candidate) === 21) || null;
+  const candidates = javaCandidates(env)
+    .map((home) => ({ home, major: javaMajorVersion(home) }))
+    .filter((entry) => Number.isInteger(entry.major) && entry.major >= 17);
+  if (!candidates.length) return null;
+  return (candidates.find((entry) => entry.major === 21) || candidates.sort((a, b) => b.major - a.major)[0]).home;
 }
 
 function javaVersionSummary(env = process.env) {
@@ -246,15 +311,15 @@ function buildPlugin() {
   const javaHome = findJavaHome(env);
   const command = findGradleCommand(env);
   const missing = [];
-  if (!javaHome) missing.push(`未找到 JDK 21（检测到：${javaVersionSummary(env)}；当前 PATH：${env.PATH || "空"}）`);
+  if (!javaHome) missing.push(`未找到 JDK 17 或更高版本（检测到：${javaVersionSummary(env)}；当前 PATH：${env.PATH || "空"}）`);
   if (!command) missing.push(`未找到 Gradle（未发现 gradlew、GRADLE_HOME/GRADLE_USER_HOME 或 PATH 中的 gradle；当前 PATH：${env.PATH || "空"}）`);
   if (missing.length) fail(missing.join("\n"));
   env.JAVA_HOME = javaHome;
   env.PATH = [path.join(javaHome, "bin"), env.PATH].filter(Boolean).join(path.delimiter);
   try {
-    run(command, ["buildPlugin", "--no-daemon"], PLUGIN_ROOT, env);
+    run(command, ["buildPlugin"], PLUGIN_ROOT, env);
   } catch (error) {
-    fail(`构建 PyCharm 插件失败：${error.message || error}。请检查 JDK 21、Gradle 及网络依赖`);
+    fail(`构建 PyCharm 插件失败：${error.message || error}。请检查 JDK 17+、Gradle 及网络依赖`);
   }
 }
 
@@ -277,14 +342,18 @@ function executableRoot(executable) {
 }
 
 function productInfo(executable) {
-  const file = path.join(executableRoot(executable), "product-info.json");
-  try {
-    const info = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (info.dataDirectoryName) return info;
-  } catch {
-    // An explicit error below gives the user the installation path to inspect.
+  const root = executableRoot(executable);
+  // macOS 的 .app 把它放在 Contents/Resources 下，其它平台在安装根目录
+  const files = [path.join(root, "product-info.json"), path.join(root, "Resources", "product-info.json")];
+  for (const file of files) {
+    try {
+      const info = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (info.dataDirectoryName) return info;
+    } catch {
+      // 换下一个候选路径；都失败时下面统一报错，把路径列出来给用户看
+    }
   }
-  fail(`PyCharm product-info.json is missing or invalid: ${file}`);
+  fail(`PyCharm product-info.json is missing or invalid: ${files.join(", ")}`);
 }
 
 function homeDirectory(env = process.env) {
@@ -327,8 +396,13 @@ function targets(options) {
 
 function javaTool(env = process.env) {
   const name = process.platform === "win32" ? "jar.exe" : "jar";
-  const javaHome = findJavaHome(env) || env.JAVA_HOME;
-  return javaHome ? path.join(javaHome, "bin", name) : name;
+  // 不是每个 JDK 都带 jar：IDE 自带的 JBR 就没有。挑一个真有这个工具的
+  const homes = [findJavaHome(env), env.JAVA_HOME, env.JDK_HOME].filter(Boolean);
+  for (const home of homes) {
+    const candidate = path.join(home, "bin", name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return commandOnPath([name], env) || name;
 }
 
 function archiveEntries(archive, env = process.env) {

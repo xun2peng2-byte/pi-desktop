@@ -10,6 +10,8 @@ const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15000;
 const MODEL_FIELDS = ["name", "reasoning", "thinkingLevelMap", "input", "cost", "contextWindow", "maxTokens"];
 
+const { withOpenCodeSessionHeaders } = require("./opencode-headers");
+
 function resolveConfigValue(value, env = process.env) {
   if (typeof value !== "string" || !value) return "";
   if (value.startsWith("!")) {
@@ -612,10 +614,10 @@ async function checkOpenCodeGoKey(apiKey, { fetch, timeoutMs } = {}) {
   try {
     const response = await request(`${OPENCODE_GO.baseUrl}/chat/completions`, {
       method: "POST",
-      headers: {
+      headers: withOpenCodeSessionHeaders(`${OPENCODE_GO.baseUrl}/chat/completions`, {
         "content-type": "application/json",
         authorization: `Bearer ${String(apiKey || "").trim()}`,
-      },
+      }),
       body: JSON.stringify({
         model: OPENCODE_GO.validationModel,
         messages: [{ role: "user", content: "ping" }],
@@ -685,7 +687,7 @@ class ProviderAutomation {
       for (let index = 0; index < urls.length; index++) {
         const response = await this.fetch(urls[index], {
           method: "GET",
-          headers: resolvedHeaders(config, this.env),
+          headers: withOpenCodeSessionHeaders(urls[index], resolvedHeaders(config, this.env)),
           signal: controller.signal,
         });
         try {

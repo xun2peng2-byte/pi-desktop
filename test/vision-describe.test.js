@@ -131,6 +131,7 @@ test("describeImages calls opencode chat/completions with mimo-v2.5 and returns 
   let request;
   const result = await describeImages("这个界面哪里有问题？", [{ data: "AAAA", mimeType: "image/png" }], {
     providers: OPENCODE_PROVIDERS,
+    sessionId: "pi-session-123",
     fetch: async (url, options) => {
       request = { url, options };
       return jsonResponse(200, { choices: [{ message: { content: "界面上按钮错位。" } }] });
@@ -139,7 +140,36 @@ test("describeImages calls opencode chat/completions with mimo-v2.5 and returns 
   assert.deepEqual(result, { ok: true, description: "界面上按钮错位。", providerId: "opencode", modelId: "mimo-v2.5" });
   assert.equal(request.url, "https://opencode.ai/zen/go/v1/chat/completions");
   assert.equal(request.options.headers.authorization, "Bearer sk-test-key");
+  assert.equal(request.options.headers["x-opencode-session"], "pi-session-123");
+  assert.equal(request.options.headers["x-opencode-client"], "pi-desktop");
   assert.equal(JSON.parse(request.options.body).model, "mimo-v2.5");
+});
+
+test("describeImages derives a stable session id from the session file and skips the header off opencode", async () => {
+  const seen = [];
+  const fetch = async (url, options) => {
+    seen.push({ url, options });
+    return jsonResponse(200, { choices: [{ message: { content: "ok" } }] });
+  };
+  await describeImages("t", [{ data: "A" }], {
+    providers: OPENCODE_PROVIDERS,
+    sessionKey: "/sessions/abc.jsonl",
+    fetch,
+  });
+  const first = seen[0].options.headers["x-opencode-session"];
+  assert.match(first, /^[0-9a-f]{32}$/);
+  await describeImages("t", [{ data: "A" }], {
+    providers: OPENCODE_PROVIDERS,
+    sessionKey: "/sessions/abc.jsonl",
+    fetch,
+  });
+  assert.equal(seen[1].options.headers["x-opencode-session"], first, "同一会话 id 应稳定");
+
+  await describeImages("t", [{ data: "A" }], {
+    providers: { vision: { family: "opencode", baseUrl: "https://vision.example/v1", apiKey: "k" } },
+    fetch,
+  });
+  assert.equal(seen[2].options.headers["x-opencode-session"], undefined, "非 opencode 不加头");
 });
 
 test("describeImages reports HTTP errors, empty replies, network errors and timeouts (each with one retry)", async () => {

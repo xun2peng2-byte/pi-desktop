@@ -90,6 +90,7 @@ class VisionBridge {
           providers: config.providers,
           visionModel: config.visionModel,
           fetch: this.fetch,
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
         });
         if (!described.ok) throw new Error(described.error);
         response.writeHead(200, { "content-type": "application/json" });

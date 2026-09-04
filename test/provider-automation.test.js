@@ -51,6 +51,8 @@ test("checkOpenCodeGoKey validates the key with a minimal chat request", async (
   assert.deepEqual(check, { valid: true });
   assert.equal(request.url, `${OPENCODE_GO.baseUrl}/chat/completions`);
   assert.equal(request.options.headers.authorization, "Bearer op_123");
+  assert.equal(request.options.headers["x-opencode-session"], "pi-desktop");
+  assert.equal(request.options.headers["x-opencode-client"], "pi-desktop");
   assert.equal(JSON.parse(request.options.body).model, OPENCODE_GO.validationModel);
   assert.equal(JSON.parse(request.options.body).max_tokens, 1);
 });
@@ -93,6 +95,7 @@ test("provider discovery resolves authentication and enriches models from the bu
 
   assert.equal(request.url, "https://proxy.example/v1/models");
   assert.equal(request.options.headers.authorization, "Bearer secret-value");
+  assert.equal(request.options.headers["x-opencode-session"], undefined, "非 opencode 不加头");
   assert.equal(request.options.headers["x-tenant"], "desktop");
   assert.equal(result.discoveredCount, 1);
   assert.deepEqual(result.models[0], {
@@ -105,6 +108,28 @@ test("provider discovery resolves authentication and enriches models from the bu
     contextWindow: 272000,
     maxTokens: 128000,
   });
+});
+
+test("provider discovery adds the opencode session header only for opencode hosts", async () => {
+  const requests = [];
+  const automation = new ProviderAutomation({
+    catalogLoader: async () => [],
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return jsonResponse(200, { data: [{ id: "m" }] });
+    },
+  });
+  await automation.discoverModels({ baseUrl: OPENCODE_GO.baseUrl, api: "openai-completions", apiKey: "op_1" });
+  assert.equal(requests[0].options.headers["x-opencode-session"], "pi-desktop");
+
+  await automation.discoverModels({
+    baseUrl: OPENCODE_GO.baseUrl,
+    api: "openai-completions",
+    apiKey: "op_1",
+    headers: { "X-OpenCode-Session": "user-session" },
+  });
+  assert.equal(requests[1].options.headers["X-OpenCode-Session"], "user-session");
+  assert.equal(requests[1].options.headers["x-opencode-session"], undefined, "用户显式配置不覆盖");
 });
 
 test("provider discovery falls back from /v1/models to legacy /models only when missing", async () => {

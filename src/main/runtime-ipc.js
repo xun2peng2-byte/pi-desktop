@@ -111,19 +111,21 @@ function registerRuntimeIpc({
   }));
 
   // 识图回退：所选模型无视觉能力时，用配置的识图模型描述图片（见 vision-describe.js）
-  registerResultHandler(ipcMain, "vision:describe", (_event, { text, images } = {}) => {
+  registerResultHandler(ipcMain, "vision:describe", (_event, { text, images, file, sessionId } = {}) => {
     const config = modelsStore.read();
     return describeImages(text, Array.isArray(images) ? images : [], {
       providers: config.providers,
       visionModel: config.visionModel,
       fetch: providerAutomation.fetch,
+      sessionId,
+      sessionKey: file,
     });
   });
   // 流式识图：立即返回 requestId，识别增量通过 pi:event 的 __vision_stream__ 推送。
   // 识别期间把所属频道标记 visionPending：防止被当作空闲频道复用/回收，
   // 保证切换会话后原会话的频道与消息仍然真实存在。
   let visionSeq = 0;
-  registerResultHandler(ipcMain, "vision:stream", (_event, { text, images, file } = {}) => {
+  registerResultHandler(ipcMain, "vision:stream", (_event, { text, images, file, sessionId } = {}) => {
     const requestId = `vision-${++visionSeq}`;
     const config = modelsStore.read();
     const channel = channelManager && file ? channelManager.pool.get(file) : null;
@@ -136,6 +138,8 @@ function registerRuntimeIpc({
       providers: config.providers,
       visionModel: config.visionModel,
       fetch: providerAutomation.fetch,
+      sessionId,
+      sessionKey: file,
       onDelta: (delta) => push({ delta }),
     })
       .then((result) => push(result))

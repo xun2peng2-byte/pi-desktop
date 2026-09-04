@@ -40,7 +40,7 @@ export default function visionToolsExtension(pi: ExtensionAPI) {
       path: Type.String({ description: "Absolute path to the image file (png/jpg/jpeg/gif/webp/bmp/avif)" }),
       question: Type.Optional(Type.String({ description: "Optional question about the image to focus the description" })),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const bridge = process.env.PI_DESKTOP_VISION_BRIDGE;
       const token = process.env.PI_DESKTOP_VISION_TOKEN;
       if (!bridge || !token) {
@@ -57,6 +57,7 @@ export default function visionToolsExtension(pi: ExtensionAPI) {
           body: JSON.stringify({
             path: params.path,
             question: params.question,
+            sessionId: ctx?.sessionManager?.getSessionId?.(),
           }),
           signal,
         });

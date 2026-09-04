@@ -61,6 +61,34 @@ test("VisionBridge serves /describe and resolves an image through the configured
   assert.equal(body.messages[0].content[1].image_url.url, `data:image/png;base64,${TINY_PNG_BASE64}`);
 });
 
+test("VisionBridge forwards the agent session id as the opencode session header", async (t) => {
+  const dir = tempDir(t);
+  const imagePath = path.join(dir, "shot.png");
+  fs.writeFileSync(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+
+  let requestSeen;
+  const bridge = new VisionBridge({
+    readModelsConfig: () => ({ providers: PROVIDERS, visionModel: null }),
+    fetch: async (url, options) => {
+      requestSeen = { url, options };
+      return jsonResponse(200, { choices: [{ message: { content: "ok" } }] });
+    },
+  });
+  await bridge.startBridge();
+  t.after(() => bridge.shutdown());
+  const env = bridge.environment();
+
+  const post = (body) => fetch(`${env.PI_DESKTOP_VISION_BRIDGE}/describe`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.PI_DESKTOP_VISION_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  await post({ path: imagePath, sessionId: "pi-agent-session-1" });
+  assert.equal(requestSeen.options.headers["x-opencode-session"], "pi-agent-session-1");
+  await post({ path: imagePath });
+  assert.equal(requestSeen.options.headers["x-opencode-session"], "pi-desktop", "无会话时用兜底 id，保证头存在");
+});
+
 test("VisionBridge rejects bad tokens, missing paths and unsupported files", async (t) => {
   const dir = tempDir(t);
   const bridge = new VisionBridge({ readModelsConfig: () => ({ providers: {}, visionModel: null }) });
@@ -191,6 +219,48 @@ test("describe_image extension loads through Pi and bridges to the vision model"
     assert.equal(toolResult.content[0].text, "这是一张黑色小图。");
     assert.equal(toolResult.details.model, "mimo-v2.5");
     assert.equal(toolResult.details.provider, "opencode");
+  } finally {
+    if (previousBridge === undefined) delete process.env.PI_DESKTOP_VISION_BRIDGE;
+    else process.env.PI_DESKTOP_VISION_BRIDGE = previousBridge;
+    if (previousToken === undefined) delete process.env.PI_DESKTOP_VISION_TOKEN;
+    else process.env.PI_DESKTOP_VISION_TOKEN = previousToken;
+  }
+});
+
+test("describe_image forwards the pi session id so vision shares the conversation session", async (t) => {
+  const dir = tempDir(t);
+  const imagePath = path.join(dir, "shot.png");
+  fs.writeFileSync(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+
+  let opencodeHeaders;
+  const bridge = new VisionBridge({
+    readModelsConfig: () => ({ providers: PROVIDERS, visionModel: null }),
+    fetch: async (_url, options) => {
+      opencodeHeaders = options.headers;
+      return jsonResponse(200, { choices: [{ message: { content: "ok" } }] });
+    },
+  });
+  await bridge.startBridge();
+  t.after(() => bridge.shutdown());
+  const env = bridge.environment();
+  const previousBridge = process.env.PI_DESKTOP_VISION_BRIDGE;
+  const previousToken = process.env.PI_DESKTOP_VISION_TOKEN;
+  process.env.PI_DESKTOP_VISION_BRIDGE = env.PI_DESKTOP_VISION_BRIDGE;
+  process.env.PI_DESKTOP_VISION_TOKEN = env.PI_DESKTOP_VISION_TOKEN;
+  try {
+    const root = path.join(__dirname, "..");
+    const { loadExtensions } = await import("../vendor/pi/dist/core/extensions/loader.js");
+    const loaded = await loadExtensions([path.join(root, "src", "main", "extensions", "vision-tools.ts")], root);
+    assert.deepEqual(loaded.errors, []);
+    const tool = loaded.extensions[0].tools.get("describe_image").definition;
+    await tool.execute(
+      "vision-tool-call",
+      { path: imagePath },
+      new AbortController().signal,
+      undefined,
+      { sessionManager: { getSessionId: () => "pi-agent-session-9" } }
+    );
+    assert.equal(opencodeHeaders["x-opencode-session"], "pi-agent-session-9");
   } finally {
     if (previousBridge === undefined) delete process.env.PI_DESKTOP_VISION_BRIDGE;
     else process.env.PI_DESKTOP_VISION_BRIDGE = previousBridge;

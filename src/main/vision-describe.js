@@ -6,6 +6,8 @@
 // 交给原模型。纯逻辑模块（无 Electron 依赖，可单测）；HTTP 由调用方注入 fetch。
 // ---------------------------------------------------------------------------
 
+const { withOpenCodeSessionHeaders } = require("./opencode-headers");
+
 const VISION_PROVIDER_IDS = ["opencode", "opencode-go"]; // 供应商优先顺序（含 family）
 const VISION_MODEL_ID = "mimo-v2.5";
 
@@ -144,7 +146,7 @@ async function consumeStream(response, onDelta) {
  * 成功：{ ok: true, description, providerId, modelId }；
  * 失败：{ ok: false, error }（网络/解析失败均视为失败，由调用方决定回退策略）。
  */
-async function describeImages(text, images, { providers, visionModel, fetch, timeoutMs, onDelta } = {}) {
+async function describeImages(text, images, { providers, visionModel, fetch, timeoutMs, onDelta, sessionId, sessionKey } = {}) {
   const provider = findVisionModel(providers, visionModel);
   if (!provider) {
     return { ok: false, error: "未找到 opencode 供应商配置（需要 baseUrl 与 API Key）" };
@@ -157,13 +159,13 @@ async function describeImages(text, images, { providers, visionModel, fetch, tim
   });
   await previous;
   try {
-    return await describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta });
+    return await describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta, sessionId, sessionKey });
   } finally {
     release();
   }
 }
 
-async function describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta } = {}) {
+async function describeImagesNow(text, images, provider, { fetch, timeoutMs, onDelta, sessionId, sessionKey } = {}) {
   const request = fetch || global.fetch;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let lastError = null;
@@ -176,10 +178,10 @@ async function describeImagesNow(text, images, provider, { fetch, timeoutMs, onD
       if (typeof onDelta === "function") body.stream = true;
       const response = await request(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
-        headers: {
+        headers: withOpenCodeSessionHeaders(`${provider.baseUrl}/chat/completions`, {
           "content-type": "application/json",
           authorization: `Bearer ${provider.apiKey}`,
-        },
+        }, { sessionId, sessionKey }),
         body: JSON.stringify(body),
         signal: controller.signal,
       });
