@@ -338,6 +338,15 @@
 .pv-codex { background: var(--tint); }
 .pv-codex-fast { display: inline-flex; align-items: center; gap: 5px; color: var(--text-dim); font-size: 12px; }
 .pv-codex-fast input { accent-color: var(--accent); }
+.pv-subscription-status {
+  padding: 10px 14px; margin-bottom: 12px; border: 1px solid var(--border);
+  border-radius: var(--r-lg); background: var(--tint);
+}
+.pv-subscription-title { font-size: 11.5px; font-weight: 650; color: var(--text-dim); }
+.pv-subscription-items { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 4px; font-size: 12.5px; font-weight: 600; }
+.pv-subscription-items span::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: var(--text-faint); }
+.pv-subscription-items span.connected::before { background: var(--green, #19a974); }
+.pv-subscription-hint { margin-top: 4px; color: var(--text-faint); font-size: 10.5px; }
 .codex-usage-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 2px 12px; color: var(--text-dim); font-size: 12px; }
 .codex-usage-list { max-height: 56vh; overflow-y: auto; border-top: 1px solid var(--border); margin-bottom: 14px; }
 .codex-limit { padding: 13px 2px; border-bottom: 1px solid var(--border); }
@@ -358,6 +367,10 @@
 .pv-vision-picker .picker-empty { padding: 10px; font-size: 12px; color: var(--text-faint); text-align: center; }
 .pv-empty { text-align: center; color: var(--text-faint); font-size: 12.5px; line-height: 1.85; padding: 24px 12px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); margin-bottom: 14px; }
 .pv-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; max-height: 46vh; overflow-y: auto; }
+.pv-searchbar { display: flex; align-items: center; gap: 10px; margin: 0 2px 10px; }
+.pv-searchbar .session-filter-wrap { flex: 1; min-width: 0; margin: 0; }
+.pv-search-count { flex-shrink: 0; min-width: 70px; color: var(--text-faint); font-size: 11px; text-align: right; }
+.pv-model-provider { color: var(--accent); }
 .pv-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--tint); }
 .pv-row-main { flex: 1; min-width: 0; }
 .pv-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: 0; }
@@ -368,7 +381,6 @@
 .pv-keys { display: flex; flex-direction: column; gap: 6px; }
 .pv-key-row { display: flex; align-items: center; gap: 8px; }
 .providers-modal .pv-key-row input[type="text"] { width: auto; margin-bottom: 0; }
-.pv-key-label { flex: 0 0 118px; }
 .pv-key-value { flex: 1; min-width: 0; }
 .pv-key-row .btn { flex: none; padding: 5px 12px; font-size: 12px; }
 .pv-footer { justify-content: space-between; }
@@ -378,6 +390,15 @@
 .pv-label { display: block; font-size: 11.5px; font-weight: 600; color: var(--text-dim); margin-bottom: 5px; }
 .pv-field input[type="text"], .pv-field textarea, .pv-field select { margin-bottom: 0; }
 .pv-field input:disabled { opacity: 0.5; }
+.pv-advanced { margin: 8px 0 0; border-top: 1px solid var(--border); }
+.pv-advanced summary {
+  display: flex; align-items: center; gap: 7px; padding: 9px 2px 8px;
+  color: var(--text-dim); font-size: 11.5px; font-weight: 600; cursor: pointer; list-style: none;
+}
+.pv-advanced summary::-webkit-details-marker { display: none; }
+.pv-advanced summary::before { content: ">"; color: var(--text-faint); font-size: 13px; transition: transform 0.15s var(--ease); }
+.pv-advanced[open] summary::before { transform: rotate(90deg); }
+.pv-advanced textarea { display: block; margin: 0 0 3px; }
 .pv-select { position: relative; width: 100%; }
 .pv-select-trigger {
   display: flex; align-items: center; gap: 10px; width: 100%; height: 37px; padding: 0 10px 0 12px;
@@ -457,6 +478,7 @@
 
 @media (max-width: 680px) {
   .pv-grid-2, .pm-cost-grid, .pm-tlm-grid { grid-template-columns: 1fr; }
+  .pv-search-count { min-width: 64px; }
   .pm-head { align-items: flex-start; flex-direction: column; }
   .pm-head-actions { width: 100%; justify-content: flex-start; }
   .pv-footer { align-items: stretch; flex-direction: column-reverse; }

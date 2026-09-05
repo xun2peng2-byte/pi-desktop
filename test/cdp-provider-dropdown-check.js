@@ -66,6 +66,24 @@ async function main() {
       renderProviderForm(null, {});
     })()`);
     await waitFor(`!!document.querySelector(".pv-select-trigger")`);
+    const formLayout = await evaluate(`(() => {
+      const modal = document.getElementById("providers-modal");
+      const advanced = modal.querySelector(".pv-advanced");
+      return {
+        headersCollapsed: !advanced.open,
+        headersAtBottom: advanced === modal.querySelector(".pv-form").lastElementChild,
+        keyLabelInputs: modal.querySelectorAll(".pv-key-label").length,
+        addKeyButton: !!modal.querySelector("#pv-add-key"),
+        deleteKeyButtons: modal.querySelectorAll(".pv-key-del").length,
+        keyInputs: modal.querySelectorAll(".pv-key-value").length,
+      };
+    })()`);
+    check("provider form keeps headers collapsed at the bottom", formLayout.headersCollapsed && formLayout.headersAtBottom, formLayout);
+    check("provider form uses one unlabeled API key input", formLayout.keyLabelInputs === 0 && !formLayout.addKeyButton && formLayout.deleteKeyButtons === 0 && formLayout.keyInputs === 1, formLayout);
+    await evaluate(`pvDraft.fields.headersText = "x-secret: value"; renderProviderFormUI()`);
+    const existingHeaders = await evaluate(`document.querySelector(".pv-advanced").open`);
+    check("existing headers reopen for editing", existingHeaders);
+    await evaluate(`pvDraft.fields.headersText = ""; renderProviderFormUI()`);
     await sleep(350);
 
     console.log("Dark theme");

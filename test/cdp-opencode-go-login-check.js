@@ -72,6 +72,24 @@ async function main() {
   check("card shows the not-connected official login state", card.title === "OpenCode Go 官方订阅" && card.hasOpenButton && card.hasLoginButton && card.noLogout, card);
   check("card describes the subscription", /首月 \$5/.test(card.sub) && /Grok 4.5/.test(card.sub), card);
 
+  const modelSearch = await evaluate(`(() => {
+    const previous = pvProviderQuery;
+    const rows = [
+      { family: "alpha", members: ["alpha"], primary: { name: "Alpha", models: [{ id: "gpt-alpha" }] } },
+      { family: "beta", members: ["beta"], primary: { name: "Beta", models: [{ id: "kimi-k3" }] } },
+    ];
+    pvProviderQuery = "kimi";
+    const html = renderProviderRows(rows);
+    pvProviderQuery = previous;
+    return {
+      hasBeta: html.includes('data-id="beta"'),
+      hasAlpha: html.includes('data-id="alpha"'),
+      isModel: html.includes('class="pv-row pv-model-row"'),
+      hasProvider: html.includes("供应商：Beta"),
+    };
+  })()`);
+  check("provider search shows matching models with their provider", modelSearch.hasBeta && !modelSearch.hasAlpha && modelSearch.isModel && modelSearch.hasProvider, modelSearch);
+
   // 已连接态渲染（纯函数冒烟，不写配置）
   const connectedHtml = await evaluate(`renderGoCard(true)`);
   check(
