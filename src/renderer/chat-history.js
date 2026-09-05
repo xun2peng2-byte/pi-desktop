@@ -2,6 +2,7 @@
 
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
+  state.turnPresentationRevision += 1;
   state.blocks = [];
   state.toolBlocks.clear();
   state.currentActivityGroup = null;

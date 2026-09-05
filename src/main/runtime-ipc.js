@@ -157,6 +157,11 @@ function registerRuntimeIpc({
     notifyUsagePricingChanged();
     return { ok: true, visionModel: modelsStore.read().visionModel };
   });
+  registerResultHandler(ipcMain, "modelsConfig:setImageModel", (_event, imageModel) => {
+    modelsStore.saveImageModel(imageModel && imageModel.provider && imageModel.model ? imageModel : null);
+    notifyUsagePricingChanged();
+    return { ok: true, imageModel: modelsStore.read().imageModel };
+  });
   registerResultHandler(ipcMain, "modelsConfig:discover", (_event, config) =>
     providerAutomation.discoverModels(config || {})
   );

@@ -30,22 +30,6 @@ body.popout #sidebar-resizer { display: none; }
 }
 .session-project-label:empty, .session-project-label:empty + .session-identity-separator { display: none; }
 .session-identity-separator { width: 12px; height: 12px; flex: none; color: var(--text-faint); }
-.session-kernel-label {
-  flex: none;
-  max-width: 104px;
-  overflow: hidden;
-  padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.session-kernel-label[data-kernel="pi"] { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
-.session-kernel-label[data-kernel="codex"] { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--border)); background: color-mix(in srgb, var(--green) 9%, transparent); }
-
 .topbar-action {
   min-width: 30px;
   height: 30px;

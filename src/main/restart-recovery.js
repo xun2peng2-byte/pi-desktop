@@ -2,7 +2,7 @@
 
 const RECOVERY_VERSION = 1;
 
-function createRestartRecoveryStore({ fs, path, file, sessionsRoot = null }) {
+function createRestartRecoveryStore({ fs, path, file, sessionsRoot = null, mapSessionFile = (file) => file }) {
   const target = path.resolve(file);
   const root = sessionsRoot ? path.resolve(sessionsRoot) : null;
 
@@ -18,7 +18,7 @@ function createRestartRecoveryStore({ fs, path, file, sessionsRoot = null }) {
       if (!session || typeof session.cwd !== "string" || !session.cwd) {
         throw new TypeError("重启恢复项目路径无效");
       }
-      const file = typeof session.file === "string" ? path.resolve(session.file) : "";
+      const file = typeof session.file === "string" ? path.resolve(mapSessionFile(session.file)) : "";
       if (!file.endsWith(".jsonl") || !isSessionFile(file)) {
         throw new TypeError("重启恢复会话路径无效");
       }

@@ -162,6 +162,9 @@
           <button id="btn-theme" class="icon-btn" type="button" data-tip="主题与外观" aria-label="主题与外观">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
           </button>
+          <button id="btn-session-manager" class="icon-btn" type="button" data-tip="会话管理" aria-label="会话管理">
+            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
+          </button>
           <button id="btn-about" class="icon-btn" type="button" data-tip="关于 PI Desktop" aria-label="关于 PI Desktop">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
           </button>
@@ -198,7 +201,6 @@
           <span id="session-project-label" class="session-project-label"></span>
           <svg class="session-identity-separator" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
           <input id="session-name" class="session-name" type="text" placeholder="会话名称…" spellcheck="false" />
-          <span id="session-kernel-label" class="session-kernel-label" aria-label="Agent 内核"></span>
         </div>
         <div class="topbar-right">
           <button id="btn-inspector" class="topbar-action" type="button" data-tip="打开会话审阅栏" aria-label="打开会话审阅栏" aria-expanded="false">
@@ -445,6 +447,11 @@
   <!-- 桌面主题与背景 -->
   <div id="appearance-overlay" class="modal-overlay hidden">
     <div id="appearance-modal" class="modal appearance-modal"></div>
+  </div>
+
+  <!-- 会话管理 -->
+  <div id="session-manager-overlay" class="modal-overlay hidden">
+    <div id="session-manager-modal" class="modal session-manager-modal"></div>
   </div>
 
   <!-- 应用更新 -->

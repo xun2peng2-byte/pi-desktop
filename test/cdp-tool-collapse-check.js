@@ -858,6 +858,12 @@ async function main() {
       files: reattachedBlocks.filter((block) => block.kind === "turnFiles").length,
       visibleAnalysis: !reattachedBlocks.find((block) => block.kind === "assistant").el.hidden,
     };
+    handleEvent({ type: "agent_end" });
+    const lowLevelEnd = {
+      streaming: state.isStreaming,
+      process: state.blocks.filter((block) => block.kind === "turnProcess").length,
+      files: state.blocks.filter((block) => block.kind === "turnFiles").length,
+    };
     handleEvent({ type: "agent_settled", autoRetryPending: true });
     const retryPendingBlocks = state.blocks.slice(reattachedUserIndex + 1);
     const retryPending = {
@@ -878,6 +884,7 @@ async function main() {
     return {
       before,
       reattached,
+      lowLevelEnd,
       retryPending,
       processAria: process.el.querySelector(".turn-process-header").getAttribute("aria-expanded"),
       processItemsHidden: process.items.every((item) => item.el.hidden),
@@ -890,11 +897,22 @@ async function main() {
   })()`);
   check("运行期间分析和执行过程保持可见", liveCompletion.before.process === 0 && liveCompletion.before.files === 0 && liveCompletion.before.visibleAnalysis, liveCompletion);
   check("运行中重挂历史不提前生成文件变更", liveCompletion.reattached.process === 0 && liveCompletion.reattached.files === 0 && liveCompletion.reattached.visibleAnalysis, liveCompletion);
+  check("低层 agent_end 不提前结束运行或生成总结", liveCompletion.lowLevelEnd.streaming && liveCompletion.lowLevelEnd.process === 0 && liveCompletion.lowLevelEnd.files === 0, liveCompletion);
   check("自动续跑等待期间不提前生成文件变更", liveCompletion.retryPending.process === 0 && liveCompletion.retryPending.files === 0 && liveCompletion.retryPending.visibleAnalysis, liveCompletion);
   check("settled 后过程默认折叠且最终答复可见", liveCompletion.processAria === "false" && liveCompletion.processItemsHidden && liveCompletion.finalVisible, liveCompletion);
   check("settled 后审阅栏保持关闭并提示待审阅", !liveCompletion.settledInspector.open && liveCompletion.settledInspector.tab === "files" && liveCompletion.settledInspector.attention, liveCompletion);
   check("手动打开审阅栏后清除提示", liveCompletion.inspectorOpenedByUser && liveCompletion.attentionCleared, liveCompletion);
   check("实时完成态汇总本轮修改文件", liveCompletion.files.join("|") === "src/live-complete.js", liveCompletion);
+
+  const staleSettled = await evaluate(`(() => {
+    handleEvent({ type: "agent_start" });
+    handleEvent({ type: "agent_end" });
+    handleEvent({ type: "agent_start" });
+    handleEvent({ type: "agent_settled" });
+    return { streaming: state.isStreaming, settlingRevision: state.settlingTurnRevision };
+  })()`);
+  check("旧 settled 不得结束随后启动的新一轮", staleSettled.streaming && staleSettled.settlingRevision !== null, staleSettled);
+  await evaluate(`(() => { handleEvent({ type: "agent_end" }); handleEvent({ type: "agent_settled" }); })()`);
 
   console.log("[6] 超长单轮结束后自动进入总结态");
   const longReady = await evaluate(`switchToSession(${JSON.stringify(longSettledFile)})`);

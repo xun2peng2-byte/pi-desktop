@@ -1,6 +1,6 @@
 "use strict";
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult }) {
   ipcMain.handle("app:init", async () => {
     await getStartupRecoveryReady();
     const config = loadConfig();
@@ -20,6 +20,8 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupReco
       home: app.getPath("home"),
       versions: { electron: process.versions.electron, node: process.versions.node },
       restartRecovery: getStartupRecoveryResult(),
+      ...(config.sessionStorageMigration ? { sessionStorageMigration: config.sessionStorageMigration } : {}),
+      ...(sessionStorageResult ? { sessionStorageResult } : {}),
     };
   });
 }

@@ -46,6 +46,20 @@ class AppConfigStore {
     return result;
   }
 
+  writeStrict(config) {
+    const temporary = `${this.file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(config, null, 2));
+      fs.rmSync(this.file, { force: true });
+      fs.renameSync(temporary, this.file);
+      this.cachedConfig = cloneConfig(config);
+      this.loaded = true;
+    } catch (error) {
+      fs.rmSync(temporary, { force: true });
+      throw error;
+    }
+  }
+
   normalizeProjectState(config) {
     const projects = [];
     const seen = new Set();
@@ -145,6 +159,11 @@ class AppConfigStore {
       config.codexFastMode = enabled === true;
       return config.codexFastMode;
     });
+  }
+
+  getSessionStorageDir() {
+    const value = this.read().sessionStorageDir;
+    return typeof value === "string" && value.trim() ? value.trim() : null;
   }
 
   getSessionKernel(file) {

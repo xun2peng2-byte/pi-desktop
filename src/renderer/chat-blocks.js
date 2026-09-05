@@ -368,14 +368,16 @@ function buildBlockEl(block) {
       el.classList.toggle("expanded", expanded);
       if (expanded) el.querySelector(".chat-summary-body").innerHTML = Markdown.renderCached(block.text);
       el.querySelector(".chat-summary-header").addEventListener("click", () => {
-        block.expanded = !block.expanded;
-        const header = el.querySelector(".chat-summary-header");
-        const body = el.querySelector(".chat-summary-body");
-        header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
-        PiTooltip.setText(header, `${block.expanded ? "收起" : "展开"}${label}`);
-        el.classList.toggle("expanded", block.expanded);
-        body.hidden = !block.expanded;
-        if (block.expanded && !body.hasChildNodes()) body.innerHTML = Markdown.renderCached(block.text);
+        preserveChatScroll(el, () => {
+          block.expanded = !block.expanded;
+          const header = el.querySelector(".chat-summary-header");
+          const body = el.querySelector(".chat-summary-body");
+          header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
+          PiTooltip.setText(header, `${block.expanded ? "收起" : "展开"}${label}`);
+          el.classList.toggle("expanded", block.expanded);
+          body.hidden = !block.expanded;
+          if (block.expanded && !body.hasChildNodes()) body.innerHTML = Markdown.renderCached(block.text);
+        });
       });
       return el;
     }
@@ -486,9 +488,10 @@ function renderCompletionReview(bodyEl, block, text) {
     (expanded ? '<div class="completion-review-body md"></div>' : "");
   const header = bodyEl.querySelector(".completion-review-header");
   header.addEventListener("click", () => {
-    block.completionReviewExpanded = !block.completionReviewExpanded;
-    renderCompletionReview(bodyEl, block, text);
-    scrollToBottom();
+    preserveChatScroll(bodyEl, () => {
+      block.completionReviewExpanded = !block.completionReviewExpanded;
+      renderCompletionReview(bodyEl, block, text);
+    });
   });
   if (expanded) bodyEl.querySelector(".completion-review-body").innerHTML = Markdown.renderCached(text);
 }

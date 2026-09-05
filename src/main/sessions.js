@@ -22,6 +22,15 @@ let metaCacheDirty = false;
 let metaCacheSavePromise = Promise.resolve();
 let sessionKernelResolver = null;
 let externalSessionResolver = null;
+let configuredSessionsRoot = null;
+
+function configureSessionStorageRoot(root) {
+  configuredSessionsRoot = typeof root === "string" && root.trim() ? path.resolve(root) : null;
+}
+
+function sessionStorageEnvironment() {
+  return configuredSessionsRoot ? { PI_CODING_AGENT_SESSION_DIR: configuredSessionsRoot } : {};
+}
 
 function configureSessionKernelResolver(resolver) {
   sessionKernelResolver = typeof resolver === "function" ? resolver : null;
@@ -48,7 +57,7 @@ function getAgentDir() {
 }
 
 function getSessionsRoot() {
-  return process.env.PI_CODING_AGENT_SESSION_DIR || path.join(getAgentDir(), "sessions");
+  return configuredSessionsRoot || process.env.PI_CODING_AGENT_SESSION_DIR || path.join(getAgentDir(), "sessions");
 }
 
 function messageText(message) {
@@ -310,6 +319,8 @@ async function listMessagelessSessions() {
 }
 
 module.exports = {
+  configureSessionStorageRoot,
+  sessionStorageEnvironment,
   configureSessionMetadataCache,
   configureSessionKernelResolver,
   configureExternalSessionResolver,

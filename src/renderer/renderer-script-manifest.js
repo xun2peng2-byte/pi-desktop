@@ -25,6 +25,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "workspace-sidebar.js",
   "extension-ui.js",
   "appearance.js",
+  "session-manager.js",
   "ssh-manager.js",
   "app-updates.js",
   "sidebar-layout.js",

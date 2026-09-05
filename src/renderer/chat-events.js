@@ -24,7 +24,7 @@ function handleEvent(raw) {
   // 这样切换到正在运行的会话时，「工作中」计时接着走而不是从 0 重来）
   if (__sf) {
     if (event.type === "agent_start" && !state.runStarts.has(__sf)) state.runStarts.set(__sf, Date.now());
-    else if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "__rpc_exit__") {
+    else if (event.type === "agent_settled" || event.type === "__rpc_exit__") {
       state.runStarts.delete(__sf);
     }
   }
@@ -126,6 +126,7 @@ function handleEvent(raw) {
     }
 
     case "agent_start":
+      state.turnPresentationRevision += 1;
       setStreaming(true);
       setRunPhase("thinking");
       abortRequested = false;
@@ -135,6 +136,7 @@ function handleEvent(raw) {
     case "agent_end":
     case "agent_settled":
       if (event.type === "agent_end") {
+        state.settlingTurnRevision = state.turnPresentationRevision;
         if (event.willRetry || event.autoRetryPending) {
           // 中间失败不是本轮最终结果。立即移除，避免在下一次尝试开始前闪出红框。
           state.retryArtifact = removeLastAssistantBlock(state.blocks);
@@ -144,19 +146,18 @@ function handleEvent(raw) {
           state.retryArtifactHandled = false;
         }
       }
-      if (!event.autoRetryPending && !event.willRetry) {
+      // agent_end 只结束低层 run；Pi 仍可能在此后处理队列、重试或压缩。
+      // 运行态、计时与完成态都等 agent_settled。
+      if (event.type === "agent_settled") {
+        if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
+        if (state.settlingTurnRevision != null && state.settlingTurnRevision !== state.turnPresentationRevision) return;
+        state.settlingTurnRevision = null;
         setStreaming(false);
-        setRunPhase(event.type === "agent_end" ? "finishing" : null);
-      }
-      // willRetry 的 agent_end 只是自动重试的中继：运行未结束，统计块保持跳动
-      if (!event.willRetry && !event.autoRetryPending) {
+        setRunPhase(null);
         finalizeRunStats({
           aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
           error: !!(runSummary && runSummary.lastStopReason === "error"),
         });
-      }
-      if (event.type === "agent_settled") {
-        if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
         finalizeSettledTurnPresentation();
         if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
@@ -179,6 +180,7 @@ function handleEvent(raw) {
       if (state.retryArtifact && !state.blocks.includes(state.retryArtifact)) appendBlock(state.retryArtifact);
       state.retryArtifact = null;
       state.retryArtifactHandled = false;
+      state.settlingTurnRevision = null;
       setStreaming(false);
       setRunPhase(null);
       finalizeRunStats({ error: true });

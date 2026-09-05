@@ -100,10 +100,7 @@ function projectItemEl(p, { running = false, phase = null, pinned = false, expan
 
 function sessionMatchesFilter(session, filter) {
   if (!filter) return true;
-  const kernelLabel = sessionKernelDisplay(
-    session.kernel || (session.file === state.activeFile && state.session && state.session.kernel)
-  );
-  return [session.title, session.name, kernelLabel]
+  return [session.title, session.name]
     .some((value) => String(value || "").toLowerCase().includes(filter));
 }
 
@@ -473,16 +470,10 @@ function sessionNeedsAttention(file) {
   return !!(window.WorkspaceTabs && WorkspaceTabs.isDone && WorkspaceTabs.isDone(file));
 }
 
-function sessionKernelDisplay(kernel) {
-  if (typeof agentKernelLabel === "function") return agentKernelLabel(kernel);
-  return kernel === "pi" ? "内置 Pi" : kernel === "codex" ? "本机 Codex" : "未知内核";
-}
-
 // --- Keyed 复用：签名不变的会话直接复用 DOM，避免 __pool_status__ 每次阶段变化全量重建 ---
 const sessionItemCache = new Map(); // placement + file -> { file, el, sig }
 
 function sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention }) {
-  const kernel = session.kernel || (session.file === currentFile && state.session && state.session.kernel) || "unknown";
   return [
     session.file === currentFile,
     pinned,
@@ -493,14 +484,12 @@ function sessionItemSig(session, { showProject, currentFile, pinned, running, ph
     session.title || "",
     session.mtime || 0,
     session.size || 0,
-    kernel,
   ].join("\u0001");
 }
 
 function buildSessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const currentFile = state.session && state.session.sessionFile;
-  const kernel = session.kernel || (session.file === currentFile && state.session && state.session.kernel) || null;
   const pinned = state.pinned.has(session.file);
   const running = state.runningSessions.has(session.file);
   const run = state.runDetails.get(session.file);
@@ -525,7 +514,6 @@ function buildSessionItemEl(session, opts) {
   el.innerHTML =
     `<div class="session-main">` +
     `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
-    `<span class="session-kernel-badge ${kernel || "unknown"}" data-tip="Agent 内核：${escapeHtml(sessionKernelDisplay(kernel))}">${escapeHtml(sessionKernelDisplay(kernel))}</span>` +
     (running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
     (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +

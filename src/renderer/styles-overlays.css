@@ -274,6 +274,41 @@
   scrollbar-width: thin;
 }
 
+.session-manager-modal { width: min(820px, calc(100vw - 48px)); max-height: min(780px, calc(100vh - 48px)); padding: 0; overflow: hidden; border-radius: 14px; display: flex; flex-direction: column; }
+.session-manager-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 22px 24px 18px; border-bottom: 1px solid var(--border); }
+.session-manager-head h3 { margin: 0 0 5px; font-size: 17px; }
+.session-manager-head .modal-message { margin: 0; color: var(--text-faint); font-size: 12px; }
+.session-manager-close { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex: 0 0 30px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-faint); cursor: pointer; }
+.session-manager-close:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
+.session-manager-close:focus-visible { outline: none; box-shadow: var(--ring); }
+.session-manager-close svg { width: 16px; height: 16px; }
+.session-manager-location { display: flex; align-items: center; gap: 12px; margin: 16px 24px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--tint); }
+.session-manager-location-copy { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.session-manager-location-copy span { color: var(--text-faint); font-size: 11px; }
+.session-manager-location code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 11.5px var(--mono); }
+.session-manager-location .btn { flex-shrink: 0; padding: 6px 10px; font-size: 11.5px; }
+.session-manager-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 24px 10px; }
+.session-manager-toolbar > div:first-child { display: flex; align-items: baseline; gap: 8px; }
+.session-manager-toolbar strong { font-size: 13px; }
+.session-manager-toolbar span { color: var(--text-faint); font-size: 11px; }
+.session-manager-actions { display: flex; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
+.session-manager-actions .btn { padding: 6px 11px; font-size: 11.5px; }
+.session-manager-list { min-height: 0; overflow-y: auto; display: grid; gap: 5px; padding: 0 24px 24px; }
+.session-manager-row { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--tint); transition: border-color .15s var(--ease), background .15s var(--ease); }
+.session-manager-row:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.session-manager-row-main { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.session-manager-row-main strong, .session-manager-row-main > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-manager-row-main strong { font-size: 12.5px; font-weight: 600; }
+.session-manager-row-main > span { color: var(--text-dim); font-size: 11px; }
+.session-manager-row-main small { color: var(--text-faint); font: 10.5px var(--mono); }
+.session-manager-row-actions { display: flex; gap: 3px; flex-shrink: 0; }
+.session-manager-icon { display: inline-flex; align-items: center; justify-content: center; width: 29px; height: 29px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-faint); cursor: pointer; }
+.session-manager-icon:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
+.session-manager-icon.danger:hover, .btn-danger { color: var(--red); }
+.session-manager-icon svg { width: 15px; height: 15px; }
+.session-manager-empty { padding: 30px 16px; color: var(--text-faint); text-align: center; border: 1px dashed var(--border-strong); border-radius: var(--r-md); }
+@media (max-width: 620px) { .session-manager-modal { width: calc(100vw - 24px); max-height: calc(100vh - 24px); } .session-manager-head, .session-manager-toolbar { padding-left: 16px; padding-right: 16px; } .session-manager-location { align-items: stretch; flex-direction: column; margin-left: 16px; margin-right: 16px; } .session-manager-list { padding-left: 16px; padding-right: 16px; } .session-manager-toolbar { align-items: flex-start; flex-direction: column; } .session-manager-actions { justify-content: flex-start; } }
+
 /* 供应商弹窗只保留一个纵向滚动容器，避免滚轮在外层/列表层之间抢焦点。 */
 .providers-modal .pv-list,
 .providers-modal .pm-list,

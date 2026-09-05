@@ -68,7 +68,6 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   state.stats = null;
   els.stats.textContent = "";
   if (data.stats) applyStats(data.stats);
-  renderSessionKernelLabel(state.session && state.session.kernel);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   setStreaming(connectedStreaming);
   setRunPhase(connectedStreaming ? "thinking" : null);
@@ -151,7 +150,6 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.todo = null;
   els.stats.textContent = "";
   els.sessionName.value = (session && session.sessionName) || "";
-  renderSessionKernelLabel(session && session.kernel);
   const streaming = !!(session && session.isStreaming);
   setStreaming(streaming);
   setRunPhase(streaming ? "thinking" : null);

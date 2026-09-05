@@ -29,6 +29,35 @@
 - 🧩 扩展 UI 协议：select/confirm/input/editor 弹窗、notify toast、状态栏、widget
 - 🔔 完成提示音：任务完成（含后台会话）播放「叮—咚」双音提醒，窗口失焦时同时闪烁任务栏；顶栏一键开关，选择持久保存，Esc 主动中断时不响
 
+**浏览器 Agent（Playwright + CDP）**
+- 🌐 `browser` 工具：启动独立可见 Chromium，保持会话级标签页状态，支持打开、导航、snapshot、点击、填写、键盘、鼠标、页面脚本和关闭
+- 📸 浏览器截图作为图片和项目内 artifact 返回，适用于前端页面、Canvas、游戏和视觉回归
+- 🛠️ CDP Runtime / Network 诊断：采集 Console、页面异常、失败请求和 HTTP 错误，帮助 Agent 自动定位网页问题
+- 🧭 `browser-use` Skill：指导模型按「snapshot → 操作 → 截图 / 诊断 → 修改 → 再验证」闭环执行
+- 需要系统已安装 Chrome、Edge 或 Chromium；也可用 `PI_DESKTOP_BROWSER_EXECUTABLE` 指定绝对路径。当前版本使用独立 headed 浏览器，不读取个人浏览器 profile
+
+**图片生成 Agent（OpenAI Images 兼容接口）**
+- 🎨 `generate_image` 工具：按 prompt 生成 PNG / WebP / JPEG，直接保存到当前项目并把图片回传给模型
+- 🧩 供应商管理器支持「支持生图」模型标记和生图模型选择；默认识别 `gpt-image-*` / `dall-e` / `imagen` / `flux` 等模型
+- 🔁 `image-generation` Skill 指导模型执行「生成素材 → 写入代码 → 浏览器截图验证 → 迭代」闭环
+- 供应商需提供 OpenAI Images 兼容的 `/images/generations` 接口；生成配置保存在 `models.json` 的 `imageModel` 字段
+
+例如在供应商模型编辑中添加 `gpt-image-1.5` 并勾选「支持生图」，或在 `models.json` 中配置（Key 建议使用环境变量）：
+
+```json
+{
+  "providers": {
+    "openai": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "$OPENAI_API_KEY",
+      "models": [{ "id": "gpt-image-1.5", "imageGeneration": true }]
+    }
+  },
+  "imageModel": { "provider": "openai", "model": "gpt-image-1.5" }
+}
+```
+
 **扩展与插件管理（pi 本体之外的一切）**
 - 🧩 顶栏一键打开管理器：扩展 / 技能 / 提示词模板 / 主题 / pi 包 五个分类，实时计数
 - 🔛 每项资源带启用开关：与 `pi config` 完全相同的 pattern 规则写入 `settings.json`（`-path` 禁用、`+path` 强制启用），pi 原生认可
@@ -87,6 +116,7 @@
 
 - 后端直接 spawn `node <pi>/dist/cli.js --mode rpc`（自动从全局 npm 根解析 pi 安装路径），协议见 pi 的 `docs/rpc.md`
 - 事件流（`message_update`/`tool_execution_*`/`queue_update`…）经 IPC 推送到渲染进程驱动 UI
+- 浏览器 Agent 由主进程 `BrowserManager` 持有 Playwright 浏览器，`browser-tools.ts` 通过本机随机令牌 HTTP 桥接到 Pi 扩展；页面操作使用 Playwright，Console / Network 使用 CDP
 - 主题存于 localStorage，项目列表/最近文件夹存于 userData 配置
 
 ## 运行

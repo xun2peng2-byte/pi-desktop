@@ -81,6 +81,12 @@ contextBridge.exposeInMainWorld("piDesktop", {
   deleteSession: (file) => ipcRenderer.invoke("sessions:delete", file),
   deleteSessionIfEmpty: (file) => ipcRenderer.invoke("sessions:deleteIfEmpty", file),
   setSessionPinned: (file, pinned) => ipcRenderer.invoke("sessions:setPinned", file, pinned),
+  getSessionManagerData: () => ipcRenderer.invoke("sessions:managerData"),
+  revealSessionRoot: () => ipcRenderer.invoke("sessions:revealRoot"),
+  migrateSessions: () => ipcRenderer.invoke("sessions:migrate"),
+  exportSessions: () => ipcRenderer.invoke("sessions:export"),
+  importSessions: () => ipcRenderer.invoke("sessions:import"),
+  clearSessions: () => ipcRenderer.invoke("sessions:clear"),
   poolStatus: () => ipcRenderer.invoke("pool:status"),
   usageQuery: (filters) => ipcRenderer.invoke("usage:query", filters || {}),
 
@@ -102,6 +108,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   saveProviderFamily: (familyId, members) => ipcRenderer.invoke("modelsConfig:saveProviderFamily", familyId, members),
   deleteProvider: (id) => ipcRenderer.invoke("modelsConfig:deleteProvider", id),
   setVisionModel: (visionModel) => ipcRenderer.invoke("modelsConfig:setVisionModel", visionModel),
+  setImageModel: (imageModel) => ipcRenderer.invoke("modelsConfig:setImageModel", imageModel),
 
   // SSH 连接管理与对话引用
   sshList: () => ipcRenderer.invoke("ssh:list"),

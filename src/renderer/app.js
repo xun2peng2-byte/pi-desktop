@@ -63,8 +63,10 @@ const els = {
   appearanceManage: $("appearance-manage"),
   appearanceOverlay: $("appearance-overlay"),
   appearanceModal: $("appearance-modal"),
+  btnSessionManager: $("btn-session-manager"),
+  sessionManagerOverlay: $("session-manager-overlay"),
+  sessionManagerModal: $("session-manager-modal"),
   sessionName: $("session-name"),
-  sessionKernelLabel: $("session-kernel-label"),
   pinnedSection: $("pinned-section"),
   pinnedList: $("pinned-list"),
   projectList: $("project-list"),
@@ -164,6 +166,8 @@ const state = {
   runStarts: new Map(), // 各会话本次运行的开始时间：file -> ms（切换重挂时计时不重置）
   runPhase: null, // 当前会话运行阶段
   runStartedAt: null,
+  turnPresentationRevision: 0, // 防止旧轮次的异步总结改写当前运行态
+  settlingTurnRevision: null, // agent_end 与 settled 之间的运行代次
   sessionFilter: "",
   sessionActiveOnly: false, // 只看运行中 / 待查看
   projectsCollapsed: false, // 项目栏折叠
@@ -191,24 +195,6 @@ const state = {
   bootReady: false,
   agentKernel: { id: "pi", path: "" },
 };
-
-function agentKernelLabel(kernel) {
-  const id = typeof kernel === "object" && kernel ? kernel.id : kernel;
-  return id === "pi" ? "内置 Pi" : id === "codex" ? "本机 Codex" : "未知内核";
-}
-
-function renderSessionKernelLabel(kernel) {
-  if (!els.sessionKernelLabel) return;
-  const id = typeof kernel === "object" && kernel ? kernel.id : kernel;
-  els.sessionKernelLabel.textContent = agentKernelLabel(id);
-  els.sessionKernelLabel.dataset.kernel = id === "pi" || id === "codex" ? id : "unknown";
-  els.sessionKernelLabel.dataset.tip = `Agent 内核：${agentKernelLabel(id)}`;
-  // 默认即 pi，不占顶栏位置；非常驻内核（codex）才亮标
-  els.sessionKernelLabel.hidden = !id || id === "pi";
-}
-
-globalThis.agentKernelLabel = agentKernelLabel;
-globalThis.renderSessionKernelLabel = renderSessionKernelLabel;
 
 let blockSeq = 0;
 const nextBlockId = () => `b${++blockSeq}`;
@@ -387,6 +373,15 @@ function cancelBottomSettle() {
   if (bottomSettleRaf) cancelAnimationFrame(bottomSettleRaf);
   bottomSettleRaf = 0;
   bottomSettleUntil = 0;
+}
+
+function preserveChatScroll(anchor, update) {
+  const top = anchor.getBoundingClientRect().top;
+  cancelBottomSettle();
+  stickToBottom = false;
+  update();
+  els.chat.scrollTop += anchor.getBoundingClientRect().top - top;
+  updateChatScrollButton();
 }
 
 /**

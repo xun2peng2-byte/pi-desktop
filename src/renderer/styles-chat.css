@@ -614,6 +614,10 @@
 .tool-card-inline .tool-body {
   display: block; margin: 0 10px 5px 34px; padding: 0; border-left: 0;
 }
+.tool-card-inline-edit.expanded > .tool-inline-header {
+  position: sticky; top: 0; z-index: 2; background: var(--bg); box-shadow: 0 1px 0 var(--border);
+}
+.tool-card-inline-edit.expanded > .tool-body { max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
 .tool-command-header {
   display: flex; align-items: flex-start; gap: 8px; width: 100%;
   padding: 0 10px; border: 0; border-radius: var(--r-md);

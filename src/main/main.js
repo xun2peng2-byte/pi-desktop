@@ -18,6 +18,7 @@ if (app.isPackaged) {
 }
 
 const { AppConfigStore } = require("./app-config-store");
+const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
 const { ProviderAutomation } = require("./provider-automation");
@@ -47,6 +48,7 @@ const {
   listMessagelessSessions,
   getAgentDir,
   getSessionsRoot,
+  configureSessionStorageRoot,
 } = require("./sessions");
 const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
@@ -60,6 +62,8 @@ const git = require("./git");
 const gitOps = require("./git-ops");
 const dbManager = require("./db");
 const { VisionBridge } = require("./vision-bridge");
+const { BrowserManager } = require("./browser-manager");
+const { ImageGenerationBridge } = require("./image-generation-bridge");
 const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
@@ -121,7 +125,9 @@ const configStore = new AppConfigStore(
   emptyProjectCwd,
   { excludedProjects: [emptyProjectCwd] }
 );
+const sessionStorageResult = applyPendingSessionMigration(configStore);
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
+configureSessionStorageRoot(configStore.getSessionStorageDir());
 configureSessionKernelResolver((file) => configStore.getSessionKernel(file));
 configureExternalSessionResolver(() => configStore.getCodexSessions());
 const appearanceStore = new AppearanceStore({
@@ -160,6 +166,7 @@ const restartRecoveryStore = createRestartRecoveryStore({
   path,
   file: path.join(app.getPath("userData"), "pi-desktop-restart-recovery.json"),
   sessionsRoot: getSessionsRoot(),
+  mapSessionFile: (file) => remapSessionPath(file, configStore.read().sessionStorageMigration),
 });
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
@@ -181,6 +188,11 @@ const getCodexFastMode = () => configStore.getCodexFastMode();
 const setCodexFastMode = async (enabled) => configStore.setCodexFastMode(enabled);
 const readModelsConfig = () => modelsStore.read();
 const visionBridge = new VisionBridge({ readModelsConfig });
+const browserManager = new BrowserManager();
+const imageGenerationBridge = new ImageGenerationBridge({
+  readModelsConfig,
+  fetch: providerAutomation.fetch,
+});
 
 // ---------------------------------------------------------------------------
 // Window
@@ -419,6 +431,8 @@ const channelManager = createChannelManager({
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
     ...visionBridge.environment(),
+    ...browserManager.environment(),
+    ...imageGenerationBridge.environment(),
   }),
   onChannelEvent: (payload) => {
     if (remoteControl) remoteControl.forwardChannelEvent(payload);
@@ -503,6 +517,7 @@ registerAppIpc({
   appearanceStore,
   emptyProjectCwd,
   channelManager,
+  sessionStorageResult,
 });
 registerAgentIpc({
   ipcMain,
@@ -517,6 +532,8 @@ registerAgentIpc({
   getSessionsRoot,
   sessionHasMessages,
   buildChatReferenceContext,
+  dialog,
+  BrowserWindow,
 });
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();
@@ -580,6 +597,14 @@ function startAgentBridges() {
       smokeLog(`vision bridge failed: ${error && error.message}`);
       console.error("[vision bridge]", error);
     }),
+    browserManager.startBridge().catch((error) => {
+      smokeLog(`browser bridge failed: ${error && error.message}`);
+      console.error("[browser bridge]", error);
+    }),
+    imageGenerationBridge.startBridge().catch((error) => {
+      smokeLog(`image generation bridge failed: ${error && error.message}`);
+      console.error("[image generation bridge]", error);
+    }),
   ]);
 }
 
@@ -614,6 +639,8 @@ startAppLifecycle({
   sitePublisher,
   dbManager,
   visionBridge,
+  browserManager,
+  imageGenerationBridge,
   sshManager,
   remoteControl,
 });

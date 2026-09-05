@@ -49,6 +49,11 @@ async function boot() {
   renderThemePicker();
   updateSoundButton();
   const info = await api.init();
+  state.sessionStorageMigration = info.sessionStorageMigration || null;
+  if (info.sessionStorageResult) {
+    const migration = info.sessionStorageResult;
+    toast(migration.ok ? migration.warning || `会话已迁移至 ${migration.target}` : `会话迁移失败：${migration.error}`, migration.ok && !migration.warning ? "success" : "error", 9000);
+  }
   state.agentKernel = info.agentKernel || { id: "pi", path: "" };
   const appearanceReady = loadStartupAppearance(info.appearance);
   if (state.agentKernel.id === "pi" && !info.piFound) {

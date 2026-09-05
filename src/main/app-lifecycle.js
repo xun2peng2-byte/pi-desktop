@@ -87,7 +87,7 @@ function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, sshManager, remoteControl, channelManager } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
@@ -99,6 +99,8 @@ function registerShutdown(options) {
     sitePublisher.shutdown();
     dbManager.shutdown();
     visionBridge.shutdown().catch(() => {});
+    browserManager.close().catch(() => {});
+    imageGenerationBridge.shutdown().catch(() => {});
     sshManager.shutdown().catch(() => {});
     if (remoteControl) remoteControl.shutdown();
     channelManager.killAllChannels();

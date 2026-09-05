@@ -633,22 +633,6 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-item.pinned .session-pin { opacity: 1; color: var(--accent); }
 .session-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .session-title-row .session-title { min-width: 0; flex: 1; }
-.session-kernel-badge {
-  flex: none;
-  max-width: 82px;
-  overflow: hidden;
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--text-faint);
-  font-size: 9px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.session-kernel-badge.pi { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
-.session-kernel-badge.codex { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--border)); background: color-mix(in srgb, var(--green) 9%, transparent); }
-.session-kernel-badge.unknown { color: var(--text-faint); }
 .session-attention {
   width: 7px;
   height: 7px;

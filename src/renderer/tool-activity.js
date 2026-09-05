@@ -219,9 +219,10 @@ function renderTurnProcess(el, block) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
       if (!event.target.closest(".turn-process-header")) return;
-      block.expanded = !block.expanded;
-      refreshTurnProcess(block);
-      scrollToBottom();
+      preserveChatScroll(el, () => {
+        block.expanded = !block.expanded;
+        refreshTurnProcess(block);
+      });
     });
   }
   refreshTurnProcess(block);
@@ -314,9 +315,10 @@ function renderTurnFiles(el, block) {
       }
       const listToggleButton = event.target.closest(".turn-files-toggle");
       if (listToggleButton && el.contains(listToggleButton)) {
-        block.showAllFiles = block.showAllFiles !== true;
-        renderTurnFiles(el, block);
-        scrollToBottom();
+        preserveChatScroll(el, () => {
+          block.showAllFiles = block.showAllFiles !== true;
+          renderTurnFiles(el, block);
+        });
         return;
       }
       const button = event.target.closest(".turn-file-header");
@@ -328,18 +330,19 @@ function renderTurnFiles(el, block) {
       if (!file || !detail) return;
       if (!block.expandedFiles) block.expandedFiles = new Set();
       const expanded = !block.expandedFiles.has(index);
-      if (expanded) {
-        block.expandedFiles.add(index);
-        detail.innerHTML = turnFileDetailHtml(file);
-      } else {
-        block.expandedFiles.delete(index);
-        detail.replaceChildren();
-      }
-      button.setAttribute("aria-expanded", expanded ? "true" : "false");
-      PiTooltip.setText(button, `${expanded ? "收起" : "展开"}${file.path} 的更改详情`);
-      detail.hidden = !expanded;
-      button.closest(".turn-file").classList.toggle("expanded", expanded);
-      scrollToBottom();
+      preserveChatScroll(el, () => {
+        if (expanded) {
+          block.expandedFiles.add(index);
+          detail.innerHTML = turnFileDetailHtml(file);
+        } else {
+          block.expandedFiles.delete(index);
+          detail.replaceChildren();
+        }
+        button.setAttribute("aria-expanded", expanded ? "true" : "false");
+        PiTooltip.setText(button, `${expanded ? "收起" : "展开"}${file.path} 的更改详情`);
+        detail.hidden = !expanded;
+        button.closest(".turn-file").classList.toggle("expanded", expanded);
+      });
     });
   }
 }
@@ -469,14 +472,18 @@ function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
 }
 
 /** 超长运行轮次的首屏可能不含用户起点；终态时自动补页后再生成总结。 */
-async function finalizeSettledTurnPresentation() {
+async function finalizeSettledTurnPresentation(revision = state.turnPresentationRevision) {
   const file = state.activeFile;
   const finalBlock = latestAssistantBlock();
   if (!file || !finalBlock) return;
+  const current = () => file === state.activeFile
+    && revision === state.turnPresentationRevision
+    && !state.isStreaming;
+  if (!current()) return;
   if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
   try {
     while (
-      file === state.activeFile &&
+      current() &&
       !turnUserBefore(finalBlock) &&
       state.history.hasMore &&
       state.history.partialStart
@@ -485,7 +492,7 @@ async function finalizeSettledTurnPresentation() {
       await loadEarlierHistoryPage();
       if (state.history.cursor >= cursor) break;
     }
-    if (file === state.activeFile) finalizeLatestTurnPresentation(finalBlock);
+    if (current()) finalizeLatestTurnPresentation(finalBlock);
   } catch (error) {
     console.warn(`[pi-desktop] 自动生成会话总结失败: ${error && error.message ? error.message : error}`);
   }
@@ -689,8 +696,10 @@ function bindInlineToolDisclosure(el, block) {
   const toggle = () => {
     const header = el.querySelector(".tool-item-header");
     const restoreFocus = document.activeElement === header;
-    block.expanded = !block.expanded;
-    renderToolCard(el, block);
+    preserveChatScroll(el, () => {
+      block.expanded = !block.expanded;
+      renderToolCard(el, block);
+    });
     if (restoreFocus) el.querySelector(".tool-item-header").focus();
     if (block.expanded) hydrateInlineToolBlock(block);
   };

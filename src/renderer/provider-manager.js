@@ -126,6 +126,7 @@ async function renderProviderList() {
   html += renderGoCard(goConnected);
   // 识图模型卡片：列出所有供应商中支持图片输入的模型，供无视觉模型回退与 agent 识图工具使用
   const visionModels = [];
+  const imageModels = [];
   for (const id of ids) {
     const provider = providers[id] || {};
     const modelList = Array.isArray(provider.models) ? provider.models : [];
@@ -133,9 +134,13 @@ async function renderProviderList() {
       if (model && Array.isArray(model.input) && model.input.includes("image")) {
         visionModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
       }
+      if (model && (model.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(model.id || "")))) {
+        imageModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
+      }
     }
   }
   html += renderVisionModelCard(visionModels, res.visionModel || null);
+  html += renderImageModelCard(imageModels, res.imageModel || null);
   html += renderProviderSearch(families.length);
   html += renderProviderRows(families);
   html +=
@@ -214,6 +219,45 @@ async function renderProviderList() {
     });
     m.addEventListener("click", (e) => {
       if (!e.target.closest(".pv-vision-picker")) closeVisionPop();
+    });
+  }
+  const imageBtn = m.querySelector("#pv-image-btn");
+  const imagePop = m.querySelector("#pv-image-pop");
+  const imageLabel = m.querySelector("#pv-image-label");
+  if (imageBtn && imagePop) {
+    const closeImagePop = () => {
+      imagePop.classList.add("hidden");
+      imageBtn.classList.remove("open");
+      imageBtn.setAttribute("aria-expanded", "false");
+    };
+    imageBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = !imagePop.classList.toggle("hidden");
+      imageBtn.classList.toggle("open", open);
+      imageBtn.setAttribute("aria-expanded", String(open));
+    });
+    imagePop.querySelectorAll(".picker-row").forEach((row) => {
+      row.addEventListener("click", async () => {
+        const value = row.dataset.value || "";
+        const parts = value.split("|");
+        const imageModel = value ? { provider: parts[0], model: parts[1] } : null;
+        const res = await api.setImageModel(imageModel);
+        if (res && res.ok) {
+          const matched = imageModels.find((model) => `${model.provider}|${model.id}` === value);
+          imageLabel.textContent = matched ? `${matched.provider} / ${matched.name}` : "自动（OpenAI / GPT Image）";
+          imagePop.querySelectorAll(".picker-row").forEach((item) => item.classList.toggle("active", item === row));
+          toast(imageModel ? `生图模型已设为：${imageModel.provider} / ${imageModel.model}` : "生图模型已恢复自动选择", "info", 3000);
+        } else {
+          toast(`生图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
+        }
+        closeImagePop();
+      });
+    });
+    imageBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeImagePop();
+    });
+    m.addEventListener("click", (e) => {
+      if (!e.target.closest(".pv-image-generation")) closeImagePop();
     });
   }
   const goLogin = m.querySelector("#pv-go-login");
@@ -374,6 +418,35 @@ function renderVisionModelCard(visionModels, current) {
     `<div id="pv-vision-pop" class="picker-popover hidden" role="listbox" aria-label="识图模型">` +
     (rows || '<div class="picker-empty">没有支持图片输入的模型（先在下方配置供应商模型）</div>') +
     `</div></div></div></div>`
+  );
+}
+
+function renderImageModelCard(imageModels, current) {
+  const currentKey = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
+  const matched = imageModels.find((model) => `${model.provider}|${model.id}` === currentKey);
+  const label = matched ? `${matched.provider} / ${matched.name}` : currentKey || "自动（OpenAI / GPT Image）";
+  const rows =
+    `<div class="picker-row${currentKey ? "" : " active"}" data-value="">` +
+    `<div class="row-main"><div class="row-title">自动（OpenAI / GPT Image）</div></div>` +
+    `<span class="check">✓</span></div>` +
+    imageModels.map((model) => {
+      const value = `${model.provider}|${model.id}`;
+      return `<div class="picker-row${value === currentKey ? " active" : ""}" data-value="${escapeHtml(value)}">` +
+        `<div class="row-main"><div class="row-title">${escapeHtml(model.provider)} / ${escapeHtml(model.name)}</div>` +
+        (model.id !== model.name ? `<div class="row-desc">${escapeHtml(model.id)}</div>` : "") +
+        `</div><span class="check">✓</span></div>`;
+    }).join("");
+  return (
+    `<div class="pv-go pv-vision pv-image-generation">` +
+    `<div class="pv-go-main"><div class="pv-go-title">生图模型</div>` +
+    `<div class="pv-go-sub">Agent 可生成图片素材并直接写入当前项目。请在模型编辑中勾选「支持生图」，或使用标准 GPT Image / DALL-E 模型。</div></div>` +
+    `<div class="pv-vision-picker"><div class="picker-anchor">` +
+    `<button id="pv-image-btn" class="picker-btn" type="button" data-tip="选择生图模型" aria-haspopup="listbox" aria-expanded="false">` +
+    `<svg class="picker-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
+    `<span class="picker-label" id="pv-image-label">${escapeHtml(label)}</span>` +
+    `<svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></button>` +
+    `<div id="pv-image-pop" class="picker-popover hidden" role="listbox" aria-label="生图模型">${rows || '<div class="picker-empty">没有可用的生图模型</div>'}</div>` +
+    `</div></div></div>`
   );
 }
 
@@ -902,6 +975,7 @@ function modelBadges(md) {
   const badges = [];
   if (md.reasoning) badges.push('<span class="pv-badge">思考</span>');
   if (Array.isArray(md.input) && md.input.includes("image")) badges.push('<span class="pv-badge">图片</span>');
+  if (md.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(md.id || ""))) badges.push('<span class="pv-badge">生图</span>');
   const mapKeys = md.thinkingLevelMap
     ? Object.entries(md.thinkingLevelMap).filter(([, value]) => value !== null && value !== undefined).map(([key]) => key)
     : [];
@@ -1233,6 +1307,7 @@ function renderModelForm(index) {
   const tlm = md.thinkingLevelMap && typeof md.thinkingLevelMap === "object" ? md.thinkingLevelMap : {};
   const cost = md.cost && typeof md.cost === "object" ? md.cost : {};
   const hasImage = Array.isArray(md.input) && md.input.includes("image");
+  const hasImageGeneration = md.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(md.id || ""));
 
   m.innerHTML =
     `<div class="pm-form-head">` +
@@ -1247,6 +1322,7 @@ function renderModelForm(index) {
     `<div class="pm-checks">` +
     `<label class="pv-check"><input type="checkbox" id="pm-reasoning" ${md.reasoning ? "checked" : ""}> 支持思考（reasoning）</label>` +
     `<label class="pv-check"><input type="checkbox" id="pm-image" ${hasImage ? "checked" : ""}> 支持图片输入</label>` +
+    `<label class="pv-check"><input type="checkbox" id="pm-image-generation" ${hasImageGeneration ? "checked" : ""}> 支持生图</label>` +
     `</div>` +
     `<div class="pv-grid-2">` +
     pvField("上下文窗口（tokens，支持 258k / 1m 简写）", `<input type="text" id="pm-ctx" placeholder="如 258000 或 258k" value="${md.contextWindow || ""}">`) +
@@ -1326,6 +1402,8 @@ function renderModelForm(index) {
     if (!md.reasoning) delete md.reasoning; // false 与缺省等价，保持文件干净
     if (m.querySelector("#pm-image").checked) md.input = ["text", "image"];
     else delete md.input;
+    if (m.querySelector("#pm-image-generation").checked) md.imageGeneration = true;
+    else delete md.imageGeneration;
     if (ctx) md.contextWindow = ctx;
     else delete md.contextWindow;
     if (maxOut) md.maxTokens = maxOut;
@@ -1393,6 +1471,7 @@ async function autofillModelForm() {
   if (model.maxTokens) m.querySelector("#pm-maxout").value = model.maxTokens;
   if (model.reasoning !== undefined) m.querySelector("#pm-reasoning").checked = !!model.reasoning;
   if (Array.isArray(model.input)) m.querySelector("#pm-image").checked = model.input.includes("image");
+  if (model.imageGeneration !== undefined) m.querySelector("#pm-image-generation").checked = model.imageGeneration === true;
   const cost = model.cost || {};
   for (const [idSuffix, key] of [["input", "input"], ["output", "output"], ["cacheread", "cacheRead"], ["cachewrite", "cacheWrite"]]) {
     if (cost[key] !== undefined) m.querySelector(`#pm-cost-${idSuffix}`).value = cost[key];

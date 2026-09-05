@@ -57,10 +57,25 @@ window.WorkspaceTabs = (() => {
     try {
       const store = IS_POPOUT ? sessionStorage : localStorage;
       const raw = JSON.parse(store.getItem(STORAGE_KEY) || "null");
-      return raw && Array.isArray(raw.tabs) ? raw : null;
+      if (!raw || !Array.isArray(raw.tabs)) return null;
+      return { ...raw, tabs: raw.tabs.map((tab) => ({ ...tab, file: migratedSessionTabFile(tab.file) })) };
     } catch (e) {
       return null;
     }
+  }
+
+  function migratedSessionTabFile(file) {
+    const migration = ctx.state.sessionStorageMigration;
+    if (!migration || typeof file !== "string") return file;
+    const normalize = (value) => value.replace(/\\/g, "/").replace(/\/$/, "");
+    const source = normalize(migration.source);
+    const normalized = normalize(file);
+    const insensitive = /^[A-Za-z]:/.test(source);
+    const matches = insensitive ? normalized.toLowerCase().startsWith(`${source.toLowerCase()}/`) : normalized.startsWith(`${source}/`);
+    if (!matches) return file;
+    const relative = normalized.slice(source.length + 1);
+    const separator = migration.target.includes("\\") ? "\\" : "/";
+    return `${migration.target}${separator}${relative.split("/").join(separator)}`;
   }
 
   // ---------------------------------------------------------------------------

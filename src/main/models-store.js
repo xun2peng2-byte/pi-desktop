@@ -35,14 +35,15 @@ class ModelsStore {
       return {
         providers: json.providers || {},
         visionModel: json.visionModel || null,
+        imageModel: json.imageModel || null,
         path: this.file,
         error: null,
       };
     } catch (error) {
       if (error && error.code === "ENOENT") {
-        return { providers: {}, visionModel: null, path: this.file, error: null };
+        return { providers: {}, visionModel: null, imageModel: null, path: this.file, error: null };
       }
-      return { providers: {}, visionModel: null, path: this.file, error: error.message };
+      return { providers: {}, visionModel: null, imageModel: null, path: this.file, error: error.message };
     }
   }
 
@@ -70,6 +71,14 @@ class ModelsStore {
     this.updateJson((json) => {
       if (visionModel && visionModel.provider && visionModel.model) json.visionModel = visionModel;
       else delete json.visionModel;
+    });
+  }
+
+  /** 保存生图模型配置（顶层 imageModel: { provider, model }；null 恢复自动选择） */
+  saveImageModel(imageModel) {
+    this.updateJson((json) => {
+      if (imageModel && imageModel.provider && imageModel.model) json.imageModel = imageModel;
+      else delete json.imageModel;
     });
   }
 

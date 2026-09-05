@@ -2,6 +2,8 @@
 
 const path = require("path");
 const { errorResult } = require("./ipc-result");
+const { exportSessionArchive, importSessionArchive } = require("./session-archive");
+const { requestSessionMigration } = require("./session-storage");
 
 function errorMessage(error) {
   return String(error && error.message ? error.message : error);
@@ -179,7 +181,7 @@ async function readSubagent(channelManager, listSessions, file, toolCallId) {
   }
 }
 
-function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages }) {
+function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages, dialog, BrowserWindow }) {
   ipcMain.handle("sessions:list", async () => {
     try {
       return { ok: true, sessions: await listSessions(), pinned: getPinned() };
@@ -190,6 +192,67 @@ function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, 
   registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
   registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions });
   registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions });
+  registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getSessionsRoot, fs, shell, configStore, dialog, BrowserWindow });
+}
+
+function dialogParent(event, BrowserWindow) {
+  return BrowserWindow && typeof BrowserWindow.fromWebContents === "function"
+    ? BrowserWindow.fromWebContents(event.sender)
+    : undefined;
+}
+
+function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getSessionsRoot, fs, shell, configStore, dialog, BrowserWindow }) {
+  ipcMain.handle("sessions:managerData", async () => ({ root: getSessionsRoot(), sessions: await listSessions() }));
+  ipcMain.handle("sessions:revealRoot", () => shell.openPath(getSessionsRoot()));
+  ipcMain.handle("sessions:migrate", async (event) => {
+    try {
+      return await requestSessionMigration({
+        dialog, parent: dialogParent(event, BrowserWindow), source: getSessionsRoot(), configStore,
+      });
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:export", async (event) => {
+    try {
+      const result = await dialog.showSaveDialog(dialogParent(event, BrowserWindow), {
+        title: "导出会话包",
+        defaultPath: path.join(process.env.USERPROFILE || process.env.HOME || getSessionsRoot(), "pi-sessions.zip"),
+        filters: [{ name: "ZIP 会话包", extensions: ["zip"] }],
+      });
+      if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      return { ok: true, ...(await exportSessionArchive(getSessionsRoot(), result.filePath)) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:import", async (event) => {
+    try {
+      const result = await dialog.showOpenDialog(dialogParent(event, BrowserWindow), {
+        title: "导入会话包",
+        properties: ["openFile"],
+        filters: [{ name: "ZIP 会话包", extensions: ["zip"] }],
+      });
+      if (result.canceled || !result.filePaths[0]) return { ok: true, canceled: true };
+      return { ok: true, ...(await importSessionArchive(result.filePaths[0], getSessionsRoot())) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:clear", async () => {
+    try {
+      const sessions = await listSessions();
+      const deleted = [];
+      for (const session of sessions) {
+        const result = await deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, session.file);
+        if (!result.ok) throw new Error(result.error);
+        deleted.push(session.file);
+      }
+      return { ok: true, deleted };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
 }
 
 function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions }) {
