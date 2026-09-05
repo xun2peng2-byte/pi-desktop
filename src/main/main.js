@@ -66,6 +66,7 @@ const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
 const { createFileAccess } = require("./file-access");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
+const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -102,7 +103,7 @@ function smokeLog(msg) {
 
 let win = null;
 const windows = new Set(); // 主窗口 + 拆分出去的小窗：共享同一频道池与后端
-let agentBridgesReady = Promise.resolve();
+const startup = createStartupState();
 let remoteControl = null;
 let openProjectWith = null;
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
@@ -160,8 +161,6 @@ const restartRecoveryStore = createRestartRecoveryStore({
   file: path.join(app.getPath("userData"), "pi-desktop-restart-recovery.json"),
   sessionsRoot: getSessionsRoot(),
 });
-let startupRecoveryReady = Promise.resolve();
-let startupRecoveryResult = { restored: [], failed: [] };
 const modelsStore = new ModelsStore(getAgentDir());
 const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
 const codexAccount = createCodexAccountService({
@@ -490,8 +489,8 @@ registerAppIpc({
   dialog,
   clipboard,
   getWindow: () => win,
-  getStartupRecoveryReady: () => startupRecoveryReady,
-  getStartupRecoveryResult: () => startupRecoveryResult,
+  getStartupRecoveryReady: () => startup.startupRecoveryReady,
+  getStartupRecoveryResult: () => startup.startupRecoveryResult,
   loadConfig,
   resolvePiCli,
   getAgentKernel,
@@ -510,7 +509,7 @@ registerAgentIpc({
   fs,
   shell,
   configStore,
-  getAgentBridgesReady: () => agentBridgesReady,
+  getAgentBridgesReady: () => startup.agentBridgesReady,
   channelManager,
   listSessions,
   getPinned,
@@ -584,147 +583,37 @@ function startAgentBridges() {
   ]);
 }
 
-app.whenReady().then(async () => {
-  // macOS Dock 图标：BrowserWindow 的 icon 选项在 mac 上不生效，开发模式下
-  // Dock 默认显示 Electron 自带图标，需用 app.dock.setIcon 显式覆盖。
-  if (process.platform === "darwin" && SILENT_TEST) {
-    app.setActivationPolicy("accessory");
-  } else if (process.platform === "darwin") {
-    const dockIcon = nativeImage.createFromPath(path.join(__dirname, "..", "..", "assets", "icon.png"));
-    if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
-  }
-  createWindow();
-  const pendingRestartRecovery = restartRecoveryStore.take();
-  if (devReloader) devReloader.start();
-  if (process.platform === "darwin" && SILENT_TEST) app.hide();
-  agentBridgesReady = startAgentBridges();
-  // 窗口、代理桥和 Pi RPC 并行启动。renderer 随后的 connectProject 会复用
-  // 同一条 projectStartInflight，不会重复启动频道。
-  const startupConfig = loadConfig();
-  const startupCwd = startupConfig.lastCwd || emptyProjectCwd;
-  let startupWarmup = Promise.resolve();
-  const startupCli = resolvePiCli();
-  if (startupCli) {
-    reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), smokeLog);
-  }
-  if (startupCli) {
-    // 清理旧版补丁遗留的无消息空会话文件（补丁已改为「有消息才建文件」，此处一次性扫尾）
-    listMessagelessSessions()
-      .then((files) =>
-        Promise.all(
-          files.map(async (file) => {
-            const channel = channelManager.pool.get(file);
-            if (channel) {
-              channelManager.pool.delete(file);
-              channel.client.stop();
-            }
-            await shell.trashItem(file);
-          })
-        )
-      )
-      .then((removed) => {
-        if (removed.length) smokeLog(`cleaned ${removed.length} message-less session files`);
-      })
-      .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
-  }
-  startupRecoveryReady = agentBridgesReady
-    .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
-    .then((result) => {
-      startupRecoveryResult = result;
-      return result;
-    });
-  if (startupCli) {
-    startupWarmup = startupRecoveryReady
-      .then(() => prepareProject(startupCwd))
-      .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
-  }
-  // 内置 pi 自愈 + 每日静默更新（绿色版不经 start.js，在这里补齐同样的引导逻辑）：
-  // 可写运行时损坏时优先联网修复，断网则从包内只读 vendor/pi 种子恢复。
-  if (!SILENT_TEST) {
-    startupWarmup.then(() => setTimeout(() => {
-      piMaintenance.ensureAndUpdate().then(({ health, update }) => {
-        if (health.action && health.action !== "none") {
-          smokeLog(`vendored pi ${health.action}: v${health.version || "?"}`);
-        }
-        if (update && update.updated) smokeLog(`pi background-updated to v${update.version}`);
-      }).catch((err) => {
-        smokeLog(`pi bootstrap failed: ${err && err.message}`);
-      });
-    }, 3000));
-  }
-  // 自更新：启动 8 秒后首次检查，之后每 10 分钟轮询 main 分支远端
-  if (!SILENT_TEST) {
-    setTimeout(() => checkForUpdatesAndNotify(), 8000);
-    setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
-  }
-  const quitMs = Number(process.env.PI_DESKTOP_SMOKE_QUIT_MS || 0);
-  const shotPath = process.env.PI_DESKTOP_SMOKE_SHOT;
-  if (quitMs > 0 && shotPath) {
-    setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        win.webContents.capturePage().then((img) => {
-          try {
-            fs.writeFileSync(shotPath, img.toPNG());
-            smokeLog(`screenshot saved ${shotPath}`);
-          } catch (err) {
-            smokeLog(`screenshot failed ${err}`);
-          }
-        });
-      }
-    }, Math.max(quitMs - 6000, 5000));
-  }
-  const switchFile = process.env.PI_DESKTOP_SMOKE_SWITCH;
-  if (quitMs > 0 && switchFile) {
-    setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        smokeLog(`smoke switch ${switchFile}`);
-        win.webContents.executeJavaScript(
-          `window.__piSmoke && window.__piSmoke.switchTo(${JSON.stringify(switchFile)})`
-        );
-      }
-    }, Math.max(quitMs - 55000, 20000));
-  }
-  const switchProject = process.env.PI_DESKTOP_SMOKE_PROJECT;
-  if (quitMs > 0 && switchProject) {
-    setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        smokeLog(`smoke project ${switchProject}`);
-        win.webContents.executeJavaScript(
-          `window.__piSmoke && window.__piSmoke.connectTo(${JSON.stringify(switchProject)})`
-        );
-      }
-    }, Math.max(quitMs - 30000, 15000));
-  }
-  const smokeJs = process.env.PI_DESKTOP_SMOKE_JS;
-  if (quitMs > 0 && smokeJs) {
-    setTimeout(() => {
-      if (win && !win.isDestroyed()) win.webContents.executeJavaScript(smokeJs);
-    }, Math.max(quitMs - 15000, 10000));
-  }
-  if (quitMs > 0) {
-    setTimeout(() => {
-      smokeLog("smoke quit");
-      app.quit();
-    }, quitMs);
-  }
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
-});
-
-app.on("before-quit", () => {
-  if (devReloader) devReloader.stop();
-  piMaintenance.shutdown();
-  frontendPackager.shutdown();
-  frontendPublisher.shutdown();
-  sitePublisher.shutdown();
-  dbManager.shutdown();
-  visionBridge.shutdown().catch(() => {});
-  sshManager.shutdown().catch(() => {});
-  if (remoteControl) remoteControl.shutdown();
-  killAllChannels();
+startAppLifecycle({
+  app,
+  BrowserWindow,
+  nativeImage,
+  path,
+  fs,
+  startup,
+  createWindow,
+  getWindow: () => win,
+  devReloader,
+  restartRecoveryStore,
+  channelManager,
+  resolvePiCli,
+  applyPiRuntimePatches,
+  reportPatchFailures,
+  listMessagelessSessions,
+  shell,
+  smokeLog,
+  prepareProject,
+  piMaintenance,
+  checkForUpdatesAndNotify,
+  startAgentBridges,
+  silentTest: SILENT_TEST,
+  appRoot: APP_ROOT,
+  loadConfig,
+  emptyProjectCwd,
+  frontendPackager,
+  frontendPublisher,
+  sitePublisher,
+  dbManager,
+  visionBridge,
+  sshManager,
+  remoteControl,
 });

@@ -60,6 +60,9 @@ window.GitPanelEvents = {
       const act = ctxItem.dataset.ctx;
       closeCtxMenu();
       if (act === "tag" && menu) return openTagDialog(menu);
+      if (act === "tag-quick" && menu && menu.nextTag) {
+        return GitPanelOps.doCreateTag(env.ctx, gp, afterOp, { name: menu.nextTag, hash: menu.hash, push: true });
+      }
       if (act === "copy" && menu) {
         copyText(menu.hash, `已复制 ${menu.short}`, 1500);
         return;
@@ -255,6 +258,8 @@ window.GitPanelEvents = {
       hash: row.dataset.hash,
       short: row.dataset.hash.slice(0, 7),
       subject: (row.querySelector(".gp-commit-subject") || {}).textContent || "",
+      // 标签还没加载出来时不显示「一键打标签并推送」，避免把版本号算错
+      nextTag: gp.branches ? GitViews.nextPatchTag(gp.branches.tags) : "",
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
     };

@@ -56,9 +56,10 @@ test("non-Windows PATH lookup uses the injected resolver", () => {
 });
 
 test("custom CLI paths must be absolute and existing", () => {
-  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "codex.exe" }, { fsImpl: { existsSync: () => true } }), /绝对路径/);
-  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "C:\\missing.exe" }, { fsImpl: { existsSync: () => false } }), /不存在/);
-  assert.equal(resolveKernelExecutable({ id: "codex", path: "C:\\codex.exe" }, { fsImpl: { existsSync: () => true } }), "C:\\codex.exe");
+  const win = { platform: "win32", fsImpl: { existsSync: () => true } };
+  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "codex.exe" }, win), /绝对路径/);
+  assert.throws(() => resolveKernelExecutable({ id: "codex", path: "C:\\missing.exe" }, { ...win, fsImpl: { existsSync: () => false } }), /不存在/);
+  assert.equal(resolveKernelExecutable({ id: "codex", path: "C:\\codex.exe" }, win), "C:\\codex.exe");
   assert.deepEqual(buildKernelLaunch({ id: "codex", path: "C:\\codex.exe" }, { fsImpl: { existsSync: () => true }, platform: "win32" }).args, ["app-server"]);
   assert.equal(buildKernelLaunch({ id: "codex", path: "C:\\codex.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("codex.cmd") || file.endsWith("codex.js") }, platform: "win32" }).args.at(-1), "app-server");
   const nativeCodex = buildKernelLaunch({ id: "codex", path: "C:\\codex.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("codex.cmd") || file.endsWith("codex.js") || file.endsWith("codex.exe") }, platform: "win32" });

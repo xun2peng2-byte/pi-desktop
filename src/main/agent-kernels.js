@@ -53,12 +53,14 @@ function approvalPolicyForMode(value) {
 function findOnPath(command, platform = process.platform, fsImpl = fs, execImpl = execFileSync) {
   if (platform === "win32") {
     const fallback = () => {
-      const home = os.homedir();
+      const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
       const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+      const joinWindows = (base, ...parts) => [base.replace(/[\\/]+$/, ""), ...parts]
+        .join("\\");
       return [
-        path.join(home, "bin", `${command}.cmd`),
-        path.join(home, "bin", `${command}.exe`),
-        path.join(appData, "npm", `${command}.cmd`),
+        joinWindows(home, "bin", `${command}.cmd`),
+        joinWindows(home, "bin", `${command}.exe`),
+        joinWindows(appData, "npm", `${command}.cmd`),
       ].find((candidate) => fsImpl.existsSync(candidate)) || null;
     };
     try {
@@ -79,9 +81,10 @@ function findOnPath(command, platform = process.platform, fsImpl = fs, execImpl 
 
 function resolveKernelExecutable(config, { fsImpl = fs, platform = process.platform } = {}) {
   const normalized = kernelConfig(config);
+  const pathApi = platform === "win32" || /^[A-Za-z]:[\\/]/.test(normalized.path) ? path.win32 : path;
   if (normalized.id === "pi") return null;
   if (normalized.path) {
-    if (!path.isAbsolute(normalized.path)) throw new Error("Agent CLI 路径必须是绝对路径");
+    if (!pathApi.isAbsolute(normalized.path)) throw new Error("Agent CLI 路径必须是绝对路径");
     if (!fsImpl.existsSync(normalized.path)) throw new Error(`Agent CLI 不存在：${normalized.path}`);
     return normalized.path;
   }

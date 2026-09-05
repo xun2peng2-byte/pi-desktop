@@ -344,22 +344,53 @@ window.GitViews = (() => {
   }
 
   /** 从标签列表计算「最新正式版」与「最新 dev 版」（semver 比较，预发布后缀识别 dev） */
-  function latestTags(tags) {
+  // 支持三种命名：v1.1.8（正式）、v1.1.8-dev.1（预发布后缀）、dev1.1.8（dev 前缀）
+  const TAG_RE = /^(?:(v|dev)-?)?(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?$/i;
+
+  /** 把标签名解析成可比较的版本对象，认不出版本号的标签直接丢弃 */
+  function parseTags(tags) {
     const parsed = [];
     for (const t of tags || []) {
-      // 支持三种命名：v1.1.8（正式）、v1.1.8-dev.1（预发布后缀）、dev1.1.8（dev 前缀）
-      const m = String(t).trim().match(/^(?:(v|dev)-?)?(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?$/i);
+      const m = String(t).trim().match(TAG_RE);
       if (!m) continue;
       const prefixDev = m[1] && m[1].toLowerCase() === "dev";
       const pre = ((m[5] || "") + (prefixDev ? (m[5] ? "." : "") + "dev" : "")).toLowerCase();
-      parsed.push({ name: t, major: +m[2], minor: +m[3], patch: +m[4], pre });
+      parsed.push({ name: t, prefix: m[1] || "", major: +m[2], minor: +m[3], patch: +m[4], pre });
     }
-    const cmp = (a, b) =>
-      a.major - b.major || a.minor - b.minor || a.patch - b.patch ||
-      (a.pre === b.pre ? 0 : a.pre === "" ? 1 : b.pre === "" ? -1 : a.pre < b.pre ? -1 : 1);
-    const release = parsed.filter((p) => !p.pre).sort(cmp).pop();
-    const dev = parsed.filter((p) => /dev|alpha|beta|rc|pre|test|snapshot|canary|next/i.test(p.pre)).sort(cmp).pop();
+    return parsed;
+  }
+
+  // 正式版大于同版本号的预发布版（1.2.0 > 1.2.0-dev.1）
+  const cmpTag = (a, b) =>
+    a.major - b.major || a.minor - b.minor || a.patch - b.patch ||
+    (a.pre === b.pre ? 0 : a.pre === "" ? 1 : b.pre === "" ? -1 : a.pre < b.pre ? -1 : 1);
+
+  function latestTags(tags) {
+    const parsed = parseTags(tags);
+    const release = parsed.filter((p) => !p.pre).sort(cmpTag).pop();
+    const dev = parsed.filter((p) => /dev|alpha|beta|rc|pre|test|snapshot|canary|next/i.test(p.pre)).sort(cmpTag).pop();
     return { release: release ? release.name : "", dev: dev ? dev.name : "" };
+  }
+
+  /**
+   * 推算下一个正式标签：在最新正式标签上加 0.0.1（v1.2.3 → v1.2.4），并沿用它的前缀写法。
+   * 没有正式标签时以最新的预发布版本号为基准（前缀一律用 v，dev 前缀不能带到正式标签上）；
+   * 一个可识别的版本标签都没有则从 v0.0.1 开始。算出的名字若已被占用就继续往后跳。
+   */
+  function nextPatchTag(tags) {
+    const parsed = parseTags(tags);
+    const release = parsed.filter((p) => !p.pre).sort(cmpTag).pop();
+    const base = release || parsed.sort(cmpTag).pop();
+    if (!base) return "v0.0.1";
+    const prefix = release ? release.prefix : "v";
+    const taken = new Set((tags || []).map((t) => String(t).trim()));
+    let patch = base.patch;
+    let name = "";
+    do {
+      patch += 1;
+      name = `${prefix}${base.major}.${base.minor}.${patch}`;
+    } while (taken.has(name));
+    return name;
   }
 
   /** 标签分区顶部的快捷签出块：一键签出最新正式 / 最新 dev 标签 */
@@ -386,6 +417,13 @@ window.GitViews = (() => {
     const { x, y } = data;
     return (
       `<div class="gp-ctx" id="gp-ctx" style="left:${x}px;top:${y}px">` +
+      (data.nextTag
+        ? `<div class="gp-ctx-item" data-ctx="tag-quick" data-tip="在该提交上创建 ${escapeHtml(data.nextTag)} 并推送到 origin">` +
+          `<svg viewBox="0 0 16 16"><path d="M2.5 2.5h4.6l4.3 4.3a1.5 1.5 0 010 2.1l-2.4 2.4a1.5 1.5 0 01-2.1 0L2.5 6.9V2.5z" stroke-linejoin="round"/>` +
+          `<circle cx="5.2" cy="5.2" r="1" fill="currentColor" stroke="none"/>` +
+          `<path d="M12.4 9.3l-2.1 2.9h1.9l-.4 2.4 2.1-2.9h-1.9l.4-2.4z" stroke-linejoin="round"/></svg>` +
+          `一键打标签并推送<span class="gp-ctx-tagname mono">${escapeHtml(data.nextTag)}</span></div>`
+        : "") +
       `<div class="gp-ctx-item" data-ctx="tag">` +
       `<svg viewBox="0 0 16 16"><path d="M2.5 2.5h5.2l5.8 5.8a1.5 1.5 0 010 2.1l-3.1 3.1a1.5 1.5 0 01-2.1 0L2.5 7.7V2.5z" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor" stroke="none"/></svg>` +
       `创建标签…</div>` +
@@ -525,5 +563,5 @@ window.GitViews = (() => {
     return html.join("");
   }
 
-  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta, latestTags };
+  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta, latestTags, nextPatchTag };
 })();

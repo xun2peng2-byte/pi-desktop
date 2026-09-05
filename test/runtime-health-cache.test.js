@@ -51,12 +51,11 @@ test("runtime health cache treats corrupt or incomplete state as a miss", (t) =>
 test("application startup keeps validation cached and starts the window before background services", () => {
   const root = path.join(__dirname, "..");
   const launcher = fs.readFileSync(path.join(root, "tools", "start.js"), "utf8");
-  const main = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
-  const lifecycle = main.slice(main.indexOf("app.whenReady().then"));
+  const lifecycle = fs.readFileSync(path.join(root, "src", "main", "app-lifecycle.js"), "utf8");
 
   assert.match(launcher, /ensureHealthyVendored\(\{ useCachedCheck: true \}\)/);
-  assert.ok(lifecycle.indexOf("createWindow()") < lifecycle.indexOf("agentBridgesReady = startAgentBridges()"));
-  assert.ok(lifecycle.indexOf("agentBridgesReady = startAgentBridges()") < lifecycle.indexOf("prepareProject(startupCwd)"));
+  assert.ok(lifecycle.indexOf("createWindow()") < lifecycle.indexOf("startup.agentBridgesReady = startAgentBridges()"));
+  assert.ok(lifecycle.indexOf("startup.agentBridgesReady = startAgentBridges()") < lifecycle.indexOf("prepareProject(startupCwd)"));
   assert.match(lifecycle, /startupWarmup\.then\(\(\) => setTimeout\(\(\) => \{[\s\S]*piMaintenance\.ensureAndUpdate\(\)/);
   assert.doesNotMatch(lifecycle, /require\([^\n]*pi-runtime\.js[^\n]*\)[\s\S]{0,200}ensureHealthyVendored/);
 });
@@ -64,10 +63,12 @@ test("application startup keeps validation cached and starts the window before b
 test("CDP automation is silent unless a visible window is requested", () => {
   const root = path.join(__dirname, "..");
   const main = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  const lifecycle = fs.readFileSync(path.join(root, "src", "main", "app-lifecycle.js"), "utf8");
+  const source = `${main}\n${lifecycle}`;
 
-  assert.match(main, /--remote-debugging-port/);
-  assert.match(main, /--show-window/);
-  assert.match(main, /show: !SILENT_TEST/);
-  assert.match(main, /app\.setActivationPolicy\("accessory"\)/);
-  assert.match(main, /process\.platform === "darwin" && SILENT_TEST\) app\.hide\(\)/);
+  assert.match(source, /--remote-debugging-port/);
+  assert.match(source, /--show-window/);
+  assert.match(source, /show: !SILENT_TEST/);
+  assert.match(source, /app\.setActivationPolicy\("accessory"\)/);
+  assert.match(source, /processRef\.platform === "darwin" && silentTest\) app\.hide\(\)/);
 });

@@ -13,6 +13,7 @@ const { spawnSync } = require("child_process");
 const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 const runtimeHealthCache = require("./runtime-health-cache");
 const { applyPiRuntimePatches, reportPatchFailures } = require("./pi-runtime-patches");
+const { missingUndeclaredDeps, ensureUndeclaredDeps } = require("./pi-missing-deps");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
@@ -253,6 +254,26 @@ function installFromOfflineTgz(current) {
   return { updated: true, version, source: "vendored-offline", previous: current };
 }
 
+/** npm 子进程环境：绕开用户全局代理等配置干扰，统一走镜像源 */
+function npmEnv() {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  env.npm_config_registry = MIRROR_REGISTRY;
+  env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
+  return env;
+}
+
+/** 补齐上游漏声明、npm 因此不会装的运行时依赖（详见 pi-missing-deps.js）。
+ *  缺了才联网；装不上只记日志，不阻塞启动。 */
+async function ensureVendoredDeps(piDir = PI_DIR) {
+  if (!piCliAt(piDir) || !missingUndeclaredDeps(piDir).length) return { ok: true, installed: [] };
+  const nodeExe = resolveNodeForSpawn() || (await ensureNode());
+  const result = ensureUndeclaredDeps(piDir, { nodeExe, npmCli: npmCliPath(nodeExe), env: npmEnv() });
+  if (result.installed.length) log(`已补装 pi 漏声明的依赖：${result.installed.join("、")}`);
+  if (!result.ok) log(`pi 依赖补装失败：${result.reason}`);
+  return result;
+}
+
 /**
  * 安装/更新 pi 到 vendor/pi：
  *  - 优先 npm 安装（版本最新、依赖正确）
@@ -283,11 +304,7 @@ async function doInstallOrUpdatePi(force) {
       JSON.stringify({ name: "pi-runtime", private: true, dependencies: { [PKG_NAME]: latest || "latest" } }, null, 2)
     );
 
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    // 让 npm 忽略项目 .npmrc 之外的用户全局代理配置干扰，统一走镜像
-    env.npm_config_registry = MIRROR_REGISTRY;
-    env.npm_config_electron_mirror = "https://npmmirror.com/mirrors/electron/";
+    const env = npmEnv();
 
     // 统一走 node + npm-cli.js（Windows 的 npm 是 .cmd，无法直接 spawn）
     const r = spawnSync(nodeExe, [npmCli, "install", "--omit=dev", "--no-audit", "--no-fund"], {
@@ -301,6 +318,12 @@ async function doInstallOrUpdatePi(force) {
 
     const installedDir = path.join(PI_PACKAGE_DIR, "node_modules", "@earendil-works", "pi-coding-agent");
     if (!fs.existsSync(installedDir)) throw new Error("安装后未找到 pi 包目录");
+
+    // 上游漏声明的依赖 npm 不会装（0.85.0 的 @earendil-works/pi-server 即如此），
+    // 补在拷贝源里，随后面的原子交换一起生效
+    const deps = ensureUndeclaredDeps(installedDir, { nodeExe, npmCli, env });
+    if (deps.installed.length) log(`已补装 pi 漏声明的依赖：${deps.installed.join("、")}`);
+    if (!deps.ok) log(`pi 依赖补装失败：${deps.reason}`);
 
     // 用 vendor/pi 做稳定路径：复制到暂存目录后原子交换
     const stagingDir = freshStagingDir();
@@ -337,6 +360,7 @@ function healthFingerprintFiles(nodeExe, cli = vendoredCli()) {
 
 async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS } = {}) {
   const cli = vendoredCli();
+  await ensureVendoredDeps();
   if (useCachedCheck && cli && hasLocalNode()) {
     const cachedNode = nodeExePath();
     if (runtimeHealthCache.isFresh(
@@ -385,6 +409,7 @@ async function backgroundUpdate({ intervalMs = 24 * 3600 * 1000 } = {}) {
 module.exports = {
   resolvePiCli,
   installOrUpdatePi,
+  ensureVendoredDeps,
   installFromBundledSeed,
   backgroundUpdate,
   ensureHealthyVendored,

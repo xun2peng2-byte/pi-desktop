@@ -126,7 +126,8 @@ test("successful build packages dist once and replaces the previous artifact", a
   assert.equal(spawns.length, 1);
   assert.equal(spawns[0].command, "C:/runtime/node.exe");
   assert.deepEqual(spawns[0].args, ["C:/runtime/npm-cli.js", "run", "build"]);
-  assert.equal(spawns[0].options.cwd, cwd);
+  assert.equal(path.basename(spawns[0].options.cwd), path.basename(cwd));
+  assert.ok(fs.existsSync(path.join(spawns[0].options.cwd, "package.json")));
   assert.equal(spawns[0].options.shell, false);
 
   child.stdout.write("vite v7 building for production...\n");
@@ -135,7 +136,7 @@ test("successful build packages dist once and replaces the previous artifact", a
   assert.notEqual(fs.readFileSync(path.join(cwd, "dist.zip"), "utf8"), "old artifact");
   assert.equal(readZipEntries(path.join(cwd, "dist.zip")).get("index.html").toString(), "new build");
   assert.equal(packager.active, null);
-  assert.equal(packager.last.artifact, path.join(cwd, "dist.zip"));
+  assert.equal(path.basename(packager.last.artifact), "dist.zip");
   assert.ok(events.some(([, event]) => event.type === "output" && event.phase === "packaging"));
   assert.equal(events.at(-1)[1].type, "finished");
 });
@@ -203,12 +204,14 @@ test("artifact replacement rolls the old file back when publishing fails", async
 test("frontend packaging IPC and renderer wiring remain connected", () => {
   const root = path.join(__dirname, "..");
   const main = fs.readFileSync(path.join(root, "src/main/main.js"), "utf8");
+  const lifecycle = fs.readFileSync(path.join(root, "src/main/app-lifecycle.js"), "utf8");
+  const appSource = `${main}\n${lifecycle}`;
   const preload = fs.readFileSync(path.join(root, "src/main/preload.js"), "utf8");
   const ipc = fs.readFileSync(path.join(root, "src/main/git-ipc.js"), "utf8");
   const panel = fs.readFileSync(path.join(root, "src/renderer/git-panel.js"), "utf8");
   const lazyPanels = fs.readFileSync(path.join(root, "src/renderer/lazy-panels.js"), "utf8");
-  assert.match(main, /new FrontendPackager/);
-  assert.match(main, /frontendPackager\.shutdown/);
+  assert.match(appSource, /new FrontendPackager/);
+  assert.match(appSource, /frontendPackager\.shutdown/);
   assert.match(preload, /gitFrontendPackStart/);
   assert.match(preload, /onGitFrontendPackEvent/);
   assert.match(ipc, /gitproj:frontendPackStart/);

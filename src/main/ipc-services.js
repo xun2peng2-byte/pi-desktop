@@ -77,6 +77,8 @@ function registerRuntime(deps) {
     sendToRenderer: deps.sendToRenderer,
     channelManager: deps.channelManager,
     codexAccount: deps.codexAccount,
+    getCodexFastMode: deps.getCodexFastMode,
+    setCodexFastMode: deps.setCodexFastMode,
   });
 }
 
