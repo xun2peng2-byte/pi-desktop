@@ -51,24 +51,31 @@ async function main() {
     await evaluate(`document.getElementById("release-notes-close")?.click()`);
     await evaluate(`document.getElementById("btn-remote-control").click()`);
     await waitFor(evaluate, `!document.getElementById("remote-control-overlay").classList.contains("hidden")`, "打开远程控制面板");
+    // 三个字段：公网中继、局域网中继（可空）、手机页面。
     const defaults = await evaluate(`(() => [...document.querySelectorAll(".remote-control-field input")].map((input) => input.value))()`);
-    if (defaults[0] !== "wss://routercode.top/remote-ws" || defaults[1] !== "https://routercode.top/remote/") {
+    if (defaults.length !== 3 || defaults[0] !== "wss://routercode.top/remote-ws" || defaults[2] !== "https://routercode.top/remote/") {
       throw new Error(`远程控制默认配置错误：${JSON.stringify(defaults)}`);
     }
+    const controls = await evaluate(`(() => ({
+      mute: !!document.querySelector(".remote-control-toggle input"),
+      muteOn: document.querySelector(".remote-control-toggle input")?.checked,
+      deviceSection: !!document.querySelector(".remote-device-list"),
+      deviceHint: document.querySelector(".remote-device-empty")?.textContent || "",
+    }))()`);
+    if (!controls.mute || !controls.muteOn || !controls.deviceSection || !controls.deviceHint.includes("撤销")) {
+      throw new Error(`远程控制新面板缺少静音开关或设备列表：${JSON.stringify(controls)}`);
+    }
     await evaluate(`(() => {
-      const [relay, web] = document.querySelectorAll(".remote-control-field input");
-      relay.value = ${JSON.stringify(`ws://localhost:${RELAY_PORT}/remote-ws`)};
-      web.value = ${JSON.stringify(`http://localhost:${RELAY_PORT}/remote/`)};
+      const fields = document.querySelectorAll(".remote-control-field input");
+      fields[0].value = ${JSON.stringify(`ws://localhost:${RELAY_PORT}/remote-ws`)};
+      fields[2].value = ${JSON.stringify(`http://localhost:${RELAY_PORT}/remote/`)};
       document.querySelector(".remote-control-modal .btn-save").click();
     })()`);
     await waitFor(evaluate, `document.querySelectorAll(".remote-control-field input")[0].value.includes("localhost")`, "保存远程控制配置");
     await evaluate(`document.querySelector(".remote-control-modal .modal-buttons button").click()`);
     await evaluate(`document.getElementById("btn-remote-control").click()`);
     await waitFor(evaluate, `document.querySelectorAll(".remote-control-field input")[0].value.includes("localhost")`, "恢复已保存配置");
-    await evaluate(`(() => {
-      const [relay, web] = document.querySelectorAll(".remote-control-field input");
-      document.querySelector(".remote-control-modal .btn-send").click();
-    })()`);
+    await evaluate(`document.querySelector(".remote-control-modal .btn-send").click()`);
     await waitFor(evaluate, `document.querySelector(".remote-pairing-qr img")?.complete`, "生成配对二维码");
     const state = await evaluate(`(() => ({
       active: !document.getElementById("remote-control-overlay").classList.contains("hidden"),
@@ -103,7 +110,7 @@ async function main() {
     }
     const screenshot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(os.tmpdir(), "pi-desktop-remote-control.png"), Buffer.from(screenshot.data, "base64"));
-    await evaluate(`document.querySelector(".remote-control-modal .btn-stop").click()`);
+    await evaluate(`document.querySelector(".remote-control-modal .modal-buttons .btn-stop").click()`);
     await waitFor(evaluate, `!document.querySelector(".remote-pairing-qr")`, "停止远程控制");
     console.log("远程控制 CDP 检查通过");
   } finally {

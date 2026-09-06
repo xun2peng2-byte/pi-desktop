@@ -1,12 +1,23 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
-const MAX_SESSIONS = 1024;
-const DISCONNECTED_SESSION_TTL_MS = 5 * 60 * 1000;
+const MAX_SESSIONS = 4096;
+const HISTORY_LIMIT = 200;
+const MAX_PUSH_SUBS = 20;
+const EMPTY_SESSION_TTL_MS = 30 * 60 * 1000;
+const SWEEP_MS = 30 * 1000;
+const DEAD_CLIENT_MS = 90 * 1000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/;
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+const NOTIFY_KINDS = new Set(["approval", "settled"]);
+const PUSH_TTL_SECONDS = 12 * 60 * 60;
+const RECORD_SIZE = 4096;
+const STATE_SAVE_MS = 2000;
 
 function frame(payload, opcode = 1) {
   const body = Buffer.from(payload);
@@ -65,68 +76,149 @@ function close(client) {
 
 function detach(client) {
   const session = client.session;
-  if (!session || session[client.role] !== client) return;
-  session[client.role] = null;
+  if (!session || !session.clients.has(client)) return;
+  session.clients.delete(client);
   session.updatedAt = Date.now();
-  notifyPeers(session);
+  broadcastPresence(session);
 }
 
-function notifyPeers(session) {
-  if (session.desktop) send(session.desktop, { type: "peer", role: "mobile", connected: !!session.mobile });
-  if (session.mobile) send(session.mobile, { type: "peer", role: "desktop", connected: !!session.desktop });
+function roleCount(session, role) {
+  let count = 0;
+  for (const client of session.clients) {
+    if (client.role === role) count += 1;
+  }
+  return count;
 }
 
-function join(client, message, sessions) {
+function devicesOf(session) {
+  return [...session.clients].map((client) => ({ role: client.role, deviceId: client.deviceId }));
+}
+
+// 老客户端只懂 peer，新客户端看 presence：每次成员变化两者都发，保证兼容。
+function broadcastPresence(session) {
+  const mobiles = roleCount(session, "mobile") > 0;
+  const desktops = roleCount(session, "desktop") > 0;
+  const devices = devicesOf(session);
+  for (const client of session.clients) {
+    const peerRole = client.role === "desktop" ? "mobile" : "desktop";
+    const connected = client.role === "desktop" ? mobiles : desktops;
+    send(client, { type: "peer", role: peerRole, connected });
+    send(client, { type: "presence", devices, relaySeq: session.relaySeq });
+  }
+}
+
+function pushConfigOf(options) {
+  if (!options || !options.vapidPublicKey) return null;
+  return { type: "push_config", vapidPublicKey: options.vapidPublicKey };
+}
+
+function join(client, message, sessions, options) {
+  const deviceId = typeof message.deviceId === "string" && DEVICE_ID_PATTERN.test(message.deviceId)
+    ? message.deviceId
+    : message.role;
   if (!message || !SESSION_ID_PATTERN.test(message.sessionId) || !["desktop", "mobile"].includes(message.role)) {
     send(client, { type: "relay_error", error: "invalid pairing session" });
     return close(client);
   }
   let session = sessions.get(message.sessionId);
   if (!session && message.role !== "desktop") {
-    send(client, { type: "relay_error", error: "desktop is not connected" });
-    return close(client);
+    const existing = [...sessions.values()].some((candidate) => candidate.id === message.sessionId);
+    if (!existing) {
+      send(client, { type: "relay_error", error: "desktop is not connected" });
+      return close(client);
+    }
   }
   if (!session && sessions.size >= MAX_SESSIONS) {
     send(client, { type: "relay_error", error: "relay is full" });
     return close(client);
   }
   if (!session) {
-    session = { id: message.sessionId, desktop: null, mobile: null, updatedAt: Date.now() };
+    session = { id: message.sessionId, clients: new Set(), relaySeq: 0, history: [], pushSubs: new Map(), updatedAt: Date.now() };
     sessions.set(session.id, session);
-  }
-  if (session[message.role] && !session[message.role].closed) {
-    send(client, { type: "relay_error", error: "role already connected" });
-    return close(client);
   }
   client.session = session;
   client.role = message.role;
-  session[client.role] = client;
+  client.deviceId = deviceId;
+  client.lastSeen = Date.now();
+  session.clients.add(client);
   session.updatedAt = Date.now();
-  notifyPeers(session);
+  broadcastPresence(session);
+  const pushConfig = pushConfigOf(options);
+  if (pushConfig) send(client, pushConfig);
+  replayMissed(client, message.lastRelaySeq);
+}
+
+function replayMissed(client, lastRelaySeq) {
+  const session = client.session;
+  if (!session || !Number.isFinite(lastRelaySeq) || lastRelaySeq <= 0) return;
+  if (lastRelaySeq >= session.relaySeq) return;
+  if (session.relaySeq - lastRelaySeq > HISTORY_LIMIT) {
+    send(client, { type: "resync_required" });
+    return;
+  }
+  const items = session.history.filter((entry) => entry.relaySeq > lastRelaySeq);
+  send(client, { type: "catchup", items });
 }
 
 function forward(client, message) {
-  if (!client.session || !message || !message.data || typeof message.data !== "object") return;
-  client.session.updatedAt = Date.now();
-  const peer = client.role === "desktop" ? client.session.mobile : client.session.desktop;
-  if (peer) send(peer, { type: "data", data: message.data });
+  const session = client.session;
+  if (!session || !message || !message.data || typeof message.data !== "object") return;
+  session.relaySeq += 1;
+  session.updatedAt = Date.now();
+  session.history.push({ relaySeq: session.relaySeq, data: message.data });
+  if (session.history.length > HISTORY_LIMIT) session.history.splice(0, session.history.length - HISTORY_LIMIT);
+  for (const peer of session.clients) {
+    if (peer !== client && !peer.closed) send(peer, { type: "data", data: message.data, relaySeq: session.relaySeq });
+  }
 }
 
-function handleFrame(client, message, sessions) {
+function subscribePush(client, message, options) {
+  const sub = message && message.subscription;
+  const valid = sub && typeof sub.endpoint === "string" && sub.endpoint.startsWith("https://")
+    && sub.keys && typeof sub.keys.p256dh === "string" && typeof sub.keys.auth === "string";
+  if (!valid || !client.session) {
+    send(client, { type: "relay_error", error: "invalid push subscription" });
+    return;
+  }
+  if (client.session.pushSubs.size >= MAX_PUSH_SUBS) client.session.pushSubs.delete(client.session.pushSubs.keys().next().value);
+  client.session.pushSubs.set(sub.endpoint, { endpoint: sub.endpoint, keys: sub.keys });
+  if (options && typeof options.saveState === "function") options.saveState();
+  send(client, { type: "push_subscribed" });
+}
+
+function fanoutNotify(client, message, options) {
+  if (!client.session || client.role !== "desktop" || !NOTIFY_KINDS.has(message && message.kind)) return;
+  // 唤醒信号只带类型：正文仍在端到端密文里，中继看不到内容。
+  for (const peer of client.session.clients) {
+    if (peer !== client && !peer.closed) send(peer, { type: "push", kind: message.kind });
+  }
+  pushToEndpoints(client.session, message.kind, options);
+}
+
+function handleFrame(client, message, sessions, options) {
   if (message.opcode === 8) return close(client);
   if (message.opcode === 9) return client.socket.write(frame(message.payload, 10));
   if (message.opcode !== 1) return close(client);
+  client.lastSeen = Date.now();
   let payload;
   try {
     payload = JSON.parse(message.payload.toString("utf8"));
   } catch {
     return close(client);
   }
-  if (!client.role) return join(client, payload, sessions);
-  if (payload.type === "data") forward(client, payload);
+  if (!client.role) {
+    if (payload && (payload.type === "hello" || payload.type === "join" || payload.sessionId)) return join(client, payload, sessions, options);
+    return close(client);
+  }
+  if (payload.type === "ping") return send(client, { type: "pong" });
+  if (payload.type === "pong") return undefined;
+  if (payload.type === "data") return forward(client, payload);
+  if (payload.type === "push_subscribe") return subscribePush(client, payload, options);
+  if (payload.type === "notify") return fanoutNotify(client, payload, options);
+  return undefined;
 }
 
-function consume(client, chunk, sessions) {
+function consume(client, chunk, sessions, options) {
   client.buffer = Buffer.concat([client.buffer, chunk]);
   while (client.buffer.length) {
     let message;
@@ -138,43 +230,209 @@ function consume(client, chunk, sessions) {
     }
     if (!message) return;
     client.buffer = message.rest;
-    handleFrame(client, message, sessions);
+    handleFrame(client, message, sessions, options);
     if (client.closed) return;
   }
 }
 
-function acceptUpgrade(request, socket, head, sessions, relayPath) {
-  if (new URL(request.url, "http://relay").pathname !== relayPath || !request.headers["sec-websocket-key"]) return socket.destroy();
+function acceptUpgrade(request, socket, head, sessions, options) {
+  if (new URL(request.url, "http://relay").pathname !== options.relayPath || !request.headers["sec-websocket-key"]) return socket.destroy();
   const accept = crypto.createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  const client = { socket, buffer: Buffer.alloc(0), session: null, role: null, closed: false };
-  socket.on("data", (chunk) => consume(client, chunk, sessions));
+  const client = { socket, buffer: Buffer.alloc(0), session: null, role: null, deviceId: "", lastSeen: Date.now(), closed: false };
+  socket.on("data", (chunk) => consume(client, chunk, sessions, options));
   socket.on("close", () => close(client));
   socket.on("error", () => close(client));
-  if (head.length) consume(client, head, sessions);
+  if (head.length) consume(client, head, sessions, options);
 }
 
-function reap(sessions) {
-  const threshold = Date.now() - DISCONNECTED_SESSION_TTL_MS;
+function reap(sessions, options) {
+  const now = Date.now();
   for (const [id, session] of sessions) {
-    if (!session.desktop && session.updatedAt < threshold) {
-      if (session.mobile) close(session.mobile);
-      sessions.delete(id);
+    for (const client of [...session.clients]) {
+      if (client.closed || now - client.lastSeen > DEAD_CLIENT_MS) close(client);
+    }
+    // 还留着推送订阅的会话不回收：手机离线期间仍要能被唤醒。
+    if (!session.clients.size && !session.pushSubs.size && now - session.updatedAt > (options.emptyTtlMs || EMPTY_SESSION_TTL_MS)) sessions.delete(id);
+  }
+}
+
+function heartbeat(sessions) {
+  for (const session of sessions.values()) {
+    for (const client of session.clients) {
+      if (!client.closed && !client.socket.destroyed) {
+        try {
+          client.socket.write(frame(JSON.stringify({ type: "ping" })));
+        } catch {
+          close(client);
+        }
+      }
     }
   }
 }
 
-function createRelayServer({ relayPath = process.env.REMOTE_RELAY_PATH || "/remote-ws" } = {}) {
+// 推送订阅要跨中继重启存活：手机不会因为服务端重启就再也收不到唤醒。
+// 只持久化订阅本身（很小），事件历史仍在内存里，断线补齐由桌面 outbox 负责。
+function loadPushState(statePath) {
+  if (!statePath) return new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const entries = Array.isArray(raw && raw.sessions) ? raw.sessions : [];
+    const restored = new Map();
+    for (const entry of entries) {
+      if (!entry || !SESSION_ID_PATTERN.test(entry.id) || !Array.isArray(entry.pushSubs)) continue;
+      const subs = new Map();
+      for (const sub of entry.pushSubs.slice(0, MAX_PUSH_SUBS)) {
+        if (sub && typeof sub.endpoint === "string" && sub.keys) subs.set(sub.endpoint, { endpoint: sub.endpoint, keys: sub.keys });
+      }
+      if (subs.size) restored.set(entry.id, subs);
+    }
+    return restored;
+  } catch {
+    return new Map();
+  }
+}
+
+function savePushState(sessions, statePath) {
+  if (!statePath) return false;
+  const entries = [];
+  for (const session of sessions.values()) {
+    if (!session.pushSubs.size) continue;
+    entries.push({ id: session.id, pushSubs: [...session.pushSubs.values()] });
+  }
+  try {
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const temporary = `${statePath}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({ version: 1, sessions: entries }));
+    fs.renameSync(temporary, statePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function createRelayServer({ relayPath = process.env.REMOTE_RELAY_PATH || "/remote-ws", emptyTtlMs, vapidPublicKey = process.env.VAPID_PUBLIC_KEY || "", vapidPrivateKey = process.env.VAPID_PRIVATE_KEY || "", vapidContact = process.env.VAPID_CONTACT || "mailto:admin@example.com", fetchImpl, statePath = process.env.REMOTE_RELAY_STATE || "" } = {}) {
   const sessions = new Map();
+  const options = { relayPath, emptyTtlMs, vapidPublicKey, vapidPrivateKey, vapidContact, fetchImpl, statePath, saveState: null };
+  options.saveState = () => savePushState(sessions, statePath);
+  for (const [id, pushSubs] of loadPushState(statePath)) {
+    sessions.set(id, { id, clients: new Set(), relaySeq: 0, history: [], pushSubs, updatedAt: Date.now() });
+  }
   const server = http.createServer((request, response) => {
     if (request.url === "/healthz") return response.end("ok\n");
     response.writeHead(404).end();
   });
-  server.on("upgrade", (request, socket, head) => acceptUpgrade(request, socket, head, sessions, relayPath));
-  const reaper = setInterval(() => reap(sessions), DISCONNECTED_SESSION_TTL_MS);
-  reaper.unref();
-  server.on("close", () => clearInterval(reaper));
+  server.on("upgrade", (request, socket, head) => acceptUpgrade(request, socket, head, sessions, options));
+  const sweeper = setInterval(() => {
+    reap(sessions, options);
+    heartbeat(sessions);
+  }, SWEEP_MS);
+  sweeper.unref();
+  server.on("close", () => clearInterval(sweeper));
   return { server, sessions };
+}
+
+// --- Web Push（RFC8292 VAPID + RFC8291 aes128gcm），纯 node:crypto 实现 ---
+
+function base64UrlDecode(value) {
+  return Buffer.from(String(value).replace(/-/g, "+").replace(/_/g, "/"), "base64");
+}
+
+function base64UrlEncode(value) {
+  return Buffer.from(value).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function vapidKeysFromEnv(options) {
+  if (!options || !options.vapidPublicKey || !options.vapidPrivateKey) return null;
+  try {
+    const publicRaw = base64UrlDecode(options.vapidPublicKey);
+    const privateRaw = base64UrlDecode(options.vapidPrivateKey);
+    if (publicRaw.length !== 65 || publicRaw[0] !== 0x04 || privateRaw.length !== 32) return null;
+    return { publicRaw, privateRaw };
+  } catch {
+    return null;
+  }
+}
+
+function vapidJwt(endpoint, vapid, nowMs) {
+  const header = base64UrlEncode(JSON.stringify({ typ: "JWT", alg: "ES256" }));
+  const body = base64UrlEncode(JSON.stringify({
+    aud: new URL(endpoint).origin,
+    exp: Math.floor(nowMs / 1000) + PUSH_TTL_SECONDS,
+    sub: vapid.contact,
+  }));
+  const data = `${header}.${body}`;
+  const key = crypto.createPrivateKey({
+    key: {
+      kty: "EC", crv: "P-256",
+      x: base64UrlEncode(vapid.publicRaw.subarray(1, 33)),
+      y: base64UrlEncode(vapid.publicRaw.subarray(33, 65)),
+      d: base64UrlEncode(vapid.privateRaw),
+    },
+    format: "jwk",
+  });
+  const signature = crypto.sign("sha256", Buffer.from(data), key);
+  return `${data}.${base64UrlEncode(signature)}`;
+}
+
+// RFC 8291 aes128gcm：浏览器推送服务只认这一套派生，不能混用旧的 aesgcm 上下文。
+function encryptPushBody(p256dh, auth, plaintext, salt = crypto.randomBytes(16), server = null) {
+  const clientKey = base64UrlDecode(p256dh);
+  const authSecret = base64UrlDecode(auth);
+  const ecdh = server || crypto.createECDH("prime256v1");
+  if (!server) ecdh.generateKeys();
+  const serverKey = ecdh.getPublicKey();
+  const shared = ecdh.computeSecret(clientKey);
+  const keyInfo = Buffer.concat([Buffer.from("WebPush: info\u0000", "utf8"), clientKey, serverKey]);
+  const ikm = Buffer.from(crypto.hkdfSync("sha256", shared, authSecret, keyInfo, 32));
+  const cek = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\u0000", "utf8"), 16));
+  const nonce = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\u0000", "utf8"), 12));
+  const padded = Buffer.concat([Buffer.from(plaintext), Buffer.from([0x02])]);
+  const cipher = crypto.createCipheriv("aes-128-gcm", cek, nonce);
+  const body = Buffer.concat([cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
+  const header = Buffer.alloc(16 + 4 + 1);
+  salt.copy(header, 0);
+  header.writeUInt32BE(RECORD_SIZE, 16);
+  header.writeUInt8(serverKey.length, 20);
+  return { payload: Buffer.concat([header, serverKey, body]) };
+}
+
+async function sendWebPush(sub, kind, vapid, fetchImpl) {
+  const texts = { approval: ["PI Desktop", "需要你的确认，打开查看"], settled: ["PI Desktop", "任务已完成，打开查看"] };
+  const [title, body] = texts[kind] || texts.settled;
+  const { payload } = encryptPushBody(sub.keys.p256dh, sub.keys.auth, JSON.stringify({ title, body }));
+  const jwt = vapidJwt(sub.endpoint, vapid, Date.now());
+  const sender = fetchImpl || globalThis.fetch;
+  const response = await sender(sub.endpoint, {
+    method: "POST",
+    headers: {
+      TTL: String(PUSH_TTL_SECONDS),
+      "Content-Length": String(payload.length),
+      "Content-Type": "application/octet-stream",
+      "Content-Encoding": "aes128gcm",
+      Authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
+    },
+    body: payload,
+  });
+  if (response.status === 404 || response.status === 410) {
+    const error = new Error("push subscription gone");
+    error.gone = true;
+    throw error;
+  }
+  if (!response.ok) throw new Error(`push failed: ${response.status}`);
+}
+
+function pushToEndpoints(session, kind, options) {
+  const vapidKeys = vapidKeysFromEnv(options);
+  if (!vapidKeys || !session.pushSubs.size) return;
+  const vapid = { ...vapidKeys, publicKey: options.vapidPublicKey, contact: options.vapidContact };
+  for (const [endpoint, sub] of [...session.pushSubs]) {
+    sendWebPush(sub, kind, vapid, options && options.fetchImpl).catch((error) => {
+      if (!error || !error.gone) return;
+      session.pushSubs.delete(endpoint);
+      if (typeof options.saveState === "function") options.saveState();
+    });
+  }
 }
 
 if (require.main === module) {
@@ -182,4 +440,4 @@ if (require.main === module) {
   server.listen(Number(process.env.PORT || 8080), "0.0.0.0");
 }
 
-module.exports = { createRelayServer, nextFrame };
+module.exports = { createRelayServer, nextFrame, encryptPushBody, vapidJwt, loadPushState, savePushState };

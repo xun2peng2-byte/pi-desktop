@@ -1159,6 +1159,85 @@ function createChannelManager(deps) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 远程（手机）无头挂载：手机可以打开任意会话，而桌面正在显示的会话不受影响。
+  // 全程不调用 setActive，activeKey / currentCwd / 渲染进程视图都保持原样。
+  // ---------------------------------------------------------------------------
+
+  /** 池中每个频道对远程索引可见的运行状态。 */
+  function channelStates() {
+    const states = [];
+    for (const channel of pool.values()) {
+      if (!channel || !channel.sessionFile) continue;
+      states.push({
+        file: channel.sessionFile,
+        cwd: channel.cwd || "",
+        busy: isChannelBusy(channel),
+        pendingUi: !!(channel.pendingUi && channel.pendingUi.size),
+        dead: !!channel.dead,
+        active: channel.sessionFile === activeKey,
+      });
+    }
+    return states;
+  }
+
+  /** 每个会话当前挂起的扩展 UI 请求，供远程索引判定「待确认」。 */
+  function pendingUiByFile() {
+    const map = new Map();
+    for (const channel of pool.values()) {
+      if (!channel || !channel.sessionFile || !channel.pendingUi || !channel.pendingUi.size) continue;
+      map.set(channel.sessionFile, [...channel.pendingUi.values()]);
+    }
+    return map;
+  }
+
+  function getSessionPendingUi(sessionFile) {
+    const channel = pool.get(sessionFile);
+    return channel && channel.pendingUi ? [...channel.pendingUi.values()] : [];
+  }
+
+  function getSessionBundle(sessionFile) {
+    const channel = pool.get(sessionFile);
+    if (!channel || channel.dead || !channel.client.running) return null;
+    return channelBundle(channel);
+  }
+
+  /** 为远程会话准备后台频道：已在池中直接复用，否则新起一个并切到该会话。 */
+  async function mountSessionHeadless(sessionFile) {
+    if (typeof sessionFile !== "string" || !sessionFile) throw new TypeError("会话文件无效");
+    const pooled = pool.get(sessionFile);
+    if (pooled && !pooled.dead && pooled.client.running) {
+      pooled.lastActive = now();
+      return channelBundle(pooled);
+    }
+    const codexSession = typeof getCodexSession === "function" ? getCodexSession(sessionFile) : null;
+    const sessionCwd = String(sessionFile).startsWith("codex-")
+      ? (codexSession && codexSession.cwd) || null
+      : await readSessionCwd(sessionFile);
+    const targetCwd = sessionCwd || runtimeState.currentCwd;
+    if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
+    // 只复用「非活动」的空闲频道，绝不动桌面正在用的那一个。
+    const reusable = [...pool.values()].find((candidate) => candidate
+      && candidate.cwd === targetCwd
+      && candidate.sessionFile !== activeKey
+      && !candidate.dead
+      && candidate.client.running
+      && isChannelIdle(candidate));
+    const channel = reusable || await spawnChannel(targetCwd, { sessionFile, sessionMetadata: codexSession });
+    if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
+    channel.spare = false;
+    channel.lastActive = now();
+    if (channel.sessionFile === sessionFile) return channelBundle(channel);
+    const switched = await switchChannelSession(channel, sessionFile, sessionSwitchCommand(sessionFile, codexSession), null);
+    const response = switched && switched.response;
+    if (!response || !response.success || (response.data && response.data.cancelled)) {
+      throw new Error((response && response.error) || "远程会话挂载失败");
+    }
+    if (!switched.syncedSettings || !switched.syncedSettings.ok) throw new Error("远程会话状态同步失败");
+    channel.lastActive = now();
+    return channelBundle(channel, { stateResponse: switched.syncedSettings.stateResponse });
+  }
+
   function sendToSession(sessionFile, command) {
     const channel = pool.get(sessionFile);
     return sendChannelCommand(channel, command);
@@ -1505,6 +1584,11 @@ function createChannelManager(deps) {
       const channel = activeChannel();
       return channel ? [...channel.pendingUi.values()] : [];
     },
+    mountSessionHeadless,
+    getSessionBundle,
+    getSessionPendingUi,
+    channelStates,
+    pendingUiByFile,
     getCurrentCwd: () => runtimeState.currentCwd,
     forgetCodexSession: (file) => typeof forgetCodexSession === "function" ? forgetCodexSession(file) : false,
     setKernel,

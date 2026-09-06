@@ -12,11 +12,56 @@
 
 ## 手机远程控制
 
-远程控制由桌面端主动连到 `/remote-ws`，手机通过桌面端显示的一次性二维码进入 `/remote/`。配对信息只放在 URL fragment（`#pair=...`）中，不会发送到服务器访问日志或 Referer；微信扫一扫会在微信内置网页中直接打开。中继只按随机会话 ID 转发 AES-GCM 密文，不保存消息、项目内容或配对密钥。桌面端只接受手机发送的提示、停止和当前 Pi 交互请求的响应，不会把手机页面变成通用终端。
+桌面端主动连到 `/remote-ws`，手机通过桌面端显示的二维码进入 `/remote/`。配对信息只放在 URL fragment
+（`#pair=...`）中，不会进入服务器访问日志或 Referer；微信扫一扫会在微信内置网页中直接打开。
+中继只按随机会话 ID 转发 AES-GCM 密文，不保存消息、项目内容或配对密钥。
 
-生产环境必须在 HTTPS 反向代理之后使用：手机页面需要 HTTPS 才能使用 Web Crypto，桌面配置中的中继地址必须是 `wss://`，手机页面地址必须是 `https://`。当前 `compose.yaml` 暴露的 Nginx 仍监听 80，部署时应由现有 TLS 入口终结证书并转发到该容器；未配置 TLS 时远程控制会明确拒绝启动。
+### 协议要点
 
-已有 Caddy 网关的服务器使用 `compose.caddy-gateway.yaml`，并设置 `PI_DESKTOP_CADDY_NETWORK` 为 Caddy 已加入的 Docker 网络。该清单不会监听宿主机端口；将 `caddy-remote-routes.caddyfile` 的 HTTPS 路由置于原站点的兜底 `handle` 之前即可发布 `/remote/` 和 `/remote-ws`。
+- **会话清单**：桌面把所有频道（不只当前会话）的状态汇总成 `session_index` 下发，手机首屏据此渲染
+  「待你确认 / 运行中 / 全部会话」。手机打开某个会话时发 `subscribe`，桌面**无头挂载**该会话并回
+  `session_snapshot`，全程不改变桌面正在显示的会话。
+- **增量与补齐**：桌面每条载荷带单调递增 `seq`，并保留最近 200 条 outbox。全量载荷（清单、快照）
+  任何时候都能直接应用；增量（`events`、`command_result`）必须序号连续，出现空洞时手机发
+  `resync {lastSeq}` 让桌面从最后一个连续序号补发。补发会重新加密，所以去重靠 `seq` 而不是信封 id。
+- **命令白名单**：手机只能发 `prompt` / `abort` / `extension_ui_response` / `set_model` /
+  `set_thinking_level`，且必须带目标会话文件，由桌面定向路由到对应频道。手机页面不是通用终端。
+- **设备与撤销**：手机首次连接时上报设备标识并被登记，桌面弹窗可随时撤销；被撤销的设备命令立即被拒
+  并收到 `revoked` 通知。需要彻底清场时重新配对，根密钥轮换后所有旧链接一次失效。
+
+### 推送
+
+中继实现 RFC 8292 VAPID + RFC 8291 aes128gcm，纯 `node:crypto`，无第三方依赖。
+桌面只发不含内容的唤醒信号（`approval` / `settled`），正文仍在端到端密文里。
+配置方式：
+
+```bash
+VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_CONTACT=mailto:you@example.com docker compose up -d
+```
+
+未配置 VAPID 时降级为「页面在前台才有站内提醒」，功能不受影响。
+推送订阅写入 `REMOTE_RELAY_STATE`（compose 中为命名卷 `remote-relay-state` 挂到 `/data`），
+中继重启后手机仍能被唤醒；事件历史只在内存里，断线补齐由桌面 outbox 负责。
+
+### 首屏与压缩
+
+手机页在移动网络下的冷启动成本几乎全是脚本与样式的传输量，`nginx.conf` 已开启 gzip
+（`text/css`、`application/javascript`、`application/manifest+json` 等）。自建反向代理替换该配置时
+务必保留压缩，否则冷启动会明显变慢：本项目实测在四倍 CPU 降速与 4G 模拟下，开启压缩后
+首次内容绘制从 380ms 降到 250ms 左右，清单可用时间从 880ms 降到 550ms 左右。
+
+页面自身也按首屏裁剪：只有会话清单需要的脚本随首屏加载，Markdown 渲染与思考过滤在空闲时再取；
+Service Worker 采用缓存优先加后台更新，二次打开约 40ms 就能看到内容。
+
+### 部署要求
+
+生产环境必须在 HTTPS 反向代理之后使用：手机页面需要 HTTPS 才能使用 Web Crypto、Service Worker
+与推送，桌面配置中的中继地址必须是 `wss://`，手机页面地址必须是 `https://`。当前 `compose.yaml`
+暴露的 Nginx 仍监听 80，部署时应由现有 TLS 入口终结证书并转发到该容器；未配置 TLS 时远程控制会明确拒绝启动。
+
+已有 Caddy 网关的服务器使用 `compose.caddy-gateway.yaml`，并设置 `PI_DESKTOP_CADDY_NETWORK` 为 Caddy
+已加入的 Docker 网络。该清单不会监听宿主机端口；将 `caddy-remote-routes.caddyfile` 的 HTTPS 路由置于
+原站点的兜底 `handle` 之前即可发布 `/remote/` 和 `/remote-ws`。
 
 ## 一键发布
 

@@ -6,6 +6,14 @@ services:
     restart: unless-stopped
     expose:
       - "8080"
+    environment:
+      # 推送订阅落盘，中继重启后手机仍能被唤醒；未配置 VAPID 时只做站内唤醒。
+      REMOTE_RELAY_STATE: /data/relay-state.json
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_CONTACT: ${VAPID_CONTACT:-mailto:admin@example.com}
+    volumes:
+      - remote-relay-state:/data
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -37,3 +45,6 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+
+volumes:
+  remote-relay-state:

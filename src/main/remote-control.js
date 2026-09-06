@@ -9,13 +9,28 @@ const {
   decryptPayload,
   importPairingKey,
 } = require("./remote-crypto");
+const { RemoteSessionIndex } = require("./remote-sessions");
+const { RemoteDeviceRegistry, isDeviceId } = require("./remote-devices");
 
-const PAIRING_TTL_MS = 60 * 60 * 1000;
-const RECONNECT_DELAY_MS = 2000;
+// 30 天设备信任：扫一次管一个月，不再 1 小时过期反复扫码。
+const PAIRING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30000;
+const HEARTBEAT_MS = 25000;
+// 事件合并窗口：流式 text_delta 在此窗口内只做一次加密发送，手机端一次渲染。
+const BATCH_WINDOW_MS = 30;
+// 会话清单合并窗口：状态抖动不至于每次都全量重发清单。
+const INDEX_WINDOW_MS = 250;
 const SESSION_ID_BYTES = 18;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_SEEN_MESSAGE_IDS = 1024;
+// 断线续传窗口：保留最近 N 个已发布载荷，手机凭 lastSeq 补齐，超窗则全量快照。
+const OUTBOX_LIMIT = 200;
+const NOTIFY_SETTLED_MIN_MS = 60 * 1000;
+const MAX_WATCHED_SESSIONS = 8;
 const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "edit_message"]);
+// 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
+const SESSION_COMMANDS = new Set(["prompt", "abort", "extension_ui_response", "set_model", "set_thinking_level"]);
 
 function messageOf(error) {
   return String(error && error.message ? error.message : error || "未知错误");
@@ -25,14 +40,30 @@ function localhost(hostname) {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
+function lanHost(hostname) {
+  if (localhost(hostname)) return true;
+  if (/(^|\.)local$/.test(hostname)) return true;
+  if (/^10\.\d+\.\d+\.\d+$/.test(hostname)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(hostname)) return true;
+  const segment = hostname.match(/^172\.(\d+)\.\d+\.\d+$/);
+  const block = segment ? Number(segment[1]) : -1;
+  return block >= 16 && block <= 31;
+}
+
 function normalizeEndpoint(value, kind) {
   const url = new URL(String(value || "").trim());
   const secure = kind === "relay" ? url.protocol === "wss:" : url.protocol === "https:";
-  const local = localhost(url.hostname) && (url.protocol === "ws:" || url.protocol === "http:");
+  // 中继只转发端到端密文，局域网明文 WS 不泄露内容，允许直连加速。
+  const local = kind === "relay" ? lanHost(url.hostname) && url.protocol === "ws:" : localhost(url.hostname) && (url.protocol === "ws:" || url.protocol === "http:");
   if (!secure && !local) throw new TypeError(`${kind === "relay" ? "中继" : "手机页面"}必须使用 HTTPS/WSS`);
   url.hash = "";
   if (kind === "web" && !url.pathname.endsWith("/")) url.pathname += "/";
   return kind === "relay" ? url.toString().replace(/\/$/, "") : url.toString();
+}
+
+function normalizeOptionalRelay(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  return normalizeEndpoint(value, "relay");
 }
 
 function pairingUrl(webUrl, pairing) {
@@ -47,7 +78,13 @@ function listen(socket, type, callback) {
 }
 
 function socketData(value) {
-  return value && Object.hasOwn(value, "data") ? value.data : value;
+  if (typeof value === "string" || Buffer.isBuffer(value)) return value;
+  if (value && typeof value === "object" && "data" in value) return value.data;
+  return value;
+}
+
+function socketOpen(socket) {
+  return !!socket && socket.readyState === 1;
 }
 
 function remoteCommand(command, pendingUi) {
@@ -122,6 +159,41 @@ function validateRemoteAction(command, navigation, bundle) {
   };
 }
 
+/** 会话级命令：只放行手机真正需要的几种，并按会话文件定向。 */
+function sessionCommand(command, pendingUi) {
+  if (!command || typeof command !== "object" || !SESSION_COMMANDS.has(command.type)) {
+    throw new TypeError("远程命令不被允许");
+  }
+  if (command.type === "abort") return { type: "abort" };
+  if (command.type === "prompt") {
+    if (typeof command.message !== "string" || !command.message.trim() || command.message.length > MAX_PROMPT_CHARS) {
+      throw new TypeError("远程消息内容无效");
+    }
+    const prompt = { type: "prompt", message: command.message };
+    if (Array.isArray(command.images) && command.images.length) {
+      prompt.images = command.images
+        .filter((image) => image && typeof image.data === "string" && typeof image.mediaType === "string")
+        .slice(0, 8)
+        .map((image) => ({ data: image.data, mediaType: image.mediaType }));
+      if (!prompt.images.length) delete prompt.images;
+    }
+    return prompt;
+  }
+  if (command.type === "set_model") {
+    if (typeof command.provider !== "string" || typeof command.modelId !== "string") throw new TypeError("远程模型选择无效");
+    return { type: "set_model", provider: command.provider, modelId: command.modelId };
+  }
+  if (command.type === "set_thinking_level") {
+    if (typeof command.level !== "string" || !command.level) throw new TypeError("远程思考级别无效");
+    return { type: "set_thinking_level", level: command.level };
+  }
+  return remoteCommand(command, pendingUi);
+}
+
+function sessionFileOf(value) {
+  return typeof value === "string" && value ? value : "";
+}
+
 class RemoteControlManager {
   constructor(options) {
     this.configStore = options.configStore;
@@ -134,6 +206,13 @@ class RemoteControlManager {
     this.switchSession = options.switchSession;
     this.editMessage = options.editMessage;
     this.isActiveSession = options.isActiveSession;
+    // 多会话能力：缺省时退回「只跟随桌面当前会话」的旧行为。
+    this.mountSession = options.mountSession || null;
+    this.getSessionBundle = options.getSessionBundle || null;
+    this.getSessionPendingUi = options.getSessionPendingUi || null;
+    this.channelStates = options.channelStates || (() => []);
+    this.pendingUiByFile = options.pendingUiByFile || (() => new Map());
+    this.isDesktopFocused = options.isDesktopFocused || (() => false);
     this.WebSocket = options.WebSocket || globalThis.WebSocket;
     this.randomBytes = options.randomBytes || randomBytes;
     this.qrcode = options.qrcode || QRCode;
@@ -142,15 +221,28 @@ class RemoteControlManager {
     this.clearTimeout = options.clearTimeout || clearTimeout;
     const stored = this.configStore.read().remoteControl || {};
     this.relayUrl = stored.relayUrl || options.defaultRelayUrl || "";
+    this.lanRelayUrl = stored.lanRelayUrl || options.defaultLanRelayUrl || "";
     this.webUrl = stored.webUrl || options.defaultWebUrl || "";
+    this.muteWhenFocused = stored.muteWhenFocused !== false;
     this.pairing = null;
-    this.socket = null;
-    this.expiryTimer = null;
+    this.sockets = new Map();
+    this.socketMeta = new Map();
     this.reconnectTimer = null;
-    this.mobileConnected = false;
+    this.reconnectAttempt = 0;
+    this.batchTimer = null;
+    this.indexTimer = null;
+    this.heartbeatTimer = null;
+    this.batch = new Map();
+    this.outbox = [];
+    this.seq = 0;
+    this.mobileCount = 0;
     this.lastError = "";
+    this.lastSettledNotify = 0;
     this.pendingUi = new Map();
     this.seenMessageIds = new Set();
+    this.sessionIndex = new RemoteSessionIndex({ now: this.now });
+    this.deviceRegistry = new RemoteDeviceRegistry({ configStore: this.configStore, now: this.now });
+    this.deviceSubs = new Map();
   }
 
   registerIpc(ipcMain) {
@@ -158,6 +250,27 @@ class RemoteControlManager {
     ipcMain.handle("remoteControl:configure", async (_event, config) => this.result(() => this.configure(config)));
     ipcMain.handle("remoteControl:start", async () => this.result(() => this.startPairing()));
     ipcMain.handle("remoteControl:stop", () => ({ ok: true, ...this.stopPairing() }));
+    ipcMain.handle("remoteControl:devices", () => ({ ok: true, devices: this.deviceRegistry.list() }));
+    ipcMain.handle("remoteControl:revokeDevice", (_event, id) => this.deviceAction("revoke", id));
+    ipcMain.handle("remoteControl:restoreDevice", (_event, id) => this.deviceAction("restore", id));
+    ipcMain.handle("remoteControl:removeDevice", (_event, id) => this.deviceAction("remove", id));
+    ipcMain.handle("remoteControl:setMute", (_event, value) => ({ ok: true, ...this.setMute(value) }));
+  }
+
+  deviceAction(action, id) {
+    const result = this.deviceRegistry[action](id);
+    if (!result.ok) return { ok: false, error: result.error };
+    if (action !== "restore") this.dropDevice(id);
+    if (action === "revoke") this.publish({ type: "revoked", deviceId: id }).catch(() => {});
+    this.emitStatus();
+    return { ok: true, devices: this.deviceRegistry.list() };
+  }
+
+  setMute(value) {
+    this.muteWhenFocused = !!value;
+    this.persist();
+    this.emitStatus();
+    return this.status();
   }
 
   async result(action) {
@@ -168,47 +281,85 @@ class RemoteControlManager {
     }
   }
 
+  relayUrls() {
+    const urls = [];
+    if (this.lanRelayUrl) urls.push(this.lanRelayUrl);
+    if (this.relayUrl) urls.push(this.relayUrl);
+    return [...new Set(urls)];
+  }
+
   status() {
     return {
       configured: !!(this.relayUrl && this.webUrl),
       active: !!this.pairing,
       relayUrl: this.relayUrl,
+      lanRelayUrl: this.lanRelayUrl,
+      relayUrls: this.pairing ? this.pairing.relayUrls : this.relayUrls(),
       webUrl: this.webUrl,
       pairUrl: this.pairing ? this.pairing.pairUrl : "",
       qrDataUrl: this.pairing ? this.pairing.qrDataUrl : "",
       expiresAt: this.pairing ? this.pairing.expiresAt : null,
-      mobileConnected: this.mobileConnected,
+      mobileConnected: this.mobileCount > 0,
+      deviceCount: this.mobileCount,
+      devices: this.deviceRegistry.list(),
+      watching: [...this.watched()],
+      muteWhenFocused: this.muteWhenFocused,
+      transports: [...this.sockets.keys()].map((url) => ({ url, connected: socketOpen(this.sockets.get(url)) })),
       lastError: this.lastError,
     };
   }
 
   emitStatus() {
-    this.sendToRenderer("remote-control:status", this.status());
+    if (typeof this.sendToRenderer === "function") this.sendToRenderer("remote-control:status", this.status());
+  }
+
+  persist() {
+    this.configStore.update((value) => {
+      const previous = value.remoteControl || {};
+      value.remoteControl = {
+        ...previous,
+        relayUrl: this.relayUrl,
+        lanRelayUrl: this.lanRelayUrl,
+        webUrl: this.webUrl,
+        muteWhenFocused: this.muteWhenFocused,
+        pairing: this.pairing ? {
+          sessionId: this.pairing.sessionId,
+          secret: this.pairing.secret,
+          relayUrls: this.pairing.relayUrls,
+          expiresAt: this.pairing.expiresAt,
+        } : null,
+      };
+    });
   }
 
   configure(config) {
     const relayUrl = normalizeEndpoint(config && config.relayUrl, "relay");
+    const lanRelayUrl = normalizeOptionalRelay(config && (config.lanRelayUrl ?? this.lanRelayUrl));
     const webUrl = normalizeEndpoint(config && config.webUrl, "web");
-    this.configStore.update((value) => { value.remoteControl = { relayUrl, webUrl }; });
     this.relayUrl = relayUrl;
+    this.lanRelayUrl = lanRelayUrl;
     this.webUrl = webUrl;
     this.lastError = "";
+    this.persist();
     this.emitStatus();
     return this.status();
   }
 
-  async startPairing() {
-    const relayUrl = normalizeEndpoint(this.relayUrl, "relay");
+  async buildPairing(relayUrls, previous) {
+    const sessionId = previous && previous.sessionId ? previous.sessionId : encodeBase64Url(this.randomBytes(SESSION_ID_BYTES));
+    const secret = previous && previous.secret ? previous.secret : createPairingSecret(this.randomBytes);
     const webUrl = normalizeEndpoint(this.webUrl, "web");
-    if (!this.WebSocket) throw new Error("当前运行时不支持 WebSocket");
-    this.stopPairing();
-    const sessionId = encodeBase64Url(this.randomBytes(SESSION_ID_BYTES));
-    const secret = createPairingSecret(this.randomBytes);
-    const token = encodeBase64Url(Buffer.from(JSON.stringify({ sessionId, secret, relayUrl })));
-    const url = pairingUrl(webUrl, token);
-    this.pairing = {
+    const token = encodeBase64Url(Buffer.from(JSON.stringify({
       sessionId,
-      relayUrl,
+      secret,
+      relayUrl: relayUrls[relayUrls.length - 1],
+      relayUrls,
+    })));
+    const url = pairingUrl(webUrl, token);
+    return {
+      sessionId,
+      secret,
+      relayUrls,
       key: await importPairingKey(secret),
       pairUrl: url,
       qrDataUrl: await this.qrcode.toDataURL(url, {
@@ -216,58 +367,127 @@ class RemoteControlManager {
         width: 320,
         color: { dark: "#000000ff", light: "#ffffffff" },
       }),
-      expiresAt: this.now() + PAIRING_TTL_MS,
+      expiresAt: previous && previous.expiresAt > this.now() ? previous.expiresAt : this.now() + PAIRING_TTL_MS,
     };
-    this.expiryTimer = this.setTimeout(() => this.stopPairing(), PAIRING_TTL_MS);
-    if (this.expiryTimer && typeof this.expiryTimer.unref === "function") this.expiryTimer.unref();
-    this.connect();
+  }
+
+  async startPairing() {
+    const relayUrls = this.relayUrls().map((url) => normalizeEndpoint(url, "relay"));
+    if (!relayUrls.length) throw new Error("请先配置中继地址");
+    if (!this.WebSocket) throw new Error("当前运行时不支持 WebSocket");
+    this.closeSockets();
+    this.pairing = await this.buildPairing(relayUrls, null);
+    this.seq = 0;
+    this.outbox = [];
+    this.deviceSubs.clear();
+    this.persist();
+    this.connectAll();
+    this.ensureHeartbeat();
+    this.emitStatus();
+    return this.status();
+  }
+
+  async resume() {
+    const saved = this.configStore.read().remoteControl || {};
+    if (this.pairing || !saved.pairing || !saved.pairing.sessionId || !saved.pairing.secret) return this.status();
+    if (saved.pairing.expiresAt <= this.now()) return this.status();
+    if (!this.WebSocket) return this.status();
+    this.pairing = await this.buildPairing(saved.pairing.relayUrls || [], saved.pairing);
+    this.connectAll();
+    this.ensureHeartbeat();
     this.emitStatus();
     return this.status();
   }
 
   stopPairing() {
-    if (this.expiryTimer) this.clearTimeout(this.expiryTimer);
-    if (this.reconnectTimer) this.clearTimeout(this.reconnectTimer);
-    this.expiryTimer = null;
-    this.reconnectTimer = null;
-    const socket = this.socket;
-    this.socket = null;
-    if (socket && typeof socket.close === "function") socket.close();
+    this.clearTimer("reconnectTimer");
+    this.clearTimer("batchTimer");
+    this.clearTimer("indexTimer");
+    this.clearTimer("heartbeatTimer");
+    this.closeSockets();
     this.pairing = null;
-    this.mobileConnected = false;
+    this.mobileCount = 0;
+    this.batch.clear();
+    this.outbox = [];
+    this.seq = 0;
+    this.reconnectAttempt = 0;
+    this.deviceSubs.clear();
     this.pendingUi.clear();
     this.seenMessageIds.clear();
     this.lastError = "";
+    this.lastSettledNotify = 0;
+    this.persist();
     this.emitStatus();
     return this.status();
   }
 
-  connect() {
-    if (!this.pairing || this.socket) return;
+  clearTimer(name) {
+    if (this[name]) this.clearTimeout(this[name]);
+    this[name] = null;
+  }
+
+  later(ms, callback) {
+    const timer = this.setTimeout(callback, ms);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    return timer;
+  }
+
+  closeSockets() {
+    for (const socket of this.sockets.values()) {
+      try {
+        if (typeof socket.close === "function") socket.close();
+      } catch {
+        // 忽略关闭时的二次异常
+      }
+    }
+    this.sockets.clear();
+    this.socketMeta.clear();
+  }
+
+  connectAll() {
+    if (!this.pairing || !this.WebSocket) return;
+    for (const url of this.pairing.relayUrls) {
+      if (!this.sockets.has(url)) this.connectOne(url);
+    }
+  }
+
+  connectOne(url) {
     try {
-      const socket = new this.WebSocket(this.pairing.relayUrl);
-      this.socket = socket;
-      listen(socket, "open", () => this.onOpen(socket));
-      listen(socket, "message", (event) => this.onMessage(socketData(event)).catch((error) => this.onError(error)));
-      listen(socket, "close", () => this.onClose(socket));
+      const socket = new this.WebSocket(url);
+      this.sockets.set(url, socket);
+      this.socketMeta.set(url, { lastRelaySeq: 0, alive: false });
+      listen(socket, "open", () => this.onOpen(url, socket));
+      listen(socket, "message", (event) => this.onSocketMessage(url, socket, socketData(event)).catch((error) => this.onError(error)));
+      listen(socket, "close", () => this.onClose(url, socket));
       listen(socket, "error", (error) => this.onError(error));
     } catch (error) {
+      this.sockets.delete(url);
+      this.socketMeta.delete(url);
       this.onError(error);
       this.scheduleReconnect();
     }
   }
 
-  onOpen(socket) {
-    if (socket !== this.socket || !this.pairing) return;
+  onOpen(url, socket) {
+    if (this.sockets.get(url) !== socket || !this.pairing) return;
     this.lastError = "";
-    this.sendPlain({ type: "join", sessionId: this.pairing.sessionId, role: "desktop" });
+    this.reconnectAttempt = 0;
+    // hello 对老中继完全兼容：老 join 校验只看 sessionId+role，多余字段直接忽略。
+    this.sendTo(url, {
+      type: "hello",
+      sessionId: this.pairing.sessionId,
+      role: "desktop",
+      deviceId: "desktop",
+      lastRelaySeq: this.socketMeta.get(url)?.lastRelaySeq || 0,
+    });
     this.emitStatus();
   }
 
-  onClose(socket) {
-    if (socket !== this.socket) return;
-    this.socket = null;
-    this.mobileConnected = false;
+  onClose(url, socket) {
+    if (this.sockets.get(url) !== socket) return;
+    this.sockets.delete(url);
+    this.socketMeta.delete(url);
+    this.refreshPresence();
     this.emitStatus();
     this.scheduleReconnect();
   }
@@ -277,37 +497,125 @@ class RemoteControlManager {
     this.emitStatus();
   }
 
+  /** 指数退避重连：抖动的移动网络下不再每 2 秒硬撞，恢复时又足够快。 */
   scheduleReconnect() {
     if (!this.pairing || this.reconnectTimer || this.now() >= this.pairing.expiresAt) return;
-    this.reconnectTimer = this.setTimeout(() => {
+    const attempt = Math.min(this.reconnectAttempt, 5);
+    const delay = Math.min(RECONNECT_BASE_MS * (2 ** attempt), RECONNECT_MAX_MS);
+    this.reconnectAttempt = attempt + 1;
+    this.reconnectTimer = this.later(delay, () => {
       this.reconnectTimer = null;
-      this.connect();
-    }, RECONNECT_DELAY_MS);
-    if (this.reconnectTimer && typeof this.reconnectTimer.unref === "function") this.reconnectTimer.unref();
+      this.connectAll();
+    });
+  }
+
+  ensureHeartbeat() {
+    if (this.heartbeatTimer || !this.pairing) return;
+    this.heartbeatTimer = this.setTimeout(() => {
+      this.heartbeatTimer = null;
+      if (!this.pairing) return;
+      if (!this.sockets.size) this.connectAll();
+      for (const url of this.sockets.keys()) this.sendTo(url, { type: "ping" });
+      this.ensureHeartbeat();
+    }, HEARTBEAT_MS);
+    if (this.heartbeatTimer && typeof this.heartbeatTimer.unref === "function") this.heartbeatTimer.unref();
+  }
+
+  refreshPresence() {
+    const connected = this.mobileCount > 0;
+    if (!connected) this.mobileCount = 0;
+    return connected;
+  }
+
+  setMobileCount(count) {
+    const was = this.mobileCount > 0;
+    this.mobileCount = count;
+    const is = this.mobileCount > 0;
+    if (!is) this.deviceSubs.clear();
+    this.emitStatus();
+    return !was && is;
+  }
+
+  sendTo(url, payload) {
+    const socket = this.sockets.get(url);
+    if (!socketOpen(socket)) return false;
+    socket.send(JSON.stringify(payload));
+    return true;
+  }
+
+  broadcastPlain(payload) {
+    let sent = 0;
+    for (const url of this.sockets.keys()) {
+      if (this.sendTo(url, payload)) sent += 1;
+    }
+    return sent;
   }
 
   async onMessage(data) {
+    const entry = this.sockets.entries().next().value;
+    if (!entry) return;
+    return this.onSocketMessage(entry[0], entry[1], data);
+  }
+
+  async onSocketMessage(url, socket, data) {
     let message;
     try {
       message = JSON.parse(String(data));
     } catch {
       return;
     }
+    if (message.type === "ping") {
+      this.sendTo(url, { type: "pong" });
+      return;
+    }
+    if (message.type === "pong") {
+      const meta = this.socketMeta.get(url);
+      if (meta) meta.alive = true;
+      return;
+    }
     if (message.type === "peer" && message.role === "mobile") {
-      this.mobileConnected = !!message.connected;
-      this.emitStatus();
-      if (this.mobileConnected) {
-        try {
-          await this.sendSnapshot();
-        } catch (error) {
-          this.onError(error);
-        }
+      if (this.setMobileCount(message.connected ? 1 : 0) && message.connected) await this.greetMobile();
+      return;
+    }
+    if (message.type === "presence" && Array.isArray(message.devices)) {
+      const count = message.devices.filter((device) => device && device.role === "mobile").length;
+      if (this.setMobileCount(count) && count > 0) await this.greetMobile();
+      return;
+    }
+    if (message.type === "catchup" && Array.isArray(message.items)) {
+      for (const item of message.items) {
+        if (item && typeof item.relaySeq === "number") this.noteRelaySeq(url, item.relaySeq);
+        if (item && item.data) await this.handleEnvelope(item.data);
       }
       return;
     }
+    if (message.type === "resync_required") {
+      await this.greetMobile();
+      return;
+    }
     if (message.type !== "data" || !this.pairing) return;
+    if (typeof message.relaySeq === "number") this.noteRelaySeq(url, message.relaySeq);
+    await this.handleEnvelope(message.data);
+  }
+
+  /** 手机连上（或需要重同步）时先给清单，再给当前会话快照。 */
+  async greetMobile() {
     try {
-      const decrypted = await decryptPayload(this.pairing.key, message.data);
+      await this.publishIndex();
+      await this.sendSnapshot();
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  noteRelaySeq(url, relaySeq) {
+    const meta = this.socketMeta.get(url);
+    if (meta && relaySeq > meta.lastRelaySeq) meta.lastRelaySeq = relaySeq;
+  }
+
+  async handleEnvelope(envelope) {
+    try {
+      const decrypted = await decryptPayload(this.pairing.key, envelope);
       if (this.seenMessageIds.has(decrypted.id)) return;
       this.rememberMessage(decrypted.id);
       await this.handlePayload(decrypted.payload);
@@ -323,19 +631,186 @@ class RemoteControlManager {
     this.seenMessageIds.delete(this.seenMessageIds.values().next().value);
   }
 
-  sendPlain(payload) {
-    if (!this.socket || this.socket.readyState !== 1) return false;
-    this.socket.send(JSON.stringify(payload));
+  async deliver(payload) {
+    if (!this.pairing) return false;
+    const envelope = await encryptPayload(this.pairing.key, payload, this.randomBytes);
+    return this.broadcastPlain({ type: "data", data: envelope });
+  }
+
+  async publish(payload) {
+    if (!this.pairing) return 0;
+    this.seq += 1;
+    const versioned = { ...payload, seq: this.seq };
+    this.outbox.push(versioned);
+    if (this.outbox.length > OUTBOX_LIMIT) this.outbox.splice(0, this.outbox.length - OUTBOX_LIMIT);
+    await this.deliver(versioned);
+    return versioned.seq;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 会话清单与订阅：手机看到的是整台机器的会话，而不是桌面当前那一个。
+  // ---------------------------------------------------------------------------
+
+  watched() {
+    const files = new Set();
+    for (const set of this.deviceSubs.values()) {
+      for (const file of set) files.add(file);
+    }
+    return files;
+  }
+
+  isWatched(file) {
+    if (!file) return false;
+    for (const set of this.deviceSubs.values()) {
+      if (set.has(file)) return true;
+    }
+    return false;
+  }
+
+  isActive(file) {
+    if (!file) return false;
+    if (typeof this.isActiveSession === "function") return !!this.isActiveSession(file);
+    return false;
+  }
+
+  dropDevice(deviceId) {
+    if (this.deviceSubs.delete(deviceId)) this.scheduleIndex();
+  }
+
+  activeFileFromChannels(channels) {
+    const entry = (channels || []).find((channel) => channel && channel.active);
+    return entry ? entry.file : "";
+  }
+
+  async buildIndex() {
+    const navigation = safeNavigation(this.getNavigation ? await this.getNavigation() : null);
+    const channels = this.channelStates() || [];
+    this.sessionIndex.syncAttention(this.pendingUiByFile() || new Map());
+    return this.sessionIndex.build({
+      navigation,
+      channels,
+      activeFile: this.activeFileFromChannels(channels),
+      subscriptions: [...this.watched()],
+    });
+  }
+
+  async publishIndex() {
+    if (!this.pairing) return 0;
+    return this.publish({ type: "session_index", index: await this.buildIndex() });
+  }
+
+  scheduleIndex() {
+    if (this.indexTimer || !this.pairing) return;
+    this.indexTimer = this.later(INDEX_WINDOW_MS, () => {
+      this.indexTimer = null;
+      this.publishIndex().catch((error) => this.onError(error));
+    });
+  }
+
+  sessionPending(file) {
+    if (typeof this.getSessionPendingUi === "function" && file) return this.getSessionPendingUi(file) || [];
+    this.syncPendingUi();
+    return [...this.pendingUi.values()];
+  }
+
+  /** 挂载并下发某个会话的完整快照；桌面当前显示的会话不会因此改变。 */
+  async sendSessionSnapshot(file) {
+    if (!this.pairing || !file) return 0;
+    let bundle = null;
+    let error = "";
+    try {
+      if (typeof this.mountSession === "function") bundle = await this.mountSession(file);
+      else if (typeof this.getSessionBundle === "function") bundle = await this.getSessionBundle(file);
+      else if (this.isActive(file)) bundle = await this.getSnapshot();
+    } catch (failure) {
+      error = messageOf(failure);
+    }
+    return this.publish({
+      type: "session_snapshot",
+      file,
+      bundle: remoteBundle(bundle),
+      interactions: this.sessionPending(file),
+      error,
+    });
+  }
+
+  async subscribe(deviceId, file) {
+    if (!file) throw new TypeError("远程会话标识无效");
+    const key = deviceId || "mobile";
+    const set = this.deviceSubs.get(key) || new Set();
+    if (!set.has(file)) {
+      while (set.size >= MAX_WATCHED_SESSIONS) set.delete(set.values().next().value);
+      set.add(file);
+    }
+    this.deviceSubs.set(key, set);
+    await this.sendSessionSnapshot(file);
+    this.scheduleIndex();
+    return undefined;
+  }
+
+  unsubscribe(deviceId, file) {
+    const set = this.deviceSubs.get(deviceId || "mobile");
+    if (!set) return undefined;
+    if (file) set.delete(file);
+    else set.clear();
+    this.scheduleIndex();
+    return undefined;
+  }
+
+  handleDeviceHello(payload) {
+    const seen = this.deviceRegistry.seen({
+      id: payload.deviceId,
+      name: payload.name,
+      platform: payload.platform,
+    });
+    if (!seen.ok) return this.publish({ type: "device_rejected", error: seen.error });
+    this.emitStatus();
+    if (seen.revoked) return this.publish({ type: "revoked", deviceId: payload.deviceId });
+    return this.publish({
+      type: "device_ready",
+      deviceId: payload.deviceId,
+      protocol: 2,
+      device: seen.device,
+    });
+  }
+
+  /** 已撤销的手机拿不到任何数据，也发不出任何命令。 */
+  deviceBlocked(payload) {
+    const id = payload && payload.deviceId;
+    if (!id) return false;
+    if (!isDeviceId(id)) return true;
+    const known = this.deviceRegistry.get(id);
+    if (!known) {
+      // 首次见到的设备已经持有配对密钥，登记即可；撤销才是拒绝的唯一理由。
+      this.deviceRegistry.seen({ id, name: payload.name, platform: payload.platform });
+      this.emitStatus();
+      return false;
+    }
+    if (!known.revoked) {
+      this.deviceRegistry.seen({ id });
+      return false;
+    }
+    this.dropDevice(id);
+    this.publish({ type: "revoked", deviceId: id }).catch(() => {});
     return true;
   }
 
-  async sendEncrypted(payload) {
-    if (!this.pairing || !this.socket || this.socket.readyState !== 1) return false;
-    return this.sendPlain({ type: "data", data: await encryptPayload(this.pairing.key, payload, this.randomBytes) });
-  }
-
-  transmit(payload) {
-    this.sendEncrypted(payload).catch((error) => this.onError(error));
+  transmitEvent(file, event) {
+    if (!this.pairing) return;
+    const key = file || "";
+    const list = this.batch.get(key) || [];
+    list.push(event);
+    this.batch.set(key, list);
+    if (this.batchTimer) return;
+    this.batchTimer = this.later(BATCH_WINDOW_MS, () => {
+      this.batchTimer = null;
+      const groups = [...this.batch.entries()];
+      this.batch.clear();
+      for (const [groupFile, events] of groups) {
+        if (!events.length) continue;
+        this.publish({ type: "events", file: groupFile, events }).catch((error) => this.onError(error));
+      }
+    });
   }
 
   async sendSnapshot() {
@@ -344,22 +819,84 @@ class RemoteControlManager {
     const bundle = remoteBundle(rawBundle);
     const navigation = safeNavigation(rawNavigation);
     const interactions = [...this.pendingUi.values()];
-    await this.sendEncrypted({ type: "snapshot", bundle, navigation, interactions });
+    await this.publish({ type: "snapshot", bundle, navigation, interactions });
   }
 
   async handlePayload(payload) {
+    if (!payload || typeof payload !== "object") return undefined;
+    if (payload.type === "hello_device") return this.handleDeviceHello(payload);
+    if (this.deviceBlocked(payload)) return undefined;
     if (payload.type === "request_snapshot") return this.sendSnapshot();
+    if (payload.type === "request_index") return this.publishIndex();
+    if (payload.type === "subscribe") return this.subscribeSafely(payload);
+    if (payload.type === "unsubscribe") return this.unsubscribe(payload.deviceId, sessionFileOf(payload.file));
+    if (payload.type === "resync" && Number.isFinite(payload.lastSeq)) return this.replay(payload.lastSeq);
     if (payload.type !== "command") return undefined;
+    if (sessionFileOf(payload.file)) return this.handleSessionCommand(payload);
     this.syncPendingUi();
     try {
       if (REMOTE_ACTIONS.has(payload.command && payload.command.type)) return await this.handleRemoteAction(payload.command);
       const command = remoteCommand(payload.command, this.pendingUi);
       const response = await this.sendCommand(command);
-      if (response && response.success && command.type === "extension_ui_response") this.pendingUi.delete(command.id);
-      return this.sendEncrypted({ type: "command_result", response });
+      if (response && response.success && command.type === "extension_ui_response") {
+        this.pendingUi.delete(command.id);
+        this.scheduleIndex();
+      }
+      return await this.publish({ type: "command_result", response });
     } catch (error) {
-      return this.sendEncrypted({ type: "command_result", response: { success: false, error: messageOf(error) } });
+      return await this.publish({ type: "command_result", response: { success: false, error: messageOf(error) } });
     }
+  }
+
+  async subscribeSafely(payload) {
+    try {
+      return await this.subscribe(payload.deviceId, sessionFileOf(payload.file));
+    } catch (error) {
+      return this.publish({
+        type: "session_snapshot",
+        file: sessionFileOf(payload.file),
+        bundle: null,
+        interactions: [],
+        error: messageOf(error),
+      });
+    }
+  }
+
+  /** 会话级命令：按会话文件定向到对应频道，不影响桌面当前会话。 */
+  async handleSessionCommand(payload) {
+    const file = sessionFileOf(payload.file);
+    const localId = typeof payload.localId === "string" ? payload.localId.slice(0, 64) : "";
+    try {
+      const pending = new Map(this.sessionPending(file).map((request) => [request.id, request]));
+      const command = sessionCommand(payload.command, pending);
+      const response = await this.sendCommand({ ...command, __sessionFile: file });
+      if (response && response.success && command.type === "extension_ui_response") {
+        this.pendingUi.delete(command.id);
+        this.scheduleIndex();
+      }
+      return await this.publish({ type: "command_result", file, localId, response });
+    } catch (error) {
+      return await this.publish({
+        type: "command_result",
+        file,
+        localId,
+        response: { success: false, error: messageOf(error) },
+      });
+    }
+  }
+
+  async replay(lastSeq) {
+    const missed = this.outbox.filter((entry) => entry.seq > lastSeq);
+    if (!missed.length || missed.length >= OUTBOX_LIMIT) return this.greetMobile();
+    for (const entry of missed) {
+      try {
+        await this.deliver(entry);
+      } catch (error) {
+        this.onError(error);
+        return this.greetMobile();
+      }
+    }
+    return undefined;
   }
 
   async handleRemoteAction(input) {
@@ -372,8 +909,9 @@ class RemoteControlManager {
       if (command.type === "switch_project") response = await this.switchProject(command.cwd);
       else if (command.type === "switch_session") response = await this.switchSession(command.file);
       else response = await this.editMessage(command);
-      await this.sendEncrypted({ type: "command_result", response: { success: true, data: response } });
+      await this.publish({ type: "command_result", response: { success: true, data: response } });
       if (!isEdit) return this.sendSnapshot();
+      return undefined;
     } finally {
       if (isEdit) {
         try { await this.sendSnapshot(); } catch (error) { this.onError(error); }
@@ -381,13 +919,41 @@ class RemoteControlManager {
     }
   }
 
-  forwardChannelEvent({ sessionFile, event }) {
-    if (!event || !this.pairing || !this.isActiveSession(sessionFile)) return;
-    if (event.type === "extension_ui_request" && event.id) this.pendingUi.set(event.id, event);
-    this.transmit({ type: "event", event });
-    if (["session_start", "agent_start", "agent_settled"].includes(event.type)) {
-      this.sendSnapshot().catch((error) => this.onError(error));
+  notify(kind) {
+    if (!this.pairing) return 0;
+    // 人在电脑前时不打扰手机（对齐 Claude Code 的 presence 静音）。
+    if (this.muteWhenFocused && this.isDesktopFocused()) return 0;
+    // 明文信号只带类型不带内容：中继负责唤醒，内容仍走端到端加密。
+    if (kind === "settled") {
+      if (this.now() - this.lastSettledNotify < NOTIFY_SETTLED_MIN_MS) return 0;
+      this.lastSettledNotify = this.now();
     }
+    return this.broadcastPlain({ type: "notify", kind });
+  }
+
+  /** 所有频道的事件都进索引；被手机订阅或桌面正在显示的会话才推流。 */
+  forwardChannelEvent({ sessionFile, event }) {
+    if (!event || !this.pairing) return;
+    const file = sessionFileOf(sessionFile);
+    if (file && this.sessionIndex.ingest(file, event)) this.scheduleIndex();
+    if (event.type === "extension_ui_request" && event.id) {
+      if (this.isActive(file)) this.pendingUi.set(event.id, event);
+      if (file) this.sessionIndex.entry(file).attention = true;
+      this.scheduleIndex();
+      this.notify("approval");
+    }
+    if (event.type === "agent_settled") {
+      this.scheduleIndex();
+      this.notify("settled");
+    }
+    const active = this.isActive(file);
+    const watching = this.isWatched(file);
+    if (event.type === "session_start") {
+      if (active) this.sendSnapshot().catch((error) => this.onError(error));
+      else if (watching) this.sendSessionSnapshot(file).catch((error) => this.onError(error));
+      return;
+    }
+    if (active || watching) this.transmitEvent(file, event);
   }
 
   syncPendingUi() {
@@ -403,4 +969,11 @@ class RemoteControlManager {
   }
 }
 
-module.exports = { RemoteControlManager, normalizeEndpoint, remoteCommand, safeNavigation, validateRemoteAction };
+module.exports = {
+  RemoteControlManager,
+  normalizeEndpoint,
+  remoteCommand,
+  safeNavigation,
+  sessionCommand,
+  validateRemoteAction,
+};

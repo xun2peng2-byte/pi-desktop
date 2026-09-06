@@ -929,3 +929,60 @@ test("a late message fork cannot replace a newer project selection", async (t) =
   assert.equal(manager.activeChannel().cwd, "/other-project");
   assert.equal(manager.pool.get("session-1-fork.jsonl").client, clients[0]);
 });
+
+test("远程无头挂载：桌面当前会话、当前项目与渲染视图都不受影响", async (t) => {
+  const { manager, clients, events } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const activeBefore = manager.activeChannel().sessionFile;
+  const cwdBefore = manager.getCurrentCwd();
+  const clientsBefore = clients.length;
+  events.length = 0;
+
+  const bundle = await manager.mountSessionHeadless("远程会话.jsonl");
+
+  // 关键不变量：手机打开别的会话，桌面看到的一切都不动。
+  assert.equal(manager.activeChannel().sessionFile, activeBefore);
+  assert.equal(manager.getCurrentCwd(), cwdBefore);
+  assert.ok(bundle);
+  assert.ok(clients.length > clientsBefore, "应为远程会话另起频道，而不是抢用当前频道");
+  assert.equal(manager.pool.has("远程会话.jsonl"), true);
+  assert.equal(events.some((entry) => entry.event && entry.event.type === "session_switched"), false);
+});
+
+test("远程挂载已在池中的会话时直接复用，不重复起进程", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await manager.mountSessionHeadless("复用会话.jsonl");
+  const spawned = clients.length;
+  const active = manager.activeChannel().sessionFile;
+
+  const again = await manager.mountSessionHeadless("复用会话.jsonl");
+
+  assert.ok(again);
+  assert.equal(clients.length, spawned);
+  assert.equal(manager.activeChannel().sessionFile, active);
+});
+
+test("频道状态与挂起请求按会话列出，供远程会话清单使用", async (t) => {
+  const { manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  const active = manager.activeChannel();
+  active.pendingUi.set("ui-1", { id: "ui-1", method: "confirm", title: "继续吗" });
+
+  const states = manager.channelStates();
+  const mine = states.find((entry) => entry.file === active.sessionFile);
+  assert.equal(mine.active, true);
+  assert.equal(mine.pendingUi, true);
+  assert.equal(mine.cwd, "/project");
+
+  const byFile = manager.pendingUiByFile();
+  assert.equal(byFile.get(active.sessionFile).length, 1);
+  assert.equal(manager.getSessionPendingUi(active.sessionFile)[0].id, "ui-1");
+  assert.equal(manager.getSessionBundle("不存在.jsonl"), null);
+});

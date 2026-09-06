@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
   remoteControlConfigure: (config) => ipcRenderer.invoke("remoteControl:configure", config),
   remoteControlStart: () => ipcRenderer.invoke("remoteControl:start"),
   remoteControlStop: () => ipcRenderer.invoke("remoteControl:stop"),
+  remoteControlDevices: () => ipcRenderer.invoke("remoteControl:devices"),
+  remoteControlRevokeDevice: (id) => ipcRenderer.invoke("remoteControl:revokeDevice", id),
+  remoteControlRestoreDevice: (id) => ipcRenderer.invoke("remoteControl:restoreDevice", id),
+  remoteControlRemoveDevice: (id) => ipcRenderer.invoke("remoteControl:removeDevice", id),
+  remoteControlSetMute: (value) => ipcRenderer.invoke("remoteControl:setMute", value),
   onRemoteControlStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on("remote-control:status", listener);

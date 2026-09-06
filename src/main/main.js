@@ -466,10 +466,19 @@ remoteControl = new RemoteControlManager({
     const active = channelManager.activeChannel();
     return !!active && active.sessionFile === file;
   },
+  // 手机可以打开任意会话：后台无头挂载，桌面当前显示的会话不受影响。
+  mountSession: (file) => channelManager.mountSessionHeadless(file),
+  getSessionBundle: (file) => channelManager.getSessionBundle(file),
+  getSessionPendingUi: (file) => channelManager.getSessionPendingUi(file),
+  channelStates: () => channelManager.channelStates(),
+  pendingUiByFile: () => channelManager.pendingUiByFile(),
+  isDesktopFocused: () => !!(win && !win.isDestroyed() && win.isFocused()),
   defaultRelayUrl: process.env.PI_DESKTOP_REMOTE_RELAY_URL || "",
+  defaultLanRelayUrl: process.env.PI_DESKTOP_REMOTE_LAN_RELAY_URL || "",
   defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "",
 });
 remoteControl.registerIpc(ipcMain);
+remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", error && error.message ? error.message : error));
 
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 const devReloader = DEV

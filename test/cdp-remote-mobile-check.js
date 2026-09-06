@@ -23,9 +23,14 @@ const FILES = new Map([
   ["/remote/", "index.html"],
   ["/remote", "index.html"],
   ["/remote/app.js", "app.js"],
+  ["/remote/remote-store.js", "remote-store.js"],
   ["/remote/thinking-filter.js", "thinking-filter.js"],
   ["/remote/markdown.js", "markdown.js"],
   ["/remote/styles.css", "styles.css"],
+  ["/remote/manifest.webmanifest", "manifest.webmanifest"],
+  ["/remote/sw.js", "sw.js"],
+  ["/remote/icon-192.png", "icon-192.png"],
+  ["/remote/icon-512.png", "icon-512.png"],
 ]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -33,7 +38,11 @@ function createSiteServer() {
   return http.createServer((request, response) => {
     const filename = FILES.get(new URL(request.url, "http://site").pathname);
     if (!filename) return response.writeHead(404).end();
-    const type = filename.endsWith(".css") ? "text/css" : filename.endsWith(".js") ? "application/javascript" : "text/html";
+    const type = filename.endsWith(".css") ? "text/css"
+      : filename.endsWith(".js") ? "application/javascript"
+      : filename.endsWith(".png") ? "image/png"
+      : filename.endsWith(".webmanifest") ? "application/manifest+json"
+      : "text/html";
     response.writeHead(200, { "Content-Type": `${type}; charset=utf-8` }).end(fs.readFileSync(path.join(REMOTE_ROOT, filename)));
   });
 }
@@ -61,7 +70,7 @@ async function pageClient() {
 function pairingUrl(secret) {
   const relayUrl = PUBLIC_MODE ? PUBLIC_RELAY_URL : `ws://localhost:${RELAY_PORT}/remote-ws`;
   const url = new URL(PUBLIC_MODE ? PUBLIC_SITE_URL : `http://localhost:${SITE_PORT}/remote/`);
-  const pairing = { sessionId: SESSION_ID, secret, relayUrl };
+  const pairing = { sessionId: SESSION_ID, secret, relayUrl, relayUrls: [relayUrl] };
   url.hash = `pair=${encodeURIComponent(encodeBase64Url(Buffer.from(JSON.stringify(pairing))))}`;
   return url.toString();
 }
@@ -83,7 +92,7 @@ async function createDesktop(key) {
     payloads.push((await decryptPayload(key, message.data)).payload);
   });
   await new Promise((resolve, reject) => { socket.addEventListener("open", resolve, { once: true }); socket.addEventListener("error", reject, { once: true }); });
-  socket.send(JSON.stringify({ type: "join", sessionId: SESSION_ID, role: "desktop" }));
+  socket.send(JSON.stringify({ type: "hello", sessionId: SESSION_ID, role: "desktop", deviceId: "desktop", lastRelaySeq: 0 }));
   return { socket, payloads };
 }
 
@@ -104,7 +113,43 @@ async function waitForPayloadCount(desktop, predicate, count) {
   }
 }
 
-function snapshot() {
+let publishSeq = 0;
+
+function nextSeq() {
+  publishSeq += 1;
+  return publishSeq;
+}
+
+function sessionIndex() {
+  return {
+    type: "session_index",
+    seq: nextSeq(),
+    index: {
+      revision: 1,
+      projects: ["C:/repo", "C:/other"],
+      activeFile: "C:/repo/one.jsonl",
+      sessions: [
+        {
+          file: "C:/repo/three.jsonl", cwd: "C:/repo", project: "repo", title: "等待确认的任务",
+          state: "attention", running: false, attention: true, preview: "要不要继续？",
+          loaded: true, active: false, updatedAt: Date.now(),
+        },
+        {
+          file: "C:/repo/one.jsonl", cwd: "C:/repo", project: "repo", title: "移动端会话",
+          state: "running", running: true, attention: false, preview: "正在写代码",
+          loaded: true, active: true, updatedAt: Date.now() - 1000,
+        },
+        {
+          file: "C:/other/two.jsonl", cwd: "C:/other", project: "other", title: "另一个项目的对话",
+          state: "idle", running: false, attention: false, preview: "",
+          loaded: false, active: false, updatedAt: Date.now() - 90000,
+        },
+      ],
+    },
+  };
+}
+
+function sessionBundle() {
   return {
     cwd: "C:/repo",
     state: { sessionName: "移动端会话", sessionFile: "C:/repo/one.jsonl" },
@@ -117,11 +162,6 @@ function snapshot() {
       ] },
       { role: "toolResult", toolName: "apply_patch", content: [{ type: "text", text: "secret tool output" }] },
     ],
-    navigation: { projects: ["C:/repo", "C:/other"], sessions: [
-      { file: "C:/repo/one.jsonl", cwd: "C:/repo", title: "移动端会话" },
-      { file: "C:/repo/three.jsonl", cwd: "C:/repo", title: "历史对话" },
-      { file: "C:/other/two.jsonl", cwd: "C:/other", title: "另一个对话" },
-    ] },
   };
 }
 
@@ -164,73 +204,105 @@ async function main() {
     await cdp.send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 MicroMessenger/8.0.50" });
     await cdp.send("Page.navigate", { url: pairingUrl(secret) });
     await waitFor(cdp.evaluate, `!!document.body && document.body.classList.contains("wechat-browser")`, "识别微信内置网页");
-    await waitForPayload(desktop, (payload) => payload.type === "request_snapshot");
-    const snapshotRequests = desktop.payloads.filter((payload) => payload.type === "request_snapshot").length;
-    await sendPayload(desktop.socket, key, { type: "snapshot", bundle: null, interactions: [] });
-    await waitFor(cdp.evaluate, `document.getElementById("remote-notice")?.textContent.includes("没有活动会话")`, "显示空会话状态");
-    const empty = await cdp.evaluate(`(() => ({ visible: !document.getElementById("remote-workspace").hidden, notice: document.getElementById("remote-notice").textContent, disabled: document.getElementById("prompt").disabled }))()`);
-    assert.equal(empty.visible, true);
-    assert.match(empty.notice, /没有活动会话/);
-    assert.equal(empty.disabled, true);
-    await waitForPayloadCount(desktop, (payload) => payload.type === "request_snapshot", snapshotRequests + 1);
-    const currentSnapshot = snapshot();
-    await sendSnapshot(desktop.socket, key, currentSnapshot);
-    await waitFor(cdp.evaluate, `document.getElementById("remote-workspace") && !document.getElementById("remote-workspace").hidden`, "手机页面接收会话快照");
+
+    // 1) 手机自报身份并索要整台机器的会话清单。
+    const hello = await waitForPayload(desktop, (payload) => payload.type === "hello_device");
+    assert.match(hello.deviceId, /^ph-/);
+    await waitForPayload(desktop, (payload) => payload.type === "request_index");
+    await sendPayload(desktop.socket, key, sessionIndex());
+
+    // 2) 首屏是会话清单：待确认排在最前，桌面当前会话有标记。
+    await waitFor(cdp.evaluate, `document.querySelectorAll("#list-body .session-row").length === 3`, "渲染会话清单");
+    const list = await cdp.evaluate(`(() => ({
+      files: [...document.querySelectorAll("#list-body .session-row")].map((row) => row.dataset.file),
+      groups: [...document.querySelectorAll("#list-body .list-group")].map((node) => node.textContent),
+      badges: [...document.querySelectorAll("#list-body .session-badge")].map((node) => node.textContent),
+      workspaceHidden: document.getElementById("remote-workspace").hidden,
+    }))()`);
+    assert.deepEqual(list.files, ["C:/repo/three.jsonl", "C:/repo/one.jsonl", "C:/other/two.jsonl"]);
+    assert.deepEqual(list.groups, ["待你确认 · 1", "运行中 · 1", "全部会话 · 1"]);
+    assert.ok(list.badges.includes("桌面正在看"));
+    assert.equal(list.workspaceHidden, true);
+    console.log("手机首屏会话清单通过");
+
+    // 3) 打开非桌面当前会话：只发订阅，不发切换桌面视图的命令。
+    const beforeOpen = desktop.payloads.length;
+    await cdp.evaluate(`document.querySelector('#list-body .session-row[data-file="C:/repo/one.jsonl"]').click()`);
+    const subscribe = await waitForPayload(desktop, (payload) => payload.type === "subscribe", beforeOpen);
+    assert.equal(subscribe.file, "C:/repo/one.jsonl");
+    assert.equal(desktop.payloads.slice(beforeOpen).some((payload) => payload.type === "command" && payload.command && payload.command.type === "switch_session"), false);
+    await sendPayload(desktop.socket, key, { type: "session_snapshot", seq: nextSeq(), file: "C:/repo/one.jsonl", bundle: sessionBundle(), interactions: [] });
     await waitFor(cdp.evaluate, `document.getElementById("conversation").textContent.includes("visible reply")`, "渲染会话消息");
+
+    // 4) 思考内容与工具正文不外泄。
     const visible = await cdp.evaluate(`document.getElementById("conversation").textContent`);
     assert.match(visible, /visible reply/);
-    assert.doesNotMatch(visible, /hidden|private/);
-    console.log("手机页快照与思考过滤通过");
+    assert.doesNotMatch(visible, /hidden|private|secret diff|secret tool output/);
+    const details = await cdp.evaluate(`(() => ({
+      closed: [...document.querySelectorAll("#conversation details")].every((node) => !node.open),
+      text: document.getElementById("conversation").textContent,
+      title: document.getElementById("session-title").textContent,
+    }))()`);
+    assert.equal(details.closed, true);
+    assert.match(details.text, /分析与执行过程/);
+    assert.equal(details.title, "移动端会话");
+    console.log("会话快照与思考过滤通过");
+
+    // 5) 发送走会话定向命令，并且先乐观上屏。
+    const beforePrompt = desktop.payloads.length;
     await cdp.evaluate(`(() => { document.getElementById("prompt").value = "phone prompt"; document.getElementById("prompt-form").requestSubmit(); })()`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "prompt"), { type: "command", command: { type: "prompt", message: "phone prompt" } });
-    await sendPayload(desktop.socket, key, { type: "event", event: { type: "message_start", message: { role: "assistant", content: [] } } });
-    await sendPayload(desktop.socket, key, { type: "event", event: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "<think>stream hidden" } } });
-    await sendPayload(desktop.socket, key, { type: "event", event: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "</think>stream visible" } } });
+    const prompt = await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "prompt", beforePrompt);
+    assert.equal(prompt.file, "C:/repo/one.jsonl");
+    assert.equal(prompt.command.message, "phone prompt");
+    assert.ok(prompt.localId);
+    await waitFor(cdp.evaluate, `!!document.querySelector("#conversation .message.pending")`, "乐观回显");
+
+    // 6) 流式增量按会话路由，别的会话不会串台。
+    await sendPayload(desktop.socket, key, { type: "events", seq: nextSeq(), file: "C:/repo/three.jsonl", events: [{ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "别处的回答" }] } }] });
+    await sendPayload(desktop.socket, key, { type: "events", seq: nextSeq(), file: "C:/repo/one.jsonl", events: [{ type: "message_start", message: { role: "assistant", content: [] } }] });
+    await sendPayload(desktop.socket, key, { type: "events", seq: nextSeq(), file: "C:/repo/one.jsonl", events: [{ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "<think>stream hidden" } }] });
+    await sendPayload(desktop.socket, key, { type: "events", seq: nextSeq(), file: "C:/repo/one.jsonl", events: [{ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "</think>stream visible" } }] });
     await waitFor(cdp.evaluate, `document.getElementById("conversation").textContent.includes("stream visible")`, "渲染流式回复");
     const streamed = await cdp.evaluate(`document.getElementById("conversation").textContent`);
     assert.doesNotMatch(streamed, /stream hidden/);
-    const details = await cdp.evaluate(`(() => ({ closed: [...document.querySelectorAll("#conversation details")].every((node) => !node.open), text: document.getElementById("conversation").textContent, projects: [...document.getElementById("project-select").options].map((option) => option.textContent) }))()`);
-    assert.equal(details.closed, true);
-    assert.match(details.text, /分析与执行过程/);
-    assert.doesNotMatch(details.text, /secret diff|secret tool output/);
-    assert.deepEqual(details.projects, ["repo", "other"]);
-    await cdp.evaluate(`document.getElementById("project-select").value = "C:/other"; document.getElementById("project-select").dispatchEvent(new Event("change"))`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "switch_project"), { type: "command", command: { type: "switch_project", cwd: "C:/other" } });
-    const switched = snapshot();
-    switched.cwd = "C:/other";
-    switched.state = { sessionName: "另一个对话", sessionFile: "C:/other/two.jsonl" };
-    switched.navigation = { projects: ["C:/repo", "C:/other"], sessions: [{ file: "C:/other/two.jsonl", cwd: "C:/other", title: "另一个对话" }] };
-    await sendSnapshot(desktop.socket, key, switched);
-    await waitFor(cdp.evaluate, `document.getElementById("project-select").value === "C:/other"`, "切换项目后同步选择");
-    const beforeProjectRestore = desktop.payloads.length;
-    await cdp.evaluate(`document.getElementById("project-select").value = "C:/repo"; document.getElementById("project-select").dispatchEvent(new Event("change"))`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "switch_project", beforeProjectRestore), { type: "command", command: { type: "switch_project", cwd: "C:/repo" } });
-    await sendSnapshot(desktop.socket, key, currentSnapshot);
-    await waitFor(cdp.evaluate, `document.getElementById("project-select").value === "C:/repo"`, "恢复项目选择");
-    const beforeSessionSwitch = desktop.payloads.length;
-    await cdp.evaluate(`document.getElementById("session-select").value = "C:/repo/three.jsonl"; document.getElementById("session-select").dispatchEvent(new Event("change"))`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "switch_session", beforeSessionSwitch), { type: "command", command: { type: "switch_session", file: "C:/repo/three.jsonl" } });
-    const selected = snapshot();
-    selected.state = { sessionName: "历史对话", sessionFile: "C:/repo/three.jsonl" };
-    await sendSnapshot(desktop.socket, key, selected);
-    await waitFor(cdp.evaluate, `document.getElementById("session-select").value === "C:/repo/three.jsonl"`, "切换对话后同步选择");
-    await sendSnapshot(desktop.socket, key, currentSnapshot);
-    await waitFor(cdp.evaluate, `document.getElementById("session-select").value === "C:/repo/one.jsonl"`, "恢复当前对话");
-    await cdp.evaluate(`document.querySelector(".message-edit").click(); document.querySelector(".message-editor textarea").value = "edited question"; document.querySelector(".message-editor").requestSubmit()`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "edit_message"), {
-      type: "command", command: { type: "edit_message", entryId: "entry-1", rawText: "old question", message: "edited question" },
-    });
-    const edited = snapshot();
-    edited.messages[0].content[0].text = "edited question";
-    edited.messages[0].remoteSelector.rawText = "edited question";
-    await sendSnapshot(desktop.socket, key, edited);
-    await waitFor(cdp.evaluate, `document.getElementById("conversation").textContent.includes("edited question")`, "编辑消息后恢复正文");
-    console.log("手机页 prompt 与流式更新通过");
-    await sendPayload(desktop.socket, key, { type: "event", event: { type: "extension_ui_request", id: "confirm-1", method: "confirm", title: "确认", message: "继续执行？" } });
+    assert.doesNotMatch(streamed, /别处的回答/);
+    console.log("会话定向流式更新通过");
+
+    // 7) 待确认请求可以在手机上直接批准。
+    await sendPayload(desktop.socket, key, { type: "events", seq: nextSeq(), file: "C:/repo/one.jsonl", events: [{ type: "extension_ui_request", id: "confirm-1", method: "confirm", title: "确认", message: "继续执行？" }] });
     await waitFor(cdp.evaluate, `!document.getElementById("interaction").hidden`, "显示远程确认");
+    const beforeConfirm = desktop.payloads.length;
     await cdp.evaluate(`document.querySelector("#interaction .button.primary").click()`);
-    assert.deepEqual(await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "extension_ui_response"), { type: "command", command: { type: "extension_ui_response", id: "confirm-1", confirmed: true } });
-    console.log("手机页确认响应通过");
+    const confirmed = await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "extension_ui_response", beforeConfirm);
+    assert.deepEqual(confirmed.command, { type: "extension_ui_response", id: "confirm-1", confirmed: true });
+    console.log("手机批准待确认请求通过");
+
+    // 8) 编辑并重发历史消息仍然可用。
+    const beforeEdit = desktop.payloads.length;
+    await cdp.evaluate(`document.querySelector(".message-edit").click(); document.querySelector(".message-editor textarea").value = "edited question"; document.querySelector(".message-editor").requestSubmit()`);
+    const edit = await waitForPayload(desktop, (payload) => payload.type === "command" && payload.command.type === "edit_message", beforeEdit);
+    assert.equal(edit.command.entryId, "entry-1");
+    assert.equal(edit.command.message, "edited question");
+
+    // 9) 返回清单会取消订阅；缓存写入 IndexedDB，离线也能开屏。
+    const beforeBack = desktop.payloads.length;
+    await cdp.evaluate(`document.getElementById("back-to-list").click()`);
+    const unsubscribe = await waitForPayload(desktop, (payload) => payload.type === "unsubscribe", beforeBack);
+    assert.equal(unsubscribe.file, "C:/repo/one.jsonl");
+    await waitFor(cdp.evaluate, `!document.getElementById("session-list").hidden`, "返回会话清单");
+    // 缓存写入是防抖的（避免流式期间频繁写盘），这里等它落盘。
+    await waitFor(
+      cdp.evaluate,
+      `(async () => (await window.RemoteStore.listSessions()).some((row) => row.file === "C:/repo/one.jsonl"))()`,
+      "会话写入本机缓存",
+      6000
+    );
+    console.log("返回清单与本机缓存通过");
+
+    // 10) 桌面撤销这台设备后，手机立刻失去操作能力。
+    await sendPayload(desktop.socket, key, { type: "revoked", seq: nextSeq(), deviceId: hello.deviceId });
+    await waitFor(cdp.evaluate, `document.getElementById("connection-state").textContent.includes("撤销")`, "显示设备已撤销");
+    console.log("设备撤销通过");
     console.log("手机远程控制 CDP 检查通过");
   } finally {
     desktop.socket.close();
@@ -239,8 +311,13 @@ async function main() {
     }
     if (relay) {
       for (const session of relay.sessions.values()) {
-        if (session.desktop) session.desktop.socket.destroy();
-        if (session.mobile) session.mobile.socket.destroy();
+        for (const client of session.clients) {
+          try {
+            client.socket.destroy();
+          } catch {
+            // 忽略关闭时的二次异常
+          }
+        }
       }
       await Promise.all([closeServer(relay.server, relaySockets), closeServer(site, siteSockets)]);
     }

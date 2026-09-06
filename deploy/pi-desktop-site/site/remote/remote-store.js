@@ -1,0 +1,180 @@
+"use strict";
+
+// 手机端本地存储：会话缓存放 IndexedDB（容量够放完整对话），
+// 设备身份与轻量偏好放 localStorage。目的是「打开即有内容」，
+// 网络追平在后台进行，用户看不到白屏。
+(function attachStore(global) {
+  const DB_NAME = "pi-remote";
+  const DB_VERSION = 1;
+  const STORE = "sessions";
+  const DEVICE_KEY = "pi-remote-device";
+  const SETTINGS_KEY = "pi-remote-settings";
+  const MAX_CACHED_SESSIONS = 20;
+
+  function base64Url(bytes) {
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function deviceName() {
+    const agent = navigator.userAgent || "";
+    if (/iPhone/i.test(agent)) return "iPhone";
+    if (/iPad/i.test(agent)) return "iPad";
+    if (/Android/i.test(agent)) return "Android 手机";
+    if (/Macintosh/i.test(agent)) return "Mac";
+    if (/Windows/i.test(agent)) return "Windows";
+    return "手机";
+  }
+
+  function platform() {
+    const agent = navigator.userAgent || "";
+    if (/MicroMessenger/i.test(agent)) return "微信浏览器";
+    if (/CriOS|Chrome/i.test(agent)) return "Chrome";
+    if (/Safari/i.test(agent)) return "Safari";
+    return "浏览器";
+  }
+
+  /** 设备标识长期不变：桌面据此列出与撤销已配对手机。 */
+  function device() {
+    const stored = readJson(DEVICE_KEY, null);
+    if (stored && typeof stored.id === "string" && stored.id.length >= 8) return stored;
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const created = { id: `ph-${base64Url(bytes)}`, name: deviceName(), platform: platform() };
+    writeJson(DEVICE_KEY, created);
+    return created;
+  }
+
+  function renameDevice(name) {
+    const current = device();
+    const next = { ...current, name: String(name || "").slice(0, 48) || current.name };
+    writeJson(DEVICE_KEY, next);
+    return next;
+  }
+
+  function settings() {
+    return { notifications: true, ...readJson(SETTINGS_KEY, {}) };
+  }
+
+  function saveSettings(patch) {
+    const next = { ...settings(), ...patch };
+    writeJson(SETTINGS_KEY, next);
+    return next;
+  }
+
+  let dbPromise = null;
+
+  function open() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve) => {
+      if (!global.indexedDB) return resolve(null);
+      let request;
+      try {
+        request = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch {
+        return resolve(null);
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "file" });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      return undefined;
+    });
+    return dbPromise;
+  }
+
+  function run(mode, action) {
+    return open().then((db) => {
+      if (!db) return null;
+      return new Promise((resolve) => {
+        let transaction;
+        try {
+          transaction = db.transaction(STORE, mode);
+        } catch {
+          return resolve(null);
+        }
+        const store = transaction.objectStore(STORE);
+        let output = null;
+        const request = action(store);
+        if (request) request.onsuccess = () => { output = request.result; };
+        transaction.oncomplete = () => resolve(output);
+        transaction.onerror = () => resolve(null);
+        transaction.onabort = () => resolve(null);
+        return undefined;
+      });
+    }).catch(() => null);
+  }
+
+  function saveSession(file, payload) {
+    if (!file) return Promise.resolve(false);
+    return run("readwrite", (store) => store.put({
+      file,
+      savedAt: Date.now(),
+      bundle: payload.bundle || null,
+      messages: Array.isArray(payload.messages) ? payload.messages.slice(-200) : [],
+      title: payload.title || "",
+      cwd: payload.cwd || "",
+    })).then((value) => value !== null);
+  }
+
+  function loadSession(file) {
+    if (!file) return Promise.resolve(null);
+    return run("readonly", (store) => store.get(file));
+  }
+
+  function listSessions() {
+    return run("readonly", (store) => store.getAll()).then((rows) => (Array.isArray(rows) ? rows : [])
+      .sort((left, right) => (right.savedAt || 0) - (left.savedAt || 0)));
+  }
+
+  /** 只保留最近若干个会话缓存，避免长期使用后无限增长。 */
+  function prune(keepFiles) {
+    return listSessions().then((rows) => {
+      const keep = new Set(keepFiles || []);
+      const drop = rows.filter((row, position) => !keep.has(row.file) && position >= MAX_CACHED_SESSIONS);
+      if (!drop.length) return 0;
+      return run("readwrite", (store) => {
+        for (const row of drop) store.delete(row.file);
+        return null;
+      }).then(() => drop.length);
+    });
+  }
+
+  function clear() {
+    return run("readwrite", (store) => store.clear()).then(() => true);
+  }
+
+  global.RemoteStore = {
+    device,
+    renameDevice,
+    settings,
+    saveSettings,
+    saveSession,
+    loadSession,
+    listSessions,
+    prune,
+    clear,
+    MAX_CACHED_SESSIONS,
+  };
+})(window);

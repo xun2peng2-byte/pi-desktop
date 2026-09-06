@@ -108,12 +108,12 @@ test("RemoteControlManager pairs, encrypts snapshots, forwards events, and execu
   socket.emit("open");
   await manager.onMessage(JSON.stringify({ type: "peer", role: "mobile", connected: true }));
   const snapshotEnvelope = JSON.parse(socket.sent.at(-1)).data;
-  assert.deepEqual((await decryptPayload(key, snapshotEnvelope)).payload, {
-    type: "snapshot",
-    bundle: snapshots[0],
-    navigation: { projects: [], sessions: [] },
-    interactions: [],
-  });
+  const snapshot = (await decryptPayload(key, snapshotEnvelope)).payload;
+  assert.equal(snapshot.type, "snapshot");
+  assert.deepEqual(snapshot.bundle, snapshots[0]);
+  assert.deepEqual(snapshot.navigation, { projects: [], sessions: [] });
+  assert.deepEqual(snapshot.interactions, []);
+  assert.equal(typeof snapshot.seq, "number");
 
   const prompt = await encryptPayload(key, { type: "command", command: { type: "prompt", message: "hello from phone" } });
   await manager.onMessage(JSON.stringify({ type: "data", data: prompt }));

@@ -24,17 +24,28 @@ test("手机远程页面过滤原生和跨 part 思考内容", () => {
 
 test("手机页面先加载思考过滤器再加载应用脚本", () => {
   const html = fs.readFileSync(path.join(remoteRoot, "index.html"), "utf8");
-  assert.ok(html.indexOf("thinking-filter.js") < html.indexOf("app.js"));
+  // 渲染模块改为按需加载：首屏不下载，也不用 prefetch 抢关键 CSS 的带宽。
+  assert.doesNotMatch(html, /<script src="\/remote\/thinking-filter\.js"/);
+  assert.doesNotMatch(html, /<script src="\/remote\/markdown\.js"/);
+  assert.doesNotMatch(html, /rel="prefetch"/);
+  const app = fs.readFileSync(path.join(remoteRoot, "app.js"), "utf8");
+  assert.match(app, /ensureRenderers/);
+  assert.match(app, /loadScript\("thinking-filter\.js"\)/);
   assert.ok(html.indexOf("markdown.js") < html.indexOf("app.js"));
 });
 
-test("手机页面按桌面层级折叠工具和文件变更，并提供导航与编辑入口", () => {
+test("手机首屏是会话清单，会话页保留桌面层级的折叠与编辑入口", () => {
   const app = fs.readFileSync(path.join(remoteRoot, "app.js"), "utf8");
   const html = fs.readFileSync(path.join(remoteRoot, "index.html"), "utf8");
-  assert.match(html, /id="project-select"/);
-  assert.match(html, /id="session-select"/);
-  assert.match(app, /type: "switch_project"/);
-  assert.match(app, /type: "switch_session"/);
+  // 首屏是整台机器的会话清单，不再是桌面当前会话的镜像下拉框。
+  assert.match(html, /id="session-list"/);
+  assert.match(html, /id="list-body"/);
+  assert.match(html, /id="back-to-list"/);
+  assert.doesNotMatch(html, /id="project-select"/);
+  assert.doesNotMatch(html, /id="session-select"/);
+  assert.match(app, /type: "request_index"/);
+  assert.match(app, /type: "subscribe"/);
+  assert.match(app, /type: "unsubscribe"/);
   assert.match(app, /type: "edit_message"/);
   assert.match(app, /conversation-details/);
   assert.match(app, /toolDetails/);

@@ -2,48 +2,63 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111317">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0e1013">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PI远程">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <title>PI Desktop - 手机远程控制</title>
   <link rel="stylesheet" href="/remote/styles.css">
+  <!-- 首屏只要清单：Markdown 与思考过滤由 app.js 在空闲时取，不与关键 CSS 抢带宽 -->
+  <script src="/remote/remote-store.js" defer></script>
+  <script src="/remote/app.js" defer></script>
 </head>
 <body>
   <header class="mobile-header">
+    <button id="back-to-list" class="icon-button back" type="button" title="返回会话列表" aria-label="返回会话列表" hidden>‹</button>
     <div class="mobile-brand"><span>π</span><strong>PI Desktop</strong></div>
-    <span id="connection-state" class="connection-state">正在准备连接</span>
+    <span id="connection-state" class="connection-state">连接中</span>
   </header>
   <main>
-    <section id="pair-required" class="pair-required" hidden>
+    <section id="pair-required" class="screen pair-required" hidden>
       <h1>需要配对链接</h1>
-      <p>请从 PI Desktop 的手机远程控制界面扫描二维码。</p>
+      <p>请在 PI Desktop 顶栏打开「手机远程控制」，用系统相机扫描二维码。</p>
     </section>
-    <section id="remote-workspace" class="remote-workspace" hidden>
+
+    <section id="session-list" class="screen session-list" hidden>
+      <div id="list-body" class="list-body">
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+      </div>
+      <p id="list-empty" class="list-empty" hidden>桌面端还没有会话。在 PI Desktop 里新建一个对话，这里会自动出现。</p>
+      <footer id="list-foot" class="list-foot"></footer>
+    </section>
+
+    <section id="remote-workspace" class="screen remote-workspace" hidden>
       <header class="session-header">
         <div>
-          <p id="project-label" class="eyebrow">PI Desktop Remote</p>
-          <h1 id="session-title">正在连接会话</h1>
+          <p id="project-label" class="eyebrow">PI Desktop</p>
+          <h1 id="session-title">会话</h1>
         </div>
         <button id="refresh-session" class="icon-button" type="button" title="刷新会话" aria-label="刷新会话">↻</button>
       </header>
-      <nav class="remote-navigation" aria-label="项目与对话">
-        <label>项目<select id="project-select" aria-label="选择项目"></select></label>
-        <label>对话<select id="session-select" aria-label="选择对话"></select></label>
-      </nav>
       <div id="remote-notice" class="remote-notice" hidden></div>
-      <section id="interaction" class="interaction" hidden></section>
       <section id="conversation" class="conversation" aria-live="polite"></section>
-      <details id="activity" class="activity" hidden><summary>分析与执行过程</summary><div id="activity-list"></div></details>
+      <section id="interaction" class="interaction" hidden></section>
       <form id="prompt-form" class="prompt-form">
-        <textarea id="prompt" rows="2" placeholder="给当前会话发送消息" aria-label="发送消息"></textarea>
+        <textarea id="prompt" rows="1" enterkeyhint="send" placeholder="发消息给这个会话" aria-label="发送消息"></textarea>
         <div class="prompt-actions">
           <button id="abort" class="button quiet" type="button">停止</button>
-          <button class="button primary" type="submit">发送</button>
+          <button class="button primary send" type="submit" aria-label="发送">↑</button>
         </div>
       </form>
     </section>
   </main>
-  <script src="/remote/markdown.js"></script>
-  <script src="/remote/thinking-filter.js"></script>
-  <script src="/remote/app.js"></script>
 </body>
 </html>
