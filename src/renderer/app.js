@@ -53,6 +53,7 @@ const els = {
   btnSound: $("btn-sound"),
   btnExport: $("btn-export"),
   btnTheme: $("btn-theme"),
+  btnSystemProxy: $("btn-system-proxy"),
   btnProvider: $("btn-provider"),
   btnProviderManager: $("btn-provider-manager"),
   providerPickerLabel: $("provider-picker-label"),
@@ -194,6 +195,8 @@ const state = {
   sshRuntime: null,
   bootReady: false,
   agentKernel: { id: "pi", path: "" },
+  systemProxyEnabled: false,
+  systemProxyUrl: null,
 };
 
 let blockSeq = 0;

@@ -95,7 +95,7 @@ window.TabsView = (() => {
             : it.done
               ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
               : "") +
-          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : "") +
+          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : `<span class="wtab-overflow-close" data-close="${esc(it.id)}" data-tip="关闭标签页" role="button" aria-label="关闭标签页">${SVGS.close}</span>`) +
           `</button>`
       )
       .join("");

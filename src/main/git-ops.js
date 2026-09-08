@@ -354,7 +354,12 @@ async function fetchAll(cwd) {
 
 async function pull(cwd) {
   const root = await mustRoot(cwd);
-  const r = await git.runGit(["pull", "--no-edit"], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  // git>=2.27：分叉分支且未配置 reconcile 策略时裸 pull 直接 fatal（PyCharm 默认 Merge 所以无感）。
+  // 未配置任何 pull.rebase / pull.ff / branch.*.rebase 时补 --no-rebase（merge）；已配置则尊重用户。
+  const cfg = await git.runGit(["config", "--get-regexp", "^(pull\\.(rebase|ff)|branch\\..*\\.rebase)$"], root);
+  const args = ["pull", "--no-edit"];
+  if (cfg.code !== 0) args.push("--no-rebase");
+  const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
   if (r.code !== 0) {
     const conflict = /CONFLICT|Automatic merge failed/i.test(r.stdout + r.stderr);
     return { ok: false, error: git.shortErr(r), detail: (r.stdout + "\n" + r.stderr).trim() || null, conflict };

@@ -32,6 +32,35 @@ const SMOKE_PROMPT = location.hash.startsWith("#smoke:")
   ? decodeURIComponent(location.hash.slice("#smoke:".length))
   : "只回复一个词：ok";
 
+function renderSystemProxyButton() {
+  const enabled = state.systemProxyEnabled === true;
+  els.btnSystemProxy.classList.toggle("active", enabled);
+  els.btnSystemProxy.setAttribute("aria-pressed", String(enabled));
+  const label = enabled
+    ? `系统代理：开 · ${state.systemProxyUrl || ""}（点击关闭）`
+    : "系统代理：关（点击开启）";
+  els.btnSystemProxy.setAttribute("aria-label", label);
+  els.btnSystemProxy.dataset.tip = label;
+  if (typeof PiTooltip !== "undefined") PiTooltip.setText(els.btnSystemProxy, label);
+}
+
+els.btnSystemProxy.addEventListener("click", async () => {
+  els.btnSystemProxy.disabled = true;
+  try {
+    const result = await api.setSystemProxy(!state.systemProxyEnabled);
+    if (!result || !result.ok) throw new Error((result && result.error) || "系统代理切换失败");
+    state.systemProxyEnabled = result.enabled === true;
+    state.systemProxyUrl = result.url || null;
+    renderSystemProxyButton();
+    toast(state.systemProxyEnabled ? `已启用系统代理 ${state.systemProxyUrl || ""}，Agent 频道已重启` : "已关闭系统代理，Agent 频道已重启", "success");
+  } catch (error) {
+    showErrorToast("系统代理切换失败", String(error && error.message ? error.message : error));
+  } finally {
+    els.btnSystemProxy.disabled = false;
+    renderSystemProxyButton();
+  }
+});
+
 async function loadStartupAppearance(initial) {
   await initializeAppearance(initial);
   const background = initial && initial.background;
@@ -49,6 +78,9 @@ async function boot() {
   renderThemePicker();
   updateSoundButton();
   const info = await api.init();
+  state.systemProxyEnabled = info.systemProxyEnabled === true;
+  state.systemProxyUrl = info.systemProxyUrl || null;
+  renderSystemProxyButton();
   state.sessionStorageMigration = info.sessionStorageMigration || null;
   if (info.sessionStorageResult) {
     const migration = info.sessionStorageResult;

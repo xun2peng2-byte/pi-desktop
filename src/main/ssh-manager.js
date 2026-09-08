@@ -8,6 +8,7 @@ const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const {
   SshConnectionStore,
+  buildSftpInvocation,
   buildSshInvocation,
 } = require("./ssh-core");
 const {
@@ -15,7 +16,15 @@ const {
   discoverSshDirectory,
   privateKeyFile,
 } = require("./ssh-import");
+const {
+  buildTransferBatch,
+  measureLocalTarget,
+  planTransfer,
+  runSftpBatch,
+} = require("./ssh-transfer");
 
+// 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
+const ROUTES = new Set(["/execute", "/transfer"]);
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -162,9 +171,29 @@ class SshExecutor {
   }
 
   async executeReference(reference, command, options = {}) {
+    return this.executeConnection(this.requireConnection(reference), command, options);
+  }
+
+  async transferReference(reference, options = {}) {
+    return this.transferConnection(this.requireConnection(reference), options);
+  }
+
+  requireConnection(reference) {
     const connection = this.store.find(reference);
     if (!connection) throw new Error(`未找到 SSH 连接「${reference}」`);
-    return this.executeConnection(connection, command, options);
+    return connection;
+  }
+
+  /** 连接自身的凭据前置条件，exec 与 transfer 共用。 */
+  assertUsableConnection(connection) {
+    if (!connection) throw new Error("SSH 连接不存在");
+    if (connection.authType === "key") {
+      if (connection.keyPath && !privateKeyFile(connection.keyPath)) {
+        throw new Error(`SSH 私钥不存在或格式无效：${connection.keyPath}`);
+      }
+    } else if (!connection.password) {
+      throw new Error("SSH 连接没有已保存的密码");
+    }
   }
 
   handleStdout(record, chunk) {
@@ -354,12 +383,7 @@ class SshExecutor {
   }
 
   async executeConnection(connection, command, options = {}) {
-    if (!connection) throw new Error("SSH 连接不存在");
-    if (connection.authType === "key") {
-      if (connection.keyPath && !privateKeyFile(connection.keyPath)) throw new Error(`SSH 私钥不存在或格式无效：${connection.keyPath}`);
-    } else if (!connection.password) {
-      throw new Error("SSH 连接没有已保存的密码");
-    }
+    this.assertUsableConnection(connection);
     if (typeof command !== "string" || !command.trim()) throw new Error("远程命令不能为空");
     if (command.includes("\0")) throw new Error("远程命令不能包含 NUL 字符");
     if (Buffer.byteLength(command, "utf8") > 200 * 1024) throw new Error("远程命令过长");
@@ -378,6 +402,51 @@ class SshExecutor {
       ...result,
       reused: session.reused,
       durationMs: Date.now() - startedAt,
+    };
+  }
+
+  /**
+   * 通过 SFTP 搬运文件或目录。持久 shell 会话只跑命令，传输另起一个 sftp 子进程，
+   * 因此不受 executeConnection 的队列影响，也不会打断正在进行的远程命令。
+   */
+  async transferConnection(connection, options = {}) {
+    this.assertUsableConnection(connection);
+    const runtime = this.runtimeResolver();
+    if (!runtime.available) throw new Error(runtime.error || "SSH 运行时不可用");
+    if (!runtime.sftpAvailable || !runtime.sftpPath) throw new Error("内置 SFTP 运行时不可用，无法传输文件");
+
+    const plan = planTransfer(options);
+    fs.mkdirSync(path.dirname(this.knownHostsPath), { recursive: true });
+    const invocation = buildSftpInvocation(runtime, connection, { knownHostsPath: this.knownHostsPath });
+    const result = await runSftpBatch({
+      spawn: this.spawn,
+      invocation,
+      environment: this.childEnvironment(runtime, invocation.env),
+      batch: buildTransferBatch(plan),
+      timeoutSeconds: plan.timeoutSeconds,
+      signal: options.signal,
+      secrets: [connection.password, connection.passphrase],
+    });
+
+    const label = plan.direction === "upload" ? "上传" : "下载";
+    if (result.spawnError) throw new Error(`无法启动 SFTP：${result.spawnError}`);
+    if (result.timedOut) throw new Error(`SFTP ${label}超时（${plan.timeoutSeconds} 秒）。${result.output}`.trim());
+    if (result.cancelled) throw new Error(`SFTP ${label}已取消。${result.output}`.trim());
+    if (result.exitCode !== 0) throw new Error(`${result.output}\n[SFTP exit ${result.exitCode}]`.trim());
+
+    const measured = plan.direction === "upload"
+      ? { localPath: plan.localPath, kind: plan.localKind, bytes: plan.localBytes }
+      : measureLocalTarget(plan);
+    return {
+      connection: { id: connection.id, name: connection.name },
+      direction: plan.direction,
+      localPath: measured.localPath,
+      remotePath: plan.remotePath,
+      recursive: plan.recursive,
+      kind: measured.kind,
+      bytes: measured.bytes,
+      output: result.output,
+      durationMs: result.durationMs,
     };
   }
 
@@ -609,7 +678,9 @@ class SshManager {
     if (this.server) return this.bridge;
     this.server = http.createServer(async (request, response) => {
       const expected = `Bearer ${this.token}`;
-      if (request.method !== "POST" || request.url !== "/execute" || request.headers.authorization !== expected) {
+      const authorized = request.method === "POST" && request.headers.authorization === expected;
+      const route = authorized && ROUTES.has(request.url) ? request.url : null;
+      if (!route) {
         jsonResponse(response, 404, { ok: false, error: "not found" });
         return;
       }
@@ -617,10 +688,20 @@ class SshManager {
       response.on("close", () => { if (!response.writableEnded) controller.abort(); });
       try {
         const body = await readJson(request);
-        const result = await this.executor.executeReference(body.connection, body.command, {
-          timeoutSeconds: body.timeoutSeconds,
-          signal: controller.signal,
-        });
+        const result = route === "/transfer"
+          ? await this.executor.transferReference(body.connection, {
+            direction: body.direction,
+            localPath: body.localPath,
+            remotePath: body.remotePath,
+            recursive: body.recursive,
+            cwd: body.cwd,
+            timeoutSeconds: body.timeoutSeconds,
+            signal: controller.signal,
+          })
+          : await this.executor.executeReference(body.connection, body.command, {
+            timeoutSeconds: body.timeoutSeconds,
+            signal: controller.signal,
+          });
         jsonResponse(response, 200, { ok: true, ...result });
       } catch (error) {
         if (!response.headersSent) jsonResponse(response, 400, { ok: false, error: String(error && error.message ? error.message : error) });

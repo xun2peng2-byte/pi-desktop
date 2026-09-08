@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
+  setSystemProxy: (enabled) => ipcRenderer.invoke("systemProxy:set", enabled === true),
   getAgentKernel: () => ipcRenderer.invoke("agentKernel:get"),
   setAgentKernel: (config) => ipcRenderer.invoke("agentKernel:set", config || {}),
   connect: (cwd) => ipcRenderer.invoke("pi:connect", cwd),

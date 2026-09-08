@@ -722,6 +722,13 @@ body.col-resizing * { cursor: col-resize !important; }
 .wtab-overflow-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtab-overflow-pin { width: 11px; height: 11px; flex: none; display: inline-flex; color: var(--text-dim); }
 .wtab-overflow-pin svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.wtab-overflow-close {
+  width: 18px; height: 18px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; color: var(--text-dim); cursor: pointer;
+}
+.wtab-overflow-close svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.wtab-overflow-close:hover { background: var(--accent-soft); color: var(--text); }
 /* Safari 风格浮动胶囊标签：全圆角、细描边、激活态浮起 */
 .wtab {
   display: flex;

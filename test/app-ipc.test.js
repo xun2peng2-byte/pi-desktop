@@ -64,6 +64,8 @@ test("app IPC exposes startup state and routes shell controls", async () => {
     home: "/home",
     versions: { electron: process.versions.electron, node: process.versions.node },
     restartRecovery: { restored: ["one"], failed: [] },
+    systemProxyEnabled: false,
+    systemProxyUrl: null,
   });
   assert.equal(await handlers.get("folder:pick")({ sender: {} }), "/project");
   await handlers.get("window:minimize")();

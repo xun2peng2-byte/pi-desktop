@@ -1,6 +1,6 @@
 "use strict";
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     await getStartupRecoveryReady();
     const config = loadConfig();
@@ -20,9 +20,21 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupReco
       home: app.getPath("home"),
       versions: { electron: process.versions.electron, node: process.versions.node },
       restartRecovery: getStartupRecoveryResult(),
+      systemProxyEnabled: typeof getSystemProxyEnabled === "function" && getSystemProxyEnabled(),
+      systemProxyUrl: typeof getSystemProxyUrl === "function" ? getSystemProxyUrl() : null,
       ...(config.sessionStorageMigration ? { sessionStorageMigration: config.sessionStorageMigration } : {}),
       ...(sessionStorageResult ? { sessionStorageResult } : {}),
     };
+  });
+}
+
+function registerSystemProxyIpc({ ipcMain, setSystemProxy }) {
+  ipcMain.handle("systemProxy:set", async (_event, enabled) => {
+    try {
+      return { ok: true, ...(await setSystemProxy(enabled === true)) };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
   });
 }
 
@@ -97,6 +109,7 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateA
 
 function registerAppIpc(deps) {
   registerInitIpc(deps);
+  registerSystemProxyIpc(deps);
   registerFolderIpc(deps);
   registerWindowIpc(deps);
   registerProjectIpc(deps);

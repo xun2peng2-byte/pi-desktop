@@ -45,14 +45,15 @@ function scheduleUpdateChecks(checkForUpdatesAndNotify) {
   setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
 }
 
-function initializeStartup(options) {
+async function initializeStartup(options) {
   const {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
     restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures,
     listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
-    startAgentBridges, silentTest, appRoot, loadConfig, emptyProjectCwd,
+    startAgentBridges, silentTest, appRoot, loadConfig, emptyProjectCwd, configureSystemProxy,
   } = options;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
+  if (typeof configureSystemProxy === "function") await configureSystemProxy();
   createWindow();
   const pendingRestartRecovery = restartRecoveryStore.take();
   if (devReloader) devReloader.start();

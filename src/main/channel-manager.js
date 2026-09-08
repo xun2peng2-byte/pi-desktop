@@ -595,11 +595,13 @@ function createChannelManager(deps) {
         "找不到 pi CLI（dist/cli.js）。请先全局安装：npm i -g @earendil-works/pi-coding-agent"
       );
     }
+    const agentEnvironment = typeof getRpcEnvironment === "function" ? getRpcEnvironment() : {};
     const client = typeof createAgentAdapter === "function"
       ? createAgentAdapter({
         kernel,
         PiRpcClient,
         executable,
+        env: agentEnvironment,
         permissionMode: kernel.permissionMode,
         fastMode: kernel.id === "codex" && typeof getCodexFastMode === "function" && getCodexFastMode() === true,
       })
@@ -657,7 +659,7 @@ function createChannelManager(deps) {
     startingChannels.add(channel);
     try {
       if (kernel.id === "pi") {
-        client.start({ cwd, cliPath, env: typeof getRpcEnvironment === "function" ? getRpcEnvironment() : undefined });
+        client.start({ cwd, cliPath, env: agentEnvironment });
       } else {
         await client.start({ cwd });
       }
@@ -846,6 +848,18 @@ function createChannelManager(deps) {
     stopStartingChannels();
     pool.clear();
     activeKey = null;
+  }
+
+  function restartForProxy() {
+    const active = activeChannel();
+    const event = active
+      ? { type: "__rpc_exit__", __sf: active.sessionFile, signal: "proxy-changed" }
+      : null;
+    for (const channel of pool.values()) channel.client.stop();
+    stopStartingChannels();
+    pool.clear();
+    activeKey = null;
+    if (event) sendToRenderer("pi:event", event);
   }
 
   function allChannelsIdle() {
@@ -1564,6 +1578,7 @@ function createChannelManager(deps) {
     reapPool,
     stopStartingChannels,
     killAllChannels,
+    restartForProxy,
     allChannelsIdle,
     prepareProject,
     cancelPrepareProject,

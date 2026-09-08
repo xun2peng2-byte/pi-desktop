@@ -994,6 +994,12 @@ window.WorkspaceTabs = (() => {
       btn.setAttribute("aria-expanded", "true");
     });
     pop.addEventListener("click", (e) => {
+      const closer = e.target.closest("[data-close]");
+      if (closer) {
+        e.stopPropagation();
+        closeTab(closer.dataset.close);
+        return;
+      }
       const item = e.target.closest(".wtab-overflow-item");
       if (!item) return;
       closeOverflowMenu();

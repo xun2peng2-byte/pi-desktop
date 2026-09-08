@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -136,6 +136,63 @@ const appearanceStore = new AppearanceStore({
 });
 const loadConfig = () => configStore.read();
 const saveConfig = (config) => configStore.write(config);
+const { detectProxyUrl, proxyEnvForUrl, applyProcessProxy, clearProcessProxy } = require("./system-proxy");
+const SYSTEM_PROXY_PRELOAD = path.join(__dirname, "system-proxy.js");
+let systemProxyUrl = typeof configStore.read().systemProxyUrl === "string" ? configStore.read().systemProxyUrl : null;
+const getSystemProxyEnabled = () => configStore.read().systemProxyEnabled === true;
+const getSystemProxyUrl = () => systemProxyUrl;
+const systemProxyEnvironment = () => getSystemProxyEnabled() && systemProxyUrl
+  ? proxyEnvForUrl(systemProxyUrl)
+  : {};
+const configureElectronProxy = (url) => {
+  if (!url) return session.defaultSession.setProxy({ mode: "direct" });
+  const parsed = new URL(url);
+  const port = Number(parsed.port) || 80;
+  const rule = `${parsed.hostname}:${port}`;
+  return session.defaultSession.setProxy({
+    proxyRules: `http=${rule};https=${rule}`,
+    proxyBypassRules: "localhost,127.0.0.1,::1",
+  });
+};
+const configureSystemProxy = async () => {
+  if (!getSystemProxyEnabled()) {
+    clearProcessProxy();
+    await session.defaultSession.setProxy({ mode: "direct" });
+    return;
+  }
+  const url = await detectProxyUrl();
+  if (!url) {
+    systemProxyUrl = null;
+    configStore.update((config) => { config.systemProxyEnabled = false; config.systemProxyUrl = null; });
+    clearProcessProxy();
+    await session.defaultSession.setProxy({ mode: "direct" });
+    return;
+  }
+  systemProxyUrl = url;
+  configStore.update((config) => { config.systemProxyEnabled = true; config.systemProxyUrl = url; });
+  applyProcessProxy(url, { preloadPath: SYSTEM_PROXY_PRELOAD });
+  await configureElectronProxy(url);
+};
+const setSystemProxy = async (enabled) => {
+  if (enabled === true) {
+    const url = await detectProxyUrl();
+    if (!url) throw new Error("未检测到本机代理（已检查环境变量、系统代理与 127.0.0.1 常用端口），请先启动 Clash/Mihomo");
+    systemProxyUrl = url;
+    applyProcessProxy(url, { preloadPath: SYSTEM_PROXY_PRELOAD });
+    await configureElectronProxy(url);
+    await session.defaultSession.closeAllConnections();
+    configStore.update((config) => { config.systemProxyEnabled = true; config.systemProxyUrl = url; });
+    channelManager.restartForProxy();
+    return { enabled: true, url };
+  }
+  systemProxyUrl = null;
+  clearProcessProxy();
+  await session.defaultSession.setProxy({ mode: "direct" });
+  await session.defaultSession.closeAllConnections();
+  configStore.update((config) => { config.systemProxyEnabled = false; config.systemProxyUrl = null; });
+  channelManager.restartForProxy();
+  return { enabled: false, url: null };
+};
 const getAgentKernel = () => kernelConfig(loadConfig().agentKernel);
 const getAgentKernelStatus = () => {
   const kernel = getAgentKernel();
@@ -428,6 +485,7 @@ const channelManager = createChannelManager({
   autoContinueMax: AUTO_CONTINUE_MAX,
   sendToRenderer,
   getRpcEnvironment: () => ({
+    ...systemProxyEnvironment(),
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
     ...visionBridge.environment(),
@@ -527,6 +585,10 @@ registerAppIpc({
   emptyProjectCwd,
   channelManager,
   sessionStorageResult,
+  getSystemProxyEnabled,
+  getSystemProxyUrl,
+  setSystemProxy,
+  configureSystemProxy,
 });
 registerAgentIpc({
   ipcMain,
