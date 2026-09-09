@@ -627,6 +627,11 @@ function renderSessionList() {
     }
     frag.appendChild(sessionItemEl(s));
   }
+  if (state.sessionFilter.trim()) {
+    const excludeFiles = new Set([...runningItems, ...attentionItems, ...recentVisible].map((s) => s.file));
+    for (const s of state.sessions.filter((s) => state.pinned.has(s.file))) excludeFiles.add(s.file);
+    renderContentMatchGroup(frag, excludeFiles);
+  }
   els.sessionList.appendChild(frag);
 
   const visibleCount = new Set([...runningItems, ...attentionItems, ...recentVisible].map((session) => session.file)).size;
@@ -909,8 +914,76 @@ try {
 
 els.sessionFilter.addEventListener("input", () => {
   state.sessionFilter = els.sessionFilter.value;
+  scheduleSessionContentSearch();
   renderSessionList();
 });
+
+// --- 全文搜索：过滤词 >= 2 个字符时搜会话正文，结果追加在标题匹配下方 ----------
+
+let contentSearchSeq = 0;
+let contentSearchTimer = null;
+
+function scheduleSessionContentSearch() {
+  clearTimeout(contentSearchTimer);
+  const query = state.sessionFilter.trim();
+  if (query.length < 2) {
+    contentSearchSeq++;
+    state.sessionSearchMatches = [];
+    return;
+  }
+  contentSearchTimer = setTimeout(async () => {
+    const seq = ++contentSearchSeq;
+    const res = await api.searchSessions(query).catch(() => null);
+    if (seq !== contentSearchSeq || query !== state.sessionFilter.trim()) return;
+    state.sessionSearchMatches = res && res.ok ? res.matches || [] : [];
+    renderSessionList();
+  }, 350);
+}
+
+function highlightQueryInSnippet(snippet, query) {
+  const escaped = escapeHtml(snippet);
+  const q = escapeHtml(query.trim());
+  if (!q) return escaped;
+  const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  return escaped.replace(re, (m) => `<mark>${m}</mark>`);
+}
+
+function renderContentMatchGroup(frag, excludeFiles) {
+  const matches = (state.sessionSearchMatches || []).filter((m) => !excludeFiles.has(m.file));
+  if (!matches.length) return;
+  const head = document.createElement("div");
+  head.className = "session-group-head session-search-group";
+  head.innerHTML = `<span>内容匹配</span><span class="session-group-count">${matches.length}</span>`;
+  frag.appendChild(head);
+  const query = state.sessionFilter.trim();
+  for (const match of matches) {
+    const el = document.createElement("div");
+    el.className = "session-item session-search-hit";
+    const absTime = match.mtime ? new Date(match.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
+    el.innerHTML =
+      `<div class="session-main">` +
+      `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(match.title || "")}">${escapeHtml(match.title || "未命名会话")}</div></div>` +
+      `<div class="session-search-snippet">${highlightQueryInSnippet(match.snippet || "", query)}</div>` +
+      `<div class="session-meta">${match.cwd ? `<span class="session-proj">${escapeHtml(projectName(match.cwd))}</span>` : ""}` +
+      `<span${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(match.mtime)}</span>` +
+      `${match.count > 1 ? `<span>${match.count >= 99 ? "99+" : match.count} 处</span>` : ""}</div>` +
+      `</div>`;
+    el.addEventListener("click", () => {
+      if (window.WorkspaceTabs) WorkspaceTabs.openSession(match.file);
+      else switchToSession(match.file);
+      // 等会话切换落地后打开会话内查找并带入搜索词
+      let waited = 0;
+      const timer = setInterval(() => {
+        waited += 200;
+        if (state.activeFile === match.file && !state.sessionPreparing && !state.projectConnecting) {
+          clearInterval(timer);
+          if (window.ChatFind) ChatFind.open({ query });
+        } else if (waited >= 8000) clearInterval(timer);
+      }, 200);
+    });
+    frag.appendChild(el);
+  }
+}
 
 els.projectFilter.addEventListener("input", () => {
   state.projectFilter = els.projectFilter.value;

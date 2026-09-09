@@ -18,6 +18,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "session-inspector.js",
   "chat-history.js",
   "chat-turn-navigation.js",
+  "chat-find.js",
   "chat-events.js",
   "run-runtime.js",
   "composer.js",

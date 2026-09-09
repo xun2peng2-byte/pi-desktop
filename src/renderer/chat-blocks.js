@@ -337,6 +337,8 @@ function buildBlockEl(block) {
             : "") +
           '<button type="button" data-user-message-action="edit" data-tip="编辑并重新发送" aria-label="编辑并重新发送">' +
           '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></button>' +
+          '<button type="button" data-user-message-action="retry" data-tip="重新生成回答（原会话移入回收站）" aria-label="重新生成回答">' +
+          '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36" stroke-linecap="round"/><path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
           '<button type="button" data-user-message-action="recall" data-tip="撤回消息" aria-label="撤回消息">' +
           '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg></button>' +
           '</div>';

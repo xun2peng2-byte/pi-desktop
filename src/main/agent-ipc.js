@@ -1,8 +1,10 @@
 "use strict";
 
 const path = require("path");
+const fsp = require("fs/promises");
 const { errorResult } = require("./ipc-result");
 const { exportSessionArchive, importSessionArchive } = require("./session-archive");
+const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
 
 function errorMessage(error) {
@@ -181,12 +183,20 @@ async function readSubagent(channelManager, listSessions, file, toolCallId) {
   }
 }
 
-function registerSessionIpc({ ipcMain, channelManager, listSessions, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages, dialog, BrowserWindow }) {
+function registerSessionIpc({ ipcMain, channelManager, listSessions, searchSessionContents, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages, dialog, BrowserWindow }) {
   ipcMain.handle("sessions:list", async () => {
     try {
       return { ok: true, sessions: await listSessions(), pinned: getPinned() };
     } catch (error) {
       return { ok: false, error: errorMessage(error), sessions: [], pinned: [] };
+    }
+  });
+  ipcMain.handle("sessions:search", async (_event, query) => {
+    try {
+      if (typeof searchSessionContents !== "function") return { ok: true, matches: [] };
+      return { ok: true, matches: await searchSessionContents(query) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), matches: [] };
     }
   });
   registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
@@ -222,6 +232,26 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       });
       if (result.canceled || !result.filePath) return { ok: true, canceled: true };
       return { ok: true, ...(await exportSessionArchive(getSessionsRoot(), result.filePath)) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  ipcMain.handle("sessions:exportMarkdown", async (event, file) => {
+    try {
+      const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
+      if (isCodexSessionFile(target)) return { ok: false, error: "Codex 会话暂不支持 Markdown 导出" };
+      const sessions = await listSessions();
+      const meta = sessions.find((s) => s.file === target || path.resolve(s.file) === target);
+      const md = await sessionToMarkdown(target, { title: meta && meta.title });
+      const safeName = ((meta && (meta.name || meta.title)) || "session").replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
+      const result = await dialog.showSaveDialog(dialogParent(event, BrowserWindow), {
+        title: "导出 Markdown 会话",
+        defaultPath: `${safeName}.md`,
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      await fsp.writeFile(result.filePath, md, "utf8");
+      return { ok: true, path: result.filePath };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }

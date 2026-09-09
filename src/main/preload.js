@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   gitSetContext: (cwd) => ipcRenderer.invoke("gitproj:setContext", cwd),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
+  searchSessions: (query) => ipcRenderer.invoke("sessions:search", query),
+  exportSessionMarkdown: (file) => ipcRenderer.invoke("sessions:exportMarkdown", file),
   buildChatReferenceContext: (references) => ipcRenderer.invoke("references:buildChatContext", references),
   loadInitialHistory: (file) => ipcRenderer.invoke("sessions:initialHistory", file),
   loadEarlierHistory: (file, cursor) => ipcRenderer.invoke("sessions:historyPage", file, cursor),

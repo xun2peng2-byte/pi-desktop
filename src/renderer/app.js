@@ -51,6 +51,8 @@ const els = {
   btnRemoteControl: $("btn-remote-control"),
   usagePanel: $("usage-panel"),
   btnSound: $("btn-sound"),
+  btnNotifications: $("btn-notifications"),
+  notifBadge: $("notif-badge"),
   btnExport: $("btn-export"),
   btnTheme: $("btn-theme"),
   btnSystemProxy: $("btn-system-proxy"),
@@ -108,6 +110,8 @@ const els = {
   btnAbout: $("btn-about"),
   aboutOverlay: $("about-overlay"),
   aboutModal: $("about-modal"),
+  shortcutsOverlay: $("shortcuts-overlay"),
+  shortcutsModal: $("shortcuts-modal"),
   remoteControlOverlay: $("remote-control-overlay"),
   remoteControlModal: $("remote-control-modal"),
   toasts: $("toasts"),
@@ -224,7 +228,92 @@ function toast(message, kind = "info", ms = 5200) {
   el.className = `toast ${kind}`;
   el.textContent = message;
   mountToast(el, ms);
+  recordNotification(message, kind);
 }
+
+// --- 通知中心：toast 历史面板 --------------------------------------------------
+
+const notificationHistory = [];
+const NOTIFICATION_LIMIT = 100;
+let notifPanel = null;
+
+function recordNotification(message, kind) {
+  notificationHistory.unshift({ text: String(message), kind, t: Date.now() });
+  if (notificationHistory.length > NOTIFICATION_LIMIT) notificationHistory.length = NOTIFICATION_LIMIT;
+  if (!notifPanel || notifPanel.hidden) updateNotifBadge(true);
+}
+
+function updateNotifBadge(unread) {
+  if (!els.notifBadge) return;
+  if (unread === false) els.notifBadge.hidden = true;
+  else if (unread === true) els.notifBadge.hidden = false;
+}
+
+function renderNotifPanel() {
+  const list = notifPanel.querySelector(".notif-list");
+  if (!notificationHistory.length) {
+    list.innerHTML = '<div class="notif-empty">暂无通知</div>';
+    return;
+  }
+  list.innerHTML = "";
+  const KIND_LABEL = { info: "信息", success: "成功", warning: "警告", error: "错误" };
+  for (const item of notificationHistory) {
+    const row = document.createElement("div");
+    row.className = `notif-row ${item.kind || "info"}`;
+    row.innerHTML =
+      `<span class="notif-kind">${KIND_LABEL[item.kind] || "信息"}</span>` +
+      `<span class="notif-text"></span>` +
+      `<span class="notif-time">${fmtTime(item.t)}</span>`;
+    row.querySelector(".notif-text").textContent = item.text;
+    row.title = item.text;
+    list.appendChild(row);
+  }
+}
+
+function toggleNotifPanel(open) {
+  const shouldOpen = open != null ? open : !notifPanel || notifPanel.hidden;
+  if (!shouldOpen) {
+    if (notifPanel) notifPanel.hidden = true;
+    els.btnNotifications.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (!notifPanel) {
+    notifPanel = document.createElement("div");
+    notifPanel.id = "notif-panel";
+    notifPanel.innerHTML =
+      '<div class="notif-head"><span>通知</span>' +
+      '<button type="button" class="notif-clear" data-tip="清空全部通知">清空</button></div>' +
+      '<div class="notif-list"></div>';
+    document.body.appendChild(notifPanel);
+    notifPanel.querySelector(".notif-clear").addEventListener("click", () => {
+      notificationHistory.length = 0;
+      renderNotifPanel();
+    });
+    document.addEventListener("click", (e) => {
+      if (!notifPanel.hidden && !notifPanel.contains(e.target) && e.target !== els.btnNotifications && !els.btnNotifications.contains(e.target)) {
+        toggleNotifPanel(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !notifPanel.hidden) {
+        e.stopPropagation();
+        toggleNotifPanel(false);
+      }
+    }, true);
+  }
+  const rect = els.btnNotifications.getBoundingClientRect();
+  notifPanel.style.top = rect.bottom + 6 + "px";
+  notifPanel.style.right = Math.max(8, window.innerWidth - rect.right - 8) + "px";
+  renderNotifPanel();
+  notifPanel.hidden = false;
+  els.btnNotifications.setAttribute("aria-expanded", "true");
+  updateNotifBadge(false);
+}
+
+els.btnNotifications.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleNotifPanel();
+});
 
 async function copyText(text, successMessage = "已复制", ms = 1200) {
   try {

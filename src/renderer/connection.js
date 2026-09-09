@@ -100,6 +100,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   updateStatusRight();
+  restoreComposerDraft();
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
   maybeDrainQueue();
@@ -162,6 +163,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   renderQueueChips();
   updatePickerLabels();
   updateStatusRight();
+  restoreComposerDraft();
 }
 
 function renderProjectPending(cwd, seq) {

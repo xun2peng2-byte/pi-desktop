@@ -83,6 +83,74 @@ els.sidebarResizer.addEventListener("dblclick", () => {
   applySidebarWidth(SIDEBAR_DEFAULT_W, true);
 });
 
+// --- 快捷键速查面板（Ctrl+/） --------------------------------------------------
+
+const SHORTCUT_GROUPS = [
+  {
+    label: "会话",
+    items: [
+      ["Ctrl+N", "新建会话"],
+      ["Ctrl+B", "折叠 / 展开侧边栏"],
+      ["Ctrl+F", "会话内查找（空会话时搜索会话）"],
+      ["Ctrl+Shift+F", "搜索会话列表"],
+      ["Ctrl+Tab", "切换标签页"],
+      ["Ctrl+G", "Git 管理"],
+      ["Ctrl+Shift+D", "数据库面板"],
+      ["Ctrl+`", "终端面板"],
+    ],
+  },
+  {
+    label: "输入",
+    items: [
+      ["Enter", "发送"],
+      ["Shift+Enter", "换行"],
+      ["↑ / ↓", "召回已发送的消息（光标在开头）"],
+      ["/", "斜杠命令（skills / 模板）"],
+      ["@", "引用会话 / 项目 / skill"],
+      ["Ctrl+V", "粘贴截图 / 文件"],
+    ],
+  },
+  {
+    label: "运行",
+    items: [
+      ["Esc", "中断当前回复 / 关闭弹窗"],
+      ["Ctrl+/", "打开本面板"],
+    ],
+  },
+];
+
+function renderShortcutsDialog() {
+  els.shortcutsModal.innerHTML =
+    "<h3>快捷键</h3>" +
+    SHORTCUT_GROUPS.map((group) =>
+      `<div class="shortcuts-group"><div class="shortcuts-group-label">${group.label}</div>` +
+      group.items.map(([keys, desc]) =>
+        `<div class="shortcuts-row"><span class="shortcuts-desc">${desc}</span><span class="shortcuts-keys">${keys.split("+").map((k) => `<kbd>${k}</kbd>`).join("<i>+</i>")}</span></div>`
+      ).join("") + "</div>"
+    ).join("");
+}
+
+function openShortcutsDialog() {
+  renderShortcutsDialog();
+  els.shortcutsOverlay.classList.remove("hidden");
+}
+
+function closeShortcutsDialog() {
+  els.shortcutsOverlay.classList.add("hidden");
+}
+
+els.shortcutsOverlay.addEventListener("click", (e) => {
+  if (e.target === els.shortcutsOverlay) closeShortcutsDialog();
+});
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+    e.preventDefault();
+    if (els.shortcutsOverlay.classList.contains("hidden")) openShortcutsDialog();
+    else closeShortcutsDialog();
+  }
+});
+
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
@@ -90,11 +158,17 @@ document.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     setSidebarCollapsed(!state.sidebarCollapsed);
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     const dbHandled =
       window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
-    if (!dbHandled) els.sessionFilter.focus();
+    if (dbHandled) return;
+    // 有会话内容时优先会话内查找；空会话退回侧边栏会话搜索
+    if (window.ChatFind && state.activeMsgCount > 0) window.ChatFind.open();
+    else els.sessionFilter.focus();
+  } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    els.sessionFilter.focus();
   } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
@@ -105,6 +179,7 @@ document.addEventListener("keydown", (e) => {
     if (!els.extensionsOverlay.classList.contains("hidden")) closeExtensionManager();
     if (!els.updateOverlay.classList.contains("hidden")) closeUpdateDialog();
     if (!els.aboutOverlay.classList.contains("hidden")) closeAboutDialog();
+    if (!els.shortcutsOverlay.classList.contains("hidden")) closeShortcutsDialog();
   }
 });
 

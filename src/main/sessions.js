@@ -258,8 +258,7 @@ async function listSessions() {
   return sessions;
 }
 
-/** 会话文件里是否已有任何消息（user/assistant）。
- *  pi 在首条助手消息前不落盘，但保险起见落盘后也以内容为准确认「空会话」，
+/** 会话文件里是否已有任何消息（user/assistant）。 *  pi 在首条助手消息前不落盘，但保险起见落盘后也以内容为准确认「空会话」，
  *  读取失败按「有消息」处理，避免误删。 */
 async function sessionHasMessages(file) {
   let stream;
@@ -318,6 +317,129 @@ async function listMessagelessSessions() {
   return results.filter(Boolean);
 }
 
+// ---------------------------------------------------------------------------
+// 跨会话全文搜索：抽取 user/assistant 正文，按 mtime+size 内存缓存
+// ---------------------------------------------------------------------------
+
+const SEARCH_TEXT_CACHE_LIMIT = 200;
+const SEARCH_FILE_SIZE_LIMIT = 25 * 1024 * 1024; // ponytail: 超大会话跳过，避免单次搜索卡死
+const searchTextCache = new Map();
+
+async function sessionSearchText(file, stat) {
+  const hit = searchTextCache.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.text;
+  let text = "";
+  try {
+    const raw = await fsp.readFile(file, "utf8");
+    const parts = [];
+    for (const line of raw.split("\n")) {
+      if (!line.includes('"message"')) continue; // 便宜粗筛，减少 JSON.parse 次数
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!entry || entry.type !== "message" || !entry.message) continue;
+      const role = entry.message.role;
+      if (role !== "user" && role !== "assistant") continue;
+      const t = messageText(entry.message);
+      if (t) parts.push(t);
+    }
+    text = parts.join("\n");
+  } catch {
+    text = "";
+  }
+  // ponytail: 超上限全清重建；搜索是低频操作，重填缓存可接受
+  if (searchTextCache.size >= SEARCH_TEXT_CACHE_LIMIT) searchTextCache.clear();
+  searchTextCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+  return text;
+}
+
+function searchSnippet(text, at, needleLen) {
+  const start = Math.max(0, at - 50);
+  const end = Math.min(text.length, at + needleLen + 70);
+  return (
+    (start > 0 ? "…" : "") +
+    text.slice(start, end).replace(/\s+/g, " ").trim() +
+    (end < text.length ? "…" : "")
+  );
+}
+
+/** 在全部会话的 user/assistant 正文中搜索 query，按 mtime 倒序返回至多 limit 条。 */
+async function searchSessionContents(query, { limit = 30 } = {}) {
+  const needle = String(query || "").trim().toLowerCase();
+  if (!needle) return [];
+  const sessions = await listSessions(); // 复用标题/cwd/mtime 元数据；codex- 虚拟会话 stat 失败自然跳过
+  const matches = [];
+  await mapConcurrent(sessions, async (session) => {
+    if (matches.length >= limit) return; // best-effort 提前退出（并发 worker 下非精确）
+    let stat;
+    try {
+      stat = await fsp.stat(session.file);
+    } catch {
+      return;
+    }
+    if (stat.size > SEARCH_FILE_SIZE_LIMIT) return;
+    const text = await sessionSearchText(session.file, stat);
+    if (!text) return;
+    const hay = text.toLowerCase();
+    const at = hay.indexOf(needle);
+    if (at === -1) return;
+    let count = 1;
+    let from = at + needle.length;
+    while (count < 99 && (from = hay.indexOf(needle, from) ) !== -1) {
+      count++;
+      from += needle.length;
+    }
+    matches.push({
+      file: session.file,
+      title: session.title,
+      cwd: session.cwd,
+      mtime: session.mtime,
+      snippet: searchSnippet(text, at, needle.length),
+      count,
+    });
+  });
+  matches.sort((a, b) => b.mtime - a.mtime);
+  return matches.slice(0, limit);
+}
+
+/** 导出会话为 Markdown：只含 user/assistant 正文（工具调用/思考不导出）。 */
+async function sessionToMarkdown(file, { title } = {}) {
+  const raw = await fsp.readFile(file, "utf8");
+  let cwd = "";
+  let started = "";
+  const parts = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entry.type === "session") {
+      cwd = entry.cwd || cwd;
+      started = entry.timestamp || started;
+      continue;
+    }
+    if (entry.type !== "message" || !entry.message) continue;
+    const role = entry.message.role;
+    if (role !== "user" && role !== "assistant") continue;
+    const text = messageText(entry.message).trim();
+    if (!text) continue;
+    parts.push(`## ${role === "user" ? "❯ 用户" : "pi"}\n\n${text}`);
+  }
+  const meta = [
+    `# ${title || "会话导出"}`,
+    "",
+    cwd ? `- 项目：\`${cwd}\`` : null,
+    started ? `- 开始时间：${started}` : null,
+  ].filter((line) => line !== null).join("\n");
+  return meta + "\n\n---\n\n" + parts.join("\n\n---\n\n") + "\n";
+}
+
 module.exports = {
   configureSessionStorageRoot,
   sessionStorageEnvironment,
@@ -325,6 +447,8 @@ module.exports = {
   configureSessionKernelResolver,
   configureExternalSessionResolver,
   listSessions,
+  searchSessionContents,
+  sessionToMarkdown,
   readSessionCwd,
   sessionHasMessages,
   listMessagelessSessions,

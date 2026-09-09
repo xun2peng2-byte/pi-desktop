@@ -212,6 +212,16 @@ function requestUserMessageFork(selector) {
   return api.forkUserMessage(selector);
 }
 
+/** fork 后原会话已入回收站：清掉它在本地状态里的残留。 */
+function cleanupForkedSourceSession(response) {
+  if (!response.sourceDiscarded || !response.sourceFile) return;
+  state.sendQueues.delete(response.sourceFile);
+  state.runningSessions.delete(response.sourceFile);
+  state.runDetails.delete(response.sourceFile);
+  state.runStarts.delete(response.sourceFile);
+  if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
+}
+
 async function submitUserMessageEdit(line) {
   const current = activeUserMessageEditor;
   if (!current || current.line !== line || userMessageActionPending) return;
@@ -251,13 +261,7 @@ async function submitUserMessageEdit(line) {
     applyConnectData(response.bundle);
     activeUserMessageEditor = null;
     const sent = await sendQueueItem(item);
-    if (response.sourceDiscarded && response.sourceFile) {
-      state.sendQueues.delete(response.sourceFile);
-      state.runningSessions.delete(response.sourceFile);
-      state.runDetails.delete(response.sourceFile);
-      state.runStarts.delete(response.sourceFile);
-      if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
-    }
+    cleanupForkedSourceSession(response);
     if (sent) toast("消息已更新并重新发送", "info", 2600);
     else toast("修改已保留在发送队列", "warning", 3600);
     if (response.warning) toast(response.warning, "warning", 8000);
@@ -323,9 +327,45 @@ async function recallUserMessage(block) {
   }
 }
 
+/** 重新生成：fork 到该消息并原样重发（原会话移入回收站，可恢复）。 */
+async function regenerateUserMessage(block) {
+  if (!block || userMessageActionPending) return;
+  if (state.isStreaming) {
+    toast("当前会话仍在运行，请先停止后再重新生成", "warning");
+    return;
+  }
+  userMessageActionPending = true;
+  try {
+    const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+    const item = await prepareEditedMessageItem(block.text || "", block, target);
+    if (!item) return;
+    const response = await requestUserMessageFork({
+      entryId: block.entryId || "",
+      rawText: block.rawText || "",
+      discardSource: true,
+    });
+    if (!response || !response.ok) {
+      if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "重新生成失败", "error");
+      return;
+    }
+    applyConnectData(response.bundle);
+    const sent = await sendQueueItem(item);
+    cleanupForkedSourceSession(response);
+    if (sent) toast("正在重新生成回答", "info", 2400);
+    else toast("重发已保留在发送队列", "warning", 3600);
+    if (response.warning) toast(response.warning, "warning", 8000);
+    await refreshSessions();
+  } catch (error) {
+    toast(`重新生成失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+  } finally {
+    userMessageActionPending = false;
+  }
+}
+
 function runUserMessageAction(block, action, line) {
   if (action === "copy") copyText(block && block.text, "消息已复制");
   else if (action === "edit") beginUserMessageEdit(line, block);
+  else if (action === "retry") regenerateUserMessage(block);
   else if (action === "recall") recallUserMessage(block);
 }
 

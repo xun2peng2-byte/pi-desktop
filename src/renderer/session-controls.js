@@ -350,15 +350,68 @@ els.sessionName.addEventListener("input", () => {
   }, 700);
 });
 
-els.btnExport.addEventListener("click", async () => {
-  if (!(await ensureProjectReady())) return;
-  const res = await api.command({ type: "export_html" });
-  if (res && res.success && res.data && res.data.path) {
-    toast("已导出 HTML 会话文件", "info", 4000);
-    api.showItem(res.data.path);
-  } else if (!res || (!res.cancelled && !res.stale)) {
+// --- 导出会话：HTML（pi 内置）/ Markdown（主进程序列化） ----------------------
+
+let exportMenuEl = null;
+
+function closeExportMenu() {
+  if (exportMenuEl) {
+    exportMenuEl.remove();
+    exportMenuEl = null;
+    document.removeEventListener("click", closeExportMenuOnOutside, true);
+  }
+}
+
+function closeExportMenuOnOutside(e) {
+  if (exportMenuEl && !exportMenuEl.contains(e.target) && e.target !== els.btnExport) closeExportMenu();
+}
+
+async function exportSessionMarkdown() {
+  if (!state.activeFile || state.activeFile.startsWith("ephemeral-")) {
+    toast("会话还没有消息，无法导出", "warning");
+    return;
+  }
+  const res = await api.exportSessionMarkdown(state.activeFile);
+  if (res && res.ok && res.path) {
+    toast("已导出 Markdown 会话文件", "info", 4000);
+    api.showItem(res.path);
+  } else if (res && !res.canceled) {
     toast((res && res.error) || "导出失败", "error");
   }
+}
+
+els.btnExport.addEventListener("click", async () => {
+  if (exportMenuEl) return closeExportMenu();
+  const menu = document.createElement("div");
+  menu.className = "wtab-menu export-menu";
+  menu.innerHTML = TabsView.ctxMenuHtml([
+    { act: "html", label: "导出 HTML（含样式与代码高亮）" },
+    { act: "markdown", label: "导出 Markdown（纯文本，便于归档）" },
+  ]);
+  document.body.appendChild(menu);
+  const rect = els.btnExport.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 4)) + "px";
+  menu.style.top = rect.bottom + 6 + "px";
+  exportMenuEl = menu;
+  document.addEventListener("click", closeExportMenuOnOutside, true);
+  menu.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn) return;
+    const act = btn.dataset.act;
+    closeExportMenu();
+    if (act === "markdown") return exportSessionMarkdown();
+    if (!(await ensureProjectReady())) return;
+    const res = await api.command({ type: "export_html" });
+    if (res && res.success && res.data && res.data.path) {
+      toast("已导出 HTML 会话文件", "info", 4000);
+      api.showItem(res.data.path);
+    } else if (!res || (!res.cancelled && !res.stale)) {
+      toast((res && res.error) || "导出失败", "error");
+    }
+  });
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && exportMenuEl) closeExportMenu();
 });
 
 let statsRefreshPromise = null;
@@ -444,6 +497,25 @@ els.stats.addEventListener("click", (e) => {
   if (!els.statsPopover.classList.contains("hidden")) refreshStats();
 });
 
+// 上下文占用提醒：≥85% 提示一次（按会话去重），回落到 70% 以下后允许再次提醒
+let contextWarnedFor = null;
+
+function maybeWarnContextUsage(percent) {
+  if (percent == null || !isFinite(percent)) return;
+  if (percent < 70) {
+    contextWarnedFor = null;
+    return;
+  }
+  if (percent < 85 || state.isStreaming || contextWarnedFor === state.activeFile) return;
+  contextWarnedFor = state.activeFile || "unknown";
+  appendBlock({
+    kind: "notice",
+    level: "warn",
+    text: `上下文已占用 ${Math.round(percent)}%，继续对话可能触发自动压缩或报错`,
+    action: { label: "立即压缩上下文", command: { type: "compact" } },
+  });
+}
+
 function applyStats(data) {
   state.stats = data;
   const percent = data.contextUsage && data.contextUsage.percent;
@@ -451,6 +523,7 @@ function applyStats(data) {
     ? `上下文 ${fmtPercent(percent)}%`
     : "上下文";
   if (typeof updateStatusRight === "function") updateStatusRight();
+  maybeWarnContextUsage(percent);
 }
 
 // ---------------------------------------------------------------------------

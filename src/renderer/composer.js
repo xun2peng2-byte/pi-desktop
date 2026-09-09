@@ -694,11 +694,14 @@ async function sendCurrentInput() {
   let staged = false;
 
   const clearSubmittedComposer = () => {
+    recordInputHistory(text);
     els.input.value = "";
+    restoredDraftEcho = null;
     autogrow();
     const sentIds = new Set(atts.map((att) => att.id));
     state.pendingAttachments = state.pendingAttachments.filter((att) => !sentIds.has(att.id));
     renderAttachTray();
+    saveComposerDraft(); // 已发送：清掉该会话的草稿
   };
   const restoreSubmittedComposer = () => {
     if (!els.input.value) els.input.value = text;
@@ -706,6 +709,7 @@ async function sendCurrentInput() {
     state.pendingAttachments = [...atts.filter((att) => !existingIds.has(att.id)), ...state.pendingAttachments];
     autogrow();
     renderAttachTray();
+    saveComposerDraft(); // 发送失败文本回到输入框：草稿同步恢复
   };
 
   composerSendPending = true;
@@ -818,6 +822,68 @@ function isImeKey(e) {
   return e.isComposing || e.keyCode === 229 || imeActive;
 }
 
+// --- 输入历史（↑ 召回）+ 草稿持久化 --------------------------------------------
+const INPUT_HISTORY_KEY = "piDesktop.inputHistory";
+const INPUT_HISTORY_LIMIT = 50;
+const DRAFTS_KEY = "piDesktop.inputDrafts";
+const DRAFTS_LIMIT = 30;
+
+let inputHistory = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(INPUT_HISTORY_KEY));
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()).slice(-INPUT_HISTORY_LIMIT) : [];
+  } catch { return []; }
+})();
+let historyNav = null; // { index, stash } — 正在历史中游走
+let restoredDraftEcho = null; // 上次恢复进输入框的草稿原文：未被用户改动时才允许被切换会话覆盖
+
+function recordInputHistory(text) {
+  const t = String(text || "").trim();
+  if (!t) return;
+  if (inputHistory[inputHistory.length - 1] !== t) {
+    inputHistory.push(t);
+    if (inputHistory.length > INPUT_HISTORY_LIMIT) inputHistory = inputHistory.slice(-INPUT_HISTORY_LIMIT);
+    try { localStorage.setItem(INPUT_HISTORY_KEY, JSON.stringify(inputHistory)); } catch { /* 忽略持久化失败 */ }
+  }
+  historyNav = null;
+}
+
+function composerDraftKey() {
+  return state.activeFile || `new@${state.cwd || ""}`;
+}
+
+function loadComposerDrafts() {
+  try {
+    const v = JSON.parse(localStorage.getItem(DRAFTS_KEY));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+
+function saveComposerDraft() {
+  try {
+    const drafts = loadComposerDrafts();
+    const key = composerDraftKey();
+    if (els.input.value) drafts[key] = els.input.value;
+    else delete drafts[key];
+    // ponytail: 超上限按插入顺序淘汰最旧；不刷新热度，够用了
+    const keys = Object.keys(drafts);
+    if (keys.length > DRAFTS_LIMIT) for (const k of keys.slice(0, keys.length - DRAFTS_LIMIT)) delete drafts[k];
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+  } catch { /* 忽略持久化失败 */ }
+}
+
+/** 会话/项目切换落地后恢复对应草稿；输入框里是用户真实输入（非草稿回显）时不动。 */
+function restoreComposerDraft() {
+  const current = els.input.value;
+  if (current && current !== restoredDraftEcho) return;
+  const value = loadComposerDrafts()[composerDraftKey()] || "";
+  if (current === value) return;
+  els.input.value = value;
+  restoredDraftEcho = value || null;
+  autogrow();
+  updateSendEnabled();
+}
+
 els.input.addEventListener("keydown", (e) => {
   if (isImeKey(e)) return; // 输入法组合中：Enter/方向键/Esc 均交给输入法处理
   if (contextReferenceVisible()) {
@@ -853,6 +919,38 @@ els.input.addEventListener("keydown", (e) => {
       return;
     }
   }
+  // 输入历史回溯：光标在开头按 ↑ 逐条召回已发送消息，↓ 回到更新的/草稿
+  if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const atStart = els.input.selectionStart === 0 && els.input.selectionEnd === 0;
+    if (e.key === "ArrowUp" && (historyNav || atStart) && inputHistory.length) {
+      e.preventDefault();
+      if (!historyNav) historyNav = { index: inputHistory.length, stash: els.input.value };
+      if (historyNav.index > 0) {
+        historyNav.index--;
+        els.input.value = inputHistory[historyNav.index];
+        restoredDraftEcho = null;
+        autogrow();
+        updateSendEnabled();
+        els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowDown" && historyNav) {
+      e.preventDefault();
+      if (historyNav.index < inputHistory.length - 1) {
+        historyNav.index++;
+        els.input.value = inputHistory[historyNav.index];
+      } else {
+        els.input.value = historyNav.stash;
+        historyNav = null;
+      }
+      restoredDraftEcho = null;
+      autogrow();
+      updateSendEnabled();
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendCurrentInput();
@@ -868,10 +966,12 @@ function updateSendEnabled() {
 }
 
 els.input.addEventListener("input", () => {
+  historyNav = null; // 手动编辑即退出历史游走
   autogrow();
   updateSendEnabled();
   updateContextReferencePopup();
   updateSlashPopup();
+  saveComposerDraft();
 });
 updateSendEnabled();
 
