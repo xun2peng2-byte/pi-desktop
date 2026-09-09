@@ -72,7 +72,13 @@ function providerKeyLabel(provider) {
   return (meta && meta.keyLabel) || "";
 }
 
+// usage 记录里 "unknown" 是占位符，不作为真实供应商/模型名展示
+function isUnknownIdentity(value) {
+  return !value || String(value).toLowerCase() === "unknown";
+}
+
 function providerSwitchLabel(provider) {
+  if (isUnknownIdentity(provider)) return "";
   const name = providerDisplayName(provider);
   const keyLabel = providerKeyLabel(provider);
   return keyLabel ? `${name} · ${keyLabel}` : name;
@@ -107,7 +113,8 @@ function updatePickerLabels() {
     lastModelByProvider.set(current.provider, current.id);
     lastModelByProvider.set(providerFamilyId(current.provider), current.id);
   }
-  els.modelPickerLabel.textContent = current ? current.name || current.id : "无模型";
+  const modelLabel = current ? current.name || current.id : "";
+  els.modelPickerLabel.textContent = isUnknownIdentity(modelLabel) ? "选择模型" : modelLabel;
   const provider = currentProviderId();
   const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";

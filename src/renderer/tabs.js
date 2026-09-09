@@ -911,6 +911,7 @@ window.WorkspaceTabs = (() => {
     document.addEventListener("keydown", onKeydown);
     bindOverflowMenu();
     bindAddMenu();
+    bindMoreActionsMenu();
     bindOverflowResize();
   }
 
@@ -1010,6 +1011,37 @@ window.WorkspaceTabs = (() => {
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !pop.hidden) closeOverflowMenu();
+    });
+  }
+
+  // 「更多」菜单：低频全局动作（用量/插件/代理/会话管理/提示音/远程/关于）收进 ⋯，
+  // 菜单项就是按钮本身（DOM 不移位，监听器不动），点击后收起。
+  function bindMoreActionsMenu() {
+    const btn = $("btn-more-actions");
+    const pop = $("more-actions-pop");
+    if (!btn || !pop) return;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeOverflowMenu();
+      $("wtab-add-pop").classList.add("hidden");
+      const opening = pop.classList.contains("hidden");
+      pop.classList.toggle("hidden");
+      btn.classList.toggle("active", opening);
+      btn.setAttribute("aria-expanded", String(opening));
+    });
+    pop.addEventListener("click", (e) => {
+      const item = e.target.closest(".more-actions-item");
+      if (!item) return;
+      pop.classList.add("hidden");
+      btn.classList.remove("active");
+      btn.setAttribute("aria-expanded", "false");
+    });
+    document.addEventListener("click", (e) => {
+      if (!pop.classList.contains("hidden") && !e.target.closest(".more-actions-anchor")) {
+        pop.classList.add("hidden");
+        btn.classList.remove("active");
+        btn.setAttribute("aria-expanded", "false");
+      }
     });
   }
 

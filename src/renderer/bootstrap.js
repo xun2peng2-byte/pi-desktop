@@ -1,6 +1,7 @@
 "use strict";
 
-const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask };
+// 单个渲染脚本加载失败（如 dev 热重载中途）不得拖垮整个工作台：缺失的全局用 typeof 守卫降级。
+const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask: typeof startAgentTask === "function" ? startAgentTask : async () => { throw new Error("当前版本无法启动 AI 处理会话"); } };
 const workspaceContext = {
   api,
   state,
@@ -14,11 +15,11 @@ const workspaceContext = {
   cleanupSessionNow,
 };
 
-GitPanel.init(panelContext);
-DbPanel.init(panelContext);
-UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
-TerminalPanel.init({ api, state, els, toast, showErrorToast });
-WorkspaceTabs.init(workspaceContext);
+if (typeof GitPanel !== "undefined") GitPanel.init(panelContext);
+if (typeof DbPanel !== "undefined") DbPanel.init(panelContext);
+if (typeof UsagePanel !== "undefined") UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
+if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });
+if (typeof WorkspaceTabs !== "undefined") WorkspaceTabs.init(workspaceContext);
 
 // Existing CDP fixtures inspect state and call the preload API through these aliases.
 // Application modules never consume them; initialization flows only through this bootstrap.
@@ -122,7 +123,7 @@ async function boot() {
     toast(`${recovery.failed.length} 个会话未能自动继续，请检查会话状态`, "warning", 7000);
   }
   // 小窗启动（#popout=nonce）时认领拆分出去的标签，否则恢复主窗口布局。
-  if (!WorkspaceTabs.claimPopout()) {
+  if (typeof WorkspaceTabs !== "undefined" && !WorkspaceTabs.claimPopout()) {
     WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
   }
   await appearanceReady;

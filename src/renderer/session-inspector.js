@@ -545,7 +545,8 @@ window.addEventListener("resize", () => {
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
   try { savedWidth = parseInt(localStorage.getItem(SESSION_INSPECTOR_WIDTH_KEY), 10) || SESSION_INSPECTOR_DEFAULT_WIDTH; } catch { /* ignore */ }
   applySessionInspectorWidth(savedWidth);
-  const open = saved == null ? window.innerWidth >= 1280 : saved === "1";
+  // 新用户默认关闭：首屏聚焦对话区；有待查看内容时审阅按钮会亮绿点提示
+  const open = saved === "1";
   setSessionInspectorOpen(open, false);
   setInterval(() => {
     if (state.inspectorOpen && document.visibilityState !== "hidden") refreshInspectorWorkspace();

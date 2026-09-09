@@ -32,8 +32,8 @@ function renderEmptyState() {
         : unavailable
           ? `暂时无法连接 <b>${escapeHtml(location)}</b>。`
           : emptyProject
-            ? `pi 已就绪。<br>当前对话不绑定项目目录。`
-            : `pi 已在 <b>${escapeHtml(location)}</b> 就绪。<br>可以让它读代码、修 bug、跑命令、做重构。`}</p>
+            ? `已就绪 · 不绑定项目目录`
+            : `已在 <b>${escapeHtml(location)}</b> 就绪`}</p>
     </div>`;
   stickToBottom = true;
   updateChatScrollButton();

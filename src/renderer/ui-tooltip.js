@@ -29,7 +29,10 @@ const PiTooltip = (() => {
   }
 
   function target(node) {
-    return node.closest ? node.closest("[data-tip]") : null;
+    if (!node.closest) return null;
+    // 菜单项已用 data-tip 生成行内文字，不再重复弹 tooltip
+    if (node.closest(".more-actions-pop")) return null;
+    return node.closest("[data-tip]");
   }
 
   function syncAccessibleName(node) {

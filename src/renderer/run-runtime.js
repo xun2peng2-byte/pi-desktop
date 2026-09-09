@@ -166,10 +166,11 @@ function updateStatusRight() {
   const model = state.session && state.session.model;
   // state.models 里有友好名；session.model 只有 provider/id 时补查
   const named = model && state.models.find((m) => m.provider === model.provider && m.id === model.id);
-  const modelLabel = model ? (named && named.name) || model.name || model.id : "无模型";
+  const rawLabel = model ? (named && named.name) || model.name || model.id : "";
+  const modelLabel = isUnknownIdentity(rawLabel) ? "" : rawLabel;
   const cu = state.stats && state.stats.contextUsage;
   const ctxLabel = cu && cu.percent != null && isFinite(cu.percent) ? `  ·  上下文 ${fmtPercent(cu.percent)}%` : "";
-  els.statusRight.textContent = `${modelLabel}${ctxLabel}`;
+  els.statusRight.textContent = modelLabel ? `${modelLabel}${ctxLabel}` : ctxLabel.trim();
 }
 
 // --- 本地发送队列 --------------------------------------------------------------

@@ -184,7 +184,7 @@ function renderProjects() {
     }));
   }
   if (!els.projectList.children.length) {
-    els.projectList.innerHTML = `<div class="notice" style="padding:10px 8px"><span class="pill">没有匹配的项目</span></div>`;
+    els.projectList.innerHTML = `<div class="side-empty">没有匹配的项目</div>`;
   }
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
 }
@@ -632,7 +632,7 @@ function renderSessionList() {
   const visibleCount = new Set([...runningItems, ...attentionItems, ...recentVisible].map((session) => session.file)).size;
   if (!visibleCount) {
     const label = state.sessionActiveOnly ? "暂无运行中或待查看会话" : "暂无最近会话";
-    els.sessionList.innerHTML = `<div class="notice" style="padding:14px 8px"><span class="pill">${label}</span></div>`;
+    els.sessionList.innerHTML = `<div class="side-empty">${label}</div>`;
   }
   const projectRunningCount = [...state.runningSessions.values()].filter((cwd) => cwd === state.cwd).length;
   const totalRunningCount = state.runningSessions.size;
@@ -941,25 +941,33 @@ function beginNewSession() {
     els.input.focus();
     return sessionPreparePromise;
   }
-  const seq = ++sessionPrepareSeq;
-  const cwd = state.cwd;
-  const file = `ephemeral-ui-new-${seq}`;
-  const prev = snapshotActiveSession();
-  pendingNewSessionFile = file;
-  pendingNewSessionPrev = prev;
-  renderPendingNewSession(file);
-
   const operation = (async () => {
-    const projectReady = await ensureProjectReady();
-    if (!projectReady || seq !== sessionPrepareSeq || cwd !== state.cwd) {
+    // 断连残留态（某次连接失败后 connected=false）下点击新建不得静默吞掉：
+    // 先重连当前项目再建乐观态（connectTo 会作废旧乐观态，所以重连必须在 seq 分配之前）。
+    if (!(await ensureProjectReady())) {
+      if (state.projectConnecting) return false;
+      const target = state.cwd;
+      if (!target || !(await connectTo(target))) return false; // connectTo 失败已 toast
+    }
+    const seq = ++sessionPrepareSeq;
+    const cwd = state.cwd;
+    const file = `ephemeral-ui-new-${seq}`;
+    const prev = snapshotActiveSession();
+    pendingNewSessionFile = file;
+    pendingNewSessionPrev = prev;
+    renderPendingNewSession(file);
+
+    const failPending = (message) => {
       if (seq === sessionPrepareSeq && pendingNewSessionFile === file) {
         state.sessionPreparing = false;
         pendingNewSessionFile = null;
         pendingNewSessionPrev = null;
         if (window.WorkspaceTabs) WorkspaceTabs.cancelPendingSession(file);
       }
+      if (message) toast(message, "error");
       return false;
-    }
+    };
+    if (seq !== sessionPrepareSeq || cwd !== state.cwd) return failPending();
     let res;
     try {
       res = await api.newSession();
@@ -968,19 +976,21 @@ function beginNewSession() {
     }
     if (seq !== sessionPrepareSeq || cwd !== state.cwd || pendingNewSessionFile !== file) return false;
     if (!res || !res.ok || res.cancelled) {
-      state.sessionPreparing = false;
-      pendingNewSessionFile = null;
-      pendingNewSessionPrev = null;
-      if (window.WorkspaceTabs) WorkspaceTabs.cancelPendingSession(file);
-      if (!res || !res.cancelled) toast((res && res.error) || "新建会话失败", "error");
+      failPending(!res || !res.cancelled ? (res && res.error) || "新建会话失败" : null);
       // 主进程可能已经完成了部分切换，后台重新聚合一次当前项目以恢复一致状态。
       connectTo(cwd);
       return false;
     }
-    state.sessionPreparing = false;
-    pendingNewSessionFile = null;
-    pendingNewSessionPrev = null;
-    applyConnectData(res.bundle);
+    try {
+      state.sessionPreparing = false;
+      pendingNewSessionFile = null;
+      pendingNewSessionPrev = null;
+      applyConnectData(res.bundle);
+    } catch (error) {
+      failPending(String(error && error.message ? error.message : error));
+      connectTo(cwd);
+      return false;
+    }
     cleanupEmptySession(prev); // 被替换掉的空会话自动删除
     refreshSessions();
     return true;
@@ -1015,7 +1025,10 @@ function createUnscopedSession() {
   return createProjectSession(state.emptyProjectCwd);
 }
 
-els.btnNewSession.addEventListener("click", () => createUnscopedSession());
+els.btnNewSession.addEventListener("click", () => {
+  // 兜底：新建链路任何未预期拒绝都必须落 toast，不能静默（Ctrl+N / 空态按钮都经此入口）。
+  createUnscopedSession().catch((error) => toast(String(error && error.message ? error.message : error), "error"));
+});
 
 let sessionSwitching = false;
 let sessionSwitchPromise = null;

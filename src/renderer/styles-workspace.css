@@ -47,7 +47,8 @@ body.popout #sidebar-resizer { display: none; }
   cursor: pointer;
 }
 .topbar-action:hover { color: var(--text); background: var(--bg-hover); }
-.topbar-action.active, .topbar-action.open { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+/* 常驻激活态用中性分层而不是蓝色：全屏唯一的蓝色落点留给真正的强调（发送、当前选择） */
+.topbar-action.active, .topbar-action.open { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
 .topbar-action:focus-visible { outline: none; box-shadow: var(--ring); }
 .topbar-action.icon-only { width: 30px; padding: 0; }
 .topbar-action svg { width: 14px; height: 14px; }

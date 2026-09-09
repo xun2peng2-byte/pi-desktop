@@ -147,36 +147,44 @@
         <div class="wtabs-right">
           <button id="btn-provider-manager" class="icon-btn workspace-global-action" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
             <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
-            <span>供应商</span>
           </button>
           <button id="btn-db" class="icon-btn" type="button" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
             <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           </button>
-          <button id="btn-usage-dashboard" class="icon-btn" type="button" data-tip="Token 使用看板" aria-label="Token 使用看板">
-            <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
-          </button>
-          <button id="btn-extensions" class="icon-btn workspace-global-action" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
-            <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
-            <span>插件</span>
-          </button>
           <button id="btn-theme" class="icon-btn" type="button" data-tip="主题与外观" aria-label="主题与外观">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
-          </button>
-          <button id="btn-system-proxy" class="icon-btn" type="button" data-tip="系统代理：关" aria-label="系统代理：关" aria-pressed="false">
-            <svg viewBox="0 0 16 16"><path d="M5.2 10.8a3.1 3.1 0 010-5.6M10.8 5.2a3.1 3.1 0 010 5.6" stroke-linecap="round"/><path d="M6.5 8h3" stroke-linecap="round"/><circle cx="3.2" cy="8" r="1.2"/><circle cx="12.8" cy="8" r="1.2"/></svg>
-          </button>
-          <button id="btn-session-manager" class="icon-btn" type="button" data-tip="会话管理" aria-label="会话管理">
-            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
-          </button>
-          <button id="btn-about" class="icon-btn" type="button" data-tip="关于 PI Desktop" aria-label="关于 PI Desktop">
-            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
           </button>
           <button id="btn-terminal" class="icon-btn" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
-          <button id="btn-remote-control" class="icon-btn" type="button" data-tip="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="1.7" width="7.6" height="12.6" rx="1.8"/><path d="M7 3.4h2M7.2 12.3h1.6"/></svg>
-          </button>
+          <div class="picker-anchor more-actions-anchor">
+            <button id="btn-more-actions" class="icon-btn" type="button" data-tip="更多" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 16 16"><circle cx="8" cy="3.4" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="12.6" r="1.1" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <div id="more-actions-pop" class="picker-popover more-actions-pop hidden" role="menu">
+              <button id="btn-usage-dashboard" class="icon-btn more-actions-item" type="button" data-tip="Token 使用看板" aria-label="Token 使用看板">
+                <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
+              </button>
+              <button id="btn-extensions" class="icon-btn workspace-global-action more-actions-item" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
+                <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
+              </button>
+              <button id="btn-system-proxy" class="icon-btn more-actions-item" type="button" data-tip="系统代理：关" aria-label="系统代理：关" aria-pressed="false">
+                <svg viewBox="0 0 16 16"><path d="M5.2 10.8a3.1 3.1 0 010-5.6M10.8 5.2a3.1 3.1 0 010 5.6" stroke-linecap="round"/><path d="M6.5 8h3" stroke-linecap="round"/><circle cx="3.2" cy="8" r="1.2"/><circle cx="12.8" cy="8" r="1.2"/></svg>
+              </button>
+              <button id="btn-session-manager" class="icon-btn more-actions-item" type="button" data-tip="会话管理" aria-label="会话管理">
+                <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
+              </button>
+              <button id="btn-sound" class="icon-btn more-actions-item" type="button" data-tip="完成提示音" aria-label="完成提示音">
+                <svg viewBox="0 0 16 16"><path d="M8 2.8L4.8 5.5H2.8v5h2L8 13.2V2.8z" stroke-linejoin="round"/><path d="M10.5 5.8a3.1 3.1 0 010 4.4M12.3 4a5.6 5.6 0 010 8" stroke-linecap="round"/></svg>
+              </button>
+              <button id="btn-remote-control" class="icon-btn more-actions-item" type="button" data-tip="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="1.7" width="7.6" height="12.6" rx="1.8"/><path d="M7 3.4h2M7.2 12.3h1.6"/></svg>
+              </button>
+              <button id="btn-about" class="icon-btn more-actions-item" type="button" data-tip="关于 PI Desktop" aria-label="关于 PI Desktop">
+                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
+              </button>
+            </div>
+          </div>
           <div class="picker-anchor">
             <button id="wtab-add" class="icon-btn" data-tip="打开…">
               <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
@@ -230,7 +238,6 @@
           <button id="btn-ssh" class="topbar-action icon-only" type="button" data-tip="SSH 连接" aria-label="SSH 连接">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg>
           </button>
-          <button id="btn-sound" class="topbar-action icon-only" type="button" data-tip="完成提示音" aria-label="完成提示音"></button>
           <button id="btn-export" class="topbar-action icon-only" type="button" data-tip="导出 HTML 会话" aria-label="导出 HTML 会话">
             <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg>
           </button>
