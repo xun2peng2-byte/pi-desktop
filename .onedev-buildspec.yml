@@ -3,6 +3,9 @@ jobs:
 - name: Build and publish pi-desktop update
   # The packer targets win32-x64 and uses PowerShell/Inno Setup. Configure this
   # executor on a Windows build agent with Node 22+ and pnpm 10 available.
+  # Windows releases are published to the 1panel release site on 175.16.7.116
+  # (see tools/ci-release.ps1); provide the SSH private key and the Ed25519
+  # update signing key as job secrets.
   jobExecutor: windows-default
   steps:
   - !CheckoutStep
@@ -18,9 +21,10 @@ jobs:
     interpreter: !PowerShellInterpreter
       commands: |
         $ErrorActionPreference = "Stop"
-        $env:PI_RELEASE_GATEWAY = "@property:PI_RELEASE_GATEWAY@"
-        $env:PI_UPDATE_URL = "@property:PI_UPDATE_URL@"
-        $env:PI_RELEASE_OPS_TOKEN = "@secret:PI_RELEASE_OPS_TOKEN@"
+        # 发布目标（175.16.7.116:10987 的 1panel 静态站点）与站点目录用
+        # tools/publish-site.js 的默认值，只需提供两把密钥的内容。
+        $env:PI_SITE_SSH_KEY_PEM = "@secret:PI_SITE_SSH_KEY_PEM@"
+        $env:PI_UPDATE_SIGNING_KEY_PEM = "@secret:PI_UPDATE_SIGNING_KEY_PEM@"
         $env:PI_RELEASE_WITH_INSTALLER = "@property:PI_RELEASE_WITH_INSTALLER@"
         corepack enable
         pnpm.cmd install --frozen-lockfile

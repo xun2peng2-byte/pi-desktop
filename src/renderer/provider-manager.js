@@ -868,6 +868,68 @@ function parseCostInput(s) {
   return isFinite(n) && n >= 0 ? n : undefined;
 }
 
+function isValidTimeZone(name) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const MODEL_COST_FIELDS = [
+  ["input", "input"],
+  ["output", "output"],
+  ["cacheread", "cacheRead"],
+  ["cachewrite", "cacheWrite"],
+];
+
+/**
+ * 读取模型表单价格（含峰谷）。返回 { cost }（undefined = 未配置）或 { error }。
+ * 峰谷仅在开关开启时生效：低谷价与高峰时段需同时配置，高峰时段外按低谷价计费；
+ * 关闭开关保存会删除 cost 上的峰谷字段。
+ */
+function readModelCostForm(m) {
+  const enabled = m.querySelector("#pm-cost-peak-enabled").checked;
+  const read = (prefix) =>
+    MODEL_COST_FIELDS.map(([idSuffix]) => parseCostInput(m.querySelector(`#pm-cost-${prefix}${idSuffix}`).value));
+  const primary = read("");
+  const offPeak = enabled ? read("offpeak-") : [];
+  if (primary.some((value) => value === undefined) || offPeak.some((value) => value === undefined)) {
+    return { error: "价格需为非负数字（可留空）" };
+  }
+  const hasPrimary = primary.some((value) => value != null);
+  const base = {
+    input: primary[0] ?? 0,
+    output: primary[1] ?? 0,
+    cacheRead: primary[2] ?? 0,
+    cacheWrite: primary[3] ?? 0,
+  };
+  if (!enabled) return { cost: hasPrimary ? base : undefined };
+  const peakHours = m.querySelector("#pm-cost-peakhours").value.trim();
+  const tz = m.querySelector("#pm-cost-tz").value.trim();
+  const hasOffPeak = offPeak.some((value) => value != null);
+  if (!hasPrimary) return { error: "启用分时定价前请先填写价格" };
+  if (!hasOffPeak && !peakHours) return { error: "已开启分时定价，请填写低谷价与高峰时段（或关闭开关）" };
+  if (hasOffPeak !== !!peakHours) return { error: "低谷价与高峰时段需同时配置（高峰时段外按低谷价计费）" };
+  if (!PiProviderCost.parsePeakHours(peakHours)) {
+    return { error: "高峰时段格式无效，示例：Mon-Fri 9:00-12:00,14:00-18:00" };
+  }
+  if (tz && !isValidTimeZone(tz)) return { error: "时区无效，请填写 IANA 名称（如 Asia/Shanghai）" };
+  const cost = {
+    ...base,
+    offPeak: {
+      input: offPeak[0] ?? 0,
+      output: offPeak[1] ?? 0,
+      cacheRead: offPeak[2] ?? 0,
+      cacheWrite: offPeak[3] ?? 0,
+    },
+    peakHours,
+  };
+  if (tz) cost.tz = tz;
+  return { cost };
+}
+
 /** 价格展示：$20 / $2.5 / $0.0001（去尾零） */
 function fmtCost(n) {
   if (n == null) return "";
@@ -883,6 +945,8 @@ function modelMetaSummary(md) {
     const c = md.cost;
     bits.push(`价格 ${fmtCost(c.input)}/M 入 · ${fmtCost(c.output)}/M 出`);
     if (c.cacheRead || c.cacheWrite) bits.push(`缓存 ${fmtCost(c.cacheRead || 0)}/${fmtCost(c.cacheWrite || 0)}`);
+    if (c.offPeak) bits.push(`低谷 ${fmtCost(c.offPeak.input)}/M 入 · ${fmtCost(c.offPeak.output)}/M 出`);
+    if (c.peakHours) bits.push(`高峰 ${c.peakHours}`);
   }
   return bits;
 }
@@ -1222,6 +1286,8 @@ function renderModelForm(index) {
   const md = isEdit ? JSON.parse(JSON.stringify(pvDraft.models[index])) : { id: "" };
   const tlm = md.thinkingLevelMap && typeof md.thinkingLevelMap === "object" ? md.thinkingLevelMap : {};
   const cost = md.cost && typeof md.cost === "object" ? md.cost : {};
+  const offPeakCost = cost.offPeak && typeof cost.offPeak === "object" ? cost.offPeak : {};
+  const hasPeakPricing = !!(cost.offPeak || cost.peakHours || cost.tz);
   const hasImage = Array.isArray(md.input) && md.input.includes("image");
   const hasImageGeneration = md.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(md.id || ""));
 
@@ -1246,13 +1312,27 @@ function renderModelForm(index) {
     `</div>` +
     `<div class="pm-section">` +
     `<div class="pm-section-title">价格（USD / 百万 tokens）</div>` +
-    `<div class="pm-section-hint">用于会话成本统计；全部留空则不记录价格。</div>` +
+    `<div class="pm-section-hint">用于会话成本统计；全部留空则不记录价格。开启分时定价后，上方为高峰价，其余时段按低谷价计费。</div>` +
     `<div class="pm-cost-grid">` +
     `<label class="pm-cost-field"><span>输入</span><input type="text" id="pm-cost-input" placeholder="0" value="${cost.input ?? ""}"></label>` +
     `<label class="pm-cost-field"><span>输出</span><input type="text" id="pm-cost-output" placeholder="0" value="${cost.output ?? ""}"></label>` +
     `<label class="pm-cost-field"><span>缓存读取</span><input type="text" id="pm-cost-cacheread" placeholder="0" value="${cost.cacheRead ?? ""}"></label>` +
     `<label class="pm-cost-field"><span>缓存写入</span><input type="text" id="pm-cost-cachewrite" placeholder="0" value="${cost.cacheWrite ?? ""}"></label>` +
-    `</div></div>` +
+    `</div>` +
+    `<label class="pv-check" style="margin-top:8px"><input type="checkbox" id="pm-cost-peak-enabled" ${hasPeakPricing ? "checked" : ""}> 高峰/低谷分时定价</label>` +
+    `<div id="pm-cost-peak-fields" ${hasPeakPricing ? "" : "style=\"display:none\""}>` +
+    `<div class="pm-cost-grid">` +
+    `<label class="pm-cost-field"><span>低谷输入</span><input type="text" id="pm-cost-offpeak-input" placeholder="0" value="${offPeakCost.input ?? ""}"></label>` +
+    `<label class="pm-cost-field"><span>低谷输出</span><input type="text" id="pm-cost-offpeak-output" placeholder="0" value="${offPeakCost.output ?? ""}"></label>` +
+    `<label class="pm-cost-field"><span>低谷缓存读取</span><input type="text" id="pm-cost-offpeak-cacheread" placeholder="0" value="${offPeakCost.cacheRead ?? ""}"></label>` +
+    `<label class="pm-cost-field"><span>低谷缓存写入</span><input type="text" id="pm-cost-offpeak-cachewrite" placeholder="0" value="${offPeakCost.cacheWrite ?? ""}"></label>` +
+    `</div>` +
+    `<div class="pv-grid-2" style="margin-top:8px">` +
+    pvField("高峰时段", `<input type="text" id="pm-cost-peakhours" placeholder="如 Mon-Fri 9:00-12:00,14:00-18:00" value="${escapeHtml(cost.peakHours || "")}">`) +
+    pvField("时段时区", `<input type="text" id="pm-cost-tz" placeholder="IANA 名，如 Asia/Shanghai（默认本机）" value="${escapeHtml(cost.tz || "")}">`) +
+    `</div>` +
+    `</div>` +
+    `</div>` +
     `<div class="pm-section" id="pm-tlm-section" ${md.reasoning ? "" : "style=\"opacity:0.45;pointer-events:none\""}>` +
     `<div class="pm-section-title">思考强度映射（thinkingLevelMap）</div>` +
     `<div class="pm-section-hint">把 pi 的思考级别映射为发送给该供应商的实际值（如供应商只认 <span class="mono">max</span>，就给 max 级填 <span class="mono">max</span>）。留空 = 不映射；填 <span class="mono">null</span> = 显式关闭该级别。</div>` +
@@ -1270,6 +1350,11 @@ function renderModelForm(index) {
     `</div>`;
 
   m.querySelector("#pm-autofill").addEventListener("click", autofillModelForm);
+
+  // 分时定价开关：关闭时隐藏低谷价与时段字段（保存时删除对应配置）
+  m.querySelector("#pm-cost-peak-enabled").addEventListener("change", (e) => {
+    m.querySelector("#pm-cost-peak-fields").style.display = e.target.checked ? "" : "none";
+  });
 
   // 勾选「支持思考」时才可编辑思考强度映射
   m.querySelector("#pm-reasoning").addEventListener("change", (e) => {
@@ -1302,11 +1387,9 @@ function renderModelForm(index) {
       toast("最大输出格式错误", "warning");
       return;
     }
-    const costVals = ["pm-cost-input", "pm-cost-output", "pm-cost-cacheread", "pm-cost-cachewrite"].map(
-      (cid) => parseCostInput(m.querySelector("#" + cid).value)
-    );
-    if (costVals.some((v) => v === undefined)) {
-      toast("价格需为非负数字（可留空）", "warning");
+    const costResult = readModelCostForm(m);
+    if (costResult.error) {
+      toast(costResult.error, "warning");
       return;
     }
 
@@ -1325,17 +1408,9 @@ function renderModelForm(index) {
     if (maxOut) md.maxTokens = maxOut;
     else delete md.maxTokens;
 
-    // 价格：任一非空 → 写完整 cost（缺省 0）；全空 → 删除
-    if (costVals.some((v) => v != null)) {
-      md.cost = {
-        input: costVals[0] ?? 0,
-        output: costVals[1] ?? 0,
-        cacheRead: costVals[2] ?? 0,
-        cacheWrite: costVals[3] ?? 0,
-      };
-    } else {
-      delete md.cost;
-    }
+    // 价格：任一非空 → 写 cost（缺省 0）；全空 → 删除
+    if (costResult.cost) md.cost = costResult.cost;
+    else delete md.cost;
 
     // 思考强度映射：仅保留有值级别；"null" → null（显式关闭）
     if (md.reasoning) {
@@ -1389,9 +1464,18 @@ async function autofillModelForm() {
   if (Array.isArray(model.input)) m.querySelector("#pm-image").checked = model.input.includes("image");
   if (model.imageGeneration !== undefined) m.querySelector("#pm-image-generation").checked = model.imageGeneration === true;
   const cost = model.cost || {};
-  for (const [idSuffix, key] of [["input", "input"], ["output", "output"], ["cacheread", "cacheRead"], ["cachewrite", "cacheWrite"]]) {
+  for (const [idSuffix, key] of MODEL_COST_FIELDS) {
     if (cost[key] !== undefined) m.querySelector(`#pm-cost-${idSuffix}`).value = cost[key];
   }
+  const offPeak = cost.offPeak && typeof cost.offPeak === "object" ? cost.offPeak : {};
+  for (const [idSuffix, key] of MODEL_COST_FIELDS) {
+    if (offPeak[key] !== undefined) m.querySelector(`#pm-cost-offpeak-${idSuffix}`).value = offPeak[key];
+  }
+  if (typeof cost.peakHours === "string") m.querySelector("#pm-cost-peakhours").value = cost.peakHours;
+  if (typeof cost.tz === "string") m.querySelector("#pm-cost-tz").value = cost.tz;
+  const peakToggle = m.querySelector("#pm-cost-peak-enabled");
+  peakToggle.checked = !!(cost.offPeak || cost.peakHours || cost.tz);
+  peakToggle.dispatchEvent(new Event("change"));
   const map = model.thinkingLevelMap || {};
   m.querySelectorAll(".pm-tlm-input").forEach((input) => {
     const value = map[input.dataset.level];

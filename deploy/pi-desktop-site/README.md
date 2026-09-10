@@ -10,6 +10,9 @@
 - `GET /healthz` 容器健康检查
 - `/remote/` 手机端远程控制页面，以及 `/remote-ws` 的无状态 WebSocket 中继
 
+正式发布站现在由体检中心服务器（`175.16.7.116`）的 1panel 静态站点托管，发布流程见「一键发布」；
+下面的容器、Nginx 与中继说明只用于自建 Nginx 部署和手机远程控制。
+
 ## 手机远程控制
 
 桌面端主动连到 `/remote-ws`，手机通过桌面端显示的二维码进入 `/remote/`。配对信息只放在 URL fragment
@@ -65,15 +68,31 @@ Service Worker 采用缓存优先加后台更新，二次打开约 40ms 就能�
 
 ## 一键发布
 
-在 PI Desktop 源码仓库的 Git 页面中，点击绿色“发布”主按钮会使用已保存的发布网站和 SSH 服务器配置，自动读取线上版本、提升本地 `package.json` 补丁版本，并立即运行完整构建和上传流程。未配置时主按钮只会打开发布设置，不会启动任务。旁边的下拉箭头可配置网站地址、SSH 连接、版本和更新说明；目标配置必须先保存。发布进度、脚本输出和最终结果会持续显示在应用内；同一时间全局只允许一个发布任务。
+发布服务器是 `175.16.7.116` 上由 1panel 托管的静态站点，站点根目录默认为
+`/opt/1panel/www/sites/175.16.7.116/index`（可用 `PI_SITE_REMOTE_ROOT` 指定其他站点目录）。
+建站后用 1panel 终端执行一次授权，之后发布都走 SFTP 免密写入：
 
-GUI 可选择任意已保存的 SSH 私钥或 SSH Agent 连接，密码认证连接不会出现在发布目标列表中。旧版固定的 `http://154.217.241.240` 与 `root@154.217.241.240:22` 会在已有对应连接时自动迁移为已保存配置。私钥口令只在主进程解密，并通过发布子进程环境传递，不会发送到渲染页面、命令参数或日志。GUI 会复用应用内置的 Node、sshpass 和 OpenSSH 运行时，目标机器不需要全局 Node 或 SSH 工具。
+```bash
+chown -R ubuntu:ubuntu /opt/1panel/www/sites/<站点目录>/index
+```
+
+在 PI Desktop 源码仓库的 Git 页面中，点击绿色“发布”主按钮会使用已保存的发布网站和 SSH 服务器配置，自动读取线上版本、提升本地 `package.json` 补丁版本，并立即运行构建和上传流程。未配置时主按钮只会打开发布设置，不会启动任务。旁边的下拉箭头可配置网站地址、SSH 连接、版本和更新说明；目标配置必须先保存。发布进度、脚本输出和最终结果会持续显示在应用内；同一时间全局只允许一个发布任务。
+
+GUI 可选择任意已保存的 SSH 私钥或 SSH Agent 连接，密码认证连接不会出现在发布目标列表中。默认目标是 `http://175.16.7.116` 与 `ubuntu@175.16.7.116:1022`，已有对应连接时自动写入发布配置；旧版固定的 `http://154.217.241.240` 与 `root@154.217.241.240:22` 只用于迁移历史配置。私钥口令只在主进程解密，并通过发布子进程环境传递，不会发送到渲染页面、命令参数或日志。GUI 会复用应用内置的 Node、sshpass 和 OpenSSH 运行时，目标机器不需要全局 Node 或 SSH 工具。
+
+主按钮固定以 `--update-only` 推送：只上传 `update/<平台-架构>/app-<版本>.zip`、平台 `latest.json` 和合并后的 `release.json`（同时写 `api/v1/release`），安装包与页面保留线上版本，不必每次重传整站。
 
 命令行入口需要先在 `package.json` 提升当前平台版本，然后在对应构建机执行：
 
-```powershell
-pnpm publish:site -- --notes="本次更新说明"
+```bash
+export PI_SITE_SSH_KEY="$HOME/.ssh/体检中心服务器.key"
+pnpm publish:site -- --notes="本次更新说明" --update-only   # 只推更新包（与 GUI 相同，最快）
+pnpm publish:site -- --notes="本次更新说明"                # 首次建站或更换安装包：整站上传
 ```
+
+默认目标为 `http://175.16.7.116` 与 `ubuntu@175.16.7.116:1022`，可用 `PI_SITE_BASE_URL`、`PI_SITE_SSH_HOST`、
+`PI_SITE_SSH_PORT`、`PI_SITE_SSH_USER`、`PI_SITE_SSH_KEY`、`PI_SITE_KNOWN_HOSTS`、`PI_SITE_REMOTE_ROOT`
+覆盖；`PI_SITE_SSH_AUTH=key` 表示使用已加载密钥的 SSH Agent。不要把私钥或口令写进 `package.json`、命令参数或 `release.config.json`。
 
 更新清单由 Ed25519 私钥签名。生产私钥默认读取
 `~/.pi-desktop/update-signing-private.pem`，可通过 `PI_UPDATE_SIGNING_KEY` 指定安全挂载的同一私钥文件。
@@ -85,43 +104,26 @@ pnpm publish:site -- --notes="本次更新说明"
 2. 生成当前平台的自包含应用和更新包。
 3. Windows 使用 Inno Setup 生成安装程序；macOS 生成 DMG 并按环境配置签名、公证。
 4. 生成官网发布目录、SHA-256 和更新清单。
-5. 通过 SSH 把 tar 归档写入服务器暂存区；连接中断时按服务端确认的字节偏移续传。
-6. 在服务器候选目录合并现有平台、校验品牌及全部文件 SHA-256，并运行 Nginx 配置检查。
-7. 原子切换目录、重建容器并等待健康检查；失败时恢复上一版本。
-8. 从公网验证当前平台版本、安装包 Range 响应和更新包 SHA-256。
-
-命令行发布必须使用密钥认证：
-
-```powershell
-$env:PI_SITE_SSH_KEY = "$HOME\.ssh\pi-desktop-release"
-pnpm publish:site -- --notes="本次更新说明"
-```
-
-也可以设置 `PI_SITE_SSH_AUTH=key` 并使用已加载密钥的 SSH Agent。不要把私钥或口令写进 `package.json`、命令参数或 `release.config.json`。
+5. SFTP 上传：`--update-only` 只传更新包与清单，否则整站上传（页面、安装包、更新包）。
+6. 从公网校验 `api/v1/release`、`update/<平台-架构>/latest.json`。
 
 ### 风控边界
 
-发布器同一时刻只启动一个 SSH 进程。每个进程固定 `ConnectionAttempts=1`、禁用密码和交互式认证；认证错误不会重试。已认证连接因超时或重置而中断时，发布器最多进行八次有限退避重连，每次都先读取服务端已校验的归档偏移再续传，不会从头重复发送，也不会并发占用 SSH 通道。发布前后的版本和文件验证走公网 HTTP。
+发布器同一时刻只启动一个 SSH 进程，固定 `ConnectionAttempts=1`、禁用密码和交互式认证，认证错误不会重试。
+看到 `Permission denied (publickey)` 后应先检查私钥路径、文件权限和服务器授权，不要连续重跑。
 
-完整发布归档包含安装版和绿色版，当前约为 400 MB。本机测试、绿色包压缩和 Inno Setup 编译通常需要 4-6 分钟；上传耗时取决于本地上行带宽，例如 5 Mbps 约 11 分钟、10 Mbps 约 6 分钟。GUI 上传日志会显示实时 MiB/s、ETA、重连次数和服务端确认的续传百分比；明确的 SSH 断线会立即进入恢复流程，单条连接连续 5 分钟无进展也会被收敛。服务端每 15 秒返回传输心跳，完整归档必须通过大小和 SHA-256 校验后才会解压。服务端完成全部校验后会输出 `PI_DESKTOP_DEPLOY_OK`；若 Windows `sshpass` 此后仍不退出，发布器会在短暂宽限期后收敛包装进程并继续公网验收。
-
-看到 `Permission denied (publickey)` 后应先检查私钥路径、文件权限和服务器授权，不要连续重跑。发布器不会对认证失败自动重试。
+历史归档发布（tar 写入服务器暂存区、由服务器脚本校验后切换目录并重建 Nginx 容器）保留在 `--archive-deploy` 下，
+只用于旧服务器；该路径的断点续传、传输心跳与 `PI_DESKTOP_DEPLOY_OK` 验收规则不变。
 
 ### 分步执行
 
 只构建、不连接服务器：
 
-```powershell
+```bash
 pnpm publish:site -- --build-only --notes="本次更新说明"
 ```
 
-构建成功但部署因网络中断失败时，可复用已有产物和服务器上相同 SHA-256 的断点归档：
-
-```powershell
-pnpm publish:site -- --deploy-only
-```
-
-`--deploy-only` 仍遵守有限密钥重连策略。其他配置可通过 `PI_SITE_BASE_URL`、`PI_SITE_SSH_HOST`、`PI_SITE_SSH_PORT`、`PI_SITE_SSH_USER` 和 `PI_SITE_KNOWN_HOSTS` 覆盖。
+上传中断后可复用已有产物重跑同一条命令；`--deploy-only` 只适用于 `--archive-deploy` 的断点归档。
 
 ## 手动生成
 
@@ -129,10 +131,10 @@ pnpm publish:site -- --deploy-only
 
 ```bash
 node tools/pack.js --update \
-  --update-url=http://154.217.241.240/update/darwin-arm64/latest.json \
+  --update-url=http://175.16.7.116/update/darwin-arm64/latest.json \
   --zip --dmg
 node deploy/pi-desktop-site/prepare-release.js \
-  --base-url=http://154.217.241.240 \
+  --base-url=http://175.16.7.116 \
   --notes="本次更新说明"
 ```
 
@@ -144,22 +146,21 @@ node deploy/pi-desktop-site/prepare-release.js \
 
 ## 服务器目录
 
+1panel 静态站点根目录（默认 `/opt/1panel/www/sites/175.16.7.116/index`）：
+
 ```text
-/opt/pi-desktop-site/
-  compose.yaml
-  nginx.conf
-  deploy-release.sh
-  site/
-  releases/
-    release.json
-    SHA256SUMS.txt
-    downloads/
-    update/
-      win32-x64/latest.json
-      darwin-arm64/latest.json
+index.html  styles.css  app.js  release-notes.js
+assets/
+api/v1/release          # 页面读取的官网版本信息（release.json 的静态副本）
+release.json
+SHA256SUMS.txt
+downloads/              # pi-desktop-setup-*.exe、pi-desktop-portable-*.zip、*.dmg、App ZIP
+update/<平台-架构>/     # latest.json + app-<版本>.zip
 ```
 
-当前服务器使用 `xiaoixaoword-nginx:latest`（Nginx 1.27.5）。发布脚本通过 `flock` 防止并发部署；每次发布只替换当前平台片段并保留另一个平台，候选目录只保留各平台最近三个不可变安装包和更新包。`release.json` 与平台 `latest.json` 只在候选目录全部校验通过后一起切换。
+站点由 1panel 的 OpenResty 直接托管静态文件，发布过程不重建容器、不改 Nginx 配置；上传先写 `.part` 再原子改名，
+`--update-only` 不影响页面与安装包。
+
 
 已有 Caddy 网关的独立远程控制部署目录为：
 

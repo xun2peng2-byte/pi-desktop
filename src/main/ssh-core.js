@@ -252,9 +252,10 @@ function buildSshInvocation(runtime, connection, options) {
 function buildSftpArgs(connection, options = {}) {
   const args = buildSshArgs(connection, options).slice(2, -3);
   if (connection.authType !== "key") args.push("-o", "BatchMode=no");
+  // 不再传 -B：OpenSSH 10 客户端在 -B 超过服务端上限时直接报
+  // "Outbound message too long"，导致 256KB 以上的文件传不上去，用默认缓冲区。
   return [
     "-P", String(connection.port || DEFAULT_SSH_PORT),
-    "-B", "262144",
     "-R", "128",
     "-b", "-",
     ...args,

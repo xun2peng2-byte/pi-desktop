@@ -241,20 +241,20 @@ node tools/pack.js --update --update-url=https://你的服务器/update/<平台-
 ## 推送自动发布
 
 OneDev 通过 `.onedev-buildspec.yml` 监听 `main` 分支上的 semver tag（例如 `v1.5.3`）。
-流水线在 Windows 构建机上准备 Electron/pi 运行时，执行单元测试，生成完整绿色包和跨版本增量包，
-然后通过 `X-OPS-TOKEN` 调用 `pi_service` 上传接口并校验 `latest.json`。
+流水线在 Windows 构建机上准备 Electron/pi 运行时、执行单元测试，再用 `tools/ci-release.ps1`
+把产物发到体检中心服务器（`175.16.7.116:10987`）的 1panel 静态站点：默认整站上传
+（页面 + 安装包 + 更新包），带 `-NoInstaller` 时只推当前平台的更新包，安装包保持线上版本。
 
-在 OneDev 项目的 **设置 → 构建 → Job Properties** 中配置以下属性：
+在 OneDev 项目的 **设置 → 构建 → Job Secrets** 中新增两个密钥，值直接粘贴密钥文件内容：
 
 ```text
-PI_RELEASE_GATEWAY=http://<gateway>:9000
-PI_UPDATE_URL=http://<gateway>:9000/pi/pi-desktop/update/latest.json
-PI_RELEASE_WITH_INSTALLER=0
+PI_SITE_SSH_KEY_PEM          发布用 SSH 私钥（175.16.7.116 的 ubuntu 账号）
+PI_UPDATE_SIGNING_KEY_PEM    更新清单 Ed25519 私钥（~/.pi-desktop/update-signing-private.pem 内容）
 ```
 
-在 **设置 → 构建 → Job Secrets** 中新增 `PI_RELEASE_OPS_TOKEN`，值填写与
-`pi_service` 的 `OPS_UPLOAD_TOKEN` 完全相同。`.onedev-buildspec.yml` 会通过
-`@property:...@` 和 `@secret:...@` 将这些值注入 Windows PowerShell 环境变量。
+`.onedev-buildspec.yml` 通过 `@secret:...@` 注入这两个变量，`tools/ci-release.ps1` 把它们落成临时文件后
+交给 `tools/publish-site.js`；地址、SSH 端口（1022）、站点目录等用脚本里的默认值。
+Job Properties 里的 `PI_RELEASE_WITH_INSTALLER=1` 表示一并生成 Inno Setup 安装程序并整站上传。
 
 发布前先在 `package.json` 更新版本号，再创建匹配的 tag 并推送：
 
@@ -263,9 +263,10 @@ git tag v1.5.3
 git push origin v1.5.3
 ```
 
-流水线默认跳过 Inno Setup（仍上传完整绿色包和增量包）；配置 `PI_RELEASE_WITH_INSTALLER=1` 且在 Windows 构建机安装 Inno Setup 后会一并上传安装程序。
+流水线默认跳过 Inno Setup（只上传更新包）；配置 `PI_RELEASE_WITH_INSTALLER=1` 且在 Windows 构建机安装 Inno Setup 后会整站上传页面与安装程序。
 增量包是当前 `resources/app` 的完整快照，客户端从任意旧版本都可以直接跳到清单中的最新版本。
-服务端在清单写入成功后清理旧版本产物，只保留当前版本文件和 `latest.json`；历史版本记录保留但不再提供已清理文件的下载链接。
+站点按平台并存：macOS 与 Windows 各自发布时只替换自己平台的条目，`release.json` 里另一个平台的下载入口保持不变；
+历史版本的更新包不再自动清理，需要时手动删除站点目录里的旧 `app-<版本>.zip`。
 
 ## 冒烟测试
 

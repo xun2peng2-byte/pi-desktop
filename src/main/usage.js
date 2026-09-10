@@ -929,7 +929,7 @@ class UsageStore {
         kernels.add(kernel);
         if (kernel === "codex" && historicalCodexFingerprints.has(codexUsageFingerprint(record))) continue;
         if (!matches(record.timestamp, record.provider, record.model, kernel)) continue;
-        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model)) };
+        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp) };
         const groups = totalsFor(priced.provider, priced.model);
         addUsage(total, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
         addUsage(groups.provider, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
@@ -953,7 +953,7 @@ class UsageStore {
           let record = ref.record;
           if (!record) {
             record = this.withPersistedTiming(expandCachedRecord(ref.item, ref.session));
-            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model)) };
+            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp) };
           }
           return { ...record, providerName: providerName(record.provider) };
         });

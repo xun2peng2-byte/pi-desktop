@@ -88,7 +88,7 @@ async function main() {
   if (!bundledNode) throw new Error("打包文件缺少便携 Node");
 
   const update = JSON.parse(fs.readFileSync(path.join(appRoot, "resources", "app", "update.json"), "utf8"));
-  if (update.manifestUrl !== "http://154.217.241.240/update/latest.json") {
+  if (update.manifestUrl !== "http://175.16.7.116:10987/update/win32-x64/latest.json") {
     throw new Error(`更新地址不正确：${update.manifestUrl || "缺失"}`);
   }
 

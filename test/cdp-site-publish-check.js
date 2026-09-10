@@ -132,7 +132,7 @@ async function main() {
     }))()`);
     check("unconfigured form keeps a valid local version until the website is verified", form.heading === "发布 PI Desktop" && form.version === "0.0.1", form);
     check("an unconfigured direct click opens settings without publishing", form.startDisabled && !fs.existsSync(path.join(fixture, "spawn-count.txt")), form);
-    check("settings prefill the website and available SSH server", form.baseUrl === "http://154.217.241.240" && form.connection.includes("发布服务器 E2E") && form.configuredConnection === saved.connection.id && form.target.includes(`root@${PUBLISH_HOST}:22`) && !form.passwordOption, form);
+    check("settings prefill the website and available SSH server", form.baseUrl === "http://175.16.7.116:10987" && form.connection.includes("发布服务器 E2E") && form.configuredConnection === saved.connection.id && form.target.includes(`root@${PUBLISH_HOST}:22`) && !form.passwordOption, form);
     check("desktop release form has no horizontal overflow", !form.overflow, form);
 
     const configShot = path.join(os.tmpdir(), "pi-desktop-site-publish-config.png");
@@ -162,7 +162,7 @@ async function main() {
       connectionId: document.getElementById("gp-publish-connection").dataset.value,
       version: document.getElementById("gp-publish-version").value,
     }))()`);
-    check("saved target is normalized and becomes the direct-publish default", persisted.baseUrl === "http://154.217.241.240" && persisted.connectionId === saved.connection.id && /^\d+\.\d+\.\d+$/.test(persisted.version) && persisted.version !== "0.0.1", persisted);
+    check("saved target is normalized and becomes the direct-publish default", persisted.baseUrl === "http://175.16.7.116:10987" && persisted.connectionId === saved.connection.id && /^\d+\.\d+\.\d+$/.test(persisted.version) && persisted.version !== "0.0.1", persisted);
     console.log(`Configuration screenshot: ${configShot}`);
 
     await evaluate(`document.getElementById("gp-publish-cancel").click(); document.getElementById("gp-site-publish").click()`);

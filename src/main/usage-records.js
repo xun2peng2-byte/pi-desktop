@@ -1,6 +1,6 @@
 "use strict";
 
-const COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"];
+const { COST_KEYS, normalizePricing, selectRates } = require("../renderer/provider-cost");
 const COMPACT = Object.freeze({
   ENTRY_ID: 0,
   FALLBACK_ID: 1,
@@ -71,21 +71,13 @@ function usageShape(usage) {
   };
 }
 
-function normalizePricing(pricing) {
-  if (!pricing || typeof pricing !== "object") return null;
-  const rates = {};
-  for (const key of COST_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(pricing, key)) return null;
-    const rate = Number(pricing[key]);
-    if (!Number.isFinite(rate) || rate < 0) return null;
-    rates[key] = rate;
-  }
-  return rates;
-}
-
-function repriceUsage(usage, pricing) {
+/**
+ * 用当前模型价格重算记录成本；配置了峰谷定价时按记录时间戳选择高峰/低谷价格。
+ * timestamp 缺省（如手动调用）时按主价格计算。
+ */
+function repriceUsage(usage, pricing, timestamp) {
   const shaped = usageShape(usage);
-  const rates = normalizePricing(pricing);
+  const rates = selectRates(normalizePricing(pricing), timestamp);
   if (!rates) return shaped;
   const cost = {};
   for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key]) / 1_000_000;
@@ -236,8 +228,9 @@ function addCompactUsage(target, item, pricing, firstTokenMs, totalDurationMs) {
   target.cacheRead += cacheRead;
   target.cacheWrite += cacheWrite;
   target.total += item[COMPACT.TOTAL];
-  target.cost += pricing
-    ? (input * pricing.input + output * pricing.output + cacheRead * pricing.cacheRead + cacheWrite * pricing.cacheWrite) / 1_000_000
+  const rates = pricing ? selectRates(pricing, item[COMPACT.TIMESTAMP]) : null;
+  target.cost += rates
+    ? (input * rates.input + output * rates.output + cacheRead * rates.cacheRead + cacheWrite * rates.cacheWrite) / 1_000_000
     : item[COMPACT.COST_TOTAL];
   target.requests += 1;
   if (item[COMPACT.SUCCESS]) target.success += 1;

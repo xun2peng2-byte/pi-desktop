@@ -14,6 +14,7 @@ const {
   buildSshInvocation,
   compareVersions,
   createDeployStage,
+  mergeOnlinePlatforms,
   parseArgs,
   sshRuntimeFromEnvironment,
   uploadArchive,
@@ -406,4 +407,42 @@ test("server deploy script validates checksums, locks releases, and rolls back f
   assert.match(script, /docker compose up -d --force-recreate/);
   assert.match(script, /PI_DESKTOP_DEPLOY_OK/);
   assert.doesNotMatch(script, /18081|ufw allow|systemd-run/);
+});
+
+test("platform release entries merge without dropping the other platform", () => {
+  const local = {
+    schemaVersion: 2,
+    product: "PI Desktop",
+    version: "1.5.15",
+    notes: "macOS 更新",
+    platforms: {
+      "darwin-arm64": { key: "darwin-arm64", version: "1.5.15", downloads: [], update: { manifestUrl: "http://example.test/m" } },
+    },
+  };
+  const online = {
+    schemaVersion: 2,
+    product: "PI Desktop",
+    version: "1.5.14",
+    platforms: {
+      "darwin-arm64": { key: "darwin-arm64", version: "1.5.12", downloads: [{ kind: "dmg", url: "http://example.test/a.dmg" }] },
+      "win32-x64": { key: "win32-x64", version: "1.5.14", downloads: [{ kind: "installer", url: "http://example.test/setup.exe" }] },
+    },
+  };
+  const merged = mergeOnlinePlatforms(local, online, "darwin-arm64");
+  assert.equal(merged.version, "1.5.15");
+  assert.equal(merged.platforms["darwin-arm64"].version, "1.5.15");
+  // 只推更新包（本地 downloads 为空）时沿用线上安装包，并且不动另一个平台
+  assert.deepEqual(merged.platforms["darwin-arm64"].downloads, online.platforms["darwin-arm64"].downloads);
+  assert.equal(merged.platforms["win32-x64"].version, "1.5.14");
+  // 整站发布（本地带新安装包）时不能退回线上旧安装包
+  const full = mergeOnlinePlatforms(
+    { ...local, platforms: { "darwin-arm64": { key: "darwin-arm64", version: "1.5.15", downloads: [{ kind: "dmg", url: "http://example.test/new.dmg" }] } } },
+    online,
+    "darwin-arm64"
+  );
+  assert.deepEqual(full.platforms["darwin-arm64"].downloads, [{ kind: "dmg", url: "http://example.test/new.dmg" }]);
+  assert.equal(full.platforms["win32-x64"].version, "1.5.14");
+  // 首次建站（线上为空）时保留本地下载条目
+  const fresh = mergeOnlinePlatforms({ ...local, platforms: { "darwin-arm64": { key: "darwin-arm64", downloads: [{ kind: "dmg" }] } } }, null, "darwin-arm64");
+  assert.deepEqual(fresh.platforms["darwin-arm64"].downloads, [{ kind: "dmg" }]);
 });

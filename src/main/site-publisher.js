@@ -7,8 +7,8 @@ const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 
 const PRODUCT_NAME = "pi-desktop";
-const PUBLIC_BASE_URL = "http://154.217.241.240";
-const RELEASE_TARGET = Object.freeze({ host: "154.217.241.240", port: 22, username: "root" });
+const PUBLIC_BASE_URL = "http://175.16.7.116:10987";
+const RELEASE_TARGET = Object.freeze({ host: "175.16.7.116", port: 1022, username: "ubuntu" });
 const MAX_NOTES_LENGTH = 4000;
 const MAX_OUTPUT_LENGTH = 256 * 1024;
 const PUBLIC_VERSION_TTL_MS = 15000;

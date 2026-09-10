@@ -151,6 +151,15 @@ function costNumber(value) {
   return Math.round(perMillion * 1e12) / 1e12;
 }
 
+/** 保留 cost 上的峰谷扩展字段（offPeak/peakHours/tz），供自动填写与导入时原样带回 */
+function costExtensions(source) {
+  const extensions = {};
+  if (source.offPeak && typeof source.offPeak === "object") extensions.offPeak = structuredClone(source.offPeak);
+  if (typeof source.peakHours === "string" && source.peakHours.trim()) extensions.peakHours = source.peakHours.trim();
+  if (typeof source.tz === "string" && source.tz.trim()) extensions.tz = source.tz.trim();
+  return extensions;
+}
+
 function modelCost(entry) {
   if (entry.cost && typeof entry.cost === "object") {
     const direct = {
@@ -159,7 +168,7 @@ function modelCost(entry) {
       cacheRead: costNumber(entry.cost.cacheRead ?? entry.cost.cache_read) ?? 0,
       cacheWrite: costNumber(entry.cost.cacheWrite ?? entry.cost.cache_write) ?? 0,
     };
-    if (Object.values(direct).some((value) => value > 0)) return direct;
+    if (Object.values(direct).some((value) => value > 0)) return { ...direct, ...costExtensions(entry.cost) };
   }
   const pricing = entry.pricing && typeof entry.pricing === "object" ? entry.pricing : {};
   const cost = {

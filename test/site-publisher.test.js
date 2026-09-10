@@ -43,9 +43,9 @@ function connection(overrides = {}) {
   return {
     id: "cloud-id",
     name: "核云",
-    host: "154.217.241.240",
-    port: 22,
-    username: "root",
+    host: "175.16.7.116",
+    port: 1022,
+    username: "ubuntu",
     password: "",
     hasPassword: false,
     authType: "key",
@@ -120,14 +120,14 @@ test("status migrates the legacy target and exposes only key-authenticated serve
   assert.equal(status.configured, true);
   assert.equal(status.publicVersion, "1.5.4");
   assert.equal(status.suggestedVersion, "1.5.5");
-  assert.deepEqual(status.configuration, { baseUrl: "http://154.217.241.240", connectionId: "cloud-id" });
+  assert.deepEqual(status.configuration, { baseUrl: "http://175.16.7.116:10987", connectionId: "cloud-id" });
   assert.deepEqual(migrated, status.configuration);
   assert.deepEqual(status.connections, [{
     id: "cloud-id",
     name: "核云",
-    host: "154.217.241.240",
-    port: 22,
-    username: "root",
+    host: "175.16.7.116",
+    port: 1022,
+    username: "ubuntu",
     authType: "key",
     hasPassword: false,
     hasCredential: true,
@@ -158,7 +158,7 @@ test("one GUI start creates one key-authenticated publisher process and updates 
   assert.equal(calls[0].command, "C:/runtime/node.exe");
   assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归", "--update-only"]);
   assert.equal(calls[0].options.shell, false);
-  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://154.217.241.240");
+  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://175.16.7.116:10987");
   assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");
   assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
   assert.equal(calls[0].options.env.PI_SITE_SSHPASS_PATH, "C:/runtime/sshpass.exe");

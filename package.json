@@ -17,6 +17,7 @@
     "release": "node tools/release.js --set-latest",
     "release:check": "node tools/release.js --skip-pack --dry-run",
     "publish:site": "node tools/publish-site.js",
+    "publish:update": "node tools/publish-site.js --update-only",
     "test": "pnpm run lint && pnpm run test:coverage",
     "lint": "eslint \"src/**/*.js\" \"tools/**/*.js\" \"test/*.test.js\" eslint.config.js",
     "test:unit": "node --test test/*.test.js",

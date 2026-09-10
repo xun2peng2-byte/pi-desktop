@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 
 const UPDATE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAvCBJP5tKBXNp8m84vTkVP2+U6LTVjqhekC3pJgk9n0k=
+MCowBQYDK2VwAyEApQeqvrVtHHmdsMD2ZTUbs+fTRNKyiaaIhrkjVFe4z80=
 -----END PUBLIC KEY-----
 `;
 

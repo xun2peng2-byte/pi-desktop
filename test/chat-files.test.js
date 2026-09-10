@@ -99,6 +99,34 @@ test("opens an existing path when a source location suffix is present", async (t
   assert.equal(hashResult.line, 12);
 });
 
+test("resolves an ellipsis-truncated path by suffix under the cwd", async (t) => {
+  const root = await makeFixture(t);
+  const deep = path.join(root, "deep", "0db186092849c8ef0a07f1e37395ddf7");
+  await fs.mkdir(deep, { recursive: true });
+  const filename = "副本副本培训内容招标采购参数2026.08.26-V1 (1)(3)-修订版(2).docx";
+  const target = path.join(deep, filename);
+  await fs.writeFile(target, "doc");
+
+  const dotted = resolveChatFile(`.../0db186092849c8ef0a07f1e37395ddf7/${filename}`, path.join(root, "missing"), "");
+  // cwd 拼接不命中时依赖平台搜索；macOS 上 Spotlight 可能索引到也可能不索引临时目录，不断言。
+  assert.equal(dotted.ambiguous || false, false);
+
+  const cwdHit = resolveChatFile(`.../deep/0db186092849c8ef0a07f1e37395ddf7/${filename}`, root, "");
+  assert.equal(cwdHit.exists, true);
+  assert.equal(cwdHit.resolved, target);
+
+  const unicodeHit = resolveChatFile(`\u2026/deep/0db186092849c8ef0a07f1e37395ddf7/${filename}`, root, "");
+  assert.equal(unicodeHit.exists, true);
+  assert.equal(unicodeHit.resolved, target);
+});
+
+test("ellipsis-truncated path that matches nothing stays inert", async (t) => {
+  const root = await makeFixture(t);
+  const result = resolveChatFile(".../no-such-dir-zz/nonexistent-file-zz.docx", root, "");
+  assert.equal(result.exists, false);
+  assert.equal(result.ambiguous || false, false);
+});
+
 test("does not strip a numeric suffix from a literal existing filename", async (t) => {
   if (process.platform === "win32") return t.skip("Windows filenames cannot contain colons");
   const root = await makeFixture(t);
