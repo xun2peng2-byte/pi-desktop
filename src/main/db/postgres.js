@@ -7,6 +7,24 @@ const { openTunnel } = require("./ssh-tunnel");
 const CONNECT_TIMEOUT_MS = 15000;
 const STATEMENT_TIMEOUT_MS = 120000;
 
+/** TLS 配置：与 MySQL 侧保持一致（prefer/require 不校验证书，verify-full 校验证书与主机名） */
+function buildSsl(conf) {
+  if (!conf || !conf.enabled) return undefined;
+  const fs = require("fs");
+  const read = (p) => {
+    const target = String(p || "").trim();
+    return target ? fs.readFileSync(target) : undefined;
+  };
+  const out = { rejectUnauthorized: conf.mode === "verify-full" };
+  const ca = read(conf.caPath);
+  if (ca) out.ca = ca;
+  const cert = read(conf.certPath);
+  if (cert) out.cert = cert;
+  const key = read(conf.keyPath);
+  if (key) out.key = key;
+  return out;
+}
+
 function qi(name) {
   return '"' + String(name).replace(/"/g, '""') + '"';
 }
@@ -42,6 +60,7 @@ async function createRaw(config) {
     database: config.database || "postgres",
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
     statement_timeout: STATEMENT_TIMEOUT_MS,
+    ssl: buildSsl(config.ssl),
   });
   try {
     await client.connect();
@@ -173,6 +192,7 @@ async function listColumns(raw, schema, table) {
               SELECT 1 FROM pg_constraint con
               WHERE con.conrelid = a.attrelid AND con.contype = 'p' AND a.attnum = ANY(con.conkey)
             ) AS "isPk",
+            a.attgenerated AS generated,
             pg_get_expr(d.adbin, d.adrelid) AS "defaultValue",
             COALESCE(col_description(a.attrelid, a.attnum), '') AS comment
      FROM pg_attribute a
@@ -190,6 +210,7 @@ async function listColumns(raw, schema, table) {
     isPk: !!c.isPk,
     defaultValue: c.defaultValue != null ? String(c.defaultValue) : null,
     comment: c.comment || "",
+    generated: c.generated != null && c.generated !== "",
   }));
 }
 
@@ -295,8 +316,49 @@ async function setSearchPath(raw, schema) {
   await raw.conn.query(`SET search_path TO ${qi(schema)}`);
 }
 
+// ---------------------------------------------------------------------------
+// 事务（批量提交原子化）与外键（关联行跳转）
+// ---------------------------------------------------------------------------
+
+async function txBegin(raw) { await raw.conn.query("BEGIN"); }
+async function txCommit(raw) { await raw.conn.query("COMMIT"); }
+async function txRollback(raw) { await raw.conn.query("ROLLBACK"); }
+
+const FK_JOINS = `
+  FROM pg_constraint con
+  JOIN pg_class cls ON cls.oid = con.conrelid
+  JOIN pg_namespace nsp ON nsp.oid = cls.relnamespace
+  JOIN pg_class cls2 ON cls2.oid = con.confrelid
+  JOIN pg_namespace nsp2 ON nsp2.oid = cls2.relnamespace
+  JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = ANY (con.conkey)
+  JOIN pg_attribute att2 ON att2.attrelid = con.confrelid AND att2.attnum = ANY (con.confkey)`;
+
+async function foreignKeys(raw, { schema, table }) {
+  const out = await run(
+    raw,
+    `SELECT con.conname AS "constraintName", att.attname AS "column",
+            nsp2.nspname AS "refGroup", cls2.relname AS "refTable", att2.attname AS "refColumn"${FK_JOINS}
+     WHERE con.contype = 'f' AND nsp.nspname = $1 AND cls.relname = $2
+     ORDER BY con.conname`,
+    [schema, table]
+  );
+  const inbound = await run(
+    raw,
+    `SELECT con.conname AS "constraintName", att.attname AS "column",
+            nsp.nspname AS "group", cls.relname AS "table", att2.attname AS "refColumn"${FK_JOINS}
+     WHERE con.contype = 'f' AND nsp2.nspname = $1 AND cls2.relname = $2
+     ORDER BY con.conname`,
+    [schema, table]
+  );
+  return {
+    out: out.rows.map((r) => ({ column: r.column, refGroup: r.refGroup, refTable: r.refTable, refColumn: r.refColumn, constraint: r.constraintName })),
+    in: inbound.rows.map((r) => ({ table: r.table, group: r.group, column: r.column, refColumn: r.refColumn, constraint: r.constraintName })),
+  };
+}
+
 module.exports = {
   createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, runReadOnly, setSearchPath,
-  listDatabases, listTables, listColumns, pkColumns,
+  listDatabases, listTables, listColumns, pkColumns, foreignKeys,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
+  txBegin, txCommit, txRollback,
 };

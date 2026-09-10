@@ -41,6 +41,7 @@ window.DbSql = (() => {
   const TOKEN_RE = new RegExp(
     [
       /(?<comment>--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)/,
+      /(?<dq>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)/,
       /(?<str>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")/,
       /(?<qident>`[^`]*`)/,
       /(?<num>\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/,
@@ -61,6 +62,7 @@ window.DbSql = (() => {
       if (m.index > last) html += esc(sql.slice(last, m.index));
       const g = m.groups || {};
       if (g.comment != null) html += `<span class="sql-cm">${esc(g.comment)}</span>`;
+      else if (g.dq != null) html += `<span class="sql-st">${esc(g.dq)}</span>`;
       else if (g.str != null) html += `<span class="sql-st">${esc(g.str)}</span>`;
       else if (g.qident != null) html += `<span class="sql-id">${esc(g.qident)}</span>`;
       else if (g.num != null) html += `<span class="sql-nm">${esc(g.num)}</span>`;
@@ -82,7 +84,7 @@ window.DbSql = (() => {
   function mask(sql) {
     return sql.replace(TOKEN_RE, (m, ...rest) => {
       const g = rest[rest.length - 1] || {};
-      if (g.comment != null || g.str != null) return " ".repeat(m.length);
+      if (g.comment != null || g.str != null || g.dq != null) return " ".repeat(m.length);
       return m;
     });
   }
@@ -125,11 +127,44 @@ window.DbSql = (() => {
    * 补全上下文：光标前最近 token 决定模式。
    * 返回 { mode: "table"|"column"|"any", prefix, table? }
    */
+  const CLAUSE_WORDS = new Set([
+    "WHERE", "ON", "GROUP", "ORDER", "LIMIT", "OFFSET", "HAVING", "UNION", "EXCEPT", "INTERSECT",
+    "SET", "VALUES", "USING", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "JOIN", "AS",
+    "RETURNING", "WITH", "SELECT", "STRAIGHT_JOIN", "NATURAL", "LATERAL", "FINAL", "PREWHERE",
+  ]);
+
+  /** 表引用表：table、别名、db.table 的短名都映射到真实表名（PyCharm 式别名解析） */
+  function tableRefs(masked) {
+    const aliases = new Map();
+    const qualified = new Set();
+    const re = /\b(?:FROM|JOIN|UPDATE|INTO)\s+([A-Za-z_][A-Za-z0-9_$.]*)(?:\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_$]*))?/gi;
+    let m;
+    while ((m = re.exec(masked))) {
+      const ref = m[1];
+      const parts = ref.split(".");
+      const table = parts.pop();
+      if (!table) continue;
+      aliases.set(table.toLowerCase(), table);
+      aliases.set(ref.toLowerCase(), table);
+      if (parts.length) qualified.add(parts[0].toLowerCase());
+      const alias = m[2];
+      if (alias && !CLAUSE_WORDS.has(alias.toUpperCase())) aliases.set(alias.toLowerCase(), table);
+    }
+    return { aliases, qualified };
+  }
+
   function completionContext(sql, pos) {
     const before = sql.slice(0, pos);
     const masked = mask(before);
-    const dotMatch = /([A-Za-z_][A-Za-z0-9_$]*)\.$/.exec(masked);
-    if (dotMatch) return { mode: "column", table: dotMatch[1], prefix: "" };
+    const dotMatch = /([A-Za-z_][A-Za-z0-9_$]*)\.([A-Za-z_][A-Za-z0-9_$]*)?$/.exec(masked);
+    if (dotMatch) {
+      // 别名/表定义可能在光标之后（SELECT u. FROM users u），因此用整条 SQL 解析引用
+      const { aliases, qualified } = tableRefs(mask(sql));
+      const key = dotMatch[1].toLowerCase();
+      if (aliases.has(key)) return { mode: "column", table: aliases.get(key), prefix: dotMatch[2] || "" };
+      if (qualified.has(key)) return { mode: "table", prefix: "" };
+      return { mode: "any", prefix: "" };
+    }
     const wordMatch = /([A-Za-z_][A-Za-z0-9_$]*)$/.exec(masked);
     const prefix = wordMatch ? wordMatch[1] : "";
     const head = masked.slice(0, masked.length - prefix.length).trimEnd();
@@ -154,7 +189,7 @@ window.DbSql = (() => {
     TOKEN_RE.lastIndex = 0;
     for (const m of sql.matchAll(TOKEN_RE)) {
       const g = m.groups || {};
-      if (g.comment != null) continue;
+      if (g.comment != null) { tokens.push({ t: "comment", v: m[0] }); continue; }
       if (g.word != null && kws.has(g.word.toUpperCase())) tokens.push({ t: "kw", v: g.word.toUpperCase() });
       else if (g.op === ",") tokens.push({ t: "comma", v: "," });
       else if (g.op === "(") tokens.push({ t: "open", v: "(" });
@@ -178,6 +213,15 @@ window.DbSql = (() => {
     };
     for (let i = 0; i < tokens.length; i++) {
       const tk = tokens[i];
+      if (tk.t === "comment") {
+        // 注释原样保留（格式化不得丢注释）：先结束当前行，再按原样成行输出
+        emit();
+        for (const part of tk.v.split("\n")) {
+          const lineText = part.trimEnd();
+          if (lineText.trim()) lines.push(lineText);
+        }
+        continue;
+      }
       const two = tk.t === "kw" && tokens[i + 1] && tokens[i + 1].t === "kw" ? tk.v + " " + tokens[i + 1].v : null;
       if (two && (CLAUSE_BREAKS.includes(two) || JOIN_BREAKS.includes(two))) {
         emit();

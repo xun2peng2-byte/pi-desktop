@@ -126,22 +126,24 @@ test("schema 读取失败不写入成功缓存", async () => {
   assert.equal(context.dp.schemaCache.size, 0);
 });
 
-test("多行新增失败后只保留失败行和未执行行", async () => {
+test("多行新增失败：回退路径保留待提交行并重载", async () => {
   const source = read("renderer/db-panel-grid.js");
   const start = source.indexOf("  async function submit(g)");
   const end = source.indexOf("\n  async function revert", start);
   const calls = [];
+  let reloaded = 0;
   const context = vm.createContext({
     dirtyCount: () => 3,
     renderTable() {},
     renderEditBar() {},
+    load: () => { reloaded += 1; },
   });
   const submit = vm.runInContext(`${source.slice(start, end)}; submit`, context);
   const tab = { sourceId: "s1", db: "db", schema: null, table: "users", newRows: [{ values: { id: 1 } }, { values: { id: 2 } }, { values: { id: 3 } }], edits: new Map(), deleted: new Set() };
   const g = {
     tab,
     ctx: {
-      api: { dbInsertRow: async (_id, req) => { calls.push(req.values.id); return calls.length === 1 ? { ok: true } : { ok: false, error: "duplicate" }; } },
+      api: { dbInsertRow: async (_id, req) => { calls.push(req.values.id); return calls.length === 1 ? { ok: true, affectedRows: 1 } : { ok: false, error: "duplicate" }; } },
       showErrorToast() {},
       toast() {},
     },
@@ -149,7 +151,43 @@ test("多行新增失败后只保留失败行和未执行行", async () => {
 
   await submit(g);
   assert.deepEqual(calls, [1, 2]);
-  assert.deepEqual(tab.newRows.map((row) => row.values.id), [2, 3]);
+  // 无事务回退路径可能已部分生效：保留待提交行并重载对齐
+  assert.deepEqual(tab.newRows.map((row) => row.values.id), [1, 2, 3]);
+  assert.equal(reloaded, 1);
+});
+
+test("批量提交走事务 API：失败整批回滚且保留待定更改", async () => {
+  const source = read("renderer/db-panel-grid.js");
+  const start = source.indexOf("  async function submit(g)");
+  const end = source.indexOf("\n  async function revert", start);
+  const ops = [];
+  let reloaded = 0;
+  const errors = [];
+  const context = vm.createContext({
+    dirtyCount: () => 1,
+    renderTable() {},
+    renderEditBar() {},
+    load: () => { reloaded += 1; },
+  });
+  const submit = vm.runInContext(`${source.slice(start, end)}; submit`, context);
+  const tab = { sourceId: "s1", db: "db", schema: null, table: "users", newRows: [{ values: { id: 9 } }], edits: new Map(), deleted: new Set() };
+  const g = {
+    tab,
+    ctx: {
+      api: {
+        dbApplyChanges: async (_id, req) => { ops.push(...req.ops); return { ok: false, error: "第 1 项未匹配到任何行" }; },
+      },
+      showErrorToast: (message) => errors.push(message),
+      toast() {},
+    },
+  };
+
+  await submit(g);
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].kind, "insert");
+  assert.equal(tab.newRows.length, 1);
+  assert.equal(reloaded, 0);
+  assert.match(errors[0], /整批回滚/);
 });
 
 test("统一剪贴板 API 的拒绝会返回失败而不是产生未处理 rejection", async () => {

@@ -27,18 +27,30 @@ window.DbConsole = (() => {
     c.pre = c.el.querySelector(".dbc-hl");
     c.resultsEl = c.el.querySelector(".dbc-results");
     c.completionEl = c.el.querySelector(".dbc-completion");
+    c.findIndex = 0;
     c.el.querySelector(".dbc-dialect").textContent = dialectLabel(tab);
     bindEditor(c);
     bindToolbar(c);
+    bindFind(c);
     refreshHighlight(c);
     loadCompletionTables(c);
+    setupScopeSelect(c);
     setTimeout(() => c.input.focus(), 50);
     return { el: c.el, dispose: () => {}, focus: () => c.input.focus() };
   }
 
   function dialectLabel(tab) {
     const map = { mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite", pglite: "PGlite", oracle: "Oracle", clickhouse: "ClickHouse" };
-    return `${map[tab.dialect] || tab.dialect}${tab.db ? " · " + tab.db : ""}${tab.schema ? " · " + tab.schema : ""}`;
+    return map[tab.dialect] || tab.dialect;
+  }
+
+  /** 库 / schema 列表 → 统一下拉选项（供测试与 UI 共用） */
+  function scopeOptionsFrom(data) {
+    if (Array.isArray(data)) {
+      return { kind: "db", options: data.map((entry) => ({ value: String((entry && entry.name) || entry || ""), label: String((entry && entry.name) || entry || "") })).filter((o) => o.value) };
+    }
+    const schemas = data && Array.isArray(data.schemas) ? data.schemas : [];
+    return { kind: "schema", options: schemas.map((name) => ({ value: String(name), label: String(name) })).filter((o) => o.value) };
   }
 
   // ---------------------------------------------------------------------------
@@ -51,6 +63,7 @@ window.DbConsole = (() => {
       refreshHighlight(c);
       updateCaretStatus(c);
       maybeComplete(c);
+      notifyChange(c);
     });
     ta.addEventListener("scroll", () => {
       c.pre.scrollTop = ta.scrollTop;
@@ -78,6 +91,12 @@ window.DbConsole = (() => {
   function onEditorKeydown(c, ev) {
     if (c.completion && c.completion.items.length && handleCompletionKey(c, ev)) return;
     const mod = ev.ctrlKey || ev.metaKey;
+    if (mod && ev.key.toLowerCase() === "f") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openFind(c);
+      return;
+    }
     if (mod && ev.key === "Enter" && ev.shiftKey) {
       ev.preventDefault();
       runAll(c);
@@ -267,6 +286,12 @@ window.DbConsole = (() => {
       else if (action === "explain") explainCurrent(c);
       else if (action === "format") formatSql(c);
       else if (action === "history") toggleHistory(c, btn);
+      else if (action === "open-file") openSqlFile(c);
+      else if (action === "save-file") saveSqlFile(c);
+      else if (action === "find") openFind(c);
+      else if (action === "find-next") runFind(c, 1);
+      else if (action === "find-prev") runFind(c, -1);
+      else if (action === "find-close") closeFind(c);
       else if (action === "ai") DbAi.open(c, { mode: "ask" });
       else if (action === "ai-fix") {
         const card = c.results[Number(btn.dataset.card)];
@@ -281,6 +306,136 @@ window.DbConsole = (() => {
     const ta = c.input;
     ta.value = DbSql.format(ta.value, c.tab.dialect);
     refreshHighlight(c);
+    notifyChange(c);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 默认库 / schema 切换（PyCharm 控制台工具栏的 schema 下拉）
+  // ---------------------------------------------------------------------------
+
+  function setupScopeSelect(c) {
+    const host = c.el.querySelector(".dbc-scope");
+    if (!host || !window.UiSelect || typeof window.UiSelect.markup !== "function") return;
+    const { tab } = c;
+    return c.ctx.api
+      .dbListDatabases(tab.sourceId)
+      .then((res) => {
+        if (!res || !res.ok) return;
+        const { kind, options } = scopeOptionsFrom(res.data);
+        if (!options.length) return;
+        const current = (kind === "db" ? tab.db : tab.schema) || "";
+        if (current && !options.some((o) => o.value === current)) options.unshift({ value: current, label: current });
+        host.innerHTML = window.UiSelect.markup({
+          className: "dbc-scope-select",
+          name: "console-scope",
+          value: current,
+          tip: kind === "db" ? "当前数据库（执行与补全上下文）" : "当前 Schema（执行与补全上下文）",
+          ariaLabel: kind === "db" ? "切换数据库" : "切换 Schema",
+          options,
+        });
+        host.addEventListener("ui-select:change", (e) => {
+          if (kind === "db") tab.db = e.detail.value || null;
+          else tab.schema = e.detail.value || null;
+          c.columnsCache.clear();
+          loadCompletionTables(c);
+          if (typeof tab.onChange === "function") tab.onChange();
+          c.ctx.toast(`已切换到 ${e.detail.label}`, "info", 1600);
+        });
+      })
+      .catch(() => {});
+  }
+
+  // ---------------------------------------------------------------------------
+  // 持久化钩子 / 编辑器内查找 / SQL 文件打开与另存
+  // ---------------------------------------------------------------------------
+
+  /** 内容变化 → 交给面板做视图持久化（控制台内容不再随标签关闭/重启丢失） */
+  function notifyChange(c) {
+    if (typeof c.tab.onChange === "function") c.tab.onChange();
+  }
+
+  function bindFind(c) {
+    c.findbar = c.el.querySelector(".dbc-findbar");
+    c.findInput = c.el.querySelector(".dbc-find-input");
+    if (!c.findInput) return;
+    c.findInput.addEventListener("input", () => {
+      c.findIndex = 0;
+      runFind(c, 0);
+    });
+    c.findInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        runFind(c, ev.shiftKey ? -1 : 1);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeFind(c);
+      }
+      ev.stopPropagation();
+    });
+  }
+
+  function openFind(c) {
+    if (!c.findbar) return;
+    c.findbar.hidden = false;
+    c.findInput.focus();
+    c.findInput.select();
+  }
+
+  function closeFind(c) {
+    if (!c.findbar) return;
+    c.findbar.hidden = true;
+    const count = c.el.querySelector(".dbc-find-count");
+    if (count) count.textContent = "";
+    c.input.focus();
+  }
+
+  /** 全部匹配位置（大小写不敏感，无正则） */
+  function findMatches(text, query) {
+    const out = [];
+    const needle = String(query || "").toLowerCase();
+    if (!needle) return out;
+    const hay = String(text || "").toLowerCase();
+    for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) out.push(i);
+    return out;
+  }
+
+  function runFind(c, delta) {
+    if (!c.findInput) return;
+    const query = c.findInput.value;
+    const matches = findMatches(c.input.value, query);
+    const count = c.el.querySelector(".dbc-find-count");
+    if (!matches.length) {
+      if (count) count.textContent = query ? "0/0" : "";
+      return;
+    }
+    c.findIndex = (Number(c.findIndex) || 0) % matches.length;
+    if (delta) c.findIndex = (c.findIndex + delta + matches.length) % matches.length;
+    const start = matches[c.findIndex];
+    c.input.focus();
+    c.input.setSelectionRange(start, start + query.length);
+    if (count) count.textContent = `${c.findIndex + 1}/${matches.length}`;
+  }
+
+  async function openSqlFile(c) {
+    const paths = await c.ctx.api.pickFiles();
+    if (!paths || !paths.length) return;
+    const res = await c.ctx.api.readFileBase64(paths[0]);
+    if (!res || !res.ok) return c.ctx.showErrorToast(`读取失败：${(res && res.error) || "未知错误"}`);
+    const bytes = Uint8Array.from(atob(res.data || ""), (ch) => ch.charCodeAt(0));
+    c.input.value = new TextDecoder("utf-8").decode(bytes);
+    c.input.dispatchEvent(new Event("input", { bubbles: true }));
+    c.ctx.toast(`已载入 ${String(paths[0]).split(/[\\/]/).pop()}`, "info", 2200);
+  }
+
+  async function saveSqlFile(c) {
+    const name = String(c.tab.title || "query").replace(/[\\/:*?"<>|]+/g, "_") + ".sql";
+    const r = await c.ctx.api.dbSaveExport({
+      content: c.input.value,
+      defaultName: name,
+      filters: [{ name: "SQL", extensions: ["sql"] }],
+    });
+    if (r && r.ok && !r.canceled) c.ctx.toast(`已保存到 ${r.filePath}`, "info", 3000);
+    else if (r && !r.ok) c.ctx.showErrorToast(`保存失败：${r.error}`);
   }
 
   // ---------------------------------------------------------------------------
@@ -540,5 +695,5 @@ window.DbConsole = (() => {
     });
   }
 
-  return { create };
+  return { create, scopeOptionsFrom };
 })();

@@ -17,6 +17,11 @@ window.DbGrid = (() => {
       dragSel: null, // 按住拖拽框选行：{ anchor, moved }
       suppressRnClick: false,
       editor: null, // { rowIdx, col, input }
+      findText: "", // 页内查找（本地，不发查询）
+      localFilters: new Map(), // col -> { op: "eq"|"ne", value } 本地列过滤
+      activeCell: null, // { ri|ni, col } 复制/粘贴的锚点
+      menuCtx: null, // 右键菜单上下文（单元格过滤 / 关联行）
+      fks: null, // 外键（跳转关联行）
       seq: 0,
     };
     g.el.className = "dbg";
@@ -27,7 +32,10 @@ window.DbGrid = (() => {
     return {
       el: g.el,
       refresh: () => load(g),
-      dispose: () => closeRowMenu(g),
+      dispose: () => {
+        closeRowMenu(g);
+        if (g.autoTimer) clearTimeout(g.autoTimer);
+      },
       isDirty: () => dirtyCount(tab) > 0,
     };
   }
@@ -88,6 +96,7 @@ window.DbGrid = (() => {
       g.tab.loadError = res.error;
       renderStatus(g);
       ctx.showErrorToast(`打开表失败：${res.error}`, res.driverMissing ? "驱动未安装" : undefined);
+      scheduleAutoRefresh(g);
       return;
     }
     tab.loadError = null;
@@ -104,6 +113,31 @@ window.DbGrid = (() => {
     renderTable(g);
     renderStatus(g);
     renderEditBar(g);
+    loadForeignKeys(g);
+    scheduleAutoRefresh(g);
+  }
+
+  /** 自动刷新（PyCharm Update Interval）：仅定时重拉当前页，不打断待提交更改 */
+  function scheduleAutoRefresh(g) {
+    if (g.autoTimer) {
+      clearTimeout(g.autoTimer);
+      g.autoTimer = null;
+    }
+    const seconds = Number(g.tab.autoRefresh) || 0;
+    if (!seconds) return;
+    g.autoTimer = setTimeout(() => load(g), seconds * 1000);
+  }
+
+  /** 外键元数据预取（“跳转关联行”右键菜单用，失败不影响使用） */
+  async function loadForeignKeys(g) {
+    const { ctx, tab } = g;
+    if (tab.readonly || typeof ctx.api.dbForeignKeys !== "function") return;
+    try {
+      const r = await ctx.api.dbForeignKeys(tab.sourceId, tab.db, tab.schema, tab.table);
+      g.fks = r && r.ok ? r.data : null;
+    } catch {
+      g.fks = null;
+    }
   }
 
   function setLoading(g, on) {
@@ -130,6 +164,7 @@ window.DbGrid = (() => {
     table.querySelectorAll("th[data-col]").forEach((th) => {
       th.addEventListener("click", () => toggleSort(g, th.dataset.col));
     });
+    applyRowVisibility(g);
     applySelection(g);
   }
 
@@ -247,8 +282,9 @@ window.DbGrid = (() => {
     bar.hidden = false;
     if (tab.readonly) {
       const news = tab.newRows ? tab.newRows.length : 0;
+      const reason = tab.readonlyReason || "OLAP 只读";
       bar.querySelector(".dbg-pending-label").innerHTML =
-        '<span class="dbg-nopk" data-tip="ClickHouse 是 OLAP 数据库，行级 UPDATE/DELETE 为重量级 mutation">OLAP 只读</span>' +
+        `<span class="dbg-nopk" data-tip="${escapeHtml(tab.readonlyHint || "只读视图：仅允许插入新行")}">${escapeHtml(reason)}</span>` +
         (news ? `<span class="dbg-pending-n">${news} 行待插入</span>` : "");
       bar.querySelector('[data-gaction="add-row"]').hidden = false;
       const submitBtn = bar.querySelector('[data-gaction="submit"]');
@@ -330,7 +366,7 @@ window.DbGrid = (() => {
     input.value = curIsNull ? "" : String(cur);
     // 新行留空 = 不设该列（INSERT 走 DEFAULT）；改已有行留空 = 写 NULL
     input.placeholder = isNew ? "留空=默认值 · Ctrl+Shift+N 写 NULL" : "留空即 NULL";
-    input.title = "Enter 提交 · Tab 下一格 · Ctrl+Shift+N 写 NULL · Esc 取消 · 点别处自动提交";
+    input.title = "Enter 提交 · Tab 下一格 · Ctrl+Shift+N / Ctrl+Alt+N 写 NULL · Esc 取消 · 点别处自动提交";
     input.focus();
     input.select();
     // isNull 仅在 Ctrl+Shift+N 或已有行留空提交时成立；输入任意字符即为具体值
@@ -345,7 +381,7 @@ window.DbGrid = (() => {
       if (ev.key === "Escape") {
         ev.stopPropagation();
         closeEditor(g, true);
-      } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === "n" || ev.key === "N")) {
+      } else if (((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === "n" || ev.key === "N")) || (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "n" || ev.key === "N"))) {
         // 无按钮后的写 NULL 入口（新行留空=DEFAULT，显式 NULL 只能走这里）
         ev.preventDefault();
         ev.stopPropagation();
@@ -474,6 +510,12 @@ window.DbGrid = (() => {
         db: tab.db, schema: tab.schema, table: tab.table, column: col, value, isNull,
         pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
       });
+      if (r.ok && Number(r.affectedRows) === 0) {
+        // 影响 0 行 = 目标行已被他人修改或删除（快照/主键未命中），显式报冲突而不是静默成功
+        ctx.showErrorToast("未更新任何行：该行可能已被其他人修改或删除，正在重新加载");
+        load(g);
+        return;
+      }
       if (r.ok) {
         row[col] = isNull ? null : value;
         delete rowEdits[col];
@@ -520,52 +562,71 @@ window.DbGrid = (() => {
     const { ctx, tab } = g;
     const total = dirtyCount(tab);
     if (!total) return;
-    let done = 0;
-    const fail = (stage, err) => {
-      renderTable(g);
-      renderEditBar(g);
-      ctx.showErrorToast(`${stage}失败（已提交 ${done}/${total}）：${err}`);
-    };
-
+    const ops = [];
     for (const [ri, cols] of [...tab.edits.entries()]) {
       const row = tab.rows[ri];
       for (const [col, ch] of Object.entries(cols)) {
-        const r = await ctx.api.dbUpdateCell(tab.sourceId, {
-          db: tab.db, schema: tab.schema, table: tab.table, column: col,
-          value: ch.value, isNull: ch.isNull,
+        ops.push({
+          kind: "update", column: col, value: ch.value, isNull: ch.isNull,
           pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
         });
-        if (!r.ok) return fail("更新", r.error);
-        done++;
       }
     }
-    while (tab.newRows.length) {
-      const nr = tab.newRows[0];
-      if (!Object.keys(nr.values).length) {
-        tab.newRows.shift(); // 空行不落库
-        continue;
-      }
-      let r;
-      try {
-        r = await ctx.api.dbInsertRow(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, values: nr.values });
-      } catch (error) {
-        return fail("插入", error.message || String(error));
-      }
-      if (!r.ok) return fail("插入", r.error);
-      tab.newRows.shift();
-      done++;
+    for (const nr of tab.newRows) {
+      if (Object.keys(nr.values).length) ops.push({ kind: "insert", values: nr.values }); // 空行不落库
     }
     for (const ri of [...tab.deleted]) {
       const row = tab.rows[ri];
-      const r = await ctx.api.dbDeleteRow(tab.sourceId, {
-        db: tab.db, schema: tab.schema, table: tab.table,
-        pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
-      });
-      if (!r.ok) return fail("删除", r.error);
-      done++;
+      ops.push({ kind: "delete", pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row });
     }
-    ctx.toast(`已提交 ${done} 项更改`, "info", 2200);
+    if (!ops.length) return;
+
+    const r = await applyOps(g, ops);
+    if (!r.ok) {
+      if (r.partial) load(g); // 回退路径可能已部分生效，重载对齐
+      else { renderTable(g); renderEditBar(g); }
+      ctx.showErrorToast(`提交失败：${r.error}${r.transactional ? "（已整批回滚，待定更改仍保留）" : "（部分更改可能已生效）"}`);
+      return;
+    }
+    ctx.toast(`已提交 ${r.applied} 项更改${r.transactional ? "（事务已提交）" : ""}`, "info", 2200);
     load(g);
+  }
+
+  /**
+   * 批量更改出口：优先走主进程单事务（BEGIN…COMMIT，任一项失败整批回滚，影响 0 行视为冲突）；
+   * 旧版没暴露 dbApplyChanges 时逐条回退（无原子性）。
+   */
+  async function applyOps(g, ops) {
+    const { ctx, tab } = g;
+    if (typeof ctx.api.dbApplyChanges === "function") {
+      let r;
+      try {
+        r = await ctx.api.dbApplyChanges(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, ops });
+      } catch (error) {
+        return { ok: false, error: error.message || String(error), applied: 0, transactional: true, partial: false };
+      }
+      if (!r || r.ok === false) {
+        return { ok: false, error: (r && r.error) || "未知错误", applied: 0, transactional: true, partial: false };
+      }
+      return { ok: true, applied: Number(r.applied) || 0, transactional: r.transactional !== false };
+    }
+    let applied = 0;
+    for (const op of ops) {
+      const req = { db: tab.db, schema: tab.schema, table: tab.table, ...op };
+      let r;
+      try {
+        r = op.kind === "insert" ? await ctx.api.dbInsertRow(tab.sourceId, req)
+          : op.kind === "delete" ? await ctx.api.dbDeleteRow(tab.sourceId, req)
+            : await ctx.api.dbUpdateCell(tab.sourceId, req);
+      } catch (error) {
+        return { ok: false, error: error.message || String(error), applied, transactional: false, partial: applied > 0 };
+      }
+      if (!r || r.ok === false) {
+        return { ok: false, error: (r && r.error) || "未知错误", applied, transactional: false, partial: applied > 0 };
+      }
+      applied += Number.isFinite(Number(r.affectedRows)) ? Number(r.affectedRows) : 1;
+    }
+    return { ok: true, applied, transactional: false };
   }
 
   async function revert(g) {
@@ -595,7 +656,8 @@ window.DbGrid = (() => {
     const values = {};
     for (const c of tab.columns) {
       const meta = tab.colMetaMap && tab.colMetaMap.get(c.name);
-      if (meta && /auto_increment|identity/i.test(meta.extra || "")) continue;
+      // 自增 / 标识列与生成列不能显式插入（PyCharm 的 Skip Generated Columns 行为）
+      if (meta && (meta.generated || /auto_increment|identity|generated/i.test(meta.extra || ""))) continue;
       values[c.name] = row[c.name];
     }
     addRow(g, values);
@@ -615,21 +677,17 @@ window.DbGrid = (() => {
         danger: true,
       });
       if (!ok) return;
-      let done = 0;
-      for (const ri of list) {
+      const ops = list.map((ri) => {
         const row = tab.rows[ri];
-        const r = await ctx.api.dbDeleteRow(tab.sourceId, {
-          db: tab.db, schema: tab.schema, table: tab.table,
-          pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
-        });
-        if (!r.ok) {
-          ctx.showErrorToast(`删除失败（已删 ${done}/${list.length}）：${r.error}`);
-          load(g);
-          return;
-        }
-        done++;
+        return { kind: "delete", pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row };
+      });
+      const r = await applyOps(g, ops);
+      if (!r.ok) {
+        ctx.showErrorToast(`删除失败：${r.error}${r.transactional ? "（已整批回滚）" : ""}`);
+        load(g);
+        return;
       }
-      ctx.toast(`已删除 ${done} 行`, "info", 1500);
+      ctx.toast(`已删除 ${r.applied} 行`, "info", 1500);
       load(g);
       return;
     }
@@ -710,7 +768,7 @@ window.DbGrid = (() => {
   // 行右键菜单（复用面板 .db-ctx 样式）
   // ---------------------------------------------------------------------------
 
-  function showRowMenu(g, x, y, tr) {
+  function showRowMenu(g, x, y, tr, td) {
     closeRowMenu(g);
     const { tab } = g;
     const isNew = tr.dataset.new !== undefined;
@@ -731,6 +789,21 @@ window.DbGrid = (() => {
         { id: "del", label: n > 1 ? `删除选中的 ${n} 行` : "删除此行", icon: "trash", danger: true },
       ];
     }
+    // 单元格级：本地过滤（不发查询）+ 外键关联行跳转
+    const col = td && td.dataset.col ? td.dataset.col : null;
+    if (col) {
+      const value = isNew
+        ? String(((tab.newRows[Number(tr.dataset.new)] || { values: {} }).values || {})[col] ?? "")
+        : cellRawText(tab, Number(tr.dataset.row), col);
+      const extra = [
+        { id: "filter-eq", label: `只看 ${col} = ${shortValue(value)}`, icon: "filter" },
+        { id: "filter-ne", label: `排除 ${col} = ${shortValue(value)}`, icon: "filter" },
+        ...fkItemsFor(g, col),
+      ];
+      items = [...items, "-", ...extra];
+    }
+    if (g.localFilters.size) items.push("-", { id: "filter-clear", label: `清除本地过滤（${g.localFilters.size} 列）`, icon: "close" });
+    g.menuCtx = { tr, td, col };
     const menu = document.createElement("div");
     menu.className = "db-ctx-wrap";
     menu.innerHTML = DbViews.contextMenu(items);
@@ -746,7 +819,17 @@ window.DbGrid = (() => {
       if (id === "add") addRow(g);
       else if (id === "clone") cloneRow(g, Number(tr.dataset.row));
       else if (id === "del") deleteSelected(g);
-      else if (id === "drop-new") {
+      else if (id === "filter-eq" || id === "filter-ne") {
+        const ri = g.menuCtx && g.menuCtx.tr.dataset.row !== undefined ? Number(g.menuCtx.tr.dataset.row) : null;
+        const value = ri != null ? cellRawText(tab, ri, col) : "";
+        g.localFilters.set(col, { op: id === "filter-eq" ? "eq" : "ne", value });
+        applyRowVisibility(g);
+      } else if (id === "filter-clear") {
+        g.localFilters.clear();
+        applyRowVisibility(g);
+      } else if (id.startsWith("fk-out:") || id.startsWith("fk-in:")) {
+        openRelatedRow(g, id);
+      } else if (id === "drop-new") {
         tab.newRows.splice(Number(tr.dataset.new), 1);
         renderTable(g);
         renderEditBar(g);
@@ -892,15 +975,20 @@ window.DbGrid = (() => {
     closePopovers(g);
     const pop = document.createElement("div");
     pop.className = "db-pop";
-    pop.innerHTML = `<div class="db-pop-title">导出当前页</div>` + ["csv", "json", "insert"]
-      .map((f) => `<button class="db-pop-item" data-fmt="${f}">${f === "csv" ? "CSV" : f === "json" ? "JSON" : "INSERT 语句"}</button>`)
-      .join("");
+    pop.innerHTML =
+      `<div class="db-pop-title">导出</div>` +
+      [
+        ["csv", "当前页 → CSV"], ["json", "当前页 → JSON"], ["insert", "当前页 → INSERT 语句"],
+        ["csv-all", "全表 → CSV（后台分页导出）"], ["json-all", "全表 → JSON"], ["insert-all", "全表 → INSERT 语句"],
+      ].map(([f, label]) => `<button class="db-pop-item" data-fmt="${f}">${label}</button>`).join("");
     positionPop(g, pop, g.el.querySelector('[data-gaction="export"]'));
     pop.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-fmt]");
       if (!btn) return;
       closePopovers(g);
-      exportRows(g, btn.dataset.fmt);
+      const fmt = btn.dataset.fmt;
+      if (fmt.endsWith("-all")) exportAll(g, fmt.slice(0, -4));
+      else exportRows(g, fmt);
     });
   }
 
@@ -1096,6 +1184,253 @@ window.DbGrid = (() => {
   }
 
   // ---------------------------------------------------------------------------
+  // 页内查找 / 本地列过滤 / 剪贴板 / 关联行（全部本地，不发查询）
+  // ---------------------------------------------------------------------------
+
+  function visibleColumns(tab) {
+    return (tab.columns || []).filter((c) => !tab.hiddenCols.has(c.name));
+  }
+
+  /** 单元格当前文本（含待提交更改） */
+  function cellRawText(tab, ri, col) {
+    const row = tab.rows[ri];
+    if (!row) return "";
+    const change = tab.edits.get(ri) && tab.edits.get(ri)[col];
+    const value = change ? (change.isNull ? null : change.value) : row[col];
+    return value === null || value === undefined ? "" : String(value);
+  }
+
+  function newRowRawText(tab, ni) {
+    const nr = tab.newRows[ni];
+    if (!nr) return "";
+    return visibleColumns(tab).map((c) => (nr.values[c.name] === undefined || nr.values[c.name] === null ? "" : String(nr.values[c.name]))).join(" ");
+  }
+
+  /** TSV 单元格：含制表符/换行/引号时加引号转义（Excel 兼容） */
+  function tsvCell(value) {
+    const s = String(value == null ? "" : value);
+    return /[\t\r\n"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  /** 解析粘贴文本为二维网格（TSV / CSV 混合：优先制表符，否则逗号） */
+  function parseTsvGrid(text) {
+    const src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const sep = src.includes("\t") ? "\t" : ",";
+    const rows = [];
+    let row = [];
+    let field = "";
+    let quoted = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (quoted) {
+        if (ch === '"' && src[i + 1] === '"') { field += '"'; i += 1; continue; }
+        if (ch === '"') { quoted = false; continue; }
+        field += ch;
+        continue;
+      }
+      if (ch === '"') { quoted = true; continue; }
+      if (ch === sep) { row.push(field); field = ""; continue; }
+      if (ch === "\n") { row.push(field); rows.push(row); row = []; field = ""; continue; }
+      field += ch;
+    }
+    if (field !== "" || row.length) { row.push(field); rows.push(row); }
+    while (rows.length && rows[rows.length - 1].every((c) => c === "")) rows.pop();
+    return rows;
+  }
+
+  function copySelection(g) {
+    const cols = visibleColumns(g.tab).map((c) => c.name);
+    if (!cols.length) return false;
+    const list = [...g.selectedRows].sort((a, b) => a - b).filter((ri) => g.tab.rows[ri]);
+    let text = "";
+    let cells = 0;
+    if (list.length) {
+      text = list.map((ri) => cols.map((c) => tsvCell(cellRawText(g.tab, ri, c))).join("\t")).join("\r\n");
+      cells = list.length * cols.length;
+    } else if (g.activeCell && g.activeCell.ri != null && g.activeCell.col) {
+      text = tsvCell(cellRawText(g.tab, g.activeCell.ri, g.activeCell.col));
+      cells = 1;
+    } else {
+      return false;
+    }
+    copyText(text, `已复制 ${cells} 格`);
+    return true;
+  }
+
+  async function pasteFromClipboard(g) {
+    if (!g.activeCell || !g.activeCell.col) return g.ctx.toast("先点选一个起始单元格再粘贴", "warning", 2400);
+    let text = "";
+    try {
+      const r = await g.ctx.api.readClipboardText();
+      text = r && r.ok ? r.text : "";
+    } catch {
+      text = "";
+    }
+    if (!text) return g.ctx.toast("剪贴板为空或不可读", "warning", 2200);
+    await pasteText(g, text);
+  }
+
+  /** 从锚点单元格向右下展开粘贴；越过末行时自动落到新行（待提交） */
+  async function pasteText(g, text) {
+    const { tab } = g;
+    if (tab.readonly) return g.ctx.toast("只读视图不能粘贴", "warning", 2200);
+    const cols = visibleColumns(tab).map((c) => c.name);
+    const startCol = cols.indexOf(g.activeCell.col);
+    if (startCol < 0) return;
+    const grid = parseTsvGrid(text);
+    if (!grid.length) return;
+    const width = Math.max(...grid.map((r) => r.length));
+    if (grid.length * width > 5000) return g.ctx.showErrorToast("粘贴内容过大（超过 5000 格），请拆分后再粘贴");
+    const startRi = g.activeCell.ri;
+    const startNi = g.activeCell.ni;
+    let filled = 0;
+    for (let r = 0; r < grid.length; r++) {
+      for (let c = 0; c < grid[r].length; c++) {
+        const col = cols[startCol + c];
+        if (!col) continue;
+        const raw = grid[r][c];
+        const value = raw === "" ? null : raw;
+        let ri = null;
+        let ni = null;
+        if (startNi != null) ni = startNi + r;
+        else if (startRi != null && startRi + r < tab.rows.length) ri = startRi + r;
+        else if (startRi != null) ni = startRi + r - tab.rows.length;
+        if (ni != null) {
+          while (tab.newRows.length <= ni) tab.newRows.push({ values: {} });
+          if (value === null) delete tab.newRows[ni].values[col];
+          else tab.newRows[ni].values[col] = value;
+          filled++;
+        } else if (ri != null) {
+          await applyEdit(g, ri, null, col, value === null ? "" : value, value === null);
+          filled++;
+        }
+      }
+    }
+    renderTable(g);
+    renderEditBar(g);
+    g.ctx.toast(`已粘贴 ${filled} 格`, "info", 2000);
+  }
+
+  function matchesLocalFilters(tab, ri, filters) {
+    if (!filters || !filters.size) return true;
+    for (const [col, filter] of filters) {
+      const hit = cellRawText(tab, ri, col) === filter.value;
+      if (filter.op === "eq" ? !hit : hit) return false;
+    }
+    return true;
+  }
+
+  function applyRowVisibility(g) {
+    const { tab } = g;
+    const needle = (g.findText || "").trim().toLowerCase();
+    let visible = 0;
+    for (const tr of g.el.querySelectorAll("tr[data-row]")) {
+      const ri = Number(tr.dataset.row);
+      const text = visibleColumns(tab).map((c) => cellRawText(tab, ri, c.name)).join(" ");
+      const show = (!needle || text.toLowerCase().includes(needle)) && matchesLocalFilters(tab, ri, g.localFilters);
+      tr.hidden = !show;
+      if (show) visible++;
+    }
+    for (const tr of g.el.querySelectorAll("tr[data-new]")) {
+      const ni = Number(tr.dataset.new);
+      tr.hidden = !!needle && !newRowRawText(tab, ni).toLowerCase().includes(needle);
+    }
+    renderLocalFilterBar(g, visible);
+  }
+
+  function renderLocalFilterBar(g, visible) {
+    const bar = g.el.querySelector(".dbg-localfilter");
+    if (!bar) return;
+    const parts = [];
+    for (const [col, filter] of g.localFilters) {
+      parts.push(
+        `<button class="dbg-lf-chip" data-gaction="clear-one-filter" data-col="${escapeHtml(col)}" data-tip="点击移除该本地过滤">` +
+        `${escapeHtml(col)} ${filter.op === "eq" ? "=" : "≠"} ${escapeHtml(shortValue(filter.value))}<span>×</span></button>`
+      );
+    }
+    if (g.findText) parts.push(`<span class="dbg-lf-chip find">查找命中 ${visible} 行</span>`);
+    bar.innerHTML = parts.join("");
+    bar.hidden = !parts.length;
+  }
+
+  function shortValue(value) {
+    const s = String(value == null ? "" : value);
+    return s.length > 18 ? s.slice(0, 18) + "…" : s;
+  }
+
+  function fkItemsFor(g, col) {
+    const fks = g.fks;
+    if (!fks) return [];
+    const items = [];
+    (fks.out || []).forEach((fk, i) => {
+      if (fk.column === col) items.push({ id: `fk-out:${i}`, label: `→ ${fk.refTable}.${fk.refColumn} 的关联行`, icon: "table" });
+    });
+    (fks.in || []).forEach((fk, i) => {
+      if (fk.refColumn === col) items.push({ id: `fk-in:${i}`, label: `← ${fk.table}.${fk.column} 引用本行`, icon: "table" });
+    });
+    return items.slice(0, 6);
+  }
+
+  function quoteForDialect(dialect, value) {
+    const s = String(value);
+    const escaped = (dialect === "mysql" ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''");
+    return "'" + escaped + "'";
+  }
+
+  function openRelatedRow(g, id) {
+    const { tab } = g;
+    const fks = g.fks || {};
+    const [kind, index] = String(id).split(":");
+    const fk = kind === "fk-out" ? (fks.out || [])[Number(index)] : (fks.in || [])[Number(index)];
+    if (!fk || !g.menuCtx || g.menuCtx.tr.dataset.row === undefined) return;
+    const ri = Number(g.menuCtx.tr.dataset.row);
+    const raw = cellRawText(tab, ri, g.menuCtx.col);
+    const literal = raw === "" ? "NULL" : quoteForDialect(tab.dialect, raw);
+    if (kind === "fk-out") {
+      openRelated(g, fk.refGroup || "", fk.refTable, raw === "" ? `${fk.refColumn} IS NULL` : `${fk.refColumn} = ${literal}`);
+    } else {
+      openRelated(g, fk.group || "", fk.table, raw === "" ? `${fk.column} IS NULL` : `${fk.column} = ${literal}`);
+    }
+  }
+
+  function openRelated(g, group, table, where) {
+    if (typeof g.panel.openTableWithFilter !== "function") {
+      return g.ctx.toast("当前版本不支持关联行跳转", "warning", 2200);
+    }
+    const ok = g.panel.openTableWithFilter(g.tab.sourceId, group, table, where);
+    if (!ok) g.ctx.showErrorToast(`无法打开关联表 ${table}`);
+  }
+
+  async function exportAll(g, format) {
+    const { ctx, tab } = g;
+    if (typeof ctx.api.dbExportTable !== "function") return ctx.toast("当前版本不支持全表导出", "warning", 2200);
+    const r = await ctx.api.dbExportTable(tab.sourceId, {
+      db: tab.db, schema: tab.schema, table: tab.table,
+      where: tab.where, orderBy: tab.orderBy, format,
+    });
+    if (!r || r.canceled) return;
+    if (!r.ok) return ctx.showErrorToast(`导出失败：${r.error}`);
+    ctx.toast(`已导出 ${r.rows} 行到 ${r.filePath}${r.truncated ? "（超出上限已截断）" : ""}`, "info", 4000);
+  }
+
+  async function importFromFile(g) {
+    const { ctx, tab } = g;
+    if (typeof ctx.api.dbImportFile !== "function") return ctx.toast("当前版本不支持导入", "warning", 2200);
+    const columns = visibleColumns(tab).map((c) => c.name);
+    const ok = await ctx.confirmDialog({
+      title: "导入数据",
+      message: `从 CSV / TSV 文件导入到「${tab.table}」？表头与列名匹配时按名称映射，否则按列顺序；整批在一个事务中写入，失败自动回滚。`,
+      okText: "选择文件",
+    });
+    if (!ok) return;
+    const r = await ctx.api.dbImportFile(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, columns });
+    if (!r || r.canceled) return;
+    if (!r.ok) return ctx.showErrorToast(`导入失败（已回滚）：${r.error}`);
+    ctx.toast(`已导入 ${r.imported} 行（${r.headerUsed ? "按表头匹配" : "按列顺序"}）`, "info", 3600);
+    load(g);
+  }
+
+  // ---------------------------------------------------------------------------
   // 事件绑定
   // ---------------------------------------------------------------------------
 
@@ -1105,7 +1440,7 @@ window.DbGrid = (() => {
     el.addEventListener("click", (ev) => {
       const act = ev.target.closest("[data-gaction]");
       if (act) {
-        handleAction(g, act.dataset.gaction);
+        handleAction(g, act.dataset.gaction, act);
         return;
       }
       if (g.suppressRnClick) {
@@ -1125,6 +1460,13 @@ window.DbGrid = (() => {
         // 点数据格即选中该行（与点行号同语义：Shift 连选 / Ctrl 点选）；同格拖选文字不碰选区
         if (tr && !ev.target.closest("input, textarea, select, button, a, .dbg-editor") && !wasTextDrag(g, ev)) {
           selectRow(g, Number(tr.dataset.row), ev);
+        }
+        if (!ev.target.closest(".dbg-editor")) {
+          g.activeCell = {
+            ri: td.dataset.ri !== undefined ? Number(td.dataset.ri) : null,
+            ni: td.dataset.ni !== undefined ? Number(td.dataset.ni) : null,
+            col: td.dataset.col || null,
+          };
         }
         if (ev.target.closest('[data-json="1"]')) showCellDetail(g, td);
         return;
@@ -1176,7 +1518,7 @@ window.DbGrid = (() => {
       if (tr.dataset.row !== undefined && !g.selectedRows.has(Number(tr.dataset.row))) {
         selectRow(g, Number(tr.dataset.row), ev);
       }
-      showRowMenu(g, ev.clientX, ev.clientY, tr);
+      showRowMenu(g, ev.clientX, ev.clientY, tr, ev.target.closest("td.dbg-cell"));
     });
 
     el.addEventListener("dblclick", (ev) => {
@@ -1184,6 +1526,26 @@ window.DbGrid = (() => {
       if (!td || td.classList.contains("editing")) return;
       openEditor(g, td);
     });
+
+    const findInput = el.querySelector(".dbg-find-input");
+    if (findInput) {
+      findInput.addEventListener("input", () => {
+        g.findText = findInput.value;
+        const clear = el.querySelector(".dbg-find-clear");
+        if (clear) clear.hidden = !g.findText;
+        applyRowVisibility(g);
+      });
+      findInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          findInput.value = "";
+          g.findText = "";
+          const clear = el.querySelector(".dbg-find-clear");
+          if (clear) clear.hidden = true;
+          applyRowVisibility(g);
+        }
+        ev.stopPropagation();
+      });
+    }
 
     const where = el.querySelector(".dbg-where");
     where.addEventListener("keydown", (ev) => {
@@ -1200,6 +1562,12 @@ window.DbGrid = (() => {
     where.addEventListener("click", () => scheduleWhereCmp(g));
 
     el.addEventListener("change", (ev) => {
+      const auto = ev.target.closest(".dbg-autorefresh");
+      if (auto) {
+        g.tab.autoRefresh = Number(auto.value) || 0;
+        scheduleAutoRefresh(g);
+        return;
+      }
       const sel = ev.target.closest(".dbg-page-size");
       if (sel) {
         g.tab.pageSize = Number(sel.value) || 500;
@@ -1209,12 +1577,36 @@ window.DbGrid = (() => {
     });
 
     el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && g.el.querySelector('.pv-select-trigger[aria-expanded="true"]')) return; // 下拉打开时由其自身处理关闭
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "r") {
         ev.preventDefault();
         load(g);
         return;
       }
       if (ev.target.closest("input, textarea, select, .dbg-editor")) return; // 编辑器内的按键归编辑器
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const input = g.el.querySelector(".dbg-find-input");
+        if (input) {
+          input.focus();
+          input.select();
+        }
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === "c") {
+        if (copySelection(g)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === "v") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        pasteFromClipboard(g);
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && (ev.key === "a" || ev.key === "A")) {
         ev.preventDefault();
         selectAll(g);
@@ -1239,11 +1631,29 @@ window.DbGrid = (() => {
     });
   }
 
-  function handleAction(g, action) {
+  function handleAction(g, action, act) {
     const { tab } = g;
     switch (action) {
       case "refresh": load(g); break;
       case "clear-where": g.el.querySelector(".dbg-where").value = ""; applyWhere(g, ""); break;
+      case "clear-find": {
+        const input = g.el.querySelector(".dbg-find-input");
+        if (input) input.value = "";
+        g.findText = "";
+        const clear = g.el.querySelector(".dbg-find-clear");
+        if (clear) clear.hidden = true;
+        applyRowVisibility(g);
+        break;
+      }
+      case "clear-one-filter":
+        if (act && act.dataset.col) g.localFilters.delete(act.dataset.col);
+        applyRowVisibility(g);
+        break;
+      case "clear-local-filter":
+        g.localFilters.clear();
+        applyRowVisibility(g);
+        break;
+      case "import": importFromFile(g); break;
       case "order-by": showSortPopover(g); break;
       case "tx-toggle": toggleTxMode(g); break;
       case "page-prev": tab.page = Math.max(0, tab.page - 1); load(g); break;

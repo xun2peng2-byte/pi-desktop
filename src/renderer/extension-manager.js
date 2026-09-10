@@ -168,6 +168,7 @@ async function renderExtensionManager() {
   if (els.extensionsOverlay.classList.contains("hidden")) return null;
   const seq = ++emRenderSeq;
   const m = els.extensionsModal;
+  if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.bind(m);
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
   const res = await emApiCall(() => api.extScan(), "扩展扫描失败");
   if (!isCurrentEmRender(seq)) return null;
@@ -898,13 +899,24 @@ function renderMagicContextConfig(config) {
   const options = models.map((model) => {
     const value = `${model.provider}/${model.id}`;
     const label = model.name && model.name !== model.id ? `${model.provider} / ${model.name}` : value;
-    return `<option value="${escapeHtml(value)}" ${value === current ? "selected" : ""}>${escapeHtml(label)}</option>`;
-  }).join("");
+    return { value, label };
+  });
+  if (!current || !options.some((option) => option.value === current)) {
+    options.unshift({ value: "", label: models.length ? "选择模型" : "无可用模型" });
+  }
   m.innerHTML =
     `<h3>Magic Context</h3>` +
     `<div class="modal-message">设置后台历史压缩使用的模型。配置保存在 <span class="mono">${escapeHtml(config.path)}</span>，原有其他设置会保留。</div>` +
     `<div class="pv-form"><label class="pv-field"><span class="pv-label">历史压缩模型</span>` +
-    `<select id="em-magic-historian-model" ${models.length ? "" : "disabled"}><option value="" disabled ${current ? "" : "selected"}>选择模型</option>${options}</select></label></div>` +
+    UiSelect.markup({
+      inputId: "em-magic-historian-model",
+      name: "em-magic-historian-model",
+      value: current,
+      valueTip: true,
+      disabled: !models.length,
+      options,
+    }) +
+    `</label></div>` +
     (models.length ? "" : `<div class="em-err-banner">当前没有可用模型；请先配置供应商或重新连接会话。</div>`) +
     `<div class="modal-buttons"><button class="btn" id="em-back">返回</button><button class="btn btn-send" id="em-save-package" ${models.length ? "" : "disabled"}>保存</button></div>`;
   m.querySelector("#em-back").addEventListener("click", renderExtensionManager);

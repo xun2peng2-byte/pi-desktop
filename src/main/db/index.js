@@ -18,6 +18,7 @@ const { createPool, isReadSql } = require("./pool");
 const { buildChatContext } = require("./chat-context");
 const { effectiveSource, mergeSourceSecrets, migrateSources, toClientSource } = require("./source-secrets");
 const { pgliteDirectory } = require("./source-storage");
+const { mapRows, parseDelimited, toCsv, toInsertSql, quoteIdent } = require("./transfer");
 const {
   buildAgentScopeCatalog,
   DatabaseAgentBridge,
@@ -84,6 +85,136 @@ function effectiveConfig(src) {
   const cfg = effectiveSource(src, secretCodecRef);
   if (src.type === "pglite") cfg.filePath = pgliteDirectory(path, app.getPath("userData"), src);
   return cfg;
+}
+
+function sourceById(id) {
+  const source = loadSources()[id];
+  if (!source) throw new Error("数据源不存在");
+  return source;
+}
+
+/** 数据源级只读保护：网格、AI 与导入写操作一律拒绝 */
+function assertWritable(source) {
+  if (source && source.readOnly) throw new Error(`数据源「${source.name || ""}」已设为只读保护，写操作被拒绝`);
+}
+
+/**
+ * 批量更改原子化：有事务能力的驱动 BEGIN → 逐项 → COMMIT，任一步失败 ROLLBACK。
+ * update/delete 影响 0 行 = 目标行已被他人修改或删除，直接回滚并报冲突。
+ */
+async function runInTransaction(entry, base, ops) {
+  const { adapter, raw } = entry;
+  const useTx = typeof adapter.txBegin === "function" && typeof adapter.txCommit === "function" && typeof adapter.txRollback === "function";
+  if (useTx) await adapter.txBegin(raw);
+  let applied = 0;
+  try {
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i] || {};
+      const req = { db: base.db, schema: base.schema, table: base.table, ...op };
+      let r;
+      if (op.kind === "insert") r = await adapter.insertRow(raw, req);
+      else if (op.kind === "delete") r = await adapter.deleteRow(raw, req);
+      else if (op.kind === "update") r = await adapter.updateCell(raw, req);
+      else throw new Error(`未知更改类型：${op.kind}`);
+      const rows = Number(r && r.affectedRows);
+      if ((op.kind === "update" || op.kind === "delete") && rows === 0) {
+        throw new Error(`第 ${i + 1} 项未匹配到任何行（该行可能已被他人修改或删除）`);
+      }
+      applied += Number.isFinite(rows) ? rows : 1;
+    }
+    if (useTx) await adapter.txCommit(raw);
+    return { applied, transactional: useTx };
+  } catch (error) {
+    if (useTx) {
+      try { await adapter.txRollback(raw); } catch { /* 回滚失败时仍抛出原始错误 */ }
+    }
+    throw error;
+  }
+}
+
+const EXPORT_PAGE_SIZE = 1000;
+const EXPORT_MAX_ROWS = 200000;
+const IMPORT_MAX_ROWS = 50000;
+
+function qualifiedTableFor(source, req) {
+  const q = (name) => quoteIdent(source.type, name);
+  const scope = source.type === "sqlite" || source.type === "pglite" ? null : req.db || req.schema || null;
+  return scope ? `${q(scope)}.${q(req.table)}` : q(req.table);
+}
+
+/** 全表导出：分页读取（不受网格页大小限制），一次性写盘 */
+async function exportTableToFile(id, req) {
+  const source = sourceById(id);
+  const format = ["csv", "json", "insert"].includes(req && req.format) ? req.format : "csv";
+  const ext = format === "insert" ? "sql" : format;
+  const win = require("electron").BrowserWindow.getAllWindows()[0];
+  const picked = await dialog.showSaveDialog(win, {
+    defaultPath: `${(req && req.table) || "table"}.${ext}`,
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+  });
+  if (picked.canceled || !picked.filePath) return { canceled: true };
+
+  const rows = [];
+  let columns = [];
+  let truncated = false;
+  await enqueueQuery(id, async () => {
+    for (let offset = 0; ; ) {
+      const page = await pool.withRaw(id, "read", (entry) =>
+        entry.adapter.openTable(entry.raw, {
+          db: (req && req.db) || null,
+          schema: (req && req.schema) || null,
+          table: req.table,
+          where: (req && req.where) || "",
+          orderBy: Array.isArray(req && req.orderBy) ? req.orderBy : [],
+          offset,
+          limit: EXPORT_PAGE_SIZE,
+        })
+      );
+      if (!columns.length) columns = (page.columns || []).filter((c) => c.name !== "__rowid__");
+      const batch = (page.rows || []).map((row) => {
+        if (row.__rowid__ === undefined) return row;
+        const { __rowid__, ...rest } = row;
+        return rest;
+      });
+      rows.push(...batch);
+      offset += batch.length;
+      if (batch.length < EXPORT_PAGE_SIZE) break;
+      if (rows.length >= EXPORT_MAX_ROWS) {
+        truncated = true;
+        break;
+      }
+    }
+  });
+
+  const names = columns.map((c) => c.name);
+  let content;
+  if (format === "json") content = JSON.stringify(rows, null, 2);
+  else if (format === "insert") content = toInsertSql(source.type, qualifiedTableFor(source, req), names, rows);
+  else content = toCsv(names, rows);
+  fs.writeFileSync(picked.filePath, content, "utf8");
+  return { filePath: picked.filePath, rows: rows.length, truncated, format };
+}
+
+/** CSV / TSV 导入：表头匹配列名（否则按顺序），整批事务写入 */
+async function importTableFromFile(id, req) {
+  const source = sourceById(id);
+  assertWritable(source);
+  const win = require("electron").BrowserWindow.getAllWindows()[0];
+  const picked = await dialog.showOpenDialog(win, {
+    properties: ["openFile"],
+    filters: [{ name: "CSV / TSV", extensions: ["csv", "tsv", "txt"] }],
+  });
+  if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+  const text = fs.readFileSync(picked.filePaths[0], "utf8");
+  const parsed = parseDelimited(text);
+  if (!parsed.length) throw new Error("文件中没有可导入的行");
+  if (parsed.length - 1 > IMPORT_MAX_ROWS) throw new Error(`单次最多导入 ${IMPORT_MAX_ROWS} 行（当前 ${parsed.length - 1} 行），请拆分文件`);
+  const mapped = mapRows(Array.isArray(req && req.columns) ? req.columns : [], parsed);
+  if (!mapped.rows.length) throw new Error("没有可导入的列，请确认表头与列名匹配");
+  const base = { db: (req && req.db) || null, schema: (req && req.schema) || null, table: req.table };
+  const ops = mapped.rows.map((values) => ({ kind: "insert", values }));
+  const applied = await enqueueQuery(id, () => pool.withRaw(id, "write", (entry) => runInTransaction(entry, base, ops)));
+  return { filePath: picked.filePaths[0], imported: applied.applied, headerUsed: mapped.headerUsed, columns: mapped.mapped };
 }
 
 // ---- 控制台会话上下文（USE / search_path / current_schema） ----
@@ -413,7 +544,7 @@ function registerIpc(options) {
     if (!adapter) throw new Error(`未知数据源类型：${source.type}`);
     const stored = source.id && loadSources()[source.id];
     const saved = stored ? effectiveConfig(stored) : {};
-    const merged = { ...saved, ...source, ssh: { ...(saved.ssh || {}), ...(source.ssh || {}) } };
+    const merged = { ...saved, ...source, ssh: { ...(saved.ssh || {}), ...(source.ssh || {}) }, ssl: { ...(saved.ssl || {}), ...(source.ssl || {}) } };
     if (merged.type === "pglite" && stored) merged.filePath = pgliteDirectory(path, app.getPath("userData"), stored);
     return adapter.testConnection(merged);
   });
@@ -427,7 +558,17 @@ function registerIpc(options) {
     const query = activeQueries.get(String(queryId || ""));
     if (!query) return { cancelled: false };
     query.cancelled = true;
-    return { cancelled: true };
+    let killed = false;
+    try {
+      killed = !!(query.cancelFn && (await query.cancelFn()));
+    } catch {
+      killed = false;
+    }
+    if (!killed && query.sourceId) {
+      // 兜底：断开连接即中止服务器端语句（连接池下次操作会自动重连）
+      try { await pool.disconnect(query.sourceId); } catch { /* ignore */ }
+    }
+    return { cancelled: true, killed };
   });
 
   // ---- 元数据 ----
@@ -468,9 +609,10 @@ function registerIpc(options) {
 
   handle("db:query", async (id, sql, db, schema, maxRows, options) => {
     const mode = isReadSql(sql) ? "read" : "write";
+    if (mode === "write") assertWritable(sourceById(id));
     const queryId = typeof options?.queryId === "string" && options.queryId ? options.queryId : newId();
     const timeoutMs = Number(options?.timeoutMs);
-    const query = { sourceId: id, cancelled: false };
+    const query = { sourceId: id, cancelled: false, cancelFn: null };
     activeQueries.set(queryId, query);
     let r;
     try {
@@ -478,10 +620,15 @@ function registerIpc(options) {
         if (query.cancelled) return { cancelled: true };
         return pool.withRaw(id, mode, async (entry) => {
           if (query.cancelled) return { cancelled: true };
+          // 真取消：驱动支持时由适配器发服务器端命令（CH 的 KILL QUERY / Oracle 的 break）
+          query.cancelFn = typeof entry.adapter.cancel === "function"
+            ? () => entry.adapter.cancel(entry.raw)
+            : null;
           await applySessionScope(entry, db, schema);
           if (query.cancelled) return { cancelled: true };
           return entry.adapter.run(entry.raw, sql, undefined, {
             timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : PANEL_QUERY_TIMEOUT_MS,
+            queryId,
           });
         }, { isCancelled: () => query.cancelled });
       });
@@ -510,19 +657,43 @@ function registerIpc(options) {
   });
 
   handle("db:updateCell", async (id, req) => {
+    assertWritable(sourceById(id));
     const r = await pool.withRaw(id, "write", (e) => e.adapter.updateCell(e.raw, req));
     return r;
   });
 
   handle("db:insertRow", async (id, req) => {
+    assertWritable(sourceById(id));
     const r = await pool.withRaw(id, "write", (e) => e.adapter.insertRow(e.raw, req));
     return r;
   });
 
   handle("db:deleteRow", async (id, req) => {
+    assertWritable(sourceById(id));
     const r = await pool.withRaw(id, "write", (e) => e.adapter.deleteRow(e.raw, req));
     return r;
   });
+
+  // ---- 批量更改（事务原子提交）/ 外键 / 导出 / 导入 ----
+  handle("db:applyChanges", async (id, req) => {
+    assertWritable(sourceById(id));
+    const ops = Array.isArray(req && req.ops) ? req.ops : [];
+    if (!ops.length) return { applied: 0, transactional: false };
+    const base = { db: (req && req.db) || null, schema: (req && req.schema) || null, table: req.table };
+    return enqueueQuery(id, () => pool.withRaw(id, "write", (entry) => runInTransaction(entry, base, ops)));
+  });
+
+  handle("db:foreignKeys", async (id, db, schema, table) => {
+    const data = await pool.withRaw(id, "read", (e) =>
+      typeof e.adapter.foreignKeys === "function"
+        ? e.adapter.foreignKeys(e.raw, { db, schema, table })
+        : { out: [], in: [] }
+    );
+    return { data };
+  });
+
+  handle("db:exportTable", (id, req) => exportTableToFile(id, req || {}));
+  handle("db:importFile", (id, req) => importTableFromFile(id, req || {}));
 
   handle("db:ddl", async (id, req) => {
     const r = await pool.withRaw(id, "read", (e) => e.adapter.ddl(e.raw, req));

@@ -24,7 +24,8 @@ async function createRaw(config) {
     database: config.database || "default",
     request_timeout: 15000,
   });
-  return { conn: client, tunnel: null };
+  // 保留连接参数：KILL QUERY 需要另开一个客户端发命令
+  return { conn: client, tunnel: null, config: { ...config } };
 }
 
 function closeRaw(raw) {
@@ -71,12 +72,41 @@ async function queryRows(raw, sql, clickhouseSettings) {
 async function run(raw, sql, params, options = {}) {
   const trimmed = sql.trim().replace(/;\s*$/, "");
   const timeoutSeconds = options.timeoutMs ? Math.max(1, Math.ceil(Number(options.timeoutMs) / 1000)) : 0;
-  const settings = timeoutSeconds ? { max_execution_time: timeoutSeconds } : undefined;
-  if (SELECT_LIKE.test(trimmed)) return queryRows(raw, trimmed, settings);
-  const request = { query: trimmed };
-  if (settings) request.clickhouse_settings = settings;
-  await raw.conn.command(request);
-  return { columns: [], rows: [], affectedRows: 0 }; // CH 不返回影响行数
+  const settings = {};
+  if (timeoutSeconds) settings.max_execution_time = timeoutSeconds;
+  if (options.queryId) settings.query_id = String(options.queryId);
+  const applied = Object.keys(settings).length ? settings : undefined;
+  raw.lastQueryId = options.queryId || null;
+  try {
+    if (SELECT_LIKE.test(trimmed)) return await queryRows(raw, trimmed, applied);
+    const request = { query: trimmed };
+    if (applied) request.clickhouse_settings = applied;
+    await raw.conn.command(request);
+    return { columns: [], rows: [], affectedRows: 0 }; // CH 不返回影响行数
+  } finally {
+    raw.lastQueryId = null;
+  }
+}
+
+/** 通过另一个客户端向服务器发 KILL QUERY（HTTP 协议下关客户端不会中止查询） */
+async function cancel(raw) {
+  const id = raw && raw.lastQueryId;
+  if (!id || !raw.config) return false;
+  const { createClient } = requireDriver("clickhouse");
+  const killer = createClient({
+    url: `http://${raw.config.host || "127.0.0.1"}:${Number(raw.config.port) || DEFAULT_PORT}`,
+    username: raw.config.user || "default",
+    password: raw.config.password || "",
+    request_timeout: 5000,
+  });
+  try {
+    await killer.command({ query: `KILL QUERY WHERE query_id = ${chString(id)} SYNC` });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { killer.close(); } catch { /* ignore */ }
+  }
 }
 
 async function runReadOnly(raw, sql, options = {}) {
@@ -120,12 +150,12 @@ async function listTables(raw, db) {
 async function listColumns(raw, db, table) {
   const r = await run(
     raw,
-    `SELECT name, type, default_expression AS defaultValue, comment,
+    `SELECT name, type, default_expression AS defaultValue, default_kind, comment,
             is_in_primary_key AS isPk
      FROM system.columns WHERE database = ${chString(db)} AND table = ${chString(table)}
      ORDER BY position`
   ).catch(() =>
-    run(raw, `SELECT name, type, '' AS defaultValue, '' AS comment, 0 AS isPk FROM system.columns WHERE database = ${chString(db)} AND table = ${chString(table)} ORDER BY position`)
+    run(raw, `SELECT name, type, '' AS defaultValue, '' AS default_kind, '' AS comment, 0 AS isPk FROM system.columns WHERE database = ${chString(db)} AND table = ${chString(table)} ORDER BY position`)
   );
   return r.rows.map((c) => ({
     name: c.name,
@@ -134,6 +164,7 @@ async function listColumns(raw, db, table) {
     isPk: Number(c.isPk) === 1,
     defaultValue: c.defaultValue ? String(c.defaultValue) : null,
     comment: c.comment || "",
+    generated: /MATERIALIZED|ALIAS/i.test(c.default_kind || ""),
   }));
 }
 
@@ -200,8 +231,13 @@ async function explain(raw, sql) {
   return run(raw, `EXPLAIN PLAN ${sql}`);
 }
 
+/** ClickHouse 无外键，保持接口一致 */
+async function foreignKeys() {
+  return { out: [], in: [] };
+}
+
 module.exports = {
-  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly,
-  listDatabases, listTables, listColumns, pkColumns,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly, cancel,
+  listDatabases, listTables, listColumns, pkColumns, foreignKeys,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
 };

@@ -176,20 +176,19 @@ window.UsagePanel = (() => {
   }
 
   function renderDropdown(field, label, value, options) {
-    const selected = options.find((option) => option.value === value) || options[0];
-    const menuId = `usage-select-menu-${field}`;
-    return `<div class="usage-select" data-usage-select-root>
-      <button type="button" class="usage-select-trigger" data-usage-select="${field}" aria-label="${escapeHtml(label)}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${menuId}">
-        <span class="usage-select-value" data-tip="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>
-        <span class="usage-select-caret">${icon("chevron")}</span>
-      </button>
-      <div id="${menuId}" class="usage-select-menu hidden" role="listbox" aria-label="${escapeHtml(label)}">
-        ${options.map((option) => `<button type="button" tabindex="-1" class="usage-select-option ${option.value === selected.value ? "active" : ""}" data-usage-option="${field}" data-usage-value="${escapeHtml(option.value)}" role="option" aria-selected="${option.value === selected.value}">
-          <span data-tip="${escapeHtml(option.label)}">${escapeHtml(option.label)}</span>
-          <span class="usage-select-check">${icon("check")}</span>
-        </button>`).join("")}
-      </div>
-    </div>`;
+    return UiSelect.markup({
+      className: "usage-filter-select",
+      name: field,
+      value,
+      ariaLabel: label,
+      valueTip: true,
+      triggerAttrs: { "data-usage-select": field },
+      options: options.map((option) => ({
+        value: option.value,
+        label: option.label,
+        attrs: { "data-usage-option": field, "data-usage-value": option.value },
+      })),
+    });
   }
 
   function renderFilters() {
@@ -341,7 +340,7 @@ window.UsagePanel = (() => {
 
   function captureFilterUi(target) {
     const active = document.activeElement;
-    const openTrigger = target.querySelector('.usage-select-trigger[aria-expanded="true"]');
+    const openTrigger = target.querySelector('.pv-select-trigger[aria-expanded="true"]');
     const focusedTrigger = active && active.closest && active.closest("[data-usage-select]");
     const focusedOption = active && active.closest && active.closest("[data-usage-option]");
     return {
@@ -356,8 +355,8 @@ window.UsagePanel = (() => {
     if (state.openField) {
       const trigger = target.querySelector(`[data-usage-select="${state.openField}"]`);
       if (trigger) {
-        openDropdown(trigger);
-        const option = state.focusedValue && [...trigger.closest(".usage-select").querySelectorAll("[data-usage-option]")]
+        if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.open(trigger);
+        const option = state.focusedValue && [...trigger.closest(".pv-select").querySelectorAll("[data-usage-option]")]
           .find((item) => item.dataset.usageValue === state.focusedValue);
         if (option) option.focus();
         else if (state.focusedTrigger === state.openField) trigger.focus();
@@ -504,28 +503,6 @@ window.UsagePanel = (() => {
     up.timer = setTimeout(refresh, 180);
   }
 
-  function closeDropdown({ restoreFocus = false } = {}) {
-    const el = panel();
-    const trigger = el && el.querySelector('.usage-select-trigger[aria-expanded="true"]');
-    if (!trigger) return;
-    trigger.setAttribute("aria-expanded", "false");
-    const menu = trigger.closest(".usage-select").querySelector(".usage-select-menu");
-    menu.classList.add("hidden");
-    if (restoreFocus) trigger.focus();
-  }
-
-  function openDropdown(trigger, focusTarget) {
-    closeDropdown();
-    const menu = trigger.closest(".usage-select").querySelector(".usage-select-menu");
-    trigger.setAttribute("aria-expanded", "true");
-    menu.classList.remove("hidden");
-    if (focusTarget) {
-      const options = [...menu.querySelectorAll(".usage-select-option")];
-      const target = focusTarget === "last" ? options.at(-1) : menu.querySelector(".usage-select-option.active") || options[0];
-      if (target) target.focus();
-    }
-  }
-
   function applyFilter(field, value) {
     if (field === "range") {
       up.from = value;
@@ -538,26 +515,15 @@ window.UsagePanel = (() => {
       up.model = "all";
     } else if (field === "model") {
       up.model = value;
+    } else {
+      return;
     }
     up.offset = 0;
-    closeDropdown();
     render({ summary: false, tabs: false, content: false });
     scheduleRefresh();
   }
 
   function onClick(e) {
-    const option = e.target.closest("[data-usage-option]");
-    if (option) {
-      applyFilter(option.dataset.usageOption, option.dataset.usageValue);
-      return;
-    }
-    const trigger = e.target.closest("[data-usage-select]");
-    if (trigger) {
-      if (trigger.getAttribute("aria-expanded") === "true") closeDropdown();
-      else openDropdown(trigger);
-      return;
-    }
-    closeDropdown();
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;
@@ -577,44 +543,6 @@ window.UsagePanel = (() => {
     }
   }
 
-  function onKeydown(e) {
-    const trigger = e.target.closest("[data-usage-select]");
-    if (trigger) {
-      if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(e.key)) {
-        e.preventDefault();
-        if (trigger.getAttribute("aria-expanded") === "true") closeDropdown();
-        else openDropdown(trigger, e.key === "ArrowUp" ? "last" : "selected");
-      } else if (e.key === "Escape") {
-        closeDropdown({ restoreFocus: true });
-      }
-      return;
-    }
-
-    const option = e.target.closest("[data-usage-option]");
-    if (!option) return;
-    const options = [...option.closest(".usage-select-menu").querySelectorAll(".usage-select-option")];
-    const index = options.indexOf(option);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      options[(index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
-    } else if (e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      options[e.key === "Home" ? 0 : options.length - 1].focus();
-    } else if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      applyFilter(option.dataset.usageOption, option.dataset.usageValue);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeDropdown({ restoreFocus: true });
-    } else if (e.key === "Tab") {
-      closeDropdown();
-    }
-  }
-
-  function onDocumentClick(e) {
-    if (up.open && !e.target.closest(".usage-select")) closeDropdown();
-  }
-
   function onChange(e) {
     const field = e.target.dataset.usageField;
     if (!field) return;
@@ -629,9 +557,12 @@ window.UsagePanel = (() => {
     const el = panel();
     if (!el) return;
     el.addEventListener("click", onClick);
-    el.addEventListener("keydown", onKeydown);
     el.addEventListener("change", onChange);
-    document.addEventListener("click", onDocumentClick);
+    // 下拉交互统一由 UiSelect 接管（含键盘、点外关闭、change 回写）
+    if (typeof window !== "undefined" && window.UiSelect) {
+      window.UiSelect.bind(el);
+      el.addEventListener("ui-select:change", (e) => applyFilter(e.detail.name, e.detail.value));
+    }
   }
 
   function openContext() {

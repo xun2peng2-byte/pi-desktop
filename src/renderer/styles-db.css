@@ -878,3 +878,71 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
   background: var(--bg-hover);
   animation: skeleton-pulse 1.4s ease-in-out infinite;
 }
+
+/* ---------- 网格：页内查找 / 本地过滤 / 粘贴录入 ---------- */
+
+.dbg-find {
+  display: flex; align-items: center; gap: 6px; width: 190px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); padding: 0 6px 0 9px; color: var(--text-faint);
+}
+.dbg-find:focus-within { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-glow); }
+.dbg-find .db-ic { width: 13px; height: 13px; }
+.dbg-find-input {
+  flex: 1; min-width: 0; border: none; background: transparent; outline: none;
+  color: var(--text); font-size: 12px; padding: 6px 0;
+}
+.dbg-localfilter { display: inline-flex; flex-wrap: wrap; gap: 5px; max-width: 46%; }
+.dbg-lf-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 220px;
+  padding: 2px 8px; border-radius: 99px; cursor: pointer; font-size: 11px;
+  border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dbg-lf-chip span { opacity: 0.7; font-size: 12px; }
+.dbg-lf-chip:hover { background: var(--accent-glow); }
+.dbg-lf-chip.find { border-color: var(--border); background: var(--tint); color: var(--text-dim); cursor: default; }
+tr[data-row][hidden] { display: none; }
+tr[data-new][hidden] { display: none; }
+
+/* ---------- 控制台：查找栏 ---------- */
+
+.dbc-findbar {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--tint);
+  color: var(--text-faint);
+}
+.dbc-findbar .db-ic { width: 13px; height: 13px; }
+.dbc-find-input {
+  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg); color: var(--text); font-size: 12px; padding: 5px 9px; outline: none;
+}
+.dbc-find-input:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-glow); }
+.dbc-find-count { font-size: 11px; font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+
+/* ---------- 下拉组件（复用统一 .pv-select，这里只做数据库面板尺寸适配） ---------- */
+
+.db-select { width: auto; flex: none; }
+.db-select .pv-select-trigger {
+  width: auto; min-width: 96px; height: 28px; padding: 0 7px 0 10px;
+  gap: 6px; border-radius: 7px; font-size: 12px;
+  border-color: var(--border); background: var(--bg-elevated);
+}
+.db-select .pv-select-caret svg { width: 12px; height: 12px; }
+.db-select .pv-select-menu { width: max-content; min-width: 100%; max-width: 340px; }
+.db-select .pv-select-option { min-height: 30px; padding: 5px 9px; font-size: 12px; gap: 8px; }
+/* 对话框内下拉撑满字段宽度 */
+.db-dialog .db-select { width: 100%; }
+.db-dialog .db-select .pv-select-trigger { width: 100%; height: 32px; }
+
+/* 控制台工具栏：默认库 / schema 切换（统一 UiSelect 组件，紧凑尺寸） */
+.dbc-scope { display: inline-flex; flex: none; }
+.dbc-scope-select .pv-select-trigger {
+  height: 28px; min-width: 92px; max-width: 220px; padding: 0 7px 0 10px;
+  gap: 6px; border-radius: 7px; font-size: 12px;
+  border-color: var(--border); background: var(--bg-elevated);
+}
+.dbc-scope-select .pv-select-value { font-size: 12px; }
+.dbc-scope-select .pv-select-caret svg { width: 12px; height: 12px; }
+.dbc-scope-select .pv-select-menu { width: max-content; min-width: 140px; max-width: 320px; }
+.dbc-scope-select .pv-select-option { min-height: 30px; padding: 5px 9px; font-size: 12px; gap: 8px; }

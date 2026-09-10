@@ -33,10 +33,25 @@ async function waitFor(expression, timeoutMs = 30000) {
 }
 
 async function screenshot(name, options = {}) {
-  const response = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, ...options });
-  const file = path.join(os.tmpdir(), name);
-  fs.writeFileSync(file, Buffer.from(response.data, "base64"));
-  return file;
+  try {
+    const response = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, ...options });
+    const file = path.join(os.tmpdir(), name);
+    fs.writeFileSync(file, Buffer.from(response.data, "base64"));
+    return file;
+  } catch (error) {
+    console.warn(`    screenshot skipped: ${error.message || error}`);
+    return null;
+  }
+}
+
+/** 隔离 profile 首次启动会弹出发行说明弹框（层级会遮住下拉菜单），截图/层级判定前先关掉 */
+async function dismissStartupModals() {
+  await evaluate(`(() => {
+    for (const overlay of document.querySelectorAll(".modal-overlay:not(.hidden)")) {
+      const btn = [...overlay.querySelectorAll("button")].pop();
+      if (btn) btn.click();
+    }
+  })()`);
 }
 
 async function main() {
@@ -56,7 +71,12 @@ async function main() {
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Page.reload", { ignoreCache: true });
-  await waitFor(`!!document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden") && typeof renderProviderForm === "function"`);
+  await waitFor(`!!document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`);
+  // provider-manager.js 是懒加载的：先触发一次面板打开，再等全局函数就绪
+  await evaluate(`if (typeof renderProviderForm !== "function" && window.openProviderManager) window.openProviderManager()`);
+  await waitFor(`typeof renderProviderForm === "function"`);
+  // 隔离 profile 首次启动会弹出发行说明弹框：先关闭，否则会遮住下拉菜单的层级判定
+  await dismissStartupModals();
 
   const originalTheme = await evaluate(`getTheme()`);
   try {
@@ -87,6 +107,10 @@ async function main() {
     await sleep(350);
 
     console.log("Dark theme");
+    await dismissStartupModals();
+    // 发行说明弹框可能在启动后延迟出现，层级判定前再清一次
+    await sleep(600);
+    await dismissStartupModals();
     check("native select is removed", await evaluate(`document.querySelectorAll("#providers-modal select").length === 0`));
     const triggerHeight = await evaluate(`getComputedStyle(document.querySelector(".pv-select-trigger")).height`);
     check("themed trigger has a stable height", triggerHeight === "37px", { triggerHeight });
@@ -153,6 +177,7 @@ async function main() {
     check("outside pointer press closes the menu", outsideResult === "false", { expanded: outsideResult });
 
     console.log("Light and narrow themes");
+    await dismissStartupModals();
     await evaluate(`applyTheme("light"); document.querySelector(".pv-select-trigger").click()`);
     const light = await evaluate(`(() => {
       const menu = document.querySelector(".pv-select-menu");

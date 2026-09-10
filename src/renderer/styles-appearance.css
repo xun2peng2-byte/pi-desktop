@@ -216,19 +216,17 @@
 }
 .appearance-segmented button:hover { color: var(--text); }
 .appearance-segmented button.active { color: var(--text); background: var(--bg-elevated); box-shadow: var(--shadow-sm); }
-.appearance-field select {
+.appearance-field .pv-select { flex: 1; min-width: 0; }
+.appearance-field .pv-select-trigger {
   height: 31px;
   min-width: 0;
-  padding: 0 8px;
-  border: 1px solid var(--border);
+  padding: 0 6px 0 9px;
   border-radius: 7px;
-  outline: none;
   background: var(--tint);
-  color: var(--text);
   font: inherit;
   font-size: 11px;
 }
-.appearance-field select:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
+.appearance-field .pv-select-trigger:hover { background: var(--tint); border-color: var(--border-strong); }
 .appearance-range { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; min-width: 0; }
 .appearance-range output { min-width: 35px; color: var(--text-dim); font: 10.5px var(--mono); text-align: right; }
 .appearance-range input {

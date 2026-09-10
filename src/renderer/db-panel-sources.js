@@ -137,6 +137,10 @@ window.DbPanelSources = {
         } else {
           base.ssh[key] = field === "ssh.port" ? Number(value) : value;
         }
+      } else if (field.startsWith("ssl.")) {
+        base.ssl = base.ssl || {};
+        const key = field.slice(4);
+        base.ssl[key] = key === "enabled" ? !!value : value;
       } else if (field === "port") {
         base.port = Number(value);
       } else if (field === "password") {

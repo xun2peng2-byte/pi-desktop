@@ -561,7 +561,14 @@ window.WorkspaceTabs = (() => {
         const cwd = st.cwd || null;
         tab = byId(gitTabId(cwd)) || { id: gitTabId(cwd), kind: "git", cwd };
       } else if (st.kind === "db") {
-        tab = { id: `db:${++dbTabSeq}`, kind: "db" };
+        // 数据库标签 id 保持稳定：控制台 / 表页的持久化视图按 ctxId 存档
+        const savedId = typeof st.id === "string" && /^db:\d+$/.test(st.id) ? st.id : null;
+        if (savedId) {
+          dbTabSeq = Math.max(dbTabSeq, Number(savedId.slice(3)) || 0);
+          tab = byId(savedId) || { id: savedId, kind: "db" };
+        } else {
+          tab = { id: `db:${++dbTabSeq}`, kind: "db" };
+        }
       } else if (st.kind === "usage") {
         tab = byId("usage:dashboard") || { id: "usage:dashboard", kind: "usage" };
       } else if (st.kind === "subagent") {

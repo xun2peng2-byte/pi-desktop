@@ -24,7 +24,10 @@ window.DbPanel = (() => {
     treeScroll: 0,
     sideCollapsed: (() => { try { return localStorage.getItem("db.sideCollapsed") === "1"; } catch { return false; } })(),
     ctxId: null, // 当前上下文（= 工作区标签 id）；多数据库标签各自持有视图状态
+    pendingRestore: null, // 从 localStorage 恢复的视图（等数据源加载完再重建标签）
   };
+
+  const DB_SCOPED_TYPES = new Set(["mysql", "sqlite", "clickhouse"]);
 
   // 每个数据库标签一份的视图状态（数据源/连接是全局的，只有视图状态按标签隔离）
   const dbCtxStore = new Map(); // ctxId -> { tabs, activeTab, selectedSourceId, selectedTableKey, filter, treeScroll }
@@ -43,6 +46,101 @@ window.DbPanel = (() => {
   function applyView(snap) {
     const v = snap || freshView();
     for (const k of VIEW_KEYS) dp[k] = v[k];
+  }
+
+  // ---------------------------------------------------------------------------
+  // 视图持久化（localStorage）：控制台内容、表页与开启的内页跨重启保留
+  // ---------------------------------------------------------------------------
+
+  function consoleSqlOf(tab) {
+    const input = tab.controller && tab.controller.el && tab.controller.el.querySelector(".dbc-input");
+    return input ? input.value : "";
+  }
+
+  function serializeView() {
+    return {
+      tabs: dp.tabs.map((t) =>
+        t.kind === "console"
+          ? { kind: "console", sourceId: t.sourceId, db: t.db, schema: t.schema, dialect: t.dialect, title: t.title, tooltip: t.tooltip, sql: consoleSqlOf(t) }
+          : {
+              kind: "table", sourceId: t.sourceId, db: t.db, schema: t.schema, dialect: t.dialect,
+              table: t.table, tableKind: t.tableKind, title: t.title, tooltip: t.tooltip,
+              where: t.where || "", orderBy: t.orderBy || [], page: t.page || 0, pageSize: t.pageSize || 500,
+            }
+      ),
+      activeTabIndex: Math.max(0, dp.tabs.findIndex((t) => t.id === dp.activeTab)),
+      selectedSourceId: dp.selectedSourceId,
+      selectedTableKey: dp.selectedTableKey,
+      filter: dp.filter,
+    };
+  }
+
+  function viewKey(id) {
+    return `piDesktop.dbView.${id}`;
+  }
+
+  let persistTimer = null;
+
+  function persistView() {
+    if (!dp.open || dp.ctxId == null) return;
+    try {
+      localStorage.setItem(viewKey(dp.ctxId), JSON.stringify(serializeView()));
+    } catch { /* 隐私模式等场景忽略 */ }
+  }
+
+  function persistSoon() {
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(persistView, 400);
+  }
+
+  function loadStoredView(id) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(viewKey(id)) || "null");
+      return raw && Array.isArray(raw.tabs) ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 重建保存的内页（表页 / 控制台）；数据源已删除的内页跳过 */
+  function restoreView(spec) {
+    if (!spec) return;
+    dp.tabs = [];
+    dp.activeTab = null;
+    for (const s of spec.tabs) {
+      const src = sourceById(s.sourceId);
+      if (!src) continue;
+      if (s.kind === "table") {
+        const tab = openTableTab(src, s.db || s.schema || "", s.table, s.tableKind || "table");
+        if (!tab) continue;
+        tab.where = s.where || "";
+        tab.orderBy = Array.isArray(s.orderBy) ? s.orderBy : [];
+        tab.page = s.page || 0;
+        tab.pageSize = s.pageSize || 500;
+        if (tab.where) tab.controller.refresh();
+      } else {
+        const tab = openConsoleTab(src, s.db || s.schema || "");
+        if (!tab) continue;
+        const sql = s.sql || "";
+        if (sql) {
+          const input = tab.controller.el.querySelector(".dbc-input");
+          if (input) {
+            input.value = sql;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+      }
+    }
+    const idx = Math.min(Math.max(0, Number(spec.activeTabIndex) || 0), Math.max(0, dp.tabs.length - 1));
+    dp.activeTab = dp.tabs.length ? dp.tabs[idx].id : null;
+    dp.selectedSourceId = spec.selectedSourceId || null;
+    dp.selectedTableKey = spec.selectedTableKey || null;
+    dp.filter = spec.filter || "";
+    const filterInput = panelEl().querySelector(".dbp-tree-filter");
+    if (filterInput) filterInput.value = dp.filter;
+    renderTree();
+    renderTabs();
+    renderContent();
   }
 
   const SCHEMA_CACHE_TTL = 5 * 60 * 1000;
@@ -73,6 +171,8 @@ window.DbPanel = (() => {
     document.addEventListener("click", (e) => {
       if (dp.ctxMenu && !e.target.closest(".db-ctx")) closeCtxMenu();
     });
+    if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.bind(panelEl());
+    window.addEventListener("beforeunload", persistView);
     bindResizer();
   }
 
@@ -110,10 +210,15 @@ window.DbPanel = (() => {
   /** 标签页模式入口：切换到指定标签的视图上下文（同标签重激活 = 同步数据源列表） */
   function openContext(id) {
     if (dp.open && dp.ctxId === id) return refreshSources();
-    if (dp.open && dp.ctxId != null) dbCtxStore.set(dp.ctxId, snapshotView());
+    if (dp.open && dp.ctxId != null) {
+      dbCtxStore.set(dp.ctxId, snapshotView());
+      persistView();
+    }
     closeDialog();
     closeCtxMenu();
-    applyView(dbCtxStore.get(id));
+    const memory = dbCtxStore.get(id);
+    applyView(memory);
+    dp.pendingRestore = memory ? null : loadStoredView(id);
     dp.ctxId = id;
     dp.open = true;
     panelEl().classList.remove("hidden");
@@ -127,7 +232,7 @@ window.DbPanel = (() => {
     refreshSources();
   }
 
-  /** 标签关闭：丢弃该标签的视图快照；若是当前展示的上下文则收起面板 */
+  /** 标签关闭：丢弃内存快照（localStorage 保留，重开标签可恢复控制台）；若是当前展示的上下文则收起面板 */
   function closeContext(id) {
     dbCtxStore.delete(id);
     if (dp.ctxId !== id) return;
@@ -171,6 +276,12 @@ window.DbPanel = (() => {
       if (!dp.nodes.has(s.id)) dp.nodes.set(s.id, { expanded: false, loading: false, children: null });
     }
     renderTree();
+    if (dp.pendingRestore) {
+      const spec = dp.pendingRestore;
+      dp.pendingRestore = null;
+      restoreView(spec);
+      return;
+    }
     if (!dp.tabs.length) renderContent();
   }
 
@@ -454,6 +565,7 @@ window.DbPanel = (() => {
     dp.activeTab = id;
     renderTabs();
     renderContent();
+    persistSoon();
   }
 
   async function closeTab(id) {
@@ -469,6 +581,7 @@ window.DbPanel = (() => {
     if (dp.activeTab === id) dp.activeTab = dp.tabs.length ? dp.tabs[Math.max(0, idx - 1)].id : null;
     renderTabs();
     renderContent();
+    persistSoon();
   }
 
   function updateTabDirty(tab, dirty) {
@@ -477,17 +590,19 @@ window.DbPanel = (() => {
     renderTabs();
   }
 
-  async function openTableTab(src, grpName, tableName, kind) {
+  function openTableTab(src, grpName, tableName, kind) {
     const grp = findNode(src.id, grpName);
-    const db = grp && grp.kind === "db" ? grpName : null;
-    const schema = grp && grp.kind === "schema" ? grpName : null;
+    // 树还没展开时按类型判断 scope 类型（mysql/sqlite/clickhouse 按库，其余按 schema）
+    const grpKind = grp ? grp.kind : DB_SCOPED_TYPES.has(src.type) ? "db" : "schema";
+    const db = grpKind === "db" ? grpName || null : null;
+    const schema = grpKind === "schema" ? grpName || null : null;
     // 同一张表的标签已打开 → 激活复用，不重复开
     const dup = dp.tabs.find(
       (t) => t.kind === "table" && t.sourceId === src.id && t.table === tableName && t.db === db && t.schema === schema
     );
     if (dup) {
       activateTab(dup.id);
-      return;
+      return dup;
     }
     const id = `tab-${++dp.tabSeq}`;
     const qual = db || schema; // 同名表跨库可区分：bi_service.users vs death_service.users
@@ -499,26 +614,50 @@ window.DbPanel = (() => {
       tooltip: `${src.name} · ${grpName} · ${tableName}`,
       where: "", orderBy: [], page: 0,
     };
-    if (src.type === "clickhouse") tab.readonly = true; // OLAP：网格只读
+    if (src.type === "clickhouse") {
+      tab.readonly = true; // OLAP：网格只读
+      tab.readonlyReason = "OLAP 只读";
+      tab.readonlyHint = "ClickHouse 是 OLAP 数据库，行级 UPDATE/DELETE 为重量级 mutation";
+    } else if (src.readOnly) {
+      tab.readonly = true; // 数据源级只读保护
+      tab.readonlyReason = "只读数据源";
+      tab.readonlyHint = "该数据源已勾选“只读保护”，只允许插入新行";
+    }
     tab.controller = DbGrid.create({ ctx, panel: api, tab });
     dp.tabs.push(tab);
     dp.activeTab = id;
     renderTabs();
     renderContent();
+    persistSoon();
+    return tab;
+  }
+
+  /** 外键跳转：打开目标表并带上过滤条件（已打开则复用该表页） */
+  function openTableWithFilter(sourceId, group, tableName, where) {
+    const src = sourceById(sourceId);
+    if (!src || !tableName) return false;
+    const tab = openTableTab(src, group || "", tableName, "table");
+    if (!tab || !tab.controller) return false;
+    tab.where = where || "";
+    tab.page = 0;
+    tab.controller.refresh();
+    persistSoon();
+    return true;
   }
 
   function openConsoleTab(src, grpName) {
     const grp = grpName ? findNode(src.id, grpName) : null;
+    const grpKind = grp ? grp.kind : DB_SCOPED_TYPES.has(src.type) ? "db" : "schema";
     const id = `tab-${++dp.tabSeq}`;
     // MySQL 未指定库时：用树上第一个已加载的库兜底，保证补全有上下文
-    let db = grp && grp.kind === "db" ? grp.name : src.database || null;
+    let db = grpKind === "db" ? grpName || src.database || null : src.database || null;
     if (!db && src.type === "mysql") {
       const first = visibleGroups(src, dp.nodes.get(src.id))[0];
       if (first && first.kind === "db") db = first.name;
     }
     if (!db && src.type === "clickhouse") db = "default";
     // Oracle 的对象定位按 schema（= 用户名，大写）
-    let schema = grp && grp.kind === "schema" ? grp.name : null;
+    let schema = grpKind === "schema" ? grpName || null : null;
     if (!schema && (src.type === "postgres" || src.type === "pglite")) schema = "public";
     if (!schema && src.type === "oracle") schema = (src.user || "").toUpperCase();
     // 标题带库/schema 名，不同库的控制台不再同名；同源同库多开时编号区分
@@ -533,11 +672,14 @@ window.DbPanel = (() => {
       title,
       tooltip: `SQL 控制台 — ${src.name}${dbName ? " · " + dbName : ""}`,
     };
+    tab.onChange = persistSoon; // 编辑器内容变化 → 节流持久化
     tab.controller = DbConsole.create({ ctx, panel: api, tab });
     dp.tabs.push(tab);
     dp.activeTab = id;
     renderTabs();
     renderContent();
+    persistSoon();
+    return tab;
   }
 
   // ---------------------------------------------------------------------------
@@ -729,6 +871,9 @@ window.DbPanel = (() => {
     if (field === "ssh.enabled") {
       const body = dp.dialog.el.querySelector(".db-ssh-body");
       if (body) body.hidden = !e.target.checked;
+    } else if (field === "ssl.enabled") {
+      const body = dp.dialog.el.querySelector(".db-ssl-body");
+      if (body) body.hidden = !e.target.checked;
     } else if (field === "ssh.authType") {
       const isKey = e.target.value === "key";
       dp.dialog.el.querySelectorAll(".db-ssh-pw").forEach((el) => (el.hidden = isKey));
@@ -846,7 +991,7 @@ window.DbPanel = (() => {
   const api = {
     init, open, openContext, closeContext, close, isOpen, focusSearch,
     dismissTransientUi: closeCtxMenu,
-    updateTabDirty, schemaContext, contextActiveTab,
+    updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView,
   };
 
   return api;

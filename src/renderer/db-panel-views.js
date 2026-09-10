@@ -26,6 +26,7 @@ window.DbViews = (() => {
     spark: '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z" stroke-linejoin="round"/></svg>',
     history: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 115.2 5.2c-1.5 0-2.8-.6-3.8-1.6M2.8 8V5.4M2.8 8h2.4M8 5.4V8l2 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     export: '<svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3" stroke-linecap="round"/></svg>',
+    importRow: '<svg viewBox="0 0 16 16"><path d="M8 2.5v7M5 6.5L8 9.5l3-3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 11.5v1A1.5 1.5 0 004 14h8a1.5 1.5 0 001.5-1.5v-1" stroke-linecap="round"/></svg>',
     check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     revert: '<svg viewBox="0 0 16 16"><path d="M3 7a5.5 5.5 0 109.4-3.6M3 2.6V7h4.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     console: '<svg viewBox="0 0 16 16"><rect x="2" y="2.6" width="12" height="10.8" rx="1.8"/><path d="M5 6.5l2.4 2-2.4 2M8 10.8h3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -288,6 +289,7 @@ window.DbViews = (() => {
         <label class="db-field"><span>名称</span>
           <input class="db-input" data-field="name" value="${e(src.name || defaultName(type))}" spellcheck="false" />
         </label>
+        <label class="db-check"><input type="checkbox" data-field="readOnly" ${src.readOnly ? "checked" : ""} /><span>只读保护（禁止网格编辑、AI 写入与导入）</span></label>
         ${type === "sqlite" ? sqliteFields(src) : ""}
         ${type === "pglite" ? `<div class="db-note">${icon("db")}沙箱数据保存在应用数据目录（按数据源隔离），无需外部服务，删除数据源即清空。</div>` : ""}
         ${type === "clickhouse" ? `<div class="db-note">${icon("warn")}ClickHouse 是 OLAP 数据库：表数据只读浏览，修改请用 SQL 控制台执行 ALTER … UPDATE/DELETE。</div>` : ""}
@@ -345,6 +347,40 @@ window.DbViews = (() => {
       <label class="db-field grow"><span>密码</span>
         <input class="db-input" data-field="password" type="password" placeholder="${src.hasPassword ? "（已保存，留空不变）" : ""}" value="" /></label>
       <label class="db-check"><input type="checkbox" data-field="savePassword" ${src.hasPassword !== false ? "checked" : ""} /><span>保存密码</span></label>
+    </div>
+    ${src.type === "mysql" || src.type === "postgres" ? sslFields(src) : ""}`;
+  }
+
+  /** SSL / TLS（MySQL、PostgreSQL）：证书路径存配置，连接时读取，密码仍加密存储 */
+  function sslFields(src) {
+    const ssl = src.ssl || {};
+    const mode = ssl.mode || "prefer";
+    return `
+    <div class="db-ssh-block">
+      <label class="db-check db-ssh-toggle"><input type="checkbox" data-field="ssl.enabled" ${ssl.enabled ? "checked" : ""} /><span>使用 SSL / TLS 加密连接</span></label>
+      <div class="db-ssl-body" ${ssl.enabled ? "" : "hidden"}>
+        <div class="db-field-row">
+          <label class="db-field grow"><span>校验强度</span>
+            ${dbSelect({
+              field: "ssl.mode",
+              value: mode,
+              options: [
+                { value: "prefer", label: "prefer（加密，不校验证书）" },
+                { value: "require", label: "require（要求加密连接）" },
+                { value: "verify-full", label: "verify-full（校验证书与主机名）" },
+              ],
+            })}
+          </label>
+        </div>
+        <div class="db-field-row">
+          <label class="db-field grow"><span>CA 证书</span>
+            <input class="db-input" data-field="ssl.caPath" value="${e(ssl.caPath || "")}" placeholder="ca.pem" spellcheck="false" /></label>
+          <label class="db-field grow"><span>客户端证书</span>
+            <input class="db-input" data-field="ssl.certPath" value="${e(ssl.certPath || "")}" placeholder="client-cert.pem" spellcheck="false" /></label>
+          <label class="db-field grow"><span>客户端私钥</span>
+            <input class="db-input" data-field="ssl.keyPath" value="${e(ssl.keyPath || "")}" placeholder="client-key.pem" spellcheck="false" /></label>
+        </div>
+      </div>
     </div>`;
   }
 
@@ -374,10 +410,11 @@ window.DbViews = (() => {
         </div>
         <div class="db-field-row">
           <label class="db-field"><span>认证</span>
-            <select class="db-input" data-field="ssh.authType">
-              <option value="password" ${ssh.authType !== "key" ? "selected" : ""}>密码</option>
-              <option value="key" ${ssh.authType === "key" ? "selected" : ""}>私钥</option>
-            </select>
+            ${dbSelect({
+              field: "ssh.authType",
+              value: ssh.authType === "key" ? "key" : "password",
+              options: [{ value: "password", label: "密码" }, { value: "key", label: "私钥" }],
+            })}
           </label>
           <label class="db-field grow db-ssh-pw" ${ssh.authType === "key" ? "hidden" : ""}><span>SSH 密码</span>
             <input class="db-input" data-field="ssh.password" type="password" placeholder="${ssh.hasPassword ? "（已保存，留空不变）" : ""}" value="" /></label>
@@ -440,11 +477,30 @@ window.DbViews = (() => {
           <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" data-tip="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
         </div>
         <button class="db-btn sm dbg-order-btn" data-gaction="order-by" data-tip="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
+        <div class="dbg-find">
+          ${icon("search")}
+          <input class="dbg-find-input" placeholder="页内查找（Ctrl+F）" spellcheck="false" />
+          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
+        </div>
+        <span class="dbg-localfilter"></span>
         <span class="db-flex-spacer"></span>
         <button class="db-icon-btn" data-gaction="refresh" data-tip="刷新（Ctrl+R）">${icon("refresh")}</button>
+        ${dbSelect({
+          value: tab.autoRefresh || 0,
+          inputClass: "dbg-autorefresh",
+          tip: "自动刷新间隔（PyCharm Update Interval）",
+          ariaLabel: "自动刷新间隔",
+          options: [
+            { value: 0, label: "不自动刷新" },
+            { value: 5, label: "每 5 秒" },
+            { value: 15, label: "每 15 秒" },
+            { value: 60, label: "每 60 秒" },
+          ],
+        })}
         <button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>
         <button class="db-icon-btn" data-gaction="columns" data-tip="列显示">${icon("eye")}</button>
-        <button class="db-btn sm" data-gaction="export" data-tip="导出当前结果">${icon("export")}<span>导出</span></button>
+        <button class="db-icon-btn" data-gaction="import" data-tip="从 CSV / TSV 文件导入到本表">${icon("importRow")}</button>
+        <button class="db-btn sm" data-gaction="export" data-tip="导出（当前页或全表）">${icon("export")}<span>导出</span></button>
       </div>
       <div class="dbg-editbar" hidden>
         <span class="dbg-pending-label"></span>
@@ -457,7 +513,7 @@ window.DbViews = (() => {
       <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
       <div class="dbg-footer">
         <span class="dbg-status"></span>
-        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· 点任意行只留该行 / 拖拽框选 / Ctrl+A 全选 / Shift 连选 / Ctrl 多选 · 点空白处 / Esc 清空选择 · Delete 删除 · 右键行菜单</span>
+        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · 右键单元格可本地过滤 / 跳转关联行 · 拖拽框选 / Ctrl+A 全选 / Delete 删除</span>
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
@@ -465,11 +521,17 @@ window.DbViews = (() => {
           <span class="dbg-page-info"></span>
           <button class="db-icon-btn sm" data-gaction="page-next" data-tip="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
           <button class="db-icon-btn sm" data-gaction="page-last" data-tip="最后一页" aria-label="最后一页">${icon("last")}</button>
-          <select class="db-input dbg-page-size" data-gaction="page-size">
-            <option value="100">100 / 页</option>
-            <option value="500" selected>500 / 页</option>
-            <option value="1000">1000 / 页</option>
-          </select>
+          ${dbSelect({
+            value: tab.pageSize || 500,
+            inputClass: "dbg-page-size",
+            tip: "每页行数",
+            ariaLabel: "每页行数",
+            options: [
+              { value: 100, label: "100 / 页" },
+              { value: 500, label: "500 / 页" },
+              { value: 1000, label: "1000 / 页" },
+            ],
+          })}
         </div>
       </div>
     </div>`;
@@ -495,6 +557,9 @@ window.DbViews = (() => {
         <button class="db-btn sm" data-caction="explain" data-tip="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
         <button class="db-btn sm" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
         <button class="db-btn sm" data-caction="history" data-tip="历史记录">${icon("history")}</button>
+        <button class="db-btn sm" data-caction="open-file" data-tip="打开 .sql 文件到本控制台">${icon("folder")}<span>打开</span></button>
+        <button class="db-btn sm" data-caction="save-file" data-tip="把控制台内容另存为 .sql 文件">${icon("export")}<span>另存</span></button>
+        <span class="dbc-scope"></span>
         <span class="db-flex-spacer"></span>
         <button class="db-btn sm ai" data-caction="ai" data-tip="用自然语言生成 SQL">${icon("spark")}<span>AI 写 SQL</span></button>
       </div>
@@ -504,6 +569,14 @@ window.DbViews = (() => {
 -- 输入表名/关键字会有补全；试试「AI 写 SQL」"></textarea>
         <div class="dbc-completion" hidden></div>
       </div>
+      <div class="dbc-findbar" hidden>
+        ${icon("search")}
+        <input class="dbc-find-input" placeholder="查找…" spellcheck="false" />
+        <span class="dbc-find-count"></span>
+        <button class="db-btn sm" data-caction="find-prev" data-tip="上一个（Shift+Enter）">上一个</button>
+        <button class="db-btn sm" data-caction="find-next" data-tip="下一个（Enter）">下一个</button>
+        <button class="db-icon-btn sm" data-caction="find-close" data-tip="关闭（Esc）">${icon("close")}</button>
+      </div>
       <div class="dbc-results" hidden>
         <div class="dbr-tabs"></div>
         <div class="dbr-panes"></div>
@@ -512,7 +585,7 @@ window.DbViews = (() => {
         <span class="dbc-dialect"></span>
         <span class="dbc-caret-pos"></span>
         <span class="db-flex-spacer"></span>
-        <span class="dbc-hint">Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全</span>
+        <span class="dbc-hint">Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全 · Ctrl+F 查找</span>
       </div>
     </div>`;
   }
@@ -616,6 +689,21 @@ window.DbViews = (() => {
   // 通用小件
   // ---------------------------------------------------------------------------
 
+  /**
+   * 数据库面板下拉：统一封装于 UiSelect（全应用同一实现）
+   */
+  function dbSelect(opts) {
+    return UiSelect.markup({
+      value: opts.value,
+      options: opts.options,
+      className: `db-select${opts.className ? " " + opts.className : ""}`,
+      tip: opts.tip,
+      ariaLabel: opts.ariaLabel,
+      field: opts.field,
+      inputClass: opts.inputClass,
+    });
+  }
+
   function contextMenu(items) {
     return `<div class="db-ctx">${items
       .map(
@@ -641,7 +729,7 @@ window.DbViews = (() => {
   }
 
   return {
-    icon, typeBadge, TYPE_META, driverKeyFor,
+    icon, typeBadge, TYPE_META, driverKeyFor, dbSelect, UiSelect,
     shell, welcome, treeNode, sourceNode, emptyNode, skeletonNodes, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
     gridShell, orderLabel, consoleShell, resultTab, resultPane,

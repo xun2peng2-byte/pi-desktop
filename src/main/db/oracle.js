@@ -83,7 +83,7 @@ function normalizeValue(v) {
 /** 统一查询出口：oracledb execute → { columns, rows, affectedRows } */
 async function execute(raw, sql, binds = [], executionOptions = {}) {
   // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
-  const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: 10000, autoCommit: true };
+  const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: 10000, autoCommit: !raw.inTx };
   const previousCallTimeout = raw.conn.callTimeout;
   if (executionOptions.timeoutMs) raw.conn.callTimeout = Math.max(1, Number(executionOptions.timeoutMs) || 30000);
   let r;
@@ -279,8 +279,61 @@ async function setCurrentSchema(raw, schema) {
   await execute(raw, `ALTER SESSION SET CURRENT_SCHEMA = ${qi(schema)}`);
 }
 
+// ---------------------------------------------------------------------------
+// 事务（批量提交原子化）与外键（关联行跳转）
+// ---------------------------------------------------------------------------
+
+async function txBegin(raw) { raw.inTx = true; }
+async function txCommit(raw) {
+  try { await raw.conn.commit(); } finally { raw.inTx = false; }
+}
+async function txRollback(raw) {
+  try { await raw.conn.rollback(); } finally { raw.inTx = false; }
+}
+
+/** node-oracledb 的 Connection.break 会向服务器发 OCIBreak 中止当前语句 */
+async function cancel(raw) {
+  try {
+    return !!(await raw.conn.break());
+  } catch {
+    return false;
+  }
+}
+
+async function foreignKeys(raw, { schema, table }) {
+  const out = await execute(
+    raw,
+    `SELECT c.constraint_name AS "constraintName", cc.column_name AS "column",
+            rc.owner AS "refGroup", rc.table_name AS "refTable", rcc.column_name AS "refColumn"
+     FROM all_constraints c
+     JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name
+     JOIN all_constraints rc ON rc.owner = c.r_owner AND rc.constraint_name = c.r_constraint_name
+     JOIN all_cons_columns rcc ON rcc.owner = rc.owner AND rcc.constraint_name = rc.constraint_name
+     WHERE c.constraint_type = 'R' AND c.owner = :1 AND c.table_name = :2
+     ORDER BY c.constraint_name`,
+    [schema, table]
+  );
+  const inbound = await execute(
+    raw,
+    `SELECT c.constraint_name AS "constraintName", c.owner AS "group", c.table_name AS "table",
+            cc.column_name AS "column", rcc.column_name AS "refColumn"
+     FROM all_constraints c
+     JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name
+     JOIN all_constraints rc ON rc.owner = c.r_owner AND rc.constraint_name = c.r_constraint_name
+     JOIN all_cons_columns rcc ON rcc.owner = rc.owner AND rcc.constraint_name = rc.constraint_name
+     WHERE c.constraint_type = 'R' AND rc.owner = :1 AND rc.table_name = :2
+     ORDER BY c.table_name, c.constraint_name`,
+    [schema, table]
+  );
+  return {
+    out: out.rows.map((r) => ({ column: r.column, refGroup: r.refGroup, refTable: r.refTable, refColumn: r.refColumn, constraint: r.constraintName })),
+    in: inbound.rows.map((r) => ({ table: r.table, group: r.group, column: r.column, refColumn: r.refColumn, constraint: r.constraintName })),
+  };
+}
+
 module.exports = {
-  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly, setCurrentSchema,
-  listDatabases, listTables, listColumns, pkColumns,
+  createRaw, closeRaw, ping, probeVersion, testConnection, run, runReadOnly, setCurrentSchema, cancel,
+  listDatabases, listTables, listColumns, pkColumns, foreignKeys,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
+  txBegin, txCommit, txRollback,
 };

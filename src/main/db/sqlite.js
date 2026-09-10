@@ -95,15 +95,19 @@ async function listTables(raw) {
 }
 
 async function listColumns(raw, _db, table) {
-  const r = await run(raw, `PRAGMA table_info(${qi(table)})`);
-  return r.rows.map((c) => ({
-    name: c.name,
-    type: c.type || "",
-    nullable: !c.notnull,
-    isPk: !!c.pk,
-    defaultValue: c.dflt_value != null ? String(c.dflt_value) : null,
-    comment: "",
-  }));
+  // table_xinfo 能识到生成列（hidden 2=VIRTUAL / 3=STORED），旧版本回退 table_info
+  const r = await run(raw, `PRAGMA table_xinfo(${qi(table)})`).catch(() => run(raw, `PRAGMA table_info(${qi(table)})`));
+  return r.rows
+    .filter((c) => c.hidden == null || c.hidden !== 1)
+    .map((c) => ({
+      name: c.name,
+      type: c.type || "",
+      nullable: !c.notnull,
+      isPk: !!c.pk,
+      defaultValue: c.dflt_value != null ? String(c.dflt_value) : null,
+      comment: "",
+      generated: c.hidden === 2 || c.hidden === 3,
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -193,8 +197,47 @@ async function explain(raw, sql) {
   return run(raw, `EXPLAIN QUERY PLAN ${sql}`);
 }
 
+// ---------------------------------------------------------------------------
+// 事务（批量提交原子化）与外键（关联行跳转）
+// ---------------------------------------------------------------------------
+
+async function txBegin(raw) { raw.conn.exec("BEGIN"); }
+async function txCommit(raw) { raw.conn.exec("COMMIT"); }
+async function txRollback(raw) { raw.conn.exec("ROLLBACK"); }
+
+async function foreignKeys(raw, { table }) {
+  const list = raw.conn.prepare(`PRAGMA foreign_key_list(${qi(table)})`).all();
+  const out = list.map((r) => ({
+    column: r.from,
+    refGroup: "main",
+    refTable: r.table,
+    refColumn: r.to,
+    constraint: `fk_${r.id}`,
+  }));
+  // SQLite 没有反向系统表，需扫描全部表；上限 400 张，避免大库卡顿
+  const tables = raw.conn
+    .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 400`)
+    .all();
+  const inbound = [];
+  for (const t of tables) {
+    if (t.name === table) continue;
+    let refs = [];
+    try {
+      refs = raw.conn.prepare(`PRAGMA foreign_key_list(${qi(t.name)})`).all();
+    } catch {
+      continue;
+    }
+    for (const r of refs) {
+      if (r.table !== table) continue;
+      inbound.push({ table: t.name, group: "main", column: r.from, refColumn: r.to, constraint: `fk_${r.id}` });
+    }
+  }
+  return { out, in: inbound };
+}
+
 module.exports = {
   createRaw, closeRaw, probeVersion, testConnection, run, runReadOnly,
-  listDatabases, listTables, listColumns, pkColumns,
+  listDatabases, listTables, listColumns, pkColumns, foreignKeys,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
+  txBegin, txCommit, txRollback,
 };

@@ -36,6 +36,19 @@
 - 🔔 通知中心：顶栏铃铛收纳全部 toast 历史（未读红点、一键清空），错过的提示可追溯
 - 🗜️ 上下文 ≥85% 时会话内主动提醒，一键压缩上下文；回落后再次接近上限会重新提醒
 
+**数据库工作台（对齐 PyCharm Database 的核心工作流）**
+- 🗄️ 数据源：MySQL / PostgreSQL / Oracle / ClickHouse / SQLite / 内置 PGlite 沙箱；驱动按需一键安装，SSH 隧道与 SSL/TLS（prefer / require / verify-full，支持 CA、客户端证书与私钥），密码加密存储，数据源可勾选只读保护
+- 🌳 结构树：库 / schema 可见性子集与搜索、表 / 视图 / 列（类型、注释、主键）、行数估算、DDL 查看
+- 📊 数据网格：WHERE 条件 + 多列排序 + 分页、单元格内联编辑、待定更改手动 / 自动提交、添加 / 克隆 / 删除行、列显示切换、JSON 单元格美化
+- 📋 网格快捷操作：Ctrl+C / Ctrl+V 按 TSV 复制粘贴（与 Excel 互通）、Ctrl+F 页内查找、右键「只看 / 排除该值」本地列过滤、自动刷新间隔（Update Interval）
+- 🧾 SQL 控制台：语法高亮与表 / 别名 / 列补全、运行当前 / 选中 / 全部语句、格式化（保留注释）、EXPLAIN、执行历史、Ctrl+F 查找、打开与另存 .sql 文件
+- 🔐 事务与取消：批量提交在单事务中执行，任一项失败整批回滚（影响 0 行按并发冲突提示）；停止查询发送服务器端取消（ClickHouse KILL QUERY / Oracle break，其余断开连接兜底）
+- 🧳 导入导出：全表分页导出 CSV / JSON / INSERT 语句；CSV / TSV 导入自动匹配表头（否则按列顺序）并在事务中写入
+- 🔗 关联数据：外键自动采集，单元格右键「→ 关联行 / ← 引用本行」一键跳转目标表并带过滤条件
+- 🤖 AI：自然语言生成 SQL、报错一键修复（仅发送表结构，不发送数据行）
+- ♻️ 会话不丢：数据源 / 连接全局共享；控制台内容与打开的表页按数据库标签持久化，重启后原样恢复
+- 🔀 下拉统一：全应用下拉框（数据库面板、控制台库/schema、供应商、用量、外观、Git、扩展）共用同一封装组件 `UiSelect`（`.pv-select` 结构 + 统一键盘 / 点外关闭行为），不再出现原生 `<select>` 样式
+
 **浏览器 Agent（Playwright + CDP）**
 - 🌐 `browser` 工具：启动独立可见 Chromium，保持会话级标签页状态，支持打开、导航、snapshot、点击、填写、键盘、鼠标、页面脚本和关闭
 - 📸 浏览器截图作为图片和项目内 artifact 返回，适用于前端页面、Canvas、游戏和视觉回归
@@ -273,6 +286,7 @@ PI_DESKTOP_SMOKE_QUIT_MS=40000 npx electron .
 
 ```
 src/main/     main.js（窗口/IPC/RPC 生命周期/项目配置）、rpc-client.js、sessions.js、pi-path.js、preload.js
+              db/（数据源持久化与加密、连接守卫池、mysql/postgres/sqlite/pglite/oracle/clickhouse 适配器、事务提交、导入导出）
               extensions.js（扩展/技能/提示词/主题/包管理 + 加载诊断）、updater.js（git 自更新）
 src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态机 + 主题系统）、markdown.js
 tools/        start.js（免安装智能启动 + pi 自动更新）、pi-runtime.js、node-runtime.js、
@@ -285,5 +299,6 @@ test/         单元测试与隔离 CDP 端到端检查
 ## 已知边界 / Roadmap
 
 - 暂未做：fork/tree 视图、多窗口并行项目
+- 数据库暂未做：ER 图与结构对比 / 迁移、SQL Server 等更多适配器、网格的 Tree / Text / Transpose 视图、服务端结果集直接编辑
 - 全文搜索不索引折叠的工具输出与会话内查找不同源：工具输出仅在展开后可被页内查找命中
 - 扩展的 `ctx.ui.custom()` 等 TUI 专属能力在 RPC 模式下本身不可用（pi 限制）

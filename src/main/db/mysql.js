@@ -6,6 +6,24 @@ const { openTunnel } = require("./ssh-tunnel");
 
 const CONNECT_TIMEOUT_MS = 15000;
 
+/** TLS 配置：证书路径在连接时读取；prefer/require 不校验证书，verify-full 校验 CA 与主机名 */
+function buildSsl(conf) {
+  if (!conf || !conf.enabled) return undefined;
+  const fs = require("fs");
+  const read = (p) => {
+    const target = String(p || "").trim();
+    return target ? fs.readFileSync(target) : undefined;
+  };
+  const out = { rejectUnauthorized: conf.mode === "verify-full" };
+  const ca = read(conf.caPath);
+  if (ca) out.ca = ca;
+  const cert = read(conf.certPath);
+  if (cert) out.cert = cert;
+  const key = read(conf.keyPath);
+  if (key) out.key = key;
+  return out;
+}
+
 function qi(name) {
   return "`" + String(name).replace(/`/g, "``") + "`";
 }
@@ -38,6 +56,7 @@ async function createRaw(config) {
       dateStrings: true, // 日期按服务器字符串返回，避免时区漂移
       multipleStatements: false,
       namedPlaceholders: false,
+      ssl: buildSsl(config.ssl),
     });
     return { conn, tunnel };
   } catch (err) {
@@ -174,6 +193,8 @@ async function listColumns(raw, db, table) {
     defaultValue: c.defaultValue !== null ? String(c.defaultValue) : null,
     comment: c.comment || "",
     extra: c.extra || "",
+    // 生成列不能在 INSERT 中赋值（克隆行必须跳过）
+    generated: /GENERATED|VIRTUAL|STORED/i.test(c.extra || ""),
   }));
 }
 
@@ -259,8 +280,43 @@ async function setDatabase(raw, db) {
   await raw.conn.query(`USE ${qi(db)}`);
 }
 
+// ---------------------------------------------------------------------------
+// 事务（批量提交原子化）与外键（关联行跳转）
+// ---------------------------------------------------------------------------
+
+async function txBegin(raw) { await raw.conn.query("START TRANSACTION"); }
+async function txCommit(raw) { await raw.conn.query("COMMIT"); }
+async function txRollback(raw) { await raw.conn.query("ROLLBACK"); }
+
+async function foreignKeys(raw, { db, table }) {
+  const out = await run(
+    raw,
+    `SELECT kcu.COLUMN_NAME AS colName, kcu.REFERENCED_TABLE_SCHEMA AS refGroup,
+            kcu.REFERENCED_TABLE_NAME AS refTable, kcu.REFERENCED_COLUMN_NAME AS refColumn,
+            kcu.CONSTRAINT_NAME AS constraintName
+     FROM information_schema.KEY_COLUMN_USAGE kcu
+     WHERE kcu.TABLE_SCHEMA = ? AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+     ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION`,
+    [db, table]
+  );
+  const inbound = await run(
+    raw,
+    `SELECT kcu.TABLE_SCHEMA AS grp, kcu.TABLE_NAME AS tableName, kcu.COLUMN_NAME AS colName,
+            kcu.REFERENCED_COLUMN_NAME AS refColumn, kcu.CONSTRAINT_NAME AS constraintName
+     FROM information_schema.KEY_COLUMN_USAGE kcu
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = ? AND kcu.REFERENCED_TABLE_NAME = ?
+     ORDER BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME`,
+    [db, table]
+  );
+  return {
+    out: out.rows.map((r) => ({ column: r.colName, refGroup: r.refGroup, refTable: r.refTable, refColumn: r.refColumn, constraint: r.constraintName })),
+    in: inbound.rows.map((r) => ({ table: r.tableName, group: r.grp, column: r.colName, refColumn: r.refColumn, constraint: r.constraintName })),
+  };
+}
+
 module.exports = {
   createRaw, closeRaw, attachErrorHandler, ping, probeVersion, testConnection, run, runReadOnly, setDatabase,
-  listDatabases, listTables, listColumns, pkColumns,
+  listDatabases, listTables, listColumns, pkColumns, foreignKeys,
   openTable, updateCell, insertRow, deleteRow, ddl, explain,
+  txBegin, txCommit, txRollback,
 };

@@ -11,8 +11,6 @@ const PROVIDER_APIS = [
   { id: "google-generative-ai", label: "Google Generative AI" },
 ];
 
-const PV_SELECT_CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-const PV_SELECT_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>';
 const CC_SWITCH_AGENTS = {
   claude: "Claude",
   codex: "Codex",
@@ -776,117 +774,35 @@ function renderPvApiField(value) {
   return (
     `<div class="pv-field">` +
     `<span class="pv-label" id="pv-api-label">API 类型</span>` +
-    `<div class="pv-select">` +
-    `<button type="button" class="pv-select-trigger" id="pv-api" aria-haspopup="listbox" aria-expanded="false" aria-controls="pv-api-menu" aria-labelledby="pv-api-label pv-api-value">` +
-    `<span class="pv-select-value" id="pv-api-value" data-tip="${escapeHtml(selected.label)}">${escapeHtml(selected.label)}</span>` +
-    `<span class="pv-select-caret">${PV_SELECT_CHEVRON}</span>` +
-    `</button>` +
-    `<div class="pv-select-menu hidden" id="pv-api-menu" role="listbox" aria-labelledby="pv-api-label">` +
-    PROVIDER_APIS.map(
-      (apiType) =>
-        `<button type="button" tabindex="-1" class="pv-select-option ${apiType.id === selected.id ? "active" : ""}" data-pv-api="${escapeHtml(apiType.id)}" role="option" aria-selected="${apiType.id === selected.id}">` +
-        `<span data-tip="${escapeHtml(apiType.label)}">${escapeHtml(apiType.label)}</span>` +
-        `<span class="pv-select-check">${PV_SELECT_CHECK}</span>` +
-        `</button>`
-    ).join("") +
-    `</div></div></div>`
+    UiSelect.markup({
+      triggerId: "pv-api",
+      valueId: "pv-api-value",
+      menuId: "pv-api-menu",
+      labelledBy: "pv-api-label pv-api-value",
+      name: "pv-api",
+      value: selected.id,
+      valueTip: true,
+      options: PROVIDER_APIS.map((apiType) => ({
+        value: apiType.id,
+        label: apiType.label,
+        attrs: { "data-pv-api": apiType.id },
+      })),
+    }) +
+    `</div>`
   );
 }
 
-function closePvApiSelect({ restoreFocus = false } = {}) {
-  const trigger = els.providersModal.querySelector("#pv-api");
-  if (!trigger || trigger.getAttribute("aria-expanded") !== "true") return;
-  trigger.setAttribute("aria-expanded", "false");
-  trigger.closest(".pv-select").querySelector(".pv-select-menu").classList.add("hidden");
-  if (restoreFocus) trigger.focus();
-}
-
-function openPvApiSelect(trigger, focusTarget = "selected") {
-  const menu = trigger.closest(".pv-select").querySelector(".pv-select-menu");
-  trigger.setAttribute("aria-expanded", "true");
-  menu.classList.remove("hidden");
-  const options = [...menu.querySelectorAll(".pv-select-option")];
-  const target = focusTarget === "first"
-    ? options[0]
-    : focusTarget === "last"
-      ? options.at(-1)
-      : menu.querySelector(".pv-select-option.active") || options[0];
-  if (target) target.focus();
-}
-
-function selectPvApiOption(option) {
-  const apiType = PROVIDER_APIS.find((item) => item.id === option.dataset.pvApi);
-  if (!apiType || !pvDraft) return;
-  pvDraft.fields.api = apiType.id;
-  const root = option.closest(".pv-select");
-  const value = root.querySelector(".pv-select-value");
-  value.textContent = apiType.label;
-  PiTooltip.setText(value, apiType.label);
-  root.querySelectorAll(".pv-select-option").forEach((item) => {
-    const active = item === option;
-    item.classList.toggle("active", active);
-    item.setAttribute("aria-selected", String(active));
-  });
-  closePvApiSelect({ restoreFocus: true });
-}
-
+/** 统一绑定：UiSelect 接管 API 下拉的开关/选中/键盘，这里只同步表单草稿 */
 function bindPvApiSelect() {
-  const root = els.providersModal.querySelector(".pv-select");
-  if (!root) return;
-  const trigger = root.querySelector("#pv-api");
-
-  trigger.addEventListener("click", () => {
-    if (trigger.getAttribute("aria-expanded") === "true") closePvApiSelect();
-    else openPvApiSelect(trigger);
-  });
-  root.querySelectorAll(".pv-select-option").forEach((option) => {
-    option.addEventListener("click", () => selectPvApiOption(option));
-  });
-  root.addEventListener("keydown", (e) => {
-    const option = e.target.closest(".pv-select-option");
-    if (!option) {
-      if (["Enter", " "].includes(e.key)) {
-        e.preventDefault();
-        if (trigger.getAttribute("aria-expanded") === "true") closePvApiSelect();
-        else openPvApiSelect(trigger);
-      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-        e.preventDefault();
-        const focusTarget = e.key === "ArrowUp" || e.key === "End" ? "last" : e.key === "Home" ? "first" : "selected";
-        openPvApiSelect(trigger, focusTarget);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closePvApiSelect({ restoreFocus: true });
-      }
-      return;
-    }
-
-    const options = [...root.querySelectorAll(".pv-select-option")];
-    const index = options.indexOf(option);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      options[(index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
-    } else if (e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      options[e.key === "Home" ? 0 : options.length - 1].focus();
-    } else if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      selectPvApiOption(option);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closePvApiSelect({ restoreFocus: true });
-    } else if (e.key === "Tab") {
-      closePvApiSelect();
-    }
+  const modal = els.providersModal;
+  if (!modal || typeof window === "undefined" || !window.UiSelect) return;
+  window.UiSelect.bind(modal);
+  if (modal.dataset.pvSelectWired === "1") return;
+  modal.dataset.pvSelectWired = "1";
+  modal.addEventListener("ui-select:change", (e) => {
+    if (e.detail && e.detail.name === "pv-api" && pvDraft) pvDraft.fields.api = e.detail.value;
   });
 }
-
-document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest || !e.target.closest(".pv-select")) {
-    closePvApiSelect();
-  }
-});
 
 // ---------------------------------------------------------------------------
 // 供应商表单草稿：表单字段与模型列表（含未暴露字段）全量保真编辑

@@ -126,6 +126,7 @@ window.GitPanel = (() => {
       if (d && d.ok) gp.aiDefaultPrompt = d.prompt;
     });
     const panel = panelEl();
+    if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.bind(panel);
     panel.addEventListener("click", onPanelClick);
     panel.addEventListener("change", onPanelChange);
     panel.addEventListener("input", onPanelInput);
@@ -382,7 +383,16 @@ window.GitPanel = (() => {
       `</div>` +
       `<div class="gp-ai-pop hidden" id="gp-ai-pop">` +
       `<div class="gp-ai-pop-title">AI 生成设置</div>` +
-      `<div class="gp-ai-field"><span class="gp-ai-label">生成模型</span><select id="gp-ai-model"></select></div>` +
+      `<div class="gp-ai-field"><span class="gp-ai-label">生成模型</span>` +
+      UiSelect.markup({
+        className: "gp-ai-select",
+        inputId: "gp-ai-model",
+        name: "gp-ai-model",
+        value: "",
+        valueTip: true,
+        options: [{ value: "", label: "跟随当前会话" }],
+      }) +
+      `</div>` +
       `<div class="gp-ai-field"><span class="gp-ai-label">提示词模板</span>` +
       `<textarea id="gp-ai-prompt" rows="6" spellcheck="false"></textarea></div>` +
       `<div class="gp-ai-hint">模板中的 <span class="mono">{{diff}}</span> 会被替换为变更内容；与默认模板一致或留空时使用默认提示词。<button class="gp-ai-reset" id="gp-ai-reset">重置为默认</button></div>` +
@@ -748,8 +758,17 @@ window.GitPanel = (() => {
     if (settings.model && !options.some((o) => o.value === settings.model)) {
       options.push({ value: settings.model, label: `${settings.model}（不可用）` });
     }
-    sel.innerHTML = options.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
-    sel.value = settings.model || "";
+    const selectWrap = sel && sel.closest(".pv-select");
+    if (selectWrap) {
+      selectWrap.outerHTML = UiSelect.markup({
+        className: "gp-ai-select",
+        inputId: "gp-ai-model",
+        name: "gp-ai-model",
+        value: settings.model || "",
+        valueTip: true,
+        options,
+      });
+    }
     pop.querySelector("#gp-ai-prompt").value = settings.prompt || gp.aiDefaultPrompt || "";
   }
 

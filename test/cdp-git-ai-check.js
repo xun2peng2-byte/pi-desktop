@@ -87,7 +87,14 @@ async function main() {
   await evaluate(`document.getElementById("gp-ai-settings").click()`);
   await sleep(400);
   check("弹层打开", await evaluate(`!document.getElementById("gp-ai-pop").classList.contains("hidden")`));
-  check("模型下拉有跟随会话项", await evaluate(`[...document.querySelectorAll("#gp-ai-model option")].some(o => o.textContent.includes("跟随当前会话"))`));
+  check("模型下拉有跟随会话项", await evaluate(`(() => {
+    const input = document.querySelector("#gp-ai-model");
+    const root = input.closest(".pv-select");
+    root.querySelector(".pv-select-trigger").click();
+    const labels = [...root.querySelectorAll(".pv-select-menu .pv-select-option")].map((o) => o.dataset.label);
+    root.querySelector(".pv-select-trigger").click();
+    return labels.some((label) => label.includes("跟随当前会话"));
+  })()`));
 
   const s = await send("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync("git-ai-check.png", Buffer.from(s.data, "base64"));

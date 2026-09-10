@@ -91,6 +91,7 @@ function registerClipboardIpc({ ipcMain, clipboard }) {
     clipboard.writeText(text);
     return { ok: true };
   });
+  ipcMain.handle("clipboard:readText", () => ({ ok: true, text: clipboard.readText() || "" }));
 }
 
 function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateAgentKernel, channelManager }) {

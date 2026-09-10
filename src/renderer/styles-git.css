@@ -249,19 +249,15 @@
   background: var(--bg);
   z-index: 5;
 }
-.gp-hist-bar select {
+.gp-hist-select .pv-select-trigger {
   max-width: 190px;
   background: var(--tint);
   border: 1px solid var(--border);
   border-radius: 9px;
   color: var(--text);
-  padding: 5.5px 9px;
+  height: 32px;
   font-size: 12px;
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.gp-hist-bar select:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 .gp-hist-search { position: relative; flex: 1; min-width: 0; }
 .gp-hist-search svg {
   position: absolute;
@@ -566,20 +562,16 @@
 .gp-ai-pop-title { font-size: 12.5px; font-weight: 650; letter-spacing: 0; margin-bottom: 10px; }
 .gp-ai-field { display: block; margin-bottom: 10px; }
 .gp-ai-label { display: block; font-size: 11px; font-weight: 600; color: var(--text-dim); margin-bottom: 5px; }
-.gp-ai-field select {
+.gp-ai-field .pv-select { width: 100%; }
+.gp-ai-field .pv-select-trigger {
   width: 100%;
+  height: 34px;
   background: var(--tint);
   border: 1px solid var(--border);
   border-radius: 9px;
-  color: var(--text);
-  padding: 6.5px 9px;
   font-size: 12.5px;
   font-family: var(--mono);
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.gp-ai-field select:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 .gp-ai-field textarea {
   width: 100%;
   min-height: 96px;
@@ -852,7 +844,7 @@
 .gp-publish-field > span { display: block; margin-bottom: 6px; color: var(--text-dim); font-size: 12px; font-weight: 600; }
 .gp-publish-modal .gp-publish-field input,
 .gp-publish-modal .gp-publish-field textarea,
-.gp-publish-modal .gp-publish-field select { width: 100%; margin: 0; }
+.gp-publish-modal .gp-publish-connection-select { width: 100%; }
 .gp-publish-modal .gp-publish-field textarea { min-height: 92px; resize: vertical; font-family: var(--sans); font-size: 13px; }
 .gp-publish-connection-select .pv-select-menu { z-index: 30; }
 .gp-publish-connection-select .pv-select-trigger:disabled { cursor: not-allowed; opacity: 0.55; }

@@ -435,6 +435,7 @@ function appearanceRange(id, label, value, min, max, suffix, disabled) {
 }
 
 function renderAppearanceManager() {
+  if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.bind(els.appearanceModal);
   const background = appearanceState.background;
   const hasImage = Boolean(background.image && background.image.dataUrl);
   const customThemes = appearanceState.customThemes.map((theme) => {
@@ -479,9 +480,17 @@ function renderAppearanceManager() {
           `<div class="appearance-field"><span class="appearance-label">填充</span><div class="appearance-segmented" role="group" aria-label="背景填充方式">` +
             FIT_OPTIONS.map(([id, label]) => `<button type="button" data-background-fit="${id}" class="${background.fit === id ? "active" : ""}"${disabled}>${label}</button>`).join("") +
           `</div></div>` +
-          `<label class="appearance-field"><span class="appearance-label">位置</span><select id="appearance-background-position"${disabled}>` +
-            POSITION_OPTIONS.map(([id, label]) => `<option value="${id}"${background.position === id ? " selected" : ""}>${label}</option>`).join("") +
-          `</select></label>` +
+          `<label class="appearance-field"><span class="appearance-label">位置</span>` +
+            UiSelect.markup({
+              className: "appearance-select",
+              inputId: "appearance-background-position",
+              name: "appearance-background-position",
+              value: background.position,
+              valueTip: true,
+              disabled: !!disabled,
+              options: POSITION_OPTIONS.map(([id, label]) => ({ value: id, label })),
+            }) +
+          `</label>` +
           `${appearanceRange("appearance-image-opacity", "图片强度", background.imageOpacity, 10, 100, "%", !hasImage)}` +
           `${appearanceRange("appearance-blur", "模糊", background.blur, 0, 32, "px", !hasImage)}` +
           `${appearanceRange("appearance-overlay-opacity", "遮罩", background.overlayOpacity, 0, 80, "%", !hasImage)}` +

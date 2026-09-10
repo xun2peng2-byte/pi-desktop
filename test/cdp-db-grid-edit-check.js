@@ -227,7 +227,11 @@ async function main() {
   })()`);
   await sleep(250);
   const menuItems = await evaluate(`[...document.querySelectorAll(".db-ctx-wrap [data-ctx]")].map((b) => b.dataset.ctx)`);
-  check("右键菜单出现（添加/克隆/删除）", menuItems.join() === "add,clone,del", menuItems);
+  check(
+    "右键菜单出现（添加/克隆/删除 + 本地过滤）",
+    menuItems.slice(0, 3).join() === "add,clone,del" && menuItems.includes("filter-eq") && menuItems.includes("filter-ne"),
+    menuItems
+  );
 
   await evaluate(`document.querySelector('.db-ctx-wrap [data-ctx="clone"]').click()`);
   await sleep(300);

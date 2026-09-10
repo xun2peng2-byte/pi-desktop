@@ -112,22 +112,24 @@ window.GitViews = (() => {
 
   /** 历史过滤栏：分支/标签选择 + 搜索框 */
   function historyBarHtml({ branches, refValue, query }) {
-    const opt = (v, label) => `<option value="${escapeHtml(v)}" ${v === refValue ? "selected" : ""}>${escapeHtml(label)}</option>`;
-    let opts = opt("", "全部分支");
+    const groups = [];
     if (branches) {
-      if (branches.local.length) {
-        opts += `<optgroup label="本地">` + branches.local.map((b) => opt(b.name, b.name)).join("") + `</optgroup>`;
-      }
-      if (branches.remote.length) {
-        opts += `<optgroup label="远端">` + branches.remote.map((b) => opt(b.name, b.name)).join("") + `</optgroup>`;
-      }
-      if (branches.tags.length) {
-        opts += `<optgroup label="标签">` + branches.tags.map((t) => opt(t, t)).join("") + `</optgroup>`;
-      }
+      if (branches.local.length) groups.push({ label: "本地", options: branches.local.map((b) => ({ value: b.name, label: b.name })) });
+      if (branches.remote.length) groups.push({ label: "远端", options: branches.remote.map((b) => ({ value: b.name, label: b.name })) });
+      if (branches.tags.length) groups.push({ label: "标签", options: branches.tags.map((t) => ({ value: t, label: t })) });
     }
     return (
       `<div class="gp-hist-bar">` +
-      `<select id="gp-hist-ref" data-tip="按分支 / 标签过滤提交">${opts}</select>` +
+      UiSelect.markup({
+        className: "gp-hist-select",
+        inputId: "gp-hist-ref",
+        name: "gp-hist-ref",
+        value: refValue || "",
+        tip: "按分支 / 标签过滤提交",
+        valueTip: true,
+        options: [{ value: "", label: "全部分支" }],
+        groups,
+      }) +
       `<div class="gp-hist-search">` +
       `<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>` +
       `<input id="gp-hist-q" type="text" placeholder="搜索提交信息 / hash / 提交人…" value="${escapeHtml(query || "")}" spellcheck="false" />` +
