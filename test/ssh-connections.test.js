@@ -10,6 +10,7 @@ const test = require("node:test");
 
 const {
   SshConnectionStore,
+  buildSftpInvocation,
   buildSshInvocation,
   buildSshpassInvocation,
   validateConnection,
@@ -151,13 +152,22 @@ test("private-key invocation enables public-key auth and keeps passphrases out o
   assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
   assert.ok(direct.args.includes("IdentitiesOnly=yes"));
   assert.ok(direct.args.includes(base.keyPath));
+  assert.ok(direct.args.includes("NumberOfPasswordPrompts=0"));
   assert.deepEqual(direct.env, {});
 
   const protectedKey = buildSshInvocation(runtime, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts" });
   assert.equal(protectedKey.command, runtime.sshpassPath);
   assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sshPath]);
+  assert.ok(protectedKey.args.includes("NumberOfPasswordPrompts=1"));
   assert.deepEqual(protectedKey.env, { SSHPASS: "never-in-argv" });
   assert.doesNotMatch(protectedKey.args.join(" "), /never-in-argv/);
+
+  const sftpDirect = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, base, { knownHostsPath: "/tmp/known_hosts" });
+  assert.ok(sftpDirect.args.includes("-b"));
+  const sftpProtected = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts" });
+  assert.equal(sftpProtected.args.includes("-b"), false);
+  assert.equal(sftpProtected.command, runtime.sshpassPath);
+  assert.doesNotMatch(sftpProtected.args.join(" "), /never-in-argv/);
 });
 
 test("OpenSSH discovery resolves saved hosts, wildcard defaults, quoted keys, and Windows paths", (t) => {

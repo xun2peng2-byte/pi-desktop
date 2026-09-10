@@ -125,7 +125,7 @@
 - 模型切换（按 provider 分组）、思考级别切换
 - 🔔 完成提示音开关（默认开启）
 - 上下文占用 % / token 数 / 会话成本实时统计
-- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时顶栏出现呼吸蓝点徽标与 toast；点击打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD；绿色版模式下载增量包校验后退出，由辅助脚本覆盖文件并拉起新版本（robocopy /MIR，大二进制文件自动保留）
+- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时顶栏出现呼吸蓝点徽标与 toast；点击打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD，依赖清单有变化时先自动 `pnpm install` 再重启（避免更新后缺依赖启动即崩）；绿色版模式下载增量包校验后退出，由辅助脚本覆盖文件并拉起新版本（robocopy /MIR，大二进制文件自动保留）
 
 **自定义供应商与模型（models.json，全图形化编辑）**
 - 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
@@ -174,6 +174,7 @@ pnpm dev        # 开发模式：DevTools + 源码安全重载
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
 | **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.84.2-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
 | **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
+| **应用依赖** | `node_modules` 与 `package.json` / `pnpm-lock.yaml` 不一致时（缺依赖或清单刚被更新）自动执行 `pnpm install`，更新后无需手动补装 |
 
 **pi 版本自动更新**：每次 `pnpm start` 后台静默检查 npm 最新版（每天最多一次），有新版自动下载到 `vendor/pi/`，**下次启动生效**；更新失败不影响当前使用。
 

@@ -258,7 +258,8 @@ function buildSshInvocation(config, runtime) {
     "-o", "PreferredAuthentications=publickey",
     "-o", "PasswordAuthentication=no",
     "-o", "KbdInteractiveAuthentication=no",
-    "-o", "NumberOfPasswordPrompts=0",
+    // 见 src/main/ssh-core.js：0 会让 ssh 不再索取私钥口令，带口令的 key 无法解锁。
+    "-o", `NumberOfPasswordPrompts=${config.identityPassphrase ? 1 : 0}`,
   ];
   if (config.identityFile) keyOptions.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
   const upload = { version: config.version, size: config.archiveSize, sha256: config.archiveSha256 };
@@ -368,7 +369,8 @@ function buildSftpInvocation(config, runtime) {
   const common = [
     "-P", String(config.port),
     "-R", "128",
-    "-b", "-",
+    // 带口令的私钥不能带 -b：sftp 会注入 BatchMode=yes，口令提示被跳过（见 ssh-core.js）。
+    ...(config.identityPassphrase ? [] : ["-b", "-"]),
     "-o", "ServerAliveInterval=20",
     "-o", "ServerAliveCountMax=15",
     "-o", "ConnectTimeout=15",
@@ -379,8 +381,8 @@ function buildSftpInvocation(config, runtime) {
     "-o", "PreferredAuthentications=publickey",
     "-o", "PasswordAuthentication=no",
     "-o", "KbdInteractiveAuthentication=no",
-    "-o", "NumberOfPasswordPrompts=0",
-    "-o", "BatchMode=yes",
+    "-o", `NumberOfPasswordPrompts=${config.identityPassphrase ? 1 : 0}`,
+    "-o", `BatchMode=${config.identityPassphrase ? "no" : "yes"}`,
   ];
   if (config.identityFile) common.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
   const target = `${config.user}@${config.host}`;
@@ -389,12 +391,13 @@ function buildSftpInvocation(config, runtime) {
       command: runtime.path,
       args: ["-P", "Enter passphrase for key", "-e", runtime.sftpPath, ...common, target],
       env: { SSHPASS: config.identityPassphrase },
+      stagedUploads: true,
     };
   }
-  return { command: runtime.sftpPath, args: [...common, target], env: {} };
+  return { command: runtime.sftpPath, args: [...common, target], env: {}, stagedUploads: false };
 }
 
-function sftpUploadFiles(files, invocation) {
+function runSftpBatch(invocation, batch) {
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
       cwd: ROOT,
@@ -403,12 +406,6 @@ function sftpUploadFiles(files, invocation) {
       windowsHide: true,
       shell: false,
     });
-    const batch = files
-      .map(([local, remote]) => {
-        const temporary = `${remote}.part-${process.pid}`;
-        return `put ${sftpQuote(portablePath(local))} ${sftpQuote(temporary)}\nrename ${sftpQuote(temporary)} ${sftpQuote(remote)}\n`;
-      })
-      .join("");
     let stderrTail = "";
     child.stdout.on("data", (chunk) => process.stdout.write(chunk));
     child.stderr.on("data", (chunk) => {
@@ -423,6 +420,26 @@ function sftpUploadFiles(files, invocation) {
     });
     child.stdin.end(batch);
   });
+}
+
+/**
+ * 逐文件上传：先写 .part-<pid> 再 rename。没有 -b 时 sftp 出错会继续执行，
+ * 因此带口令的私钥分两批跑，确认全部 put 成功后才开始 rename，避免半成品被换到线上。
+ */
+async function sftpUploadFiles(files, invocation) {
+  const pairs = files.map(([local, remote]) => {
+    const temporary = `${remote}.part-${process.pid}`;
+    return {
+      put: `put ${sftpQuote(portablePath(local))} ${sftpQuote(temporary)}\n`,
+      rename: `rename ${sftpQuote(temporary)} ${sftpQuote(remote)}\n`,
+    };
+  });
+  if (!invocation.stagedUploads) {
+    await runSftpBatch(invocation, pairs.map((pair) => pair.put + pair.rename).join(""));
+    return;
+  }
+  await runSftpBatch(invocation, pairs.map((pair) => pair.put).join(""));
+  await runSftpBatch(invocation, pairs.map((pair) => pair.rename).join(""));
 }
 
 /** 遍历站点目录，返回 [本地绝对路径, 上传相对路径] 列表（skip 为跳过的子目录名） */

@@ -95,12 +95,14 @@ test("private-key deployment supports direct, agent, and passphrase-protected au
   assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
   assert.ok(direct.args.includes("BatchMode=yes"));
   assert.ok(direct.args.includes("C:/Users/tester/.ssh/id_ed25519"));
+  assert.ok(direct.args.includes("NumberOfPasswordPrompts=0"));
   assert.equal(direct.authType, "key");
   assert.deepEqual(direct.upload, { version: "1.5.4", size: 1024, sha256: ARCHIVE_SHA });
 
   const protectedKey = buildSshInvocation({ ...base, identityPassphrase: "key-secret" }, runtime);
   assert.equal(protectedKey.command, runtime.path);
   assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sshPath]);
+  assert.ok(protectedKey.args.includes("NumberOfPasswordPrompts=1"));
   assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
   assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
 
@@ -126,11 +128,18 @@ test("update-only SFTP publication uses the bundled sftp with batch rename", () 
   assert.ok(direct.args.includes("-P"));
   assert.ok(direct.args.includes("PreferredAuthentications=publickey"));
   assert.ok(direct.args.includes("C:/Users/tester/.ssh/id_ed25519"));
+  assert.ok(direct.args.includes("NumberOfPasswordPrompts=0"));
+  assert.ok(direct.args.includes("-b"));
+  assert.ok(direct.args.includes("BatchMode=yes"));
   assert.deepEqual(direct.args.slice(-1), ["root@154.217.241.240"]);
 
   const protectedKey = buildSftpInvocation({ ...base, identityPassphrase: "key-secret" }, runtime);
   assert.equal(protectedKey.command, runtime.path);
   assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sftpPath]);
+  assert.ok(protectedKey.args.includes("NumberOfPasswordPrompts=1"));
+  assert.equal(protectedKey.args.includes("-b"), false);
+  assert.ok(protectedKey.args.includes("BatchMode=no"));
+  assert.equal(protectedKey.stagedUploads, true);
   assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
   assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
 

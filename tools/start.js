@@ -108,6 +108,15 @@ async function ensurePi() {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  // 依赖自愈：更新只换代码，node_modules 不会跟着变；缺依赖时应用启动即崩
+  const deps = require("./app-deps");
+  const staleReason = deps.dependenciesOutOfDate(ROOT);
+  if (staleReason) {
+    log(`依赖有变化（${staleReason}），正在安装，首次会比较慢…`);
+    const installed = await deps.installDependencies(ROOT);
+    log(installed.ok ? "依赖已同步" : `依赖安装失败：${installed.error}（可手动执行 ${installed.command}）`);
+  }
+
   const electron = resolveElectron();
   if (!electron) {
     process.stderr.write(

@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require("child_process");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
+const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
 
 const FETCH_TIMEOUT_MS = 20000;
 const PULL_TIMEOUT_MS = 120000;
@@ -203,6 +204,25 @@ async function pullAndUpdate(appPath) {
         ? "已恢复本地改动"
         : "恢复本地改动时发生冲突，改动保留在 stash 中（解决后可 git stash pop / git stash drop）"
     );
+  }
+
+  // pull 只换代码不动 node_modules：新依赖缺一个，重启后的应用就 MODULE_NOT_FOUND 直接崩，
+  // 那时只能手动 pnpm install。这里在重启前把依赖同步好。
+  const staleReason = dependenciesOutOfDate(appPath);
+  if (staleReason) {
+    steps.push(`依赖有变化（${staleReason}），正在安装…`);
+    const installed = await installDependencies(appPath, { stdio: "pipe" });
+    if (!installed.ok) {
+      return {
+        ok: false,
+        error: `代码已更新，但依赖安装失败：${installed.error}`,
+        detail: `请在项目目录手动执行：${installed.command}`,
+        steps,
+        stashed,
+        stashRestored,
+      };
+    }
+    steps.push(`已同步依赖（${installed.command}）`);
   }
 
   return { ok: true, steps, stashed, stashRestored };
