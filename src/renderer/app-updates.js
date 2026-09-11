@@ -41,12 +41,13 @@ api.onGitUpdateToast((status) => {
   const link = document.createElement("button");
   link.className = "toast-detail-link";
   link.textContent = "查看并更新";
-  link.addEventListener("click", () => {
-    el.remove();
+  link.addEventListener("click", (event) => {
+    event.stopPropagation();
+    NotificationCenter.dismiss(el);
     openUpdateDialog();
   });
   el.appendChild(link);
-  mountToast(el, 15000);
+  NotificationCenter.mount(el, { ms: 15000 });
 });
 
 function openUpdateDialog() {

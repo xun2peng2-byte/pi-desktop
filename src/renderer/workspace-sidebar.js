@@ -1137,6 +1137,24 @@ function adoptFreshHistoryPage(file, page) {
   return true;
 }
 
+/** 通知中心「一键跳转」：后台会话可能属于另一个项目，先切项目再打开标签。 */
+async function openSessionFromNotification(file) {
+  if (!file) return false;
+  const listed = state.sessions.find((session) => session.file === file);
+  if (listed && listed.cwd && listed.cwd !== state.cwd) {
+    try {
+      await connectTo(listed.cwd);
+    } catch {
+      return false; // 项目切换失败已 toast，跳转放弃
+    }
+  }
+  if (window.WorkspaceTabs) {
+    WorkspaceTabs.openSession(file);
+    return true;
+  }
+  return switchToSession(file);
+}
+
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
   if (state.activeFile === file && !state.projectConnecting) return true;

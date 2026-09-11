@@ -338,8 +338,17 @@ function toolBlockFromCall(toolCall) {
   };
 }
 
+/** 只有思考的消息也要留下：思考行本身就是会话里可见的一步操作。 */
+function messageHasThinking(message) {
+  const content = message && message.content;
+  if (!Array.isArray(content)) return false;
+  return content.some((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim());
+}
+
 function assistantMessageVisible(message) {
-  return !!PiThinkingFilter.visibleMessageText(message).trim() || ["error", "aborted"].includes(message && message.stopReason);
+  return !!PiThinkingFilter.visibleMessageText(message).trim()
+    || messageHasThinking(message)
+    || ["error", "aborted"].includes(message && message.stopReason);
 }
 
 /** 移除当前用户轮次里最后一个助手块；返回被移除的块。 */

@@ -577,6 +577,15 @@
 .activity-icon { display: inline-flex; width: 17px; height: 17px; flex: none; }
 .activity-icon svg { display: block; width: 17px; height: 17px; }
 .activity-summary { white-space: nowrap; }
+/* 折叠态下的实时进度：正在执行的那一项操作，DSH turn process 的处理方式。 */
+.activity-current {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  color: var(--text-dim); font-size: 12px;
+}
+.activity-current:not([hidden])::before { content: "· "; color: var(--text-faint); }
+.activity-current-icon { display: inline-flex; flex: none; color: var(--text-faint); }
+.activity-current-icon svg { display: block; width: 13px; height: 13px; }
+.activity-current-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-todo-meta { color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
 .activity-todo-meta::before { content: "· "; }
 .activity-chevron { display: inline-flex; width: 14px; height: 14px; color: var(--text-faint); transition: transform 0.22s var(--ease); flex: none; }
@@ -593,11 +602,42 @@
 .tool-item-header { min-width: 0; white-space: nowrap; }
 .tool-inline-header {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 5.5px 10px; color: inherit; font-size: 12.5px;
+  min-height: 24px; padding: 2.5px 10px; color: inherit; font-size: 12.5px;
 }
+/* 行首图标：hover/focus 时让位给展开箭头（与 DSH 的行交互一致）。 */
+.tool-leading {
+  position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: var(--text-faint);
+}
+.tool-leading-icon { display: inline-flex; opacity: 1; transition: opacity 0.1s ease; }
+.tool-leading-icon svg { display: block; width: 14px; height: 14px; }
+.tool-leading-chevron {
+  position: absolute; inset: 0; margin: auto; display: inline-flex; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity 0.1s ease, transform 0.22s var(--ease);
+}
+.tool-leading-chevron svg { display: block; width: 14px; height: 14px; }
+.tool-item-header:hover .tool-leading-icon,
+.tool-item-header:focus-visible .tool-leading-icon { opacity: 0; }
+.tool-item-header:hover .tool-leading-chevron,
+.tool-item-header:focus-visible .tool-leading-chevron { opacity: 1; }
+.tool-card-inline.expanded .tool-leading-icon { opacity: 0; }
+.tool-card-inline.expanded .tool-leading-chevron { opacity: 1; transform: rotate(90deg); }
+/* 标题（动作）与预览（目标）分工：标题短而稳定，预览吃掉剩余宽度。 */
 .tool-inline-header > .tool-name {
-  max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none;
+  flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 500;
 }
+.tool-preview {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+/* 动作名与目标摘要之间的分隔点（DSH 的 2px dot）。 */
+.tool-sep { flex: none; width: 2px; height: 2px; border-radius: 1px; background: var(--text-faint); }
+/* bash 行的预览是命令原文：等宽字体，避免路径与参数难以辨认。 */
+.tool-command-header > .tool-command-detail { font-family: var(--mono); font-size: 11.5px; }
+/* 状态位折叠态保持安静：只有运行中/失败才染色，其余用占位宽度稳定行高。 */
+.tool-inline-header > .tool-status { width: 10px; font-size: 11px; line-height: 1; text-align: center; }
+.tool-inline-header > .tool-status:not(.running):not(.error) { visibility: hidden; }
 .tool-disclosure-header {
   border: 0; border-radius: var(--r-md); background: transparent; text-align: left; font: inherit;
   cursor: pointer; transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
@@ -619,27 +659,63 @@
 }
 .tool-card-inline-edit.expanded > .tool-body { max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
 .tool-command-header {
-  display: flex; align-items: flex-start; gap: 8px; width: 100%;
-  padding: 0 10px; border: 0; border-radius: var(--r-md);
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  min-height: 24px; padding: 2.5px 10px; border: 0; border-radius: var(--r-md);
   background: transparent; color: inherit; text-align: left; font: inherit;
   cursor: pointer; transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .tool-command-header:hover { background: var(--bg-hover); }
 .tool-command-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
-.tool-command-header > .tool-status { margin-top: 8px; }
 .tool-command-header > .tool-command-detail { flex: 1; min-width: 0; padding: 6px 0 5px; color: var(--text-dim); }
-.tool-command-chevron {
-  display: inline-flex; width: 14px; height: 14px; margin-top: 8px; flex: none;
-  color: var(--text-faint); transition: transform 0.22s var(--ease);
-}
-.tool-command-chevron svg { display: block; width: 14px; height: 14px; }
-.tool-card-inline-command.expanded .tool-command-chevron { transform: rotate(90deg); }
 .tool-card-inline-command > .tool-body {
-  margin: 0 10px 7px 42px; padding: 0; border-left: 0; border-top: 1px solid var(--border);
+  margin: 0 10px 7px 34px; padding: 0; border-left: 0; border-top: 1px solid var(--border);
 }
-.tool-card-inline-command.st-error .tool-command-detail,
-.tool-card-inline-command.st-error .tool-command-prompt { color: color-mix(in srgb, var(--red) 72%, var(--text-dim)); }
+.tool-card-inline-command.st-error .tool-preview { color: color-mix(in srgb, var(--red) 72%, var(--text-faint)); }
 .tool-card-inline .tool-todo { padding-top: 3px; }
+
+/* 新操作出现时的入场动效：整行上浮淡入，并按顺序依次错开。 */
+@keyframes tool-row-enter {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.tool-card.tool-row-enter { animation: tool-row-enter 0.22s var(--ease) backwards; animation-delay: calc(var(--row-enter-index, 0) * 26ms); }
+
+/* 执行中的那一行：DSH 的扫光，一条微光自左向右掠过整行。 */
+.tool-card.st-running:not(.expanded) > .tool-item-header { position: relative; overflow: hidden; }
+.tool-card.st-running:not(.expanded) > .tool-item-header::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--text) 9%, transparent) 55%, transparent 100%);
+  animation: tool-row-sweep 2.6s ease-out infinite;
+}
+@keyframes tool-row-sweep { 0% { left: -300px; } 90%, 100% { left: 100%; } }
+
+/* 思考行：DSH 的 ReasoningRow——折叠单行、运行中扫光、点开才挂正文。 */
+.reasoning-row { width: 100%; min-width: 0; margin: 2px -6px 6px; }
+.reasoning-header {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 24px;
+  padding: 2.5px 6px; border: 0; border-radius: var(--r-md);
+  background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer;
+  transition: background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.reasoning-header:hover { background: var(--bg-hover); }
+.reasoning-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.reasoning-title { flex: none; color: var(--text); font-size: 12.5px; font-weight: 500; }
+.reasoning-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+.reasoning-summary-text { display: block; overflow: hidden; text-overflow: ellipsis; }
+/* 运行中让最新一行留在可视区（与 DSH 的 data-follow-end 一致）。 */
+.reasoning-summary[data-follow-end] { display: flex; justify-content: flex-end; }
+.reasoning-summary[data-follow-end] .reasoning-summary-text { flex: none; width: max-content; min-width: 100%; overflow: visible; text-overflow: clip; }
+.reasoning-row.st-running > .reasoning-header { position: relative; overflow: hidden; }
+.reasoning-row.st-running > .reasoning-header::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--text) 9%, transparent) 55%, transparent 100%);
+  animation: tool-row-sweep 2.6s ease-out infinite;
+}
+.reasoning-body {
+  margin: 0; padding: 4px 6px 4px 24px; max-height: 40vh; overflow: auto; overscroll-behavior: contain;
+  color: var(--text-dim); font-size: 12.5px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.reasoning-body[hidden] { display: none; }
 
 /* 执行记录内部的单项工具行 */
 .tool-card { max-width: var(--content-w); margin: 0 auto; width: 100%; }
@@ -659,6 +735,10 @@
 @media (prefers-reduced-motion: reduce) {
   .activity-group.st-running .activity-icon,
   .activity-group.st-running .activity-summary { animation: none; opacity: 0.75; }
+  .tool-card.tool-row-enter { animation: none; }
+  .tool-card.st-running > .tool-item-header::after { content: none; }
+  .reasoning-row.st-running > .reasoning-header::after { content: none; }
+  .tool-leading-icon, .tool-leading-chevron { transition: none; }
 }
 .tool-meta { color: var(--text-faint); font-family: var(--mono); font-size: 11px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .tool-status { flex-shrink: 0; font-size: 12px; width: 16px; text-align: center; font-weight: 700; }

@@ -16,9 +16,41 @@ function fmtMoneyShort(n) {
 // compaction_cache_stats 事件消费，避免统计迟到时无处挂载提示。
 let compactionCachePending = false;
 
+const SESSION_TITLE_FALLBACK = new Set(["", "会话", "未命名会话", "(empty session)"]);
+
+/** 会话文件 → 标题（后台会话的事件不带标题，从列表快照取） */
+function sessionTitleOf(file) {
+  const listed = (state.sessions || []).find((session) => session.file === file);
+  const title = listed && typeof listed.title === "string" ? listed.title.trim() : "";
+  return SESSION_TITLE_FALLBACK.has(title) ? "" : title;
+}
+
+/** 本轮最终回答的摘要：通知卡片/系统通知里让人一眼知道「跑完了什么」 */
+function lastAssistantPreview() {
+  const blocks = state.blocks || [];
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i];
+    if (!block || block.kind !== "assistant" || !block.message) continue;
+    const text = PiThinkingFilter.visibleMessageText(block.message);
+    if (text && text.trim()) return text.trim();
+  }
+  return "";
+}
+
+/**
+ * 任务完成统一入口：通知中心（点击跳转）+ 系统通知 + 未读角标 + 完成提示音。
+ * @param {{ file?: string, title?: string, aborted?: boolean, error?: string, preview?: string, durationMs?: number }} input
+ */
+function recordTaskDone(input = {}) {
+  if (typeof NotificationCenter === "undefined") return null;
+  return NotificationCenter.showTaskDone(input);
+}
+
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
   const { __sf, ...event } = raw;
+  // 计时用的开始时间在这里就要取出来：下面的清账会把 runStarts 里的记录删掉。
+  const runStartedAt = __sf && event.type === "agent_settled" ? state.runStarts.get(__sf) : undefined;
 
   // 按会话记录运行开始时间（先于前/后台过滤：后台会话的起止也要记账，
   // 这样切换到正在运行的会话时，「工作中」计时接着走而不是从 0 重来）
@@ -59,9 +91,8 @@ function handleEvent(raw) {
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
     if (event.type === "agent_settled") {
-      const s = state.sessions.find((x) => x.file === __sf);
-      toast(`后台会话${s ? `「${s.title}」` : ""}已完成`, "info", 4000);
-      notifyDone();
+      notifyDone(); // 完成提示音 + 失焦时闪烁任务栏
+      recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
       refreshSessions();
       if (window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
     }
@@ -158,11 +189,27 @@ function handleEvent(raw) {
           aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
           error: !!(runSummary && runSummary.lastStopReason === "error"),
         });
+        const aborted = abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted");
+        const failed = !!(runSummary && runSummary.lastStopReason === "error");
+        const hadActivity = runHadActivity;
         finalizeSettledTurnPresentation();
-        if (runHadActivity && !abortRequested) notifyDone();
         runHadActivity = false;
         const wasAborted = abortRequested;
         abortRequested = false;
+        // 任务完成是唯一的「完成通知」入口：提示音 + 通知中心 + 系统通知。
+        if (hadActivity && !aborted) notifyDone();
+        if (hadActivity) {
+          const sessionTitle = sessionTitleOf(__sf);
+          recordTaskDone({
+            file: __sf,
+            sessionFile: __sf,
+            sessionTitle,
+            aborted,
+            error: failed, // 失败原因在会话里，通知只标记状态并支持一键跳过去
+            preview: failed ? "" : lastAssistantPreview(),
+            durationMs: runStartedAt ? Date.now() - runStartedAt : undefined,
+          });
+        }
         refreshStats();
         refreshSessionsDebounced();
         handleQueueOnSettle(wasAborted, __sf);

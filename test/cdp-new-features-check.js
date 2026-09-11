@@ -79,20 +79,37 @@ let send;
   await evaluate(`ChatFind.close()`);
   check("查找条关闭", await evaluate(`document.getElementById("chat-find-bar").hidden`));
 
-  // 3. 通知中心：toast 入历史、未读点、面板渲染
-  await evaluate(`toast("冒烟测试通知", "warning")`);
+  // 3. 通知中心：只有「任务完成」进历史并点亮未读；操作反馈只弹 toast
+  await evaluate(`toast("已复制", "success")`);
+  await sleep(150);
+  check("操作反馈 toast 不进通知历史", await evaluate(`
+    document.getElementById("notif-badge").hidden &&
+    !NotificationCenter.store.list().some((item) => item.message === "已复制")
+  `));
+  const activeFile = await evaluate(`state.activeFile`);
+  await evaluate(`NotificationCenter.showTaskDone({ file: state.activeFile, title: "冒烟测试会话", durationMs: 65000, preview: "只回复一个词：ok" })`);
   await sleep(200);
-  check("未读徽标出现", await evaluate(`!document.getElementById("notif-badge").hidden`));
+  check("任务完成点亮未读徽标", await evaluate(`!document.getElementById("notif-badge").hidden`));
+  check("任务完成入历史且带会话文件", await evaluate(`
+    NotificationCenter.store.list().some((item) => item.kind === "task" && item.sessionFile === state.activeFile)
+  `));
   await evaluate(`document.getElementById("btn-notifications").click()`);
   await sleep(300);
   check("通知面板打开且包含记录", await evaluate(`
     !document.getElementById("notif-panel").hidden &&
-    document.getElementById("notif-panel").textContent.includes("冒烟测试通知")
+    document.getElementById("notif-panel").textContent.includes("已完成")
   `));
   check("打开后未读徽标清除", await evaluate(`document.getElementById("notif-badge").hidden`));
+  check("任务条目带跳转入口", await evaluate(`!!document.querySelector("#notif-panel .notif-row.task .notif-open")`));
+  await evaluate(`document.querySelector("#notif-panel .notif-row.task").click()`);
+  await sleep(400);
+  check("点击任务通知跳到对应会话", await evaluate(`
+    document.getElementById("notif-panel").hidden && state.activeFile === ${JSON.stringify(activeFile)}
+  `));
+  await evaluate(`NotificationCenter.togglePanel(true)`);
   await evaluate(`document.querySelector("#notif-panel .notif-clear").click()`);
   check("清空后显示空态", await evaluate(`document.getElementById("notif-panel").textContent.includes("暂无通知")`));
-  await evaluate(`toggleNotifPanel(false)`);
+  await evaluate(`NotificationCenter.togglePanel(false)`);
 
   // 4. 全文搜索 IPC：返回结构化 matches
   const searchOk = await evaluate(`api.searchSessions("the").then((r) => r && r.ok === true && Array.isArray(r.matches))`);

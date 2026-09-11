@@ -60,7 +60,7 @@ const cardState = `(() => {
     found: !!card,
     classes: card ? card.className : '',
     name: card ? (card.querySelector('.tool-name') || {}).textContent || '' : '',
-    keyArg: card ? (card.querySelector('.tool-keyarg') || {}).textContent || '' : '',
+    keyArg: card ? (card.querySelector('.tool-preview') || {}).textContent || '' : '',
     badge: badge ? badge.textContent : '',
     expanded: header ? header.getAttribute('aria-expanded') : '',
     bodyHidden: body ? body.hidden : true,

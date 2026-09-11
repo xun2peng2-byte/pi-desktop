@@ -56,7 +56,7 @@ async function connect() {
 
 async function capture(name) {
   const result = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
-  const file = path.join(os.tmpdir(), name);
+  const file = process.env.ASSISTANT_COPY_SCREENSHOT || path.join(os.tmpdir(), name);
   fs.writeFileSync(file, Buffer.from(result.data, "base64"));
   console.log(`  screenshot ${file}`);
 }
@@ -133,12 +133,22 @@ async function main() {
     return {
       actionsBeforeSettle: document.querySelectorAll(".assistant-actions").length,
       userCopyBeforeSettle: document.querySelectorAll('[data-user-message-action="copy"]').length,
-      visibleThinkingBeforeSettle: /native-secret|inline-secret|cross-part-secret/.test(els.chat.textContent),
+      rows: document.querySelectorAll(".reasoning-row").length,
+      rowAria: [...document.querySelectorAll(".reasoning-header")].map((header) => header.getAttribute("aria-expanded")),
+      rowBodies: [...document.querySelectorAll(".reasoning-body")].map((body) => body.textContent).join("|"),
+      summaries: [...document.querySelectorAll(".reasoning-summary-text")].map((item) => item.textContent).join("|"),
+      titles: [...document.querySelectorAll(".reasoning-title")].map((item) => item.textContent).join("|"),
+      icons: document.querySelectorAll(".reasoning-header .tool-leading-icon svg path").length,
+      answerText: [...document.querySelectorAll(".msg-assistant .md")].map((item) => item.textContent).join("\\n"),
+      chatText: els.chat.textContent,
     };
   })()`);
   check("copy action stays hidden while the turn is still running", fixture.actionsBeforeSettle === 0, fixture);
   check("user message has a copy action", fixture.userCopyBeforeSettle === 1, fixture);
-  check("thinking content is never rendered", !fixture.visibleThinkingBeforeSettle, fixture);
+  check("思考以单行折叠行展示，行首带图标", fixture.rows === 1 && fixture.titles === "思考" && fixture.icons > 0 && fixture.rowAria.join("|") === "false", fixture);
+  check("思考正文默认不挂载 DOM", fixture.rowBodies === "", fixture);
+  check("答案正文不出现思考内容", !/native-secret|inline-secret|cross-part-secret/.test(fixture.answerText), fixture);
+  check("内联思考标签不进入思考行摘要", !/inline-secret|cross-part-secret/.test(fixture.chatText), fixture);
 
   const completed = await evaluate(`(() => {
     handleEvent({ type: "agent_settled" });
@@ -151,7 +161,10 @@ async function main() {
       buttonLabel: button && button.getAttribute("aria-label"),
       buttonWidth: button && button.getBoundingClientRect().width,
       actionsOverflow: actions && actions.scrollWidth - actions.clientWidth,
-      visibleThinking: /native-secret|inline-secret|cross-part-secret/.test(els.chat.textContent),
+      reasoningRows: document.querySelectorAll(".reasoning-row").length,
+      reasoningAria: [...document.querySelectorAll(".reasoning-header")].map((header) => header.getAttribute("aria-expanded")),
+      reasoningBodies: [...document.querySelectorAll(".reasoning-body")].map((body) => body.textContent).join("|"),
+      answerText: [...document.querySelectorAll(".msg-assistant .md")].map((item) => item.textContent).join("\\n"),
     };
   })()`);
   const finalIndex = completed.blocks.lastIndexOf("assistant");
@@ -160,7 +173,58 @@ async function main() {
   check("one copy action appears after completion", completed.actionCount === 1 && completed.buttonLabel === "复制回答", completed);
   check("copy action follows the final answer and file summary", finalIndex < filesIndex && filesIndex < actionsIndex, completed.blocks);
   check("copy control has stable dimensions without overflow", completed.buttonWidth === 28 && completed.actionsOverflow <= 1, completed);
-  check("completed answer still hides all thinking content", !completed.visibleThinking, completed);
+  check("完成后思考行仍默认折叠且正文不入 DOM", completed.reasoningRows === 1 && completed.reasoningAria.join("|") === "false" && completed.reasoningBodies === "", completed);
+  check("完成后答案正文仍不含思考内容", !/native-secret|inline-secret|cross-part-secret/.test(completed.answerText), completed);
+
+  const expandedReasoning = await evaluate(`(() => {
+    const header = document.querySelector(".reasoning-header");
+    header.click();
+    const opened = {
+      aria: header.getAttribute("aria-expanded"),
+      body: document.querySelector(".reasoning-body").textContent,
+      classes: document.querySelector(".reasoning-row").className,
+    };
+    header.click();
+    return {
+      opened,
+      closed: {
+        aria: header.getAttribute("aria-expanded"),
+        body: document.querySelector(".reasoning-body").textContent,
+      },
+    };
+  })()`);
+  check("点击思考行展开完整思考", expandedReasoning.opened.aria === "true" && expandedReasoning.opened.body === "native-secret" && expandedReasoning.opened.classes.includes("expanded"), expandedReasoning);
+  check("再次点击思考行收起并释放正文", expandedReasoning.closed.aria === "false" && expandedReasoning.closed.body === "", expandedReasoning);
+
+  const reasoningRunning = await evaluate(`(() => {
+    const streaming = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "第一行思考\\n第二行正在继续" }],
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+    };
+    handleEvent({ type: "message_start", message: streaming });
+    const row = [...document.querySelectorAll(".reasoning-row")].at(-1);
+    const running = {
+      classes: row.className,
+      summary: row.querySelector(".reasoning-summary-text").textContent,
+      followEnd: row.querySelector(".reasoning-summary").hasAttribute("data-follow-end"),
+      sweep: getComputedStyle(row.querySelector(".reasoning-header"), "::after").animationName,
+      body: row.querySelector(".reasoning-body").textContent,
+    };
+    handleEvent({ type: "message_end", message: streaming });
+    const settled = [...document.querySelectorAll(".reasoning-row")].at(-1);
+    const done = {
+      classes: settled.className,
+      summary: settled.querySelector(".reasoning-summary-text").textContent,
+      followEnd: settled.querySelector(".reasoning-summary").hasAttribute("data-follow-end"),
+      sweep: getComputedStyle(settled.querySelector(".reasoning-header"), "::after").animationName,
+    };
+    return { running, done, rows: document.querySelectorAll(".reasoning-row").length };
+  })()`);
+  check("运行中的思考行显示最新一行并有扫光", reasoningRunning.running.classes.includes("st-running") && reasoningRunning.running.summary === "第二行正在继续" && reasoningRunning.running.followEnd && reasoningRunning.running.sweep.includes("tool-row-sweep") && reasoningRunning.running.body === "", reasoningRunning);
+  check("思考结束后摘要回到第一行并停止扫光", !reasoningRunning.done.classes.includes("st-running") && reasoningRunning.done.summary === "第一行思考" && !reasoningRunning.done.followEnd && reasoningRunning.done.sweep === "none", reasoningRunning);
+  check("只有思考的消息也保留为一行操作", reasoningRunning.rows === 2, reasoningRunning);
 
   await send("Page.bringToFront");
   await evaluate(`window.focus()`);

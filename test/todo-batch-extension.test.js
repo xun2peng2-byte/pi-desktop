@@ -17,6 +17,8 @@ const SSH_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "s
 const DATABASE_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "database-tools.ts");
 const VISION_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "vision-tools.ts");
 const TEST_RUNNER_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "test-runner.ts");
+const BROWSER_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "browser-tools.ts");
+const IMAGE_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "image-tools.ts");
 
 test("todo batch applies ordered mixed mutations in one atomic request", () => {
   const seeded = core.applyTodoRequest(core.initialState(), {
@@ -159,6 +161,8 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     path.join(ROOT, "src", "main", "extensions", "codex-remote-compaction.ts"),
     TODO_EXTENSION_PATH,
     DESKTOP_TOOLS_EXTENSION_PATH,
+    BROWSER_TOOLS_EXTENSION_PATH,
+    IMAGE_TOOLS_EXTENSION_PATH,
     APPLY_PATCH_EXTENSION_PATH,
     SSH_TOOLS_EXTENSION_PATH,
     DATABASE_TOOLS_EXTENSION_PATH,

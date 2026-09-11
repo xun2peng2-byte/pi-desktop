@@ -91,10 +91,23 @@ function toolKeyArg(args, toolName = "") {
   if (toolName === "apply_patch") return applyPatchKeyArg(args.patch);
   const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];
   for (const key of preferred) {
-    if (typeof args[key] === "string") return args[key];
+    const text = argText(args[key]);
+    if (text) return text;
   }
   for (const value of Object.values(args)) {
-    if (typeof value === "string") return value.length > 90 ? value.slice(0, 90) + "…" : value;
+    const text = argText(value);
+    if (text) return text.length > 90 ? text.slice(0, 90) + "…" : text;
+  }
+  return "";
+}
+
+/** 参数里的可展示文本：字符串原样，字符串数组取首项（如搜索的 queries）。 */
+function argText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === "string" && item) return item;
+    }
   }
   return "";
 }
@@ -475,6 +488,79 @@ function createTextEl() {
   return el;
 }
 
+// --- 思考行（DSH 的 ReasoningRow） ------------------------------------------
+// 折叠态固定一行：图标 + 「思考」 + 摘要；运行中摘要跟随最新一行，结束后取第一行。
+// 正文只在用户展开时进入 DOM；复制、搜索与最终答复仍然只认可见文本。
+const REASONING_TITLE = "思考";
+const REASONING_SCAN_LIMIT = 4000;
+
+/** 折叠行摘要：去掉 Markdown 强调符号，运行中取最后一行、结束后取第一行。 */
+function reasoningSummary(text, running) {
+  const source = String(text == null ? "" : text);
+  // 只需要一行：流式期间只看尾部、结束后只看开头，避免超长思考每帧做全量替换与排版。
+  const slice = running ? source.slice(-REASONING_SCAN_LIMIT) : source.slice(0, REASONING_SCAN_LIMIT);
+  const line = slice.replaceAll("**", "");
+  if (!line.trim()) return "";
+  if (!running) {
+    const newline = line.indexOf("\n");
+    return newline === -1 ? line : line.slice(0, newline);
+  }
+  const visible = line.trimEnd();
+  const newline = visible.lastIndexOf("\n");
+  return newline === -1 ? visible : visible.slice(newline + 1);
+}
+
+function applyReasoningExpanded(el, rec) {
+  const expanded = rec.expanded === true;
+  const header = el.querySelector(".reasoning-header");
+  const body = el.querySelector(".reasoning-body");
+  header.setAttribute("aria-expanded", expanded ? "true" : "false");
+  PiTooltip.setText(header, expanded ? "收起思考过程" : "展开思考过程");
+  el.classList.toggle("expanded", expanded);
+  body.hidden = !expanded;
+  body.textContent = expanded ? rec.text || "" : "";
+}
+
+function updateReasoningRow(el, rec, text, running) {
+  rec.text = text;
+  el.classList.toggle("st-running", running === true);
+  const summary = el.querySelector(".reasoning-summary-text");
+  const next = reasoningSummary(text, running);
+  if (summary.textContent !== next) summary.textContent = next;
+  el.querySelector(".reasoning-summary").toggleAttribute("data-follow-end", running === true);
+  if (rec.expanded) el.querySelector(".reasoning-body").textContent = text;
+}
+
+function createReasoningRow(rec) {
+  const el = document.createElement("div");
+  el.className = "reasoning-row";
+  el.innerHTML =
+    '<button type="button" class="reasoning-header tool-item-header" aria-expanded="false" data-tip="展开思考过程">' +
+      '<span class="tool-leading" aria-hidden="true">' +
+        `<span class="tool-leading-icon">${toolIconSvg("think")}</span>` +
+        `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
+      "</span>" +
+      `<span class="reasoning-title">${REASONING_TITLE}</span>` +
+      '<span class="tool-sep" aria-hidden="true"></span>' +
+      '<span class="reasoning-summary"><span class="reasoning-summary-text"></span></span>' +
+    "</button>" +
+    '<div class="reasoning-body" hidden></div>';
+  el.querySelector(".reasoning-header").addEventListener("click", () => {
+    preserveChatScroll(el, () => {
+      rec.expanded = rec.expanded !== true;
+      applyReasoningExpanded(el, rec);
+    });
+  });
+  return el;
+}
+
+/** 助手消息的渲染文本：text part 先过滤内联思考标签，thinking part 原样给出行。 */
+function assistantPartTexts(parts) {
+  const stripped = stripThinkParts(parts.filter((part) => part.type === "text").map((part) => part.text));
+  let textIndex = 0;
+  return parts.map((part) => (part.type === "thinking" ? String(part.thinking || "") : stripped[textIndex++]));
+}
+
 function isCompletionReview(text) {
   return COMPLETION_REVIEW_PATTERN.test(text);
 }
@@ -517,9 +603,9 @@ function renderAssistantBody(bodyEl, block) {
     : typeof rawContent === "string"
       ? [{ type: "text", text: rawContent }]
       : [];
-  const visible = content.filter((p) => p.type === "text");
-  const visibleTexts = stripThinkParts(visible.map((p) => p.text));
-  const fileContext = visibleTexts.join("\n");
+  const visible = content.filter((p) => p.type === "text" || (p.type === "thinking" && !p.redacted && String(p.thinking || "").trim()));
+  const visibleTexts = assistantPartTexts(visible);
+  const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
   if (!block.streaming && isCompletionReview(fileContext)) {
     for (const rec of block.partEls || []) {
       if (rec.el && rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
@@ -557,12 +643,27 @@ function renderAssistantBody(bodyEl, block) {
       rec.el = null;
       rec.rendered = undefined;
       rec.type = part.type;
+      rec.expanded = false;
     }
     if (!rec.el || rec.el.parentNode !== bodyEl) {
       // 元素不存在或挂在旧 bodyEl 上（rebuildChat 后），重新创建
-      rec.el = createTextEl();
+      rec.el = part.type === "thinking" ? createReasoningRow(rec) : createTextEl();
       rec.rendered = undefined;
       bodyEl.insertBefore(rec.el, block.metaEl);
+      // 重建后恢复用户之前的展开状态
+      if (part.type === "thinking" && rec.expanded) applyReasoningExpanded(rec.el, rec);
+    }
+    // 思考：只更新单行摘要（运行中跟随最新一行），正文按需展开。
+    if (part.type === "thinking") {
+      const text = visibleTexts[i];
+      const running = !!block.streaming && i === visible.length - 1;
+      rec.empty = !text.trim();
+      if (rec.rendered !== text || rec.running !== running) {
+        rec.rendered = text;
+        rec.running = running;
+        updateReasoningRow(rec.el, rec, text, running);
+      }
+      continue;
     }
     // 文本：仅可见内容变化时重渲染；内联 reasoning 段已在上面统一过滤。
     const text = visibleTexts[i];
@@ -579,9 +680,9 @@ function renderAssistantBody(bodyEl, block) {
     }
   }
 
-  // 流式占位符：还没有可见文本输出时显示当前运行阶段（不展示思考内容）
-  const anyText = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
-  if (!anyText && block.streaming) {
+  // 流式占位符：还没有可见内容（文本或思考行）时显示当前运行阶段
+  const anyContent = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
+  if (!anyContent && block.streaming) {
     if (!block.phEl) {
       block.phEl = document.createElement("span");
       block.phEl.className = "streaming-thought";

@@ -148,9 +148,25 @@
 .toast-close:hover { color: var(--text); background: var(--bg-hover); }
 .toast-close:focus-visible { outline: none; box-shadow: var(--ring); }
 .toast-close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+/* 任务完成的副标题：耗时与回答摘要，让「跑完了什么」一目了然 */
+.toast-detail { display: block; margin-top: 3px; font-size: 11.5px; color: var(--text-dim); }
 .toast.warning { border-left-color: var(--yellow); }
 .toast.error { border-left-color: var(--red); }
 .toast.success { border-left-color: var(--green); }
+/* 悬停时暂停自动消失倒计时（见 notifications.js），可点区域给出明确反馈 */
+.toast.clickable { cursor: pointer; }
+.toast.clickable:hover { border-color: var(--accent); }
+.toast.task-done { border-left-color: var(--green); }
+.toast.task-done::before {
+  content: "✓";
+  position: absolute;
+  top: 11px;
+  left: -1px;
+  width: 16px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--green);
+}
 @keyframes slide-in { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* ---------------- 启动画面 ---------------- */

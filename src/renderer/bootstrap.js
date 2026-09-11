@@ -19,6 +19,15 @@ if (typeof GitPanel !== "undefined") GitPanel.init(panelContext);
 if (typeof DbPanel !== "undefined") DbPanel.init(panelContext);
 if (typeof UsagePanel !== "undefined") UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
 if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });
+if (typeof NotificationCenter !== "undefined") {
+  // 通知中心：任务完成 → 记入历史 + 失焦时发系统通知；点条目/系统通知 → 跳到对应会话。
+  NotificationCenter.init({
+    api,
+    els,
+    onOpenSession: (file) => openSessionFromNotification(file),
+    onShowDetail: (title, detail) => showErrorDetail(title, detail, []),
+  });
+}
 if (typeof WorkspaceTabs !== "undefined") WorkspaceTabs.init(workspaceContext);
 
 // Existing CDP fixtures inspect state and call the preload API through these aliases.

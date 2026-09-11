@@ -210,110 +210,20 @@ const nextBlockId = () => `b${++blockSeq}`;
 // 小工具
 // ---------------------------------------------------------------------------
 
-function mountToast(el, ms) {
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "toast-close";
-  close.setAttribute("data-tip", "关闭通知");
-  close.setAttribute("aria-label", "关闭通知");
-  close.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
-  close.addEventListener("click", () => el.remove());
-  el.appendChild(close);
-  els.toasts.appendChild(el);
-  setTimeout(() => el.remove(), ms);
-}
+// ---------------------------------------------------------------------------
+// 通知：统一走 NotificationCenter（分级 + 历史 + 系统通知），
+// 这里只保留 toast()/mountToast() 的兼容入口与错误详情弹窗。
+// ---------------------------------------------------------------------------
 
+/** 兼容入口：纯操作反馈只弹 toast，不进通知中心（分级规则见 notification-classify.js）。 */
 function toast(message, kind = "info", ms = 5200) {
-  const el = document.createElement("div");
-  el.className = `toast ${kind}`;
-  el.textContent = message;
-  mountToast(el, ms);
-  recordNotification(message, kind);
+  return NotificationCenter.notify(message, kind, { ms });
 }
 
-// --- 通知中心：toast 历史面板 --------------------------------------------------
-
-const notificationHistory = [];
-const NOTIFICATION_LIMIT = 100;
-let notifPanel = null;
-
-function recordNotification(message, kind) {
-  notificationHistory.unshift({ text: String(message), kind, t: Date.now() });
-  if (notificationHistory.length > NOTIFICATION_LIMIT) notificationHistory.length = NOTIFICATION_LIMIT;
-  if (!notifPanel || notifPanel.hidden) updateNotifBadge(true);
+/** 兼容入口：扩展/更新模块自建 toast 元素后挂载。 */
+function mountToast(el, ms) {
+  return NotificationCenter.mount(el, { ms });
 }
-
-function updateNotifBadge(unread) {
-  if (!els.notifBadge) return;
-  if (unread === false) els.notifBadge.hidden = true;
-  else if (unread === true) els.notifBadge.hidden = false;
-}
-
-function renderNotifPanel() {
-  const list = notifPanel.querySelector(".notif-list");
-  if (!notificationHistory.length) {
-    list.innerHTML = '<div class="notif-empty">暂无通知</div>';
-    return;
-  }
-  list.innerHTML = "";
-  const KIND_LABEL = { info: "信息", success: "成功", warning: "警告", error: "错误" };
-  for (const item of notificationHistory) {
-    const row = document.createElement("div");
-    row.className = `notif-row ${item.kind || "info"}`;
-    row.innerHTML =
-      `<span class="notif-kind">${KIND_LABEL[item.kind] || "信息"}</span>` +
-      `<span class="notif-text"></span>` +
-      `<span class="notif-time">${fmtTime(item.t)}</span>`;
-    row.querySelector(".notif-text").textContent = item.text;
-    row.title = item.text;
-    list.appendChild(row);
-  }
-}
-
-function toggleNotifPanel(open) {
-  const shouldOpen = open != null ? open : !notifPanel || notifPanel.hidden;
-  if (!shouldOpen) {
-    if (notifPanel) notifPanel.hidden = true;
-    els.btnNotifications.setAttribute("aria-expanded", "false");
-    return;
-  }
-  if (!notifPanel) {
-    notifPanel = document.createElement("div");
-    notifPanel.id = "notif-panel";
-    notifPanel.innerHTML =
-      '<div class="notif-head"><span>通知</span>' +
-      '<button type="button" class="notif-clear" data-tip="清空全部通知">清空</button></div>' +
-      '<div class="notif-list"></div>';
-    document.body.appendChild(notifPanel);
-    notifPanel.querySelector(".notif-clear").addEventListener("click", () => {
-      notificationHistory.length = 0;
-      renderNotifPanel();
-    });
-    document.addEventListener("click", (e) => {
-      if (!notifPanel.hidden && !notifPanel.contains(e.target) && e.target !== els.btnNotifications && !els.btnNotifications.contains(e.target)) {
-        toggleNotifPanel(false);
-      }
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !notifPanel.hidden) {
-        e.stopPropagation();
-        toggleNotifPanel(false);
-      }
-    }, true);
-  }
-  const rect = els.btnNotifications.getBoundingClientRect();
-  notifPanel.style.top = rect.bottom + 6 + "px";
-  notifPanel.style.right = Math.max(8, window.innerWidth - rect.right - 8) + "px";
-  renderNotifPanel();
-  notifPanel.hidden = false;
-  els.btnNotifications.setAttribute("aria-expanded", "true");
-  updateNotifBadge(false);
-}
-
-els.btnNotifications.addEventListener("click", (e) => {
-  e.stopPropagation();
-  toggleNotifPanel();
-});
 
 async function copyText(text, successMessage = "已复制", ms = 1200) {
   try {
@@ -398,7 +308,7 @@ function showErrorDetail(title, detail, actions = []) {
   els.appModalOverlay.classList.remove("hidden");
 }
 
-/** 错误 toast：摘要 + 「查看详情」链接 + 可选恢复操作 */
+/** 错误 toast：摘要 + 「查看详情」链接 + 可选恢复操作（带详情时记入通知中心） */
 function showErrorToast(message, detail, actions = []) {
   const el = document.createElement("div");
   el.className = "toast error";
@@ -407,17 +317,23 @@ function showErrorToast(message, detail, actions = []) {
     const link = document.createElement("button");
     link.className = "toast-detail-link";
     link.textContent = "查看详情";
-    link.addEventListener("click", () => {
+    link.addEventListener("click", (event) => {
+      event.stopPropagation();
       showErrorDetail(message, detail, actions);
-      el.remove();
+      NotificationCenter.dismiss(el);
     });
     el.appendChild(link);
   }
   for (const action of actions) {
     if (!action || typeof action.run !== "function" || !action.label) continue;
-    el.appendChild(createErrorActionButton(action, { toastLink: true, onSuccess: () => el.remove() }));
+    el.appendChild(createErrorActionButton(action, { toastLink: true, onSuccess: () => NotificationCenter.dismiss(el) }));
   }
-  mountToast(el, detail || actions.length ? 15000 : 8000);
+  NotificationCenter.notify(message, "error", {
+    toast: el,
+    detail,
+    ms: detail || actions.length ? 15000 : 8000,
+  });
+  return el;
 }
 
 function escapeHtml(s) {

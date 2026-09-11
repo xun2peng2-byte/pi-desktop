@@ -56,28 +56,119 @@ test("Codex Fast control sits beside thinking strength and is OAuth-gated", () =
 test("all renderer toasts use the dismissible shared mount", () => {
   const app = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
   const updates = fs.readFileSync(path.join(rendererDir, "app-updates.js"), "utf8");
-  const start = app.indexOf("function mountToast");
-  const end = app.indexOf("\nfunction toast", start);
-  const listeners = {};
-  const close = {
-    setAttribute(name, value) { this[name] = value; },
-    addEventListener(name, listener) { listeners[name] = listener; },
-  };
-  const toast = {
-    appendChild(child) { this.close = child; },
-    remove() { this.removed = true; },
-  };
-  const context = vm.createContext({
-    document: { createElement: () => close },
-    els: { toasts: { appendChild(element) { this.toast = element; } } },
-    setTimeout() {},
-    toast,
-  });
+  const center = fs.readFileSync(path.join(rendererDir, "notifications.js"), "utf8");
 
-  vm.runInContext(`${app.slice(start, end)}; mountToast(toast, 5000)`, context);
-  assert.equal(toast.close["aria-label"], "关闭通知");
-  listeners.click();
-  assert.equal(toast.removed, true);
-  assert.equal((app.match(/^\s+mountToast\(el,/gm) || []).length, 2);
-  assert.match(updates, /mountToast\(el, 15000\)/);
+  // toast 的挂载、关闭按钮、自动消失与悬停暂停统一由 NotificationCenter 负责，
+  // 业务模块只能通过 toast()/mountToast() 入口使用，不能自己 setTimeout 移除。
+  assert.equal((app.match(/^function mountToast/gm) || []).length, 1);
+  assert.match(app, /return NotificationCenter\.mount\(el, \{ ms \}\)/);
+  assert.match(app, /return NotificationCenter\.notify\(message, kind, \{ ms \}\)/);
+  assert.equal((updates.match(/mountToast\(el, 15000\)/g) || []).length, 0, "更新提示改用共享入口");
+  assert.match(updates, /NotificationCenter\.mount\(el, \{ ms: 15000 \}\)/);
+  assert.match(updates, /NotificationCenter\.dismiss\(el\)/);
+  assert.match(center, /function scheduleDismiss/);
+  assert.match(center, /addEventListener\("pointerenter", \(\) => clearTimer\(el\)\)/);
+  assert.match(center, /close\.addEventListener\("click"/);
+
+  // 行为验证：真实挂载 → 关闭按钮可移除；悬停暂停 → 清除定时器
+  const toastBox = new FakeToastBox();
+  const centerModule = loadNotificationCenter({ els: { toasts: toastBox } });
+  const el = centerModule.notify("测试通知", "info", { ms: 4000 });
+  assert.equal(toastBox.children.length, 1);
+  assert.equal(el.querySelector(".toast-close").__attrs["aria-label"], "关闭通知");
+  el.querySelector(".toast-close").__dispatch("click");
+  assert.equal(toastBox.children.length, 0, "关闭按钮立即移除 toast");
 });
+
+/** 极简 toast 容器 + 元素，只为验证 mount/close 契约 */
+class FakeToastBox {
+  constructor() {
+    this.children = [];
+  }
+  appendChild(el) {
+    el.parentNode = this;
+    this.children.push(el);
+    return el;
+  }
+  querySelectorAll() {
+    return this.children.slice();
+  }
+}
+
+function fakeElement(tag) {
+  const el = {
+    tagName: tag,
+    children: [],
+    parentNode: null,
+    __attrs: {},
+    __classes: new Set(),
+    __handlers: new Map(),
+    textContent: "",
+    setAttribute(name, value) { el.__attrs[name] = String(value); },
+    getAttribute(name) { return name in el.__attrs ? el.__attrs[name] : null; },
+    hasAttribute(name) { return name in el.__attrs; },
+    addEventListener(type, handler) {
+      if (!el.__handlers.has(type)) el.__handlers.set(type, []);
+      el.__handlers.get(type).push(handler);
+    },
+    __dispatch(type) {
+      for (const handler of el.__handlers.get(type) || []) handler({ target: el, stopPropagation() {} });
+    },
+    appendChild(child) {
+      child.parentNode = el;
+      el.children.push(child);
+      return child;
+    },
+    remove() {
+      if (!el.parentNode) return;
+      const index = el.parentNode.children.indexOf(el);
+      if (index >= 0) el.parentNode.children.splice(index, 1);
+      el.parentNode = null;
+    },
+    querySelector(selector) {
+      return el.querySelectorAll(selector)[0] || null;
+    },
+    querySelectorAll(selector) {
+      const className = selector.replace(/^\./, "");
+      const found = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.__classes.has(className)) found.push(child);
+          walk(child);
+        }
+      };
+      walk(el);
+      return found;
+    },
+  };
+  Object.defineProperty(el, "className", {
+    get: () => [...el.__classes].join(" "),
+    set: (value) => { el.__classes = new Set(String(value).split(/\s+/).filter(Boolean)); },
+  });
+  return el;
+}
+
+/** 在最小沙箱里加载分级 + 历史 + 通知中心三个模块 */
+function loadNotificationCenter({ els }) {
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    document: { createElement: fakeElement, body: fakeElement("body"), hasFocus: () => true, visibilityState: "visible" },
+    window: { innerWidth: 1400 },
+    location: { hash: "" },
+    localStorage: { getItem: () => null, setItem() {} },
+    setInterval: () => 0,
+    setTimeout: (fn) => { sandbox.__timers.push(fn); return sandbox.__timers.length; },
+    clearTimeout: () => {},
+    __timers: [],
+  };
+  sandbox.globalThis = sandbox;
+  for (const file of ["notification-classify.js", "notification-history.js", "notifications.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(rendererDir, file), "utf8"), sandbox, { filename: file });
+  }
+  sandbox.NotificationCenter.init({ els, onOpenSession() {} });
+  return sandbox.NotificationCenter;
+}

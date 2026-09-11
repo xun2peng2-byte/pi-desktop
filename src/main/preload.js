@@ -236,6 +236,15 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("git:updateToast", listener);
   },
 
+  // 系统通知：窗口不在前台时弹 macOS/Windows 原生通知，点击后唤起窗口并回跳会话
+  notifySystem: (payload) => ipcRenderer.invoke("notification:system", payload || {}),
+  setNotificationBadge: (count) => ipcRenderer.invoke("notification:badge", count),
+  onNotificationClick: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("notification:click", listener);
+    return () => ipcRenderer.removeListener("notification:click", listener);
+  },
+
   // shell
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   showItem: (p) => ipcRenderer.invoke("shell:showItem", p),

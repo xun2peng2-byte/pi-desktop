@@ -1,5 +1,7 @@
 "use strict";
 
+const { registerNotificationIpc } = require("./notification-ipc");
+
 function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     await getStartupRecoveryReady();
@@ -116,6 +118,7 @@ function registerAppIpc(deps) {
   registerProjectIpc(deps);
   registerClipboardIpc(deps);
   registerKernelIpc(deps);
+  registerNotificationIpc(deps);
 }
 
 module.exports = { registerAppIpc };

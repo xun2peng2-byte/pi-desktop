@@ -18,6 +18,8 @@ const path = require("path");
 
 const PORT = process.env.CDP_PORT || 9333;
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+// 隔离测试（test_run）会把会话根指到 PI_CODING_AGENT_SESSION_DIR，夹具必须写进同一个根。
+const SESSION_ROOT = process.env.PI_CODING_AGENT_SESSION_DIR || path.join(AGENT_DIR, "sessions");
 const FIXTURE_CWD = "/private/tmp/todo-e2e/proj";
 const SCREENSHOT_PATH = process.env.TODO_SCREENSHOT || path.join(os.tmpdir(), "pi-todo-batch-e2e.png");
 const USAGE = {
@@ -38,7 +40,7 @@ const HISTORY_TASKS = [
 
 function writeFixture() {
   fs.mkdirSync(FIXTURE_CWD, { recursive: true });
-  const dir = path.join(AGENT_DIR, "sessions", "--private-tmp-todo-e2e-proj--");
+  const dir = path.join(SESSION_ROOT, "--private-tmp-todo-e2e-proj--");
   fs.mkdirSync(dir, { recursive: true });
   for (const file of fs.readdirSync(dir)) fs.rmSync(path.join(dir, file), { recursive: true, force: true });
 
@@ -208,7 +210,7 @@ async function main() {
     const body = card.querySelector(".tool-body");
     return {
       cards: document.querySelectorAll(".activity-body > .tool-card").length,
-      keyarg: card.querySelector(".tool-keyarg").textContent,
+      keyarg: card.querySelector(".tool-preview").textContent,
       rows: body.querySelectorAll(".todo-row").length,
       text: body.textContent,
       nested: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
@@ -265,7 +267,7 @@ async function main() {
       panelText: document.getElementById("todo-panel").textContent,
     };
   })()`);
-  check("新用户请求只新增一个执行组", live.groups === 2 && live.tools === 0 && live.currentItems === 1, live);
+  check("新用户请求只新增一个执行组并直接展示操作行", live.groups === 2 && live.tools === 1 && live.currentItems === 1, live);
   check("一次 batch 同步多个状态并实时显示 2/3", live.task === "任务 2/3" && live.state.tasks[0].status === "completed" && live.state.tasks[2].status === "in_progress", live);
   check("已展开面板原地刷新且保持展开", live.panelProgress === "2/3" && live.panelAria === "true" && live.panelRows.length === 3 && live.panelRows[0].includes("done") && live.panelRows[2].includes("active") && live.panelText.includes("正在处理丙"), live);
 
@@ -291,7 +293,6 @@ async function main() {
       status: group.className,
       state: state.todo,
     };
-    group.querySelector(".activity-header").click();
     const card = document.querySelector('[data-tool-call-id="todo_batch_error"]');
     return {
       collapsed,
