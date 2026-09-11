@@ -74,7 +74,7 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 
 .session-inspector-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   flex: none;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
@@ -180,13 +180,25 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 
 .session-inspector-activity { display: flex; flex-direction: column; }
 .session-inspector-activity-row {
+  width: 100%;
   min-height: 42px;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
+  border: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
 }
+.session-inspector-activity-row:hover { background: var(--bg-hover); }
+.session-inspector-activity-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
+.session-inspector-activity-row.active { background: var(--accent-soft); }
+.session-inspector-activity-row.active .session-inspector-activity-copy b { color: var(--text); }
+.session-inspector-activity-row.static { cursor: default; }
 .session-inspector-activity-status { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--text-faint); }
 .session-inspector-activity-status.running { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: pulse 1.2s infinite; }
 .session-inspector-activity-status.done { background: var(--green); }
@@ -195,6 +207,37 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 .session-inspector-activity-copy b { color: var(--text-dim); font-size: 11.5px; font-weight: 600; }
 .session-inspector-activity-copy span { overflow: hidden; color: var(--text-faint); font: 10px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .session-inspector-activity-state { flex: none; color: var(--text-faint); font-size: 10px; }
+
+/* 操作详情：审阅栏「操作」标签（聊天里点操作行 / 活动列表选中） */
+.session-inspector-tool { padding: 10px 12px 18px; }
+.session-inspector-tool-head { display: flex; align-items: flex-start; gap: 8px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
+.session-inspector-tool-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: none;
+  border-radius: 6px; color: var(--accent); background: var(--accent-soft);
+}
+.session-inspector-tool-icon svg { width: 13px; height: 13px; fill: currentColor; }
+.session-inspector-tool-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.session-inspector-tool-title { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; font-weight: 650; }
+.session-inspector-tool-status { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text-faint); font-size: 10.5px; font-weight: 500; }
+.session-inspector-tool-status.running { color: var(--yellow); }
+.session-inspector-tool-status.done { color: var(--green); }
+.session-inspector-tool-status.error { color: var(--red); }
+.session-inspector-tool-meta { overflow: hidden; color: var(--text-faint); font: 10px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.session-inspector-tool-copy-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: none;
+  padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-faint); cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.session-inspector-tool-copy-btn svg { width: 13px; height: 13px; }
+.session-inspector-tool-copy-btn:hover { color: var(--text); background: var(--bg-hover); }
+.session-inspector-tool-copy-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
+.session-inspector-tool-body { margin-top: 8px; overflow-x: auto; }
+.session-inspector-tool-body .tool-output { max-height: none; overflow: visible; font-size: 11px; }
+.session-inspector-tool-body .tool-args { font-size: 10.5px; }
+.session-inspector-tool-body .tool-command-detail { font-size: 11px; }
+.session-inspector-tool-body .tool-exit { font-size: 10px; }
+.session-inspector-tool-body .diff { min-width: max-content; font-size: 10.5px; }
+.session-inspector-tool-body .tool-todo { font-size: 11.5px; }
 
 .session-inspector-empty {
   min-height: 220px;

@@ -40,14 +40,14 @@ test("manual disclosures preserve their anchor instead of forcing the chat to bo
   const app = renderer("app.js");
   const blocks = renderer("chat-blocks.js");
   const activity = renderer("tool-activity.js");
-  const css = renderer("styles-chat.css");
 
   assert.match(app, /function preserveChatScroll\(anchor, update\)/);
   assert.match(app, /stickToBottom = false;\s*\n\s*update\(\);\s*\n\s*els\.chat\.scrollTop \+= anchor\.getBoundingClientRect\(\)\.top - top;/);
   assert.match(blocks, /preserveChatScroll\(el, \(\) => \{/);
   assert.match(activity, /preserveChatScroll\(el, \(\) => \{/);
-  assert.match(css, /\.tool-card-inline-edit\.expanded > \.tool-inline-header \{[^}]*position: sticky/);
-  assert.match(css, /\.tool-card-inline-edit\.expanded > \.tool-body \{[^}]*max-height: 65vh[^}]*overflow: auto/);
+  // 操作行不再就地撑开正文：详情开在会话右侧审阅栏，对话流保持可见。
+  assert.match(activity, /openSessionInspectorTool\(block\)/);
+  assert.doesNotMatch(activity, /class="tool-body"/);
 });
 
 test("preserveChatScroll compensates for disclosure height changes", () => {

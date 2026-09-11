@@ -620,7 +620,6 @@
 .tool-item-header:focus-visible .tool-leading-icon { opacity: 0; }
 .tool-item-header:hover .tool-leading-chevron,
 .tool-item-header:focus-visible .tool-leading-chevron { opacity: 1; }
-.tool-card-inline.expanded .tool-leading-icon { opacity: 0; }
 .tool-card-inline.expanded .tool-leading-chevron { opacity: 1; transform: rotate(90deg); }
 /* 标题（动作）与预览（目标）分工：标题短而稳定，预览吃掉剩余宽度。 */
 .tool-inline-header > .tool-name {
@@ -644,20 +643,6 @@
 }
 .tool-disclosure-header:hover { background: var(--bg-hover); }
 .tool-disclosure-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
-.tool-disclosure-chevron {
-  display: inline-flex; width: 14px; height: 14px; margin-left: auto; flex: none;
-  color: var(--text-faint); transition: transform 0.22s var(--ease);
-}
-.tool-disclosure-chevron svg { display: block; width: 14px; height: 14px; }
-.tool-card-inline-disclosure.expanded .tool-disclosure-chevron { transform: rotate(90deg); }
-.tool-card-inline-disclosure > .tool-body { border-top: 1px solid var(--border); }
-.tool-card-inline .tool-body {
-  display: block; margin: 0 10px 5px 34px; padding: 0; border-left: 0;
-}
-.tool-card-inline-edit.expanded > .tool-inline-header {
-  position: sticky; top: 0; z-index: 2; background: var(--bg); box-shadow: 0 1px 0 var(--border);
-}
-.tool-card-inline-edit.expanded > .tool-body { max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
 .tool-command-header {
   display: flex; align-items: center; gap: 8px; width: 100%;
   min-height: 24px; padding: 2.5px 10px; border: 0; border-radius: var(--r-md);
@@ -667,11 +652,7 @@
 .tool-command-header:hover { background: var(--bg-hover); }
 .tool-command-header:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .tool-command-header > .tool-command-detail { flex: 1; min-width: 0; padding: 6px 0 5px; color: var(--text-dim); }
-.tool-card-inline-command > .tool-body {
-  margin: 0 10px 7px 34px; padding: 0; border-left: 0; border-top: 1px solid var(--border);
-}
 .tool-card-inline-command.st-error .tool-preview { color: color-mix(in srgb, var(--red) 72%, var(--text-faint)); }
-.tool-card-inline .tool-todo { padding-top: 3px; }
 
 /* 新操作出现时的入场动效：整行上浮淡入，并按顺序依次错开。 */
 @keyframes tool-row-enter {
@@ -681,8 +662,8 @@
 .tool-card.tool-row-enter { animation: tool-row-enter 0.22s var(--ease) backwards; animation-delay: calc(var(--row-enter-index, 0) * 26ms); }
 
 /* 执行中的那一行：DSH 的扫光，一条微光自左向右掠过整行。 */
-.tool-card.st-running:not(.expanded) > .tool-item-header { position: relative; overflow: hidden; }
-.tool-card.st-running:not(.expanded) > .tool-item-header::after {
+.tool-card.st-running > .tool-item-header { position: relative; overflow: hidden; }
+.tool-card.st-running > .tool-item-header::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;
   background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--text) 9%, transparent) 55%, transparent 100%);
   animation: tool-row-sweep 2.6s ease-out infinite;
@@ -746,14 +727,12 @@
 .tool-status.done { color: var(--green); }
 .tool-status.error { color: var(--red); }
 
-.tool-body { display: none; }
-
 .tool-args { padding: 6px 0; font-family: var(--mono); font-size: 12px; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
 .tool-command-detail { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0 9px; color: var(--text-dim); font-family: var(--mono); font-size: 12px; line-height: 1.58; }
 .tool-command-prompt { flex: none; color: var(--text-faint); user-select: none; }
 .tool-command-detail code { min-width: 0; flex: 1; color: inherit; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.tool-card-inline-command:not(.expanded) .tool-command-detail { overflow: hidden; }
-.tool-card-inline-command:not(.expanded) .tool-command-detail code {
+.tool-card-inline-command .tool-command-detail { overflow: hidden; }
+.tool-card-inline-command .tool-command-detail code {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
 }
 .tool-output { padding: 6px 0; font-family: var(--mono); font-size: 12px; line-height: 1.58; white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow-y: auto; color: var(--text-dim); }

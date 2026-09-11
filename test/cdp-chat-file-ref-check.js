@@ -4,6 +4,7 @@
 "use strict";
 
 const { createCdpClient } = require("./cdp-client");
+const { execSync } = require("child_process");
 
 const fs = require("fs");
 const os = require("os");
@@ -137,6 +138,12 @@ async function main() {
     let copiedPath = "";
     try { copiedPath = await navigator.clipboard.readText(); } catch (error) { copiedPath = String(error); }
 
+    // 复制：把文件本体写入系统剪贴板（访达/资源管理器可粘贴）
+    existing.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
+    document.querySelector('.file-chip-ctx-menu [data-act="copy-file"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const copyFileToast = [...document.querySelectorAll(".toast")].map((el) => el.textContent.trim()).join("|");
+
     existing.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
     document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     const closesOnOutsideClick = !document.querySelector(".file-chip-ctx-menu");
@@ -171,6 +178,7 @@ async function main() {
       contextMenuActs,
       contextMenuLabels,
       copiedPath,
+      copyFileToast,
       closesOnOutsideClick,
       closesOnEscape,
       openingState,
@@ -210,11 +218,30 @@ async function main() {
   );
   check(
     "confirmed file has the requested context-menu actions",
-    result.final.contextMenuActs.join("|") === "open|open-with|reveal|copy-path"
-      && result.final.contextMenuLabels.join("|") === "打开|选择打开方式…|在资源管理器中显示|复制绝对路径",
+    result.final.contextMenuActs.join("|") === "open|open-with|reveal|copy-file|copy-path"
+      && result.final.contextMenuLabels.join("|") === "打开|选择打开方式…|在资源管理器中显示|复制|复制绝对路径",
     result.final
   );
   check("copy absolute path writes the resolved target", result.final.copiedPath === path.join(output, existingName), result.final);
+  // 剪贴板文件格式与访达复制文件时一致（«class furl»），可直接粘贴
+  if (process.platform === "darwin") {
+    let pasted = "";
+    try {
+      pasted = execSync(
+        `osascript -e 'try' -e 'set f to the clipboard as «class furl»' -e 'return POSIX path of f' -e 'end try'`,
+        { encoding: "utf8" }
+      ).trim();
+    } catch (error) {
+      pasted = String(error && error.message ? error.message : error);
+    }
+    check(
+      "copy writes the file itself to the system clipboard",
+      pasted === path.join(output, existingName) && result.final.copyFileToast.includes("已复制文件"),
+      { pasted, copyFileToast: result.final.copyFileToast }
+    );
+  } else {
+    check("copy writes the file itself to the system clipboard (skipped off macOS)", true);
+  }
   check("context menu closes on outside click and Escape", result.final.closesOnOutsideClick && result.final.closesOnEscape, result.final);
   check("click handler enters an opening state", result.final.openingState, result.final);
   check("click uses the confirmed resolved path", result.final.existingTagAfterMissingResolvedClick === "CODE", result.final);

@@ -204,35 +204,35 @@ async function main() {
   check("展开面板显示完整任务状态并保留键盘焦点", panelExpanded.aria === "true" && panelExpanded.stateCollapsed === false && panelExpanded.focusRetained && panelExpanded.rows.length === 3 && panelExpanded.rows[0].cls.includes("active") && panelExpanded.rows[0].text.includes("正在处理甲") && panelExpanded.rows[1].cls.includes("done") && panelExpanded.rows[2].cls.includes("pending"), panelExpanded);
 
   console.log("[2] 执行组内任务工具仍保持单行收起");
-  const taskBody = await evaluate(`(() => {
+  const taskRow = await evaluate(`(() => {
     document.querySelector(".activity-header").click();
     const card = document.querySelector('[data-tool-call-id="todo_batch_history"]');
-    const body = card.querySelector(".tool-body");
     return {
       cards: document.querySelectorAll(".activity-body > .tool-card").length,
       keyarg: card.querySelector(".tool-preview").textContent,
-      rows: body.querySelectorAll(".todo-row").length,
-      text: body.textContent,
-      nested: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
-      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+      inlineBody: !!card.querySelector(".tool-body"),
+      expandedAttrs: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
       whiteSpace: getComputedStyle(card.querySelector(".tool-item-header")).whiteSpace,
     };
   })()`);
-  check("执行组内只有一个 batch 任务摘要", taskBody.cards === 1 && taskBody.keyarg.startsWith("批量"), taskBody);
-  check("任务正文默认收起且摘要只有一行", taskBody.rows === 0 && taskBody.text === "" && taskBody.nested === 1 && taskBody.aria === "false" && taskBody.whiteSpace === "nowrap", taskBody);
+  check("执行组内只有一个 batch 任务摘要", taskRow.cards === 1 && taskRow.keyarg.startsWith("批量"), taskRow);
+  check("任务行只有一行摘要，不挂任务正文", !taskRow.inlineBody && taskRow.expandedAttrs === 0 && taskRow.whiteSpace === "nowrap", taskRow);
 
+  await evaluate(`document.querySelector('[data-tool-call-id="todo_batch_history"] .tool-item-header').click()`);
+  await waitFor(`!document.getElementById("session-inspector").hidden && !!document.querySelector("#session-inspector-body .session-inspector-tool-body")`, 5000, "任务详情在右侧审阅栏打开");
   const taskExpanded = await evaluate(`(() => {
-    const card = document.querySelector('[data-tool-call-id="todo_batch_history"]');
-    card.querySelector(".tool-item-header").click();
-    const body = card.querySelector(".tool-body");
+    const panel = document.getElementById("session-inspector-body");
+    const body = panel.querySelector(".session-inspector-tool-body");
     return {
       rows: body.querySelectorAll(".todo-row").length,
       text: body.textContent,
       hasJson: body.textContent.includes('"tasks"'),
-      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+      chatVisible: !document.getElementById("session-view").classList.contains("hidden"),
     };
   })()`);
-  check("点击任务摘要后显示三行任务而不倾倒 JSON", taskExpanded.rows === 3 && taskExpanded.text.includes("历史任务甲") && taskExpanded.text.includes("历史任务丙") && !taskExpanded.hasJson && taskExpanded.aria === "true", taskExpanded);
+  check("点击任务摘要在右侧显示三行任务而不倾倒 JSON", taskExpanded.rows === 3 && taskExpanded.text.includes("历史任务甲") && taskExpanded.text.includes("历史任务丙") && !taskExpanded.hasJson && taskExpanded.chatVisible, taskExpanded);
+  await evaluate(`setSessionInspectorOpen(false)`);
+  await waitFor(`document.getElementById("session-inspector").hidden`, 5000, "审阅栏收起");
 
   console.log("[3] 实时 batch 一次更新多个任务");
   await evaluate(`document.querySelector(".activity-header").click()`);
@@ -297,25 +297,21 @@ async function main() {
     return {
       collapsed,
       inline: card.classList.contains("tool-card-inline"),
-      nested: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
-      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
+      expandedAttrs: card.querySelectorAll(".tool-item-header[aria-expanded]").length,
+      inlineBody: !!card.querySelector(".tool-body"),
       status: card.className,
-      body: card.querySelector(".tool-body").textContent,
     };
   })()`);
   check("失败仍留在同一请求执行组且外层不显示错误", failed.collapsed.groups === 2 && failed.collapsed.items === 2 && failed.collapsed.summary === "已执行 2 项操作" && failed.collapsed.status.includes("st-error"), failed);
   check("失败 batch 未提交第一步更新", failed.collapsed.state.tasks[2].status === "in_progress" && failed.collapsed.task === "任务 2/3", failed);
-  check("错误任务也默认单行收起", failed.inline && failed.nested === 1 && failed.aria === "false" && failed.status.includes("st-error") && failed.body === "", failed);
+  check("错误任务也只保留单行摘要", failed.inline && failed.expandedAttrs === 0 && !failed.inlineBody && failed.status.includes("st-error"), failed);
 
-  const failedExpanded = await evaluate(`(() => {
-    const card = document.querySelector('[data-tool-call-id="todo_batch_error"]');
-    card.querySelector(".tool-item-header").click();
-    return {
-      aria: card.querySelector(".tool-item-header").getAttribute("aria-expanded"),
-      body: card.querySelector(".tool-body").textContent,
-    };
-  })()`);
-  check("点击错误任务摘要后显示回滚原因", failedExpanded.aria === "true" && failedExpanded.body.includes("#999") && failedExpanded.body.includes("no changes applied"), failedExpanded);
+  await evaluate(`document.querySelector('[data-tool-call-id="todo_batch_error"] .tool-item-header').click()`);
+  await waitFor(`!document.getElementById("session-inspector").hidden && !!document.querySelector("#session-inspector-body .session-inspector-tool-body")`, 5000, "失败任务详情在右侧审阅栏打开");
+  const failedExpanded = await evaluate(`document.getElementById("session-inspector-body").querySelector(".session-inspector-tool-body").textContent`);
+  check("右侧详情显示回滚原因", failedExpanded.includes("#999") && failedExpanded.includes("no changes applied"), failedExpanded);
+  await evaluate(`setSessionInspectorOpen(false)`);
+  await waitFor(`document.getElementById("session-inspector").hidden`, 5000, "审阅栏收起");
 
   const groups = await evaluate(`document.querySelectorAll(".activity-group").length`);
   await evaluate(`document.querySelectorAll(".activity-group")[${groups - 1}].querySelector(".activity-header").click()`);

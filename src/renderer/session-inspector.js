@@ -307,14 +307,76 @@ function inspectorTabHtml(id, label, count) {
   const selected = state.inspectorTab === id;
   return `<button type="button" class="session-inspector-tab${selected ? " active" : ""}" ` +
     `data-inspector-tab="${id}" role="tab" aria-selected="${selected ? "true" : "false"}">` +
-    `<span>${label}</span><span class="session-inspector-tab-count">${count}</span></button>`;
+    `<span>${label}</span>${count ? `<span class="session-inspector-tab-count">${count}</span>` : ""}</button>`;
 }
 
 function renderInspectorTabs(data) {
   els.sessionInspectorTabs.innerHTML =
     inspectorTabHtml("files", "变更", data.files.length) +
     inspectorTabHtml("todo", "任务", data.tasks.length) +
-    inspectorTabHtml("activity", "活动", data.activity.length);
+    inspectorTabHtml("activity", "活动", data.activity.length) +
+    inspectorTabHtml("tool", "操作", 0);
+}
+
+/** 右侧审阅栏当前展示的操作块；聊天行与「活动」列表都只写入 toolCallId。 */
+function inspectorToolBlock() {
+  return state.inspectorToolId && state.toolBlocks ? state.toolBlocks.get(state.inspectorToolId) || null : null;
+}
+
+const INSPECTOR_TOOL_COPY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.6"/><path d="M10.4 5.6V4a1.6 1.6 0 0 0-1.6-1.6H4A1.6 1.6 0 0 0 2.4 4v4.8A1.6 1.6 0 0 0 4 10.4h1.6"/></svg>';
+const INSPECTOR_TOOL_STATUS = {
+  running: { cls: "running", text: "运行中", glyph: '<span class="spinner"></span>' },
+  error: { cls: "error", text: "失败", glyph: "✗" },
+  done: { cls: "done", text: "已完成", glyph: "✓" },
+  waiting: { cls: "waiting", text: "等待中", glyph: "…" },
+};
+
+function inspectorToolStatus(block) {
+  return INSPECTOR_TOOL_STATUS[block.status] || INSPECTOR_TOOL_STATUS.waiting;
+}
+
+function inspectorToolHeadHtml(block) {
+  const status = inspectorToolStatus(block);
+  const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
+  const meta = [keyArg ? clipRowText(keyArg, 72) : "", toolRowMeta(block.name, block)].filter(Boolean);
+  return `<div class="session-inspector-tool">` +
+    `<div class="session-inspector-tool-head">` +
+    `<span class="session-inspector-tool-icon" aria-hidden="true">${toolIconSvg(toolIconName(block.name))}</span>` +
+    `<span class="session-inspector-tool-copy">` +
+    `<span class="session-inspector-tool-title">${escapeHtml(toolRowLabel(block.name))}` +
+    `<span class="session-inspector-tool-status ${status.cls}">${status.glyph}${status.text}</span></span>` +
+    (meta.length ? `<span class="session-inspector-tool-meta" data-tip="${escapeHtml(meta.join(" · "))}">${escapeHtml(meta.join(" · "))}</span>` : "") +
+    `</span>` +
+    `<button type="button" class="session-inspector-tool-copy-btn" data-inspector-tool-copy data-tip="复制本次操作详情" aria-label="复制本次操作详情">${INSPECTOR_TOOL_COPY_ICON}</button>` +
+    `</div>` +
+    `<div class="session-inspector-tool-body"></div></div>`;
+}
+
+function renderInspectorTool() {
+  const block = inspectorToolBlock();
+  if (!block) return inspectorEmptyHtml("还没有选择操作", "在会话里点击一行操作，或从「活动」里选一项。");
+  return inspectorToolHeadHtml(block);
+}
+
+/** 正文沿用聊天里的同一套渲染（命令+输出 / diff / 参数 / 任务快照）；历史分页输出按需补读。 */
+function hydrateInspectorTool() {
+  const block = inspectorToolBlock();
+  const body = els.sessionInspectorBody.querySelector(".session-inspector-tool-body");
+  if (!block || !body) return;
+  renderToolBody(body, block);
+  if (!block.lazyEntryId || block.lazyLoading) return;
+  const loading = hydrateToolBlock(block);
+  loading.then(() => {
+    if (state.inspectorTab === "tool" && inspectorToolBlock() === block) renderSessionInspector();
+  }, () => {});
+}
+
+/** 聊天行 / 「活动」列表选中一项操作：打开审阅栏并切到操作标签。 */
+function openSessionInspectorTool(block) {
+  if (!block || !block.toolCallId) return;
+  state.inspectorToolId = block.toolCallId;
+  state.inspectorTab = "tool";
+  setSessionInspectorOpen(true);
 }
 
 function inspectorEmptyHtml(title, detail) {
@@ -389,14 +451,16 @@ function renderInspectorActivity(data) {
   const rows = data.activity.map((item) => {
     const status = inspectorActivityStatus(item);
     const key = isTodoTool(item.name) ? todoKeyArg(item.args) : toolKeyArg(item.args, item.name);
-    const label = TOOL_LABELS[item.name] || item.name || "工具";
-    return `<div class="session-inspector-activity-row">` +
+    const label = toolRowLabel(item.name);
+    const selected = !!item.toolCallId && item.toolCallId === state.inspectorToolId;
+    const attrs = item.toolCallId ? ` data-inspector-tool="${escapeHtml(item.toolCallId)}"` : " disabled";
+    return `<button type="button" class="session-inspector-activity-row${selected ? " active" : ""}${item.toolCallId ? "" : " static"}"${attrs}>` +
       `<span class="session-inspector-activity-status ${status.cls}" data-tip="${status.text}"></span>` +
       `<span class="session-inspector-activity-copy"><b>${escapeHtml(label)}</b>` +
       (key ? `<span data-tip="${escapeHtml(key)}">${escapeHtml(key)}</span>` : "") +
-      `</span><span class="session-inspector-activity-state">${status.text}</span></div>`;
+      `</span><span class="session-inspector-activity-state">${status.text}</span></button>`;
   }).join("");
-  return `<div class="session-inspector-summary"><span>最近 ${data.activity.length} 项操作</span></div>` +
+  return `<div class="session-inspector-summary"><span>最近 ${data.activity.length} 项操作（点击查看详情）</span></div>` +
     `<div class="session-inspector-activity">${rows}</div>`;
 }
 
@@ -424,7 +488,10 @@ function renderSessionInspector() {
   renderInspectorTabs(data);
   if (state.inspectorTab === "todo") els.sessionInspectorBody.innerHTML = renderInspectorTodo(data);
   else if (state.inspectorTab === "activity") els.sessionInspectorBody.innerHTML = renderInspectorActivity(data);
-  else els.sessionInspectorBody.innerHTML = renderInspectorFiles(data);
+  else if (state.inspectorTab === "tool") {
+    els.sessionInspectorBody.innerHTML = renderInspectorTool();
+    hydrateInspectorTool();
+  } else els.sessionInspectorBody.innerHTML = renderInspectorFiles(data);
   updateInspectorBadge(data);
 }
 
@@ -439,7 +506,8 @@ function scheduleSessionInspectorRender() {
 }
 
 function setSessionInspectorSummary() {
-  state.inspectorTab = "files";
+  // 审阅栏关闭时回到默认摘要；用户打开了某项操作详情（且正看着）时不抢焦点。
+  if (state.inspectorTab !== "tool" || !state.inspectorOpen) state.inspectorTab = "files";
   state.inspectorExpandedFile = null;
   if (!state.inspectorOpen) els.btnInspector.classList.add("needs-attention");
   renderSessionInspector();
@@ -489,6 +557,18 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   const gitButton = event.target.closest('[data-inspector-action="git"]');
   if (gitButton) {
     if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(gitButton.dataset.inspectorGitCwd || state.cwd || null);
+    return;
+  }
+  const toolRow = event.target.closest("[data-inspector-tool]");
+  if (toolRow) {
+    state.inspectorToolId = toolRow.dataset.inspectorTool;
+    state.inspectorTab = "tool";
+    renderSessionInspector();
+    return;
+  }
+  if (event.target.closest("[data-inspector-tool-copy]")) {
+    const body = els.sessionInspectorBody.querySelector(".session-inspector-tool-body");
+    if (body) await copyText(body.textContent || "", "详情已复制");
     return;
   }
   const fileButton = event.target.closest("[data-inspector-file]");

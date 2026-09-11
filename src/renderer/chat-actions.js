@@ -37,6 +37,15 @@ async function runFileContextAction(action, chip, resolved) {
     toast("已复制绝对路径");
     return;
   }
+  if (action === "copy-file") {
+    const result = await api.copyFile(resolved);
+    if (result && result.ok) {
+      toast("已复制文件");
+      return;
+    }
+    if (result && result.exists === false) return updateMissingFileChip(chip, result);
+    throw new Error((result && result.error) || "复制文件失败");
+  }
   const result = action === "open-with" ? await api.openPathWith(resolved) : await api.revealPath(resolved);
   if (result && result.ok) return;
   if (result && result.cancelled) return;
@@ -56,6 +65,7 @@ function openFileContextMenu(chip, x, y) {
     { act: "open-with", label: "选择打开方式…", disabled: chip.classList.contains("file-chip--dir") },
     { act: "reveal", label: "在资源管理器中显示" },
     { sep: true },
+    { act: "copy-file", label: "复制" },
     { act: "copy-path", label: "复制绝对路径" },
   ];
   const menu = document.createElement("div");

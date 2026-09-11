@@ -13,13 +13,15 @@ const path = require("path");
 
 const PORT = process.env.CDP_PORT || 9555;
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+// 隔离测试（test_run）会把会话根指到 PI_CODING_AGENT_SESSION_DIR，夹具必须写进同一个根。
+const SESSION_ROOT = process.env.PI_CODING_AGENT_SESSION_DIR || path.join(AGENT_DIR, "sessions");
 const FIXTURE_CWD = "/private/tmp/subagent-e2e/project";
 const SCREENSHOT_PATH = process.env.SUBAGENT_SCREENSHOT || path.join(os.tmpdir(), "pi-subagent-e2e.png");
 const USAGE = { input: 120, output: 32, cacheRead: 40, cacheWrite: 0, reasoning: 8, totalTokens: 200, cost: { input: 0.001, output: 0.002, cacheRead: 0.0001, cacheWrite: 0, total: 0.0031 } };
 
 function writeFixture() {
   fs.mkdirSync(FIXTURE_CWD, { recursive: true });
-  const dir = path.join(AGENT_DIR, "sessions", "--private-tmp-subagent-e2e-project--");
+  const dir = path.join(SESSION_ROOT, "--private-tmp-subagent-e2e-project--");
   fs.mkdirSync(dir, { recursive: true });
   for (const file of fs.readdirSync(dir)) fs.rmSync(path.join(dir, file), { recursive: true, force: true });
 
@@ -132,21 +134,20 @@ async function main() {
   await send("Page.reload");
   await sleep(700);
   await waitFor(`document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden")`, 60000, "重载完成");
-  await evaluate(`(() => {
-    const item = [...document.querySelectorAll(".project-item .project-name")]
-      .find((el) => (el.title || "").includes("subagent-e2e"));
-    if (item) item.closest(".project-item").click();
-  })()`);
-  await waitFor(`[...document.querySelectorAll(".session-item .session-title")].some((el) => el.textContent.includes("验证子代理独立窗口"))`, 20000, "夹具会话出现");
+  // 项目切换走应用自身的入口（侧栏点击依赖 DOM 结构，容易与实现漂移）。
+  const projectReady = await evaluate(`switchProject(${JSON.stringify(FIXTURE_CWD)})`);
+  if (!projectReady) throw new Error("夹具项目连接失败");
+  // 夹具时间戳早于「最近会话」窗口：直接按文件切换，不依赖侧栏列表。
   const fixtureFile = await evaluate(`(() => {
-    const item = [...document.querySelectorAll(".session-item")]
-      .find((el) => (el.querySelector(".session-title") || {}).textContent.includes("验证子代理独立窗口"));
-    if (!item) return null;
-    item.click();
-    const session = window.__tabsCtx.state.sessions.find((entry) => (entry.title || "").includes("验证子代理独立窗口"));
+    const session = (window.__tabsCtx.state.sessions || []).find((entry) => (entry.title || "").includes("验证子代理独立窗口"));
     return session ? session.file : null;
   })()`);
+  if (!fixtureFile) throw new Error("夹具会话未出现在项目会话列表中");
+  const sessionReady = await evaluate(`switchToSession(${JSON.stringify(fixtureFile)})`);
+  if (!sessionReady) throw new Error("夹具会话切换失败");
   await waitFor(`window.__tabsCtx.state.activeFile === ${JSON.stringify(fixtureFile)}`, 20000, "夹具会话切换完成");
+  // 历史回放的执行批次默认收起：先展开，操作行才会挂载。
+  await evaluate(`[...document.querySelectorAll(".activity-header")].forEach((header) => header.click())`);
   await waitFor(`document.querySelectorAll(".subagent-launch").length === 1`, 20000, "子代理运行条出现");
 
   console.log("[1] 聊天运行条");

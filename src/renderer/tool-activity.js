@@ -516,11 +516,9 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
   // 运行期间批次是展开的（操作行直接可见），这里连同已挂载的行一起收回折叠态。
   for (const block of turnBlocks) {
-    if (block.kind === "activity") {
-      block.expanded = false;
-      if (block.el) renderActivityGroup(block.el, block);
-    }
-    if (block.kind === "tool") block.expanded = false;
+    if (block.kind !== "activity") continue;
+    block.expanded = false;
+    if (block.el) renderActivityGroup(block.el, block);
   }
 
   let finalBlock = null;
@@ -757,7 +755,6 @@ function mountActivityItems(group) {
     item.el = buildBlockEl(item);
     if (entrance) playRowEntrance(item, index);
     body.appendChild(item.el);
-    hydrateInlineToolBlock(item);
   });
 }
 
@@ -796,6 +793,18 @@ function renderActivityGroup(el, group) {
   refreshActivityGroup(group);
 }
 
+/**
+ * 一段思考/说明开始时的批次收尾：上一批执行记录自动收起，
+ * 对话里只保留最新一批展开，随后的工具调用在下一批里重新展开。
+ */
+function closeCurrentActivityGroup() {
+  const group = state.currentActivityGroup;
+  state.currentActivityGroup = null;
+  if (!group || !group.expanded) return;
+  group.expanded = false;
+  if (group.el) renderActivityGroup(group.el, group);
+}
+
 function attachToolToActivityGroup(group, toolBlock, timing = {}) {
   if (toolBlock.group === group && group.items.includes(toolBlock)) return;
   toolBlock.group = group;
@@ -810,7 +819,6 @@ function attachToolToActivityGroup(group, toolBlock, timing = {}) {
     // 运行中批次展开时，每个操作落地即淡入一行（DSH 会话里新行动画的手感）。
     playRowEntrance(toolBlock);
     body.appendChild(toolBlock.el);
-    hydrateInlineToolBlock(toolBlock);
   }
   refreshActivityGroup(group);
 }
@@ -878,26 +886,13 @@ function openSubagentBlock(block) {
   window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
 }
 
-function bindInlineToolDisclosure(el, block) {
-  if (el.dataset.disclosureBound) return;
-  el.dataset.disclosureBound = "1";
-  const toggle = () => {
-    const header = el.querySelector(".tool-item-header");
-    const restoreFocus = document.activeElement === header;
-    preserveChatScroll(el, () => {
-      block.expanded = !block.expanded;
-      renderToolCard(el, block);
-    });
-    if (restoreFocus) el.querySelector(".tool-item-header").focus();
-    if (block.expanded) hydrateInlineToolBlock(block);
-  };
+/** 点击操作行：详情开在会话右侧审阅栏（对话流保持可见），聊天里只保留单行摘要。 */
+function bindToolRowOpen(el, block) {
+  if (el.dataset.rowOpenBound) return;
+  el.dataset.rowOpenBound = "1";
   el.addEventListener("click", (event) => {
-    if (event.target.closest(".tool-item-header")) toggle();
-  });
-  el.addEventListener("keydown", (event) => {
-    if (!event.target.closest(".tool-item-header") || !["Enter", " "].includes(event.key)) return;
-    event.preventDefault();
-    toggle();
+    if (!event.target.closest(".tool-item-header")) return;
+    if (block.toolCallId && typeof openSessionInspectorTool === "function") openSessionInspectorTool(block);
   });
 }
 
@@ -910,10 +905,9 @@ function renderToolCard(el, block) {
   }
   const isCommand = block.name === "bash";
   const isChangeDisclosure = block.name === "edit" || block.name === "write" || block.name === "apply_patch";
-  const expanded = !!block.expanded;
   // 重渲染（运行中状态更新）不能打断正在播放的入场动效。
   const entering = el.classList.contains("tool-row-enter");
-  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${expanded ? " expanded" : ""}${entering ? " tool-row-enter" : ""}`;
+  el.className = `tool-card${isCommand ? " tool-card-command" : ""}${isChangeDisclosure ? " tool-card-edit" : ""} st-${block.status || "waiting"}${entering ? " tool-row-enter" : ""}`;
   const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
 
   const patch = toolPatch(block);
@@ -948,13 +942,13 @@ function renderToolCard(el, block) {
   el.classList.add("tool-card-inline");
   if (isCommand) {
     el.classList.add("tool-card-inline-command");
-    // 折叠行保留压成一行的完整命令；展开后正文再给出原始多行命令。
+    // 行里只留压成一行的命令；完整命令与输出在右侧工具标签里看。
     const rawCommand = (block.args && typeof block.args.command === "string" && block.args.command) || "";
     // 行标题已经是「Bash」，预览直接给命令原文即可。
     const preview = clipRowText(rawCommand) || "（命令内容不可用）";
     el.innerHTML =
-      `<button type="button" class="tool-command-header tool-detail-header tool-item-header" aria-expanded="${expanded ? "true" : "false"}"` +
-      ` aria-label="${escapeHtml(`${expanded ? "收起" : "展开"}命令输出`)}" data-tip="${escapeHtml(rawCommand || preview)}">` +
+      '<button type="button" class="tool-command-header tool-detail-header tool-item-header"' +
+      ` aria-label="${escapeHtml(`在右侧打开命令输出：${preview}`)}" data-tip="${escapeHtml(rawCommand || preview)}">` +
       statusHtml +
       `<span class="tool-leading" aria-hidden="true">` +
       `<span class="tool-leading-icon">${toolIconSvg(toolIconName(block.name))}</span>` +
@@ -964,12 +958,8 @@ function renderToolCard(el, block) {
       '<span class="tool-sep" aria-hidden="true"></span>' +
       `<span class="tool-preview tool-command-detail">${escapeHtml(preview)}</span>` +
       metaHtml +
-      '</button><div class="tool-body" hidden></div>';
-    bindInlineToolDisclosure(el, block);
-    const body = el.querySelector(".tool-body");
-    if (!expanded) return;
-    renderToolBody(body, block, { includeCommand: false });
-    body.hidden = !body.childElementCount;
+      '</button>';
+    bindToolRowOpen(el, block);
     return;
   }
 
@@ -979,7 +969,7 @@ function renderToolCard(el, block) {
   const tipText = [toolRowLabel(block.name), preview, rowMeta].filter(Boolean).join(" · ");
   el.innerHTML =
     '<button type="button" class="tool-detail-header tool-disclosure-header tool-inline-header tool-item-header"' +
-    ` aria-expanded="${expanded ? "true" : "false"}" aria-label="${escapeHtml(`${expanded ? "收起" : "展开"}${toolRowLabel(block.name)}详情`)}"` +
+    ` aria-label="${escapeHtml(`在右侧打开${toolRowLabel(block.name)}详情`)}"` +
     ` data-tip="${escapeHtml(tipText)}">` +
     statusHtml +
     `<span class="tool-leading" aria-hidden="true">` +
@@ -990,16 +980,12 @@ function renderToolCard(el, block) {
     (preview ? '<span class="tool-sep" aria-hidden="true"></span>' + `<span class="tool-preview">${escapeHtml(preview)}</span>` : "") +
     badgeHtml +
     metaHtml +
-    '</button><div class="tool-body" hidden></div>';
-  bindInlineToolDisclosure(el, block);
-  const body = el.querySelector(".tool-body");
-  if (!expanded) return;
-  renderToolBody(body, block);
-  body.hidden = !body.childElementCount;
+    '</button>';
+  bindToolRowOpen(el, block);
 }
 
 /**
- * 按需构建工具正文；折叠历史卡片不持有大段输出 DOM。
+ * 构建工具正文（右侧工具标签）：完整命令与输出 / diff / 参数 / 任务快照。
  * @param {HTMLElement} body 工具正文容器。
  * @param {object} block 工具块数据。
  */
@@ -1068,12 +1054,7 @@ function renderToolBody(body, block, options = {}) {
     exitHtml;
 }
 
-function inlineToolNeedsHydration(block) {
-  if (!block || !block.lazyEntryId || block.name === "subagent" || !block.expanded) return false;
-  if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) return false;
-  return true;
-}
-
+/** 历史分页里的操作只带 entryId：面板打开时再读回完整输出（调用前需确认会话未切换）。 */
 async function hydrateToolBlock(block) {
   if (!block || !block.lazyEntryId) return;
   if (isTodoTool(block.name) && normalizeTodoDetails(block.details)) {
@@ -1110,16 +1091,6 @@ async function hydrateToolBlock(block) {
     block.lazyLoading = false;
     block.lazyPromise = null;
   }
-}
-
-function hydrateInlineToolBlock(block) {
-  if (!inlineToolNeedsHydration(block) || block.lazyLoading) return;
-  const loading = hydrateToolBlock(block);
-  const rerender = () => {
-    if (block.el && block.el.isConnected && block.group && block.group.expanded) renderToolCard(block.el, block);
-  };
-  rerender();
-  loading.then(rerender, rerender);
 }
 
 // --- 块列表操作 -------------------------------------------------------------

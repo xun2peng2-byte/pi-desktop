@@ -44,11 +44,17 @@ test("session-bound renderer commands carry their captured session file", () => 
   assert.equal((runtime.match(/queueStateForFile\(sendFile\)\.items\.unshift\(item\)/g) || []).length, 2);
 });
 
-test("Codex Fast control sits beside thinking strength and is OAuth-gated", () => {
+test("Codex Fast control sits beside the model picker and is OAuth-gated", () => {
   const html = fs.readFileSync(path.join(rendererDir, "index.html"), "utf8");
   const controls = fs.readFileSync(path.join(rendererDir, "session-controls.js"), "utf8");
-  assert.ok(html.indexOf('id="thinking-picker"') < html.indexOf('id="codex-fast-toggle"'));
+  assert.ok(html.indexOf('id="model-picker"') < html.indexOf('id="codex-fast-toggle"'));
+  assert.match(html, /id="model-picker-effort"/);
+  assert.equal(html.includes('id="thinking-picker"'), false, "推理等级已合并进模型选择器");
+  assert.match(html, /id="model-drawer"[^>]+picker-drawer/, "模型 / 推理等级列表用右侧抽屉承载");
   assert.match(html, /id="codex-fast-toggle"[^>]+role="switch"/);
+  // 未登录 Codex 时整个 Fast 控件不出现（初始隐藏，登录后才显示）
+  assert.match(html, /id="codex-fast-toggle"[^>]*\shidden/);
+  assert.match(controls, /toggle\.classList\.toggle\("hidden", !connected\)/);
   assert.match(controls, /state\.codexAccountConnected === true/);
   assert.match(controls, /api\.setCodexFastMode\(enabled\)/);
 });

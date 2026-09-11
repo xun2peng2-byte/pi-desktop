@@ -334,7 +334,6 @@ function toolBlockFromCall(toolCall) {
     status: "waiting",
     output: "",
     details: null,
-    expanded: false,
   };
 }
 
@@ -478,7 +477,6 @@ function createBlocksFromMessages(messages, options = {}) {
           status: "done",
           output: "",
           details: null,
-          expanded: false,
         };
         attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, { startedAt: message.timestamp });
         if (message.toolCallId) toolBlocks.set(message.toolCallId, toolBlock);
@@ -511,7 +509,6 @@ function createBlocksFromMessages(messages, options = {}) {
         truncated: !!message.truncated,
         fullOutputPath: message.fullOutputPath || null,
         details: null,
-        expanded: false,
       };
       attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, {
         startedAt: message.timestamp,

@@ -112,6 +112,46 @@ function registerFileIpc(deps) {
     }
   });
 
+  /** DROPFILES 头部（写侧对应 readClipboardFiles 的 CF_HDROP）：pFiles 偏移 0、fWide 偏移 16 */
+  function hdropBuffer(files) {
+    const header = Buffer.alloc(20);
+    header.writeUInt32LE(header.length, 0);
+    header.writeUInt32LE(1, 16);
+    const names = files.map((file) => Buffer.from(`${file}\0`, "utf16le"));
+    return Buffer.concat([header, ...names, Buffer.from([0, 0])]);
+  }
+
+  /** macOS 文件剪贴板格式 NSFilenamesPboardType：属性列表数组，兼容 & < > 等路径字符 */
+  function fileNamesPlist(files) {
+    const entries = files
+      .map((file) => `<string>${file.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</string>`)
+      .join("");
+    return Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n` +
+      `<plist version="1.0"><array>${entries}</array></plist>`,
+      "utf8"
+    );
+  }
+
+  /** 把文件本体写入系统剪贴板，使其能在访达/资源管理器中直接粘贴 */
+  function writeFilesToClipboard(target) {
+    if (platform === "darwin") clipboard.writeBuffer("NSFilenamesPboardType", fileNamesPlist([target]));
+    else if (platform === "win32") clipboard.writeBuffer("CF_HDROP", hdropBuffer([target]));
+    else clipboard.writeBuffer("text/uri-list", Buffer.from(`file://${encodeURI(target)}\r\n`, "utf8"));
+  }
+
+  ipcMain.handle("files:copyFile", (_e, payload) => {
+    try {
+      const { info, result } = resolveExistingFile(payload);
+      if (result) return result;
+      writeFilesToClipboard(info.resolved);
+      return { ok: true, resolved: info.resolved, isDir: info.isDir };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+
   ipcMain.handle("files:openWith", async (event, payload) => {
     try {
       const { info, result } = resolveExistingFile(payload);

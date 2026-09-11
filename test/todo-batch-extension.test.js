@@ -19,6 +19,7 @@ const VISION_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions",
 const TEST_RUNNER_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "test-runner.ts");
 const BROWSER_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "browser-tools.ts");
 const IMAGE_TOOLS_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "image-tools.ts");
+const CONTEXT_METER_EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "context-meter.ts");
 
 test("todo batch applies ordered mixed mutations in one atomic request", () => {
   const seeded = core.applyTodoRequest(core.initialState(), {
@@ -168,6 +169,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     DATABASE_TOOLS_EXTENSION_PATH,
     VISION_TOOLS_EXTENSION_PATH,
     TEST_RUNNER_EXTENSION_PATH,
+    CONTEXT_METER_EXTENSION_PATH,
   ]);
   const args = buildRpcArgs("C:/pi/cli.js");
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) {

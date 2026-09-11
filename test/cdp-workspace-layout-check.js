@@ -88,6 +88,8 @@ async function main() {
         .filter((button) => getComputedStyle(button).display !== "none")
         .map((button) => button.id),
       composerControls: [...document.querySelectorAll(".composer-session-controls > *")].map((item) => item.id || item.className),
+      composerRight: [...document.querySelectorAll(".composer-toolbar-right > *")].map((item) => item.id || item.className),
+      fastHidden: document.getElementById("codex-fast-toggle").classList.contains("hidden"),
     };
   })()`);
   assert(wide.topbar.height <= 44, `顶部栏过高: ${wide.topbar.height}px`);
@@ -98,7 +100,11 @@ async function main() {
   assert(wide.chat.width >= 760, `宽屏聊天区过窄: ${wide.chat.width}px`);
   assert(wide.inspector.width >= 290 && wide.inspector.width <= 330, `审阅栏宽度异常: ${wide.inspector.width}px`);
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
-  assert(wide.composerControls.length === 4 && wide.composerControls[2] === "codex-fast-toggle", "模型、思考强度、Fast、上下文未全部移入输入框");
+  assert(wide.composerControls.length === 2 && wide.composerControls[0] === "picker-anchor composer-picker-anchor",
+    `模型选择器未独占输入框左侧控件: ${JSON.stringify(wide.composerControls)}`);
+  assert(wide.composerRight[0] === "picker-anchor composer-stats-anchor",
+    `上下文占用未与发送按钮并列: ${JSON.stringify(wide.composerRight)}`);
+  assert(wide.fastHidden, "未登录 Codex 时不应显示 Fast 开关");
 
   const globalModules = await evaluate(`(async () => {
     const sessionView = document.getElementById("session-view");
@@ -153,14 +159,23 @@ async function main() {
   assert(Object.values(globalModules).every(Boolean), `无会话时全局模块不可用: ${JSON.stringify(globalModules)}`);
 
   const contextSummary = await evaluate(`(() => {
-    applyStats({ contextUsage: { percent: 44 }, tokens: { total: 23800 }, cost: 1.2345 });
-    const withUsage = document.getElementById("stats").textContent;
+    applyStats({ contextUsage: { percent: 44, tokens: 4400, contextWindow: 10000 }, tokens: { total: 23800 }, cost: 1.2345 });
+    const withUsage = {
+      dash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
+      tip: document.getElementById("stats").getAttribute("data-tip"),
+    };
     applyStats({ tokens: { total: 23800 }, cost: 1.2345 });
-    const withoutUsage = document.getElementById("stats").textContent;
+    const withoutUsage = {
+      dash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
+      idle: document.getElementById("stats").classList.contains("idle"),
+    };
     return { withUsage, withoutUsage };
   })()`);
-  assert(contextSummary.withUsage === "上下文 44%", `上下文摘要混入了其他统计: ${contextSummary.withUsage}`);
-  assert(contextSummary.withoutUsage === "上下文", `无占用数据时上下文摘要异常: ${contextSummary.withoutUsage}`);
+  assert(Math.abs(Number.parseFloat(contextSummary.withUsage.dash) - 34.5575 * 0.44) < 0.05,
+    `上下文占用环未反映占用百分比: ${JSON.stringify(contextSummary.withUsage)}`);
+  assert(contextSummary.withUsage.tip.includes("44%"), `占用环缺少占用提示: ${contextSummary.withUsage.tip}`);
+  assert(contextSummary.withoutUsage.idle && contextSummary.withoutUsage.dash.startsWith("0"),
+    `无占用数据时占用环异常: ${JSON.stringify(contextSummary.withoutUsage)}`);
 
   const providerPicker = await evaluate(`(() => {
     window.__layoutOriginalModelState = { models: state.models, providerNames: state.providerNames, providerMeta: state.providerMeta, session: state.session };
@@ -259,23 +274,36 @@ async function main() {
   const modelPicker = await evaluate(`(() => {
     document.getElementById("model-picker").click();
     const popover = document.getElementById("model-popover");
-    const rect = popover.getBoundingClientRect();
+    const rootValues = [...popover.querySelectorAll(".picker-cell .cell-value")].map((value) => value.textContent);
+    const hasEffortRow = !!popover.querySelector('.picker-cell[data-pane="effort"]');
+    popover.querySelector('.picker-cell[data-pane="model"]').click();
+    const drawer = document.getElementById("model-drawer");
+    const rect = drawer.getBoundingClientRect();
     return {
       label: document.getElementById("model-picker-label").textContent,
-      models: [...popover.querySelectorAll(".picker-row")].map((row) => ({
+      effort: document.getElementById("model-picker-effort").textContent,
+      rootValues,
+      hasEffortRow,
+      drawerRightOfRoot: rect.left >= popover.getBoundingClientRect().right,
+      models: [...drawer.querySelectorAll(".picker-row")].map((row) => ({
         provider: row.dataset.provider,
         id: row.dataset.id,
         active: row.classList.contains("active"),
       })),
-      providerGroups: popover.querySelectorAll(".picker-group-label").length,
-      manageEntry: !!popover.querySelector("#picker-manage, .picker-manage"),
+      providerGroups: drawer.querySelectorAll(".picker-group-label").length,
+      manageEntry: !!drawer.querySelector("#picker-manage, .picker-manage"),
       preferredBetaModel: preferredModelForProvider("beta-local")?.id || "",
       fits: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
     };
   })()`);
   assert(modelPicker.label === "Alpha One", `输入框模型标签异常: ${modelPicker.label}`);
+  assert(modelPicker.effort === "" && modelPicker.hasEffortRow === false,
+    `非思考模型不应显示推理等级: ${JSON.stringify(modelPicker)}`);
+  assert(modelPicker.rootValues.join("|") === "Alpha One",
+    `模型菜单未显示当前模型: ${JSON.stringify(modelPicker.rootValues)}`);
   assert(modelPicker.models.length === 2 && modelPicker.models.every((model) => model.provider === "alpha-cloud"),
     `模型选择器混入了其他供应商: ${JSON.stringify(modelPicker.models)}`);
+  assert(modelPicker.drawerRightOfRoot, `模型列表未出现在根面板右侧: ${JSON.stringify(modelPicker)}`);
   assert(modelPicker.models[0].active && modelPicker.providerGroups === 0 && !modelPicker.manageEntry,
     `模型选择器仍包含供应商职责: ${JSON.stringify(modelPicker)}`);
   assert(modelPicker.preferredBetaModel === "beta-chat" && modelPicker.fits,
@@ -285,10 +313,11 @@ async function main() {
     state.session = { ...state.session, model: state.models[2] };
     updatePickerLabels();
     rebuildModelPicker();
+    document.querySelector('#model-popover .picker-cell[data-pane="model"]').click();
     const result = {
       provider: document.getElementById("provider-picker-label").textContent,
       model: document.getElementById("model-picker-label").textContent,
-      visibleModels: [...document.querySelectorAll("#model-popover .picker-row")].map((row) => row.dataset.id),
+      visibleModels: [...document.querySelectorAll("#model-drawer .picker-row")].map((row) => row.dataset.id),
     };
     state.models = window.__layoutOriginalModelState.models;
     state.providerNames = window.__layoutOriginalModelState.providerNames;

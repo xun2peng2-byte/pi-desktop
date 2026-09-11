@@ -34,6 +34,10 @@
   --diff-del-fg: #ff6961;
   --diff-add-bg: rgba(48, 209, 88, 0.11);
   --diff-del-bg: rgba(255, 69, 58, 0.1);
+  /* 上下文构成色：由主题色推导，跟随任意主题/强调色 */
+  --ctx-system: color-mix(in srgb, var(--text) 32%, transparent);
+  --ctx-tools: color-mix(in srgb, var(--accent) 40%, var(--red));
+  --ctx-messages: var(--accent);
   --shadow: rgba(0, 0, 0, 0.5);
   --shadow-sm: 0 0.5px 1.5px rgba(0, 0, 0, 0.22);
   --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.18), 0 10px 30px rgba(0, 0, 0, 0.26);
@@ -978,13 +982,15 @@ body.col-resizing * { cursor: col-resize !important; }
 .picker-btn.open { border-color: var(--accent-border); color: var(--text); box-shadow: var(--ring); }
 .picker-icon { width: 13.5px; height: 13.5px; color: var(--accent); }
 .picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; font-weight: 500; }
+.picker-effort { flex: none; color: var(--text-faint); font-weight: 500; }
 .picker-caret { width: 11px; height: 11px; color: var(--text-faint); }
 
 .picker-popover {
+  --picker-panel-w: 296px;
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 296px;
+  width: var(--picker-panel-w);
   max-height: 420px;
   overflow-y: auto;
   background: var(--popover-bg);
@@ -1023,6 +1029,36 @@ body.col-resizing * { cursor: col-resize !important; }
 .picker-row .check { margin-left: auto; color: var(--accent); visibility: hidden; font-size: 12px; flex-shrink: 0; font-weight: 700; }
 .picker-row.active .check { visibility: visible; }
 .picker-row.active .row-title { color: var(--accent); font-weight: 600; }
+
+/* 模型 / 推理等级两级菜单：一级行 = 标签 + 当前值 + 进入箭头（对齐 dsh） */
+.picker-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
+}
+.picker-cell:hover { background: var(--bg-hover); }
+/* 抽屉已展开的行：强调色高亮，与右侧列表对应 */
+.picker-cell.active,
+.picker-cell.active:hover { background: var(--accent-soft); }
+.picker-cell.active .cell-label,
+.picker-cell.active .cell-value,
+.picker-cell.active .cell-chevron { color: var(--accent); }
+.picker-cell .cell-label { flex: none; white-space: nowrap; }
+.picker-cell .cell-value { flex: auto; min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.picker-cell .cell-chevron { width: 12px; height: 12px; flex: none; color: var(--text-faint); stroke-width: 1.8; }
 .reasoning-mark { display: inline-flex; color: var(--accent); opacity: 0.85; }
 .reasoning-mark svg { width: 11px; height: 11px; }
 

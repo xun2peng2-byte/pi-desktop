@@ -38,10 +38,9 @@ const els = {
   contextRefPopup: $("context-ref-popup"),
   modelPicker: $("model-picker"),
   modelPickerLabel: $("model-picker-label"),
+  modelPickerEffort: $("model-picker-effort"),
   modelPopover: $("model-popover"),
-  thinkingPicker: $("thinking-picker"),
-  thinkingPickerLabel: $("thinking-picker-label"),
-  thinkingPopover: $("thinking-popover"),
+  modelDrawer: $("model-drawer"),
   codexFastToggle: $("codex-fast-toggle"),
   sessionProjectLabel: $("session-project-label"),
   stats: $("stats"),
@@ -193,7 +192,9 @@ const state = {
   inspectorOpen: false,
   inspectorTab: "files",
   inspectorExpandedFile: null,
+  inspectorToolId: null, // 右侧审阅栏当前展示的操作（聊天行或「活动」列表选中）
   stats: null,
+  contextBreakdown: null, // 上下文构成（系统提示词 / 工具定义 / 对话消息），由内置扩展上报
   pendingAttachments: [], // 待发送附件（图片 base64 / 文件路径引用）
   sshConnections: [], // 已保存 SSH 连接（不含密码）
   sshRuntime: null,

@@ -1,0 +1,27 @@
+{
+  "providers": {
+    "fixture-local": {
+      "name": "Fixture Local",
+      "baseUrl": "http://127.0.0.1:9/v1",
+      "api": "openai-completions",
+      "apiKey": "fixture-key",
+      "models": [
+        {
+          "id": "fixture-reasoner",
+          "name": "Fixture Reasoner",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 1000000,
+          "maxTokens": 32000
+        },
+        {
+          "id": "fixture-chat",
+          "name": "Fixture Chat",
+          "input": ["text"],
+          "contextWindow": 200000,
+          "maxTokens": 8192
+        }
+      ]
+    }
+  }
+}

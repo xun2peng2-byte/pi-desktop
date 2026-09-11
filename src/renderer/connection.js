@@ -66,7 +66,8 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   state.commands = data.commands || [];
   refreshContextReferencePopup();
   state.stats = null;
-  els.stats.textContent = "";
+  state.contextBreakdown = null;
+  renderContextRing(null);
   if (data.stats) applyStats(data.stats);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   setStreaming(connectedStreaming);
@@ -148,8 +149,9 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   refreshContextReferencePopup();
   state.queue = { steering: [], followUp: [] };
   state.stats = null;
+  state.contextBreakdown = null;
   state.todo = null;
-  els.stats.textContent = "";
+  renderContextRing(null);
   els.sessionName.value = (session && session.sessionName) || "";
   const streaming = !!(session && session.isStreaming);
   setStreaming(streaming);

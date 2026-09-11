@@ -41,7 +41,7 @@ async function setup(t, fileSystem = fs, options = {}) {
     },
     path,
     resolveChatFile,
-    clipboard: { writeText: (text) => copied.push(text) },
+    clipboard: { writeText: (text) => copied.push(text), writeBuffer: (format, buffer) => copied.push({ format, buffer }) },
     fs: fileSystem,
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: options.picked || [] }) },
     BrowserWindow: { fromWebContents: () => null },
@@ -114,6 +114,38 @@ test("file context actions revalidate before reveal and open-with", async (t) =>
   assert.deepEqual(revealed, [target]);
   assert.deepEqual(copied, [target]);
   assert.equal(spawned.length, 1);
+});
+
+test("files:copyFile writes the file itself in the platform clipboard format", async (t) => {
+  const win = await setup(t, fs, { platform: "win32" });
+  const target = path.join(win.root, "report.txt");
+  await fsp.writeFile(target, "report");
+
+  assert.deepEqual(await win.handlers.get("files:copyFile")(null, { path: target }), {
+    ok: true,
+    resolved: target,
+    isDir: false,
+  });
+  const hdrop = win.copied[0];
+  assert.equal(hdrop.format, "CF_HDROP");
+  const pFiles = hdrop.buffer.readUInt32LE(0);
+  assert.equal(hdrop.buffer.readUInt32LE(16), 1); // fWide
+  const end = pFiles + Buffer.byteLength(target, "utf16le");
+  assert.equal(hdrop.buffer.toString("utf16le", pFiles, end), target);
+  assert.equal(hdrop.buffer.readUInt16LE(end), 0); // 单项以 NUL 结尾
+  assert.equal(hdrop.buffer.readUInt16LE(end + 2), 0); // 列表以双 NUL 结尾
+
+  const mac = await setup(t, fs, { platform: "darwin" });
+  const macTarget = path.join(mac.root, "a&b<c.txt");
+  await fsp.writeFile(macTarget, "report");
+  assert.equal((await mac.handlers.get("files:copyFile")(null, { path: macTarget })).ok, true);
+  assert.equal(mac.copied[0].format, "NSFilenamesPboardType");
+  assert.ok(mac.copied[0].buffer.toString("utf8").includes("a&amp;b&lt;c.txt</string>"));
+
+  await fsp.rm(target);
+  const missing = await win.handlers.get("files:copyFile")(null, { path: target });
+  assert.equal(missing.exists, false);
+  assert.equal(win.copied.length, 1);
 });
 
 test("file attachment handlers use asynchronous filesystem APIs", async (t) => {

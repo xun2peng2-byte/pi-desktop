@@ -252,6 +252,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   openPath: (p, cwd, context) => ipcRenderer.invoke("files:openPath", { path: p, cwd, context }),
   revealPath: (p) => ipcRenderer.invoke("files:revealPath", { path: p }),
   copyPath: (p) => ipcRenderer.invoke("files:copyPath", { path: p }),
+  copyFile: (p) => ipcRenderer.invoke("files:copyFile", { path: p }),
   openPathWith: (p) => ipcRenderer.invoke("files:openWith", { path: p }),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
 

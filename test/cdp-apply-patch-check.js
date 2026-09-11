@@ -54,7 +54,6 @@ async function connect() {
 const cardState = `(() => {
   const card = document.querySelector('[data-tool-call-id="apply_patch_e2e"]');
   const header = card && card.querySelector('.tool-inline-header');
-  const body = card && card.querySelector('.tool-body');
   const badge = card && card.querySelector('.diff-badge');
   return {
     found: !!card,
@@ -62,13 +61,35 @@ const cardState = `(() => {
     name: card ? (card.querySelector('.tool-name') || {}).textContent || '' : '',
     keyArg: card ? (card.querySelector('.tool-preview') || {}).textContent || '' : '',
     badge: badge ? badge.textContent : '',
-    expanded: header ? header.getAttribute('aria-expanded') : '',
-    bodyHidden: body ? body.hidden : true,
-    bodyText: body ? body.textContent : '',
-    hasArgsJson: !!(card && card.querySelector('.tool-args')),
+    inlineBody: !!(card && card.querySelector('.tool-body')),
     fits: !!header && header.scrollWidth <= header.clientWidth + 1,
   };
 })()`;
+
+/** 右侧审阅栏里的操作详情（操作行的完整内容一律开在这里，对话流保持可见）。 */
+const panelState = `(() => {
+  const panel = document.getElementById('session-inspector');
+  const title = panel && panel.querySelector('.session-inspector-tool-title');
+  const body = panel && panel.querySelector('.session-inspector-tool-body');
+  return {
+    hidden: !panel || panel.hidden === true,
+    chatVisible: !document.getElementById('session-view').classList.contains('hidden'),
+    title: title ? title.textContent : '',
+    body: body ? body.textContent : '',
+    hasDiff: !!(panel && panel.querySelector('.diff')),
+    hasArgsJson: !!(panel && panel.querySelector('.tool-args')),
+  };
+})()`;
+
+async function openToolPanel(toolCallId) {
+  await evaluate(`document.querySelector('[data-tool-call-id="${toolCallId}"] .tool-inline-header').click()`);
+  await waitFor(`!document.getElementById('session-inspector').hidden && !!document.querySelector('#session-inspector-body .session-inspector-tool-body')`, 5000, `tool detail for ${toolCallId}`);
+}
+
+async function closeToolPanel() {
+  await evaluate(`setSessionInspectorOpen(false)`);
+  await waitFor(`document.getElementById('session-inspector').hidden`, 5000, 'inspector closed');
+}
 
 async function capture(name) {
   const result = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -123,18 +144,18 @@ async function main() {
   check("shows the localized tool name", collapsed.name === "应用补丁", collapsed);
   check("summarizes all affected files", collapsed.keyArg === "src/new-module.js 等 3 个文件", collapsed);
   check("counts patch additions and deletions", collapsed.badge.includes("+3") && collapsed.badge.includes("−1"), collapsed);
-  check("starts with detail content collapsed", collapsed.expanded === "false" && collapsed.bodyHidden, collapsed);
+  check("keeps the detail content out of the chat row", !collapsed.inlineBody, collapsed);
   check("narrow header content stays inside the card", collapsed.fits, collapsed);
 
-  await evaluate(`document.querySelector('[data-tool-call-id="apply_patch_e2e"] .tool-inline-header').click()`);
-  const expanded = await evaluate(cardState);
-  check("expands to the patch diff", expanded.expanded === "true" && !expanded.bodyHidden, expanded);
+  await openToolPanel("apply_patch_e2e");
+  const detail = await evaluate(panelState);
+  check("opens the patch diff in the right-side tool panel", !detail.hidden && detail.hasDiff, detail);
   check(
-    "expanded diff includes both file operations",
-    expanded.bodyText.includes("src/new-module.js") && expanded.bodyText.includes("src/existing-module.js") && expanded.bodyText.includes("src/moved-module.js") && expanded.bodyText.includes("const oldValue = 0;"),
-    expanded,
+    "panel diff includes both file operations",
+    detail.body.includes("src/new-module.js") && detail.body.includes("src/existing-module.js") && detail.body.includes("src/moved-module.js") && detail.body.includes("const oldValue = 0;"),
+    detail,
   );
-  check("does not duplicate the patch as JSON arguments", !expanded.hasArgsJson, expanded);
+  check("does not duplicate the patch as JSON arguments", !detail.hasArgsJson, detail);
 
   await evaluate(`handleEvent({
     type: "tool_execution_end",
@@ -153,10 +174,12 @@ async function main() {
       },
     },
   })`);
+  await waitFor(`document.querySelector('#session-inspector-body .session-inspector-tool-status').textContent.includes('已完成')`, 5000, 'panel completion status');
   const completed = await evaluate(cardState);
-  check("completion retains the expanded patch", completed.classes.includes("st-done") && completed.bodyText.includes("module.exports"), completed);
-  check("completion still avoids raw JSON arguments", !completed.hasArgsJson, completed);
-
+  const completedDetail = await evaluate(panelState);
+  check("completion retains the patch in the panel", completed.classes.includes("st-done") && completedDetail.body.includes("module.exports"), completedDetail);
+  check("completion still avoids raw JSON arguments", !completedDetail.hasArgsJson, completedDetail);
+  await closeToolPanel();
   const failed = await evaluate(`(() => {
     const patch = [
       "*** Begin Patch",
@@ -181,18 +204,22 @@ async function main() {
       result: { content: [{ type: "text", text: "The first line must be '*** Begin Patch'" }] },
     });
     const card = document.querySelector('[data-tool-call-id="apply_patch_error_e2e"]');
-    card.querySelector(".tool-inline-header").click();
+    const group = [...document.querySelectorAll(".activity-group")].at(-1);
+    if (group && !group.classList.contains("expanded")) group.querySelector(".activity-header").click();
     return {
       classes: card.className,
       badge: card.querySelector(".diff-badge"),
-      body: card.querySelector(".tool-body").textContent,
-      hasDiff: !!card.querySelector(".diff"),
+      inlineBody: !!card.querySelector(".tool-body"),
     };
   })()`);
   check("failed patch keeps the error state", failed.classes.includes("st-error"), failed);
   check("failed patch does not show proposed diff stats", !failed.badge, failed);
-  check("failed patch explains that no files were applied", failed.body.includes("补丁未应用") && failed.body.includes("The first line"), failed);
-  check("failed patch does not render the proposal as an applied diff", !failed.hasDiff, failed);
+  check("failed patch does not render the proposal as an applied diff", !failed.inlineBody, failed);
+  await openToolPanel("apply_patch_error_e2e");
+  const failedDetail = await evaluate(panelState);
+  check("failed patch explains that no files were applied", failedDetail.body.includes("补丁未应用") && failedDetail.body.includes("The first line"), failedDetail);
+  check("failed patch does not render the proposal as an applied diff", !failedDetail.hasDiff, failedDetail);
+  await closeToolPanel();
 
   await capture("pi-desktop-apply-patch-check.png");
   if (failures) throw new Error(`${failures} apply_patch rendering checks failed`);

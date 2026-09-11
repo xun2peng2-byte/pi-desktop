@@ -16,13 +16,15 @@ const LEVEL_DESCS = {
 };
 
 let openPopoverEl = null;
+let openPickerPane = null; // 已展开的抽屉："model" | "effort" | null
 const lastModelByProvider = new Map();
 
 function closeAllPopovers() {
-  for (const pop of [els.modelPopover, els.thinkingPopover, els.themePopover, els.statsPopover, els.providerPickerList].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.modelDrawer, els.themePopover, els.statsPopover, els.providerPickerList].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, els.thinkingPicker, els.btnTheme, els.stats, els.btnProvider].filter(Boolean)) {
+  openPickerPane = null;
+  for (const btn of [els.modelPicker, els.btnTheme, els.stats, els.btnProvider].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -84,6 +86,24 @@ function providerSwitchLabel(provider) {
   return keyLabel ? `${name} · ${keyLabel}` : name;
 }
 
+function currentThinkingLevel() {
+  return state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
+}
+
+/** 模型不支持思考时不显示推理等级行（与 pi 的 get_available_thinking_levels 一致） */
+function supportsThinking() {
+  return !!(state.session && state.session.model && state.session.model.reasoning);
+}
+
+function currentModelLabel() {
+  const key = currentModelKey();
+  const current =
+    state.models.find((m) => `${m.provider}/${m.id}` === key) ||
+    (state.session && state.session.model);
+  const label = current ? current.name || current.id : "";
+  return isUnknownIdentity(label) ? "" : label;
+}
+
 function modelsForProvider(provider) {
   return state.models.filter((model) => model.provider === provider);
 }
@@ -113,19 +133,36 @@ function updatePickerLabels() {
     lastModelByProvider.set(current.provider, current.id);
     lastModelByProvider.set(providerFamilyId(current.provider), current.id);
   }
-  const modelLabel = current ? current.name || current.id : "";
-  els.modelPickerLabel.textContent = isUnknownIdentity(modelLabel) ? "选择模型" : modelLabel;
+  const modelLabel = currentModelLabel();
+  els.modelPickerLabel.textContent = modelLabel || "选择模型";
   const provider = currentProviderId();
   const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";
   PiTooltip.setText(els.btnProvider, provider ? `选择供应商（当前：${providerName}）` : "选择供应商");
-  const cur = state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
-  els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
+  const level = currentThinkingLevel();
+  const levelLabel = supportsThinking() ? LEVEL_LABELS[level] || level : "";
+  els.modelPickerEffort.textContent = levelLabel;
+  PiTooltip.setText(
+    els.modelPicker,
+    levelLabel ? `选择模型与推理等级（当前：${modelLabel} · ${levelLabel}）` : `选择模型（当前：${modelLabel}）`
+  );
 }
 
-function rebuildModelPicker() {
-  updatePickerLabels();
+/** 根面板：模型 / 推理等级两行，行尾显示当前值与抽屉入口箭头 */
+function pickerRootHtml() {
+  const cell = (pane, label, value) =>
+    `<button type="button" class="picker-cell${openPickerPane === pane ? " active" : ""}" data-pane="${pane}" aria-expanded="${openPickerPane === pane}">` +
+    `<span class="cell-label">${label}</span>` +
+    `<span class="cell-value">${escapeHtml(value)}</span>` +
+    '<svg class="cell-chevron" viewBox="0 0 16 16"><path d="M6.5 4l4 4-4 4"/></svg></button>';
+  const level = currentThinkingLevel();
+  return (
+    cell("model", "模型", currentModelLabel() || "选择模型") +
+    (supportsThinking() ? cell("effort", "推理等级", LEVEL_LABELS[level] || level) : "")
+  );
+}
 
+function pickerModelPaneHtml() {
   const key = currentModelKey();
   const models = modelsForProvider(currentProviderId());
   let html = '<input class="picker-search" type="text" placeholder="搜索模型…">';
@@ -140,19 +177,96 @@ function rebuildModelPicker() {
       `<span class="check">✓</span></div>`;
   }
   if (!models.length) html += '<div class="picker-empty">当前供应商没有可用模型</div>';
-  els.modelPopover.innerHTML = html;
+  return html;
+}
 
-  els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
-    row.addEventListener("click", () => chooseModel(row.dataset.provider, row.dataset.id));
+function pickerEffortPaneHtml() {
+  const cur = currentThinkingLevel();
+  const autoRow =
+    `<div class="picker-row ${cur === "auto" ? "active" : ""}" data-level="auto">` +
+    `<div class="row-main"><div class="row-title">自动 <span class="row-meta">auto</span></div>` +
+    `<div class="row-desc">按消息复杂度自动选择思考强度</div></div>` +
+    `<span class="check">✓</span></div>`;
+  return (
+    autoRow +
+    state.thinkingLevels
+      .map(
+        (level) =>
+          `<div class="picker-row ${level === cur ? "active" : ""}" data-level="${level}">` +
+          `<div class="row-main"><div class="row-title">${LEVEL_LABELS[level] || level} <span class="row-meta">${level}</span></div>` +
+          `<div class="row-desc">${LEVEL_DESCS[level] || ""}</div></div>` +
+          `<span class="check">✓</span></div>`
+      )
+      .join("") +
+    (state.thinkingLevels.length ? "" : '<div class="picker-empty">当前模型不支持推理等级</div>')
+  );
+}
+
+/** 抽屉默认贴在根面板右侧；右侧放不下翻到左侧；两侧都放不下（小窗）改为在根面板上方堆叠 */
+function placePickerDrawer() {
+  const drawer = els.modelDrawer;
+  const root = els.modelPopover;
+  const gap = 8;
+  const rootRect = root.getBoundingClientRect();
+  drawer.style.left = "";
+  drawer.style.bottom = "";
+  if (window.innerWidth - gap - rootRect.right - gap >= drawer.offsetWidth) return;
+  const leftSlot = root.offsetLeft - gap - drawer.offsetWidth;
+  if (rootRect.left + leftSlot >= gap) {
+    drawer.style.left = `${leftSlot}px`;
+    return;
+  }
+  // 横向两侧都放不下（小窗）：改为在根面板上方堆叠
+  drawer.style.left = "0px";
+  drawer.style.bottom = `${root.parentElement.offsetHeight + root.offsetHeight + gap * 2}px`;
+}
+
+function bindPickerRows(scope) {
+  scope.querySelectorAll(".picker-row").forEach((row) => {
+    row.addEventListener("click", () =>
+      row.dataset.level ? chooseThinkingLevel(row.dataset.level) : chooseModel(row.dataset.provider, row.dataset.id)
+    );
   });
-  const search = els.modelPopover.querySelector(".picker-search");
+  const search = scope.querySelector(".picker-search");
+  if (!search) return;
   search.addEventListener("input", () => {
     const q = search.value.trim().toLowerCase();
-    els.modelPopover.querySelectorAll(".picker-row").forEach((row) => {
+    scope.querySelectorAll(".picker-row").forEach((row) => {
       row.style.display = !q || row.dataset.name.includes(q) ? "" : "none";
     });
   });
   search.addEventListener("keydown", (e) => e.stopPropagation());
+  setTimeout(() => search.focus(), 30);
+}
+
+function renderPickerRoot() {
+  els.modelPopover.innerHTML = pickerRootHtml();
+  els.modelPopover.querySelectorAll(".picker-cell").forEach((cell) => {
+    cell.addEventListener("click", (event) => {
+      event.stopPropagation();
+      togglePickerDrawer(cell.dataset.pane);
+    });
+  });
+}
+
+/** 模型 / 推理等级列表以抽屉形式出现在根面板右侧，再点同一行收起 */
+function togglePickerDrawer(pane) {
+  openPickerPane = openPickerPane === pane ? null : pane;
+  els.modelDrawer.classList.toggle("hidden", !openPickerPane);
+  if (openPickerPane) {
+    els.modelDrawer.innerHTML = openPickerPane === "model" ? pickerModelPaneHtml() : pickerEffortPaneHtml();
+    bindPickerRows(els.modelDrawer);
+  }
+  renderPickerRoot();
+  if (openPickerPane) placePickerDrawer(); // 根面板高度已确定后再定位
+}
+
+/** 重新打开选择器：回到根面板并收起抽屉 */
+function rebuildModelPicker() {
+  updatePickerLabels();
+  openPickerPane = null;
+  els.modelDrawer.classList.add("hidden");
+  renderPickerRoot();
 }
 
 function providerOptionHtml(provider, name, count, active, isKey) {
@@ -262,10 +376,7 @@ async function chooseModel(provider, modelId, options = {}) {
     lastModelByProvider.set(res.data.provider, res.data.id);
     const levels = await api.command({ type: "get_available_thinking_levels", __sessionFile: targetFile });
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
-    if (levels && levels.success) {
-      state.thinkingLevels = levels.data.levels;
-      rebuildThinkingPicker();
-    }
+    if (levels && levels.success) state.thinkingLevels = levels.data.levels;
     rebuildModelPicker();
     updateStatusRight();
     refreshStats();
@@ -273,30 +384,6 @@ async function chooseModel(provider, modelId, options = {}) {
   } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "模型切换失败", "error");
   }
-}
-
-function rebuildThinkingPicker() {
-  const cur = state.autoThinking ? "auto" : (state.session && state.session.thinkingLevel) || "off";
-  els.thinkingPickerLabel.textContent = `思考 · ${LEVEL_LABELS[cur] || cur}`;
-  const supportsThinking = !!(state.session && state.session.model && state.session.model.reasoning);
-  const autoRow = supportsThinking
-    ? `<div class="picker-row ${cur === "auto" ? "active" : ""}" data-level="auto">` +
-      `<div class="row-main"><div class="row-title">自动 <span class="row-meta">auto</span></div>` +
-      `<div class="row-desc">按消息复杂度自动选择思考强度</div></div>` +
-      `<span class="check">✓</span></div>`
-    : "";
-  els.thinkingPopover.innerHTML = autoRow + state.thinkingLevels
-    .map(
-      (level) =>
-        `<div class="picker-row ${level === cur ? "active" : ""}" data-level="${level}">` +
-        `<div class="row-main"><div class="row-title">${LEVEL_LABELS[level] || level} <span class="row-meta">${level}</span></div>` +
-        `<div class="row-desc">${LEVEL_DESCS[level] || ""}</div></div>` +
-        `<span class="check">✓</span></div>`
-    )
-    .join("");
-  els.thinkingPopover.querySelectorAll(".picker-row").forEach((row) => {
-    row.addEventListener("click", () => chooseThinkingLevel(row.dataset.level));
-  });
 }
 
 async function chooseThinkingLevel(level) {
@@ -307,7 +394,7 @@ async function chooseThinkingLevel(level) {
   if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (level === "auto") {
     state.autoThinking = true;
-    rebuildThinkingPicker();
+    updatePickerLabels();
     return;
   }
   const res = await api.command({ type: "set_thinking_level", level, __sessionFile: targetFile });
@@ -315,7 +402,7 @@ async function chooseThinkingLevel(level) {
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     state.autoThinking = false;
     state.session = { ...state.session, thinkingLevel: level };
-    rebuildThinkingPicker();
+    updatePickerLabels();
   } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "思考强度设置失败", "error");
   }
@@ -323,13 +410,9 @@ async function chooseThinkingLevel(level) {
 
 els.modelPicker.addEventListener("click", (e) => {
   e.stopPropagation();
-  rebuildModelPicker();
+  const willOpen = els.modelPopover.classList.contains("hidden");
   togglePopover(els.modelPopover, els.modelPicker);
-});
-els.thinkingPicker.addEventListener("click", (e) => {
-  e.stopPropagation();
-  rebuildThinkingPicker();
-  togglePopover(els.thinkingPopover, els.thinkingPicker);
+  if (willOpen) rebuildModelPicker();
 });
 els.btnProvider.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -440,11 +523,81 @@ function refreshStats() {
   return statsRefreshPromise;
 }
 
-// --- Token 使用统计弹层 -------------------------------------------------------
+// --- 上下文占用环 + 构成面板（对齐 dsh 的 composer 占用指示） -------------------
+
+/** 环几何：14px viewBox、2px 描边，与 dsh 的占用环一致 */
+const RING_RADIUS = 5.5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+/** 面板图例行：数组顺序即分段条的颜色顺序 */
+const CONTEXT_ROWS = [
+  { key: "systemTokens", label: "系统提示词", cls: "ctx-system" },
+  { key: "toolsTokens", label: "工具定义", cls: "ctx-tools" },
+  { key: "messageTokens", label: "对话消息", cls: "ctx-messages" },
+];
+
+els.stats.innerHTML =
+  '<svg class="ctx-ring" viewBox="0 0 14 14" aria-hidden="true">' +
+  `<circle class="ctx-ring-track" cx="7" cy="7" r="${RING_RADIUS}"/>` +
+  `<circle class="ctx-ring-fill" cx="7" cy="7" r="${RING_RADIUS}" transform="rotate(-90 7 7)"/>` +
+  "</svg>";
+
+function contextPercent() {
+  const cu = (state.stats && state.stats.contextUsage) || {};
+  return cu.percent != null && isFinite(cu.percent) ? cu.percent : null;
+}
+
+function renderContextRing(percent) {
+  const clamped = percent == null ? 0 : Math.max(0, Math.min(100, percent));
+  const fill = els.stats.querySelector(".ctx-ring-fill");
+  if (fill) fill.style.strokeDasharray = `${(RING_CIRCUMFERENCE * clamped) / 100} ${RING_CIRCUMFERENCE}`;
+  els.stats.classList.toggle("warn", percent != null && percent >= 70);
+  els.stats.classList.toggle("danger", percent != null && percent >= 90);
+  els.stats.classList.toggle("idle", percent == null);
+  PiTooltip.setText(els.stats, percent == null ? "上下文占用（压缩后暂无数据）" : `上下文已用 ${fmtPercent(percent)}%`);
+}
+
+/** 上下文构成总量；扩展未上报（如 Codex 通道）时为 0 */
+function contextBreakdownTotal() {
+  const bd = state.contextBreakdown;
+  if (!bd) return 0;
+  return CONTEXT_ROWS.reduce((sum, row) => sum + (Number(bd[row.key]) || 0), 0);
+}
 
 function statsRow(label, value, strong) {
   return `<div class="stats-row"><span class="stats-label">${escapeHtml(label)}</span>` +
     `<span class="stats-value${strong ? " strong" : ""}">${escapeHtml(value)}</span></div>`;
+}
+
+/** 占用条：有构成数据时按构成比例切段，否则退化为单段总量 */
+function contextBarHtml(percent) {
+  const bd = state.contextBreakdown;
+  const total = contextBreakdownTotal();
+  const segments = total > 0
+    ? CONTEXT_ROWS.map((row) => ({ cls: row.cls, width: (percent * (Number(bd[row.key]) || 0)) / total }))
+    : [{ cls: "", width: percent }];
+  return segments
+    .filter((segment) => segment.width > 0)
+    .map((segment) => `<span class="ctx-seg ${segment.cls}" style="width:${segment.width}%"></span>`)
+    .join("");
+}
+
+function contextSectionHtml() {
+  const pct = contextPercent();
+  if (pct == null) return '<div class="popover-title">上下文</div><div class="stats-empty">压缩后暂无占用数据</div>';
+  const cu = state.stats.contextUsage;
+  const total = contextBreakdownTotal();
+  let html =
+    '<div class="ctx-head"><span class="ctx-headline">上下文已用</span>' +
+    `<span class="ctx-pct">${fmtPercent(pct)}%</span>` +
+    `<span class="ctx-figures">~${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)}</span></div>` +
+    `<div class="ctx-bar">${contextBarHtml(pct)}</div>`;
+  if (total > 0) {
+    html += '<div class="ctx-legend">' + CONTEXT_ROWS.map((row) =>
+      `<div class="ctx-legend-row"><span class="ctx-swatch ${row.cls}"></span>` +
+      `<span class="ctx-legend-label">${row.label}</span>` +
+      `<span class="ctx-legend-value">~${fmtTokens(state.contextBreakdown[row.key])}</span></div>`).join("") + "</div>";
+  }
+  return html;
 }
 
 function renderStatsPopover() {
@@ -454,19 +607,8 @@ function renderStatsPopover() {
     return;
   }
   const t = d.tokens || {};
-  const cu = d.contextUsage || {};
-  const pct = cu.percent != null && isFinite(cu.percent) ? cu.percent : null;
-  const barCls = pct != null && pct >= 90 ? "danger" : pct != null && pct >= 70 ? "warn" : "";
 
-  let html = '<div class="popover-title">上下文占用</div>';
-  if (pct != null) {
-    html +=
-      `<div class="usage-head"><span class="usage-pct">${fmtPercent(pct)}%</span>` +
-      `<span class="usage-frac">${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)} tok</span></div>` +
-      `<div class="usage-bar"><span class="usage-fill ${barCls}" style="width:${Math.min(100, pct)}%"></span></div>`;
-  } else {
-    html += '<div class="stats-empty">压缩后暂无占用数据</div>';
-  }
+  let html = contextSectionHtml();
 
   html += '<div class="popover-title">Token 明细</div><div class="stats-grid">';
   html += statsRow("输入", fmtTokens(t.input));
@@ -488,6 +630,12 @@ function renderStatsPopover() {
     html += `<div class="stats-cost">$${d.cost.toFixed(4)}</div>`;
   }
   els.statsPopover.innerHTML = html;
+}
+
+/** 内置扩展上报的上下文构成（{systemTokens, toolsTokens, messageTokens} 或 null） */
+function applyContextBreakdown(payload) {
+  state.contextBreakdown = payload && typeof payload === "object" ? payload : null;
+  if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
 }
 
 els.stats.addEventListener("click", (e) => {
@@ -518,10 +666,10 @@ function maybeWarnContextUsage(percent) {
 
 function applyStats(data) {
   state.stats = data;
-  const percent = data.contextUsage && data.contextUsage.percent;
-  els.stats.textContent = percent != null && isFinite(percent)
-    ? `上下文 ${fmtPercent(percent)}%`
-    : "上下文";
+  const percent = data.contextUsage && data.contextUsage.percent != null && isFinite(data.contextUsage.percent)
+    ? data.contextUsage.percent
+    : null;
+  renderContextRing(percent);
   if (typeof updateStatusRight === "function") updateStatusRight();
   maybeWarnContextUsage(percent);
 }
@@ -553,25 +701,17 @@ function updateCodexFastToggle() {
   const connected = state.codexAccountConnected === true;
   const fastMode = state.codexFastMode === true;
 
+  // Fast 只对官方账户有意义：未登录时整个控件不出现
+  toggle.classList.toggle("hidden", !connected);
   toggle.disabled = !connected;
   toggle.setAttribute("aria-checked", fastMode ? "true" : "false");
   toggle.classList.toggle("active", fastMode);
-
-  if (!connected) {
-    toggle.setAttribute("data-tip", "Fast 模式仅限已登录 Codex 官方账户");
-  } else {
-    toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
-  }
+  toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");
 }
 
 els.codexFastToggle.addEventListener("click", async (e) => {
   e.stopPropagation();
   const toggle = els.codexFastToggle;
-  if (toggle.disabled) {
-    toast("请先登录 Codex 账户以使用 Fast 模式", "warning");
-    return;
-  }
-
   const enabled = state.codexFastMode !== true;
   toggle.disabled = true;
 

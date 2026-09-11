@@ -117,7 +117,7 @@ body.popout #sidebar-resizer { display: none; }
 .composer-session-controls { min-width: 0; display: flex; align-items: center; gap: 3px; margin-left: 3px; padding-left: 7px; border-left: 1px solid var(--border); }
 .composer-session-controls .picker-btn {
   height: 27px;
-  max-width: 156px;
+  max-width: 190px;
   gap: 5px;
   padding: 0 7px;
   border: 0;
@@ -131,17 +131,22 @@ body.popout #sidebar-resizer { display: none; }
 .composer-session-controls .picker-icon { width: 12px; height: 12px; color: var(--text-faint); }
 .composer-session-controls .picker-caret { width: 9px; height: 9px; }
 .composer-picker-anchor .picker-popover { top: auto; right: auto; bottom: calc(100% + 8px); left: 0; }
+/* 抽屉：模型 / 推理等级列表出现在根面板右侧（窄到放不下时由 placePickerDrawer 翻位/回退） */
+.composer-picker-anchor .picker-popover.picker-drawer {
+  left: calc(var(--picker-panel-w) + 8px);
+  max-height: min(420px, 60vh);
+}
 .composer-stats-anchor .popover { top: auto; right: 0; bottom: calc(100% + 8px); }
-.composer-session-controls .stats {
-  min-height: 27px;
-  max-width: 112px;
-  overflow: hidden;
+.composer-stats-anchor .stats {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
   margin: 0;
-  padding: 4px 7px;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   background: transparent;
-  text-overflow: ellipsis;
 }
 
 @media (max-width: 1100px) {
@@ -166,7 +171,5 @@ body.popout #sidebar-resizer { display: none; }
 }
 
 @media (max-width: 900px) {
-  .composer-session-controls .stats { display: none; }
   .composer-session-controls .picker-btn { max-width: 120px; }
-  .composer-session-controls #thinking-picker .picker-label { max-width: 58px; }
 }

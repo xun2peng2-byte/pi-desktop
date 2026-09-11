@@ -9,6 +9,19 @@ let modalOpen = false;
 let activeModalId = null;
 let activeModalCancel = null;
 
+// 内置 context-meter 扩展经 setStatus 回传上下文构成；该键不进状态栏
+const CONTEXT_BREAKDOWN_KEY = "pi-desktop:context-breakdown";
+
+function parseContextBreakdown(text) {
+  if (typeof text !== "string" || !text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    console.error("[context breakdown] 解析失败：", error, text);
+    return null;
+  }
+}
+
 function handleExtensionUi(req) {
   if (req && req.id && (req.id === activeModalId || modalQueue.some((item) => item && item.id === req.id))) return;
   switch (req.method) {
@@ -23,7 +36,8 @@ function handleExtensionUi(req) {
       toast(req.message || "", req.notifyType || "info");
       break;
     case "setStatus":
-      setStatusEntry(req.statusKey, req.statusText == null ? null : req.statusText);
+      if (req.statusKey === CONTEXT_BREAKDOWN_KEY) applyContextBreakdown(parseContextBreakdown(req.statusText));
+      else setStatusEntry(req.statusKey, req.statusText == null ? null : req.statusText);
       break;
     case "setTitle":
       document.title = req.title || "PI Desktop";

@@ -311,7 +311,7 @@ function handleEvent(raw) {
         block.message = message;
       }
       if (!block.activityBoundaryApplied && assistantMessageVisible(message)) {
-        state.currentActivityGroup = null;
+        closeCurrentActivityGroup();
         block.activityBoundaryApplied = true;
       }
       scheduleRender(block);
@@ -347,7 +347,7 @@ function handleEvent(raw) {
         }
         const visible = assistantMessageVisible(message);
         if (visible && (!block || !block.activityBoundaryApplied)) {
-          state.currentActivityGroup = null;
+          closeCurrentActivityGroup();
           if (block) block.activityBoundaryApplied = true;
         }
         // 迟连接时补齐未收到 start 事件的工具记录；可见文本后的调用归入新批次。
@@ -373,7 +373,7 @@ function handleEvent(raw) {
     case "tool_execution_start": {
       let block = state.toolBlocks.get(event.toolCallId);
       if (!block) {
-        block = { kind: "tool", toolCallId: event.toolCallId, expanded: false };
+        block = { kind: "tool", toolCallId: event.toolCallId };
         state.toolBlocks.set(event.toolCallId, block);
       }
       block.name = event.toolName;
