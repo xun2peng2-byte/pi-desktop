@@ -88,8 +88,14 @@ async function dismissReleaseNotes() {
       hasLegacyThinkingPicker: !!document.getElementById("thinking-picker"),
       effortText: document.getElementById("model-picker-effort").textContent,
       modelText: document.getElementById("model-picker-label").textContent,
-      inRightToolbar: !!document.querySelector(".composer-toolbar-right .composer-stats-anchor #stats"),
+      inRightToolbar: !!document.querySelector(".composer-toolbar-right .composer-picker-anchor #model-picker"),
+      pickerBeforeRing: (() => {
+        const picker = document.getElementById("model-picker");
+        const ring = document.getElementById("stats");
+        return picker.compareDocumentPosition(ring) === Node.DOCUMENT_POSITION_FOLLOWING;
+      })(),
       hasRing: !!document.querySelector("#stats .ctx-ring .ctx-ring-fill"),
+      ringInRightGroup: !!document.querySelector(".composer-toolbar-right .composer-stats-anchor #stats"),
       ringDash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
       models: state.models.map((model) => ({ id: model.id, reasoning: !!model.reasoning })),
       sessionModel: state.session && state.session.model ? state.session.model.id : null,
@@ -100,7 +106,8 @@ async function dismissReleaseNotes() {
   check("触发器显示推理等级", typeof trigger.effortText === "string" && trigger.effortText.length > 0, trigger);
   check("fixture 模型目录已加载", trigger.models.length === 2, trigger.models);
   check("会话模型来自 fixture 且支持思考", trigger.sessionModel === "fixture-reasoner", trigger);
-  check("上下文环位于发送按钮一侧", trigger.inRightToolbar && trigger.hasRing, trigger);
+  check("上下文环位于发送按钮一侧", trigger.hasRing && trigger.ringInRightGroup, trigger);
+  check("模型与推理等级在输入框右下侧（环与发送按钮之前）", trigger.inRightToolbar && trigger.pickerBeforeRing, trigger);
 
   // --- 一级菜单：模型 / 推理等级 --------------------------------------------------
   await evaluate(`(() => { document.getElementById("model-picker").click(); })()`);
@@ -128,10 +135,12 @@ async function dismissReleaseNotes() {
     rootPane.rect.left >= 0 && rootPane.rect.right <= 1366 && rootPane.rect.top >= 0 && rootPane.rect.bottom <= 900,
     rootPane.rect,
   );
+  await screenshot("composer-model-menu.png");
 
-  // --- 抽屉：列表出现在根面板右侧，不覆盖根面板 -----------------------------------
+  // --- 抽屉：列表出现在两行右侧，不覆盖 ---------------------------------------------------
+  await evaluate(`document.querySelector('#model-popover .picker-cell[data-pane="model"]').click()`);
+  await sleep(350); // 等弹出动画结束，否则量到的是缩放中的矩形
   const drawer = await evaluate(`(() => {
-    document.querySelector('#model-popover .picker-cell[data-pane="model"]').click();
     const root = document.getElementById("model-popover");
     const panel = document.getElementById("model-drawer");
     const rootRect = root.getBoundingClientRect();
@@ -142,6 +151,13 @@ async function dismissReleaseNotes() {
       rootActive: document.querySelector('#model-popover .picker-cell[data-pane="model"]').classList.contains("active"),
       rightOfRoot: drawerRect.left >= rootRect.right,
       overlap: drawerRect.left < rootRect.right && drawerRect.right > rootRect.left,
+      rootAnchored: Math.abs(rootRect.right - document.getElementById("model-picker").getBoundingClientRect().right) <= 1,
+      compact: {
+        trigger: Math.round(document.getElementById("model-picker").getBoundingClientRect().width),
+        root: Math.round(rootRect.width),
+        drawer: Math.round(drawerRect.width),
+        animation: getComputedStyle(panel).animationName,
+      },
       drawerFits: drawerRect.right <= window.innerWidth && drawerRect.bottom <= window.innerHeight,
       search: !!panel.querySelector(".picker-search"),
       models: [...panel.querySelectorAll(".picker-row")].map((row) => row.dataset.id),
@@ -149,15 +165,22 @@ async function dismissReleaseNotes() {
     };
   })()`);
   check("抽屉与根面板同时可见", drawer.rootVisible && drawer.drawerVisible, drawer);
-  check("列表抽屉出现在根面板右侧且不遮挡", drawer.rightOfRoot && !drawer.overlap, drawer);
+  check("列表抽屉出现在两行右侧且不遮挡", drawer.rightOfRoot && !drawer.overlap, drawer);
+  check("两行面板仍贴在触发器正上方（未被挤到左边）", drawer.rootAnchored, drawer);
+  check(
+    "小尺寸只作用于弹出的两个列表：两行 196、抽屉 200，且从右侧滑出",
+    drawer.compact.root === 196 && drawer.compact.drawer === 200 && drawer.compact.animation === "drawer-in",
+    drawer.compact,
+  );
   check("抽屉不越出窗口", drawer.drawerFits, drawer);
   check("已展开的行高亮", drawer.rootActive, drawer);
   check("模型抽屉按当前供应商列模型", drawer.search && drawer.models.length === 2 && drawer.active === "fixture-reasoner", drawer);
   await screenshot("composer-model-drawer.png");
 
   // --- 推理等级抽屉：档位数 = pi 档位 + 自动 ----------------------------------------
+  await evaluate(`document.querySelector('#model-popover .picker-cell[data-pane="effort"]').click()`);
+  await sleep(350);
   const effortDrawer = await evaluate(`(() => {
-    document.querySelector('#model-popover .picker-cell[data-pane="effort"]').click();
     const root = document.getElementById("model-popover");
     const panel = document.getElementById("model-drawer");
     return {
@@ -304,10 +327,13 @@ async function dismissReleaseNotes() {
   // --- 窄窗口（小窗尺寸）：抽屉不能越出窗口 ---------------------------------------
   await send("Emulation.setDeviceMetricsOverride", { width: 520, height: 720, deviceScaleFactor: 1, mobile: false });
   await sleep(500);
-  const narrow = await evaluate(`(() => {
+  await evaluate(`(() => {
     closeAllPopovers();
     document.getElementById("model-picker").click();
-    document.querySelector('#model-popover .picker-cell[data-pane="effort"]').click();
+  })()`);
+  await evaluate(`document.querySelector('#model-popover .picker-cell[data-pane="effort"]').click()`);
+  await sleep(350);
+  const narrowFit = await evaluate(`(() => {
     const root = document.getElementById("model-popover");
     const panel = document.getElementById("model-drawer");
     const rect = panel.getBoundingClientRect();
@@ -317,12 +343,12 @@ async function dismissReleaseNotes() {
       drawer: { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) },
       root: { left: Math.round(rootRect.left), right: Math.round(rootRect.right), top: Math.round(rootRect.top), bottom: Math.round(rootRect.bottom) },
       viewport: window.innerWidth,
-      inline: { left: panel.style.left, bottom: panel.style.bottom },
+      inline: { right: panel.style.right, bottom: panel.style.bottom },
       overlap: rect.left < rootRect.right && rect.right > rootRect.left && rect.bottom > rootRect.top && rect.top < rootRect.bottom,
       inside: rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0,
     };
   })()`);
-  check("窄窗口下抽屉仍在窗口内且不覆盖根面板", narrow.visible && narrow.inside && !narrow.overlap, narrow);
+  check("窄窗口下抽屉仍在窗口内且不覆盖两行", narrowFit.visible && narrowFit.inside && !narrowFit.overlap, narrowFit);
   await screenshot("composer-drawer-narrow.png");
   await send("Emulation.clearDeviceMetricsOverride");
   await sleep(300);

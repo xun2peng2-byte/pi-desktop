@@ -102,8 +102,8 @@ async function main() {
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
   assert(wide.composerControls.length === 2 && wide.composerControls[0] === "picker-anchor composer-picker-anchor",
     `模型选择器未独占输入框左侧控件: ${JSON.stringify(wide.composerControls)}`);
-  assert(wide.composerRight[0] === "picker-anchor composer-stats-anchor",
-    `上下文占用未与发送按钮并列: ${JSON.stringify(wide.composerRight)}`);
+  assert(wide.composerRight[0] === "composer-session-controls" && wide.composerRight[1] === "picker-anchor composer-stats-anchor",
+    `模型/推理等级未放在输入框右下侧（占用环之前）: ${JSON.stringify(wide.composerRight)}`);
   assert(wide.fastHidden, "未登录 Codex 时不应显示 Fast 开关");
 
   const globalModules = await evaluate(`(async () => {

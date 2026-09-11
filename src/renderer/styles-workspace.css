@@ -114,28 +114,51 @@ body.popout #sidebar-resizer { display: none; }
 .global-provider-empty { padding: 9px 7px 7px; color: var(--text-faint); font-size: 11px; }
 .global-theme-popover { position: fixed; z-index: 130; }
 
-.composer-session-controls { min-width: 0; display: flex; align-items: center; gap: 3px; margin-left: 3px; padding-left: 7px; border-left: 1px solid var(--border); }
+.composer-session-controls { min-width: 0; display: flex; align-items: center; gap: 3px; }
 .composer-session-controls .picker-btn {
   height: 27px;
-  max-width: 190px;
+  max-width: 200px;
   gap: 5px;
-  padding: 0 7px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   background: transparent;
-  font-size: 11px;
+  font-size: 11.5px;
 }
+.composer-session-controls .picker-label { max-width: 140px; }
 .composer-session-controls .picker-btn { color: var(--text-dim); }
 .composer-session-controls .picker-btn:hover { color: var(--text); background: var(--bg-hover); }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
-.composer-session-controls .picker-icon { width: 12px; height: 12px; color: var(--text-faint); }
-.composer-session-controls .picker-caret { width: 9px; height: 9px; }
-.composer-picker-anchor .picker-popover { top: auto; right: auto; bottom: calc(100% + 8px); left: 0; }
-/* 抽屉：模型 / 推理等级列表出现在根面板右侧（窄到放不下时由 placePickerDrawer 翻位/回退） */
-.composer-picker-anchor .picker-popover.picker-drawer {
-  left: calc(var(--picker-panel-w) + 8px);
-  max-height: min(420px, 60vh);
+.composer-session-controls .picker-icon { width: 12.5px; height: 12.5px; color: var(--text-faint); }
+.composer-session-controls .picker-caret { width: 10px; height: 10px; }
+
+/* 模型/推理等级：两行面板留在触发器正上方，二级列表更小并从右侧滑出 */
+.composer-picker-anchor { --picker-drawer-w: 200px; }
+.composer-picker-anchor .picker-popover {
+  top: auto;
+  left: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+  padding: 4px;
+  border-radius: var(--r-md);
 }
+.composer-picker-anchor .picker-popover.picker-root { width: 196px; }
+.composer-picker-anchor .picker-popover.picker-drawer {
+  right: auto;
+  left: calc(100% + 8px);
+  width: var(--picker-drawer-w);
+  max-height: min(240px, 46vh);
+  animation: drawer-in 0.18s var(--ease);
+}
+.composer-picker-anchor .picker-cell { height: 30px; padding: 0 8px; font-size: 12.5px; gap: 6px; }
+.composer-picker-anchor .picker-cell .cell-chevron { width: 11px; height: 11px; }
+.composer-picker-anchor .picker-search { padding: 4px 8px; font-size: 11.5px; margin-bottom: 3px; }
+.composer-picker-anchor .picker-row { padding: 4px 7px; gap: 6px; }
+.composer-picker-anchor .picker-row .row-title { font-size: 12px; }
+.composer-picker-anchor .picker-row .row-desc { font-size: 10px; }
+.composer-picker-anchor .picker-row .row-meta { font-size: 10px; }
+.composer-picker-anchor .picker-row .check { font-size: 11px; }
+@keyframes drawer-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 .composer-stats-anchor .popover { top: auto; right: 0; bottom: calc(100% + 8px); }
 .composer-stats-anchor .stats {
   display: grid;

@@ -305,6 +305,11 @@
               </button>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>
+            <span id="streaming-indicator" class="streaming-indicator hidden" data-tip="pi 正在工作">
+              <span class="braille">⠋</span><span>工作中 0.0s</span>
+            </span>
+          </div>
+          <div class="composer-toolbar-right">
             <div class="composer-session-controls">
               <div class="picker-anchor composer-picker-anchor">
                 <button id="model-picker" class="picker-btn" data-tip="选择模型与推理等级" aria-haspopup="menu" aria-expanded="false">
@@ -313,7 +318,7 @@
                   <span class="picker-effort" id="model-picker-effort"></span>
                   <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
                 </button>
-                <div id="model-popover" class="picker-popover hidden"></div>
+                <div id="model-popover" class="picker-popover picker-root hidden"></div>
                 <div id="model-drawer" class="picker-popover picker-drawer hidden"></div>
               </div>
               <button id="codex-fast-toggle" class="picker-btn codex-fast-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="Codex Fast 模式" data-tip="开启 Fast 模式" disabled>
@@ -321,11 +326,6 @@
                 <span class="picker-label">Fast</span>
               </button>
             </div>
-            <span id="streaming-indicator" class="streaming-indicator hidden" data-tip="pi 正在工作">
-              <span class="braille">⠋</span><span>工作中 0.0s</span>
-            </span>
-          </div>
-          <div class="composer-toolbar-right">
             <div class="picker-anchor composer-stats-anchor">
               <button id="stats" class="stats stats-btn" data-tip="上下文占用" aria-haspopup="dialog" aria-expanded="false"></button>
               <div id="stats-popover" class="popover stats-popover hidden"></div>

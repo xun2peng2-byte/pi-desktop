@@ -23,7 +23,7 @@ function closeAllPopovers() {
   for (const pop of [els.modelPopover, els.modelDrawer, els.themePopover, els.statsPopover, els.providerPickerList].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  openPickerPane = null;
+  setPickerPaneState(null);
   for (const btn of [els.modelPicker, els.btnTheme, els.stats, els.btnProvider].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
@@ -202,23 +202,27 @@ function pickerEffortPaneHtml() {
   );
 }
 
-/** 抽屉默认贴在根面板右侧；右侧放不下翻到左侧；两侧都放不下（小窗）改为在根面板上方堆叠 */
+/** 列表从两行右侧滑出（两行不动）；右侧放不下翻到左侧；两侧都放不下（小窗）堆到两行上方 */
 function placePickerDrawer() {
   const drawer = els.modelDrawer;
   const root = els.modelPopover;
+  const anchor = root.parentElement;
   const gap = 8;
-  const rootRect = root.getBoundingClientRect();
   drawer.style.left = "";
+  drawer.style.right = "";
   drawer.style.bottom = "";
-  if (window.innerWidth - gap - rootRect.right - gap >= drawer.offsetWidth) return;
+  const anchorRect = anchor.getBoundingClientRect();
+  if (anchorRect.right + gap + drawer.offsetWidth <= window.innerWidth - gap) {
+    drawer.style.left = `${anchor.offsetWidth + gap}px`;
+    return;
+  }
   const leftSlot = root.offsetLeft - gap - drawer.offsetWidth;
-  if (rootRect.left + leftSlot >= gap) {
+  if (anchorRect.right - root.offsetWidth + leftSlot >= gap) {
     drawer.style.left = `${leftSlot}px`;
     return;
   }
-  // 横向两侧都放不下（小窗）：改为在根面板上方堆叠
   drawer.style.left = "0px";
-  drawer.style.bottom = `${root.parentElement.offsetHeight + root.offsetHeight + gap * 2}px`;
+  drawer.style.bottom = `${anchor.offsetHeight + root.offsetHeight + gap * 2}px`;
 }
 
 function bindPickerRows(scope) {
@@ -249,10 +253,15 @@ function renderPickerRoot() {
   });
 }
 
-/** 模型 / 推理等级列表以抽屉形式出现在根面板右侧，再点同一行收起 */
+/** 抽屉开关状态：openPickerPane + 列表显隐（两行面板本身不动） */
+function setPickerPaneState(pane) {
+  openPickerPane = pane;
+  els.modelDrawer.classList.toggle("hidden", !pane);
+}
+
+/** 模型 / 推理等级列表以抽屉形式出现在两行右侧，再点同一行收起 */
 function togglePickerDrawer(pane) {
-  openPickerPane = openPickerPane === pane ? null : pane;
-  els.modelDrawer.classList.toggle("hidden", !openPickerPane);
+  setPickerPaneState(openPickerPane === pane ? null : pane);
   if (openPickerPane) {
     els.modelDrawer.innerHTML = openPickerPane === "model" ? pickerModelPaneHtml() : pickerEffortPaneHtml();
     bindPickerRows(els.modelDrawer);
@@ -264,8 +273,7 @@ function togglePickerDrawer(pane) {
 /** 重新打开选择器：回到根面板并收起抽屉 */
 function rebuildModelPicker() {
   updatePickerLabels();
-  openPickerPane = null;
-  els.modelDrawer.classList.add("hidden");
+  setPickerPaneState(null);
   renderPickerRoot();
 }
 
