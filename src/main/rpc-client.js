@@ -6,6 +6,7 @@
 const { spawn } = require("child_process");
 const { StringDecoder } = require("string_decoder");
 const EventEmitter = require("events");
+const fs = require("fs");
 const path = require("path");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
 const { sessionStorageEnvironment } = require("./sessions");
@@ -68,6 +69,9 @@ class PiAdapter extends EventEmitter {
    * @param {object} [opts.env] additional environment variables for built-in extensions
    */
   start({ cwd, cliPath, nodePath, env: extraEnv }) {
+    // cwd 不存在时 spawn 会把失败归咎于可执行文件（"spawn node.exe ENOENT"），
+    // 换机迁移后项目被移走的情况下没人能从中看出真凶，这里直接给出原因。
+    if (cwd && !fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
     this.stop();
     this.intentionalStop = false;
     this.cwd = cwd;

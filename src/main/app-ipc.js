@@ -2,7 +2,7 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     await getStartupRecoveryReady();
     const config = loadConfig();
@@ -13,7 +13,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupReco
       ...(typeof getAgentKernel === "function" ? { agentKernel: getAgentKernel() } : {}),
       ...(typeof getAgentKernelStatus === "function" ? { agentKernelStatus: getAgentKernelStatus() } : {}),
       cliPath,
-      cwd: config.lastCwd || emptyProjectCwd,
+      cwd: resolveStartupCwd(),
       emptyProjectCwd,
       recentCwds: config.recentCwds || [],
       projects: projectState.projects,

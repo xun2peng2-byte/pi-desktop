@@ -17,7 +17,7 @@ if (app.isPackaged) {
   process.env.PI_DESKTOP_BUNDLED_ROOT ||= APP_ROOT;
 }
 
-const { AppConfigStore } = require("./app-config-store");
+const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
 const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
@@ -136,6 +136,9 @@ const appearanceStore = new AppearanceStore({
   assetDir: path.join(app.getPath("userData"), "appearance"),
 });
 const loadConfig = () => configStore.read();
+// 上次打开的项目目录若已不存在（换机迁移、目录被删、外接盘未挂载），启动时回退到
+// 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
+const resolveStartupCwd = () => usableProjectCwd(loadConfig().lastCwd, emptyProjectCwd);
 const saveConfig = (config) => configStore.write(config);
 const { detectProxyUrl, proxyEnvForUrl, applyProcessProxy, clearProcessProxy } = require("./system-proxy");
 const SYSTEM_PROXY_PRELOAD = path.join(__dirname, "system-proxy.js");
@@ -586,6 +589,7 @@ registerAppIpc({
   configStore,
   appearanceStore,
   emptyProjectCwd,
+  resolveStartupCwd,
   channelManager,
   sessionStorageResult,
   getSystemProxyEnabled,
@@ -707,8 +711,7 @@ startAppLifecycle({
   startAgentBridges,
   silentTest: SILENT_TEST,
   appRoot: APP_ROOT,
-  loadConfig,
-  emptyProjectCwd,
+  resolveStartupCwd,
   frontendPackager,
   frontendPublisher,
   sitePublisher,

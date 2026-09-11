@@ -1,10 +1,22 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 const { errorResult } = require("../src/main/ipc-result");
 const { PiRpcClient, RPC_STOPPED_CODE } = require("../src/main/rpc-client");
+
+test("missing working directory is reported instead of a misleading spawn ENOENT", () => {
+  const client = new PiRpcClient();
+  const missing = path.join(os.tmpdir(), `pi-desktop-missing-${process.pid}`);
+  assert.throws(
+    () => client.start({ cwd: missing, cliPath: "/pi/cli.js" }),
+    new RegExp(`项目目录不存在：${missing.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`)
+  );
+  assert.equal(client.running, false);
+});
 
 test("intentional RPC stops reject pending commands as expected cancellation", () => {
   const client = new PiRpcClient();

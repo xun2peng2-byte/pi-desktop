@@ -50,7 +50,7 @@ async function initializeStartup(options) {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
     restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures,
     listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
-    startAgentBridges, silentTest, appRoot, loadConfig, emptyProjectCwd, configureSystemProxy,
+    startAgentBridges, silentTest, appRoot, configureSystemProxy, resolveStartupCwd,
   } = options;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
   if (typeof configureSystemProxy === "function") await configureSystemProxy();
@@ -72,7 +72,7 @@ async function initializeStartup(options) {
       startup.startupRecoveryResult = result;
       return result;
     });
-  const startupCwd = loadConfig().lastCwd || emptyProjectCwd;
+  const startupCwd = resolveStartupCwd();
   const startupWarmup = startupCli
     ? startup.startupRecoveryReady.then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`))

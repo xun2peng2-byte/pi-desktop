@@ -337,4 +337,11 @@ function cloneConfig(config) {
   return config && typeof config === "object" ? structuredClone(config) : {};
 }
 
-module.exports = { AppConfigStore };
+/** 启动用的项目目录：上次打开的目录可能已不存在（换机迁移、目录被删、外接盘
+ *  未挂载）。用不存在的工作目录启动只会得到把锅甩给可执行文件的
+ *  "spawn node.exe ENOENT"，所以这里回退到空项目。 */
+function usableProjectCwd(candidate, fallbackCwd) {
+  return candidate && fs.existsSync(candidate) ? candidate : fallbackCwd;
+}
+
+module.exports = { AppConfigStore, usableProjectCwd };
