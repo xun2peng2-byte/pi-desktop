@@ -162,12 +162,22 @@ test("private-key invocation enables public-key auth and keeps passphrases out o
   assert.deepEqual(protectedKey.env, { SSHPASS: "never-in-argv" });
   assert.doesNotMatch(protectedKey.args.join(" "), /never-in-argv/);
 
-  const sftpDirect = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, base, { knownHostsPath: "/tmp/known_hosts" });
+  const sftpDirect = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, base, { knownHostsPath: "/tmp/known_hosts", platform: "linux" });
   assert.ok(sftpDirect.args.includes("-b"));
-  const sftpProtected = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts" });
+  assert.deepEqual(sftpDirect.args.slice(-1), ["root@host"]);
+  assert.equal(sftpDirect.marker, null);
+  const sftpProtected = buildSftpInvocation({ ...runtime, sftpPath: "/usr/bin/sftp" }, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts", platform: "linux" });
   assert.equal(sftpProtected.args.includes("-b"), false);
   assert.equal(sftpProtected.command, runtime.sshpassPath);
+  assert.deepEqual(sftpProtected.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", "/usr/bin/sftp"]);
+  assert.equal(sftpProtected.marker, null);
   assert.doesNotMatch(sftpProtected.args.join(" "), /never-in-argv/);
+  // Windows 版 sshpass 不回收，必须包一层 cmd.exe 并带回完成标记与退出码。
+  const windows = buildSftpInvocation({ ...runtime, sftpPath: "C:/runtime/sftp.exe" }, { ...base, passphrase: "never-in-argv" }, { knownHostsPath: "/tmp/known_hosts", platform: "win32" });
+  assert.deepEqual(windows.args.slice(0, 6), ["-P", "Enter passphrase for key", "-e", "cmd.exe", "/c", windows.args[5]]);
+  assert.match(windows.args[5], /&& echo PI_SFTP_DONE:0 \|\| echo PI_SFTP_DONE:1$/);
+  assert.equal(windows.args[5].includes("never-in-argv"), false);
+  assert.equal(windows.marker, "PI_SFTP_DONE:");
 });
 
 test("OpenSSH discovery resolves saved hosts, wildcard defaults, quoted keys, and Windows paths", (t) => {

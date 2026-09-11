@@ -123,6 +123,7 @@ test("update-only SFTP publication uses the bundled sftp with batch rename", () 
   };
   const direct = buildSftpInvocation(base, runtime);
   assert.equal(direct.command, runtime.sftpPath);
+  assert.equal(direct.marker, null);
   assert.ok(direct.args.includes("-b"));
   assert.ok(direct.args.includes("-"));
   assert.ok(direct.args.includes("-P"));
@@ -134,14 +135,25 @@ test("update-only SFTP publication uses the bundled sftp with batch rename", () 
   assert.deepEqual(direct.args.slice(-1), ["root@154.217.241.240"]);
 
   const protectedKey = buildSftpInvocation({ ...base, identityPassphrase: "key-secret" }, runtime);
+  const protectedArgs = protectedKey.args.join(" ");
   assert.equal(protectedKey.command, runtime.path);
-  assert.deepEqual(protectedKey.args.slice(0, 4), ["-P", "Enter passphrase for key", "-e", runtime.sftpPath]);
-  assert.ok(protectedKey.args.includes("NumberOfPasswordPrompts=1"));
+  assert.deepEqual(protectedKey.args.slice(0, 3), ["-P", "Enter passphrase for key", "-e"]);
+  assert.match(protectedArgs, /NumberOfPasswordPrompts=1/);
   assert.equal(protectedKey.args.includes("-b"), false);
-  assert.ok(protectedKey.args.includes("BatchMode=no"));
+  assert.match(protectedArgs, /BatchMode=no/);
   assert.equal(protectedKey.stagedUploads, true);
   assert.deepEqual(protectedKey.env, { SSHPASS: "key-secret" });
   assert.doesNotMatch(JSON.stringify(protectedKey.args), /key-secret/);
+  // Windows 版 sshpass 在 sftp 退出后不回收，这里包一层 cmd.exe 带回完成标记。
+  if (process.platform === "win32") {
+    assert.deepEqual(protectedKey.args.slice(3, 5), ["cmd.exe", "/c"]);
+    assert.match(protectedKey.args[5], /&& echo PI_SFTP_DONE:0 \|\| echo PI_SFTP_DONE:1$/);
+    assert.match(protectedKey.args[5], /-o BatchMode=no/);
+    assert.equal(protectedKey.marker, "PI_SFTP_DONE:");
+  } else {
+    assert.equal(protectedKey.args[3], runtime.sftpPath);
+    assert.equal(protectedKey.marker, null);
+  }
 
   assert.throws(() => buildSftpInvocation(base, { path: "C:/runtime/sshpass.exe", sshPath: "C:/runtime/ssh.exe" }), /SFTP runtime is unavailable/);
 });

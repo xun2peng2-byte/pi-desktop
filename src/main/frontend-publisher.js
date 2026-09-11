@@ -32,9 +32,10 @@ function sftpQuote(value) {
 function uploadBatch(localFile, remoteFile, jobId) {
   const local = process.platform === "win32" ? localFile.replace(/\\/g, "/") : localFile;
   const temporary = `${remoteFile}.part-${jobId}`;
+  // 末尾 exit：带口令的私钥不带 -b，sftp 交互模式传完后会一直等输入（见 ssh-transfer.js）。
   return {
     temporary,
-    commands: `put ${sftpQuote(local)} ${sftpQuote(temporary)}\nrename ${sftpQuote(temporary)} ${sftpQuote(remoteFile)}\n`,
+    commands: `put ${sftpQuote(local)} ${sftpQuote(temporary)}\nrename ${sftpQuote(temporary)} ${sftpQuote(remoteFile)}\nexit\n`,
   };
 }
 
@@ -206,8 +207,26 @@ class FrontendPublisher {
     this.sendToRenderer("git:frontendPublishEvent", { type: "started", job: publicJob(job) });
     const stdoutDecoder = new StringDecoder("utf8");
     const stderrDecoder = new StringDecoder("utf8");
-    child.stdout?.on("data", (chunk) => this.appendOutput(job, stdoutDecoder.write(chunk), "stdout"));
-    child.stderr?.on("data", (chunk) => this.appendOutput(job, stderrDecoder.write(chunk), "stderr"));
+    // Windows 版 sshpass 不会自己退出，sftp 结束时由包层的完成标记回传退出码（见 ssh-core.js）。
+    const markerPattern = invocation.marker
+      ? new RegExp(`${String(invocation.marker).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)`)
+      : null;
+    const settleFromMarker = () => {
+      if (!markerPattern || job.finished) return false;
+      const match = markerPattern.exec(job.output);
+      if (!match) return false;
+      this.killTree(child);
+      this.finish(job, Number(match[1]), null);
+      return true;
+    };
+    child.stdout?.on("data", (chunk) => {
+      this.appendOutput(job, stdoutDecoder.write(chunk), "stdout");
+      settleFromMarker();
+    });
+    child.stderr?.on("data", (chunk) => {
+      this.appendOutput(job, stderrDecoder.write(chunk), "stderr");
+      settleFromMarker();
+    });
     child.stdin?.on("error", () => {});
     child.once("error", (error) => this.finish(job, null, error));
     child.once("close", (code) => {

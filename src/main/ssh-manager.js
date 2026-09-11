@@ -423,6 +423,7 @@ class SshExecutor {
       invocation,
       environment: this.childEnvironment(runtime, invocation.env),
       batch: buildTransferBatch(plan),
+      marker: invocation.marker,
       timeoutSeconds: plan.timeoutSeconds,
       signal: options.signal,
       secrets: [connection.password, connection.passphrase],

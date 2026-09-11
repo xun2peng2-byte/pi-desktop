@@ -132,7 +132,7 @@ test("upload batches create every missing remote parent and quote both sides", (
     remotePath: "/srv/app/dist.zip",
     recursive: false,
   }, "linux");
-  assert.equal(upload, '-mkdir "/srv"\n-mkdir "/srv/app"\nput "/home/dev/my app/dist.zip" "/srv/app/dist.zip"\n');
+  assert.equal(upload, '-mkdir "/srv"\n-mkdir "/srv/app"\nput "/home/dev/my app/dist.zip" "/srv/app/dist.zip"\nexit\n');
 
   const recursiveUpload = buildTransferBatch({
     direction: "upload",
@@ -140,7 +140,7 @@ test("upload batches create every missing remote parent and quote both sides", (
     remotePath: "/srv/app/dist",
     recursive: true,
   }, "win32");
-  assert.equal(recursiveUpload, '-mkdir "/srv"\n-mkdir "/srv/app"\nput -r "C:/projects/app/dist" "/srv/app/dist"\n');
+  assert.equal(recursiveUpload, '-mkdir "/srv"\n-mkdir "/srv/app"\nput -r "C:/projects/app/dist" "/srv/app/dist"\nexit\n');
 
   const download = buildTransferBatch({
     direction: "download",
@@ -148,7 +148,7 @@ test("upload batches create every missing remote parent and quote both sides", (
     remotePath: "/var/log/app",
     recursive: true,
   }, "linux");
-  assert.equal(download, 'get -r "/var/log/app" "/home/dev/logs"\n');
+  assert.equal(download, 'get -r "/var/log/app" "/home/dev/logs"\nexit\n');
 });
 
 test("planning an upload detects directories and refuses missing or non-recursive sources", (t) => {
@@ -188,6 +188,52 @@ test("planning an upload detects directories and refuses missing or non-recursiv
   assert.equal(download.recursive, false);
   assert.equal(fs.existsSync(path.dirname(target)), true);
   assert.deepEqual(measureLocalTarget(download), { localPath: target, kind: null, bytes: null });
+});
+
+test("a lingering sshpass is reaped once the completion marker reports the exit code", async () => {
+  // Windows 版 sshpass 在 sftp 退出后不回收：子进程没有 close 事件，只有完成标记。
+  const stuckSpawn = (marker) => {
+    let killed = false;
+    const spawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = {
+        on() {},
+        write() { return true; },
+        end() { process.nextTick(() => child.stdout.write(`sftp> put a b\nUploading a to b\n${marker}\n`)); },
+      };
+      child.kill = () => { killed = true; };
+      return child;
+    };
+    return { spawn, killed: () => killed };
+  };
+
+  const done = stuckSpawn("PI_SFTP_DONE:0 ");
+  const settled = await runSftpBatch({
+    spawn: done.spawn,
+    invocation: { command: "sshpass", args: ["-e", "cmd.exe"] },
+    environment: {},
+    batch: 'put "a" "b"\nexit\n',
+    marker: "PI_SFTP_DONE:",
+    timeoutSeconds: 30,
+  });
+  assert.equal(settled.exitCode, 0);
+  assert.equal(settled.timedOut, false);
+  assert.equal(done.killed(), true, "拿到标记后必须回收 sshpass");
+  assert.match(settled.output, /Uploading a to b/);
+
+  const failed = stuckSpawn("PI_SFTP_DONE:1");
+  const rejected = await runSftpBatch({
+    spawn: failed.spawn,
+    invocation: { command: "sshpass", args: ["-e", "cmd.exe"] },
+    environment: {},
+    batch: 'put "a" "b"\nexit\n',
+    marker: "PI_SFTP_DONE:",
+    timeoutSeconds: 30,
+  });
+  assert.equal(rejected.exitCode, 1);
+  assert.equal(failed.killed(), true);
 });
 
 test("sftp output keeps errors readable and never echoes the password", async () => {
@@ -242,12 +288,14 @@ test("the SSH bridge uploads through sftp and keeps credentials out of argv and 
   assert.equal(result.recursive, false);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, "sshpass");
-  assert.deepEqual(calls[0].args.slice(0, 2), ["-e", "sftp"]);
-  assert.ok(calls[0].args.includes("-b"));
+  assert.equal(calls[0].args[0], "-e");
+  // Windows 上 sftp 被包进 cmd.exe（sshpass 不回收，见 ssh-core.js），参数串里依旧能看到 sftp 与批处理开关。
+  assert.match(calls[0].args.join(" "), /(^| )sftp(\.exe)? /);
+  assert.ok(calls[0].args.join(" ").includes("-b"));
   assert.equal(calls[0].options.env.SSHPASS, "transfer-secret");
   assert.doesNotMatch(calls[0].args.join(" "), /transfer-secret/);
   assert.doesNotMatch(calls[0].batch, /transfer-secret/);
-  assert.match(calls[0].batch, /^-mkdir "\/srv"\n-mkdir "\/srv\/app"\nput ".*dist\.zip" "\/srv\/app\/dist\.zip"\n$/);
+  assert.match(calls[0].batch, /^-mkdir "\/srv"\n-mkdir "\/srv\/app"\nput ".*dist\.zip" "\/srv\/app\/dist\.zip"\nexit\n$/);
   assert.doesNotMatch(JSON.stringify(result), /transfer-secret/);
 });
 
@@ -353,7 +401,7 @@ test("ssh_transfer downloads through the loaded extension and resolves project-r
   assert.equal(toolResult.details.bytes, 18);
   assert.match(toolResult.content[0].text, /下载完成/);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].batch, /^get "app\.log" ".*app\.log"\n$/);
+  assert.match(calls[0].batch, /^get "app\.log" ".*app\.log"\nexit\n$/);
 
   const schema = JSON.stringify(tools.get("ssh_transfer").definition.parameters);
   assert.match(schema, /direction/);

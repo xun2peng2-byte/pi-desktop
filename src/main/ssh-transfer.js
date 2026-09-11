@@ -99,12 +99,14 @@ function buildTransferBatch(plan, platform = process.platform) {
   const local = sftpQuote(portableLocalPath(plan.localPath, platform));
   const remote = sftpQuote(plan.remotePath);
   const recursive = plan.recursive ? " -r" : "";
+  // 带口令的私钥走 sshpass 时不带 -b（见 ssh-core.js），sftp 变成交互模式：批处理跑完后它
+  // 还在等下一行输入，sshpass 又在等 sftp 退出，两边互相等待（传输其实已经完成）。补 exit 收尾。
   if (plan.direction === "upload") {
     const lines = remoteParentDirectories(plan.remotePath).map((directory) => `-mkdir ${sftpQuote(directory)}`);
     lines.push(`put${recursive} ${local} ${remote}`);
-    return `${lines.join("\n")}\n`;
+    return `${lines.join("\n")}\nexit\n`;
   }
-  return `get${recursive} ${remote} ${local}\n`;
+  return `get${recursive} ${remote} ${local}\nexit\n`;
 }
 
 /**
@@ -172,7 +174,7 @@ function redact(text, secrets) {
 /** 启动 sftp 子进程、灌入批处理脚本，并收敛超时/取消/退出码。 */
 function runSftpBatch(options = {}) {
   const spawn = options.spawn || defaultSpawn;
-  const { invocation, environment, batch, signal, secrets } = options;
+  const { invocation, environment, batch, signal, secrets, marker } = options;
   const timeoutSeconds = clampTimeoutSeconds(options.timeoutSeconds);
   const startedAt = Date.now();
   if (signal && signal.aborted) {
@@ -207,6 +209,15 @@ function runSftpBatch(options = {}) {
     let spawnError = null;
     let settled = false;
     const append = (text) => { if (text) captured = (captured + text).slice(-(MAX_OUTPUT_CHARS * 4)); };
+    // Windows 版 sshpass 在 sftp 退出后不回收，完成标记（含退出码）才是传输结束的信号。
+    const markerPattern = marker ? new RegExp(String(marker).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\d+)") : null;
+    const scanMarker = () => {
+      if (!markerPattern || settled) return;
+      const match = markerPattern.exec(captured);
+      if (!match) return;
+      stop();
+      finish(Number(match[1]));
+    };
     const stop = () => { try { child.kill(); } catch { /* 进程已退出 */ } };
     const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutSeconds * 1000);
     const onAbort = () => { cancelled = true; stop(); };
@@ -229,8 +240,8 @@ function runSftpBatch(options = {}) {
       });
     };
 
-    child.stdout?.on("data", (chunk) => append(stdout.write(chunk)));
-    child.stderr?.on("data", (chunk) => append(stderr.write(chunk)));
+    child.stdout?.on("data", (chunk) => { append(stdout.write(chunk)); scanMarker(); });
+    child.stderr?.on("data", (chunk) => { append(stderr.write(chunk)); scanMarker(); });
     child.stdin?.on("error", () => { /* 远端提前断开时忽略 EPIPE */ });
     child.once("error", (error) => {
       spawnError = String(error && error.message ? error.message : error);

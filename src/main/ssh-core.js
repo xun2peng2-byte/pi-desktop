@@ -9,6 +9,7 @@ const { privateKeyFile } = require("./ssh-import");
 const STORE_VERSION = 1;
 const DEFAULT_SSH_PORT = 22;
 const NAME_MAX_LENGTH = 64;
+const SFTP_DONE_MARKER = "PI_SFTP_DONE:";
 
 function text(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -269,23 +270,48 @@ function buildSftpArgs(connection, options = {}) {
   ];
 }
 
-function buildSftpInvocation(runtime, connection, options) {
+function buildSftpInvocation(runtime, connection, options = {}) {
   const args = buildSftpArgs(connection, options);
-  if (connection.authType !== "key") {
-    return { command: runtime.sshpassPath, args: ["-e", runtime.sftpPath, ...args], env: { SSHPASS: connection.password } };
+  if (connection.authType === "key" && !connection.passphrase) {
+    return { command: runtime.sftpPath, args, env: {}, marker: null };
   }
-  if (connection.passphrase) {
-    return {
-      command: runtime.sshpassPath,
-      args: ["-P", "Enter passphrase for key", "-e", runtime.sftpPath, ...args],
-      env: { SSHPASS: connection.passphrase },
-    };
-  }
-  return { command: runtime.sftpPath, args, env: {} };
+  const passphrase = connection.authType === "key";
+  const sshpassArgs = passphrase ? ["-P", "Enter passphrase for key", "-e"] : ["-e"];
+  const env = passphrase ? { SSHPASS: connection.passphrase } : { SSHPASS: connection.password };
+  // sshpass 只用来回答口令提示；Windows 版在 sftp 退出后不回收，因此包一层完成标记。
+  const launch = launchSftpWithMarker(runtime.sftpPath, args, options.platform);
+  return {
+    command: runtime.sshpassPath,
+    args: [...sshpassArgs, ...launch.args],
+    env,
+    marker: launch.marker,
+  };
+}
+
+function quoteCommandLine(value) {
+  const text = String(value);
+  if (!text) return '""';
+  return /[\s"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/**
+ * Windows 版 sshpass（ConPTY 实现）在子进程退出后仍阻塞在输出管道上，永远不会自己退出，
+ * “等待进程结束”在这条路径上不成立。用 cmd.exe 包一层：sftp 结束后由 cmd.exe 回显
+ * 完成标记与退出码，调用方见到标记就主动回收 sshpass（见 ssh-transfer.js 的 runSftpBatch）。
+ * 原生 sshpass（macOS/Linux）行为正常，保持原样。
+ */
+function launchSftpWithMarker(sftpPath, args, platform = process.platform) {
+  if (platform !== "win32") return { args: [sftpPath, ...args], marker: null };
+  const line = [sftpPath, ...args].map(quoteCommandLine).join(" ");
+  return {
+    args: ["cmd.exe", "/c", `${line} && echo ${SFTP_DONE_MARKER}0 || echo ${SFTP_DONE_MARKER}1`],
+    marker: SFTP_DONE_MARKER,
+  };
 }
 
 module.exports = {
   SshConnectionStore,
+  SFTP_DONE_MARKER,
   buildSshArgs,
   buildSshInvocation,
   buildSshpassInvocation,
@@ -293,5 +319,6 @@ module.exports = {
   buildSftpInvocation,
   clientConnection,
   connectionTarget,
+  launchSftpWithMarker,
   validateConnection,
 };

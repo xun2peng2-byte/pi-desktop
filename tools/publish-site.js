@@ -8,6 +8,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
 const { prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
+const { launchSftpWithMarker } = require("../src/main/ssh-core");
 const sshRuntime = require("./ssh-runtime");
 const { buildRemoteCommand, uploadArchive } = require("./site-upload");
 
@@ -145,6 +146,13 @@ function findIscc() {
     "C:/Program Files/Inno Setup 6/ISCC.exe",
     path.join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
   ];
+  // 用户级安装的目录名由安装者决定（本机是 "Programs/Inno"），按前缀补全候选
+  const programsDir = path.join(process.env.LOCALAPPDATA || "", "Programs");
+  if (fs.existsSync(programsDir)) {
+    for (const name of fs.readdirSync(programsDir)) {
+      if (/^inno/i.test(name)) candidates.push(path.join(programsDir, name, "ISCC.exe"));
+    }
+  }
   const file = candidates.find((candidate) => candidate && fs.existsSync(candidate));
   if (file) return file;
   const lookup = spawnSync("where", ["iscc"], { encoding: "utf8", windowsHide: true, shell: true });
@@ -387,14 +395,16 @@ function buildSftpInvocation(config, runtime) {
   if (config.identityFile) common.push("-o", "IdentitiesOnly=yes", "-i", portablePath(config.identityFile));
   const target = `${config.user}@${config.host}`;
   if (config.identityPassphrase) {
+    const launch = launchSftpWithMarker(runtime.sftpPath, [...common, target]);
     return {
       command: runtime.path,
-      args: ["-P", "Enter passphrase for key", "-e", runtime.sftpPath, ...common, target],
+      args: ["-P", "Enter passphrase for key", "-e", ...launch.args],
       env: { SSHPASS: config.identityPassphrase },
+      marker: launch.marker,
       stagedUploads: true,
     };
   }
-  return { command: runtime.sftpPath, args: [...common, target], env: {}, stagedUploads: false };
+  return { command: runtime.sftpPath, args: [...common, target], env: {}, marker: null, stagedUploads: false };
 }
 
 function runSftpBatch(invocation, batch) {
@@ -407,14 +417,30 @@ function runSftpBatch(invocation, batch) {
       shell: false,
     });
     let stderrTail = "";
-    child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+    let tail = "";
+    let markerExit = null;
+    const markerPattern = invocation.marker
+      ? new RegExp(`${String(invocation.marker).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)`)
+      : null;
+    // Windows 版 sshpass 在 sftp 退出后仍不回收，以 cmd.exe 回显的完成标记为准。
+    const scanMarker = (text) => {
+      tail = `${tail}${text}`.slice(-512);
+      if (!markerPattern || markerExit !== null) return;
+      const match = markerPattern.exec(tail);
+      if (!match) return;
+      markerExit = Number(match[1]);
+      child.kill();
+    };
+    child.stdout.on("data", (chunk) => { process.stdout.write(chunk); scanMarker(chunk.toString("utf8")); });
     child.stderr.on("data", (chunk) => {
       const text = chunk.toString("utf8");
       stderrTail = `${stderrTail}${text}`.slice(-2000);
       process.stderr.write(chunk);
+      scanMarker(text);
     });
     child.once("error", (error) => reject(new Error(`Could not start SFTP (${error.message})`)));
-    child.once("close", (code) => {
+    child.once("close", (exitCode) => {
+      const code = markerExit === null ? exitCode : markerExit;
       if (code === 0) resolve();
       else reject(new Error(`SFTP 上传失败（退出码 ${code}）：${stderrTail.trim().slice(-500)}`));
     });
@@ -425,6 +451,7 @@ function runSftpBatch(invocation, batch) {
 /**
  * 逐文件上传：先写 .part-<pid> 再 rename。没有 -b 时 sftp 出错会继续执行，
  * 因此带口令的私钥分两批跑，确认全部 put 成功后才开始 rename，避免半成品被换到线上。
+ * 批处理末尾补 exit：没有 -b 时 sftp 是交互模式，不补会在传完后一直等下一行输入。
  */
 async function sftpUploadFiles(files, invocation) {
   const pairs = files.map(([local, remote]) => {
@@ -435,11 +462,11 @@ async function sftpUploadFiles(files, invocation) {
     };
   });
   if (!invocation.stagedUploads) {
-    await runSftpBatch(invocation, pairs.map((pair) => pair.put + pair.rename).join(""));
+    await runSftpBatch(invocation, `${pairs.map((pair) => pair.put + pair.rename).join("")}exit\n`);
     return;
   }
-  await runSftpBatch(invocation, pairs.map((pair) => pair.put).join(""));
-  await runSftpBatch(invocation, pairs.map((pair) => pair.rename).join(""));
+  await runSftpBatch(invocation, `${pairs.map((pair) => pair.put).join("")}exit\n`);
+  await runSftpBatch(invocation, `${pairs.map((pair) => pair.rename).join("")}exit\n`);
 }
 
 /** 遍历站点目录，返回 [本地绝对路径, 上传相对路径] 列表（skip 为跳过的子目录名） */
