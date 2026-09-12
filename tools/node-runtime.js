@@ -216,6 +216,7 @@ module.exports = {
   ensureNode,
   hasLocalNode,
   resolveNodeForSpawn,
+  resolvedVersion,
   nodeExePath,
   npmCliPath,
   platformDirName,

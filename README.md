@@ -50,7 +50,7 @@
 - 🔀 下拉统一：全应用下拉框（数据库面板、控制台库/schema、供应商、用量、外观、Git、扩展）共用同一封装组件 `UiSelect`（`.pv-select` 结构 + 统一键盘 / 点外关闭行为），不再出现原生 `<select>` 样式
 
 **浏览器 Agent（Playwright + CDP）**
-- 🌐 `browser` 工具：启动独立可见 Chromium，保持会话级标签页状态，支持打开、导航、snapshot、点击、填写、键盘、鼠标、页面脚本和关闭
+- 🌐 `browser` 工具：启动独立可见 Chromium，保持会话级标签页状态，支持打开、导航、snapshot、点击、填写、键盘、鼠标、页面脚本和关闭；一次运行结束（agent_settled）后自动关闭会话与浏览器进程，下一次调用按需重新拉起
 - 📸 浏览器截图作为图片和项目内 artifact 返回，适用于前端页面、Canvas、游戏和视觉回归
 - 🛠️ CDP Runtime / Network 诊断：采集 Console、页面异常、失败请求和 HTTP 错误，帮助 Agent 自动定位网页问题
 - 🧭 `browser-use` Skill：指导模型按「snapshot → 操作 → 截图 / 诊断 → 修改 → 再验证」闭环执行

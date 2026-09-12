@@ -45,7 +45,6 @@ test("窗口控制作用于发起调用的窗口，无发送者时回落主窗�
     dialog: {},
     clipboard: {},
     getWindow: () => mainWindow,
-    getStartupRecoveryReady: async () => {},
     getStartupRecoveryResult: () => null,
     loadConfig: () => ({}),
     resolvePiCli: () => null,

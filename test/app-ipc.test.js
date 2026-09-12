@@ -40,7 +40,6 @@ test("app IPC exposes startup state and routes shell controls", async () => {
     },
     clipboard: { writeText: (value) => calls.push(`clipboard:${value}`) },
     getWindow: () => window,
-    getStartupRecoveryReady: async () => calls.push("recovery-ready"),
     getStartupRecoveryResult: () => ({ restored: ["one"], failed: [] }),
     loadConfig: () => ({ lastCwd: "/last", recentCwds: ["/recent"] }),
     resolveStartupCwd: () => "/last",
@@ -82,7 +81,6 @@ test("app IPC exposes startup state and routes shell controls", async () => {
   assert.deepEqual(await handlers.get("clipboard:writeText")(null, "copied"), { ok: true });
   assert.deepEqual(await handlers.get("clipboard:writeText")(null, 1), { ok: false });
   assert.deepEqual(calls, [
-    "recovery-ready",
     "picker:sender-window:/current",
     "minimize",
     "maximize",
@@ -105,7 +103,6 @@ test("app IPC defaults startup cwd to the empty workspace", async () => {
     dialog: {},
     clipboard: {},
     getWindow: () => null,
-    getStartupRecoveryReady: async () => {},
     getStartupRecoveryResult: () => null,
     loadConfig: () => ({}),
     resolveStartupCwd: () => "/empty",

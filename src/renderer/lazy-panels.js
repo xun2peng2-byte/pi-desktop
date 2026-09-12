@@ -58,6 +58,28 @@ window.LazyPanels = (() => {
     return proxy;
   }
 
+  /** 首屏按钮按需加载模块：拦下首次点击，模块就绪后再把点击原样重放给它的处理器。 */
+  function bindLazyAction(element, load, label) {
+    if (!element) return;
+    const handler = (event) => {
+      if (event.__lazyReplay) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      element.removeEventListener("click", handler, true);
+      Promise.resolve()
+        .then(load)
+        .then(() => {
+          const replay = new MouseEvent("click", { bubbles: true, cancelable: true });
+          replay.__lazyReplay = true;
+          element.dispatchEvent(replay);
+        })
+        .catch((error) => {
+          toast(`${label}加载失败：${(error && error.message) || error}`, "error");
+        });
+    };
+    element.addEventListener("click", handler, true);
+  }
+
   function create(name, paths, label) {
     let context = null;
     let actual = null;
@@ -154,7 +176,7 @@ window.LazyPanels = (() => {
     return proxy;
   }
 
-  return { create, createAction, loadScript, loadStyle, loadSequential };
+  return { create, createAction, bindLazyAction, loadScript, loadStyle, loadSequential };
 })();
 
 window.GitPanel = LazyPanels.create("GitPanel", [
@@ -183,3 +205,41 @@ window.openProviderManager = LazyPanels.createAction("openProviderManager", "pro
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
 els.btnProviderManager.addEventListener("click", window.openProviderManager);
 els.btnExtensions.addEventListener("click", window.openExtensionManager);
+
+// ---------------------------------------------------------------------------
+// 非首屏面板：首次打开时才加载脚本与样式，启动时少解析 66 KB JS + 17 KB CSS。
+// 这些模块在加载时就绑好各自的按钮/弹层监听，所以拦下首次点击、加载完再重放。
+// ---------------------------------------------------------------------------
+const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-manager.js"];
+const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
+const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-panel.js"];
+
+let terminalPanelReady = null;
+function prepareTerminalPanel() {
+  if (!terminalPanelReady) {
+    terminalPanelReady = LazyPanels.loadSequential(TERMINAL_PANEL_PATHS)
+      .then(() => {
+        window.TerminalPanel.init(panelContext);
+        return window.TerminalPanel;
+      })
+      .catch((error) => {
+        terminalPanelReady = null;
+        throw error;
+      });
+  }
+  return terminalPanelReady;
+}
+
+LazyPanels.bindLazyAction(els.btnSsh, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
+LazyPanels.bindLazyAction(els.btnSshRef, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
+LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(REMOTE_CONTROL_PATHS), "远程控制");
+LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");
+
+document.addEventListener("keydown", (event) => {
+  if (window.TerminalPanel) return;
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== "Backquote") return;
+  event.preventDefault();
+  prepareTerminalPanel()
+    .then(() => window.TerminalPanel.show())
+    .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
+}, true);

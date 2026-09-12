@@ -230,6 +230,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     },
     smokeLog() {},
     dev: false,
+    emptyProjectCwd: options.emptyProjectCwd,
     maxChannels: options.maxChannels,
     maxIdleChannels: options.maxIdleChannels,
     idleChannelTtlMs: options.idleChannelTtlMs,
@@ -808,6 +809,77 @@ test("cancelled project prewarm releases its channel after startup", async (t) =
   assert.deepEqual(await pending, { ready: false, cancelled: true });
   assert.equal(clients[0].stopped, true);
   assert.equal(manager.pool.size, 0);
+});
+
+test("空项目常驻备用频道让 Ctrl+N 免冷启动，离开空项目后重新养一个", async (t) => {
+  const { clients, manager } = createHarness(new Map(), { emptyProjectCwd: "/empty" });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await waitFor(() => manager.pool.size === 2);
+  const spare = [...manager.pool.values()].find((channel) => channel.persistent);
+  assert.ok(spare, "连接项目后应预热一个停在空项目的频道");
+  assert.equal(spare.cwd, "/empty");
+
+  // Ctrl+N：先切到空项目（直接接管备用频道），再原地新建会话，不应再冷拉进程。
+  await manager.connectProject("/empty");
+  assert.equal(manager.activeChannel(), spare);
+  const spawnedBeforeNewSession = clients.length;
+  await manager.newSession();
+  assert.equal(clients.length, spawnedBeforeNewSession);
+  assert.equal(manager.activeChannel(), spare);
+
+  // 回其他项目：刚离开的空项目频道重新成为备胎；不重复起进程。
+  await manager.connectProject("/project-2");
+  assert.equal(clients.length, 3);
+  assert.equal(spare.persistent, true);
+});
+
+test("活动频道就在空项目时不再多养一个备用进程", async (t) => {
+  const { clients, manager } = createHarness(new Map(), { emptyProjectCwd: "/empty" });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/empty");
+  await nextTurn();
+
+  assert.equal(clients.length, 1);
+  assert.equal(manager.pool.size, 1);
+});
+
+test("常驻备用频道不随空闲 TTL 被回收", async (t) => {
+  let clock = 1000;
+  const { manager } = createHarness(new Map(), {
+    emptyProjectCwd: "/empty",
+    idleChannelTtlMs: 1000,
+    maxIdleChannels: 0,
+    now: () => clock,
+  });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project");
+  await waitFor(() => manager.pool.size === 2);
+  const spare = [...manager.pool.values()].find((channel) => channel.persistent);
+
+  clock += 10 * 60 * 1000;
+  manager.reapPool();
+
+  assert.equal(spare.client.stopped, false);
+  assert.equal(manager.pool.has(spare.sessionFile), true);
+});
+
+test("容量打满时前台导航抢用常驻备用的槽位", async (t) => {
+  const { clients, manager } = createHarness(new Map(), { emptyProjectCwd: "/empty", maxChannels: 2 });
+  t.after(() => manager.killAllChannels());
+
+  await manager.connectProject("/project-1");
+  await waitFor(() => manager.pool.size === 2);
+  const spare = [...manager.pool.values()].find((channel) => channel.persistent);
+
+  await manager.connectProject("/project-2");
+
+  assert.equal(manager.activeChannel().cwd, "/project-2");
+  assert.equal(spare.client.stopped, true);
+  assert.equal(clients.length, 3);
 });
 
 test("idle project channels expire after the configured TTL", async (t) => {

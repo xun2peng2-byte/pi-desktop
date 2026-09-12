@@ -64,7 +64,8 @@ function sendJson(response, status, payload) {
 
 class BrowserManager {
   constructor({ playwright, env = process.env, fsImpl = fs } = {}) {
-    this.playwright = playwright || require("playwright-core");
+    // playwright-core 同步加载约 100ms，且只有真正用浏览器工具时才需要，推迟到首次启动浏览器。
+    this.playwright = playwright || null;
     this.env = env;
     this.fs = fsImpl;
     this.browser = null;
@@ -85,6 +86,7 @@ class BrowserManager {
     if (this.browser) return this.browser;
     const executablePath = findBrowserExecutable(this.env, this.fs.existsSync);
     if (!executablePath) throw new Error("未找到 Chrome、Edge 或 Chromium；请安装浏览器，或设置 PI_DESKTOP_BROWSER_EXECUTABLE");
+    if (!this.playwright) this.playwright = require("playwright-core");
     this.browser = await this.playwright.chromium.launch({ headless: false, executablePath });
     return this.browser;
   }
@@ -126,7 +128,16 @@ class BrowserManager {
     if (!session) return { text: "浏览器会话已关闭" };
     this.sessions.delete(sessionId);
     await session.close();
+    await this.closeBrowserIfIdle();
     return { text: "浏览器会话已关闭" };
+  }
+
+  /** 没有会话再用浏览器时连进程一起退出，否则 Playwright 启动的 Chrome 窗口会一直留在桌面。 */
+  async closeBrowserIfIdle() {
+    if (this.sessions.size || !this.browser) return;
+    const browser = this.browser;
+    this.browser = null;
+    await browser.close();
   }
 
   async startBridge() {
@@ -159,8 +170,7 @@ class BrowserManager {
 
   async close() {
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession(sessionId);
-    if (this.browser) await this.browser.close();
-    this.browser = null;
+    await this.closeBrowserIfIdle();
     if (this.server) await new Promise((resolve) => this.server.close(resolve));
     this.server = null;
     this.bridge = null;

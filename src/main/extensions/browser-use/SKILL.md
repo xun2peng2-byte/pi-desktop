@@ -17,7 +17,7 @@ Use the `browser` tool when a task depends on the actual rendered web page, a lo
 6. Use `mouse_move`, `mouse_click`, and `press` for Canvas or controls that do not appear in the snapshot.
 7. Use `tabs` and `select_tab` when the task opens multiple pages.
 8. Fix the source files, reload or navigate again, and verify the result with another snapshot or screenshot.
-9. Keep the browser session open during iteration. Close it after the task is complete.
+9. Keep the browser session open during iteration; it closes automatically once the run settles. Use `action: "close"` only to end inspection early.
 
 ## Rules
 

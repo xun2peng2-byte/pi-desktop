@@ -16,7 +16,6 @@ test("kernel IPC rebuilds channels before persisting the new kernel", async () =
     dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     clipboard: { writeText() {} },
     getWindow: () => null,
-    getStartupRecoveryReady: async () => {},
     getStartupRecoveryResult: () => ({ restored: [], failed: [] }),
     loadConfig: () => ({ lastCwd: "/project" }),
     resolvePiCli: () => "/pi/cli.js",

@@ -1,0 +1,272 @@
+// 启动/新建会话性能冒烟：用隔离的 userData 与 agent 目录隐藏窗口启动应用，
+// 从 smoke 日志拼出「进程拉起 → 窗口 → 页面就绪 → 频道就绪」与渲染层里的
+// Ctrl+N / 项目切换耗时。CI 与每次打包后都能跑。
+//
+//   node tools/perf-smoke.js               # 默认跑当前平台的打包产物
+//   node tools/perf-smoke.js --dev         # 仓库内 Electron + 散文件渲染层（对照 bundling 前后）
+//   node tools/perf-smoke.js --runs=3 --app="/path/to/executable"
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const ROOT = path.join(__dirname, "..");
+const PKG = require(path.join(ROOT, "package.json"));
+const PLATFORM_KEY = `${process.platform}-${process.arch}`;
+const DEFAULT_RUNS = 1;
+const SMOKE_QUIT_MS = 30000;
+const ACTIONS_DELAY_MS = 15000; // app-lifecycle 在 quitMs - 15s 时注入渲染层脚本
+const EXIT_TIMEOUT_MS = SMOKE_QUIT_MS + 40000;
+
+function parseArgs(argv) {
+  const options = { runs: DEFAULT_RUNS, dev: false, app: null, keep: false };
+  for (const arg of argv) {
+    if (arg === "--dev") options.dev = true;
+    else if (arg === "--keep") options.keep = true;
+    else if (arg.startsWith("--runs=")) options.runs = Math.max(1, Number(arg.slice(7)) || DEFAULT_RUNS);
+    else if (arg.startsWith("--app=")) options.app = arg.slice(6);
+    else throw new Error(`未知参数：${arg}`);
+  }
+  return options;
+}
+
+function devRuntime() {
+  const dir = path.join(ROOT, "vendor", "electron");
+  if (process.platform === "darwin") {
+    return { command: path.join(dir, "Electron.app", "Contents", "MacOS", "Electron"), args: ["."] };
+  }
+  return {
+    command: process.platform === "win32" ? path.join(dir, "electron.exe") : path.join(dir, "electron"),
+    args: ["."],
+  };
+}
+
+function packagedRuntime() {
+  const outDir = path.join(ROOT, "release", `${PKG.name}-${PLATFORM_KEY}`);
+  const candidates = process.platform === "darwin"
+    ? [path.join(outDir, "PI Desktop.app", "Contents", "MacOS", "PI Desktop")]
+    : process.platform === "win32"
+      ? [path.join(outDir, `${PKG.name}.exe`)]
+      : [
+        path.join(outDir, PKG.name),
+        path.join(outDir, "PI Desktop.app", "Contents", "MacOS", "PI Desktop"),
+      ];
+  const command = candidates.find((file) => fs.existsSync(file));
+  if (!command) throw new Error(`没有打包产物：先运行 pnpm run pack（找不到 ${candidates[0]}）`);
+  return { command, args: [] };
+}
+
+function actionsSource() {
+  // 与真实使用一致：应用已经停在某个项目里，用户直接按 Ctrl+N 开无项目新会话。
+  // domInteractive 取的是渲染层自己的时间线（脚本+样式解析执行完）——主进程的
+  // did-finish-load 会被启动期的同步工作拖延，不能用来衡量渲染层。
+  return `
+(async () => {
+  const log = (...a) => console.log("[perf]", ...a);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const nav = performance.getEntriesByType("navigation")[0] || {};
+  log("dom-interactive", Math.round(nav.domInteractive || 0));
+  await sleep(3000); // 等启动预热与常驻备胎就绪
+  const firstNew = performance.now();
+  await createUnscopedSession();
+  log("ctrl+n", Math.round(performance.now() - firstNew));
+  await sleep(800);
+  const secondNew = performance.now();
+  await createUnscopedSession();
+  log("ctrl+n-warm", Math.round(performance.now() - secondNew));
+  log("done");
+})().catch((error) => console.log("[perf] error", (error && error.message) || error));
+`;
+}
+
+/** 预置配置：让应用启动时就停在项目里（真实使用姿势），而不是空项目。 */
+function seedConfig(runDir, projectDir) {
+  fs.writeFileSync(path.join(runDir, "udd", "pi-desktop-config.json"), JSON.stringify({
+    projects: [projectDir],
+    pinnedProjects: [],
+    lastCwd: projectDir,
+  }, null, 2));
+}
+
+function milestoneSeconds(lines, pattern) {
+  for (const line of lines) {
+    const match = /^\[([^\]]+)\] (.*)$/.exec(line);
+    if (!match || !pattern.test(match[2])) continue;
+    return new Date(match[1]).getTime();
+  }
+  return null;
+}
+
+function firstMatch(lines, pattern) {
+  for (const line of lines) {
+    const match = pattern.exec(line);
+    if (match) return match;
+    pattern.lastIndex = 0;
+  }
+  return null;
+}
+
+function removeDir(target) {
+  // 应用退出后少数子进程仍可能短暂持有文件：重试几次而不是让清理失败终止冒烟。
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  } catch (error) {
+    process.stdout.write(`[perf-smoke] 清理 ${target} 失败：${error.message}\n`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function actionsFinished(smokeLog) {
+  if (!fs.existsSync(smokeLog)) return false;
+  const text = fs.readFileSync(smokeLog, "utf8");
+  return text.includes("[perf] done") || text.includes("[perf] error");
+}
+
+/** 等应用自己退出；确认过了退出时间点还没退就主动收尾，避免一次卡死拖分钟。 */
+async function waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt }) {
+  const deadline = Date.now() + EXIT_TIMEOUT_MS;
+  // 应用自己在 SMOKE_QUIT_MS 时退出；只有过了这个点还没退，才算退出被卡住。
+  const quitDeadline = startedAt + SMOKE_QUIT_MS + 8000;
+  while (!exitState.exited && Date.now() < deadline) {
+    await sleep(500);
+    if (Date.now() < quitDeadline || !actionsFinished(smokeLog)) continue;
+    await sleep(2000);
+    if (exitState.exited) break;
+    process.stdout.write("[perf-smoke] 应用未自行退出，主动结束\n");
+    child.kill("SIGTERM");
+    await Promise.race([exitedPromise, sleep(3000)]);
+    break;
+  }
+  if (!exitState.exited) {
+    child.kill("SIGKILL");
+    await exitedPromise;
+  }
+}
+
+async function runOnce({ runtime, index, baseDir, keep }) {
+  const runDir = path.join(baseDir, `run-${index}`);
+  removeDir(runDir);
+  fs.mkdirSync(path.join(runDir, "agent"), { recursive: true });
+  const projectDir = path.join(runDir, "project");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(path.join(runDir, "udd"), { recursive: true });
+  seedConfig(runDir, projectDir);
+  const smokeLog = path.join(runDir, "smoke.log");
+  const env = {
+    ...process.env,
+    PI_DESKTOP_SMOKE_LOG: smokeLog,
+    PI_DESKTOP_SMOKE_HIDDEN: "1",
+    PI_DESKTOP_SMOKE_QUIT_MS: String(SMOKE_QUIT_MS),
+    PI_DESKTOP_SMOKE_JS: actionsSource(),
+    PI_CODING_AGENT_DIR: path.join(runDir, "agent"),
+  };
+  // 缓存目录按「Node + pi 版本」共享，外层的自定义值会掩盖真实路径。
+  delete env.NODE_COMPILE_CACHE;
+
+  const startedAt = Date.now();
+  const child = spawn(runtime.command, [...runtime.args, `--user-data-dir=${path.join(runDir, "udd")}`], {
+    cwd: ROOT,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stdout.on("data", () => {});
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const exitState = { code: null, exited: false };
+  const exitedPromise = new Promise((resolve) => child.once("exit", (code) => {
+    exitState.code = code;
+    exitState.exited = true;
+    resolve();
+  }));
+  await waitForSettle({ child, smokeLog, exitState, exitedPromise, startedAt });
+  const code = exitState.code;
+  const lines = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, "utf8").split("\n") : [];
+  if (!keep) removeDir(runDir);
+
+  const ms = (timestamp) => (timestamp == null ? null : timestamp - startedAt);
+  const windowAt = ms(milestoneSeconds(lines, /^window created$/));
+  const readyAt = ms(milestoneSeconds(lines, /did-finish-load/));
+  const channelAt = ms(milestoneSeconds(lines, /^channel bundle (hit|miss)/));
+  const domInteractive = firstMatch(lines, /\[perf\] dom-interactive (\d+)/);
+  const ctrlN = firstMatch(lines, /\[perf\] ctrl\+n (\d+)/);
+  const ctrlNWarm = firstMatch(lines, /\[perf\] ctrl\+n-warm (\d+)/);
+  const rendererErrors = lines.filter((line) => /\[renderer:\d\]/.test(line) && /error/i.test(line));
+
+  return {
+    exitCode: code,
+    windowAt,
+    readyAt,
+    domInteractive: domInteractive ? Number(domInteractive[1]) : null,
+    channelAt,
+    ctrlN: ctrlN ? Number(ctrlN[1]) : null,
+    ctrlNWarm: ctrlNWarm ? Number(ctrlNWarm[1]) : null,
+    rendererErrors: rendererErrors.length,
+    stderr: stderr.trim().split("\n").slice(-3).join(" | "),
+  };
+}
+
+function median(values) {
+  const numbers = values.filter((value) => typeof value === "number");
+  if (!numbers.length) return null;
+  const sorted = [...numbers].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
+function format(value) {
+  return typeof value === "number" ? `${value} ms` : "—";
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const runtime = options.app ? { command: options.app, args: [] } : options.dev ? devRuntime() : packagedRuntime();
+  const baseDir = path.join(process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir(), `pi-perf-smoke-${process.pid}`);
+  fs.mkdirSync(baseDir, { recursive: true });
+  process.stdout.write(`[perf-smoke] ${runtime.command}${runtime.args.length ? ` ${runtime.args.join(" ")}` : ""}\n`);
+
+  const runs = [];
+  for (let index = 1; index <= options.runs; index += 1) {
+    const result = await runOnce({ runtime, index, baseDir, keep: options.keep });
+    runs.push(result);
+    const failed = result.channelAt == null || result.ctrlN == null;
+    process.stdout.write(
+      `[perf-smoke] run ${index}: 窗口 ${format(result.windowAt)} · 页面就绪 ${format(result.readyAt)}` +
+      ` · DOM 可交互 ${format(result.domInteractive)} · 频道就绪 ${format(result.channelAt)}` +
+      ` · Ctrl+N ${format(result.ctrlN)} · Ctrl+N(热) ${format(result.ctrlNWarm)}` +
+      ` · 渲染错误 ${result.rendererErrors}${failed ? " · 不完整" : ""}\n`
+    );
+    if (failed && result.stderr) process.stdout.write(`[perf-smoke]   stderr: ${result.stderr}\n`);
+  }
+  if (!options.keep) removeDir(baseDir);
+
+  // 第一次运行带 OS/编译缓存冷启动效应，中位数只用后续运行，避免把它当噪声混进去。
+  const measured = runs.length > 2 ? runs.slice(1) : runs;
+  const summary = {
+    窗口创建: median(measured.map((run) => run.windowAt)),
+    "渲染层脚本+样式（DOM 可交互）": median(measured.map((run) => run.domInteractive)),
+    频道就绪: median(measured.map((run) => run.channelAt)),
+    "Ctrl+N（池已回收）": median(measured.map((run) => run.ctrlN)),
+    "Ctrl+N（热）": median(measured.map((run) => run.ctrlNWarm)),
+  };
+  for (const [label, value] of Object.entries(summary)) {
+    process.stdout.write(`[perf-smoke] 中位数 ${label}: ${format(value)}\n`);
+  }
+  const incomplete = runs.filter((run) => run.channelAt == null || run.ctrlN == null);  if (incomplete.length) {
+    process.exitCode = 1;
+    process.stdout.write(`[perf-smoke] ${incomplete.length}/${runs.length} 次运行没有跑到频道就绪或 Ctrl+N\n`);
+  }
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(`[perf-smoke] ${error.message || error}\n`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { actionsSource, parseArgs, median, devRuntime, packagedRuntime, waitForSettle, seedConfig };

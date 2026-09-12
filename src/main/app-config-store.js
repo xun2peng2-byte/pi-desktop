@@ -2,12 +2,16 @@
 
 const fs = require("fs");
 
+// 高频小改动合并为一次落盘（逐条 sessionKernels、逐次模型选择等都走全量写）。
+const WRITE_DEBOUNCE_MS = 200;
+
 class AppConfigStore {
   constructor(file, fallbackCwd, options = {}) {
     this.file = file;
     this.fallbackCwd = fallbackCwd;
     this.cachedConfig = null;
     this.loaded = false;
+    this.writeTimer = null;
     this.excludedProjects = new Set(
       Array.isArray(options.excludedProjects) ? options.excludedProjects.filter(Boolean) : []
     );
@@ -17,7 +21,8 @@ class AppConfigStore {
     return typeof cwd === "string" && !!cwd && !this.excludedProjects.has(cwd);
   }
 
-  read() {
+  /** 已解析的配置本体：只读访问直接用它，不要再整份 structuredClone（342 KB × 每次列会话）。 */
+  load() {
     if (!this.loaded) {
       try {
         this.cachedConfig = JSON.parse(fs.readFileSync(this.file, "utf8"));
@@ -26,10 +31,38 @@ class AppConfigStore {
       }
       this.loaded = true;
     }
-    return cloneConfig(this.cachedConfig);
+    return this.cachedConfig;
+  }
+
+  read() {
+    return cloneConfig(this.load());
+  }
+
+  cancelPendingWrite() {
+    if (!this.writeTimer) return;
+    clearTimeout(this.writeTimer);
+    this.writeTimer = null;
+  }
+
+  /** 把已改动的内存配置延迟落盘；重复调用只留一个定时器。 */
+  scheduleWrite() {
+    if (this.writeTimer) return;
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = null;
+      this.write(this.load());
+    }, WRITE_DEBOUNCE_MS);
+    if (this.writeTimer && typeof this.writeTimer.unref === "function") this.writeTimer.unref();
+  }
+
+  /** 退出前把防抖中的改动落盘。 */
+  flush() {
+    if (!this.writeTimer) return;
+    this.cancelPendingWrite();
+    this.write(this.load());
   }
 
   write(config) {
+    this.cancelPendingWrite();
     try {
       fs.writeFileSync(this.file, JSON.stringify(config, null, 2));
       this.cachedConfig = cloneConfig(config);
@@ -105,7 +138,7 @@ class AppConfigStore {
   }
 
   getPinned() {
-    const pinned = this.read().pinned;
+    const pinned = this.load().pinned;
     return Array.isArray(pinned) ? pinned.filter(Boolean) : [];
   }
 
@@ -126,7 +159,7 @@ class AppConfigStore {
   // ---------------------------------------------------------------------------
 
   getLastSelectedModel(kernel = null) {
-    const value = this.read().lastSelectedModel;
+    const value = this.load().lastSelectedModel;
     if (!value || typeof value !== "object") return null;
     const provider = typeof value.provider === "string" ? value.provider : "";
     const modelId = typeof value.modelId === "string" ? value.modelId : "";
@@ -151,7 +184,7 @@ class AppConfigStore {
   }
 
   getCodexFastMode() {
-    return this.read().codexFastMode === true;
+    return this.load().codexFastMode === true;
   }
 
   setCodexFastMode(enabled) {
@@ -162,30 +195,54 @@ class AppConfigStore {
   }
 
   getSessionStorageDir() {
-    const value = this.read().sessionStorageDir;
+    const value = this.load().sessionStorageDir;
     return typeof value === "string" && value.trim() ? value.trim() : null;
   }
 
   getSessionKernel(file) {
     if (typeof file !== "string" || !file) return null;
-    const value = this.read().sessionKernels;
+    const value = this.load().sessionKernels;
     const kernel = value && typeof value === "object" ? value[file] : null;
     return kernel === "pi" || kernel === "codex" ? kernel : null;
   }
 
   setSessionKernel(file, kernel) {
     if (typeof file !== "string" || !file || !["pi", "codex"].includes(kernel)) return null;
+    const config = this.load();
+    const kernels = config.sessionKernels && typeof config.sessionKernels === "object" ? config.sessionKernels : null;
+    // 每条用户消息都会调到这里：值未变化就不重写 342 KB 配置文件。
+    if (kernels && kernels[file] === kernel) return kernel;
+    config.sessionKernels = kernels || {};
+    config.sessionKernels[file] = kernel;
+    this.scheduleWrite();
+    return kernel;
+  }
+
+  /** 清理 sessionKernels 中会话文件已不存在的条目：这张表只增不减，
+   *  每次列会话都要整份读走，失效条目会持续放大读写成本。 */
+  async pruneMissingSessionKernels({ exists = async (file) => { try { await fs.promises.access(file); return true; } catch { return false; } } } = {}) {
+    const kernels = this.load().sessionKernels;
+    if (!kernels || typeof kernels !== "object") return 0;
+    const files = Object.keys(kernels).filter((file) => !file.startsWith("codex-"));
+    const missing = [];
+    let index = 0;
+    const worker = async () => {
+      while (index < files.length) {
+        const file = files[index];
+        index += 1;
+        if (!(await exists(file))) missing.push(file);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, files.length) }, worker));
+    if (!missing.length) return 0;
     return this.update((config) => {
-      config.sessionKernels = config.sessionKernels && typeof config.sessionKernels === "object"
-        ? config.sessionKernels
-        : {};
-      config.sessionKernels[file] = kernel;
-      return kernel;
+      for (const file of missing) delete config.sessionKernels[file];
+      return missing.length;
     });
   }
 
   getCodexSessions() {
-    const value = this.read().codexSessions;
+    const value = this.load().codexSessions;
     if (!value || typeof value !== "object") return [];
     return Object.values(value)
       .filter((session) => session && typeof session.file === "string" && session.file.startsWith("codex-"))
@@ -270,10 +327,10 @@ class AppConfigStore {
   }
 
   getProjectState() {
-    const config = this.read();
+    const config = this.load();
     const state = this.normalizeProjectState(config);
     if (state.changed) this.write(config);
-    return { projects: state.projects, pinnedProjects: state.pinnedProjects };
+    return { projects: [...state.projects], pinnedProjects: [...state.pinnedProjects] };
   }
 
   getProjects() {

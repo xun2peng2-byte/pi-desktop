@@ -22,6 +22,18 @@ function loadSkill(): string {
   return readFileSync(SKILL_PATH, "utf8");
 }
 
+/** 关闭 Pi 会话对应的浏览器会话；桌面端在没有会话时连浏览器进程一起退出。 */
+async function closeBrowserSession(ctx: any) {
+  const bridge = process.env.PI_DESKTOP_BROWSER_BRIDGE;
+  const token = process.env.PI_DESKTOP_BROWSER_TOKEN;
+  if (!bridge || !token) return;
+  await fetch(`${bridge}/tool`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ action: "close", sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }),
+  }).catch(() => {});
+}
+
 export default function browserToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "browser",
@@ -35,7 +47,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
       "Use browser snapshot before ref-based click, fill, or hover actions.",
       "Use browser screenshot for visual layouts, Canvas, games, and after UI changes.",
       "Use browser console and network after a page fails to load or behaves incorrectly.",
-      "Keep the browser session open while iterating on a project; close it when the task is finished.",
+      "Keep the browser session open while iterating; it closes automatically once the run settles, so call close only to end inspection early.",
     ],
     parameters: Type.Object({
       action: StringEnum(ACTIONS),
@@ -78,15 +90,15 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
     return { systemPrompt: `${event.systemPrompt}\n\n${loadSkill()}` };
   });
 
+  // 一次运行结束后浏览器不再被使用，自动关掉，避免 Playwright 启动的 Chrome 窗口
+  // 长期留在桌面上；下一次 browser 调用会按需重新拉起。
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (!ctx.isIdle()) return;
+    await closeBrowserSession(ctx);
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
-    const bridge = process.env.PI_DESKTOP_BROWSER_BRIDGE;
-    const token = process.env.PI_DESKTOP_BROWSER_TOKEN;
-    if (!bridge || !token) return;
-    await fetch(`${bridge}/tool`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ action: "close", sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd }),
-    }).catch(() => {});
+    await closeBrowserSession(ctx);
   });
 }
 

@@ -46,6 +46,20 @@ function recordTaskDone(input = {}) {
   return NotificationCenter.showTaskDone(input);
 }
 
+let restartRecoveryNotified = false;
+
+/** 重启后自动续跑的提示：app:init 返回或 __restart_recovery__ 事件任一先到都生效，只提示一次。 */
+function applyRestartRecovery(recovery) {
+  if (!recovery || recovery.pending || restartRecoveryNotified) return;
+  restartRecoveryNotified = true;
+  if (recovery.restored && recovery.restored.length) {
+    toast(`重启后已自动继续 ${recovery.restored.length} 个会话`, "info", 4000);
+  }
+  if (recovery.failed && recovery.failed.length) {
+    toast(`${recovery.failed.length} 个会话未能自动继续，请检查会话状态`, "warning", 7000);
+  }
+}
+
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
   const { __sf, ...event } = raw;
@@ -75,6 +89,13 @@ function handleEvent(raw) {
                         : null;
   if (eventPhase && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(eventPhase);
   if (event.type === "agent_settled" && !event.autoRetryPending && typeof setRunPhase === "function") setRunPhase(null);
+
+  // 重启恢复结果由主进程事件推送（app:init 不再等恢复完成）：
+  // 响应与事件两条路径共用本函数，重复到达只提示一次。
+  if (event.type === "__restart_recovery__") {
+    applyRestartRecovery(event);
+    return;
+  }
 
   // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
   if (event.type === "__usage_updated__") {

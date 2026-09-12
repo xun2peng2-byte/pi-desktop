@@ -40,6 +40,7 @@ function createChannelManager(deps) {
     onChannelEvent,
     dev,
     historyCacheDir,
+    emptyProjectCwd,
     maxChannels,
     maxIdleChannels,
     idleChannelTtlMs,
@@ -100,13 +101,13 @@ function createChannelManager(deps) {
     ? Math.max(0, Math.min(MAX_POOL - 1, maxIdleChannels))
     : Number.isSafeInteger(configuredIdleChannels)
       ? Math.max(0, Math.min(MAX_POOL - 1, configuredIdleChannels))
-      : 1;
+      : 3;
   const configuredIdleTtlMs = Number.parseInt(process.env.PI_DESKTOP_IDLE_CHANNEL_TTL_MS || "", 10);
   const IDLE_CHANNEL_TTL_MS = Number.isFinite(idleChannelTtlMs)
     ? Math.max(1000, Math.min(60 * 60 * 1000, idleChannelTtlMs))
     : Number.isSafeInteger(configuredIdleTtlMs)
       ? Math.max(1000, Math.min(60 * 60 * 1000, configuredIdleTtlMs))
-      : 2 * 60 * 1000;
+      : 15 * 60 * 1000;
   let idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
   if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
@@ -575,6 +576,8 @@ function createChannelManager(deps) {
     }
     reapPool({ reserveSlots: 1 });
     if (channelCount() < MAX_POOL) return true;
+    // 前台导航优先：常驻备用进程让出最后一个槽位，用户操作绝不因备胎而失败。
+    if (releaseParkedSpare("yielded to foreground navigation") && channelCount() < MAX_POOL) return true;
     throw channelCapacityError();
   }
 
@@ -764,6 +767,8 @@ function createChannelManager(deps) {
 
   function ensureSpare(cwd) {
     if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd) || spareInflight.has(cwd)) return;
+    // 已有空闲频道时不必再热一个：newSession 直接接管它（例如空项目的常驻备胎）。
+    if (findIdleProjectChannel(cwd)) return;
     if (!ensureChannelCapacity({ prewarm: true })) return;
 
     const launch = { claimed: false, promise: null };
@@ -804,21 +809,76 @@ function createChannelManager(deps) {
     return channel;
   }
 
+  // ---------------------------------------------------------------------------
+  // 常驻空项目备用频道：Ctrl+N 会先切到空项目，冷拉一个 pi 要一秒以上（Windows 更久）。
+  // 这里始终养着一个停在空项目的空闲进程：被激活取走后立即再补一个，reapPool 不回收它，
+  // 但它永远让出最后一个槽位给显式导航（见 ensureChannelCapacity）。
+  // ---------------------------------------------------------------------------
+  let persistentSparePending = false;
+
+  /** 已停在空项目且空闲、可充当下一次 Ctrl+N 的频道。 */
+  function parkedEmptyProjectChannel() {
+    if (!emptyProjectCwd) return null;
+    for (const channel of pool.values()) {
+      if (channel.dead || !channel.client.running) continue;
+      if (channel.cwd !== emptyProjectCwd || channel.sessionFile === activeKey) continue;
+      if (!isChannelIdle(channel)) continue;
+      return channel;
+    }
+    return null;
+  }
+
+  function releaseParkedSpare(reason) {
+    const parked = [...pool.values()].find(
+      (channel) => channel.persistent && channel.sessionFile !== activeKey && isChannelIdle(channel)
+    );
+    return parked ? disposeChannel(parked, reason) : false;
+  }
+
+  function ensurePersistentSpare() {
+    if (!emptyProjectCwd || activeKernelId !== "pi") return;
+    const active = activeChannel();
+    // 活动频道就在空项目：空闲时 Ctrl+N 原地新建，运行中时 ensureSpare 会补备用频道。
+    if (active && active.cwd === emptyProjectCwd) return;
+    const parked = parkedEmptyProjectChannel();
+    if (parked) {
+      parked.persistent = true;
+      return;
+    }
+    if (persistentSparePending) return;
+    persistentSparePending = true;
+    spawnChannel(emptyProjectCwd, { prewarm: true })
+      .then((channel) => {
+        if (!channel) return;
+        channel.persistent = true;
+        smokeLog(`empty-project spare ready cwd=${channel.cwd}`);
+        reapPool();
+      })
+      .catch((error) => {
+        smokeLog(`empty-project spare failed: ${error && error.message ? error.message : error}`);
+      })
+      .finally(() => {
+        persistentSparePending = false;
+      });
+  }
+
   function setActive(channel) {
     const previous = activeChannel();
     channel.spare = false;
+    channel.persistent = false;
     activeKey = channel.sessionFile;
     runtimeState.currentCwd = channel.cwd;
     channel.lastActive = now();
     lastByProject.set(channel.cwd, channel.sessionFile);
     if (previous && previous !== channel) releaseSpareIfRedundant(previous.cwd);
     releaseSpareIfRedundant(channel.cwd);
+    ensurePersistentSpare();
   }
   
   /** 回收过期或超出内存预算的空闲后台进程。 */
   function reapPool({ reserveSlots = 0, expiredOnly = false } = {}) {
     const idle = [...pool.values()].filter(
-      (channel) => channel.sessionFile !== activeKey && isChannelIdle(channel)
+      (channel) => channel.sessionFile !== activeKey && !channel.persistent && isChannelIdle(channel)
     );
     idle.sort((a, b) => a.lastActive - b.lastActive);
     let retainedIdle = idle.length;

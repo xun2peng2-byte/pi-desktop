@@ -18,6 +18,8 @@ if (app.isPackaged) {
 }
 
 const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
+const { compileCacheKey, piVersionForCli, pruneCompileCaches, resolveCompileCachePath } = require("./compile-cache");
+const { resolvedVersion: resolvedNodeRuntimeVersion } = require("../../tools/node-runtime");
 const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
 const { AppearanceStore } = require("./appearance-store");
 const { ModelsStore } = require("./models-store");
@@ -83,12 +85,15 @@ const {
 const DEV = process.argv.includes("--dev");
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
-if (!process.env.NODE_COMPILE_CACHE) {
-  process.env.NODE_COMPILE_CACHE = path.join(
-    process.env.PI_DESKTOP_RUNTIME_ROOT || app.getPath("userData"),
-    "compile-cache"
-  );
-}
+// 目录按「Node 版本 + pi 版本」共享，换安装路径不再冷启动。
+const COMPILE_CACHE_KEY = compileCacheKey({
+  nodeVersion: resolvedNodeRuntimeVersion(),
+  piVersion: piVersionForCli(resolvePiCli()),
+});
+process.env.NODE_COMPILE_CACHE = resolveCompileCachePath({
+  userData: app.getPath("userData"),
+  key: COMPILE_CACHE_KEY,
+});
 
 // Optional smoke-test logging: set PI_DESKTOP_SMOKE_LOG to a file path to
 // record milestones + renderer console output, PI_DESKTOP_SMOKE_QUIT_MS to
@@ -140,6 +145,18 @@ const loadConfig = () => configStore.read();
 // 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
 const resolveStartupCwd = () => usableProjectCwd(loadConfig().lastCwd, emptyProjectCwd);
 const saveConfig = (config) => configStore.write(config);
+// sessionKernels 只增不减（失效条目占 94%）会让每次列会话的整份配置读写不断变重：启动后台清理。
+setImmediate(() => {
+  configStore.pruneMissingSessionKernels()
+    .then((removed) => { if (removed) smokeLog(`pruned ${removed} stale session kernel entries`); })
+    .catch((error) => console.warn(`[pi-desktop] 清理失效会话记录失败: ${error && error.message ? error.message : error}`));
+  const reclaimed = pruneCompileCaches({
+    userData: app.getPath("userData"),
+    currentDir: process.env.NODE_COMPILE_CACHE,
+    log: smokeLog,
+  });
+  if (reclaimed) smokeLog(`removed ${reclaimed} stale compile caches`);
+});
 const { detectProxyUrl, proxyEnvForUrl, applyProcessProxy, clearProcessProxy } = require("./system-proxy");
 const SYSTEM_PROXY_PRELOAD = path.join(__dirname, "system-proxy.js");
 let systemProxyUrl = typeof configStore.read().systemProxyUrl === "string" ? configStore.read().systemProxyUrl : null;
@@ -502,6 +519,7 @@ const channelManager = createChannelManager({
   smokeLog,
   dev: DEV,
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
+  emptyProjectCwd,
 });
 const {
   killAllChannels,
@@ -576,7 +594,6 @@ registerAppIpc({
   Notification,
   platform: process.platform,
   getWindow: () => win,
-  getStartupRecoveryReady: () => startup.startupRecoveryReady,
   getStartupRecoveryResult: () => startup.startupRecoveryResult,
   loadConfig,
   resolvePiCli,
@@ -699,6 +716,7 @@ startAppLifecycle({
   devReloader,
   restartRecoveryStore,
   channelManager,
+  configStore,
   resolvePiCli,
   applyPiRuntimePatches,
   reportPatchFailures,
@@ -709,6 +727,7 @@ startAppLifecycle({
   piMaintenance,
   checkForUpdatesAndNotify,
   startAgentBridges,
+  sendToRenderer,
   silentTest: SILENT_TEST,
   appRoot: APP_ROOT,
   resolveStartupCwd,

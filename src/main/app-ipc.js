@@ -2,9 +2,9 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryReady, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
-    await getStartupRecoveryReady();
+    // 中断会话恢复完成前也要立即返回：结果带 pending 标记，完成后由 __restart_recovery__ 事件补发。
     const config = loadConfig();
     const cliPath = resolvePiCli();
     const projectState = getProjectState();

@@ -85,6 +85,11 @@ function prunePiSeed(appDir) {
   removeTarget(path.join(piRoot, "docs"), report);
   removeTarget(path.join(piRoot, "examples"), report);
   removeMatchingFiles(piRoot, (_file, name) => name.endsWith(".map"), report);
+  // Windows 首次启动按文件逐个扫描：pi 依赖里的类型声明与包文档不参与运行，
+  // 却占了 node_modules 里四干多个文件。
+  const piModules = path.join(piRoot, "node_modules");
+  removeMatchingFiles(piModules, (_file, name) => /\.d\.(ts|mts|cts)$/.test(name), report);
+  removeMatchingFiles(piModules, (_file, name) => /^(readme|changelog|history)\.(md|markdown|rst|txt)$/i.test(name), report);
   return report;
 }
 
@@ -94,6 +99,10 @@ function prunePortableNode(appDir) {
   removeNamedDirectories(nodeRoot, "corepack", report);
   removeMatchingFiles(nodeRoot, (_file, name) => name === "corepack", report);
   removeMatchingFiles(nodeRoot, (_file, name) => name.endsWith(".map"), report);
+  // 编译头文件（~64 MB）、man/systemtap 文档与 changelog 对运行 pi/npm 无用。
+  removeNamedDirectories(nodeRoot, "include", report);
+  removeNamedDirectories(nodeRoot, "share", report);
+  removeMatchingFiles(nodeRoot, (_file, name) => /^(CHANGELOG|README)\.md$/i.test(name), report);
   return report;
 }
 
@@ -131,6 +140,17 @@ function listMatchingFiles(root, predicate, output = []) {
   return output;
 }
 
+function listDirectoriesNamed(root, name, output = []) {
+  if (!fs.existsSync(root)) return output;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const target = path.join(root, entry.name);
+    if (entry.name === name) output.push(target);
+    else listDirectoriesNamed(target, name, output);
+  }
+  return output;
+}
+
 function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
   const errors = [];
   const modules = path.join(appDir, "node_modules");
@@ -156,9 +176,20 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   if (debugFiles.length) errors.push(`运行时依赖仍包含 ${debugFiles.length} 个 PDB/source map`);
   const piMaps = listMatchingFiles(path.join(appDir, "vendor", "pi"), (_file, name) => name.endsWith(".map"));
   if (piMaps.length) errors.push(`Pi 种子仍包含 ${piMaps.length} 个 source map`);
+  const piModules = path.join(appDir, "vendor", "pi", "node_modules");
+  const piDeclarations = listMatchingFiles(piModules, (_file, name) => /\.d\.(ts|mts|cts)$/.test(name));
+  if (piDeclarations.length) errors.push(`Pi 依赖仍包含 ${piDeclarations.length} 个类型声明文件`);
+  const piDocs = listMatchingFiles(piModules, (_file, name) => /^(readme|changelog|history)\.(md|markdown|rst|txt)$/i.test(name));
+  if (piDocs.length) errors.push(`Pi 依赖仍包含 ${piDocs.length} 个包文档`);
   const portableNodeRoot = path.join(appDir, "vendor", "node");
   const nodeMaps = listMatchingFiles(portableNodeRoot, (_file, name) => name.endsWith(".map"));
   if (nodeMaps.length) errors.push(`便携 Node 仍包含 ${nodeMaps.length} 个 source map`);
+  const nodeDocs = listMatchingFiles(portableNodeRoot, (_file, name) => /^(CHANGELOG|README)\.md$/i.test(name));
+  if (nodeDocs.length) errors.push(`便携 Node 仍包含 ${nodeDocs.length} 个文档文件`);
+  for (const name of ["include", "share"]) {
+    const found = listDirectoriesNamed(portableNodeRoot, name);
+    if (found.length) errors.push(`便携 Node 仍包含 ${name} 目录（${found.length} 个）`);
+  }
   if (fs.existsSync(portableNodeRoot)) {
     const corepackPackages = [];
     const collectCorepack = (directory) => {
@@ -218,6 +249,7 @@ function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, 
 }
 
 module.exports = {
+  listDirectoriesNamed,
   listMatchingFiles,
   pruneElectronLocales,
   prunePackagedBundle,

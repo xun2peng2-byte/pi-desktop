@@ -4,7 +4,7 @@ function createStartupState() {
   return {
     agentBridgesReady: Promise.resolve(),
     startupRecoveryReady: Promise.resolve(),
-    startupRecoveryResult: { restored: [], failed: [] },
+    startupRecoveryResult: { restored: [], failed: [], pending: true },
   };
 }
 
@@ -50,11 +50,12 @@ async function initializeStartup(options) {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
     restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures,
     listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
-    startAgentBridges, silentTest, appRoot, configureSystemProxy, resolveStartupCwd,
+    startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd,
   } = options;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
-  if (typeof configureSystemProxy === "function") await configureSystemProxy();
+  // 先开窗再配置代理：代理探测（scutil 三秒超时 + 多端口探测）不应阻塞首帧。
   createWindow();
+  if (typeof configureSystemProxy === "function") await configureSystemProxy();
   const pendingRestartRecovery = restartRecoveryStore.take();
   if (devReloader) devReloader.start();
   if (processRef.platform === "darwin" && silentTest) app.hide();
@@ -69,12 +70,17 @@ async function initializeStartup(options) {
   startup.startupRecoveryReady = startup.agentBridgesReady
     .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
     .then((result) => {
-      startup.startupRecoveryResult = result;
+      startup.startupRecoveryResult = { ...result, pending: false };
+      // app:init 已不再等待恢复：完成后用事件把结果补给渲染层。
+      if (typeof sendToRenderer === "function") {
+        sendToRenderer("pi:event", { type: "__restart_recovery__", ...result });
+      }
       return result;
     });
   const startupCwd = resolveStartupCwd();
+  // 预热只需桥接就绪就能拿到 RPC 环境，不必等中断会话全部恢复。
   const startupWarmup = startupCli
-    ? startup.startupRecoveryReady.then(() => prepareProject(startupCwd))
+    ? startup.agentBridgesReady.then(() => prepareProject(startupCwd))
       .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`))
     : Promise.resolve();
   if (!silentTest) {
@@ -88,11 +94,12 @@ async function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager, configStore } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
   app.on("before-quit", () => {
+    if (configStore) configStore.flush();
     if (devReloader) devReloader.stop();
     piMaintenance.shutdown();
     frontendPackager.shutdown();

@@ -12,6 +12,7 @@ const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
+const { bundleRenderer } = require("./renderer-bundle");
 const { signManifest } = require("../src/main/update-signature");
 const { loadUpdateSigningKey } = require("./update-signing-key");
 const {
@@ -172,6 +173,8 @@ function copyApplication(appDir) {
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
   removeDevelopmentAssets(appDir);
+  const bundled = bundleRenderer({ appDir });
+  log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表`);
 }
 
 function copyRuntimeDependencies(appDir) {

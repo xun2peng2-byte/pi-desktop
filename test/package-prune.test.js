@@ -43,6 +43,10 @@ function fixture(t) {
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "lib", "node_modules", "corepack", "dist", "corepack.js"));
   fs.mkdirSync(path.join(appDir, "vendor", "node", "win-x64", "node", "bin"), { recursive: true });
   write(path.join(appDir, "vendor", "node", "win-x64", "node", "bin", "corepack"), "shim");
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "include", "node", "v8.h"));
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "share", "doc", "node", "README.md"));
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "CHANGELOG.md"));
+  write(path.join(appDir, "vendor", "node", "win-x64", "node", "lib", "node_modules", "npm", "bin", "npm-cli.js"));
   write(path.join(appDir, "tools", "pi-runtime-worker.js"));
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${process.platform}-${process.arch}`);
   for (const executable of process.platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
@@ -76,6 +80,14 @@ test("package pruning keeps only current runtime artifacts", (t) => {
     (error) => error.code === "ENOENT",
   );
   assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "node_modules", "npm", "index.js.map")), false);
+  assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "include")), false);
+  assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "share")), false);
+  assert.equal(fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "CHANGELOG.md")), false);
+  assert.equal(
+    fs.existsSync(path.join(appDir, "vendor", "node", "win-x64", "node", "lib", "node_modules", "npm", "bin", "npm-cli.js")),
+    true,
+    "npm 本体要留给 pi 运行时更新"
+  );
   assert.equal(fs.existsSync(path.join(localeRoot, localeNames[2])), false);
 });
 
@@ -97,4 +109,26 @@ test("packaged verification allows missing Rust worker but rejects partial worke
   fs.mkdirSync(nativeUsageParserDir(appDir), { recursive: true });
   fs.writeFileSync(nativeUsageParserPath(appDir), "partial");
   assert.throws(() => verifyNativeUsageParserBundle({ appRoot: appDir }), /SOURCE\.json/);
+});
+
+test("pi 依赖里的类型声明与包文档一并裁剪", (t) => {
+  const { appDir } = fixture(t);
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "index.d.ts"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "index.d.mts"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "index.js"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "README.md"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "CHANGELOG.md"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "LICENSE"));
+  write(path.join(appDir, "vendor", "pi", "node_modules", "openai", "src", "index.ts"));
+
+  prunePackagedBundle({ appDir, bundleRoot: path.dirname(appDir) });
+
+  const openai = path.join(appDir, "vendor", "pi", "node_modules", "openai");
+  assert.equal(fs.existsSync(path.join(openai, "index.d.ts")), false);
+  assert.equal(fs.existsSync(path.join(openai, "index.d.mts")), false);
+  assert.equal(fs.existsSync(path.join(openai, "README.md")), false);
+  assert.equal(fs.existsSync(path.join(openai, "CHANGELOG.md")), false);
+  assert.equal(fs.existsSync(path.join(openai, "index.js")), true);
+  assert.equal(fs.existsSync(path.join(openai, "LICENSE")), true);
+  assert.equal(fs.existsSync(path.join(openai, "src", "index.ts")), true, "运行时代码不动");
 });

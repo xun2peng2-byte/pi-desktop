@@ -23,9 +23,12 @@ test("packaged runtimes are stable per installation and isolated between install
   );
 });
 
-test("packaged startup uses the installation runtime for Pi and its compile cache", () => {
+test("packaged startup uses the installation runtime for Pi and a version-keyed compile cache", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "src", "main", "main.js"), "utf8");
 
   assert.match(main, /PI_DESKTOP_RUNTIME_ROOT \|\|= runtimeRootForInstallation\(app\.getPath\("userData"\), APP_ROOT\)/);
-  assert.match(main, /process\.env\.PI_DESKTOP_RUNTIME_ROOT \|\| app\.getPath\("userData"\)/);
+  // 编译缓存按「Node 版本 + pi 版本」共享（不跟安装路径走），旧目录启动后台回收。
+  assert.match(main, /process\.env\.NODE_COMPILE_CACHE = resolveCompileCachePath\(\{/);
+  assert.match(main, /pruneCompileCaches\(\{/);
+  assert.doesNotMatch(main, /PI_DESKTOP_RUNTIME_ROOT \|\| app\.getPath\("userData"\)\n\s*\),\n\s*"compile-cache"/);
 });

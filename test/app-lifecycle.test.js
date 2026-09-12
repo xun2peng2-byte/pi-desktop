@@ -1,0 +1,96 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const { createStartupState, startAppLifecycle } = require("../src/main/app-lifecycle");
+
+function settle() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function boot(t, overrides = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lifecycle-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const order = [];
+  const events = [];
+  const startup = createStartupState();
+  let releaseRecovery = () => {};
+  const recoveryGate = new Promise((resolve) => { releaseRecovery = resolve; });
+  const records = overrides.records || [{ cwd: "/project", file: "/sessions/a.jsonl" }];
+
+  startAppLifecycle({
+    app: { whenReady: () => Promise.resolve(), on() {}, hide() {} },
+    BrowserWindow: { getAllWindows: () => [] },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+    path,
+    fs,
+    processRef: { platform: "linux", env: {} },
+    startup,
+    createWindow: () => order.push("window"),
+    devReloader: null,
+    restartRecoveryStore: { take: () => records, save: () => {} },
+    channelManager: {
+      resumeInterruptedSessions: (given) => {
+        order.push("recovery");
+        return recoveryGate.then(() => ({ restored: given, failed: [] }));
+      },
+      killAllChannels() {},
+    },
+    resolvePiCli: () => "/pi/cli.js",
+    applyPiRuntimePatches: () => [],
+    reportPatchFailures: () => {},
+    listMessagelessSessions: async () => [],
+    shell: { trashItem: async () => {} },
+    smokeLog: (message) => order.push(`log:${message}`),
+    prepareProject: async (cwd) => { order.push(`prewarm:${cwd}`); },
+    piMaintenance: { ensureAndUpdate: () => Promise.resolve({}), shutdown() {} },
+    checkForUpdatesAndNotify: () => {},
+    startAgentBridges: () => { order.push("bridges"); return Promise.resolve(); },
+    sendToRenderer: (channel, payload) => events.push({ channel, payload }),
+    silentTest: true,
+    appRoot: dir,
+    configureSystemProxy: async () => { order.push("proxy"); },
+    resolveStartupCwd: () => "/startup",
+    configStore: { flush: () => order.push("flush") },
+    ...overrides.lifecycle,
+  });
+
+  await settle();
+  await settle();
+  await settle();
+  return { order, events, startup, releaseRecovery, records };
+}
+
+test("启动先开窗再配置代理，恢复不阻塞首屏", async (t) => {
+  const { order, events, startup } = await boot(t);
+
+  assert.equal(order[0], "window");
+  assert.equal(order[1], "proxy");
+  assert.ok(order.indexOf("bridges") > order.indexOf("proxy"));
+  assert.equal(order.includes("prewarm:/startup"), true);
+  assert.equal(order.includes("recovery"), true);
+  assert.equal(startup.startupRecoveryResult.pending, true, "app:init 返回时恢复仍可进行中");
+  assert.deepEqual(events, [], "恢复未完成前不推送");
+});
+
+test("恢复完成后通过 __restart_recovery__ 事件补发结果", async (t) => {
+  const { events, startup, releaseRecovery, records } = await boot(t);
+
+  releaseRecovery();
+  await settle();
+  await settle();
+
+  assert.deepEqual(startup.startupRecoveryResult, {
+    restored: records,
+    failed: [],
+    pending: false,
+  });
+  assert.deepEqual(events, [{
+    channel: "pi:event",
+    payload: { type: "__restart_recovery__", restored: records, failed: [] },
+  }]);
+});

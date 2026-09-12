@@ -97,3 +97,34 @@ test("old sessions render indexed history before the Pi channel finishes resumin
   assert.match(sidebar, /state\.sessionPreparing = true/);
   assert.match(history, /state\.sessionPreparing \|\| !state\.history\.hasMore/);
 });
+
+test("SSH、终端、远程控制面板不在首屏加载，点击时才注入脚本与样式", () => {
+  const html = read("src/renderer/index.html");
+  const manifest = read("src/renderer/renderer-script-manifest.js");
+  const lazy = read("src/renderer/lazy-panels.js");
+
+  for (const asset of ["ssh-manager.js", "terminal-panel.js", "remote-control.js"]) {
+    assert.equal(manifest.includes(asset), false, `${asset} 不应在首屏清单中`);
+  }
+  for (const asset of ["styles-ssh.css", "styles-terminal.css", "styles-remote-control.css"]) {
+    assert.equal(html.includes(asset), false, `${asset} 不应在首屏 head 中`);
+  }
+  // 每个面板都要有按需加载入口，否则模块再也加载不到。
+  for (const asset of [
+    "styles-ssh.css", "ssh-manager.js",
+    "styles-terminal.css", "terminal-panel.js",
+    "styles-remote-control.css", "remote-control.js",
+  ]) {
+    assert.ok(lazy.includes(`"${asset}"`), `${asset} 缺少按需加载路径`);
+  }
+  assert.match(lazy, /bindLazyAction\(els\.btnSsh,/);
+  assert.match(lazy, /bindLazyAction\(els\.btnSshRef,/);
+  assert.match(lazy, /bindLazyAction\(els\.btnTerminal,/);
+  assert.match(lazy, /bindLazyAction\(els\.btnRemoteControl,/);
+  assert.match(lazy, /event\.code !== "Backquote"/);
+  assert.match(lazy, /window\.TerminalPanel\.init\(panelContext\)/);
+  assert.ok(
+    lazy.indexOf("event.__lazyReplay") < lazy.indexOf("element.removeEventListener(\"click\", handler, true)"),
+    "首次点击先拦下并重放，不能漏给模块自己的处理器"
+  );
+});
