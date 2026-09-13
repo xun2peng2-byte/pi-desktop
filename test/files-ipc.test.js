@@ -136,11 +136,14 @@ test("files:copyFile writes the file itself in the platform clipboard format", a
   assert.equal(hdrop.buffer.readUInt16LE(end + 2), 0); // 列表以双 NUL 结尾
 
   const mac = await setup(t, fs, { platform: "darwin" });
-  const macTarget = path.join(mac.root, "a&b<c.txt");
+  // `<` 在 Windows 上是非法文件名字符，这个分支跑在真实磁盘上，名字得随平台变
+  const macName = process.platform === "win32" ? "a&b.txt" : "a&b<c.txt";
+  const macTarget = path.join(mac.root, macName);
   await fsp.writeFile(macTarget, "report");
   assert.equal((await mac.handlers.get("files:copyFile")(null, { path: macTarget })).ok, true);
   assert.equal(mac.copied[0].format, "NSFilenamesPboardType");
-  assert.ok(mac.copied[0].buffer.toString("utf8").includes("a&amp;b&lt;c.txt</string>"));
+  const escapedName = macName.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  assert.ok(mac.copied[0].buffer.toString("utf8").includes(`${escapedName}</string>`));
 
   await fsp.rm(target);
   const missing = await win.handlers.get("files:copyFile")(null, { path: target });

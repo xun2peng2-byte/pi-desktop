@@ -214,6 +214,7 @@ function npmCliPath(nodeExe) {
 
 module.exports = {
   ensureNode,
+  download,
   hasLocalNode,
   resolveNodeForSpawn,
   resolvedVersion,

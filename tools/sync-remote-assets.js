@@ -21,8 +21,14 @@ const ASSETS = [
   },
 ];
 
+/** 生成物统一用 LF 落地：桌面仓库在 Windows 上 autocrlf 会把工作区文件转成 CRLF，
+ *  不做归一化时同一份源在不同平台上生成出不同字节，测试在某些机器上必然报错。 */
+function normalizeEol(text) {
+  return String(text).replace(/\r\n/g, "\n");
+}
+
 function build(asset) {
-  const source = fs.readFileSync(path.join(SOURCE_DIR, asset.file), "utf8");
+  const source = normalizeEol(fs.readFileSync(path.join(SOURCE_DIR, asset.file), "utf8"));
   return `${BANNER}${source}${asset.append}`;
 }
 
@@ -31,7 +37,7 @@ function sync({ check = false } = {}) {
   for (const asset of ASSETS) {
     const target = path.join(TARGET_DIR, asset.file);
     const wanted = build(asset);
-    const current = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
+    const current = fs.existsSync(target) ? normalizeEol(fs.readFileSync(target, "utf8")) : "";
     if (current === wanted) continue;
     stale.push(asset.file);
     if (!check) fs.writeFileSync(target, wanted);
@@ -52,4 +58,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { sync, build, ASSETS, BANNER, SOURCE_DIR, TARGET_DIR };
+module.exports = { sync, build, normalizeEol, ASSETS, BANNER, SOURCE_DIR, TARGET_DIR };

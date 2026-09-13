@@ -52,17 +52,24 @@ const USER_PATCHED = [
   "            }",
 ].join("\n");
 
-const SIGNATURE_ANCHOR = [
-  "                    if (signature && signature.length > 0) {",
-  '                        assistantMsg[signature] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\\n");',
-  "                    }",
-].join("\n");
+// pi-ai 0.85 起 thinkingSignature 多了一层 isOpenAICompletionsReasoningField 判定，
+// 旧版是裸的 signature.length > 0；两个版本各自一组（原文, 打完）字串，逐字替换。
+const SIGNATURE_FORMS = [
+  {
+    from: "                    if (signature && isOpenAICompletionsReasoningField(signature)) {",
+    to: "                    if (signature && isOpenAICompletionsReasoningField(signature) && !seenUserTurn) {",
+  },
+  {
+    from: "                    if (signature && signature.length > 0) {",
+    to: "                    if (signature && signature.length > 0 && !seenUserTurn) {",
+  },
+];
 
-const SIGNATURE_PATCHED = [
-  "                    if (signature && signature.length > 0 && !seenUserTurn) {",
-  '                        assistantMsg[signature] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\\n");',
-  "                    }",
-].join("\n");
+function patchSignatureGate(source) {
+  if (SIGNATURE_FORMS.some((form) => source.includes(form.to))) return source;
+  const form = SIGNATURE_FORMS.find((candidate) => source.includes(candidate.from));
+  return form ? source.replace(form.from, form.to) : null;
+}
 
 /** 对指定 pi 目录应用「reasoning_content 跨轮剥离」补丁；幂等。 */
 function applyReasoningPatch(piDir) {
@@ -75,18 +82,19 @@ function applyReasoningPatch(piDir) {
     return { ok: false, reason: error && error.code === "ENOENT" ? "missing" : "read-failed" };
   }
   const hasStrip = source.includes("delete prior.reasoning_content;");
-  const hasGate = source.includes("signature.length > 0 && !seenUserTurn");
+  const hasGate = SIGNATURE_FORMS.some((form) => source.includes(form.to));
   const hasFlag = source.includes("let seenUserTurn = false;");
   if (hasFlag || hasStrip || hasGate) {
     return hasFlag && hasStrip && hasGate ? { ok: true, applied: false } : { ok: false, reason: "partial-format" };
   }
-  if (!source.includes(LOOP_ANCHOR) || !source.includes(USER_ANCHOR) || !source.includes(SIGNATURE_ANCHOR)) {
+  if (!source.includes(LOOP_ANCHOR) || !source.includes(USER_ANCHOR)) {
     return { ok: false, reason: "unexpected-format" };
   }
-  const patched = source
+  const gated = patchSignatureGate(source);
+  if (!gated) return { ok: false, reason: "unexpected-format" };
+  const patched = gated
     .replace(LOOP_ANCHOR, LOOP_PATCHED)
-    .replace(USER_ANCHOR, USER_PATCHED)
-    .replace(SIGNATURE_ANCHOR, SIGNATURE_PATCHED);
+    .replace(USER_ANCHOR, USER_PATCHED);
   if (patched === source) return { ok: false, reason: "replace-noop" };
   try {
     fs.writeFileSync(file, patched);

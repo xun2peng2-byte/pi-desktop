@@ -2,12 +2,13 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     // 中断会话恢复完成前也要立即返回：结果带 pending 标记，完成后由 __restart_recovery__ 事件补发。
     const config = loadConfig();
     const cliPath = resolvePiCli();
     const projectState = getProjectState();
+    const startupWarnings = typeof getStartupWarnings === "function" ? getStartupWarnings() : [];
     return {
       piFound: !!cliPath,
       ...(typeof getAgentKernel === "function" ? { agentKernel: getAgentKernel() } : {}),
@@ -26,6 +27,7 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, loadConfig, r
       systemProxyUrl: typeof getSystemProxyUrl === "function" ? getSystemProxyUrl() : null,
       ...(config.sessionStorageMigration ? { sessionStorageMigration: config.sessionStorageMigration } : {}),
       ...(sessionStorageResult ? { sessionStorageResult } : {}),
+      ...(startupWarnings.length ? { startupWarnings: [...startupWarnings] } : {}),
     };
   });
 }

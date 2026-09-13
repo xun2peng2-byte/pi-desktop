@@ -106,3 +106,36 @@ test("写入后缓存的只读视图同步更新（读不再克隆旧快照）",
   store.update((config) => { config.pinned = ["/x.jsonl"]; });
   assert.deepEqual(store.getPinned(), ["/x.jsonl"]);
 });
+
+test("写盘失败时保留原文件并留下警告，而不是静默丢配置", (t) => {
+  const { store, file, dir, readFile } = fixture(t, { pinned: ["/kept.jsonl"] });
+  const originalRename = fs.renameSync;
+  const warnings = [];
+  const originalWarn = console.warn;
+  fs.renameSync = () => { throw new Error("模拟 rename 失败"); };
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => { fs.renameSync = originalRename; console.warn = originalWarn; });
+
+  store.update((config) => { config.pinned = ["/lost.jsonl"]; });
+
+  assert.deepEqual(readFile().pinned, ["/kept.jsonl"], "原配置不能被半截写入破坏");
+  assert.equal(fs.readdirSync(dir).some((name) => name.endsWith(".tmp")), false, "临时文件要清掉");
+  assert.equal(fs.existsSync(file), true);
+  assert.match(warnings.join("\n"), /配置写入失败：模拟 rename 失败/);
+});
+
+test("损坏的配置被隔离备份，而不是当成空配置继续覆盖", (t) => {
+  const { file, dir } = fixture(t, {});
+  fs.writeFileSync(file, "{ not json");
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => { console.warn = originalWarn; });
+  const store = new AppConfigStore(file, dir);
+
+  assert.deepEqual(store.read(), {});
+  const backup = fs.readdirSync(dir).find((name) => name.includes(".corrupt-"));
+  assert.ok(backup, "损坏文件要留下备份");
+  assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), "{ not json");
+  assert.match(warnings.join("\n"), /配置文件无法解析/);
+});

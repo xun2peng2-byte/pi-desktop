@@ -8,7 +8,9 @@ const { pathToFileURL } = require("url");
 const MAX_MODEL_COUNT = 2500;
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15000;
-const MODEL_FIELDS = ["name", "reasoning", "thinkingLevelMap", "input", "cost", "contextWindow", "maxTokens"];
+// compat 必须带上：Anthropic 的 forceAdaptiveThinking 等兼容标记只存在于目录条目里，
+// 丢了会让思考请求退回默认形态（更贵/更容易报错）。
+const MODEL_FIELDS = ["name", "reasoning", "thinkingLevelMap", "input", "cost", "contextWindow", "maxTokens", "compat"];
 
 const { withOpenCodeSessionHeaders } = require("./opencode-headers");
 

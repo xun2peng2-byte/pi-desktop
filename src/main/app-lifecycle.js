@@ -5,6 +5,8 @@ function createStartupState() {
     agentBridgesReady: Promise.resolve(),
     startupRecoveryReady: Promise.resolve(),
     startupRecoveryResult: { restored: [], failed: [], pending: true },
+    // 启动阶段无法弹出提示（窗口还没加载完）的告警，交给 app:init 带给渲染层。
+    startupWarnings: [],
   };
 }
 
@@ -63,7 +65,12 @@ async function initializeStartup(options) {
 
   const startupCli = resolvePiCli();
   if (startupCli) {
-    reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), smokeLog);
+    // 补丁失效是静默降级（Codex 远程压缩 / reasoning 剥离会在用户毫不知情下退回 pi 默认行为），
+    // 必须同时写进启动告警交给渲染层弹出，不能只写 smoke 日志。
+    reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), (message) => {
+      smokeLog(message);
+      startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
+    });
     removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
       .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
   }

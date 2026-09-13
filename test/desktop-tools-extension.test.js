@@ -6,6 +6,7 @@ const test = require("node:test");
 
 const {
   mergeDesktopToolNames,
+  resolveBashPath,
   resolveGitBashPath,
   resolveShellCommandPrefix,
 } = require("../src/main/extensions/desktop-tools-core");
@@ -125,4 +126,40 @@ test("desktop tools extension loads through Pi", async () => {
   assert.equal(loaded.extensions.length, 1);
   assert.ok(loaded.extensions[0].handlers.get("session_start")?.length > 0);
   assert.ok(loaded.extensions[0].handlers.get("user_bash")?.length > 0);
+});
+
+test("resolveBashPath 优先使用内置运行时且不探测系统 Git", () => {
+  const bundled = "C:\\Apps\\pi-desktop\\runtime\\bash\\win32-x64\\usr\\bin\\bash.exe";
+  let spawnCalls = 0;
+  const result = resolveBashPath({
+    platform: "win32",
+    env: { PI_DESKTOP_BASH_PATH: bundled, ProgramFiles: "D:\\Git" },
+    existsSync: windowsExists([bundled, "D:\\Git\\bin\\bash.exe", "D:\\Git\\git-bash.exe"]),
+    spawnSync() {
+      spawnCalls += 1;
+      return { status: 1, stdout: "" };
+    },
+  });
+  assert.equal(result, bundled);
+  assert.equal(spawnCalls, 0);
+});
+
+test("resolveBashPath 在内置路径缺失时回退到系统 Git Bash", () => {
+  const result = resolveBashPath({
+    platform: "win32",
+    env: { PI_DESKTOP_BASH_PATH: "C:\\missing\\bash.exe", ProgramFiles: "D:\\Apps" },
+    existsSync: windowsExists(["D:\\Apps\\Git\\bin\\bash.exe", "D:\\Apps\\Git\\git-bash.exe"]),
+    spawnSync: () => ({ status: 1, stdout: "" }),
+  });
+  assert.equal(result, "D:\\Apps\\Git\\bin\\bash.exe");
+});
+
+test("resolveBashPath 在没有内置也没有系统 Git 时返回 null", () => {
+  const result = resolveBashPath({
+    platform: "win32",
+    env: {},
+    existsSync: () => false,
+    spawnSync: () => ({ status: 1, stdout: "" }),
+  });
+  assert.equal(result, null);
 });

@@ -117,6 +117,16 @@ function resolveGitBashPath(options = {}) {
   return firstExisting(discovered, existsSync);
 }
 
+/** 解析 bash：优先使用内置运行时（主进程通过 PI_DESKTOP_BASH_PATH 下发），
+ *  否则回退到用户机器上的 Git for Windows。 */
+function resolveBashPath(options = {}) {
+  const env = options.env || process.env;
+  const existsSync = options.existsSync || fs.existsSync;
+  const bundled = envValue(env, "PI_DESKTOP_BASH_PATH");
+  if (bundled && existsSync(bundled)) return bundled;
+  return resolveGitBashPath(options);
+}
+
 function mergeDesktopToolNames(activeNames, availableNames, options = {}) {
   const available = new Set(availableNames);
   const merged = [];
@@ -165,6 +175,7 @@ function resolveShellCommandPrefix(cwd, options = {}) {
 module.exports = {
   EXTRA_TOOL_NAMES,
   mergeDesktopToolNames,
+  resolveBashPath,
   resolveGitBashPath,
   resolveShellCommandPrefix,
 };

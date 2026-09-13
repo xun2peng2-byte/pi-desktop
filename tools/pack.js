@@ -216,6 +216,19 @@ async function copySshRuntime(appDir) {
   log(`已内置 sshpass ${prepared.version || ""}（${runtime.platformDirName()}）`);
 }
 
+/** 内置 bash 只在 Windows 需要（macOS/Linux 自带 bash），缺失不阻断打包。 */
+async function copyBashRuntime(appDir) {
+  log("准备内置 bash 运行时…");
+  const runtime = require("./bash-runtime");
+  const prepared = await runtime.ensureBashRuntime();
+  if (!prepared.available) {
+    log(`当前平台没有可打包的内置 bash：${prepared.reason}`);
+    return;
+  }
+  copy(runtime.vendorDir(), path.join(appDir, "runtime", "bash", runtime.platformDirName()));
+  log(`已内置 Git Bash ${prepared.version}（${runtime.platformDirName()}）`);
+}
+
 function prepareNativeUsageParser() {
   if (process.env.PI_DESKTOP_SKIP_NATIVE === "1") return;
   const { buildNativeUsageParser } = require("./build-native-usage");
@@ -248,6 +261,7 @@ async function populateApp(appDir, manifestUrl) {
   copyApplication(appDir);
   await copyNodeRuntime(appDir);
   await copySshRuntime(appDir);
+  await copyBashRuntime(appDir);
   copyNativeUsageParser(appDir);
   if (manifestUrl) {
     fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl, platform: PLATFORM_KEY }, null, 2) + "\n");

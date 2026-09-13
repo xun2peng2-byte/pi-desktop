@@ -8,6 +8,7 @@ const test = require("node:test");
 
 const {
   compileCacheKey,
+  isOlderCacheKey,
   piVersionForCli,
   pruneCompileCaches,
   resolveCompileCachePath,
@@ -70,4 +71,23 @@ test("启动清理只保留当前 key，并回收旧版按安装路径隔离的�
   assert.equal(fs.existsSync(custom), true, "用户自定目录不动");
   assert.equal(fs.existsSync(legacy), false);
   assert.equal(fs.existsSync(path.join(otherRuntime, "cli.js")), true, "运行时本体不清理");
+});
+
+test("旧的缓存 key 才被回收，比当前更新的版本缓存保留", (t) => {
+  const { userData } = fixture(t);
+  const cacheRoot = path.join(userData, "compile-cache");
+  const current = path.join(cacheRoot, "node24.11.0-pi0.85.1");
+  const olderNode = path.join(cacheRoot, "node22.20.0-pi0.85.1");
+  const newerPi = path.join(cacheRoot, "node24.11.0-pi0.86.0");
+  const newerNode = path.join(cacheRoot, "node25.0.0-pi0.85.1");
+  for (const dir of [current, olderNode, newerPi, newerNode]) fs.mkdirSync(dir, { recursive: true });
+
+  const removed = pruneCompileCaches({ userData, currentDir: current });
+
+  assert.equal(removed, 1);
+  assert.equal(fs.existsSync(olderNode), false, "更旧的 key 回收");
+  assert.equal(fs.existsSync(newerPi), true, "并行运行的新 pi 版本缓存不动");
+  assert.equal(fs.existsSync(newerNode), true, "并行运行的新 Node 版本缓存不动");
+  assert.equal(isOlderCacheKey("node24.11.0-pi0.10.0", "node24.11.0-pi0.9.0"), false, "按数字而非字典序比较");
+  assert.equal(isOlderCacheKey("node24.11.0-pi0.9.0", "node24.11.0-pi0.10.0"), true);
 });

@@ -236,6 +236,25 @@ function effectiveEnvironment(env = process.env) {
   return { ...env };
 }
 
+/** 已解压的 Gradle 发行版（GRADLE_HOME / dists / pi-desktop 缓存）。
+ *  单独导出：gradlew 总是存在于仓库里，导致「缓存发行版」这条分支从
+ *  findGradleCommand 里测不到。 */
+function findCachedGradle(env = process.env) {
+  const userHome = env.USERPROFILE || env.HOME || "";
+  const gradleHome = env.GRADLE_HOME;
+  const gradleUserHome = env.GRADLE_USER_HOME || path.join(userHome, ".gradle");
+  const roots = [
+    gradleHome,
+    process.platform === "win32" ? path.join(env.ProgramFiles || "C:\\Program Files", "Gradle") : "/opt/gradle",
+    path.join(env.LOCALAPPDATA || "", "Programs", "Gradle"),
+    path.join(userHome, "scoop", "apps", "gradle", "current"),
+    path.join(gradleUserHome, "wrapper", "dists"),
+    path.join(gradleUserHome, "pi-desktop"),
+  ].filter(Boolean);
+  const names = process.platform === "win32" ? ["gradle.bat", "gradle.cmd"] : ["gradle"];
+  return roots.flatMap((root) => findFiles(root, names, 7))[0] || null;
+}
+
 function findGradleCommand(env = process.env) {
   const configured = String(env.PI_GRADLE || env.PI_DESKTOP_GRADLE || "").trim().replace(/^['"]|['"]$/g, "");
   if (configured) {
@@ -257,19 +276,7 @@ function findGradleCommand(env = process.env) {
   );
   if (fromPath) return fromPath;
 
-  const userHome = env.USERPROFILE || env.HOME || "";
-  const gradleHome = env.GRADLE_HOME;
-  const gradleUserHome = env.GRADLE_USER_HOME || path.join(userHome, ".gradle");
-  const roots = [
-    gradleHome,
-    process.platform === "win32" ? path.join(env.ProgramFiles || "C:\\Program Files", "Gradle") : "/opt/gradle",
-    path.join(env.LOCALAPPDATA || "", "Programs", "Gradle"),
-    path.join(userHome, "scoop", "apps", "gradle", "current"),
-    path.join(gradleUserHome, "wrapper", "dists"),
-    path.join(gradleUserHome, "pi-desktop"),
-  ].filter(Boolean);
-  const names = process.platform === "win32" ? ["gradle.bat", "gradle.cmd"] : ["gradle"];
-  return roots.flatMap((root) => findFiles(root, names, 7))[0] || null;
+  return findCachedGradle(env);
 }
 
 function finishRun(result, label) {
@@ -500,6 +507,7 @@ if (require.main === module) {
 
 module.exports = {
   dataRoot,
+  findCachedGradle,
   findGradleCommand,
   findJavaHome,
   installArchive,

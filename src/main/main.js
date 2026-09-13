@@ -30,6 +30,7 @@ const { DevReloadController } = require("./dev-reloader");
 const { createRestartRecoveryStore } = require("./restart-recovery");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { SshManager } = require("./ssh-manager");
+const bashRuntime = require("./bash-runtime");
 const { SitePublisher } = require("./site-publisher");
 const { FrontendPackager } = require("./frontend-packager");
 const { FrontendPublisher } = require("./frontend-publisher");
@@ -507,6 +508,7 @@ const channelManager = createChannelManager({
   sendToRenderer,
   getRpcEnvironment: () => ({
     ...systemProxyEnvironment(),
+    ...bashRuntime.environment({ appRoot: APP_ROOT }),
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
     ...visionBridge.environment(),
@@ -595,6 +597,7 @@ registerAppIpc({
   platform: process.platform,
   getWindow: () => win,
   getStartupRecoveryResult: () => startup.startupRecoveryResult,
+  getStartupWarnings: () => startup.startupWarnings,
   loadConfig,
   resolvePiCli,
   getAgentKernel,

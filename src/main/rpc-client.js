@@ -49,11 +49,11 @@ class PiAdapter extends EventEmitter {
   constructor() {
     super();
     this.proc = null;
+    this.stoppedProc = null;
     this.pending = new Map();
     this.nextId = 1;
     this.cwd = null;
     this.stderrTail = [];
-    this.intentionalStop = false; // 主动停止（切换项目/回收）不算崩溃
   }
 
   get running() {
@@ -73,7 +73,6 @@ class PiAdapter extends EventEmitter {
     // 换机迁移后项目被移走的情况下没人能从中看出真凶，这里直接给出原因。
     if (cwd && !fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
     this.stop();
-    this.intentionalStop = false;
     this.cwd = cwd;
 
     const env = { ...process.env, ...sessionStorageEnvironment(), ...(extraEnv || {}) };
@@ -103,10 +102,13 @@ class PiAdapter extends EventEmitter {
       windowsHide: true,
     });
 
+    // 每个进程的回调都绑定到自己的 proc：旧进程的迟到 exit/error 不能清掉新进程的句柄、
+    // 也不能 reject 新进程的 pending（start() 内部的 stop() 会把旧进程的退出推到 start 之后）。
+    const proc = this.proc;
     const decoder = new StringDecoder("utf8");
     let buffer = "";
 
-    this.proc.stdout.on("data", (chunk) => {
+    proc.stdout.on("data", (chunk) => {
       buffer += decoder.write(chunk);
       let idx;
       // Strict JSONL framing: split on \n only, strip a trailing \r.
@@ -125,26 +127,32 @@ class PiAdapter extends EventEmitter {
       }
     });
 
-    this.proc.stderr.on("data", (chunk) => {
+    proc.stderr.on("data", (chunk) => {
+      if (this.proc !== proc) return;
       const text = chunk.toString();
       this.stderrTail.push(text);
       if (this.stderrTail.length > 50) this.stderrTail.shift();
       this.emit("stderr", text);
     });
 
-    this.proc.on("error", (err) => {
+    proc.on("error", (err) => {
+      if (this.proc !== proc) return;
       this.emit("spawn_error", err);
       this._rejectAll(err);
     });
 
-    this.proc.on("exit", (code, signal) => {
+    proc.on("exit", (code, signal) => {
       const stderr = this.stderrTail.join("");
-      this.proc = null;
-      this._rejectAll(new Error(`pi rpc exited (code=${code}, signal=${signal})\n${stderr}`));
-      this.emit("exit", { code, signal, stderr, intentional: this.intentionalStop });
+      const isCurrent = this.proc === proc;
+      const wasStopped = this.stoppedProc === proc;
+      if (!isCurrent && !wasStopped) return; // 被新进程取代后的迟到退出：与本轮无关
+      if (isCurrent) this.proc = null;
+      if (wasStopped) this.stoppedProc = null;
+      if (isCurrent) this._rejectAll(new Error(`pi rpc exited (code=${code}, signal=${signal})\n${stderr}`));
+      this.emit("exit", { code, signal, stderr, intentional: wasStopped });
     });
 
-    this.proc.on("close", () => {
+    proc.on("close", () => {
       buffer += decoder.end();
     });
   }
@@ -224,10 +232,10 @@ class PiAdapter extends EventEmitter {
   }
 
   stop() {
-    this.intentionalStop = true;
     if (!this.proc) return;
     const proc = this.proc;
     this.proc = null;
+    this.stoppedProc = proc; // 让迟到的 exit 仍被识别为「主动停止」，而不是崩溃
     try {
       proc.stdin.end();
     } catch {

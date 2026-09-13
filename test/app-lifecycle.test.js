@@ -7,6 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { createStartupState, startAppLifecycle } = require("../src/main/app-lifecycle");
+const { reportPatchFailures } = require("../tools/pi-runtime-patches");
 
 function settle() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -75,6 +76,22 @@ test("启动先开窗再配置代理，恢复不阻塞首屏", async (t) => {
   assert.equal(order.includes("recovery"), true);
   assert.equal(startup.startupRecoveryResult.pending, true, "app:init 返回时恢复仍可进行中");
   assert.deepEqual(events, [], "恢复未完成前不推送");
+});
+
+test("运行时补丁失效进入启动告警，不再只写 smoke 日志", async (t) => {
+  const { order, startup } = await boot(t, {
+    lifecycle: {
+      applyPiRuntimePatches: () => [{ name: "reasoning", ok: false, reason: "unexpected-format" }],
+      reportPatchFailures,
+    },
+  });
+
+  assert.equal(startup.startupWarnings.length, 1);
+  assert.match(startup.startupWarnings[0], /reasoning patch skipped: unexpected-format/);
+  assert.ok(
+    order.some((entry) => entry.startsWith("log:reasoning patch skipped")),
+    "smoke 日志仍然保留"
+  );
 });
 
 test("恢复完成后通过 __restart_recovery__ 事件补发结果", async (t) => {

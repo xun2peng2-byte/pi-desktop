@@ -152,20 +152,19 @@ const AGENT_METHOD_PATCHED = `${AGENT_METHOD_ANCHOR}
         }
     }`;
 
-const AGENT_CALLS = [
-  [
-    "        this.sessionManager.appendModelChange(model.provider, model.id);\n        this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);",
-    "        this.sessionManager.appendModelChange(model.provider, model.id);\n        this._reloadRemoteCompactionContext();\n        this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);",
-  ],
-  [
-    "        this.sessionManager.appendModelChange(next.model.provider, next.model.id);\n        this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);",
-    "        this.sessionManager.appendModelChange(next.model.provider, next.model.id);\n        this._reloadRemoteCompactionContext();\n        this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);",
-  ],
-  [
-    "        this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);\n        this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);",
-    "        this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);\n        this._reloadRemoteCompactionContext();\n        this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);",
-  ],
+// 三个切换模型的入口都要在写 model_change 之后重建上下文。锚点只取 appendModelChange
+// 这一行：它后面接什么随 pi 版本变化（0.85 起 setDefaultModelAndProvider 被挪进
+// if (options.persist) 分支），锚点越短越不容易随版本失效。
+const AGENT_CALL_ANCHORS = [
+  "        this.sessionManager.appendModelChange(model.provider, model.id);",
+  "        this.sessionManager.appendModelChange(next.model.provider, next.model.id);",
+  "        this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);",
 ];
+
+const AGENT_CALLS = AGENT_CALL_ANCHORS.map((anchor) => [
+  anchor,
+  `${anchor}\n        this._reloadRemoteCompactionContext();`,
+]);
 
 function replaceBlock(source, original, patched) {
   if (source.includes(patched)) return source;

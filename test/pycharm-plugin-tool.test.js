@@ -39,12 +39,15 @@ test("PyCharm tool detects JDK 21 without relying on PATH", (t) => {
 
 test("PyCharm tool detects a cached Gradle distribution without PATH", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pycharm-gradle-"));
-  const command = path.join(root, "pi-desktop", "gradle-8.14.3", "bin", "gradle.bat");
+  const command = path.join(root, "pi-desktop", "gradle-8.14.3", "bin", process.platform === "win32" ? "gradle.bat" : "gradle");
   fs.mkdirSync(path.dirname(command), { recursive: true });
-  fs.writeFileSync(command, "@exit /b 0\r\n");
+  fs.writeFileSync(command, process.platform === "win32" ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  assert.equal(tool.findGradleCommand({ GRADLE_USER_HOME: root, PI_GRADLE: "", PATH: "" }), command);
+  // findGradleCommand 会优先用仓库自带的 gradlew（任何 checkout 里都存在），
+  // 所以缓存发行版这条分支直接测：不加 PATH 也能从 GRADLE_USER_HOME 里找出来。
+  assert.equal(tool.findCachedGradle({ GRADLE_USER_HOME: root, PATH: "" }), command);
+  assert.equal(tool.findCachedGradle({ GRADLE_USER_HOME: path.join(root, "empty"), PATH: "" }), null);
 });
 
 test("built plugin artifact has the standard Gradle distribution shape", () => {

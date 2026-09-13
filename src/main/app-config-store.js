@@ -26,12 +26,26 @@ class AppConfigStore {
     if (!this.loaded) {
       try {
         this.cachedConfig = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      } catch {
+      } catch (error) {
         this.cachedConfig = {};
+        // 只有「内容解析不了」才隔离备份：此时原文件已经无用，留着现场能救回数据。
+        // 路径本身不可读（EISDIR/EACCES/ENOENT）是另一回事，改名会动用户的目录，不碰。
+        if (error instanceof SyntaxError) this.quarantineCorruptConfig(error);
+        else if (error && error.code !== "ENOENT") console.warn(`[pi-desktop] 配置无法读取：${error.message || error}`);
       }
       this.loaded = true;
     }
     return this.cachedConfig;
+  }
+
+  quarantineCorruptConfig(error) {
+    const backup = `${this.file}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(this.file, backup);
+    } catch {
+      // 备份失败不阻断启动，下面的警告仍然要说清楚发生了什么
+    }
+    console.warn(`[pi-desktop] 配置文件无法解析，已备份为 ${backup}：${error && error.message ? error.message : error}`);
   }
 
   read() {
@@ -61,14 +75,30 @@ class AppConfigStore {
     this.write(this.load());
   }
 
+  /** 临时文件 + rename 落盘：进程在写一半被杀也不会留下无法解析的半截 JSON
+   *  （旧写法直接覆盖，parse 失败后 load() 回退成 {}，项目/pin/模型选择会全丢）。 */
+  writeFileAtomic(config) {
+    const temporary = `${this.file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(config, null, 2));
+      // rename 在 Windows 上也原子替换目标（MoveFileEx REPLACE_EXISTING），不需要先删原文件：
+      // 先删会留下一个「文件不存在」的窗口，正好是崩溃丢配置的路径。
+      fs.renameSync(temporary, this.file);
+      this.cachedConfig = cloneConfig(config);
+      this.loaded = true;
+    } catch (error) {
+      fs.rmSync(temporary, { force: true });
+      throw error;
+    }
+  }
+
   write(config) {
     this.cancelPendingWrite();
     try {
-      fs.writeFileSync(this.file, JSON.stringify(config, null, 2));
-      this.cachedConfig = cloneConfig(config);
-      this.loaded = true;
-    } catch {
-      // Persisted navigation state is best-effort; the app must remain usable.
+      this.writeFileAtomic(config);
+    } catch (error) {
+      // 仍然不让调用方失败（导航状态不该阻断界面），但不能再无声无息。
+      console.warn(`[pi-desktop] 配置写入失败：${error && error.message ? error.message : error}`);
     }
   }
 
@@ -80,17 +110,7 @@ class AppConfigStore {
   }
 
   writeStrict(config) {
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(temporary, JSON.stringify(config, null, 2));
-      fs.rmSync(this.file, { force: true });
-      fs.renameSync(temporary, this.file);
-      this.cachedConfig = cloneConfig(config);
-      this.loaded = true;
-    } catch (error) {
-      fs.rmSync(temporary, { force: true });
-      throw error;
-    }
+    this.writeFileAtomic(config);
   }
 
   normalizeProjectState(config) {

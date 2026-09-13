@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { sync, build, ASSETS, TARGET_DIR } = require("../tools/sync-remote-assets");
+const { sync, build, normalizeEol, ASSETS, TARGET_DIR } = require("../tools/sync-remote-assets");
 
 test("手机远程页的共享资源与桌面源保持一致", () => {
   assert.deepEqual(sync({ check: true }), [], "请运行 node tools/sync-remote-assets.js 重新生成");
@@ -14,10 +14,12 @@ test("手机远程页的共享资源与桌面源保持一致", () => {
 
 test("生成的副本逐字来自桌面源，只追加手机端别名", () => {
   for (const asset of ASSETS) {
+    // 行尾按 LF 归一化后再比：Windows 上 autocrlf 会把工作区文件转成 CRLF，
+    // 逐字节比较会把「同一份源」误报成不同步。
     const generated = fs.readFileSync(path.join(TARGET_DIR, asset.file), "utf8");
-    assert.equal(generated, build(asset));
+    assert.equal(normalizeEol(generated), build(asset));
     const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", asset.file), "utf8");
-    assert.ok(generated.includes(source), `${asset.file} 必须原样包含桌面源`);
+    assert.ok(normalizeEol(generated).includes(normalizeEol(source)), `${asset.file} 必须原样包含桌面源`);
   }
 });
 

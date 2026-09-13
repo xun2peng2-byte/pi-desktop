@@ -5,14 +5,24 @@ pycharm-plugin/.gradle/
 pycharm-plugin/.intellijPlatform/
 pycharm-plugin/build/
 vendor/
-runtime/native/
-native/usage-parser/target/
 tools/release.config.json
+
+# 构建产物：/runtime 由 pnpm pack 与 tools/{bash,ssh}-runtime.js 生成
+# （runtime/bash|ssh|native/*），源码仓库里不提交；native/usage-parser/target 是 Cargo 输出
+/runtime/
+native/usage-parser/target/
+
 *.log
 
-# E2E 临时数据与截图产物（测试每次运行都会重新生成）
+# 测试 / 调试副产物
+# .tmp-e2e：cdp-db-result-tabs-check.js 的临时数据库
+# .tmp-remote-upload：手机端上传链路的手工调试残渣
+# *.pid：调试脚本留下的进程号文件；/*.png、/test/*.png：CDP 截图落到仓库时不留痕
+# （不忽略 .e2e-scratch.txt：cdp-file-ctx-* 靠它在 Git 面板里显示为未跟踪文件来验证功能，
+#   测试跑完自己删，不需要规则兜底）
 .tmp-e2e/
-smoke-cdp.out
+.tmp-remote-upload/
+*.pid
 /*.png
 /test/*.png
 

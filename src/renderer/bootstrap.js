@@ -96,6 +96,8 @@ async function boot() {
     const migration = info.sessionStorageResult;
     toast(migration.ok ? migration.warning || `会话已迁移至 ${migration.target}` : `会话迁移失败：${migration.error}`, migration.ok && !migration.warning ? "success" : "error", 9000);
   }
+  // 启动阶段发现的降级（例如 Pi 运行时补丁未生效）：主进程只能写日志，用户可见提示在这里补。
+  for (const warning of info.startupWarnings || []) toast(warning, "error", 12000);
   state.agentKernel = info.agentKernel || { id: "pi", path: "" };
   const appearanceReady = loadStartupAppearance(info.appearance);
   if (state.agentKernel.id === "pi" && !info.piFound) {

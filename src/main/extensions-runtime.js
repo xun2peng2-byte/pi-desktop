@@ -80,7 +80,8 @@ function diagnoseExtensions() {
       stderr = (stderr + chunk.toString()).slice(-100 * 1024);
     });
     proc.on("error", (err) => finish({ errors: [], diagError: String(err && err.message ? err.message : err) }));
-    proc.on("exit", () => {
+    // close 才保证 stderr 已排空，否则扩展加载错误会被截掉尾巴
+    proc.on("close", () => {
       finish({ errors: parseLoadErrors(stderr), rawStderr: stderr.trim() || null });
     });
 
@@ -151,7 +152,7 @@ function runPackageCommand(action, source, onOutput) {
       err.detail = tail.trim();
       reject(err);
     });
-    proc.on("exit", (code) => {
+    proc.on("close", (code) => {
       if (code === 0) {
         resolve({ ok: true });
       } else {

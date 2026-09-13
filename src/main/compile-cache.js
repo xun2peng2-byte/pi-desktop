@@ -8,6 +8,32 @@ const path = require("node:path");
 
 const CACHE_DIR = "compile-cache";
 const CACHE_KEY_PATTERN = /^node[0-9.]+-pi[0-9A-Za-z.+_-]+$/;
+const CACHE_KEY_PARTS = /^node(.+?)-pi(.+)$/;
+
+function compareVersionParts(leftValue, rightValue) {
+  const left = String(leftValue).split(".");
+  const right = String(rightValue).split(".");
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const a = left[index] || "";
+    const b = right[index] || "";
+    if (a === b) continue;
+    const numeric = Number.parseInt(a, 10);
+    const other = Number.parseInt(b, 10);
+    if (Number.isFinite(numeric) && Number.isFinite(other) && numeric !== other) return numeric < other ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+/** 只回收比自己旧的 key：并行运行的新版本实例的缓存不能被旧实例删掉。 */
+function isOlderCacheKey(name, currentName) {
+  const stale = CACHE_KEY_PARTS.exec(name);
+  const current = CACHE_KEY_PARTS.exec(currentName);
+  if (!stale || !current) return false;
+  const nodeComparison = compareVersionParts(stale[1], current[1]);
+  if (nodeComparison !== 0) return nodeComparison < 0;
+  return compareVersionParts(stale[2], current[2]) < 0;
+}
 
 function compileCacheKey({ nodeVersion, piVersion }) {
   return `node${nodeVersion || "unknown"}-pi${piVersion || "unknown"}`;
@@ -58,8 +84,10 @@ function pruneCompileCaches({ userData, currentDir, log = () => {} }) {
   };
 
   const cacheRoot = path.dirname(current);
+  const currentName = path.basename(current);
   for (const name of list(cacheRoot)) {
     if (!CACHE_KEY_PATTERN.test(name)) continue; // 用户自定的 NODE_COMPILE_CACHE 目录不做清理
+    if (!isOlderCacheKey(name, currentName)) continue;
     const target = path.join(cacheRoot, name);
     if (path.resolve(target) !== current) remove(target);
   }
@@ -75,6 +103,7 @@ function pruneCompileCaches({ userData, currentDir, log = () => {} }) {
 
 module.exports = {
   compileCacheKey,
+  isOlderCacheKey,
   piVersionForCli,
   pruneCompileCaches,
   resolveCompileCachePath,

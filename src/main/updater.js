@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require("child_process");
 const { Readable, Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 const { UPDATE_PUBLIC_KEY, verifyManifest } = require("./update-signature");
+const { shellQuoteArgs } = require("./shell-quote");
 const { dependenciesOutOfDate, installDependencies } = require("../../tools/app-deps");
 
 const FETCH_TIMEOUT_MS = 20000;
@@ -22,7 +23,16 @@ const PULL_TIMEOUT_MS = 120000;
 
 function spawnGit(args, cwd, timeoutMs, useShell) {
   return new Promise((resolve) => {
-    const proc = spawn("git", args, {
+    let spawnArgs = args;
+    if (useShell) {
+      try {
+        spawnArgs = shellQuoteArgs(args); // shell 会重新解析参数，必须逐个引用
+      } catch (error) {
+        resolve({ code: -1, stdout: "", stderr: "", error });
+        return;
+      }
+    }
+    const proc = spawn("git", spawnArgs, {
       cwd,
       shell: useShell,
       windowsHide: true,
@@ -34,7 +44,7 @@ function spawnGit(args, cwd, timeoutMs, useShell) {
     proc.stderr.on("data", (c) => (stderr += c.toString()));
     const done = (code, error) => resolve({ code: code ?? -1, stdout, stderr, error });
     proc.on("error", (err) => done(-1, err));
-    proc.on("exit", (code) => done(code));
+    proc.on("close", (code) => done(code));
   });
 }
 
@@ -387,7 +397,7 @@ function extractWindowsZip(zipPath, destDir) {
       let stderr = "";
       if (proc.stderr) proc.stderr.on("data", (c) => (stderr += c.toString()));
       proc.on("error", reject);
-      proc.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tar 退出码 ${code}`))));
+      proc.on("close", (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim() || `tar 退出码 ${code}`))));
     });
   return tryTar().catch(() => extractZipPs(zipPath, destDir));
 }
@@ -398,7 +408,7 @@ function extractMacZip(zipPath, destDir) {
     let stderr = "";
     proc.stderr.on("data", (chunk) => (stderr += chunk.toString()));
     proc.on("error", reject);
-    proc.on("exit", (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `ditto 退出码 ${code}`)));
+    proc.on("close", (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `ditto 退出码 ${code}`)));
   });
 }
 
@@ -433,7 +443,7 @@ function extractZipPs(zipPath, destDir) {
     let stderr = "";
     proc.stderr.on("data", (c) => (stderr += c.toString()));
     proc.on("error", reject);
-    proc.on("exit", (code) =>
+    proc.on("close", (code) =>
       code === 0 ? resolve() : reject(new Error("解压失败：" + (stderr.trim() || `退出码 ${code}`).slice(0, 300)))
     );
   });

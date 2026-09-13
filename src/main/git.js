@@ -5,6 +5,7 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const { shellQuoteArgs } = require("./shell-quote");
 
 const GIT_TIMEOUT_MS = 30000;
 const MAX_DIFF_OUTPUT = 400 * 1024;
@@ -16,8 +17,18 @@ const DEFAULT_LOG_LIMIT = 300;
 
 function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShell = false } = {}) {
   return new Promise((resolve) => {
+    let spawnArgs = args;
+    if (useShell) {
+      try {
+        // shell 会把参数拼成命令行重新解析，必须逐个引用（见 shell-quote.js）
+        spawnArgs = shellQuoteArgs(args);
+      } catch (error) {
+        resolve({ code: -1, stdout: "", stderr: "", error, truncated: false });
+        return;
+      }
+    }
     let settled = false;
-    const proc = spawn("git", args, { cwd, windowsHide: true, timeout: timeoutMs, shell: useShell });
+    const proc = spawn("git", spawnArgs, { cwd, windowsHide: true, timeout: timeoutMs, shell: useShell });
     let stdout = "";
     let stderr = "";
     let outLen = 0;
@@ -34,7 +45,8 @@ function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShel
       resolve({ code: code ?? -1, stdout, stderr, error, truncated });
     };
     proc.on("error", (err) => done(-1, err));
-    proc.on("exit", (code) => done(code));
+    // 用 close 而不是 exit：exit 早于 stdout 排空，400KB 上限的大 diff 会被截断。
+    proc.on("close", (code) => done(code));
     if (input != null) proc.stdin.write(input);
     proc.stdin.end();
   });

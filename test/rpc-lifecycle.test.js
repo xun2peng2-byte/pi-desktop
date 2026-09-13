@@ -1,12 +1,25 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
 const { errorResult } = require("../src/main/ipc-result");
 const { PiRpcClient, RPC_STOPPED_CODE } = require("../src/main/rpc-client");
+
+function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (predicate()) return resolve();
+      if (Date.now() > deadline) return reject(new Error("等待条件超时"));
+      setTimeout(tick, 10);
+    };
+    tick();
+  });
+}
 
 test("missing working directory is reported instead of a misleading spawn ENOENT", () => {
   const client = new PiRpcClient();
@@ -38,6 +51,37 @@ test("intentional RPC stops reject pending commands as expected cancellation", (
   assert.equal(rejected.code, RPC_STOPPED_CODE);
   assert.equal(rejected.cancelled, true);
   assert.notEqual(rejected.message, "pi rpc stopped");
+});
+
+test("被新进程取代后的旧进程退出不会清掉新进程和它的 pending", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-rpc-restart-"));
+  const cliPath = path.join(dir, "fake-cli.js");
+  fs.writeFileSync(cliPath, "process.stdin.resume();\nsetInterval(() => {}, 1000);\n");
+
+  const client = new PiRpcClient();
+  const exits = [];
+  client.on("exit", (info) => exits.push(info));
+  // 先停进程再删目录：子进程的 cwd/脚本句柄会让 Windows 上的 rmdir EBUSY。
+  t.after(() => {
+    client.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  client.start({ cwd: process.cwd(), cliPath });
+  const first = client.proc;
+  client.stop();
+  client.start({ cwd: process.cwd(), cliPath });
+  const second = client.proc;
+  assert.notEqual(second, first);
+
+  let rejected = null;
+  client.pending.set("request", { reject: (error) => { rejected = error; } });
+  await waitFor(() => exits.length > 0);
+
+  assert.equal(client.proc, second, "旧进程的迟到 exit 不能把新进程句柄置空");
+  assert.equal(client.pending.size, 1, "新进程的 pending 不能被旧进程 reject");
+  assert.equal(rejected, null);
+  assert.equal(exits[0].intentional, true, "主动停止的退出不算崩溃");
 });
 
 test("extension UI responses keep their request id and acknowledge after stdin write", async () => {
