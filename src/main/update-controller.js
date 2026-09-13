@@ -3,13 +3,14 @@
 const { errorResult } = require("./ipc-result");
 
 class UpdateController {
-  constructor({ app, ipcMain, updater, sendToRenderer, killAllChannels, saveRestartRecovery = () => {} }) {
+  constructor({ app, ipcMain, updater, sendToRenderer, killAllChannels, saveRestartRecovery = () => {}, notifyDesktop = () => {} }) {
     this.app = app;
     this.ipcMain = ipcMain;
     this.updater = updater;
     this.sendToRenderer = sendToRenderer;
     this.killAllChannels = killAllChannels;
     this.saveRestartRecovery = saveRestartRecovery;
+    this.notifyDesktop = notifyDesktop;
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
     this.checkPromise = null;
     this.httpRestartPending = false;
@@ -46,7 +47,7 @@ class UpdateController {
       const isNew = status.behind > 0 && status.behind !== (this.status.behind || 0);
       this.status = status;
       this.sendToRenderer("git:updateStatus", status);
-      if (!manual && isNew) this.sendToRenderer("git:updateToast", status);
+      if (!manual && isNew) this.announceUpdate(status);
       return status;
     })();
     try {
@@ -54,6 +55,17 @@ class UpdateController {
     } finally {
       this.checkPromise = null;
     }
+  }
+
+  /** 首次发现新版本：应用内 toast + 系统通知（窗口在前台时由主进程跳过系统通知，避免重复打扰） */
+  announceUpdate(status) {
+    this.sendToRenderer("git:updateToast", status);
+    this.notifyDesktop({
+      title: "PI Desktop 有新版本",
+      body: status.mode === "http"
+        ? `v${status.latestVersion || "?"} 可更新（当前 v${status.currentVersion || "?"}），点击应用内更新按钮即可升级。`
+        : `main 分支新增 ${status.behind} 个提交，点击应用内更新按钮即可升级并重启。`,
+    });
   }
 
   async apply() {

@@ -142,6 +142,12 @@
       <div id="tabbar">
         <div id="wtabs" class="wtabs"></div>
         <div class="wtabs-right">
+          <!-- 更新提示放在标签栏（各视图常驻），否则切到 Git/数据库视图就看不到有新版本 -->
+          <button id="update-chip" class="update-chip hidden" data-tip="有新版本可用，点击查看更新">
+            <span class="update-chip-dot"></span>
+            <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
+            <span id="update-chip-label">1</span>
+          </button>
           <button id="btn-provider-manager" class="icon-btn workspace-global-action" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
             <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
           </button>
@@ -223,11 +229,6 @@
           <button id="btn-git" class="topbar-action" type="button" data-tip="Git 管理（Ctrl+G）" aria-label="Git 管理">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
-          </button>
-          <button id="update-chip" class="update-chip hidden" data-tip="main 分支有新提交，点击查看更新">
-            <span class="update-chip-dot"></span>
-            <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
-            <span id="update-chip-label">1</span>
           </button>
           <div class="picker-anchor">
             <button id="btn-provider" class="topbar-action" type="button" data-tip="选择供应商" aria-label="选择供应商" aria-haspopup="listbox" aria-expanded="false">

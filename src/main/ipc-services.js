@@ -8,6 +8,7 @@ const { UpdateController } = require("./update-controller");
 const { registerRuntimeIpc } = require("./runtime-ipc");
 const { registerFileIpc } = require("./files-ipc");
 const { registerProjectOpenerIpc } = require("./project-openers-ipc");
+const { showSystemNotification } = require("./notification-ipc");
 const { resolveChatFile } = require("./chat-files");
 const { launchProjectOpener: defaultLaunchProjectOpener, selectProjectOpenerCommand: defaultSelectProjectOpenerCommand } = require("./project-openers");
 
@@ -60,6 +61,12 @@ function registerUpdater(deps) {
     sendToRenderer: deps.sendToRenderer,
     killAllChannels: deps.channelManager.killAllChannels,
     saveRestartRecovery: () => deps.restartRecoveryStore.save(deps.channelManager.runningSessions()),
+    // 窗口不在前台时用系统通知提醒有新版本，无人看着应用也能收到更新推送
+    notifyDesktop: (payload) => showSystemNotification({
+      Notification: deps.Notification,
+      getWindow: deps.getWindow,
+      sendToRenderer: deps.sendToRenderer,
+    }, payload),
   });
   controller.registerIpc();
   return controller;

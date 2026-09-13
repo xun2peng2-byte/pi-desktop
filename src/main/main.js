@@ -640,6 +640,7 @@ const platformIpc = registerPlatformIpc({
   ipcMain,
   app,
   BrowserWindow,
+  Notification,
   clipboard,
   dialog,
   shell,
