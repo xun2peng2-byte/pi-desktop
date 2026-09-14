@@ -99,6 +99,7 @@ async function boot() {
   // 启动阶段发现的降级（例如 Pi 运行时补丁未生效）：主进程只能写日志，用户可见提示在这里补。
   for (const warning of info.startupWarnings || []) toast(warning, "error", 12000);
   state.agentKernel = info.agentKernel || { id: "pi", path: "" };
+  if (typeof KernelSwitch !== "undefined") KernelSwitch.render();
   const appearanceReady = loadStartupAppearance(info.appearance);
   if (state.agentKernel.id === "pi" && !info.piFound) {
     await appearanceReady;
@@ -125,6 +126,8 @@ async function boot() {
   if (els.aboutOverlay.classList.contains("hidden")) els.input.focus();
 
   await connectionReady;
+  // dsh 自己建的会话（dsh web 端）不在本地会话目录里，切到 DeepSeek 内核时后台并进索引。
+  if (state.agentKernel.id === "dsh" && typeof KernelSwitch !== "undefined") KernelSwitch.syncSessions();
   await sessionsReady.catch(() => {});
   applyRestartRecovery(info.restartRecovery);
   // 小窗启动（#popout=nonce）时认领拆分出去的标签，否则恢复主窗口布局。

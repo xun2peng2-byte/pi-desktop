@@ -43,7 +43,7 @@ function timestampMs(value) {
 }
 
 function normalizeKernelId(value) {
-  return value === "pi" || value === "codex" ? value : null;
+  return value === "pi" || value === "codex" || value === "dsh" ? value : null;
 }
 
 function normalizeThinkingLevel(value) {

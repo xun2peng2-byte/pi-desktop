@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pi-desktop 接入 DeepSeek Harness</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  :root {
+    --ground: #f4f6f9;
+    --surface: #ffffff;
+    --surface-2: #eceff4;
+    --ink: #1a2230;
+    --ink-2: #4a5566;
+    --muted: #7a8595;
+    --line: #d5dbe4;
+    --line-2: #e6eaf0;
+    --accent: #2f56d8;
+    --accent-ink: #ffffff;
+    --accent-soft: #e4eafc;
+    --ok: #1f7a4d;
+    --ok-soft: #e0f3e8;
+    --warn: #9a5b00;
+    --warn-soft: #fbeed6;
+    --code-bg: #f0f3f8;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #0f141b;
+      --surface: #161c25;
+      --surface-2: #1d2531;
+      --ink: #e4e9f1;
+      --ink-2: #b4bdc9;
+      --muted: #8794a5;
+      --line: #2b3542;
+      --line-2: #232c38;
+      --accent: #7d9bff;
+      --accent-ink: #0f141b;
+      --accent-soft: #1f2a48;
+      --ok: #6fd39c;
+      --ok-soft: #173325;
+      --warn: #f0b860;
+      --warn-soft: #3b2c12;
+      --code-bg: #10161e;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground: #0f141b;
+    --surface: #161c25;
+    --surface-2: #1d2531;
+    --ink: #e4e9f1;
+    --ink-2: #b4bdc9;
+    --muted: #8794a5;
+    --line: #2b3542;
+    --line-2: #232c38;
+    --accent: #7d9bff;
+    --accent-ink: #0f141b;
+    --accent-soft: #1f2a48;
+    --ok: #6fd39c;
+    --ok-soft: #173325;
+    --warn: #f0b860;
+    --warn-soft: #3b2c12;
+    --code-bg: #10161e;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px;
+    line-height: 1.7;
+    padding-inline: 20px;
+    padding-block: 32px 80px;
+  }
+  .page { max-width: 880px; margin: 0 auto; }
+
+  header.head { border-bottom: 1px solid var(--line); padding-bottom: 22px; margin-bottom: 28px; }
+  .eyebrow { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 500; margin: 0 0 8px; }
+  h1 { font-size: 30px; line-height: 1.25; margin: 0 0 14px; font-weight: 600; text-wrap: balance; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--ink-2); }
+  .meta b { font-weight: 500; color: var(--muted); margin-right: 5px; }
+
+  h2 { font-size: 21px; margin: 44px 0 12px; font-weight: 600; line-height: 1.3; text-wrap: balance; padding-top: 6px; }
+  h3 { font-size: 16px; margin: 26px 0 8px; font-weight: 600; }
+  p { margin: 0 0 12px; max-width: 72ch; }
+  ul, ol { margin: 0 0 14px; padding-left: 22px; max-width: 72ch; }
+  li { margin-bottom: 5px; }
+  li > ul { margin-top: 5px; }
+  strong { font-weight: 600; }
+  a { color: var(--accent); }
+
+  code, pre, .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+  code { font-size: 0.9em; background: var(--code-bg); border: 1px solid var(--line-2); border-radius: 3px; padding: 0 5px; }
+  pre { background: var(--code-bg); border: 1px solid var(--line-2); border-radius: 4px; padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.55; margin: 0 0 14px; }
+  pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+
+  .verdict {
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    border-radius: 4px; padding: 16px 18px; margin: 0 0 18px;
+  }
+  .verdict p:last-child { margin-bottom: 0; }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0 0 8px; }
+  .fact { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 11px 13px; }
+  .fact .k { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; margin-bottom: 3px; }
+  .fact .v { font-size: 14px; font-weight: 500; }
+  .fact .v.mono { font-size: 12.5px; word-break: break-all; }
+
+  .tablewrap { overflow-x: auto; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line-2); }
+  th { font-weight: 500; color: var(--muted); font-size: 12.5px; letter-spacing: 0.03em; background: var(--surface-2); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+
+  .pill { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+  .pill.acc { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+
+  /* 进程图 */
+  .arch { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: stretch; gap: 10px; margin: 10px 0 18px; }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; font-size: 13px; }
+  .box .t { font-weight: 600; margin-bottom: 4px; }
+  .box .s { color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
+  .box.new { border-color: var(--accent); background: var(--accent-soft); }
+  .arrow { align-self: center; color: var(--muted); font-size: 11.5px; text-align: center; line-height: 1.3; }
+  .arrow .mono { display: block; color: var(--ink-2); }
+  @media (max-width: 640px) { .arch { grid-template-columns: 1fr; } .arrow { padding: 2px 0; } }
+
+  .ui-mock { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; margin: 8px 0 16px; font-size: 13px; }
+  .ui-mock .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ui-mock .btn { border: 1px solid var(--line); border-radius: 4px; padding: 3px 10px; background: var(--surface-2); color: var(--ink-2); }
+  .ui-mock .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .ui-mock .seg span { padding: 3px 10px; border-right: 1px solid var(--line); }
+  .ui-mock .seg span:last-child { border-right: 0; }
+  .ui-mock .seg span.on { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
+  .ui-mock .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  .phase { display: grid; grid-template-columns: 96px 1fr; gap: 12px; border-top: 1px solid var(--line-2); padding: 12px 0; }
+  .phase:last-child { border-bottom: 1px solid var(--line-2); }
+  .phase .n { font-weight: 600; }
+  .phase .n small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .phase ul { margin-bottom: 0; }
+  @media (max-width: 520px) { .phase { grid-template-columns: 1fr; gap: 4px; } }
+
+  .callout { background: var(--warn-soft); border-radius: 4px; padding: 10px 14px; margin: 0 0 14px; font-size: 14px; max-width: 72ch; }
+  .callout b { color: var(--warn); }
+  .footnote { font-size: 12.5px; color: var(--muted); }
+</style>
+
+<div class="page">
+<header class="head">
+  <p class="eyebrow">设计方案 · pi-desktop 1.5.16</p>
+  <h1>一键切换到 DeepSeek Harness：把 dsh 接成第三个 Agent 内核</h1>
+  <div class="meta">
+    <span><b>目标仓库</b>/Users/mac/PycharmProjects/pi-desktop</span>
+    <span><b>对接对象</b>@deepseek-ai/dsh 0.1.5-rc.2（本机已装）</span>
+    <span><b>日期</b>2026-09-14</span>
+    <span><b>状态</b><span class="pill acc">待评审</span></span>
+  </div>
+</header>
+
+<h2>结论</h2>
+<div class="verdict">
+  <p><strong>推荐把 DeepSeek Harness（dsh）作为与「内置 Pi」「本机 Codex」并列的第三个内核接入，通过 <code>dsh --profile acp</code> 的 ACP stdio 协议驱动，UI 上做一个内核切换控件，一键切到 dsh 并在当前项目新开会话。</strong></p>
+  <p>理由：pi-desktop 已经有一套完整的「内核」抽象（<code>agent-kernels.js</code> 定义能力，<code>codex-adapter.js</code> 把外部 JSON-RPC 翻译成 pi 的 RPC 事件方言，<code>channel-manager.js</code> 按内核起进程），Codex 就是这么接进来的。dsh 的 ACP 入口是标准协议、stdio 换行分帧的 JSON-RPC，形态与 Codex app-server 几乎一样，照着 CodexAdapter 写一个 <code>DshAcpAdapter</code> 即可，无需碰 pi 运行时、无需打补丁。</p>
+</div>
+
+<p>方案落地前，我在你的 Mac 上跑了两个探针（不改任何文件，只起 dsh 进程），得到的事实如下：</p>
+<div class="facts">
+  <div class="fact"><div class="k">dsh 可执行文件</div><div class="v mono">/Users/mac/.npm-global/bin/dsh</div></div>
+  <div class="fact"><div class="k">ACP 启动到握手完成</div><div class="v">0.7 秒（含 acp profile 首次自动初始化）</div></div>
+  <div class="fact"><div class="k">ACP 协议版本</div><div class="v">v1，agentInfo = deepseek-harness-acp</div></div>
+  <div class="fact"><div class="k">会话能力</div><div class="v">new / list / resume / close / cancel / set_config_option</div></div>
+  <div class="fact"><div class="k">模型选项来源</div><div class="v">你 ~/.dsh/settings.yaml 里的 opencode 网关配置</div></div>
+  <div class="fact"><div class="k">一次完整提示词</div><div class="v">工具调用、结果、助手消息、用量、end_turn 全部收到</div></div>
+</div>
+<p class="footnote">两个探针脚本与本文档放在一起（<code>docs/dsh-harness/</code>），用 <code>node docs/dsh-harness/acp-probe.mjs</code> 可复跑，附录里有完整帧记录。探针顺带把 <code>~/.dsh/profiles/acp</code> 初始化了一次，这是 dsh 自己的行为，无副作用。</p>
+
+<h2>一、现状：pi-desktop 的内核机制与 dsh 是什么</h2>
+<h3>pi-desktop 已有的内核抽象</h3>
+<ul>
+  <li><code>src/main/agent-kernels.js</code>：<code>KERNELS</code> 表声明 <code>pi</code> / <code>codex</code> 两个内核及各自能力（rpc、tools、history、model、thinking、extensions），负责找可执行文件（<code>findOnPath</code>）和拼启动参数（<code>buildKernelLaunch</code>）。</li>
+  <li><code>src/main/agent-adapter.js</code>：<code>createAgentAdapter</code> 按 <code>kernel.id</code> 返回 <code>PiRpcClient</code> 或 <code>CodexAdapter</code>。</li>
+  <li><code>src/main/codex-adapter.js</code>（906 行）：把 Codex app-server 的 JSON-RPC 翻译成 pi RPC 事件方言（<code>message_start</code>、<code>message_update</code>、<code>tool_execution_start</code>、<code>agent_end</code>……），渲染进程完全感知不到内核差异。</li>
+  <li><code>src/main/channel-manager.js</code>：进程池按 <code>activeKernel</code> 起进程；<code>setKernel()</code> 切内核时停掉整个池；打开 <code>codex-</code> 前缀的虚拟会话时自动切到 Codex 内核。</li>
+  <li><code>app-config-store.js</code> 的 <code>sessionKernels</code> 记住每个会话属于哪个内核；<code>usage.js</code> 的用量记录也带内核字段。</li>
+  <li>IPC <code>agentKernel:set</code> 与 <code>preload.setAgentKernel</code> 已存在，但<strong>渲染进程目前没有任何 UI 调它</strong>：内核切换只在打开 Codex 会话时被动发生。这正是「一键切换」要补的空。</li>
+</ul>
+
+<h3>DeepSeek Harness（dsh）</h3>
+<p>DeepSeek 官方开源的 agent harness，「一切皆插件」（Cordis 内核）。它不是一个模型接口，而是完整的编码 agent 运行时：自己的 agent loop、工具集（bash / fs / web / todo / subagent / MCP）、压缩策略、权限预设、会话持久化，并且整个设计围绕 DeepSeek 前缀缓存稳定性优化。<code>dsh</code> 是唯一启动器，靠 profile 决定跑哪种表层：</p>
+<div class="tablewrap"><table>
+  <tr><th>入口</th><th>形态</th><th>适合 pi-desktop 吗</th></tr>
+  <tr><td><code>dsh web</code></td><td>本地 HTTP 服务 + 浏览器 UI</td><td>否，只能 iframe 嵌，无法融入 pi-desktop 的会话/用量/Git 体系</td></tr>
+  <tr><td><code>dsh --profile acp</code></td><td>Agent Client Protocol v1，stdio JSON-RPC，多会话，可 list/resume</td><td><span class="pill ok">推荐</span> 与 Codex app-server 同构</td></tr>
+  <tr><td><code>dsh --profile sdk</code></td><td>dsh 私有 JSON-RPC（initialize / session/prompt / shutdown）</td><td>可用但弱：无取消、无会话关闭、无按提示词结果，每个进程一个模型路由</td></tr>
+  <tr><td><code>dsh --profile headless "task"</code></td><td>单任务跑完退出</td><td>否，无多轮</td></tr>
+</table></div>
+<p>本机现状：dsh 0.1.5-rc.2 装在 <code>~/.npm-global/bin</code>，<code>~/.dsh/settings.yaml</code> 已配置 opencode 网关（<code>llm-deepseek.baseURL = https://opencode.ai/zen/go/v1</code>，模型 <code>deepseek-flash</code>，推理强度 max），<code>~/.dsh/sessions/</code> 下已有 4 个在 pi-desktop 目录里建的 web 会话。</p>
+
+<h2>二、方案选型</h2>
+<div class="tablewrap"><table>
+  <tr><th>方案</th><th>做法</th><th>优点</th><th>缺点</th><th>结论</th></tr>
+  <tr>
+    <td><strong>A. 第三内核（ACP）</strong></td>
+    <td>新增 <code>dsh</code> 内核，<code>DshAcpAdapter</code> 起 <code>dsh --profile acp</code>，翻译成 pi RPC 事件</td>
+    <td>复用全部现有内核基础设施；用的是真正的 DeepSeek harness（其 agent loop、工具、缓存策略）；dsh 自己管凭据、沙箱、压缩</td>
+    <td>要写一个约 600 行的适配器；ACP 只给「已提交」消息块，没有逐 token 流式；pi-desktop 桌面扩展工具（数据库、浏览器、SSH 等）在 dsh 下不可用</td>
+    <td><span class="pill ok">推荐</span></td>
+  </tr>
+  <tr>
+    <td>B. 第三内核（SDK profile）</td>
+    <td>同上，但走 <code>dsh --profile sdk</code></td>
+    <td>事件更细（<code>session.event</code> 是 dsh 内部持久事件流，可能含推理增量）</td>
+    <td>协议预发布无版本协商；没有取消、关闭、resume；模型在 initialize 时固定，换模型要重启进程；官方定位是 SDK 客户端而非编辑器</td>
+    <td>不选，留作观察</td>
+  </tr>
+  <tr>
+    <td>C. 「DeepSeek 模式」预设</td>
+    <td>仍用 pi 内核，一键把模型切到 DeepSeek 并套上现有的 reasoning/compaction 补丁</td>
+    <td>几乎零改动</td>
+    <td>这不是切换 harness，只是切模型；现有供应商切换器已经能做到，没有新价值</td>
+    <td>不选</td>
+  </tr>
+</table></div>
+
+<h2>三、架构</h2>
+<div class="arch">
+  <div class="box"><div class="t">渲染进程</div><div class="s">内核切换控件（新）<br>其余 UI 不变：仍消费 pi RPC 事件</div></div>
+  <div class="arrow">IPC<span class="mono">agentKernel:set<br>pi:event</span></div>
+  <div class="box new"><div class="t">主进程 · DshAcpAdapter（新）</div><div class="s">spawn <code>dsh --profile acp</code><br>JSON-RPC ↔ pi RPC 方言<br>会话索引 + 转录镜像<br>权限请求转发</div></div>
+  <div class="arrow">stdio JSONL<span class="mono">initialize<br>session/*</span></div>
+  <div class="box"><div class="t">dsh 进程</div><div class="s">DeepSeek harness 本体<br>读 ~/.dsh/settings.yaml 与凭据<br>会话持久化在 ~/.dsh/sessions</div></div>
+</div>
+<p>与 Codex 的差异只在两点：一是 ACP 一个连接可以承载多个会话，但为了和现有「一个进程一个会话」的进程池模型对齐，<strong>仍然每个频道起一个 dsh 进程、一个进程只用一个 session</strong>，这样空闲回收、崩溃重连、后台流式全部沿用；二是 dsh 的 resume 不回放历史，需要 pi-desktop 自己镜像转录（见第六节）。</p>
+
+<h2>四、协议映射</h2>
+<p>适配器的核心就是下面两张表。左列是 pi-desktop 渲染层已经在用的命令与事件，右列是探针实测的 ACP 帧。</p>
+<h3>pi RPC 命令 → ACP 调用</h3>
+<div class="tablewrap"><table>
+  <tr><th>pi 命令</th><th>ACP</th><th>说明</th></tr>
+  <tr><td><code>get_state</code></td><td><code>initialize</code> → <code>session/new</code>（或 <code>session/resume</code>）→ <code>session/set_config_option</code></td><td>建会话后必须显式下发模型：ACP profile 自带默认是 <code>deepseek-v4-flash</code>，<strong>不读</strong> settings.yaml 的 <code>agent-default-model</code>。探针第一次就栽在这里（网关未开通 v4-flash）。用 <code>rememberLastSelectedModel(provider, id, "dsh")</code> 记住的模型回填，没有记忆时取 configOptions 里 <code>currentValue</code>。</td></tr>
+  <tr><td><code>prompt</code></td><td><code>session/prompt</code>，<code>prompt: [{type:"text"}]</code></td><td>结算后返回 <code>stopReason</code>（end_turn / cancelled / max_tokens…）。适配器在此前后自己发 <code>message_start/end</code>（用户消息）、<code>agent_start</code>，返回后发 <code>agent_end</code> + <code>agent_settled</code>，与 CodexAdapter 一致。图片附件：当前 promptCapabilities.image = false，先拒绝并提示。</td></tr>
+  <tr><td><code>abort</code></td><td><code>session/cancel</code>（通知）</td><td>正在进行的 prompt 以 <code>stopReason: cancelled</code> 结算。</td></tr>
+  <tr><td><code>get_available_models</code></td><td>解析 configOptions 中 <code>id = "model"</code></td><td>option.value 是 JSON 字符串 <code>["deepseek-official","deepseek-flash"]</code>，拆成 <code>{provider, id, name, reasoning: true}</code>；分组 name「DeepSeek」作 providerName。</td></tr>
+  <tr><td><code>set_model</code> / <code>cycle_model</code></td><td><code>session/set_config_option</code>，<code>configId: "model"</code></td><td>返回完整 configOptions，同时刷新推理档位。</td></tr>
+  <tr><td><code>get_available_thinking_levels</code></td><td>configOptions 中 <code>id = "reasoning_effort"</code></td><td>实测四档 off / low / high / max，正好落在 pi-desktop 现有 <code>LEVEL_LABELS</code> 里。</td></tr>
+  <tr><td><code>set_thinking_level</code></td><td><code>session/set_config_option</code>，<code>configId: "reasoning_effort"</code></td><td>下一轮生效。</td></tr>
+  <tr><td><code>new_session</code></td><td><code>session/close</code> 旧的 → <code>session/new</code></td><td>沿用上一个会话的模型与档位（Codex 也这么做）。</td></tr>
+  <tr><td><code>switch_session</code></td><td><code>session/resume</code></td><td>只恢复日志，不回放；历史从镜像读。</td></tr>
+  <tr><td><code>get_messages</code></td><td>无</td><td>返回适配器内存里的 <code>messages</code>；冷启动从镜像文件加载。</td></tr>
+  <tr><td><code>get_session_stats</code></td><td>最近一次 <code>usage_update</code></td><td>喂给上下文占用环。</td></tr>
+  <tr><td><code>compact</code> / <code>fork</code> / <code>delete_session</code> / <code>get_commands</code> / extensions</td><td>ACP 不支持</td><td><code>capabilityError</code>；删除只从 pi-desktop 的会话索引里移除（不动 ~/.dsh）；压缩交给 dsh 自动策略。</td></tr>
+</table></div>
+
+<h3>ACP 通知 → pi 事件</h3>
+<div class="tablewrap"><table>
+  <tr><th>ACP <code>session/update</code></th><th>pi 事件</th><th>实测样本 / 备注</th></tr>
+  <tr><td><code>agent_message_chunk</code></td><td><code>message_start</code>（首块）+ <code>message_update</code>（delta）+ 下一轮或 turn 结束时 <code>message_end</code></td><td>实测一条消息一个块整体到达，<strong>无逐 token 流式</strong>。渲染层已经能从 delta 重建（<code>assistant-stream.js</code>），无需改。</td></tr>
+  <tr><td><code>agent_thought_chunk</code></td><td><code>message_update</code> 的 thinking delta</td><td>推理强度非 off 时出现；走现有思考块渲染。</td></tr>
+  <tr><td><code>tool_call</code></td><td><code>tool_execution_start</code></td><td><code>{toolCallId, title:"bash", kind, status:"in_progress", rawInput:{command,…}}</code>；<code>title</code> 作 toolName，<code>rawInput</code> 作 args。</td></tr>
+  <tr><td><code>tool_call_update</code></td><td><code>tool_execution_end</code></td><td><code>content[]</code> 里 <code>{type:"content", content:{type:"text", text}}</code> 拼成结果；status = failed 时标错误。</td></tr>
+  <tr><td><code>usage_update</code></td><td>会话统计（<code>used / size</code>）</td><td>实测 <code>{"used":7710,"size":1000000}</code>，直接换算占用环百分比。也写入 usage 记录（内核字段 dsh）。</td></tr>
+  <tr><td><code>plan</code>、<code>current_mode_update</code>、<code>available_commands_update</code></td><td>忽略或 todo 面板</td><td>dsh 的 ACP 文档声明不发 plan/mode；预留分支不报错即可。</td></tr>
+  <tr><td><code>session/request_permission</code>（服务端请求）</td><td>复用 Codex 的审批 UI 事件（现名 <code>codex_ui_*</code>，建议改成中性的 <code>agent_ui_*</code>）</td><td>用户点允许/拒绝后回 <code>{outcome:{outcome:"selected", optionId}}</code>。内核权限模式为「完全访问」时适配器自动选 allow。实测 <code>ls</code> 未触发请求，说明 dsh 默认预设 workspace-write 已放行只读命令。</td></tr>
+</table></div>
+
+<h2>五、「一键切换」的交互设计</h2>
+<p>切换动作的语义定为：<strong>把默认内核设为 dsh，停掉当前进程池，并立即在当前项目用 dsh 新开一个会话</strong>。不试图把正在跑的 Pi 会话「换成」dsh，因为会话历史属于各自内核，混着切没有意义。</p>
+<div class="ui-mock">
+  <div class="bar">
+    <span class="btn">审阅</span><span class="btn">Git</span>
+    <span class="seg"><span>Pi</span><span>Codex</span><span class="on">DeepSeek</span></span>
+    <span class="btn">供应商 ▾</span><span class="btn">SSH</span>
+  </div>
+  <div class="note">顶栏在「供应商」左侧加一个三段式内核开关；供应商下拉的第一组同样列出三个内核，作为第二入口。快捷键 Ctrl/⌘+Shift+K 循环切换。</div>
+</div>
+<ul>
+  <li><strong>入口</strong>：顶栏三段开关（主入口）；供应商切换器顶部「内核」分组（次入口）；供应商管理弹窗里新增一张「DeepSeek Harness」卡片，显示检测到的 dsh 路径、版本、当前会话数，附「打开 dsh 设置」按钮（起 <code>dsh web</code>）和「CLI 绝对路径」输入框（Electron GUI 进程拿不到 zsh 的 PATH，这是 Codex 已经踩过的坑）。</li>
+  <li><strong>点击后的反馈</strong>：状态栏「正在切换到 DeepSeek Harness…」→ 新会话出现，标题栏标签变为 <code>DSH</code>；失败（找不到 dsh、握手超时、模型不可用）用现有 <code>showErrorToast</code> 给出原因和修法，例如探针遇到的「该模型仅在中国托管，需在 opencode 后台开通」原样透出。</li>
+  <li><strong>记忆</strong>：切换结果写入 <code>config.agentKernel</code>（已有），重启后保持；每个会话的内核写入 <code>sessionKernels</code>，会话列表用徽标区分 Pi / Codex / DSH，点开旧会话自动切回对应内核（沿用 <code>switchToSession</code> 的逻辑）。</li>
+  <li><strong>模型与推理档位控件</strong>：输入框右下角现有的「模型 + 推理等级」弹层不改结构，在 dsh 下列出的就是 dsh 的 configOptions；「Fast」开关只在 Codex 显示，dsh 下隐藏。</li>
+  <li><strong>切回</strong>：同一控件点 Pi 即可，动作对称。</li>
+</ul>
+<div class="callout"><b>取舍说明：</b>沿用现有「切内核 = 停整个进程池」的行为，所以切换会打断正在后台跑的其它内核会话。这是 Codex 今天的行为，先保持一致；进程池按频道记内核、允许混跑，作为第三阶段的独立改造。</div>
+
+<h2>六、会话、历史与用量</h2>
+<ul>
+  <li><strong>会话标识</strong>：沿用 Codex 的做法，用虚拟文件名 <code>dsh-&lt;sessionId&gt;</code>；<code>sessions.js</code> 的 <code>resolveSessionKernel</code>、<code>app-config-store</code> 的 <code>setSessionKernel</code> 白名单、<code>usage.js</code> 的 <code>normalizeKernelId</code> 都把 <code>dsh</code> 加进合法值。</li>
+  <li><strong>会话索引</strong>：主进程维护 <code>dshSessions</code> 表（id → cwd、标题、mtime、模型），来源两处：适配器建会话时写入；打开项目时调一次 <code>session/list</code>（带 cwd 过滤）把 dsh web 端建的会话也并进来。仿照 <code>app-config-store.js</code> 第 282 到 344 行的 Codex 索引实现。</li>
+  <li><strong>历史镜像</strong>：dsh 的会话日志是 <code>session.v3.jsonl.zstd</code>，格式内部、带压缩，不去解析。适配器把每轮的用户消息、助手消息、工具调用、结果追加写到 <code>userData/dsh-history/&lt;sessionId&gt;.jsonl</code>；resume 时先读镜像再连 dsh。仅在 dsh web 端跑过的会话没有镜像，列表中标「历史不可见」，仍可继续对话。</li>
+  <li><strong>用量</strong>：<code>usage_update</code> 只给 used/size，没有输入/输出 token 拆分与费用。用量面板按内核过滤时 dsh 记录显示上下文占用曲线，费用列留空，并在面板脚注说明。</li>
+</ul>
+
+<h2>七、模型、凭据与权限</h2>
+<ul>
+  <li><strong>凭据归 dsh 管</strong>：API Key 在 <code>~/.dsh/.credentials.yaml</code>，由 dsh web 的设置页维护，pi-desktop 不读不写。可选增强：如果 pi-desktop 的 models.json 里配了 DeepSeek 供应商，启动 dsh 时把 key 以 <code>DEEPSEEK_API_KEY</code> 环境变量传入，dsh 的 <code>apiKeyEnv</code> 会兜底到环境变量。</li>
+  <li><strong>模型列表来自 dsh</strong>，不做二次配置：dsh 的 <code>llm-deepseek</code> 与 <code>llm-pi-ai</code> 两个适配器在 settings.yaml 里声明的路由都会出现在 configOptions 里。</li>
+  <li><strong>权限模式</strong>：ACP 不暴露 mode 设置，dsh 端由 <code>permission-presets</code>（默认 workspace-write + ask）决定。pi-desktop 侧保留现有 <code>permissionMode</code> 三档：read-only 不适用（提示改用 dsh 设置）；workspace 把 <code>request_permission</code> 转给用户；full-access 自动允许。</li>
+  <li><strong>版本门槛</strong>：启动前跑 <code>dsh --version</code>，低于 0.1.5 或 initialize 返回 protocolVersion ≠ 1 时拒绝并提示升级。dsh 仍是开发者预览，明确会有破坏性变更，所以把这层检查做扎实。</li>
+</ul>
+
+<h2>八、改动清单</h2>
+<div class="tablewrap"><table>
+  <tr><th>文件</th><th>改动</th><th>规模</th></tr>
+  <tr><td><code>src/main/dsh-adapter.js</code></td><td><span class="pill acc">新建</span> DshAcpAdapter：进程生命周期、JSON-RPC 收发、两张映射表、权限请求转发、镜像写入、模型/档位状态</td><td>约 550 到 650 行</td></tr>
+  <tr><td><code>src/main/agent-kernels.js</code></td><td>KERNELS 加 <code>dsh</code>（label「DeepSeek Harness」，extensions: false，fork: false）；<code>kernelConfig</code> 接受 dsh；<code>resolveKernelExecutable</code> 加 <code>~/.npm-global/bin</code>、<code>/opt/homebrew/bin</code>、<code>%APPDATA%\npm\dsh.cmd</code> 候选；<code>buildKernelLaunch</code> 按内核给参数（dsh 是 <code>--profile acp</code>）</td><td>约 60 行</td></tr>
+  <tr><td><code>src/main/agent-adapter.js</code></td><td>路由 <code>kernel.id === "dsh"</code></td><td>3 行</td></tr>
+  <tr><td><code>src/main/channel-manager.js</code></td><td>把散落的 <code>"codex-"</code> 前缀判断抽成 <code>virtualSessionKernel(file)</code>；<code>spawnChannel</code> 对 dsh 走 <code>await client.start</code> 分支；<code>switchToSession</code> 的自动切内核支持 dsh；空会话回填记忆模型的逻辑对 dsh 也生效</td><td>约 80 行</td></tr>
+  <tr><td><code>src/main/sessions.js</code>、<code>app-config-store.js</code>、<code>usage.js</code></td><td>内核白名单加 dsh；新增 <code>dshSessions</code> 索引读写；用量记录接受 used/size 型统计</td><td>约 120 行</td></tr>
+  <tr><td><code>src/main/main.js</code>、<code>app-ipc.js</code>、<code>preload.js</code></td><td><code>getAgentKernelStatus</code> 对 dsh 做版本探测；新增 <code>dsh:status</code>、<code>dsh:openWeb</code> IPC</td><td>约 60 行</td></tr>
+  <tr><td><code>src/renderer/kernel-switch.js</code></td><td><span class="pill acc">新建</span> 顶栏三段开关 + 快捷键 + 切换流程（调 <code>setAgentKernel</code> 后 <code>beginNewSession</code>）</td><td>约 150 行</td></tr>
+  <tr><td><code>src/renderer/session-controls.js</code>、<code>provider-manager.js</code>、<code>session-manager.js</code>、<code>bootstrap.js</code>、<code>index.html</code>、样式</td><td>供应商切换器加内核分组；DeepSeek Harness 卡片；会话列表 DSH 徽标；启动错误文案；Fast 开关按内核显隐</td><td>约 200 行</td></tr>
+  <tr><td><code>test/dsh-adapter.test.js</code>、<code>test/agent-kernels.test.js</code>、<code>test/cdp-kernel-switch-check.js</code></td><td>仿 <code>codex-adapter.test.js</code> 用假进程回放附录里的真实帧；内核解析与启动参数；CDP 走一遍一键切换</td><td>约 400 行</td></tr>
+  <tr><td><code>tools/contract-probes/probe-dsh-acp-live.js</code></td><td>把本次探针收编为 live 契约探针（需要 dsh 与 key），防 dsh 升级后回归</td><td>约 80 行，已有雏形</td></tr>
+</table></div>
+
+<h3>实施阶段</h3>
+<div class="phase"><div class="n">第一阶段<small>内核跑通</small></div><ul>
+  <li>agent-kernels / agent-adapter / dsh-adapter / channel-manager 最小改动，内核先通过手改 config 切换。</li>
+  <li>验收：在 pi-desktop 里用 dsh 完成一轮带工具调用的对话，模型与推理档位可切，abort 有效。</li>
+</ul></div>
+<div class="phase"><div class="n">第二阶段<small>一键切换与会话</small></div><ul>
+  <li>顶栏开关、快捷键、供应商卡片、错误提示；会话索引、历史镜像、列表徽标、用量环。</li>
+  <li>验收：切过去、聊几轮、切回 Pi、再从列表点回 dsh 会话能续聊并看到历史。</li>
+</ul></div>
+<div class="phase"><div class="n">第三阶段<small>打磨与扩展</small></div><ul>
+  <li>Windows 路径与 <code>.cmd</code> 启动；单元与 CDP 测试；contract probe 进 CI 清单。</li>
+  <li>可选：把 pi-desktop 的桌面工具（数据库、浏览器、SSH）包成 stdio MCP 服务，通过 <code>session/new</code> 的 <code>mcpServers</code> 挂给 dsh，补回扩展能力。</li>
+  <li>可选：进程池按频道记内核，切换不再停别的会话。</li>
+</ul></div>
+
+<h2>九、风险与已知限制</h2>
+<ul>
+  <li><strong>没有逐 token 流式</strong>。ACP 只发已提交消息块，长回答会「整段蹦出」。缓解：agent_start 后立即进入「思考中」相位；若体验不可接受，第二阶段再评估 SDK profile 的 <code>session.event</code> 是否有增量。</li>
+  <li><strong>dsh 处于开发者预览</strong>，配置目录、profile 模板、ACP 细节都可能变。缓解：版本门槛 + live 契约探针。</li>
+  <li><strong>ACP profile 不读 settings.yaml 的默认模型</strong>，pi-desktop 必须每次显式下发。已在映射表中固化。</li>
+  <li><strong>桌面扩展工具缺席</strong>：dsh 下没有 pi-desktop 的数据库、浏览器、图片、SSH 工具。第三阶段用 MCP 补。</li>
+  <li><strong>历史不可从 dsh 反查</strong>：只有 pi-desktop 自己镜像的会话有历史。</li>
+  <li><strong>费用不可算</strong>：usage_update 无 token 拆分，用量面板费用列为空。</li>
+  <li><strong>PATH 问题</strong>：从 Dock 启动的 Electron 进程看不到 <code>~/.npm-global/bin</code>，所以候选路径与绝对路径输入框必须做。</li>
+</ul>
+
+<h2>附录：探针实测帧</h2>
+<p>探针一（握手与建会话，不调模型）：</p>
+<pre><code>→ initialize {protocolVersion:1, clientInfo:{name:"pi-desktop-probe"}}
+← {protocolVersion:1, agentInfo:{name:"deepseek-harness-acp", version:"0.0.1"},
+   agentCapabilities:{mcpCapabilities:{http:true},
+                      promptCapabilities:{image:false, audio:false, embeddedContext:false},
+                      sessionCapabilities:{close:{}, list:{}, resume:{}}}}
+→ session/new {cwd:"/Users/mac/PycharmProjects/pi-desktop", mcpServers:[]}
+← {sessionId:"8978cb9e-…",
+   configOptions:[
+     {id:"model", category:"model", type:"select",
+      currentValue:"[\"deepseek-official\",\"deepseek-v4-flash\"]",
+      options:[{group:"deepseek-official", name:"DeepSeek", options:[
+        {value:"[\"deepseek-official\",\"deepseek-v4-flash\"]", name:"deepseek-v4-flash"},
+        {value:"[\"deepseek-official\",\"deepseek-flash\"]",   name:"DeepSeek-V41-Flash"}]}]},
+     {id:"reasoning_effort", category:"thought_level", type:"select", currentValue:"high",
+      options:[{value:"off"},{value:"low"},{value:"high"},{value:"max"}]}]}
+→ session/list {cwd:"…/pi-desktop"}
+← {sessions:[{sessionId:"session-a4e2bd56-…", cwd:"…/pi-desktop"}, … 共 4 条]}
+→ session/close {sessionId}   ← {}</code></pre>
+<p>探针二（切模型后发一条提示词「运行 ls package.json」）：</p>
+<pre><code>→ session/set_config_option {configId:"model", value:"[\"deepseek-official\",\"deepseek-flash\"]"}
+→ session/set_config_option {configId:"reasoning_effort", value:"off"}
+→ session/prompt {prompt:[{type:"text", text:"只做一件事：运行 `ls package.json` …"}]}
+← session/update usage_update      {used:7710, size:1000000}
+← session/update tool_call         {toolCallId:"call_00_9Tsm…", title:"bash", kind:"other",
+                                    status:"in_progress", rawInput:{command:"ls package.json"}}
+← session/update tool_call_update  {toolCallId:"call_00_9Tsm…", status:"completed",
+                                    content:[{type:"content", content:{type:"text", text:"package.json\n"}}]}
+← session/update agent_message_chunk {messageId:"c5758cb2-…",
+                                    content:{type:"text", text:"输出原样如下：\n\n```\npackage.json\n```"}}
+← session/update usage_update      {used:7742, size:1000000}
+← (prompt 响应) {stopReason:"end_turn"}          耗时 6.2 秒</code></pre>
+<p class="footnote">未切模型直接 prompt 时的错误原文：<code>Internal error: turn failed: The latest version of this model is only available hosted in China and requires explicit opt in: https://opencode.ai/workspace/…/go</code>，这就是第四节要求「建会话后必须显式下发模型」的依据。</p>
+</div>

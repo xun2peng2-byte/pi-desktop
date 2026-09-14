@@ -13,23 +13,25 @@ function cloneSessionSettings(settings) {
 
 function sessionSwitchCommand(file, metadata) {
   const command = { type: "switch_session", sessionPath: file };
-  if (!metadata || metadata.kernel !== "codex") return command;
+  // 外部内核（Codex / DeepSeek Harness）的会话参数存在桌面端索引里：内核自己的
+  // 默认模型不一定等于用户上次的选择，切换时必须把模型与推理档位带过去。
+  if (!metadata || !["codex", "dsh"].includes(metadata.kernel)) return command;
   if (metadata.model && typeof metadata.model.id === "string") command.model = metadata.model;
   if (typeof metadata.thinkingLevel === "string" && metadata.thinkingLevel) command.thinkingLevel = metadata.thinkingLevel;
   if (typeof metadata.name === "string" && metadata.name.trim()) command.named = true;
   return command;
 }
 
-function createChannelSettings({ sessionSettings, rememberSessionKernel, rememberCodexSession, getLastSelectedModel, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
+function createChannelSettings({ sessionSettings, rememberSessionKernel, rememberExternalSession, getLastSelectedModel, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
   function rememberSessionKernelForChannel(channel) {
     if (!channel || !channel.sessionFile || channel.sessionFile.startsWith("ephemeral-")) return;
-    if (channel.kernel === "codex") {
+    if (channel.kernel !== "pi") {
       const metadata = channel.client && typeof channel.client.getSessionMetadata === "function"
         ? channel.client.getSessionMetadata()
         : null;
       if (!metadata || (!metadata.hasMessages && !metadata.named)) return;
       if (typeof rememberSessionKernel === "function") rememberSessionKernel(channel.sessionFile, channel.kernel);
-      if (typeof rememberCodexSession === "function") rememberCodexSession(metadata);
+      if (typeof rememberExternalSession === "function") rememberExternalSession(metadata);
       return;
     }
     if (typeof rememberSessionKernel === "function") rememberSessionKernel(channel.sessionFile, channel.kernel);

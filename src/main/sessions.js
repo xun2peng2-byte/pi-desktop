@@ -11,6 +11,8 @@ const readline = require("readline");
 const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
+const { kernelForVirtualSession } = require("./agent-kernels");
+const KERNEL_IDS = Object.freeze(["pi", "codex", "dsh"]);
 
 const META_CACHE_VERSION = 1;
 
@@ -43,12 +45,13 @@ function configureExternalSessionResolver(resolver) {
 function resolveSessionKernel(file) {
   try {
     const kernel = sessionKernelResolver ? sessionKernelResolver(file) : null;
-    if (kernel === "pi" || kernel === "codex") return kernel;
-    // Filesystem-backed sessions are Pi sessions. Codex sessions use the
-    // virtual codex-<threadId> index and never reach this path.
-    return typeof file === "string" && !file.startsWith("codex-") ? "pi" : null;
+    if (KERNEL_IDS.includes(kernel)) return kernel;
+    // 外部内核（codex/dsh）的会话只能用虚拟文件名索引；未登记的虚拟会话返回 null，
+    // 不去猜它属于哪个内核。
+    if (kernelForVirtualSession(file)) return null;
+    return typeof file === "string" ? "pi" : null;
   } catch {
-    return typeof file === "string" && !file.startsWith("codex-") ? "pi" : null;
+    return kernelForVirtualSession(file) ? null : typeof file === "string" ? "pi" : null;
   }
 }
 
@@ -106,7 +109,7 @@ async function readSessionMeta(file) {
         if (entry.type === "session") header = entry;
         else continue; // header must be first
       }
-      if (entry.type === "session" && (entry.kernel === "pi" || entry.kernel === "codex")) kernel = entry.kernel;
+      if (entry.type === "session" && KERNEL_IDS.includes(entry.kernel)) kernel = entry.kernel;
       if (entry.type === "session_info" && entry.name) name = entry.name;
       if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
         title = sessionTitleFromMessage(entry.message) || null;

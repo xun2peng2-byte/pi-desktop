@@ -219,7 +219,9 @@ function createHarness(stateGates = new Map(), options = {}) {
       }),
     rememberCwd() {},
     rememberSessionKernel: options.rememberSessionKernel,
-    rememberCodexSession: options.rememberCodexSession,
+    rememberExternalSession: options.rememberExternalSession,
+    getExternalSession: options.getExternalSession,
+    forgetExternalSession: options.forgetExternalSession,
     detectPrematureEnd: () => ({ trigger: false }),
     continuePrompt: () => "continue",
     restartContinuePrompt: () => "restarted",
@@ -258,7 +260,7 @@ test("Codex does not persist an empty channel until it has a user turn", async (
     existsSync: () => false,
     getAgentKernel: () => ({ id: "codex", path: process.execPath, permissionMode: "workspace" }),
     rememberSessionKernel: (...args) => persisted.push({ type: "kernel", args }),
-    rememberCodexSession: (session) => persisted.push({ type: "session", session }),
+    rememberExternalSession: (session) => persisted.push({ type: "session", session }),
   });
   t.after(() => manager.killAllChannels());
 

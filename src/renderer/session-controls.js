@@ -304,6 +304,17 @@ function rebuildProviderSwitcher() {
     group.keys.get(provider).push(model);
   }
   let html = "";
+  // 内核是模型之外的另一层选择：列在最上面，点一下切内核并新开会话。
+  if (typeof KernelSwitch !== "undefined") {
+    const activeKernel = KernelSwitch.currentId();
+    html += '<div class="global-provider-group kernel-group">' +
+      '<div class="global-provider-group-head"><span class="global-provider-name">内核</span></div>' +
+      KernelSwitch.KERNELS.map((kernel) =>
+        `<button class="global-provider-option kernel-option${kernel.id === activeKernel ? " active" : ""}" type="button" role="option" aria-selected="${kernel.id === activeKernel}" data-kernel="${kernel.id}">` +
+        `<span class="global-provider-name">${escapeHtml(kernel.title)}</span><span class="global-provider-check">✓</span></button>`
+      ).join("") +
+      "</div>";
+  }
   for (const group of groups) {
     const keys = [...group.keys.entries()];
     if (keys.length === 1) {
@@ -327,6 +338,13 @@ function rebuildProviderSwitcher() {
     '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>' +
     '<span>管理供应商与模型…</span></button>';
   els.providerPickerList.innerHTML = html;
+  els.providerPickerList.querySelectorAll(".kernel-option").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeAllPopovers();
+      KernelSwitch.select(row.dataset.kernel);
+    });
+  });
   els.providerPickerList.querySelectorAll(".global-provider-option").forEach((row) => {
     row.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -708,10 +726,12 @@ function updateCodexFastToggle() {
 
   const connected = state.codexAccountConnected === true;
   const fastMode = state.codexFastMode === true;
+  // Fast 只对 Codex 官方账户有意义：未登录或当前不是 Codex 内核时整个控件不出现。
+  const kernelId = (state.session && state.session.kernel) || (state.agentKernel && state.agentKernel.id) || "pi";
+  const available = connected && kernelId === "codex";
 
-  // Fast 只对官方账户有意义：未登录时整个控件不出现
-  toggle.classList.toggle("hidden", !connected);
-  toggle.disabled = !connected;
+  toggle.classList.toggle("hidden", !available);
+  toggle.disabled = !available;
   toggle.setAttribute("aria-checked", fastMode ? "true" : "false");
   toggle.classList.toggle("active", fastMode);
   toggle.setAttribute("data-tip", fastMode ? "关闭 Fast 模式" : "开启 Fast 模式");

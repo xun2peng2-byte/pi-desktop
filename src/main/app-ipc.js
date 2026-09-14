@@ -112,6 +112,34 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateA
   });
 }
 
+function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
+  ipcMain.handle("dsh:status", async (_event, options) => {
+    if (typeof getDshStatus !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
+    const payload = options && typeof options === "object" ? options : {};
+    try {
+      return { ok: true, ...(await getDshStatus({ sync: payload.sync === true, cwd: payload.cwd || null })) };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+  ipcMain.handle("dsh:setPath", (_event, value) => {
+    if (typeof saveDshPath !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
+    try {
+      return { ok: true, ...saveDshPath(value) };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+  ipcMain.handle("dsh:openWeb", async () => {
+    if (typeof openDshWeb !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
+    try {
+      return { ok: true, ...(await openDshWeb()) };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+}
+
 function registerAppIpc(deps) {
   registerInitIpc(deps);
   registerSystemProxyIpc(deps);
@@ -120,6 +148,7 @@ function registerAppIpc(deps) {
   registerProjectIpc(deps);
   registerClipboardIpc(deps);
   registerKernelIpc(deps);
+  registerDshIpc(deps);
   registerNotificationIpc(deps);
 }
 

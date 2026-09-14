@@ -52,10 +52,11 @@ test("Codex Fast control sits beside the model picker and is OAuth-gated", () =>
   assert.equal(html.includes('id="thinking-picker"'), false, "推理等级已合并进模型选择器");
   assert.match(html, /id="model-drawer"[^>]+picker-drawer/, "模型 / 推理等级列表用右侧抽屉承载");
   assert.match(html, /id="codex-fast-toggle"[^>]+role="switch"/);
-  // 未登录 Codex 时整个 Fast 控件不出现（初始隐藏，登录后才显示）
+  // 未登录 Codex、或当前会话不在 Codex 内核下时，整个 Fast 控件不出现
   assert.match(html, /id="codex-fast-toggle"[^>]*\shidden/);
-  assert.match(controls, /toggle\.classList\.toggle\("hidden", !connected\)/);
+  assert.match(controls, /toggle\.classList\.toggle\("hidden", !available\)/);
   assert.match(controls, /state\.codexAccountConnected === true/);
+  assert.match(controls, /kernelId === "codex"/, "Fast 只在 Codex 内核下出现");
   assert.match(controls, /api\.setCodexFastMode\(enabled\)/);
 });
 

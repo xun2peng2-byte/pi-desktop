@@ -482,9 +482,20 @@ function sessionItemSig(session, { showProject, currentFile, pinned, running, ph
     needsAttention,
     !!showProject,
     session.title || "",
+    session.kernel || "",
     session.mtime || 0,
     session.size || 0,
   ].join("\u0001");
+}
+
+const SESSION_KERNEL_LABELS = Object.freeze({ codex: "Codex", dsh: "DSH" });
+
+/** 外部内核会话的徽标：pi 是默认内核，不加噪声。 */
+function sessionKernelBadge(kernel) {
+  const label = SESSION_KERNEL_LABELS[kernel];
+  return label
+    ? `<span class="session-kernel" data-tip="该会话由 ${label} 内核运行">${label}</span>`
+    : "";
 }
 
 function buildSessionItemEl(session, opts) {
@@ -504,6 +515,7 @@ function buildSessionItemEl(session, opts) {
       : "";
   if (running) el.classList.add("running");
   const size = formatSessionFileSize(session.size);
+  const kernelBadge = sessionKernelBadge(session.kernel);
   const absTime = session.mtime ? new Date(session.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
   const timeHtml = `<span data-mtime="${session.mtime || 0}"${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(session.mtime)}</span>`;
   const stateMeta = running
@@ -517,7 +529,7 @@ function buildSessionItemEl(session, opts) {
     (running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
     (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +
-    `<div class="session-meta">${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +
+    `<div class="session-meta">${kernelBadge}${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +
     `</div><div class="session-actions">` +
     `<button class="session-pin" data-tip="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
     `<button class="session-del" data-tip="删除会话">${ICON_X_SM}</button>` +

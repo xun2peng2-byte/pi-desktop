@@ -1,6 +1,6 @@
 "use strict";
 
-const { kernelConfig, resolveKernelExecutable } = require("./agent-kernels");
+const { kernelConfig, resolveKernelExecutable, VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
 const { createChannelSettings } = require("./channel-settings");
 
 function createChannelManager(deps) {
@@ -25,9 +25,9 @@ function createChannelManager(deps) {
     rememberLastSelectedModel,
     rememberCwd,
     rememberSessionKernel,
-    rememberCodexSession,
-    forgetCodexSession,
-    getCodexSession,
+    rememberExternalSession,
+    forgetExternalSession,
+    getExternalSession,
     getSessionKernel,
     detectPrematureEnd,
     continuePrompt,
@@ -38,6 +38,7 @@ function createChannelManager(deps) {
     getRpcEnvironment,
     smokeLog,
     onChannelEvent,
+    dshHistoryDir,
     dev,
     historyCacheDir,
     emptyProjectCwd,
@@ -131,6 +132,11 @@ function createChannelManager(deps) {
     },
   });
 
+  /** 会话文件所属的外部内核会话索引项（codex/dsh）；普通 pi 会话返回 null。 */
+  function externalSession(file) {
+    return typeof getExternalSession === "function" ? getExternalSession(file) : null;
+  }
+
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
   }
@@ -146,7 +152,7 @@ function createChannelManager(deps) {
   const sessionSettingsApi = createChannelSettings({
     sessionSettings,
     rememberSessionKernel,
-    rememberCodexSession,
+    rememberExternalSession,
     getLastSelectedModel,
     smokeLog,
     assertCurrentNavigation,
@@ -581,7 +587,7 @@ function createChannelManager(deps) {
     throw channelCapacityError();
   }
 
-  async function spawnChannel(cwd, { prewarm = false, sessionFile = null, sessionMetadata = null } = {}) {
+  async function spawnChannel(cwd, { prewarm = false, sessionFile = null } = {}) {
     if (!ensureChannelCapacity({ prewarm })) return null;
     const spawnRevision = kernelRevision;
     // Keep the in-memory selection authoritative between IPC persistence and
@@ -607,6 +613,7 @@ function createChannelManager(deps) {
         env: agentEnvironment,
         permissionMode: kernel.permissionMode,
         fastMode: kernel.id === "codex" && typeof getCodexFastMode === "function" && getCodexFastMode() === true,
+        historyDir: kernel.id === "dsh" ? dshHistoryDir : null,
       })
       : new PiRpcClient();
     const channel = {
@@ -668,13 +675,14 @@ function createChannelManager(deps) {
       }
       smokeLog(`rpc started cwd=${cwd}`);
   
-      const initialCodexSession = kernel.id === "codex"
+      const initialExternalSession = kernel.id !== "pi"
         && typeof sessionFile === "string"
-        && sessionFile.startsWith("codex-")
+        && sessionFile.startsWith(VIRTUAL_SESSION_PREFIX[kernel.id] || "\u0000")
         ? sessionFile
         : null;
-      const stateRes = initialCodexSession
-        ? await client.sendCommand(sessionSwitchCommand(initialCodexSession, sessionMetadata), { timeoutMs: 30000 })
+      const initialSessionMetadata = initialExternalSession ? externalSession(initialExternalSession) : null;
+      const stateRes = initialExternalSession
+        ? await client.sendCommand(sessionSwitchCommand(initialExternalSession, initialSessionMetadata), { timeoutMs: 30000 })
         : await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
       if (!stateRes.success) throw new Error(stateRes.error || "pi 启动失败");
       if (spawnRevision !== kernelRevision) {
@@ -688,7 +696,8 @@ function createChannelManager(deps) {
       rememberChannelSessionKernel(channel);
       // 新频道初始会话是空会话：补回用户最后一次选择的供应商/模型，
       // 保证供应商保存热重启、空闲回收、崩溃重连后不再退回默认模型。
-      if (kernel.id === "pi" && !initialCodexSession) {
+      // dsh 的 ACP profile 自带默认模型（deepseek-v4-flash），更需要这一层。
+      if (kernel.id === "pi" || kernel.id === "dsh") {
         try {
           await applyRememberedModelIfEmpty(channel);
         } catch (error) {
@@ -708,7 +717,7 @@ function createChannelManager(deps) {
   async function setKernel(nextKernel) {
     const next = kernelConfig(nextKernel);
     const current = kernelConfig(activeKernel || { id: activeKernelId, path: "" });
-    const samePermission = next.id !== "codex" || next.permissionMode === current.permissionMode;
+    const samePermission = next.permissionMode === current.permissionMode;
     if (next.id === current.id && next.path === current.path && samePermission) return { kernel: next.id };
     navigationSeq += 1;
     kernelRevision += 1;
@@ -1009,6 +1018,13 @@ function createChannelManager(deps) {
       if (name) providerNames[id] = name;
       providerMeta[id] = { family: family || id, keyLabel };
     }
+    const models = filterConfiguredModels(extras.models, configuredProviders);
+    // 外部内核（dsh）的供应商分组名来自内核自己，不在 models.json 里。
+    for (const model of models) {
+      if (model && model.providerName && model.provider && !providerNames[model.provider]) {
+        providerNames[model.provider] = model.providerName;
+      }
+    }
     return {
       cwd: channel.cwd,
       kernel: channel.kernel,
@@ -1022,7 +1038,7 @@ function createChannelManager(deps) {
         partialStart: history.partialStart,
         partialEnd: history.partialEnd,
       },
-      models: filterConfiguredModels(extras.models, configuredProviders),
+      models,
       providerNames,
       providerMeta,
       thinkingLevels: extras.thinkingLevels,
@@ -1284,9 +1300,9 @@ function createChannelManager(deps) {
       pooled.lastActive = now();
       return channelBundle(pooled);
     }
-    const codexSession = typeof getCodexSession === "function" ? getCodexSession(sessionFile) : null;
-    const sessionCwd = String(sessionFile).startsWith("codex-")
-      ? (codexSession && codexSession.cwd) || null
+    const external = externalSession(sessionFile);
+    const sessionCwd = kernelForVirtualSession(sessionFile)
+      ? (external && external.cwd) || null
       : await readSessionCwd(sessionFile);
     const targetCwd = sessionCwd || runtimeState.currentCwd;
     if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
@@ -1297,12 +1313,12 @@ function createChannelManager(deps) {
       && !candidate.dead
       && candidate.client.running
       && isChannelIdle(candidate));
-    const channel = reusable || await spawnChannel(targetCwd, { sessionFile, sessionMetadata: codexSession });
+    const channel = reusable || await spawnChannel(targetCwd, { sessionFile });
     if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
     channel.spare = false;
     channel.lastActive = now();
     if (channel.sessionFile === sessionFile) return channelBundle(channel);
-    const switched = await switchChannelSession(channel, sessionFile, sessionSwitchCommand(sessionFile, codexSession), null);
+    const switched = await switchChannelSession(channel, sessionFile, sessionSwitchCommand(sessionFile, external), null);
     const response = switched && switched.response;
     if (!response || !response.success || (response.data && response.data.cancelled)) {
       throw new Error((response && response.error) || "远程会话挂载失败");
@@ -1378,18 +1394,19 @@ function createChannelManager(deps) {
    *  2) 目标项目有空闲频道 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
    *  3) 否则优先接管运行期间准备的备用频道，再按需启动新进程 */
   async function switchToSession(file) {
-    const codexSession = typeof getCodexSession === "function" ? getCodexSession(file) : null;
+    const kernel = kernelForVirtualSession(file);
+    const external = kernel ? externalSession(file) : null;
     const sessionKernel = (typeof getSessionKernel === "function" ? getSessionKernel(file) : null)
-      || (codexSession && codexSession.kernel);
+      || (external && external.kernel);
     if (sessionKernel && sessionKernel !== activeKernel.id) {
       const configured = typeof getAgentKernel === "function" ? kernelConfig(getAgentKernel()) : activeKernel;
-      await setKernel(sessionKernel === "codex"
-        ? {
-            id: "codex",
-            path: configured.id === "codex" ? configured.path : "",
-            permissionMode: configured.id === "codex" ? configured.permissionMode : "workspace",
-          }
-        : { id: "pi", path: configured.id === "pi" ? configured.path : "" });
+      await setKernel(sessionKernel === "pi"
+        ? { id: "pi", path: configured.id === "pi" ? configured.path : "" }
+        : {
+            id: sessionKernel,
+            path: configured.id === sessionKernel ? configured.path : "",
+            permissionMode: configured.id === sessionKernel ? configured.permissionMode : "workspace",
+          });
     }
     const requestSeq = ++navigationSeq;
     const pooled = pool.get(file);
@@ -1398,8 +1415,8 @@ function createChannelManager(deps) {
     }
   
     // 用会话自己的 cwd 起进程（跨项目重挂时工具才能在正确目录执行）
-    const sessionCwd = String(file || "").startsWith("codex-")
-      ? (codexSession && codexSession.cwd) || pool.get(file)?.cwd || null
+    const sessionCwd = kernel
+      ? (external && external.cwd) || pool.get(file)?.cwd || null
       : await readSessionCwd(file);
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const targetCwd = sessionCwd || runtimeState.currentCwd;
@@ -1411,7 +1428,7 @@ function createChannelManager(deps) {
       const switched = await switchChannelSession(
         reusable,
         file,
-        sessionSwitchCommand(file, codexSession),
+        sessionSwitchCommand(file, external),
         requestSeq
       );
       const res = switched.response;
@@ -1432,9 +1449,9 @@ function createChannelManager(deps) {
       smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
     }
   
-    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd, { sessionFile: file, sessionMetadata: codexSession }));
+    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd, { sessionFile: file }));
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
-    const alreadyResumed = channel.kernel === "codex" && channel.sessionFile === file;
+    const alreadyResumed = kernel !== null && channel.kernel === kernel && channel.sessionFile === file;
     const switched = alreadyResumed
       ? {
           response: { success: true, data: { sessionFile: file } },
@@ -1446,7 +1463,7 @@ function createChannelManager(deps) {
       : await switchChannelSession(
           channel,
           file,
-          sessionSwitchCommand(file, codexSession),
+          sessionSwitchCommand(file, external),
           requestSeq
         );
     const res = switched.response;
@@ -1665,7 +1682,7 @@ function createChannelManager(deps) {
     channelStates,
     pendingUiByFile,
     getCurrentCwd: () => runtimeState.currentCwd,
-    forgetCodexSession: (file) => typeof forgetCodexSession === "function" ? forgetCodexSession(file) : false,
+    forgetExternalSession: (file) => typeof forgetExternalSession === "function" ? forgetExternalSession(file) : false,
     setKernel,
     setCodexFastMode,
   };

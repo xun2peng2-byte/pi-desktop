@@ -38,7 +38,8 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
-const { kernelConfig, resolveKernelExecutable } = require("./agent-kernels");
+const { kernelConfig, resolveKernelExecutable, kernelForVirtualSession, probeKernelVersion, virtualSessionFile } = require("./agent-kernels");
+const { listDshSessions } = require("./dsh-acp");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
@@ -136,7 +137,7 @@ const sessionStorageResult = applyPendingSessionMigration(configStore);
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
 configureSessionStorageRoot(configStore.getSessionStorageDir());
 configureSessionKernelResolver((file) => configStore.getSessionKernel(file));
-configureExternalSessionResolver(() => configStore.getCodexSessions());
+configureExternalSessionResolver(() => [...configStore.getCodexSessions(), ...configStore.getDshSessions()]);
 const appearanceStore = new AppearanceStore({
   configStore,
   assetDir: path.join(app.getPath("userData"), "appearance"),
@@ -216,26 +217,129 @@ const setSystemProxy = async (enabled) => {
   return { enabled: false, url: null };
 };
 const getAgentKernel = () => kernelConfig(loadConfig().agentKernel);
+// DeepSeek Harness 的 CLI 路径单独持久化：切到 Pi/Codex 时 agentKernel.path 会换成别的内核的
+// 路径，不能拿它当 dsh 的配置源（Codex 曾经踩过这个坑，见 agent-kernels 的候选路径注释）。
+const getDshPath = () => {
+  const value = loadConfig().dshPath;
+  return typeof value === "string" ? value.trim() : "";
+};
+const getDshKernel = () => ({ id: "dsh", path: getDshPath() });
 const getAgentKernelStatus = () => {
   const kernel = getAgentKernel();
   if (kernel.id === "pi") return { kernel, available: !!resolvePiCli(), executable: resolvePiCli() || null, error: null };
   try {
-    const executable = resolveKernelExecutable(kernel);
-    return { kernel, available: true, executable, error: null };
+    const source = kernel.id === "dsh" && !kernel.path ? getDshKernel() : kernel;
+    const executable = resolveKernelExecutable(source);
+    return { kernel: { ...kernel, path: source.path }, available: true, executable, error: null };
   } catch (error) {
     return { kernel, available: false, executable: null, error: String(error && error.message ? error.message : error) };
   }
 };
 const validateAgentKernel = (value) => {
   const next = kernelConfig(value);
+  if (next.id === "dsh" && !next.path) next.path = getDshPath();
   if (next.id !== "pi") resolveKernelExecutable(next);
   return next;
 };
 const saveAgentKernel = (value) => {
   const next = validateAgentKernel(value);
-  configStore.update((config) => { config.agentKernel = next; });
+  configStore.update((config) => {
+    config.agentKernel = next;
+    if (next.id === "dsh" && next.path) config.dshPath = next.path;
+  });
   return next;
 };
+const saveDshPath = (value) => {
+  const next = String(value || "").trim();
+  if (next) resolveKernelExecutable({ id: "dsh", path: next });
+  configStore.update((config) => {
+    config.dshPath = next;
+    if (kernelConfig(config.agentKernel).id === "dsh") config.agentKernel = { id: "dsh", path: next, permissionMode: kernelConfig(config.agentKernel).permissionMode };
+  });
+  return { path: next };
+};
+
+/** 把 dsh 自己建的会话（如 dsh web）并进桌面端索引：它们没有本地历史镜像。 */
+async function syncDshSessions(executable, cwd) {
+  const listed = await listDshSessions({ executable, cwd, env: systemProxyEnvironment() });
+  if (!listed.length) return 0;
+  const known = new Map(configStore.getDshSessions().map((session) => [session.file, session]));
+  for (const session of listed) {
+    const file = virtualSessionFile("dsh", session.id);
+    const knownSession = known.get(file);
+    const generic = `dsh 会话 ${session.id.slice(0, 8)}`;
+    configStore.setDshSession({
+      file,
+      id: session.id,
+      cwd: session.cwd || cwd,
+      timestamp: session.timestamp,
+      name: knownSession && knownSession.name ? knownSession.name : null,
+      // 标题只升级不降级：镜像里的首条用户消息 > ACP 自己给的标题 > 已索引标题（可能是用户改过的）> 占位名。
+      title: (knownSession && knownSession.name) || readDshMirrorTitle(session.id) || session.title || (knownSession && knownSession.title) || generic,
+      model: knownSession ? knownSession.model : null,
+      thinkingLevel: knownSession ? knownSession.thinkingLevel : "off",
+      mtime: session.mtime || (knownSession && knownSession.mtime) || Date.now(),
+    });
+  }
+  return listed.length;
+}
+
+/** 历史镜像里第一条用户消息：dsh 自己的会话日志不可读，镜像是有历史时的唯一标题来源。 */
+function readDshMirrorTitle(sessionId) {
+  try {
+    const raw = fs.readFileSync(path.join(app.getPath("userData"), "dsh-history", `${sessionId}.jsonl`), "utf8");
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      const message = entry && entry.message;
+      if (!message || message.role !== "user") continue;
+      const text = typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content) ? message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join(" ") : "";
+      if (text.trim()) return text.trim().split("\n")[0].slice(0, 120);
+    }
+  } catch {
+    // 没有镜像就是没有镜像
+  }
+  return null;
+}
+
+async function getDshStatus({ sync = false, cwd = null } = {}) {
+  const kernel = getDshKernel();
+  let executable = null;
+  let version = null;
+  let error = null;
+  try {
+    executable = resolveKernelExecutable(kernel);
+    version = (await probeKernelVersion(kernel)).version;
+  } catch (probeError) {
+    error = String(probeError && probeError.message ? probeError.message : probeError);
+  }
+  let sessionError = null;
+  if (sync && executable) {
+    try {
+      await syncDshSessions(executable, cwd || resolveStartupCwd());
+    } catch (syncError) {
+      sessionError = String(syncError && syncError.message ? syncError.message : syncError);
+    }
+  }
+  return {
+    available: !error,
+    executable,
+    version,
+    path: kernel.path,
+    error,
+    sessionError,
+    sessions: configStore.getDshSessions().length,
+  };
+}
+
+async function openDshWeb() {
+  const executable = resolveKernelExecutable(getDshKernel());
+  const child = spawn(executable, ["web"], { detached: true, stdio: "ignore", windowsHide: false, cwd: resolveStartupCwd() });
+  child.unref();
+  return { ok: true, executable };
+}
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
@@ -495,11 +599,17 @@ const channelManager = createChannelManager({
   rememberLastSelectedModel: (provider, modelId, kernel) => configStore.rememberLastSelectedModel(provider, modelId, kernel),
   rememberCwd,
   rememberSessionKernel: (file, kernel) => configStore.setSessionKernel(file, kernel),
-  rememberCodexSession: (session) => configStore.setCodexSession(session),
-  forgetCodexSession: (file) => configStore.removeCodexSession(file),
-  getCodexSession: (file) => configStore.getCodexSessions().find((session) => session.file === file) || null,
+  rememberExternalSession: (session) => configStore.setExternalSession(session),
+  forgetExternalSession: (file) => configStore.removeExternalSession(file),
+  getExternalSession: (file) => {
+    const kernel = kernelForVirtualSession(file);
+    if (kernel === "codex") return configStore.getCodexSessions().find((session) => session.file === file) || null;
+    if (kernel === "dsh") return configStore.getDshSessions().find((session) => session.file === file) || null;
+    return null;
+  },
   getSessionKernel: (file) => configStore.getSessionKernel(file)
-    || (typeof file === "string" && !file.startsWith("codex-") ? "pi" : null),
+    || (kernelForVirtualSession(file) ? null : "pi"),
+  dshHistoryDir: path.join(app.getPath("userData"), "dsh-history"),
   detectPrematureEnd,
   continuePrompt,
   restartContinuePrompt,
@@ -604,6 +714,9 @@ registerAppIpc({
   getAgentKernelStatus,
   saveAgentKernel,
   validateAgentKernel,
+  getDshStatus,
+  saveDshPath,
+  openDshWeb,
   getProjects,
   getProjectState,
   configStore,

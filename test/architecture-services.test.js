@@ -91,6 +91,53 @@ test("AppConfigStore persists Codex sessions with a kernel mapping", (t) => {
   assert.equal(store.getSessionKernel("codex-thread-1"), null);
 });
 
+test("AppConfigStore keeps dsh sessions in their own index next to Codex", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+
+  const saved = store.setDshSession({
+    file: "dsh-0dfda80a",
+    id: "0dfda80a",
+    cwd: path.join(dir, "project"),
+    title: "DeepSeek 会话",
+    model: { id: "deepseek-flash", name: "DeepSeek-V41-Flash", provider: "deepseek-official", reasoning: true },
+    thinkingLevel: "low",
+    mtime: 7,
+  });
+
+  assert.equal(saved.kernel, "dsh");
+  assert.equal(store.getSessionKernel("dsh-0dfda80a"), "dsh");
+  assert.deepEqual(store.getDshSessions(), [{
+    file: "dsh-0dfda80a",
+    id: "0dfda80a",
+    cwd: path.join(dir, "project"),
+    timestamp: saved.timestamp,
+    name: null,
+    title: "DeepSeek 会话",
+    model: {
+      id: "deepseek-flash",
+      name: "DeepSeek-V41-Flash",
+      provider: "deepseek-official",
+      reasoning: true,
+      supportedReasoningEfforts: [],
+    },
+    thinkingLevel: "low",
+    mtime: 7,
+    size: 0,
+    kernel: "dsh",
+  }]);
+  // 两个外部内核的索引互不干扰
+  assert.deepEqual(store.getCodexSessions(), []);
+  store.setCodexSession({ file: "codex-thread-1", id: "thread-1", title: "Codex 会话", mtime: 8 });
+  assert.deepEqual(store.getDshSessions().map((session) => session.file), ["dsh-0dfda80a"]);
+  assert.deepEqual(store.getCodexSessions().map((session) => session.file), ["codex-thread-1"]);
+
+  assert.equal(store.removeExternalSession("dsh-0dfda80a"), true);
+  assert.deepEqual(store.getDshSessions(), []);
+  assert.equal(store.getSessionKernel("dsh-0dfda80a"), null);
+  assert.deepEqual(store.getCodexSessions().map((session) => session.file), ["codex-thread-1"]);
+});
+
 test("AppConfigStore persists the Codex Fast mode preference", (t) => {
   const dir = tempDir(t);
   const store = new AppConfigStore(path.join(dir, "config.json"), dir);

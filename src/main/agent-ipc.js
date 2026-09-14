@@ -6,6 +6,7 @@ const { errorResult } = require("./ipc-result");
 const { exportSessionArchive, importSessionArchive } = require("./session-archive");
 const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
+const { kernelForVirtualSession } = require("./agent-kernels");
 
 function errorMessage(error) {
   return String(error && error.message ? error.message : error);
@@ -129,14 +130,15 @@ function validSessionFile(file, getSessionsRoot) {
   return target;
 }
 
-function isCodexSessionFile(file) {
-  return typeof file === "string" && /^codex-[A-Za-z0-9_-]+$/.test(file);
+// 外部内核（Codex / DeepSeek Harness）的会话用虚拟文件名，历史由适配器提供。
+function isExternalSessionFile(file) {
+  return !!kernelForVirtualSession(file);
 }
 
 function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
   // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
-    if (isCodexSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
+    if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
     try {
       return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
     } catch (error) {
@@ -145,7 +147,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:initialHistory", async (_event, file) => {
     try {
-      if (isCodexSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
+      if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
       return { ok: true, page: await channelManager.historyStore.readInitialPage(validSessionFile(file, getSessionsRoot)) };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -153,7 +155,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
     try {
-      if (isCodexSessionFile(file)) return { ok: true, prepared: true };
+      if (isExternalSessionFile(file)) return { ok: true, prepared: true };
       validSessionFile(file, getSessionsRoot);
       return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
     } catch (error) {
@@ -161,7 +163,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
     }
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
-    if (isCodexSessionFile(file)) return { ok: false, error: "Codex session history is loaded by the kernel" };
+    if (isExternalSessionFile(file)) return { ok: false, error: "外部内核会话的历史由内核适配器提供" };
     try {
       return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
     } catch (error) {
@@ -239,7 +241,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
   ipcMain.handle("sessions:exportMarkdown", async (event, file) => {
     try {
       const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-      if (isCodexSessionFile(target)) return { ok: false, error: "Codex 会话暂不支持 Markdown 导出" };
+      if (isExternalSessionFile(target)) return { ok: false, error: "外部内核会话暂不支持 Markdown 导出" };
       const sessions = await listSessions();
       const meta = sessions.find((s) => s.file === target || path.resolve(s.file) === target);
       const md = await sessionToMarkdown(target, { title: meta && meta.title });
@@ -292,11 +294,11 @@ function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, config
 }
 
 async function requireKnownSession(channelManager, listSessions, getSessionsRoot, file) {
-  const target = isCodexSessionFile(file) ? file : validSessionFile(file, getSessionsRoot);
+  const target = isExternalSessionFile(file) ? file : validSessionFile(file, getSessionsRoot);
   const sessions = await listSessions();
   const known = [...sessions.map((session) => session.file), ...channelManager.pool.keys()];
-  if (isCodexSessionFile(target)) {
-    if (!known.includes(target)) throw new Error("Codex session history does not exist");
+  if (isExternalSessionFile(target)) {
+    if (!known.includes(target)) throw new Error("外部内核会话不存在");
     return target;
   }
   if (!known.some((item) => path.resolve(item) === target)) throw new Error("会话历史不存在");
@@ -304,7 +306,7 @@ async function requireKnownSession(channelManager, listSessions, getSessionsRoot
 }
 
 function channelEntry(pool, target) {
-  if (isCodexSessionFile(target)) return { key: target, channel: pool.get(target) || null };
+  if (isExternalSessionFile(target)) return { key: target, channel: pool.get(target) || null };
   const key = [...pool.keys()].find((item) => path.resolve(item) === target);
   return key ? { key, channel: pool.get(key) } : { key: target, channel: null };
 }
@@ -314,12 +316,12 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
     const { key, channel } = channelEntry(channelManager.pool, target);
     if (channel) {
-      if (isCodexSessionFile(target)) await channel.client.sendCommand({ type: "delete_session" });
+      if (isExternalSessionFile(target)) await channel.client.sendCommand({ type: "delete_session" });
       channelManager.pool.delete(key);
       channel.client.stop();
     }
-    if (isCodexSessionFile(target)) {
-      if (typeof channelManager.forgetCodexSession === "function") channelManager.forgetCodexSession(target);
+    if (isExternalSessionFile(target)) {
+      if (typeof channelManager.forgetExternalSession === "function") channelManager.forgetExternalSession(target);
       return { ok: true };
     }
     if (fs.existsSync(target)) await shell.trashItem(target);
@@ -332,7 +334,7 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
 async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file) {
   try {
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-    if (isCodexSessionFile(target)) {
+    if (isExternalSessionFile(target)) {
       const entry = (await listSessions()).find((session) => session.file === target);
       if (!entry || entry.title !== "(empty session)") return { ok: true, deleted: false };
       const { key, channel } = channelEntry(channelManager.pool, target);
@@ -341,7 +343,7 @@ async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages,
         channelManager.pool.delete(key);
         channel.client.stop();
       }
-      if (typeof channelManager.forgetCodexSession === "function") channelManager.forgetCodexSession(target);
+      if (typeof channelManager.forgetExternalSession === "function") channelManager.forgetExternalSession(target);
       return { ok: true, deleted: true };
     }
     if (!fs.existsSync(target)) return { ok: true, deleted: false };

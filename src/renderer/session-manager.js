@@ -10,6 +10,12 @@ function sessionManagerBytes(value) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function sessionManagerKernelLabel(kernel) {
+  if (kernel === "codex") return "Codex";
+  if (kernel === "dsh") return "DeepSeek Harness";
+  return "Pi";
+}
+
 function sessionManagerDate(value) {
   const date = new Date(Number(value) || value || 0);
   return Number.isNaN(date.getTime()) ? "未知时间" : date.toLocaleString();
@@ -17,7 +23,7 @@ function sessionManagerDate(value) {
 
 function sessionManagerRow(session) {
   const title = session.title || "未命名会话";
-  const kernel = session.kernel === "codex" ? "Codex" : "Pi";
+  const kernel = sessionManagerKernelLabel(session.kernel);
   return `<div class="session-manager-row"><div class="session-manager-row-main"><strong>${escapeHtml(title)}</strong>` +
     `<span>${escapeHtml(session.cwd || "无项目")}</span><small>${kernel} · ${sessionManagerBytes(session.size)} · ${escapeHtml(sessionManagerDate(session.mtime))}</small></div>` +
     `<div class="session-manager-row-actions"><button class="session-manager-icon" type="button" data-file="${escapeHtml(session.file)}" data-action="reveal" title="在文件管理器中显示" aria-label="显示会话文件">` +

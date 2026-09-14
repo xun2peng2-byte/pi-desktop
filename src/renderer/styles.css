@@ -616,6 +616,17 @@ body.col-resizing * { cursor: col-resize !important; }
   line-height: 1.5;
 }
 .session-item.active .session-meta .session-proj { color: var(--text-dim); background: var(--sheen); }
+.session-meta .session-kernel {
+  flex-shrink: 0;
+  padding: 0.5px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.5;
+}
 .session-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; align-self: center; }
 .session-del, .session-pin {
   background: none;

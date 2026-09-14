@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const { VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
 
 // 高频小改动合并为一次落盘（逐条 sessionKernels、逐次模型选择等都走全量写）。
 const WRITE_DEBOUNCE_MS = 200;
@@ -223,11 +224,11 @@ class AppConfigStore {
     if (typeof file !== "string" || !file) return null;
     const value = this.load().sessionKernels;
     const kernel = value && typeof value === "object" ? value[file] : null;
-    return kernel === "pi" || kernel === "codex" ? kernel : null;
+    return kernel === "pi" || kernel === "codex" || kernel === "dsh" ? kernel : null;
   }
 
   setSessionKernel(file, kernel) {
-    if (typeof file !== "string" || !file || !["pi", "codex"].includes(kernel)) return null;
+    if (typeof file !== "string" || !file || !["pi", "codex", "dsh"].includes(kernel)) return null;
     const config = this.load();
     const kernels = config.sessionKernels && typeof config.sessionKernels === "object" ? config.sessionKernels : null;
     // 每条用户消息都会调到这里：值未变化就不重写 342 KB 配置文件。
@@ -243,7 +244,7 @@ class AppConfigStore {
   async pruneMissingSessionKernels({ exists = async (file) => { try { await fs.promises.access(file); return true; } catch { return false; } } } = {}) {
     const kernels = this.load().sessionKernels;
     if (!kernels || typeof kernels !== "object") return 0;
-    const files = Object.keys(kernels).filter((file) => !file.startsWith("codex-"));
+    const files = Object.keys(kernels).filter((file) => !kernelForVirtualSession(file));
     const missing = [];
     let index = 0;
     const worker = async () => {
@@ -261,14 +262,21 @@ class AppConfigStore {
     });
   }
 
-  getCodexSessions() {
-    const value = this.load().codexSessions;
+  // ---------------------------------------------------------------------------
+  // 外部内核（Codex / DeepSeek Harness）的会话索引
+  // 这些会话不由 pi-desktop 落盘，虚拟文件名与内核侧 id 的映射存在这里。
+  // ---------------------------------------------------------------------------
+
+  getExternalSessions(kernel) {
+    const prefix = VIRTUAL_SESSION_PREFIX[kernel];
+    if (!prefix) return [];
+    const value = this.load()[externalSessionsKey(kernel)];
     if (!value || typeof value !== "object") return [];
     return Object.values(value)
-      .filter((session) => session && typeof session.file === "string" && session.file.startsWith("codex-"))
+      .filter((session) => session && typeof session.file === "string" && session.file.startsWith(prefix))
       .map((session) => ({
         file: session.file,
-        id: typeof session.id === "string" ? session.id : session.file.slice("codex-".length),
+        id: typeof session.id === "string" ? session.id : session.file.slice(prefix.length),
         cwd: typeof session.cwd === "string" ? session.cwd : "",
         timestamp: typeof session.timestamp === "string" ? session.timestamp : null,
         name: typeof session.name === "string" ? session.name : null,
@@ -279,20 +287,23 @@ class AppConfigStore {
         thinkingLevel: typeof session.thinkingLevel === "string" && session.thinkingLevel ? session.thinkingLevel : "off",
         mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
         size: Number.isSafeInteger(session.size) ? session.size : 0,
-        kernel: "codex",
+        kernel,
       }))
       .filter((session) => session.title !== "(empty session)" || !!session.name)
       .sort((a, b) => b.mtime - a.mtime);
   }
 
-  setCodexSession(session) {
+  setExternalSession(session) {
     if (!session || typeof session !== "object") return null;
+    const kernel = session.kernel;
+    const prefix = VIRTUAL_SESSION_PREFIX[kernel];
+    if (!prefix) return null;
     const file = typeof session.file === "string" ? session.file.trim() : "";
-    if (!file.startsWith("codex-")) return null;
+    if (!file.startsWith(prefix)) return null;
     const now = Date.now();
     const next = {
       file,
-      id: typeof session.id === "string" && session.id ? session.id : file.slice("codex-".length),
+      id: typeof session.id === "string" && session.id ? session.id : file.slice(prefix.length),
       cwd: typeof session.cwd === "string" ? session.cwd : "",
       timestamp: typeof session.timestamp === "string" ? session.timestamp : new Date(now).toISOString(),
       name: typeof session.name === "string" ? session.name : null,
@@ -301,7 +312,7 @@ class AppConfigStore {
         ? {
             id: session.model.id,
             name: typeof session.model.name === "string" ? session.model.name : session.model.id,
-            provider: typeof session.model.provider === "string" ? session.model.provider : "openai-codex",
+            provider: typeof session.model.provider === "string" ? session.model.provider : kernel,
             reasoning: session.model.reasoning === true,
             supportedReasoningEfforts: Array.isArray(session.model.supportedReasoningEfforts)
               ? session.model.supportedReasoningEfforts.filter((item) => typeof item === "string")
@@ -311,20 +322,17 @@ class AppConfigStore {
       thinkingLevel: typeof session.thinkingLevel === "string" && session.thinkingLevel ? session.thinkingLevel : "off",
       mtime: Number.isFinite(session.mtime) ? session.mtime : now,
       size: Number.isSafeInteger(session.size) ? session.size : 0,
-      kernel: "codex",
+      kernel,
     };
     return this.update((config) => {
-      config.codexSessions = config.codexSessions && typeof config.codexSessions === "object"
-        ? config.codexSessions
-        : {};
+      const key = externalSessionsKey(kernel);
+      config[key] = config[key] && typeof config[key] === "object" ? config[key] : {};
       config.sessionKernels = config.sessionKernels && typeof config.sessionKernels === "object"
         ? config.sessionKernels
         : {};
-      config.sessionKernels[file] = "codex";
-      const previous = config.codexSessions[file] && typeof config.codexSessions[file] === "object"
-        ? config.codexSessions[file]
-        : {};
-      config.codexSessions[file] = {
+      config.sessionKernels[file] = kernel;
+      const previous = config[key][file] && typeof config[key][file] === "object" ? config[key][file] : {};
+      config[key][file] = {
         ...previous,
         ...next,
         name: next.name || previous.name || null,
@@ -332,18 +340,44 @@ class AppConfigStore {
         model: next.model || previous.model || null,
         thinkingLevel: next.thinkingLevel || previous.thinkingLevel || "off",
       };
-      return config.codexSessions[file];
+      return config[key][file];
     });
   }
 
-  removeCodexSession(file) {
-    if (typeof file !== "string" || !file.startsWith("codex-")) return false;
+  removeExternalSession(file) {
+    const kernel = kernelForVirtualSession(file);
+    if (!kernel) return false;
     return this.update((config) => {
-      const existed = !!(config.codexSessions && typeof config.codexSessions === "object" && config.codexSessions[file]);
-      if (existed) delete config.codexSessions[file];
+      const key = externalSessionsKey(kernel);
+      const existed = !!(config[key] && typeof config[key] === "object" && config[key][file]);
+      if (existed) delete config[key][file];
       if (config.sessionKernels && typeof config.sessionKernels === "object") delete config.sessionKernels[file];
       return existed;
     });
+  }
+
+  getCodexSessions() {
+    return this.getExternalSessions("codex");
+  }
+
+  getDshSessions() {
+    return this.getExternalSessions("dsh");
+  }
+
+  setCodexSession(session) {
+    return this.setExternalSession({ ...(session || {}), kernel: "codex" });
+  }
+
+  setDshSession(session) {
+    return this.setExternalSession({ ...(session || {}), kernel: "dsh" });
+  }
+
+  removeCodexSession(file) {
+    return this.removeExternalSession(file);
+  }
+
+  removeDshSession(file) {
+    return this.removeExternalSession(file);
   }
 
   getProjectState() {
@@ -412,6 +446,11 @@ class AppConfigStore {
 
 function cloneConfig(config) {
   return config && typeof config === "object" ? structuredClone(config) : {};
+}
+
+/** 会话索引在配置里的键：codex 沿用历史键名，其余内核用 <kernel>Sessions。 */
+function externalSessionsKey(kernel) {
+  return kernel === "codex" ? "codexSessions" : `${kernel}Sessions`;
 }
 
 /** 启动用的项目目录：上次打开的目录可能已不存在（换机迁移、目录被删、外接盘
