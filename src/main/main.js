@@ -38,7 +38,7 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
-const { kernelConfig, resolveKernelExecutable, kernelForVirtualSession, probeKernelVersion, virtualSessionFile } = require("./agent-kernels");
+const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, virtualSessionFile } = require("./agent-kernels");
 const { listDshSessions } = require("./dsh-acp");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
@@ -335,10 +335,11 @@ async function getDshStatus({ sync = false, cwd = null } = {}) {
 }
 
 async function openDshWeb() {
-  const executable = resolveKernelExecutable(getDshKernel());
-  const child = spawn(executable, ["web"], { detached: true, stdio: "ignore", windowsHide: false, cwd: resolveStartupCwd() });
+  // 同样走 buildKernelLaunch：Windows 上 npm 的 dsh 是 .cmd，spawn 会 EINVAL。
+  const launch = buildKernelLaunch(getDshKernel(), { launchArgs: ["web"] });
+  const child = spawn(launch.executable, launch.args, { detached: true, stdio: "ignore", windowsHide: false, cwd: resolveStartupCwd(), windowsVerbatimArguments: launch.windowsVerbatimArguments === true });
   child.unref();
-  return { ok: true, executable };
+  return { ok: true, executable: launch.executable };
 }
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();

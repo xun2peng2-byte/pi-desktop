@@ -178,14 +178,24 @@ function windowsCmdLine(args) {
   return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
 }
 
+// Windows 上 npm 全局装的 CLI 是 .cmd，只能交给 cmd.exe 执行；这一句命令行必须 verbatim 传给
+// cmd.exe，否则 Node 会把 `call "path" args` 内部的引号转义成 \" 而让 cmd 找不到命令。
+function windowsCmdLaunch(executable, args) {
+  return {
+    executable: process.env.ComSpec || "cmd.exe",
+    args: ["/d", "/s", "/c", `call "${executable}" ${windowsCmdLine(args)}`],
+    windowsVerbatimArguments: true,
+  };
+}
+
 function buildKernelLaunch(config, options = {}) {
   const executable = resolveKernelExecutable(config, options);
-  const args = kernelLaunchArgs(kernelConfig(config).id);
+  const args = Array.isArray(options.launchArgs) ? options.launchArgs : kernelLaunchArgs(kernelConfig(config).id);
   if (options.platform === "win32" && path.extname(executable).toLowerCase() === ".cmd") {
     if (/[&|<>^%!]/.test(executable)) throw new Error("Windows CLI 路径包含不安全字符，请配置对应的 exe 或 js 入口");
     if (kernelConfig(config).id !== "codex") {
       // cmd.exe 只是受控启动器：路径已验证为绝对路径且不含 shell 元字符。
-      return { executable: process.env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `call "${executable}" ${windowsCmdLine(args)}`] };
+      return windowsCmdLaunch(executable, args);
     }
     const codexScript = path.join(path.dirname(executable), "node_modules", "@openai", "codex", "bin", "codex.js");
     const exists = options.fsImpl && typeof options.fsImpl.existsSync === "function"
@@ -208,7 +218,7 @@ function buildKernelLaunch(config, options = {}) {
     }
     // cmd.exe is used only as a controlled launcher for a validated absolute
     // path; the user path is never concatenated with arbitrary user input.
-    return { executable: process.env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `call "${executable}" ${windowsCmdLine(args)}`] };
+    return windowsCmdLaunch(executable, args);
   }
   return { executable, args };
 }
@@ -217,12 +227,13 @@ function buildKernelLaunch(config, options = {}) {
  * 版本门槛：dsh 处于开发者预览，配置目录与 ACP 细节都可能变。
  * 读不到版本号（老版本没有 --version）按不满足处理，让失败显式暴露。
  */
-async function probeKernelVersion(config, { execFileImpl = execFile } = {}) {
+async function probeKernelVersion(config, { execFileImpl = execFile, platform = process.platform, fsImpl = fs } = {}) {
   const normalized = kernelConfig(config);
   if (normalized.id !== "dsh") return { kernel: normalized.id, version: null, ok: true };
-  const executable = resolveKernelExecutable(normalized);
+  // npm 全局安装的 dsh 在 Windows 是 .cmd，execFile 直接拉会 EINVAL，必须走 cmd.exe 包装。
+  const launch = buildKernelLaunch(normalized, { platform, fsImpl, launchArgs: ["--version"] });
   const output = await new Promise((resolve, reject) => {
-    execFileImpl(executable, ["--version"], { timeout: 10000, windowsHide: true }, (error, stdout, stderr) => {
+    execFileImpl(launch.executable, launch.args, { timeout: 10000, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments === true }, (error, stdout, stderr) => {
       if (error && !stdout && !stderr) reject(error);
       else resolve(`${stdout || ""}${stderr || ""}`);
     });

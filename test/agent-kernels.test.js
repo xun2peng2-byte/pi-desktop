@@ -12,6 +12,7 @@ const {
   sandboxPolicyForMode,
   resolveKernelExecutable,
   buildKernelLaunch,
+  probeKernelVersion,
   capabilityError,
 } = require("../src/main/agent-kernels");
 
@@ -68,7 +69,23 @@ test("custom CLI paths must be absolute and existing", () => {
   const customCmd = buildKernelLaunch({ id: "codex", path: "C:\\tools\\custom-agent.cmd" }, { fsImpl: { existsSync: (file) => file.endsWith("custom-agent.cmd") }, platform: "win32" });
   assert.equal(customCmd.executable, process.env.ComSpec || "cmd.exe");
   assert.deepEqual(customCmd.args, ["/d", "/s", "/c", 'call "C:\\tools\\custom-agent.cmd" app-server']);
+  assert.equal(customCmd.windowsVerbatimArguments, true);
   assert.throws(() => buildKernelLaunch({ id: "codex", path: "C:\\bad&name.cmd" }, { fsImpl: { existsSync: () => true }, platform: "win32" }), /不安全字符/);
+});
+
+// npm 全局装的 dsh 在 Windows 是 .cmd：execFile 直接拉会 spawn EINVAL，探测必须走 cmd.exe 包装。
+test("version probe wraps the npm dsh.cmd on Windows", async () => {
+  const calls = [];
+  const result = await probeKernelVersion({ id: "dsh", path: "C:\\npm\\dsh.cmd" }, {
+    platform: "win32",
+    fsImpl: { existsSync: () => true },
+    execFileImpl: (file, args, options, callback) => {
+      calls.push([file, args, options.windowsVerbatimArguments]);
+      callback(null, "0.1.5-rc.1\n", "");
+    },
+  });
+  assert.deepEqual(calls, [[process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", 'call "C:\\npm\\dsh.cmd" --version'], true]]);
+  assert.deepEqual(result, { kernel: "dsh", version: "0.1.5", ok: true });
 });
 
 test("unsupported capabilities are machine-readable", () => {

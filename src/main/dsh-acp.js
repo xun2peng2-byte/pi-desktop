@@ -130,6 +130,7 @@ async function listDshSessions({ executable, cwd, env, timeoutMs = 15000, spawnF
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     shell: false,
+    windowsVerbatimArguments: launch.windowsVerbatimArguments === true,
   });
   const pending = new Map();
   const decoder = new StringDecoder("utf8");

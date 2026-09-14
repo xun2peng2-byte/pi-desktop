@@ -126,7 +126,11 @@ class DshAcpAdapter extends EventEmitter {
     this.resetAssistant();
     this.turnActive = false;
     if (!this.executable) throw new Error("DeepSeek Harness CLI 路径为空");
-    await probeKernelVersion({ id: "dsh", path: this.executable }, { execFileImpl: this.execFileImpl });
+    await probeKernelVersion({ id: "dsh", path: this.executable }, {
+      execFileImpl: this.execFileImpl,
+      platform: this.platform,
+      fsImpl: this.fsImpl,
+    });
     const generation = ++this.generation;
     const launch = buildKernelLaunch({ id: "dsh", path: this.executable }, {
       platform: this.platform,
@@ -138,6 +142,7 @@ class DshAcpAdapter extends EventEmitter {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell: false,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments === true,
     });
     this.proc = proc;
     const decoder = new StringDecoder("utf8");

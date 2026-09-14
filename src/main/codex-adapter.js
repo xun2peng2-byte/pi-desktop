@@ -110,6 +110,7 @@ class CodexAdapter extends EventEmitter {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell: false,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments === true,
     });
     this.proc = proc;
     const decoder = new StringDecoder("utf8");
