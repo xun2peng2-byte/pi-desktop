@@ -304,19 +304,26 @@
   width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
+/* 操作条浮在气泡下沿外侧：不再压住正文，上半部分与气泡重叠以保证悬停不中断。 */
 .user-message-actions {
-  position: absolute; top: 8px; right: 8px;
-  display: flex; align-items: center; gap: 2px;
+  position: absolute; bottom: -16px; right: 9px;
+  display: flex; align-items: center; gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
   opacity: 0; pointer-events: none;
-  transition: opacity 0.14s var(--ease);
+  transform: translateY(3px);
+  transition: opacity 0.14s var(--ease), transform 0.14s var(--ease);
 }
 .msg-user-line:hover .user-message-actions,
-.msg-user-line:focus-within .user-message-actions { opacity: 1; pointer-events: auto; }
+.msg-user-line:focus-within .user-message-actions { opacity: 1; pointer-events: auto; transform: none; }
 .user-message-actions button {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 27px; height: 27px; padding: 0;
+  width: 24px; height: 24px; padding: 0;
   border: 1px solid transparent; border-radius: 6px;
-  background: transparent; color: var(--text-faint); cursor: pointer;
+  background: transparent; color: var(--text-dim); cursor: pointer;
   transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease);
 }
 .user-message-actions button:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
@@ -335,7 +342,7 @@
 }
 .user-message-actions button[data-user-message-action="recall"]:hover { color: var(--red); }
 .user-message-actions svg {
-  width: 15px; height: 15px; fill: none; stroke: currentColor;
+  width: 14px; height: 14px; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
 @media (hover: none) {

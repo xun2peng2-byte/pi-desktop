@@ -1,6 +1,6 @@
 // 应用自更新，两种模式按运行环境自动切换：
 //  - git 模式（开发环境，appPath 本身是 git 仓库根）：
-//    git fetch + 比较 HEAD 与 upstream，一键 git pull（工作区脏时先自动 stash，
+//    git fetch + 比较 HEAD 与 upstream，一键 fetch + merge（工作区脏时先自动 stash，
 //    成功后尽量 pop 恢复），完成后由 main.js 调 app.relaunch() 重启。
 //  - http 模式（打包后，resources/app 不是 git 仓库）：下载并校验平台更新包；
 //    Windows 由辅助 bat 增量覆盖应用文件，macOS 由辅助 shell 原子替换
@@ -126,7 +126,7 @@ async function checkForUpdates(appPath, opts = {}) {
 
 /**
  * 执行更新（按 checkForUpdates 返回的 mode 自动选择路径）：
- *  - git 模式：stash（脏时）→ checkout main → pull --ff-only → stash pop
+ *  - git 模式：stash（脏时）→ checkout main → fetch + merge → stash pop
  *  - http 模式：下载 zip → 解压校验 → 安排辅助脚本在退出后替换文件并重启
  */
 async function applyUpdate(appPath, status, opts = {}) {
@@ -134,8 +134,8 @@ async function applyUpdate(appPath, status, opts = {}) {
   return pullAndUpdate(appPath);
 }
 
-/** 解析当前分支的 pull 目标（remote 名 + 分支名）。
- *  pull 必须显式携带这两个参数：裸 git pull 由 branch.<name>.merge 配置挑选合并候选，
+/** 解析更新目标（remote 名 + 分支名）。
+ *  必须显式携带这两个参数：裸 git pull 由 branch.<name>.merge 配置挑选合并候选，
  *  该配置异常出现多个值时 FETCH_HEAD 会有多个候选，ff 报
  *  "Cannot fast-forward to multiple branches"；显式单分支则只有一个候选。 */
 async function resolvePullTarget(appPath, branch) {
@@ -151,7 +151,8 @@ async function resolvePullTarget(appPath, branch) {
 }
 
 /**
- * git 模式更新：工作区脏 → stash → checkout main（若不在 main）→ pull --ff-only → stash pop。
+ * git 模式更新：工作区脏 → stash → checkout main（若不在 main）→ fetch + merge → stash pop。
+ * 合并目标显式写成 <remote>/<branch>（不用 FETCH_HEAD），合并候选恒定唯一。
  * @returns {Promise<{ok: boolean, error?: string, detail?: string|null, steps: string[], stashed: boolean, stashRestored?: boolean}>}
  */
 async function pullAndUpdate(appPath) {
@@ -196,14 +197,40 @@ async function pullAndUpdate(appPath) {
 
   const curBranch = (await runGit(["branch", "--show-current"], appPath)).stdout.trim() || "main";
   const target = await resolvePullTarget(appPath, curBranch);
-  const pull = await runGit(["pull", "--ff-only", target.remote, target.branch], appPath, PULL_TIMEOUT_MS);
-  if (pull.code !== 0) {
-    steps.push(`更新失败：${shortErr(pull)}`);
+  const remoteRef = `${target.remote}/${target.branch}`;
+  const text = (r) => ((r.stdout || "") + (r.stderr || "")).trim();
+
+  const fetched = await runGit(["fetch", target.remote, target.branch], appPath, PULL_TIMEOUT_MS);
+  if (fetched.code !== 0) {
+    steps.push(`获取远端更新失败：${shortErr(fetched)}`);
     await restore();
-    return { ok: false, error: `拉取最新代码失败：${shortErr(pull)}`, detail: (pull.stderr || pull.stdout || "").trim() || null, steps, stashed };
+    return { ok: false, error: `拉取最新代码失败：${shortErr(fetched)}`, detail: text(fetched) || null, steps, stashed };
+  }
+
+  // 合并目标写死为 <remote>/<branch>，不再经过 FETCH_HEAD，合并候选只有一个。
+  let merged = await runGit(["merge", "--ff-only", remoteRef], appPath, PULL_TIMEOUT_MS);
+  let mergeCommit = false;
+  if (merged.code !== 0 && /fast-forward|multiple branches/i.test(text(merged))) {
+    // 本地有远端没有的提交（分叉）：像 PyCharm 拉取一样合并，而不是把更新整个拒掉
+    merged = await runGit(["merge", "--no-edit", remoteRef], appPath, PULL_TIMEOUT_MS);
+    mergeCommit = merged.code === 0;
+  }
+  if (merged.code !== 0) {
+    const detail = text(merged);
+    const conflict = /CONFLICT|Automatic merge failed/i.test(detail);
+    if (conflict) await runGit(["merge", "--abort"], appPath); // 半合并状态会让运行中的应用文件残缺
+    steps.push(`更新失败：${shortErr(merged)}`);
+    await restore();
+    return {
+      ok: false,
+      error: conflict ? "本地改动与远端更新冲突，需在项目目录手动合并" : `拉取最新代码失败：${shortErr(merged)}`,
+      detail: detail || null,
+      steps,
+      stashed,
+    };
   }
   headMoved = true;
-  steps.push("已拉取最新代码");
+  steps.push(mergeCommit ? "已合并远端更新（生成合并提交）" : "已拉取最新代码");
 
   let stashRestored;
   if (stashed) {
@@ -216,7 +243,7 @@ async function pullAndUpdate(appPath) {
     );
   }
 
-  // pull 只换代码不动 node_modules：新依赖缺一个，重启后的应用就 MODULE_NOT_FOUND 直接崩，
+  // 更新只换代码不动 node_modules：新依赖缺一个，重启后的应用就 MODULE_NOT_FOUND 直接崩，
   // 那时只能手动 pnpm install。这里在重启前把依赖同步好。
   const staleReason = dependenciesOutOfDate(appPath);
   if (staleReason) {
