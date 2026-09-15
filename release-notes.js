@@ -7,6 +7,19 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.18",
+      date: "2026-09-15",
+      title: "手机远程页补齐主题切换与选择抽屉，DeepSeek 内核不再导入空会话",
+      highlights: [
+        "手机远程控制页新增主题切换（跟随系统 / 浅色 / 深色），并补齐项目筛选、会话切换与新建会话的自绘底部选择抽屉。",
+        "手机端可以预览会话项目目录内的文件：文本与图片直接打开，超过 1.5MB 的文件只提示回电脑查看。",
+        "切换到 DeepSeek 内核时不再导入 dsh 自身的空会话，会话列表只留下真正聊过或改过名的会话。",
+        "终端面板新增最小化按钮，可以在不关闭面板的情况下收起。",
+        "桌面端断线重连后按 epoch 重置消息游标，乐观消息加入回显超时与快照核销，不再重复上屏。",
+        "新增 Pi RPC 冒烟测试与冷启动超时校验，及时暴露内置 Pi 的启动异常。",
+      ],
+    },
+    {
       version: "1.5.17",
       date: "2026-09-14",
       title: "新增 DeepSeek Harness 内核，自更新改用 fetch + merge",
