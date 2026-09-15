@@ -98,7 +98,7 @@ function registerClipboardIpc({ ipcMain, clipboard }) {
   ipcMain.handle("clipboard:readText", () => ({ ok: true, text: clipboard.readText() || "" }));
 }
 
-function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateAgentKernel, channelManager }) {
+function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgentPermissionMode, validateAgentKernel, channelManager }) {
   ipcMain.handle("agentKernel:get", () => getAgentKernel());
   ipcMain.handle("agentKernel:set", async (_event, config) => {
     try {
@@ -106,6 +106,15 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateA
       await channelManager.setKernel(next);
       saveAgentKernel(next);
       return { ok: true, kernel: next };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  });
+  // 权限档位切换不重启内核：热下发给在跑的适配器并持久化。
+  ipcMain.handle("agentKernel:setPermission", async (_event, value) => {
+    if (typeof saveAgentPermissionMode !== "function") return { ok: false, error: "当前版本不支持权限档位设置" };
+    try {
+      return { ok: true, kernel: saveAgentPermissionMode(value) };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }

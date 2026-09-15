@@ -6,6 +6,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "ui-select.js",
   "provider-cost.js",
   "markdown.js",
+  "tool-icons.js",
   "thinking-filter.js",
   "assistant-stream.js",
   "memory-cache.js",

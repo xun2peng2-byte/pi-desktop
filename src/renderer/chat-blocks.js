@@ -39,20 +39,6 @@ function renderEmptyState() {
   updateChatScrollButton();
 }
 
-// 中文化动作标签（Codex 风格：动作 + 目标）
-const TOOL_LABELS = {
-  read: "读取",
-  edit: "编辑",
-  write: "写入",
-  apply_patch: "应用补丁",
-  grep: "搜索",
-  find: "查找",
-  ls: "列表",
-  todo: "任务",
-  todo_batch: "任务",
-  subagent: "子代理",
-};
-
 // 从 unified diff 统计增删行数
 function diffStats(patch) {
   let add = 0, del = 0;
@@ -69,47 +55,6 @@ function textLineCount(text) {
   if (typeof text !== "string" || !text) return 0;
   const lines = text.split(/\r?\n/).length;
   return text.endsWith("\n") ? lines - 1 : lines;
-}
-
-function applyPatchKeyArg(patch) {
-  if (typeof patch !== "string") return "";
-  const paths = [];
-  const seen = new Set();
-  for (const line of patch.split(/\r?\n/)) {
-    const match = line.match(/^\*\*\* (?:(?:Add|Delete|Update) File:|Move to:)\s*(.+?)\s*$/);
-    if (!match || seen.has(match[1])) continue;
-    seen.add(match[1]);
-    paths.push(match[1]);
-  }
-  if (!paths.length) return "";
-  if (paths.length === 1) return paths[0];
-  return `${paths[0]} 等 ${paths.length} 个文件`;
-}
-
-function toolKeyArg(args, toolName = "") {
-  if (!args || typeof args !== "object") return "";
-  if (toolName === "apply_patch") return applyPatchKeyArg(args.patch);
-  const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];
-  for (const key of preferred) {
-    const text = argText(args[key]);
-    if (text) return text;
-  }
-  for (const value of Object.values(args)) {
-    const text = argText(value);
-    if (text) return text.length > 90 ? text.slice(0, 90) + "…" : text;
-  }
-  return "";
-}
-
-/** 参数里的可展示文本：字符串原样，字符串数组取首项（如搜索的 queries）。 */
-function argText(value) {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (typeof item === "string" && item) return item;
-    }
-  }
-  return "";
 }
 
 function toolPatch(block) {

@@ -143,6 +143,23 @@ test("remote navigation is restricted to the desktop whitelist and edits through
   assert.throws(() => validateRemoteAction({ type: "switch_project", cwd: "C:/other" }, navigation, bundle), /不在桌面项目列表/);
   assert.throws(() => validateRemoteAction({ type: "switch_session", file: "C:/other/.jsonl" }, navigation, bundle), /不在桌面会话列表/);
   assert.throws(() => validateRemoteAction({ type: "edit_message", entryId: "forged", message: "new" }, navigation, bundle), /不在当前会话/);
+  // 新建会话：不带 cwd 表示「桌面当前项目」，带了就同样受项目白名单约束。
+  assert.deepEqual(validateRemoteAction({ type: "new_session" }, navigation, bundle), { type: "new_session", cwd: "" });
+  assert.deepEqual(validateRemoteAction({ type: "new_session", cwd: "C:/repo" }, navigation, bundle), { type: "new_session", cwd: "C:/repo" });
+  assert.throws(() => validateRemoteAction({ type: "new_session", cwd: "C:/other" }, navigation, bundle), /不在桌面项目列表/);
+  // 读文件始终绑定一个会话：项目目录由桌面的会话清单决定，手机说了不算。
+  assert.deepEqual(
+    validateRemoteAction({ type: "read_file", file: "C:/repo/.jsonl", path: "src/app.js" }, navigation, bundle),
+    { type: "read_file", file: "C:/repo/.jsonl", path: "src/app.js", cwd: "C:/repo" }
+  );
+  assert.throws(
+    () => validateRemoteAction({ type: "read_file", file: "C:/other/.jsonl", path: "a.js" }, navigation, bundle),
+    /不在桌面会话列表/
+  );
+  assert.throws(
+    () => validateRemoteAction({ type: "read_file", file: "C:/repo/.jsonl", path: "  " }, navigation, bundle),
+    /远程文件路径无效/
+  );
 });
 
 test("remote navigation commands dispatch only validated desktop callbacks", async () => {
@@ -155,6 +172,7 @@ test("remote navigation commands dispatch only validated desktop callbacks", asy
     getPendingUi: () => [], sendCommand: async () => ({ success: true }),
     switchProject: async (cwd) => calls.push(["project", cwd]),
     switchSession: async (file) => calls.push(["session", file]),
+    newSession: async () => calls.push(["new", "C:/repo"]),
     editMessage: async (input) => calls.push(["edit", input]),
     isActiveSession: () => true, WebSocket: FakeSocket,
     qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
@@ -167,14 +185,74 @@ test("remote navigation commands dispatch only validated desktop callbacks", asy
   for (const command of [
     { type: "switch_project", cwd: "C:/repo" },
     { type: "switch_session", file: "C:/repo/one.jsonl" },
+    { type: "new_session", cwd: "C:/repo" },
     { type: "edit_message", entryId: "entry-1", message: "new" },
   ]) {
     await manager.onMessage(JSON.stringify({ type: "data", data: await encryptPayload(key, { type: "command", command }) }));
   }
   assert.deepEqual(calls, [
     ["project", "C:/repo"], ["session", "C:/repo/one.jsonl"],
+    // 新建会话先切到目标项目，再开一轮空会话。
+    ["project", "C:/repo"], ["new", "C:/repo"],
     ["edit", { type: "edit_message", selector: { entryId: "entry-1", rawText: "old" }, message: "new" }],
   ]);
   manager.stopPairing();
 });
 
+test("桌面每次运行都换一个代际标记，手机据此重置序号游标", async () => {
+  FakeSocket.instances.length = 0;
+  const make = () => new RemoteControlManager({
+    configStore: store(), sendToRenderer: () => {}, getSnapshot: async () => ({ messages: [] }),
+    getNavigation: async () => ({ projects: [], sessions: [] }),
+    getPendingUi: () => [], sendCommand: async () => ({ success: true }),
+    switchProject: async () => {}, switchSession: async () => {}, editMessage: async () => {},
+    isActiveSession: () => true, WebSocket: FakeSocket,
+    qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
+  });
+  const first = make();
+  const second = make();
+  assert.notEqual(first.epoch, second.epoch);
+
+  first.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  const paired = await first.startPairing();
+  const socket = FakeSocket.instances[0];
+  socket.emit("open");
+  const key = await importPairingKey(pairingFromUrl(paired.pairUrl).secret);
+  socket.sent.length = 0;
+  await first.publish({ type: "session_index", index: { projects: [], sessions: [] } });
+  const sent = socket.sent.map((raw) => JSON.parse(raw)).filter((message) => message.type === "data");
+  const payload = (await decryptPayload(key, sent[0].data)).payload;
+  assert.equal(payload.epoch, first.epoch);
+  assert.equal(payload.seq, 1);
+  first.stopPairing();
+});
+
+test("手机每次问好都把配对有效期往后推，用着就不会被要求重新扫码", async () => {
+  FakeSocket.instances.length = 0;
+  let now = Date.UTC(2026, 0, 1);
+  const configStore = store();
+  const manager = new RemoteControlManager({
+    configStore, sendToRenderer: () => {}, getSnapshot: async () => ({ messages: [] }),
+    getNavigation: async () => ({ projects: [], sessions: [] }),
+    getPendingUi: () => [], sendCommand: async () => ({ success: true }),
+    switchProject: async () => {}, switchSession: async () => {}, editMessage: async () => {},
+    isActiveSession: () => true, WebSocket: FakeSocket, now: () => now,
+    qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/remote-ws", webUrl: "http://localhost:8080/remote/" });
+  await manager.startPairing();
+  FakeSocket.instances[0].emit("open");
+  const first = manager.pairing.expiresAt;
+
+  // 还早得很，不必续。
+  now += 24 * 60 * 60 * 1000;
+  manager.handleDeviceHello({ deviceId: "ph-abcdefghijkl", name: "iPhone", platform: "Safari" });
+  assert.equal(manager.pairing.expiresAt, first);
+
+  // 过了大半个有效期再问好，就续满并落盘。
+  now += 25 * 24 * 60 * 60 * 1000;
+  manager.handleDeviceHello({ deviceId: "ph-abcdefghijkl", name: "iPhone", platform: "Safari" });
+  assert.ok(manager.pairing.expiresAt > first);
+  assert.equal(configStore.read().remoteControl.pairing.expiresAt, manager.pairing.expiresAt);
+  manager.stopPairing();
+});

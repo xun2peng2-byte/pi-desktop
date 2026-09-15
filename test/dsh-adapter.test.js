@@ -316,6 +316,42 @@ test("完全访问模式下自动放行权限请求", async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("setPermissionMode 运行中切换档位：询问 ⇄ 自动放行，无需重启进程", async () => {
+  const { adapter, proc, dir } = createAdapter();
+  const events = [];
+  adapter.on("event", (event) => events.push(event));
+  await adapter.start({ cwd: "/project" });
+  await adapter.sendCommand({ type: "get_state" });
+
+  // 默认工作区：权限请求转成扩展 UI 选择框，用户作答后才回 ACP outcome。
+  proc.requestPermission("wire-switch-1");
+  await tick();
+  const request = events.find((event) => event.type === "extension_ui_request");
+  assert.ok(request, "工作区模式必须把权限请求转给用户");
+  assert.equal(proc.serverResponses().length, 0);
+  await adapter.sendCommand({ type: "extension_ui_response", id: request.id, value: "拒绝" });
+  await tick();
+  assert.deepEqual(proc.serverResponses().at(-1).result, { outcome: { outcome: "selected", optionId: "reject-once" } });
+
+  // 切到完全访问：同样的请求直接放行，不再产生 UI 选择框。
+  assert.equal(adapter.setPermissionMode("full-access"), "full-access");
+  const before = events.length;
+  proc.requestPermission("wire-switch-2");
+  await tick();
+  assert.equal(events.slice(before).some((event) => event.type === "extension_ui_request"), false);
+  assert.deepEqual(proc.serverResponses().at(-1).result, { outcome: { outcome: "selected", optionId: "allow-once" } });
+
+  // 切回工作区：重新转给用户。
+  assert.equal(adapter.setPermissionMode("workspace"), "workspace");
+  proc.requestPermission("wire-switch-3");
+  await tick();
+  assert.ok(events.slice(before).some((event) => event.type === "extension_ui_request"));
+  // 切档位不重启进程：还是同一个 dsh 会话句柄。
+  assert.equal(adapter.running, true);
+  assert.equal(proc.killed, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("协议版本与版本门槛不匹配时拒绝启动", async () => {
   const { adapter, proc, dir } = createAdapter({ proc: fakeDsh({ protocolVersion: 2 }) });
   await assert.rejects(() => adapter.start({ cwd: "/project" }), /协议版本不匹配/);

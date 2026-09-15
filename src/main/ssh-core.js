@@ -255,10 +255,11 @@ function buildSshInvocation(runtime, connection, options) {
 function buildSftpArgs(connection, options = {}) {
   const args = buildSshArgs(connection, options).slice(2, -3);
   if (connection.authType !== "key") args.push("-o", "BatchMode=no");
-  // -b 会让 sftp 注入 BatchMode=yes（无法用 -o 覆盖），batch mode 下 load_identity_file 在空口令
-  // 首次失败后直接放弃，带口令的私钥永远等不到 sshpass 的口令提示。去掉 -b 后 sftp 仍从 stdin
-  // 读同一份批处理：出错继续执行，但退出码仍为 1。
-  const batchFlag = connection.authType === "key" && connection.passphrase ? [] : ["-b", "-"];
+  // -b 会让 sftp 内部强制 BatchMode=yes（无法用 -o 覆盖）：靠口令提示认证时一条提示都不会出现，
+  // sshpass 无从应答，连接必然 Permission denied。所以只要需要提示（密码认证、带口令的私钥）就不传 -b；
+  // 去掉 -b 后 sftp 仍从 stdin 读同一份批处理：出错继续执行，但退出码仍为 1。
+  const promptRequired = connection.authType !== "key" || !!connection.passphrase;
+  const batchFlag = promptRequired ? [] : ["-b", "-"];
   // 不再传 -B：OpenSSH 10 客户端在 -B 超过服务端上限时直接报
   // "Outbound message too long"，导致 256KB 以上的文件传不上去，用默认缓冲区。
   return [

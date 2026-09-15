@@ -3,7 +3,7 @@
 // 手机远程控制离线壳。
 // 关键是「先给缓存、后台再更新」：网络优先会让每次打开都卡在请求上，
 // 在移动网络下这一项就是打开慢的主要原因。
-const VERSION = "pi-remote-v5";
+const VERSION = "pi-remote-v9";
 const CACHE = `pi-remote-shell-${VERSION}`;
 const SHELL = [
   "./",
@@ -13,6 +13,7 @@ const SHELL = [
   "remote-store.js",
   "markdown.js",
   "thinking-filter.js",
+  "tool-icons.js",
   "manifest.webmanifest",
   "icon-192.png",
 ];

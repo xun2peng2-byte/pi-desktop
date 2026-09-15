@@ -300,7 +300,7 @@
 <ul>
   <li><strong>凭据归 dsh 管</strong>：API Key 在 <code>~/.dsh/.credentials.yaml</code>，由 dsh web 的设置页维护，pi-desktop 不读不写。可选增强：如果 pi-desktop 的 models.json 里配了 DeepSeek 供应商，启动 dsh 时把 key 以 <code>DEEPSEEK_API_KEY</code> 环境变量传入，dsh 的 <code>apiKeyEnv</code> 会兜底到环境变量。</li>
   <li><strong>模型列表来自 dsh</strong>，不做二次配置：dsh 的 <code>llm-deepseek</code> 与 <code>llm-pi-ai</code> 两个适配器在 settings.yaml 里声明的路由都会出现在 configOptions 里。</li>
-  <li><strong>权限模式</strong>：ACP 不暴露 mode 设置，dsh 端由 <code>permission-presets</code>（默认 workspace-write + ask）决定。pi-desktop 侧保留现有 <code>permissionMode</code> 三档：read-only 不适用（提示改用 dsh 设置）；workspace 把 <code>request_permission</code> 转给用户；full-access 自动允许。</li>
+  <li><strong>权限模式</strong>：ACP 不暴露 mode 设置，dsh 端由 <code>permission-presets</code>（默认 workspace-write + ask）决定。pi-desktop 侧在输入框工具栏给 dsh / Codex 内核提供权限档位选择框（内核不支持时整块隐藏）：workspace 把 <code>request_permission</code> 转给用户；full-access 自动允许。read-only 无法在 dsh 侧强制（要改沙箱请用 dsh 设置），因此 dsh 只提供 workspace / full-access 两档。档位是内核级设置，切换经 <code>agentKernel:setPermission</code> 热下发给在跑的适配器，不重启内核。</li>
   <li><strong>版本门槛</strong>：启动前跑 <code>dsh --version</code>，低于 0.1.5 或 initialize 返回 protocolVersion ≠ 1 时拒绝并提示升级。dsh 仍是开发者预览，明确会有破坏性变更，所以把这层检查做扎实。</li>
 </ul>
 

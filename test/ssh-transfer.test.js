@@ -291,7 +291,9 @@ test("the SSH bridge uploads through sftp and keeps credentials out of argv and 
   assert.equal(calls[0].args[0], "-e");
   // Windows 上 sftp 被包进 cmd.exe（sshpass 不回收，见 ssh-core.js），参数串里依旧能看到 sftp 与批处理开关。
   assert.match(calls[0].args.join(" "), /(^| )sftp(\.exe)? /);
-  assert.ok(calls[0].args.join(" ").includes("-b"));
+  // 密码认证不能带 -b：sftp 的 -b 会强制 BatchMode=yes，口令提示不再出现，sshpass 无从应答。
+  assert.doesNotMatch(calls[0].args.join(" "), /(^| )-b( |$)/);
+  assert.ok(calls[0].args.join(" ").includes("BatchMode=no"));
   assert.equal(calls[0].options.env.SSHPASS, "transfer-secret");
   assert.doesNotMatch(calls[0].args.join(" "), /transfer-secret/);
   assert.doesNotMatch(calls[0].batch, /transfer-secret/);

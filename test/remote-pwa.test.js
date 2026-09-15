@@ -53,8 +53,8 @@ test("手机端实现增量同步、乐观回显与多路中继", () => {
   assert.match(app, /type: "hello_device"/);
   assert.match(app, /type: "subscribe"/);
   assert.match(app, /type: "edit_message"/);
-  assert.match(app, /conversation-details/);
-  assert.match(app, /toolDetails/);
+  assert.match(app, /turn-process/);
+  assert.match(app, /buildTurns/);
   assert.match(app, /location\.hash/);
   assert.doesNotMatch(app, /location\.search/);
   assert.match(app, /MicroMessenger/);

@@ -136,6 +136,20 @@ async function screenshot(name) {
   check("供应商显示名取自 dsh 分组名", dshState.providerNames["deepseek-official"] === "DeepSeek", dshState.providerNames);
   check("推理档位来自 dsh", dshState.levels.includes("off") && dshState.levels.length >= 4, dshState.levels);
   check("Codex Fast 开关在 dsh 下隐藏", dshState.fastHidden === true, dshState.fastHidden);
+  // 权限档位选择框：dsh 侧只暴露工作区 / 完全访问（只读无法在 dsh 侧强制）。
+  const permissionPicker = await evaluate(`(() => {
+    const trigger = document.getElementById("permission-picker");
+    const hidden = !trigger || trigger.classList.contains("hidden");
+    if (!hidden) trigger.click();
+    const rows = [...document.querySelectorAll("#permission-popover .picker-row")].map((row) => row.dataset.mode);
+    closeAllPopovers();
+    return { hidden, label: (document.getElementById("permission-picker-label") || {}).textContent, rows };
+  })()`);
+  check(
+    "dsh 下出现权限档位选择框（工作区 / 完全访问）",
+    permissionPicker.hidden === false && permissionPicker.label === "工作区" && JSON.stringify(permissionPicker.rows) === JSON.stringify(["workspace", "full-access"]),
+    permissionPicker
+  );
   // 回归：切内核只是拿一个内核侧会话，不能把 dsh 自己会话表里的空会话导进列表（幽灵条目）。
   const listedDsh = await evaluate(`(() => (state.sessions || []).filter((s) => s.kernel === "dsh").map((s) => s.file + ":" + s.title))()`);
   check("切到 dsh 后列表里没有未使用过的会话", listedDsh.length === 0, listedDsh);
@@ -249,6 +263,23 @@ async function screenshot(name) {
   check("dsh 会话历史从桌面端镜像回放", resumed.userText.includes("DSH_OK_42"), resumed.userText);
   if (!turnSkipped) check("回放的对话里带原来的工具输出", resumed.assistant.includes("DSH_OK_42"), resumed.assistant);
   await screenshot("cdp-kernel-switch-resumed-session.png");
+
+  // 回归：从列表点开 dsh 会话会隐含切内核，顶栏必须跟随真实内核；
+  // 否则顶栏显示 Pi、真实内核是 dsh，此时点「Pi」会被当成「已经在该内核」而毫无反应（需要重启才好）。
+  const implicit = await evaluate(`(() => ({
+    segment: document.querySelector("#kernel-switch button.active").dataset.kernel,
+    agentKernel: state.agentKernel.id,
+    sessionKernel: state.session && state.session.kernel,
+  }))()`);
+  check("点开 dsh 会话后顶栏跟随真实内核", implicit.segment === "dsh" && implicit.agentKernel === "dsh" && implicit.sessionKernel === "dsh", implicit);
+  await evaluate(`document.querySelector('#kernel-switch button[data-kernel="pi"]').click()`);
+  await waitFor(
+    `state.agentKernel.id === "pi" && state.session && state.session.kernel === "pi" && !/^(dsh-|ephemeral-)/.test(state.activeFile || "")`,
+    120000,
+    "隐含切内核后点顶栏切回 Pi"
+  );
+  const implicitBack = await evaluate(`(() => ({ kernel: state.session.kernel, file: state.activeFile, segment: document.querySelector("#kernel-switch button.active").dataset.kernel }))()`);
+  check("隐含切内核后点「Pi」真的切回 pi 会话", implicitBack.kernel === "pi" && implicitBack.segment === "pi" && !/^dsh-/.test(implicitBack.file), implicitBack);
 
   await screenshot("cdp-kernel-switch-back-to-pi.png");
   if (failures) {

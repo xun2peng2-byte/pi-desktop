@@ -25,6 +25,16 @@ const KernelSwitch = (() => {
     return (state.agentKernel && state.agentKernel.id) || "pi";
   }
 
+  /** 主进程会随会话隐含切内核（从列表点开 dsh 会话）：顶栏必须对齐真实内核，
+   *  否则顶栏显示 pi、真实内核却是 dsh，点「Pi」还会被当成「已经在该内核」而毫无反应。 */
+  function adopt(kernelId) {
+    if (!kernelId || kernelId === currentId()) return false;
+    state.agentKernel = { ...(state.agentKernel || {}), id: kernelId };
+    render();
+    if (typeof updatePermissionPicker === "function") updatePermissionPicker();
+    return true;
+  }
+
   function host() {
     return document.getElementById("kernel-switch");
   }
@@ -76,7 +86,9 @@ const KernelSwitch = (() => {
   async function select(kernelId) {
     const target = meta(kernelId);
     if (busy) return false;
-    if (kernelId === currentId()) {
+    // 「已经在该内核」只能以真实在跑的会话为准：顶栏状态可能落后于主进程。
+    const activeSessionKernel = (state.session && state.session.kernel) || null;
+    if (kernelId === currentId() && (!activeSessionKernel || activeSessionKernel === kernelId)) {
       toast(`已经在 ${target.title} 内核`);
       return true;
     }
@@ -92,6 +104,7 @@ const KernelSwitch = (() => {
       }
       state.agentKernel = result.kernel || { id: kernelId, path: "" };
       render();
+      if (typeof updatePermissionPicker === "function") updatePermissionPicker();
       const created = await beginNewSession();
       if (created === false) {
         showErrorToast(`已切到 ${target.title}，但新会话创建失败`, "请手动新建会话，或检查项目目录是否可用。");
@@ -208,5 +221,5 @@ const KernelSwitch = (() => {
 
   build();
 
-  return { KERNELS, select, cycle, render, openSettings, refreshStatus, currentId };
+  return { KERNELS, select, cycle, render, adopt, openSettings, refreshStatus, currentId };
 })();

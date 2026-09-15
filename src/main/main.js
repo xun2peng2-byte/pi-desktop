@@ -38,7 +38,7 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
-const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion } = require("./agent-kernels");
+const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, KERNELS, normalizePermissionMode, permissionModesForKernel } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
@@ -72,6 +72,7 @@ const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
+const { createRemoteFileReader } = require("./remote-files");
 const { createFileAccess } = require("./file-access");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
@@ -256,6 +257,25 @@ const saveDshPath = (value) => {
     if (kernelConfig(config.agentKernel).id === "dsh") config.agentKernel = { id: "dsh", path: next, permissionMode: kernelConfig(config.agentKernel).permissionMode };
   });
   return { path: next };
+};
+// 权限档位是内核级设置：不重启进程池，直接把新档位下发给在跑的适配器
+// （dsh 立即影响后续权限请求，codex 下一轮 turn/start 生效），并持久化给之后新建的频道。
+// 内核以「当前正在说话」的为准：从列表点开外部内核会话会隐含切内核，此时配置档位也要对齐，
+// 否则会出现界面按 dsh 显示权限、主进程却按 pi 拒绝的矛盾。
+const saveAgentPermissionMode = (value) => {
+  const active = channelManager.getActiveKernel();
+  const modes = permissionModesForKernel(active.id);
+  if (!modes.length) throw new Error(`${KERNELS[active.id].label} 不支持权限档位设置`);
+  const mode = normalizePermissionMode(value);
+  if (!modes.includes(mode)) throw new Error(`${KERNELS[active.id].label} 不支持「${mode}」权限档位`);
+  channelManager.setPermissionMode(mode);
+  const current = getAgentKernel();
+  // 路径沿用各自内核的配置源：dsh 的绝对路径单独存在 dshPath，别被空 path 覆盖掉。
+  let path = active.id === current.id ? current.path : "";
+  if (active.id === "dsh" && !path) path = getDshPath();
+  const next = { id: active.id, path, permissionMode: mode };
+  configStore.update((config) => { config.agentKernel = next; });
+  return next;
 };
 
 async function getDshStatus() {
@@ -585,6 +605,7 @@ const {
   prepareProject,
   allChannelsIdle,
 } = channelManager;
+const remoteFileReader = createRemoteFileReader({ fs, path });
 remoteControl = new RemoteControlManager({
   configStore,
   sendToRenderer,
@@ -594,6 +615,8 @@ remoteControl = new RemoteControlManager({
   sendCommand: (command) => sendAgentCommand(channelManager, command),
   switchProject: (cwd) => channelManager.connectProject(cwd),
   switchSession: (file) => channelManager.switchToSession(file),
+  newSession: () => channelManager.newSession(),
+  readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
   editMessage: async ({ selector, message }) => {
     const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true });
     if (!result.ok) throw new Error(result.error || "编辑消息失败");
@@ -661,6 +684,7 @@ registerAppIpc({
   getAgentKernelStatus,
   saveAgentKernel,
   validateAgentKernel,
+  saveAgentPermissionMode,
   getDshStatus,
   saveDshPath,
   openDshWeb,

@@ -102,6 +102,27 @@ test("Codex sends the selected permission profile on thread and turn start", asy
   adapter.stop();
 });
 
+test("Codex applies a runtime permission switch on the next turn", async () => {
+  const proc = protocolProcess();
+  const adapter = new CodexAdapter({ executable: "C:\\codex.exe", spawnFn: () => proc, fsImpl: { existsSync: () => true } });
+  await adapter.start({ cwd: "C:\\project" });
+  await adapter.sendCommand({ type: "get_state" });
+
+  assert.equal(adapter.setPermissionMode("read-only"), "read-only");
+  await adapter.sendCommand({ type: "prompt", message: "看" });
+  const readonly = proc.writes.filter((item) => item.method === "turn/start").at(-1);
+  assert.deepEqual(readonly.params.sandboxPolicy, { type: "readOnly" });
+  assert.equal(readonly.params.approvalPolicy, "on-request");
+
+  proc.stdout.emit("data", Buffer.from(JSON.stringify({ method: "turn/completed", params: {} }) + "\n"));
+  assert.equal(adapter.setPermissionMode("full-access"), "full-access");
+  await adapter.sendCommand({ type: "prompt", message: "改" });
+  const full = proc.writes.filter((item) => item.method === "turn/start").at(-1);
+  assert.deepEqual(full.params.sandboxPolicy, { type: "dangerFullAccess" });
+  assert.equal(full.params.approvalPolicy, "never");
+  adapter.stop();
+});
+
 test("Codex sends the Fast service tier on thread and turn start", async () => {
   const proc = protocolProcess();
   const adapter = new CodexAdapter({

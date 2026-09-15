@@ -108,6 +108,15 @@ class DshAcpAdapter extends EventEmitter {
 
   get running() { return !!this.proc; }
 
+  /**
+   * 运行中切换权限档位：只改变后续 session/request_permission 的应答方式
+   * （workspace 转给用户、full-access 自动放行），不需要重启 dsh 进程。
+   */
+  setPermissionMode(mode) {
+    this.permissionMode = normalizePermissionMode(mode);
+    return this.permissionMode;
+  }
+
   async start({ cwd }) {
     this.stop();
     this.intentionalStop = false;

@@ -10,6 +10,9 @@
   const DEVICE_KEY = "pi-remote-device";
   const SETTINGS_KEY = "pi-remote-settings";
   const MAX_CACHED_SESSIONS = 20;
+  const THEMES = ["auto", "dark", "light"];
+  const DARK_THEME_COLOR = "#0a0c10";
+  const LIGHT_THEME_COLOR = "#f4f6fa";
 
   function base64Url(bytes) {
     let text = "";
@@ -72,13 +75,42 @@
   }
 
   function settings() {
-    return { notifications: true, ...readJson(SETTINGS_KEY, {}) };
+    const stored = readJson(SETTINGS_KEY, {});
+    const theme = THEMES.includes(stored && stored.theme) ? stored.theme : "auto";
+    return { notifications: true, ...stored, theme };
   }
 
   function saveSettings(patch) {
     const next = { ...settings(), ...patch };
     writeJson(SETTINGS_KEY, next);
+    if (patch && "theme" in patch) applyTheme(next.theme);
     return next;
+  }
+
+  /** 「跟随系统」解析成实际配色；拿不到 matchMedia 时按深色走。 */
+  function resolveTheme(theme) {
+    if (theme === "light" || theme === "dark") return theme;
+    try {
+      return global.matchMedia && global.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  }
+
+  /** 把配色写到 <html> 上。首屏脚本里就调用一次，避免 app.js 加载完才换色导致闪屏。 */
+  function applyTheme(theme) {
+    const resolved = resolveTheme(theme);
+    try {
+      const root = global.document && global.document.documentElement;
+      if (root && root.setAttribute) root.setAttribute("data-theme", resolved);
+      const meta = global.document && global.document.querySelector
+        ? global.document.querySelector('meta[name="theme-color"]')
+        : null;
+      if (meta && meta.setAttribute) meta.setAttribute("content", resolved === "light" ? LIGHT_THEME_COLOR : DARK_THEME_COLOR);
+    } catch {
+      // 拿不到 document 时（测试桩环境）保持默认配色
+    }
+    return resolved;
   }
 
   let dbPromise = null;
@@ -170,6 +202,9 @@
     renameDevice,
     settings,
     saveSettings,
+    THEMES,
+    resolveTheme,
+    applyTheme,
     saveSession,
     loadSession,
     listSessions,
@@ -177,4 +212,7 @@
     clear,
     MAX_CACHED_SESSIONS,
   };
+
+  // 首屏就把配色定下来：这是页面上最早执行的脚本，比 app.js 更早。
+  applyTheme(settings().theme);
 })(window);

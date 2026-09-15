@@ -83,6 +83,15 @@ class CodexAdapter extends EventEmitter {
     return this.fastMode;
   }
 
+  /**
+   * 运行中切换权限档位：sandbox / approvalPolicy 随下一轮 turn/start 生效，
+   * 已经在跑的回合不受影响，也不需要重建 thread。
+   */
+  setPermissionMode(mode) {
+    this.permissionMode = normalizePermissionMode(mode);
+    return this.permissionMode;
+  }
+
   start({ cwd }) {
     this.stop();
     this.intentionalStop = false;

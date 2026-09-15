@@ -27,8 +27,10 @@ const MAX_SEEN_MESSAGE_IDS = 1024;
 // 断线续传窗口：保留最近 N 个已发布载荷，手机凭 lastSeq 补齐，超窗则全量快照。
 const OUTBOX_LIMIT = 200;
 const NOTIFY_SETTLED_MIN_MS = 60 * 1000;
+const EPOCH_BYTES = 8;
 const MAX_WATCHED_SESSIONS = 8;
-const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "edit_message"]);
+const MAX_PATH_CHARS = 1024;
+const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
 const SESSION_COMMANDS = new Set(["prompt", "abort", "extension_ui_response", "set_model", "set_thinking_level"]);
 
@@ -143,6 +145,20 @@ function validateRemoteAction(command, navigation, bundle) {
     if (!navigation.sessions.some((session) => session.file === command.file)) throw new TypeError("远程会话不在桌面会话列表中");
     return { type: command.type, file: command.file };
   }
+  if (command.type === "read_file") {
+    // 预览始终绑定一个会话：项目目录由桌面的会话清单说了算，手机说了不算。
+    const session = navigation.sessions.find((item) => item.file === command.file);
+    if (!session) throw new TypeError("远程会话不在桌面会话列表中");
+    const target = typeof command.path === "string" ? command.path.trim() : "";
+    if (!target || target.length > MAX_PATH_CHARS) throw new TypeError("远程文件路径无效");
+    return { type: command.type, file: command.file, path: target, cwd: session.cwd };
+  }
+  if (command.type === "new_session") {
+    // 不带 cwd 表示「在桌面当前项目里新建」；带了就必须是桌面已打开的项目。
+    const cwd = typeof command.cwd === "string" ? command.cwd : "";
+    if (cwd && !navigation.projects.includes(cwd)) throw new TypeError("远程项目不在桌面项目列表中");
+    return { type: command.type, cwd };
+  }
   const text = typeof command.message === "string" ? command.message.trim() : "";
   if (!text || text.length > MAX_PROMPT_CHARS) throw new TypeError("编辑后的消息内容无效");
   const messages = Array.isArray(bundle && bundle.messages) ? bundle.messages : [];
@@ -204,6 +220,8 @@ class RemoteControlManager {
     this.sendCommand = options.sendCommand;
     this.switchProject = options.switchProject;
     this.switchSession = options.switchSession;
+    this.newSession = options.newSession || null;
+    this.readProjectFile = options.readProjectFile || null;
     this.editMessage = options.editMessage;
     this.isActiveSession = options.isActiveSession;
     // 多会话能力：缺省时退回「只跟随桌面当前会话」的旧行为。
@@ -235,6 +253,10 @@ class RemoteControlManager {
     this.batch = new Map();
     this.outbox = [];
     this.seq = 0;
+    // 代际标记：桌面每起一次进程就换一个值。seq 是随进程从 0 重新数的，
+    // 手机据此知道「对面换了一条新的流」，把自己的游标重置掉，
+    // 否则重启后所有增量载荷都会因为 seq 比旧游标小而被静默丢弃。
+    this.epoch = encodeBase64Url(this.randomBytes(EPOCH_BYTES));
     this.mobileCount = 0;
     this.lastError = "";
     this.lastSettledNotify = 0;
@@ -640,7 +662,7 @@ class RemoteControlManager {
   async publish(payload) {
     if (!this.pairing) return 0;
     this.seq += 1;
-    const versioned = { ...payload, seq: this.seq };
+    const versioned = { ...payload, seq: this.seq, epoch: this.epoch };
     this.outbox.push(versioned);
     if (this.outbox.length > OUTBOX_LIMIT) this.outbox.splice(0, this.outbox.length - OUTBOX_LIMIT);
     await this.deliver(versioned);
@@ -764,6 +786,8 @@ class RemoteControlManager {
       platform: payload.platform,
     });
     if (!seen.ok) return this.publish({ type: "device_rejected", error: seen.error });
+    // 手机每次问好都把配对有效期往后推：只要还在用，就不该被要求重新扫码。
+    this.renewPairing();
     this.emitStatus();
     if (seen.revoked) return this.publish({ type: "revoked", deviceId: payload.deviceId });
     return this.publish({
@@ -772,6 +796,16 @@ class RemoteControlManager {
       protocol: 2,
       device: seen.device,
     });
+  }
+
+  /** 配对有效期滑动续期：剩余不足一半时续满，并落盘，重启后继续有效。 */
+  renewPairing() {
+    if (!this.pairing) return false;
+    const wanted = this.now() + PAIRING_TTL_MS;
+    if (this.pairing.expiresAt - this.now() > PAIRING_TTL_MS / 2) return false;
+    this.pairing.expiresAt = wanted;
+    this.persist();
+    return true;
   }
 
   /** 已撤销的手机拿不到任何数据，也发不出任何命令。 */
@@ -834,17 +868,20 @@ class RemoteControlManager {
     if (payload.type !== "command") return undefined;
     if (sessionFileOf(payload.file)) return this.handleSessionCommand(payload);
     this.syncPendingUi();
+    const localId = typeof payload.localId === "string" ? payload.localId.slice(0, 64) : "";
     try {
-      if (REMOTE_ACTIONS.has(payload.command && payload.command.type)) return await this.handleRemoteAction(payload.command);
+      if (REMOTE_ACTIONS.has(payload.command && payload.command.type)) {
+        return await this.handleRemoteAction(payload.command, localId);
+      }
       const command = remoteCommand(payload.command, this.pendingUi);
       const response = await this.sendCommand(command);
       if (response && response.success && command.type === "extension_ui_response") {
         this.pendingUi.delete(command.id);
         this.scheduleIndex();
       }
-      return await this.publish({ type: "command_result", response });
+      return await this.publish({ type: "command_result", localId, response });
     } catch (error) {
-      return await this.publish({ type: "command_result", response: { success: false, error: messageOf(error) } });
+      return await this.publish({ type: "command_result", localId, response: { success: false, error: messageOf(error) } });
     }
   }
 
@@ -899,8 +936,20 @@ class RemoteControlManager {
     return undefined;
   }
 
-  async handleRemoteAction(input) {
+  /** 手机端新建会话：先切到目标项目，再开一轮空会话，并把新会话文件回给手机。 */
+  async createSession(cwd) {
+    if (typeof this.newSession !== "function") throw new TypeError("当前桌面版本不支持远程新建会话");
+    if (cwd) await this.switchProject(cwd);
+    const created = await this.newSession();
+    if (created && created.cancelled) return { cancelled: true };
+    const bundle = await this.getSnapshot();
+    const file = sessionFileOf(bundle && bundle.state && bundle.state.sessionFile);
+    return { file, cwd: sessionFileOf(bundle && bundle.cwd) || cwd };
+  }
+
+  async handleRemoteAction(input, localId = "") {
     const isEdit = input && input.type === "edit_message";
+    const isRead = input && input.type === "read_file";
     try {
       const [rawBundle, rawNavigation] = await Promise.all([this.getSnapshot(), this.getNavigation()]);
       const bundle = remoteBundle(rawBundle);
@@ -908,9 +957,12 @@ class RemoteControlManager {
       let response;
       if (command.type === "switch_project") response = await this.switchProject(command.cwd);
       else if (command.type === "switch_session") response = await this.switchSession(command.file);
+      else if (command.type === "new_session") response = await this.createSession(command.cwd);
+      else if (command.type === "read_file") response = await this.readProjectFile(command);
       else response = await this.editMessage(command);
-      await this.publish({ type: "command_result", response: { success: true, data: response } });
-      if (!isEdit) return this.sendSnapshot();
+      await this.publish({ type: "command_result", localId, response: { success: true, data: response } });
+      // 读文件不改变桌面状态，没必要顺带推一份快照回去。
+      if (!isEdit && !isRead) return this.sendSnapshot();
       return undefined;
     } finally {
       if (isEdit) {

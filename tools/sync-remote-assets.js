@@ -14,6 +14,8 @@ const BANNER = "// 由 tools/sync-remote-assets.js 从 src/renderer/ 生成，�
 
 const ASSETS = [
   { file: "markdown.js", append: "" },
+  // 图标表自己就挂在 window.PiToolIcons 上，手机页直接取用，不需要额外别名。
+  { file: "tool-icons.js", append: "" },
   {
     file: "thinking-filter.js",
     // 手机页用自己的全局名引用同一套过滤逻辑。

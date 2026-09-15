@@ -80,6 +80,29 @@ function normalizePermissionMode(value) {
   return "workspace";
 }
 
+// 各内核可选的权限档位：
+//   pi    由内置审批策略控制，桌面端不暴露档位；
+//   codex 三档都能映射到 app-server 的 sandbox / approvalPolicy；
+//   dsh   的 ACP profile 不暴露沙箱切换，沙箱预设由 dsh 自己（permission-presets）决定，
+//         桌面端只能选「把 request_permission 转给用户」还是「自动放行」，只读档位无法在
+//         dsh 侧强制，因此不提供（见 docs/dsh-harness/design.html 第七节）。
+const KERNEL_PERMISSION_MODES = Object.freeze({
+  pi: Object.freeze([]),
+  codex: Object.freeze(["read-only", "workspace", "full-access"]),
+  dsh: Object.freeze(["workspace", "full-access"]),
+});
+
+/** 内核可选的权限档位（已归一化）；不支持权限控制的内核返回空数组。 */
+function permissionModesForKernel(kernelId) {
+  const modes = KERNEL_PERMISSION_MODES[kernelId];
+  return modes ? [...modes] : [];
+}
+
+/** 该档位是否适用于该内核：不适用时调用方必须显式失败，而不是静默降级成工作区。 */
+function isPermissionModeSupported(kernelId, value) {
+  return permissionModesForKernel(kernelId).includes(normalizePermissionMode(value));
+}
+
 function permissionProfileForMode(value) {
   const mode = normalizePermissionMode(value);
   if (mode === "read-only") return ":read-only";
@@ -269,6 +292,9 @@ module.exports = {
   probeKernelVersion,
   kernelLaunchArgs,
   normalizePermissionMode,
+  KERNEL_PERMISSION_MODES,
+  permissionModesForKernel,
+  isPermissionModeSupported,
   permissionProfileForMode,
   sandboxPolicyForMode,
   sandboxModeForMode,

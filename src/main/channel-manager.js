@@ -1,6 +1,6 @@
 "use strict";
 
-const { kernelConfig, resolveKernelExecutable, VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
+const { kernelConfig, resolveKernelExecutable, normalizePermissionMode, isPermissionModeSupported, VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
 const { createChannelSettings } = require("./channel-settings");
 
 function createChannelManager(deps) {
@@ -745,6 +745,26 @@ function createChannelManager(deps) {
       }
     }
     return { fastMode };
+  }
+
+  /**
+   * 运行中切换权限档位：不重启进程池，只改适配器的审批/沙箱策略
+   * （dsh 立即影响后续 request_permission 的应答，codex 在下一轮 turn/start 生效）。
+   * 档位不属于当前内核时显式失败，避免静默降级。
+   */
+  function setPermissionMode(mode) {
+    const next = normalizePermissionMode(mode);
+    if (!isPermissionModeSupported(activeKernel.id, next)) {
+      throw new Error(`内核 ${activeKernel.id} 不支持「${next}」权限档位`);
+    }
+    activeKernel = { ...activeKernel, permissionMode: next };
+    for (const channel of pool.values()) {
+      if (channel.kernel !== activeKernel.id) continue;
+      if (channel.client && typeof channel.client.setPermissionMode === "function") {
+        channel.client.setPermissionMode(next);
+      }
+    }
+    return next;
   }
 
   // 备用频道只覆盖活动会话运行期间的冷启动窗口；空闲活动频道本身即可新建会话。
@@ -1682,9 +1702,13 @@ function createChannelManager(deps) {
     channelStates,
     pendingUiByFile,
     getCurrentCwd: () => runtimeState.currentCwd,
+    // 当前真正在说话的适配器内核：从列表点开外部内核会话时会隐含切内核，
+    // 它可能和已配置的 agentKernel 暂时不一致。
+    getActiveKernel: () => ({ ...activeKernel }),
     forgetExternalSession: (file) => typeof forgetExternalSession === "function" ? forgetExternalSession(file) : false,
     setKernel,
     setCodexFastMode,
+    setPermissionMode,
   };
 }
 

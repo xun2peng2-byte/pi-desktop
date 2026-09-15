@@ -26,6 +26,7 @@ const FILES = new Map([
   ["/remote/remote-store.js", "remote-store.js"],
   ["/remote/thinking-filter.js", "thinking-filter.js"],
   ["/remote/markdown.js", "markdown.js"],
+  ["/remote/tool-icons.js", "tool-icons.js"],
   ["/remote/styles.css", "styles.css"],
   ["/remote/manifest.webmanifest", "manifest.webmanifest"],
   ["/remote/sw.js", "sw.js"],

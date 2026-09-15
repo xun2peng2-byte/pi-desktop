@@ -9,11 +9,14 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 20000;
 const PROBE_TIMEOUT_MS = 2500;
 const INDEX_RETRY_MS = 4000;
-const RENDER_LIMIT = 150;
+// 一屏最多铺 40 轮对话，更早的留给「显示更早」按钮按需展开。
+const TURN_LIMIT = 40;
 // 流式渲染节流：桌面每 30ms 发一批，这里最多每 90ms 重绘一次。
 // 眼睛看不出 11fps 与 30fps 的差别，但 Markdown 解析量少了三分之二。
 const RENDER_MIN_MS = 90;
 const SAVE_DEBOUNCE_MS = 900;
+// 桌面没在这个时间内回显，就把乐观占位判成发送失败。
+const ECHO_TIMEOUT_MS = 25000;
 const STATE_LABEL = { attention: "待确认", running: "运行中", error: "出错", idle: "空闲" };
 
 const state = {
@@ -25,6 +28,7 @@ const state = {
   device: null,
   relaySeq: 0,
   seq: 0,
+  epoch: "",
   view: "list",
   current: "",
   index: { revision: 0, projects: [], activeFile: "", sessions: [] },
@@ -37,12 +41,16 @@ const state = {
   reconnectAttempt: 0,
   renderQueued: false,
   fullRebuild: true,
-  nodes: [],
-  renderedKeys: [],
-  anchorStart: 0,
-  detailsNode: null,
+  turnNodes: [],
+  turnSignatures: [],
+  turnStart: 0,
+  turnUi: new Map(),
   moreNode: null,
   expandedHistory: false,
+  projectFilter: "",
+  picker: null,
+  filePreview: null,
+  awaitingNewSession: false,
   pendingEditor: null,
   navigationBusy: false,
   vapidKey: "",
@@ -50,7 +58,6 @@ const state = {
   renderTimer: null,
   rows: new Map(),
   saveTimers: new Map(),
-  detailsSignature: "",
   greeted: false,
 };
 
@@ -69,10 +76,20 @@ const elements = {
   notice: $("remote-notice"),
   conversation: $("conversation"),
   interaction: $("interaction"),
+  interactionScrim: $("interaction-scrim"),
   form: $("prompt-form"),
   prompt: $("prompt"),
   abort: $("abort"),
   refresh: $("refresh-session"),
+  newSession: $("new-session"),
+  themeToggle: $("theme-toggle"),
+  projectFilter: $("project-filter"),
+  projectFilterLabel: $("project-filter-label"),
+  sessionPicker: $("session-picker"),
+  picker: $("picker"),
+  pickerScrim: $("picker-scrim"),
+  filePreview: $("file-preview"),
+  filePreviewScrim: $("file-preview-scrim"),
 };
 
 // --- 编解码与配对 ---------------------------------------------------------
@@ -465,9 +482,18 @@ const FULL_STATE_PAYLOADS = new Set(["session_index", "session_snapshot", "snaps
 
 function acceptSeq(payload) {
   const seq = typeof payload.seq === "number" ? payload.seq : 0;
+  // 桌面每起一次进程就换一个 epoch，序号也随之从头数。
+  // 不认这件事的话，重启后所有增量载荷都会因为「序号比旧游标小」被当成重复丢掉，
+  // 手机看着还连着，其实再也收不到任何事件。
+  if (payload.epoch && payload.epoch !== state.epoch) {
+    adoptDesktopGeneration(payload.epoch, seq);
+    return true;
+  }
   if (!seq) return true;
   if (FULL_STATE_PAYLOADS.has(payload.type)) {
-    if (seq > state.seq) state.seq = seq;
+    // 全量载荷自带完整状态，可以把游标拉回它的位置。
+    // 旧版桌面不带 epoch，重启后也靠这一条自愈。
+    state.seq = seq;
     return true;
   }
   if (!state.seq) {
@@ -481,6 +507,20 @@ function acceptSeq(payload) {
   }
   requestResync();
   return false;
+}
+
+/** 桌面换了一条新的流（多半是重启）：游标归零、重新订阅，未确认的消息按失败处理。 */
+function adoptDesktopGeneration(epoch, seq) {
+  const first = !state.epoch;
+  state.epoch = epoch;
+  state.seq = seq;
+  if (first) return;
+  // 桌面重启后订阅关系没了，不重新订阅就收不到当前会话的流。
+  requestIndex();
+  if (state.current) subscribeSession(state.current);
+  // 重启前没被确认的消息已经随旧进程消失，别再挂着「发送中」。
+  for (const entry of state.sessions.values()) failPendingEchoes(entry);
+  scheduleRender();
 }
 
 function applyPayload(payload) {
@@ -533,13 +573,57 @@ function applyIndex(index) {
   return undefined;
 }
 
+/** 快照是桌面的真相：已经落进快照的乐观占位必须核销，否则同一条消息会显示两遍。
+ *  按条数核销而不是按内容去重，用户真的连发两条一样的消息时不会被误消。 */
+function reconcileEchoes(entry, messages) {
+  if (!entry.pendingEcho.length) return;
+  const landed = new Map();
+  for (const message of messages) {
+    if (!message || message.role !== "user" || message.__pending) continue;
+    const text = textOf(message).trim();
+    if (text) landed.set(text, (landed.get(text) || 0) + 1);
+  }
+  // 留下来的才会被 adoptBundle 重新接回队尾，核销掉的自然就消失了。
+  entry.pendingEcho = entry.pendingEcho.filter((echo) => {
+    const text = textOf(echo).trim();
+    const left = landed.get(text) || 0;
+    if (!left) return true;
+    landed.set(text, left - 1);
+    return false;
+  });
+}
+
 function adoptBundle(entry, bundle) {
   entry.bundle = bundle || null;
-  entry.messages = bundle && Array.isArray(bundle.messages) ? bundle.messages : [];
+  const messages = bundle && Array.isArray(bundle.messages) ? bundle.messages : [];
+  entry.messages = messages;
   entry.loaded = !!bundle;
+  if (bundle) reconcileEchoes(entry, messages);
   // 快照回来后把还没被桌面回显的乐观消息接回队尾，避免闪烁掉字。
   for (const echo of entry.pendingEcho) entry.messages.push(echo);
   if (bundle) queueSave(entry);
+}
+
+/** 迟迟等不到桌面回显：标成发送失败并给出重发入口，不要一直挂着「发送中」。
+ *  标记失败后仍然留在 pendingEcho 里，万一后来快照证明它其实送达了，还能被核销掉。 */
+function failPendingEchoes(entry) {
+  if (!entry || !entry.pendingEcho.length) return false;
+  let changed = false;
+  for (const echo of entry.pendingEcho) {
+    if (echo.__failed) continue;
+    echo.__failed = true;
+    changed = true;
+  }
+  return changed;
+}
+
+function armEchoTimeout(entry, echo) {
+  const timer = setTimeout(() => {
+    if (!entry.pendingEcho.includes(echo) || echo.__failed) return;
+    echo.__failed = true;
+    if (state.current === entry.file) renderNow();
+  }, ECHO_TIMEOUT_MS);
+  if (typeof timer.unref === "function") timer.unref();
 }
 
 /** 写 IndexedDB 是主线程可感知的开销：合并到空闲后一次写入。 */
@@ -590,11 +674,26 @@ function applyDesktopSnapshot(payload) {
   });
 }
 
+/** dsh / codex 适配器会把同一条用户消息连发 message_start 和 message_end，
+ *  两次经过中继后是两个内容相同的对象；靠时间戳 + 正文认出来，只上一次屏。 */
+function sameUserMessage(a, b) {
+  if (!a || !b || a.role !== "user" || b.role !== "user") return false;
+  if (!a.timestamp || !b.timestamp || a.timestamp !== b.timestamp) return false;
+  return textOf(a).trim() === textOf(b).trim();
+}
+
 function updateMessage(entry, message) {
   if (!message || !message.role) return;
   const last = entry.messages.at(-1);
-  if (last && last.role === message.role && message.role === "assistant") entry.messages[entry.messages.length - 1] = message;
-  else entry.messages.push(message);
+  if (last && last.role === message.role && message.role === "assistant") {
+    entry.messages[entry.messages.length - 1] = message;
+    return;
+  }
+  if (last === message || sameUserMessage(last, message)) {
+    entry.messages[entry.messages.length - 1] = message;
+    return;
+  }
+  entry.messages.push(message);
 }
 
 function applyAssistantEvent(entry, event) {
@@ -622,8 +721,9 @@ function dropEcho(entry, message) {
   entry.messages = entry.messages.filter((item) => item !== match);
 }
 
+/** 返回 true 表示这条事件要立刻上屏，不能等流式节流的下一帧。 */
 function applyEvent(entry, event) {
-  if (!event || !event.type) return;
+  if (!event || !event.type) return false;
   if (event.type === "message_start" || event.type === "message_end") {
     dropEcho(entry, event.message);
     updateMessage(entry, event.message);
@@ -640,25 +740,38 @@ function applyEvent(entry, event) {
   if (event.type === "tool_execution_end") entry.activity.push(`${event.toolName || "工具"}：${event.isError ? "失败" : "完成"}`);
   if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
     entry.interaction = event;
+    // 待确认的抽屉是在等人回答，晚 90ms 出现会让人以为没反应。
+    return true;
   }
+  return false;
 }
 
 function applyEvents(payload) {
   const file = payload.file || state.index.activeFile || state.current;
   if (!file) return undefined;
   const entry = sessionState(file);
-  for (const event of Array.isArray(payload.events) ? payload.events : []) applyEvent(entry, event);
+  let urgent = false;
+  for (const event of Array.isArray(payload.events) ? payload.events : []) {
+    if (applyEvent(entry, event)) urgent = true;
+  }
   if (entry.bundle) queueSave(entry);
-  if (state.current === file) scheduleRender();
+  if (state.current !== file) return undefined;
+  if (urgent) renderNow();
+  else scheduleRender();
   return undefined;
 }
 
 function applyCommandResult(payload) {
+  if (applyFilePreviewResult(payload)) return undefined;
   const response = payload.response;
   const file = payload.file || state.current;
   const entry = file ? sessionState(file) : null;
   state.navigationBusy = false;
   if (!response || response.success === false) {
+    if (state.awaitingNewSession) {
+      state.awaitingNewSession = false;
+      if (elements.newSession) elements.newSession.disabled = false;
+    }
     if (state.pendingEditor) {
       state.pendingEditor.querySelectorAll("button, textarea").forEach((control) => { control.disabled = false; });
       state.pendingEditor = null;
@@ -674,6 +787,13 @@ function applyCommandResult(payload) {
     return undefined;
   }
   showNotice("");
+  if (state.awaitingNewSession) {
+    state.awaitingNewSession = false;
+    if (elements.newSession) elements.newSession.disabled = false;
+    const created = response.data && response.data.file;
+    // 桌面回执里带着新会话的文件名，直接推进会话页，不必等清单刷新。
+    if (created) openSession(created);
+  }
   scheduleRender();
   return undefined;
 }
@@ -705,6 +825,225 @@ async function subscribePush() {
   } catch {
     // 不支持推送时保持纯 WebSocket 唤醒
   }
+}
+
+// --- 主题切换 -------------------------------------------------------------
+// 顺序是「跟随系统 → 浅色 → 深色」，选择存在本机，首屏由 remote-store.js 直接落到 <html>。
+
+const THEME_ORDER = ["auto", "light", "dark"];
+const THEME_LABEL = { auto: "跟随系统", light: "浅色", dark: "深色" };
+const THEME_ICON = {
+  auto: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>',
+  light: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.2 12H2M22 12h-2.2M6.3 6.3 4.8 4.8M19.2 19.2l-1.5-1.5M6.3 17.7l-1.5 1.5M19.2 4.8l-1.5 1.5"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.4 8.4 0 0 1 9.8 4a8.6 8.6 0 1 0 10.2 10.2z"/></svg>',
+};
+
+function renderThemeButton() {
+  const button = elements.themeToggle;
+  if (!button) return;
+  const theme = RemoteStore.settings().theme;
+  button.innerHTML = THEME_ICON[theme] || THEME_ICON.auto;
+  const label = `主题：${THEME_LABEL[theme] || THEME_LABEL.auto}`;
+  button.title = label;
+  if (button.setAttribute) button.setAttribute("aria-label", label);
+}
+
+function cycleTheme() {
+  const current = RemoteStore.settings().theme;
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(current) + 1) % THEME_ORDER.length];
+  RemoteStore.saveSettings({ theme: next });
+  renderThemeButton();
+  tap(6);
+}
+
+/** 「跟随系统」时，系统在浅深之间切换要立刻跟上。 */
+function watchSystemTheme() {
+  if (!window.matchMedia) return;
+  const query = window.matchMedia("(prefers-color-scheme: light)");
+  const follow = () => {
+    if (RemoteStore.settings().theme === "auto") RemoteStore.applyTheme("auto");
+  };
+  if (query.addEventListener) query.addEventListener("change", follow);
+  else if (query.addListener) query.addListener(follow);
+}
+
+// --- 选择抽屉：项目筛选、会话切换、新建会话都用这一套 ----------------------
+// 系统原生的 <select> 在安卓上是一张灰白弹窗，和整页的观感割裂，
+// 所以统一走自绘的底部抽屉：一行一项、当前项打勾、点抽屉外即取消。
+
+const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+
+function closePicker() {
+  state.picker = null;
+  if (elements.picker) {
+    elements.picker.hidden = true;
+    elements.picker.replaceChildren();
+  }
+  if (elements.pickerScrim) elements.pickerScrim.hidden = true;
+}
+
+function pickerRow(option, value, onPick) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = `picker-row${option.value === value ? " selected" : ""}`;
+  if (row.setAttribute) row.setAttribute("role", "option");
+  const body = document.createElement("span");
+  body.className = "picker-row-body";
+  const label = document.createElement("span");
+  label.className = "picker-row-label";
+  label.textContent = option.label;
+  body.appendChild(label);
+  if (option.note) {
+    const note = document.createElement("span");
+    note.className = "picker-row-note";
+    note.textContent = option.note;
+    body.appendChild(note);
+  }
+  const check = document.createElement("span");
+  check.className = "picker-row-check";
+  check.innerHTML = CHECK_ICON;
+  row.append(body, check);
+  row.addEventListener("click", () => {
+    closePicker();
+    tap(6);
+    onPick(option.value);
+  });
+  return row;
+}
+
+function openPicker({ title, options, value, empty, onPick }) {
+  if (!elements.picker) return;
+  state.picker = title;
+  elements.picker.replaceChildren();
+  const heading = document.createElement("h2");
+  heading.className = "picker-title";
+  heading.textContent = title;
+  const list = document.createElement("div");
+  list.className = "picker-list";
+  if (list.setAttribute) list.setAttribute("role", "listbox");
+  if (!options.length) {
+    const none = document.createElement("p");
+    none.className = "picker-empty";
+    none.textContent = empty || "暂时没有可选项";
+    list.appendChild(none);
+  }
+  for (const option of options) list.appendChild(pickerRow(option, value, onPick));
+  elements.picker.append(heading, list);
+  elements.picker.hidden = false;
+  if (elements.pickerScrim) elements.pickerScrim.hidden = false;
+  tap(4);
+}
+
+// --- 项目筛选 -------------------------------------------------------------
+
+/** 桌面已打开的项目，加上会话里出现过的目录，按会话数给出注脚。 */
+function projectEntries() {
+  const counts = new Map();
+  for (const session of state.index.sessions) {
+    const cwd = session.cwd || "";
+    if (cwd) counts.set(cwd, (counts.get(cwd) || 0) + 1);
+  }
+  const cwds = [...new Set([...state.index.projects, ...counts.keys()])];
+  return cwds.map((cwd) => ({ cwd, label: projectName(cwd), count: counts.get(cwd) || 0 }));
+}
+
+function filteredSessions() {
+  if (!state.projectFilter) return state.index.sessions;
+  return state.index.sessions.filter((session) => (session.cwd || "") === state.projectFilter);
+}
+
+function renderProjectFilter() {
+  const button = elements.projectFilter;
+  if (!button) return;
+  const entries = projectEntries();
+  // 只有一个项目时筛选没有意义，整条工具栏收起来。
+  const useless = entries.length < 2;
+  button.hidden = useless;
+  if (button.parentElement) button.parentElement.hidden = useless;
+  if (useless && state.projectFilter) state.projectFilter = "";
+  button.className = `picker-button${state.projectFilter ? " filtered" : ""}`;
+  if (!elements.projectFilterLabel) return;
+  const picked = entries.find((entry) => entry.cwd === state.projectFilter);
+  elements.projectFilterLabel.textContent = picked ? picked.label : "全部项目";
+}
+
+function openProjectFilter() {
+  const all = { value: "", label: "全部项目", note: `${state.index.sessions.length} 个会话` };
+  const options = projectEntries().map((entry) => ({
+    value: entry.cwd,
+    label: entry.label,
+    note: `${entry.count} 个会话 · ${entry.cwd}`,
+  }));
+  openPicker({
+    title: "筛选项目",
+    value: state.projectFilter,
+    options: [all, ...options],
+    empty: "桌面端还没有打开任何项目",
+    onPick: (cwd) => {
+      state.projectFilter = cwd;
+      renderProjectFilter();
+      renderList();
+    },
+  });
+}
+
+// --- 会话切换 -------------------------------------------------------------
+
+function sessionOption(session) {
+  return {
+    value: session.file,
+    label: session.title || "未命名对话",
+    note: [
+      session.project || projectName(session.cwd),
+      session.state !== "idle" ? STATE_LABEL[session.state] : "",
+      relativeTime(session.updatedAt),
+    ].filter(Boolean).join(" · "),
+  };
+}
+
+function openSessionPicker() {
+  const meta = indexEntry(state.current);
+  const cwd = meta ? meta.cwd || "" : "";
+  // 同项目的会话排在前面：切会话多半是在同一个项目里来回跳。
+  const sessions = state.index.sessions;
+  const near = sessions.filter((session) => (session.cwd || "") === cwd);
+  const far = sessions.filter((session) => (session.cwd || "") !== cwd);
+  openPicker({
+    title: "切换会话",
+    value: state.current,
+    options: [...near, ...far].map(sessionOption),
+    empty: "桌面端还没有会话",
+    onPick: (file) => openSession(file),
+  });
+}
+
+// --- 新建会话 -------------------------------------------------------------
+
+async function sendNewSession(cwd) {
+  state.awaitingNewSession = true;
+  if (elements.newSession) elements.newSession.disabled = true;
+  showNotice("正在桌面端新建会话…");
+  const sent = await send({ type: "command", command: { type: "new_session", cwd: cwd || "" } });
+  if (sent) return;
+  state.awaitingNewSession = false;
+  if (elements.newSession) elements.newSession.disabled = false;
+  showNotice("桌面端离线，暂时无法新建会话", "error");
+}
+
+/** 多个项目时先问在哪个项目里建；只有一个项目就直接建。 */
+function requestNewSession() {
+  if (state.awaitingNewSession) return undefined;
+  const entries = projectEntries();
+  if (entries.length < 2) return sendNewSession(entries.length ? entries[0].cwd : "");
+  const meta = indexEntry(state.current);
+  const preferred = state.projectFilter || (meta && meta.cwd) || "";
+  return openPicker({
+    title: "在哪个项目里新建会话",
+    value: preferred,
+    options: entries.map((entry) => ({ value: entry.cwd, label: entry.label, note: entry.cwd })),
+    empty: "桌面端还没有打开任何项目",
+    onPick: (cwd) => sendNewSession(cwd),
+  });
 }
 
 // --- 会话清单 -------------------------------------------------------------
@@ -789,9 +1128,10 @@ function groupTitle(text, count) {
 
 function renderList() {
   if (state.view !== "list") return;
-  const sessions = state.index.sessions;
+  renderProjectFilter();
+  const sessions = filteredSessions();
   // 还没拿到任何数据时保留骨架屏，不要先闪一下空白。
-  if (!state.greeted && !sessions.length) return;
+  if (!state.greeted && !state.index.sessions.length) return;
   const groups = [
     ["待你确认", sessions.filter((session) => session.state === "attention")],
     ["运行中", sessions.filter((session) => session.state === "running")],
@@ -822,6 +1162,9 @@ function renderList() {
   }
   state.rows = next;
   elements.listEmpty.hidden = sessions.length > 0 || !state.greeted;
+  elements.listEmpty.textContent = state.projectFilter
+    ? "这个项目下还没有会话。点顶栏的「+」可以直接新建一个。"
+    : "桌面端还没有会话。点顶栏的「+」可以直接新建一个。";
   renderListFoot();
 }
 
@@ -854,6 +1197,13 @@ function renderListFoot() {
   elements.listFoot.append(status, toggle, device);
 }
 
+/** 顶栏在会话页要给标题让位：用 body 类而不是逐个元素改 hidden。 */
+function setViewClass(view) {
+  const body = document.body;
+  if (!body || !body.classList) return;
+  body.classList.toggle("session-view", view === "session");
+}
+
 function tap(pattern) {
   try {
     if (navigator.vibrate) navigator.vibrate(pattern);
@@ -866,6 +1216,9 @@ function tap(pattern) {
 function showList() {
   const leaving = state.view === "session";
   state.view = "list";
+  closePicker();
+  closeFilePreview();
+  setViewClass("list");
   elements.list.hidden = false;
   elements.list.classList.remove("pushed");
   elements.back.hidden = true;
@@ -891,6 +1244,9 @@ async function openSession(file) {
   state.view = "session";
   state.fullRebuild = true;
   state.expandedHistory = false;
+  // 折叠状态按轮次记在 key 上，换会话时不能让上一会话的 key 串过来。
+  if (previous !== file) state.turnUi.clear();
+  setViewClass("session");
   elements.workspace.hidden = false;
   elements.workspace.classList.add("enter-right");
   elements.back.hidden = false;
@@ -933,12 +1289,6 @@ async function openSession(file) {
 }
 
 // --- 会话视图 -------------------------------------------------------------
-
-function messageKey(message, index) {
-  const entry = message.__historyEntryId || (message.remoteSelector && message.remoteSelector.entryId) || "";
-  const status = message.__failed ? "failed" : message.__pending ? "pending" : "done";
-  return `${message.role}:${entry || index}:${textOf(message).length}:${Array.isArray(message.content) ? message.content.length : 1}:${status}`;
-}
 
 function runRender() {
   state.renderQueued = false;
@@ -1015,6 +1365,18 @@ function buildMessageNode(message) {
   if (message.role === "assistant" && window.Markdown) content.innerHTML = window.Markdown.renderCached(text);
   else content.textContent = text;
   block.append(label, content);
+  if (failed) {
+    // 发送失败的消息要能救回来：点一下原地重发，不必重新打字。
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "message-edit";
+    retry.textContent = "重发";
+    retry.addEventListener("click", (event) => {
+      event.stopPropagation();
+      resendMessage(message);
+    });
+    block.appendChild(retry);
+  }
   if (userEditable(message)) {
     const edit = document.createElement("button");
     edit.type = "button";
@@ -1035,15 +1397,379 @@ function buildMessageNode(message) {
   return block;
 }
 
-function visibleMessages() {
-  const entry = currentSession();
-  if (!entry) return [];
-  return entry.messages.filter((message) => message && ["user", "assistant"].includes(message.role) && textOf(message).trim());
+// --- 分析与执行过程：与桌面端同一套分组与折叠方式 -------------------------
+// 桌面把「思考 / 阶段说明 / 工具批次」收进每一轮的折叠区，只把最终答复留在正文；
+// 手机端沿用同一套结构，工具图标也取自共享的 tool-icons.js，两端看到的是同一件事。
+
+const CHEVRON_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+const TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg>';
+const FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
+const FILE_TOOLS = new Set(["edit", "write", "apply_patch"]);
+const REASONING_SUMMARY_LIMIT = 180;
+
+/** 共享的工具图标与中文动作名；懒加载还没到位时退回纯文字，绝不卡住首屏。 */
+function toolIcons() {
+  return window.PiToolIcons || null;
 }
 
-function insertBeforeDetails(node) {
-  if (state.detailsNode) elements.conversation.insertBefore(node, state.detailsNode);
-  else elements.conversation.appendChild(node);
+function toolLabelOf(name) {
+  const icons = toolIcons();
+  return icons ? icons.toolRowLabel(name) : name || "工具";
+}
+
+function toolPreviewOf(tool) {
+  const icons = toolIcons();
+  return icons ? icons.toolKeyArg(tool.args, tool.name) : "";
+}
+
+function iconSpan(svg, extra = "") {
+  const span = document.createElement("span");
+  span.className = `tool-leading${extra ? ` ${extra}` : ""}`;
+  span.setAttribute("aria-hidden", "true");
+  span.innerHTML = svg;
+  return span;
+}
+
+function toolIconSpan(name) {
+  const icons = toolIcons();
+  if (!icons) return iconSpan(TERMINAL_ICON, "stroked");
+  return iconSpan(icons.toolIconSvg(icons.toolIconName(name)));
+}
+
+function chevronSpan() {
+  const span = document.createElement("span");
+  span.className = "turn-chevron";
+  span.setAttribute("aria-hidden", "true");
+  span.innerHTML = CHEVRON_ICON;
+  return span;
+}
+
+/** 折叠区的开合状态按轮次记住：重绘（流式追加）不会把用户展开的内容收回去。 */
+function turnUi(key) {
+  let ui = state.turnUi.get(key);
+  if (!ui) {
+    ui = { process: false, files: false, open: new Set() };
+    state.turnUi.set(key, ui);
+  }
+  return ui;
+}
+
+function collectTurnFile(turn, tool) {
+  if (!FILE_TOOLS.has(tool.name)) return;
+  const args = tool.args || {};
+  const path = args.path || args.file_path || args.filePath || toolPreviewOf(tool);
+  if (path && !turn.files.includes(path)) turn.files.push(path);
+}
+
+function thinkingParts(message) {
+  const parts = Array.isArray(message && message.content) ? message.content : [];
+  return parts
+    .filter((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim())
+    .map((part) => String(part.thinking));
+}
+
+/** 一轮里排在最后、且没有被工具打断的助手文字就是最终答复，其余都算过程。 */
+function splitTurn(turn) {
+  let cut = turn.items.length;
+  while (cut > 0 && turn.items[cut - 1].kind === "note") cut -= 1;
+  turn.process = turn.items.slice(0, cut);
+  turn.answer = turn.items.slice(cut);
+  turn.notes = turn.process.filter((item) => item.kind !== "activity").length;
+  turn.ops = turn.process.reduce((sum, item) => sum + (item.kind === "activity" ? item.tools.length : 0), 0);
+}
+
+/** 消息流 → 轮次。与桌面 chat-history.js 的分块规则保持一致。 */
+/** 重发一条失败的消息：清掉旧占位，按新的一条重新走发送流程。 */
+function resendMessage(message) {
+  const entry = currentSession();
+  const text = textOf(message).trim();
+  if (!entry || !text) return;
+  entry.messages = entry.messages.filter((item) => item !== message);
+  entry.pendingEcho = entry.pendingEcho.filter((item) => item !== message);
+  state.fullRebuild = true;
+  tap(8);
+  const echo = {
+    role: "user",
+    content: [{ type: "text", text }],
+    __pending: true,
+    __echoId: base64Url(randomBytes(8)),
+  };
+  sendSessionCommand({ type: "prompt", message: text }, { echo });
+}
+
+function buildTurns(messages) {
+  const turns = [];
+  const byId = new Map();
+  let turn = null;
+  let group = null;
+  const openTurn = (key) => {
+    turn = { key, user: null, items: [], files: [], process: [], answer: [], notes: 0, ops: 0, running: false };
+    turns.push(turn);
+    group = null;
+    return turn;
+  };
+  const openGroup = () => {
+    if (group) return group;
+    group = { kind: "activity", tools: [] };
+    turn.items.push(group);
+    return group;
+  };
+  messages.forEach((message, index) => {
+    if (!message || !message.role) return;
+    if (message.role === "user") {
+      if (!textOf(message).trim()) return;
+      openTurn(message.__historyEntryId || (message.remoteSelector && message.remoteSelector.entryId) || `u${index}`);
+      turn.user = message;
+      return;
+    }
+    if (!turn) openTurn(`t${index}`);
+    if (message.role === "assistant") {
+      for (const text of thinkingParts(message)) {
+        turn.items.push({ kind: "think", text });
+        group = null;
+      }
+      const text = textOf(message).trim();
+      if (text) {
+        turn.items.push({ kind: "note", message, text });
+        group = null;
+      }
+      for (const part of Array.isArray(message.content) ? message.content : []) {
+        if (!part || part.type !== "toolCall") continue;
+        const tool = {
+          id: part.id || "",
+          name: part.name || "工具",
+          args: part.arguments || part.input || part.args || {},
+          status: "running",
+        };
+        openGroup().tools.push(tool);
+        if (tool.id) byId.set(tool.id, tool);
+        collectTurnFile(turn, tool);
+      }
+      return;
+    }
+    if (message.role === "toolResult") {
+      const known = byId.get(message.toolCallId);
+      if (known) {
+        known.status = message.isError ? "error" : "done";
+        return;
+      }
+      const tool = {
+        id: message.toolCallId || "",
+        name: message.toolName || "工具",
+        args: message.args && typeof message.args === "object" ? message.args : {},
+        status: message.isError ? "error" : "done",
+      };
+      openGroup().tools.push(tool);
+      if (tool.id) byId.set(tool.id, tool);
+      collectTurnFile(turn, tool);
+      return;
+    }
+    if (message.role === "bashExecution") {
+      const failed = !!message.cancelled || (message.exitCode != null && message.exitCode !== 0);
+      openGroup().tools.push({
+        id: "",
+        name: "bash",
+        args: { command: message.command || "" },
+        status: failed ? "error" : "done",
+      });
+    }
+  });
+  for (const item of turns) splitTurn(item);
+  return turns;
+}
+
+function turnSignature(turn) {
+  const parts = [turn.key, turn.answer.length, turn.files.length, turn.running ? "r" : ""];
+  for (const item of turn.items) {
+    if (item.kind === "activity") parts.push(`a${item.tools.map((tool) => `${tool.name}${tool.status[0]}`).join(",")}`);
+    else parts.push(`${item.kind[0]}${item.text.length}`);
+  }
+  return parts.join("|");
+}
+
+function reasoningSummary(text) {
+  const line = String(text || "").replaceAll("**", "").trim();
+  if (!line) return "";
+  const first = line.split("\n")[0];
+  return first.length > REASONING_SUMMARY_LIMIT ? `${first.slice(0, REASONING_SUMMARY_LIMIT)}…` : first;
+}
+
+/** 折叠行的通用骨架：左侧折叠箭头 + 图标 + 标题，点整行开合。 */
+function foldRow(className, labelClass, icon, title, onToggle) {
+  const header = document.createElement("button");
+  header.type = "button";
+  header.className = className;
+  header.setAttribute("aria-expanded", "false");
+  const label = document.createElement("span");
+  label.className = labelClass;
+  label.textContent = title;
+  header.append(chevronSpan(), icon, label);
+  header.addEventListener("click", onToggle);
+  return { header, label };
+}
+
+function buildThinkNode(item, ui, key) {
+  const row = document.createElement("div");
+  const body = document.createElement("div");
+  body.className = "reasoning-body";
+  body.textContent = item.text;
+  const header = document.createElement("button");
+  header.type = "button";
+  header.className = "reasoning-header";
+  const title = document.createElement("span");
+  title.className = "reasoning-title";
+  title.textContent = "思考";
+  const summary = document.createElement("span");
+  summary.className = "reasoning-summary";
+  summary.textContent = reasoningSummary(item.text);
+  const sep = document.createElement("span");
+  sep.className = "tool-sep";
+  header.append(chevronSpan(), toolIconSpan("think"), title, sep, summary);
+  const paint = () => {
+    const open = ui.open.has(key);
+    row.className = `reasoning-row${open ? " expanded" : ""}`;
+    header.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  header.addEventListener("click", () => {
+    if (ui.open.has(key)) ui.open.delete(key);
+    else ui.open.add(key);
+    tap(4);
+    paint();
+  });
+  row.append(header, body);
+  paint();
+  return row;
+}
+
+const PATH_TOOLS = new Set(["read", "edit", "write", "apply_patch", "read_image"]);
+
+function buildToolRow(tool) {
+  const preview = toolPreviewOf(tool);
+  // 读过写过的文件，点一下就能在手机上看内容。
+  const openable = PATH_TOOLS.has(tool.name) && preview && !preview.includes(" ");
+  const row = document.createElement(openable ? "button" : "div");
+  if (openable) {
+    row.type = "button";
+    row.addEventListener("click", () => openFilePreview(preview));
+  }
+  row.className = `tool-row st-${tool.status}${openable ? " openable" : ""}`;
+  const label = document.createElement("span");
+  label.className = "tool-row-label";
+  label.textContent = toolLabelOf(tool.name);
+  const target = document.createElement("span");
+  target.className = "tool-row-preview";
+  target.textContent = preview;
+  const sep = document.createElement("span");
+  sep.className = "tool-sep";
+  row.append(toolIconSpan(tool.name), label, sep, target);
+  return row;
+}
+
+function buildActivityNode(group, ui, key) {
+  const box = document.createElement("div");
+  const body = document.createElement("div");
+  body.className = "activity-body";
+  for (const tool of group.tools) body.appendChild(buildToolRow(tool));
+  const running = group.tools.some((tool) => tool.status === "running");
+  const failed = group.tools.some((tool) => tool.status === "error");
+  const summary = running ? `正在执行 ${group.tools.length} 项操作` : `已执行 ${group.tools.length} 项操作`;
+  const { header } = foldRow("activity-header", "activity-summary", iconSpan(TERMINAL_ICON, "stroked"), summary, () => {
+    if (ui.open.has(key)) ui.open.delete(key);
+    else ui.open.add(key);
+    tap(4);
+    paint();
+  });
+  const status = running ? "running" : failed ? "error" : "done";
+  const paint = () => {
+    const open = ui.open.has(key);
+    box.className = `activity-group st-${status}${open ? " expanded" : ""}`;
+    header.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  box.append(header, body);
+  paint();
+  return box;
+}
+
+function buildFilesNode(turn, ui) {
+  const box = document.createElement("div");
+  const list = document.createElement("ul");
+  list.className = "turn-files-list";
+  for (const path of turn.files) {
+    const row = document.createElement("li");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "turn-file";
+    const name = document.createElement("span");
+    name.className = "turn-file-path";
+    name.textContent = path;
+    const go = document.createElement("span");
+    go.className = "turn-chevron open";
+    go.setAttribute("aria-hidden", "true");
+    go.innerHTML = CHEVRON_ICON;
+    open.append(toolIconSpan("edit"), name, go);
+    open.addEventListener("click", () => openFilePreview(path));
+    row.appendChild(open);
+    list.appendChild(row);
+  }
+  const { header } = foldRow("turn-files-header", "turn-files-title", iconSpan(FILES_ICON, "stroked"), `文件变更 · ${turn.files.length} 个文件`, () => {
+    ui.files = !ui.files;
+    tap(4);
+    paint();
+  });
+  const paint = () => {
+    box.className = `turn-files${ui.files ? " expanded" : ""}`;
+    header.setAttribute("aria-expanded", ui.files ? "true" : "false");
+  };
+  box.append(header, list);
+  paint();
+  return box;
+}
+
+function processLabel(turn) {
+  const parts = [];
+  if (turn.notes) parts.push(`${turn.notes} 条说明`);
+  if (turn.ops) parts.push(`${turn.ops} 项操作`);
+  if (turn.running) parts.push("进行中");
+  return parts.length ? `分析与执行过程 · ${parts.join(" · ")}` : "分析与执行过程";
+}
+
+function buildProcessNode(turn, ui) {
+  const box = document.createElement("div");
+  const body = document.createElement("div");
+  body.className = "turn-process-body";
+  turn.process.forEach((item, index) => {
+    const key = `${index}`;
+    if (item.kind === "think") return body.appendChild(buildThinkNode(item, ui, key));
+    if (item.kind === "activity") return body.appendChild(buildActivityNode(item, ui, key));
+    const note = document.createElement("div");
+    note.className = "process-note";
+    if (window.Markdown) note.innerHTML = window.Markdown.renderCached(item.text);
+    else note.textContent = item.text;
+    return body.appendChild(note);
+  });
+  const { header } = foldRow("turn-process-header", "turn-process-label", iconSpan(TERMINAL_ICON, "stroked"), processLabel(turn), () => {
+    ui.process = !ui.process;
+    tap(4);
+    paint();
+  });
+  const paint = () => {
+    box.className = `turn-process${ui.process ? " expanded" : ""}`;
+    header.setAttribute("aria-expanded", ui.process ? "true" : "false");
+  };
+  box.append(header, body);
+  paint();
+  return box;
+}
+
+function buildTurnNode(turn) {
+  const ui = turnUi(turn.key);
+  const node = document.createElement("div");
+  node.className = "turn";
+  if (turn.user) node.appendChild(buildMessageNode(turn.user));
+  if (turn.process.length) node.appendChild(buildProcessNode(turn, ui));
+  for (const item of turn.answer) node.appendChild(buildMessageNode(item.message));
+  if (turn.files.length) node.appendChild(buildFilesNode(turn, ui));
+  return node;
 }
 
 function updateMoreButton(start) {
@@ -1059,118 +1785,48 @@ function updateMoreButton(start) {
       });
       elements.conversation.prepend(state.moreNode);
     }
-    state.moreNode.textContent = `显示更早 ${start} 条消息`;
+    state.moreNode.textContent = `显示更早的 ${start} 轮对话`;
   } else if (state.moreNode) {
     state.moreNode.remove();
     state.moreNode = null;
   }
 }
 
+/** 只重画签名变了的轮次：流式追加时通常只有最后一轮在动。 */
 function renderMessages() {
   const stick = nearBottom();
-  const messages = visibleMessages();
-  const start = state.expandedHistory ? 0 : Math.max(0, messages.length - RENDER_LIMIT);
-  if (state.fullRebuild || messages.length < state.anchorStart + state.nodes.length || start < state.anchorStart) {
+  const entry = currentSession();
+  const meta = indexEntry(state.current);
+  const turns = buildTurns(entry ? entry.messages : []);
+  const last = turns.at(-1);
+  if (last && meta && meta.state === "running") last.running = true;
+  const start = state.expandedHistory ? 0 : Math.max(0, turns.length - TURN_LIMIT);
+  const visible = turns.slice(start);
+  const signatures = visible.map(turnSignature);
+  if (state.fullRebuild || state.turnStart !== start || state.turnNodes.length > visible.length) {
     elements.conversation.replaceChildren();
-    state.nodes = [];
-    state.renderedKeys = [];
-    state.anchorStart = start;
-    state.detailsNode = null;
+    state.turnNodes = [];
+    state.turnSignatures = [];
+    state.turnStart = start;
     state.moreNode = null;
-    state.detailsSignature = "";
-  }
-  while (state.anchorStart < start && state.nodes.length) {
-    state.nodes.shift().remove();
-    state.renderedKeys.shift();
-    state.anchorStart += 1;
   }
   updateMoreButton(start);
-  for (let index = state.anchorStart + state.nodes.length; index < messages.length; index += 1) {
-    const node = buildMessageNode(messages[index]);
-    insertBeforeDetails(node);
-    state.nodes.push(node);
-    state.renderedKeys.push(messageKey(messages[index], index));
-  }
-  const last = messages.length - 1;
-  if (last >= state.anchorStart && state.nodes.length) {
-    const key = messageKey(messages[last], last);
-    const slot = last - state.anchorStart;
-    if (state.renderedKeys[slot] !== key) {
-      const node = buildMessageNode(messages[last]);
-      state.nodes[slot].replaceWith(node);
-      state.nodes[slot] = node;
-      state.renderedKeys[slot] = key;
+  for (let index = 0; index < visible.length; index += 1) {
+    if (index < state.turnNodes.length) {
+      if (state.turnSignatures[index] === signatures[index]) continue;
+      const node = buildTurnNode(visible[index]);
+      state.turnNodes[index].replaceWith(node);
+      state.turnNodes[index] = node;
+      state.turnSignatures[index] = signatures[index];
+      continue;
     }
+    const node = buildTurnNode(visible[index]);
+    elements.conversation.appendChild(node);
+    state.turnNodes.push(node);
+    state.turnSignatures.push(signatures[index]);
   }
-  renderDetails();
   if (stick) elements.conversation.scrollTop = elements.conversation.scrollHeight;
   state.fullRebuild = false;
-}
-
-function detailsSignature(messages) {
-  const last = messages.at(-1);
-  return `${messages.length}:${last ? last.role : ""}:${Array.isArray(last && last.content) ? last.content.length : 0}`;
-}
-
-function renderDetails() {
-  const entry = currentSession();
-  const messages = entry ? entry.messages : [];
-  // 工具与文件清单只随消息结构变化，流式追加文字时不必重算。
-  const signature = detailsSignature(messages);
-  if (signature === state.detailsSignature && state.detailsNode) return;
-  state.detailsSignature = signature;
-  const details = toolDetails(messages);
-  if (!details.tools.length && !details.files.length) {
-    if (state.detailsNode) {
-      state.detailsNode.remove();
-      state.detailsNode = null;
-    }
-    return;
-  }
-  if (!state.detailsNode) {
-    state.detailsNode = document.createElement("div");
-    state.detailsNode.className = "conversation-foot";
-    elements.conversation.appendChild(state.detailsNode);
-  }
-  state.detailsNode.replaceChildren();
-  appendCollapsed(state.detailsNode, "分析与执行过程", details.tools, "process");
-  appendCollapsed(state.detailsNode, "文件变更", details.files, "files");
-}
-
-function toolDetails(messages) {
-  const tools = [];
-  const files = [];
-  for (const message of messages) {
-    const parts = Array.isArray(message && message.content) ? message.content : [];
-    for (const part of parts) {
-      if (!part || part.type !== "toolCall") continue;
-      const name = part.name || "工具";
-      tools.push(name);
-      const args = part.arguments || part.input || part.args || {};
-      if (["apply_patch", "edit", "write"].includes(name)) {
-        const path = args.path || args.file_path || args.filePath;
-        if (path) files.push(String(path));
-      }
-    }
-    if (message && ["toolResult", "bashExecution", "custom"].includes(message.role)) tools.push(message.toolName || "执行结果");
-  }
-  return { tools, files: [...new Set(files)] };
-}
-
-function appendCollapsed(root, title, items, className) {
-  if (!items.length) return;
-  const details = document.createElement("details");
-  details.className = `conversation-details ${className}`;
-  const summary = document.createElement("summary");
-  summary.textContent = `${title} · ${items.length}`;
-  const list = document.createElement("ul");
-  for (const item of items) {
-    const row = document.createElement("li");
-    row.textContent = item;
-    list.appendChild(row);
-  }
-  details.append(summary, list);
-  root.appendChild(details);
 }
 
 function respondInteraction(response) {
@@ -1184,34 +1840,67 @@ function respondInteraction(response) {
   });
 }
 
+/** 底部抽屉：选择项做成一张分组选项卡，确认类操作并排成一个动作行。 */
 function renderInteraction() {
   const entry = currentSession();
   const request = entry ? entry.interaction : null;
   elements.interaction.hidden = !request;
+  if (elements.interactionScrim) elements.interactionScrim.hidden = !request;
   elements.interaction.replaceChildren();
   if (!request) return;
+  const head = document.createElement("div");
+  head.className = "sheet-head";
   const title = document.createElement("strong");
   title.textContent = request.title || "需要确认";
-  const message = document.createElement("p");
-  message.textContent = request.message || "";
-  elements.interaction.append(title, message);
+  head.appendChild(title);
+  if (request.message) {
+    const message = document.createElement("p");
+    message.textContent = request.message;
+    head.appendChild(message);
+  }
+  elements.interaction.appendChild(head);
   if (request.method === "select") {
-    for (const value of request.options || []) elements.interaction.appendChild(buttonFor(value, () => respondInteraction({ value })));
+    const list = document.createElement("div");
+    list.className = "option-list";
+    for (const value of request.options || []) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "option-row";
+      const label = document.createElement("span");
+      label.className = "option-label";
+      label.textContent = value;
+      const go = document.createElement("span");
+      go.className = "option-go";
+      row.append(label, go);
+      row.addEventListener("click", () => respondInteraction({ value }));
+      list.appendChild(row);
+    }
+    elements.interaction.appendChild(list);
+    elements.interaction.appendChild(sheetActions(buttonFor("取消", () => respondInteraction({ cancelled: true }), "quiet")));
   } else if (request.method === "confirm") {
-    elements.interaction.append(
-      buttonFor("否", () => respondInteraction({ confirmed: false })),
+    elements.interaction.appendChild(sheetActions(
+      buttonFor("否", () => respondInteraction({ confirmed: false }), "quiet"),
       buttonFor("是", () => respondInteraction({ confirmed: true }), "primary")
-    );
+    ));
   } else {
     const input = document.createElement(request.method === "editor" ? "textarea" : "input");
     input.value = request.prefill || "";
     input.placeholder = request.placeholder || "";
     elements.interaction.append(
       input,
-      buttonFor("取消", () => respondInteraction({ cancelled: true })),
-      buttonFor("确定", () => respondInteraction({ value: input.value }), "primary")
+      sheetActions(
+        buttonFor("取消", () => respondInteraction({ cancelled: true }), "quiet"),
+        buttonFor("确定", () => respondInteraction({ value: input.value }), "primary")
+      )
     );
   }
+}
+
+function sheetActions(...buttons) {
+  const row = document.createElement("div");
+  row.className = "sheet-actions";
+  row.append(...buttons);
+  return row;
 }
 
 function buttonFor(label, action, style = "") {
@@ -1221,6 +1910,179 @@ function buttonFor(label, action, style = "") {
   button.textContent = label;
   button.addEventListener("click", action);
   return button;
+}
+
+// --- 文件预览与下载 -------------------------------------------------------
+// 桌面只放行「该会话项目目录内」的文件，手机这边负责展示：
+// 文本直接看，图片直接显示，二进制和超限文件只给元信息。
+
+const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+
+function formatSize(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function closeFilePreview() {
+  state.filePreview = null;
+  if (elements.filePreview) {
+    elements.filePreview.hidden = true;
+    elements.filePreview.replaceChildren();
+  }
+  if (elements.filePreviewScrim) elements.filePreviewScrim.hidden = true;
+}
+
+/** 手机浏览器差异大：能触发下载就下载，不能就退回到复制文本 / 长按存图。 */
+function saveFile(info) {
+  try {
+    const bytes = info.kind === "text"
+      ? new TextEncoder().encode(info.text)
+      : Uint8Array.from(atob(info.data || ""), (character) => character.charCodeAt(0));
+    const blob = new Blob([bytes], { type: info.mediaType || "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = info.name;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    tap(8);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function copyFileText(info, button) {
+  try {
+    await navigator.clipboard.writeText(info.text || "");
+    button.textContent = "已复制";
+    tap(6);
+  } catch {
+    button.textContent = "复制失败";
+  }
+  setTimeout(() => { button.textContent = "复制全文"; }, 1400);
+}
+
+function filePreviewBody(info) {
+  if (info.kind === "image") {
+    const image = document.createElement("img");
+    image.className = "file-preview-image";
+    image.alt = info.name;
+    image.src = `data:${info.mediaType};base64,${info.data}`;
+    return image;
+  }
+  if (info.kind === "text") {
+    const pre = document.createElement("pre");
+    pre.className = "file-preview-text";
+    const code = document.createElement("code");
+    code.textContent = info.text;
+    pre.appendChild(code);
+    return pre;
+  }
+  const note = document.createElement("p");
+  note.className = "file-preview-note";
+  note.textContent = info.kind === "too-large"
+    ? `文件有 ${formatSize(info.size)}，超过手机预览上限（${formatSize(info.limit)}），请在电脑上打开。`
+    : "这是二进制文件，手机上不做预览，可以直接下载。";
+  return note;
+}
+
+function renderFilePreview() {
+  const sheet = elements.filePreview;
+  if (!sheet) return;
+  const current = state.filePreview;
+  sheet.hidden = !current;
+  if (elements.filePreviewScrim) elements.filePreviewScrim.hidden = !current;
+  sheet.replaceChildren();
+  if (!current) return;
+
+  const head = document.createElement("div");
+  head.className = "file-preview-head";
+  const title = document.createElement("strong");
+  title.className = "file-preview-name";
+  title.textContent = current.info ? current.info.name : current.path.split(/[\\/]/).pop();
+  const meta = document.createElement("span");
+  meta.className = "file-preview-meta";
+  meta.textContent = current.error
+    ? current.error
+    : current.info ? `${formatSize(current.info.size)} · ${current.info.path}` : "正在读取…";
+  head.append(title, meta);
+  sheet.appendChild(head);
+
+  const body = document.createElement("div");
+  body.className = "file-preview-body";
+  if (current.error) {
+    const note = document.createElement("p");
+    note.className = "file-preview-note";
+    note.textContent = current.error;
+    body.appendChild(note);
+  } else if (!current.info) {
+    const note = document.createElement("p");
+    note.className = "file-preview-note";
+    note.textContent = "正在从电脑上读取…";
+    body.appendChild(note);
+  } else {
+    body.appendChild(filePreviewBody(current.info));
+  }
+  sheet.appendChild(body);
+
+  const actions = document.createElement("div");
+  actions.className = "sheet-actions";
+  actions.appendChild(buttonFor("关闭", () => closeFilePreview(), "quiet"));
+  const info = current.info;
+  if (info && info.kind === "text") {
+    const copy = buttonFor("复制全文", () => copyFileText(info, copy), "quiet");
+    actions.appendChild(copy);
+  }
+  if (info && info.kind !== "too-large") {
+    const download = buttonFor("下载", () => {
+      if (!saveFile(info)) showNotice("这个浏览器不允许直接下载，长按内容另存即可。", "error");
+    }, "primary");
+    download.classList.add("with-icon");
+    const icon = document.createElement("span");
+    icon.className = "button-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = DOWNLOAD_ICON;
+    download.prepend(icon);
+    actions.appendChild(download);
+  }
+  sheet.appendChild(actions);
+}
+
+/** 打开预览：先把抽屉亮出来占位，内容等桌面回执再补。 */
+async function openFilePreview(path) {
+  if (!path || !state.current) return;
+  const localId = base64Url(randomBytes(8));
+  state.filePreview = { localId, path, info: null, error: "" };
+  renderFilePreview();
+  tap(6);
+  const sent = await send({
+    type: "command",
+    localId,
+    command: { type: "read_file", file: state.current, path },
+  });
+  if (sent || !state.filePreview || state.filePreview.localId !== localId) return;
+  state.filePreview.error = "桌面端离线，暂时读不到这个文件。";
+  renderFilePreview();
+}
+
+function applyFilePreviewResult(payload) {
+  const current = state.filePreview;
+  if (!current || !payload.localId || payload.localId !== current.localId) return false;
+  const response = payload.response;
+  if (!response || response.success === false) {
+    current.error = (response && response.error) || "读取失败";
+  } else {
+    current.info = response.data || null;
+    current.error = current.info ? "" : "文件内容为空";
+  }
+  renderFilePreview();
+  return true;
 }
 
 function renderWorkspace() {
@@ -1234,6 +2096,9 @@ function renderWorkspace() {
   elements.project.textContent = (meta && meta.project) || projectName(bundle && bundle.cwd) || "PI Desktop";
   elements.title.textContent = session.sessionName || (meta && meta.title) || "会话";
   elements.title.dataset.state = meta ? meta.state : "idle";
+  // 流式光标只在会话真的在跑时出现，跟着索引里的状态走。
+  if (meta && meta.state === "running") elements.workspace.classList.add("running");
+  else elements.workspace.classList.remove("running");
   renderMessages();
   renderInteraction();
 }
@@ -1249,6 +2114,7 @@ async function sendSessionCommand(command, options = {}) {
   if (options.echo) {
     entry.pendingEcho.push(options.echo);
     entry.messages.push(options.echo);
+    armEchoTimeout(entry, options.echo);
     renderNow();
   }
   const sent = await send({ type: "command", file, localId, command });
@@ -1282,6 +2148,7 @@ function ensureRenderers() {
   renderersPromise = Promise.all([
     window.PiRemoteThinkingFilter ? true : loadScript("thinking-filter.js"),
     window.Markdown ? true : loadScript("markdown.js"),
+    window.PiToolIcons ? true : loadScript("tool-icons.js"),
   ]);
   return renderersPromise;
 }
@@ -1334,8 +2201,22 @@ async function renderCachedList() {
   return true;
 }
 
+// 点抽屉外的遮罩等同取消，符合原生底部弹层的习惯。
+if (elements.interactionScrim) {
+  elements.interactionScrim.addEventListener("click", () => respondInteraction({ cancelled: true }));
+}
+
+if (elements.pickerScrim) elements.pickerScrim.addEventListener("click", () => closePicker());
+if (elements.filePreviewScrim) elements.filePreviewScrim.addEventListener("click", () => closeFilePreview());
+if (elements.projectFilter) elements.projectFilter.addEventListener("click", () => openProjectFilter());
+if (elements.sessionPicker) elements.sessionPicker.addEventListener("click", () => openSessionPicker());
+if (elements.newSession) elements.newSession.addEventListener("click", () => requestNewSession());
+if (elements.themeToggle) elements.themeToggle.addEventListener("click", () => cycleTheme());
+
 elements.back.addEventListener("click", () => {
   tap(6);
+  if (state.filePreview) return closeFilePreview();
+  if (state.picker) return closePicker();
   if (history.state && history.state.session) {
     history.back();
     return;
@@ -1347,6 +2228,8 @@ elements.back.addEventListener("click", () => {
 
 // 安卓返回键与手势返回：先退回清单，而不是直接离开页面。
 window.addEventListener("popstate", () => {
+  closePicker();
+  closeFilePreview();
   if (state.view !== "session") return;
   if (state.current) unsubscribeSession(state.current);
   state.current = "";
@@ -1412,16 +2295,27 @@ elements.abort.addEventListener("click", () => {
   sendSessionCommand({ type: "abort" });
 });
 
-// 软键盘弹出时把可视高度还给页面，输入框不会被顶出屏幕。
-if (window.visualViewport) {
-  const fitKeyboard = () => {
-    const overlap = Math.max(0, window.innerHeight - window.visualViewport.height - window.visualViewport.offsetTop);
-    document.body.style.paddingBottom = overlap ? `${overlap}px` : "";
-    if (state.view === "session" && overlap) elements.conversation.scrollTop = elements.conversation.scrollHeight;
-  };
-  window.visualViewport.addEventListener("resize", fitKeyboard);
-  window.visualViewport.addEventListener("scroll", fitKeyboard);
+/**
+ * 页面高度以 visualViewport 的实测值为准，而不是 100dvh。
+ * 微信 / QQ 的内置浏览器里 dvh 会把浏览器自己的工具条算进来，页面比可视区域高，
+ * 停靠在底部的输入框就被推到屏幕外；软键盘弹出时同一条路径也会收缩，正好复用。
+ */
+function fitViewport() {
+  const view = window.visualViewport;
+  const height = Math.round(view ? view.height : window.innerHeight);
+  if (!height) return;
+  const root = document.documentElement;
+  if (root && root.style) root.style.setProperty("--app-height", `${height}px`);
+  // 键盘顶上来时把最新一条留在视线里。
+  if (state.view === "session") elements.conversation.scrollTop = elements.conversation.scrollHeight;
 }
+
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", fitViewport);
+  window.visualViewport.addEventListener("scroll", fitViewport);
+}
+window.addEventListener("orientationchange", () => setTimeout(fitViewport, 120));
+window.addEventListener("resize", fitViewport);
 
 // 下拉到顶再继续下拉：重新拉取会话清单。
 let pullStart = 0;
@@ -1464,6 +2358,9 @@ async function boot() {
   if (!window.isSecureContext || !crypto.subtle) throw new Error("手机控制页面必须通过 HTTPS 打开");
   if (/MicroMessenger/i.test(navigator.userAgent)) document.body.classList.add("wechat-browser");
   registerServiceWorker();
+  fitViewport();
+  renderThemeButton();
+  watchSystemTheme();
   prefetchRenderers();
   state.device = RemoteStore.device();
   const fresh = pairingFromHash();

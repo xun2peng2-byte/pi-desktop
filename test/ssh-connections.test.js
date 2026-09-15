@@ -180,6 +180,24 @@ test("private-key invocation enables public-key auth and keeps passphrases out o
   assert.equal(windows.marker, "PI_SFTP_DONE:");
 });
 
+test("密码认证的 SFTP 不传 -b，避免 BatchMode 挡掉 sshpass 的口令提示", () => {
+  const runtime = { sshpassPath: "/bin/sshpass", sftpPath: "/usr/bin/sftp" };
+  const base = { id: "pw-one", name: "pw target", host: "host", port: 22, username: "root", authType: "password" };
+
+  const linux = buildSftpInvocation(runtime, base, { knownHostsPath: "/tmp/known_hosts", platform: "linux" });
+  assert.deepEqual(linux.args.slice(0, 2), ["-e", runtime.sftpPath]);
+  // -b 会强制 BatchMode，口令提示不再出现，sshpass 无从应答，密码连接必然 Permission denied。
+  assert.equal(linux.args.includes("-b"), false);
+  assert.ok(linux.args.includes("BatchMode=no"));
+  assert.deepEqual(linux.args.slice(-1), ["root@host"]);
+
+  const windows = buildSftpInvocation({ sshpassPath: "/bin/sshpass", sftpPath: "C:/runtime/sftp.exe" }, base, { knownHostsPath: "/tmp/known_hosts", platform: "win32" });
+  const windowsLine = windows.args[windows.args.indexOf("/c") + 1];
+  assert.match(windowsLine, /^C:\/runtime\/sftp\.exe /);
+  assert.doesNotMatch(windowsLine, /(^| )-b( |$)/);
+  assert.equal(windows.marker, "PI_SFTP_DONE:");
+});
+
 test("OpenSSH discovery resolves saved hosts, wildcard defaults, quoted keys, and Windows paths", (t) => {
   const home = tempDir(t);
   const sshDir = path.join(home, ".ssh");

@@ -254,6 +254,31 @@ test("channel manager exposes the command routing API used by agent IPC", async 
   assert.equal(clients[0].commands.at(-1).type, "set_model");
 });
 
+test("permission mode hot-applies to live channels and rejects unsupported modes", async (t) => {
+  const { manager } = createHarness(new Map(), {
+    getAgentKernel: () => ({ id: "dsh", path: process.execPath, permissionMode: "workspace" }),
+  });
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  assert.ok(channel, "dsh 频道应已建立");
+  const applied = [];
+  channel.client.setPermissionMode = (mode) => { applied.push(mode); return mode; };
+
+  assert.deepEqual(manager.getActiveKernel(), { id: "dsh", path: process.execPath, permissionMode: "workspace" });
+  assert.equal(manager.setPermissionMode("full-access"), "full-access");
+  assert.deepEqual(applied, ["full-access"]);
+  assert.equal(manager.getActiveKernel().permissionMode, "full-access");
+  // 切换档位不重启进程：原频道仍然活着，并沿用新的审批策略。
+  assert.equal(manager.activeChannel(), channel);
+
+  // dsh 的 ACP profile 不暴露沙箱切换：只读档位必须显式失败。
+  assert.throws(() => manager.setPermissionMode("read-only"), /不支持/);
+  // pi 由内置审批策略控制，没有可选档位。
+  await manager.setKernel({ id: "pi", path: "" });
+  assert.throws(() => manager.setPermissionMode("workspace"), /不支持/);
+});
+
 test("Codex does not persist an empty channel until it has a user turn", async (t) => {
   const persisted = [];
   const { manager, clients } = createHarness(new Map(), {

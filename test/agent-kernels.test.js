@@ -7,6 +7,8 @@ const {
   approvalPolicyForMode,
   kernelConfig,
   normalizePermissionMode,
+  permissionModesForKernel,
+  isPermissionModeSupported,
   permissionProfileForMode,
   sandboxModeForMode,
   sandboxPolicyForMode,
@@ -35,6 +37,22 @@ test("normalizes kernels and keeps Pi as the default", () => {
   assert.equal(KERNELS.codex.capabilities.history, true);
   assert.equal(KERNELS.codex.capabilities.model, true);
   assert.equal(KERNELS.codex.capabilities.thinking, true);
+});
+
+test("permission modes are per kernel: dsh has no read-only, pi has none", () => {
+  assert.deepEqual(permissionModesForKernel("codex"), ["read-only", "workspace", "full-access"]);
+  // dsh 的 ACP profile 不暴露沙箱切换，只读档位无法强制，因此不提供。
+  assert.deepEqual(permissionModesForKernel("dsh"), ["workspace", "full-access"]);
+  assert.deepEqual(permissionModesForKernel("pi"), []);
+  assert.deepEqual(permissionModesForKernel("unknown"), []);
+  assert.equal(isPermissionModeSupported("codex", "read-only"), true);
+  assert.equal(isPermissionModeSupported("codex", ":danger-full-access"), true);
+  assert.equal(isPermissionModeSupported("dsh", "full-access"), true);
+  assert.equal(isPermissionModeSupported("dsh", "read-only"), false);
+  assert.equal(isPermissionModeSupported("pi", "workspace"), false);
+  // 返回的是副本：调用方改不动内核能力表。
+  permissionModesForKernel("dsh").push("read-only");
+  assert.deepEqual(permissionModesForKernel("dsh"), ["workspace", "full-access"]);
 });
 
 test("Windows fallback finds the user bin when PATH does not contain Codex", () => {

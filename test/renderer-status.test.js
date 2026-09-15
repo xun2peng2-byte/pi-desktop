@@ -70,7 +70,9 @@ test("streaming thought label follows the current run phase", () => {
     state: { runPhase: "tool", blocks: [{ phEl: { querySelector: () => label } }] },
     runPhaseLabel: (phase) => ({ tool: "执行工具", waiting: "等待操作" }[phase] || "运行中"),
   });
-  vm.runInContext(`${source.slice(start, end)}; refreshStreamingThought()`, context);
+  // 切片末尾可能停在一行注释上：必须换行再调用，否则在 LF 检出的机器上
+  // 这句会被注释吞掉，测试变成什么都没跑。
+  vm.runInContext(`${source.slice(start, end)}\nrefreshStreamingThought()`, context);
   assert.equal(label.textContent, "执行工具");
   vm.runInContext('state.runPhase = "waiting"; refreshStreamingThought()', context);
   assert.equal(label.textContent, "等待操作");
