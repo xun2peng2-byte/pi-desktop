@@ -23,9 +23,7 @@
     "lint": "eslint \"src/**/*.js\" \"tools/**/*.js\" \"test/*.test.js\" eslint.config.js",
     "test:unit": "node --test test/*.test.js",
     "test:coverage": "node --experimental-test-coverage --test --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js",
-    "smoke": "node test/rpc-smoke.js",
-    "pycharm:package": "node tools/pycharm-plugin.js package",
-    "pycharm:import": "node tools/pycharm-plugin.js import"
+    "smoke": "node test/rpc-smoke.js"
   },
   "license": "MIT",
   "updateUrl": "",

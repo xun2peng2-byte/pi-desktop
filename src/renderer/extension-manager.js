@@ -18,9 +18,6 @@ let emTab = "context";
 let emData = null; // 最近一次扫描结果
 let emPkgOp = null; // 进行中的包操作 { opId, label }
 let emPkgOpSeq = 0;
-let emPycharmOp = null;
-let emPycharmOpSeq = 0;
-let emPycharmLog = null;
 let emDiagErrors = []; // 扩展加载错误诊断 [{ path, message }]
 let emDiagRunning = false;
 let emDiagPendingSeq = null;
@@ -140,19 +137,6 @@ api.onPkgOutput((msg) => {
   log.scrollTop = log.scrollHeight;
 });
 
-api.onPycharmPluginOutput((msg) => {
-  if (!emPycharmOp || msg.operationId !== emPycharmOp.operationId || !emPycharmLog) return;
-  const line = msg.stream === "stderr" ? `! ${msg.line}` : msg.line;
-  emPycharmLog.lines.push(line);
-  const log = els.extensionsModal.querySelector("#em-pycharm-log");
-  if (!log) return;
-  log.classList.remove("hidden");
-  const entry = document.createElement("div");
-  entry.textContent = line;
-  log.appendChild(entry);
-  log.scrollTop = log.scrollHeight;
-});
-
 /** 改动后统一处理：应用热重启返回的 bundle + 提示 + 重扫 */
 function applyExtChangeResult(res, msg) {
   if (res && res.bundle) {
@@ -192,7 +176,6 @@ async function renderExtensionManager() {
 
   let html = `<h3>扩展与插件</h3>`;
   html += `<div class="modal-message">管理 pi 本体之外的所有附加内容（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。改动保存后 pi 自动热重启生效。</div>`;
-  html += renderPycharmActions();
   html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
   for (const t of EM_TABS) {
     const errDot =
@@ -222,73 +205,10 @@ async function renderExtensionManager() {
   m.querySelector("#em-open-dir").addEventListener("click", () => {
     emFireAndForget(() => api.extOpenDir(res.agentDir), "打开配置目录失败");
   });
-  m.querySelector("#em-pycharm-package").addEventListener("click", () => {
-    void runPycharmPlugin("package", "打包 PyCharm 插件");
-  });
-  m.querySelector("#em-pycharm-import").addEventListener("click", () => {
-    void runPycharmPlugin("import", "导入到 PyCharm");
-  });
-  syncPycharmActions();
   bindEmTabAction();
 
   renderEmContent();
   return seq;
-}
-
-function renderPycharmActions() {
-  const lines = emPycharmLog ? emPycharmLog.lines : [];
-  return `<div class="em-pycharm-bar">
-    <div class="em-pycharm-main">
-      <div class="em-pycharm-title">PyCharm 插件</div>
-      <div class="em-pycharm-desc">打包独立插件，或直接导入已检测到的 PyCharm 安装。</div>
-      <div class="em-pycharm-status" id="em-pycharm-status"></div>
-    </div>
-    <div class="em-pycharm-actions">
-      <button class="btn" id="em-pycharm-package" type="button">打包插件</button>
-      <button class="btn btn-send" id="em-pycharm-import" type="button">导入到 PyCharm</button>
-    </div>
-  </div>
-  <div class="em-log ${lines.length ? "" : "hidden"}" id="em-pycharm-log">${lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("")}</div>`;
-}
-
-function syncPycharmActions() {
-  const packageButton = els.extensionsModal.querySelector("#em-pycharm-package");
-  const importButton = els.extensionsModal.querySelector("#em-pycharm-import");
-  const status = els.extensionsModal.querySelector("#em-pycharm-status");
-  const busy = !!emPycharmOp;
-  if (packageButton) {
-    packageButton.disabled = busy;
-    packageButton.textContent = busy && emPycharmOp.action === "package" ? "打包中…" : "打包插件";
-  }
-  if (importButton) {
-    importButton.disabled = busy;
-    importButton.textContent = busy && emPycharmOp.action === "import" ? "导入中…" : "导入到 PyCharm";
-  }
-  if (status) status.textContent = busy ? `${emPycharmOp.label}，请等待完成…` : "";
-}
-
-async function runPycharmPlugin(action, label) {
-  if (emPycharmOp) return;
-  const operationId = `pycharm-${++emPycharmOpSeq}`;
-  emPycharmOp = { action, label, operationId };
-  emPycharmLog = { lines: [`> ${label}`], error: null };
-  syncPycharmActions();
-  const res = await emApiCall(() => api.pycharmPluginRun(action, operationId), `${label}失败`);
-  if (!res || !res.ok) {
-    emPycharmLog.error = (res && res.error) || `${label}失败`;
-    emPycharmLog.lines.push(`✗ ${emPycharmLog.error}`);
-    showErrorToast(emPycharmLog.error, res && res.detail);
-  } else {
-    emPycharmLog.lines.push("✓ 完成");
-    toast(`${label}完成`, "info", 4000);
-  }
-  emPycharmOp = null;
-  syncPycharmActions();
-  const log = els.extensionsModal.querySelector("#em-pycharm-log");
-  if (log) {
-    log.classList.remove("hidden");
-    log.innerHTML = emPycharmLog.lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
-  }
 }
 
 function renderEmTabAction() {

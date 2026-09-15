@@ -26,7 +26,7 @@ test("platform IPC composes feature registrars with their owned dependencies", a
     appearanceStore: {}, extensions: {}, restartIdleChannels: () => {}, sendToRenderer: () => {}, git: {}, gitOps: {}, frontendPackager: {}, frontendPublisher: {}, sitePublisher: {}, contextCwds: new Map(), updater: {}, restartRecoveryStore: { save: () => {} }, channelManager: { killAllChannels: () => {}, runningSessions: () => [], getCurrentCwd: () => "/cwd" }, resolvePiCli: () => {}, modelsStore: {}, providerAutomation: {}, resourceReloader: {}, piMaintenance: {}, codexAccount: {}, getCodexFastMode: () => false, setCodexFastMode: () => false, resolveChatFile: () => {}, selectProjectOpenerCommand: () => {}, launchProjectOpener: () => {}, getWindow: () => null,
     UpdateController,
   };
-  for (const name of ["registerAppearanceIpc", "registerExtensionsIpc", "registerPycharmPluginIpc", "registerGitIpc", "registerRuntimeIpc", "registerFileIpc", "registerProjectOpenerIpc"]) {
+  for (const name of ["registerAppearanceIpc", "registerExtensionsIpc", "registerGitIpc", "registerRuntimeIpc", "registerFileIpc", "registerProjectOpenerIpc"]) {
     deps[name] = (options) => calls.push([name, options]);
   }
 
@@ -36,7 +36,6 @@ test("platform IPC composes feature registrars with their owned dependencies", a
   assert.deepEqual(calls.map(([name]) => name), [
     "registerAppearanceIpc",
     "registerExtensionsIpc",
-    "registerPycharmPluginIpc",
     "registerGitIpc",
     "update",
     "register-update",
@@ -44,10 +43,10 @@ test("platform IPC composes feature registrars with their owned dependencies", a
     "registerFileIpc",
     "registerProjectOpenerIpc",
   ]);
-  assert.equal(calls[3][1].getCwd({ id: 1 }), "/cwd");
-  assert.equal(calls[4][1].killAllChannels, deps.channelManager.killAllChannels);
-  assert.equal(calls[6][1].getCodexFastMode, deps.getCodexFastMode);
-  assert.equal(calls[6][1].setCodexFastMode, deps.setCodexFastMode);
-  assert.equal(calls[7][1].spawn, deps.spawn);
-  assert.equal(calls[7][1].platform, "test-platform");
+  assert.equal(calls[2][1].getCwd({ id: 1 }), "/cwd");
+  assert.equal(calls[3][1].killAllChannels, deps.channelManager.killAllChannels);
+  assert.equal(calls[5][1].getCodexFastMode, deps.getCodexFastMode);
+  assert.equal(calls[5][1].setCodexFastMode, deps.setCodexFastMode);
+  assert.equal(calls[6][1].spawn, deps.spawn);
+  assert.equal(calls[6][1].platform, "test-platform");
 });

@@ -155,12 +155,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("ext:pkgOutput", listener);
     return () => ipcRenderer.removeListener("ext:pkgOutput", listener);
   },
-  pycharmPluginRun: (action, operationId) => ipcRenderer.invoke("pycharmPlugin:run", action, operationId),
-  onPycharmPluginOutput: (callback) => {
-    const listener = (_event, msg) => callback(msg);
-    ipcRenderer.on("pycharm-plugin:output", listener);
-    return () => ipcRenderer.removeListener("pycharm-plugin:output", listener);
-  },
 
   // 关于窗口：版本信息 + pi 更新
   versionInfo: () => ipcRenderer.invoke("app:versionInfo"),

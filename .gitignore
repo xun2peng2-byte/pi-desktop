@@ -1,9 +1,6 @@
 node_modules/
 dist/
 release/
-pycharm-plugin/.gradle/
-pycharm-plugin/.intellijPlatform/
-pycharm-plugin/build/
 vendor/
 tools/release.config.json
 

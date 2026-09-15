@@ -51,8 +51,6 @@ function managerPrelude() {
     let emRenderSeq = 0;
     let emTab = "context";
     let emData = null;
-    let emPycharmOp = null;
-    let emPycharmLog = null;
     let emDiagErrors = [];
     const EM_TABS = [
       { id: "context", label: "上下文" },
@@ -63,7 +61,6 @@ function managerPrelude() {
       { id: "packages", label: "包" },
     ];
     const button = { addEventListener() {}, disabled: false };
-    function renderPycharmPluginBar() { return ""; }
     function renderEmTabAction() { return ""; }
     function selectEmTab() {}
     function closeExtensionManager() {}
@@ -95,7 +92,6 @@ function createManagerHarness() {
     },
     api: {
       extScan: () => new Promise((resolve) => resolvers.push(resolve)),
-      pycharmPluginStatus: () => Promise.resolve({ ok: true }),
     },
     escapeHtml: (value) => String(value),
   });
