@@ -91,6 +91,15 @@ test("AppConfigStore persists Codex sessions with a kernel mapping", (t) => {
   assert.equal(store.getSessionKernel("codex-thread-1"), null);
 });
 
+test("旧版本的 dsh 占位标题（dsh 会话 <id 前 8 位>）不再出现在会话列表里", (t) => {
+  const dir = tempDir(t);
+  const store = new AppConfigStore(path.join(dir, "config.json"), dir);
+  store.setDshSession({ file: "dsh-0dfda80a", id: "0dfda80a", cwd: dir, title: "dsh 会话 0dfda80a", mtime: 7 });
+  store.setDshSession({ file: "dsh-real-1", id: "real-1", cwd: dir, title: "真实的对话", mtime: 8 });
+
+  assert.deepEqual(store.getDshSessions().map((session) => session.file), ["dsh-real-1"]);
+});
+
 test("AppConfigStore keeps dsh sessions in their own index next to Codex", (t) => {
   const dir = tempDir(t);
   const store = new AppConfigStore(path.join(dir, "config.json"), dir);

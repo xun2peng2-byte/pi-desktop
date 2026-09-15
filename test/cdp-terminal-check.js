@@ -94,6 +94,25 @@ async function main() {
   check("关闭标签会释放对应终端", (await evaluate(`document.querySelectorAll(".terminal-instance").length`)) === 1);
 
   console.log("== 收起后保留终端 ==");
+  console.log("== 最小化终端面板 ==");
+  await evaluate(`document.getElementById("terminal-minimize").click()`);
+  const minimizedPanel = await evaluate(`(() => {
+    const root = document.getElementById("terminal-panel");
+    return {
+      minimized: root.classList.contains("minimized"),
+      height: Math.round(root.getBoundingClientRect().height),
+      stage: getComputedStyle(document.getElementById("terminal-stage")).display,
+      tabs: document.querySelectorAll(".terminal-tab").length,
+    };
+  })()`);
+  check("最小化只保留标题栏并保留会话", minimizedPanel.minimized && minimizedPanel.height <= 60 && minimizedPanel.stage === "none" && minimizedPanel.tabs === 1, minimizedPanel);
+  await evaluate(`document.getElementById("terminal-minimize").click()`);
+  const restoredPanel = await evaluate(`(() => {
+    const root = document.getElementById("terminal-panel");
+    return { minimized: root.classList.contains("minimized"), height: Math.round(root.getBoundingClientRect().height) };
+  })()`);
+  check("再次点击还原终端高度", !restoredPanel.minimized && restoredPanel.height >= 150, restoredPanel);
+
   await evaluate(`document.getElementById("terminal-hide").click()`);
   check("收起按钮隐藏面板", await evaluate(`document.getElementById("terminal-panel").classList.contains("hidden")`));
   await evaluate(`document.getElementById("btn-terminal").click()`);

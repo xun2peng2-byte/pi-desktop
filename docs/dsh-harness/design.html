@@ -254,7 +254,7 @@
   <tr><td><code>switch_session</code></td><td><code>session/resume</code></td><td>只恢复日志，不回放；历史从镜像读。</td></tr>
   <tr><td><code>get_messages</code></td><td>无</td><td>返回适配器内存里的 <code>messages</code>；冷启动从镜像文件加载。</td></tr>
   <tr><td><code>get_session_stats</code></td><td>最近一次 <code>usage_update</code></td><td>喂给上下文占用环。</td></tr>
-  <tr><td><code>compact</code> / <code>fork</code> / <code>delete_session</code> / <code>get_commands</code> / extensions</td><td>ACP 不支持</td><td><code>capabilityError</code>；删除只从 pi-desktop 的会话索引里移除（不动 ~/.dsh）；压缩交给 dsh 自动策略。</td></tr>
+  <tr><td><code>compact</code> / <code>fork</code> / <code>delete_session</code> / <code>get_commands</code> / extensions</td><td>ACP 不支持</td><td><code>capabilityError</code>；删除只从 pi-desktop 的会话索引里移除（不动 ~/.dsh）；压缩交给 dsh 自动策略。因为删不掉 dsh 侧的会话，桌面端只在真正发过消息时登记索引（见「会话索引」）。</td></tr>
 </table></div>
 
 <h3>ACP 通知 → pi 事件</h3>
@@ -291,7 +291,7 @@
 <h2>六、会话、历史与用量</h2>
 <ul>
   <li><strong>会话标识</strong>：沿用 Codex 的做法，用虚拟文件名 <code>dsh-&lt;sessionId&gt;</code>；<code>sessions.js</code> 的 <code>resolveSessionKernel</code>、<code>app-config-store</code> 的 <code>setSessionKernel</code> 白名单、<code>usage.js</code> 的 <code>normalizeKernelId</code> 都把 <code>dsh</code> 加进合法值。</li>
-  <li><strong>会话索引</strong>：主进程维护 <code>dshSessions</code> 表（id → cwd、标题、mtime、模型），来源两处：适配器建会话时写入；打开项目时调一次 <code>session/list</code>（带 cwd 过滤）把 dsh web 端建的会话也并进来。仿照 <code>app-config-store.js</code> 第 282 到 344 行的 Codex 索引实现。</li>
+  <li><strong>会话索引</strong>：主进程维护 <code>dshSessions</code> 表（id → cwd、标题、mtime、模型），只有一处来源：适配器在会话真正有内容（发过消息或改过名）时写入。不做 <code>session/list</code> 导入 —— dsh 自己的会话表里主要是各客户端启动时留下的空会话（每次切内核都会新建一个），导进来就是一排没有历史、没有标题、时间全为“刚刚”的幽灵条目，而且删掉下次同步又回来。</li>
   <li><strong>历史镜像</strong>：dsh 的会话日志是 <code>session.v3.jsonl.zstd</code>，格式内部、带压缩，不去解析。适配器把每轮的用户消息、助手消息、工具调用、结果追加写到 <code>userData/dsh-history/&lt;sessionId&gt;.jsonl</code>；resume 时先读镜像再连 dsh。仅在 dsh web 端跑过的会话没有镜像，列表中标「历史不可见」，仍可继续对话。</li>
   <li><strong>用量</strong>：<code>usage_update</code> 只给 used/size，没有输入/输出 token 拆分与费用。用量面板按内核过滤时 dsh 记录显示上下文占用曲线，费用列留空，并在面板脚注说明。</li>
 </ul>

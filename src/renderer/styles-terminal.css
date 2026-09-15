@@ -15,6 +15,9 @@
 }
 .terminal-panel.hidden { display: none; }
 .terminal-panel.maximized { --terminal-panel-height: min(72vh, 680px); }
+.terminal-panel.minimized { --terminal-panel-height: 37px; min-height: 0; }
+.terminal-panel.minimized .terminal-stage,
+.terminal-panel.minimized .terminal-resizer { display: none; }
 
 .terminal-resizer {
   position: absolute;
@@ -130,6 +133,9 @@ body.terminal-row-resizing * { cursor: row-resize !important; }
 .terminal-restore-icon { display: none; }
 .terminal-panel.maximized .terminal-expand-icon { display: none; }
 .terminal-panel.maximized .terminal-restore-icon { display: block; }
+.terminal-unminimize-icon { display: none; }
+.terminal-panel.minimized .terminal-minimize-icon { display: none; }
+.terminal-panel.minimized .terminal-unminimize-icon { display: block; }
 
 .terminal-stage {
   position: relative;

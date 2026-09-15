@@ -5,6 +5,7 @@
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
   const DEFAULT_HEIGHT = 280;
+  const MINIMIZED_FALLBACK_HEIGHT = 37;
   const sessions = new Map();
   const pendingData = new Map();
   const pendingExit = new Map();
@@ -15,6 +16,8 @@ window.TerminalPanel = (() => {
   let runtimePromise = null;
   let resizeFrame = 0;
   let previousHeight = DEFAULT_HEIGHT;
+  let minimizedRestoreHeight = DEFAULT_HEIGHT;
+  let minimizedRestoreMaximized = false;
 
   const $ = (id) => document.getElementById(id);
   const panel = () => $("terminal-panel");
@@ -38,6 +41,7 @@ window.TerminalPanel = (() => {
     $("terminal-new").addEventListener("click", () => createTerminal());
     $("terminal-hide").addEventListener("click", hide);
     $("terminal-maximize").addEventListener("click", toggleMaximize);
+    $("terminal-minimize").addEventListener("click", toggleMinimize);
     $("terminal-tabs").addEventListener("click", (event) => {
       const close = event.target.closest("[data-terminal-close]");
       const tab = event.target.closest("[data-terminal-id]");
@@ -58,6 +62,7 @@ window.TerminalPanel = (() => {
     });
     window.addEventListener("resize", scheduleFit);
     bindResizer();
+    syncPanelButtons();
   }
 
   function toggle() {
@@ -308,7 +313,8 @@ window.TerminalPanel = (() => {
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = 0;
       const session = sessions.get(activeId);
-      if (!session || panel().classList.contains("hidden") || session.container.hidden) return;
+      if (!session || panel().classList.contains("hidden")) return;
+      if (panel().classList.contains("minimized") || session.container.hidden) return;
       try {
         session.fitAddon.fit();
         if (session.terminal.cols !== session.lastCols || session.terminal.rows !== session.lastRows) {
@@ -401,11 +407,60 @@ window.TerminalPanel = (() => {
 
   function toggleMaximize() {
     const root = panel();
-    if (!root.classList.contains("maximized")) previousHeight = root.getBoundingClientRect().height;
+    if (root.classList.contains("minimized")) {
+      root.classList.remove("minimized");
+      root.classList.add("maximized");
+      root.style.removeProperty("--terminal-panel-height");
+      syncPanelButtons();
+      scheduleFit(true);
+      return;
+    }
+    if (!root.classList.contains("maximized")) previousHeight = Math.max(150, Math.round(root.getBoundingClientRect().height));
     const maximized = root.classList.toggle("maximized");
-    if (!maximized) setHeight(previousHeight);
-    updateMaximizeButton();
+    if (maximized) root.style.removeProperty("--terminal-panel-height");
+    else setHeight(previousHeight, false);
+    syncPanelButtons();
     scheduleFit(true);
+  }
+
+  function toggleMinimize() {
+    if (panel().classList.contains("minimized")) restorePanel();
+    else minimizePanel();
+  }
+
+  // 最小化只保留标题栏，终端进程与会话在折叠状态下继续运行。
+  function minimizePanel() {
+    const root = panel();
+    if (root.classList.contains("minimized")) return;
+    minimizedRestoreHeight = Math.max(150, Math.round(root.getBoundingClientRect().height));
+    minimizedRestoreMaximized = root.classList.contains("maximized");
+    root.classList.remove("maximized");
+    root.classList.add("minimized");
+    setHeight(minimizedPanelHeight(), false);
+    syncPanelButtons();
+    scheduleFit(false);
+  }
+
+  function restorePanel() {
+    const root = panel();
+    if (!root.classList.contains("minimized")) return;
+    root.classList.remove("minimized");
+    if (minimizedRestoreMaximized) root.classList.add("maximized");
+    if (root.classList.contains("maximized")) root.style.removeProperty("--terminal-panel-height");
+    else setHeight(minimizedRestoreHeight, false);
+    syncPanelButtons();
+    scheduleFit(true);
+  }
+
+  function minimizedPanelHeight() {
+    const head = panel().querySelector(".terminal-panel-head");
+    const measured = head ? Math.round(head.getBoundingClientRect().height) : 0;
+    return (measured > 0 ? measured : MINIMIZED_FALLBACK_HEIGHT - 1) + 1;
+  }
+
+  function syncPanelButtons() {
+    updateMaximizeButton();
+    updateMinimizeButton();
   }
 
   function updateMaximizeButton() {
@@ -416,6 +471,15 @@ window.TerminalPanel = (() => {
     button.setAttribute("aria-label", maximized ? "还原终端面板" : "最大化终端面板");
   }
 
+  function updateMinimizeButton() {
+    const minimized = panel().classList.contains("minimized");
+    const button = $("terminal-minimize");
+    if (!button) return;
+    button.setAttribute("aria-pressed", String(minimized));
+    PiTooltip.setText(button, minimized ? "展开终端面板" : "最小化终端面板");
+    button.setAttribute("aria-label", minimized ? "展开终端面板" : "最小化终端面板");
+  }
+
   function setHeight(height, persist = true) {
     const rounded = Math.round(Number(height) || DEFAULT_HEIGHT);
     panel().style.setProperty("--terminal-panel-height", `${rounded}px`);
@@ -424,6 +488,7 @@ window.TerminalPanel = (() => {
 
   function persistHeight() {
     try {
+      if (panel().classList.contains("minimized")) return;
       const height = Math.round(panel().getBoundingClientRect().height);
       if (height >= 150) localStorage.setItem(STORAGE_KEY, String(height));
     } catch {

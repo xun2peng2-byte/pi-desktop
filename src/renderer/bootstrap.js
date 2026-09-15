@@ -126,8 +126,6 @@ async function boot() {
   if (els.aboutOverlay.classList.contains("hidden")) els.input.focus();
 
   await connectionReady;
-  // dsh 自己建的会话（dsh web 端）不在本地会话目录里，切到 DeepSeek 内核时后台并进索引。
-  if (state.agentKernel.id === "dsh" && typeof KernelSwitch !== "undefined") KernelSwitch.syncSessions();
   await sessionsReady.catch(() => {});
   applyRestartRecovery(info.restartRecovery);
   // 小窗启动（#popout=nonce）时认领拆分出去的标签，否则恢复主窗口布局。

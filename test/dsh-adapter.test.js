@@ -9,7 +9,6 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { DshAcpAdapter } = require("../src/main/dsh-adapter");
-const { listDshSessions } = require("../src/main/dsh-acp");
 const { kernelForVirtualSession, virtualSessionFile, parseKernelVersion, versionAtLeast } = require("../src/main/agent-kernels");
 
 // 探针实测的 configOptions 形状：model 是分组的 select，值是 ["provider","model"] JSON 串。
@@ -364,34 +363,6 @@ test("一轮失败以「本轮出错」收尾：留在会话里，且不当作�
   assert.deepEqual(mirror.map((entry) => entry.message.role), ["user", "assistant"]);
   assert.equal(mirror[1].message.stopReason, "error");
   fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test("listDshSessions 用临时进程列会话，不解析 dsh 私有日志", async () => {
-  const proc = fakeDsh();
-  proc.stdin.write = ((original) => (line, callback) => {
-    const message = JSON.parse(line);
-    if (message.method === "session/list") {
-      proc.writes.push(message);
-      if (callback) callback();
-      setImmediate(() => proc.stdout.emit("data", Buffer.from(`${JSON.stringify({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: { sessions: [{ sessionId: "web-1", cwd: "/project", updatedAt: "2026-09-14T01:02:03.000Z" }] },
-      })}\n`)));
-      return;
-    }
-    original(line, callback);
-  })(proc.stdin.write);
-
-  const sessions = await listDshSessions({ executable: process.execPath, cwd: "/project", spawnFn: () => proc });
-  assert.deepEqual(sessions, [{
-    id: "web-1",
-    cwd: "/project",
-    title: null,
-    timestamp: "2026-09-14T01:02:03.000Z",
-    mtime: Date.parse("2026-09-14T01:02:03.000Z"),
-  }]);
-  assert.equal(proc.killed, true);
 });
 
 test("虚拟会话命名空间与版本比较是纯函数", () => {

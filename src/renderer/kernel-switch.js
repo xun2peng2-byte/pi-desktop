@@ -98,7 +98,6 @@ const KernelSwitch = (() => {
         return false;
       }
       toast(`已切到 ${target.title}，并在当前项目新开了会话`, "success");
-      if (kernelId === "dsh") syncSessions();
       return true;
     } catch (error) {
       showErrorToast(`切换到 ${target.title} 失败`, String(error && error.message ? error.message : error));
@@ -112,17 +111,6 @@ const KernelSwitch = (() => {
   function cycle() {
     const index = KERNELS.findIndex((kernel) => kernel.id === currentId());
     return select(KERNELS[(index + 1) % KERNELS.length].id);
-  }
-
-  /** dsh 自己建的会话（dsh web 端）并入桌面端索引；没有历史镜像，只能继续对话。 */
-  async function syncSessions() {
-    try {
-      dshStatus = await api.getDshStatus({ sync: true, cwd: state.cwd || null });
-      if (dshStatus && dshStatus.ok) await refreshSessions(false);
-    } catch (error) {
-      console.error("[kernel switch] dsh session sync failed", error);
-    }
-    return dshStatus;
   }
 
   function ensureSettingsOverlay() {
@@ -156,7 +144,7 @@ const KernelSwitch = (() => {
         const saved = await api.setDshPath(input.value.trim());
         if (!saved || !saved.ok) throw new Error((saved && saved.error) || "路径保存失败");
         toast("已保存 dsh CLI 路径", "success");
-        await refreshStatus({ sync: false });
+        await refreshStatus();
       } catch (error) {
         showErrorToast("dsh CLI 路径不可用", String(error && error.message ? error.message : error));
       } finally {
@@ -185,17 +173,16 @@ const KernelSwitch = (() => {
       line.classList.remove("ok");
       return;
     }
-    const parts = [`dsh ${status.version || "已就绪"}`, status.executable || "自动查找", `${status.sessions || 0} 个已索引会话`];
-    if (status.sessionError) parts.push(`会话同步失败：${status.sessionError}`);
+    const parts = [`dsh ${status.version || "已就绪"}`, status.executable || "自动查找", `${status.sessions || 0} 个桌面端会话`];
     line.textContent = parts.join(" · ");
     line.classList.add("ok");
     line.classList.remove("error");
   }
 
-  async function refreshStatus({ sync = true } = {}) {
+  async function refreshStatus() {
     renderStatus(null);
     try {
-      dshStatus = await api.getDshStatus({ sync, cwd: state.cwd || null });
+      dshStatus = await api.getDshStatus();
     } catch (error) {
       dshStatus = { ok: false, error: String(error && error.message ? error.message : error) };
     }
@@ -209,7 +196,7 @@ const KernelSwitch = (() => {
     const overlay = ensureSettingsOverlay();
     overlay.classList.remove("hidden");
     if (status) renderStatus(status);
-    else refreshStatus({ sync: true });
+    else refreshStatus();
   }
 
   document.addEventListener("keydown", (event) => {
@@ -221,5 +208,5 @@ const KernelSwitch = (() => {
 
   build();
 
-  return { KERNELS, select, cycle, render, syncSessions, openSettings, refreshStatus, currentId };
+  return { KERNELS, select, cycle, render, openSettings, refreshStatus, currentId };
 })();

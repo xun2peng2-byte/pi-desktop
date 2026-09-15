@@ -85,7 +85,7 @@ async function screenshot(name) {
   // 首次启动（全新 userData）会弹出「更新内容」弹窗盖住工作台，截图前先关掉。
   await evaluate(`(() => { document.getElementById("about-overlay") && document.getElementById("about-overlay").classList.add("hidden"); return true; })()`);
 
-  const status = await evaluate(`(async () => api.getDshStatus({ sync: false }))()`);
+  const status = await evaluate(`(async () => api.getDshStatus())()`);
   if (!status || !status.ok || !status.available) {
     console.log(`SKIP dsh 不可用：${(status && status.error) || "未知原因"}`);
     process.exit(0);
@@ -136,6 +136,9 @@ async function screenshot(name) {
   check("供应商显示名取自 dsh 分组名", dshState.providerNames["deepseek-official"] === "DeepSeek", dshState.providerNames);
   check("推理档位来自 dsh", dshState.levels.includes("off") && dshState.levels.length >= 4, dshState.levels);
   check("Codex Fast 开关在 dsh 下隐藏", dshState.fastHidden === true, dshState.fastHidden);
+  // 回归：切内核只是拿一个内核侧会话，不能把 dsh 自己会话表里的空会话导进列表（幽灵条目）。
+  const listedDsh = await evaluate(`(() => (state.sessions || []).filter((s) => s.kernel === "dsh").map((s) => s.file + ":" + s.title))()`);
+  check("切到 dsh 后列表里没有未使用过的会话", listedDsh.length === 0, listedDsh);
   await screenshot("cdp-kernel-switch-dsh.png");
 
   // 一轮真实对话：先通过输入框右下角的模型弹层显式选模型（ACP profile 的默认模型在部分网关未开通）。

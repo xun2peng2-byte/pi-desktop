@@ -38,8 +38,7 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
-const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, virtualSessionFile } = require("./agent-kernels");
-const { listDshSessions } = require("./dsh-acp");
+const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
@@ -259,52 +258,7 @@ const saveDshPath = (value) => {
   return { path: next };
 };
 
-/** 把 dsh 自己建的会话（如 dsh web）并进桌面端索引：它们没有本地历史镜像。 */
-async function syncDshSessions(executable, cwd) {
-  const listed = await listDshSessions({ executable, cwd, env: systemProxyEnvironment() });
-  if (!listed.length) return 0;
-  const known = new Map(configStore.getDshSessions().map((session) => [session.file, session]));
-  for (const session of listed) {
-    const file = virtualSessionFile("dsh", session.id);
-    const knownSession = known.get(file);
-    const generic = `dsh 会话 ${session.id.slice(0, 8)}`;
-    configStore.setDshSession({
-      file,
-      id: session.id,
-      cwd: session.cwd || cwd,
-      timestamp: session.timestamp,
-      name: knownSession && knownSession.name ? knownSession.name : null,
-      // 标题只升级不降级：镜像里的首条用户消息 > ACP 自己给的标题 > 已索引标题（可能是用户改过的）> 占位名。
-      title: (knownSession && knownSession.name) || readDshMirrorTitle(session.id) || session.title || (knownSession && knownSession.title) || generic,
-      model: knownSession ? knownSession.model : null,
-      thinkingLevel: knownSession ? knownSession.thinkingLevel : "off",
-      mtime: session.mtime || (knownSession && knownSession.mtime) || Date.now(),
-    });
-  }
-  return listed.length;
-}
-
-/** 历史镜像里第一条用户消息：dsh 自己的会话日志不可读，镜像是有历史时的唯一标题来源。 */
-function readDshMirrorTitle(sessionId) {
-  try {
-    const raw = fs.readFileSync(path.join(app.getPath("userData"), "dsh-history", `${sessionId}.jsonl`), "utf8");
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      const entry = JSON.parse(line);
-      const message = entry && entry.message;
-      if (!message || message.role !== "user") continue;
-      const text = typeof message.content === "string"
-        ? message.content
-        : Array.isArray(message.content) ? message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join(" ") : "";
-      if (text.trim()) return text.trim().split("\n")[0].slice(0, 120);
-    }
-  } catch {
-    // 没有镜像就是没有镜像
-  }
-  return null;
-}
-
-async function getDshStatus({ sync = false, cwd = null } = {}) {
+async function getDshStatus() {
   const kernel = getDshKernel();
   let executable = null;
   let version = null;
@@ -315,21 +269,13 @@ async function getDshStatus({ sync = false, cwd = null } = {}) {
   } catch (probeError) {
     error = String(probeError && probeError.message ? probeError.message : probeError);
   }
-  let sessionError = null;
-  if (sync && executable) {
-    try {
-      await syncDshSessions(executable, cwd || resolveStartupCwd());
-    } catch (syncError) {
-      sessionError = String(syncError && syncError.message ? syncError.message : syncError);
-    }
-  }
   return {
     available: !error,
     executable,
     version,
     path: kernel.path,
     error,
-    sessionError,
+    // 只数桌面端自己索引过的会话：dsh 自己的会话表里全是各客户端启动时留下的空会话。
     sessions: configStore.getDshSessions().length,
   };
 }

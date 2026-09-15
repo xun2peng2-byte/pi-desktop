@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   setSystemProxy: (enabled) => ipcRenderer.invoke("systemProxy:set", enabled === true),
   getAgentKernel: () => ipcRenderer.invoke("agentKernel:get"),
   setAgentKernel: (config) => ipcRenderer.invoke("agentKernel:set", config || {}),
-  getDshStatus: (options) => ipcRenderer.invoke("dsh:status", options || {}),
+  getDshStatus: () => ipcRenderer.invoke("dsh:status"),
   setDshPath: (value) => ipcRenderer.invoke("dsh:setPath", value || ""),
   openDshWeb: () => ipcRenderer.invoke("dsh:openWeb"),
   connect: (cwd) => ipcRenderer.invoke("pi:connect", cwd),

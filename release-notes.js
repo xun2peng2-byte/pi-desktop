@@ -7,6 +7,19 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.17",
+      date: "2026-09-14",
+      title: "新增 DeepSeek Harness 内核，自更新改用 fetch + merge",
+      highlights: [
+        "新增 DeepSeek Harness 内核适配与通用外部会话支持，可在 Pi、Codex 与 DSH 内核之间切换。",
+        "应用自更新改用 fetch + merge，支持本地分叉提交的合并，本地改动不再中断更新。",
+        "更新提示徽标移至标签栏，窗口失焦时通过系统通知提醒新版本。",
+        "优化启动性能与配置写入，修复浏览器进程残留与全新克隆启动即崩的问题。",
+        "修复 Windows 下 npm 全局 dsh 的 .cmd 启动失败，并清理临时上传文件。",
+        "修复切换到 DeepSeek 内核后会话列表被 dsh 自己会话表里的空会话灌满的问题：切过去不再冒出没有历史、时间全是“刚刚”的条目。",
+      ],
+    },
+    {
       version: "1.5.16",
       date: "2026-09-11",
       title: "修复失效项目目录导致的启动失败与带口令私钥的传输挂起",

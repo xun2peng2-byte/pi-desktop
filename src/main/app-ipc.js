@@ -113,11 +113,10 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, validateA
 }
 
 function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
-  ipcMain.handle("dsh:status", async (_event, options) => {
+  ipcMain.handle("dsh:status", async () => {
     if (typeof getDshStatus !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
-    const payload = options && typeof options === "object" ? options : {};
     try {
-      return { ok: true, ...(await getDshStatus({ sync: payload.sync === true, cwd: payload.cwd || null })) };
+      return { ok: true, ...(await getDshStatus()) };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }

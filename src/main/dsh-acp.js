@@ -1,12 +1,7 @@
 "use strict";
 
-// DeepSeek Harness 的 ACP 协议层：只做值解析与一次性会话列表探测，不含会话运行时。
+// DeepSeek Harness 的 ACP 协议层：只做值解析，不含会话运行时。
 // 逐会话的事件映射在 dsh-adapter.js，这里保持纯函数（可单测、无进程状态）。
-
-const { spawn } = require("child_process");
-const fs = require("fs");
-const { StringDecoder } = require("string_decoder");
-const { buildKernelLaunch, DSH_ACP_PROTOCOL_VERSION } = require("./agent-kernels");
 
 function rpcError(error) {
   const message = error && (error.message || (error.data && error.data.message)) || "dsh 请求失败";
@@ -117,77 +112,6 @@ function modelOptionToModels(option) {
   return models;
 }
 
-/**
- * 独立探测：起一个临时 dsh ACP 进程列出该目录下的会话。
- * 用于把「在 dsh web 端建的会话」并进桌面端索引（它们没有本地历史镜像）。
- */
-async function listDshSessions({ executable, cwd, env, timeoutMs = 15000, spawnFn = spawn, fsImpl = fs, platform = process.platform } = {}) {
-  if (!executable) throw new Error("DeepSeek Harness CLI 路径为空");
-  const launch = buildKernelLaunch({ id: "dsh", path: executable }, { platform, fsImpl });
-  const proc = spawnFn(launch.executable, launch.args, {
-    cwd,
-    env: { ...process.env, ...(env || {}) },
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    shell: false,
-    windowsVerbatimArguments: launch.windowsVerbatimArguments === true,
-  });
-  const pending = new Map();
-  const decoder = new StringDecoder("utf8");
-  let buffer = "";
-  let nextId = 1;
-  proc.stdout.on("data", (chunk) => {
-    buffer += decoder.write(chunk);
-    let index;
-    while ((index = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, index).trim();
-      buffer = buffer.slice(index + 1);
-      if (!line) continue;
-      let message;
-      try { message = JSON.parse(line); } catch { continue; }
-      const item = message.id != null ? pending.get(String(message.id)) : null;
-      if (!item) continue;
-      pending.delete(String(message.id));
-      if (item.timer) clearTimeout(item.timer);
-      if (message.error) item.reject(rpcError(message.error));
-      else item.resolve(message.result || {});
-    }
-  });
-  const call = (method, params) => new Promise((resolve, reject) => {
-    const id = String(nextId++);
-    const timer = setTimeout(() => {
-      if (!pending.delete(id)) return;
-      reject(new Error(`等待 dsh ${method} 响应超时`));
-    }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  });
-  try {
-    await call("initialize", {
-      protocolVersion: DSH_ACP_PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-      clientInfo: { name: "PI Desktop", title: "PI Desktop", version: "1.5.16" },
-    });
-    const result = await call("session/list", cwd ? { cwd } : {});
-    return (Array.isArray(result.sessions) ? result.sessions : []).map((session) => ({
-      id: String(session.sessionId || session.id || ""),
-      cwd: typeof session.cwd === "string" ? session.cwd : cwd || "",
-      title: typeof session.title === "string" ? session.title : null,
-      timestamp: typeof session.updatedAt === "string" ? session.updatedAt : null,
-      mtime: Date.parse(session.updatedAt || "") || null,
-    })).filter((session) => session.id);
-  } finally {
-    for (const item of pending.values()) {
-      if (item.timer) clearTimeout(item.timer);
-      item.reject(new Error("dsh session/list 已结束"));
-    }
-    pending.clear();
-    try { proc.stdin.end(); } catch { /* ignore */ }
-    try { proc.kill(); } catch { /* ignore */ }
-  }
-}
-
-
 module.exports = {
   rpcError,
   bodyText,
@@ -199,5 +123,4 @@ module.exports = {
   normalizeModelSelection,
   optionEntries,
   modelOptionToModels,
-  listDshSessions,
 };

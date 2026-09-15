@@ -3,6 +3,10 @@
 const fs = require("fs");
 const { VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
 
+// 旧版本切到 dsh 内核时会把 dsh 自己会话表里的会话并进索引，标题是 `dsh 会话 <id 前 8 位>`。
+// 那批条目既不是桌面端建的会话，也没有历史镜像，等于空会话：只做兼容过滤，不再产生新条目。
+const LEGACY_DSH_PLACEHOLDER_TITLE = /^dsh 会话 .{8}$/;
+
 // 高频小改动合并为一次落盘（逐条 sessionKernels、逐次模型选择等都走全量写）。
 const WRITE_DEBOUNCE_MS = 200;
 
@@ -289,7 +293,7 @@ class AppConfigStore {
         size: Number.isSafeInteger(session.size) ? session.size : 0,
         kernel,
       }))
-      .filter((session) => session.title !== "(empty session)" || !!session.name)
+      .filter((session) => (session.title !== "(empty session)" && !LEGACY_DSH_PLACEHOLDER_TITLE.test(session.title)) || !!session.name)
       .sort((a, b) => b.mtime - a.mtime);
   }
 
