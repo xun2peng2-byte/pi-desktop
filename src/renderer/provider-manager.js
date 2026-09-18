@@ -20,6 +20,7 @@ const CC_SWITCH_AGENTS = {
 };
 const OPENCODE_GO_PROVIDER_ID = "opencode-go";
 const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
+const CODEX_WEEK_MINUTES = 7 * 24 * 60;
 let pvCcSwitchImport = null;
 let pvProviderQuery = "";
 
@@ -119,9 +120,8 @@ async function renderProviderList() {
     (id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim()
   );
   const codexConnected = !!(codex && codex.ok && codex.connected);
-  html += renderSubscriptionStatus(codexConnected, goConnected);
-  html += renderCodexCard(codex);
-  html += renderGoCard(goConnected);
+  if (codexConnected) html += renderCodexCard(codex);
+  if (goConnected) html += renderGoCard(true);
   // 识图模型卡片：列出所有供应商中支持图片输入的模型，供无视觉模型回退与 agent 识图工具使用
   const visionModels = [];
   const imageModels = [];
@@ -137,10 +137,14 @@ async function renderProviderList() {
       }
     }
   }
-  html += renderVisionModelCard(visionModels, res.visionModel || null);
-  html += renderImageModelCard(imageModels, res.imageModel || null);
   html += renderProviderSearch(families.length);
   html += renderProviderRows(families);
+  html += `<details class="pv-advanced" id="pv-more-settings"><summary>更多设置 · ${!codexConnected || !goConnected ? "官方登录、" : ""}识图与生图模型</summary>`;
+  if (!codexConnected) html += renderCodexCard(codex);
+  if (!goConnected) html += renderGoCard(false);
+  html += renderVisionModelCard(visionModels, res.visionModel || null);
+  html += renderImageModelCard(imageModels, res.imageModel || null);
+  html += `</details>`;
   html +=
     `<div class="modal-buttons pv-footer">` +
     `<button class="btn" id="pv-close">关闭</button>` +
@@ -164,7 +168,10 @@ async function renderProviderList() {
   const codexLogin = m.querySelector("#pv-codex-login");
   if (codexLogin) codexLogin.addEventListener("click", connectCodex);
   const codexUsage = m.querySelector("#pv-codex-usage");
-  if (codexUsage) codexUsage.addEventListener("click", openCodexUsage);
+  if (codexUsage) {
+    m.querySelector("#pv-codex-refresh").addEventListener("click", () => refreshCodexUsage(codexUsage));
+    void refreshCodexUsage(codexUsage);
+  }
   const codexLogout = m.querySelector("#pv-codex-logout");
   if (codexLogout) codexLogout.addEventListener("click", disconnectCodex);
   const codexFast = m.querySelector("#pv-codex-fast");
@@ -262,18 +269,6 @@ async function renderProviderList() {
   if (goLogin) goLogin.addEventListener("click", renderGoLoginDialog);
   const goLogout = m.querySelector("#pv-go-logout");
   if (goLogout) goLogout.addEventListener("click", () => deleteProvider(OPENCODE_GO_PROVIDER_ID));
-}
-
-function renderSubscriptionStatus(codexConnected, goConnected) {
-  const codex = codexConnected ? "Codex 已登录" : "Codex 未登录";
-  const go = goConnected ? "OpenCode Go 已连接" : "OpenCode Go 未连接";
-  return (
-    `<div class="pv-subscription-status">` +
-    `<div class="pv-subscription-title">官方订阅状态</div>` +
-    `<div class="pv-subscription-items"><span class="${codexConnected ? "connected" : ""}">${codex}</span><span class="${goConnected ? "connected" : ""}">${go}</span></div>` +
-    `<div class="pv-subscription-hint">两者凭据独立保存；Codex 退出登录不会影响 OpenCode Go。</div>` +
-    `</div>`
-  );
 }
 
 function renderProviderSearch(total) {
@@ -473,11 +468,14 @@ function renderCodexCard(status) {
     `<div class="pv-go-title">Codex · ChatGPT 订阅${connected ? '<span class="pv-badge">已登录</span>' : ""}</div>` +
     `<div class="pv-go-sub">${escapeHtml(error || (connected ? "ChatGPT OAuth · 凭据由 Pi 自动刷新" : "使用 ChatGPT Plus / Pro 账户登录"))}</div>` +
     `</div><div class="pv-go-actions">` +
-    (connected ? `<button class="btn btn-send" id="pv-codex-usage">查看额度</button>` +
-      `<label class="pv-codex-fast"><input type="checkbox" id="pv-codex-fast"${fastMode ? " checked" : ""}> Fast</label>` : "") +
+    (connected ? `<label class="pv-codex-fast"><input type="checkbox" id="pv-codex-fast"${fastMode ? " checked" : ""}> Fast</label>` : "") +
     `<button class="btn${connected ? "" : " btn-send"}" id="pv-codex-login">${connected ? "重新登录" : "登录 Codex"}</button>` +
     (connected ? `<button class="btn pv-del" id="pv-codex-logout">退出</button>` : "") +
-    `</div></div>`
+    `</div>` +
+    (connected ? `<section class="pv-codex-quota" aria-label="Codex 官方账户额度">` +
+      `<div class="pv-codex-quota-head"><strong>官方账户额度</strong><button class="btn" id="pv-codex-refresh">刷新</button></div>` +
+      `<div id="pv-codex-usage" aria-live="polite"></div></section>` : "") +
+    `</div>`
   );
 }
 
@@ -512,22 +510,31 @@ async function disconnectCodex() {
   applyModelsChangeResult(res, "已退出 Codex");
 }
 
-async function openCodexUsage() {
-  const button = els.providersModal.querySelector("#pv-codex-usage, #pv-codex-refresh");
+async function refreshCodexUsage(container) {
+  const button = container.parentElement.querySelector("#pv-codex-refresh");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "读取中…";
-  const res = await api.getCodexUsage();
-  if (!res || !res.ok) {
+  container.setAttribute("aria-busy", "true");
+  if (!container.innerHTML) container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方额度…</div>';
+  try {
+    const res = await api.getCodexUsage();
+    if (!res || !res.ok) throw new Error((res && res.error) || "Codex 额度读取失败");
+    if (!container.isConnected) return;
+    container.innerHTML = renderCodexUsage(res);
+  } catch (error) {
+    if (!container.isConnected) return;
+    container.innerHTML = `<div class="pv-error" role="alert">${escapeHtml(error.message)}；请点击刷新重试。</div>`;
+  } finally {
     button.disabled = false;
-    button.textContent = "查看额度";
-    showErrorToast((res && res.error) || "Codex 额度读取失败", res && res.detail);
-    return;
+    button.textContent = "刷新";
+    container.setAttribute("aria-busy", "false");
   }
-  renderCodexUsage(res);
 }
 
 function codexWindowLabel(minutes) {
   if (!Number.isFinite(minutes)) return "额度窗口";
+  if (minutes === CODEX_WEEK_MINUTES) return "周额度（7 天）";
   if (minutes % 1440 === 0) return `${minutes / 1440} 天窗口`;
   if (minutes % 60 === 0) return `${minutes / 60} 小时窗口`;
   return `${minutes} 分钟窗口`;
@@ -560,7 +567,6 @@ function renderCodexWindow(window) {
 }
 
 function renderCodexUsage(usage) {
-  const m = els.providersModal;
   const limits = Array.isArray(usage.limits) ? usage.limits : [];
   const groups = limits.map((limit) => (
     `<section class="codex-limit">` +
@@ -573,14 +579,11 @@ function renderCodexUsage(usage) {
   const credits = usage.credits && usage.credits.hasCredits
     ? `<span>Credits：${escapeHtml(usage.credits.unlimited ? "不限额" : usage.credits.balance || "0")}</span>`
     : "";
-  m.innerHTML =
-    `<h3>Codex 额度</h3>` +
+  return (
     `<div class="codex-usage-meta"><span>套餐：${escapeHtml(usage.planType || "未知")}</span>${credits}</div>` +
     `<div class="codex-usage-list">${groups}</div>` +
-    `<div class="modal-buttons"><button class="btn" id="pv-codex-back">返回</button>` +
-    `<button class="btn btn-send" id="pv-codex-refresh">刷新</button></div>`;
-  m.querySelector("#pv-codex-back").addEventListener("click", renderProviderList);
-  m.querySelector("#pv-codex-refresh").addEventListener("click", openCodexUsage);
+    `<div class="codex-window-reset">更新于 ${escapeHtml(new Date().toLocaleTimeString("zh-CN"))} · 以官方返回数据为准</div>`
+  );
 }
 
 function renderGoLoginDialog() {

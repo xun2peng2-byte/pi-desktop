@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.pi.desktop.review.PiContextTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-08-24T13:24:19.365Z" hostname="DESKTOP-RN3FB79" time="0.083">
+  <properties/>
+  <testcase name="promptWithoutSelectionOnlyIncludesTheFilePath()" classname="com.pi.desktop.review.PiContextTest" time="0.078"/>
+  <testcase name="promptWithoutContextStaysUnwrapped()" classname="com.pi.desktop.review.PiContextTest" time="0.0"/>
+  <testcase name="promptIncludesSelectionLocationAndLanguage()" classname="com.pi.desktop.review.PiContextTest" time="0.003"/>
+  <system-out><![CDATA[Test log file: file:///D:/PycharmProjects/pi-desktop/pycharm-plugin/build/idea-sandbox/PY-2025.3.2/log-test/idea.log
+]]></system-out>
+  <system-err><![CDATA[Configuration file for j.u.l.LogManager does not exist: D:\DevTools\gradle-home\caches\8.14.3\transforms\a3c2c45dfa10c8b2c04f0eabfd170b58\transformed\pycharm-2025.3.2-win\test-log.properties
+]]></system-err>
+</testsuite>

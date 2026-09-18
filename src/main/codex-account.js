@@ -233,7 +233,8 @@ async function codexUsage(loadRuntime, fetchImpl) {
 
 function createCodexAccountService(options) {
   const loadRuntime = createRuntimeLoader(options);
-  const fetchImpl = options.fetch || globalThis.fetch;
+  // 代理会在启动后或设置切换时替换全局 fetch，不能在创建服务时捕获旧函数。
+  const fetchImpl = options.fetch || ((...args) => globalThis.fetch(...args));
   const isBrowserCallbackAvailableImpl = options.isBrowserCallbackAvailable || isBrowserCallbackAvailable;
   return {
     status: () => codexStatus(loadRuntime),

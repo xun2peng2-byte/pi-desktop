@@ -94,6 +94,29 @@ test("Codex usage rejects malformed window data", () => {
   );
 });
 
+test("Codex usage follows fetch changes after service creation (proxy on/off)", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  const fetchFor = (name) => async (url) => {
+    requests.push([name, url]);
+    return { ok: true, text: async () => JSON.stringify({ plan_type: name, rate_limit: {} }) };
+  };
+  try {
+    globalThis.fetch = fetchFor("initial");
+    const service = createCodexAccountService({
+      getAgentDir: () => "/agent",
+      createRuntime: async () => ({ getAuth: async () => ({ auth: { apiKey: accessToken("account") } }) }),
+    });
+    globalThis.fetch = fetchFor("proxy");
+    assert.equal((await service.usage()).planType, "proxy");
+    globalThis.fetch = fetchFor("direct");
+    assert.equal((await service.usage()).planType, "direct");
+    assert.deepEqual(requests, [["proxy", CODEX_USAGE_URL], ["direct", CODEX_USAGE_URL]]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Codex account surfaces malformed credentials and API responses", async () => {
   const validPayload = {
     rate_limit: { primary_window: null, secondary_window: null },

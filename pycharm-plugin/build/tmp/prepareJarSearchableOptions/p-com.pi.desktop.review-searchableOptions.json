@@ -1,0 +1,1 @@
+{"id":"preferences.keymap","name":"|b|messages.KeyMapBundle|k|keymap.display.name|","entries":[{"hit":"Ask Pi About File or Selection","path":"ActionManager"},{"hit":"Send the current file or selected code to Pi","path":"ActionManager"}]}

@@ -1,0 +1,19 @@
+<idea-plugin>
+  <idea-version since-build="253" />
+  <version>0.1.0</version>
+  <id>com.pi.desktop.review</id>
+  <name>Pi for PyCharm</name>
+  <vendor email="support@pi.local">Pi</vendor>
+  <description>Use the Pi coding agent directly from PyCharm.</description>
+  <depends>com.intellij.modules.platform</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="Pi" anchor="right" factoryClass="com.pi.desktop.review.PiReviewToolWindowFactory" />
+    <projectService serviceImplementation="com.pi.desktop.review.PiReviewProjectService" />
+  </extensions>
+  <actions>
+    <action id="Pi.Ask" class="com.pi.desktop.review.AskPiAction" text="Ask Pi About File or Selection" description="Send the current file or selected code to Pi">
+      <add-to-group group-id="EditorPopupMenu" anchor="last" />
+      <keyboard-shortcut keymap="$default" first-keystroke="alt shift P" />
+    </action>
+  </actions>
+</idea-plugin>
