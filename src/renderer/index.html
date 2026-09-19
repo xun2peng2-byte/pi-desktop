@@ -64,6 +64,9 @@
         <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
         <svg class="immersive-exit-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
       </button>
+      <button id="app-relaunch" class="tb-btn restart" type="button" data-tip="一键重启应用" aria-label="一键重启应用">
+        <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10" stroke-linecap="round"/><path d="M13.2 2.6v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <button id="win-min" class="tb-btn" data-tip="最小化">
         <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
       </button>
@@ -471,7 +474,7 @@
       <section id="general-application" role="tabpanel" aria-labelledby="general-tab-application" hidden>
         <div class="general-settings-rows">
           <div class="general-settings-row"><div><span>关于与更新</span><p>查看应用版本、更新日志，检查应用及运行时更新。</p></div><div class="general-settings-control"><button id="btn-about" class="btn" type="button" data-general-panel="about" aria-label="关于 PI Desktop">查看详情</button></div></div>
-          <div class="general-settings-row"><div><span>重启应用</span><p>重新启动 PI Desktop，应用已保存的环境和目录设置。</p></div><div class="general-settings-control"><button id="app-relaunch" class="btn" type="button" aria-label="一键重启应用">立即重启</button></div></div>
+          <div class="general-settings-row"><div><span>重启应用</span><p>重新启动 PI Desktop，应用已保存的环境和目录设置。</p></div><div class="general-settings-control"><button id="settings-relaunch" class="btn" type="button" aria-label="一键重启应用">立即重启</button></div></div>
         </div>
       </section>
     </div>

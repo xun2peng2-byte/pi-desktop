@@ -8,13 +8,18 @@ const test = require("node:test");
 const root = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
-test("settings restart button is wired through the isolated app relaunch IPC", () => {
+test("titlebar and settings restart buttons share the isolated app relaunch IPC", () => {
   const html = read("src/renderer/index.html");
   const renderer = read("src/renderer/app-updates.js");
   const preload = read("src/main/preload.js");
   const updateController = read("src/main/update-controller.js");
 
   assert.match(html, /id="app-relaunch"[^>]+aria-label="一键重启应用"/);
+  const titlebar = html.slice(html.indexOf('class="titlebar-controls"'), html.indexOf('<div id="app">'));
+  assert.match(titlebar, /id="app-relaunch"/);
+  assert.equal(html.match(/id="app-relaunch"/g).length, 1);
+  assert.match(html, /id="settings-relaunch"[^>]+aria-label="一键重启应用"/);
+  assert.match(renderer, /btnSettingsRelaunch\.addEventListener\("click", \(\) => requestAppRelaunch\(\)\)/);
   assert.match(renderer, /btnRelaunch\.addEventListener\("click", \(\) => requestAppRelaunch\(\)\)/);
   assert.match(renderer, /await api\.relaunch\(\)/);
   assert.match(preload, /relaunch: \(\) => ipcRenderer\.invoke\("app:relaunch"\)/);

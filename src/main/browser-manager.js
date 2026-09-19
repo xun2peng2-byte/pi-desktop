@@ -6,6 +6,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { BrowserSession } = require("./browser-session");
+const { redactText } = require("./browser-diagnostics");
 
 const BODY_LIMIT = 2 * 1024 * 1024;
 function findOnPath(command, env = process.env) {
@@ -106,30 +107,56 @@ class BrowserManager {
     const action = String(request.action || "");
     if (action === "close") return this.closeSession(String(request.sessionId || ""));
     const session = await this.ensureSession(String(request.sessionId || ""), String(request.cwd || process.cwd()));
-    if (action === "open") return session.open(request.url, signal);
-    if (action === "goto") return session.goto(request.url, signal);
-    if (action === "snapshot") return session.snapshot(signal);
-    if (action === "click") return session.click(request.ref, signal);
-    if (action === "fill") return session.fill(request.ref, request.text, signal);
-    if (action === "press") return session.press(request.ref, request.key, signal);
-    if (action === "hover") return session.hover(request.ref, signal);
-    if (action === "screenshot") return session.screenshot(request.cwd, request.path, request.fullPage, signal);
-    if (action === "mouse_move" || action === "mouse_click") return session.mouse(action, request, signal);
-    if (action === "eval") return session.evaluate(request.expression, signal);
-    if (action === "wait") return session.wait(request, signal);
-    if (action === "tabs") return { text: JSON.stringify(await session.info(), null, 2) };
-    if (action === "select_tab") return session.selectTab(request.tab, signal);
-    if (action === "console" || action === "network") return session.diagnostics(action);
-    throw new Error(`不支持的浏览器操作：${action}`);
+    try {
+      return await this.executeSession(session, request, signal);
+    } catch (error) {
+      let evidence;
+      try {
+        evidence = session.saveDiagnostics(undefined, { action, message: error.message, stack: error.stack });
+      } catch (saveError) {
+        throw new AggregateError([error, saveError], redactText(`${error.message}\n诊断快照保存失败：${saveError.message}`));
+      }
+      throw new Error(`${redactText(error.message)}\n${evidence.text}`, { cause: error });
+    }
+  }
+
+  async executeSession(session, request, signal) {
+    const action = String(request.action || "");
+    if (signal?.aborted) throw new Error("浏览器操作已取消");
+    const actions = {
+      open: () => session.open(request.url, signal),
+      goto: () => session.goto(request.url, signal),
+      snapshot: () => session.snapshot(signal),
+      click: () => session.click(request.ref, signal),
+      fill: () => session.fill(request.ref, request.text, signal),
+      press: () => session.press(request.ref, request.key, signal),
+      hover: () => session.hover(request.ref, signal),
+      screenshot: () => session.screenshot(session.cwd, request.path, request.fullPage, signal),
+      mouse_move: () => session.mouse(action, request, signal),
+      mouse_click: () => session.mouse(action, request, signal),
+      eval: () => session.evaluate(request.expression, signal),
+      wait: () => session.wait(request, signal),
+      tabs: async () => ({ text: JSON.stringify(await session.info(), null, 2) }),
+      select_tab: () => session.selectTab(request.tab, signal),
+      console: () => session.diagnostics(request),
+      network: () => session.diagnostics(request),
+      diagnostics: () => session.saveDiagnostics(request.path),
+      trace_start: () => session.startTrace(request.path),
+      trace_stop: () => session.stopTrace(),
+    };
+    if (!Object.hasOwn(actions, action)) throw new Error(`不支持的浏览器操作：${action}`);
+    return actions[action]();
   }
 
   async closeSession(sessionId) {
     const session = this.sessions.get(sessionId);
     if (!session) return { text: "浏览器会话已关闭" };
     this.sessions.delete(sessionId);
-    await session.close();
-    await this.closeBrowserIfIdle();
-    return { text: "浏览器会话已关闭" };
+    try {
+      return await session.close();
+    } finally {
+      await this.closeBrowserIfIdle();
+    }
   }
 
   /** 没有会话再用浏览器时连进程一起退出，否则 Playwright 启动的 Chrome 窗口会一直留在桌面。 */

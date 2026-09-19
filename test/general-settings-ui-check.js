@@ -32,7 +32,7 @@ async function main() {
     const newCwd = path.join(layout.root, "我的 空项目");
     fs.mkdirSync(newCwd);
     await page.fill("#general-directory", newCwd);
-    const moved = ["btn-theme", "btn-sound", "btn-provider-manager", "kernel-switch-settings", "btn-system-proxy", "btn-extensions", "btn-remote-control", "btn-about", "app-relaunch"];
+    const moved = ["btn-theme", "btn-sound", "btn-provider-manager", "kernel-switch-settings", "btn-system-proxy", "btn-extensions", "btn-remote-control", "btn-about", "settings-relaunch"];
     assert.equal(await page.evaluate((ids) => ids.every((id) => document.getElementById(id)?.closest("#general-settings-overlay")), moved), true);
     assert.equal(await page.locator("#btn-more-actions").count(), 0);
     await page.click("#general-tab-appearance");

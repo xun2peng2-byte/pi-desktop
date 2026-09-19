@@ -16,6 +16,7 @@ const els = {
   bootCard: document.querySelector(".boot-card"),
   titlebarDrag: $("titlebar-drag"),
   btnRelaunch: $("app-relaunch"),
+  btnSettingsRelaunch: $("settings-relaunch"),
   winMin: $("win-min"),
   winMax: $("win-max"),
   winClose: $("win-close"),

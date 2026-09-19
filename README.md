@@ -60,7 +60,9 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 **浏览器 Agent（Playwright + CDP）**
 - 🌐 `browser` 工具：启动独立可见 Chromium，保持会话级标签页状态，支持打开、导航、snapshot、点击、填写、键盘、鼠标、页面脚本和关闭；一次运行结束（agent_settled）后自动关闭会话与浏览器进程，下一次调用按需重新拉起
 - 📸 浏览器截图作为图片和项目内 artifact 返回，适用于前端页面、Canvas、游戏和视觉回归
-- 🛠️ CDP Runtime / Network 诊断：采集 Console、页面异常、失败请求和 HTTP 错误，帮助 Agent 自动定位网页问题
+- 🛠️ 浏览器诊断：统一 Playwright 事件源，Console 带时间 / 页面 / 源码位置，页面异常保留调用栈；Network 记录成功、待完成、重定向与失败请求，支持按请求 ID 查看脱敏请求头与耗时，经用户确认后按需读取文本响应体
+- 🧾 调试证据：`browser diagnostics` 保存 JSON 快照，工具失败自动保存并回传路径；关闭时有错误也会保存。`trace_start` 经用户确认后录制 Playwright Trace，`trace_stop` 或关闭会话时保存 ZIP。默认不录制；Trace 含未脱敏截图 / DOM / 网络数据，不应公开上传。JSON 不含响应体，仅对常见凭证字段脱敏，并非任意业务数据的匿名化保证。产物保留在项目 `.pi/browser-artifacts/`，可手动删除
+- 诊断输出超过 50KB 或 2000 行时转为完整文件，不丢弃记录；本仓库已忽略默认产物目录，其他项目需自行将 `.pi/browser-artifacts/` 加入忽略规则，自定义产物路径也不要提交凭证或私人数据
 - 🧭 `browser-use` Skill：指导模型按「snapshot → 操作 → 截图 / 诊断 → 修改 → 再验证」闭环执行
 - 需要系统已安装 Chrome、Edge 或 Chromium；也可用 `PI_DESKTOP_BROWSER_EXECUTABLE` 指定绝对路径。当前版本使用独立 headed 浏览器，不读取个人浏览器 profile
 
@@ -158,7 +160,7 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 
 - 后端直接 spawn `node <pi>/dist/cli.js --mode rpc`（自动从全局 npm 根解析 pi 安装路径），协议见 pi 的 `docs/rpc.md`
 - 事件流（`message_update`/`tool_execution_*`/`queue_update`…）经 IPC 推送到渲染进程驱动 UI
-- 浏览器 Agent 由主进程 `BrowserManager` 持有 Playwright 浏览器，`browser-tools.ts` 通过本机随机令牌 HTTP 桥接到 Pi 扩展；页面操作使用 Playwright，Console / Network 使用 CDP
+- 浏览器 Agent 由主进程 `BrowserManager` 持有 Playwright 浏览器，`browser-tools.ts` 通过本机随机令牌 HTTP 桥接到 Pi 扩展；页面操作、Console / Network 与 Trace 统一使用 Playwright
 - 主题存于 localStorage，项目列表/最近文件夹存于 userData 配置
 
 ## 运行

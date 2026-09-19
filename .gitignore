@@ -19,6 +19,7 @@ native/usage-parser/target/
 #   测试跑完自己删，不需要规则兜底）
 .tmp-e2e/
 .tmp-remote-upload/
+.pi/browser-artifacts/
 *.pid
 /*.png
 /test/*.png

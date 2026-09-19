@@ -1,18 +1,20 @@
 // One-click application restart E2E check.
-// Start an isolated instance first:
-//   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/relaunch-e2e
+// Run with test_run(ui=true); all state and artifacts stay in its isolated profile.
 "use strict";
 
 const { createCdpClient } = require("./cdp-client");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 
-const PORT = Number(process.env.CDP_PORT || 9555);
-const SCREENSHOT = process.env.RELAUNCH_SCREENSHOT || "C:/tmp/pi-desktop-relaunch-e2e.png";
+assert.ok(process.env.CDP_PORT && process.env.PI_TEST_ROOT && process.env.PI_TEST_ARTIFACT_DIR);
+const PORT_FILE = path.join(process.env.PI_TEST_ROOT, "user-data", "DevToolsActivePort");
+const SCREENSHOT = path.join(process.env.PI_TEST_ARTIFACT_DIR, "relaunch.png");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function pageTarget() {
-  const response = await fetch(`http://127.0.0.1:${PORT}/json`, { cache: "no-store" });
+  const port = Number(fs.readFileSync(PORT_FILE, "utf8").split(/\r?\n/)[0]);
+  const response = await fetch(`http://127.0.0.1:${port}/json`, { cache: "no-store" });
   if (!response.ok) return null;
   const targets = await response.json();
   return targets.find((target) => target.type === "page" && target.url.includes("index.html")) || null;
@@ -67,21 +69,22 @@ async function main() {
     return {
       timeOrigin: performance.timeOrigin,
       visible: !!rect && rect.width > 0 && rect.height > 0,
-      title: button && button.title,
+      title: button && button.dataset.tip,
       inTitlebar: !!button?.closest(".titlebar-controls"),
     };
   })()`);
   assert.equal(before.visible, true, "重启按钮应可见");
   assert.equal(before.title, "一键重启应用");
   assert.equal(before.inTitlebar, true, "重启按钮应位于标题栏控制区");
+  assert.equal(await first.evaluate(`!!document.querySelector('#general-settings-overlay #settings-relaunch')`), true);
 
   const shot = await first.send("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync(SCREENSHOT, Buffer.from(shot.data, "base64"));
 
-  await first.evaluate(`(() => {
+  assert.equal(await first.evaluate(`(() => {
     document.getElementById("app-relaunch").click();
     return !document.getElementById("relaunch-overlay").classList.contains("hidden");
-  })()`);
+  })()`), true, "点击后应显示重启遮罩");
 
   const secondTarget = await waitForTarget((target) => target.id !== firstTarget.id);
   const second = await connect(secondTarget);

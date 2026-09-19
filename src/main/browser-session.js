@@ -1,7 +1,7 @@
 "use strict";
 
-const fs = require("node:fs");
-const path = require("node:path");
+const { BrowserDiagnostics, redactValue, redactUrl } = require("./browser-diagnostics");
+const { resolveArtifactPath, saveJson, diagnosticResult } = require("./browser-artifacts");
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const REF_ATTRIBUTE = "data-pi-desktop-ref";
@@ -69,15 +69,15 @@ class BrowserSession {
     this.cwd = cwd;
     this.pages = new Map();
     this.pageEntries = new WeakMap();
-    this.cdpSessions = new Map();
-    this.logs = [];
-    this.network = [];
+    this.evidence = new BrowserDiagnostics();
+    this.tracePath = null;
     this.pageSeq = 0;
     this.currentId = null;
     if (typeof context.on === "function") {
+      this.evidence.attachContext(context);
       context.on("page", (page) => {
         this.attachPage(page).then((entry) => { this.currentId = entry.id; }).catch((error) => {
-          this.logs.push({ type: "browser", text: String(error && error.message ? error.message : error) });
+          this.evidence.log({ type: "browser", text: String(error), stack: error.stack });
         });
       });
     }
@@ -93,39 +93,13 @@ class BrowserSession {
     if (!this.currentId) this.currentId = id;
     page.on("close", () => {
       this.pages.delete(id);
-      this.cdpSessions.delete(id);
       this.pageEntries.delete(page);
       if (this.currentId === id) this.currentId = [...this.pages.keys()].at(-1) || null;
     });
-    page.on("console", (message) => this.logs.push({
-      type: message.type(), text: message.text(), url: page.url(),
-    }));
-    page.on("pageerror", (error) => this.logs.push({ type: "pageerror", text: String(error), url: page.url() }));
-    page.on("requestfailed", (request) => this.network.push({
-      type: "failed", url: request.url(), error: request.failure()?.errorText || "unknown",
-    }));
-    page.on("response", (response) => {
-      if (response.status() >= 400) this.network.push({ type: "http", status: response.status(), url: response.url() });
-    });
+    this.evidence.attach(page, id);
     page.on("framenavigated", () => page.evaluate((attribute) => {
       for (const element of globalThis.document.querySelectorAll(`[${attribute}]`)) element.removeAttribute(attribute);
     }, REF_ATTRIBUTE).catch(() => {}));
-    if (typeof this.context.newCDPSession === "function") {
-      const cdp = await this.context.newCDPSession(page);
-      await cdp.send("Runtime.enable");
-      await cdp.send("Network.enable");
-      cdp.on("Runtime.consoleAPICalled", (event) => this.logs.push({
-        type: `cdp:${event.type}`,
-        text: (event.args || []).map((arg) => arg.value ?? arg.description ?? "").join(" "),
-        url: page.url(),
-      }));
-      cdp.on("Network.responseReceived", (event) => {
-        if (event.response && event.response.status >= 400) {
-          this.network.push({ type: "cdp-http", status: event.response.status, url: event.response.url });
-        }
-      });
-      this.cdpSessions.set(id, cdp);
-    }
     return { id, page };
   }
 
@@ -257,24 +231,61 @@ class BrowserSession {
     return Promise.all([...this.pages.entries()].map(async ([id, page]) => ({ id, url: page.url(), title: await page.title() })));
   }
 
-  diagnostics(kind) {
-    return { text: JSON.stringify(kind === "network" ? this.network : this.logs, null, 2), count: (kind === "network" ? this.network : this.logs).length };
+  async diagnostics(params) {
+    if (params.includeBody && !params.requestId) throw new Error("includeBody 需要 requestId");
+    const value = params.action === "console" ? this.evidence.logs : params.requestId
+      ? await this.evidence.requestDetails(params.requestId, params.includeBody) : this.evidence.network();
+    return diagnosticResult(this.cwd, value);
+  }
+
+  saveDiagnostics(requestedPath, failure) {
+    const value = {
+      timestamp: new Date().toISOString(),
+      pages: [...this.pages.entries()].map(([id, page]) => ({ id, url: redactUrl(page.url()) })),
+      console: this.evidence.logs, network: this.evidence.network(),
+      ...(failure ? { failure: redactValue(failure) } : {}),
+    };
+    const target = saveJson(this.cwd, value, requestedPath);
+    return { text: `诊断快照已保存：${target}`, path: target };
+  }
+
+  async startTrace(requestedPath) {
+    if (this.tracePath) throw new Error("Trace 已在录制中，请先 trace_stop");
+    const target = resolveArtifactPath(this.cwd, requestedPath, ".zip");
+    this.tracePath = target;
+    try {
+      await this.context.tracing.start({ screenshots: true, snapshots: true, sources: false });
+    } catch (error) {
+      this.tracePath = null;
+      throw error;
+    }
+    return { text: `Trace 已开始，停止或关闭会话时保存至：${target}。包含未脱敏页面及网络数据，请勿公开上传。` };
+  }
+
+  async stopTrace() {
+    if (!this.tracePath) throw new Error("尚未开始 Trace 录制");
+    const target = resolveArtifactPath(this.cwd, this.tracePath, ".zip");
+    await this.context.tracing.stop({ path: target });
+    this.tracePath = null;
+    return { text: `Trace 已保存：${target}`, path: target };
   }
 
   async close() {
-    await this.context.close();
+    const artifacts = [];
+    const errors = [];
+    const steps = [
+      () => { if (this.evidence.hasErrors()) artifacts.push(this.saveDiagnostics()); },
+      async () => { if (this.tracePath) artifacts.push(await this.stopTrace()); },
+      () => this.context.close(),
+    ];
+    for (const step of steps) {
+      try { await step(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, [
+      ...errors.map((error) => error.message), ...artifacts.map((item) => item.text),
+    ].join("\n"));
+    return { text: ["浏览器会话已关闭", ...artifacts.map((item) => item.text)].join("\n"), artifacts };
   }
-}
-
-function resolveArtifactPath(cwd, requestedPath, extension) {
-  const base = path.resolve(cwd);
-  const name = requestedPath || `.pi/browser-artifacts/${Date.now()}${extension}`;
-  const target = path.resolve(base, name);
-  if (target !== base && !target.startsWith(`${base}${path.sep}`)) {
-    throw new Error("浏览器 artifact 路径必须位于当前项目目录内");
-  }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  return target;
 }
 
 module.exports = { BrowserSession, DEFAULT_TIMEOUT_MS, REF_ATTRIBUTE, formatSnapshot, resolveArtifactPath };

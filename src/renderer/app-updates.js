@@ -519,6 +519,7 @@ function requestAppRelaunch(delay = 0) {
   if (appRelaunchRequested) return;
   appRelaunchRequested = true;
   els.btnRelaunch.disabled = true;
+  els.btnSettingsRelaunch.disabled = true;
   els.relaunchOverlay.classList.remove("hidden");
   setTimeout(async () => {
     try {
@@ -526,6 +527,7 @@ function requestAppRelaunch(delay = 0) {
     } catch (err) {
       appRelaunchRequested = false;
       els.btnRelaunch.disabled = false;
+      els.btnSettingsRelaunch.disabled = false;
       els.relaunchOverlay.classList.add("hidden");
       toast(`重启失败：${err && err.message ? err.message : String(err)}`, "error", 5000);
     }
@@ -533,6 +535,7 @@ function requestAppRelaunch(delay = 0) {
 }
 
 els.btnRelaunch.addEventListener("click", () => requestAppRelaunch());
+els.btnSettingsRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
