@@ -61,6 +61,31 @@ test("Windows opener selection prefers native executables across command aliases
     "E:\\PyCharm 2026.1.4\\bin\\pycharm64.exe",
   );
 });
+
+test("default opener reads saved preferences on each open and supports custom applications", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-default-opener-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const editor = path.join(root, "editor.exe");
+  fs.writeFileSync(editor, "stub");
+  let settings = { defaultFileOpener: "system" };
+  const calls = [];
+  const openers = registerProjectOpenerIpc({
+    ipcMain: { handle() {} }, fs, path, app: { getPath: () => root }, platform: "test",
+    execFile(_file, args, _opts, done) { done(null, args[0] === "code" ? editor : ""); },
+    selectProjectOpenerCommand: (items) => items[0] || null,
+    getGeneralSettings: () => settings,
+    shell: { openPath: async (target) => { calls.push(["system", target]); return ""; } },
+    launchProjectOpener: async (command, target) => calls.push([command, target]),
+  });
+  await openers.openDefaultPath(root);
+  settings = { defaultFileOpener: "vscode" };
+  await openers.openDefaultPath(root);
+  settings = { defaultFileOpener: "custom", customFileOpener: editor };
+  await openers.openDefaultPath(root);
+  assert.deepEqual(calls, [["system", root], [editor, root], [editor, root]]);
+  fs.unlinkSync(editor);
+  await assert.rejects(openers.openDefaultPath(root), /默认打开应用不可用/);
+});
 test("Windows command scripts are routed through cmd.exe with values outside command text", () => {
   const env = { ComSpec: "C:\\Windows\\System32\\cmd.exe", KEEP: "yes" };
   const spec = createProjectOpenerSpawnSpec(

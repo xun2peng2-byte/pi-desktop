@@ -9,7 +9,8 @@ const EventEmitter = require("events");
 const fs = require("fs");
 const path = require("path");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
-const { sessionStorageEnvironment } = require("./sessions");
+const { sessionStorageEnvironment, getAgentDir, getSessionsRoot } = require("./sessions");
+const { getAgentEnvironment } = require("./agent-environment");
 
 // 桌面端显式加载原子批处理、补丁与默认工具策略。默认工具扩展在保留用户扩展的
 // 前提下启用 grep/find/ls，并在 Windows 上将 bash 固定为 Git Bash；旧 todo
@@ -28,9 +29,9 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "context-meter.ts"),
 ]);
 
-function buildRpcArgs(cliPath) {
-  const args = [cliPath, "--mode", "rpc"];
-  for (const extensionPath of DESKTOP_EXTENSION_PATHS) args.push("--extension", extensionPath);
+function buildRpcArgs(cliPath, mapPath = (value) => value) {
+  const args = [mapPath(cliPath), "--mode", "rpc"];
+  for (const extensionPath of DESKTOP_EXTENSION_PATHS) args.push("--extension", mapPath(extensionPath));
   args.push("--exclude-tools", "todo");
   for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
   return args;
@@ -46,8 +47,10 @@ function createRpcStoppedError() {
 }
 
 class PiAdapter extends EventEmitter {
-  constructor() {
+  constructor({ runtime = getAgentEnvironment(), spawnFn = spawn } = {}) {
     super();
+    this.runtime = runtime;
+    this.spawnFn = spawnFn;
     this.proc = null;
     this.stoppedProc = null;
     this.pending = new Map();
@@ -93,9 +96,19 @@ class PiAdapter extends EventEmitter {
     env.PI_SKIP_VERSION_CHECK = "1";
 
     // 加载桌面端内置扩展，并注入产品行为规则。
-    const args = buildRpcArgs(cliPath);
+    let args = buildRpcArgs(cliPath);
+    if (this.runtime && this.runtime.isWsl) {
+      const wslEnv = this.runtime.agentEnv({ ...extraEnv,
+        PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: getAgentDir(), PI_CODING_AGENT_SESSION_DIR: getSessionsRoot(),
+      });
+      const launch = this.runtime.launch(this.runtime.resolveExecutable({ id: "pi" }),
+        buildRpcArgs(cliPath, (value) => this.runtime.toAgentPath(value)), { cwd, env: wslEnv });
+      executable = launch.executable;
+      args = launch.args;
+      delete env.ELECTRON_RUN_AS_NODE;
+    }
 
-    this.proc = spawn(executable, args, {
+    this.proc = this.spawnFn(executable, args, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -158,6 +171,7 @@ class PiAdapter extends EventEmitter {
   }
 
   _dispatch(msg) {
+    if (this.runtime) msg = this.runtime.mapMessage(msg, "toHostPath");
     if (msg && msg.type === "response" && msg.id && this.pending.has(msg.id)) {
       const { resolve } = this.pending.get(msg.id);
       this.pending.delete(msg.id);
@@ -175,6 +189,7 @@ class PiAdapter extends EventEmitter {
   /** Send a command and wait for its response. */
   sendCommand(cmd, { timeoutMs = 0 } = {}) {
     if (!this.proc) return Promise.reject(new Error("pi rpc is not running"));
+    if (this.runtime) cmd = this.runtime.mapMessage(cmd, "toAgentPath");
     // RPC handles extension UI responses out-of-band: it uses the original
     // request id and deliberately emits no response line. Do not replace that
     // id with our normal command correlation id or wait for an ack that cannot

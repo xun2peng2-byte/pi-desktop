@@ -212,6 +212,11 @@ function windowsCmdLaunch(executable, args) {
 }
 
 function buildKernelLaunch(config, options = {}) {
+  if (options.runtime && options.runtime.isWsl) {
+    return options.runtime.launch(options.runtime.resolveExecutable(config),
+      options.launchArgs || kernelLaunchArgs(kernelConfig(config).id),
+      { cwd: options.cwd, env: options.runtime.agentEnv(options.env) });
+  }
   const executable = resolveKernelExecutable(config, options);
   const args = Array.isArray(options.launchArgs) ? options.launchArgs : kernelLaunchArgs(kernelConfig(config).id);
   if (options.platform === "win32" && path.extname(executable).toLowerCase() === ".cmd") {
@@ -250,11 +255,11 @@ function buildKernelLaunch(config, options = {}) {
  * 版本门槛：dsh 处于开发者预览，配置目录与 ACP 细节都可能变。
  * 读不到版本号（老版本没有 --version）按不满足处理，让失败显式暴露。
  */
-async function probeKernelVersion(config, { execFileImpl = execFile, platform = process.platform, fsImpl = fs } = {}) {
+async function probeKernelVersion(config, { execFileImpl = execFile, platform = process.platform, fsImpl = fs, runtime } = {}) {
   const normalized = kernelConfig(config);
   if (normalized.id !== "dsh") return { kernel: normalized.id, version: null, ok: true };
   // npm 全局安装的 dsh 在 Windows 是 .cmd，execFile 直接拉会 EINVAL，必须走 cmd.exe 包装。
-  const launch = buildKernelLaunch(normalized, { platform, fsImpl, launchArgs: ["--version"] });
+  const launch = buildKernelLaunch(normalized, { platform, fsImpl, runtime, launchArgs: ["--version"] });
   const output = await new Promise((resolve, reject) => {
     execFileImpl(launch.executable, launch.args, { timeout: 10000, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments === true }, (error, stdout, stderr) => {
       if (error && !stdout && !stderr) reject(error);

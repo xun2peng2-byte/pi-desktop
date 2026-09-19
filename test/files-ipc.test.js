@@ -50,6 +50,8 @@ async function setup(t, fileSystem = fs, options = {}) {
     fileAccess: createFileAccess({ path }),
     spawn,
     platform: options.platform || process.platform,
+    openDefaultPath: options.openDefaultPath,
+    mapAgentPath: options.mapAgentPath,
   });
   return { root, handlers, opened, revealed, copied, spawned };
 }
@@ -78,6 +80,27 @@ test("files:openPath never invokes the shell for a missing target", async (t) =>
   assert.equal(result.ok, false);
   assert.equal(result.exists, false);
   assert.deepEqual(opened, []);
+});
+
+test("default application handles files and directories while reveal still uses the file manager", async (t) => {
+  const preferred = [];
+  const { root, handlers, opened, revealed } = await setup(t, fs, { openDefaultPath: async (target) => { preferred.push(target); return ""; } });
+  const file = path.join(root, "hello.txt");
+  await fsp.writeFile(file, "hello");
+  for (const target of [file, root]) assert.equal((await handlers.get("files:openPath")(null, { path: target })).ok, true);
+  assert.deepEqual(preferred, [file, root]);
+  assert.deepEqual(opened, []);
+  assert.equal(handlers.get("files:revealPath")(null, { path: file }).ok, true);
+  assert.deepEqual(revealed, [file]);
+});
+
+test("Linux file references resolve through the host mapper before opening", async (t) => {
+  let target;
+  const { root, handlers, opened } = await setup(t, fs, { mapAgentPath: (value) => value === "/home/me/file.txt" ? target : value });
+  target = path.join(root, "file.txt");
+  await fsp.writeFile(target, "hello");
+  assert.equal((await handlers.get("files:openPath")(null, { path: "/home/me/file.txt" })).ok, true);
+  assert.deepEqual(opened, [target]);
 });
 
 test("file context actions revalidate before reveal and open-with", async (t) => {

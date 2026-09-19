@@ -12,12 +12,10 @@ function soundOn() {
   return localStorage.getItem("piDesktop.sound") !== "off"; // 默认开
 }
 
-const ICON_BELL = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>';
-const ICON_BELL_OFF = '<svg viewBox="0 0 16 16"><path d="M8 2.3c-2 0-3.4 1.4-3.4 3.4 0 2.5-.7 3.6-1.3 4.3-.2.3 0 .7.4.7h8.6c.4 0 .6-.4.4-.7-.6-.7-1.3-1.8-1.3-4.3 0-2-1.4-3.4-3.4-3.4z" stroke-linejoin="round"/><path d="M6.6 12.8a1.5 1.5 0 002.8 0" stroke-linecap="round"/><path d="M3 3l10 10" stroke-linecap="round"/></svg>';
-
 function updateSoundButton() {
   const on = soundOn();
-  els.btnSound.innerHTML = on ? ICON_BELL : ICON_BELL_OFF;
+  els.btnSound.textContent = on ? "已开启" : "已关闭";
+  els.btnSound.setAttribute("aria-pressed", String(on));
   els.btnSound.classList.toggle("muted", !on);
   PiTooltip.setText(els.btnSound, on ? "完成提示音：开（点击关闭）" : "完成提示音：关（点击开启）");
   els.btnSound.setAttribute("aria-label", on ? "完成提示音：开" : "完成提示音：关");

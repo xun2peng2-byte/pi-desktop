@@ -59,16 +59,9 @@ const KernelSwitch = (() => {
     if (!el) return;
     el.innerHTML = KERNELS
       .map((kernel) => `<button type="button" role="button" data-kernel="${kernel.id}" data-tip="${kernel.title}" aria-pressed="false">${kernel.label}</button>`)
-      .join("") +
-      '<button type="button" class="kernel-switch-settings" id="kernel-switch-settings" data-tip="Agent 内核设置" aria-label="Agent 内核设置">' +
-      '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>' +
-      "</button>";
+      .join("");
     el.querySelectorAll("button[data-kernel]").forEach((button) => {
       button.addEventListener("click", () => { select(button.dataset.kernel); });
-    });
-    el.querySelector("#kernel-switch-settings").addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSettings();
     });
     render();
   }

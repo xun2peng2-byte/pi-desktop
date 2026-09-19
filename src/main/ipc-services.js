@@ -22,6 +22,7 @@ function registerAppearance(deps) {
 
 function registerExtensions(deps) {
   deps.registerExtensionsIpc({
+    openDefaultPath: (target) => deps.openDefaultPath ? deps.openDefaultPath(target) : deps.shell.openPath(target),
     ipcMain: deps.ipcMain,
     shell: deps.shell,
     extensions: deps.extensions,
@@ -82,7 +83,10 @@ function registerRuntime(deps) {
 }
 
 function registerFileAndOpeners(deps) {
+  let projectOpeners;
   deps.registerFileIpc({
+    openDefaultPath: (target) => projectOpeners.openDefaultPath(target),
+    mapAgentPath: deps.mapAgentPath,
     ipcMain: deps.ipcMain,
     shell: deps.shell,
     path: deps.path,
@@ -97,7 +101,9 @@ function registerFileAndOpeners(deps) {
     spawn: deps.spawn,
     platform: deps.platform,
   });
-  return deps.registerProjectOpenerIpc({
+  projectOpeners = deps.registerProjectOpenerIpc({
+    shell: deps.shell,
+    getGeneralSettings: deps.getGeneralSettings,
     ipcMain: deps.ipcMain,
     app: deps.app,
     fs: deps.fs,
@@ -112,6 +118,7 @@ function registerFileAndOpeners(deps) {
     selectProjectOpenerCommand: deps.selectProjectOpenerCommand,
     launchProjectOpener: deps.launchProjectOpener,
   });
+  return projectOpeners;
 }
 
 function registerPlatformIpc(deps) {
@@ -134,9 +141,11 @@ function registerPlatformIpc(deps) {
   const updateController = registerUpdater(services);
   registerRuntime(services);
   const projectOpeners = registerFileAndOpeners(services) || {};
+  services.openDefaultPath = projectOpeners.openDefaultPath;
   return {
     updateController,
     openProjectWith: projectOpeners.openProjectWith,
+    projectOpeners,
     checkForUpdatesAndNotify: (options) => updateController.check(options),
   };
 }

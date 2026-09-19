@@ -4,6 +4,7 @@ function registerFileIpc(deps) {
   const {
     ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
     getWindow, getCurrentCwd, fileAccess, spawn, platform = process.platform,
+    openDefaultPath = (target) => shell.openPath(target), mapAgentPath = (value) => value,
   } = deps;
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
@@ -27,8 +28,8 @@ function registerFileIpc(deps) {
 
   function resolveExistingFile(payload) {
     const info = resolveChatFile(
-      payload && payload.path,
-      payload && payload.cwd,
+      mapAgentPath(payload && payload.path),
+      mapAgentPath(payload && payload.cwd),
       payload && payload.context
     );
     if (info.exists) return { info };
@@ -81,7 +82,7 @@ function registerFileIpc(deps) {
     try {
       const { info, result } = resolveExistingFile(payload);
       if (result) return result;
-      const err = await shell.openPath(info.resolved);
+      const err = await openDefaultPath(info.resolved);
       return err
         ? { ok: false, error: err, resolved: info.resolved }
         : { ok: true, resolved: info.resolved, isDir: info.isDir };
@@ -171,7 +172,7 @@ function registerFileIpc(deps) {
     return list.map((reference) => {
       const input = typeof reference === "string" ? reference : reference && reference.path;
       const context = typeof reference === "object" && reference ? reference.context : "";
-      return { input, ...resolveChatFile(input, cwd, context) };
+      return { input, ...resolveChatFile(mapAgentPath(input), mapAgentPath(cwd), context) };
     });
   });
   

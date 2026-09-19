@@ -487,9 +487,19 @@ async function generateCommitMessage(cwd, { model = "", prompt = "" } = {}) {
     // 提速：关思考（否则会继承 settings.json 的 defaultThinkingLevel，如 max）
     // + 跳过扩展/上下文/技能/主题加载（写提交信息不需要，且避免扩展拖慢或报错）
     // 实测同一 diff：13.4s → 6.4s
-    const args = [cliPath, "-p", "--no-session", "--no-tools", "--thinking", "off", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"];
+    let args = [cliPath, "-p", "--no-session", "--no-tools", "--thinking", "off", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"];
     if (modelArg) args.push("--model", modelArg);
     args.push(buildPrompt(prompt, contextBlock, body));
+    const runtime = require("./agent-environment").getAgentEnvironment();
+    if (runtime && runtime.isWsl) {
+      args[0] = runtime.toAgentPath(cliPath);
+      const launch = runtime.launch(runtime.resolveExecutable({ id: "pi" }), args, { cwd: root,
+        env: runtime.agentEnv({ PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: require("./sessions").getAgentDir() }),
+      });
+      executable = launch.executable;
+      args = launch.args;
+      delete env.ELECTRON_RUN_AS_NODE;
+    }
     const proc = spawn(executable, args, {
       cwd: root,
       env,

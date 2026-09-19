@@ -10,6 +10,7 @@ function createChannelManager(deps) {
     resolvePiCli,
     PiRpcClient,
     createAgentAdapter,
+    agentRuntime,
     getAgentKernel,
     getCodexFastMode,
     AsyncRevisionCache,
@@ -597,7 +598,7 @@ function createChannelManager(deps) {
     const cliPath = kernel.id === "pi" ? resolvePiCli() : null;
     let executable = null;
     if (kernel.id !== "pi") {
-      executable = resolveKernelExecutable(kernel);
+      executable = agentRuntime && agentRuntime.isWsl ? agentRuntime.resolveExecutable(kernel) : resolveKernelExecutable(kernel);
     }
     if (kernel.id === "pi" && !cliPath) {
       throw new Error(
@@ -610,6 +611,7 @@ function createChannelManager(deps) {
         kernel,
         PiRpcClient,
         executable,
+        runtime: agentRuntime,
         env: agentEnvironment,
         permissionMode: kernel.permissionMode,
         fastMode: kernel.id === "codex" && typeof getCodexFastMode === "function" && getCodexFastMode() === true,
@@ -1321,6 +1323,7 @@ function createChannelManager(deps) {
       return channelBundle(pooled);
     }
     const external = externalSession(sessionFile);
+    if (agentRuntime) agentRuntime.assertSessionEnvironment(external);
     const sessionCwd = kernelForVirtualSession(sessionFile)
       ? (external && external.cwd) || null
       : await readSessionCwd(sessionFile);
@@ -1416,6 +1419,7 @@ function createChannelManager(deps) {
   async function switchToSession(file) {
     const kernel = kernelForVirtualSession(file);
     const external = kernel ? externalSession(file) : null;
+    if (agentRuntime) agentRuntime.assertSessionEnvironment(external);
     const sessionKernel = (typeof getSessionKernel === "function" ? getSessionKernel(file) : null)
       || (external && external.kernel);
     if (sessionKernel && sessionKernel !== activeKernel.id) {

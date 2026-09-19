@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="styles-overlays.css" />
   <link rel="stylesheet" href="styles-wallpaper.css" />
   <link rel="stylesheet" href="styles-appearance.css" />
+  <link rel="stylesheet" href="styles-general-settings.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
   <script>
     // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
@@ -62,9 +63,6 @@
       <button id="btn-immersive" class="tb-btn immersive-toggle hidden" data-tip="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
         <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
         <svg class="immersive-exit-icon" viewBox="0 0 16 16"><path d="M3 6h3V3M13 6h-3V3M3 10h3v3M13 10h-3v3"/></svg>
-      </button>
-      <button id="app-relaunch" class="tb-btn restart" data-tip="一键重启应用" aria-label="一键重启应用">
-        <svg viewBox="0 0 16 16"><path d="M13.2 5.4A5.5 5.5 0 103.4 10" stroke-linecap="round"/><path d="M13.2 2.6v2.8h-2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <button id="win-min" class="tb-btn" data-tip="最小化">
         <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
@@ -148,14 +146,14 @@
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
             <span id="update-chip-label">1</span>
           </button>
-          <button id="btn-provider-manager" class="icon-btn workspace-global-action" type="button" data-tip="供应商与模型管理" aria-label="供应商与模型管理">
-            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v4H3zM3 9.5h10v4H3z"/><path d="M5 4.5h.1M5 11.5h.1" stroke-linecap="round"/></svg>
+          <button id="btn-usage-dashboard" class="icon-btn" type="button" data-tip="用量看板" aria-label="用量看板">
+            <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
           </button>
           <button id="btn-db" class="icon-btn" type="button" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
             <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           </button>
-          <button id="btn-theme" class="icon-btn" type="button" data-tip="主题与外观" aria-label="主题与外观">
-            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 000 11V2.5z" fill="currentColor" stroke="none"/></svg>
+          <button id="btn-general-settings" class="icon-btn" type="button" data-tip="常规设置" aria-label="常规设置">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke-linecap="round"/></svg>
           </button>
           <button id="btn-terminal" class="icon-btn" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false">
             <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -164,34 +162,9 @@
             <svg viewBox="0 0 16 16"><path d="M8 2a3.8 3.8 0 00-3.8 3.8c0 2.9-1.2 4-1.9 4.7-.3.3-.1.9.4.9h10.6c.5 0 .7-.6.4-.9-.7-.7-1.9-1.8-1.9-4.7A3.8 3.8 0 008 2z" stroke-linejoin="round"/><path d="M6.6 13.4a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>
             <span id="notif-badge" class="notif-badge" hidden></span>
           </button>
-          <div class="picker-anchor more-actions-anchor">
-            <button id="btn-more-actions" class="icon-btn" type="button" data-tip="更多" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
-              <svg viewBox="0 0 16 16"><circle cx="8" cy="3.4" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="12.6" r="1.1" fill="currentColor" stroke="none"/></svg>
-            </button>
-            <div id="more-actions-pop" class="picker-popover more-actions-pop hidden" role="menu">
-              <button id="btn-usage-dashboard" class="icon-btn more-actions-item" type="button" data-tip="Token 使用看板" aria-label="Token 使用看板">
-                <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
-              </button>
-              <button id="btn-extensions" class="icon-btn workspace-global-action more-actions-item" type="button" data-tip="扩展与插件管理" aria-label="扩展与插件管理">
-                <svg viewBox="0 0 16 16"><path d="M5.8 2.2a1.7 1.7 0 013.4 0v1h2.3A1.5 1.5 0 0113 4.7V7h-1a1.7 1.7 0 000 3.4h1v2.3a1.5 1.5 0 01-1.5 1.5H9.2v-1a1.7 1.7 0 00-3.4 0v1H3.5A1.5 1.5 0 012 12.7v-2.3h1a1.7 1.7 0 000-3.4H2V4.7a1.5 1.5 0 011.5-1.5h2.3v-1z"/></svg>
-              </button>
-              <button id="btn-system-proxy" class="icon-btn more-actions-item" type="button" data-tip="系统代理：关" aria-label="系统代理：关" aria-pressed="false">
-                <svg viewBox="0 0 16 16"><path d="M5.2 10.8a3.1 3.1 0 010-5.6M10.8 5.2a3.1 3.1 0 010 5.6" stroke-linecap="round"/><path d="M6.5 8h3" stroke-linecap="round"/><circle cx="3.2" cy="8" r="1.2"/><circle cx="12.8" cy="8" r="1.2"/></svg>
-              </button>
-              <button id="btn-session-manager" class="icon-btn more-actions-item" type="button" data-tip="会话管理" aria-label="会话管理">
-                <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
-              </button>
-              <button id="btn-sound" class="icon-btn more-actions-item" type="button" data-tip="完成提示音" aria-label="完成提示音">
-                <svg viewBox="0 0 16 16"><path d="M8 2.8L4.8 5.5H2.8v5h2L8 13.2V2.8z" stroke-linejoin="round"/><path d="M10.5 5.8a3.1 3.1 0 010 4.4M12.3 4a5.6 5.6 0 010 8" stroke-linecap="round"/></svg>
-              </button>
-              <button id="btn-remote-control" class="icon-btn more-actions-item" type="button" data-tip="手机远程控制" aria-label="手机远程控制" aria-expanded="false">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="1.7" width="7.6" height="12.6" rx="1.8"/><path d="M7 3.4h2M7.2 12.3h1.6"/></svg>
-              </button>
-              <button id="btn-about" class="icon-btn more-actions-item" type="button" data-tip="关于 PI Desktop" aria-label="关于 PI Desktop">
-                <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor" stroke="none"/></svg>
-              </button>
-            </div>
-          </div>
+          <button id="btn-session-manager" class="icon-btn" type="button" data-tip="会话管理" aria-label="会话管理">
+            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
+          </button>
           <div class="picker-anchor">
             <button id="wtab-add" class="icon-btn" data-tip="打开…">
               <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
@@ -466,6 +439,42 @@
   <!-- 桌面主题与背景 -->
   <div id="appearance-overlay" class="modal-overlay hidden">
     <div id="appearance-modal" class="modal appearance-modal"></div>
+  </div>
+
+  <!-- 常规设置：按钮保持稳定 DOM，复用各功能的保存、状态刷新与懒加载。 -->
+  <div id="general-settings-overlay" class="modal-overlay hidden">
+    <div class="modal general-settings" role="dialog" aria-modal="true" aria-labelledby="general-title">
+      <div class="general-settings-head"><h3 id="general-title">常规设置</h3><button class="btn" id="general-close" type="button" aria-label="关闭常规设置">关闭</button></div>
+      <div class="general-settings-nav" role="tablist" aria-label="设置分类">
+        <button id="general-tab-workspace" type="button" role="tab" data-general-page="workspace" aria-controls="general-workspace" aria-selected="true">工作环境</button>
+        <button id="general-tab-appearance" type="button" role="tab" data-general-page="appearance" aria-controls="general-appearance" aria-selected="false" tabindex="-1">外观与提醒</button>
+        <button id="general-tab-agents" type="button" role="tab" data-general-page="agents" aria-controls="general-agents" aria-selected="false" tabindex="-1">模型与连接</button>
+        <button id="general-tab-application" type="button" role="tab" data-general-page="application" aria-controls="general-application" aria-selected="false" tabindex="-1">应用</button>
+      </div>
+      <section id="general-workspace" role="tabpanel" aria-labelledby="general-tab-workspace"></section>
+      <section id="general-appearance" role="tabpanel" aria-labelledby="general-tab-appearance" hidden>
+        <div class="general-settings-rows">
+          <div class="general-settings-row"><div><span>主题与外观</span><p>主题、强调色、背景图片和沉浸模式。</p></div><div class="general-settings-control"><button id="btn-theme" class="btn" type="button" data-general-panel="appearance" aria-label="主题与外观">设置外观</button></div></div>
+          <div class="general-settings-row"><div><span>完成提示音</span><p>智能体完成任务时播放提示音，开启时可试听。</p></div><div class="general-settings-control"><button id="btn-sound" class="btn general-settings-toggle" type="button" aria-label="完成提示音" aria-pressed="true">已开启</button></div></div>
+        </div>
+        <p class="general-settings-note">外观与提示音更改会自动保存，立即生效。</p>
+      </section>
+      <section id="general-agents" role="tabpanel" aria-labelledby="general-tab-agents" hidden>
+        <div class="general-settings-rows">
+          <div class="general-settings-row"><div><span>供应商与模型</span><p>管理账号、API 密钥、模型和模型能力。</p></div><div class="general-settings-control"><button id="btn-provider-manager" class="btn" type="button" data-general-panel="providers" aria-label="供应商与模型管理">管理模型</button></div></div>
+          <div class="general-settings-row"><div><span>Agent 内核设置</span><p>配置 DeepSeek Harness 的 CLI 路径并检查运行状态。</p></div><div class="general-settings-control"><button id="kernel-switch-settings" class="btn" type="button" data-general-panel="kernel" aria-label="Agent 内核设置">配置内核</button></div></div>
+          <div class="general-settings-row"><div><span>系统代理</span><p id="general-proxy-detail">让模型请求使用本机系统代理，更改后会重启智能体连接。</p></div><div class="general-settings-control"><button id="btn-system-proxy" class="btn general-settings-toggle" type="button" aria-label="系统代理：关" aria-pressed="false">已关闭</button></div></div>
+          <div class="general-settings-row"><div><span>扩展与插件</span><p>管理扩展、技能、提示词和插件配置。</p></div><div class="general-settings-control"><button id="btn-extensions" class="btn" type="button" data-general-panel="extensions" aria-label="扩展与插件管理">管理扩展</button></div></div>
+          <div class="general-settings-row"><div><span>手机远程控制</span><p>连接手机，管理远程访问和配对设备。</p></div><div class="general-settings-control"><button id="btn-remote-control" class="btn" type="button" data-general-panel="remote" aria-label="手机远程控制" aria-expanded="false">连接设置</button></div></div>
+        </div>
+      </section>
+      <section id="general-application" role="tabpanel" aria-labelledby="general-tab-application" hidden>
+        <div class="general-settings-rows">
+          <div class="general-settings-row"><div><span>关于与更新</span><p>查看应用版本、更新日志，检查应用及运行时更新。</p></div><div class="general-settings-control"><button id="btn-about" class="btn" type="button" data-general-panel="about" aria-label="关于 PI Desktop">查看详情</button></div></div>
+          <div class="general-settings-row"><div><span>重启应用</span><p>重新启动 PI Desktop，应用已保存的环境和目录设置。</p></div><div class="general-settings-control"><button id="app-relaunch" class="btn" type="button" aria-label="一键重启应用">立即重启</button></div></div>
+        </div>
+      </section>
+    </div>
   </div>
 
   <!-- 会话管理 -->

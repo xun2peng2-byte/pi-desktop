@@ -18,6 +18,8 @@ if (app.isPackaged) {
 }
 
 const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
+const { AgentEnvironment } = require("./agent-environment");
+const { readGeneralSettings, registerGeneralSettingsIpc } = require("./general-settings");
 const { compileCacheKey, piVersionForCli, pruneCompileCaches, resolveCompileCachePath } = require("./compile-cache");
 const { resolvedVersion: resolvedNodeRuntimeVersion } = require("../../tools/node-runtime");
 const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
@@ -126,13 +128,25 @@ installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows:
 // Small persisted config (projects, pinned sessions, last cwd)
 // ---------------------------------------------------------------------------
 
-const emptyProjectCwd = path.join(app.getPath("userData"), "empty-project");
-fs.mkdirSync(emptyProjectCwd, { recursive: true });
+const defaultEmptyProjectCwd = path.join(app.getPath("userData"), "empty-project");
 const configStore = new AppConfigStore(
   path.join(app.getPath("userData"), "pi-desktop-config.json"),
-  emptyProjectCwd,
-  { excludedProjects: [emptyProjectCwd] }
+  defaultEmptyProjectCwd,
+  { excludedProjects: [defaultEmptyProjectCwd] }
 );
+const activeGeneralSettings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+let emptyProjectCwd = activeGeneralSettings.emptyProjectCwd;
+try { fs.mkdirSync(emptyProjectCwd, { recursive: true }); } catch (error) {
+  startup.startupWarnings.push(`无项目任务目录无法使用：${emptyProjectCwd}（${error.message}），本次使用默认目录`);
+  emptyProjectCwd = defaultEmptyProjectCwd;
+  fs.mkdirSync(emptyProjectCwd, { recursive: true });
+}
+activeGeneralSettings.emptyProjectCwd = emptyProjectCwd;
+configStore.fallbackCwd = emptyProjectCwd;
+for (const directory of [emptyProjectCwd, ...(configStore.read().emptyProjectDirectories || [])]) configStore.excludedProjects.add(directory);
+const agentRuntime = new AgentEnvironment({ environment: activeGeneralSettings.agentEnvironment, distribution: activeGeneralSettings.wslDistribution });
+require("./agent-environment").configureAgentEnvironment(agentRuntime);
+require("./sessions").configureSessionPathMapper((value) => agentRuntime.toHostPath(value));
 const sessionStorageResult = applyPendingSessionMigration(configStore);
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
 configureSessionStorageRoot(configStore.getSessionStorageDir());
@@ -145,7 +159,10 @@ const appearanceStore = new AppearanceStore({
 const loadConfig = () => configStore.read();
 // 上次打开的项目目录若已不存在（换机迁移、目录被删、外接盘未挂载），启动时回退到
 // 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
-const resolveStartupCwd = () => usableProjectCwd(loadConfig().lastCwd, emptyProjectCwd);
+const resolveStartupCwd = () => {
+  const lastCwd = loadConfig().lastCwd;
+  return configStore.excludedProjects.has(lastCwd) ? emptyProjectCwd : usableProjectCwd(lastCwd, emptyProjectCwd);
+};
 const saveConfig = (config) => configStore.write(config);
 // sessionKernels 只增不减（失效条目占 94%）会让每次列会话的整份配置读写不断变重：启动后台清理。
 setImmediate(() => {
@@ -216,16 +233,23 @@ const setSystemProxy = async (enabled) => {
   channelManager.restartForProxy();
   return { enabled: false, url: null };
 };
-const getAgentKernel = () => kernelConfig(loadConfig().agentKernel);
+const getAgentKernel = (environment = agentRuntime.environment) => {
+  const config = loadConfig();
+  return kernelConfig(environment === "wsl" ? config.wslAgentKernel || { ...config.agentKernel, path: "" } : config.agentKernel);
+};
 // DeepSeek Harness 的 CLI 路径单独持久化：切到 Pi/Codex 时 agentKernel.path 会换成别的内核的
 // 路径，不能拿它当 dsh 的配置源（Codex 曾经踩过这个坑，见 agent-kernels 的候选路径注释）。
 const getDshPath = () => {
-  const value = loadConfig().dshPath;
+  const value = loadConfig()[agentRuntime.isWsl ? "wslDshPath" : "dshPath"];
   return typeof value === "string" ? value.trim() : "";
 };
 const getDshKernel = () => ({ id: "dsh", path: getDshPath() });
 const getAgentKernelStatus = () => {
   const kernel = getAgentKernel();
+  if (agentRuntime.isWsl) {
+    try { return { kernel, available: true, executable: agentRuntime.resolveExecutable(kernel), error: null }; }
+    catch (error) { return { kernel, available: false, executable: null, error: error.message }; }
+  }
   if (kernel.id === "pi") return { kernel, available: !!resolvePiCli(), executable: resolvePiCli() || null, error: null };
   try {
     const source = kernel.id === "dsh" && !kernel.path ? getDshKernel() : kernel;
@@ -238,23 +262,28 @@ const getAgentKernelStatus = () => {
 const validateAgentKernel = (value) => {
   const next = kernelConfig(value);
   if (next.id === "dsh" && !next.path) next.path = getDshPath();
-  if (next.id !== "pi") resolveKernelExecutable(next);
+  if (agentRuntime.isWsl) agentRuntime.resolveExecutable(next);
+  else if (next.id !== "pi") resolveKernelExecutable(next);
   return next;
 };
 const saveAgentKernel = (value) => {
   const next = validateAgentKernel(value);
   configStore.update((config) => {
-    config.agentKernel = next;
-    if (next.id === "dsh" && next.path) config.dshPath = next.path;
+    config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next;
+    if (next.id === "dsh" && next.path) config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next.path;
   });
   return next;
 };
 const saveDshPath = (value) => {
   const next = String(value || "").trim();
-  if (next) resolveKernelExecutable({ id: "dsh", path: next });
+  if (next) {
+    if (agentRuntime.isWsl) agentRuntime.resolveExecutable({ id: "dsh", path: next });
+    else resolveKernelExecutable({ id: "dsh", path: next });
+  }
   configStore.update((config) => {
-    config.dshPath = next;
-    if (kernelConfig(config.agentKernel).id === "dsh") config.agentKernel = { id: "dsh", path: next, permissionMode: kernelConfig(config.agentKernel).permissionMode };
+    config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next;
+    const key = agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel";
+    if (kernelConfig(config[key]).id === "dsh") config[key] = { id: "dsh", path: next, permissionMode: kernelConfig(config[key]).permissionMode };
   });
   return { path: next };
 };
@@ -274,7 +303,7 @@ const saveAgentPermissionMode = (value) => {
   let path = active.id === current.id ? current.path : "";
   if (active.id === "dsh" && !path) path = getDshPath();
   const next = { id: active.id, path, permissionMode: mode };
-  configStore.update((config) => { config.agentKernel = next; });
+  configStore.update((config) => { config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next; });
   return next;
 };
 
@@ -284,8 +313,8 @@ async function getDshStatus() {
   let version = null;
   let error = null;
   try {
-    executable = resolveKernelExecutable(kernel);
-    version = (await probeKernelVersion(kernel)).version;
+    executable = agentRuntime.isWsl ? agentRuntime.resolveExecutable(kernel) : resolveKernelExecutable(kernel);
+    version = (await probeKernelVersion(kernel, { runtime: agentRuntime })).version;
   } catch (probeError) {
     error = String(probeError && probeError.message ? probeError.message : probeError);
   }
@@ -302,7 +331,7 @@ async function getDshStatus() {
 
 async function openDshWeb() {
   // 同样走 buildKernelLaunch：Windows 上 npm 的 dsh 是 .cmd，spawn 会 EINVAL。
-  const launch = buildKernelLaunch(getDshKernel(), { launchArgs: ["web"] });
+  const launch = buildKernelLaunch(getDshKernel(), { launchArgs: ["web"], runtime: agentRuntime, cwd: resolveStartupCwd() });
   const child = spawn(launch.executable, launch.args, { detached: true, stdio: "ignore", windowsHide: false, cwd: resolveStartupCwd(), windowsVerbatimArguments: launch.windowsVerbatimArguments === true });
   child.unref();
   return { ok: true, executable: launch.executable };
@@ -545,6 +574,7 @@ const frontendPublisher = new FrontendPublisher({
 const { createChannelManager } = require("./channel-manager");
 
 const channelManager = createChannelManager({
+  agentRuntime,
   fs,
   os,
   resolvePiCli,
@@ -566,7 +596,7 @@ const channelManager = createChannelManager({
   rememberLastSelectedModel: (provider, modelId, kernel) => configStore.rememberLastSelectedModel(provider, modelId, kernel),
   rememberCwd,
   rememberSessionKernel: (file, kernel) => configStore.setSessionKernel(file, kernel),
-  rememberExternalSession: (session) => configStore.setExternalSession(session),
+  rememberExternalSession: (session) => configStore.setExternalSession({ ...session, agentEnvironment: agentRuntime.sessionMetadata() }),
   forgetExternalSession: (file) => configStore.removeExternalSession(file),
   getExternalSession: (file) => {
     const kernel = kernelForVirtualSession(file);
@@ -721,6 +751,8 @@ registerAgentIpc({
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();
 const platformIpc = registerPlatformIpc({
+  getGeneralSettings: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd),
+  mapAgentPath: (value) => agentRuntime.toHostPath(value),
   ipcMain,
   app,
   BrowserWindow,
@@ -761,6 +793,10 @@ const platformIpc = registerPlatformIpc({
   fileAccess,
 });
 openProjectWith = platformIpc.openProjectWith;
+registerGeneralSettingsIpc({
+  ipcMain, configStore, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
+  getAgentKernel, openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
+});
 const { checkForUpdatesAndNotify } = platformIpc;
 
 // ---------------------------------------------------------------------------

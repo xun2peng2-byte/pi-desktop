@@ -2,7 +2,7 @@
 
 const { registerResultHandler } = require("./ipc-result");
 
-function registerExtensionsIpc({ ipcMain, shell, extensions, packageConfigs, reloadResources, sendToRenderer }) {
+function registerExtensionsIpc({ ipcMain, shell, extensions, packageConfigs, reloadResources, sendToRenderer, openDefaultPath = (target) => shell.openPath(target) }) {
   registerResultHandler(ipcMain, "ext:scan", () => extensions.scanAll());
 
   registerResultHandler(ipcMain, "ext:setEnabled", async (_event, type, file, enabled) => {
@@ -50,7 +50,7 @@ function registerExtensionsIpc({ ipcMain, shell, extensions, packageConfigs, rel
     if (typeof file === "string" && file) shell.showItemInFolder(file);
   });
   ipcMain.handle("ext:openDir", (_event, file) => {
-    if (typeof file === "string" && file) shell.openPath(file);
+    if (typeof file === "string" && file) return openDefaultPath(file);
   });
 
   registerResultHandler(ipcMain, "pkg:run", async (_event, action, source, operationId) => {

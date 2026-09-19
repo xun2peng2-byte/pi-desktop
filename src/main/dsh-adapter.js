@@ -53,6 +53,7 @@ const STOP_REASON_MAP = Object.freeze({
 class DshAcpAdapter extends EventEmitter {
   constructor({
     executable,
+    runtime,
     env,
     permissionMode = "workspace",
     spawnFn = spawn,
@@ -63,6 +64,7 @@ class DshAcpAdapter extends EventEmitter {
   } = {}) {
     super();
     this.executable = executable;
+    this.runtime = runtime;
     this.extraEnv = env || {};
     this.spawnFn = spawnFn;
     this.fsImpl = fsImpl;
@@ -136,12 +138,14 @@ class DshAcpAdapter extends EventEmitter {
     this.turnActive = false;
     if (!this.executable) throw new Error("DeepSeek Harness CLI 路径为空");
     await probeKernelVersion({ id: "dsh", path: this.executable }, {
+      runtime: this.runtime,
       execFileImpl: this.execFileImpl,
       platform: this.platform,
       fsImpl: this.fsImpl,
     });
     const generation = ++this.generation;
     const launch = buildKernelLaunch({ id: "dsh", path: this.executable }, {
+      runtime: this.runtime, cwd, env: this.extraEnv,
       platform: this.platform,
       fsImpl: this.fsImpl,
     });
@@ -232,6 +236,7 @@ class DshAcpAdapter extends EventEmitter {
   }
 
   sendRpc(method, params = {}, { timeoutMs = RPC_TIMEOUT_MS } = {}) {
+    if (this.runtime) params = this.runtime.mapMessage(params, "toAgentPath");
     if (!this.proc) return Promise.reject(new Error("dsh acp 进程未运行"));
     const id = String(this.nextId++);
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
@@ -260,6 +265,7 @@ class DshAcpAdapter extends EventEmitter {
   // ---------------------------------------------------------------------------
 
   _dispatch(message, sourceProc = this.proc) {
+    if (this.runtime) message = this.runtime.mapMessage(message, "toHostPath");
     if (!this.proc || this.proc !== sourceProc || !message || typeof message !== "object") return;
     if (message.id != null && message.method) {
       this._handleServerRequest(message);

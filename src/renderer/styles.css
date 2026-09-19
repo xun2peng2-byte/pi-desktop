@@ -715,20 +715,6 @@ body.col-resizing * { cursor: col-resize !important; }
   background: var(--border);
 }
 .wtabs-right .picker-popover { top: calc(100% + 6px); right: 0; left: auto; width: 200px; padding: 5px; }
-#btn-more-actions.active { color: var(--text); background: var(--bg-hover); }
-/* 低频全局动作收进「更多」菜单：图标 + data-tip 生成文字（动态文案如「系统代理：开」自动跟随） */
-.wtabs-right .picker-popover.more-actions-pop { width: 250px; display: flex; flex-direction: column; }
-.more-actions-item {
-  width: 100%; min-height: 30px; justify-content: flex-start;
-  gap: 9px; padding: 5px 9px; border-radius: var(--r-md);
-}
-.more-actions-item svg { width: 14px; height: 14px; flex: none; }
-.more-actions-item::after {
-  content: attr(data-tip);
-  font-size: 12.5px; color: var(--text); white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
-}
-.more-actions-item.active::after { color: var(--accent); }
 #wtab-overflow svg { width: 13px; height: 13px; }
 #wtab-overflow.active { color: var(--text); background: var(--bg-hover); }
 .wtabs-right .wtab-overflow-pop {

@@ -35,9 +35,10 @@ const WINDOWS_TEXT_ENCODING_INSTRUCTIONS = [
 // Codex app-server speaks JSON-RPC over JSONL. The rest of PI Desktop speaks
 // the Pi RPC event dialect, so this adapter owns all protocol translation.
 class CodexAdapter extends EventEmitter {
-  constructor({ executable, env, permissionMode = "workspace", fastMode = false, spawnFn = spawn, fsImpl = fs, platform = process.platform } = {}) {
+  constructor({ executable, env, runtime, permissionMode = "workspace", fastMode = false, spawnFn = spawn, fsImpl = fs, platform = process.platform } = {}) {
     super();
     this.executable = executable;
+    this.runtime = runtime;
     this.extraEnv = env || {};
     this.spawnFn = spawnFn;
     this.fsImpl = fsImpl;
@@ -110,6 +111,7 @@ class CodexAdapter extends EventEmitter {
     const generation = ++this.generation;
     if (!this.executable) throw new Error("Codex CLI path is empty");
     const launch = buildKernelLaunch({ id: "codex", path: this.executable }, {
+      runtime: this.runtime, cwd, env: this.extraEnv,
       platform: this.platform,
       fsImpl: this.fsImpl,
     });
@@ -161,6 +163,7 @@ class CodexAdapter extends EventEmitter {
   }
 
   _dispatch(message, sourceProc = this.proc) {
+    if (this.runtime) message = this.runtime.mapMessage(message, "toHostPath");
     if (!this.proc || this.proc !== sourceProc || !message || typeof message !== "object") return;
     if (message.id != null && message.method) {
       this._handleServerRequest(message);
@@ -420,6 +423,7 @@ class CodexAdapter extends EventEmitter {
   }
 
   sendRpc(method, params = {}, { timeoutMs = 30000 } = {}) {
+    if (this.runtime) params = this.runtime.mapMessage(params, "toAgentPath");
     if (!this.proc) return Promise.reject(new Error("codex app-server is not running"));
     const id = String(this.nextId++);
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
@@ -446,7 +450,7 @@ class CodexAdapter extends EventEmitter {
   async _startThread() {
     if (this.threadId) return this.thread;
     if (this.threadStartPromise) return this.threadStartPromise;
-    const developerInstructions = this.platform === "win32"
+    const developerInstructions = this.platform === "win32" && !(this.runtime && this.runtime.isWsl)
       ? `${DESKTOP_DEVELOPER_INSTRUCTIONS}\n${WINDOWS_TEXT_ENCODING_INSTRUCTIONS}`
       : DESKTOP_DEVELOPER_INSTRUCTIONS;
     this.threadStartPromise = this.sendRpc("thread/start", {

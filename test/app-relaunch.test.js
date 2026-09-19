@@ -8,7 +8,7 @@ const test = require("node:test");
 const root = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
-test("titlebar restart button is wired through the isolated app relaunch IPC", () => {
+test("settings restart button is wired through the isolated app relaunch IPC", () => {
   const html = read("src/renderer/index.html");
   const renderer = read("src/renderer/app-updates.js");
   const preload = read("src/main/preload.js");

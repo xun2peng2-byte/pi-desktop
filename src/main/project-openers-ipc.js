@@ -10,6 +10,7 @@ function registerProjectOpenerIpc(deps) {
   const {
     ipcMain, app, fs, path, execFile, spawn, dialog, BrowserWindow, getWindow,
     platform = process.platform, selectProjectOpenerCommand, launchProjectOpener,
+    getGeneralSettings = () => ({ defaultFileOpener: "system" }), shell,
   } = deps;
 
   // ---------------------------------------------------------------------------
@@ -234,7 +235,21 @@ function registerProjectOpenerIpc(deps) {
 
   ipcMain.handle("projects:openWith", (event, payload) => openProjectWith(event, payload));
   ipcMain.handle("projects:openPycharm", (event, dir) => openProjectWith(event, { id: "pycharm", dir }));
-  return { openProjectWith: (payload) => openProjectWith(null, payload) };
+  async function listDefaultOpeners() {
+    return (await detectProjectOpeners(false)).filter((item) => item.group === "ide")
+      .map(({ id, label }) => ({ id, label }));
+  }
+
+  async function openDefaultPath(target) {
+    const settings = getGeneralSettings();
+    if (!settings.defaultFileOpener || settings.defaultFileOpener === "system") return shell.openPath(target);
+    const command = settings.defaultFileOpener === "custom" ? settings.customFileOpener
+      : (await detectProjectOpeners(false)).find((item) => item.id === settings.defaultFileOpener && item.group === "ide")?.bin;
+    if (!command || !fs.existsSync(command)) throw new Error("默认打开应用不可用，请在常规设置中重新选择");
+    await launchProjectOpener(command, target);
+    return "";
+  }
+  return { openProjectWith: (payload) => openProjectWith(null, payload), listDefaultOpeners, openDefaultPath };
 }
 
 module.exports = { registerProjectOpenerIpc };

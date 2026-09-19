@@ -227,8 +227,6 @@ body.popout #sidebar-resizer { display: none; }
 .kernel-switch button:hover { color: var(--text); }
 .kernel-switch button.active { color: var(--text); background: var(--bg-elevated); box-shadow: var(--shadow-sm); }
 .kernel-switch button:disabled { cursor: default; opacity: 0.6; }
-.kernel-switch .kernel-switch-settings { display: inline-flex; align-items: center; padding: 0 5px; }
-.kernel-switch .kernel-switch-settings svg { width: 12px; height: 12px; }
 
 .kernel-settings { width: min(560px, 92vw); }
 .kernel-settings-status {

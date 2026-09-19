@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
   setSystemProxy: (enabled) => ipcRenderer.invoke("systemProxy:set", enabled === true),
+  getGeneralSettings: () => ipcRenderer.invoke("generalSettings:get"),
+  saveGeneralSettings: (settings) => ipcRenderer.invoke("generalSettings:save", settings),
+  pickEmptyProjectDirectory: () => ipcRenderer.invoke("generalSettings:pickDirectory"),
+  pickDefaultApplication: () => ipcRenderer.invoke("generalSettings:pickApplication"),
   getAgentKernel: () => ipcRenderer.invoke("agentKernel:get"),
   setAgentKernel: (config) => ipcRenderer.invoke("agentKernel:set", config || {}),
   setAgentKernelPermission: (mode) => ipcRenderer.invoke("agentKernel:setPermission", mode),

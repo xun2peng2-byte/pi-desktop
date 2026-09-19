@@ -46,6 +46,11 @@ function renderSystemProxyButton() {
   const enabled = state.systemProxyEnabled === true;
   els.btnSystemProxy.classList.toggle("active", enabled);
   els.btnSystemProxy.setAttribute("aria-pressed", String(enabled));
+  els.btnSystemProxy.textContent = enabled ? "已开启" : "已关闭";
+  const detail = document.getElementById("general-proxy-detail");
+  if (detail) detail.textContent = enabled
+    ? `当前代理：${state.systemProxyUrl || "系统代理"}。更改后会重启智能体连接。`
+    : "让模型请求使用本机系统代理，更改后会重启智能体连接。";
   const label = enabled
     ? `系统代理：开 · ${state.systemProxyUrl || ""}（点击关闭）`
     : "系统代理：关（点击开启）";

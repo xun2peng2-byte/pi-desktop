@@ -1,0 +1,81 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { AgentEnvironment } = require("./agent-environment");
+
+function readGeneralSettings(config, defaultCwd) {
+  const value = config.generalSettings || {};
+  return {
+    agentEnvironment: value.agentEnvironment === "wsl" ? "wsl" : "native",
+    wslDistribution: typeof value.wslDistribution === "string" ? value.wslDistribution : "",
+    emptyProjectCwd: typeof value.emptyProjectCwd === "string" && value.emptyProjectCwd.trim() ? value.emptyProjectCwd : defaultCwd,
+    defaultFileOpener: typeof value.defaultFileOpener === "string" ? value.defaultFileOpener : "system",
+    customFileOpener: typeof value.customFileOpener === "string" ? value.customFileOpener : "",
+  };
+}
+
+function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, getAgentKernel, openers, dialog, BrowserWindow, getWindow,
+  platform = process.platform, createEnvironment = (options) => new AgentEnvironment(options) }) {
+  const current = () => readGeneralSettings(configStore.read(), defaultCwd);
+  const parent = (event) => BrowserWindow.fromWebContents(event.sender) || getWindow();
+  const snapshot = () => {
+    const settings = current();
+    return { settings, activeSettings, platform, restartRequired: ["agentEnvironment", "wslDistribution", "emptyProjectCwd"].some((key) => settings[key] !== activeSettings[key]) };
+  };
+  ipcMain.handle("generalSettings:get", async () => ({ ok: true, ...snapshot(),
+    distributions: await createEnvironment({ platform }).distributions(), openers: await openers.listDefaultOpeners(),
+  }));
+  ipcMain.handle("generalSettings:pickDirectory", async (event) => {
+    const result = await dialog.showOpenDialog(parent(event), { title: "选择无项目任务文件夹", defaultPath: current().emptyProjectCwd, properties: ["openDirectory", "createDirectory"] });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  ipcMain.handle("generalSettings:pickApplication", async (event) => {
+    const result = await dialog.showOpenDialog(parent(event), { title: "选择默认打开应用", properties: ["openFile"],
+      ...(platform === "win32" ? { filters: [{ name: "应用程序", extensions: ["exe", "cmd", "bat", "com"] }] } : {}),
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  ipcMain.handle("generalSettings:save", async (_event, patch) => {
+    try {
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("无效设置");
+      const previous = current();
+      const next = { ...previous };
+      for (const key of Object.keys(next)) {
+        if (!(key in patch)) continue;
+        if (typeof patch[key] !== "string" || patch[key].includes("\0")) throw new Error("设置值必须是有效文本");
+        next[key] = patch[key].trim();
+      }
+      if (!["native", "wsl"].includes(next.agentEnvironment)) throw new Error("无效智能体环境");
+      if (next.agentEnvironment === "wsl" && platform !== "win32") throw new Error("WSL 仅适用于 Windows");
+      if (!path.isAbsolute(next.emptyProjectCwd) || !fs.statSync(next.emptyProjectCwd).isDirectory()) throw new Error("请选择已存在的绝对目录");
+      fs.accessSync(next.emptyProjectCwd, fs.constants.W_OK);
+      if (next.defaultFileOpener === "custom") {
+        if (!path.isAbsolute(next.customFileOpener)) throw new Error("请选择有效的打开应用");
+        const stat = fs.statSync(next.customFileOpener);
+        if (!stat.isFile() && !(platform === "darwin" && stat.isDirectory() && next.customFileOpener.endsWith(".app"))) throw new Error("请选择有效的打开应用");
+        if (platform === "win32" && !/\.(exe|cmd|bat|com)$/i.test(next.customFileOpener)) throw new Error("请选择可执行的应用程序");
+      } else if (next.defaultFileOpener !== "system") {
+        if (!(await openers.listDefaultOpeners()).some((item) => item.id === next.defaultFileOpener)) throw new Error("所选应用不可用，请重新选择");
+      }
+      if (next.agentEnvironment === "wsl" && (previous.agentEnvironment !== "wsl" || next.wslDistribution !== previous.wslDistribution || next.emptyProjectCwd !== previous.emptyProjectCwd)) {
+        const runtime = createEnvironment({ environment: "wsl", distribution: next.wslDistribution, platform });
+        await runtime.check(getAgentKernel("wsl"));
+        runtime.toAgentPath(next.emptyProjectCwd);
+      }
+      // Re-read after async validation so unrelated configuration updates are preserved.
+      const config = configStore.read();
+      config.generalSettings = next;
+      if (previous.emptyProjectCwd !== next.emptyProjectCwd) {
+        config.emptyProjectDirectories = [...new Set([...(config.emptyProjectDirectories || []), previous.emptyProjectCwd, next.emptyProjectCwd])];
+        if (config.lastCwd === previous.emptyProjectCwd) config.lastCwd = next.emptyProjectCwd;
+      }
+      configStore.writeStrict(config);
+      return { ok: true, ...snapshot() };
+    } catch (error) {
+      return { ok: false, error: String(error.message || error) };
+    }
+  });
+}
+
+module.exports = { readGeneralSettings, registerGeneralSettingsIpc };

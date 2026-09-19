@@ -40,6 +40,10 @@ function createProjectOpenerSpawnSpec(command, target, options = {}) {
     windowsHide: platform === "win32",
   };
 
+  if (platform === "darwin" && command.endsWith(".app")) {
+    return { command: "/usr/bin/open", args: ["-a", command, target], options: baseOptions };
+  }
+
   if (platform === "win32" && WINDOWS_SCRIPT_EXTENSIONS.has(path.extname(command).toLowerCase())) {
     const baseEnv = options.env || process.env;
     const env = {

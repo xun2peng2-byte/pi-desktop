@@ -25,6 +25,9 @@ let metaCacheSavePromise = Promise.resolve();
 let sessionKernelResolver = null;
 let externalSessionResolver = null;
 let configuredSessionsRoot = null;
+let sessionPathMapper = (value) => value;
+
+function configureSessionPathMapper(mapper) { sessionPathMapper = mapper; }
 
 function configureSessionStorageRoot(root) {
   configuredSessionsRoot = typeof root === "string" && root.trim() ? path.resolve(root) : null;
@@ -126,7 +129,7 @@ async function readSessionMeta(file) {
   if (!header) return null;
   return {
     id: header.id || null,
-    cwd: header.cwd || null,
+    cwd: sessionPathMapper(header.cwd || null),
     timestamp: header.timestamp || null,
     name,
     title: name || title || "(empty session)",
@@ -210,7 +213,7 @@ async function sessionListEntry(file) {
   return {
     file,
     id: meta.id,
-    cwd: meta.cwd,
+    cwd: sessionPathMapper(meta.cwd),
     timestamp: meta.timestamp,
     name: meta.name,
     title: meta.title,
@@ -306,7 +309,7 @@ async function readSessionCwd(file) {
   }
   try {
     const header = JSON.parse(first.split("\n")[0]);
-    return header && header.cwd ? header.cwd : null;
+    return header && header.cwd ? sessionPathMapper(header.cwd) : null;
   } catch {
     return null;
   }
@@ -444,6 +447,7 @@ async function sessionToMarkdown(file, { title } = {}) {
 }
 
 module.exports = {
+  configureSessionPathMapper,
   configureSessionStorageRoot,
   sessionStorageEnvironment,
   configureSessionMetadataCache,
