@@ -9,6 +9,11 @@ tools/release.config.json
 /runtime/
 native/usage-parser/target/
 
+# PyCharm 插件构建缓存与产物
+/pycharm-plugin/.gradle/
+/pycharm-plugin/.intellijPlatform/
+/pycharm-plugin/build/
+
 *.log
 
 # 测试 / 调试副产物

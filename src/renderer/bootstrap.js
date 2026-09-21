@@ -26,6 +26,8 @@ if (typeof NotificationCenter !== "undefined") {
     els,
     onOpenSession: (file) => openSessionFromNotification(file),
     onShowDetail: (title, detail) => showErrorDetail(title, detail, []),
+    // 正在看哪个会话：完成通知若属于它，直接算已读。
+    currentSession: () => state.activeFile,
   });
 }
 if (typeof WorkspaceTabs !== "undefined") WorkspaceTabs.init(workspaceContext);

@@ -142,6 +142,29 @@ test("通知历史：重启后从磁盘恢复，打开面板即已读", () => {
   assert.equal(loadRendererModule("notification-history.js").PiNotificationHistory.create({ storage }).list().length, 0);
 });
 
+test("通知历史：已读按会话记，seen 跟条目一起持久化", () => {
+  const storage = fakeStorage();
+  const history = loadRendererModule("notification-history.js").PiNotificationHistory.create({ storage });
+
+  history.record({ kind: "task", message: "「A」已完成", sessionFile: "/s/a.jsonl" });
+  history.record({ kind: "task", message: "「B」已完成", sessionFile: "/s/b.jsonl" });
+  history.record({ kind: "task", message: "「C」已完成", sessionFile: "/s/c.jsonl" });
+  assert.equal(history.unreadTaskCount(), 3);
+
+  assert.equal(history.markSessionSeen("/s/b.jsonl"), true);
+  assert.equal(history.markSessionSeen("/s/b.jsonl"), false, "重复标记不再触发刷新");
+  assert.equal(history.markSessionSeen(null), false);
+  assert.equal(history.unreadTaskCount(), 2);
+
+  // 记录时就是已读（用户正看着该会话）
+  history.record({ kind: "task", message: "「D」已完成", sessionFile: "/s/d.jsonl", seen: true });
+  assert.equal(history.unreadTaskCount(), 2, "已看过的会话完成不涨未读");
+
+  const restored = loadRendererModule("notification-history.js").PiNotificationHistory.create({ storage: fakeStorage(storage.dump()) });
+  assert.equal(restored.unreadTaskCount(), 2, "重启后剩下未读的仍是没看过的那两条");
+  assert.equal(restored.list().find((item) => item.sessionFile === "/s/b.jsonl").seen, true);
+});
+
 test("通知历史：脏数据不炸、不可用存储退化为内存态", () => {
   const storage = fakeStorage({ "piDesktop.notifications.v1": "{ 不是 JSON" });
   const broken = loadRendererModule("notification-history.js").PiNotificationHistory.create({ storage });

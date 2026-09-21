@@ -6,7 +6,8 @@
 // 分级原则（详见 notification-classify.js）：
 //   - 纯操作反馈（已复制/已保存…）只弹 toast，不进历史；
 //   - 错误与需要处理的警告进历史，点开看详情；
-//   - 「任务完成」是核心通知：进历史、点亮未读计数、点击一键跳到对应会话。
+//   - 「任务完成」是核心通知：进历史、点亮未读计数、点击一键跳到对应会话；
+//     用户已经看到那个会话（正在看 / 打开它 / 切回窗口）时不再算未读，无需点铃铛。
 //
 // 依赖全局：PiNotifications / PiNotificationHistory / PiTooltip（可选）。
 // ---------------------------------------------------------------------------
@@ -43,6 +44,22 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     if (globalThis.Markdown && typeof Markdown.escapeHtml === "function") return Markdown.escapeHtml(text);
     return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   };
+
+  // -------------------------------------------------------------------------
+  // 已读判定：用户已经看着这个会话时，它的通知不该再要求点一次铃铛
+  // -------------------------------------------------------------------------
+
+  /** 当前是否真的在看这个会话：它正是活动会话，且有窗口焦点。 */
+  function viewingSession(file) {
+    if (!file) return false;
+    const active = ctx && ctx.currentSession ? ctx.currentSession() : null;
+    if (file !== active) return false;
+    return typeof document.hasFocus !== "function" || document.hasFocus();
+  }
+
+  function markSessionSeen(file) {
+    return store.markSessionSeen(file);
+  }
 
   // -------------------------------------------------------------------------
   // toast
@@ -156,6 +173,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
         detail: options.detail,
         sessionFile: options.sessionFile,
         sessionTitle: options.sessionTitle,
+        seen: rule.kind === "task" && viewingSession(options.sessionFile),
       });
     }
     return el;
@@ -359,6 +377,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
       onOpenSession: typeof options.onOpenSession === "function" ? options.onOpenSession : () => {},
       onShowDetail: typeof options.onShowDetail === "function" ? options.onShowDetail : null,
       ft: typeof options.ft === "function" ? options.ft : null,
+      currentSession: typeof options.currentSession === "function" ? options.currentSession : null,
     };
     store = globalThis.PiNotificationHistory
       ? PiNotificationHistory.create({
@@ -372,9 +391,11 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
           }
         }],
       })
-      : { record: () => null, markAllRead() {}, unreadTaskCount: () => 0, list: () => [], clear() {} };
+      : { record: () => null, markAllRead() {}, markSessionSeen() {}, unreadTaskCount: () => 0, list: () => [], clear() {} };
     store.markAllRead(); // 重启后不带着上一轮的未读计数回来
     updateBadge();
+    // 切回窗口时：正在看的会话若在离开期间跑完了，回来就算已读。
+    window.addEventListener("focus", () => markSessionSeen(ctx.currentSession ? ctx.currentSession() : null));
     const anchor = ctx.els.btnNotifications;
     if (anchor) {
       anchor.addEventListener("click", (event) => {
@@ -401,6 +422,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     togglePanel: toggle,
     updateBadge,
     render,
+    markSessionSeen,
     /** 测试用：当前模块持有的事件总线 */
     get store() {
       return store;

@@ -6,6 +6,11 @@
 
 let gitButtonRefreshSeq = 0;
 
+/** 用户已经能看到这个会话了（切换 / 打开 / 切回前台）：对应通知立即算已读，不用再点一次铃铛。 */
+function syncNotificationSeen(file) {
+  if (typeof NotificationCenter !== "undefined") NotificationCenter.markSessionSeen(file);
+}
+
 function historyPageMatchesBundle(page, data) {
   const history = data && data.history;
   if (!page || !history) return false;
@@ -53,6 +58,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   // 主进程可能随会话隐含换内核（例如从列表点开 dsh 会话）：顶栏开关跟随真实内核。
   if (typeof KernelSwitch !== "undefined") KernelSwitch.adopt(data.kernel);
   state.activeFile = (data.state && data.state.sessionFile) || null;
+  syncNotificationSeen(state.activeFile);
   const history = data.history || {
     cursor: 0,
     hasMore: false,
@@ -140,6 +146,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   };
   state.session = session;
   state.activeFile = activeFile;
+  syncNotificationSeen(activeFile);
   state.activeMsgCount = Number.isFinite(history.total) ? history.total : messages.length;
   state.history = { ...history, loading: false };
   if (!retainCapabilities) {

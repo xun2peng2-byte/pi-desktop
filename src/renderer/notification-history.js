@@ -4,11 +4,14 @@
 // 通知历史：只收「任务完成」与「需要处理的警报」，不再把每次成功提示都算通知。
 //
 // 条目形状：
-//   { id, kind: "task" | "alert", level, message, detail, sessionFile, sessionTitle, t }
+//   { id, kind: "task" | "alert", level, message, detail, sessionFile, sessionTitle, t, seen? }
 //
 // - task：某个会话跑完了一轮，点条目直接跳到该会话（核心诉求）。
 // - alert：错误 / 需要人工处理的警告，点条目展开详情。
 // - kind "transient"（或省略 kind）表示纯操作反馈（已复制、已保存…）：只弹 toast，不入历史。
+//
+// 未读 = 还没看过的 task 条目：用户已经打开（或正在看）对应会话时它就算已读，
+// 不需要再点一次铃铛才消失。角标计数由条目自身的 seen 推导，不另存计数器。
 // ---------------------------------------------------------------------------
 
 globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
@@ -37,6 +40,7 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
     if (typeof raw.detail === "string" && raw.detail) item.detail = raw.detail;
     if (typeof raw.sessionFile === "string" && raw.sessionFile) item.sessionFile = raw.sessionFile;
     if (typeof raw.sessionTitle === "string" && raw.sessionTitle) item.sessionTitle = raw.sessionTitle;
+    if (raw.seen === true) item.seen = true;
     return item;
   }
 
@@ -47,7 +51,6 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
     const now = typeof options.now === "function" ? options.now : () => Date.now();
     let seq = 0;
     let items = [];
-    let unread = 0;
 
     function listeners() {
       return Array.isArray(options.listeners) ? options.listeners : [];
@@ -66,7 +69,7 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
     function persist() {
       if (!storage || typeof storage.setItem !== "function") return;
       try {
-        storage.setItem(storageKey, JSON.stringify({ v: VERSION, items, unread }));
+        storage.setItem(storageKey, JSON.stringify({ v: VERSION, items }));
       } catch {
         // 存储不可用（配额/隐私模式）时通知中心退化为内存态
       }
@@ -90,9 +93,6 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
         if (restored.length >= limit) break;
       }
       items = restored;
-      const storedUnread = Number(parsed.unread);
-      if (Number.isFinite(storedUnread) && storedUnread > 0) unread = Math.min(Math.floor(storedUnread), items.length);
-      else unread = 0;
     }
 
     load();
@@ -112,29 +112,43 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
       if (entry.detail) item.detail = String(entry.detail);
       if (entry.sessionFile) item.sessionFile = String(entry.sessionFile);
       if (entry.sessionTitle) item.sessionTitle = String(entry.sessionTitle);
+      if (entry.seen === true) item.seen = true; // 用户正看着这个会话：记下来就是已读
       items.unshift(item);
       if (items.length > limit) items.length = limit;
-      if (kind === "task") unread = Math.min(unread + 1, items.length);
       persist();
       emit();
       return item;
     }
 
-    function setUnread(value) {
-      const next = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-      if (next === unread) return unread;
-      unread = next;
-      persist();
-      emit();
-      return unread;
+    /** 把符合条件且仍未读的条目标记为已读；有变化才写盘并刷新角标。 */
+    function markSeen(predicate) {
+      let changed = false;
+      for (const item of items) {
+        if (item.seen || !predicate(item)) continue;
+        item.seen = true;
+        changed = true;
+      }
+      if (changed) {
+        persist();
+        emit();
+      }
+      return changed;
     }
 
     function markAllRead() {
-      return setUnread(0);
+      return markSeen(() => true);
+    }
+
+    /** 用户已经看到了某个会话（打开 / 切回前台）：它的通知立即算已读。 */
+    function markSessionSeen(file) {
+      if (!file) return false;
+      return markSeen((item) => item.sessionFile === file);
     }
 
     function unreadTaskCount() {
-      return unread;
+      let count = 0;
+      for (const item of items) if (item.kind === "task" && !item.seen) count += 1;
+      return count;
     }
 
     function list() {
@@ -142,9 +156,8 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
     }
 
     function clear() {
-      if (!items.length && !unread) return;
+      if (!items.length) return;
       items = [];
-      unread = 0;
       persist();
       emit();
     }
@@ -152,6 +165,7 @@ globalThis.PiNotificationHistory = (function createNotificationHistoryModule() {
     return {
       record,
       markAllRead,
+      markSessionSeen,
       unreadTaskCount,
       list,
       clear,

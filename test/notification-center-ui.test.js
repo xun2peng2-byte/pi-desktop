@@ -214,7 +214,7 @@ function textOf(el) {
 // 装载真实的 notifications.js
 // ---------------------------------------------------------------------------
 
-function loadCenter({ api = {}, onOpenSession = () => {}, onShowDetail = null } = {}) {
+function loadCenter({ api = {}, onOpenSession = () => {}, onShowDetail = null, currentSession = null } = {}) {
   const toastBox = createElement("div");
   const notifBadge = createElement("span");
   notifBadge.hidden = true;
@@ -230,13 +230,20 @@ function loadCenter({ api = {}, onOpenSession = () => {}, onShowDetail = null } 
   };
   const timers = new Map();
   let timerSeq = 0;
+  const windowHandlers = new Map();
   const sandbox = {
     console,
     Date,
     Math,
     JSON,
     document,
-    window: { innerWidth: 1400 },
+    window: {
+      innerWidth: 1400,
+      addEventListener: (type, handler) => {
+        if (!windowHandlers.has(type)) windowHandlers.set(type, []);
+        windowHandlers.get(type).push(handler);
+      },
+    },
     location: { hash: "" },
     localStorage: (() => {
       const data = new Map();
@@ -262,8 +269,9 @@ function loadCenter({ api = {}, onOpenSession = () => {}, onShowDetail = null } 
     els: { toasts: toastBox, notifBadge, btnNotifications },
     onOpenSession,
     onShowDetail,
+    currentSession,
   });
-  return { center, sandbox, toastBox, notifBadge, btnNotifications, body, timers };
+  return { center, sandbox, toastBox, notifBadge, btnNotifications, body, timers, windowHandlers };
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +425,46 @@ test("失焦时发系统通知，前台不打扰；Dock 角标跟着未读走", 
   center.togglePanel(true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls[calls.length - 1], 0, "打开面板后角标清零");
+});
+
+test("已经看过的会话：完成通知直接算已读，不必再点铃铛", () => {
+  let active = "/s/a.jsonl";
+  const { center, notifBadge, windowHandlers } = loadCenter({ currentSession: () => active });
+
+  // 人就在 a 的会话里看着它跑完 → 不该点亮未读
+  center.showTaskDone({ sessionFile: "/s/a.jsonl", sessionTitle: "A" });
+  assert.equal(center.store.unreadTaskCount(), 0, "正在看的会话完成不算未读");
+  assert.equal(notifBadge.hidden, true);
+
+  // 后台 b 跑完 → 点亮未读，直到用户真的看到 b 为止
+  center.showTaskDone({ sessionFile: "/s/b.jsonl", sessionTitle: "B" });
+  assert.equal(center.store.unreadTaskCount(), 1);
+  assert.equal(notifBadge.textContent, "1");
+  assert.equal(notifBadge.hidden, false);
+
+  // 只打开 b（标签 / 侧栏切换），不碰铃铛：b 的未读立即清零
+  active = "/s/b.jsonl";
+  center.markSessionSeen(active);
+  assert.equal(center.store.unreadTaskCount(), 0);
+  assert.equal(notifBadge.hidden, true);
+
+  // 离开期间 a 跑完了：人切走看一眼 a，回来（focus）同样算已读
+  active = "/s/a.jsonl";
+  center.showTaskDone({ sessionFile: "/s/c.jsonl", sessionTitle: "C" });
+  assert.equal(notifBadge.textContent, "1");
+  active = "/s/c.jsonl";
+  for (const handler of windowHandlers.get("focus") || []) handler();
+  assert.equal(center.store.unreadTaskCount(), 0, "切回窗口时正在看的会话即已读");
+  assert.equal(notifBadge.hidden, true);
+
+  // 没看过的那条仍在：已读是按会话记的，不是一刀切清零
+  active = "/s/a.jsonl";
+  center.showTaskDone({ sessionFile: "/s/x.jsonl", sessionTitle: "X" });
+  center.showTaskDone({ sessionFile: "/s/y.jsonl", sessionTitle: "Y" });
+  assert.equal(center.store.unreadTaskCount(), 2);
+  center.markSessionSeen("/s/x.jsonl");
+  assert.equal(center.store.unreadTaskCount(), 1, "只清已看过的那条");
+  assert.equal(notifBadge.textContent, "1");
 });
 
 test("后台任务失败/中断不弹系统通知，只留应用内记录", async () => {

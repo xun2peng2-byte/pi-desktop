@@ -131,6 +131,8 @@ window.WorkspaceTabs = (() => {
 
   async function activateSession(tab) {
     const already = activeId === tab.id && ctx.state.activeFile === tab.file;
+    // 会话已经切到用户眼前（含从 Git / 数据库标签回到同一个会话标签）：它的完成通知立即算已读。
+    if (typeof NotificationCenter !== "undefined") NotificationCenter.markSessionSeen(tab.file);
     activeId = tab.id;
     const clearedDone = doneSet.delete(tab.file);
     showView("session");

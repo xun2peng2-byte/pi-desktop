@@ -7,7 +7,7 @@ pi-desktop 与 DeepSeek/pi 的协议契约以「探针 + 规格」固化，防�
 
 | 探针 | 验证内容 | 命令 |
 |---|---|---|
-| probe-patches.js | 3 个 vendor 补丁均已应用且格式未漂移（发送即落盘 / reasoning_content 跨轮剥离 / abort_compaction 命令） | `node tools/contract-probes/probe-patches.js` |
+| probe-patches.js | 5 个 vendor 补丁均已应用且格式未漂移（发送即落盘 / reasoning_content 跨轮剥离 / abort_compaction 命令 / Codex 远程压缩 / reasoning.summary 降级重试） | `node tools/contract-probes/probe-patches.js` |
 | probe-cache-drop.js | 缓存命中率骤降检测（markCacheDrops）7 个用例 | `node tools/contract-probes/probe-cache-drop.js` |
 
 ## Live 探针（需真实 DeepSeek API key，按需运行）
@@ -46,5 +46,6 @@ pi 的 RPC 将 `message_update` 序列化为 delta-only（`assistantMessageEvent
 | reasoning_content 跨轮剥离 | `node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js` | `tools/pi-ai-reasoning-patch.js` | 同上 |
 | abort_compaction 命令 | `dist/modes/rpc/rpc-mode.js` | `tools/pi-abort-compaction-patch.js` | 同上 |
 | Codex 远程压缩路由与 provider-specific checkpoint | `dist/core/extensions/runner.js`, `dist/core/session-manager.js`, `dist/core/agent-session.js`, `node_modules/@earendil-works/pi-ai/dist/index.js` | `tools/pi-codex-compaction-patch.js` | 同上 |
+| reasoning.summary 降级重试 | `node_modules/@earendil-works/pi-ai/dist/api/openai-responses.js` | `tools/pi-responses-summary-patch.js` | 同上 |
 
 所有补丁均为幂等文本替换；pi 每次安装/更新后由 pi-runtime.js 自动重打。

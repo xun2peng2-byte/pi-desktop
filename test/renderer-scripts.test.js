@@ -87,6 +87,23 @@ test("all renderer toasts use the dismissible shared mount", () => {
   assert.equal(toastBox.children.length, 0, "关闭按钮立即移除 toast");
 });
 
+test("任务完成通知在看过的会话上自动已读：会话切换 / 回标签 / 回到前台三处接线", () => {
+  const connection = fs.readFileSync(path.join(rendererDir, "connection.js"), "utf8");
+  const tabs = fs.readFileSync(path.join(rendererDir, "tabs.js"), "utf8");
+  const bootstrap = fs.readFileSync(path.join(rendererDir, "bootstrap.js"), "utf8");
+  const center = fs.readFileSync(path.join(rendererDir, "notifications.js"), "utf8");
+
+  // 切换 / 新建会话落地（state.activeFile 的两处赋值）后都要同步已读
+  assert.equal((connection.match(/syncNotificationSeen\(/g) || []).length, 3, "助手函数 + 两处 activeFile 赋值各一次");
+  assert.match(connection, /state\.activeFile = \(data\.state && data\.state\.sessionFile\) \|\| null;\n  syncNotificationSeen\(state\.activeFile\);/);
+  assert.match(connection, /state\.activeFile = activeFile;\n  syncNotificationSeen\(activeFile\);/);
+  // 从 Git / 数据库标签点回会话标签不会重走 switchSession，必须自己标记
+  assert.match(tabs, /NotificationCenter\.markSessionSeen\(tab\.file\)/);
+  // 正在看哪个会话由 bootstrap 注入，不靠模块间反向引用
+  assert.match(bootstrap, /currentSession: \(\) => state\.activeFile/);
+  assert.match(center, /window\.addEventListener\("focus"/);
+});
+
 /** 极简 toast 容器 + 元素，只为验证 mount/close 契约 */
 class FakeToastBox {
   constructor() {
@@ -163,8 +180,11 @@ function loadNotificationCenter({ els }) {
     Math,
     JSON,
     Promise,
-    document: { createElement: fakeElement, body: fakeElement("body"), hasFocus: () => true, visibilityState: "visible" },
-    window: { innerWidth: 1400 },
+    document: { createElement: fakeElement, body: fakeElement("body"), hasFocus: () => true, visibilityState: "visible", addEventListener: () => {} },
+    window: {
+      innerWidth: 1400,
+      addEventListener: () => {},
+    },
     location: { hash: "" },
     localStorage: { getItem: () => null, setItem() {} },
     setInterval: () => 0,
