@@ -6,7 +6,34 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { run } = require("../tools/pack");
+const { removeDevelopmentPublisher, run } = require("../tools/pack");
+
+test("pack removes the development-only PI Desktop publisher", (t) => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pack-dev-publisher-"));
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  const files = [
+    "src/main/site-publisher.js",
+    "src/renderer/site-publish-ui.js",
+    "tools/publish-site.js",
+    "tools/site-upload.js",
+  ];
+  for (const relative of files) {
+    const file = path.join(appDir, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "development only\n");
+  }
+  const lazyPanelsFile = path.join(appDir, "src", "renderer", "lazy-panels.js");
+  fs.writeFileSync(lazyPanelsFile, '[\n  "site-publish-ui.js",\n  "git-panel.js",\n]\n');
+  fs.writeFileSync(path.join(appDir, "package.json"), JSON.stringify({
+    scripts: { "publish:site": "site", "publish:update": "update", start: "start" },
+  }));
+
+  removeDevelopmentPublisher(appDir);
+
+  for (const relative of files) assert.equal(fs.existsSync(path.join(appDir, relative)), false);
+  assert.equal(fs.readFileSync(lazyPanelsFile, "utf8").includes("site-publish-ui.js"), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8")).scripts, { start: "start" });
+});
 
 test("pack runs a Windows batch file from a special-character path", { skip: process.platform !== "win32" }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pack-gradle-"));

@@ -49,6 +49,7 @@ test("site publisher parses a guarded single-target release configuration", () =
   assert.equal(options.notes, "provider dropdown");
   assert.equal(options.host, "example.test");
   assert.equal(options.port, 2222);
+  assert.equal(options.remoteRoot, "/opt/1panel/www/sites/175.16.7.116/index");
   assert.equal(options.buildOnly, false);
   assert.equal(options.deployOnly, false);
   assert.throws(() => parseArgs([], {}), /notes/i);

@@ -111,7 +111,7 @@ function registerShutdown(options) {
     piMaintenance.shutdown();
     frontendPackager.shutdown();
     frontendPublisher.shutdown();
-    sitePublisher.shutdown();
+    if (sitePublisher) sitePublisher.shutdown();
     dbManager.shutdown();
     visionBridge.shutdown().catch(() => {});
     browserManager.close().catch(() => {});

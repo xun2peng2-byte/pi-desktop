@@ -10,7 +10,11 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 
 const PORT = Number(process.env.CDP_PORT || 9688);
-const PUBLISH_HOST = "deploy.e2e.test";
+const PUBLISH_HOST = "175.16.7.116";
+const PUBLISH_PORT = 1022;
+const PUBLISH_USER = "ubuntu";
+const REMOTE_ROOT = "/opt/1panel/www/sites/175.16.7.116/index";
+const ARTIFACT_DIR = process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let failures = 0;
 let ws;
@@ -37,6 +41,7 @@ function createFixture() {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-site-publish-e2e-"));
   fs.mkdirSync(path.join(cwd, "tools"));
   fs.writeFileSync(path.join(cwd, "package.json"), `${JSON.stringify({ name: "pi-desktop", version: "0.0.1" }, null, 2)}\n`);
+  fs.writeFileSync(path.join(cwd, "release-notes.js"), `"use strict";\n  const releases = [\n    { version: "0.0.1", date: "2026-01-01", title: "Fixture", highlights: ["Fixture"] },\n  ];\nmodule.exports = { currentVersion: releases[0].version, releases };\n`);
   fs.writeFileSync(path.join(cwd, "readme.md"), "fixture\n");
   fs.writeFileSync(
     path.join(cwd, "e2e-private-key"),
@@ -47,7 +52,9 @@ const fs = require("fs");
 const path = require("path");
 const count = path.join(__dirname, "..", "spawn-count.txt");
 fs.appendFileSync(count, "1\\n");
-if (process.env.PI_SITE_SSH_HOST !== "${PUBLISH_HOST}" || process.env.PI_SITE_SSH_AUTH !== "key" ||
+if (process.env.PI_SITE_SSH_HOST !== "${PUBLISH_HOST}" || process.env.PI_SITE_SSH_PORT !== "${PUBLISH_PORT}" ||
+    process.env.PI_SITE_SSH_USER !== "${PUBLISH_USER}" || process.env.PI_SITE_REMOTE_ROOT !== "${REMOTE_ROOT}" ||
+    process.env.PI_SITE_SSH_AUTH !== "key" ||
     process.env.PI_SITE_SSH_PASSWORD ||
     !fs.existsSync(process.env.PI_SITE_SSHPASS_PATH || "") || !fs.existsSync(process.env.PI_SITE_SSH_PATH || "")) {
   console.error("fixture environment mismatch");
@@ -99,16 +106,16 @@ async function main() {
       return window.piDesktop.sshSave({
         name: "发布服务器 E2E",
         host: ${JSON.stringify(PUBLISH_HOST)},
-        port: 22,
-        username: "root",
+        port: ${PUBLISH_PORT},
+        username: ${JSON.stringify(PUBLISH_USER)},
         authType: "key",
         keyPath: ${JSON.stringify(path.join(fixture, "e2e-private-key"))}
       });
     })()`);
     check("isolated key-authenticated publish server is saved", saved && saved.ok && saved.connection && saved.connection.authType === "key", saved);
 
-    await evaluate(`window.GitPanel.openContext(${JSON.stringify(fixture)})`);
-    await waitFor(`!!document.getElementById("gp-site-publish")`);
+    await evaluate(`window.WorkspaceTabs.openGitTab(${JSON.stringify(fixture)})`);
+    await waitFor(`!!document.getElementById("gp-site-publish") && document.getElementById("gp-site-publish").getBoundingClientRect().width > 0`);
     const header = await evaluate(`(() => {
       const button = document.getElementById("gp-site-publish");
       const rect = button.getBoundingClientRect();
@@ -116,53 +123,29 @@ async function main() {
     })()`);
     check("PI Desktop repository gets one publish button", header.visible && header.text === "发布" && header.width >= 70, header);
 
-    await evaluate(`document.getElementById("gp-site-publish").click()`);
+    await evaluate(`document.getElementById("gp-site-publish-options").click()`);
     await waitFor(`!!document.getElementById("gp-publish-start")`);
     const form = await evaluate(`(() => ({
       heading: document.querySelector("#app-modal h3").textContent,
-      baseUrl: document.getElementById("gp-publish-base-url").value,
+      baseUrl: document.getElementById("gp-publish-base-url").textContent,
       version: document.getElementById("gp-publish-version").value,
       notes: document.getElementById("gp-publish-notes").value,
-      connection: document.getElementById("gp-publish-connection").textContent,
-      configuredConnection: document.getElementById("gp-publish-connection").dataset.value,
       target: document.getElementById("gp-publish-target").textContent,
       startDisabled: document.getElementById("gp-publish-start").disabled,
       overflow: document.getElementById("app-modal").scrollWidth > document.getElementById("app-modal").clientWidth + 1,
-      passwordOption: document.getElementById("gp-publish-connection-menu").textContent.includes("密码"),
+      hasSaveSettings: !!document.getElementById("gp-publish-save-config"),
     }))()`);
-    check("unconfigured form keeps a valid local version until the website is verified", form.heading === "发布 PI Desktop" && form.version === "0.0.1", form);
-    check("an unconfigured direct click opens settings without publishing", form.startDisabled && !fs.existsSync(path.join(fixture, "spawn-count.txt")), form);
-    check("settings prefill the website and available SSH server", form.baseUrl === "http://175.16.7.116:10987" && form.connection.includes("发布服务器 E2E") && form.configuredConnection === saved.connection.id && form.target.includes(`root@${PUBLISH_HOST}:22`) && !form.passwordOption, form);
+    check("release options show the next public version", form.heading === "发布 PI Desktop 更新包" && /^\d+\.\d+\.\d+$/.test(form.version) && form.version !== "0.0.1", form);
+    check("fixed target is ready without a save-settings step", !form.startDisabled && !form.hasSaveSettings && !fs.existsSync(path.join(fixture, "spawn-count.txt")), form);
+    check("fixed website and medical-center server are shown", form.baseUrl === "http://175.16.7.116:10987" && form.target.includes(`${PUBLISH_USER}@${PUBLISH_HOST}:${PUBLISH_PORT}`), form);
     check("desktop release form has no horizontal overflow", !form.overflow, form);
 
-    const configShot = path.join(os.tmpdir(), "pi-desktop-site-publish-config.png");
+    const configShot = path.join(ARTIFACT_DIR, "pi-desktop-site-publish-config.png");
     await screenshot(configShot);
-    await evaluate(`document.getElementById("gp-publish-connection").click()`);
-    await waitFor(`document.getElementById("gp-publish-connection").getAttribute("aria-expanded") === "true"`);
-    const picker = await evaluate(`(() => ({
-      role: document.getElementById("gp-publish-connection-menu").getAttribute("role"),
-      options: document.querySelectorAll("#gp-publish-connection-menu [role=option]").length,
-      selected: document.querySelectorAll("#gp-publish-connection-menu [aria-selected=true]").length,
-    }))()`);
-    check("server picker is a themed single-select listbox", picker.role === "listbox" && picker.options === 1 && picker.selected === 1, picker);
-    await evaluate(`document.getElementById("gp-publish-connection").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-    check("Escape closes the server picker and restores focus", await evaluate(`document.getElementById("gp-publish-connection").getAttribute("aria-expanded") === "false" && document.activeElement === document.getElementById("gp-publish-connection")`));
-
-    const dirty = await evaluate(`(() => {
-      const input = document.getElementById("gp-publish-base-url");
-      input.value += "/";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      return document.getElementById("gp-publish-start").disabled;
-    })()`);
-    check("changing the target blocks publication until it is saved", dirty);
-    await evaluate(`document.getElementById("gp-publish-save-config").click()`);
-    await waitFor(`document.getElementById("gp-publish-save-config").textContent.trim() === "保存设置" && !document.getElementById("gp-publish-start").disabled`);
     const persisted = await evaluate(`(() => ({
-      baseUrl: document.getElementById("gp-publish-base-url").value,
-      connectionId: document.getElementById("gp-publish-connection").dataset.value,
       version: document.getElementById("gp-publish-version").value,
     }))()`);
-    check("saved target is normalized and becomes the direct-publish default", persisted.baseUrl === "http://175.16.7.116:10987" && persisted.connectionId === saved.connection.id && /^\d+\.\d+\.\d+$/.test(persisted.version) && persisted.version !== "0.0.1", persisted);
+    check("version is ready for direct publication", /^\d+\.\d+\.\d+$/.test(persisted.version) && persisted.version !== "0.0.1", persisted);
     console.log(`Configuration screenshot: ${configShot}`);
 
     await evaluate(`document.getElementById("gp-publish-cancel").click(); document.getElementById("gp-site-publish").click()`);
@@ -198,11 +181,11 @@ async function main() {
       header: document.getElementById("gp-site-publish").textContent.trim(),
       log: document.getElementById("gp-publish-log").textContent,
     }))()`);
-    check("successful fixture returns the UI to idle", finished.phase === "发布完成" && finished.header === "发布", finished);
+    check("successful fixture returns the UI to idle", finished.phase === "更新包发布完成" && finished.header === "发布", finished);
     const publishedVersion = JSON.parse(fs.readFileSync(path.join(fixture, "package.json"), "utf8")).version;
     check("GUI atomically updates package.json to the selected release version", publishedVersion === persisted.version, { publishedVersion, selected: persisted.version });
 
-    const desktopShot = path.join(os.tmpdir(), "pi-desktop-site-publish-desktop.png");
+    const desktopShot = path.join(ARTIFACT_DIR, "pi-desktop-site-publish-desktop.png");
     await screenshot(desktopShot);
     await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false });
     await sleep(250);
@@ -217,7 +200,7 @@ async function main() {
       };
     })()`);
     check("minimum supported viewport keeps modal and log inside the screen", narrow.modalFits && narrow.modalContentFits && narrow.logFits, narrow);
-    const narrowShot = path.join(os.tmpdir(), "pi-desktop-site-publish-narrow.png");
+    const narrowShot = path.join(ARTIFACT_DIR, "pi-desktop-site-publish-narrow.png");
     await screenshot(narrowShot);
     console.log(`Desktop screenshot: ${desktopShot}`);
     console.log(`Narrow screenshot: ${narrowShot}`);
@@ -226,7 +209,7 @@ async function main() {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-other-git-e2e-"));
     try {
       spawnSync("git", ["init", "-q"], { cwd: other, windowsHide: true });
-      await evaluate(`window.GitPanel.openContext(${JSON.stringify(other)})`);
+      await evaluate(`window.WorkspaceTabs.openGitTab(${JSON.stringify(other)})`);
       await sleep(600);
       check("unrelated Git repositories do not show the release button", await evaluate(`!document.getElementById("gp-site-publish")`));
     } finally {

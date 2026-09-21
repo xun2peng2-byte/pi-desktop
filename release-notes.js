@@ -7,6 +7,19 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.19",
+      date: "2026-09-21",
+      title: "新增 WSL 运行环境与工作区检查点，升级富文本输入和浏览器诊断",
+      highlights: [
+        "新增统一常规设置面板，可选择 Windows 或指定 WSL 发行版运行 Pi、Codex 与 DeepSeek Harness。",
+        "新增工作区检查点及文件、目录引用，支持分支前还原工作区并过滤敏感文件。",
+        "输入框升级为富文本编辑器，粘贴内容可保留加粗、列表、表格、链接等语义格式。",
+        "浏览器诊断统一使用 Playwright 采集，新增诊断快照、网络详情与经确认启用的 Trace 录制。",
+        "Codex 远程压缩改用 SSE 流式端点，供应商设置与额度卡片交互更紧凑。",
+        "通知未读状态改为按会话追踪，修复 Responses summary 运行时补丁。",
+      ],
+    },
+    {
       version: "1.5.18",
       date: "2026-09-15",
       title: "手机远程页补齐主题切换与选择抽屉，DeepSeek 内核不再导入空会话",

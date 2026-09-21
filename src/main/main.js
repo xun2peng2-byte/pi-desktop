@@ -33,7 +33,7 @@ const { createRestartRecoveryStore } = require("./restart-recovery");
 const { PiMaintenanceRunner } = require("./pi-maintenance-runner");
 const { SshManager } = require("./ssh-manager");
 const bashRuntime = require("./bash-runtime");
-const { SitePublisher } = require("./site-publisher");
+const SitePublisher = app.isPackaged ? null : require("./site-publisher").SitePublisher;
 const { FrontendPackager } = require("./frontend-packager");
 const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
@@ -557,7 +557,7 @@ const sshManager = new SshManager({
 });
 sshManager.registerIpc(ipcMain);
 
-const sitePublisher = new SitePublisher({
+const sitePublisher = SitePublisher ? new SitePublisher({
   listConnections: () => sshManager.listConnections(),
   resolveConnection: (reference) => sshManager.resolveConnection(reference),
   knownHostsFile: () => sshManager.knownHostsFile(),
@@ -565,7 +565,7 @@ const sitePublisher = new SitePublisher({
   loadPublishConfig: () => loadConfig().sitePublish,
   savePublishConfig: (sitePublish) => configStore.update((config) => { config.sitePublish = sitePublish; }),
   sendToRenderer,
-});
+}) : null;
 const frontendPackager = new FrontendPackager({ sendToRenderer });
 const frontendPublisher = new FrontendPublisher({
   listConnections: () => sshManager.listConnections(),

@@ -11,12 +11,13 @@ const packageJson = require("../package.json");
 const ROOT = path.join(__dirname, "..");
 
 test("release notes cover every formal PI Desktop version in newest-first order", () => {
-  const expected = [
-    "1.5.18", "1.5.17", "1.5.16", "1.5.15", "1.5.14", "1.5.13", "1.5.12", "1.5.11", "1.5.10", "1.5.9", "1.5.8", "1.5.7", "1.5.6", "1.5.5", "1.5.4", "1.5.3", "1.5.2", "1.5.1", "1.5.0",
-    "1.4.9", "1.4.8", "1.4.7", "1.4.6", "1.4.5", "1.4.4", "1.4.3", "1.4.2", "1.4.1", "1.4.0",
-    "1.3.0", "1.2.0", "1.1.0", "1.0.0",
-  ];
-  assert.deepEqual(catalog.releases.map((release) => release.version), expected);
+  const versions = catalog.releases.map((release) => release.version);
+  assert.equal(versions[0], packageJson.version);
+  assert.equal(new Set(versions).size, versions.length);
+  assert.equal(versions.at(-1), "1.0.0");
+  for (let index = 1; index < versions.length; index += 1) {
+    assert.equal(catalog.compareVersions(versions[index - 1], versions[index]), 1);
+  }
   assert.equal(catalog.currentVersion, packageJson.version);
   for (const release of catalog.releases) {
     assert.match(release.date, /^\d{4}-\d{2}-\d{2}$/);

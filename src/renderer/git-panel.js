@@ -118,9 +118,9 @@ window.GitPanel = (() => {
 
   function init(context) {
     ctx = context;
-    sitePublishUi = SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
+    sitePublishUi = typeof SitePublishUi === "undefined" ? null : SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
     frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
-    ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
+    if (sitePublishUi) ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
     ctx.api.onGitFrontendPackEvent((event) => frontendPackUi.onEvent(event));
     ctx.api.gitProjAiDefaults().then((d) => {
       if (d && d.ok) gp.aiDefaultPrompt = d.prompt;
@@ -177,7 +177,7 @@ window.GitPanel = (() => {
     if (gp.open && gp.cwd === cwd) {
       await ctx.api.gitSetContext(cwd); // 切换到非 Git 视图时路由被解绑，回来需重绑
       refreshAll();
-      sitePublishUi.refreshStatus();
+      if (sitePublishUi) sitePublishUi.refreshStatus();
       frontendPackUi.refreshStatus();
       return;
     }
@@ -197,7 +197,7 @@ window.GitPanel = (() => {
     panelEl().classList.remove("hidden");
     renderShell();
     refreshAll();
-    sitePublishUi.refreshStatus();
+    if (sitePublishUi) sitePublishUi.refreshStatus();
     frontendPackUi.refreshStatus();
   }
 

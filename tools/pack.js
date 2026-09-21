@@ -142,6 +142,27 @@ function removeDevelopmentAssets(appDir) {
   }
 }
 
+function removeDevelopmentPublisher(appDir) {
+  const lazyPanelsFile = path.join(appDir, "src", "renderer", "lazy-panels.js");
+  const lazyPanels = fs.readFileSync(lazyPanelsFile, "utf8");
+  fs.writeFileSync(lazyPanelsFile, lazyPanels.replace(/^\s*"site-publish-ui\.js",\r?\n/m, ""));
+
+  for (const relative of [
+    "src/main/site-publisher.js",
+    "src/renderer/site-publish-ui.js",
+    "tools/publish-site.js",
+    "tools/site-upload.js",
+  ]) {
+    fs.rmSync(path.join(appDir, relative), { force: true });
+  }
+
+  const packageFile = path.join(appDir, "package.json");
+  const packageJson = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+  delete packageJson.scripts?.["publish:site"];
+  delete packageJson.scripts?.["publish:update"];
+  fs.writeFileSync(packageFile, JSON.stringify(packageJson, null, 2) + "\n");
+}
+
 function normalizePackageSymlinks(packageRoot) {
   const visit = (directory) => {
     for (const name of fs.readdirSync(directory)) {
@@ -173,6 +194,7 @@ function copyApplication(appDir) {
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
   removeDevelopmentAssets(appDir);
+  removeDevelopmentPublisher(appDir);
   const bundled = bundleRenderer({ appDir });
   log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表`);
 }
@@ -418,5 +440,6 @@ module.exports = {
   copyNativeUsageParser,
   prepareNativeUsageParser,
   removeDevelopmentAssets,
+  removeDevelopmentPublisher,
   run,
 };

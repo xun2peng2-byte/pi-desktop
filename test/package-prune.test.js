@@ -100,6 +100,15 @@ test("packaged bundle verification rejects duplicate offline Pi payloads", (t) =
   assert.equal(verifyPackagedBundle({ appDir, bundleRoot }), true);
 });
 
+test("packaged bundle verification rejects the development publisher", (t) => {
+  const { appDir, bundleRoot } = fixture(t);
+  prunePackagedBundle({ appDir, bundleRoot });
+  fs.rmSync(path.join(appDir, "assets", "pi-runtime-v0.1.0-win32-x64.tar.gz"));
+  write(path.join(appDir, "src", "main", "site-publisher.js"));
+
+  assert.throws(() => verifyPackagedBundle({ appDir, bundleRoot }), /开发版发布文件/);
+});
+
 test("packaged verification allows missing Rust worker but rejects partial worker directories", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-package-"));
   const appDir = path.join(root, "resources", "app");

@@ -153,6 +153,18 @@ function listDirectoriesNamed(root, name, output = []) {
 
 function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
   const errors = [];
+  for (const relative of [
+    "src/main/site-publisher.js",
+    "src/renderer/site-publish-ui.js",
+    "tools/publish-site.js",
+    "tools/site-upload.js",
+  ]) {
+    if (fs.existsSync(path.join(appDir, relative))) errors.push(`仍包含开发版发布文件 ${relative}`);
+  }
+  const rendererBundle = path.join(appDir, "src", "renderer", "renderer.bundle.js");
+  if (fs.existsSync(rendererBundle) && fs.readFileSync(rendererBundle, "utf8").includes('"site-publish-ui.js"')) {
+    errors.push("渲染层仍引用开发版发布界面");
+  }
   const modules = path.join(appDir, "node_modules");
   const nodePty = path.join(modules, "node-pty");
   const expectedPrebuild = path.join(nodePty, "prebuilds", `${platform}-${arch}`);

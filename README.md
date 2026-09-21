@@ -182,7 +182,7 @@ pnpm dev        # 开发模式：DevTools + 源码安全重载
 | 依赖 | 处理策略 |
 |------|---------|
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
-| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.85.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
+| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.86.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
 | **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
 | **应用依赖** | `node_modules` 与 `package.json` / `pnpm-lock.yaml` 不一致时（缺依赖或清单刚被更新）自动执行 `pnpm install`，更新后无需手动补装 |
 
@@ -304,7 +304,7 @@ src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态�
 tools/        start.js（免安装智能启动 + pi 自动更新）、pi-runtime.js、node-runtime.js、
               prepare-electron.js、pack.js（绿色版打包）
 assets/       electron-v43.2.0-win32-x64.zip（Electron 官方运行时）
-               pi-runtime-v0.85.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
+               pi-runtime-v0.86.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
 test/         单元测试与隔离 CDP 端到端检查
 ```
 

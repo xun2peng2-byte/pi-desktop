@@ -95,8 +95,8 @@ test("任务完成通知在看过的会话上自动已读：会话切换 / 回�
 
   // 切换 / 新建会话落地（state.activeFile 的两处赋值）后都要同步已读
   assert.equal((connection.match(/syncNotificationSeen\(/g) || []).length, 3, "助手函数 + 两处 activeFile 赋值各一次");
-  assert.match(connection, /state\.activeFile = \(data\.state && data\.state\.sessionFile\) \|\| null;\n  syncNotificationSeen\(state\.activeFile\);/);
-  assert.match(connection, /state\.activeFile = activeFile;\n  syncNotificationSeen\(activeFile\);/);
+  assert.match(connection, /state\.activeFile = \(data\.state && data\.state\.sessionFile\) \|\| null;\r?\n  syncNotificationSeen\(state\.activeFile\);/);
+  assert.match(connection, /state\.activeFile = activeFile;\r?\n  syncNotificationSeen\(activeFile\);/);
   // 从 Git / 数据库标签点回会话标签不会重走 switchSession，必须自己标记
   assert.match(tabs, /NotificationCenter\.markSessionSeen\(tab\.file\)/);
   // 正在看哪个会话由 bootstrap 注入，不靠模块间反向引用

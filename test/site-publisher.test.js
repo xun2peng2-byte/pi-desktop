@@ -9,12 +9,15 @@ const { PassThrough } = require("node:stream");
 const test = require("node:test");
 
 const {
+  RELEASE_REMOTE_ROOT,
   SitePublisher,
+  atomicWriteReleaseMetadata,
   compareVersions,
   inspectProject,
   matchingReleaseTarget,
   nextPatch,
   normalizeBaseUrl,
+  phaseForOutput,
   stripTerminalControls,
 } = require("../src/main/site-publisher");
 
@@ -25,6 +28,12 @@ function temporaryProject(t, packageName = "pi-desktop", version = "1.5.4") {
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.mkdirSync(path.join(cwd, "tools"));
   fs.writeFileSync(path.join(cwd, "package.json"), `${JSON.stringify({ name: packageName, version }, null, 2)}\n`);
+  fs.writeFileSync(path.join(cwd, "release-notes.js"), `"use strict";
+  const releases = [
+    { version: "${version}", date: "2026-01-01", title: "Existing", highlights: ["Existing"] },
+];
+module.exports = { currentVersion: releases[0].version, releases };
+`);
   fs.writeFileSync(path.join(cwd, "tools", "publish-site.js"), "console.log('fixture');\n");
   return cwd;
 }
@@ -79,6 +88,7 @@ test("site publisher recognizes only the PI Desktop source repository", (t) => {
   const project = inspectProject(cwd);
   assert.equal(project.eligible, true);
   assert.equal(project.localVersion, "1.5.4");
+  assert.equal(project.releaseNotesFile, path.join(cwd, "release-notes.js"));
   assert.equal(project.scriptFile, path.join(cwd, "tools", "publish-site.js"));
 
   const other = temporaryProject(t, "another-app");
@@ -97,6 +107,22 @@ test("release versions use strict semantic ordering and patch suggestions", () =
   assert.equal(normalizeBaseUrl("https://download.example.test/"), "https://download.example.test");
   assert.throws(() => normalizeBaseUrl("file:///tmp/site"), /HTTP/);
   assert.throws(() => normalizeBaseUrl("https://user:secret@example.test"), /用户名或密码/);
+  assert.equal(phaseForOutput("[site-publish] Building the update package"), "building");
+});
+
+test("one-click metadata update bumps package.json and prepends release notes once", (t) => {
+  const cwd = temporaryProject(t);
+  const packageFile = path.join(cwd, "package.json");
+  const notesFile = path.join(cwd, "release-notes.js");
+  atomicWriteReleaseMetadata(packageFile, notesFile, "1.5.5", "新增一键发布；固定体检中心目标", "2026-09-21");
+  atomicWriteReleaseMetadata(packageFile, notesFile, "1.5.5", "不应覆盖", "2026-09-22");
+  assert.equal(JSON.parse(fs.readFileSync(packageFile, "utf8")).version, "1.5.5");
+  const source = fs.readFileSync(notesFile, "utf8");
+  assert.equal((source.match(/version: "1\.5\.5"/g) || []).length, 1);
+  assert.match(source, /date: "2026-09-21"/);
+  assert.match(source, /"新增一键发布"/);
+  assert.match(source, /"固定体检中心目标"/);
+  assert.doesNotMatch(source, /不应覆盖/);
 });
 
 test("release target matching is exact and output secrets are redacted", () => {
@@ -108,11 +134,11 @@ test("release target matching is exact and output secrets are redacted", () => {
   assert.equal(publisher.sanitizeOutput("passphrase=key-secret", ["key-secret"]), "passphrase=[已隐藏]");
 });
 
-test("status migrates the legacy target and exposes only key-authenticated servers", async (t) => {
+test("status repairs stale settings to the fixed medical-center target", async (t) => {
   const cwd = temporaryProject(t);
   let migrated = null;
   const publisher = new SitePublisher(publisherOptions({
-    loadPublishConfig: () => null,
+    loadPublishConfig: () => ({ baseUrl: "http://154.217.241.240", connectionId: "deleted-id" }),
     savePublishConfig: (config) => { migrated = config; },
   }));
   const status = await publisher.status(cwd);
@@ -159,12 +185,14 @@ test("one GUI start creates one key-authenticated publisher process and updates 
   assert.deepEqual(calls[0].args, [path.join(cwd, "tools", "publish-site.js"), "--notes=一键发布回归", "--update-only"]);
   assert.equal(calls[0].options.shell, false);
   assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://175.16.7.116:10987");
+  assert.equal(calls[0].options.env.PI_SITE_REMOTE_ROOT, RELEASE_REMOTE_ROOT);
   assert.equal(calls[0].options.env.PI_SITE_SSH_AUTH, "key");
   assert.equal("PI_SITE_SSH_PASSWORD" in calls[0].options.env, false);
   assert.equal(calls[0].options.env.PI_SITE_SSHPASS_PATH, "C:/runtime/sshpass.exe");
   assert.equal(calls[0].options.env.PI_SITE_SSH_PATH, "C:/runtime/ssh.exe");
   assert.equal("ELECTRON_RUN_AS_NODE" in calls[0].options.env, false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")).version, "1.5.5");
+  assert.match(fs.readFileSync(path.join(cwd, "release-notes.js"), "utf8"), /version: "1\.5\.5"/);
 
   const duplicate = await publisher.start(cwd, {
     version: "1.5.5",
@@ -242,7 +270,7 @@ test("publisher rejects password authentication while saving configuration", asy
   assert.deepEqual(status.connections, []);
   await assert.rejects(
     publisher.configure(cwd, { baseUrl: "https://download.example.test", connectionId: passwordConnection.id }),
-    /网站发布仅允许 SSH 私钥或 SSH Agent/,
+    /未找到体检中心服务器的密钥 SSH 连接/,
   );
   assert.equal(spawned, false);
 });
@@ -264,13 +292,13 @@ test("publisher requires configuration before a direct start", async (t) => {
   assert.equal(fetched, false);
   await assert.rejects(
     publisher.start(cwd, { version: "1.5.5", notes: "release" }),
-    /请先配置发布服务器和网站地址/,
+    /未找到体检中心服务器的密钥 SSH 连接/,
   );
   assert.equal(spawned, false);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")).version, "1.5.4");
 });
 
-test("saved website and SSH server drive the publication environment", async (t) => {
+test("stale custom settings cannot redirect the fixed publication target", async (t) => {
   const cwd = temporaryProject(t);
   const child = fakeChild();
   const calls = [];
@@ -282,10 +310,11 @@ test("saved website and SSH server drive the publication environment", async (t)
     port: 2222,
     username: "release",
   });
+  const medicalCenter = connection();
   const publisher = new SitePublisher(publisherOptions({
-    listConnections: () => [custom],
-    resolveConnection: (id) => id === custom.id ? custom : null,
-    loadPublishConfig: () => savedConfig,
+    listConnections: () => [custom, medicalCenter],
+    resolveConnection: (id) => id === medicalCenter.id ? medicalCenter : id === custom.id ? custom : null,
+    loadPublishConfig: () => savedConfig || ({ baseUrl: "https://download.example.test", connectionId: custom.id }),
     savePublishConfig: (config) => { savedConfig = config; },
     spawn(command, args, options) {
       calls.push({ command, args, options });
@@ -293,22 +322,20 @@ test("saved website and SSH server drive the publication environment", async (t)
     },
   }));
 
-  const configured = await publisher.configure(cwd, {
-    baseUrl: "https://download.example.test/",
-    connectionId: custom.id,
-  });
+  const configured = await publisher.configure(cwd);
   assert.equal(configured.configured, true);
   assert.deepEqual(savedConfig, {
-    baseUrl: "https://download.example.test",
-    connectionId: "custom",
+    baseUrl: "http://175.16.7.116:10987",
+    connectionId: "cloud-id",
   });
 
   await publisher.start(cwd, { version: "1.5.5", notes: "custom release", connectionId: "ignored" });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "https://download.example.test");
-  assert.equal(calls[0].options.env.PI_SITE_SSH_HOST, "deploy.example.test");
-  assert.equal(calls[0].options.env.PI_SITE_SSH_PORT, "2222");
-  assert.equal(calls[0].options.env.PI_SITE_SSH_USER, "release");
+  assert.equal(calls[0].options.env.PI_SITE_BASE_URL, "http://175.16.7.116:10987");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_HOST, "175.16.7.116");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_PORT, "1022");
+  assert.equal(calls[0].options.env.PI_SITE_SSH_USER, "ubuntu");
+  assert.equal(calls[0].options.env.PI_SITE_REMOTE_ROOT, RELEASE_REMOTE_ROOT);
   child.emit("close", 0, null);
 });
 
@@ -331,12 +358,13 @@ test("publisher does not retry failed child processes and supports one tree canc
   assert.equal(publisher.last.state, "cancelled");
 });
 
-test("GUI publication wiring stays in main/preload and portable Node is reused", () => {
+test("GUI publication wiring is development-only and portable Node is reused", () => {
   const main = fs.readFileSync(path.join(ROOT, "src", "main", "main.js"), "utf8");
   const preload = fs.readFileSync(path.join(ROOT, "src", "main", "preload.js"), "utf8");
   const gitIpc = fs.readFileSync(path.join(ROOT, "src", "main", "git-ipc.js"), "utf8");
   const panel = fs.readFileSync(path.join(ROOT, "src", "renderer", "git-panel.js"), "utf8");
   const publishTool = fs.readFileSync(path.join(ROOT, "tools", "publish-site.js"), "utf8");
+  assert.match(main, /app\.isPackaged \? null : require\("\.\/site-publisher"\)/);
   assert.match(main, /new SitePublisher/);
   assert.match(main, /loadPublishConfig/);
   assert.match(preload, /gitSitePublishConfigure/);
@@ -346,5 +374,6 @@ test("GUI publication wiring stays in main/preload and portable Node is reused",
   assert.match(gitIpc, /gitproj:sitePublishStart/);
   assert.match(panel, /sitePublishUi\.buttonHtml/);
   assert.match(publishTool, /run\(process\.execPath, \["--test"/);
+  assert.match(publishTool, /process\.platform === "darwin" && !options\.updateOnly/);
   assert.doesNotMatch(publishTool, /run\("node", \["tools\/pack\.js"/);
 });

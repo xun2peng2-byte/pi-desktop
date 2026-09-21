@@ -140,6 +140,7 @@ function startForwardProxy() {
 }
 
 test("fetch 接管后走代理、关闭后直连", async (t) => {
+  disableFetchProxy(); // test_run 可能继承开发版主进程预加载的代理，先恢复原始 fetch
   const target = await startTarget();
   t.after(() => target.close());
   const targetPort = target.address().port;

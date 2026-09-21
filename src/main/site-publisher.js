@@ -9,6 +9,7 @@ const { StringDecoder } = require("node:string_decoder");
 const PRODUCT_NAME = "pi-desktop";
 const PUBLIC_BASE_URL = "http://175.16.7.116:10987";
 const RELEASE_TARGET = Object.freeze({ host: "175.16.7.116", port: 1022, username: "ubuntu" });
+const RELEASE_REMOTE_ROOT = "/opt/1panel/www/sites/175.16.7.116/index";
 const MAX_NOTES_LENGTH = 4000;
 const MAX_OUTPUT_LENGTH = 256 * 1024;
 const PUBLIC_VERSION_TTL_MS = 15000;
@@ -76,8 +77,9 @@ function inspectProject(cwd) {
     return { eligible: false, reason: "项目目录不存在" };
   }
   const packageFile = path.join(root, "package.json");
+  const releaseNotesFile = path.join(root, "release-notes.js");
   const scriptFile = path.join(root, "tools", "publish-site.js");
-  if (!fs.existsSync(packageFile) || !fs.existsSync(scriptFile)) {
+  if (!fs.existsSync(packageFile) || !fs.existsSync(releaseNotesFile) || !fs.existsSync(scriptFile)) {
     return { eligible: false, cwd: root, reason: "当前仓库没有 PI Desktop 发布脚本" };
   }
   let packageJson;
@@ -99,6 +101,7 @@ function inspectProject(cwd) {
     cwd: root,
     localVersion: packageJson.version,
     packageFile,
+    releaseNotesFile,
     scriptFile,
   };
 }
@@ -126,17 +129,64 @@ async function requestJson(url, timeoutMs = 8000) {
   }
 }
 
-function atomicWritePackageVersion(file, version) {
-  const packageJson = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (packageJson.name !== PRODUCT_NAME) throw new Error("发布过程中 package.json 产品标识发生变化");
-  semverTuple(version);
-  packageJson.version = version;
+function releaseNoteEntry(version, date, notes, eol) {
+  const highlights = String(notes || "")
+    .split(/\r?\n|[；;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const title = (highlights[0] || `PI Desktop v${version} 更新`).replace(/[。；;]+$/, "");
+  return [
+    "    {",
+    `      version: ${JSON.stringify(version)},`,
+    `      date: ${JSON.stringify(date)},`,
+    `      title: ${JSON.stringify(title)},`,
+    "      highlights: [",
+    ...highlights.map((item) => `        ${JSON.stringify(item)},`),
+    "      ],",
+    "    },",
+  ].join(eol) + eol;
+}
+
+function atomicWriteText(file, content) {
   const temp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(packageJson, null, 2) + "\n", "utf8");
+  fs.writeFileSync(temp, content, "utf8");
   try {
     fs.renameSync(temp, file);
   } catch (error) {
     fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function atomicWriteReleaseMetadata(packageFile, releaseNotesFile, version, notes, date) {
+  const packageOriginal = fs.readFileSync(packageFile, "utf8");
+  const releaseNotesOriginal = fs.readFileSync(releaseNotesFile, "utf8");
+  const packageJson = JSON.parse(packageOriginal);
+  if (packageJson.name !== PRODUCT_NAME) throw new Error("发布过程中 package.json 产品标识发生变化");
+  semverTuple(version);
+  packageJson.version = version;
+  const packageNext = JSON.stringify(packageJson, null, 2) + "\n";
+  const eol = releaseNotesOriginal.includes("\r\n") ? "\r\n" : "\n";
+  const marker = `  const releases = [${eol}`;
+  let releaseNotesNext = releaseNotesOriginal;
+  if (!releaseNotesOriginal.includes(`version: ${JSON.stringify(version)}`)) {
+    if (!releaseNotesOriginal.includes(marker)) throw new Error("release-notes.js 缺少 releases 清单");
+    releaseNotesNext = releaseNotesOriginal.replace(marker, marker + releaseNoteEntry(version, date, notes, eol));
+  }
+  const writes = [
+    [releaseNotesFile, releaseNotesOriginal, releaseNotesNext],
+    [packageFile, packageOriginal, packageNext],
+  ].filter(([, before, after]) => before !== after);
+  const completed = [];
+  try {
+    for (const [file, before, after] of writes) {
+      atomicWriteText(file, after);
+      completed.push([file, before]);
+    }
+  } catch (error) {
+    for (const [file, before] of completed.reverse()) {
+      try { atomicWriteText(file, before); } catch { /* keep the original failure */ }
+    }
     throw error;
   }
 }
@@ -150,7 +200,7 @@ function stripTerminalControls(value) {
 function phaseForOutput(output, current = "starting") {
   const text = String(output || "");
   if (/Running unit tests|TAP version/i.test(text)) return "testing";
-  if (/Building portable|打包 Electron|生成增量更新包/i.test(text)) return "building";
+  if (/Building (?:portable|the update package)|打包 Electron|生成增量更新包/i.test(text)) return "building";
   if (/Inno Setup installer|Successful compile|安装程序/i.test(text)) return "installer";
   if (/Creating the deployment archive|Creating deployment archive/i.test(text)) return "packaging";
   if (/Opening resumable SSH upload|Uploading \d|via SFTP|Reconnecting with the SSH key/i.test(text)) return "uploading";
@@ -241,31 +291,16 @@ class SitePublisher {
   readConfiguration() {
     const connections = this.publishConnections();
     const raw = this.loadPublishConfig();
-    const stored = Boolean(raw && typeof raw === "object" && !Array.isArray(raw));
-    let baseUrl = stored ? String(raw.baseUrl || "").trim() : PUBLIC_BASE_URL;
-    let connectionId = stored ? String(raw.connectionId || "").trim() : "";
-
-    if (!stored) {
-      const legacy = connections.find(matchingReleaseTarget);
-      if (legacy) {
-        connectionId = legacy.id;
-        this.savePublishConfig({ baseUrl: PUBLIC_BASE_URL, connectionId });
-      }
+    const selected = connections.find(matchingReleaseTarget) || null;
+    const configuration = { baseUrl: PUBLIC_BASE_URL, connectionId: selected ? selected.id : "" };
+    if (selected && (!raw || raw.baseUrl !== configuration.baseUrl || raw.connectionId !== configuration.connectionId)) {
+      this.savePublishConfig(configuration);
     }
-
-    let configError = null;
-    try {
-      baseUrl = normalizeBaseUrl(baseUrl);
-    } catch (error) {
-      configError = errorText(error);
-    }
-    const selected = connections.find((connection) => connection.id === connectionId) || null;
-    if (stored && connectionId && !selected) configError ||= "已配置的 SSH 连接不存在，请重新选择发布服务器";
-    const configured = Boolean(!configError && baseUrl && selected);
+    const configError = selected ? null : "未找到体检中心服务器的密钥 SSH 连接，请先在 SSH 管理中添加";
     return {
-      configured,
+      configured: Boolean(selected),
       configError,
-      configuration: { baseUrl, connectionId },
+      configuration,
       connections,
       target: selected ? {
         host: selected.host,
@@ -275,16 +310,13 @@ class SitePublisher {
     };
   }
 
-  async configure(cwd, payload = {}) {
+  async configure(cwd) {
     const project = inspectProject(cwd);
     if (!project.eligible) throw new Error(project.reason);
     if (this.active && !this.active.finished) throw new Error("发布进行中，不能修改发布配置");
-    const baseUrl = normalizeBaseUrl(payload.baseUrl);
-    const connectionId = String(payload.connectionId || "").trim();
-    const connection = this.resolveConnection(connectionId);
-    if (!connection) throw new Error("请选择已保存的 SSH 连接");
-    if (connection.authType !== "key") throw new Error("网站发布仅允许 SSH 私钥或 SSH Agent 认证");
-    this.savePublishConfig({ baseUrl, connectionId: connection.id });
+    const connection = this.publishConnections().find(matchingReleaseTarget);
+    if (!connection) throw new Error("未找到体检中心服务器的密钥 SSH 连接，请先在 SSH 管理中添加");
+    this.savePublishConfig({ baseUrl: PUBLIC_BASE_URL, connectionId: connection.id });
     this.publicVersionCache = null;
     return this.status(project.cwd, true);
   }
@@ -396,9 +428,16 @@ class SitePublisher {
     if (!connection) throw new Error("已配置的 SSH 连接不存在，请重新选择发布服务器");
     const keyAuth = connection.authType === "key";
     if (!keyAuth) throw new Error("网站发布仅允许 SSH 私钥或 SSH Agent 认证");
+    if (!matchingReleaseTarget(connection)) throw new Error("发布服务器不是体检中心服务器");
     if (connection.keyPath && !fs.existsSync(connection.keyPath)) throw new Error(`所选 SSH 私钥不存在：${connection.keyPath}`);
 
-    if (version !== project.localVersion) atomicWritePackageVersion(project.packageFile, version);
+    atomicWriteReleaseMetadata(
+      project.packageFile,
+      project.releaseNotesFile,
+      version,
+      notes,
+      new Date(this.now()).toISOString().slice(0, 10),
+    );
     const runtime = this.nodeRuntime();
     if (!runtime || !runtime.executable) throw new Error("找不到可运行发布脚本的内置 Node");
     const environment = {
@@ -407,6 +446,7 @@ class SitePublisher {
       PI_SITE_SSH_HOST: connection.host,
       PI_SITE_SSH_PORT: String(connection.port),
       PI_SITE_SSH_USER: connection.username,
+      PI_SITE_REMOTE_ROOT: RELEASE_REMOTE_ROOT,
       PI_SITE_KNOWN_HOSTS: this.knownHostsFile(),
     };
     delete environment.PI_SITE_SSH_PASSWORD;
@@ -494,9 +534,10 @@ class SitePublisher {
 module.exports = {
   MAX_NOTES_LENGTH,
   PUBLIC_BASE_URL,
+  RELEASE_REMOTE_ROOT,
   RELEASE_TARGET,
   SitePublisher,
-  atomicWritePackageVersion,
+  atomicWriteReleaseMetadata,
   compareVersions,
   inspectProject,
   matchingReleaseTarget,

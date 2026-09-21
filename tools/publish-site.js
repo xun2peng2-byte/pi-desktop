@@ -607,7 +607,7 @@ async function buildRelease(options, packageJson) {
   const key = platformKey();
   const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`];
   if (!options.updateOnly) packArgs.push("--zip");
-  if (process.platform === "darwin") packArgs.push("--dmg");
+  if (process.platform === "darwin" && !options.updateOnly) packArgs.push("--dmg");
   run(process.execPath, packArgs, options.updateOnly ? "Building the update package" : "Building portable and update packages", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
