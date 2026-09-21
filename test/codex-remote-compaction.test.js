@@ -34,6 +34,17 @@ function oauthToken() {
   return `header.${claims}.signature`;
 }
 
+function compactionResponse(id = "cmp_1") {
+  const events = [
+    { type: "response.output_item.done", item: { type: "compaction", id, encrypted_content: "opaque" } },
+    {
+      type: "response.completed",
+      response: { usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 } },
+    },
+  ];
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { status: 200 });
+}
+
 function preparation() {
   return {
     firstKeptEntryId: "keep-1",
@@ -142,10 +153,7 @@ test("Codex remote compaction wins before later Magic Context handler", async ()
   let request;
   global.fetch = async (url, init) => {
     request = { url, init, body: JSON.parse(init.body) };
-    return new Response(JSON.stringify({
-      output: [{ type: "compaction", id: "cmp_1", encrypted_content: "opaque" }],
-      usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
-    }), { status: 200, headers: { "content-type": "application/json" } });
+    return compactionResponse();
   };
   try {
     const result = await runner.emit({
@@ -161,12 +169,17 @@ test("Codex remote compaction wins before later Magic Context handler", async ()
     assert.equal(result.compaction.details.kind, REMOTE_KIND);
     assert.deepEqual(result.compaction.details.readFiles, ["old.txt"]);
     assert.deepEqual(result.compaction.details.modifiedFiles, ["new.txt"]);
-    assert.equal(request.url, "https://chatgpt.com/backend-api/codex/responses/compact");
+    assert.equal(request.url, "https://chatgpt.com/backend-api/codex/responses");
     assert.equal(request.body.model, "gpt-5.4");
+    assert.equal(request.body.stream, true);
+    assert.equal(request.body.store, false);
     assert.equal(request.body.instructions, "system instructions");
     assert.equal(request.body.input[0].role, "user");
+    assert.equal(request.body.input.at(-1).type, "compaction_trigger");
     assert.equal(request.body.tools[0].name, "read");
     assert.equal(request.init.headers.get("chatgpt-account-id"), "acct_test");
+    assert.equal(request.init.headers.get("x-codex-beta-features"), "remote_compaction_v2");
+    assert.equal(request.init.headers.get("accept"), "text/event-stream");
   } finally {
     global.fetch = originalFetch;
   }
@@ -245,9 +258,7 @@ test("Codex replaces a Magic Context compaction marker before provider request",
   ];
   const { runner } = await createRunner({ branch });
   const originalFetch = global.fetch;
-  global.fetch = async () => new Response(JSON.stringify({
-    output: [{ type: "compaction", id: "cmp_magic", encrypted_content: "opaque" }],
-  }), { status: 200 });
+  global.fetch = async () => compactionResponse("cmp_magic");
   try {
     const payload = {
       model: "gpt-5.4",

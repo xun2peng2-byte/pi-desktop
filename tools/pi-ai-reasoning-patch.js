@@ -31,26 +31,29 @@ const LOOP_PATCHED = [
   "        const msg = transformedMessages[i];",
 ].join("\n");
 
-const USER_ANCHOR = [
+const USER_ANCHORS = [
   '        if (msg.role === "user") {',
-].join("\n");
+  '        else if (msg.role === "user") {',
+];
 
-const USER_PATCHED = [
-  '        if (msg.role === "user") {',
-  "            // New user turn: strip reasoning_content from prior assistant messages.",
-  "            // DeepSeek only requires it within the same tool loop; keeping it bloats",
-  "            // the prefix and breaks byte-for-byte cache equality (non-deterministic).",
-  "            if (!seenUserTurn) {",
-  "                seenUserTurn = true;",
-  "                for (const prior of params) {",
-  '                    if (prior && prior.role === "assistant") {',
-  "                        delete prior.reasoning_content;",
-  "                        delete prior.reasoning;",
-  "                        delete prior.reasoning_text;",
-  "                    }",
-  "                }",
-  "            }",
-].join("\n");
+function patchedUserBlock(anchor) {
+  return [
+    anchor,
+    "            // New user turn: strip reasoning_content from prior assistant messages.",
+    "            // DeepSeek only requires it within the same tool loop; keeping it bloats",
+    "            // the prefix and breaks byte-for-byte cache equality (non-deterministic).",
+    "            if (!seenUserTurn) {",
+    "                seenUserTurn = true;",
+    "                for (const prior of params) {",
+    '                    if (prior && prior.role === "assistant") {',
+    "                        delete prior.reasoning_content;",
+    "                        delete prior.reasoning;",
+    "                        delete prior.reasoning_text;",
+    "                    }",
+    "                }",
+    "            }",
+  ].join("\n");
+}
 
 // pi-ai 0.85 起 thinkingSignature 多了一层 isOpenAICompletionsReasoningField 判定，
 // 旧版是裸的 signature.length > 0；两个版本各自一组（原文, 打完）字串，逐字替换。
@@ -87,14 +90,15 @@ function applyReasoningPatch(piDir) {
   if (hasFlag || hasStrip || hasGate) {
     return hasFlag && hasStrip && hasGate ? { ok: true, applied: false } : { ok: false, reason: "partial-format" };
   }
-  if (!source.includes(LOOP_ANCHOR) || !source.includes(USER_ANCHOR)) {
+  const userAnchor = USER_ANCHORS.find((anchor) => source.includes(anchor));
+  if (!source.includes(LOOP_ANCHOR) || !userAnchor) {
     return { ok: false, reason: "unexpected-format" };
   }
   const gated = patchSignatureGate(source);
   if (!gated) return { ok: false, reason: "unexpected-format" };
   const patched = gated
     .replace(LOOP_ANCHOR, LOOP_PATCHED)
-    .replace(USER_ANCHOR, USER_PATCHED);
+    .replace(userAnchor, patchedUserBlock(userAnchor));
   if (patched === source) return { ok: false, reason: "replace-noop" };
   try {
     fs.writeFileSync(file, patched);

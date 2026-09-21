@@ -43,11 +43,11 @@ export function isRemoteCompactionDetails(value: unknown): value is RemoteCompac
   return value.output.every(isObject) && value.output.some((item) => item.type === "compaction");
 }
 
-function resolveCompactUrl(baseUrl?: string): string {
+function resolveResponsesUrl(baseUrl?: string): string {
   const normalized = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "");
-  if (normalized.endsWith("/codex/responses")) return `${normalized}/compact`;
-  if (normalized.endsWith("/codex")) return `${normalized}/responses/compact`;
-  return `${normalized}/codex/responses/compact`;
+  if (normalized.endsWith("/codex/responses")) return normalized;
+  if (normalized.endsWith("/codex")) return `${normalized}/responses`;
+  return `${normalized}/codex/responses`;
 }
 
 function extractAccountId(token: string): string {
@@ -122,11 +122,44 @@ function buildHeaders(apiKey: string, accountId: string, sessionId: string, extr
   headers.set("chatgpt-account-id", accountId);
   headers.set("originator", "pi");
   headers.set("OpenAI-Beta", "responses=experimental");
-  headers.set("accept", "application/json");
+  headers.set("x-codex-beta-features", "remote_compaction_v2");
+  headers.set("accept", "text/event-stream");
   headers.set("content-type", "application/json");
   headers.set("session-id", sessionId);
   headers.set("x-client-request-id", sessionId);
   return headers;
+}
+
+async function parseCompactionResponse(response: Response) {
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Codex remote compaction failed (${response.status}): ${text}`);
+  const output: JsonObject[] = [];
+  let usage: JsonObject | undefined;
+  let completed = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    let event: JsonObject;
+    try {
+      event = JSON.parse(data) as JsonObject;
+    } catch {
+      throw new Error("Codex remote compaction returned invalid SSE JSON");
+    }
+    if (event.type === "error" || event.type === "response.failed") {
+      throw new Error(`Codex remote compaction failed: ${event.error?.message || event.response?.error?.message || data}`);
+    }
+    if (event.type === "response.output_item.done" && isObject(event.item)) output.push(event.item);
+    if (event.type === "response.completed" || event.type === "response.done") {
+      completed = true;
+      usage = event.response?.usage;
+    }
+  }
+  if (!completed) throw new Error("Codex remote compaction stream ended before completion");
+  if (output.length !== 1 || output[0].type !== "compaction") {
+    throw new Error("Codex remote compaction returned no compaction item");
+  }
+  return { output, usage };
 }
 
 function toUsage(raw: JsonObject | undefined) {
@@ -222,25 +255,25 @@ export async function compactWithCodex(
   const sessionId = ctx.sessionManager.getSessionId();
   const body = {
     model: model.id,
+    store: false,
+    stream: true,
     instructions: ctx.getSystemPrompt(),
-    input: buildInput(event, model),
+    input: [...buildInput(event, model), { type: "compaction_trigger" }],
     tools: buildTools(pi, model),
+    tool_choice: "auto",
     parallel_tool_calls: true,
     reasoning: buildReasoning(pi, model),
     prompt_cache_key: sessionId,
     text: { verbosity: "low" },
+    include: ["reasoning.encrypted_content"],
   };
-  const response = await fetch(resolveCompactUrl(auth.baseUrl || model.baseUrl), {
+  const response = await fetch(resolveResponsesUrl(auth.baseUrl || model.baseUrl), {
     method: "POST",
     headers: buildHeaders(auth.apiKey, extractAccountId(auth.apiKey), sessionId, auth.headers as JsonObject),
     body: JSON.stringify(body),
     signal: event.signal,
   });
-  if (!response.ok) throw new Error(`Codex remote compaction failed (${response.status}): ${await response.text()}`);
-  const result = await response.json() as JsonObject;
-  if (!Array.isArray(result.output) || !result.output.some((item: JsonObject) => item?.type === "compaction")) {
-    throw new Error("Codex remote compaction returned no compaction item");
-  }
+  const result = await parseCompactionResponse(response);
   const details: RemoteCompactionDetails = {
     kind: REMOTE_COMPACTION_KIND,
     version: 1,

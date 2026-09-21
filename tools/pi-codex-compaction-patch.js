@@ -59,6 +59,16 @@ const RUNNER_RETURN_NEW = [
   "    }",
   "    async emitMessageEnd(event) {",
 ].join("\n");
+const RUNNER_RETURN_V2_OLD = [
+  "        return result;",
+  "    }",
+  "    /** Returns the event's own action unless a handler overrides it; the last override wins. */",
+].join("\n");
+const RUNNER_RETURN_V2_NEW = [
+  "        return compactionResult ?? result;",
+  "    }",
+  "    /** Returns the event's own action unless a handler overrides it; the last override wins. */",
+].join("\n");
 
 const SESSION_OLD = `export function buildContextEntries(entries, leafId, byId) {
     const path = buildSessionPath(entries, leafId, byId);
@@ -131,6 +141,15 @@ export function buildContextEntries(entries, leafId, byId) {
     return filterInapplicableCompactions(contextEntries, model);
 }`;
 
+const SESSION_V2_OLD = SESSION_OLD.replace(
+  "        if (foundFirstKept) {",
+  '        if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {',
+);
+const SESSION_V2_NEW = SESSION_NEW.replace(
+  "        if (foundFirstKept) {",
+  '        if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {',
+);
+
 const AGENT_METHOD_ANCHOR = [
   "    async _emitModelSelect(nextModel, previousModel, source) {",
   "        if (modelsAreEqual(previousModel, nextModel))",
@@ -179,6 +198,20 @@ function replaceRunnerLogic(source) {
   throw new Error("unexpected-format");
 }
 
+function replaceRunnerReturn(source) {
+  if (source.includes(RUNNER_RETURN_NEW) || source.includes(RUNNER_RETURN_V2_NEW)) return source;
+  if (source.includes(RUNNER_RETURN_OLD)) return source.replace(RUNNER_RETURN_OLD, RUNNER_RETURN_NEW);
+  if (source.includes(RUNNER_RETURN_V2_OLD)) return source.replace(RUNNER_RETURN_V2_OLD, RUNNER_RETURN_V2_NEW);
+  throw new Error("unexpected-format");
+}
+
+function replaceSessionLogic(source) {
+  if (source.includes(SESSION_NEW) || source.includes(SESSION_V2_NEW)) return source;
+  if (source.includes(SESSION_OLD)) return source.replace(SESSION_OLD, SESSION_NEW);
+  if (source.includes(SESSION_V2_OLD)) return source.replace(SESSION_V2_OLD, SESSION_V2_NEW);
+  throw new Error("unexpected-format");
+}
+
 function prepareSources(piDir) {
   const sources = {};
   for (const [name, relative] of Object.entries(FILES)) {
@@ -186,8 +219,8 @@ function prepareSources(piDir) {
   }
   sources.runner = replaceBlock(sources.runner, RUNNER_DECL_OLD, RUNNER_DECL_NEW);
   sources.runner = replaceRunnerLogic(sources.runner);
-  sources.runner = replaceBlock(sources.runner, RUNNER_RETURN_OLD, RUNNER_RETURN_NEW);
-  sources.session = replaceBlock(sources.session, SESSION_OLD, SESSION_NEW);
+  sources.runner = replaceRunnerReturn(sources.runner);
+  sources.session = replaceSessionLogic(sources.session);
   sources.agent = replaceBlock(sources.agent, AGENT_METHOD_ANCHOR, AGENT_METHOD_PATCHED);
   for (const [original, patched] of AGENT_CALLS) {
     sources.agent = replaceBlock(sources.agent, original, patched);
