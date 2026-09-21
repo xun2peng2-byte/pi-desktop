@@ -4,12 +4,14 @@ const { applySessionPersistPatch } = require("./pi-session-persist-patch");
 const { applyReasoningPatch } = require("./pi-ai-reasoning-patch");
 const { applyAbortCompactionPatch } = require("./pi-abort-compaction-patch");
 const { applyCodexCompactionPatch } = require("./pi-codex-compaction-patch");
+const { applyResponsesSummaryPatch } = require("./pi-responses-summary-patch");
 
 const PATCHES = Object.freeze([
   { name: "session persist", apply: applySessionPersistPatch },
   { name: "reasoning", apply: applyReasoningPatch },
   { name: "abort compaction", apply: applyAbortCompactionPatch },
   { name: "Codex compaction", apply: applyCodexCompactionPatch },
+  { name: "responses summary", apply: applyResponsesSummaryPatch },
 ]);
 
 function applyPiRuntimePatches(piDir) {
