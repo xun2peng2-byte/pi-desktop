@@ -1,5 +1,301 @@
 "use strict";
 
+// contenteditable 保留粘贴内容的语义格式；value 仍暴露 Markdown，兼容原有发送链路。
+function installRichComposerInput(input) {
+  if (!input || input.tagName === "TEXTAREA") return;
+  const droppedTags = new Set(["SCRIPT", "STYLE", "META", "LINK", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
+  const blockTags = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DIV", "FOOTER", "HEADER", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "UL"]);
+  let readOnly = false;
+
+  function cleanNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.data.trim() && node.parentElement && [...node.parentElement.children].some((child) => blockTags.has(child.tagName))) return null;
+      return document.createTextNode(node.data);
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || droppedTags.has(node.tagName)) return null;
+    if (node.tagName === "IMG") return node.alt ? document.createTextNode(node.alt) : null;
+    if (node.tagName === "BR" || node.tagName === "HR") return document.createElement(node.tagName.toLowerCase());
+
+    const children = document.createDocumentFragment();
+    for (const child of node.childNodes) {
+      const clean = cleanNode(child);
+      if (clean) children.appendChild(clean);
+    }
+
+    const mapped = {
+      B: "strong", STRONG: "strong", I: "em", EM: "em", DEL: "s", S: "s", STRIKE: "s",
+      U: "u", CODE: "code", KBD: "code", SAMP: "code", PRE: "pre", BLOCKQUOTE: "blockquote",
+      P: "p", DIV: "p", SECTION: "p", ARTICLE: "p", UL: "ul", OL: "ol", LI: "li",
+      TABLE: "table", THEAD: "thead", TBODY: "tbody", TFOOT: "tfoot", TR: "tr", TH: "th", TD: "td",
+      H1: "h1", H2: "h2", H3: "h3", H4: "h4", H5: "h5", H6: "h6", SUP: "sup", SUB: "sub",
+    }[node.tagName];
+    if (node.tagName === "A") {
+      const href = node.getAttribute("href") || "";
+      if (!/^(https?:|mailto:)/i.test(href)) return children;
+      const link = document.createElement("a");
+      link.href = href;
+      link.appendChild(children);
+      return link;
+    }
+    if (node.tagName === "PRE") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = node.textContent || "";
+      pre.appendChild(code);
+      return pre;
+    }
+    if (["DIV", "SECTION", "ARTICLE"].includes(node.tagName) && [...node.children].some((child) => blockTags.has(child.tagName))) return children;
+    if (mapped) {
+      const element = document.createElement(mapped);
+      element.appendChild(children);
+      return element;
+    }
+
+    const style = node.style || {};
+    const wrappers = [];
+    if (/^(bold|bolder|[6-9]00)$/i.test(style.fontWeight || "")) wrappers.push("strong");
+    if (/italic|oblique/i.test(style.fontStyle || "")) wrappers.push("em");
+    if (/line-through/i.test(style.textDecoration || style.textDecorationLine || "")) wrappers.push("s");
+    if (/underline/i.test(style.textDecoration || style.textDecorationLine || "")) wrappers.push("u");
+    if (/mono|consolas|courier/i.test(style.fontFamily || "")) wrappers.push("code");
+    let result = children;
+    for (const tag of wrappers.reverse()) {
+      const wrapper = document.createElement(tag);
+      wrapper.appendChild(result);
+      result = wrapper;
+    }
+    return result;
+  }
+
+  function sanitizeHtml(html) {
+    const template = document.createElement("template");
+    template.innerHTML = String(html || "");
+    const holder = document.createElement("div");
+    for (const child of template.content.childNodes) {
+      const clean = cleanNode(child);
+      if (clean) holder.appendChild(clean);
+    }
+    return holder.innerHTML;
+  }
+
+  function inlineCode(text) {
+    const longest = Math.max(0, ...((text.match(/`+/g) || []).map((part) => part.length)));
+    const fence = "`".repeat(longest + 1);
+    return `${fence}${text}${fence}`;
+  }
+
+  function tableMarkdown(table) {
+    const rows = [...table.querySelectorAll("tr")].map((row) =>
+      [...row.children].filter((cell) => cell.matches("th, td")).map((cell) => serializeChildren(cell).trim().replace(/\|/g, "\\|"))
+    ).filter((row) => row.length);
+    if (!rows.length) return "";
+    const width = Math.max(...rows.map((row) => row.length));
+    const line = (row) => `| ${Array.from({ length: width }, (_, index) => row[index] || "").join(" | ")} |`;
+    return `${line(rows[0])}\n${line(Array(width).fill("---"))}\n${rows.slice(1).map(line).join("\n")}\n\n`;
+  }
+
+  function serializeNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.data.replace(/\u00a0/g, " ");
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const content = () => serializeChildren(node);
+    switch (node.tagName) {
+      case "BR": return "\n";
+      case "HR": return "---\n\n";
+      case "STRONG": case "B": return `**${content()}**`;
+      case "EM": case "I": return `_${content()}_`;
+      case "S": case "DEL": case "STRIKE": return `~~${content()}~~`;
+      case "U": return `<u>${content()}</u>`;
+      case "SUP": return `<sup>${content()}</sup>`;
+      case "SUB": return `<sub>${content()}</sub>`;
+      case "CODE": return node.parentElement && node.parentElement.tagName === "PRE" ? node.textContent : inlineCode(node.textContent || "");
+      case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\`\n\n`;
+      case "A": return `[${content()}](${node.getAttribute("href") || ""})`;
+      case "BLOCKQUOTE": return `${content().trim().split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
+      case "UL": case "OL": {
+        const ordered = node.tagName === "OL";
+        const lines = [...node.children].filter((child) => child.tagName === "LI").map((item, index) => {
+          const body = serializeChildren(item).trim().replace(/\n/g, "\n  ");
+          return `${ordered ? `${index + 1}.` : "-"} ${body}`;
+        });
+        return `${lines.join("\n")}\n\n`;
+      }
+      case "LI": return content();
+      case "TABLE": return tableMarkdown(node);
+      case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":
+        return `${"#".repeat(Number(node.tagName[1]))} ${content().trim()}\n\n`;
+      case "P": case "DIV": return `${content()}\n\n`;
+      default: return content();
+    }
+  }
+
+  function serializeChildren(node) {
+    return [...node.childNodes].map(serializeNode).join("");
+  }
+
+  function markdownValue(root = input) {
+    const value = serializeChildren(root).replace(/\r/g, "");
+    return value.endsWith("\n\n") ? value.slice(0, -2) : value;
+  }
+
+  function syncEmpty() {
+    input.dataset.empty = String(!markdownValue().trim());
+  }
+
+  function selectionRange() {
+    const selection = window.getSelection();
+    if (!selection || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    return input.contains(range.commonAncestorContainer) || range.commonAncestorContainer === input ? range : null;
+  }
+
+  function markdownOffset(container, offset) {
+    if (container !== input && !input.contains(container)) return markdownValue().length;
+    const path = [];
+    for (let node = container; node && node !== input; node = node.parentNode) path.unshift([...node.parentNode.childNodes].indexOf(node));
+    const clone = input.cloneNode(true);
+    let cloneContainer = clone;
+    for (const index of path) cloneContainer = cloneContainer.childNodes[index];
+    const marker = `\uFDD0${Math.random()}\uFDD1`;
+    const range = document.createRange();
+    const max = cloneContainer.nodeType === Node.TEXT_NODE ? cloneContainer.data.length : cloneContainer.childNodes.length;
+    range.setStart(cloneContainer, Math.min(offset, max));
+    range.collapse(true);
+    range.insertNode(document.createTextNode(marker));
+    const serialized = markdownValue(clone);
+    const index = serialized.indexOf(marker);
+    return index < 0 ? markdownValue().length : index;
+  }
+
+  function placeCaretAtEnd() {
+    const range = document.createRange();
+    range.selectNodeContents(input);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function insertFragment(fragment) {
+    let range = selectionRange();
+    if (!range) {
+      range = document.createRange();
+      range.selectNodeContents(input);
+      range.collapse(false);
+    }
+    range.deleteContents();
+    const last = fragment.lastChild;
+    range.insertNode(fragment);
+    if (last) {
+      range.setStartAfter(last);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  }
+
+  function insertHtml(html, fallbackText = "") {
+    const clean = sanitizeHtml(html);
+    if (!clean) return insertText(fallbackText);
+    try {
+      if (document.execCommand("insertHTML", false, clean)) return true;
+    } catch { /* Range fallback below */ }
+    const template = document.createElement("template");
+    template.innerHTML = clean;
+    insertFragment(template.content);
+    syncEmpty();
+    return true;
+  }
+
+  function insertText(text) {
+    if (!text) return false;
+    try {
+      if (document.execCommand("insertText", false, String(text))) return true;
+    } catch { /* Range fallback below */ }
+    insertFragment(document.createTextNode(String(text)));
+    syncEmpty();
+    return true;
+  }
+
+  Object.defineProperties(input, {
+    value: {
+      configurable: true,
+      get: () => markdownValue(),
+      set: (value) => {
+        input.replaceChildren(document.createTextNode(String(value == null ? "" : value)));
+        syncEmpty();
+      },
+    },
+    readOnly: {
+      configurable: true,
+      get: () => readOnly,
+      set: (value) => {
+        readOnly = !!value;
+        input.contentEditable = readOnly ? "false" : "true";
+        input.setAttribute("aria-readonly", String(readOnly));
+      },
+    },
+    selectionStart: {
+      configurable: true,
+      get: () => {
+        const range = selectionRange();
+        return range ? markdownOffset(range.startContainer, range.startOffset) : markdownValue().length;
+      },
+    },
+    selectionEnd: {
+      configurable: true,
+      get: () => {
+        const range = selectionRange();
+        return range ? markdownOffset(range.endContainer, range.endOffset) : markdownValue().length;
+      },
+    },
+  });
+
+  input.setSelectionRange = (start, end = start) => {
+    if (start <= 0 && end <= 0) {
+      const range = document.createRange();
+      range.selectNodeContents(input);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else {
+      placeCaretAtEnd();
+    }
+  };
+  input.setRangeText = (replacement, start, end, selectionMode = "preserve") => {
+    const range = selectionRange();
+    if (range && input.selectionStart === start && input.selectionEnd === end) {
+      range.deleteContents();
+      const inserted = document.createTextNode(String(replacement));
+      range.insertNode(inserted);
+      range.selectNode(inserted);
+      if (selectionMode !== "select") range.collapse(selectionMode === "start");
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      syncEmpty();
+      return;
+    }
+    const value = markdownValue();
+    input.value = value.slice(0, start) + replacement + value.slice(end);
+    input.setSelectionRange(start + String(replacement).length, start + String(replacement).length);
+  };
+  input.insertClipboardHtml = insertHtml;
+  input.insertPlainText = insertText;
+  input.getRichHtml = () => sanitizeHtml(input.innerHTML);
+  input.setRichHtml = (html) => {
+    const template = document.createElement("template");
+    template.innerHTML = sanitizeHtml(html);
+    input.replaceChildren(template.content);
+    syncEmpty();
+  };
+  input.addEventListener("input", syncEmpty);
+  syncEmpty();
+}
+
+installRichComposerInput(els.input);
+
 // ---------------------------------------------------------------------------
 // 附件：图片（base64 直发）+ 文件（路径引用，pi 用工具读取）
 // ---------------------------------------------------------------------------
@@ -285,8 +581,16 @@ els.input.addEventListener("paste", (e) => {
     }
     return;
   }
+  const text = cd.getData("text/plain") || cd.getData("text");
+  const html = cd.getData("text/html");
+  if (html && typeof els.input.insertClipboardHtml === "function") {
+    e.preventDefault();
+    els.input.insertClipboardHtml(html, text);
+    els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
+    return;
+  }
   // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）
-  if (!cd.getData("text")) {
+  if (!text) {
     e.preventDefault();
     (async () => {
       const paths = await api.readClipboardFiles();
@@ -721,6 +1025,7 @@ async function sendCurrentInput() {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   const text = els.input.value.trim();
+  const richHtml = typeof els.input.getRichHtml === "function" ? els.input.getRichHtml() : "";
   const atts = state.pendingAttachments.slice();
   const waitsForBackend = state.projectConnecting || state.sessionPreparing;
   let staged = false;
@@ -736,7 +1041,10 @@ async function sendCurrentInput() {
     saveComposerDraft(); // 已发送：清掉该会话的草稿
   };
   const restoreSubmittedComposer = () => {
-    if (!els.input.value) els.input.value = text;
+    if (!els.input.value) {
+      if (richHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(richHtml);
+      else els.input.value = text;
+    }
     const existingIds = new Set(state.pendingAttachments.map((att) => att.id));
     state.pendingAttachments = [...atts.filter((att) => !existingIds.has(att.id)), ...state.pendingAttachments];
     autogrow();
@@ -810,7 +1118,7 @@ async function sendCurrentInput() {
     message = ChatReference.invokeSkill(message, validChatReferences);
     if (!message && images.length) message = "[图片]";
 
-    const item = { id: ++queueSeq, rawText: text, atts, message, images };
+    const item = { id: ++queueSeq, rawText: text, rawHtml: richHtml, atts, message, images };
 
     // 运行中：默认进入本地队列等待（chip 上可「插队」立即中断插入，或「取回」回到输入框）
     if (state.isStreaming) {
@@ -873,6 +1181,7 @@ function isImeKey(e) {
 const INPUT_HISTORY_KEY = "piDesktop.inputHistory";
 const INPUT_HISTORY_LIMIT = 50;
 const DRAFTS_KEY = "piDesktop.inputDrafts";
+const RICH_DRAFTS_KEY = "piDesktop.inputRichDrafts";
 const DRAFTS_LIMIT = 30;
 
 let inputHistory = (() => {
@@ -906,16 +1215,33 @@ function loadComposerDrafts() {
   } catch { return {}; }
 }
 
+function loadComposerRichDrafts() {
+  try {
+    const v = JSON.parse(localStorage.getItem(RICH_DRAFTS_KEY));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+
 function saveComposerDraft() {
   try {
     const drafts = loadComposerDrafts();
+    const richDrafts = loadComposerRichDrafts();
     const key = composerDraftKey();
-    if (els.input.value) drafts[key] = els.input.value;
-    else delete drafts[key];
+    if (els.input.value) {
+      drafts[key] = els.input.value;
+      if (typeof els.input.getRichHtml === "function") richDrafts[key] = els.input.getRichHtml();
+    } else {
+      delete drafts[key];
+      delete richDrafts[key];
+    }
     // ponytail: 超上限按插入顺序淘汰最旧；不刷新热度，够用了
     const keys = Object.keys(drafts);
-    if (keys.length > DRAFTS_LIMIT) for (const k of keys.slice(0, keys.length - DRAFTS_LIMIT)) delete drafts[k];
+    if (keys.length > DRAFTS_LIMIT) for (const k of keys.slice(0, keys.length - DRAFTS_LIMIT)) {
+      delete drafts[k];
+      delete richDrafts[k];
+    }
     localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    localStorage.setItem(RICH_DRAFTS_KEY, JSON.stringify(richDrafts));
   } catch { /* 忽略持久化失败 */ }
 }
 
@@ -925,7 +1251,9 @@ function restoreComposerDraft() {
   if (current && current !== restoredDraftEcho) return;
   const value = loadComposerDrafts()[composerDraftKey()] || "";
   if (current === value) return;
-  els.input.value = value;
+  const richHtml = loadComposerRichDrafts()[composerDraftKey()] || "";
+  if (value && richHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(richHtml);
+  else els.input.value = value;
   restoredDraftEcho = value || null;
   autogrow();
   updateSendEnabled();

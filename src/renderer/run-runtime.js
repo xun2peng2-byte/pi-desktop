@@ -455,7 +455,8 @@ function recallQueuedItem(qid) {
   const [item] = qs.items.splice(idx, 1);
   renderQueueChips();
   if (item.rawText) {
-    els.input.value = item.rawText;
+    if (item.rawHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(item.rawHtml);
+    else els.input.value = item.rawText;
     autogrow();
   }
   if (item.atts && item.atts.length) {

@@ -864,30 +864,33 @@
 }
 #composer:focus-within { border-color: var(--accent-border); box-shadow: var(--shadow-sm); }
 
-/* 空输入时收成一行；开始输入后恢复上下两层，textarea 再按内容继续增高。 */
-#composer:has(#input:placeholder-shown):not(:has(.attach-chip)) {
+/* 空输入时收成一行；开始输入后恢复上下两层，编辑区再按内容继续增高。 */
+#composer:has(#input[data-empty="true"]):not(:has(.attach-chip)) {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 9px 10px;
 }
-#composer:has(#input:placeholder-shown):not(:has(.attach-chip)) > #input {
+#composer:has(#input[data-empty="true"]):not(:has(.attach-chip)) > #input {
   grid-column: 2;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
 }
-#composer:has(#input:placeholder-shown):not(:has(.attach-chip)) > .composer-toolbar { display: contents; }
-#composer:has(#input:placeholder-shown):not(:has(.attach-chip)) .composer-toolbar-left { grid-column: 1; grid-row: 1; }
-#composer:has(#input:placeholder-shown):not(:has(.attach-chip)) .composer-toolbar-right { grid-column: 3; grid-row: 1; }
+#composer:has(#input[data-empty="true"]):not(:has(.attach-chip)) > .composer-toolbar { display: contents; }
+#composer:has(#input[data-empty="true"]):not(:has(.attach-chip)) .composer-toolbar-left { grid-column: 1; grid-row: 1; }
+#composer:has(#input[data-empty="true"]):not(:has(.attach-chip)) .composer-toolbar-right { grid-column: 3; grid-row: 1; }
 
 #input {
   width: 100%;
+  min-height: 22px;
   background: transparent;
   border: none;
   outline: none;
-  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
@@ -895,7 +898,18 @@
   max-height: 220px;
   padding: 1px 2px;
 }
-#input::placeholder { color: var(--text-faint); }
+#input[data-empty="true"]::before { content: attr(data-placeholder); color: var(--text-faint); pointer-events: none; }
+#input :is(p, h1, h2, h3, h4, h5, h6, blockquote, pre, ul, ol) { margin: 0 0 0.7em; }
+#input > :last-child { margin-bottom: 0; }
+#input :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: inherit; }
+#input blockquote { padding-left: 10px; border-left: 2px solid var(--border-strong); color: var(--text-dim); }
+#input :is(ul, ol) { padding-left: 24px; }
+#input code { padding: 1px 4px; border-radius: 5px; background: var(--tint); font-family: var(--mono); font-size: 0.9em; }
+#input pre { padding: 8px 10px; border-radius: 7px; overflow-x: auto; background: var(--tint); font-family: var(--mono); font-size: 0.9em; }
+#input pre code { padding: 0; background: transparent; }
+#input a { color: var(--accent); text-decoration: underline; }
+#input table { border-collapse: collapse; max-width: 100%; }
+#input :is(th, td) { padding: 3px 6px; border: 1px solid var(--border); }
 
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .composer-toolbar-left { display: flex; align-items: center; gap: 4px; min-width: 0; }

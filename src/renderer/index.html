@@ -262,7 +262,8 @@
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
         <div id="attach-tray" class="attach-tray hidden"></div>
-        <textarea id="input" rows="1" placeholder="给 pi 发消息… 可粘贴或拖入图片、文件"></textarea>
+        <div id="input" contenteditable="true" role="textbox" aria-multiline="true" aria-placeholder="给 pi 发消息… 可粘贴或拖入图片、文件" spellcheck="true"
+             data-placeholder="给 pi 发消息… 可粘贴或拖入图片、文件" data-empty="true"></div>
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">
             <button id="btn-attach" class="icon-btn" data-tip="添加附件（支持粘贴 / 拖拽图片与文件）">
