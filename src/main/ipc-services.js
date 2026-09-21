@@ -98,6 +98,7 @@ function registerFileAndOpeners(deps) {
     getWindow: deps.getWindow,
     getCurrentCwd: () => deps.channelManager.getCurrentCwd(),
     fileAccess: deps.fileAccess,
+    git: deps.git,
     spawn: deps.spawn,
     platform: deps.platform,
   });

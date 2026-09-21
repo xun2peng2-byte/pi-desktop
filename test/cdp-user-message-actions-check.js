@@ -236,6 +236,30 @@ async function main() {
   const shortBar = await drivePointer(1, (short.bar.left + short.bar.right) / 2, (short.bar.top + short.bar.bottom) / 2);
   check("短消息操作条同样可点击（下移后不消失）", shortBar.opacity === "1", shortBar);
 
+  const selection = await evaluate(`(async () => {
+    const body = [...document.querySelectorAll(".msg-assistant .assistant-body")].at(-1);
+    body.scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    const selected = window.getSelection();
+    selected.removeAllRanges();
+    selected.addRange(range);
+    body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const button = document.querySelector(".chat-selection-add:not([hidden])");
+    return {
+      buttonVisible: !!button,
+      before: document.getElementById("input").value,
+    };
+  })()`);
+  await capture("pi-desktop-selection-add.png");
+  selection.after = await evaluate(`(() => {
+    document.querySelector(".chat-selection-add:not([hidden])")?.click();
+    return document.getElementById("input").value;
+  })()`);
+  check("选中会话内容后显示手动添加按钮", selection.buttonVisible, selection);
+  check("点击后只写入输入框，不自动发送", selection.before === "" && /引用会话内容：\s*> 短消息的回答。/.test(selection.after), selection);
+
   if (failures) throw new Error(`${failures} check(s) failed`);
   console.log("  user message action bar checks passed");
 }

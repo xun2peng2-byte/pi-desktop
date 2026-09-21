@@ -15,7 +15,7 @@
   function safeReferences(references) {
     if (!Array.isArray(references)) return [];
     return references.slice(0, 5).map((reference) => ({
-      kind: reference && ["session", "project", "skill"].includes(reference.kind) ? reference.kind : "session",
+      kind: reference && ["session", "project", "skill", "file", "directory"].includes(reference.kind) ? reference.kind : "session",
       target: String((reference && reference.target) || "").slice(0, 1200),
       label: String((reference && reference.label) || "未命名引用").slice(0, 200),
       cwd: String((reference && reference.cwd) || "").slice(0, 1200),

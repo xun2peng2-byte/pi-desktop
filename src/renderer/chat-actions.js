@@ -126,7 +126,8 @@ function restoredContextAttachment(reference) {
     referenceKind: reference.kind || "session",
     target: reference.target,
     name: reference.label || "未命名引用",
-    description: reference.kind === "session" ? projectName(reference.cwd || "") : "",
+    description: reference.kind === "session" ? projectName(reference.cwd || "")
+      : ["file", "directory"].includes(reference.kind) ? reference.target : "",
     cwd: reference.cwd || "",
   };
 }
@@ -222,6 +223,41 @@ function requestUserMessageFork(selector) {
   return api.forkUserMessage(selector);
 }
 
+function userMessageSelector(block, sessionFile = state.activeFile) {
+  return { entryId: block && block.entryId || "", rawText: block && block.rawText || "", sessionFile };
+}
+
+async function chooseWorkspaceRollback(block, sessionFile) {
+  let preview;
+  try {
+    preview = await api.previewWorkspaceRollback(userMessageSelector(block, sessionFile));
+  } catch {
+    return { proceed: true, restore: false };
+  }
+  if (!preview || !preview.ok) {
+    toast(`工作区检查点读取失败：${(preview && preview.error) || "未知错误"}`, "warning", 5000);
+    return { proceed: true, restore: false };
+  }
+  if (preview.conflictCount) {
+    const proceed = await confirmDialog({
+      title: "无法安全恢复文件",
+      message: `检测到 ${preview.conflictCount} 个相关文件在会话结束后又被修改。为避免覆盖现有内容，只能处理会话记录。`,
+      okText: "仅处理会话",
+      cancelText: "取消",
+    });
+    return { proceed, restore: false };
+  }
+  if (!preview.available) return { proceed: true, restore: false };
+  const examples = (preview.files || []).slice(0, 3).join("、");
+  const restore = await confirmDialog({
+    title: "同时恢复工作区？",
+    message: `可将这条消息及其后的 ${preview.count} 个文件改动恢复到发送前${examples ? `（${examples}${preview.count > 3 ? "…" : ""}）` : ""}。Git 暂存区不会改变。`,
+    okText: "恢复会话和文件",
+    cancelText: "仅处理会话",
+  });
+  return { proceed: true, restore };
+}
+
 /** fork 后原会话已入回收站：清掉它在本地状态里的残留。 */
 function cleanupForkedSourceSession(response) {
   if (!response.sourceDiscarded || !response.sourceFile) return;
@@ -258,10 +294,14 @@ async function submitUserMessageEdit(line) {
       if (line.isConnected) toast("会话已切换，修改尚未提交", "warning", 3000);
       return;
     }
+    const rollback = await chooseWorkspaceRollback(current.block, target.file);
+    if (!rollback.proceed) return;
     const response = await requestUserMessageFork({
       entryId: current.block.entryId || "",
       rawText: current.block.rawText || "",
+      sessionFile: target.file,
       discardSource: true,
+      restoreWorkspace: rollback.restore,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "修改消息失败", "error");
@@ -272,7 +312,7 @@ async function submitUserMessageEdit(line) {
     activeUserMessageEditor = null;
     const sent = await sendQueueItem(item);
     cleanupForkedSourceSession(response);
-    if (sent) toast("消息已更新并重新发送", "info", 2600);
+    if (sent) toast(response.workspaceRestored ? "消息与文件已回滚并重新发送" : "消息已更新并重新发送", "info", 2600);
     else toast("修改已保留在发送队列", "warning", 3600);
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
@@ -297,6 +337,7 @@ async function recallUserMessage(block) {
     toast("当前会话仍在运行，请先停止后再撤回消息", "warning");
     return;
   }
+  const sourceFile = state.activeFile;
   const confirmed = await confirmDialog({
     title: "撤回这条消息？",
     message: "这条消息及其后的回复将从当前会话移除，原会话会移入系统回收站。",
@@ -305,13 +346,18 @@ async function recallUserMessage(block) {
   });
   if (!confirmed) return;
 
+  const rollback = await chooseWorkspaceRollback(block, sourceFile);
+  if (!rollback.proceed) return;
+
   userMessageActionPending = true;
   showChatLoading("正在撤回消息…");
   try {
     const response = await requestUserMessageFork({
       entryId: block.entryId || "",
       rawText: block.rawText || "",
+      sessionFile: sourceFile,
       discardSource: true,
+      restoreWorkspace: rollback.restore,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "撤回消息失败", "error");
@@ -326,7 +372,7 @@ async function recallUserMessage(block) {
     }
     applyConnectData(response.bundle);
     if (response.sourceDiscarded && window.WorkspaceTabs && response.sourceFile) WorkspaceTabs.closeSessionTab(response.sourceFile);
-    toast("消息已撤回", "info", 2400);
+    toast(response.workspaceRestored ? "消息与文件改动已撤回" : "消息已撤回", "info", 2400);
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
   } catch (error) {
@@ -349,10 +395,14 @@ async function regenerateUserMessage(block) {
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     const item = await prepareEditedMessageItem(block.text || "", block, target);
     if (!item) return;
+    const rollback = await chooseWorkspaceRollback(block, target.file);
+    if (!rollback.proceed) return;
     const response = await requestUserMessageFork({
       entryId: block.entryId || "",
       rawText: block.rawText || "",
+      sessionFile: target.file,
       discardSource: true,
+      restoreWorkspace: rollback.restore,
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "重新生成失败", "error");
@@ -361,7 +411,7 @@ async function regenerateUserMessage(block) {
     applyConnectData(response.bundle);
     const sent = await sendQueueItem(item);
     cleanupForkedSourceSession(response);
-    if (sent) toast("正在重新生成回答", "info", 2400);
+    if (sent) toast(response.workspaceRestored ? "文件已恢复，正在重新生成回答" : "正在重新生成回答", "info", 2400);
     else toast("重发已保留在发送队列", "warning", 3600);
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
@@ -504,6 +554,63 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeFileContextMenu();
 });
 window.addEventListener("blur", closeFileContextMenu);
+
+let chatSelectionButton = null;
+let chatSelectionText = "";
+
+function hideChatSelectionButton() {
+  if (chatSelectionButton) chatSelectionButton.hidden = true;
+  chatSelectionText = "";
+}
+
+function showChatSelectionButton() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return hideChatSelectionButton();
+  const range = selection.getRangeAt(0);
+  if (!els.chat.contains(range.startContainer) || !els.chat.contains(range.endContainer)) return hideChatSelectionButton();
+  const parent = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+    ? range.commonAncestorContainer
+    : range.commonAncestorContainer.parentElement;
+  if (parent && parent.closest("button, textarea, input, [contenteditable=true]")) return hideChatSelectionButton();
+  const text = selection.toString().trim();
+  const rects = range.getClientRects();
+  const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+  if (!text || (!rect.width && !rect.height)) return hideChatSelectionButton();
+
+  if (!chatSelectionButton) {
+    chatSelectionButton = document.createElement("button");
+    chatSelectionButton.type = "button";
+    chatSelectionButton.className = "chat-selection-add";
+    chatSelectionButton.textContent = "添加到会话";
+    chatSelectionButton.hidden = true;
+    chatSelectionButton.addEventListener("mousedown", (event) => event.preventDefault());
+    chatSelectionButton.addEventListener("click", () => {
+      const clipped = chatSelectionText.slice(0, 12000);
+      const quote = clipped.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
+      if (window.ChatComposer && ChatComposer.addText(`引用会话内容：\n${quote}`)) {
+        if (clipped.length < chatSelectionText.length) toast("选中内容较长，已截取前 12000 个字符", "warning");
+      }
+      window.getSelection()?.removeAllRanges();
+      hideChatSelectionButton();
+    });
+    document.body.appendChild(chatSelectionButton);
+  }
+  chatSelectionText = text;
+  chatSelectionButton.hidden = false;
+  const buttonRect = chatSelectionButton.getBoundingClientRect();
+  chatSelectionButton.style.left = `${Math.max(8, Math.min(rect.right - buttonRect.width, window.innerWidth - buttonRect.width - 8))}px`;
+  chatSelectionButton.style.top = `${Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - buttonRect.height - 8))}px`;
+}
+
+els.chat.addEventListener("mouseup", () => setTimeout(showChatSelectionButton));
+els.chat.addEventListener("keyup", () => setTimeout(showChatSelectionButton));
+els.chat.addEventListener("scroll", hideChatSelectionButton, { passive: true });
+document.addEventListener("selectionchange", () => {
+  if (window.getSelection()?.isCollapsed) hideChatSelectionButton();
+});
+document.addEventListener("mousedown", (event) => {
+  if (!event.target.closest(".chat-selection-add")) hideChatSelectionButton();
+});
 
 els.chat.addEventListener("dblclick", (event) => {
   if (event.target.closest("button, a, textarea")) return;

@@ -76,7 +76,7 @@ function createManager(channel, events) {
   return manager;
 }
 
-function registerFixture() {
+function registerFixture(workspaceCheckpoints) {
   const { handlers, ipcMain } = createIpc();
   const events = [];
   const channel = createChannel(events);
@@ -95,9 +95,38 @@ function registerFixture() {
     getSessionsRoot: () => "/sessions",
     sessionHasMessages: async () => false,
     buildChatReferenceContext: async (_references, options) => ({ skills: await options.listSkills() }),
+    workspaceCheckpoints,
   });
   return { handlers, events, channel, channelManager, deleted };
 }
+
+test("agent IPC previews and explicitly restores workspace checkpoints before forking", async () => {
+  const calls = [];
+  const workspaceCheckpoints = {
+    async preview({ sessionFile }) {
+      calls.push(`preview:${sessionFile}`);
+      return { available: true, count: 2, files: ["a.js", "b.js"], conflicts: [], conflictCount: 0 };
+    },
+    async restoreBeforeMessage({ sessionFile }) {
+      calls.push(`restore:${sessionFile}`);
+      return { recordId: "checkpoint", from: {}, to: {}, files: [] };
+    },
+    async forkSession({ sourceFile, targetFile, restoredToken }) {
+      calls.push(`fork:${sourceFile}:${targetFile}:${restoredToken.recordId}`);
+    },
+  };
+  const { handlers } = registerFixture(workspaceCheckpoints);
+
+  const preview = await handlers.get("pi:workspaceRollbackPreview")(null, { entryId: "u1" });
+  assert.equal(preview.available, true);
+  const fork = await handlers.get("pi:forkUserMessage")(null, { entryId: "u1", restoreWorkspace: true });
+  assert.equal(fork.workspaceRestored, true);
+  assert.deepEqual(calls, [
+    "preview:/sessions/active.jsonl",
+    "restore:/sessions/active.jsonl",
+    "fork:/sessions/active.jsonl:/sessions/fork.jsonl:checkpoint",
+  ]);
+});
 
 test("agent IPC routes project, command, and fork operations through the channel manager", async () => {
   const { handlers, events, channel, deleted } = registerFixture();

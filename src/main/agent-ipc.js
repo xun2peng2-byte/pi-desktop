@@ -52,27 +52,100 @@ function registerNavigationIpc({ ipcMain, channelManager }) {
   });
 }
 
-async function forkUserMessage(channelManager, fs, shell, configStore, selector) {
-  const result = await channelManager.forkFromUserMessage(selector || {});
+async function checkpointMessage(channelManager, sourceFile, selector) {
+  if (sourceFile && selector && selector.entryId && !isExternalSessionFile(sourceFile)) {
+    try {
+      return await channelManager.historyStore.readMessage(sourceFile, selector.entryId);
+    } catch {
+      // The fork path can still resolve by raw text; checkpoint lookup will do the same.
+    }
+  }
+  return { role: "user", content: String((selector && selector.rawText) || "") };
+}
+
+function sameSessionFile(left, right) {
+  if (isExternalSessionFile(left) || isExternalSessionFile(right)) return left === right;
+  const canonical = (value) => {
+    const resolved = path.resolve(String(value || ""));
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return canonical(left) === canonical(right);
+}
+
+function assertForkSource(sourceFile, selector) {
+  if (!selector || !selector.sessionFile || sameSessionFile(sourceFile, selector.sessionFile)) return;
+  const error = new Error("会话已切换，请重试");
+  error.stale = true;
+  throw error;
+}
+
+async function forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints) {
+  const request = selector || {};
+  const sourceChannel = channelManager.activeChannel();
+  const sourceFile = sourceChannel && sourceChannel.sessionFile;
+  assertForkSource(sourceFile, request);
+  const message = await checkpointMessage(channelManager, sourceFile, request);
+  let restoredToken = null;
+  if (request.restoreWorkspace === true) {
+    if (!workspaceCheckpoints || !sourceChannel) throw new Error("当前会话没有可用的工作区检查点");
+    restoredToken = await workspaceCheckpoints.restoreBeforeMessage({ sessionFile: sourceFile, message });
+  }
+
+  let result;
+  try {
+    result = await channelManager.forkFromUserMessage(request);
+  } catch (error) {
+    if (restoredToken) {
+      try {
+        await workspaceCheckpoints.undoRestore(restoredToken);
+      } catch (undoError) {
+        error.message = `${errorMessage(error)}；工作区自动还原失败：${errorMessage(undoError)}`;
+      }
+    }
+    throw error;
+  }
   let warning = "";
   let sourceDiscarded = false;
-  if (selector && selector.discardSource === true && result.sourceFile) {
+  if (workspaceCheckpoints && result.sourceFile && result.targetFile) {
+    try {
+      await workspaceCheckpoints.forkSession({
+        sourceFile: result.sourceFile,
+        targetFile: result.targetFile,
+        message,
+        restoredToken,
+      });
+    } catch (error) {
+      warning = `会话已分支，但工作区检查点未能继续跟踪：${errorMessage(error)}`;
+    }
+  }
+  if (request.discardSource === true && result.sourceFile) {
     try {
       if (fs.existsSync(result.sourceFile)) await shell.trashItem(result.sourceFile);
       configStore.setPinned(result.sourceFile, false);
       channelManager.historyStore.invalidate(result.sourceFile);
       sourceDiscarded = true;
     } catch (error) {
-      warning = `已切换到新的会话分支，但原会话移入回收站失败：${errorMessage(error)}`;
+      warning = [warning, `已切换到新的会话分支，但原会话移入回收站失败：${errorMessage(error)}`].filter(Boolean).join("；");
     }
   }
-  return { ok: true, ...result, warning, sourceDiscarded };
+  return { ok: true, ...result, warning, sourceDiscarded, workspaceRestored: !!restoredToken };
 }
 
-function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore }) {
+function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, workspaceCheckpoints }) {
+  ipcMain.handle("pi:workspaceRollbackPreview", async (_event, selector) => {
+    try {
+      const channel = channelManager.activeChannel();
+      if (!channel || !workspaceCheckpoints) return { ok: true, available: false, reason: "当前会话没有可用的工作区检查点" };
+      assertForkSource(channel.sessionFile, selector);
+      const message = await checkpointMessage(channelManager, channel.sessionFile, selector || {});
+      return { ok: true, ...(await workspaceCheckpoints.preview({ sessionFile: channel.sessionFile, message })) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), available: false };
+    }
+  });
   ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
     try {
-      return await forkUserMessage(channelManager, fs, shell, configStore, selector);
+      return await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints);
     } catch (error) {
       return errorResult(error);
     }
@@ -111,6 +184,7 @@ function registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceConte
         ...(await buildChatReferenceContext(references, {
           listSessions,
           getProjects,
+          getCurrentCwd: () => channelManager.getCurrentCwd(),
           listSkills: () => listSkills(channelManager),
           historyStore: channelManager.historyStore,
         })),

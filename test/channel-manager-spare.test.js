@@ -237,6 +237,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     maxIdleChannels: options.maxIdleChannels,
     idleChannelTtlMs: options.idleChannelTtlMs,
     now: options.now,
+    workspaceCheckpoints: options.workspaceCheckpoints,
   });
   return { clients, manager, usageStore: manager.usageStore, events, recordedSelections };
 }
@@ -252,6 +253,34 @@ test("channel manager exposes the command routing API used by agent IPC", async 
 
   assert.equal(response.success, true);
   assert.equal(clients[0].commands.at(-1).type, "set_model");
+});
+
+test("channel manager checkpoints only the user turn and finishes it after settle", async (t) => {
+  const calls = [];
+  const workspaceCheckpoints = {
+    async beginTurn(payload) {
+      calls.push(["begin", payload.message]);
+      return { id: "turn" };
+    },
+    noteUserMessage(_turn, message) { calls.push(["note", message.content]); },
+    async finishTurn(_turn, getSessionFile) { calls.push(["finish", getSessionFile()]); },
+    async cancelTurn() { calls.push(["cancel"]); },
+    rekeySession() {},
+  };
+  const { manager, clients } = createHarness(new Map(), { workspaceCheckpoints });
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+
+  await manager.sendCommand({ type: "prompt", message: "hello" });
+  clients[0].emit("event", { type: "message_start", message: { role: "user", content: "hello" } });
+  clients[0].emit("event", { type: "agent_settled" });
+  await waitFor(() => calls.some(([name]) => name === "finish"));
+  assert.deepEqual(calls.map(([name]) => name), ["begin", "note", "finish"]);
+
+  await manager.sendCommand({ type: "prompt", message: "[[pi-desktop:auto-retry]] continue" });
+  clients[0].emit("event", { type: "message_start", message: { role: "user", content: "[[pi-desktop:auto-retry]] continue" } });
+  clients[0].emit("event", { type: "agent_settled" });
+  assert.equal(calls.filter(([name]) => name === "begin").length, 1);
 });
 
 test("permission mode hot-applies to live channels and rejects unsupported modes", async (t) => {

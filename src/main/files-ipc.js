@@ -1,11 +1,19 @@
 "use strict";
 
+const { createWorkspaceEntrySearch } = require("./workspace-files");
+
 function registerFileIpc(deps) {
   const {
     ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
     getWindow, getCurrentCwd, fileAccess, spawn, platform = process.platform,
     openDefaultPath = (target) => shell.openPath(target), mapAgentPath = (value) => value,
+    git, searchWorkspaceEntries = createWorkspaceEntrySearch({ fs, path, git }),
   } = deps;
+
+  const canonicalPath = (value) => {
+    const resolved = path.resolve(String(value || ""));
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
     try {
@@ -174,6 +182,21 @@ function registerFileIpc(deps) {
       const context = typeof reference === "object" && reference ? reference.context : "";
       return { input, ...resolveChatFile(mapAgentPath(input), mapAgentPath(cwd), context) };
     });
+  });
+
+  ipcMain.handle("files:searchWorkspace", async (_event, payload) => {
+    try {
+      const cwd = String((payload && payload.cwd) || "");
+      if (!cwd || canonicalPath(cwd) !== canonicalPath(getCurrentCwd())) {
+        return { ok: false, error: "工作区已切换，请重新输入 @ 引用" };
+      }
+      return {
+        ok: true,
+        entries: await searchWorkspaceEntries(cwd, String((payload && payload.query) || "").slice(0, 200)),
+      };
+    } catch (error) {
+      return { ok: false, error: String(error && error.message ? error.message : error), entries: [] };
+    }
   });
   
   // ---------------------------------------------------------------------------

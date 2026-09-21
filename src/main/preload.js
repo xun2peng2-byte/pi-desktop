@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   switchSession: (file) => ipcRenderer.invoke("pi:switchSession", file),
   newSession: () => ipcRenderer.invoke("pi:newSession"),
   forkUserMessage: (selector) => ipcRenderer.invoke("pi:forkUserMessage", selector),
+  previewWorkspaceRollback: (selector) => ipcRenderer.invoke("pi:workspaceRollbackPreview", selector),
   command: (cmd) => ipcRenderer.invoke("pi:cmd", cmd),
   onEvent: (callback) => {
     const listener = (_event, msg) => callback(msg);
@@ -257,6 +258,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   copyFile: (p) => ipcRenderer.invoke("files:copyFile", { path: p }),
   openPathWith: (p) => ipcRenderer.invoke("files:openWith", { path: p }),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
+  searchWorkspaceEntries: (cwd, query) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query }),
 
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
   readClipboardFiles: () => ipcRenderer.invoke("clipboard:readFiles"),

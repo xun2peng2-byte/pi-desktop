@@ -15,7 +15,7 @@ const DEFAULT_LOG_LIMIT = 300;
 // 进程执行
 // ---------------------------------------------------------------------------
 
-function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShell = false } = {}) {
+function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShell = false, env = null } = {}) {
   return new Promise((resolve) => {
     let spawnArgs = args;
     if (useShell) {
@@ -28,7 +28,13 @@ function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShel
       }
     }
     let settled = false;
-    const proc = spawn("git", spawnArgs, { cwd, windowsHide: true, timeout: timeoutMs, shell: useShell });
+    const proc = spawn("git", spawnArgs, {
+      cwd,
+      windowsHide: true,
+      timeout: timeoutMs,
+      shell: useShell,
+      ...(env ? { env: { ...process.env, ...env } } : {}),
+    });
     let stdout = "";
     let stderr = "";
     let outLen = 0;

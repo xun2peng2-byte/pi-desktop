@@ -268,9 +268,11 @@
 .user-db-ref span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-context-ref { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--accent-soft); color: var(--text-dim); font-size: 11px; font-weight: 550; line-height: 1.35; }
 .user-context-ref.project { border-color: color-mix(in srgb, var(--yellow) 34%, var(--border)); background: color-mix(in srgb, var(--yellow) 8%, transparent); }
+.user-context-ref.directory { border-color: color-mix(in srgb, var(--yellow) 34%, var(--border)); background: color-mix(in srgb, var(--yellow) 8%, transparent); }
 .user-context-ref.skill { border-color: color-mix(in srgb, var(--green) 35%, var(--border)); background: color-mix(in srgb, var(--green) 8%, transparent); }
 .user-context-ref svg { width: 12px; height: 12px; flex: none; color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.25; }
 .user-context-ref.project svg { color: var(--yellow); }
+.user-context-ref.directory svg { color: var(--yellow); }
 .user-context-ref.skill svg { color: var(--green); }
 .user-context-ref span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-user-line.is-editing { padding-right: 16px; }
@@ -1045,6 +1047,7 @@
 .attach-db-badge svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.2; }
 .attach-context-badge { width: 34px; height: 34px; border-radius: 7px; display: flex; align-items: center; justify-content: center; flex: none; color: var(--accent); background: var(--accent-soft); }
 .attach-context-badge.project { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.attach-context-badge.directory { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
 .attach-context-badge.skill { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .attach-context-badge svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.2; }
 .attach-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -1091,6 +1094,7 @@
 .context-ref-item.selected { box-shadow: inset 2px 0 0 var(--accent); }
 .context-ref-icon { width: 29px; height: 29px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--accent); background: var(--accent-soft); }
 .context-ref-icon.project { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.context-ref-icon.directory { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
 .context-ref-icon.skill { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .context-ref-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.25; }
 .context-ref-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

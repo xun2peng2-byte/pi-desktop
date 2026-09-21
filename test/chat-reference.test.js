@@ -149,6 +149,37 @@ test("context builder validates a skill against the active Pi command list", asy
   assert.doesNotMatch(result.context, /forged|伪造名称/);
 });
 
+test("context builder validates explicit file and directory references inside the active workspace", async (t) => {
+  const project = await require("node:fs/promises").mkdtemp(path.join(os.tmpdir(), "pi-chat-file-ref-"));
+  t.after(() => require("node:fs/promises").rm(project, { recursive: true, force: true }));
+  const directory = path.join(project, "src");
+  const file = path.join(directory, "main.js");
+  const secret = path.join(project, ".env.local");
+  await require("node:fs/promises").mkdir(directory);
+  await require("node:fs/promises").writeFile(file, "console.log('ok')\n");
+  await require("node:fs/promises").writeFile(secret, "TOKEN=secret\n");
+
+  const result = await buildChatReferenceContext([
+    { kind: "file", target: file },
+    { kind: "directory", target: directory },
+    { kind: "file", target: secret },
+    { kind: "file", target: path.join(project, "missing.js") },
+  ], {
+    listSessions: async () => [],
+    getProjects: () => [],
+    getCurrentCwd: () => project,
+    historyStore: { readReferenceMessages: async () => [] },
+  });
+
+  assert.deepEqual(result.references.map((reference) => [reference.kind, reference.label]), [
+    ["file", "src/main.js"],
+    ["directory", "src"],
+  ]);
+  assert.match(result.context, /引用文件：src\/main\.js/);
+  assert.match(result.context, /引用目录：src/);
+  assert.doesNotMatch(result.context, /\.env|missing/);
+});
+
 test("conversation transcript keeps recent content within its character budget", () => {
   const messages = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `${index}:` + "a".repeat(200) }));
   const transcript = formatRecentTranscript(messages, 900);

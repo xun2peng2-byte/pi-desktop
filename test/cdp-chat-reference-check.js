@@ -9,11 +9,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PORT = Number(process.env.CDP_PORT || 9811);
-const ROOT = process.env.CHAT_REFERENCE_E2E_DIR || "C:/tmp/chat-reference-e2e";
+const ROOT = process.env.PI_TEST_ROOT || process.env.CHAT_REFERENCE_E2E_DIR || path.join(require("node:os").tmpdir(), "chat-reference-e2e");
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || path.join(ROOT, "agent");
+const SESSIONS_DIR = process.env.PI_CODING_AGENT_SESSION_DIR || path.join(AGENT_DIR, "sessions");
 const FIXTURE_CWD = path.join(ROOT, "reference-project");
-const FIXTURE_FILE = path.join(AGENT_DIR, "sessions", "--chat-reference-e2e--", "reference-session.jsonl");
-const SCREENSHOT = path.join(ROOT, "chat-reference.png");
+const FIXTURE_FILE = path.join(SESSIONS_DIR, "--chat-reference-e2e--", "reference-session.jsonl");
+const SCREENSHOT = path.join(process.env.PI_TEST_ARTIFACT_DIR || ROOT, "chat-reference.png");
 const TITLE = "评估双 L20 部署模型";
 const REFERENCED_CONCLUSION = "建议使用双卡张量并行，并先验证显存余量";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,6 +24,8 @@ let send;
 let evaluate;
 let failures = 0;
 const exceptions = [];
+let workspaceFile = "";
+let workspaceDirectory = "";
 
 function check(name, condition, detail) {
   if (condition) console.log(`  ok - ${name}`);
@@ -41,8 +44,19 @@ async function waitFor(expression, timeoutMs = 30000, label = expression) {
   throw new Error(`waitFor timeout: ${label}`);
 }
 
+async function dismissStartupDialogs() {
+  for (let index = 0; index < 8; index++) {
+    await evaluate(`(() => {
+      if (typeof closeAboutDialog === "function") closeAboutDialog();
+      document.querySelectorAll(".toast").forEach((toast) => toast.remove());
+    })()`);
+    await sleep(250);
+  }
+}
+
 function writeFixture() {
   fs.mkdirSync(path.dirname(FIXTURE_FILE), { recursive: true });
+  fs.mkdirSync(FIXTURE_CWD, { recursive: true });
   const entries = [
     { type: "session", id: "chat-reference-session", timestamp: "2026-03-01T08:00:00.000Z", cwd: FIXTURE_CWD },
     { type: "message", id: "user", parentId: null, timestamp: "2026-03-01T08:00:01.000Z", message: { role: "user", content: TITLE, timestamp: Date.now() - 2000 } },
@@ -77,6 +91,17 @@ async function main() {
     60000,
     "application boot",
   );
+  await dismissStartupDialogs();
+  const activeCwd = await evaluate("state.cwd");
+  workspaceDirectory = path.join(activeCwd, "reference-folder");
+  workspaceFile = path.join(activeCwd, "context-reference-demo.js");
+  fs.mkdirSync(workspaceDirectory, { recursive: true });
+  fs.writeFileSync(workspaceFile, "module.exports = true;\n");
+  fs.writeFileSync(path.join(workspaceDirectory, "notes.md"), "reference directory\n");
+  await evaluate(`(async () => {
+    state.projects = await api.addProject(${JSON.stringify(FIXTURE_CWD)});
+    renderProjects();
+  })()`);
   await evaluate("refreshSessions()");
   await waitFor(`state.sessions.some((session) => session.title === ${JSON.stringify(TITLE)})`, 10000, "fixture session scan");
 
@@ -111,7 +136,7 @@ async function main() {
   check("Enter turns the trigger into a removable conversation reference", conversationSelected.input === "" && conversationSelected.chip.includes(TITLE) && conversationSelected.popupHidden, conversationSelected);
 
   console.log("== @ project picker ==");
-  const project = await evaluate("state.projects[0]");
+  const project = await evaluate(`state.projects.find((cwd) => cwd === ${JSON.stringify(FIXTURE_CWD)})`);
   const projectName = String(project || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   if (!project) throw new Error("isolated instance has no project");
   await evaluate(`(() => {
@@ -135,6 +160,33 @@ async function main() {
     const text = [...document.querySelectorAll(".attach-chip.context-reference")].map((chip) => chip.textContent).join("|");
     return text.includes(${JSON.stringify(TITLE)}) && text.includes(${JSON.stringify(projectName)});
   })()`));
+
+  console.log("== @ file and directory picker ==");
+  await evaluate(`(() => {
+    const input = document.getElementById("input");
+    input.value = "@context-reference-demo";
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(`!!document.querySelector("#context-ref-popup .context-ref-icon.file")`, 5000, "file result");
+  const fileRow = await evaluate(`(() => {
+    const row = document.querySelector("#context-ref-popup .context-ref-icon.file").closest(".context-ref-item");
+    return { text: row.textContent, description: row.querySelector(".context-ref-description")?.textContent };
+  })()`);
+  check("@ can find a workspace file", fileRow.text.includes("context-reference-demo.js") && fileRow.description.includes("context-reference-demo.js"), fileRow);
+  await evaluate(`document.querySelector("#context-ref-popup .context-ref-icon.file").closest(".context-ref-item").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))`);
+
+  await evaluate(`(() => {
+    const input = document.getElementById("input");
+    input.value = "@reference-folder";
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(`!!document.querySelector("#context-ref-popup .context-ref-icon.directory")`, 5000, "directory result");
+  const directoryRow = await evaluate(`document.querySelector("#context-ref-popup .context-ref-icon.directory").closest(".context-ref-item").textContent`);
+  check("@ can find a workspace directory", directoryRow.includes("reference-folder"), directoryRow);
+  await evaluate(`document.querySelector("#context-ref-popup .context-ref-icon.directory").closest(".context-ref-item").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))`);
+  check("file and directory become removable references", await evaluate(`document.querySelectorAll(".attach-chip.context-reference").length === 4`));
 
   console.log("== packaging and visible rendering ==");
   const packaged = await evaluate(`(async () => {
@@ -161,10 +213,10 @@ async function main() {
     };
   })()`);
   check("send path appends the structured reference envelope", packaged && packaged.message.includes("<pi-desktop-chat-references>"), packaged);
-  check("conversation conclusion and project path reach the model prompt", packaged && packaged.message.includes(REFERENCED_CONCLUSION) && packaged.message.includes(project), packaged);
+  check("conversation, project, file and directory paths reach the model prompt", packaged && packaged.message.includes(REFERENCED_CONCLUSION) && packaged.message.includes(project) && packaged.message.includes(workspaceFile) && packaged.message.includes(workspaceDirectory), packaged);
   check("referenced reasoning stays out of the model prompt", packaged && !packaged.message.includes("引用中不可见的推理"), packaged);
-  check("main process returns one conversation and one project reference", packaged && packaged.refs.length === 2 && packaged.refs.some((ref) => ref.kind === "session") && packaged.refs.some((ref) => ref.kind === "project"), packaged);
-  check("chat renders only prompt text and compact reference labels", packaged && packaged.renderedText === "继续给出实施步骤" && packaged.renderedRefs.some((text) => text.includes(TITLE)) && packaged.renderedRefs.some((text) => text.includes(projectName)) && !packaged.renderedAll.includes(REFERENCED_CONCLUSION), packaged);
+  check("main process returns all four explicit reference kinds", packaged && packaged.refs.length === 4 && ["session", "project", "file", "directory"].every((kind) => packaged.refs.some((ref) => ref.kind === kind)), packaged);
+  check("chat renders only prompt text and compact reference labels", packaged && packaged.renderedText === "继续给出实施步骤" && packaged.renderedRefs.some((text) => text.includes(TITLE)) && packaged.renderedRefs.some((text) => text.includes(projectName)) && packaged.renderedRefs.some((text) => text.includes("context-reference-demo.js")) && packaged.renderedRefs.some((text) => text.includes("reference-folder")) && !packaged.renderedAll.includes(REFERENCED_CONCLUSION), packaged);
 
   console.log("== keyboard dismissal and compact viewport ==");
   await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 640, deviceScaleFactor: 1, mobile: false });
@@ -200,4 +252,6 @@ main()
   .finally(() => {
     if (socket) socket.close();
     try { fs.rmSync(FIXTURE_FILE, { force: true }); } catch { /* cleanup only */ }
+    try { fs.rmSync(workspaceFile, { force: true }); } catch { /* cleanup only */ }
+    try { fs.rmSync(workspaceDirectory, { recursive: true, force: true }); } catch { /* cleanup only */ }
   });

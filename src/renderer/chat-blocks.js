@@ -267,13 +267,17 @@ function buildBlockEl(block) {
         .map((ref) => {
           const project = ref.kind === "project";
           const skill = ref.kind === "skill";
-          const kind = project ? "project" : skill ? "skill" : "session";
+          const file = ref.kind === "file";
+          const directory = ref.kind === "directory";
+          const kind = project ? "project" : skill ? "skill" : file ? "file" : directory ? "directory" : "session";
           const title = project
             ? ref.cwd
             : skill
               ? `Skill · ${ref.cwd || ref.target}`
-              : `对话 · ${projectLocationLabel(ref.cwd) || "未知项目"}`;
-          const icon = project ? PROJECT_REF_ICON : skill ? SKILL_REF_ICON : CHAT_REF_ICON;
+              : file || directory
+                ? `${file ? "文件" : "目录"} · ${ref.target}`
+                : `对话 · ${projectLocationLabel(ref.cwd) || "未知项目"}`;
+          const icon = project || directory ? PROJECT_REF_ICON : skill ? SKILL_REF_ICON : file ? FILE_REF_ICON : CHAT_REF_ICON;
           return `<span class="user-context-ref ${kind}" data-tip="${escapeHtml(title)}">` +
             icon + `<span>${escapeHtml(ref.label)}</span></span>`;
         })

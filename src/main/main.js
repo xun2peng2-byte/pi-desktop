@@ -76,6 +76,7 @@ const { registerPlatformIpc } = require("./ipc-services");
 const { RemoteControlManager } = require("./remote-control");
 const { createRemoteFileReader } = require("./remote-files");
 const { createFileAccess } = require("./file-access");
+const { WorkspaceCheckpoints } = require("./workspace-checkpoints");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
 const {
@@ -122,6 +123,13 @@ let remoteControl = null;
 let openProjectWith = null;
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
 const fileAccess = createFileAccess({ path });
+const workspaceCheckpoints = new WorkspaceCheckpoints({
+  dataDir: path.join(app.getPath("userData"), "workspace-checkpoints"),
+  fs,
+  path,
+  git,
+  logger: smokeLog,
+});
 installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows: () => [...windows] });
 
 // ---------------------------------------------------------------------------
@@ -629,6 +637,7 @@ const channelManager = createChannelManager({
   dev: DEV,
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
   emptyProjectCwd,
+  workspaceCheckpoints,
 });
 const {
   killAllChannels,
@@ -648,7 +657,7 @@ remoteControl = new RemoteControlManager({
   newSession: () => channelManager.newSession(),
   readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
   editMessage: async ({ selector, message }) => {
-    const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true });
+    const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true }, workspaceCheckpoints);
     if (!result.ok) throw new Error(result.error || "编辑消息失败");
     const response = await sendAgentCommand(channelManager, { type: "prompt", message });
     if (!response || response.success === false) throw new Error(response && response.error || "重新发送消息失败");
@@ -747,6 +756,7 @@ registerAgentIpc({
   buildChatReferenceContext,
   dialog,
   BrowserWindow,
+  workspaceCheckpoints,
 });
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();

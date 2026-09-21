@@ -52,6 +52,7 @@ async function setup(t, fileSystem = fs, options = {}) {
     platform: options.platform || process.platform,
     openDefaultPath: options.openDefaultPath,
     mapAgentPath: options.mapAgentPath,
+    searchWorkspaceEntries: options.searchWorkspaceEntries,
   });
   return { root, handlers, opened, revealed, copied, spawned };
 }
@@ -211,4 +212,23 @@ test("file attachment handlers reject paths not authorized by a user file action
   const result = await handlers.get("files:readBase64")(EVENT, __filename);
   assert.equal(result.ok, false);
   assert.match(result.error, /未经用户授权/);
+});
+
+test("workspace reference search is scoped to the active project", async (t) => {
+  const calls = [];
+  const { root, handlers } = await setup(t, fs, {
+    searchWorkspaceEntries: async (cwd, query) => {
+      calls.push({ cwd, query });
+      return [{ kind: "file", target: path.join(cwd, "main.js"), label: "main.js" }];
+    },
+  });
+
+  const result = await handlers.get("files:searchWorkspace")(null, { cwd: root, query: "main" });
+  assert.equal(result.ok, true);
+  assert.equal(result.entries[0].label, "main.js");
+  assert.deepEqual(calls, [{ cwd: root, query: "main" }]);
+
+  const rejected = await handlers.get("files:searchWorkspace")(null, { cwd: path.dirname(root), query: "secret" });
+  assert.equal(rejected.ok, false);
+  assert.equal(calls.length, 1);
 });

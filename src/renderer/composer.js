@@ -18,6 +18,7 @@ const DB_REF_TYPE_LABELS = {
 const DB_REF_ICON = '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>';
 const CHAT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 3.5a2 2 0 012-2h7a2 2 0 012 2v6a2 2 0 01-2 2H6l-3.5 3v-11z" stroke-linejoin="round"/></svg>';
 const PROJECT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z" stroke-linejoin="round"/></svg>';
+const FILE_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M4 1.8h5l3 3V14H4z" stroke-linejoin="round"/><path d="M9 1.8v3h3"/></svg>';
 const SKILL_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.1 3.1L12.2 6 9.1 7.1 8 10.2 6.9 7.1 3.8 6l3.1-1.1L8 1.8zM12.5 10l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7z" stroke-linejoin="round"/></svg>';
 
 // 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
@@ -240,8 +241,10 @@ function renderAttachTray() {
     } else if (att.kind === "context-reference") {
       const isSession = att.referenceKind === "session";
       const isSkill = att.referenceKind === "skill";
-      const referenceType = isSession ? "对话" : isSkill ? "Skill" : "项目";
-      const referenceIcon = isSession ? CHAT_REF_ICON : isSkill ? SKILL_REF_ICON : PROJECT_REF_ICON;
+      const isFile = att.referenceKind === "file";
+      const isDirectory = att.referenceKind === "directory";
+      const referenceType = isSession ? "对话" : isSkill ? "Skill" : isFile ? "文件" : isDirectory ? "目录" : "项目";
+      const referenceIcon = isSession ? CHAT_REF_ICON : isSkill ? SKILL_REF_ICON : isFile ? FILE_REF_ICON : PROJECT_REF_ICON;
       chip.innerHTML =
         `<span class="attach-context-badge ${att.referenceKind}">${referenceIcon}</span>` +
         `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
@@ -433,6 +436,10 @@ document.addEventListener("keydown", (event) => {
 let contextReferenceItems = [];
 let contextReferenceIndex = 0;
 let contextReferenceTrigger = null;
+let workspaceReferenceItems = [];
+let workspaceReferenceQuery = "";
+let workspaceReferenceCwd = "";
+let workspaceReferenceRequest = 0;
 
 function contextReferenceVisible() {
   return !els.contextRefPopup.classList.contains("hidden");
@@ -444,6 +451,7 @@ function hideContextReferencePopup() {
   contextReferenceItems = [];
   contextReferenceIndex = 0;
   contextReferenceTrigger = null;
+  workspaceReferenceRequest++;
 }
 
 function findContextReferenceTrigger() {
@@ -489,6 +497,11 @@ function contextReferenceCandidates(query) {
     .filter((cwd) => matches(projectName(cwd), cwd))
     .slice(0, needle ? 8 : 5)
     .map((cwd) => ({ kind: "project", target: cwd, label: projectName(cwd), description: cwd, cwd }));
+  const workspace = skillMode || workspaceReferenceQuery !== rawQuery || workspaceReferenceCwd !== state.cwd
+    ? []
+    : workspaceReferenceItems.filter((item) => !selected.has(contextReferenceKey(item.kind, item.target)));
+  const files = workspace.filter((item) => item.kind === "file").slice(0, 12);
+  const directories = workspace.filter((item) => item.kind === "directory").slice(0, 10);
   const skills = state.commands
     .filter((command) => command && command.source === "skill" && command.name && command.name.startsWith("skill:"))
     .filter((command) => /^skill:[^\s]{1,200}$/.test(command.name))
@@ -502,13 +515,13 @@ function contextReferenceCandidates(query) {
       description: command.description || "Skill",
       cwd: command.sourceInfo && command.sourceInfo.path || "",
     }));
-  return { sessions, projects, skills, skillMode };
+  return { files, directories, sessions, projects, skills, skillMode };
 }
 
 function renderContextReferencePopup(groups) {
-  contextReferenceItems = [...groups.sessions, ...groups.projects, ...groups.skills];
+  contextReferenceItems = [...groups.files, ...groups.directories, ...groups.sessions, ...groups.projects, ...groups.skills];
   if (!contextReferenceItems.length) {
-    els.contextRefPopup.innerHTML = `<div class="context-ref-empty">${groups.skillMode ? "没有可用或匹配的 Skill" : "没有匹配的对话、项目或 Skill"}</div>`;
+    els.contextRefPopup.innerHTML = `<div class="context-ref-empty">${groups.skillMode ? "没有可用或匹配的 Skill" : "没有匹配的文件、目录、对话、项目或 Skill"}</div>`;
     els.contextRefPopup.classList.remove("hidden");
     return;
   }
@@ -519,8 +532,8 @@ function renderContextReferencePopup(groups) {
     const rows = items.map((item) => {
       const index = itemIndex++;
       const selected = index === contextReferenceIndex;
-      const icon = item.kind === "session" ? CHAT_REF_ICON : item.kind === "skill" ? SKILL_REF_ICON : PROJECT_REF_ICON;
-      const kindLabel = item.kind === "session" ? "对话" : item.kind === "skill" ? "Skill" : "项目";
+      const icon = item.kind === "session" ? CHAT_REF_ICON : item.kind === "skill" ? SKILL_REF_ICON : item.kind === "file" ? FILE_REF_ICON : PROJECT_REF_ICON;
+      const kindLabel = item.kind === "session" ? "对话" : item.kind === "skill" ? "Skill" : item.kind === "file" ? "文件" : item.kind === "directory" ? "目录" : "项目";
       return `<button type="button" class="context-ref-item${selected ? " selected" : ""}" data-context-ref-index="${index}" role="option" aria-selected="${selected}">` +
         `<span class="context-ref-icon ${item.kind}">${icon}</span>` +
         `<span class="context-ref-copy"><span class="context-ref-name">${escapeHtml(item.label)}</span>` +
@@ -531,9 +544,25 @@ function renderContextReferencePopup(groups) {
   };
   els.contextRefPopup.innerHTML =
     '<div class="context-ref-header"><span>引用上下文</span><span>输入以筛选</span></div>' +
+    groupHtml("文件", groups.files) + groupHtml("目录", groups.directories) +
     groupHtml("对话", groups.sessions) + groupHtml("项目", groups.projects) + groupHtml("Skills", groups.skills);
   els.contextRefPopup.classList.remove("hidden");
   els.contextRefPopup.querySelector(".context-ref-item.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+function loadWorkspaceReferenceCandidates(trigger) {
+  const rawQuery = String(trigger.query || "").trim();
+  const request = ++workspaceReferenceRequest;
+  workspaceReferenceQuery = rawQuery;
+  workspaceReferenceCwd = state.cwd;
+  workspaceReferenceItems = [];
+  if (!state.cwd || /^skills?(?::.*)?$/i.test(rawQuery)) return;
+  api.searchWorkspaceEntries(state.cwd, rawQuery).then((result) => {
+    const current = findContextReferenceTrigger();
+    if (request !== workspaceReferenceRequest || !current || state.cwd !== trigger.cwd || current.query.trim() !== rawQuery) return;
+    workspaceReferenceItems = result && result.ok && Array.isArray(result.entries) ? result.entries : [];
+    renderContextReferencePopup(contextReferenceCandidates(current.query));
+  }).catch(() => {});
 }
 
 function updateContextReferencePopup() {
@@ -545,6 +574,7 @@ function updateContextReferencePopup() {
   contextReferenceTrigger = trigger;
   contextReferenceIndex = 0;
   renderContextReferencePopup(contextReferenceCandidates(trigger.query));
+  loadWorkspaceReferenceCandidates({ ...trigger, cwd: state.cwd });
   hideSlashPopup();
 }
 
@@ -571,7 +601,7 @@ function addContextReference(item) {
     return false;
   }
   if (pendingReferences.length >= 5) {
-    toast("每条消息最多引用 5 个对话、项目或 Skill", "warning");
+    toast("每条消息最多引用 5 个上下文", "warning");
     return false;
   }
   const key = contextReferenceKey(item.kind, item.target);
@@ -582,7 +612,9 @@ function addContextReference(item) {
     referenceKind: item.kind,
     target: item.target,
     name: item.label,
-    description: item.kind === "session" ? projectName(item.cwd || "") : item.kind === "skill" ? item.description : "",
+    description: ["session", "skill", "file", "directory"].includes(item.kind)
+      ? (item.kind === "session" ? projectName(item.cwd || "") : item.description)
+      : "",
     cwd: item.cwd || "",
   });
   renderAttachTray();
@@ -803,7 +835,22 @@ async function sendCurrentInput() {
 }
 
 els.btnSend.addEventListener("click", sendCurrentInput);
-window.ChatComposer = { addDatabaseReference, addContextReference, hideDbRefPopover, hideContextReferencePopup };
+
+function addComposerText(value) {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  const input = els.input;
+  const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const end = input.selectionEnd == null ? start : input.selectionEnd;
+  const prefix = start > 0 && !input.value.slice(0, start).endsWith("\n\n") ? "\n\n" : "";
+  const suffix = end < input.value.length && !input.value.slice(end).startsWith("\n\n") ? "\n\n" : "";
+  input.setRangeText(`${prefix}${text}${suffix}`, start, end, "end");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.focus();
+  return true;
+}
+
+window.ChatComposer = { addDatabaseReference, addContextReference, addText: addComposerText, hideDbRefPopover, hideContextReferencePopup };
 els.btnStop.addEventListener("click", () => {
   abortRequested = true; // 主动中断不播放完成提示音
   api.command({ type: "abort" });

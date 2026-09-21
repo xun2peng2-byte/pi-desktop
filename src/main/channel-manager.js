@@ -43,6 +43,7 @@ function createChannelManager(deps) {
     dev,
     historyCacheDir,
     emptyProjectCwd,
+    workspaceCheckpoints,
     maxChannels,
     maxIdleChannels,
     idleChannelTtlMs,
@@ -261,6 +262,16 @@ function createChannelManager(deps) {
     return wireCommand;
   }
 
+  function recoveryPrompt(value) {
+    const content = value && typeof value === "object" ? value.content : value;
+    const text = typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content.filter((part) => part && typeof part.text === "string").map((part) => part.text).join("\n")
+        : "";
+    return text.includes("[[pi-desktop:auto-retry]]");
+  }
+
   async function executeChannelCommand(channel, wireCommand, targetFile) {
     if (targetFile && (!channel || channel.sessionFile !== targetFile)) {
       return { type: "response", success: false, stale: true, error: "会话已切换，请求已失效" };
@@ -269,9 +280,23 @@ function createChannelManager(deps) {
       return { type: "response", success: false, error: "pi 进程未运行" };
     }
     const isPrompt = !!(wireCommand && wireCommand.type === "prompt");
+    const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
     try {
       if (isPrompt) {
         resetAutoContinue(channel);
+        if (workspaceCheckpoints && !isRecoveryPrompt) {
+          try {
+            if (channel.workspaceTurn) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn);
+            channel.workspaceTurn = await workspaceCheckpoints.beginTurn({
+              sessionFile: targetFile || channel.sessionFile,
+              cwd: channel.cwd,
+              message: wireCommand.message,
+            });
+          } catch (error) {
+            channel.workspaceTurn = null;
+            smokeLog(`workspace checkpoint start failed: ${error && error.message ? error.message : error}`);
+          }
+        }
         markPromptPending(channel);
         pushPoolStatus();
       }
@@ -295,10 +320,18 @@ function createChannelManager(deps) {
       if (response && response.success && wireCommand && wireCommand.type === "extension_ui_response") {
         clearPendingUi(channel, wireCommand.id);
       }
-      if (isPrompt && (!response || response.success === false)) finishPrompt(channel);
+      if (isPrompt && (!response || response.success === false)) {
+        finishPrompt(channel);
+        if (channel.workspaceTurn && workspaceCheckpoints) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn);
+        channel.workspaceTurn = null;
+      }
       return response;
     } catch (error) {
-      if (isPrompt) finishPrompt(channel);
+      if (isPrompt) {
+        finishPrompt(channel);
+        if (channel.workspaceTurn && workspaceCheckpoints) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn).catch(() => {});
+        channel.workspaceTurn = null;
+      }
       return {
         type: "response",
         success: false,
@@ -375,6 +408,9 @@ function createChannelManager(deps) {
     if (!channel || channel.kernelRevision !== kernelRevision) return;
     if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user") {
       rememberChannelSessionKernel(channel);
+      if (workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
+        workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
+      }
     }
     if (msg && msg.type === "codex_ui_resolved" && msg.id) {
       clearPendingUi(channel, msg.id);
@@ -459,6 +495,12 @@ function createChannelManager(deps) {
       channel.streaming = autoRetryPending;
       phaseChanged = setChannelPhase(channel, autoRetryPending ? "retrying" : "idle") || phaseChanged;
       if (!autoRetryPending) channel.runStartedAt = null;
+      if (!autoRetryPending && workspaceCheckpoints && channel.workspaceTurn) {
+        const turn = channel.workspaceTurn;
+        channel.workspaceTurn = null;
+        workspaceCheckpoints.finishTurn(turn, () => channel.sessionFile)
+          .catch((error) => smokeLog(`workspace checkpoint finish failed: ${error && error.message ? error.message : error}`));
+      }
       releaseSpareIfRedundant(channel.cwd);
       if (!autoRetryPending) reapPool();
     }
@@ -1151,6 +1193,7 @@ function createChannelManager(deps) {
     if (previousFile && pool.get(previousFile) === channel) pool.delete(previousFile);
     // The old entry belongs to the detached session and remains available if it is revisited.
     channel.sessionFile = sessionFile;
+    if (workspaceCheckpoints) workspaceCheckpoints.rekeySession(previousFile, sessionFile);
     const settings = sessionSettings.get(sessionFile);
     channel.settings = settings ? cloneSessionSettings(settings) : null;
     channel.settingsSyncToken = (channel.settingsSyncToken || 0) + 1;
