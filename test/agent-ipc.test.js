@@ -111,6 +111,10 @@ test("agent IPC previews and explicitly restores workspace checkpoints before fo
       calls.push(`restore:${sessionFile}`);
       return { recordId: "checkpoint", from: {}, to: {}, files: [] };
     },
+    async restoreTurn({ sessionFile }) {
+      calls.push(`restore-turn:${sessionFile}`);
+      return { count: 2, files: ["a.js", "b.js"] };
+    },
     async forkSession({ sourceFile, targetFile, restoredToken }) {
       calls.push(`fork:${sourceFile}:${targetFile}:${restoredToken.recordId}`);
     },
@@ -119,10 +123,13 @@ test("agent IPC previews and explicitly restores workspace checkpoints before fo
 
   const preview = await handlers.get("pi:workspaceRollbackPreview")(null, { entryId: "u1" });
   assert.equal(preview.available, true);
+  const rollback = await handlers.get("pi:rollbackWorkspaceTurn")(null, { entryId: "u1" });
+  assert.equal(rollback.count, 2);
   const fork = await handlers.get("pi:forkUserMessage")(null, { entryId: "u1", restoreWorkspace: true });
   assert.equal(fork.workspaceRestored, true);
   assert.deepEqual(calls, [
     "preview:/sessions/active.jsonl",
+    "restore-turn:/sessions/active.jsonl",
     "restore:/sessions/active.jsonl",
     "fork:/sessions/active.jsonl:/sessions/fork.jsonl:checkpoint",
   ]);

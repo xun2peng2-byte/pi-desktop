@@ -375,6 +375,31 @@ class WorkspaceCheckpoints {
     return { from: plan.from, to: plan.to, files: plan.files, recordId: record.id };
   }
 
+  async restoreTurn({ sessionFile, message }) {
+    await this.flush();
+    const session = this.session(sessionFile);
+    const record = this.resolveRecord(session, message);
+    if (!record) throw new Error("这轮会话没有可用的工作区检查点");
+    const files = Array.isArray(record.files) ? record.files : await this.changedPaths(record.before, record.after);
+    if (!files.length) throw new Error("这轮会话没有可回退的文件改动");
+    const current = await this.snapshot(session.cwd, "PI Desktop: turn rollback safety check");
+    if (!current) throw new Error("当前项目不是 Git 工作区");
+    try {
+      const changedFromBefore = new Set(await this.changedPaths(record.before, current));
+      const pending = files.filter((file) => changedFromBefore.has(file));
+      if (!pending.length) return { files: [], count: 0, alreadyRestored: true };
+      const changedAfterTurn = new Set(await this.changedPaths(record.after, current));
+      const conflicts = pending.filter((file) => changedAfterTurn.has(file));
+      if (conflicts.length) {
+        throw new Error(`有 ${conflicts.length} 个相关文件在本轮结束后又被修改，已停止回退`);
+      }
+      await this.applyRestore(current, record.before, pending);
+      return { files: pending, count: pending.length, alreadyRestored: false };
+    } finally {
+      await this.removeSnapshot(current);
+    }
+  }
+
   async undoRestore(token) {
     if (!token || !token.from || !token.to) return;
     const current = await this.snapshot(token.to.cwd || token.to.root, "PI Desktop: rollback undo safety check");

@@ -84,6 +84,7 @@ test("workspace checkpoints refuse to overwrite later edits", async (t) => {
   const preview = await checkpoints.preview({ sessionFile, message });
   assert.equal(preview.available, true);
   assert.equal(preview.conflictCount, 1);
+  await assert.rejects(checkpoints.restoreTurn({ sessionFile, message }), /又被修改/);
   await assert.rejects(
     checkpoints.restoreBeforeMessage({ sessionFile, message }),
     /又被修改/
@@ -133,4 +134,30 @@ test("workspace checkpoints support repositories without HEAD", async (t) => {
   await checkpoints.restoreBeforeMessage({ sessionFile: "empty-session", message });
 
   assert.equal(await fs.promises.readFile(path.join(root, "draft.txt"), "utf8"), "before\n");
+});
+
+test("workspace checkpoints restore only the selected turn", async (t) => {
+  const root = await repository();
+  const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-workspace-checkpoint-data-"));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dataDir, { recursive: true, force: true }));
+  const checkpoints = new WorkspaceCheckpoints({ dataDir, fs, path, git });
+  const sessionFile = path.join(root, "session.jsonl");
+  const firstMessage = { role: "user", content: "first", timestamp: 7000, __historyEntryId: "turn-1" };
+
+  const first = await checkpoints.beginTurn({ sessionFile, cwd: root, message: firstMessage });
+  await fs.promises.writeFile(path.join(root, "app.txt"), "first turn\n");
+  await fs.promises.writeFile(path.join(root, "added.txt"), "new\n");
+  await checkpoints.finishTurn(first, () => sessionFile);
+
+  const second = await checkpoints.beginTurn({ sessionFile, cwd: root, message: { role: "user", content: "second", timestamp: 8000 } });
+  await fs.promises.writeFile(path.join(root, "other.txt"), "second turn\n");
+  await checkpoints.finishTurn(second, () => sessionFile);
+
+  const result = await checkpoints.restoreTurn({ sessionFile, message: firstMessage });
+  assert.equal(result.count, 2);
+  assert.equal(await fs.promises.readFile(path.join(root, "app.txt"), "utf8"), "base\n");
+  assert.equal(fs.existsSync(path.join(root, "added.txt")), false);
+  assert.equal(await fs.promises.readFile(path.join(root, "other.txt"), "utf8"), "second turn\n");
+  assert.equal((await checkpoints.restoreTurn({ sessionFile, message: firstMessage })).alreadyRestored, true);
 });

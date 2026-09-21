@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   newSession: () => ipcRenderer.invoke("pi:newSession"),
   forkUserMessage: (selector) => ipcRenderer.invoke("pi:forkUserMessage", selector),
   previewWorkspaceRollback: (selector) => ipcRenderer.invoke("pi:workspaceRollbackPreview", selector),
+  rollbackWorkspaceTurn: (selector) => ipcRenderer.invoke("pi:rollbackWorkspaceTurn", selector),
   command: (cmd) => ipcRenderer.invoke("pi:cmd", cmd),
   onEvent: (callback) => {
     const listener = (_event, msg) => callback(msg);

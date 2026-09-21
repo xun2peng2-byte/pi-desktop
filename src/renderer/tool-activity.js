@@ -165,6 +165,7 @@ const COMMAND_TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill=
 const TOOL_DISCLOSURE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 const TURN_FILES_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
 const TURN_GIT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>';
+const TURN_ROLLBACK_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 2.5 6.5 6 10"/><path d="M3 6.5h6a4 4 0 0 1 0 8H7"/></svg>';
 
 /** 搜索类工具：折叠摘要用匹配行数而不是输出行数。 */
 const TOOL_SEARCH_NAMES = new Set(["search", "grep", "glob", "find", "web_search"]);
@@ -295,6 +296,27 @@ function turnFileDetailHtml(file) {
     : '<div class="turn-file-detail-empty">本次工具未返回可展示的差异详情</div>';
 }
 
+async function rollbackTurnFiles(block) {
+  if (!block || block.rollbackPending || block.rolledBack) return;
+  if (state.isStreaming) {
+    toast("当前会话仍在运行，请结束后再回退文件", "warning");
+    return;
+  }
+  block.rollbackPending = true;
+  renderTurnFiles(block.el, block);
+  try {
+    const result = await api.rollbackWorkspaceTurn(block.rollbackSelector);
+    if (!result || !result.ok) throw new Error((result && result.error) || "文件回退失败");
+    block.rolledBack = true;
+    toast(result.alreadyRestored ? "这些文件已经回退" : `已回退 ${result.count} 个文件`, "info", 2600);
+  } catch (error) {
+    toast(`文件回退失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+  } finally {
+    block.rollbackPending = false;
+    if (block.el && block.el.isConnected) renderTurnFiles(block.el, block);
+  }
+}
+
 function renderTurnFiles(el, block) {
   const files = Array.isArray(block.files) ? block.files : [];
   const gitProjects = PiTurnSummary.collectChangedProjects(files, block.cwd || state.cwd, state.projects);
@@ -334,13 +356,20 @@ function renderTurnFiles(el, block) {
       `<span class="turn-files-toggle-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>'
     : "";
-  const gitActions = gitProjects.length
-    ? '<div class="turn-files-git-actions" role="group" aria-label="Git 审阅">' + gitProjects.map((cwd) => {
+  const rollbackLabel = block.rolledBack ? "已回退" : block.rollbackPending ? "回退中…" : "一键回退";
+  const rollbackAction = block.rollbackSelector
+    ? `<button type="button" class="turn-files-git turn-files-rollback${block.rolledBack ? " rolled-back" : ""}" data-turn-rollback ` +
+      `${block.rollbackPending || block.rolledBack ? "disabled " : ""}data-tip="${rollbackLabel}" aria-label="${rollbackLabel}">` +
+      `${TURN_ROLLBACK_ICON}<span>${rollbackLabel}</span></button>`
+    : "";
+  const gitActions = gitProjects.map((cwd) => {
       const name = projectName(cwd);
       const title = `在 Git 中审阅 ${name}`;
       return `<button type="button" class="turn-files-git" data-turn-git-cwd="${escapeHtml(cwd)}" data-tip="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">` +
         `${TURN_GIT_ICON}<span>${escapeHtml(title)}</span></button>`;
-    }).join("") + '</div>'
+    }).join("");
+  const fileActions = rollbackAction || gitActions
+    ? `<div class="turn-files-git-actions" role="group" aria-label="文件操作">${rollbackAction}${gitActions}</div>`
     : "";
   el.innerHTML =
     '<div class="turn-files-heading">' +
@@ -355,10 +384,15 @@ function renderTurnFiles(el, block) {
     '</div>' +
     (rows ? `<ul class="turn-files-list">${rows}</ul>` : "") +
     listToggle +
-    gitActions;
+    fileActions;
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
+      const rollbackButton = event.target.closest("[data-turn-rollback]");
+      if (rollbackButton && el.contains(rollbackButton)) {
+        rollbackTurnFiles(block);
+        return;
+      }
       const gitButton = event.target.closest("[data-turn-git-cwd]");
       if (gitButton && el.contains(gitButton)) {
         if (window.WorkspaceTabs) WorkspaceTabs.openGitTab(gitButton.dataset.turnGitCwd);
@@ -462,7 +496,19 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
 
   const files = PiTurnSummary.collectChangedFiles(turnBlocks);
   const filesBlock = files.length
-    ? { id: nextBlockId(), kind: "turnFiles", files, cwd: state.cwd, expandedFiles: new Set() }
+    ? {
+        id: nextBlockId(),
+        kind: "turnFiles",
+        files,
+        cwd: state.cwd,
+        expandedFiles: new Set(),
+        rollbackSelector: {
+          entryId: userBlock.entryId || "",
+          rawText: userBlock.rawText || "",
+          timestamp: userBlock.ts || null,
+          sessionFile: state.activeFile,
+        },
+      }
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
   const actionsBlock = PiThinkingFilter.visibleMessageText(finalBlock.message).trim()

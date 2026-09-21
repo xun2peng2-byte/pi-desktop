@@ -60,7 +60,11 @@ async function checkpointMessage(channelManager, sourceFile, selector) {
       // The fork path can still resolve by raw text; checkpoint lookup will do the same.
     }
   }
-  return { role: "user", content: String((selector && selector.rawText) || "") };
+  return {
+    role: "user",
+    content: String((selector && selector.rawText) || ""),
+    timestamp: selector && selector.timestamp,
+  };
 }
 
 function sameSessionFile(left, right) {
@@ -146,6 +150,17 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, work
   ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
     try {
       return await forkUserMessage(channelManager, fs, shell, configStore, selector, workspaceCheckpoints);
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  ipcMain.handle("pi:rollbackWorkspaceTurn", async (_event, selector) => {
+    try {
+      const channel = channelManager.activeChannel();
+      if (!channel || !workspaceCheckpoints) throw new Error("当前会话没有可用的工作区检查点");
+      assertForkSource(channel.sessionFile, selector);
+      const message = await checkpointMessage(channelManager, channel.sessionFile, selector || {});
+      return { ok: true, ...(await workspaceCheckpoints.restoreTurn({ sessionFile: channel.sessionFile, message })) };
     } catch (error) {
       return errorResult(error);
     }
