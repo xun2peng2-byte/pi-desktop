@@ -51,7 +51,8 @@ module.exports = [
     linterOptions: { reportUnusedDisableDirectives: false },
   },
   {
-    files: ["src/main/**/*.js", "tools/**/*.js", "test/*.test.js", "eslint.config.js"],
+    files: ["src/main/**/*.js", "tools/**/*.js", "devtools/**/*.js", "test/*.test.js", "eslint.config.js"],
+    ignores: ["devtools/panel.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "commonjs",
@@ -60,7 +61,7 @@ module.exports = [
     rules: { ...correctnessRules, "no-undef": "error" },
   },
   {
-    files: ["src/renderer/**/*.js"],
+    files: ["src/renderer/**/*.js", "devtools/panel.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "script",

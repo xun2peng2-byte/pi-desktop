@@ -226,6 +226,8 @@ async function executeTask(options) {
     cwd,
     command,
     ui = false,
+    development = false,
+    workbench = false,
     modelsFile,
     nodePath = process.execPath,
     onReady,
@@ -242,7 +244,8 @@ async function executeTask(options) {
     if (ui) {
       const startScript = path.join(cwd, "tools", "start.js");
       if (!fs.existsSync(startScript)) throw new Error("ui 测试需要项目内的 tools/start.js");
-      app = spawnLogged(nodePath, [startScript, "--remote-debugging-port=0", `--user-data-dir=${layout.userData}`], {
+      const modeArgs = development ? ["--dev"] : workbench ? ["--workbench"] : [];
+      app = spawnLogged(nodePath, [startScript, ...modeArgs, "--remote-debugging-port=0", `--user-data-dir=${layout.userData}`], {
         cwd,
         env,
       }, path.join(layout.artifactDir, "electron.log"));

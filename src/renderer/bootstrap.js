@@ -1,5 +1,14 @@
 "use strict";
 
+// DEV_WORKBENCH_BEGIN
+if (window.piDevtools) {
+  const workbenchScript = document.createElement("script");
+  workbenchScript.src = "../../devtools/panel.js";
+  workbenchScript.onerror = () => console.error("开发者工作台加载失败，请检查 devtools/ 是否完整");
+  document.head.appendChild(workbenchScript);
+}
+// DEV_WORKBENCH_END
+
 // 单个渲染脚本加载失败（如 dev 热重载中途）不得拖垮整个工作台：缺失的全局用 typeof 守卫降级。
 const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask: typeof startAgentTask === "function" ? startAgentTask : async () => { throw new Error("当前版本无法启动 AI 处理会话"); } };
 const workspaceContext = {

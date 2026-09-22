@@ -163,6 +163,23 @@ function removeDevelopmentPublisher(appDir) {
   fs.writeFileSync(packageFile, JSON.stringify(packageJson, null, 2) + "\n");
 }
 
+function removeDevelopmentWorkbench(appDir) {
+  fs.rmSync(path.join(appDir, "devtools"), { recursive: true, force: true });
+  for (const relative of ["src/main/main.js", "src/main/preload.js", "src/renderer/bootstrap.js"]) {
+    const file = path.join(appDir, relative);
+    const source = fs.readFileSync(file, "utf8");
+    const stripped = source.replace(/^[ \t]*\/\/ DEV_WORKBENCH_BEGIN\r?\n[\s\S]*?^[ \t]*\/\/ DEV_WORKBENCH_END\r?\n/gm, "");
+    if (/DEV_WORKBENCH_(?:BEGIN|END)/.test(stripped)) throw new Error(`开发模块边界标记损坏：${relative}`);
+    fs.writeFileSync(file, stripped);
+  }
+  const file = path.join(appDir, "package.json");
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+  delete manifest.scripts?.workbench;
+  delete manifest.scripts?.["test:devtools"];
+  if (manifest.scripts?.lint) manifest.scripts.lint = manifest.scripts.lint.replace(' "devtools/**/*.js"', "");
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+}
+
 function normalizePackageSymlinks(packageRoot) {
   const visit = (directory) => {
     for (const name of fs.readdirSync(directory)) {
@@ -195,6 +212,7 @@ function copyApplication(appDir) {
   copyRuntimeDependencies(appDir);
   removeDevelopmentAssets(appDir);
   removeDevelopmentPublisher(appDir);
+  removeDevelopmentWorkbench(appDir);
   const bundled = bundleRenderer({ appDir });
   log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表`);
 }
@@ -381,8 +399,9 @@ async function main() {
 
   const vendorDir = path.join(ROOT, "vendor", "electron");
   ensureElectron(vendorDir);
+  const releaseDir = process.env.PI_DESKTOP_RELEASE_DIR ? path.resolve(process.env.PI_DESKTOP_RELEASE_DIR) : path.join(ROOT, "release");
   const outName = `${PKG.name}-${PLATFORM_KEY}`;
-  const outDir = path.join(ROOT, "release", outName);
+  const outDir = path.join(releaseDir, outName);
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -400,7 +419,7 @@ async function main() {
   const executable = process.platform === "darwin" ? finishMacBundle(bundle) : finishWindowsBundle(outDir);
   log(`已生成 ${path.relative(ROOT, executable)}`);
 
-  const zipPath = path.join(ROOT, "release", `${outName}.zip`);
+  const zipPath = path.join(releaseDir, `${outName}.zip`);
   if (args.includes("--zip") || (process.platform === "darwin" && args.includes("--update"))) {
     if (process.platform === "darwin") bundle.mac.zipApp(bundle.appPath, zipPath);
     else compressWindows(outDir, zipPath);
@@ -408,7 +427,7 @@ async function main() {
   }
 
   if (process.platform === "darwin" && args.includes("--dmg")) {
-    const installerDir = path.join(ROOT, "release", "installer");
+    const installerDir = path.join(releaseDir, "installer");
     fs.mkdirSync(installerDir, { recursive: true });
     const dmg = path.join(installerDir, `pi-desktop-${PKG.version}-mac-${process.arch}.dmg`);
     bundle.mac.createDmg(bundle.appPath, dmg);
@@ -416,7 +435,7 @@ async function main() {
   }
 
   if (args.includes("--update")) {
-    const updateDir = path.join(ROOT, "release", "update");
+    const updateDir = path.join(releaseDir, "update");
     fs.rmSync(updateDir, { recursive: true, force: true });
     fs.mkdirSync(updateDir, { recursive: true });
     const updatePackage = path.join(updateDir, `app-${PKG.version}.zip`);
@@ -441,5 +460,6 @@ module.exports = {
   prepareNativeUsageParser,
   removeDevelopmentAssets,
   removeDevelopmentPublisher,
+  removeDevelopmentWorkbench,
   run,
 };

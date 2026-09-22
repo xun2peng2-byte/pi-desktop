@@ -87,7 +87,10 @@ const {
   canScheduleRecovery,
 } = require("./auto-continue");
 
-const DEV = process.argv.includes("--dev");
+const DEV = !app.isPackaged && process.argv.includes("--dev");
+// DEV_WORKBENCH_BEGIN
+const DEV_WORKBENCH = !app.isPackaged && (DEV || process.argv.includes("--workbench"));
+// DEV_WORKBENCH_END
 // V8 编译缓存：pi 冷启动 ~2/3 耗在编译扩展 JS，缓存后 ~3.0s → ~1.7s。
 // 子进程（RPC 频道、git AI 提交信息等）经 process.env 继承，统一生效。
 // 目录按「Node 版本 + pi 版本」共享，换安装路径不再冷启动。
@@ -403,6 +406,9 @@ function createWindow(opts = {}) {
     alwaysOnTop: mini, // 小窗默认置顶，盯着任务跑时不被盖住
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
+      // DEV_WORKBENCH_BEGIN
+      additionalArguments: DEV_WORKBENCH ? ["--pi-dev-workbench"] : [],
+      // DEV_WORKBENCH_END
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
@@ -425,7 +431,7 @@ function createWindow(opts = {}) {
         ? "smoke:" + encodeURIComponent(process.env.PI_DESKTOP_SMOKE_PROMPT)
         : "",
   });
-  if (DEV) target.webContents.openDevTools({ mode: "detach" });
+  if (DEV && !SILENT_TEST) target.webContents.openDevTools({ mode: "detach" });
 
   smokeLog(mini ? "popout window created" : "window created");
   target.webContents.on("did-finish-load", () => {
@@ -682,15 +688,26 @@ remoteControl.registerIpc(ipcMain);
 remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", error && error.message ? error.message : error));
 
 const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
-const devReloader = DEV
+let developmentIdle = allChannelsIdle;
+// DEV_WORKBENCH_BEGIN
+const devWorkbench = DEV_WORKBENCH ? require("../../devtools/main").install({
+  app, ipcMain, dialog, shell, root: APP_ROOT, getWindow: () => win, idle: allChannelsIdle,
+  agentDir: getAgentDir(), nodePath: require("../../tools/node-runtime").resolveNodeForSpawn() || process.execPath,
+}) : null;
+developmentIdle = () => allChannelsIdle() && !devWorkbench?.busy();
+// DEV_WORKBENCH_END
+const devReloader = DEV && !SILENT_TEST
   ? new DevReloadController({
       app,
       getWindow: () => win,
-      allChannelsIdle,
+      allChannelsIdle: developmentIdle,
       watchRoots: [
         { kind: "renderer", path: path.join(APP_ROOT, "src", "renderer") },
         { kind: "main", path: path.join(APP_ROOT, "src", "main") },
         { kind: "main", path: path.join(APP_ROOT, "tools") },
+        // DEV_WORKBENCH_BEGIN
+        { kind: "main", path: path.join(APP_ROOT, "devtools") },
+        // DEV_WORKBENCH_END
         { kind: "renderer", path: path.join(APP_ROOT, "release-notes.js") },
       ],
       saveRestartRecovery: () => restartRecoveryStore.save(channelManager.runningSessions()),

@@ -2,6 +2,19 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+// DEV_WORKBENCH_BEGIN
+if (process.argv.includes("--pi-dev-workbench")) {
+  contextBridge.exposeInMainWorld("piDevtools", {
+    request: (action, input) => ipcRenderer.invoke("devworkbench:request", action, input),
+    subscribe: (callback) => {
+      const listener = (_event, run) => callback(run);
+      ipcRenderer.on("devworkbench:event", listener);
+      return () => ipcRenderer.removeListener("devworkbench:event", listener);
+    },
+  });
+}
+// DEV_WORKBENCH_END
+
 contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
