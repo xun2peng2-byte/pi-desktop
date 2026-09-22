@@ -5,6 +5,10 @@ function installRichComposerInput(input) {
   if (!input || input.tagName === "TEXTAREA") return;
   const droppedTags = new Set(["SCRIPT", "STYLE", "META", "LINK", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
   const blockTags = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DIV", "FOOTER", "HEADER", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "UL"]);
+  // Chromium 编辑兼容：零尺寸、无 src 的原子节点隔开粘贴格式，且原生重做能恢复光标。
+  // 不塞空格/零宽字符，不发图片请求；空 alt 图片会被 sanitizeHtml 剔除，序列化也无正文。
+  const typingBoundary = '<img data-composer-boundary width="0" height="0" alt="" draggable="false" aria-hidden="true">';
+  let pasteSeq = 0;
   let readOnly = false;
 
   function cleanNode(node) {
@@ -25,7 +29,7 @@ function installRichComposerInput(input) {
     const mapped = {
       B: "strong", STRONG: "strong", I: "em", EM: "em", DEL: "s", S: "s", STRIKE: "s",
       U: "u", CODE: "code", KBD: "code", SAMP: "code", PRE: "pre", BLOCKQUOTE: "blockquote",
-      P: "p", DIV: "p", SECTION: "p", ARTICLE: "p", UL: "ul", OL: "ol", LI: "li",
+      P: "p", DIV: "div", SECTION: "p", ARTICLE: "p", UL: "ul", OL: "ol", LI: "li",
       TABLE: "table", THEAD: "thead", TBODY: "tbody", TFOOT: "tfoot", TR: "tr", TH: "th", TD: "td",
       H1: "h1", H2: "h2", H3: "h3", H4: "h4", H5: "h5", H6: "h6", SUP: "sup", SUB: "sub",
     }[node.tagName];
@@ -91,7 +95,7 @@ function installRichComposerInput(input) {
     if (!rows.length) return "";
     const width = Math.max(...rows.map((row) => row.length));
     const line = (row) => `| ${Array.from({ length: width }, (_, index) => row[index] || "").join(" | ")} |`;
-    return `${line(rows[0])}\n${line(Array(width).fill("---"))}\n${rows.slice(1).map(line).join("\n")}\n\n`;
+    return [line(rows[0]), line(Array(width).fill("---")), ...rows.slice(1).map(line)].join("\n");
   }
 
   function serializeNode(node) {
@@ -100,7 +104,7 @@ function installRichComposerInput(input) {
     const content = () => serializeChildren(node);
     switch (node.tagName) {
       case "BR": return "\n";
-      case "HR": return "---\n\n";
+      case "HR": return "---";
       case "STRONG": case "B": return `**${content()}**`;
       case "EM": case "I": return `_${content()}_`;
       case "S": case "DEL": case "STRIKE": return `~~${content()}~~`;
@@ -108,33 +112,44 @@ function installRichComposerInput(input) {
       case "SUP": return `<sup>${content()}</sup>`;
       case "SUB": return `<sub>${content()}</sub>`;
       case "CODE": return node.parentElement && node.parentElement.tagName === "PRE" ? node.textContent : inlineCode(node.textContent || "");
-      case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\`\n\n`;
+      case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\``;
       case "A": return `[${content()}](${node.getAttribute("href") || ""})`;
-      case "BLOCKQUOTE": return `${content().trim().split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
+      case "BLOCKQUOTE": return content().trim().split("\n").map((line) => `> ${line}`).join("\n");
       case "UL": case "OL": {
         const ordered = node.tagName === "OL";
         const lines = [...node.children].filter((child) => child.tagName === "LI").map((item, index) => {
           const body = serializeChildren(item).trim().replace(/\n/g, "\n  ");
           return `${ordered ? `${index + 1}.` : "-"} ${body}`;
         });
-        return `${lines.join("\n")}\n\n`;
+        return lines.join("\n");
       }
       case "LI": return content();
       case "TABLE": return tableMarkdown(node);
       case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":
-        return `${"#".repeat(Number(node.tagName[1]))} ${content().trim()}\n\n`;
-      case "P": case "DIV": return `${content()}\n\n`;
+        return `${"#".repeat(Number(node.tagName[1]))} ${content().trim()}`;
+      case "P": case "DIV":
+        // Chromium 用 <div><br></div> 表示空行，BR 只是光标占位，不是第二个换行。
+        return node.childNodes.length === 1 && node.firstChild.nodeName === "BR" ? "" : content();
       default: return content();
     }
   }
 
   function serializeChildren(node) {
-    return [...node.childNodes].map(serializeNode).join("");
+    let value = "";
+    let previousSeparator = null;
+    for (const child of node.childNodes) {
+      const text = serializeNode(child);
+      const separator = child.nodeName === "DIV" ? "\n" : blockTags.has(child.nodeName) || child.nodeName === "HR" ? "\n\n" : "";
+      if (!text && !separator) continue; // 忽略光标边界等无正文节点，但保留空行。
+      if (previousSeparator !== null) value += separator.length > previousSeparator.length ? separator : previousSeparator;
+      value += text;
+      previousSeparator = separator;
+    }
+    return value;
   }
 
   function markdownValue(root = input) {
-    const value = serializeChildren(root).replace(/\r/g, "");
-    return value.endsWith("\n\n") ? value.slice(0, -2) : value;
+    return serializeChildren(root).replace(/\r/g, "");
   }
 
   function syncEmpty() {
@@ -197,11 +212,28 @@ function installRichComposerInput(input) {
   function insertHtml(html, fallbackText = "") {
     const clean = sanitizeHtml(html);
     if (!clean) return insertText(fallbackText);
+    const markerId = `composer-paste-${++pasteSeq}`;
+    const insert = clean + typingBoundary.replace("<img ", `<img id="${markerId}" `);
+    const before = input.innerHTML;
     try {
-      if (document.execCommand("insertHTML", false, clean)) return true;
+      document.execCommand("insertHTML", false, insert);
     } catch { /* Range fallback below */ }
+    // Chromium 在中间插入不可编辑节点后可能返回 false，但 DOM 已改变。
+    // 用本次边界确认插入并定位光标，不能按返回值重复执行 Range 兜底。
+    const boundary = input.querySelector(`#${markerId}`);
+    if (boundary) {
+      const range = document.createRange();
+      range.setStartAfter(boundary);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      syncEmpty();
+      return true;
+    }
+    if (input.innerHTML !== before) return true;
     const template = document.createElement("template");
-    template.innerHTML = clean;
+    template.innerHTML = insert;
     insertFragment(template.content);
     syncEmpty();
     return true;
@@ -286,7 +318,8 @@ function installRichComposerInput(input) {
   input.getRichHtml = () => sanitizeHtml(input.innerHTML);
   input.setRichHtml = (html) => {
     const template = document.createElement("template");
-    template.innerHTML = sanitizeHtml(html);
+    const clean = sanitizeHtml(html);
+    template.innerHTML = clean ? clean + typingBoundary : "";
     input.replaceChildren(template.content);
     syncEmpty();
   };

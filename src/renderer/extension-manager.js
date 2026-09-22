@@ -147,7 +147,7 @@ function applyExtChangeResult(res, msg) {
     applyConnectData(res.bundle);
     toast(`${msg}，pi 已热重启`, "info", 3500);
   } else {
-    toast(`${msg}；运行中的会话结束后生效`, "info", 4000);
+    toast(`${msg}；请在任务结束后重新连接会话使设置生效`, "info", 4000);
   }
   void renderExtensionManager();
 }
@@ -900,13 +900,14 @@ function advisorEffortFieldHtml(models, modelKey, preferred) {
 function renderAdvisorConfig(config) {
   const m = els.extensionsModal;
   const current = String(config.modelKey || "");
+  const enabled = config.enabled ?? Boolean(current);
   const models = [...state.models].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));
   if (current && !models.some((model) => `${model.provider}/${model.id}` === current)) {
     const [provider, ...parts] = current.split("/");
     models.unshift({ provider, id: parts.join("/"), name: `${current}（当前不可用）`, reasoning: !!config.effort, unavailable: true });
   }
   const options = [
-    { value: "", label: "关闭 Advisor" },
+    { value: "", label: "请选择顾问模型" },
     ...models.map((model) => {
       const value = `${model.provider}/${model.id}`;
       const name = model.name && model.name !== model.id ? model.name : model.id;
@@ -917,6 +918,8 @@ function renderAdvisorConfig(config) {
     `<h3>RPIV Advisor</h3>` +
     `<div class="modal-message">选择处理任务时提供第二意见的顾问模型。配置保存在 <span class="mono">${escapeHtml(config.path)}</span>；现有 <span class="mono">disabledForModels</span> 与 <span class="mono">guidance</span> 高级设置会保留。</div>` +
     `<div class="pv-form">` +
+    `<label class="pv-check"><input type="checkbox" role="switch" id="em-advisor-enabled" aria-describedby="em-advisor-enabled-help" ${enabled ? "checked" : ""}> 启用 Advisor 指导</label>` +
+    `<div class="modal-message" id="em-advisor-enabled-help">关闭后不再提供 Advisor 工具与指导提示，保留模型和推理等级。保存后空闲会话自动重载；运行中的会话请在任务结束后重新连接，不会中断当前请求。</div>` +
     `<label class="pv-field"><span class="pv-label">顾问模型</span>` +
     UiSelect.markup({
       inputId: "em-advisor-model",
@@ -940,19 +943,24 @@ function renderAdvisorConfig(config) {
   });
   m.querySelector("#em-save-package").addEventListener("click", async () => {
     const button = m.querySelector("#em-save-package");
+    const enabled = m.querySelector("#em-advisor-enabled").checked;
     const modelKey = m.querySelector("#em-advisor-model").value;
     const effort = modelKey ? m.querySelector("#em-advisor-effort").value : "";
+    if (enabled && !modelKey) {
+      toast("启用 Advisor 指导前请选择顾问模型", "warning");
+      return;
+    }
     button.disabled = true;
     try {
       const res = await emApiCall(
-        () => api.pkgSaveConfig(config.id, { modelKey, effort }),
+        () => api.pkgSaveConfig(config.id, { enabled, modelKey, effort }),
         "保存失败",
       );
       if (!res || !res.ok) {
         showErrorToast((res && res.error) || "保存失败", res && res.detail);
         return;
       }
-      applyExtChangeResult(res, modelKey ? "RPIV Advisor 配置已保存" : "RPIV Advisor 已关闭");
+      applyExtChangeResult(res, enabled ? "Advisor 指导已启用" : "Advisor 指导已关闭");
     } finally {
       button.disabled = false;
     }

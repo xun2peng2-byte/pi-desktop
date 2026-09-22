@@ -1,6 +1,5 @@
 // Extension manager tab-switch stability regression.
-// Run only against an isolated instance:
-//   node tools/start.js --remote-debugging-port=9896 --user-data-dir=C:/tmp/extension-tabs-e2e/udd
+// Run via test_run(ui=true, modelsFile="test/fixtures/composer-models.json").
 "use strict";
 
 const { createCdpClient } = require("./cdp-client");
@@ -8,8 +7,9 @@ const { createCdpClient } = require("./cdp-client");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const PORT = Number(process.env.CDP_PORT || 9896);
-const OUTPUT_DIR = process.env.EXTENSION_TABS_E2E_DIR || "C:/tmp/extension-tabs-e2e";
+const PORT = Number(process.env.CDP_PORT);
+const OUTPUT_DIR = process.env.PI_TEST_ARTIFACT_DIR;
+if (!PORT || !OUTPUT_DIR || !process.env.PI_TEST_ROOT) throw new Error("必须通过 test_run 隔离运行");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let socket;
 let send;
@@ -76,6 +76,11 @@ async function switchTab(tab) {
 }
 
 async function main() {
+  // Only package metadata is needed to exercise the real configuration IPC; no model calls.
+  const packageDir = path.join(process.env.PI_CODING_AGENT_DIR, "npm", "node_modules", "@juicesharp", "rpiv-advisor");
+  fs.mkdirSync(packageDir, { recursive: true });
+  fs.writeFileSync(path.join(packageDir, "package.json"), "{}\n");
+  const configFile = path.join(process.env.XDG_CONFIG_HOME, "rpiv-advisor", "advisor.json");
   const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const target = targets.find((item) => item.type === "page" && item.url.includes("index.html"));
   if (!target) throw new Error("PI Desktop CDP page not found");
@@ -139,28 +144,29 @@ async function main() {
     check("Magic Context configuration form renders", configState.title === "Magic Context" && configState.modelSelect && configState.hasBack && configState.hasSave, configState);
   }
 
-  await evaluate(`renderAdvisorConfig({
-    id: "rpiv-advisor",
-    kind: "advisor-picker",
-    path: "C:/fixture/rpiv-advisor/advisor.json",
-    modelKey: "",
-    effort: ""
-  })`);
+  await evaluate(`renderPackageConfig("rpiv-advisor")`);
   const advisorInitial = await evaluate(`(() => ({
     title: document.querySelector("#extensions-modal h3")?.textContent,
+    enabled: document.querySelector("#em-advisor-enabled")?.checked,
     hasModel: !!document.querySelector("#em-advisor-model"),
     hasEffort: !!document.querySelector("#em-advisor-effort"),
     effortDisabled: document.querySelector("#em-advisor-effort")?.closest(".pv-select")?.querySelector(".pv-select-trigger")?.disabled
   }))()`);
   check(
     "RPIV Advisor configuration form renders",
-    advisorInitial.title === "RPIV Advisor" && advisorInitial.hasModel && advisorInitial.hasEffort && advisorInitial.effortDisabled,
+    advisorInitial.title === "RPIV Advisor" && advisorInitial.enabled === false && advisorInitial.hasModel && advisorInitial.hasEffort && advisorInitial.effortDisabled,
     advisorInitial,
   );
+  await evaluate(`(() => {
+    document.querySelector("#em-advisor-enabled").click();
+    document.querySelector("#em-save-package").click();
+  })()`);
+  check("Enabling requires a model and does not write invalid configuration", !fs.existsSync(configFile));
   const advisorReasoning = await evaluate(`(() => {
     UiSelect.choose(document.querySelector('.pv-select-option[data-value="fixture-local/fixture-reasoner"]'));
     const effort = document.querySelector("#em-advisor-effort");
     return {
+      enabled: document.querySelector("#em-advisor-enabled").checked,
       model: document.querySelector("#em-advisor-model").value,
       effort: effort.value,
       disabled: effort.closest(".pv-select").querySelector(".pv-select-trigger").disabled,
@@ -169,10 +175,34 @@ async function main() {
   })()`);
   check(
     "Advisor reasoning levels follow the selected model",
-    advisorReasoning.model === "fixture-local/fixture-reasoner" && advisorReasoning.effort === "high" && !advisorReasoning.disabled &&
+    advisorReasoning.enabled && advisorReasoning.model === "fixture-local/fixture-reasoner" && advisorReasoning.effort === "high" && !advisorReasoning.disabled &&
       advisorReasoning.levels.join(",") === ",minimal,low,medium,high",
     advisorReasoning,
   );
+
+  // Round-trip through renderer → IPC → disk → reopened form in both directions.
+  for (const enabled of [true, false, true]) {
+    if (!enabled || fs.existsSync(configFile)) {
+      await evaluate(`document.querySelector("#em-advisor-enabled").focus()`);
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    }
+    await evaluate(`document.querySelector("#em-save-package").click()`);
+    await waitFor(`!!document.querySelector("#extensions-modal .em-tabs")`, 30000, "advisor save and reload");
+    const stored = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    check(`Advisor ${enabled ? "enabled" : "disabled"} state reaches upstream configuration`, enabled
+      ? stored.modelKey === "fixture-local/fixture-reasoner" && stored.effort === "high" && !stored.desktopSelection
+      : !Object.hasOwn(stored, "modelKey") && !Object.hasOwn(stored, "effort") && stored.desktopSelection?.modelKey === "fixture-local/fixture-reasoner",
+    stored);
+    await evaluate(`renderPackageConfig("rpiv-advisor")`);
+    const reopened = await evaluate(`({
+      enabled: document.querySelector("#em-advisor-enabled").checked,
+      model: document.querySelector("#em-advisor-model").value,
+      effort: document.querySelector("#em-advisor-effort").value
+    })`);
+    check("Reopening retains the switch, model and effort", reopened.enabled === enabled &&
+      reopened.model === "fixture-local/fixture-reasoner" && reopened.effort === "high", reopened);
+  }
   await evaluate(`(() => {
     const modal = document.getElementById("extensions-modal").cloneNode(true);
     const style = document.createElement("style");
@@ -181,6 +211,11 @@ async function main() {
     document.body.replaceChildren(modal);
   })()`);
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  const preview = await evaluate(`(() => {
+    const styles = [...document.styleSheets].map((sheet) => [...sheet.cssRules].map((rule) => rule.cssText).join("\\n")).join("\\n");
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Advisor 配置预览</title><style>' + styles + '</style><body>' + document.getElementById("extensions-modal").outerHTML + '</body></html>';
+  })()`);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "rpiv-advisor-config.html"), preview);
   const screenshot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   const screenshotPath = path.join(OUTPUT_DIR, "rpiv-advisor-config.png");
   fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, "base64"));

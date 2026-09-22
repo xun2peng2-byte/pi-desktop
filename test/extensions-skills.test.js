@@ -127,6 +127,7 @@ test("RPIV Advisor package exposes and saves its model configuration without dro
     id: "rpiv-advisor",
     kind: "advisor-picker",
     path: configFile,
+    enabled: true,
     modelKey: "legacy/reviewer",
     effort: "high",
   });
@@ -142,4 +143,29 @@ test("RPIV Advisor package exposes and saves its model configuration without dro
     () => packageConfigs.savePackageConfig("rpiv-advisor", { modelKey: "anthropic/claude-opus", effort: "turbo" }),
     /有效的推理等级/,
   );
+
+  const selection = { modelKey: "anthropic/claude-opus", effort: "xhigh" };
+  const advanced = { disabledForModels: ["openai/gpt-5"], guidance: { promptSnippet: "Ask for a review." } };
+  const disabled = packageConfigs.savePackageConfig("rpiv-advisor", { ...selection, enabled: false });
+  assert.equal(disabled.enabled, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), { ...advanced, desktopSelection: selection });
+  assert.deepEqual(packageConfigs.getPackageConfig("rpiv-advisor"), disabled);
+
+  const enabled = packageConfigs.savePackageConfig("rpiv-advisor", { ...disabled, enabled: true });
+  assert.equal(enabled.enabled, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), { ...advanced, ...selection });
+  assert.deepEqual(packageConfigs.getPackageConfig("rpiv-advisor"), enabled);
+
+  const beforeInvalidSave = fs.readFileSync(configFile, "utf8");
+  for (const value of ["false", 0, null]) {
+    assert.throws(() => packageConfigs.savePackageConfig("rpiv-advisor", { ...selection, enabled: value }), /布尔值/);
+  }
+  assert.throws(() => packageConfigs.savePackageConfig("rpiv-advisor", { enabled: true }), /请选择顾问模型/);
+  assert.equal(fs.readFileSync(configFile, "utf8"), beforeInvalidSave);
+
+  // Existing callers can still disable by clearing the model without supplying enabled.
+  packageConfigs.savePackageConfig("rpiv-advisor", { modelKey: "", effort: "" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), advanced);
+  assert.equal(packageConfigs.getPackageConfig("rpiv-advisor").enabled, false);
+  assert.equal(packageConfigs.getPackageConfig("rpiv-advisor").modelKey, "");
 });

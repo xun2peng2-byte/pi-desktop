@@ -283,7 +283,7 @@ function buildBlockEl(block) {
         })
         .join("");
       const refTray = refs || contextRefs ? `<div class="user-db-refs">${refs}${contextRefs}</div>` : "";
-      const userCopy = block.text ? `<span class="user-copy">${escapeHtml(block.text)}</span>` : "";
+      const userCopy = block.text ? `<div class="user-copy md">${Markdown.renderCached(block.text)}</div>` : "";
       const visionText = block.visionText ? `：${escapeHtml(block.visionText.slice(-200))}` : "";
       const visionPending = block.visionPending
         ? `<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片${visionText}…</div>`

@@ -131,13 +131,16 @@ function normalizeAdvisorModelKey(value) {
 
 function getAdvisorConfig() {
   const { file, config } = readAdvisorConfig();
-  const storedModelKey = normalizeAdvisorModelKey(config.modelKey);
+  const enabled = /^[^\s/]+\/\S+$/.test(normalizeAdvisorModelKey(config.modelKey));
+  const selection = enabled ? config : config.desktopSelection || {};
+  const storedModelKey = normalizeAdvisorModelKey(selection.modelKey);
   const modelKey = /^[^\s/]+\/\S+$/.test(storedModelKey) ? storedModelKey : "";
-  const effort = modelKey && ADVISOR_EFFORTS.has(config.effort) ? config.effort : "";
+  const effort = modelKey && ADVISOR_EFFORTS.has(selection.effort) ? selection.effort : "";
   return {
     id: ADVISOR_CONFIG_ID,
     kind: ADVISOR_CONFIG_KIND,
     path: file,
+    enabled,
     modelKey,
     effort,
   };
@@ -147,16 +150,22 @@ function saveAdvisorConfig(_agentDir, payload) {
   const { file, config } = readAdvisorConfig();
   const modelKey = normalizeAdvisorModelKey(payload && payload.modelKey);
   const effort = typeof (payload && payload.effort) === "string" ? payload.effort.trim() : "";
+  if (payload?.enabled !== undefined && typeof payload.enabled !== "boolean") throw new Error("Advisor 开关必须是布尔值");
+  const enabled = payload?.enabled ?? Boolean(modelKey);
+  if (enabled && !modelKey) throw new Error("启用 Advisor 指导前请选择顾问模型");
   if (modelKey && !/^[^\s/]+\/\S+$/.test(modelKey)) throw new Error("请选择有效的顾问模型（provider/model）");
   if (effort && !ADVISOR_EFFORTS.has(effort)) throw new Error("请选择有效的推理等级");
-  if (modelKey) config.modelKey = modelKey;
+  // 上游通过 modelKey 是否存在启停；桌面只在关闭时记住选择，不改写 guidance。
+  if (!enabled && modelKey) config.desktopSelection = { modelKey, effort };
+  else delete config.desktopSelection;
+  if (enabled) config.modelKey = modelKey;
   else delete config.modelKey;
-  if (modelKey && effort) config.effort = effort;
+  if (enabled && effort) config.effort = effort;
   else delete config.effort;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch { /* Windows / 部分文件系统不支持权限位 */ }
-  return { id: ADVISOR_CONFIG_ID, kind: ADVISOR_CONFIG_KIND, path: file, modelKey, effort: modelKey ? effort : "" };
+  return { id: ADVISOR_CONFIG_ID, kind: ADVISOR_CONFIG_KIND, path: file, enabled, modelKey, effort: modelKey ? effort : "" };
 }
 
 const PACKAGE_CONFIGURATORS = Object.freeze([
