@@ -1059,7 +1059,17 @@ main {
   opacity: 0.8;
 }
 
+.message-content .code-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .message-content .code-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   min-height: 26px;
   padding: 0 11px;
@@ -1071,6 +1081,14 @@ main {
   font-size: 11.5px;
   letter-spacing: 0;
   transition: transform 0.1s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.message-content .code-header button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
 }
 
 .message-content .code-header button:active {

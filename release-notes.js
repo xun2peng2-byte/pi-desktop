@@ -7,6 +7,14 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.20",
+      date: "2026-09-22",
+      title: "PI Desktop v1.5.20 更新",
+      highlights: [
+        "PI Desktop v1.5.20 更新",
+      ],
+    },
+    {
       version: "1.5.19",
       date: "2026-09-21",
       title: "新增 WSL 运行环境与工作区检查点，升级富文本输入和浏览器诊断",

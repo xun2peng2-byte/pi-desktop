@@ -9,6 +9,7 @@ const { PassThrough } = require("node:stream");
 const test = require("node:test");
 
 const {
+  buildRelease,
   buildRemoteCommand,
   buildSftpInvocation,
   buildSshInvocation,
@@ -22,6 +23,35 @@ const {
 
 const ROOT = path.join(__dirname, "..");
 const ARCHIVE_SHA = "a".repeat(64);
+
+test("release prepares generated assets before tests and stops on every failed gate", async () => {
+  const options = { baseUrl: "https://example.test", notes: "test", updateOnly: true };
+  const steps = [
+    "tools/sync-remote-assets.js",
+    ...(process.platform === "win32" ? ["tools/pi-offline-asset.js"] : []),
+    "--test",
+    "tools/pack.js",
+    "prepare",
+  ];
+  for (const failure of [null, ...steps]) {
+    const calls = [];
+    const record = (step) => {
+      calls.push(step);
+      if (step === failure) throw new Error(`failed: ${step}`);
+    };
+    const result = buildRelease(options, { version: "1.5.20", name: "pi-desktop" }, {
+      runCommand: (command, args) => {
+        assert.equal(command, process.execPath);
+        if (args[0] === "--test") assert.ok(args.includes(path.join("test", "persistent-shell.test.js")));
+        record(args[0]);
+      },
+      prepare: () => record("prepare"),
+    });
+    if (failure) await assert.rejects(result, { message: `failed: ${failure}` });
+    else await result;
+    assert.deepEqual(calls, failure ? steps.slice(0, steps.indexOf(failure) + 1) : steps);
+  }
+});
 
 function temporaryDirectory(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-site-publish-"));

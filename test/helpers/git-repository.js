@@ -23,7 +23,8 @@ function repository(t) {
   const local = path.join(root, "local");
   const peer = path.join(root, "peer");
   git(root, "init", "--bare", "-b", "main", remote);
-  git(root, "clone", remote, local);
+  // 在首次 checkout 前固定测试仓库换行，避免继承系统 autocrlf/eol。
+  git(root, "clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf", remote, local);
   const identity = (cwd) => {
     git(cwd, "config", "user.name", "Git Test");
     git(cwd, "config", "user.email", "git@example.invalid");
@@ -31,7 +32,7 @@ function repository(t) {
   identity(local);
   commit(local, "file.txt", "base\n");
   git(local, "push", "-u", "origin", "main");
-  git(root, "clone", remote, peer);
+  git(root, "clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf", remote, peer);
   identity(peer);
   return { root, remote, local, peer };
 }

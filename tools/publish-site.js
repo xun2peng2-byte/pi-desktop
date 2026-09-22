@@ -602,17 +602,21 @@ async function ensureNewerThanPublic(baseUrl, version) {
   log(`Version preflight passed: public ${platformKey()} v${published?.version || "none"} -> local v${version}`);
 }
 
-async function buildRelease(options, packageJson) {
-  if (!options.skipTests) run(process.execPath, ["--test", ...testFiles()], "Running unit tests");
+async function buildRelease(options, packageJson, { runCommand = run, prepare = prepareRelease } = {}) {
+  runCommand(process.execPath, ["tools/sync-remote-assets.js"], "Synchronizing remote shared assets");
+  if (process.platform === "win32") {
+    runCommand(process.execPath, ["tools/pi-offline-asset.js"], "Preparing the offline Pi runtime asset");
+  }
+  if (!options.skipTests) runCommand(process.execPath, ["--test", ...testFiles()], "Running unit tests");
   const key = platformKey();
   const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`];
   if (!options.updateOnly) packArgs.push("--zip");
   if (process.platform === "darwin" && !options.updateOnly) packArgs.push("--dmg");
-  run(process.execPath, packArgs, options.updateOnly ? "Building the update package" : "Building portable and update packages", {
+  runCommand(process.execPath, packArgs, options.updateOnly ? "Building the update package" : "Building portable and update packages", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
   if (process.platform === "win32" && !options.updateOnly) buildInstaller(packageJson.version, packageJson.name);
-  await prepareRelease({
+  await prepare({
     baseUrl: options.baseUrl,
     version: packageJson.version,
     notes: options.notes,
@@ -681,6 +685,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildRelease,
   buildRemoteCommand,
   buildSftpInvocation,
   buildSshInvocation,

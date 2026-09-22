@@ -373,7 +373,7 @@ test("GUI publication wiring is development-only and portable Node is reused", (
   assert.match(gitIpc, /gitproj:sitePublishConfigure/);
   assert.match(gitIpc, /gitproj:sitePublishStart/);
   assert.match(panel, /sitePublishUi\.buttonHtml/);
-  assert.match(publishTool, /run\(process\.execPath, \["--test"/);
+  assert.match(publishTool, /runCommand\(process\.execPath, \["--test"/);
   assert.match(publishTool, /process\.platform === "darwin" && !options\.updateOnly/);
-  assert.doesNotMatch(publishTool, /run\("node", \["tools\/pack\.js"/);
+  assert.doesNotMatch(publishTool, /runCommand\("node", \["tools\/pack\.js"/);
 });

@@ -13,14 +13,13 @@ const {
   toPosixPath,
 } = require("../src/main/extensions/persistent-shell-protocol");
 const { createPersistentShell } = require("../src/main/extensions/persistent-shell-core");
+const bashRuntime = require("../src/main/bash-runtime");
 
 const ROOT = path.join(__dirname, "..");
 const TEST_TIMEOUT = 60_000;
 
 function findBash() {
-  const bundled = path.join(ROOT, "vendor", "bash", `${process.platform}-${process.arch}`, "usr", "bin", "bash.exe");
   const candidates = [
-    bundled,
     "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
     "C:\\Program Files\\Git\\bin\\bash.exe",
     "/bin/bash",
@@ -29,7 +28,10 @@ function findBash() {
   return candidates.find((file) => fs.existsSync(file)) || null;
 }
 
-const BASH = findBash();
+// 和 RPC 一样同时下发 bash 与工具 PATH；GUI 启动时不一定有 cat/sleep。
+const runtimeEnvironment = bashRuntime.environment({ appRoot: ROOT });
+const BASH = runtimeEnvironment.PI_DESKTOP_BASH_PATH || findBash();
+const SHELL_ENV = { ...process.env, ...runtimeEnvironment };
 const skipReason = BASH ? false : "本机没有可用的 bash";
 
 function collect() {
@@ -130,7 +132,7 @@ async function run(shell, command, options = {}) {
   const sink = collect();
   const result = await shell.operations.exec(command, options.cwd || ROOT, {
     onData: sink.onData,
-    env: process.env,
+    env: SHELL_ENV,
     ...options,
   });
   return { ...result, output: sink.text() };
