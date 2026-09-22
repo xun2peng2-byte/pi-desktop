@@ -292,7 +292,7 @@ function buildBlockEl(block) {
       const actions = block.__local
         ? ""
         : '<div class="user-message-actions" aria-label="消息操作">' +
-          (block.text
+          (block.text || block.images?.length
             ? '<button type="button" data-user-message-action="copy" data-tip="复制消息" aria-label="复制消息">' +
               ASSISTANT_COPY_ICON +
               '</button>'

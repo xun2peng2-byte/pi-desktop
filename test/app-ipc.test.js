@@ -116,3 +116,39 @@ test("app IPC defaults startup cwd to the empty workspace", async () => {
 
   assert.equal((await handlers.get("app:init")()).cwd, "/empty");
 });
+
+test("message clipboard writes escaped text and every embedded image atomically", async () => {
+  const { handlers, ipcMain } = createIpc();
+  const writes = [];
+  const image = { isEmpty: () => false };
+  registerAppIpc({
+    ipcMain,
+    clipboard: { write: (data) => writes.push(data) },
+    nativeImage: { createFromDataURL: () => image },
+  });
+  const copy = handlers.get("clipboard:writeMessage");
+  const png = "data:image/png;base64,YQ==";
+  const jpeg = "data:image/jpeg;base64,Yg==";
+  const text = '<script> & "文字"\n第二行';
+  assert.deepEqual(await copy(null, { text, images: [png, jpeg] }), { ok: true });
+  assert.deepEqual(writes[0], {
+    text,
+    html: `<div style="white-space:pre-wrap">&lt;script&gt; &amp; "文字"<br>第二行</div><img src="${png}" alt=""><img src="${jpeg}" alt="">`,
+  });
+  assert.deepEqual(await copy(null, { text: "", images: [png], image: png }), { ok: true });
+  assert.equal(writes[1].image, image);
+  for (const payload of [null, {}, { text: 1, images: [png] }, { text, images: [] },
+    { text, images: [null] }, { text, images: ['data:image/png;base64,YQ==" onerror="bad()'] },
+    { text, images: ["file:///private.png"] }, { text, images: ["data:image/svg+xml;base64,YQ=="] },
+    { text, images: [png], image: jpeg }, { text, images: [png, jpeg], image: png }]) {
+    assert.equal((await copy(null, payload)).ok, false);
+  }
+  image.isEmpty = () => true;
+  assert.deepEqual(await copy(null, { text, images: [png], image: png }), { ok: false, error: "无法解码图像" });
+  assert.equal(writes.length, 2, "无效数据不能覆盖剪贴板");
+  const failing = createIpc();
+  registerAppIpc({ ipcMain: failing.ipcMain, clipboard: { write: () => { throw new Error("clipboard unavailable"); } } });
+  assert.deepEqual(await failing.handlers.get("clipboard:writeMessage")(null, { text, images: [png] }), {
+    ok: false, error: "clipboard unavailable",
+  });
+});

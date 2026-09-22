@@ -440,12 +440,16 @@ async function removeProject(p) {
   renderProjects();
 }
 
-els.btnAddProject.addEventListener("click", async () => {
+async function pickAndAddProject() {
   const folder = await api.pickFolder();
   if (!folder) return;
   state.projects = await api.addProject(folder);
   renderProjects();
-  if (folder !== state.cwd) await connectTo(folder);
+  await switchProject(folder);
+}
+
+els.btnAddProject.addEventListener("click", () => {
+  pickAndAddProject().catch((error) => toast(`打开项目失败：${error.message}`, "error"));
 });
 
 // --- 会话列表 ---

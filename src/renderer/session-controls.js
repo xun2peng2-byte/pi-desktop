@@ -20,11 +20,11 @@ let openPickerPane = null; // 已展开的抽屉："model" | "effort" | null
 const lastModelByProvider = new Map();
 
 function closeAllPopovers() {
-  for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.statsPopover, els.providerPickerList].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.statsPopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
   setPickerPaneState(null);
-  for (const btn of [els.modelPicker, els.permissionPicker, els.btnTheme, els.stats, els.btnProvider].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.permissionPicker, els.btnTheme, els.stats, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -118,6 +118,7 @@ function updateSessionIdentity() {
   if (!els.sessionProjectLabel) return;
   els.sessionProjectLabel.textContent = projectName(state.cwd || "");
   PiTooltip.setText(els.sessionProjectLabel, projectLocationLabel(state.cwd || ""));
+  els.sessionProjectPicker.setAttribute("aria-label", `切换项目（当前：${projectName(state.cwd || "")}）`);
   const entry = state.sessions.find((session) => session.file === state.activeFile);
   els.sessionName.placeholder = entry && entry.title ? entry.title : "未命名会话";
 }

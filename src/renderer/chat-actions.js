@@ -422,8 +422,31 @@ async function regenerateUserMessage(block) {
   }
 }
 
+async function copyUserMessage(block) {
+  if (!block?.images?.length) return copyText(block && block.text, "消息已复制");
+  try {
+    const images = block.images.map((image) => image.source
+      ? `data:${image.source.mediaType};base64,${image.source.data}`
+      : `data:${image.mimeType};base64,${image.data}`);
+    const message = { text: block.text || "", images };
+    if (images.length === 1) {
+      const source = await loadImageEl(images[0]);
+      const canvas = document.createElement("canvas");
+      canvas.width = source.naturalWidth;
+      canvas.height = source.naturalHeight;
+      canvas.getContext("2d").drawImage(source, 0, 0);
+      message.image = canvas.toDataURL("image/png");
+    }
+    const result = await api.writeClipboardMessage(message);
+    if (!result?.ok) throw new Error(result?.error || "剪贴板写入失败");
+    toast("消息和图片已复制", "info", 1200);
+  } catch (error) {
+    showErrorToast("复制失败", String(error && error.message ? error.message : error));
+  }
+}
+
 function runUserMessageAction(block, action, line) {
-  if (action === "copy") copyText(block && block.text, "消息已复制");
+  if (action === "copy") copyUserMessage(block);
   else if (action === "edit") beginUserMessageEdit(line, block);
   else if (action === "retry") regenerateUserMessage(block);
   else if (action === "recall") recallUserMessage(block);

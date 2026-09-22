@@ -601,25 +601,46 @@ function renderAttachTray() {
 
 // --- 粘贴：截图/复制的图片走 clipboardData；资源管理器复制的文件问主进程 ------
 
+function clipboardEmbeddedImages(html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const images = [...template.content.querySelectorAll("img")].filter((image) =>
+    /^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.getAttribute("src") || ""));
+  const sources = images.map((image) => image.getAttribute("src"));
+  for (const image of images) image.remove();
+  return { sources, html: template.innerHTML };
+}
+
+function insertClipboardContent(html, text) {
+  if (html) els.input.insertClipboardHtml(html, text);
+  else if (text) els.input.insertPlainText(text);
+  els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
+}
+
 els.input.addEventListener("paste", (e) => {
   const cd = e.clipboardData;
   if (!cd) return;
+  const text = cd.getData("text/plain") || cd.getData("text");
+  const embedded = clipboardEmbeddedImages(cd.getData("text/html"));
   const fileItems = [...(cd.items || [])].filter((i) => i.kind === "file");
-  if (fileItems.length) {
+  if (embedded.sources.length || fileItems.length) {
     e.preventDefault();
+    insertClipboardContent(embedded.html, text);
+    // HTML 和原生图像是同一内容的两种格式，不能重复附加。
     for (const item of fileItems) {
+      if (embedded.sources.length && item.type.startsWith("image/")) continue;
       const file = item.getAsFile();
       if (!file) continue;
       addBrowserFile(file);
     }
+    (async () => {
+      for (const source of embedded.sources) await addImageAttachment(source);
+    })();
     return;
   }
-  const text = cd.getData("text/plain") || cd.getData("text");
-  const html = cd.getData("text/html");
-  if (html && typeof els.input.insertClipboardHtml === "function") {
+  if (embedded.html && typeof els.input.insertClipboardHtml === "function") {
     e.preventDefault();
-    els.input.insertClipboardHtml(html, text);
-    els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
+    insertClipboardContent(embedded.html, text);
     return;
   }
   // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）

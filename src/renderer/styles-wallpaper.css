@@ -96,7 +96,7 @@ html[data-immersive="true"] #titlebar {
 html[data-immersive="true"] .titlebar-title { opacity: 0; }
 html[data-immersive="true"] .brand-mark { opacity: 0.58; }
 html[data-immersive="true"] #app-relaunch { display: none; }
-html[data-immersive="true"] :is(#sidebar, #sidebar-resizer, #tabbar, #topbar, #terminal-panel, #statusbar) {
+html[data-immersive="true"] :is(#btn-sidebar, #sidebar, #sidebar-resizer, #tabbar, #topbar, #terminal-panel, #statusbar) {
   display: none !important;
 }
 html[data-immersive="true"] .chat-surface {

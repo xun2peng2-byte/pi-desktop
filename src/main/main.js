@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -729,6 +729,9 @@ registerAppIpc({
   BrowserWindow,
   dialog,
   clipboard,
+  nativeImage,
+  Menu,
+  fs,
   Notification,
   platform: process.platform,
   getWindow: () => win,

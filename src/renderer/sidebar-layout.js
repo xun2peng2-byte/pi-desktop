@@ -24,6 +24,8 @@ function setSidebarCollapsed(collapsed, save = true) {
   state.sidebarCollapsed = collapsed;
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
+  els.btnSidebar.setAttribute("aria-expanded", String(!collapsed));
+  els.btnSidebar.setAttribute("aria-label", collapsed ? "展开侧边栏" : "折叠侧边栏");
   PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）");
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }

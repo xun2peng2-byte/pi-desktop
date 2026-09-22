@@ -100,7 +100,6 @@ window.WorkspaceTabs = (() => {
       if (kind === "db") openDbPanel(tab);
       else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
       else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
-      else if (kind === "session") ctx.els.input.focus();
     }
   }
 
@@ -136,6 +135,7 @@ window.WorkspaceTabs = (() => {
     activeId = tab.id;
     const clearedDone = doneSet.delete(tab.file);
     showView("session");
+    ctx.els.input.focus(); // 只在主动激活会话时聚焦；后台 sync 不抢走菜单/搜索框焦点。
     render();
     if (clearedDone && typeof renderSessionList === "function") renderSessionList();
     persist();
@@ -289,6 +289,7 @@ window.WorkspaceTabs = (() => {
     }
     activeId = tab.id;
     showView("session");
+    ctx.els.input.focus();
     render();
     persist();
   }

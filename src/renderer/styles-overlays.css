@@ -23,10 +23,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px;
-  background: rgb(0 0 0 / 0.82);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  padding: 64px 6vw 100px;
+  background: rgb(0 0 0 / 0.88);
+  -webkit-app-region: no-drag;
   animation: fade 0.16s var(--ease);
 }
 .image-preview-stage {
@@ -35,45 +34,76 @@
   min-width: 0;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.25) transparent;
 }
 .image-preview-image {
   display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
+  flex: none;
+  margin: auto;
+  max-width: none;
+  max-height: none;
+  border-radius: 12px;
   box-shadow: 0 18px 60px rgb(0 0 0 / 0.42);
   cursor: zoom-in;
   user-select: none;
+  touch-action: none;
 }
-.image-preview-overlay.is-actual-size .image-preview-stage { display: block; }
-.image-preview-overlay.is-actual-size .image-preview-image { max-width: none; max-height: none; margin: auto; cursor: zoom-out; }
-.image-preview-close {
+.image-preview-image.is-pannable { cursor: grab; }
+.image-preview-image.is-pannable:active { cursor: grabbing; }
+.image-preview-actions {
   position: absolute;
   top: 16px;
   right: 16px;
-  width: 34px;
-  height: 34px;
+  display: flex;
+  gap: 10px;
+}
+.image-preview-overlay button {
+  width: 52px;
+  height: 52px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid rgb(255 255 255 / 0.18);
+  border: 0;
   border-radius: 50%;
-  background: rgb(20 20 22 / 0.72);
-  color: rgb(255 255 255 / 0.82);
+  background: #f5f5f5;
+  color: #252729;
   cursor: pointer;
-  transition: color 0.15s var(--ease), background 0.15s var(--ease), border-color 0.15s var(--ease);
+  transition: background 0.15s var(--ease);
 }
-.image-preview-close:hover { color: #fff; background: rgb(36 36 40 / 0.92); border-color: rgb(255 255 255 / 0.32); }
-.image-preview-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.image-preview-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.image-preview-overlay button:hover { background: #dedfe0; }
+.image-preview-overlay button:disabled { opacity: 0.45; cursor: default; }
+.image-preview-overlay :focus-visible { outline: 2px solid #8bb5ff; outline-offset: 3px; }
+.image-preview-overlay svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.image-preview-zoom {
+  position: absolute;
+  bottom: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px;
+  border-radius: 999px;
+  background: #f5f5f5;
+  color: #252729;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 0.12);
+}
+.image-preview-zoom button { width: 46px; height: 46px; background: #e2e3e4; }
+.image-preview-scale { display: flex; align-items: center; justify-content: center; min-width: 82px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.image-preview-scale input { width: 4ch; padding: 4px 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: right; appearance: textfield; }
+.image-preview-scale input::-webkit-inner-spin-button, .image-preview-scale input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.image-preview-status { position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%); max-width: 80%; padding: 8px 14px; border-radius: 10px; color: #fff; background: rgb(0 0 0 / 0.8); font-size: 13px; overflow-wrap: anywhere; }
+.image-preview-status:empty { display: none; }
 
 @media (max-width: 700px) {
-  .image-preview-overlay { padding: 16px; }
-  .image-preview-close { top: 10px; right: 10px; }
+  .image-preview-overlay { padding: 66px 16px 88px; }
+  .image-preview-actions { top: 10px; right: 10px; gap: 8px; }
+  .image-preview-actions button { width: 42px; height: 42px; }
+  .image-preview-zoom { bottom: 20px; }
 }
 
 .modal {

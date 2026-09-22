@@ -28,7 +28,45 @@ body.popout #sidebar-resizer { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.session-project-label:empty, .session-project-label:empty + .session-identity-separator { display: none; }
+.project-switcher-anchor { min-width: 0; }
+#session-project-picker { max-width: 100%; padding: 0 6px; }
+#session-project-picker .picker-caret { width: 11px; height: 11px; flex: none; }
+.project-switcher {
+  left: 0;
+  right: auto;
+  width: min(340px, calc(100vw - 56px));
+  max-height: calc(100vh - 150px);
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+}
+.project-switcher .picker-search { flex: none; }
+.project-switcher-list { min-height: 0; max-height: 320px; overflow-y: auto; }
+.project-switcher-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.project-switcher-item:hover, .project-switcher-item[aria-current="true"] { color: var(--text); background: var(--bg-hover); }
+.project-switcher-item:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent); background: var(--bg-hover); }
+.project-switcher-item:disabled { opacity: 0.5; cursor: default; }
+.project-switcher-item svg { width: 16px; height: 16px; flex: none; }
+.project-switcher-name { min-width: 0; flex: 1; }
+.project-switcher-name > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-switcher-name small { margin-top: 2px; color: var(--text-faint); font-size: 10px; }
+.project-switcher-check { flex: none; margin-left: auto; visibility: hidden; }
+.project-switcher-item[aria-current="true"] .project-switcher-check { visibility: visible; }
+.project-switcher-actions { flex: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .session-identity-separator { width: 12px; height: 12px; flex: none; color: var(--text-faint); }
 .topbar-action {
   min-width: 30px;

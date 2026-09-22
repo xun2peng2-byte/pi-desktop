@@ -47,6 +47,8 @@ const els = {
   permissionPopover: $("permission-popover"),
   codexFastToggle: $("codex-fast-toggle"),
   sessionProjectLabel: $("session-project-label"),
+  sessionProjectPicker: $("session-project-picker"),
+  projectSwitcher: $("project-switcher"),
   stats: $("stats"),
   statsPopover: $("stats-popover"),
   btnUsageDashboard: $("btn-usage-dashboard"),
@@ -431,50 +433,6 @@ function scrollToBottom(force) {
   }
   updateChatScrollButton();
 }
-
-let imagePreviewReturnFocus = null;
-
-function openImagePreview(trigger) {
-  const image = trigger && trigger.querySelector("img");
-  if (!image || !image.src) return;
-  imagePreviewReturnFocus = trigger;
-  els.imagePreviewOverlay.classList.remove("is-actual-size");
-  els.imagePreviewImage.src = image.currentSrc || image.src;
-  els.imagePreviewImage.alt = image.alt || "图片预览";
-  els.imagePreviewOverlay.classList.remove("hidden");
-  els.imagePreviewClose.focus();
-}
-
-function closeImagePreview() {
-  if (els.imagePreviewOverlay.classList.contains("hidden")) return;
-  els.imagePreviewOverlay.classList.add("hidden");
-  els.imagePreviewOverlay.classList.remove("is-actual-size");
-  els.imagePreviewImage.removeAttribute("src");
-  if (imagePreviewReturnFocus && imagePreviewReturnFocus.isConnected) imagePreviewReturnFocus.focus();
-  imagePreviewReturnFocus = null;
-}
-
-document.addEventListener("click", (event) => {
-  const trigger = event.target.closest("[data-image-preview]");
-  if (!trigger) return;
-  event.preventDefault();
-  openImagePreview(trigger);
-});
-
-els.imagePreviewImage.addEventListener("click", (event) => {
-  event.stopPropagation();
-  els.imagePreviewOverlay.classList.toggle("is-actual-size");
-});
-els.imagePreviewClose.addEventListener("click", closeImagePreview);
-els.imagePreviewOverlay.addEventListener("click", (event) => {
-  if (event.target === els.imagePreviewOverlay || event.target === els.imagePreviewStage) closeImagePreview();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || els.imagePreviewOverlay.classList.contains("hidden")) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  closeImagePreview();
-});
 
 function fmtTime(ms) {
   const diff = Date.now() - ms;

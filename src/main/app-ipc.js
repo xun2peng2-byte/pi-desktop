@@ -1,6 +1,7 @@
 "use strict";
 
 const { registerNotificationIpc } = require("./notification-ipc");
+const { registerResultHandler } = require("./ipc-result");
 
 function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
@@ -89,13 +90,35 @@ function registerProjectIpc({ ipcMain, configStore, getProjects, getProjectState
   ipcMain.handle("projects:reorder", (_event, projects) => configStore.reorderProjects(projects));
 }
 
-function registerClipboardIpc({ ipcMain, clipboard }) {
+function registerClipboardIpc({ ipcMain, clipboard, nativeImage }) {
   ipcMain.handle("clipboard:writeText", (_event, text) => {
     if (typeof text !== "string") return { ok: false };
     clipboard.writeText(text);
     return { ok: true };
   });
   ipcMain.handle("clipboard:readText", () => ({ ok: true, text: clipboard.readText() || "" }));
+  registerResultHandler(ipcMain, "clipboard:writeMessage", (_event, payload) => {
+    const { text, images, image } = payload || {};
+    const imagePattern = /^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,[A-Za-z0-9+/]+={0,2}$/;
+    if (typeof text !== "string" || !Array.isArray(images) || !images.length ||
+        images.some((src) => typeof src !== "string" || !imagePattern.test(src))) {
+      throw new Error("无效的图文消息");
+    }
+    const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, "<br>");
+    const data = {
+      text,
+      html: `<div style="white-space:pre-wrap">${escaped}</div>` + images.map((src) => `<img src="${src}" alt="">`).join(""),
+    };
+    // HTML 保留全部原图；单图另写 PNG，供只接受图像的粘贴目标使用。
+    if (image !== undefined) {
+      if (images.length !== 1 || typeof image !== "string" || !image.startsWith("data:image/png;base64,") || !imagePattern.test(image)) {
+        throw new Error("无效的剪贴板 PNG 图像");
+      }
+      data.image = nativeImage.createFromDataURL(image);
+      if (data.image.isEmpty()) throw new Error("无法解码图像");
+    }
+    clipboard.write(data);
+  });
 }
 
 function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgentPermissionMode, validateAgentKernel, channelManager }) {
@@ -119,6 +142,35 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgent
       return { ok: false, error: String(error && error.message ? error.message : error) };
     }
   });
+}
+
+function registerImageIpc({ ipcMain, clipboard, nativeImage, Menu, BrowserWindow, dialog, fs }) {
+  registerResultHandler(ipcMain, "image:copy", (_event, dataUrl) => {
+    if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,")) throw new Error("复制图像需要 PNG 数据");
+    const image = nativeImage.createFromDataURL(dataUrl);
+    if (image.isEmpty()) throw new Error("无法解码图像");
+    clipboard.writeImage(image);
+  });
+  registerResultHandler(ipcMain, "image:save", async (event, dataUrl) => {
+    const match = typeof dataUrl === "string" && /^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+    if (!match) throw new Error("无效或不支持的图像数据");
+    const extension = match[1] === "jpeg" ? "jpg" : match[1];
+    const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+      title: "图像另存为",
+      defaultPath: `图像.${extension}`,
+      filters: [{ name: "图像", extensions: [extension] }],
+    });
+    if (result.canceled) return { cancelled: true };
+    await fs.promises.writeFile(result.filePath, Buffer.from(match[2], "base64"));
+  });
+  registerResultHandler(ipcMain, "image:contextMenu", (event) => new Promise((resolve) => {
+    let action = null;
+    const menu = Menu.buildFromTemplate([
+      { label: "复制图像", click: () => { action = "copy"; } },
+      { label: "图像另存为…", click: () => { action = "save"; } },
+    ]);
+    menu.popup({ window: BrowserWindow.fromWebContents(event.sender), callback: () => resolve({ action }) });
+  }));
 }
 
 function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
@@ -155,6 +207,7 @@ function registerAppIpc(deps) {
   registerWindowIpc(deps);
   registerProjectIpc(deps);
   registerClipboardIpc(deps);
+  registerImageIpc(deps);
   registerKernelIpc(deps);
   registerDshIpc(deps);
   registerNotificationIpc(deps);

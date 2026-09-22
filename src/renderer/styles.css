@@ -246,8 +246,19 @@ button { font-family: var(--sans); }
   display: flex;
   align-items: center;
   gap: 9px;
-  padding-left: 15px;
+  padding-left: 9px;
 }
+
+#btn-sidebar {
+  -webkit-app-region: no-drag;
+  flex: none;
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+}
+#btn-sidebar svg { width: 18px; height: 18px; }
+#btn-sidebar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .brand-mark {
   font-family: Georgia, "Times New Roman", serif;

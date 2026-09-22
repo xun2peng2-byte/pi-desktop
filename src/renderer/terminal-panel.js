@@ -4,8 +4,7 @@
 
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
-  const DEFAULT_HEIGHT = 280;
-  const MINIMIZED_FALLBACK_HEIGHT = 37;
+  const DEFAULT_HEIGHT = 300;
   const sessions = new Map();
   const pendingData = new Map();
   const pendingExit = new Map();
@@ -15,6 +14,7 @@ window.TerminalPanel = (() => {
   let createInFlight = false;
   let runtimePromise = null;
   let resizeFrame = 0;
+  let focusPending = false;
   let previousHeight = DEFAULT_HEIGHT;
   let minimizedRestoreHeight = DEFAULT_HEIGHT;
   let minimizedRestoreMaximized = false;
@@ -50,6 +50,7 @@ window.TerminalPanel = (() => {
       else activate(tab.dataset.terminalId);
     });
     $("terminal-tabs").addEventListener("keydown", (event) => {
+      if (event.target.closest("[data-terminal-close]")) return;
       const tab = event.target.closest("[data-terminal-id]");
       if (!tab || !["Enter", " "].includes(event.key)) return;
       event.preventDefault();
@@ -71,6 +72,7 @@ window.TerminalPanel = (() => {
   }
 
   function show() {
+    panel().inert = false;
     panel().classList.remove("hidden");
     ctx.els.btnTerminal.classList.add("active");
     ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
@@ -80,6 +82,9 @@ window.TerminalPanel = (() => {
   }
 
   function hide() {
+    if (panel().contains(document.activeElement)) ctx.els.btnTerminal.focus({ preventScroll: true });
+    panel().inert = true;
+    focusPending = false;
     panel().classList.add("hidden");
     ctx.els.btnTerminal.classList.remove("active");
     ctx.els.btnTerminal.setAttribute("aria-expanded", "false");
@@ -145,7 +150,7 @@ window.TerminalPanel = (() => {
       cursorStyle: "bar",
       fontFamily: cssVar("--mono", "Consolas, monospace"),
       fontSize: 13,
-      lineHeight: 1.2,
+      lineHeight: 1.4,
       scrollback: 5000,
       allowTransparency: true,
       theme: terminalTheme(),
@@ -309,23 +314,22 @@ window.TerminalPanel = (() => {
   }
 
   function scheduleFit(focus) {
+    focusPending ||= focus === true;
     if (resizeFrame) cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = 0;
+      const shouldFocus = focusPending;
+      focusPending = false;
       const session = sessions.get(activeId);
       if (!session || panel().classList.contains("hidden")) return;
       if (panel().classList.contains("minimized") || session.container.hidden) return;
-      try {
-        session.fitAddon.fit();
-        if (session.terminal.cols !== session.lastCols || session.terminal.rows !== session.lastRows) {
-          session.lastCols = session.terminal.cols;
-          session.lastRows = session.terminal.rows;
-          if (!session.exited) ctx.api.terminalResize(session.id, session.lastCols, session.lastRows);
-        }
-        if (focus) session.terminal.focus();
-      } catch {
-        // The terminal can be between mounting and layout for one frame.
+      session.fitAddon.fit();
+      if (session.terminal.cols !== session.lastCols || session.terminal.rows !== session.lastRows) {
+        session.lastCols = session.terminal.cols;
+        session.lastRows = session.terminal.rows;
+        if (!session.exited) ctx.api.terminalResize(session.id, session.lastCols, session.lastRows);
       }
+      if (shouldFocus) session.terminal.focus();
     });
   }
 
@@ -333,7 +337,7 @@ window.TerminalPanel = (() => {
     return {
       background: cssVar("--bg", "#111113"),
       foreground: cssVar("--text", "#e7e7ea"),
-      cursor: cssVar("--accent", "#6ea8fe"),
+      cursor: cssVar("--text", "#e7e7ea"),
       cursorAccent: cssVar("--bg", "#111113"),
       selectionBackground: cssVar("--accent-soft", "rgba(110,168,254,.2)"),
       black: "#161619",
@@ -415,7 +419,7 @@ window.TerminalPanel = (() => {
       scheduleFit(true);
       return;
     }
-    if (!root.classList.contains("maximized")) previousHeight = Math.max(150, Math.round(root.getBoundingClientRect().height));
+    if (!root.classList.contains("maximized")) previousHeight = expandedPanelHeight();
     const maximized = root.classList.toggle("maximized");
     if (maximized) root.style.removeProperty("--terminal-panel-height");
     else setHeight(previousHeight, false);
@@ -432,11 +436,11 @@ window.TerminalPanel = (() => {
   function minimizePanel() {
     const root = panel();
     if (root.classList.contains("minimized")) return;
-    minimizedRestoreHeight = Math.max(150, Math.round(root.getBoundingClientRect().height));
+    minimizedRestoreHeight = expandedPanelHeight();
     minimizedRestoreMaximized = root.classList.contains("maximized");
     root.classList.remove("maximized");
     root.classList.add("minimized");
-    setHeight(minimizedPanelHeight(), false);
+    setHeight(panel().querySelector(".terminal-panel-head").getBoundingClientRect().height, false);
     syncPanelButtons();
     scheduleFit(false);
   }
@@ -452,13 +456,15 @@ window.TerminalPanel = (() => {
     scheduleFit(true);
   }
 
-  function minimizedPanelHeight() {
-    const head = panel().querySelector(".terminal-panel-head");
-    const measured = head ? Math.round(head.getBoundingClientRect().height) : 0;
-    return (measured > 0 ? measured : MINIMIZED_FALLBACK_HEIGHT - 1) + 1;
+  function expandedPanelHeight() {
+    return Math.round(panel().querySelector(".terminal-panel-head").getBoundingClientRect().height +
+      $("terminal-stage").getBoundingClientRect().height);
   }
 
   function syncPanelButtons() {
+    const stage = $("terminal-stage");
+    stage.inert = panel().classList.contains("minimized");
+    if (stage.inert && stage.contains(document.activeElement)) $("terminal-minimize").focus({ preventScroll: true });
     updateMaximizeButton();
     updateMinimizeButton();
   }
@@ -489,7 +495,7 @@ window.TerminalPanel = (() => {
   function persistHeight() {
     try {
       if (panel().classList.contains("minimized")) return;
-      const height = Math.round(panel().getBoundingClientRect().height);
+      const height = expandedPanelHeight();
       if (height >= 150) localStorage.setItem(STORAGE_KEY, String(height));
     } catch {
       // localStorage can be unavailable in restricted profiles.
