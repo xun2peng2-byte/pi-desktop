@@ -147,8 +147,19 @@ async function addToGitignore(cwd, file) {
 async function commit(cwd, { message, files, amend = false }) {
   if (typeof message !== "string" || !message.trim()) return { ok: false, error: "提交信息为空" };
   files = Array.isArray(files) ? files : [];
-  if (!amend && !files.length) return { ok: false, error: "未选择要提交的文件" };
   const root = await mustRoot(cwd);
+  const st = await git.status(root);
+  if (!st.ok) return st;
+  if (st.conflicts.length) return { ok: false, conflict: true, error: "请先解决所有冲突并标记为已解决" };
+  if (st.operation && st.operation !== "merge") {
+    return { ok: false, operation: st.operation, error: "请使用「继续操作」完成当前变基或拣选，不要创建普通提交" };
+  }
+  if (st.operation === "merge") {
+    if (amend) return { ok: false, error: "合并期间不能修正上一条提交" };
+    const r = await git.runGit(["commit", "-F", "-"], root, { input: message });
+    return operationResult(root, r);
+  }
+  if (!amend && !files.length) return { ok: false, error: "未选择要提交的文件" };
   const untracked = files.filter((f) => f.startsWith("?? ")).map((f) => f.slice(3));
   if (untracked.length) {
     const add = await git.runGit(["add", "--", ...untracked], root);
@@ -157,11 +168,11 @@ async function commit(cwd, { message, files, amend = false }) {
   const paths = files.map((f) => (f.startsWith("?? ") ? f.slice(3) : f));
   const args = ["commit", "-F", "-"];
   if (amend) args.push("--amend", "--reset-author");
-  // amend 且无 pathspec → --allow-empty（仅替换消息）；有 pathspec 时 pathspec 已过滤内容，无需该标志
-  if (amend && !paths.length) args.push("--allow-empty");
+  // 无路径的 amend 只替换消息，不带入其他已暂存改动。
+  if (amend && !paths.length) args.push("--only", "--allow-empty");
   args.push("--", ...paths);
   const r = await git.runGit(args, root, { input: message });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || r.stdout || "").trim() || null };
+  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: [r.stdout, r.stderr].filter(Boolean).join("\n").trim() || null };
   return { ok: true, output: r.stdout.trim() };
 }
 
@@ -275,7 +286,7 @@ async function updateBranch(cwd, name) {
 }
 
 /** 用完整 refspec 推送任意本地分支；无上游时发布到 origin 同名分支。 */
-async function pushBranch(cwd, name) {
+async function pushBranch(cwd, name, expectedTarget) {
   assertBranchName(name);
   const root = await mustRoot(cwd);
   const info = await branchRefInfo(root, name);
@@ -286,12 +297,20 @@ async function pushBranch(cwd, name) {
     return { ok: false, error: `分支 ${name} 的上游配置无效`, invalidUpstream: true };
   }
   const remoteRef = info.pushRemoteRef || (remote === info.remote && info.remoteRef ? info.remoteRef : info.localRef);
+  if (expectedTarget && (expectedTarget.branch !== name || expectedTarget.remote !== remote || expectedTarget.remoteRef !== remoteRef)) {
+    return { ok: false, error: "推送目标已变化，请确认后重新推送" };
+  }
   const args = ["push", "--porcelain"];
   if (!info.trackingRef) args.push("--set-upstream");
   args.push(remote, `${info.localRef}:${remoteRef}`);
   const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || r.stdout || "").trim() || null };
-  return { ok: true, output: (r.stdout || r.stderr || "").trim() };
+  const target = { branch: name, remote, remoteRef };
+  if (r.code !== 0) {
+    const detail = [r.stdout, r.stderr].filter(Boolean).join("\n").trim();
+    const nonFastForward = /^!\t.*\[rejected\].*\((fetch first|non-fast-forward)\)/m.test(r.stdout);
+    return { ok: false, error: git.shortErr(r), detail, nonFastForward, target };
+  }
+  return { ok: true, output: (r.stdout || r.stderr || "").trim(), target };
 }
 
 /** 在指定提交上创建标签；push 为 true 时创建后立即推送远端 */
@@ -321,11 +340,7 @@ async function merge(cwd, name) {
   assertBranchName(name);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["merge", "--no-edit", name], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) {
-    const conflict = /CONFLICT|Automatic merge failed/i.test(r.stdout + r.stderr);
-    return { ok: false, error: git.shortErr(r), detail: (r.stdout + "\n" + r.stderr).trim() || null, conflict };
-  }
-  return { ok: true, output: (r.stdout || "").trim() };
+  return operationResult(root, r);
 }
 
 /** 检出远端分支：已有同名本地分支则直接切换，否则创建跟踪分支 */
@@ -352,33 +367,69 @@ async function fetchAll(cwd) {
   return { ok: true, output: (r.stderr || r.stdout || "").trim() };
 }
 
-async function pull(cwd) {
-  const root = await mustRoot(cwd);
-  // git>=2.27：分叉分支且未配置 reconcile 策略时裸 pull 直接 fatal（PyCharm 默认 Merge 所以无感）。
-  // 未配置任何 pull.rebase / pull.ff / branch.*.rebase 时补 --no-rebase（merge）；已配置则尊重用户。
-  const cfg = await git.runGit(["config", "--get-regexp", "^(pull\\.(rebase|ff)|branch\\..*\\.rebase)$"], root);
-  const args = ["pull", "--no-edit"];
-  if (cfg.code !== 0) args.push("--no-rebase");
-  const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) {
-    const conflict = /CONFLICT|Automatic merge failed/i.test(r.stdout + r.stderr);
-    return { ok: false, error: git.shortErr(r), detail: (r.stdout + "\n" + r.stderr).trim() || null, conflict };
+async function operationResult(root, r) {
+  const st = await git.status(root);
+  if (!st.ok) return st;
+  const detail = [r.stdout, r.stderr].filter(Boolean).join("\n").trim();
+  const conflict = st.conflicts.length > 0;
+  if (r.code !== 0 || conflict) {
+    return { ok: false, error: conflict ? "存在未解决的文件冲突" : git.shortErr(r), detail, conflict, operation: st.operation };
   }
-  return { ok: true, output: (r.stdout || "").trim() };
+  return { ok: true, output: detail, operation: st.operation };
 }
 
-async function push(cwd) {
+async function configuredPullFlags(root, branch) {
+  const [branchRebase, pullRebase, pullFf] = await Promise.all([`branch.${branch}.rebase`, "pull.rebase", "pull.ff"].map(async (key) => {
+    const r = await git.runGit(["config", "--get", key], root);
+    if (r.code !== 0 && r.code !== 1) throw new Error(git.shortErr(r));
+    return r.code === 0 ? r.stdout.trim() : null;
+  }));
+  const flags = branchRebase === null && pullRebase === null ? ["--no-rebase"] : [];
+  // CLI --no-rebase 会隐式放宽配置中的 ff-only，须把用户的约束也放到 CLI。
+  return pullFf === "only" ? [...flags, "--ff-only"] : flags;
+}
+
+async function validatePullTarget(root, branch, target) {
+  if (target.branch !== branch) throw new Error("当前分支已变化，请重新推送");
+  const remotes = await git.runGit(["remote"], root);
+  if (remotes.code !== 0) throw new Error(git.shortErr(remotes));
+  if (!remotes.stdout.split(/\r?\n/).includes(target.remote) || target.remote.startsWith("-")) throw new Error("无效推送远端");
+  if (typeof target.remoteRef !== "string" || !target.remoteRef.startsWith("refs/heads/")) throw new Error("无效目标分支");
+  const ref = await git.runGit(["check-ref-format", target.remoteRef], root);
+  if (ref.code !== 0) throw new Error("无效目标分支");
+}
+
+async function pullArgs(root, { strategy = "config", autostash, target } = {}) {
+  const strategies = { config: [], merge: ["--no-rebase", "--ff"], rebase: ["--rebase", "--ff"], "ff-only": ["--no-rebase", "--ff-only"] };
+  if (!Object.hasOwn(strategies, strategy)) throw new Error("无效更新方式");
+  if (autostash !== undefined && typeof autostash !== "boolean") throw new Error("无效自动暂存选项");
+  const branch = await git.runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], root);
+  if (branch.code !== 0) throw new Error("当前处于游离 HEAD，无法拉取");
+  const name = branch.stdout.trim();
+  const flags = strategy === "config" ? await configuredPullFlags(root, name) : strategies[strategy];
+  const args = ["pull", "--no-edit", ...flags];
+  if (autostash !== undefined) args.push(autostash ? "--autostash" : "--no-autostash");
+  if (target) {
+    await validatePullTarget(root, name, target);
+    args.push(target.remote, target.remoteRef);
+  }
+  return args;
+}
+
+async function pull(cwd, options = {}) {
+  const root = await mustRoot(cwd);
+  const args = await pullArgs(root, options);
+  const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  return operationResult(root, r);
+}
+
+async function push(cwd, { target } = {}) {
   const root = await mustRoot(cwd);
   const st = await git.status(root);
   if (!st.ok) return { ok: false, error: st.error };
-  const args = ["push"];
-  if (!st.upstream) {
-    if (!st.branch || st.detached) return { ok: false, error: "当前处于游离 HEAD，无法推送" };
-    args.push("-u", "origin", st.branch);
-  }
-  const r = await git.runGit(args, root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || "").trim() || null };
-  return { ok: true, output: (r.stderr || r.stdout || "").trim() };
+  if (st.operation || st.conflicts.length) return { ok: false, conflict: !!st.conflicts.length, error: "请先完成或中止当前冲突操作，再推送" };
+  if (!st.branch || st.detached) return { ok: false, error: "当前处于游离 HEAD，无法推送" };
+  return pushBranch(root, st.branch, target);
 }
 
 // ---------------------------------------------------------------------------
@@ -559,5 +610,6 @@ module.exports = {
   fetchAll,
   pull,
   push,
+  operationResult,
   generateCommitMessage,
 };

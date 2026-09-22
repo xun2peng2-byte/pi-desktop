@@ -21,6 +21,13 @@ window.GitPanelEvents = {
     //（如 gp-ai-gen 里的 span#gp-ai-label），导致点击文字区域静默失效
     const btn = t.closest("button[id]");
     const id = btn ? btn.id : "";
+    if (gp.busy || gp.committing) return;
+    if (id === "gp-continue") return GitConflictUi.finish({ ctx: env.ctx, gp, done: afterOp }, false);
+    if (id === "gp-abort") return GitConflictUi.finish({ ctx: env.ctx, gp, done: afterOp }, true);
+    const conflictFile = t.closest("[data-conflict-file]");
+    if (conflictFile) return GitConflictUi.open(env.ctx, gp, conflictFile.dataset.conflictFile);
+    const conflictChoice = t.closest("[data-conflict-choice]");
+    if (conflictChoice) return GitConflictUi.resolve({ ctx: env.ctx, gp, done: afterOp }, conflictChoice.dataset.conflictChoice);
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-refresh") return refreshAll();
     if (id === "gp-frontend-pack") return openFrontendPack();
@@ -175,6 +182,7 @@ window.GitPanelEvents = {
   }
 
   function onPanelInput(e) {
+    if (e.target.id === "gp-conflict-result") { gp.conflictDraft = e.target.value; return; }
     if (e.target.id === "gp-msg") return autoGrowMsg(e.target);
     if (e.target.id === "gp-ai-prompt") return scheduleAiPromptSave(e.target.value);
     if (e.target.id === "gp-pop-q") {

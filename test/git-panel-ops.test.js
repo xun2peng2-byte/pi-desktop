@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function loadOps(ui = {}) {
+function loadOps(ui = {}, updateOptions = async () => null) {
   const window = {};
   const context = {
     window,
@@ -20,6 +20,7 @@ function loadOps(ui = {}) {
       },
     },
     Event,
+    GitConflictUi: { updateOptions },
   };
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/git-panel-ops.js"), "utf8");
   vm.runInNewContext(source, context, { filename: "git-panel-ops.js" });
@@ -129,4 +130,80 @@ test("AI 恢复提示限制超长错误日志并保护无关改动", () => {
   assert.match(prompt, /保留并尊重工作区中与本次提交无关的用户改动/);
   assert.match(prompt, /禁止自动 force push/);
   assert.ok(prompt.length < 30000);
+});
+
+test("推送拒绝后确认更新同一目标并只重试一次，固定原仓库", async () => {
+  const target = { branch: "main", remote: "publish", remoteRef: "refs/heads/review" };
+  const gp = { cwd: "/original", busy: null };
+  const ops = loadOps({}, async (_ctx, destination) => {
+    assert.deepEqual(destination, target);
+    gp.cwd = "/another-tab";
+    return { strategy: "merge", target: destination };
+  });
+  const calls = [];
+  const ctx = {
+    state: { cwd: "/fallback" },
+    api: {
+      gitProjPush: async (payload, cwd) => {
+        calls.push(["push", payload, cwd]);
+        return { ok: false, nonFastForward: true, target, error: "fetch first" };
+      },
+      gitProjPull: async (payload, cwd) => { calls.push(["pull", payload, cwd]); return { ok: true }; },
+    },
+    toast() {}, showErrorToast: (title) => calls.push(["error", title]),
+  };
+  await ops.doPush(ctx, gp, () => {});
+  assert.deepEqual(calls.map((call) => call[0]), ["push", "pull", "push", "error"]);
+  assert.ok(calls.slice(0, 3).every((call) => call[2] === "/original"));
+  assert.deepEqual(calls[2][1].target, target);
+});
+
+test("取消更新、认证失败或更新冲突时不会重试推送", async () => {
+  const target = { branch: "main", remote: "origin", remoteRef: "refs/heads/main" };
+  for (const mode of ["cancel", "auth", "conflict"]) {
+    const calls = [];
+    const ops = loadOps({}, async () => {
+      calls.push("dialog");
+      return mode === "cancel" ? null : { strategy: "rebase", target };
+    });
+    const ctx = {
+      state: { cwd: "/repo" },
+      api: {
+        gitProjPush: async () => { calls.push("push"); return { ok: false, nonFastForward: mode !== "auth", target }; },
+        gitProjPull: async () => { calls.push("pull"); return { ok: false, conflict: true }; },
+      },
+      toast() {}, showErrorToast() {},
+    };
+    await ops.doPush(ctx, { busy: null }, () => {});
+    assert.equal(calls.filter((call) => call === "push").length, 1);
+    assert.equal(calls.includes("dialog"), mode !== "auth");
+    assert.equal(calls.includes("pull"), mode === "conflict");
+  }
+});
+
+test("提交遇到 Git 冲突状态只展示原生处理入口，不启动 AI", async () => {
+  const ops = loadOps();
+  let refreshed = false;
+  await ops.doCommit({ state: { cwd: "/repo" }, toast() {}, showErrorToast() {},
+    api: { gitProjCommit: async () => ({ ok: false, conflict: true, error: "unmerged" }) },
+    startAgentTask() { assert.fail("冲突不应委派给 AI"); },
+  }, {}, () => { refreshed = true; });
+  assert.equal(refreshed, true);
+});
+
+test("切换标签后失败提交仍保留原仓库和 amend 意图", async () => {
+  const ops = loadOps();
+  const gp = { cwd: "/original", amend: true };
+  let captured;
+  await ops.doCommit({ state: { cwd: "/fallback" }, toast() {}, showErrorToast() {},
+    api: { gitProjCommit: async (_payload, cwd) => {
+      assert.equal(cwd, "/original");
+      gp.cwd = "/new-tab";
+      gp.amend = false;
+      return { ok: false, error: "hook failed" };
+    } },
+    startAgentTask(payload) { captured = payload; },
+  }, gp, () => {});
+  assert.equal(captured.cwd, "/original");
+  assert.match(captured.prompt, /修订上一条提交/);
 });

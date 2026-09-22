@@ -25,6 +25,8 @@ window.GitPanel = (() => {
       diffTarget: null, // { file, staged, untracked, commit, commitShort }
       diffData: null,
       diffLoading: false,
+      conflictData: null,
+      conflictDraft: "",
       checked: new Set(), // 勾选的提交项 key（"staged:p" / "unstaged:p" / "?? p"）
       checkedTouched: false, // 用户手动改过勾选后不再自动重置
       amend: false,
@@ -426,7 +428,7 @@ window.GitPanel = (() => {
     const sync = s && (s.ahead > 0 || s.behind > 0)
       ? `<span class="gp-header-sync">${s.behind > 0 ? `<span class="gp-sync behind">↓${s.behind}</span>` : ""}${s.ahead > 0 ? `<span class="gp-sync ahead">↑${s.ahead}</span>` : ""}</span>`
       : "";
-    const busy = !!gp.busy;
+    const busy = !!gp.busy || gp.committing;
     h.innerHTML =
       `<div class="gp-title">` +
       `<button class="gp-branch-chip" id="gp-branch-btn" data-tip="切换 / 新建分支">` +
@@ -434,7 +436,7 @@ window.GitPanel = (() => {
       `<span class="gp-branch-name">${escapeHtml(branch)}</span>` +
       `<svg class="gp-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
       `</button>${sync}` +
-      (busy ? `<span class="gp-busy"><span class="spinner"></span>${escapeHtml(gp.busy)}</span>` : "") +
+      (busy ? `<span class="gp-busy"><span class="spinner"></span>${escapeHtml(gp.busy || "正在提交…")}</span>` : "") +
       `</div>` +
       `<div class="gp-actions">` +
       (frontendPackUi ? frontendPackUi.buttonHtml() : "") +
@@ -447,17 +449,19 @@ window.GitPanel = (() => {
       `</div>` +
       `<div class="gp-branch-pop hidden" id="gp-branch-pop"></div>`;
     if (gp.branchPopOpen) renderBranchPop();
+    updateCommitControls();
   }
 
   function renderChanges() {
     const box = document.getElementById("gp-changes");
     if (!box || !gp.status) return;
-    box.innerHTML = GitViews.changesHtml({
+    box.innerHTML = GitConflictUi.statusHtml(gp.status) + GitViews.changesHtml({
       staged: gp.status.staged,
       unstaged: gp.status.unstaged,
       untracked: gp.status.untracked,
       files: gp.status.files,
       checkedKeys: gp.checked,
+      conflicts: gp.status.conflicts,
     });
     syncGroupChecks();
     // 右键菜单打开期间列表刷新会重建 DOM：把来源行高亮贴回去
@@ -524,6 +528,7 @@ window.GitPanel = (() => {
   }
 
   function diffTabHtml() {
+    if (gp.diffTarget?.conflict) return GitConflictUi.render(gp);
     if (!gp.diffTarget) {
       return `<div class="gp-empty">在左侧「更改」列表或提交详情的文件列表中点击文件查看差异</div>`;
     }
@@ -593,16 +598,18 @@ window.GitPanel = (() => {
     const commitPushBtn = document.getElementById("gp-commit-push");
     const amendBox = document.getElementById("gp-amend");
     if (!aiBtn || !commitBtn) return;
-    const n = gp.checked.size;
     const paths = checkedPaths().length;
     const hasChanges = allKeys().size > 0;
-    aiBtn.disabled = gp.generating || !hasChanges;
+    aiBtn.disabled = !!gp.busy || gp.committing || gp.generating || !hasChanges;
     document.getElementById("gp-ai-label").textContent = gp.generating ? "生成中…" : "AI 生成";
-    const canCommit = !gp.committing && !gp.generating && (paths > 0 || (gp.amend && hasChanges));
+    const operation = gp.status?.operation;
+    const blocked = !!gp.busy || !!gp.status?.conflicts?.length || (operation && operation !== "merge");
+    const canCommit = !blocked && !gp.committing && !gp.generating && (paths > 0 || gp.amend || operation === "merge");
     commitBtn.disabled = !canCommit;
     commitPushBtn.disabled = !canCommit;
     commitBtn.textContent = gp.committing ? "提交中…" : gp.amend ? "修正提交" : "提交";
     amendBox.checked = gp.amend;
+    amendBox.disabled = !!operation || !!gp.busy || gp.committing;
   }
 
   function updateButtonFromStatus(st) {

@@ -8,7 +8,7 @@ window.GitPanelOps = (() => {
   // ---------------------------------------------------------------------------
 
   async function run(ctx, gp, done, label, fn) {
-    if (gp.busy) return;
+    if (gp.busy || gp.committing) return;
     gp.busy = label;
     GitPanel._ui.renderHeader();
     try {
@@ -74,7 +74,7 @@ window.GitPanelOps = (() => {
   }
 
   function commitRecoveryAction(ctx, gp, attempt, result) {
-    const cwd = gp.cwd || (ctx.state && ctx.state.cwd) || "";
+    const cwd = attempt.cwd || gp.cwd || (ctx.state && ctx.state.cwd) || "";
     return {
       label: attempt.push ? "AI 处理并推送" : "AI 处理并重新提交",
       pendingText: "正在创建 AI 会话…",
@@ -102,11 +102,14 @@ window.GitPanelOps = (() => {
 
   async function doPull(ctx, gp, done) {
     await run(ctx, gp, done, "正在拉取…", async () => {
-      const r = await ctx.api.gitProjPull();
+      const cwd = gp.cwd || ctx.state.cwd;
+      const options = await GitConflictUi.updateOptions(ctx);
+      if (!options) return;
+      const r = await ctx.api.gitProjPull(options, cwd);
       if (!r || !r.ok) {
         if (r && r.conflict) {
           fail(ctx, "拉取时发生合并冲突", r);
-          ctx.toast("请在「更改」列表中解决冲突后提交", "warning", 8000);
+          ctx.toast("点击冲突文件打开合并编辑器，处理后继续操作", "warning", 8000);
           return;
         }
         return fail(ctx, "拉取失败", r);
@@ -118,10 +121,22 @@ window.GitPanelOps = (() => {
 
   async function doPush(ctx, gp, done) {
     await run(ctx, gp, done, "正在推送…", async () => {
-      const r = await ctx.api.gitProjPush();
-      if (!r || !r.ok) return fail(ctx, "推送失败", r);
+      const cwd = gp.cwd || ctx.state.cwd;
+      let r = await ctx.api.gitProjPush({}, cwd);
+      if (r?.nonFastForward) r = await updateBeforePush(ctx, cwd, r);
+      if (!r) return; // 用户取消，没有更新或再次推送。
+      if (!r.ok) return fail(ctx, r.conflict ? "更新产生冲突，请处理后再推送" : "推送失败", r);
       ctx.toast("已推送到远端", "info", 3000);
     });
+  }
+
+  async function updateBeforePush(ctx, cwd, rejected) {
+    const options = await GitConflictUi.updateOptions(ctx, rejected.target);
+    if (!options) return null;
+    const updated = await ctx.api.gitProjPull(options, cwd);
+    if (!updated?.ok) return updated || { ok: false, error: "更新未返回结果" };
+    // 只重试一次；若远端再次前进，保留错误，不无限更新或强推。
+    return ctx.api.gitProjPush({ target: rejected.target }, cwd);
   }
 
   // ---------------------------------------------------------------------------
@@ -202,9 +217,10 @@ window.GitPanelOps = (() => {
   }
 
   async function doPushBranch(ctx, gp, done, name) {
+    if (name === gp.status?.branch) return doPush(ctx, gp, done);
     await run(ctx, gp, done, `正在推送 ${name}…`, async () => {
       const r = await ctx.api.gitProjPushBranch(name);
-      if (!r || !r.ok) return fail(ctx, "推送分支失败", r);
+      if (!r || !r.ok) return fail(ctx, r?.nonFastForward ? "远端有新提交，请先切换到该分支，再推送以合并或变基更新" : "推送分支失败", r);
       ctx.toast(`已推送分支 ${name}`, "info", 3000);
     });
   }
@@ -260,7 +276,7 @@ window.GitPanelOps = (() => {
       }
       if (r && r.conflict) {
         fail(ctx, `合并 ${name} 时发生冲突`, r);
-        ctx.toast("冲突文件已在「更改」列表中标记，解决后提交即可完成合并", "warning", 10000);
+        ctx.toast("点击冲突文件打开合并编辑器，处理后点击「继续合并」", "warning", 10000);
         return;
       }
       fail(ctx, "合并失败", r);
@@ -361,7 +377,14 @@ window.GitPanelOps = (() => {
   // ---------------------------------------------------------------------------
 
   async function doCommit(ctx, gp, done, { push = false } = {}) {
-    if (gp.committing || gp.generating) return;
+    if (gp.busy || gp.committing || gp.generating) return;
+    const cwd = gp.cwd || ctx.state?.cwd;
+    const amend = gp.amend;
+    const operation = gp.status?.operation;
+    if (gp.status?.conflicts?.length || (operation && operation !== "merge")) {
+      ctx.toast("请先处理冲突并使用「继续操作」", "warning", 4000);
+      return;
+    }
     const ta = GitPanel._ui.msgEl();
     const message = ((ta && ta.value) || "").trim();
     if (!message) {
@@ -370,21 +393,30 @@ window.GitPanelOps = (() => {
       return;
     }
     const files = GitPanel._ui.checkedPaths();
-    if (!files.length && !gp.amend) {
+    if (!files.length && !gp.amend && operation !== "merge") {
       ctx.toast("请至少勾选一个要提交的文件", "warning", 3000);
       return;
     }
+    if (operation === "merge" && !await ctx.confirmDialog({ title: "完成合并提交", okText: "提交全部已暂存内容",
+      message: "Git 合并不能部分提交。本次将提交全部已暂存内容（不按勾选过滤），确定继续？" })) return;
     gp.committing = true;
+    GitPanel._ui.renderHeader();
     GitPanel._ui.updateCommitControls();
     let r;
     try {
-      r = await ctx.api.gitProjCommit({ message, files, amend: gp.amend });
+      r = await ctx.api.gitProjCommit({ message, files, amend }, cwd);
     } finally {
       gp.committing = false;
+      GitPanel._ui.renderHeader();
       GitPanel._ui.updateCommitControls();
     }
     if (!r || !r.ok) {
-      const recovery = commitRecoveryAction(ctx, gp, { message, files, amend: gp.amend, push }, r);
+      if (r?.conflict || r?.operation) {
+        fail(ctx, "请先完成冲突处理", r);
+        done({ full: true });
+        return;
+      }
+      const recovery = commitRecoveryAction(ctx, gp, { cwd, message, files, amend, push }, r);
       fail(ctx, "提交失败，正在由 AI 自动处理", r);
       try {
         await recovery.run();
@@ -392,6 +424,10 @@ window.GitPanelOps = (() => {
         const retry = { ...recovery, label: `重试 ${recovery.label}` };
         fail(ctx, "AI 自动处理启动失败", { error: error && error.message ? error.message : error }, [retry]);
       }
+      return;
+    }
+    if (cwd !== (gp.cwd || ctx.state?.cwd)) {
+      ctx.toast("原仓库已提交；切换回原仓库后可推送", "info", 4000);
       return;
     }
     if (ta) ta.value = "";

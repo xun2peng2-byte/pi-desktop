@@ -5,6 +5,8 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const fsp = require("fs/promises");
+const path = require("path");
 const { shellQuoteArgs } = require("./shell-quote");
 
 const GIT_TIMEOUT_MS = 30000;
@@ -39,12 +41,14 @@ function spawnGit(args, cwd, { timeoutMs = GIT_TIMEOUT_MS, input = null, useShel
     let stderr = "";
     let outLen = 0;
     let truncated = false;
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (c) => {
-      outLen += c.length;
-      if (outLen <= MAX_DIFF_OUTPUT) stdout += c.toString();
+      outLen += Buffer.byteLength(c);
+      if (outLen <= MAX_DIFF_OUTPUT) stdout += c;
       else truncated = true;
     });
-    proc.stderr.on("data", (c) => (stderr += c.toString()));
+    proc.stderr.on("data", (c) => (stderr += c));
     const done = (code, error) => {
       if (settled) return;
       settled = true;
@@ -152,17 +156,41 @@ function parseBranchHeader(header, result) {
 // 查询 API
 // ---------------------------------------------------------------------------
 
+/** 使用 Git 解析实际管理目录，兼容 linked worktree。 */
+async function operationState(root) {
+  const r = await runGit(["rev-parse", "--absolute-git-dir"], root);
+  if (r.code !== 0) throw new Error(shortErr(r));
+  const dir = r.stdout.trim();
+  const markers = [["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
+    ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"]];
+  for (const [marker, operation] of markers) {
+    try {
+      await fsp.stat(path.join(dir, marker));
+      return operation;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return null;
+}
+
 /** 仓库状态总览：分支 / upstream / 领先落后 / 变更文件分组 */
 async function status(cwd) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
   const r = await runGit(["status", "--porcelain=v1", "-z", "--branch"], root);
   if (r.code !== 0) return { ok: false, error: shortErr(r) };
+  if (r.truncated) return { ok: false, error: "Git 状态输出被截断，无法完整读取变更与冲突列表" };
   const p = parsePorcelain(r.stdout);
   const staged = [];
   const unstaged = [];
   const untracked = [];
+  const conflicts = [];
   for (const e of p.entries) {
+    if (["DD", "AU", "UD", "UA", "DU", "AA", "UU"].includes(e.x + e.y)) {
+      conflicts.push({ path: e.path, status: e.x + e.y });
+      continue;
+    }
     if (e.x === "?" && e.y === "?") {
       untracked.push(e.path);
       continue;
@@ -181,6 +209,8 @@ async function status(cwd) {
     staged,
     unstaged,
     untracked,
+    conflicts,
+    operation: await operationState(root),
   };
 }
 
@@ -206,6 +236,7 @@ function parseNumstat(out) {
 }
 
 function workspaceStatus(code) {
+  if (code === "U") return "conflict";
   if (code === "?") return "untracked";
   if (code === "A" || code === "C") return "added";
   if (code === "D") return "deleted";
@@ -239,6 +270,7 @@ function buildWorkspaceFiles(st, numstat) {
   for (const entry of st.staged) add(entry.path, entry.status);
   for (const entry of st.unstaged) add(entry.path, entry.status);
   for (const filePath of st.untracked) add(filePath, "?", true);
+  for (const entry of st.conflicts || []) add(entry.path, "U");
   return [...files.values()].map((file) => {
     const fileStats = stats.get(file.path);
     return {
@@ -434,6 +466,7 @@ module.exports = {
   repoRoot,
   invalidateRoot,
   status,
+  operationState,
   workspaceChanges,
   branches,
   log,

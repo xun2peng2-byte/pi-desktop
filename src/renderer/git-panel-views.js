@@ -57,7 +57,7 @@ window.GitViews = (() => {
   }
 
   /** 左侧变更列表 */
-  function changesHtml({ staged, unstaged, untracked, files, checkedKeys }) {
+  function changesHtml({ staged, unstaged, untracked, files, checkedKeys, conflicts = [] }) {
     const keyOf = (kind, p) => (kind === "untracked" ? `?? ${p}` : `${kind}:${p}`);
     const stagedRows = staged.map((f) =>
       fileRowHtml({ key: keyOf("staged", f.path), path: f.path, status: f.status, checked: checkedKeys.has(keyOf("staged", f.path)), kind: "staged" })
@@ -70,6 +70,7 @@ window.GitViews = (() => {
     );
     const total = stagedRows.length + unstagedRows.length + untrackedRows.length;
     if (!total) {
+      if (conflicts.length) return "";
       return `<div class="gp-clean"><svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 5" stroke-linecap="round" stroke-linejoin="round"/></svg>工作区干净，没有待提交的更改</div>`;
     }
     const totals = (files || []).reduce(

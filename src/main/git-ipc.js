@@ -1,6 +1,7 @@
 "use strict";
 
 const { errorResult } = require("./ipc-result");
+const conflicts = require("./git-conflicts");
 
 function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPublisher, publisher, getCwd, contextCwds }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
@@ -43,7 +44,12 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPubli
   handle("gitproj:rollback", operations.rollback);
   handle("gitproj:deleteFiles", operations.deleteFiles);
   handle("gitproj:addToGitignore", operations.addToGitignore);
-  handle("gitproj:commit", operations.commit, (payload) => [payload || {}]);
+  const scoped = (channel, action) => ipcMain.handle(channel, (event, payload, cwd) =>
+    cwd === undefined ? invoke(event, action, [payload || {}]) : invokeAtCwd(cwd, action, [payload || {}]));
+  scoped("gitproj:commit", operations.commit);
+  scoped("gitproj:conflictData", conflicts.read);
+  scoped("gitproj:resolveConflict", conflicts.resolve);
+  scoped("gitproj:finishOperation", conflicts.finish);
   handle("gitproj:checkout", operations.checkout);
   handle("gitproj:checkoutWithStash", operations.checkoutWithStash);
   handle("gitproj:checkoutRemote", operations.checkoutRemote);
@@ -56,8 +62,8 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPubli
   handle("gitproj:pushBranch", operations.pushBranch);
   handle("gitproj:merge", operations.merge);
   handle("gitproj:fetch", operations.fetchAll, () => []);
-  handle("gitproj:pull", operations.pull, () => []);
-  handle("gitproj:push", operations.push, () => []);
+  scoped("gitproj:pull", operations.pull);
+  scoped("gitproj:push", operations.push);
   handle("gitproj:genCommitMsg", operations.generateCommitMessage, (options) => [options || {}]);
   ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: operations.COMMIT_MSG_PROMPT }));
 
