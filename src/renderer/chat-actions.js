@@ -484,12 +484,32 @@ els.chat.addEventListener("click", (e) => {
   }
   const copyBtn = e.target.closest("[data-copy]");
   if (copyBtn) {
+    if (copyBtn.disabled) return;
     const code = copyBtn.closest("pre").querySelector("code");
-    copyText(code ? code.textContent : "", "").then((ok) => {
-      if (!ok || !copyBtn.isConnected) return;
-      copyBtn.textContent = "已复制";
-      setTimeout(() => (copyBtn.textContent = "复制"), 1200);
-    });
+    copyBtn.disabled = true;
+    copyBtn.setAttribute("aria-busy", "true");
+    copyText(code ? code.textContent : "", "")
+      .then((ok) => {
+        if (!ok || !copyBtn.isConnected) return;
+        clearTimeout(copyBtn.__copyResetTimer);
+        copyBtn.__copyIdleHtml ||= copyBtn.innerHTML;
+        copyBtn.classList.add("copied");
+        copyBtn.innerHTML = ASSISTANT_COPY_DONE_ICON;
+        PiTooltip.setText(copyBtn, "内容已复制");
+        copyBtn.setAttribute("aria-label", "内容已复制");
+        copyBtn.__copyResetTimer = setTimeout(() => {
+          if (!copyBtn.isConnected) return;
+          copyBtn.classList.remove("copied");
+          copyBtn.innerHTML = copyBtn.__copyIdleHtml;
+          PiTooltip.setText(copyBtn, "复制内容");
+          copyBtn.setAttribute("aria-label", "复制内容");
+        }, 1400);
+      })
+      .finally(() => {
+        if (!copyBtn.isConnected) return;
+        copyBtn.disabled = false;
+        copyBtn.removeAttribute("aria-busy");
+      });
     return;
   }
   const chip = e.target.closest("button.file-chip[data-file-path], a.file-chip[data-file-path]");

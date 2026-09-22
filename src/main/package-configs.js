@@ -10,6 +10,10 @@ const MAGIC_CONTEXT_PACKAGE = "@cortexkit/pi-magic-context";
 const MAGIC_CONTEXT_CONFIG_ID = "magic-context";
 const MAGIC_CONTEXT_CONFIG_KIND = "model-picker";
 const MAGIC_CONTEXT_CONFIG_FILE = "magic-context.jsonc";
+const ADVISOR_PACKAGE = "@juicesharp/rpiv-advisor";
+const ADVISOR_CONFIG_ID = "rpiv-advisor";
+const ADVISOR_CONFIG_KIND = "advisor-picker";
+const ADVISOR_EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function magicContextPackageFile(agentDir) {
   return path.join(agentDir, "npm", "node_modules", "@cortexkit", "pi-magic-context", "package.json");
@@ -83,6 +87,78 @@ function saveMagicContextConfig(agentDir, payload) {
   return { id: MAGIC_CONTEXT_CONFIG_ID, kind: MAGIC_CONTEXT_CONFIG_KIND, path: file, historianModel };
 }
 
+function advisorPackageFile(agentDir) {
+  return path.join(agentDir, "npm", "node_modules", "@juicesharp", "rpiv-advisor", "package.json");
+}
+
+function advisorConfigHome() {
+  const xdg = String(process.env.XDG_CONFIG_HOME || "").trim();
+  if (xdg) {
+    const expanded = xdg === "~"
+      ? os.homedir()
+      : xdg.startsWith("~/")
+        ? path.join(os.homedir(), xdg.slice(2))
+        : xdg;
+    if (path.isAbsolute(expanded)) return expanded;
+  }
+  return path.join(os.homedir(), ".config");
+}
+
+function advisorConfigPath() {
+  return path.join(advisorConfigHome(), "rpiv-advisor", "advisor.json");
+}
+
+function readAdvisorConfig() {
+  const file = advisorConfigPath();
+  const legacyFile = path.join(os.homedir(), ".config", "rpiv-advisor", "advisor.json");
+  const source = fs.existsSync(file) ? file : legacyFile;
+  if (!fs.existsSync(source)) return { file, config: {} };
+  try {
+    const config = JSON.parse(fs.readFileSync(source, "utf8"));
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("根节点必须是对象");
+    return { file, config };
+  } catch (error) {
+    throw new Error(`无法解析 RPIV Advisor 配置：${error.message}`);
+  }
+}
+
+function normalizeAdvisorModelKey(value) {
+  const key = typeof value === "string" ? value.trim() : "";
+  if (key.includes("/")) return key;
+  const separator = key.indexOf(":");
+  return separator > 0 ? `${key.slice(0, separator)}/${key.slice(separator + 1)}` : key;
+}
+
+function getAdvisorConfig() {
+  const { file, config } = readAdvisorConfig();
+  const storedModelKey = normalizeAdvisorModelKey(config.modelKey);
+  const modelKey = /^[^\s/]+\/\S+$/.test(storedModelKey) ? storedModelKey : "";
+  const effort = modelKey && ADVISOR_EFFORTS.has(config.effort) ? config.effort : "";
+  return {
+    id: ADVISOR_CONFIG_ID,
+    kind: ADVISOR_CONFIG_KIND,
+    path: file,
+    modelKey,
+    effort,
+  };
+}
+
+function saveAdvisorConfig(_agentDir, payload) {
+  const { file, config } = readAdvisorConfig();
+  const modelKey = normalizeAdvisorModelKey(payload && payload.modelKey);
+  const effort = typeof (payload && payload.effort) === "string" ? payload.effort.trim() : "";
+  if (modelKey && !/^[^\s/]+\/\S+$/.test(modelKey)) throw new Error("请选择有效的顾问模型（provider/model）");
+  if (effort && !ADVISOR_EFFORTS.has(effort)) throw new Error("请选择有效的推理等级");
+  if (modelKey) config.modelKey = modelKey;
+  else delete config.modelKey;
+  if (modelKey && effort) config.effort = effort;
+  else delete config.effort;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows / 部分文件系统不支持权限位 */ }
+  return { id: ADVISOR_CONFIG_ID, kind: ADVISOR_CONFIG_KIND, path: file, modelKey, effort: modelKey ? effort : "" };
+}
+
 const PACKAGE_CONFIGURATORS = Object.freeze([
   {
     id: MAGIC_CONTEXT_CONFIG_ID,
@@ -93,6 +169,16 @@ const PACKAGE_CONFIGURATORS = Object.freeze([
     path: magicContextConfigPath,
     get: getMagicContextConfig,
     save: saveMagicContextConfig,
+  },
+  {
+    id: ADVISOR_CONFIG_ID,
+    kind: ADVISOR_CONFIG_KIND,
+    label: "RPIV Advisor",
+    matches: (pkg) => pkg.type === "npm" && pkg.name === ADVISOR_PACKAGE,
+    isInstalled: (agentDir) => fs.existsSync(advisorPackageFile(agentDir)),
+    path: advisorConfigPath,
+    get: getAdvisorConfig,
+    save: saveAdvisorConfig,
   },
 ]);
 

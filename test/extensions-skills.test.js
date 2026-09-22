@@ -87,3 +87,59 @@ test("Magic Context package exposes and saves its historian model configuration"
   const config = JSON.parse(fs.readFileSync(saved.path, "utf8"));
   assert.deepEqual(config, { enabled: true, historian: { thinking_level: "low", model: "openai/gpt-5" } });
 });
+
+test("RPIV Advisor package exposes and saves its model configuration without dropping advanced settings", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-rpiv-advisor-"));
+  const agentDir = path.join(root, "pi-agent");
+  const packageDir = path.join(agentDir, "npm", "node_modules", "@juicesharp", "rpiv-advisor");
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.XDG_CONFIG_HOME = path.join(root, "config");
+  fs.mkdirSync(packageDir, { recursive: true });
+  fs.writeFileSync(path.join(packageDir, "package.json"), "{}\n");
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@juicesharp/rpiv-advisor"] }));
+  const configFile = path.join(process.env.XDG_CONFIG_HOME, "rpiv-advisor", "advisor.json");
+  fs.mkdirSync(path.dirname(configFile), { recursive: true });
+  fs.writeFileSync(configFile, JSON.stringify({
+    modelKey: "legacy:reviewer",
+    effort: "high",
+    disabledForModels: ["openai/gpt-5"],
+    guidance: { promptSnippet: "Ask for a review." },
+  }));
+
+  const pkg = extensions.scanAll().packages[0];
+  assert.deepEqual(pkg.config, {
+    id: "rpiv-advisor",
+    kind: "advisor-picker",
+    label: "RPIV Advisor",
+    path: configFile,
+  });
+  assert.deepEqual(packageConfigs.getPackageConfig("rpiv-advisor"), {
+    id: "rpiv-advisor",
+    kind: "advisor-picker",
+    path: configFile,
+    modelKey: "legacy/reviewer",
+    effort: "high",
+  });
+
+  packageConfigs.savePackageConfig("rpiv-advisor", { modelKey: "anthropic/claude-opus", effort: "xhigh" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, "utf8")), {
+    modelKey: "anthropic/claude-opus",
+    effort: "xhigh",
+    disabledForModels: ["openai/gpt-5"],
+    guidance: { promptSnippet: "Ask for a review." },
+  });
+  assert.throws(
+    () => packageConfigs.savePackageConfig("rpiv-advisor", { modelKey: "anthropic/claude-opus", effort: "turbo" }),
+    /有效的推理等级/,
+  );
+});

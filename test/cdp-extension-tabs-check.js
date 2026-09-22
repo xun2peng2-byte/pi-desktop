@@ -126,8 +126,9 @@ async function main() {
     button.click();
     return { found: true };
   })()`);
-  check("Magic Context package exposes a configuration entry", magicConfig.found, magicConfig);
+  if (!magicConfig.found) console.log("  SKIP Magic Context package is not installed in this isolated profile");
   if (magicConfig.found) {
+    check("Magic Context package exposes a configuration entry", true, magicConfig);
     await waitFor(`document.querySelector("#extensions-modal #em-magic-historian-model")`, 30000, "Magic Context config form");
     const configState = await evaluate(`(() => ({
       title: document.querySelector("#extensions-modal h3")?.textContent,
@@ -138,9 +139,50 @@ async function main() {
     check("Magic Context configuration form renders", configState.title === "Magic Context" && configState.modelSelect && configState.hasBack && configState.hasSave, configState);
   }
 
+  await evaluate(`renderAdvisorConfig({
+    id: "rpiv-advisor",
+    kind: "advisor-picker",
+    path: "C:/fixture/rpiv-advisor/advisor.json",
+    modelKey: "",
+    effort: ""
+  })`);
+  const advisorInitial = await evaluate(`(() => ({
+    title: document.querySelector("#extensions-modal h3")?.textContent,
+    hasModel: !!document.querySelector("#em-advisor-model"),
+    hasEffort: !!document.querySelector("#em-advisor-effort"),
+    effortDisabled: document.querySelector("#em-advisor-effort")?.closest(".pv-select")?.querySelector(".pv-select-trigger")?.disabled
+  }))()`);
+  check(
+    "RPIV Advisor configuration form renders",
+    advisorInitial.title === "RPIV Advisor" && advisorInitial.hasModel && advisorInitial.hasEffort && advisorInitial.effortDisabled,
+    advisorInitial,
+  );
+  const advisorReasoning = await evaluate(`(() => {
+    UiSelect.choose(document.querySelector('.pv-select-option[data-value="fixture-local/fixture-reasoner"]'));
+    const effort = document.querySelector("#em-advisor-effort");
+    return {
+      model: document.querySelector("#em-advisor-model").value,
+      effort: effort.value,
+      disabled: effort.closest(".pv-select").querySelector(".pv-select-trigger").disabled,
+      levels: [...effort.closest(".pv-select").querySelectorAll(".pv-select-option")].map((item) => item.dataset.value)
+    };
+  })()`);
+  check(
+    "Advisor reasoning levels follow the selected model",
+    advisorReasoning.model === "fixture-local/fixture-reasoner" && advisorReasoning.effort === "high" && !advisorReasoning.disabled &&
+      advisorReasoning.levels.join(",") === ",minimal,low,medium,high",
+    advisorReasoning,
+  );
+  await evaluate(`(() => {
+    const modal = document.getElementById("extensions-modal").cloneNode(true);
+    const style = document.createElement("style");
+    style.textContent = "body{display:flex;align-items:center;justify-content:center;background:var(--bg);padding:24px}.modal{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}";
+    document.head.appendChild(style);
+    document.body.replaceChildren(modal);
+  })()`);
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   const screenshot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
-  const screenshotPath = path.join(OUTPUT_DIR, "extension-tabs.png");
+  const screenshotPath = path.join(OUTPUT_DIR, "rpiv-advisor-config.png");
   fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, "base64"));
   console.log(`  screenshot: ${screenshotPath}`);
   console.log(failures ? `EXTENSION TABS E2E FAIL (${failures})` : "EXTENSION TABS E2E PASS");

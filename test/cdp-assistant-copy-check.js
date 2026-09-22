@@ -56,7 +56,7 @@ async function connect() {
 
 async function capture(name) {
   const result = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
-  const file = process.env.ASSISTANT_COPY_SCREENSHOT || path.join(os.tmpdir(), name);
+  const file = process.env.ASSISTANT_COPY_SCREENSHOT || path.join(process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir(), name);
   fs.writeFileSync(file, Buffer.from(result.data, "base64"));
   console.log(`  screenshot ${file}`);
 }
@@ -87,7 +87,7 @@ async function main() {
     mobile: false,
   });
 
-  const expected = "**已完成**\n\n- 保留 Markdown\n\n```js\nconst copied = true;\n```";
+  const expected = "**已完成**\n\n- 保留 Markdown\n\n地址：\n\n```\nHP = 0x12345678\n```";
   const fixture = await evaluate(`(() => {
     state.activeFile = state.activeFile || "copy-fixture";
     clearChat();
@@ -123,7 +123,7 @@ async function main() {
         { type: "thinking", thinking: "native-secret" },
         { type: "text", text: "<analysis>inline-secret</analysis>**已完成**\\n\\n- 保留 Markdown" },
         { type: "text", text: "\\n\\n<thinking>cross-part-secret" },
-        { type: "text", text: "</thinking>\`\`\`js\\nconst copied = true;\\n\`\`\`" },
+        { type: "text", text: "</thinking>地址：\\n\\n\`\`\`\\nHP = 0x12345678\\n\`\`\`" },
       ],
       stopReason: "stop",
       timestamp: Date.now() - 1000,
@@ -155,12 +155,24 @@ async function main() {
     const blocks = state.blocks.map((block) => block.kind);
     const button = document.querySelector('[data-assistant-action="copy"]');
     const actions = button && button.closest(".assistant-actions");
+    const codeBlock = document.querySelector(".code-block");
+    const codeButton = codeBlock && codeBlock.querySelector("[data-copy]");
+    const codeRect = codeBlock && codeBlock.getBoundingClientRect();
+    const codeButtonRect = codeButton && codeButton.getBoundingClientRect();
     return {
       blocks,
       actionCount: document.querySelectorAll(".assistant-actions").length,
       buttonLabel: button && button.getAttribute("aria-label"),
       buttonWidth: button && button.getBoundingClientRect().width,
       actionsOverflow: actions && actions.scrollWidth - actions.clientWidth,
+      codeBlockClass: codeBlock && codeBlock.className,
+      codeBlockRadius: codeBlock && parseFloat(getComputedStyle(codeBlock).borderRadius),
+      codeButtonLabel: codeButton && codeButton.getAttribute("aria-label"),
+      codeButtonWidth: codeButtonRect && codeButtonRect.width,
+      codeButtonInTopRight: !!(codeRect && codeButtonRect && codeButtonRect.top - codeRect.top <= 10 && codeRect.right - codeButtonRect.right <= 10),
+      codeToolbarRole: codeButton && codeButton.closest(".code-actions").getAttribute("role"),
+      codeText: codeBlock && codeBlock.querySelector("code").textContent,
+      codeColor: codeBlock && getComputedStyle(codeBlock.querySelector("code")).color,
       reasoningRows: document.querySelectorAll(".reasoning-row").length,
       reasoningAria: [...document.querySelectorAll(".reasoning-header")].map((header) => header.getAttribute("aria-expanded")),
       reasoningBodies: [...document.querySelectorAll(".reasoning-body")].map((body) => body.textContent).join("|"),
@@ -173,6 +185,9 @@ async function main() {
   check("one copy action appears after completion", completed.actionCount === 1 && completed.buttonLabel === "复制回答", completed);
   check("copy action follows the final answer and file summary", finalIndex < filesIndex && filesIndex < actionsIndex, completed.blocks);
   check("copy control has stable dimensions without overflow", completed.buttonWidth === 28 && completed.actionsOverflow <= 1, completed);
+  check("无语言内容使用圆角复制卡片", completed.codeBlockClass.includes("code-block-plain") && completed.codeBlockRadius >= 12, completed);
+  check("复制按钮位于卡片右上角并留有操作工具栏", completed.codeButtonLabel === "复制内容" && completed.codeButtonWidth === 30 && completed.codeButtonInTopRight && completed.codeToolbarRole === "toolbar", completed);
+  check("卡片正文保持可见", completed.codeText === "HP = 0x12345678" && completed.codeColor !== "rgba(0, 0, 0, 0)", completed);
   check("完成后思考行仍默认折叠且正文不入 DOM", completed.reasoningRows === 1 && completed.reasoningAria.join("|") === "false" && completed.reasoningBodies === "", completed);
   check("完成后答案正文仍不含思考内容", !/native-secret|inline-secret|cross-part-secret/.test(completed.answerText), completed);
 
@@ -232,6 +247,14 @@ async function main() {
   await sleep(150);
   const copiedUser = await evaluate(`navigator.clipboard.readText().catch((error) => "READ_FAILED:" + error.message)`);
   check("copy action preserves the visible user message", copiedUser === "实现复制回答", { copiedUser });
+  await evaluate(`document.querySelector('[data-copy]').click()`);
+  await waitFor(
+    `document.querySelector('[data-copy]').getAttribute("aria-label") === "内容已复制"`,
+    3000,
+    "code copy success feedback"
+  );
+  const copiedCode = await evaluate(`navigator.clipboard.readText().catch((error) => "READ_FAILED:" + error.message)`);
+  check("卡片复制按钮只复制内容", copiedCode === "HP = 0x12345678", { copiedCode });
   await evaluate(`document.querySelector('[data-assistant-action="copy"]').click()`);
   await waitFor(
     `document.querySelector('[data-assistant-action="copy"]').getAttribute("aria-label") === "回答已复制"`,

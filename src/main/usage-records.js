@@ -249,13 +249,13 @@ function addCompactUsage(target, item, pricing, firstTokenMs, totalDurationMs) {
   }
 }
 
-// 缓存命中率骤降判定：前一条 >= CACHE_DROP_PREV_FLOOR 且当前 < 前一条 * CACHE_DROP_RATIO。
+// 缓存骤降判定：命中率与缓存复用量都跌至前一条的一半以下。
 // （prefix cache 对前缀字节敏感：压缩、插入提醒、reasoning_content 回传都会触发。）
 const CACHE_DROP_PREV_FLOOR = 0.4;
 const CACHE_DROP_RATIO = 0.5;
 
 /**
- * 同会话相邻请求间做缓存命中率骤降检测，命中者打上 cacheDrop 标记。
+ * 同会话相邻请求间做缓存骤降检测，命中者打上 cacheDrop 标记。
  * 原地修改 requests（每个元素需有 file 或 id 与 usage.input/cacheRead）；
  * 顺序无关，内部按会话分组并按时间升序比较。
  */
@@ -269,14 +269,19 @@ function markCacheDrops(requests) {
   for (const list of bySession.values()) {
     list.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     let prevRate = null;
+    let prevCacheRead = null;
     for (const req of list) {
       const u = req.usage || {};
       const base = (u.input || 0) + (u.cacheRead || 0);
       const rate = base > 0 ? u.cacheRead / base : null;
-      if (prevRate != null && rate != null && prevRate >= CACHE_DROP_PREV_FLOOR && rate < prevRate * CACHE_DROP_RATIO) {
+      if (prevRate != null && rate != null && prevRate >= CACHE_DROP_PREV_FLOOR
+        && rate < prevRate * CACHE_DROP_RATIO && u.cacheRead < prevCacheRead * CACHE_DROP_RATIO) {
         req.cacheDrop = true;
       }
-      if (rate != null) prevRate = rate;
+      if (rate != null) {
+        prevRate = rate;
+        prevCacheRead = u.cacheRead || 0;
+      }
     }
   }
   return requests;

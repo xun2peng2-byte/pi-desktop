@@ -957,7 +957,7 @@ class UsageStore {
           }
           return { ...record, providerName: providerName(record.provider) };
         });
-      // 缓存命中率骤降检测：同会话相邻请求中，命中率从 >= 40% 跌到不足一半 → 标红。
+      // 缓存骤降检测：同会话相邻请求中，命中率和缓存复用量都显著下降 → 标红。
       // （prefix cache 对前缀字节敏感：压缩、插入提醒、reasoning_content 回传都会触发。）
       markCacheDrops(requests);
     }

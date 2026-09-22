@@ -477,12 +477,13 @@
 .md li { margin: 3px 0; }
 .md li::marker { color: var(--text-faint); }
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--tint); border: 1px solid var(--border); border-radius: 6px; padding: 1.5px 6px; }
-.md pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 13px; margin: 9px 0 13px; overflow: hidden; }
+.md pre { position: relative; background: var(--code-bg); border: 1px solid var(--border); border-radius: 14px; margin: 9px 0 13px; overflow: hidden; }
 .md pre .code-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 5px 8px 5px 14px;
+  min-height: 39px;
+  padding: 4px 7px 4px 14px;
   font-size: 11px;
   color: var(--text-faint);
   border-bottom: 1px solid var(--border);
@@ -490,18 +491,39 @@
   font-family: var(--mono);
   letter-spacing: 0;
 }
+.md pre .code-language { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md pre .code-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .md pre .code-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
-  padding: 2.5px 10px;
+  border-radius: 8px;
   color: var(--text-faint);
   cursor: pointer;
-  font-size: 11px;
   transition: color 0.14s var(--ease), background 0.14s, border-color 0.14s;
 }
 .md pre .code-header button:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
-.md pre code { display: block; background: none; border: none; padding: 13px 15px; overflow-x: auto; font-size: 12.5px; line-height: 1.62; }
+.md pre .code-header button:focus-visible { outline: none; box-shadow: var(--ring); }
+.md pre .code-header button:disabled { cursor: wait; opacity: 0.65; }
+.md pre .code-header button.copied { color: var(--green); opacity: 1; }
+.md pre .code-header button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.md pre code { display: block; background: none; border: none; padding: 14px 16px; overflow-x: auto; font-size: 12.5px; line-height: 1.62; }
+.md pre.code-block-plain .code-header {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.md pre.code-block-plain code { min-height: 48px; padding: 14px 56px 14px 17px; }
 .md blockquote { border-left: 2.5px solid var(--accent-border); background: var(--tint); border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 7px 14px; margin: 9px 0; color: var(--text-dim); }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }

@@ -230,3 +230,10 @@ test("a stale package configuration response cannot write into a closed modal", 
   assert.match(modal.innerHTML, /正在读取包配置/);
   assert.doesNotMatch(modal.innerHTML, /OLD/);
 });
+
+test("RPIV Advisor package has a graphical model and effort configurator", () => {
+  assert.match(source, /"advisor-picker": renderAdvisorConfig/);
+  assert.match(source, /inputId: "em-advisor-model"/);
+  assert.match(source, /inputId: "em-advisor-effort"/);
+  assert.match(source, /disabledForModels/);
+});

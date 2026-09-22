@@ -24,7 +24,11 @@ let emDiagPendingSeq = null;
 let emDiagRequestSeq = 0;
 let emPkgLog = null; // 上一次包操作日志 { lines: [], error: {message, detail} | null }
 let emRenderSeq = 0;
-const PACKAGE_CONFIG_RENDERERS = Object.freeze({ "model-picker": renderMagicContextConfig });
+const PACKAGE_CONFIG_RENDERERS = Object.freeze({
+  "model-picker": renderMagicContextConfig,
+  "advisor-picker": renderAdvisorConfig,
+});
+const ADVISOR_EFFORT_LEVELS = Object.freeze(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function emErrorResult(error, fallback) {
   const message = error && error.message
@@ -858,6 +862,97 @@ function renderMagicContextConfig(config) {
         return;
       }
       applyExtChangeResult(res, "Magic Context 配置已保存");
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function advisorEffortLevels(model) {
+  if (!model || !model.reasoning || model.unavailable) return [];
+  return ADVISOR_EFFORT_LEVELS.filter((level) => {
+    const mapped = model.thinkingLevelMap && model.thinkingLevelMap[level];
+    return mapped !== null && ((level !== "xhigh" && level !== "max") || mapped !== undefined);
+  });
+}
+
+function advisorEffortFieldHtml(models, modelKey, preferred) {
+  const model = models.find((item) => `${item.provider}/${item.id}` === modelKey);
+  const levels = advisorEffortLevels(model);
+  if (model && model.unavailable && ADVISOR_EFFORT_LEVELS.includes(preferred)) levels.push(preferred);
+  const value = levels.includes(preferred) ? preferred : "";
+  const options = [
+    { value: "", label: "不指定（使用模型默认）" },
+    ...levels.map((level) => ({ value: level, label: level === "high" ? "high（推荐）" : level })),
+  ];
+  return (
+    `<span class="pv-label">顾问推理等级</span>` +
+    UiSelect.markup({
+      inputId: "em-advisor-effort",
+      name: "em-advisor-effort",
+      value,
+      disabled: !model || !model.reasoning || model.unavailable,
+      options,
+    })
+  );
+}
+
+function renderAdvisorConfig(config) {
+  const m = els.extensionsModal;
+  const current = String(config.modelKey || "");
+  const models = [...state.models].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));
+  if (current && !models.some((model) => `${model.provider}/${model.id}` === current)) {
+    const [provider, ...parts] = current.split("/");
+    models.unshift({ provider, id: parts.join("/"), name: `${current}（当前不可用）`, reasoning: !!config.effort, unavailable: true });
+  }
+  const options = [
+    { value: "", label: "关闭 Advisor" },
+    ...models.map((model) => {
+      const value = `${model.provider}/${model.id}`;
+      const name = model.name && model.name !== model.id ? model.name : model.id;
+      return { value, label: `${model.provider} / ${name}` };
+    }),
+  ];
+  m.innerHTML =
+    `<h3>RPIV Advisor</h3>` +
+    `<div class="modal-message">选择处理任务时提供第二意见的顾问模型。配置保存在 <span class="mono">${escapeHtml(config.path)}</span>；现有 <span class="mono">disabledForModels</span> 与 <span class="mono">guidance</span> 高级设置会保留。</div>` +
+    `<div class="pv-form">` +
+    `<label class="pv-field"><span class="pv-label">顾问模型</span>` +
+    UiSelect.markup({
+      inputId: "em-advisor-model",
+      name: "em-advisor-model",
+      value: current,
+      valueTip: true,
+      options,
+    }) +
+    `</label>` +
+    `<label class="pv-field" id="em-advisor-effort-field">${advisorEffortFieldHtml(models, current, String(config.effort || ""))}</label>` +
+    `</div>` +
+    (!state.models.length ? `<div class="em-err-banner">当前没有可用模型；请先配置供应商或重新连接会话。</div>` : "") +
+    `<div class="modal-buttons"><button class="btn" id="em-back">返回</button><button class="btn btn-send" id="em-save-package">保存</button></div>`;
+  m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
+  m.querySelector("#em-advisor-model").addEventListener("change", (event) => {
+    const previous = m.querySelector("#em-advisor-effort").value;
+    const model = models.find((item) => `${item.provider}/${item.id}` === event.target.value);
+    const levels = advisorEffortLevels(model);
+    const next = levels.includes(previous) ? previous : levels.includes("high") ? "high" : "";
+    m.querySelector("#em-advisor-effort-field").innerHTML = advisorEffortFieldHtml(models, event.target.value, next);
+  });
+  m.querySelector("#em-save-package").addEventListener("click", async () => {
+    const button = m.querySelector("#em-save-package");
+    const modelKey = m.querySelector("#em-advisor-model").value;
+    const effort = modelKey ? m.querySelector("#em-advisor-effort").value : "";
+    button.disabled = true;
+    try {
+      const res = await emApiCall(
+        () => api.pkgSaveConfig(config.id, { modelKey, effort }),
+        "保存失败",
+      );
+      if (!res || !res.ok) {
+        showErrorToast((res && res.error) || "保存失败", res && res.detail);
+        return;
+      }
+      applyExtChangeResult(res, modelKey ? "RPIV Advisor 配置已保存" : "RPIV Advisor 已关闭");
     } finally {
       button.disabled = false;
     }
