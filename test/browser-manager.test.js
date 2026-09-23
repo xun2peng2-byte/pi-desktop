@@ -106,7 +106,7 @@ test("closing the last browser session also exits the browser", async () => {
 });
 
 test("screenshots stay inside the project artifact directory", async () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-browser-"));
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-browser-")));
   const target = resolveArtifactPath(cwd, ".pi/browser-artifacts/page.png", ".png");
   assert.equal(target, path.join(cwd, ".pi", "browser-artifacts", "page.png"));
   assert.throws(() => resolveArtifactPath(cwd, "../page.png", ".png"), /当前项目目录内/);

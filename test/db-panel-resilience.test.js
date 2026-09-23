@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { EventEmitter } = require("node:events");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
@@ -81,6 +82,33 @@ test("AI sends only one request while the first request is pending", async () =>
   assert.equal(aiCalls, 1);
 });
 
+test("不同窗口的 AI SQL 请求在主进程串行，结果不会串线", async () => {
+  const source = read("main/db/index.js");
+  const start = source.indexOf("function aiSql(");
+  const end = source.indexOf("\nfunction buildAiPrompt", start);
+  const client = new EventEmitter();
+  const sent = [];
+  client.sendCommand = async ({ message }) => { sent.push(message); };
+  const context = {
+    ensureAiClient: async () => ({ client }), buildAiPrompt: ({ question }) => question,
+    extractAssistantText: (message) => message.content[0].text,
+    extractSql: (text) => text, AI_TIMEOUT_MS: 1000, setTimeout, clearTimeout,
+  };
+  const aiSql = vm.runInNewContext(`let aiSqlQueue = Promise.resolve(); ${source.slice(start, end)}; aiSql`, context);
+  const first = aiSql({ question: "A" });
+  const second = aiSql({ question: "B" });
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ["A"]);
+  client.emit("event", { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "answer A" }] } });
+  client.emit("event", { type: "agent_end" });
+  assert.equal((await first).sql, "answer A");
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ["A", "B"]);
+  client.emit("event", { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "answer B" }] } });
+  client.emit("event", { type: "agent_end" });
+  assert.equal((await second).sql, "answer B");
+});
+
 test("SQL console dbQuery reject restores running state", async () => {
   const source = read("renderer/db-panel-console.js");
   const start = source.indexOf("  async function runStatements");
@@ -126,11 +154,12 @@ test("schema 读取失败不写入成功缓存", async () => {
   assert.equal(context.dp.schemaCache.size, 0);
 });
 
-test("多行新增失败：回退路径保留待提交行并重载", async () => {
+test("旧版逐条写入路径已删除：缺少事务 API 时不提交任何行", async () => {
   const source = read("renderer/db-panel-grid.js");
   const start = source.indexOf("  async function submit(g)");
   const end = source.indexOf("\n  async function revert", start);
   const calls = [];
+  const errors = [];
   let reloaded = 0;
   const context = vm.createContext({
     dirtyCount: () => 3,
@@ -144,16 +173,16 @@ test("多行新增失败：回退路径保留待提交行并重载", async () =>
     tab,
     ctx: {
       api: { dbInsertRow: async (_id, req) => { calls.push(req.values.id); return calls.length === 1 ? { ok: true, affectedRows: 1 } : { ok: false, error: "duplicate" }; } },
-      showErrorToast() {},
+      showErrorToast: (message) => errors.push(message),
       toast() {},
     },
   };
 
   await submit(g);
-  assert.deepEqual(calls, [1, 2]);
-  // 无事务回退路径可能已部分生效：保留待提交行并重载对齐
+  assert.deepEqual(calls, []);
   assert.deepEqual(tab.newRows.map((row) => row.values.id), [1, 2, 3]);
   assert.equal(reloaded, 1);
+  assert.match(errors[0], /部分更改可能已生效/);
 });
 
 test("批量提交走事务 API：失败整批回滚且保留待定更改", async () => {
@@ -190,6 +219,49 @@ test("批量提交走事务 API：失败整批回滚且保留待定更改", asyn
   assert.match(errors[0], /整批回滚/);
 });
 
+test("无事务数据库拒绝批量写入而不是提交半批数据", async () => {
+  const source = read("main/db/index.js");
+  const start = source.indexOf("async function inTransaction(");
+  const end = source.indexOf("\nconst EXPORT_PAGE_SIZE", start);
+  const apply = vm.runInNewContext(`${source.slice(start, end)}; runInTransaction`);
+  let writes = 0;
+  const entry = { raw: {}, adapter: { insertRow: async () => { writes++; return { affectedRows: 1 }; } } };
+  await assert.rejects(apply(entry, { table: "items" }, [{ kind: "insert" }, { kind: "insert" }]), /不支持事务/);
+  assert.equal(writes, 0);
+});
+
+test("Oracle 只读事务期间关闭 autoCommit，退出时恢复", async () => {
+  const source = read("main/db/index.js");
+  const start = source.indexOf("async function runAgentReadOnly(");
+  const end = source.indexOf("\nasync function describeForAgent", start);
+  const states = [];
+  const oracle = { run: async (raw, sql) => { states.push([sql, raw.inTx]); } };
+  const runReadOnly = vm.runInNewContext(`${source.slice(start, end)}; runAgentReadOnly`, {
+    oracle, mysql: {}, postgres: {}, sqlite: {}, clickhouse: {}, AGENT_QUERY_TIMEOUT_MS: 30000,
+  });
+  const raw = { inTx: false };
+  assert.equal(await runReadOnly({ adapter: oracle, raw }, "SELECT 1", {
+    execute: () => { states.push(["SELECT 1", raw.inTx]); return 42; },
+  }), 42);
+  assert.deepEqual(states, [["SET TRANSACTION READ ONLY", true], ["SELECT 1", true], ["ROLLBACK", true]]);
+  assert.equal(raw.inTx, false);
+});
+
+test("常规 MySQL/PostgreSQL SELECT 在数据库端限行，不改写带锁或写入的 SQL", () => {
+  const source = read("main/db/index.js");
+  const start = source.indexOf("function limitedAgentSql(");
+  const end = source.indexOf("\nasync function runAgentReadOnly", start);
+  const mysql = {};
+  const postgres = {};
+  const pglite = {};
+  const limit = vm.runInNewContext(`${source.slice(start, end)}; boundedConsoleSql`, { mysql, postgres, pglite, oracle: {} });
+  assert.equal(limit(mysql, "SELECT id FROM items;", 101), "SELECT * FROM (SELECT id FROM items) AS pi_database_tool LIMIT 101");
+  assert.equal(limit(postgres, "WITH x AS (SELECT 1) SELECT * FROM x", 101), "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) AS pi_database_tool LIMIT 101");
+  for (const sql of ["SELECT * FROM items FOR UPDATE", "SELECT 1; DELETE FROM items", "WITH changed AS (UPDATE items SET id=2 RETURNING *) SELECT * FROM changed"]) {
+    assert.equal(limit(postgres, sql, 101), sql);
+  }
+});
+
 test("统一剪贴板 API 的拒绝会返回失败而不是产生未处理 rejection", async () => {
   const source = read("renderer/app.js");
   const start = source.indexOf("async function copyText");
@@ -221,4 +293,14 @@ test("数据库适配器接收控制台查询超时", async () => {
   let clickhouseRequest;
   await clickhouse.run({ conn: { query: async (request) => { clickhouseRequest = request; return { json: async () => ({ meta: [], data: [] }) }; } } }, "SELECT 1", undefined, { timeoutMs: 1234 });
   assert.deepEqual(clickhouseRequest.clickhouse_settings, { max_execution_time: 2 });
+
+  await clickhouse.run({ conn: { query: async (request) => { clickhouseRequest = request; return { json: async () => ({ meta: [], data: [] }) }; } } }, "SELECT 1", undefined, { maxRows: 13 });
+  assert.equal(clickhouseRequest.clickhouse_settings.max_result_rows, 13);
+
+  const oracle = require("../src/main/db/oracle");
+  let oracleOptions;
+  await oracle.run({ oracledb: { OUT_FORMAT_OBJECT: 1 }, conn: {
+    execute: async (_sql, _binds, options) => { oracleOptions = options; return { rowsAffected: 0 }; },
+  } }, "SELECT 1", [], { maxRows: 13 });
+  assert.equal(oracleOptions.maxRows, 13);
 });

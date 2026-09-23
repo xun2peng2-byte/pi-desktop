@@ -614,14 +614,15 @@ window.DbPanel = (() => {
       tooltip: `${src.name} · ${grpName} · ${tableName}`,
       where: "", orderBy: [], page: 0,
     };
-    if (src.type === "clickhouse") {
+    tab.allowInsert = !src.readOnly;
+    if (src.readOnly) {
+      tab.readonly = true;
+      tab.readonlyReason = "只读数据源";
+      tab.readonlyHint = "该数据源已开启只读保护，不能插入新行";
+    } else if (src.type === "clickhouse") {
       tab.readonly = true; // OLAP：网格只读
       tab.readonlyReason = "OLAP 只读";
       tab.readonlyHint = "ClickHouse 是 OLAP 数据库，行级 UPDATE/DELETE 为重量级 mutation";
-    } else if (src.readOnly) {
-      tab.readonly = true; // 数据源级只读保护
-      tab.readonlyReason = "只读数据源";
-      tab.readonlyHint = "该数据源已勾选“只读保护”，只允许插入新行";
     }
     tab.controller = DbGrid.create({ ctx, panel: api, tab });
     dp.tabs.push(tab);
@@ -874,6 +875,10 @@ window.DbPanel = (() => {
     } else if (field === "ssl.enabled") {
       const body = dp.dialog.el.querySelector(".db-ssl-body");
       if (body) body.hidden = !e.target.checked;
+      if (dp.dialog.source.type === "clickhouse") {
+        const port = dp.dialog.el.querySelector('[data-field="port"]');
+        if (port && Number(port.value) === (e.target.checked ? 8123 : 8443)) port.value = e.target.checked ? "8443" : "8123";
+      }
     } else if (field === "ssh.authType") {
       const isKey = e.target.value === "key";
       dp.dialog.el.querySelectorAll(".db-ssh-pw").forEach((el) => (el.hidden = isKey));

@@ -286,9 +286,9 @@ window.DbGrid = (() => {
       bar.querySelector(".dbg-pending-label").innerHTML =
         `<span class="dbg-nopk" data-tip="${escapeHtml(tab.readonlyHint || "只读视图：仅允许插入新行")}">${escapeHtml(reason)}</span>` +
         (news ? `<span class="dbg-pending-n">${news} 行待插入</span>` : "");
-      bar.querySelector('[data-gaction="add-row"]').hidden = false;
+      bar.querySelector('[data-gaction="add-row"]').hidden = tab.allowInsert === false;
       const submitBtn = bar.querySelector('[data-gaction="submit"]');
-      submitBtn.hidden = false;
+      submitBtn.hidden = tab.allowInsert === false;
       submitBtn.disabled = !news;
       PiTooltip.setText(submitBtn, "插入选中行（INSERT）");
       for (const act of ["revert", "delete-row"]) bar.querySelector(`[data-gaction="${act}"]`).hidden = true;
@@ -343,7 +343,7 @@ window.DbGrid = (() => {
     const ri = td.dataset.ri !== undefined ? Number(td.dataset.ri) : null;
     const ni = td.dataset.ni !== undefined ? Number(td.dataset.ni) : null;
     // 只读（OLAP）：存量行禁改，新行（待 INSERT）仍可编辑
-    if (tab.readonly && ni === null) {
+    if (tab.readonly && (ni === null || tab.allowInsert === false)) {
       g.ctx.toast("OLAP 只读：行级修改请用 SQL 控制台执行 ALTER … UPDATE", "warning", 3200);
       return;
     }
@@ -592,41 +592,18 @@ window.DbGrid = (() => {
     load(g);
   }
 
-  /**
-   * 批量更改出口：优先走主进程单事务（BEGIN…COMMIT，任一项失败整批回滚，影响 0 行视为冲突）；
-   * 旧版没暴露 dbApplyChanges 时逐条回退（无原子性）。
-   */
+  /** 批量更改统一走主进程事务 API，不降级为逐条写入。 */
   async function applyOps(g, ops) {
     const { ctx, tab } = g;
-    if (typeof ctx.api.dbApplyChanges === "function") {
-      let r;
-      try {
-        r = await ctx.api.dbApplyChanges(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, ops });
-      } catch (error) {
-        return { ok: false, error: error.message || String(error), applied: 0, transactional: true, partial: false };
-      }
+    try {
+      const r = await ctx.api.dbApplyChanges(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, ops });
       if (!r || r.ok === false) {
-        return { ok: false, error: (r && r.error) || "未知错误", applied: 0, transactional: true, partial: false };
+        return { ok: false, error: (r && r.error) || "未知错误", applied: 0, transactional: r?.transactional !== false, partial: r?.transactional === false };
       }
       return { ok: true, applied: Number(r.applied) || 0, transactional: r.transactional !== false };
+    } catch (error) {
+      return { ok: false, error: error.message || String(error), applied: 0, transactional: false, partial: true };
     }
-    let applied = 0;
-    for (const op of ops) {
-      const req = { db: tab.db, schema: tab.schema, table: tab.table, ...op };
-      let r;
-      try {
-        r = op.kind === "insert" ? await ctx.api.dbInsertRow(tab.sourceId, req)
-          : op.kind === "delete" ? await ctx.api.dbDeleteRow(tab.sourceId, req)
-            : await ctx.api.dbUpdateCell(tab.sourceId, req);
-      } catch (error) {
-        return { ok: false, error: error.message || String(error), applied, transactional: false, partial: applied > 0 };
-      }
-      if (!r || r.ok === false) {
-        return { ok: false, error: (r && r.error) || "未知错误", applied, transactional: false, partial: applied > 0 };
-      }
-      applied += Number.isFinite(Number(r.affectedRows)) ? Number(r.affectedRows) : 1;
-    }
-    return { ok: true, applied, transactional: false };
   }
 
   async function revert(g) {
@@ -637,6 +614,7 @@ window.DbGrid = (() => {
 
   function addRow(g, baseValues) {
     const { tab } = g;
+    if (tab.allowInsert === false) return;
     tab.newRows.push({ values: baseValues ? { ...baseValues } : {} });
     renderTable(g);
     renderEditBar(g);
@@ -1415,17 +1393,20 @@ window.DbGrid = (() => {
 
   async function importFromFile(g) {
     const { ctx, tab } = g;
-    if (typeof ctx.api.dbImportFile !== "function") return ctx.toast("当前版本不支持导入", "warning", 2200);
+    if (tab.allowInsert === false) return ctx.toast("只读数据源不能导入", "warning", 2200);
     const columns = visibleColumns(tab).map((c) => c.name);
     const ok = await ctx.confirmDialog({
       title: "导入数据",
-      message: `从 CSV / TSV 文件导入到「${tab.table}」？表头与列名匹配时按名称映射，否则按列顺序；整批在一个事务中写入，失败自动回滚。`,
+      message: `从 CSV / TSV 文件导入到「${tab.table}」？表头与列名匹配时按名称映射，否则按列顺序；${tab.dialect === "clickhouse" ? "ClickHouse 无事务，仅支持单行导入。" : "整批在一个事务中写入，失败自动回滚。"}`,
       okText: "选择文件",
     });
     if (!ok) return;
     const r = await ctx.api.dbImportFile(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, columns });
     if (!r || r.canceled) return;
-    if (!r.ok) return ctx.showErrorToast(`导入失败（已回滚）：${r.error}`);
+    if (!r.ok) {
+      if (r.transactional === false) load(g);
+      return ctx.showErrorToast(`导入失败（${r.transactional === false ? "无法确认是否已写入，请刷新核对" : "已回滚"}）：${r.error}`);
+    }
     ctx.toast(`已导入 ${r.imported} 行（${r.headerUsed ? "按表头匹配" : "按列顺序"}）`, "info", 3600);
     load(g);
   }

@@ -123,6 +123,7 @@ async function runDeviceAction(action, id, failure) {
     showErrorToast(failure, (result && result.error) || "未知错误");
     return;
   }
+  if (result.requiresRePairing) toast("配对密钥已作废，所有手机需重新扫码连接", "warning");
   const status = await api.remoteControlStatus();
   if (status && status.ok) remoteControlStatus = status;
   renderRemoteControl();

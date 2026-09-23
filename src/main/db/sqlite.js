@@ -54,7 +54,13 @@ async function run(raw, sql, params, options = {}) {
   const isSelect = /^(SELECT|WITH|PRAGMA|EXPLAIN|VALUES)$/i.test(verb);
   const stmt = raw.conn.prepare(trimmed.replace(/;\s*$/, ""));
   if (isSelect) {
-    const rows = stmt.all();
+    const rows = options.maxRows ? [] : stmt.all();
+    if (options.maxRows) {
+      for (const row of stmt.iterate()) {
+        rows.push(row);
+        if (rows.length >= options.maxRows) break;
+      }
+    }
     const decl = stmt.columns ? stmt.columns() : [];
     const columns = decl.length
       ? decl.map((c) => ({ name: c.name, type: c.type || "" }))
@@ -67,8 +73,8 @@ async function run(raw, sql, params, options = {}) {
   return { columns: [], rows: [], affectedRows: Number(info.changes) };
 }
 
-async function runReadOnly(raw, sql) {
-  return run(raw, sql);
+async function runReadOnly(raw, sql, options = {}) {
+  return run(raw, sql, undefined, options);
 }
 
 function mapRow(row) {
@@ -125,19 +131,20 @@ async function pkColumns(raw, _db, table) {
   return pk;
 }
 
-async function openTable(raw, { table, where, orderBy, offset, limit }) {
+async function openTable(raw, { table, where, orderBy, offset, limit, metadata = true }) {
   const from = `FROM ${qi(table)}`;
   const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
   const orderSql = orderBy && orderBy.length
     ? " ORDER BY " + orderBy.map((o) => `${qi(o.column)} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ")
     : "";
-  const [data, count, pk] = await Promise.all([
-    run(raw, `SELECT rowid AS __rowid__, * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`).catch(() =>
-      run(raw, `SELECT * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`)
-    ),
-    run(raw, `SELECT COUNT(*) AS n ${from}${whereSql}`),
-    pkColumns(raw, null, table),
-  ]);
+  const dataPromise = run(raw, `SELECT rowid AS __rowid__, * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`).catch(() =>
+    run(raw, `SELECT * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`)
+  );
+  if (!metadata) {
+    const data = await dataPromise;
+    return { columns: data.columns, rows: data.rows, total: null, pk: [] };
+  }
+  const [data, count, pk] = await Promise.all([dataPromise, run(raw, `SELECT COUNT(*) AS n ${from}${whereSql}`), pkColumns(raw, null, table)]);
   return { columns: data.columns, rows: data.rows, total: Number(count.rows[0] ? count.rows[0].n : 0), pk };
 }
 

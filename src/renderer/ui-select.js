@@ -1,7 +1,7 @@
 // 全应用统一下拉组件 —— 唯一实现（.pv-select 结构 + 点击 / 键盘 / 关闭行为）
 //
 // 用法：
-//   markup({ value, options, className, triggerId, valueId, menuId, inputId, field, inputClass,
+  //   markup({ value, options, className, triggerId, valueId, menuId, inputId, field, inputClass,
 //            name, tip, ariaLabel, labelledBy, disabled, valueTip, groups, triggerAttrs, menuAttrs })
 //   UiSelect.bind(root)              // 在容器上委托事件（只需一次）
 //   UiSelect.open(trigger) / closeAll()
@@ -54,12 +54,14 @@ window.UiSelect = (() => {
     // 菜单 id 缺省时自动生成：保证 aria-controls 始终指向真实菜单，且重复渲染保持稳定
     const menuId = opts.menuId || autoMenuId(opts);
     const menuBody = [
+      opts.searchPlaceholder ? `<input type="search" class="pv-select-search" aria-label="${esc(opts.searchPlaceholder)}" placeholder="${esc(opts.searchPlaceholder)}" autocomplete="off">` : "",
       plain.map((o) => optionHtml(o, String(o.value) === value)).join(""),
       groups
         ? groups
             .map((group) => `<div class="pv-select-group">${esc(group.label)}</div>${group.options.map((o) => optionHtml(o, String(o.value) === value)).join("")}`)
             .join("")
         : "",
+      opts.searchPlaceholder ? '<div class="pv-select-no-results" hidden>没有匹配的供应商</div>' : "",
     ].join("");
     return (
       `<div class="pv-select${opts.className ? " " + opts.className : ""}"${opts.tip ? ` data-tip="${esc(opts.tip)}"` : ""}${attrString(opts.wrapAttrs)}>` +
@@ -95,6 +97,15 @@ window.UiSelect = (() => {
     closeAll(wrap.ownerDocument || document);
     trigger.setAttribute("aria-expanded", "true");
     menu.classList.remove("hidden");
+    const search = menu.querySelector(".pv-select-search");
+    if (search) {
+      search.value = "";
+      filterSearch(search);
+      if (focusTarget === "search") {
+        search.focus();
+        return;
+      }
+    }
     const options = [...menu.querySelectorAll(".pv-select-option")];
     const target =
       focusTarget === "last" ? options.at(-1)
@@ -153,13 +164,45 @@ window.UiSelect = (() => {
     const trigger = e.target.closest(".pv-select-trigger");
     if (!trigger) return;
     if (trigger.getAttribute("aria-expanded") === "true") closeMenu(trigger);
-    else openMenu(trigger);
+    else openMenu(trigger, "search");
+  }
+
+  function filterSearch(search) {
+    const menu = search.closest(".pv-select-menu");
+    const query = search.value.trim().toLocaleLowerCase();
+    let visible = 0;
+    for (const option of menu.querySelectorAll(".pv-select-option")) {
+      option.hidden = !!query && (option.dataset.value === "all" || !`${option.dataset.label} ${option.dataset.value}`.toLocaleLowerCase().includes(query));
+      if (!option.hidden) visible++;
+    }
+    menu.querySelector(".pv-select-no-results").hidden = visible > 0;
+  }
+
+  function onInput(e) {
+    if (e.target.matches(".pv-select-search")) filterSearch(e.target);
+  }
+
+  function onSearchKeydown(e) {
+    const trigger = e.target.closest(".pv-select").querySelector(".pv-select-trigger");
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(trigger, true);
+    } else if (e.key === "ArrowDown" || e.key === "Enter") {
+      const first = [...e.target.closest(".pv-select-menu").querySelectorAll(".pv-select-option")].find((item) => !item.hidden);
+      if (first) {
+        e.preventDefault();
+        if (e.key === "Enter") choose(first);
+        else first.focus();
+      }
+    }
   }
 
   function onKeydown(e) {
+    if (e.target.matches(".pv-select-search")) return onSearchKeydown(e);
     const option = e.target.closest(".pv-select-option");
     if (option) {
-      const options = [...option.closest(".pv-select-menu").querySelectorAll(".pv-select-option")];
+      const options = [...option.closest(".pv-select-menu").querySelectorAll(".pv-select-option")].filter((item) => !item.hidden);
       const index = options.indexOf(option);
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -202,6 +245,7 @@ window.UiSelect = (() => {
     if (!root || root.dataset.uiSelectBound === "1") return;
     root.dataset.uiSelectBound = "1";
     root.addEventListener("click", onClick);
+    root.addEventListener("input", onInput);
     root.addEventListener("keydown", onKeydown);
     document.addEventListener("pointerdown", (e) => {
       if (!e.target.closest(".pv-select")) closeAll(root);

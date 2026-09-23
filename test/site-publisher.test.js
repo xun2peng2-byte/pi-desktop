@@ -24,7 +24,7 @@ const {
 const ROOT = path.join(__dirname, "..");
 
 function temporaryProject(t, packageName = "pi-desktop", version = "1.5.4") {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-publisher-"));
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-publisher-")));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.mkdirSync(path.join(cwd, "tools"));
   fs.writeFileSync(path.join(cwd, "package.json"), `${JSON.stringify({ name: packageName, version }, null, 2)}\n`);

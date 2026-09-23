@@ -60,6 +60,16 @@ test("分组（本地/远端/标签）与禁用态可用", () => {
   assert.match(html, /value="v1"/);
 });
 
+test("可搜索下拉只为指定菜单渲染搜索框和空结果提示", () => {
+  const html = UiSelect.markup({
+    name: "provider", value: "all", searchPlaceholder: "搜索供应商",
+    options: [{ value: "all", label: "全部 Provider" }, { value: "a", label: "甲" }],
+  });
+  assert.match(html, /type="search" class="pv-select-search" aria-label="搜索供应商"/);
+  assert.match(html, /class="pv-select-no-results" hidden/);
+  assert.doesNotMatch(UiSelect.markup({ options: [{ value: "a", label: "甲" }] }), /pv-select-search/);
+});
+
 test("menu 缺省自动生成 aria-controls 与菜单 id（供辅助技术与测试定位）", () => {
   const html = UiSelect.markup({ value: "a", options: [{ value: "a", label: "A" }] });
   const id = /aria-controls="([^"]+)"/.exec(html);

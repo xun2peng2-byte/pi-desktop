@@ -107,10 +107,13 @@ class AppConfigStore {
     }
   }
 
-  update(mutator) {
+  update(mutator, { strict = true } = {}) {
     const config = this.read();
     const result = mutator(config);
-    this.write(config);
+    if (strict) {
+      this.writeStrict(config);
+      this.cancelPendingWrite();
+    } else this.write(config);
     return result;
   }
 
@@ -159,7 +162,7 @@ class AppConfigStore {
         config.projects.splice(projectState.pinnedProjects.length, 0, cwd);
         config.projects = config.projects.slice(0, 20);
       }
-    });
+    }, { strict: false });
   }
 
   getPinned() {

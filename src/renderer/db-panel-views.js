@@ -292,9 +292,9 @@ window.DbViews = (() => {
         <label class="db-check"><input type="checkbox" data-field="readOnly" ${src.readOnly ? "checked" : ""} /><span>只读保护（禁止网格编辑、AI 写入与导入）</span></label>
         ${type === "sqlite" ? sqliteFields(src) : ""}
         ${type === "pglite" ? `<div class="db-note">${icon("db")}沙箱数据保存在应用数据目录（按数据源隔离），无需外部服务，删除数据源即清空。</div>` : ""}
-        ${type === "clickhouse" ? `<div class="db-note">${icon("warn")}ClickHouse 是 OLAP 数据库：表数据只读浏览，修改请用 SQL 控制台执行 ALTER … UPDATE/DELETE。</div>` : ""}
+        ${type === "clickhouse" ? `<div class="db-note">${icon("warn")}ClickHouse 是 OLAP 数据库：网格可插入新行；修改已有行请用 SQL 控制台执行 ALTER … UPDATE/DELETE。</div>` : ""}
         ${NET_TYPES.has(type) ? hostFields(src) : ""}
-        ${NET_TYPES.has(type) && type !== "clickhouse" ? sshFields(ssh) : ""}
+        ${NET_TYPES.has(type) ? sshFields(ssh) : ""}
         ${driver && !driver.installed ? `
         <div class="db-driver-callout">
           ${icon("warn")}<span>${e(driver.label)} 驱动未安装</span>
@@ -322,7 +322,7 @@ window.DbViews = (() => {
   }
 
   function hostFields(src) {
-    const port = src.port || defaultPort(src.type);
+    const port = src.port || (src.type === "clickhouse" && src.ssl?.enabled ? 8443 : defaultPort(src.type));
     const dbLabel = src.type === "mysql" ? "数据库（可空，默认全库）" : src.type === "clickhouse" ? "数据库（默认 default）" : "数据库";
     const dbPlaceholder = src.type === "postgres" ? "postgres" : src.type === "clickhouse" ? "default" : "";
     const dbField = src.type === "oracle"
@@ -348,7 +348,8 @@ window.DbViews = (() => {
         <input class="db-input" data-field="password" type="password" placeholder="${src.hasPassword ? "（已保存，留空不变）" : ""}" value="" /></label>
       <label class="db-check"><input type="checkbox" data-field="savePassword" ${src.hasPassword !== false ? "checked" : ""} /><span>保存密码</span></label>
     </div>
-    ${src.type === "mysql" || src.type === "postgres" ? sslFields(src) : ""}`;
+    ${src.type === "mysql" || src.type === "postgres" ? sslFields(src) : ""}
+    ${src.type === "clickhouse" ? `<label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${src.ssl?.enabled ? "checked" : ""} /><span>使用 HTTPS（系统信任证书）</span></label>` : ""}`;
   }
 
   /** SSL / TLS（MySQL、PostgreSQL）：证书路径存配置，连接时读取，密码仍加密存储 */

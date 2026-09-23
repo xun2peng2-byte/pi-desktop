@@ -9,10 +9,8 @@ tools/release.config.json
 /runtime/
 native/usage-parser/target/
 
-# PyCharm 插件构建缓存与产物
-/pycharm-plugin/.gradle/
-/pycharm-plugin/.intellijPlatform/
-/pycharm-plugin/build/
+# 旧 PyCharm 插件目录只剩构建缓存与产物（插件源码已不在仓库）
+/pycharm-plugin/
 
 *.log
 
@@ -24,6 +22,10 @@ native/usage-parser/target/
 #   测试跑完自己删，不需要规则兜底）
 .tmp-e2e/
 .tmp-remote-upload/
+.tmp-release/
+.deploy-tmp/
+.tmp-set-dsh-permission.js
+/bash.exe.stackdump
 .pi/browser-artifacts/
 *.pid
 /*.png

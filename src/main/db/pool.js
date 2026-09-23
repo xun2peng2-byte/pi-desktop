@@ -11,14 +11,6 @@
 
 const IDLE_PING_MS = 30000; // 空闲超过该时长，执行前先探活
 
-// 只读动词：连接失效后可安全重放
-const READ_VERB = /^(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|EXISTS|VALUES|PRAGMA|USE|SET)\b/i;
-
-/** SQL 是否只读（决定连接失效后能否安全重放） */
-function isReadSql(sql) {
-  return READ_VERB.test(String(sql || "").trim());
-}
-
 /**
  * 连接失效错误分类：
  *  - "safe"   ：连接已确认死亡且请求未发出 → 重放安全（读/写皆可）
@@ -104,8 +96,9 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
     const adapter = adapters[src.type];
     if (!adapter) throw new Error(`未知数据源类型：${src.type}`);
     conns.set(id, { adapter, raw: null, status: "connecting", error: null });
+    let raw;
     try {
-      const raw = await adapter.createRaw(effectiveConfig(src));
+      raw = await adapter.createRaw(effectiveConfig(src));
       // 驱动级 error 监听：连接被服务器/网络静默关闭时立即标记失效（pg 不监听会 uncaught 崩溃）
       if (adapter.attachErrorHandler) {
         adapter.attachErrorHandler(raw, (err) => markDead(id, raw, err));
@@ -127,6 +120,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       });
       return { serverVersion: info };
     } catch (err) {
+      if (raw) adapter.closeRaw(raw);
       conns.set(id, { adapter, raw: null, status: "error", error: err.message });
       throw err;
     }
@@ -249,4 +243,4 @@ async function probeVersion(adapter, raw) {
   }
 }
 
-module.exports = { createPool, classifyConnError, isReadSql, IDLE_PING_MS };
+module.exports = { createPool, classifyConnError, IDLE_PING_MS };

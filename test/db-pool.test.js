@@ -4,7 +4,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createPool, classifyConnError, isReadSql } = require("../src/main/db/pool");
+const { createPool, classifyConnError } = require("../src/main/db/pool");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -61,23 +61,6 @@ const TASK = (sql) => (entry) => entry.adapter.run(entry.raw, sql);
 // ---------------------------------------------------------------------------
 // 纯函数
 // ---------------------------------------------------------------------------
-
-test("isReadSql 正确判定读写", () => {
-  assert.equal(isReadSql("SELECT * FROM t"), true);
-  assert.equal(isReadSql("  with x as (select 1) select * from x"), true);
-  assert.equal(isReadSql("SHOW TABLES"), true);
-  assert.equal(isReadSql("describe t"), true);
-  assert.equal(isReadSql("EXPLAIN SELECT 1"), true);
-  assert.equal(isReadSql("VALUES (1)"), true);
-  assert.equal(isReadSql("PRAGMA table_info(t)"), true);
-  assert.equal(isReadSql("USE mydb"), true);
-  assert.equal(isReadSql("SET search_path TO a"), true);
-  assert.equal(isReadSql("INSERT INTO t VALUES (1)"), false);
-  assert.equal(isReadSql("update t set a=1"), false);
-  assert.equal(isReadSql("DELETE FROM t"), false);
-  assert.equal(isReadSql("ALTER TABLE t ADD c INT"), false);
-  assert.equal(isReadSql(""), false);
-});
 
 test("classifyConnError：safe（请求未发出，可安全重放）", () => {
   assert.equal(classifyConnError({ code: "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR" }), "safe");

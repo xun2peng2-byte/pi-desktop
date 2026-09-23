@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const db = require("../src/main/db");
@@ -139,4 +141,34 @@ test("database source IPC keeps PGlite configuration when directory removal fail
   assert.match(result.error, /disk busy/);
   assert.equal(f.config().dbSources[id].name, "Local");
   assert.equal(f.writes.length, 0);
+});
+
+test("read-only SQLite console rejects writes and leaves data unchanged", async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "readonly-db-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const filePath = path.join(root, "readonly.sqlite");
+  const { DatabaseSync } = require("node:sqlite");
+  const connection = new DatabaseSync(filePath);
+  connection.exec("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+  connection.close();
+  const id = "012345abcdef";
+  const f = fixture({ [id]: { id, type: "sqlite", name: "Protected", filePath, readOnly: true } });
+  const query = (sql) => f.handlers.get("db:query")({}, id, sql, null, null, 50, {});
+  const sqlite = require("../src/main/db/sqlite");
+  const originalOpen = sqlite.openTable;
+  const states = [];
+  sqlite.openTable = async (raw, request) => {
+    states.push(raw.conn.prepare("PRAGMA query_only").get().query_only);
+    return originalOpen(raw, request);
+  };
+  t.after(() => { sqlite.openTable = originalOpen; });
+  assert.equal((await query("SELECT * FROM items")).ok, true);
+  for (const sql of ["PRAGMA user_version = 5", "WITH changed AS (UPDATE items SET id = 2 RETURNING *) SELECT * FROM changed", "SELECT 1; DROP TABLE items"]) {
+    assert.equal((await query(sql)).ok, false, sql);
+  }
+  const page = await f.handlers.get("db:openTable")({}, id, { table: "items", offset: 0, limit: 10 });
+  assert.equal(page.ok, true, page.error);
+  assert.deepEqual(states, [1]);
+  assert.equal((await f.handlers.get("db:explain")({}, id, "DELETE FROM items", null, null)).ok, false);
+  assert.equal((await query("SELECT * FROM items")).rows.length, 0);
 });

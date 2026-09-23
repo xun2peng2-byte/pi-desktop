@@ -4,8 +4,10 @@
 "use strict";
 
 const { requireDriver } = require("./drivers");
+const { openTunnel } = require("./ssh-tunnel");
 
 const DEFAULT_PORT = 8123;
+const HTTPS_PORT = 8443;
 
 function qi(name) {
   return "`" + String(name).replace(/`/g, "``") + "`";
@@ -16,21 +18,40 @@ function qualified(db, table) {
 }
 
 async function createRaw(config) {
+  const hostname = config.host || "127.0.0.1";
+  const secure = config.ssl?.enabled === true;
+  if (secure && (config.ssl.caPath || config.ssl.certPath || config.ssl.keyPath || config.ssh?.enabled)) {
+    throw new Error("ClickHouse HTTPS 使用系统信任的证书；自定义证书与同时启用 SSH 隧道暂不支持");
+  }
+  if (!secure && !config.ssh?.enabled && !/^(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i.test(hostname)) {
+    throw new Error("远程 ClickHouse 必须启用 HTTPS 或 SSH 隧道，不能用明文 HTTP 发送密码");
+  }
   const { createClient } = requireDriver("clickhouse");
-  const client = createClient({
-    url: `http://${config.host || "127.0.0.1"}:${Number(config.port) || DEFAULT_PORT}`,
-    username: config.user || "default",
-    password: config.password || "",
-    database: config.database || "default",
-    request_timeout: 15000,
-  });
-  // 保留连接参数：KILL QUERY 需要另开一个客户端发命令
-  return { conn: client, tunnel: null, config: { ...config } };
+  const tunnel = config.ssh?.enabled
+    ? await openTunnel({ ...config.ssh, targetHost: hostname, targetPort: Number(config.port) || DEFAULT_PORT })
+    : null;
+  const host = tunnel ? "127.0.0.1" : hostname === "::1" ? "[::1]" : hostname;
+  const url = `${secure ? "https" : "http"}://${host}:${tunnel?.port || Number(config.port) || (secure ? HTTPS_PORT : DEFAULT_PORT)}`;
+  try {
+    const conn = createClient({
+      url,
+      username: config.user || "default",
+      password: config.password || "",
+      database: config.database || "default",
+      request_timeout: 15000,
+    });
+    // KILL QUERY opens a second client through the same URL/tunnel.
+    return { conn, tunnel, url, config: { ...config } };
+  } catch (error) {
+    tunnel?.close();
+    throw error;
+  }
 }
 
 function closeRaw(raw) {
   if (!raw) return;
   try { raw.conn.close(); } catch { /* ignore */ }
+  raw.tunnel?.close();
 }
 
 /** 空闲探活：HTTP 协议下轻量 SELECT 1 */
@@ -75,6 +96,10 @@ async function run(raw, sql, params, options = {}) {
   const settings = {};
   if (timeoutSeconds) settings.max_execution_time = timeoutSeconds;
   if (options.queryId) settings.query_id = String(options.queryId);
+  if (SELECT_LIKE.test(trimmed) && options.maxRows) {
+    settings.max_result_rows = Math.max(1, Number(options.maxRows));
+    settings.result_overflow_mode = "break";
+  }
   const applied = Object.keys(settings).length ? settings : undefined;
   raw.lastQueryId = options.queryId || null;
   try {
@@ -94,7 +119,7 @@ async function cancel(raw) {
   if (!id || !raw.config) return false;
   const { createClient } = requireDriver("clickhouse");
   const killer = createClient({
-    url: `http://${raw.config.host || "127.0.0.1"}:${Number(raw.config.port) || DEFAULT_PORT}`,
+    url: raw.url,
     username: raw.config.user || "default",
     password: raw.config.password || "",
     request_timeout: 5000,
@@ -111,7 +136,7 @@ async function cancel(raw) {
 
 async function runReadOnly(raw, sql, options = {}) {
   const timeoutSeconds = Math.max(1, Math.ceil((Number(options.timeoutMs) || 30000) / 1000));
-  const maxRows = Math.max(1, Math.min(1000, Number(options.maxRows) || 201));
+  const maxRows = Math.max(1, Math.min(10001, Number(options.maxRows) || 201));
   return queryRows(raw, sql.trim().replace(/;\s*$/, ""), {
     readonly: 2,
     max_execution_time: timeoutSeconds,
@@ -189,14 +214,16 @@ async function pkColumns(raw, db, table) {
   return cols.filter((c) => c.isPk).map((c) => c.name);
 }
 
-async function openTable(raw, { db, table, where, orderBy, offset, limit }) {
+async function openTable(raw, { db, table, where, orderBy, offset, limit, metadata = true, readOnly = false }) {
   const from = `FROM ${qualified(db, table)}`;
   const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
   const orderSql = orderBy && orderBy.length
     ? " ORDER BY " + orderBy.map((o) => `${qi(o.column)} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ")
     : "";
-  const data = await run(raw, `SELECT * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`);
-  const count = await run(raw, `SELECT count() AS n ${from}${whereSql}`);
+  const read = readOnly ? (sql, maxRows) => runReadOnly(raw, sql, { maxRows }) : (sql) => run(raw, sql);
+  const data = await read(`SELECT * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`, Number(limit));
+  if (!metadata) return { columns: data.columns, rows: data.rows, total: null, pk: [] };
+  const count = await read(`SELECT count() AS n ${from}${whereSql}`, 1);
   const pk = await pkColumns(raw, db, table);
   return { columns: data.columns, rows: data.rows, total: Number(count.rows[0] ? count.rows[0].n : 0), pk };
 }
@@ -227,8 +254,8 @@ async function ddl(raw, { db, table }) {
   return { ddl: String(row.statement || row["SHOW CREATE TABLE"] || Object.values(row)[0] || "") };
 }
 
-async function explain(raw, sql) {
-  return run(raw, `EXPLAIN PLAN ${sql}`);
+async function explain(raw, sql, readOnly = false) {
+  return readOnly ? runReadOnly(raw, `EXPLAIN PLAN ${sql}`) : run(raw, `EXPLAIN PLAN ${sql}`);
 }
 
 /** ClickHouse 无外键，保持接口一致 */

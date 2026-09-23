@@ -108,6 +108,32 @@ function makeStore(root) {
   });
 }
 
+test("用量筛选项实时跟随现存供应商，已删除供应商的历史统计仍保留", async () => {
+  const root = await tmpRoot();
+  try {
+    await fsp.writeFile(path.join(root, "s1.jsonl"), SAMPLE_JSONL());
+    let current = ["ctaigw", "new-provider"];
+    const store = new UsageStore({
+      getRoot: () => root,
+      getCurrentProviders: () => current,
+      getProviderName: (id) => id === "ctaigw" ? "智算网关" : id,
+    });
+    const first = await store.query();
+    assert.deepEqual(first.filters.providers, [
+      { id: "ctaigw", name: "智算网关" },
+      { id: "new-provider", name: "new-provider" },
+    ]);
+    current = ["new-provider"];
+    const afterDelete = await store.query();
+    assert.deepEqual(afterDelete.filters.providers, [{ id: "new-provider", name: "new-provider" }]);
+    assert.equal(afterDelete.filters.models.length, 0);
+    assert.equal(afterDelete.summary.requests, first.summary.requests);
+    assert.equal(afterDelete.providers[0].provider, "ctaigw");
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // parseSessionLines：解析、归类、时间线归属、首字/总耗时
 // ---------------------------------------------------------------------------

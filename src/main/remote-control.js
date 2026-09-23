@@ -243,6 +243,7 @@ class RemoteControlManager {
     this.webUrl = stored.webUrl || options.defaultWebUrl || "";
     this.muteWhenFocused = stored.muteWhenFocused !== false;
     this.pairing = null;
+    this.pairingRevision = 0;
     this.sockets = new Map();
     this.socketMeta = new Map();
     this.reconnectTimer = null;
@@ -282,10 +283,12 @@ class RemoteControlManager {
   deviceAction(action, id) {
     const result = this.deviceRegistry[action](id);
     if (!result.ok) return { ok: false, error: result.error };
-    if (action !== "restore") this.dropDevice(id);
-    if (action === "revoke") this.publish({ type: "revoked", deviceId: id }).catch(() => {});
+    const invalidatesKey = action === "revoke" || action === "remove";
+    const requiresRePairing = invalidatesKey && !!(this.pairing || this.configStore.read().remoteControl?.pairing);
+    // All devices share the pairing key. Revoking an ID alone cannot revoke its copy of that key.
+    if (invalidatesKey) this.stopPairing();
     this.emitStatus();
-    return { ok: true, devices: this.deviceRegistry.list() };
+    return { ok: true, devices: this.deviceRegistry.list(), requiresRePairing };
   }
 
   setMute(value) {
@@ -398,7 +401,10 @@ class RemoteControlManager {
     if (!relayUrls.length) throw new Error("请先配置中继地址");
     if (!this.WebSocket) throw new Error("当前运行时不支持 WebSocket");
     this.closeSockets();
-    this.pairing = await this.buildPairing(relayUrls, null);
+    const revision = ++this.pairingRevision;
+    const pairing = await this.buildPairing(relayUrls, null);
+    if (revision !== this.pairingRevision) throw new Error("配对已取消");
+    this.pairing = pairing;
     this.seq = 0;
     this.outbox = [];
     this.deviceSubs.clear();
@@ -414,7 +420,10 @@ class RemoteControlManager {
     if (this.pairing || !saved.pairing || !saved.pairing.sessionId || !saved.pairing.secret) return this.status();
     if (saved.pairing.expiresAt <= this.now()) return this.status();
     if (!this.WebSocket) return this.status();
-    this.pairing = await this.buildPairing(saved.pairing.relayUrls || [], saved.pairing);
+    const revision = this.pairingRevision;
+    const pairing = await this.buildPairing(saved.pairing.relayUrls || [], saved.pairing);
+    if (revision !== this.pairingRevision || this.configStore.read().remoteControl?.pairing?.secret !== saved.pairing.secret) return this.status();
+    this.pairing = pairing;
     this.connectAll();
     this.ensureHeartbeat();
     this.emitStatus();
@@ -422,6 +431,7 @@ class RemoteControlManager {
   }
 
   stopPairing() {
+    this.pairingRevision += 1;
     this.clearTimer("reconnectTimer");
     this.clearTimer("batchTimer");
     this.clearTimer("indexTimer");

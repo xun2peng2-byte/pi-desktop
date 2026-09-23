@@ -36,13 +36,19 @@ function createRemoteFileReader({ fs, path, maxBytes = MAX_REMOTE_FILE_BYTES }) 
     const root = path.resolve(base);
     const resolved = path.resolve(root, raw);
     const relative = path.relative(root, resolved);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("只能预览项目目录内的文件");
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("只能预览项目目录内的文件");
     return { root, resolved, relative: relative || path.basename(resolved) };
   }
 
   async function read({ cwd, target }) {
     const { resolved, relative } = resolveInside(cwd, target);
-    const stat = await fs.promises.stat(resolved);
+    const root = await fs.promises.realpath(cwd);
+    const actual = await fs.promises.realpath(resolved);
+    const realRelative = path.relative(root, actual);
+    if (realRelative === ".." || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
+      throw new Error("只能预览项目目录内的文件");
+    }
+    const stat = await fs.promises.stat(actual);
     if (!stat.isFile()) throw new Error("不是文件");
     const name = path.basename(resolved);
     const extension = path.extname(resolved).toLowerCase();
@@ -51,7 +57,7 @@ function createRemoteFileReader({ fs, path, maxBytes = MAX_REMOTE_FILE_BYTES }) 
       // 超限的文件不整份搬到手机上，只回元信息，界面据此提示去电脑上看。
       return { path: relative, name, size: stat.size, kind: "too-large", limit: maxBytes };
     }
-    const buffer = await fs.promises.readFile(resolved);
+    const buffer = await fs.promises.readFile(actual);
     if (mediaType) {
       return { path: relative, name, size: stat.size, kind: "image", mediaType, data: buffer.toString("base64") };
     }

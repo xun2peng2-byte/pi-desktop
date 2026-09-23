@@ -208,13 +208,17 @@ async function pkColumns(raw, db, table) {
   return cols.filter((c) => c.isPk).map((c) => c.name);
 }
 
-async function openTable(raw, { db, table, where, orderBy, offset, limit }) {
+async function openTable(raw, { db, table, where, orderBy, offset, limit, metadata = true }) {
   const from = `FROM ${qualified(db, table)}`;
   const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
   const orderSql = orderBy && orderBy.length
     ? " ORDER BY " + orderBy.map((o) => `${qi(o.column)} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ")
     : "";
   const dataSql = `SELECT * ${from}${whereSql}${orderSql} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`;
+  if (!metadata) {
+    const data = await run(raw, dataSql);
+    return { columns: data.columns, rows: data.rows, total: null, pk: [] };
+  }
   const countSql = `SELECT COUNT(*) AS n ${from}${whereSql}`;
   const [data, count, pk] = await Promise.all([run(raw, dataSql), run(raw, countSql), pkColumns(raw, db, table)]);
   return { columns: data.columns, rows: data.rows, total: Number(count.rows[0] ? count.rows[0].n : 0), pk };

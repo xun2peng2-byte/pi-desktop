@@ -9,7 +9,7 @@ const { AppConfigStore } = require("../src/main/app-config-store");
 const { applyPendingSessionMigration } = require("../src/main/session-storage");
 
 test("重启时迁移会话文件并更新配置路径", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-storage-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-storage-")));
   const source = path.join(root, "old");
   const target = path.join(root, "new");
   fs.mkdirSync(path.join(source, "project"), { recursive: true });

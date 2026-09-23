@@ -522,10 +522,11 @@ function aggregateRecords(records, filters = {}) {
 }
 
 class UsageStore {
-  constructor({ getRoot, getCodexRoot, getProviderName, getModelPricing, getSessionKernel, nativeParser, nativeMinBytes } = {}) {
+  constructor({ getRoot, getCodexRoot, getProviderName, getModelPricing, getSessionKernel, getCurrentProviders, nativeParser, nativeMinBytes } = {}) {
     this.getRoot = getRoot || (() => "");
     this.getCodexRoot = getCodexRoot || (() => "");
     this.getProviderName = getProviderName || ((provider) => provider);
+    this.getCurrentProviders = getCurrentProviders || (() => null);
     this.getModelPricing = getModelPricing || (() => null);
     this.getSessionKernel = getSessionKernel || (() => null);
     this.nativeParser = nativeParser === undefined ? parseSessionFilesNative : nativeParser;
@@ -991,13 +992,15 @@ class UsageStore {
       if (!map.size) this.live.delete(file);
     }
 
+    const currentProviders = this.getCurrentProviders();
+    const providerIds = currentProviders == null ? providers : new Set(currentProviders);
     result.filters = {
-      providers: [...providers].filter(Boolean).sort().map((id) => ({ id, name: providerName(id) })),
+      providers: [...providerIds].filter(Boolean).sort().map((id) => ({ id, name: providerName(id) })),
       kernels: [...kernels].sort().map((id) => ({
         id,
         name: id === "pi" ? "内置 Pi" : id === "codex" ? "本机 Codex" : "未知内核",
       })),
-      models: [...models].sort().map((key) => {
+      models: [...models].filter((key) => providerIds.has(key.split("/")[0])).sort().map((key) => {
         const [provider, ...rest] = key.split("/");
         return { id: key, provider, providerName: providerName(provider), model: rest.join("/") };
       }),

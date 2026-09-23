@@ -1,15 +1,13 @@
 // Token usage dashboard custom dropdown regression check.
-// Prerequisite: isolated app instance on port 9555, never the user's running instance:
-//   node tools/start.js --remote-debugging-port=9555 --user-data-dir=C:/tmp/usage-select-e2e
+// Run with test_run(ui=true), which supplies CDP_PORT and isolated paths.
 "use strict";
 
 const { createCdpClient } = require("./cdp-client");
 
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
 
-const PORT = process.env.CDP_PORT || 9555;
+const PORT = process.env.CDP_PORT;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let ws;
 let send;
@@ -34,7 +32,7 @@ async function waitFor(expression, timeoutMs = 30000) {
 
 async function screenshot(name, options = {}) {
   const response = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, ...options });
-  const file = path.join(os.tmpdir(), name);
+  const file = path.join(process.env.PI_TEST_ARTIFACT_DIR, name);
   fs.writeFileSync(file, Buffer.from(response.data, "base64"));
   return file;
 }
@@ -82,7 +80,8 @@ async function main() {
   check("cold start keeps optional panel and xterm scripts unloaded", await evaluate(`
     !document.querySelector("script[data-lazy-panel-script]") && !window.Terminal
   `));
-  await evaluate(`document.getElementById("release-notes-close")?.click()`);
+  await waitFor(`!!document.getElementById("release-notes-close")`);
+  await evaluate(`document.getElementById("release-notes-close").click()`);
   await evaluate(`WorkspaceTabs.newUsageTab()`);
   await waitFor(`!document.getElementById("usage-panel").classList.contains("hidden") && document.querySelectorAll(".usage-filter-select .pv-select-trigger").length === 3`);
   await waitFor(`!document.querySelector(".usage-loading") && !document.getElementById("usage-panel").classList.contains("is-refreshing")`);
@@ -166,6 +165,26 @@ async function main() {
   check("outside click closes menu", await evaluate(`document.querySelector('[data-usage-select="range"]').getAttribute("aria-expanded") === "false"`));
 
   await evaluate(`document.querySelector('[data-usage-select="provider"]').click()`);
+  const searchProbe = await evaluate(`(() => {
+    const menu = document.querySelector('[data-usage-select="provider"]').closest('.pv-select').querySelector('.pv-select-menu');
+    menu.insertAdjacentHTML('beforeend', '<button class="pv-select-option" role="option" data-value="search-a" data-label="Alpha">Alpha</button><button class="pv-select-option" role="option" data-value="search-b" data-label="Beta">Beta</button>');
+    const search = menu.querySelector('.pv-select-search');
+    const focused = document.activeElement === search;
+    search.value = 'BETA';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    const visible = [...menu.querySelectorAll('.pv-select-option')].filter((item) => !item.hidden).map((item) => item.dataset.value);
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const keyboard = document.activeElement.dataset.value === 'search-b';
+    search.value = 'not found';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    const empty = !menu.querySelector('.pv-select-no-results').hidden;
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    menu.querySelector('[data-value="search-a"]').remove();
+    menu.querySelector('[data-value="search-b"]').remove();
+    return { focused, visible, keyboard, empty };
+  })()`);
+  check("provider search matches case-insensitively and supports keyboard navigation", searchProbe.focused && searchProbe.visible.join() === "search-b" && searchProbe.keyboard && searchProbe.empty, searchProbe);
   const refreshProbe = await evaluate(`(async () => {
     const panel = document.getElementById("usage-panel");
     const stable = {

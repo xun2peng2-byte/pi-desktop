@@ -223,7 +223,7 @@ async function pkColumns(raw, schema, table) {
   return cols.filter((c) => c.isPk).map((c) => c.name);
 }
 
-async function openTable(raw, { schema, table, where, orderBy, offset, limit }) {
+async function openTable(raw, { schema, table, where, orderBy, offset, limit, metadata = true }) {
   const from = `FROM ${qualified(schema, table)}`;
   const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
   const orderSql = orderBy && orderBy.length
@@ -233,6 +233,7 @@ async function openTable(raw, { schema, table, where, orderBy, offset, limit }) 
   const countSql = `SELECT COUNT(*)::bigint AS n ${from}${whereSql}`;
   // pg 单连接不支持并行查询（pg@9 起报错），串行执行
   const data = await run(raw, dataSql);
+  if (!metadata) return { columns: data.columns, rows: data.rows, total: null, pk: [] };
   const count = await run(raw, countSql);
   const pk = await pkColumns(raw, schema, table);
   return { columns: data.columns, rows: data.rows, total: Number(count.rows[0] ? count.rows[0].n : 0), pk };

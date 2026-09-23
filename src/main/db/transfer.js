@@ -76,6 +76,41 @@ function parseDelimited(text, delimiter) {
   return rows.filter((cells) => cells.length > 1 || String(cells[0] == null ? "" : cells[0]).trim() !== "");
 }
 
+function rowBoundary(chunk, quoted) {
+  let end = 0;
+  for (let i = 0; i < chunk.length; i++) {
+    const ch = chunk[i];
+    if (ch === '"') {
+      if (quoted && chunk[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted && (ch === "\n" || ch === "\r")) end = i + 1;
+  }
+  return { end, quoted };
+}
+
+/** Only retain the unfinished CSV record between file chunks. */
+async function* parseDelimitedStream(chunks, delimiter) {
+  let buffer = "";
+  let sep = delimiter;
+  let quoted = false;
+  for await (const part of chunks) {
+    const chunk = String(part);
+    const boundary = rowBoundary(chunk, quoted);
+    quoted = boundary.quoted;
+    buffer += chunk;
+    if (!boundary.end) continue;
+    const end = buffer.length - chunk.length + boundary.end;
+    const complete = buffer.slice(0, end);
+    sep ||= detectDelimiter(complete);
+    for (const row of parseDelimited(complete, sep)) yield row;
+    buffer = buffer.slice(end);
+  }
+  if (buffer) {
+    sep ||= detectDelimiter(buffer);
+    for (const row of parseDelimited(buffer, sep)) yield row;
+  }
+}
+
 function csvCell(value) {
   if (value === null || value === undefined) return "";
   const s = typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -119,17 +154,16 @@ function toInsertSql(dialect, qualifiedName, columns, rows) {
  * 首行与列名匹配（≥60%）则当表头，否则按列顺序逐列对应。
  * 空单元格按 NULL 处理（与网格编辑"留空即 NULL"一致）。
  */
-function mapRows(tableColumns, parsed) {
+function createRowMapper(tableColumns, firstRow) {
   const columns = Array.isArray(tableColumns) ? tableColumns : [];
-  if (!parsed.length || !columns.length) return { rows: [], headerUsed: false, mapped: [] };
   const lower = new Map(columns.map((name) => [String(name).toLowerCase(), name]));
-  const first = parsed[0].map((cell) => String(cell).trim().toLowerCase());
+  const first = firstRow.map((cell) => String(cell).trim().toLowerCase());
   const hits = first.filter((name) => lower.has(name)).length;
   const headerUsed = hits >= Math.max(1, Math.ceil(first.length * 0.6));
-  const header = headerUsed ? first.map((name) => lower.get(name) || null) : columns.slice(0, parsed[0].length);
-  const body = headerUsed ? parsed.slice(1) : parsed;
-  const rows = body
-    .map((cells) => {
+  const header = headerUsed ? first.map((name) => lower.get(name) || null) : columns.slice(0, firstRow.length);
+  return {
+    headerUsed, mapped: header.filter(Boolean),
+    map(cells) {
       const values = {};
       cells.forEach((cell, i) => {
         const column = header[i];
@@ -138,9 +172,8 @@ function mapRows(tableColumns, parsed) {
         values[column] = text === "" ? null : text;
       });
       return values;
-    })
-    .filter((values) => Object.keys(values).length);
-  return { rows, headerUsed, mapped: header.filter(Boolean) };
+    },
+  };
 }
 
-module.exports = { detectDelimiter, parseDelimited, toCsv, toInsertSql, mapRows, quoteIdent, sqlLiteral };
+module.exports = { detectDelimiter, parseDelimited, parseDelimitedStream, toCsv, toInsertSql, createRowMapper, quoteIdent, sqlLiteral };

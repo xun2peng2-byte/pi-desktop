@@ -58,6 +58,17 @@ test("绝对路径也要落在项目目录内，越界一律拒绝", async (t) =
   await assert.rejects(() => reader.read({ cwd: "relative/dir", target: "src/app.js" }), /会话没有可用的项目目录/);
 });
 
+test("项目内的符号链接不能绕过文件预览目录限制", async (t) => {
+  const root = project(t);
+  const reader = createRemoteFileReader({ fs, path });
+  fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
+  await assert.rejects(() => reader.read({ cwd: root, target: "link.txt" }), /只能预览项目目录内/);
+  fs.symlinkSync(path.join(root, "src", "app.js"), path.join(root, "inside.txt"));
+  assert.equal((await reader.read({ cwd: root, target: "inside.txt" })).text, "const a = 1;\n");
+  fs.writeFileSync(path.join(root, "..hidden.txt"), "inside");
+  assert.equal((await reader.read({ cwd: root, target: "..hidden.txt" })).text, "inside");
+});
+
 test("超过上限的文件只回元信息，不把整份内容搬到手机上", async (t) => {
   const root = project(t);
   fs.writeFileSync(path.join(root, "big.txt"), "x".repeat(4096), "utf8");

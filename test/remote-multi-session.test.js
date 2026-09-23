@@ -212,8 +212,8 @@ test("待确认响应必须命中该会话真实挂起的请求", async () => {
   manager.stopPairing();
 });
 
-test("撤销设备后其命令被拒，并收到撤销通知", async () => {
-  const { manager, socket, key, desktop } = await paired(harness());
+test("撤销设备轮换共享密钥，旧手机无法伪造新设备重新接入", async () => {
+  const { manager, socket, key, desktop, status } = await paired(harness());
   await fromPhone(manager, key, { type: "hello_device", deviceId: "ph-testdevice01", name: "iPhone", platform: "Safari" });
   const ready = (await payloads(socket, key)).find((payload) => payload.type === "device_ready");
   assert.equal(ready.device.name, "iPhone");
@@ -221,16 +221,21 @@ test("撤销设备后其命令被拒，并收到撤销通知", async () => {
 
   const revoked = manager.deviceAction("revoke", "ph-testdevice01");
   assert.equal(revoked.ok, true);
-  socket.sent.length = 0;
-  await fromPhone(manager, key, { type: "command", file: "two.jsonl", command: { type: "prompt", message: "还想发" } });
+  assert.equal(revoked.requiresRePairing, true);
+  assert.equal(manager.status().active, false);
+  assert.equal(manager.status().devices[0].revoked, true);
+  await fromPhone(manager, key, { type: "command", file: "two.jsonl", command: { type: "prompt", message: "还想发" } }, "ph-forgeddevice");
   assert.deepEqual(desktop.commands, []);
-  const notices = (await payloads(socket, key)).filter((payload) => payload.type === "revoked");
-  assert.ok(notices.length >= 1);
-  assert.equal(notices[0].deviceId, "ph-testdevice01");
 
   manager.deviceAction("restore", "ph-testdevice01");
-  socket.sent.length = 0;
-  await fromPhone(manager, key, { type: "command", file: "two.jsonl", command: { type: "prompt", message: "恢复后可以发" } });
+  const next = await manager.startPairing();
+  const nextKey = await importPairingKey(pairingFromUrl(next.pairUrl).secret);
+  assert.notEqual(pairingFromUrl(next.pairUrl).secret, pairingFromUrl(status.pairUrl).secret);
+  const freshSocket = FakeSocket.instances.at(-1);
+  freshSocket.emit("open");
+  await fromPhone(manager, key, { type: "command", file: "two.jsonl", command: { type: "prompt", message: "伪造新设备" } }, "ph-forgeddevice");
+  assert.deepEqual(desktop.commands, []);
+  await fromPhone(manager, nextKey, { type: "command", file: "two.jsonl", command: { type: "prompt", message: "重新扫码后可以发" } });
   assert.equal(desktop.commands.length, 1);
   manager.stopPairing();
 });

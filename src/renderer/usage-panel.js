@@ -182,6 +182,7 @@ window.UsagePanel = (() => {
       value,
       ariaLabel: label,
       valueTip: true,
+      searchPlaceholder: field === "provider" ? "搜索供应商" : undefined,
       triggerAttrs: { "data-usage-select": field },
       options: options.map((option) => ({
         value: option.value,
@@ -343,10 +344,13 @@ window.UsagePanel = (() => {
     const openTrigger = target.querySelector('.pv-select-trigger[aria-expanded="true"]');
     const focusedTrigger = active && active.closest && active.closest("[data-usage-select]");
     const focusedOption = active && active.closest && active.closest("[data-usage-option]");
+    const search = openTrigger && openTrigger.closest(".pv-select").querySelector(".pv-select-search");
     return {
       openField: openTrigger && openTrigger.dataset.usageSelect,
       focusedTrigger: focusedTrigger && focusedTrigger.dataset.usageSelect,
       focusedValue: focusedOption && focusedOption.dataset.usageValue,
+      search: search && search.value,
+      searchFocused: search === active,
       focusedDate: active && active.dataset && active.dataset.usageField,
     };
   }
@@ -356,9 +360,15 @@ window.UsagePanel = (() => {
       const trigger = target.querySelector(`[data-usage-select="${state.openField}"]`);
       if (trigger) {
         if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.open(trigger);
+        const search = trigger.closest(".pv-select").querySelector(".pv-select-search");
+        if (search && state.search) {
+          search.value = state.search;
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        }
         const option = state.focusedValue && [...trigger.closest(".pv-select").querySelectorAll("[data-usage-option]")]
-          .find((item) => item.dataset.usageValue === state.focusedValue);
-        if (option) option.focus();
+          .find((item) => item.dataset.usageValue === state.focusedValue && !item.hidden);
+        if (state.searchFocused && search) search.focus();
+        else if (option) option.focus();
         else if (state.focusedTrigger === state.openField) trigger.focus();
       }
       return;

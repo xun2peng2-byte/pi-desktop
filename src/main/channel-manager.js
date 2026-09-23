@@ -118,6 +118,7 @@ function createChannelManager(deps) {
     getRoot: getSessionsRoot,
     getCodexRoot: getCodexUsageRoot,
     getSessionKernel: (file) => typeof getSessionKernel === "function" ? getSessionKernel(file) : null,
+    getCurrentProviders: () => Object.keys(readModelsConfig().providers || {}),
     getProviderName: (provider) => {
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];

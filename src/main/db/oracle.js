@@ -83,7 +83,7 @@ function normalizeValue(v) {
 /** 统一查询出口：oracledb execute → { columns, rows, affectedRows } */
 async function execute(raw, sql, binds = [], executionOptions = {}) {
   // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
-  const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: 10000, autoCommit: !raw.inTx };
+  const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: executionOptions.maxRows || 10000, autoCommit: !raw.inTx };
   const previousCallTimeout = raw.conn.callTimeout;
   if (executionOptions.timeoutMs) raw.conn.callTimeout = Math.max(1, Number(executionOptions.timeoutMs) || 30000);
   let r;
@@ -194,7 +194,7 @@ async function pkColumns(raw, schema, table) {
   return cols.filter((c) => c.isPk).map((c) => c.name);
 }
 
-async function openTable(raw, { schema, table, where, orderBy, offset, limit }) {
+async function openTable(raw, { schema, table, where, orderBy, offset, limit, metadata = true }) {
   const from = `FROM ${qualified(schema, table)}`;
   const whereSql = where && where.trim() ? ` WHERE ${where.trim()}` : "";
   const orderSql = orderBy && orderBy.length
@@ -203,6 +203,7 @@ async function openTable(raw, { schema, table, where, orderBy, offset, limit }) 
   const dataSql = `SELECT * ${from}${whereSql}${orderSql} OFFSET ${Number(offset)} ROWS FETCH NEXT ${Number(limit)} ROWS ONLY`;
   const countSql = `SELECT COUNT(*) AS n ${from}${whereSql}`;
   const data = await execute(raw, dataSql);
+  if (!metadata) return { columns: data.columns, rows: data.rows, total: null, pk: [] };
   const count = await execute(raw, countSql);
   const pk = await pkColumns(raw, schema, table);
   const n = count.rows[0] ? count.rows[0].N ?? count.rows[0].n : 0;
