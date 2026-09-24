@@ -453,7 +453,7 @@ function createBlocksFromMessages(messages, options = {}) {
       if (!turn.anchorBlock && block) turn.anchorBlock = block;
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;
-      if (message.timestamp) turn.lastTs = message.timestamp;
+      if (message.__historyEndedAt != null || message.timestamp) turn.lastTs = message.__historyEndedAt ?? message.timestamp;
       const total = message.usage && message.usage.cost && message.usage.cost.total;
       if (total) turn.cost += total;
       for (const part of message.content || []) {

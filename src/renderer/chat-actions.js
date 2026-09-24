@@ -505,27 +505,29 @@ els.chat.addEventListener("click", (e) => {
     if (assistantAction.dataset.assistantAction === "copy") copyAssistantAnswer(assistantAction);
     return;
   }
-  const copyBtn = e.target.closest("[data-copy]");
+  const copyBtn = e.target.closest("[data-copy], [data-quote-copy]");
   if (copyBtn) {
     if (copyBtn.disabled) return;
-    const code = copyBtn.closest("pre").querySelector("code");
+    const code = copyBtn.closest("pre")?.querySelector("code");
+    const quote = copyBtn.closest("blockquote");
+    const label = quote && !code ? "引用" : "内容";
     copyBtn.disabled = true;
     copyBtn.setAttribute("aria-busy", "true");
-    copyText(code ? code.textContent : "", "")
+    copyText(code ? code.textContent : quote.innerText.trim(), "")
       .then((ok) => {
         if (!ok || !copyBtn.isConnected) return;
         clearTimeout(copyBtn.__copyResetTimer);
         copyBtn.__copyIdleHtml ||= copyBtn.innerHTML;
         copyBtn.classList.add("copied");
         copyBtn.innerHTML = ASSISTANT_COPY_DONE_ICON;
-        PiTooltip.setText(copyBtn, "内容已复制");
-        copyBtn.setAttribute("aria-label", "内容已复制");
+        PiTooltip.setText(copyBtn, `${label}已复制`);
+        copyBtn.setAttribute("aria-label", `${label}已复制`);
         copyBtn.__copyResetTimer = setTimeout(() => {
           if (!copyBtn.isConnected) return;
           copyBtn.classList.remove("copied");
           copyBtn.innerHTML = copyBtn.__copyIdleHtml;
-          PiTooltip.setText(copyBtn, "复制内容");
-          copyBtn.setAttribute("aria-label", "复制内容");
+          PiTooltip.setText(copyBtn, `复制${label}`);
+          copyBtn.setAttribute("aria-label", `复制${label}`);
         }, 1400);
       })
       .finally(() => {

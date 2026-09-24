@@ -61,6 +61,18 @@ test("按页读取当前叶子分支，不返回废弃分支", async () => {
   assert.equal(older.hasMore, false);
 });
 
+test("历史助手消息保留生成时间和落盘结束时间", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
+  const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+  const file = await writeSession(dir, [
+    { type: "message", id: "answer", parentId: null, timestamp: "2026-01-01T00:00:04.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: startedAt } },
+  ]);
+  const page = await new SessionHistoryStore().readInitialPage(file);
+  assert.equal(page.messages[0].timestamp, startedAt);
+  assert.equal(page.messages[0].__historyEndedAt, startedAt + 4000);
+});
+
 test("compaction 后只返回摘要、保留段和后续消息", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-history-"));
   const file = await writeSession(dir, [

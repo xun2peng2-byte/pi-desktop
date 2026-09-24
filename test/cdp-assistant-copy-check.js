@@ -87,7 +87,7 @@ async function main() {
     mobile: false,
   });
 
-  const expected = "**已完成**\n\n- 保留 Markdown\n\n地址：\n\n```\nHP = 0x12345678\n```";
+  const expected = "**已完成**\n\n- 保留 Markdown\n\n地址：\n\n```\nHP = 0x12345678\n```\n\n> 题目：\n>\n> | 形状 | 苹果味 |\n> | --- | --- |\n> | 圆形 | 7 |";
   const fixture = await evaluate(`(() => {
     state.activeFile = state.activeFile || "copy-fixture";
     clearChat();
@@ -123,7 +123,7 @@ async function main() {
         { type: "thinking", thinking: "native-secret" },
         { type: "text", text: "<analysis>inline-secret</analysis>**已完成**\\n\\n- 保留 Markdown" },
         { type: "text", text: "\\n\\n<thinking>cross-part-secret" },
-        { type: "text", text: "</thinking>地址：\\n\\n\`\`\`\\nHP = 0x12345678\\n\`\`\`" },
+        { type: "text", text: "</thinking>地址：\\n\\n\`\`\`\\nHP = 0x12345678\\n\`\`\`\\n\\n> 题目：\\n>\\n> | 形状 | 苹果味 |\\n> | --- | --- |\\n> | 圆形 | 7 |" },
       ],
       stopReason: "stop",
       timestamp: Date.now() - 1000,
@@ -188,6 +188,37 @@ async function main() {
   check("无语言内容使用圆角复制卡片", completed.codeBlockClass.includes("code-block-plain") && completed.codeBlockRadius >= 12, completed);
   check("复制按钮位于卡片右上角并留有操作工具栏", completed.codeButtonLabel === "复制内容" && completed.codeButtonWidth === 30 && completed.codeButtonInTopRight && completed.codeToolbarRole === "toolbar", completed);
   check("卡片正文保持可见", completed.codeText === "HP = 0x12345678" && completed.codeColor !== "rgba(0, 0, 0, 0)", completed);
+  await evaluate(`document.querySelector(".assistant-body blockquote").scrollIntoView({ block: "center", behavior: "instant" })`);
+  await sleep(200);
+  const quote = await evaluate(`(() => {
+    const quote = document.querySelector(".assistant-body blockquote");
+    const button = quote.querySelector("[data-quote-copy]");
+    const rect = quote.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    return {
+      label: button.getAttribute("aria-label"),
+      opacity: getComputedStyle(button).opacity,
+      topRight: buttonRect.top - rect.top <= 13 && rect.right - buttonRect.right <= 10,
+      x: rect.right - 45,
+      y: rect.top + rect.height / 2,
+    };
+  })()`);
+  check("引用块右上角有默认隐藏的复制按钮", quote.label === "复制引用" && quote.opacity === "0" && quote.topRight, quote);
+  // 隐藏的 Electron 测试窗口可能不绘制过渡帧，直接断言悬停终态。
+  await evaluate(`document.head.insertAdjacentHTML("beforeend", "<style>.quote-copy { transition: none !important }</style>")`);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: quote.x, y: quote.y });
+  await sleep(200);
+  const hoverOpacity = await evaluate(`getComputedStyle(document.querySelector("[data-quote-copy]")).opacity`);
+  check("悬停引用块时浮现复制按钮", hoverOpacity === "1", { hoverOpacity });
+  await capture("pi-desktop-quote-copy-hover.png");
+  await evaluate(`document.querySelector("[data-quote-copy]").click()`);
+  await waitFor(
+    `document.querySelector("[data-quote-copy]").getAttribute("aria-label") === "引用已复制"`,
+    3000,
+    "quote copy success feedback"
+  );
+  const copiedQuote = await evaluate(`navigator.clipboard.readText().catch((error) => "READ_FAILED:" + error.message)`);
+  check("只复制引用正文和表格而不复制整条回答", copiedQuote.includes("题目：") && copiedQuote.includes("圆形") && copiedQuote.includes("7") && !copiedQuote.includes("HP ="), { copiedQuote });
   check("完成后思考行仍默认折叠且正文不入 DOM", completed.reasoningRows === 1 && completed.reasoningAria.join("|") === "false" && completed.reasoningBodies === "", completed);
   check("完成后答案正文仍不含思考内容", !/native-secret|inline-secret|cross-part-secret/.test(completed.answerText), completed);
 

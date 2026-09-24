@@ -529,6 +529,23 @@
 }
 .md pre.code-block-plain code { min-height: 48px; padding: 14px 56px 14px 17px; }
 .md blockquote { border-left: 2.5px solid var(--accent-border); background: var(--tint); border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 7px 14px; margin: 9px 0; color: var(--text-dim); }
+.assistant-body .md blockquote { position: relative; padding-right: 50px; }
+.md blockquote > .quote-copy {
+  position: absolute; top: 8px; right: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-elevated); color: var(--text-dim); box-shadow: var(--shadow-sm);
+  cursor: pointer; opacity: 0; pointer-events: none; transform: translateY(3px);
+  transition: opacity 0.14s var(--ease), transform 0.14s var(--ease), color 0.14s var(--ease), background 0.14s var(--ease);
+}
+.md blockquote:hover > .quote-copy,
+.md blockquote:focus-within > .quote-copy { opacity: 1; pointer-events: auto; transform: none; }
+.md blockquote > .quote-copy:hover { color: var(--text); background: var(--bg-hover); }
+.md blockquote > .quote-copy:focus-visible { outline: none; box-shadow: var(--ring); }
+.md blockquote > .quote-copy.copied { color: var(--green); }
+.md blockquote > .quote-copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: none) { .md blockquote > .quote-copy { opacity: 1; pointer-events: auto; transform: none; } }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
 .md a.external-link {

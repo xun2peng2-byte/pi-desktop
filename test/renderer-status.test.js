@@ -87,6 +87,29 @@ test("history summaries use a collapsed disclosure instead of a notice", () => {
   assert.match(blocks, /class="chat-summary-body"\$\{expanded \? "" : " hidden"\}/);
 });
 
+test("history run stats use assistant completion rather than generation start", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-history.js"), "utf8");
+  const start = source.indexOf("function createBlocksFromMessages(");
+  const end = source.indexOf("\n/** @param {object[]} messages 当前首屏", start);
+  const context = vm.createContext({
+    nextBlockId: (() => { let id = 0; return () => ++id; })(),
+    messageText: (message) => message.content,
+    parseUserMessage: (text) => ({ text, databaseReferences: [], contextReferences: [] }),
+    messageImages: () => [],
+    isAutoContinueMessage: () => false,
+    assistantMessageVisible: () => true,
+    decorateCompletedTurnBlocks: () => {},
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+  const blocks = context.createBlocksFromMessages([
+    { role: "user", content: "question", timestamp: startedAt },
+    { role: "assistant", content: [], timestamp: startedAt, __historyEndedAt: startedAt + 4000 },
+  ]).blocks;
+  assert.equal(blocks[1].kind, "runStats");
+  assert.equal(blocks[1].endedAt - blocks[1].startedAt, 4000);
+});
+
 test("switching sessions forces the restored conversation to its latest message", () => {
   const sidebar = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "workspace-sidebar.js"), "utf8");
   // bundle 比索引页旧时会走另一条分支，两条分支之后都必须强制回到最新消息。

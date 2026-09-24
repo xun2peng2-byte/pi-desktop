@@ -619,6 +619,16 @@ function renderAssistantBody(bodyEl, block) {
     if (rec.rendered !== text) {
       rec.empty = !text.trim();
       rec.el.innerHTML = block.streaming ? Markdown.render(text) : Markdown.renderCached(text);
+      rec.el.querySelectorAll("blockquote").forEach((quote) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "quote-copy";
+        button.setAttribute("data-quote-copy", "");
+        button.setAttribute("data-tip", "复制引用");
+        button.setAttribute("aria-label", "复制引用");
+        button.innerHTML = ASSISTANT_COPY_ICON;
+        quote.appendChild(button);
+      });
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
       processFileChips(rec.el, { sourceText: fileContext });

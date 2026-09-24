@@ -203,13 +203,21 @@ async function codexLogout(loadRuntime) {
 }
 
 async function codexUsage(loadRuntime, fetchImpl) {
-  const auth = await (await loadRuntime()).getAuth(CODEX_PROVIDER_ID);
-  const token = auth && auth.auth && auth.auth.apiKey;
-  if (!token) throw new Error("尚未登录 Codex");
   const signal = AbortSignal.timeout(CODEX_REQUEST_TIMEOUT_MS);
-  let response;
+  const started = performance.now();
+  const timings = {};
+  let stage = "初始化运行时";
+  const mark = (name) => { timings[name] = Math.round(performance.now() - started); };
   try {
-    response = await fetchImpl(CODEX_USAGE_URL, {
+    const runtime = await loadRuntime();
+    mark("runtimeReadyMs");
+    stage = "获取登录凭据";
+    const auth = await runtime.getAuth(CODEX_PROVIDER_ID, { signal });
+    mark("authReadyMs");
+    const token = auth && auth.auth && auth.auth.apiKey;
+    if (!token) throw new Error("尚未登录 Codex");
+    stage = "等待额度接口响应";
+    const response = await fetchImpl(CODEX_USAGE_URL, {
       headers: {
         Authorization: `Bearer ${token}`,
         "ChatGPT-Account-Id": accountIdFromToken(token),
@@ -217,17 +225,20 @@ async function codexUsage(loadRuntime, fetchImpl) {
       },
       signal,
     });
+    mark("headersReceivedMs");
+    stage = "读取额度响应正文";
+    const body = await response.text();
+    mark("bodyReceivedMs");
+    if (!response.ok) throw new Error(`读取 Codex 额度失败（HTTP ${response.status}）：${body.slice(0, 500)}`);
+    stage = "解析额度数据";
+    return { ...normalizeCodexUsage(JSON.parse(body)), timings };
   } catch (error) {
-    if (signal.aborted) throw new Error("读取 Codex 额度超时");
-    throw error;
-  }
-  const body = await response.text();
-  if (!response.ok) throw new Error(`读取 Codex 额度失败（HTTP ${response.status}）：${body.slice(0, 500)}`);
-  try {
-    return normalizeCodexUsage(JSON.parse(body));
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new Error("Codex 额度接口返回了无效 JSON");
-    throw error;
+    const failure = signal.aborted ? new Error(`读取 Codex 额度超时（${stage}）`, { cause: error })
+      : stage === "解析额度数据" && error instanceof SyntaxError ? new Error("Codex 额度接口返回了无效 JSON", { cause: error }) : error;
+    failure.detail = JSON.stringify({ stage, ...timings, elapsedMs: Math.round(performance.now() - started) });
+    throw failure;
+  } finally {
+    console.info("[codex-usage]", JSON.stringify({ stage, ...timings, elapsedMs: Math.round(performance.now() - started) }));
   }
 }
 

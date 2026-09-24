@@ -77,6 +77,9 @@ test("Codex account uses Pi OAuth and reads official usage windows", async () =>
     resetsAt: 1735689600,
   });
   assert.deepEqual(usage.credits, { hasCredits: true, unlimited: false, balance: "12.50" });
+  const marks = Object.values(usage.timings);
+  assert.equal(marks.length, 4);
+  assert.deepEqual(marks, [...marks].sort((a, b) => a - b));
   assert.deepEqual(await service.logout(), { connected: false });
 
   assert.deepEqual(calls.find((call) => call[0] === "login"), ["login", "openai-codex", "oauth", "browser"]);
@@ -93,6 +96,44 @@ test("Codex usage rejects malformed window data", () => {
     /used_percent/
   );
 });
+
+for (const stage of ["获取登录凭据", "读取额度响应正文"]) {
+  test(`Codex usage shares its deadline with ${stage}`, async (t) => {
+    const controller = new AbortController();
+    t.mock.method(AbortSignal, "timeout", (ms) => {
+      assert.equal(ms, 15000);
+      return controller.signal;
+    });
+    let reachedStage;
+    const ready = new Promise(resolve => { reachedStage = resolve; });
+    const waitForAbort = (signal) => new Promise((_resolve, reject) => {
+      assert.equal(signal, controller.signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      reachedStage();
+    });
+    const service = createCodexAccountService({
+      getAgentDir: () => "/unused",
+      createRuntime: async () => ({
+        getAuth: async (_provider, { signal }) => stage === "获取登录凭据"
+          ? waitForAbort(signal) : { auth: { apiKey: accessToken("account") } },
+      }),
+      fetch: async (_url, { signal }) => {
+        assert.equal(stage, "读取额度响应正文", "Must not fetch before authentication completes");
+        return { ok: true, text: () => waitForAbort(signal) };
+      },
+    });
+    const pending = service.usage();
+    await ready;
+    controller.abort(new Error("diagnostic deadline"));
+    await assert.rejects(pending, error => {
+      assert.equal(error.message, `读取 Codex 额度超时（${stage}）`);
+      const detail = JSON.parse(error.detail);
+      assert.equal(detail.stage, stage);
+      assert.ok(detail.elapsedMs >= 0);
+      return true;
+    });
+  });
+}
 
 test("Codex usage follows fetch changes after service creation (proxy on/off)", async () => {
   const originalFetch = globalThis.fetch;

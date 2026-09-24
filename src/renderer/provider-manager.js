@@ -519,6 +519,7 @@ async function refreshCodexUsage(container) {
   if (!container.innerHTML) container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方额度…</div>';
   try {
     const res = await api.getCodexUsage();
+    console.info("[codex-usage]", res && (res.timings || res.detail || res.error));
     if (!res || !res.ok) throw new Error((res && res.error) || "Codex 额度读取失败");
     if (!container.isConnected) return;
     container.innerHTML = renderCodexUsage(res);

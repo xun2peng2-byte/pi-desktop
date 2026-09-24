@@ -42,10 +42,10 @@ function writeFixture() {
   };
   // 第一轮：4.0s，$0.0300，正常结束
   msg({ role: "user", content: [{ type: "text", text: "第一轮问题" }], timestamp: T1 }, T1);
-  msg({ role: "assistant", content: [{ type: "text", text: "第一轮回答。" }], stopReason: "stop", usage: USAGE(0.03), timestamp: T1 + 4000 }, T1 + 4000);
+  msg({ role: "assistant", content: [{ type: "text", text: "第一轮回答。" }], stopReason: "stop", usage: USAGE(0.03), timestamp: T1 }, T1 + 4000);
   // 第二轮：10s，$0.0100，被中断
   msg({ role: "user", content: [{ type: "text", text: "第二轮问题" }], timestamp: T1 + 10000 }, T1 + 10000);
-  msg({ role: "assistant", content: [{ type: "text", text: "第二轮回答到一半。" }], stopReason: "aborted", usage: USAGE(0.01), timestamp: T1 + 20000 }, T1 + 20000);
+  msg({ role: "assistant", content: [{ type: "text", text: "第二轮回答到一半。" }], stopReason: "aborted", usage: USAGE(0.01), timestamp: T1 + 10000 }, T1 + 20000);
 
   for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f));
   const file = path.join(dir, `2026-07-28T11-30-00-000Z_${sid}.jsonl`);

@@ -415,7 +415,9 @@ function entryToMessage(entry, descriptor, lazyTools) {
     const source = entry.message;
     const message = source && source.role === "user"
       ? { ...source, __historyEntryId: descriptor.id }
-      : source;
+      : source && source.role === "assistant"
+        ? { ...source, __historyEndedAt: new Date(entry.timestamp).getTime() }
+        : source;
     if (lazyTools && message) {
       if (message.role === "toolResult") {
         return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
