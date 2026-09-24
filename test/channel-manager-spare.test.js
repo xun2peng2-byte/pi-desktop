@@ -57,7 +57,9 @@ class FakeClient extends EventEmitter {
     return !!this.proc;
   }
 
-  start() {
+  start(options = {}) {
+    this.startOptions = options;
+    if (options.forkFrom) this.sessionFile = `session-${this.id}-project-fork.jsonl`;
     this.proc = {};
   }
 
@@ -161,7 +163,9 @@ class FakeClient extends EventEmitter {
   }
 }
 
-class EmptyHistoryStore {}
+class EmptyHistoryStore {
+  async readInitialPage() { return { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 }; }
+}
 class EmptyUsageStore {
   constructor() {
     this.events = [];
@@ -253,6 +257,26 @@ test("channel manager exposes the command routing API used by agent IPC", async 
 
   assert.equal(response.success, true);
   assert.equal(clients[0].commands.at(-1).type, "set_model");
+});
+
+test("project fork preserves the conversation in a new cwd without replacing the source", async (t) => {
+  const { manager, clients } = createHarness(new Map(), {
+    existsSync: (file) => file === "session-1.jsonl",
+  });
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/old");
+  const source = manager.activeChannel();
+  source.streaming = true;
+  await assert.rejects(manager.connectProject("/new", source.sessionFile), /正在运行/);
+  source.streaming = false;
+
+  const result = await manager.connectProject("/new", source.sessionFile);
+  assert.equal(result.cwd, "/new");
+  assert.equal(result.state.sessionFile, "session-2-project-fork.jsonl");
+  assert.equal(clients[1].startOptions.forkFrom, source.sessionFile);
+  assert.equal(clients[1].startOptions.cwd, "/new");
+  assert.equal(manager.pool.get(source.sessionFile), source);
+  await assert.rejects(manager.connectProject("/new", source.sessionFile), /已切换/);
 });
 
 test("channel manager checkpoints only the user turn and finishes it after settle", async (t) => {

@@ -13,10 +13,10 @@ function errorMessage(error) {
 }
 
 function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
-  ipcMain.handle("pi:connect", async (_event, cwd) => {
+  ipcMain.handle("pi:connect", async (_event, cwd, forkFrom) => {
     try {
       await getAgentBridgesReady();
-      return { ok: true, data: await channelManager.connectProject(cwd) };
+      return { ok: true, data: await channelManager.connectProject(cwd, forkFrom) };
     } catch (error) {
       return errorResult(error);
     }

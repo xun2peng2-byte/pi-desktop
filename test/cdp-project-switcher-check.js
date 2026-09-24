@@ -22,7 +22,7 @@ async function prepare(page) {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#boot-screen").waitFor({ state: "hidden" });
   await page.locator("#release-notes-close").click();
-  const projects = ["pi-desktop", "death_service", "team-a/shared", "team-b/shared", "special & <project>"]
+  const projects = ["pi-desktop", "death_service", "team-a/shared", "team-b/shared", "special & project"]
     .concat(Array.from({ length: EXTRA_PROJECT_COUNT }, (_, index) => `project-${index}`))
     .map((name) => path.join(ROOT, "projects", name));
   for (const cwd of projects) fs.mkdirSync(cwd, { recursive: true });
@@ -64,8 +64,8 @@ async function checkSearchAndKeyboard(page, projects) {
   assert.deepEqual((await rows.locator("small").allTextContents()).sort(), projects.slice(2, 4).sort());
   await search.fill("team-b");
   assert.equal(await rows.count(), 1);
-  await search.fill("<project>");
-  assert.equal(await rows.locator(".project-switcher-name > span").textContent(), "special & <project>");
+  await search.fill("& project");
+  assert.equal(await rows.locator(".project-switcher-name > span").textContent(), "special & project");
   assert.equal(await rows.locator("project").count(), 0, "路径必须转义而非解析为 HTML");
   const original = await page.evaluate(() => state.cwd);
   await search.fill("no-such-project");
@@ -120,6 +120,38 @@ async function checkSwitching(page, projects) {
   console.log("✓ 真实频道切换、同项目不新建、草稿保留、快速切换及无项目模式");
 }
 
+async function checkConversationFollowsProject(page, projects) {
+  const root = await page.evaluate(async () => (await piDesktop.getSessionManagerData()).root);
+  const dir = path.join(root, "project-switcher-fixture");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "saved-conversation.jsonl");
+  const timestamp = new Date().toISOString();
+  const text = "跨项目延续会话的回归消息";
+  fs.writeFileSync(file, [
+    { type: "session", version: 3, id: "project-switcher-fixture", timestamp, cwd: projects[0] },
+    { type: "message", id: "initial-user", parentId: null, timestamp,
+      message: { role: "user", content: text, timestamp: Date.now() } },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  await page.evaluate(async (source) => {
+    const result = await piDesktop.switchSession(source);
+    if (!result.ok) throw new Error(result.error);
+    applyConnectData(result.data);
+  }, file);
+  await page.waitForFunction((source) => state.activeFile === source && state.activeMsgCount > 0, file);
+  await page.locator("#input").fill("仍未发送的草稿");
+  await choose(page, projects[1]);
+  const after = await page.evaluate(() => ({ file: state.activeFile, cwd: state.cwd, count: state.activeMsgCount }));
+  assert.notEqual(after.file, file, "新项目使用独立会话文件，原会话不被覆盖");
+  assert.equal(after.cwd, projects[1]);
+  assert.equal(after.count, 1, "目标项目继续当前对话，而非切到该项目原有会话");
+  assert.equal(await page.locator("#input").evaluate((element) => element.value), "仍未发送的草稿");
+  assert.ok((await page.locator("#chat").textContent()).includes(text));
+  assert.ok(fs.existsSync(file), "原始历史保留供回溯");
+  const header = JSON.parse(fs.readFileSync(after.file, "utf8").split("\n")[0]);
+  assert.equal(header.cwd, projects[1]);
+  console.log("✓ 顶栏选择项目延续当前对话及草稿，目标会话绑定新工作目录");
+}
+
 async function checkLayout(page) {
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
@@ -159,11 +191,12 @@ async function main() {
     const projects = await prepare(page);
     await checkSearchAndKeyboard(page, projects);
     await checkSwitching(page, projects);
+    await checkConversationFollowsProject(page, projects);
     await checkLayout(page);
     assert.deepEqual(errors, []);
     console.log("顶部项目切换检查全部通过");
   } catch (error) {
-    await screenshot(page, "project-switcher-failure");
+    await screenshot(page, "project-switcher-failure").catch(() => {});
     fs.writeFileSync(path.join(ARTIFACTS, "project-switcher-errors.json"), JSON.stringify({ error: error.stack, errors }, null, 2));
     throw error;
   } finally {

@@ -631,7 +631,7 @@ function createChannelManager(deps) {
     throw channelCapacityError();
   }
 
-  async function spawnChannel(cwd, { prewarm = false, sessionFile = null } = {}) {
+  async function spawnChannel(cwd, { prewarm = false, sessionFile = null, forkFrom = null } = {}) {
     if (!ensureChannelCapacity({ prewarm })) return null;
     const spawnRevision = kernelRevision;
     // Keep the in-memory selection authoritative between IPC persistence and
@@ -714,7 +714,7 @@ function createChannelManager(deps) {
     startingChannels.add(channel);
     try {
       if (kernel.id === "pi") {
-        client.start({ cwd, cliPath, env: agentEnvironment });
+        client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
       } else {
         await client.start({ cwd });
       }
@@ -1438,7 +1438,31 @@ function createChannelManager(deps) {
   }
   
   /** 启动/切换项目：优先重挂该项目最近的频道；没有可复用频道时才启动进程。 */
-  async function connectProject(cwd) {
+  async function connectProject(cwd, forkFrom = null) {
+    if (forkFrom) {
+      const source = activeChannel();
+      if (!source || source.sessionFile !== forkFrom || source.kernel !== "pi") {
+        throw new Error("当前会话已切换，或该内核不支持跨项目延续");
+      }
+      if (isChannelBusy(source)) throw new Error("当前会话正在运行，请等待完成后切换项目");
+      if (!forkFrom.endsWith(".jsonl") || !fs.existsSync(forkFrom)) {
+        throw new Error("当前会话尚未保存，无法延续到其他项目");
+      }
+      const requestSeq = ++navigationSeq;
+      const channel = await spawnChannel(cwd, { forkFrom });
+      try {
+        assertCurrentNavigation(requestSeq, "项目切换请求已过期");
+        const bundle = await activateSessionChannel(channel, requestSeq, "项目切换请求已过期");
+        rememberCwd(cwd);
+        return bundle;
+      } catch (error) {
+        if (pool.get(channel.sessionFile) === channel && activeKey !== channel.sessionFile) {
+          pool.delete(channel.sessionFile);
+          channel.client.stop();
+        }
+        throw error;
+      }
+    }
     const requestSeq = ++navigationSeq;
     runtimeState.currentCwd = cwd;
     rememberCwd(cwd);

@@ -440,12 +440,12 @@ async function removeProject(p) {
   renderProjects();
 }
 
-async function pickAndAddProject() {
+async function pickAndAddProject(switchTo = switchProject) {
   const folder = await api.pickFolder();
   if (!folder) return;
   state.projects = await api.addProject(folder);
   renderProjects();
-  await switchProject(folder);
+  await switchTo(folder);
 }
 
 els.btnAddProject.addEventListener("click", () => {

@@ -71,7 +71,7 @@ class PiAdapter extends EventEmitter {
    *   the Electron binary with ELECTRON_RUN_AS_NODE=1)
    * @param {object} [opts.env] additional environment variables for built-in extensions
    */
-  start({ cwd, cliPath, nodePath, env: extraEnv }) {
+  start({ cwd, cliPath, nodePath, env: extraEnv, forkFrom }) {
     // cwd 不存在时 spawn 会把失败归咎于可执行文件（"spawn node.exe ENOENT"），
     // 换机迁移后项目被移走的情况下没人能从中看出真凶，这里直接给出原因。
     if (cwd && !fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
@@ -97,12 +97,15 @@ class PiAdapter extends EventEmitter {
 
     // 加载桌面端内置扩展，并注入产品行为规则。
     let args = buildRpcArgs(cliPath);
+    if (forkFrom) args.push("--fork", forkFrom);
     if (this.runtime && this.runtime.isWsl) {
       const wslEnv = this.runtime.agentEnv({ ...extraEnv,
         PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: getAgentDir(), PI_CODING_AGENT_SESSION_DIR: getSessionsRoot(),
       });
+      const wslArgs = buildRpcArgs(cliPath, (value) => this.runtime.toAgentPath(value));
+      if (forkFrom) wslArgs.push("--fork", this.runtime.toAgentPath(forkFrom));
       const launch = this.runtime.launch(this.runtime.resolveExecutable({ id: "pi" }),
-        buildRpcArgs(cliPath, (value) => this.runtime.toAgentPath(value)), { cwd, env: wslEnv });
+        wslArgs, { cwd, env: wslEnv });
       executable = launch.executable;
       args = launch.args;
       delete env.ELECTRON_RUN_AS_NODE;

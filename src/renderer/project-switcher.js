@@ -43,8 +43,8 @@
     if (!button || button.disabled) return;
     close();
     try {
-      if (button.dataset.action === "add") await pickAndAddProject();
-      else await switchProject(button.dataset.cwd || state.emptyProjectCwd);
+      if (button.dataset.action === "add") await pickAndAddProject(switchCurrentSessionProject);
+      else await switchCurrentSessionProject(button.dataset.cwd || state.emptyProjectCwd);
     } catch (error) {
       toast(`切换项目失败：${error.message}`, "error");
     }

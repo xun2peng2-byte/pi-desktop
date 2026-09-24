@@ -272,6 +272,44 @@ async function connectTo(cwd, startupSessions = null) {
   }
 }
 
+/** 顶栏选择项目：有历史时在目标目录延续当前会话，而非打开该项目的其他会话。 */
+function switchCurrentSessionProject(cwd) {
+  if (cwd === state.cwd && !state.projectConnecting) return Promise.resolve(true);
+  if (!state.activeFile || !state.activeMsgCount) return switchProject(cwd);
+  if (state.projectConnecting || state.sessionPreparing || state.sendPreparing) {
+    toast("请等待当前会话准备完成后再切换项目", "warning");
+    return Promise.resolve(false);
+  }
+  const sourceFile = state.activeFile;
+  const seq = ++projectConnectSeq;
+  state.projectConnecting = true;
+  setConnDot("connecting");
+  setStatusEntry("boot", "正在将当前会话延续到项目…");
+  const operation = (async () => {
+    let res;
+    try {
+      res = await api.connect(cwd, sourceFile);
+    } catch (error) {
+      res = { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+    if (seq !== projectConnectSeq) return false;
+    state.projectConnecting = false;
+    setStatusEntry("boot", null);
+    setConnDot("connected");
+    if (!res || !res.ok) {
+      if (!res || (!res.stale && !res.cancelled)) toast(`切换项目失败：${(res && res.error) || "未知错误"}`, "error");
+      return false;
+    }
+    applyConnectData(res.data);
+    refreshSessions();
+    return true;
+  })();
+  projectConnectPromise = operation;
+  return operation.finally(() => {
+    if (projectConnectPromise === operation) projectConnectPromise = null;
+  });
+}
+
 /** Git 标签：项目选择弹窗（项目列表 + 浏览目录，选中后打开/激活该仓库的 Git 标签） */
 async function openGitTabPicker() {
   const projects = await api.listProjects();

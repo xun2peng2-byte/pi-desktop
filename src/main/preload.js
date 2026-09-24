@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   getDshStatus: () => ipcRenderer.invoke("dsh:status"),
   setDshPath: (value) => ipcRenderer.invoke("dsh:setPath", value || ""),
   openDshWeb: () => ipcRenderer.invoke("dsh:openWeb"),
-  connect: (cwd) => ipcRenderer.invoke("pi:connect", cwd),
+  connect: (cwd, forkFrom) => ipcRenderer.invoke("pi:connect", cwd, forkFrom),
   prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   cancelPrepareProject: (cwd) => ipcRenderer.invoke("pi:cancelPrepareProject", cwd),
   switchSession: (file) => ipcRenderer.invoke("pi:switchSession", file),
