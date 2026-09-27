@@ -340,7 +340,13 @@ window.GitPanelEvents = {
     if (act === "unstage") return GitPanelOps.doUnstage(env.ctx, gp, afterOp, [m.path]);
     if (act === "rollback") return rollbackFileFlow(m);
     if (act === "ignore") return GitPanelOps.doIgnoreFile(env.ctx, gp, afterOp, m.path);
-    if (act === "open") return env.ctx.api.openPath(m.path, gp.status && gp.status.root);
+    if (act === "open") {
+      return env.ctx.api.openPath(m.path, gp.status && gp.status.root)
+        .then((result) => {
+          if (!result || !result.ok) env.ctx.toast((result && result.error) || `文件不存在或无法打开：${m.path}`, "error");
+        })
+        .catch((error) => env.ctx.toast(`打开文件失败：${error.message || error}`, "error"));
+    }
     if (act === "reveal") {
       const root = gp.status && gp.status.root;
       if (root) env.ctx.api.showItem(`${root}/${m.path}`);

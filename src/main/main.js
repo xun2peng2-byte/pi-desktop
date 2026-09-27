@@ -133,7 +133,11 @@ const workspaceCheckpoints = new WorkspaceCheckpoints({
   git,
   logger: smokeLog,
 });
-installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows: () => [...windows] });
+installIpcSenderGuard(ipcMain, { rendererFile, getWindow: () => win, getWindows: () => [...windows],
+  // DEV_WORKBENCH_BEGIN
+  getAdditionalRendererFiles: () => DEV_WORKBENCH ? [path.join(APP_ROOT, "devtools", "window.html")] : [],
+  // DEV_WORKBENCH_END
+});
 
 // ---------------------------------------------------------------------------
 // Small persisted config (projects, pinned sessions, last cwd)
@@ -691,7 +695,8 @@ const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
 let developmentIdle = allChannelsIdle;
 // DEV_WORKBENCH_BEGIN
 const devWorkbench = DEV_WORKBENCH ? require("../../devtools/main").install({
-  app, ipcMain, dialog, shell, root: APP_ROOT, getWindow: () => win, idle: allChannelsIdle,
+  app, ipcMain, dialog, shell, clipboard, BrowserWindow, root: APP_ROOT, getWindow: () => win,
+  registerWindow: (target) => windows.add(target), unregisterWindow: (target) => windows.delete(target), idle: allChannelsIdle,
   agentDir: getAgentDir(), nodePath: require("../../tools/node-runtime").resolveNodeForSpawn() || process.execPath,
 }) : null;
 developmentIdle = () => allChannelsIdle() && !devWorkbench?.busy();

@@ -11,6 +11,7 @@ const { snapshot, snapshots, proposal, sourcePath, applyChanges, restoreChanges,
 const { Workbench, runStep } = require("../devtools/core");
 const { EvidenceStore } = require("../devtools/store");
 const { generate } = require("../devtools/agent");
+const { SeepIntegration } = require("../devtools/seep");
 const { removeDevelopmentWorkbench } = require("../tools/pack");
 const { verifyNoWorkbench, verifyPackagedBundle } = require("../tools/package-prune");
 
@@ -189,6 +190,40 @@ test("PE worker records identity without pretending behavior is verified", (t) =
   assert.equal(profile.sections[0].rva, 0x1000);
   binary.writeUInt32LE(300, 108); fs.writeFileSync(file, binary);
   assert.throws(() => inspectPE(file), /超出/);
+});
+
+test("Seep local project supports knowledge search and explicit MCP tool calls", async (t) => {
+  const root = fixture(t);
+  const project = path.join(root, "seep-project");
+  const server = path.join(project, "Tool/mcp/seep_mcp_server.py");
+  const kb = path.join(project, "Tool/mcp/Tool/reverselab/kb");
+  fs.mkdirSync(path.dirname(server), { recursive: true });
+  fs.mkdirSync(kb, { recursive: true });
+  fs.writeFileSync(path.join(kb, "audit.md"), "# Client authority\nCWE-602 local authorization check.\n");
+  fs.writeFileSync(server, `const readline = require('node:readline');
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  const result = message.method === 'tools/list'
+    ? { tools: [{ name: 'seep_status', description: 'Status', inputSchema: { type: 'object' } }] }
+    : message.method === 'tools/call'
+      ? { content: [{ type: 'text', text: message.params.name }] }
+      : { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
+});`);
+  const seep = new SeepIntegration(path.join(root, "state"));
+  assert.equal(seep.status().installed, false);
+  assert.throws(() => seep.connect(root), /不是完整/);
+  seep.connect(project);
+  seep.setPython(process.execPath);
+  assert.equal(seep.status().installed, true);
+  assert.equal(seep.search("CWE-602")[0].path, "audit.md");
+  assert.match(seep.read("audit.md").content, /authorization check/);
+  assert.throws(() => seep.read("../secret.md"), /路径无效/);
+  assert.equal((await seep.tools())[0].name, "seep_status");
+  assert.equal((await seep.call({ name: "seep_status", args: {} })).content[0].text, "seep_status");
+  await assert.rejects(() => seep.call({ name: "seep_missing", args: {} }), /未提供/);
+  assert.equal(new SeepIntegration(path.join(root, "state")).status().installed, true);
 });
 
 test("SQLite recovers interrupted leases without automatic resumption", (t) => {

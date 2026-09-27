@@ -1,18 +1,28 @@
 # 开发者工作台（源码开发版专属）
 
-启动 `pnpm workbench`，点击右上角 **DEV**（或 `Ctrl+Shift+F12`）。该模式不监听源码、不自动刷新/重启，也不自动打开 Chromium DevTools。`pnpm start` 不提供入口；`pnpm dev` 也提供工作台，但会保留原有热重载行为。
+启动 `pnpm workbench`，点击右上角 **DEV**（或 `Ctrl+Shift+F12`）会打开独立工作台窗口。重复点击会聚焦已有窗口。该模式不监听源码、不自动刷新/重启，也不自动打开 Chromium DevTools。`pnpm start` 不提供入口；`pnpm dev` 也提供工作台，但会保留原有热重载行为。
 生产打包不复制 `devtools/`，并移除主进程入口、preload 桥和 renderer 加载代码；完整包与增量包共用此路径，打包校验发现残留会失败。
 
 ## 已实现的闭环
 
 1. 填写需求、明确列出允许读取/修改的 1–12 个源码路径（新文件也要列出）。刷新并选择已有供应商模型。
 2. 点击“生成研发提案”，确认把列出的源码发给该模型。独立 Node sidecar 复用 Pi `ModelRuntime`，不启动 Pi 会话，不加载扩展，不持有 shell/文件写入工具。
-3. 审阅完整修改前后内容，点击“批准并一键执行”。原生确认框列出文件与检查步骤；Agent 不能替你批准。
+3. 审阅完整修改前后内容，点击“批准并执行”。原生确认框列出文件与检查步骤；Agent 不能替你批准。
 4. 预检原文件 SHA-256 → 备份 → 写入 → ESLint → 单元测试 → 生产 renderer 构建 → 可选完整 ZIP 打包。任一步失败，停止后续步骤，保留现场，不自动重试修复。
 5. 查看步骤日志、完整日志/构建产物路径及 SQLite 任务记录；“条件恢复源码”只恢复仍与本次写入完全一致的文件，拒绝覆盖后续编辑。新建文件恢复时移除。
 
-也可点“仅验证当前代码”，不调用模型；经批准后使用同一条流水线。
+也可点“仅验证代码”，不调用模型；经批准后使用同一条流水线。
 不会自动 git commit/push、发布站点或上传产物，不修改现有聊天会话。
+
+## Seep-Reverse-Lab 接入
+
+工作台的 **Seep 工具 → 连接设置** 可从 [Seep-Reverse-Lab](https://github.com/angusdevgo/Seep-Reverse-Lab) 获取项目，默认放到应用 `userData/dev-workbench/seep-reverse-lab/`；也可选择已有的本地仓库。获取时只执行 `git clone --depth 1`，不会运行仓库内的安装脚本，也不会修改全局 Pi 提示词、扩展和 MCP 配置。
+
+- **知识库**：切换到“知识库”，输入关键词后按 Enter。搜索结果与文档分栏显示，默认按 Markdown 阅读，也可切换源码、复制全文或代码块，无需 Python。
+- **MCP 工具**：已配置的项目进入工具页时自动读取工具定义，也可手动刷新。参数根据工具定义生成表单，支持切换 JSON 和选择本地样本文件。按 Ctrl+Enter 或点击“运行工具”后才会调用；每次调用结束即关闭服务进程。输出可以复制或展开查看。
+- **操作习惯**：Ctrl+K 聚焦当前工具筛选或知识库搜索，Alt+1–4 切换模块。窗口会记住上次模块，研发表单草稿保存在本机；Seep 参数和结果只在当前窗口保留。
+- **依赖**：MCP 服务需要 Python 3.11+ 和 `mcp>=1.20,<1.29`。可在自己管理的 Python 环境执行 `python -m pip install "mcp>=1.20,<1.29"`，再在工作台选择该 Python。Radare2、JADX、Apktool 等依赖由 Seep 项目自身提供，实际可用性以其 `seep_status` 返回为准。
+- **边界**：Seep 工具包括会执行外部程序或写入文件的能力。工作台只响应用户在工具控制台手动发起的调用，不自动把工具交给模型，也不自动运行上游的全局安装流程。上游文档和提示词作为项目数据呈现，不作为 PI Desktop 的运行指令。
 
 ## 与示意架构的对应及边界
 
@@ -25,7 +35,7 @@
 | 证据 / Profile | SQLite 元数据 + 每任务 JSON/原文件备份 + 独立执行器产物目录；重启后活跃任务标为 interrupted，不自动续跑 |
 | Watchdog | 取消、任务租约、各步骤超时、执行器进程树清理；活跃工作台任务阻止开发热重载 |
 | 离线游戏静态研究 | 用户文件选择器授权 EXE/DLL；本地 SHA-256、PE machine/节表，哈希作为版本身份；仅元数据可加入 AI 上下文 |
-| **尚未实现** | MCP stdio 服务、CDB/DbgEng、Win32 内存扫描/指针解析、Capstone、Ghidra 反编译、游戏修改器生成/注入、行为与重启验证 |
+| **尚未实现** | 内置 CDB/DbgEng、Win32 内存扫描/指针解析、Capstone、Ghidra 反编译、游戏修改器生成/注入、行为与重启验证；Seep MCP 工具由上游仓库提供，独立于本工作台的 PE 指纹 Worker |
 
 **这不是完整的游戏外挂研发平台。** 离线 Profile 一律标记 `fingerprint-only` / `behaviorVerified: false`，不能当作已验证地址或修改器使用；不照搬图片中未经核实的命令。
 
@@ -45,6 +55,8 @@
 pnpm test:devtools
 # 在 test_run 内执行（会启动隐藏的隔离 Electron；动态 CDP_PORT）
 node test/dev-workbench-ui.js
+# 无头 Chrome 交互验证（使用 fixture 工具，不运行真实分析）
+node test/dev-workbench-ui-interactions.js
 # 在 test_run 内执行生产渲染构建
 node devtools/check.js build
 ```

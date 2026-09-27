@@ -28,3 +28,18 @@ test("renderer and external URL checks reject untrusted protocols", () => {
   assert.equal(httpsUrl("http://example.com/path"), null);
   assert.equal(httpsUrl("file:///tmp/payload"), null);
 });
+
+test("IPC guard permits a registered development window only at its allowlisted file", async () => {
+  const handlers = new Map();
+  const ipcMain = { handle: (channel, listener) => handlers.set(channel, listener) };
+  const rendererFile = path.resolve("src/renderer/index.html");
+  const workbenchFile = path.resolve("devtools/window.html");
+  const webContents = {};
+  const workbench = { isDestroyed: () => false, webContents };
+  installIpcSenderGuard(ipcMain, { rendererFile, getWindows: () => [workbench], getAdditionalRendererFiles: () => [workbenchFile] });
+  ipcMain.handle("secure", () => true);
+  const event = { sender: webContents, senderFrame: { url: pathToFileURL(workbenchFile).href } };
+  assert.equal(await handlers.get("secure")(event), true);
+  assert.throws(() => handlers.get("secure")({ ...event, senderFrame: { url: pathToFileURL(path.resolve("devtools/panel.js")).href } }), /非应用页面/);
+  assert.throws(() => handlers.get("secure")({ ...event, sender: {} }), /非应用页面/);
+});

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PI Desktop · 开发者工作台</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body data-workbench-window>
+  <div id="dev-workbench">
+    <svg class="dw-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="dw-i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></symbol>
+      <symbol id="dw-i-tools" viewBox="0 0 24 24"><path d="M14 6a5 5 0 0 0-6 6L3 17a2.8 2.8 0 0 0 4 4l5-5a5 5 0 0 0 6-6l-3 3-4-4 3-3Z"/></symbol>
+      <symbol id="dw-i-file" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 13h8m-8 4h5"/></symbol>
+      <symbol id="dw-i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7m2-5v7l4 2"/></symbol>
+      <symbol id="dw-i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></symbol>
+      <symbol id="dw-i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
+      <symbol id="dw-i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V3H3v13h5"/></symbol>
+      <symbol id="dw-i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z"/></symbol>
+      <symbol id="dw-i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L3 9m0-6v6h6M4 13a8 8 0 0 0 14 5l3-3m0 6v-6h-6"/></symbol>
+      <symbol id="dw-i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="dw-i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v11H3Zm0 0V4h7l2 2h9v3"/></symbol>
+      <symbol id="dw-i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol>
+    </svg>
+    <header class="dw-titlebar"><span class="dw-title-logo">π</span><span>PI Desktop</span><span class="dw-title-divider">/</span><span class="dw-title-muted">开发者工作台</span></header>
+    <div class="dw-shell">
+      <nav class="dw-nav" aria-label="工作台模块">
+        <div class="dw-nav-caption">开发工具</div>
+        <button type="button" data-view="pipeline" aria-current="page" title="研发任务 · Alt+1"><svg class="dw-icon"><use href="#dw-i-code"/></svg><span>研发任务</span><kbd>1</kbd></button>
+        <button type="button" data-view="seep" title="Seep 工具 · Alt+2"><svg class="dw-icon"><use href="#dw-i-tools"/></svg><span>Seep 工具</span><kbd>2</kbd></button>
+        <button type="button" data-view="research" title="离线样本 · Alt+3"><svg class="dw-icon"><use href="#dw-i-file"/></svg><span>离线样本</span><kbd>3</kbd></button>
+        <button type="button" data-view="history" title="执行记录 · Alt+4"><svg class="dw-icon"><use href="#dw-i-history"/></svg><span>执行记录</span><kbd>4</kbd></button>
+        <div class="dw-nav-footer"><svg class="dw-icon"><use href="#dw-i-folder"/></svg><span id="dw-project-name">pi-desktop</span><small>DEV</small></div>
+      </nav>
+      <main class="dw-content">
+        <div id="dw-error-box" class="dw-error-banner" hidden><p id="dw-error" role="alert"></p><button type="button" id="dw-error-dismiss" class="dw-icon-button" aria-label="关闭错误提示"><svg class="dw-icon"><use href="#dw-i-close"/></svg></button></div>
+        <section data-page="pipeline" class="dw-page">
+          <div class="dw-page-toolbar"><h1>研发任务</h1><span class="dw-muted">提案、审阅与验证</span></div>
+          <div class="dw-pipeline-layout">
+            <form id="dw-task-form" class="dw-task-form">
+              <div class="dw-pane-heading"><h2>新建任务</h2><span class="dw-muted">草稿自动保存</span></div>
+              <label for="dw-prompt">需求</label>
+              <textarea id="dw-prompt" rows="6" maxlength="16000" placeholder="要修改什么？有哪些约束和验收条件？"></textarea>
+              <label for="dw-paths">源码文件 <span class="dw-label-note">每行一个，最多 12 个</span></label>
+              <textarea id="dw-paths" rows="4" placeholder="src/renderer/app.js&#10;test/example.test.js" spellcheck="false"></textarea>
+              <p class="dw-hint">列出允许读取和修改的文件；新增文件也要列出。</p>
+              <label for="dw-model">模型</label>
+              <div class="dw-input-row"><select id="dw-model" aria-label="研发模型"><option value="">加载模型列表</option></select><button type="button" id="dw-model-refresh" class="dw-icon-button" title="刷新模型" aria-label="刷新模型"><svg class="dw-icon"><use href="#dw-i-refresh"/></svg></button></div>
+              <label class="dw-check"><input type="checkbox" id="dw-pack" checked> 验证通过后打包 ZIP</label>
+              <p class="dw-hint">发送源码前会请求确认，审阅并批准提案后才会写入。</p>
+              <div class="dw-task-submit"><button type="submit" id="dw-generate" class="dw-primary">生成提案</button><button type="button" id="dw-checks">仅验证代码</button></div>
+            </form>
+            <div class="dw-run-pane">
+              <div id="dw-run-empty" class="dw-empty"><svg class="dw-empty-icon"><use href="#dw-i-code"/></svg><h2>还没有任务</h2><p>填写左侧需求生成提案，或直接验证当前代码。</p><button type="button" data-go="history" class="dw-text-button">查看执行记录</button></div>
+              <section id="dw-run" hidden>
+                <div class="dw-pane-heading"><h2 id="dw-run-title">任务详情</h2><span id="dw-run-state" class="dw-status" role="status"></span></div>
+                <div id="dw-stages" class="dw-stages"></div><p id="dw-summary"></p><div id="dw-changes"></div><p id="dw-run-error" class="dw-inline-error" role="alert"></p>
+                <div class="dw-actions"><button type="button" id="dw-approve" class="dw-primary">批准并执行</button><button type="button" id="dw-cancel">取消任务</button><button type="button" id="dw-restore">恢复源码</button><button type="button" id="dw-evidence">打开证据目录</button></div>
+                <details open class="dw-log"><summary>执行日志与产物</summary><pre id="dw-output" tabindex="0"></pre></details>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section data-page="seep" class="dw-page" hidden>
+          <div class="dw-page-toolbar"><h1>Seep</h1><div class="dw-tabs" role="tablist" aria-label="Seep 功能"><button type="button" role="tab" id="dw-tools-tab" data-seep-tab="tools" aria-selected="true" aria-controls="dw-seep-tools-page">工具</button><button type="button" role="tab" id="dw-knowledge-tab" data-seep-tab="knowledge" aria-selected="false" aria-controls="dw-seep-knowledge-page" tabindex="-1">知识库</button></div><div class="dw-toolbar-end"><span id="dw-seep-state" class="dw-status">检查中</span><button type="button" id="dw-seep-settings-open"><svg class="dw-icon"><use href="#dw-i-settings"/></svg>连接设置</button><button type="button" id="dw-seep-tools"><svg class="dw-icon"><use href="#dw-i-refresh"/></svg><span>加载工具</span></button></div></div>
+          <div id="dw-seep-tools-page" class="dw-tools-layout" role="tabpanel" aria-labelledby="dw-tools-tab">
+            <aside class="dw-tool-browser" aria-label="工具列表">
+              <div class="dw-browser-search"><svg class="dw-icon"><use href="#dw-i-search"/></svg><input id="dw-tool-filter" type="search" placeholder="筛选工具" aria-label="筛选工具" autocomplete="off"><kbd>Ctrl K</kbd></div>
+              <div class="dw-list-caption"><span>可用工具</span><span id="dw-tool-count">0</span></div>
+              <div id="dw-tool-list" class="dw-tool-list"><p class="dw-list-empty">加载工具后显示在这里。</p></div>
+            </aside>
+            <div class="dw-tool-workspace">
+              <div id="dw-tool-empty" class="dw-empty"><svg class="dw-empty-icon"><use href="#dw-i-tools"/></svg><h2 id="dw-tool-empty-title">连接 Seep 工具</h2><p id="dw-tool-empty-message">在连接设置中选择项目和 Python 环境。</p><button type="button" id="dw-tool-empty-action">打开连接设置</button></div>
+              <div id="dw-tool-detail" hidden>
+                <div class="dw-tool-header"><h2 id="dw-tool-title"></h2><code id="dw-tool-name"></code><p id="dw-tool-description"></p></div>
+                <div class="dw-parameter-toolbar"><h3>参数</h3><div class="dw-mode-switch" role="group" aria-label="参数输入方式"><button type="button" data-arg-mode="form" aria-pressed="true">表单</button><button type="button" data-arg-mode="json" aria-pressed="false">JSON</button></div><button type="button" id="dw-tool-reset" class="dw-text-button">重置</button></div>
+                <div class="dw-parameters"><div id="dw-tool-fields"></div><textarea id="dw-tool-arguments" spellcheck="false" aria-label="工具参数 JSON" hidden>{}</textarea><p id="dw-tool-validation" class="dw-inline-error" role="alert" hidden></p></div>
+                <div class="dw-execute-bar"><span id="dw-tool-execution-note" class="dw-muted">填写参数后运行</span><button type="button" id="dw-tool-call" class="dw-primary"><svg class="dw-icon"><use href="#dw-i-play"/></svg><span>运行工具</span><kbd>Ctrl ↵</kbd></button></div>
+              </div>
+              <div class="dw-result-pane"><div class="dw-result-toolbar"><h3>输出</h3><span id="dw-tool-result-state" class="dw-status" role="status"></span><div class="dw-toolbar-end"><button type="button" id="dw-tool-copy" class="dw-icon-button" aria-label="复制输出" title="复制输出" disabled><svg class="dw-icon"><use href="#dw-i-copy"/></svg></button><button type="button" id="dw-output-expand" class="dw-icon-button" aria-label="展开输出" title="展开输出" aria-pressed="false"><svg class="dw-icon"><use href="#dw-i-expand"/></svg></button></div></div><div id="dw-tool-output-empty" class="dw-output-empty">运行结果会显示在这里</div><pre id="dw-tool-output" tabindex="0" hidden></pre></div>
+            </div>
+          </div>
+          <div id="dw-seep-knowledge-page" class="dw-knowledge" role="tabpanel" aria-labelledby="dw-knowledge-tab" hidden>
+            <form id="dw-kb-search-form" class="dw-kb-searchbar"><svg class="dw-icon"><use href="#dw-i-search"/></svg><input id="dw-kb-query" type="search" placeholder="搜索文档、关键词…" aria-label="知识库关键词" minlength="2" maxlength="120" required autocomplete="off"><button type="submit" id="dw-kb-search">搜索</button><span id="dw-kb-count" class="dw-muted">本地知识库</span></form>
+            <div class="dw-knowledge-layout"><div id="dw-kb-results" class="dw-kb-results"><p class="dw-list-empty">输入关键词检索本地资料。</p></div><div class="dw-reader"><div id="dw-kb-empty" class="dw-empty"><svg class="dw-empty-icon"><use href="#dw-i-file"/></svg><h2>选择一篇文档</h2><p>搜索结果在左侧，文档在这里打开。</p></div><div id="dw-kb-document" hidden><div class="dw-reader-toolbar"><span id="dw-kb-title"></span><button type="button" id="dw-kb-source" class="dw-text-button" aria-pressed="false">源码</button><button type="button" id="dw-kb-copy" class="dw-icon-button" title="复制文档" aria-label="复制文档"><svg class="dw-icon"><use href="#dw-i-copy"/></svg></button></div><div id="dw-kb-rendered" class="dw-markdown" tabindex="0"></div><pre id="dw-kb-content" tabindex="0" hidden></pre></div></div></div>
+          </div>
+        </section>
+        <section data-page="research" class="dw-page" hidden>
+          <div class="dw-page-toolbar"><h1>离线样本</h1><span id="dw-profile-count" class="dw-muted">0 个样本</span><div class="dw-toolbar-end"><button type="button" id="dw-inspect" class="dw-primary">选择 EXE / DLL</button></div></div>
+          <div class="dw-page-scroll"><p class="dw-section-note">采集 SHA-256、架构与 PE 节表，可附加到研发需求中。</p><div id="dw-profiles"></div><p class="dw-hint">仅静态指纹；不表示已完成行为验证。</p></div>
+        </section>
+        <section data-page="history" class="dw-page" hidden>
+          <div class="dw-page-toolbar"><h1>执行记录</h1><span id="dw-history-count" class="dw-muted"></span><div class="dw-toolbar-end"><input type="search" id="dw-history-filter" placeholder="搜索任务…" aria-label="搜索任务"><button type="button" id="dw-refresh" class="dw-icon-button" title="刷新记录" aria-label="刷新记录"><svg class="dw-icon"><use href="#dw-i-refresh"/></svg></button></div></div>
+          <div class="dw-page-scroll"><div class="dw-history-head"><span>任务</span><span>开始时间</span><span>状态</span></div><div id="dw-history"></div></div>
+        </section>
+      </main>
+    </div>
+    <footer class="dw-statusbar"><span id="dw-operation-status" role="status">就绪</span><span id="dw-root"></span><span id="dw-shortcut-hint">Alt 1–4 切换模块</span></footer>
+    <dialog id="dw-settings" aria-labelledby="dw-settings-title">
+      <div class="dw-dialog-header"><h2 id="dw-settings-title">Seep 连接设置</h2><button type="button" id="dw-settings-close" class="dw-icon-button" aria-label="关闭连接设置"><svg class="dw-icon"><use href="#dw-i-close"/></svg></button></div>
+      <div class="dw-dialog-body"><h3>项目目录</h3><p class="dw-hint">选择 Seep-Reverse-Lab 仓库，或从 GitHub 获取。</p><p id="dw-seep-root" class="dw-setting-path"></p><p id="dw-seep-revision" class="dw-hint"></p><div class="dw-actions"><button type="button" id="dw-seep-choose">选择仓库…</button><button type="button" id="dw-seep-clone">从 GitHub 获取</button></div>
+      <h3>Python 环境</h3><p id="dw-seep-python" class="dw-setting-path"></p><p class="dw-hint">需要 Python 3.11+ 和 mcp 1.20–1.28。</p><div class="dw-actions"><button type="button" id="dw-seep-python-choose">选择 Python…</button></div><p id="dw-settings-status" role="status" class="dw-hint"></p></div>
+      <div class="dw-dialog-footer"><button type="button" id="dw-settings-done" class="dw-primary">完成</button></div>
+    </dialog>
+  </div>
+  <script src="../src/renderer/markdown.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>
