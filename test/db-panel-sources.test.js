@@ -103,6 +103,33 @@ test("database source actions use the injected desktop API directly", async () =
   assert.equal(refreshed, 1);
 });
 
+test("Oracle 测试和保存使用相同的兼容模式与客户端目录配置", async () => {
+  const result = {};
+  const env = createEnv();
+  env.dp.dialog = {
+    source: { name: "Oracle", type: "oracle" },
+    el: {
+      querySelector: () => result,
+      querySelectorAll: () => [
+        { dataset: { field: "oracleThick" }, type: "checkbox", checked: true },
+        { dataset: { field: "oracleClientDir" }, value: "C:\\oracle\\client" },
+      ],
+      remove() {},
+    },
+  };
+  const payloads = [];
+  env.ctx.api.dbTestConnection = async (payload) => { payloads.push(payload); return { ok: true }; };
+  env.ctx.api.dbSaveSource = async (payload) => { payloads.push(payload); return { ok: true }; };
+  const actions = loadDbPanelSources({}).create(env);
+  await actions.testConnectionInDialog();
+  await actions.saveSourceFromDialog();
+  assert.equal(payloads.length, 2);
+  for (const payload of payloads) {
+    assert.equal(payload.oracleThick, true);
+    assert.equal(payload.oracleClientDir, "C:\\oracle\\client");
+  }
+});
+
 test("database context menu dispatches data-ctx actions", async () => {
   let clickHandler = null;
   const menu = {

@@ -872,6 +872,9 @@ window.DbPanel = (() => {
     if (field === "ssh.enabled") {
       const body = dp.dialog.el.querySelector(".db-ssh-body");
       if (body) body.hidden = !e.target.checked;
+    } else if (field === "oracleThick") {
+      const body = dp.dialog.el.querySelector(".db-oracle-client-body");
+      if (body) body.hidden = !e.target.checked;
     } else if (field === "ssl.enabled") {
       const body = dp.dialog.el.querySelector(".db-ssl-body");
       if (body) body.hidden = !e.target.checked;

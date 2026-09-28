@@ -362,7 +362,7 @@ function metadataReader(connectionPool = pool) {
 function limitedAgentSql(adapter, sql, rowLimit) {
   if (!/^(SELECT|WITH)\b/i.test(sql)) return sql;
   if (adapter === oracle) {
-    return `SELECT * FROM (${sql}) "PI_DATABASE_TOOL" FETCH FIRST ${rowLimit} ROWS ONLY`;
+    return `SELECT * FROM (${sql}) "PI_DATABASE_TOOL" WHERE ROWNUM <= ${rowLimit}`;
   }
   return `SELECT * FROM (${sql}) AS pi_database_tool LIMIT ${rowLimit}`;
 }

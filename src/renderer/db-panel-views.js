@@ -349,6 +349,15 @@ window.DbViews = (() => {
       <label class="db-check"><input type="checkbox" data-field="savePassword" ${src.hasPassword !== false ? "checked" : ""} /><span>保存密码</span></label>
     </div>
     ${src.type === "mysql" || src.type === "postgres" ? sslFields(src) : ""}
+    ${src.type === "oracle" ? `
+    <div class="db-ssh-block">
+      <label class="db-check db-ssh-toggle"><input type="checkbox" data-field="oracleThick" ${src.oracleThick ? "checked" : ""} /><span>兼容旧版 Oracle（Thick 模式，需安装 Instant Client 19+）</span></label>
+      <div class="db-ssl-body db-oracle-client-body" ${src.oracleThick ? "" : "hidden"}>
+        <label class="db-field"><span>Instant Client 目录（Windows / macOS；Linux 请配置系统库搜索路径）</span>
+          <input class="db-input" data-field="oracleClientDir" value="${e(src.oracleClientDir || "")}" placeholder="C:\\oracle\\instantclient_19_27" spellcheck="false" /></label>
+        <div class="db-note">Oracle 11.2 请使用与软件架构一致的 Instant Client 19 Basic 包（不是 21/23）。目录留空时按系统路径查找；Thick 模式对本次运行的所有 Oracle 连接生效。若已连接过 Thin 数据源或需更换客户端目录，请保存后重启并先连接此数据源。</div>
+      </div>
+    </div>` : ""}
     ${src.type === "clickhouse" ? `<label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${src.ssl?.enabled ? "checked" : ""} /><span>使用 HTTPS（系统信任证书）</span></label>` : ""}`;
   }
 

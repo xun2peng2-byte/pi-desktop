@@ -16,6 +16,16 @@ vm.runInNewContext(uiSelectSource, sandbox, { filename: "ui-select.js" });
 vm.runInNewContext(source, sandbox, { filename: "db-panel-views.js" });
 const DbViews = sandbox.DbViews;
 
+test("Oracle 对话框提供旧版兼容配置并回显客户端目录", () => {
+  const html = DbViews.sourceDialog({ type: "oracle", oracleThick: true, oracleClientDir: "C:\\oracle\\client" }, []);
+  assert.match(html, /data-field="oracleThick" checked/);
+  assert.match(html, /data-field="oracleClientDir" value="C:\\oracle\\client"/);
+  assert.match(html, /Instant Client 19 Basic/);
+  assert.doesNotMatch(html, /db-oracle-client-body" hidden/);
+  assert.match(DbViews.sourceDialog({ type: "oracle" }, []), /db-oracle-client-body" hidden/);
+  assert.doesNotMatch(DbViews.sourceDialog({ type: "mysql" }, []), /oracleThick/);
+});
+
 test("数据源对话框的 SSH 认证用封装下拉，并保留 data-field 隐藏输入", () => {
   const html = DbViews.sourceDialog({ type: "mysql", name: "db", ssh: { enabled: true, authType: "key" } }, []);
   assert.match(html, /class="pv-select db-select"/);
