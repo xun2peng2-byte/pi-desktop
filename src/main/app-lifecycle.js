@@ -101,11 +101,15 @@ async function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager, configStore } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager, configStore, confirmExit } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
+    if (typeof confirmExit === "function" && !confirmExit()) {
+      event.preventDefault();
+      return;
+    }
     if (configStore) configStore.flush();
     if (devReloader) devReloader.stop();
     piMaintenance.shutdown();

@@ -160,6 +160,10 @@ test("remote navigation is restricted to the desktop whitelist and edits through
     () => validateRemoteAction({ type: "read_file", file: "C:/repo/.jsonl", path: "  " }, navigation, bundle),
     /远程文件路径无效/
   );
+  assert.deepEqual(validateRemoteAction({ type: "download_file", file: "C:/repo/.jsonl", path: "big.bin", offset: 0, expectedSize: 2097152, expectedMtime: 123 }, navigation, bundle),
+    { type: "download_file", file: "C:/repo/.jsonl", path: "big.bin", cwd: "C:/repo", offset: 0, expectedSize: 2097152, expectedMtime: 123 });
+  assert.throws(() => validateRemoteAction({ type: "download_file", file: "C:/other/.jsonl", path: "big.bin", offset: 0, expectedSize: 1, expectedMtime: 1 }, navigation, bundle), /不在桌面会话列表/);
+  assert.throws(() => validateRemoteAction({ type: "download_file", file: "C:/repo/.jsonl", path: "big.bin", offset: -1, expectedSize: 1, expectedMtime: 1 }, navigation, bundle), /下载位置/);
 });
 
 test("remote navigation commands dispatch only validated desktop callbacks", async () => {
@@ -254,5 +258,50 @@ test("手机每次问好都把配对有效期往后推，用着就不会被要�
   manager.handleDeviceHello({ deviceId: "ph-abcdefghijkl", name: "iPhone", platform: "Safari" });
   assert.ok(manager.pairing.expiresAt > first);
   assert.equal(configStore.read().remoteControl.pairing.expiresAt, manager.pairing.expiresAt);
+  manager.stopPairing();
+});
+
+test("关窗和退出只断开传输，重启后同一配对密钥可恢复；显式关闭才清除密钥", async () => {
+  FakeSocket.instances.length = 0;
+  const configStore = store();
+  const make = () => new RemoteControlManager({
+    configStore, WebSocket: FakeSocket, sendToRenderer: () => {},
+    qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
+  });
+  const first = make();
+  first.configure({ relayUrl: "ws://localhost:8080/relay", webUrl: "http://localhost:8080/remote/" });
+  const original = await first.startPairing();
+  first.shutdown();
+  first.shutdown(); // 窗口关闭与 before-quit 都可能调用
+  assert.equal(first.status().active, false);
+  assert.ok(configStore.read().remoteControl.pairing);
+  const second = make();
+  const resumed = await second.resume();
+  assert.equal(resumed.active, true);
+  assert.equal(pairingFromUrl(resumed.pairUrl).secret, pairingFromUrl(original.pairUrl).secret);
+  second.stopPairing();
+  assert.equal(configStore.read().remoteControl.pairing, null);
+});
+
+test("多个中继的在线人数独立计数，一个中继报零不会抹去另一边的订阅", async () => {
+  FakeSocket.instances.length = 0;
+  const manager = new RemoteControlManager({
+    configStore: store(), WebSocket: FakeSocket, sendToRenderer: () => {},
+    getSnapshot: async () => ({ messages: [] }), getNavigation: async () => ({ sessions: [{ file: "one", cwd: "C:/repo" }] }),
+    qrcode: { toDataURL: async () => "data:image/png;base64,cG5n" },
+  });
+  manager.configure({ relayUrl: "ws://localhost:8080/public", lanRelayUrl: "ws://localhost:8080/lan", webUrl: "http://localhost:8080/remote/" });
+  await manager.startPairing();
+  const [lan, publicRelay] = FakeSocket.instances;
+  lan.emit("open");
+  publicRelay.emit("open");
+  await manager.onSocketMessage(lan.url, lan, JSON.stringify({ type: "presence", devices: [{ role: "mobile" }] }));
+  await manager.subscribe("phone", "one");
+  await manager.onSocketMessage(publicRelay.url, publicRelay, JSON.stringify({ type: "presence", devices: [] }));
+  assert.equal(manager.status().deviceCount, 1);
+  assert.deepEqual(manager.status().watching, ["one"]);
+  lan.emit("close");
+  assert.equal(manager.status().deviceCount, 0);
+  assert.deepEqual(manager.status().watching, []);
   manager.stopPairing();
 });

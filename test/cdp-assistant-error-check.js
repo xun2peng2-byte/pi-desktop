@@ -108,7 +108,7 @@ const errorStateExpression = `(() => {
 
 async function capture(name) {
   const result = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
-  const file = path.join(os.tmpdir(), name);
+  const file = path.join(process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir(), name);
   fs.writeFileSync(file, Buffer.from(result.data, "base64"));
   console.log(`  screenshot ${file}`);
 }
@@ -153,7 +153,7 @@ async function main() {
       streaming: !!(state.currentAssistant && state.currentAssistant.streaming),
     };
   })()`);
-  await sleep(100);
+  await waitFor(`document.getElementById("chat").textContent.includes(${JSON.stringify(deltaMarker)})`, 3000, "throttled delta render");
   const deltaDom = await evaluate(`document.getElementById("chat").textContent.includes(${JSON.stringify(deltaMarker)})`);
   check("delta-only stream updates assistant state before message_end", deltaState.current === deltaMarker && deltaState.streaming, deltaState);
   check("delta-only stream renders before message_end", deltaDom, { deltaDom });
@@ -161,7 +161,7 @@ async function main() {
   const historicalError = "429: rate limit reached\n<script>window.__injected = true</script> " + "request-id-".repeat(28);
   await evaluate(fixtureExpression("history", historicalError));
   const history = await evaluate(errorStateExpression);
-  check("history shows the full error", history.text === historicalError, history);
+  check("history shows error category and full raw detail", history.text.includes("请求过于频繁") && history.text.includes(historicalError), history);
   check("history escapes provider HTML", history.scripts === 0, history);
   check("long history error stays inside the alert", history.fits, history);
 

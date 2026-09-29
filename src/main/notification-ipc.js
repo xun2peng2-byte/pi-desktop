@@ -26,12 +26,13 @@ function showSystemNotification({ Notification, getWindow, sendToRenderer, now =
     return { ok: false, reason: "unsupported" };
   }
   const sessionFile = typeof payload.sessionFile === "string" ? payload.sessionFile : "";
+  const dedupeKey = `${sessionFile}:${payload.attention === true ? "approval" : "normal"}`;
   const window = typeof getWindow === "function" ? getWindow() : null;
-  if (window && !window.isDestroyed() && window.isFocused()) return { ok: false, reason: "focused" };
+  if (window && !window.isDestroyed() && window.isFocused() && payload.attention !== true) return { ok: false, reason: "focused" };
   if (sessionFile) {
-    const last = shownAt.get(sessionFile) || 0;
+    const last = shownAt.get(dedupeKey) || 0;
     if (now() - last < DEDUPE_MS) return { ok: false, reason: "duplicate" };
-    shownAt.set(sessionFile, now());
+    shownAt.set(dedupeKey, now());
     if (shownAt.size > 200) {
       for (const [key, at] of shownAt) {
         if (now() - at > DEDUPE_MS * 12) shownAt.delete(key);

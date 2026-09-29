@@ -337,14 +337,30 @@ window.GitPanelOps = (() => {
     if (!paths || !paths.length) return;
     const yes = await ctx.confirmDialog({
       title: "丢弃更改",
-      message: `将永久丢弃 ${label || `${paths.length} 个文件`} 的工作区改动，此操作不可恢复。\n确定继续吗？`,
+      message: `将丢弃 ${label || `${paths.length} 个文件`} 的工作区改动，并先备份到 Git stash。\n确定继续吗？`,
       okText: "丢弃",
       danger: true,
     });
     if (!yes) return;
     const r = await ctx.api.gitProjDiscard(paths);
     if (!r || !r.ok) return fail(ctx, "丢弃更改失败", r);
-    ctx.toast("已丢弃更改", "info", 2500);
+    if (r.backup) {
+      const toast = document.createElement("div");
+      toast.className = "toast info";
+      toast.textContent = "已丢弃更改（Git stash 中有备份） ";
+      const undo = document.createElement("button");
+      undo.className = "toast-detail-link";
+      undo.textContent = "撤销";
+      undo.addEventListener("click", async () => {
+        const result = await ctx.api.gitProjRestoreDiscard(r.backup);
+        if (!result || !result.ok) return fail(ctx, "恢复更改失败，备份仍保留在 Git stash", result);
+        NotificationCenter.dismiss(toast);
+        ctx.toast("已恢复更改", "success");
+        done({ full: false });
+      });
+      toast.appendChild(undo);
+      NotificationCenter.mount(toast, { ms: 5000 });
+    } else ctx.toast("没有需要丢弃的更改", "info", 2500);
     done({ full: false });
   }
 

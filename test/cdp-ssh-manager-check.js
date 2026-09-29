@@ -8,8 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PORT = Number(process.env.CDP_PORT || 9788);
-const ROOT = process.env.SSH_E2E_DIR || "C:/tmp/ssh-manager-e2e";
-const SCREENSHOT = path.join(ROOT, "ssh-manager.png");
+const ROOT = process.env.PI_TEST_ROOT ? path.join(process.env.PI_TEST_ROOT, "ssh-manager-e2e") : process.env.SSH_E2E_DIR || "C:/tmp/ssh-manager-e2e";
 const NAME = "e2e-ssh-reference";
 const KEY_NAME = "e2e-ssh-key";
 const PASSWORD = "e2e-password-must-stay-encrypted";
@@ -63,7 +62,7 @@ async function main() {
   await send("Runtime.enable");
   await send("Page.enable");
   await waitFor(
-    `!!window.SshManager && document.getElementById("boot-screen").classList.contains("hidden")`,
+    `document.getElementById("boot-screen").classList.contains("hidden")`,
     60000,
     "application boot",
   );
@@ -81,7 +80,7 @@ async function main() {
   const runtime = await evaluate(`({
     text: document.querySelector(".ssh-runtime")?.textContent,
     ready: document.querySelector(".ssh-runtime")?.classList.contains("ready"),
-    path: document.querySelector(".ssh-runtime-path")?.title
+    path: document.querySelector(".ssh-runtime-path")?.getAttribute("data-tip")
   })`);
   check("bundled sshpass runtime is ready", runtime.ready && /sshpass\.exe$/i.test(runtime.path || ""), runtime);
 
@@ -117,6 +116,11 @@ async function main() {
   })()`);
   check("password field uses a masked credential control", formLayout.passwordType === "password" && formLayout.autocomplete === "new-password", formLayout);
   check("connection form provides password and private-key authentication", formLayout.passwordSelected === "true" && formLayout.hasKeyMode, formLayout);
+  await evaluate(`document.querySelector("[data-ssh-back]").click()`);
+  await waitFor(`!document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "SSH 草稿提醒");
+  check("返回前提示未保存 SSH 设置", await evaluate(`document.getElementById("app-modal").textContent.includes("未保存")`));
+  await evaluate(`document.querySelector("#app-modal .modal-buttons .btn").click()`);
+  check("取消离开保留草稿", await evaluate(`document.getElementById("ssh-host")?.value === "127.0.0.1"`));
   await evaluate(`document.querySelector("[data-ssh-save]").click()`);
   await waitFor(`state.sshConnections.some((connection) => connection.name === ${JSON.stringify(NAME)}) && !!document.querySelector("[data-ssh-id]")`, 10000, "saved SSH row");
   const saved = await evaluate(`(() => {
@@ -133,7 +137,7 @@ async function main() {
   connectionId = saved.id;
   check("saved row contains endpoint metadata but no password", saved.hasPassword && !saved.passwordFieldInList && !saved.passwordVisible && saved.endpoint.includes("tester@127.0.0.1:65022"), saved);
 
-  const storeFile = path.join(ROOT, "udd", "ssh", "connections.json");
+  const storeFile = path.join(process.env.PI_TEST_ROOT ? path.join(process.env.PI_TEST_ROOT, "user-data") : path.join(ROOT, "udd"), "ssh", "connections.json");
   await waitFor(`true`, 100);
   const rawBefore = fs.existsSync(storeFile) ? fs.readFileSync(storeFile, "utf8") : "";
   check("credential store contains ciphertext and no plaintext password", rawBefore.includes("passwordEncrypted") && !rawBefore.includes(PASSWORD), rawBefore.slice(0, 300));
@@ -189,7 +193,23 @@ async function main() {
   const managerReference = await evaluate(`({ value: document.getElementById("input").value, closed: document.getElementById("ssh-overlay").classList.contains("hidden") })`);
   check("manager reference inserts @ssh token and closes modal", managerReference.closed && managerReference.value.includes("@ssh[e2e-ssh-live]"), managerReference);
 
-  await evaluate(`document.getElementById("input").value = ""; document.getElementById("btn-ssh-ref").click()`);
+  // 引用按钮首次点击还会懒加载样式；先预热一次，再检验已加载面板的即时快照。
+  await evaluate(`document.getElementById("btn-ssh-ref").click()`);
+  await waitFor(`!!document.querySelector("#ssh-ref-popover .db-ref-search")`, 5000, "SSH 引用面板懒加载");
+  await evaluate(`document.getElementById("btn-ssh-ref").click()`);
+  const immediatePicker = await evaluate(`(() => {
+    document.getElementById("input").value = "";
+    document.getElementById("btn-ssh-ref").click();
+    const visible = !!document.querySelector('[data-ssh-ref-id="${connectionId}"]');
+    const search = document.querySelector("#ssh-ref-popover .db-ref-search");
+    search.value = "no-such-ssh-connection";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    return visible;
+  })()`);
+  check("SSH 引用预览立即显示缓存，不等待 IPC", immediatePicker);
+  await sleep(250);
+  check("异步刷新不重置搜索", await evaluate(`document.querySelector("#ssh-ref-popover .db-ref-search").value === "no-such-ssh-connection" && !document.querySelector('[data-ssh-ref-id="${connectionId}"]')`));
+  await evaluate(`(() => { const search = document.querySelector("#ssh-ref-popover .db-ref-search"); search.value = ""; search.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await waitFor(`!!document.querySelector('[data-ssh-ref-id="${connectionId}"]')`, 10000, "composer SSH picker");
   const picker = await evaluate(`(() => {
     const popover = document.getElementById("ssh-ref-popover");
@@ -205,6 +225,37 @@ async function main() {
   await evaluate(`document.querySelector('[data-ssh-ref-id="${connectionId}"]').click()`);
   check("composer picker inserts the stable reference syntax", await evaluate(`document.getElementById("input").value.trim() === "@ssh[e2e-ssh-live]"`));
 
+  console.log("== unsaved settings drafts ==");
+  await evaluate(`window.openProviderManager()`);
+  await waitFor(`!!document.querySelector("#pv-add")`, 10000, "供应商列表");
+  await evaluate(`document.querySelector("#pv-add").click(); const field = document.getElementById("pv-id"); field.value = "unsaved"; field.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("#pv-back").click()`);
+  await waitFor(`!document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "供应商草稿提醒");
+  check("返回前提示未保存供应商设置", await evaluate(`document.getElementById("app-modal").textContent.includes("未保存")`));
+  await evaluate(`document.querySelector("#app-modal .modal-buttons .btn").click()`);
+  check("取消离开保留供应商草稿", await evaluate(`document.getElementById("pv-id")?.value === "unsaved"`));
+  await evaluate(`document.querySelector("#pv-back").click()`);
+  await waitFor(`!document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "放弃供应商草稿");
+  await evaluate(`document.querySelector("#app-modal .modal-buttons .btn-stop").click()`);
+  await waitFor(`!!document.querySelector("#pv-add")`, 5000, "返回供应商列表");
+  await evaluate(`document.getElementById("providers-overlay").click()`);
+  await waitFor(`document.getElementById("providers-overlay").classList.contains("hidden")`, 5000, "关闭供应商设置");
+
+  await evaluate(`document.getElementById("btn-general-settings").click()`);
+  try { await waitFor(`!!document.getElementById("general-directory")`, 10000, "常规设置表单"); }
+  catch (error) {
+    console.error("常规设置状态:", await evaluate(`(async () => { try { const response = await window.piDesktop.getGeneralSettings(); return { ok: response?.ok, error: response?.error, keys: Object.keys(response || {}) }; } catch (failure) { return { error: String(failure) }; } })()`));
+    throw error;
+  }
+  await evaluate(`document.getElementById("general-directory").value += "-unsaved"; document.getElementById("general-close").click()`);
+  await waitFor(`!document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "常规设置草稿提醒");
+  check("关闭前提示未保存常规设置", await evaluate(`document.getElementById("app-modal").textContent.includes("未保存")`));
+  await evaluate(`document.querySelector("#app-modal .modal-buttons .btn").click()`);
+  check("取消离开保留常规设置草稿", await evaluate(`!document.getElementById("general-settings-overlay").classList.contains("hidden") && document.getElementById("general-directory").value.endsWith("-unsaved")`));
+  await evaluate(`document.getElementById("general-close").click()`);
+  await waitFor(`!document.getElementById("app-modal-overlay").classList.contains("hidden")`, 5000, "放弃常规设置草稿");
+  await evaluate(`document.querySelector("#app-modal .modal-buttons .btn-stop").click()`);
+  await waitFor(`document.getElementById("general-settings-overlay").classList.contains("hidden")`, 5000, "关闭常规设置");
+
   console.log("== compact viewport ==");
   await evaluate(`document.getElementById("btn-ssh").click()`);
   await waitFor(`!!document.querySelector('[data-ssh-id="${connectionId}"]')`, 5000, "manager reopened");
@@ -216,12 +267,10 @@ async function main() {
     return { modalLeft: modal.left, modalRight: modal.right, rowLeft: row.left, rowRight: row.right, width: innerWidth, height: innerHeight };
   })()`);
   check("manager and action row fit a compact desktop viewport", bounds.modalLeft >= 0 && bounds.modalRight <= bounds.width && bounds.rowLeft >= 0 && bounds.rowRight <= bounds.width, bounds);
-  const screenshot = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
-  fs.writeFileSync(SCREENSHOT, Buffer.from(screenshot.data, "base64"));
   await send("Emulation.clearDeviceMetricsOverride");
 
   check("renderer raised no uncaught exception", exceptions.length === 0, exceptions);
-  console.log(failures ? `\n${failures} SSH checks failed` : `\nSSH MANAGER PASS\nScreenshot: ${SCREENSHOT}`);
+  console.log(failures ? `\n${failures} SSH checks failed` : "\nSSH MANAGER PASS");
   process.exitCode = failures ? 1 : 0;
 }
 

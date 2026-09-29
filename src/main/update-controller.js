@@ -12,6 +12,7 @@ class UpdateController {
     this.saveRestartRecovery = saveRestartRecovery;
     this.notifyDesktop = notifyDesktop;
     this.status = { isRepo: false, behind: 0, ahead: 0, commits: [] };
+    this.updateAnnounced = false;
     this.checkPromise = null;
     this.httpRestartPending = false;
     this.relaunchScheduled = false;
@@ -44,7 +45,9 @@ class UpdateController {
         currentVersion: this.app.getVersion(),
       });
       status.checkedAt = Date.now();
-      const isNew = status.behind > 0 && status.behind !== (this.status.behind || 0);
+      if (status.behind === 0) this.updateAnnounced = false;
+      const isNew = status.behind > 0 && !this.updateAnnounced;
+      if (isNew) this.updateAnnounced = true;
       this.status = status;
       this.sendToRenderer("git:updateStatus", status);
       if (!manual && isNew) this.announceUpdate(status);

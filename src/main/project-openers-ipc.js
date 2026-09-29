@@ -12,6 +12,7 @@ function registerProjectOpenerIpc(deps) {
     platform = process.platform, selectProjectOpenerCommand, launchProjectOpener,
     getGeneralSettings = () => ({ defaultFileOpener: "system" }), shell,
   } = deps;
+  const appPath = (name) => { try { return app?.getPath?.(name) || null; } catch { return null; } };
 
   // ---------------------------------------------------------------------------
   // 项目右键菜单：检测本机可用的 IDE / 终端，并可一键用其打开项目目录
@@ -58,7 +59,7 @@ function registerProjectOpenerIpc(deps) {
   /** Windows: JetBrains Toolbox 会在 %LOCALAPPDATA%\\JetBrains\\Toolbox\\scripts 下生成启动脚本。 */
   function toolboxScriptFor(pattern) {
     if (platform !== "win32" || !pattern) return null;
-    const appData = app && typeof app.getPath === "function" ? app.getPath("appData") : null;
+    const appData = appPath("appData"); // 隔离环境可能没有 appData，继续扫描可用路径
     const roots = [process.env.LOCALAPPDATA, appData].filter(Boolean);
     for (const root of [...new Set(roots)]) {
       try {
@@ -98,7 +99,7 @@ function registerProjectOpenerIpc(deps) {
     return [...new Set([
       ...pathCommands,
       ...(toolbox ? [toolbox] : []),
-      ...findPycharmExecutables({ platform, env: process.env, fs, path, home: app && app.getPath ? app.getPath("home") : "" }),
+      ...findPycharmExecutables({ platform, env: process.env, fs, path, home: appPath("home") || "" }),
       ...registryCommands,
     ])];
   }

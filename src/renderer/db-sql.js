@@ -89,12 +89,41 @@ window.DbSql = (() => {
     });
   }
 
-  /** 语句拆分：分号分隔（字符串/注释内的分号已被 mask 屏蔽） */
-  function splitStatements(sql) {
+  /** 语句拆分：Oracle 匿名块/存储过程的内部分号不作为语句边界。 */
+  function splitStatements(sql, dialect) {
     const masked = mask(sql);
     const out = [];
     let start = 0;
     for (let i = 0; i < masked.length; i++) {
+      if (dialect === "oracle" && i === start) {
+        const head = masked.slice(i).match(/^\s*(?:BEGIN\b|DECLARE\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|TRIGGER)\b)/i);
+        if (head) {
+          const stack = /^\s*BEGIN\b/i.test(head[0]) ? ["BEGIN"] : [];
+          let begun = stack.length > 0;
+          const words = /\b(BEGIN|CASE|END)\b|;/gi;
+          words.lastIndex = i + head[0].length;
+          let token;
+          while ((token = words.exec(masked))) {
+            if (token[1]?.toUpperCase() === "BEGIN") { stack.push("BEGIN"); begun = true; }
+            else if (token[1]?.toUpperCase() === "CASE") stack.push("CASE");
+            else if (token[1]?.toUpperCase() === "END") {
+              const suffix = /^\s*(IF|LOOP|CASE)\b/i.exec(masked.slice(words.lastIndex));
+              if (!suffix || suffix[1].toUpperCase() === "CASE") stack.pop();
+              if (suffix?.[1].toUpperCase() === "CASE") words.lastIndex += suffix[0].length;
+            }
+            else if (token[0] === ";" && begun && stack.length === 0) {
+              pushStmt(out, sql, start, words.lastIndex);
+              start = words.lastIndex;
+              const slash = /^\s*\/\s*(?=\r?\n|$)/.exec(masked.slice(start));
+              if (slash) start += slash[0].length;
+              i = start - 1;
+              break;
+            }
+          }
+          if (!token) break;
+          continue;
+        }
+      }
       if (masked[i] === ";") {
         pushStmt(out, sql, start, i);
         start = i + 1;
@@ -110,8 +139,8 @@ window.DbSql = (() => {
   }
 
   /** 光标所在语句（落在空白/分号间隙时取上一条未结束的语句） */
-  function statementAt(sql, pos) {
-    const stmts = splitStatements(sql);
+  function statementAt(sql, pos, dialect) {
+    const stmts = splitStatements(sql, dialect);
     if (!stmts.length) return null;
     for (const s of stmts) {
       if (pos >= s.start && pos <= s.end) return s;
@@ -121,6 +150,35 @@ window.DbSql = (() => {
       if (s.start <= pos) nearest = s;
     }
     return nearest;
+  }
+
+  /** 只做运行前保护，不改写 SQL；忽略注释/字符串里的 WHERE。 */
+  function dangerousStatement(sql) {
+    const text = mask(sql).trim();
+    const beginning = /^([A-Za-z]+)/.exec(text)?.[1]?.toUpperCase();
+    if (!["WITH", "UPDATE", "DELETE", "DROP", "TRUNCATE", "BEGIN", "DECLARE"].includes(beginning)) return "";
+    let first = beginning;
+    let from = 0;
+    if (first === "WITH") {
+      first = "";
+      let level = 0;
+      const tokens = /\b(?:UPDATE|DELETE|DROP|TRUNCATE)\b|[()]/gi;
+      let token;
+      while ((token = tokens.exec(text))) {
+        if (token[0] === "(") level++;
+        else if (token[0] === ")") level--;
+        else if (level === 0) { first = token[0].toUpperCase(); from = token.index; break; }
+      }
+    }
+    if (!first) return "";
+    if (["DROP", "TRUNCATE", "BEGIN", "DECLARE"].includes(first)) return first;
+    let depth = 0;
+    for (let i = from + first.length; i < text.length; i++) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")") depth--;
+      else if (!depth && /^WHERE\b/i.test(text.slice(i))) return "";
+    }
+    return `${first}（无 WHERE）`;
   }
 
   /**
@@ -245,5 +303,5 @@ window.DbSql = (() => {
     return lines.join("\n");
   }
 
-  return { highlight, splitStatements, statementAt, completionContext, format, keywordsFor, KEYWORDS_COMMON };
+  return { highlight, splitStatements, statementAt, dangerousStatement, completionContext, format, keywordsFor, KEYWORDS_COMMON };
 })();

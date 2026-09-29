@@ -371,8 +371,9 @@ function buildBlockEl(block) {
         : "";
       el.innerHTML = `<span class="pill">${escapeHtml(block.text)}</span>${action}`;
       if (block.action) {
-        el.querySelector(".notice-action").addEventListener("click", () => {
-          window.piDesktop.command(block.action.command);
+        el.querySelector(".notice-action").addEventListener("click", (event) => {
+          if (block.action.kind) runErrorAction(block.action.kind, event.currentTarget);
+          else window.piDesktop.command(block.action.command);
         });
       }
       return finalizeBlockEl(block, el);
@@ -655,18 +656,42 @@ function renderAssistantBody(bodyEl, block) {
 
   const meta = [];
   if (block.stopReason === "error") {
-    const errorText = PiMessageErrors.getAssistantErrorText(block.message);
+    const error = PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message));
     meta.push(
       '<span class="assistant-error" role="alert">' +
         '<span class="assistant-error-label">出错</span>' +
-        `<span class="assistant-error-message">${escapeHtml(errorText)}</span>` +
+        `<span class="assistant-error-message">${escapeHtml(error.text)}</span>` +
+        `<button class="notice-action assistant-error-action" type="button">${escapeHtml(error.label)}</button>` +
       "</span>"
     );
   }
   if (block.stopReason === "aborted") meta.push("已中断");
   const metaHtml = meta.join(" · ");
-  if (block.metaEl.innerHTML !== metaHtml) block.metaEl.innerHTML = metaHtml;
+  if (block.metaEl.innerHTML !== metaHtml) {
+    block.metaEl.innerHTML = metaHtml;
+    const action = block.metaEl.querySelector(".assistant-error-action");
+    if (action) action.addEventListener("click", () => runErrorAction(PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message)).action, action));
+  }
   block.metaEl.style.display = meta.length ? "" : "none";
+}
+
+async function runErrorAction(kind, button) {
+  if (kind === "settings") return window.openProviderManager();
+  if (state.isStreaming || button.disabled) return;
+  button.disabled = true;
+  try {
+    const file = state.activeFile;
+    if (kind === "compact") {
+      const compacted = await api.command({ type: "compact", __sessionFile: file });
+      if (!compacted || compacted.success === false) throw new Error((compacted && compacted.error) || "压缩失败");
+    }
+    const response = await api.command({ type: "prompt", message: "请从刚才中断的地方继续。", __sessionFile: file });
+    if (!response || response.success === false) throw new Error((response && response.error) || "续跑失败");
+  } catch (error) {
+    toast(`继续失败：${error && error.message || error}`, "error");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // --- 本轮运行状态（挂在用户消息下的实时耗时/成本行） ---------------------------

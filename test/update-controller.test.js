@@ -65,3 +65,15 @@ test("http 模式系统通知带上新版本号，无更新时不提醒", async 
   assert.deepEqual(events.map(([channel]) => channel), ["git:updateStatus", "git:updateStatus", "git:updateToast"]);
   assert.match(desktop[0].body, /v1\.6\.0 可更新（当前 v1\.5\.16）/);
 });
+
+test("未更新期间 behind 增长不会每十分钟重复打扰", async () => {
+  const { controller, events } = createController([
+    { mode: "git", behind: 1 }, { mode: "git", behind: 3 }, { mode: "git", behind: 0 }, { mode: "git", behind: 2 },
+  ]);
+  await controller.check();
+  await controller.check();
+  assert.equal(events.filter(([name]) => name === "git:updateToast").length, 1);
+  await controller.check();
+  await controller.check();
+  assert.equal(events.filter(([name]) => name === "git:updateToast").length, 2);
+});

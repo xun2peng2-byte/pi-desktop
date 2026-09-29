@@ -242,6 +242,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     idleChannelTtlMs: options.idleChannelTtlMs,
     now: options.now,
     workspaceCheckpoints: options.workspaceCheckpoints,
+    confirmKernelSwitch: options.confirmKernelSwitch,
   });
   return { clients, manager, usageStore: manager.usageStore, events, recordedSelections };
 }
@@ -257,6 +258,57 @@ test("channel manager exposes the command routing API used by agent IPC", async 
 
   assert.equal(response.success, true);
   assert.equal(clients[0].commands.at(-1).type, "set_model");
+});
+
+test("手机对已过期回收的会话发命令前无头重挂，不会误发到当前会话", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const file = manager.activeChannel().sessionFile;
+  clients[0].emit("event", { type: "agent_start" });
+  await manager.connectProject("/other");
+  clients[0].emit("event", { type: "agent_settled" });
+  manager.pool.get(file).lastActive = 0;
+  manager.reapPool();
+  assert.equal(manager.pool.has(file), false);
+  const activeFile = manager.activeChannel().sessionFile;
+  const response = await manager.sendCommand({ type: "prompt", message: "来自手机", __sessionFile: file });
+  assert.equal(response.success, true);
+  assert.equal(manager.activeChannel().sessionFile, activeFile);
+  assert.ok(manager.pool.has(file));
+  assert.equal(clients.at(-1).commands.at(-1).message, "来自手机");
+});
+
+test("切换内核可取消；确认后只停空闲频道，不中断运行中的其他项目", async (t) => {
+  let approved = false;
+  const { manager, clients } = createHarness(new Map(), { confirmKernelSwitch: () => approved });
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const old = manager.activeChannel();
+  clients[0].emit("event", { type: "agent_start" });
+  assert.equal((await manager.setKernel({ id: "codex", path: process.execPath })).cancelled, true);
+  assert.equal(old.client.running, true);
+  approved = true;
+  await manager.setKernel({ id: "codex", path: process.execPath });
+  assert.equal(old.client.running, true);
+  assert.equal(manager.pool.get(old.sessionFile), old);
+  assert.equal(manager.activeChannel(), null);
+  clients[0].emit("event", { type: "agent_settled" });
+  await waitFor(() => { manager.reapPool(); return !manager.pool.has(old.sessionFile); });
+  assert.equal(manager.pool.has(old.sessionFile), false);
+});
+
+test("切换代理时运行中的频道完成后才被回收", async (t) => {
+  const { manager, clients, events } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const old = manager.activeChannel();
+  clients[0].emit("event", { type: "agent_start" });
+  manager.restartForProxy();
+  assert.equal(old.client.running, true);
+  clients[0].emit("event", { type: "agent_settled" });
+  await waitFor(() => !manager.pool.has(old.sessionFile));
+  assert.ok(events.some(({ event }) => event.type === "__rpc_exit__" && event.signal === "proxy-changed"));
 });
 
 test("project fork preserves the conversation in a new cwd without replacing the source", async (t) => {

@@ -47,7 +47,7 @@ test("PGlite storage rejects untrusted source IDs and stays below its root", () 
   assert.equal(pgliteDirectory(path, root, { id: "../..", type: "postgres" }), null);
 });
 
-test("ClickHouse allows remote HTTP and keeps HTTP/HTTPS/SSH endpoints on cancellation", async (t) => {
+test("ClickHouse requires opt-in for remote HTTP and keeps HTTP/HTTPS/SSH endpoints on cancellation", async (t) => {
   const drivers = require("../src/main/db/drivers");
   const ssh = require("../src/main/db/ssh-tunnel");
   const originalDriver = drivers.requireDriver;
@@ -61,12 +61,15 @@ test("ClickHouse allows remote HTTP and keeps HTTP/HTTPS/SSH endpoints on cancel
   ssh.openTunnel = async () => ({ port: 34567, close: () => { tunnelClosed = true; } });
   t.after(() => { drivers.requireDriver = originalDriver; ssh.openTunnel = originalTunnel; });
   const clickhouse = require("../src/main/db/clickhouse");
-  const http = await clickhouse.createRaw({ host: "db.example", password: "secret" });
-  assert.equal(clients[0].url, "http://db.example:8123");
-  http.lastQueryId = "query-http";
-  assert.equal(await clickhouse.cancel(http), true);
+  await assert.rejects(clickhouse.createRaw({ host: "db.example", password: "secret" }), /允许明文 HTTP 直连/);
+  await assert.rejects(clickhouse.createRaw({ host: "db.example", allowInsecureHttp: "true" }), /允许明文 HTTP 直连/);
+  const direct = await clickhouse.createRaw({ host: "db.example", port: 8124, password: "secret", allowInsecureHttp: true });
+  assert.equal(clients[0].url, "http://db.example:8124");
+  assert.equal(clients[0].password, "secret");
+  direct.lastQueryId = "query-http";
+  assert.equal(await clickhouse.cancel(direct), true);
   assert.equal(clients[1].url, clients[0].url);
-  clickhouse.closeRaw(http);
+  clickhouse.closeRaw(direct);
   const https = await clickhouse.createRaw({ host: "db.example", ssl: { enabled: true }, password: "secret" });
   assert.equal(clients[2].url, "https://db.example:8443");
   https.lastQueryId = "query-1";

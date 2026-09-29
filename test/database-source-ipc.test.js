@@ -145,7 +145,7 @@ test("database source IPC keeps PGlite configuration when directory removal fail
 
 test("read-only SQLite console rejects writes and leaves data unchanged", async (t) => {
   const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "readonly-db-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => { db.shutdown(); fs.rmSync(root, { recursive: true, force: true }); });
   const filePath = path.join(root, "readonly.sqlite");
   const { DatabaseSync } = require("node:sqlite");
   const connection = new DatabaseSync(filePath);

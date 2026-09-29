@@ -1,10 +1,12 @@
-// Oracle 适配器（oracledb 6+ Thin 模式，纯 JS 无需 Instant Client，支持 SSH 隧道）
+// Oracle 适配器（默认 Thin；旧版数据库可通过本机 Instant Client 启用 Thick）
 "use strict";
 
+const { randomBytes } = require("crypto");
 const { requireDriver } = require("./drivers");
 const { openTunnel } = require("./ssh-tunnel");
 
 const CONNECT_TIMEOUT_SEC = 15;
+let thickClientDir; // node-oracledb 模式是进程级的，不能为不同数据源切换客户端目录
 
 function qi(name) {
   return '"' + String(name).replace(/"/g, '""') + '"';
@@ -14,9 +16,27 @@ function qualified(schema, table) {
   return schema ? `${qi(schema)}.${qi(table)}` : qi(table);
 }
 
-/** config: { host, port, serviceName, user, password, ssh? } */
+/** config: { host, port, serviceName, user, password, oracleThick?, oracleClientDir?, ssh? } */
 async function createRaw(config) {
   const oracledb = requireDriver("oracle");
+  if (config.oracleThick) {
+    const dir = String(config.oracleClientDir || "").trim();
+    if (dir && process.platform === "linux") throw new Error("Linux 请在启动软件前将 Oracle Instant Client 加入系统库搜索路径，不要填写客户端目录");
+    if (thickClientDir !== undefined && thickClientDir !== dir) {
+      throw new Error("Oracle Thick 模式已使用其他客户端目录；更换目录请重启软件");
+    }
+    if (oracledb.thin) {
+      try {
+        oracledb.initOracleClient(dir ? { libDir: dir } : {});
+      } catch (err) {
+        if (/NJS-118/.test(`${err.code} ${err.message}`)) {
+          throw new Error("当前进程已使用 Oracle Thin 模式；请保存兼容模式配置，重启软件后先连接此数据源", { cause: err });
+        }
+        throw new Error(`启用 Oracle Thick 模式失败。Oracle 11.2 请安装与软件架构一致的 Instant Client 19 Basic 包并填写解压目录；Windows 还需对应的 VC++ 运行库。${err.message}`, { cause: err });
+      }
+      thickClientDir = dir;
+    }
+  }
   let host = config.host || "127.0.0.1";
   let port = Number(config.port) || 1521;
   let tunnel = null;
@@ -30,19 +50,22 @@ async function createRaw(config) {
     const conn = await oracledb.getConnection({
       user: config.user || "",
       password: config.password || "",
-      connectString: `${host}:${port}/${service}`,
-      connectTimeout: CONNECT_TIMEOUT_SEC,
+      // Easy Connect Plus 超时参数同时适用于 Thin 和 Instant Client 19+。
+      connectString: `${host}:${port}/${service}?connect_timeout=${CONNECT_TIMEOUT_SEC}&transport_connect_timeout=${CONNECT_TIMEOUT_SEC}`,
     });
     return { conn, tunnel, oracledb };
   } catch (err) {
     if (tunnel) tunnel.close();
+    if (/NJS-138|NJS-116/.test(`${err.code} ${err.message}`)) {
+      throw new Error(`${err.message}\n请在数据源设置中勾选「兼容旧版 Oracle」，配置 Oracle Instant Client（11.2 使用 19 Basic 包），保存后重启软件并先连接此数据源。`, { cause: err });
+    }
     throw err;
   }
 }
 
-function closeRaw(raw) {
+async function closeRaw(raw) {
   if (!raw) return;
-  try { raw.conn.close(); } catch { /* ignore */ }
+  try { await raw.conn.close(); } catch { /* ignore */ }
   if (raw.tunnel) raw.tunnel.close();
 }
 
@@ -53,7 +76,7 @@ async function ping(raw) {
 
 /** 版本探测（保持原管理器的展示逻辑） */
 async function probeVersion(raw) {
-  const r = await execute(raw, 'SELECT banner AS "v" FROM v$version FETCH FIRST 1 ROWS ONLY');
+  const r = await execute(raw, 'SELECT banner AS "v" FROM v$version WHERE ROWNUM = 1');
   const v = r.rows[0] ? String(r.rows[0].v ?? "") : "";
   return v.replace(/^Oracle Database \w+ /, "Oracle ").split(" ").slice(0, 2).join(" ");
 }
@@ -62,20 +85,24 @@ async function testConnection(config) {
   const started = Date.now();
   const raw = await createRaw(config);
   try {
-    const r = await execute(raw, "SELECT banner AS v FROM v$version FETCH FIRST 1 ROWS ONLY").catch(() =>
-      execute(raw, "SELECT USER || '@' || SYS_CONTEXT('USERENV','CON_NAME') AS v FROM DUAL")
+    const r = await execute(raw, "SELECT banner AS v FROM v$version WHERE ROWNUM = 1").catch(() =>
+      execute(raw, "SELECT USER || '@' || SYS_CONTEXT('USERENV','DB_NAME') AS v FROM DUAL")
     );
     return { serverVersion: r.rows[0] ? String(r.rows[0].V || r.rows[0].v || "") : "", latencyMs: Date.now() - started };
   } finally {
-    closeRaw(raw);
+    await closeRaw(raw);
   }
 }
 
-function normalizeValue(v) {
+async function normalizeValue(v) {
   if (v === null || v === undefined) return null;
   if (Buffer.isBuffer(v)) return `0x${v.toString("hex").slice(0, 64)}${v.length > 32 ? "…" : ""} (${v.length}B)`;
   if (typeof v === "bigint") return v.toString();
-  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Date) {
+    const pad = (n, length = 2) => String(n).padStart(length, "0");
+    return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())} ${pad(v.getHours())}:${pad(v.getMinutes())}:${pad(v.getSeconds())}${v.getMilliseconds() ? `.${pad(v.getMilliseconds(), 3)}` : ""}`;
+  }
+  if (v && typeof v.getData === "function") return normalizeValue(await v.getData());
   if (typeof v === "object") return JSON.stringify(v); // LOB 句柄等兜底
   return v;
 }
@@ -84,6 +111,9 @@ function normalizeValue(v) {
 async function execute(raw, sql, binds = [], executionOptions = {}) {
   // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
   const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: executionOptions.maxRows || 10000, autoCommit: !raw.inTx };
+  // 所有 NUMBER 都按十进制字符串取回：驱动先转 JS Number 后无法恢复长主键的精度。
+  const numberType = raw.oracledb.DB_TYPE_NUMBER || raw.oracledb.NUMBER;
+  if (numberType) opts.fetchAsString = [numberType];
   const previousCallTimeout = raw.conn.callTimeout;
   if (executionOptions.timeoutMs) raw.conn.callTimeout = Math.max(1, Number(executionOptions.timeoutMs) || 30000);
   let r;
@@ -94,11 +124,11 @@ async function execute(raw, sql, binds = [], executionOptions = {}) {
   }
   if (r.metaData && r.metaData.length) {
     const columns = r.metaData.map((m) => ({ name: m.name, type: m.dbTypeName || "" }));
-    const rows = (r.rows || []).map((row) => {
+    const rows = await Promise.all((r.rows || []).map(async (row) => {
       const out = {};
-      for (const [k, v] of Object.entries(row)) out[k] = normalizeValue(v);
+      for (const [k, v] of Object.entries(row)) out[k] = await normalizeValue(v);
       return out;
-    });
+    }));
     return { columns, rows };
   }
   return { columns: [], rows: [], affectedRows: r.rowsAffected != null ? r.rowsAffected : 0 };
@@ -200,9 +230,22 @@ async function openTable(raw, { schema, table, where, orderBy, offset, limit, me
   const orderSql = orderBy && orderBy.length
     ? " ORDER BY " + orderBy.map((o) => `${qi(o.column)} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ")
     : "";
-  const dataSql = `SELECT * ${from}${whereSql}${orderSql} OFFSET ${Number(offset)} ROWS FETCH NEXT ${Number(limit)} ROWS ONLY`;
+  const start = Number(offset ?? 0);
+  const size = Number(limit ?? 500);
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(size) || size < 1 || !Number.isSafeInteger(start + size)) {
+    throw new Error("Oracle 分页参数无效");
+  }
+  const rowNumber = `__PI_PAGE_${randomBytes(6).toString("hex")}`;
+  const inner = `SELECT * ${from}${whereSql}${orderSql}`;
+  const dataSql = start
+    ? `SELECT * FROM (SELECT "PI_PAGE".*, ROWNUM AS "${rowNumber}" FROM (${inner}) "PI_PAGE" WHERE ROWNUM <= ${start + size}) WHERE "${rowNumber}" > ${start}`
+    : `SELECT * FROM (${inner}) WHERE ROWNUM <= ${size}`;
   const countSql = `SELECT COUNT(*) AS n ${from}${whereSql}`;
   const data = await execute(raw, dataSql);
+  if (start) {
+    data.columns = data.columns.filter((c) => c.name !== rowNumber);
+    for (const row of data.rows) delete row[rowNumber];
+  }
   if (!metadata) return { columns: data.columns, rows: data.rows, total: null, pk: [] };
   const count = await execute(raw, countSql);
   const pk = await pkColumns(raw, schema, table);

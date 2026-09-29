@@ -366,6 +366,23 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     }
   }
 
+  function showApproval({ sessionFile, sessionTitle } = {}) {
+    const title = `「${sessionTitle || "会话"}」等待你确认`;
+    const el = notify(title, "warning", { sessionFile, sessionTitle, ms: 12000 });
+    if (el && sessionFile) {
+      el.classList.add("clickable");
+      el.addEventListener("click", (event) => {
+        if (event.target.closest(".toast-close")) return;
+        ctx.onOpenSession(sessionFile);
+        dismiss(el);
+      });
+    }
+    // 即使应用在前台但正在看别的项目，也要能直接点通知进入待确认会话。
+    if (sessionFile && ctx.api && typeof ctx.api.notifySystem === "function") {
+      Promise.resolve(ctx.api.notifySystem({ title, body: "点击打开待确认会话", sessionFile, attention: true })).catch(() => {});
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 初始化
   // -------------------------------------------------------------------------
@@ -419,6 +436,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     mount,
     dismiss,
     showTaskDone,
+    showApproval,
     togglePanel: toggle,
     updateBadge,
     render,

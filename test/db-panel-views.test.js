@@ -16,6 +16,16 @@ vm.runInNewContext(uiSelectSource, sandbox, { filename: "ui-select.js" });
 vm.runInNewContext(source, sandbox, { filename: "db-panel-views.js" });
 const DbViews = sandbox.DbViews;
 
+test("Oracle 对话框提供旧版兼容配置并回显客户端目录", () => {
+  const html = DbViews.sourceDialog({ type: "oracle", oracleThick: true, oracleClientDir: "C:\\oracle\\client" }, []);
+  assert.match(html, /data-field="oracleThick" checked/);
+  assert.match(html, /data-field="oracleClientDir" value="C:\\oracle\\client"/);
+  assert.match(html, /Instant Client 19 Basic/);
+  assert.doesNotMatch(html, /db-oracle-client-body" hidden/);
+  assert.match(DbViews.sourceDialog({ type: "oracle" }, []), /db-oracle-client-body" hidden/);
+  assert.doesNotMatch(DbViews.sourceDialog({ type: "mysql" }, []), /oracleThick/);
+});
+
 test("数据源对话框的 SSH 认证用封装下拉，并保留 data-field 隐藏输入", () => {
   const html = DbViews.sourceDialog({ type: "mysql", name: "db", ssh: { enabled: true, authType: "key" } }, []);
   assert.match(html, /class="pv-select db-select"/);
@@ -32,6 +42,13 @@ test("SSL 校验强度用封装下拉并回显当前模式", () => {
   assert.match(html, /data-field="ssl\.mode"/);
   assert.match(html, /data-value="require"/);
   assert.match(html, /<span class="pv-select-value">require（要求加密连接）<\/span>/);
+});
+
+test("ClickHouse 明文 HTTP 直连选项默认关闭并提示传输风险", () => {
+  const defaultHtml = DbViews.sourceDialog({ type: "clickhouse" }, []);
+  assert.match(defaultHtml, /data-field="allowInsecureHttp"\s*\/><span>允许明文 HTTP 直连（密码与数据会明文传输，仅限可信网络）/);
+  assert.match(DbViews.sourceDialog({ type: "clickhouse", allowInsecureHttp: true }, []), /data-field="allowInsecureHttp" checked/);
+  assert.doesNotMatch(DbViews.sourceDialog({ type: "mysql" }, []), /allowInsecureHttp/);
 });
 
 test("网格的自动刷新与页大小使用同一封装下拉", () => {

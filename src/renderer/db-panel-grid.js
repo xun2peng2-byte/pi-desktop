@@ -72,13 +72,39 @@ window.DbGrid = (() => {
   // 数据加载
   // ---------------------------------------------------------------------------
 
-  async function load(g) {
+  async function confirmDiscard(g) {
+    return !dirtyCount(g.tab) || g.ctx.confirmDialog({
+      title: "保留待定更改？",
+      message: "继续刷新或切换页面会放弃未提交的编辑、新行和删除标记。请先提交，或确认放弃。",
+      okText: "放弃更改并继续",
+      danger: true,
+    });
+  }
+
+  async function navigate(g, change) {
+    if (!await confirmDiscard(g)) return;
+    const { page, pageSize, where, orderBy } = g.tab;
+    change();
+    if (!await load(g, { discard: true })) {
+      Object.assign(g.tab, { page, pageSize, where, orderBy });
+      g.el.querySelector(".dbg-where").value = where || "";
+      g.el.querySelector(".dbg-where-clear").hidden = !where;
+      g.el.querySelector(".dbg-order-label").textContent = DbViews.orderLabel(orderBy);
+    }
+  }
+
+  async function load(g, { discard = false, automatic = false } = {}) {
     const { ctx, tab } = g;
     ensureEditState(tab);
+    if (dirtyCount(tab) && !discard) {
+      if (automatic) return scheduleAutoRefresh(g);
+      if (!await confirmDiscard(g)) return;
+    }
+    const pending = JSON.stringify([[...tab.edits], tab.newRows, [...tab.deleted]]);
     const seq = ++g.seq;
     setLoading(g, true);
     // 列元数据（类型/中文注释）与数据并行拉取；注释用于列头 title 与 WHERE 补全
-    const [res, metaRes] = await Promise.all([
+    const [dataResult, metaResult] = await Promise.allSettled([
       ctx.api.dbOpenTable(tab.sourceId, {
         db: tab.db, schema: tab.schema, table: tab.table,
         where: tab.where, orderBy: tab.orderBy,
@@ -86,18 +112,24 @@ window.DbGrid = (() => {
       }),
       ctx.api.dbListColumns(tab.sourceId, tab.db, tab.schema, tab.table),
     ]);
-    if (metaRes.ok) {
+    if (seq !== g.seq) return false; // 后发请求仍在进行，不能清掉其 loading
+    setLoading(g, false);
+    const res = dataResult.status === "fulfilled" ? dataResult.value : { ok: false, error: String(dataResult.reason?.message || dataResult.reason) };
+    const metaRes = metaResult.status === "fulfilled" ? metaResult.value : null;
+    if (metaRes?.ok) {
       tab.colMeta = metaRes.columns;
       tab.colMetaMap = new Map(metaRes.columns.map((c) => [c.name, c]));
     }
-    setLoading(g, false);
-    if (seq !== g.seq) return; // 期间又发了新请求
+    if (pending !== JSON.stringify([[...tab.edits], tab.newRows, [...tab.deleted]])) {
+      ctx.toast("加载期间产生了新编辑，已保留待定更改，请确认后重试", "warning");
+      return false;
+    }
     if (!res.ok) {
       g.tab.loadError = res.error;
       renderStatus(g);
       ctx.showErrorToast(`打开表失败：${res.error}`, res.driverMissing ? "驱动未安装" : undefined);
       scheduleAutoRefresh(g);
-      return;
+      return false;
     }
     tab.loadError = null;
     tab.columns = res.data.columns.filter((c) => c.name !== "__rowid__");
@@ -115,6 +147,7 @@ window.DbGrid = (() => {
     renderEditBar(g);
     loadForeignKeys(g);
     scheduleAutoRefresh(g);
+    return true;
   }
 
   /** 自动刷新（PyCharm Update Interval）：仅定时重拉当前页，不打断待提交更改 */
@@ -125,7 +158,7 @@ window.DbGrid = (() => {
     }
     const seconds = Number(g.tab.autoRefresh) || 0;
     if (!seconds) return;
-    g.autoTimer = setTimeout(() => load(g), seconds * 1000);
+    g.autoTimer = setTimeout(() => load(g, { automatic: true }), seconds * 1000);
   }
 
   /** 外键元数据预取（“跳转关联行”右键菜单用，失败不影响使用） */
@@ -317,20 +350,23 @@ window.DbGrid = (() => {
 
   function toggleSort(g, col) {
     const { tab } = g;
-    const cur = tab.orderBy.find((o) => o.column === col);
-    if (!cur) tab.orderBy = [{ column: col, dir: "asc" }];
-    else if (cur.dir === "asc") tab.orderBy = [{ column: col, dir: "desc" }];
-    else tab.orderBy = [];
-    tab.page = 0;
-    g.el.querySelector(".dbg-order-label").textContent = DbViews.orderLabel(tab.orderBy);
-    load(g);
+    navigate(g, () => {
+      const cur = tab.orderBy.find((o) => o.column === col);
+      if (!cur) tab.orderBy = [{ column: col, dir: "asc" }];
+      else if (cur.dir === "asc") tab.orderBy = [{ column: col, dir: "desc" }];
+      else tab.orderBy = [];
+      tab.page = 0;
+      g.el.querySelector(".dbg-order-label").textContent = DbViews.orderLabel(tab.orderBy);
+    });
   }
 
   function applyWhere(g, value) {
-    g.tab.where = value.trim();
-    g.tab.page = 0;
-    g.el.querySelector(".dbg-where-clear").hidden = !g.tab.where;
-    load(g);
+    navigate(g, () => {
+      g.tab.where = value.trim();
+      g.tab.page = 0;
+      g.el.querySelector(".dbg-where").value = g.tab.where;
+      g.el.querySelector(".dbg-where-clear").hidden = !g.tab.where;
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -583,12 +619,16 @@ window.DbGrid = (() => {
 
     const r = await applyOps(g, ops);
     if (!r.ok) {
-      if (r.partial) load(g); // 回退路径可能已部分生效，重载对齐
+      if (r.partial) load(g, { discard: true }); // 回退路径可能已部分生效，重载对齐
       else { renderTable(g); renderEditBar(g); }
       ctx.showErrorToast(`提交失败：${r.error}${r.transactional ? "（已整批回滚，待定更改仍保留）" : "（部分更改可能已生效）"}`);
       return;
     }
     ctx.toast(`已提交 ${r.applied} 项更改${r.transactional ? "（事务已提交）" : ""}`, "info", 2200);
+    tab.edits.clear();
+    tab.newRows = [];
+    tab.deleted.clear();
+    renderEditBar(g);
     load(g);
   }
 
@@ -609,7 +649,7 @@ window.DbGrid = (() => {
   async function revert(g) {
     const ok = await g.ctx.confirmDialog({ title: "回滚待定更改", message: "放弃所有未提交的编辑、新增与删除？", okText: "回滚", danger: true });
     if (!ok) return;
-    load(g);
+    load(g, { discard: true });
   }
 
   function addRow(g, baseValues) {
@@ -834,7 +874,7 @@ window.DbGrid = (() => {
     let name = tab.table;
     let filters = [];
     if (format === "csv") {
-      content = toCsv(cols, rows);
+      content = "\uFEFF" + toCsv(cols, rows);
       name += ".csv";
       filters = [{ name: "CSV", extensions: ["csv"] }];
     } else if (format === "json") {
@@ -1551,9 +1591,10 @@ window.DbGrid = (() => {
       }
       const sel = ev.target.closest(".dbg-page-size");
       if (sel) {
-        g.tab.pageSize = Number(sel.value) || 500;
-        g.tab.page = 0;
-        load(g);
+        navigate(g, () => {
+          g.tab.pageSize = Number(sel.value) || 500;
+          g.tab.page = 0;
+        }).then(() => { sel.value = String(g.tab.pageSize); });
       }
     });
 
@@ -1616,7 +1657,7 @@ window.DbGrid = (() => {
     const { tab } = g;
     switch (action) {
       case "refresh": load(g); break;
-      case "clear-where": g.el.querySelector(".dbg-where").value = ""; applyWhere(g, ""); break;
+      case "clear-where": applyWhere(g, ""); break;
       case "clear-find": {
         const input = g.el.querySelector(".dbg-find-input");
         if (input) input.value = "";
@@ -1637,10 +1678,10 @@ window.DbGrid = (() => {
       case "import": importFromFile(g); break;
       case "order-by": showSortPopover(g); break;
       case "tx-toggle": toggleTxMode(g); break;
-      case "page-prev": tab.page = Math.max(0, tab.page - 1); load(g); break;
-      case "page-first": tab.page = 0; load(g); break;
-      case "page-next": tab.page++; load(g); break;
-      case "page-last": tab.page = pageCount(tab) - 1; load(g); break;
+      case "page-prev": navigate(g, () => { tab.page = Math.max(0, tab.page - 1); }); break;
+      case "page-first": navigate(g, () => { tab.page = 0; }); break;
+      case "page-next": navigate(g, () => { tab.page++; }); break;
+      case "page-last": navigate(g, () => { tab.page = pageCount(tab) - 1; }); break;
       case "page-size": break; // change 事件处理
       case "add-row": addRow(g); break;
       case "delete-row": deleteSelected(g); break;

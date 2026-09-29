@@ -509,6 +509,7 @@ function buildSessionItemEl(session, opts) {
   const running = state.runningSessions.has(session.file);
   const run = state.runDetails.get(session.file);
   const phase = run && runPhaseLabel(run.phase);
+  const waiting = running && run && run.phase === "waiting";
   const needsAttention = !running && sessionNeedsAttention(session.file);
   const el = document.createElement("div");
   el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "") +
@@ -517,20 +518,20 @@ function buildSessionItemEl(session, opts) {
     showProject && session.cwd
       ? `<span class="session-proj" data-tip="${escapeHtml(projectLocationLabel(session.cwd))}">${escapeHtml(projectName(session.cwd))}</span>`
       : "";
-  if (running) el.classList.add("running");
+  if (running) el.classList.add(waiting ? "waiting" : "running");
   const size = formatSessionFileSize(session.size);
   const kernelBadge = sessionKernelBadge(session.kernel);
   const absTime = session.mtime ? new Date(session.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
   const timeHtml = `<span data-mtime="${session.mtime || 0}"${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(session.mtime)}</span>`;
   const stateMeta = running
-    ? `<span class="session-state running">${escapeHtml(phase || "运行中")}</span>`
+    ? `<span class="session-state ${waiting ? "waiting" : "running"}">${waiting ? "待你确认" : escapeHtml(phase || "运行中")}</span>`
     : needsAttention
       ? '<span class="session-state attention">待查看</span>'
       : "";
   el.innerHTML =
     `<div class="session-main">` +
     `<div class="session-title-row"><div class="session-title" data-tip="${escapeHtml(session.title)}">${escapeHtml(session.title)}</div>` +
-    (running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
+    (waiting ? `<span class="session-attention waiting" data-tip="等待你确认"></span>` : running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
     (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +
     `<div class="session-meta">${kernelBadge}${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +

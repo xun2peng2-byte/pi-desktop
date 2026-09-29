@@ -7,6 +7,8 @@ const GeneralSettings = (() => {
   let previousFocus;
   let selectedPage = "workspace";
   let returnObserver;
+  let savedDraft;
+  let closing = false;
   const field = (id) => overlay.querySelector(`#general-${id}`);
   const select = (id, value, options, label, disabled = false) => UiSelect.markup({
     inputId: `general-${id}`, value, options, ariaLabel: label, disabled,
@@ -103,8 +105,18 @@ const GeneralSettings = (() => {
     }
   }
 
-  function close() {
-    if (busy) return;
+  function draft() {
+    return JSON.stringify(["directory", "opener", "custom", "environment", "distribution"].map((id) => field(id).value));
+  }
+
+  async function close() {
+    if (busy || closing) return;
+    closing = true;
+    try {
+      if (savedDraft && draft() !== savedDraft && !await confirmDialog({
+        title: "未保存的设置", message: "设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true,
+      })) return;
+    } finally { closing = false; }
     UiSelect.closeAll(overlay);
     overlay.classList.add("hidden");
     previousFocus?.focus();
@@ -138,6 +150,7 @@ const GeneralSettings = (() => {
     field("environment").onchange = updateVisibility;
     updateVisibility();
     renderStatus();
+    savedDraft = draft();
   }
 
   function updateVisibility() {
@@ -177,6 +190,7 @@ const GeneralSettings = (() => {
       const result = await api.saveGeneralSettings(settings);
       if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
       info = { ...info, ...result };
+      savedDraft = draft();
       renderStatus();
       toast(info.restartRequired ? "设置已保存，重启后生效" : "设置已保存", "success");
     } catch (error) { showError(error); }
@@ -193,6 +207,7 @@ const GeneralSettings = (() => {
     returnObserver?.disconnect();
     returnObserver = null;
     previousFocus = document.activeElement;
+    savedDraft = null;
     overlay.classList.remove("hidden");
     field("workspace").innerHTML = '<p>正在读取设置和可用应用…</p>';
     selectPage(selectedPage);

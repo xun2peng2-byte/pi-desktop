@@ -12,8 +12,8 @@ const { createRelayServer } = require("../deploy/pi-desktop-site/remote-relay/se
 const { createPairingSecret, decryptPayload, encodeBase64Url, encryptPayload, importPairingKey } = require("../src/main/remote-crypto");
 
 const CDP_PORT = Number(process.env.CDP_PORT || 9790);
-const SITE_PORT = Number(process.env.SITE_PORT || 18080);
-const RELAY_PORT = Number(process.env.RELAY_PORT || 18081);
+let SITE_PORT = Number(process.env.SITE_PORT || 0);
+let RELAY_PORT = Number(process.env.RELAY_PORT || 0);
 const PUBLIC_SITE_URL = process.env.REMOTE_SITE_URL || "";
 const PUBLIC_RELAY_URL = process.env.REMOTE_RELAY_URL || "";
 const PUBLIC_MODE = !!(PUBLIC_SITE_URL && PUBLIC_RELAY_URL);
@@ -159,9 +159,9 @@ function sessionBundle() {
       { role: "assistant", content: [
         { type: "thinking", thinking: "private" },
         { type: "toolCall", name: "apply_patch", arguments: { path: "C:/repo/app.js", patch: "secret diff" } },
-        { type: "text", text: "<think>hidden</think>visible reply" },
       ] },
       { role: "toolResult", toolName: "apply_patch", content: [{ type: "text", text: "secret tool output" }] },
+      { role: "assistant", content: [{ type: "text", text: "<think>hidden</think>visible reply" }] },
     ],
   };
 }
@@ -192,6 +192,8 @@ async function main() {
     relay.server.listen(RELAY_PORT, "127.0.0.1");
     site.listen(SITE_PORT, "127.0.0.1");
     await Promise.all([once(relay.server, "listening"), once(site, "listening")]);
+    RELAY_PORT = relay.server.address().port;
+    SITE_PORT = site.address().port;
   }
   const secret = createPairingSecret();
   const key = await importPairingKey(secret);
@@ -236,11 +238,12 @@ async function main() {
     await waitFor(cdp.evaluate, `document.getElementById("conversation").textContent.includes("visible reply")`, "渲染会话消息");
 
     // 4) 思考内容与工具正文不外泄。
-    const visible = await cdp.evaluate(`document.getElementById("conversation").textContent`);
+    // 过程区折叠时 textContent 仍包含思考；只检查正文节点，不依赖虚拟列表的 innerText。
+    const visible = await cdp.evaluate(`[...document.querySelectorAll("#conversation .turn > article.message .message-content")].map((node) => node.textContent).join(" ")`);
     assert.match(visible, /visible reply/);
     assert.doesNotMatch(visible, /hidden|private|secret diff|secret tool output/);
     const details = await cdp.evaluate(`(() => ({
-      closed: [...document.querySelectorAll("#conversation details")].every((node) => !node.open),
+      closed: [...document.querySelectorAll("#conversation .turn-process")].every((node) => !node.classList.contains("expanded")),
       text: document.getElementById("conversation").textContent,
       title: document.getElementById("session-title").textContent,
     }))()`);

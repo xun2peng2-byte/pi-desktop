@@ -53,24 +53,39 @@ async function unstage(cwd, files) {
   return { ok: true };
 }
 
-/** 丢弃工作区改动（tracked → checkout，untracked → clean -f）。不可恢复，渲染层需二次确认。 */
+/** 先保留选中文件的工作区和索引快照，再丢弃工作区改动。 */
 async function discard(cwd, files) {
   assertFiles(files);
   const root = await mustRoot(cwd);
+  const before = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
+  const saved = await git.runGit(["stash", "push", "-u", "-m", "PI Desktop 丢弃前备份", "--", ...files], root);
+  if (saved.code !== 0) return { ok: false, error: git.shortErr(saved) };
+  const after = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
+  const backup = after.code === 0 && after.stdout.trim() !== before.stdout.trim() ? after.stdout.trim() : null;
+  if (!backup) return { ok: true }; // 没有更改可丢弃
+  const restored = await git.runGit(["stash", "apply", "--index", backup], root);
+  if (restored.code !== 0) return { ok: false, error: `备份已保存为 ${backup}，但恢复工作区失败：${git.shortErr(restored)}` };
   const listed = await git.runGit(["ls-files", "-z", "--", ...files], root);
-  if (listed.code !== 0) return { ok: false, error: git.shortErr(listed) };
+  if (listed.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(listed)}` };
   const trackedSet = new Set(listed.stdout.split("\0").filter(Boolean));
   const tracked = files.filter((file) => trackedSet.has(file));
   const untracked = files.filter((file) => !trackedSet.has(file));
   if (tracked.length) {
     const restored = await git.runGit(["checkout", "--", ...tracked], root);
-    if (restored.code !== 0) return { ok: false, error: git.shortErr(restored) };
+    if (restored.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(restored)}` };
   }
   if (untracked.length) {
     const cleaned = await git.runGit(["clean", "-f", "--", ...untracked], root);
-    if (cleaned.code !== 0) return { ok: false, error: git.shortErr(cleaned) };
+    if (cleaned.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(cleaned)}` };
   }
-  return { ok: true };
+  return { ok: true, backup };
+}
+
+async function restoreDiscard(cwd, backup) {
+  if (typeof backup !== "string" || !/^[0-9a-f]{40,64}$/.test(backup)) throw new Error("备份标识不合法");
+  const root = await mustRoot(cwd);
+  const result = await git.runGit(["stash", "apply", "--index", backup], root);
+  return result.code === 0 ? { ok: true } : { ok: false, error: git.shortErr(result) };
 }
 
 /**
@@ -592,6 +607,7 @@ module.exports = {
   stage,
   unstage,
   discard,
+  restoreDiscard,
   rollback,
   deleteFiles,
   addToGitignore,

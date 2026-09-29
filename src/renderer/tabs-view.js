@@ -44,7 +44,9 @@ window.TabsView = (() => {
     el.innerHTML =
       icon(opts.kind) +
       `<span class="wtab-title">${esc(opts.title)}</span>` +
-      (opts.running
+      (opts.waiting
+        ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
+        : opts.running
         ? `<span class="wtab-spin" data-tip="正在运行"></span>`
         : opts.done
           ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
@@ -90,7 +92,9 @@ window.TabsView = (() => {
           `<button class="wtab-overflow-item" data-id="${esc(it.id)}" role="menuitem" data-tip="${esc(it.tooltip || it.title)}">` +
           icon(it.kind) +
           `<span class="wtab-overflow-title">${esc(it.title)}</span>` +
-          (it.running
+          (it.waiting
+            ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
+            : it.running
             ? `<span class="wtab-spin" data-tip="正在运行"></span>`
             : it.done
               ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`

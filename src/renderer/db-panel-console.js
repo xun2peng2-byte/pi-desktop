@@ -35,8 +35,16 @@ window.DbConsole = (() => {
     refreshHighlight(c);
     loadCompletionTables(c);
     setupScopeSelect(c);
+    updateTransactionControls(c);
     setTimeout(() => c.input.focus(), 50);
-    return { el: c.el, dispose: () => {}, focus: () => c.input.focus() };
+    return {
+      el: c.el, focus: () => c.input.focus(),
+      isDirty: () => !!tab.transactionId || !!c.txBusy,
+      dispose: async () => {
+        if (c.txOperation) await c.txOperation;
+        return tab.transactionId ? finishTransaction(c, "rollback", true) : true;
+      },
+    };
   }
 
   function dialectLabel(tab) {
@@ -283,6 +291,9 @@ window.DbConsole = (() => {
       else if (action === "run-selected") runSelected(c);
       else if (action === "run-all") runAll(c);
       else if (action === "cancel") cancelQuery(c);
+      else if (action === "tx-begin") c.txOperation = beginTransaction(c);
+      else if (action === "tx-commit") c.txOperation = finishTransaction(c, "commit");
+      else if (action === "tx-rollback") c.txOperation = finishTransaction(c, "rollback");
       else if (action === "explain") explainCurrent(c);
       else if (action === "format") formatSql(c);
       else if (action === "history") toggleHistory(c, btn);
@@ -333,6 +344,7 @@ window.DbConsole = (() => {
           ariaLabel: kind === "db" ? "切换数据库" : "切换 Schema",
           options,
         });
+        updateTransactionControls(c);
         host.addEventListener("ui-select:change", (e) => {
           if (kind === "db") tab.db = e.detail.value || null;
           else tab.schema = e.detail.value || null;
@@ -442,8 +454,55 @@ window.DbConsole = (() => {
   // 执行
   // ---------------------------------------------------------------------------
 
+  function updateTransactionControls(c) {
+    const active = !!c.tab.transactionId;
+    const supported = ["mysql", "postgres", "sqlite", "oracle"].includes(c.tab.dialect);
+    c.el.querySelector('[data-caction="tx-begin"]').disabled = active || !supported || c.txBusy;
+    for (const action of ["tx-commit", "tx-rollback"]) {
+      c.el.querySelector(`[data-caction="${action}"]`).disabled = !active || c.running || c.txBusy;
+    }
+    c.el.querySelector(".dbc-tx-status").textContent = active ? "● 手动事务未提交" : "自动提交";
+    c.el.querySelectorAll(".dbc-scope button, .dbc-scope input").forEach((element) => { element.disabled = active; });
+  }
+
+  async function beginTransaction(c) {
+    if (c.running || c.confirming || c.txBusy || c.tab.transactionId) return;
+    c.txBusy = true;
+    updateTransactionControls(c);
+    try {
+      const result = await c.ctx.api.dbBeginTransaction(c.tab.sourceId, c.tab.db, c.tab.schema);
+      if (!result?.ok) throw new Error(result?.error || "开始事务失败");
+      c.tab.transactionId = result.transactionId;
+      c.ctx.toast("已开始手动事务，仅此控制台可见未提交修改", "info");
+    } catch (error) { c.ctx.showErrorToast("开始事务失败", error.message || String(error)); }
+    finally { c.txBusy = false; updateTransactionControls(c); }
+  }
+
+  async function finishTransaction(c, action, silent = false) {
+    if (!c.tab.transactionId) return true;
+    if (c.txBusy) return false;
+    c.txBusy = true;
+    let finished = false;
+    updateTransactionControls(c);
+    try {
+      if (c.running && c.activeQueryId) await c.ctx.api.dbCancelQuery(c.activeQueryId);
+      const result = await (action === "commit"
+        ? c.ctx.api.dbCommitTransaction(c.tab.sourceId, c.tab.transactionId)
+        : c.ctx.api.dbRollbackTransaction(c.tab.sourceId, c.tab.transactionId));
+      finished = !!result;
+      if (!result?.ok) throw new Error(result?.error || "事务结束失败");
+      if (!silent) c.ctx.toast(action === "commit" ? "事务已提交" : "事务已回滚", "info");
+    } catch (error) { c.ctx.showErrorToast("事务结束失败", error.message || String(error)); }
+    finally {
+      if (finished) c.tab.transactionId = null; // 服务端有响应时连接已关闭；IPC 断线则允许重试
+      c.txBusy = false;
+      updateTransactionControls(c);
+    }
+    return finished;
+  }
+
   function runCurrent(c) {
-    const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart);
+    const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart, c.tab.dialect);
     if (!stmt) return c.ctx.toast("没有可运行的语句", "warning", 2000);
     runStatements(c, [stmt.text]);
   }
@@ -452,20 +511,40 @@ window.DbConsole = (() => {
   function runSelected(c) {
     const ta = c.input;
     const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
-    const stmts = DbSql.splitStatements(sel).map((s) => s.text);
+    const stmts = DbSql.splitStatements(sel, c.tab.dialect).map((s) => s.text);
     if (!stmts.length) return c.ctx.toast("请先选中要运行的 SQL", "warning", 2000);
     runStatements(c, stmts);
   }
 
   function runAll(c) {
-    const stmts = DbSql.splitStatements(c.input.value).map((s) => s.text);
+    const stmts = DbSql.splitStatements(c.input.value, c.tab.dialect).map((s) => s.text);
     if (!stmts.length) return c.ctx.toast("没有可运行的语句", "warning", 2000);
     runStatements(c, stmts);
   }
 
   async function runStatements(c, sqlList) {
-    if (c.running) return;
+    if (c.running || c.confirming || c.txBusy) return;
+    c.confirming = true;
+    try {
+      for (const sql of sqlList) {
+        const danger = DbSql.dangerousStatement(sql);
+        if (!danger) continue;
+        const source = String(c.tab.title || c.tab.sourceId).split(" · ")[0];
+        const approved = await c.ctx.confirmDialog({
+          title: "确认执行危险 SQL",
+          message: `数据源「${source}」(${c.tab.sourceId})：${danger} 可能影响大量数据或不可恢复。\n\n${sql.slice(0, 240)}${sql.length > 240 ? "…" : ""}\n\n确认执行？`,
+          okText: "仍要执行", danger: true,
+        });
+        if (!approved) return;
+      }
+    } catch (error) {
+      c.ctx.showErrorToast(`确认失败：${error.message || error}`);
+      return;
+    } finally {
+      c.confirming = false;
+    }
     c.running = true;
+    updateTransactionControls(c);
     c.cancelRequested = false;
     c.activeQueryId = `${Date.now()}-${Math.random()}`;
     c.el.classList.add("running");
@@ -475,6 +554,7 @@ window.DbConsole = (() => {
         const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000, {
           queryId: c.activeQueryId,
           timeoutMs: QUERY_TIMEOUT_MS,
+          transactionId: c.tab.transactionId || undefined,
         });
         if (res && res.cancelled) {
           c.ctx.toast("查询已停止", "info", 1800);
@@ -483,6 +563,7 @@ window.DbConsole = (() => {
         const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
         addResult(c, rec);
         recordHistory(c, sql, !res.ok);
+        if (!res.ok && /事务已结束|事务连接已断开/.test(res.error || "")) c.tab.transactionId = null;
         if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
       }
     } catch (error) {
@@ -492,6 +573,7 @@ window.DbConsole = (() => {
       c.activeQueryId = null;
       c.cancelRequested = false;
       c.el.classList.remove("running");
+      updateTransactionControls(c);
     }
   }
 
@@ -500,6 +582,7 @@ window.DbConsole = (() => {
     c.cancelRequested = true;
     try {
       const res = await c.ctx.api.dbCancelQuery(c.activeQueryId);
+      if (res?.transactionEnded) { c.tab.transactionId = null; updateTransactionControls(c); }
       if (!res || !res.ok || !res.cancelled) c.ctx.toast("查询已结束", "info", 1800);
     } catch (error) {
       c.cancelRequested = false;

@@ -75,7 +75,7 @@ test("INSERT 生成按方言转义（MySQL 反斜杠、标识符引号）", () =
 });
 
 test("导出按页写入，满页后空页不会破坏 JSON，也不会执行重复 COUNT", async () => {
-  const source = fs.readFileSync(path.join(__dirname, "../src/main/db/index.js"), "utf8");
+  const source = fs.readFileSync(path.join(__dirname, "../src/main/db/index.js"), "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf("function exportChunk(");
   const end = source.indexOf("\n/** CSV / TSV 导入", start);
   const calls = [];
@@ -119,7 +119,7 @@ test("SQLite 查询用迭代器截断而非先取出所有行", async () => {
 
 test("CSV 逐行导入在超限或单行失败时回滚，不保存半批记录", async (t) => {
   const { DatabaseSync } = require("node:sqlite");
-  const source = fs.readFileSync(path.join(__dirname, "../src/main/db/index.js"), "utf8");
+  const source = fs.readFileSync(path.join(__dirname, "../src/main/db/index.js"), "utf8").replace(/\r\n/g, "\n");
   const tx = source.slice(source.indexOf("async function inTransaction("), source.indexOf("\n/**\n * 批量更改原子化"));
   const importer = source.slice(source.indexOf("async function importMappedRows("), source.indexOf("\n// ---- 控制台会话上下文", source.indexOf("async function importMappedRows(")));
   const dir = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "db-csv-stream-"));
@@ -131,7 +131,7 @@ test("CSV 逐行导入在超限或单行失败时回滚，不保存半批记录"
   const sqlite = require("../src/main/db/sqlite");
   const entry = { raw: { conn }, adapter: sqlite };
   const importRows = vm.runInNewContext(`${tx}; ${importer}; importRows`, {
-    fs, parseDelimitedStream, createRowMapper: require("../src/main/db/transfer").createRowMapper, IMPORT_MAX_ROWS: 2,
+    fs, Buffer, TextDecoder, parseDelimitedStream, createRowMapper: require("../src/main/db/transfer").createRowMapper, IMPORT_MAX_ROWS: 2,
   });
   const req = { table: "items", columns: ["name", "note"] };
   fs.writeFileSync(file, 'name,note\nA,"line1\nline2"\nB,ok\nC,over-limit\n');

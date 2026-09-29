@@ -39,6 +39,7 @@ function createChannelManager(deps) {
     getRpcEnvironment,
     smokeLog,
     onChannelEvent,
+    confirmKernelSwitch,
     dshHistoryDir,
     dev,
     historyCacheDir,
@@ -80,6 +81,7 @@ function createChannelManager(deps) {
   const projectStartInflight = new Map();
   const projectPrewarmRequests = new Map();
   const spareInflight = new Map();
+  const headlessMounts = new Map();
   /** 每个项目最近使用的频道（切回项目时直接重挂，秒开） */
   const lastByProject = new Map();
   let activeKey = null;
@@ -320,6 +322,10 @@ function createChannelManager(deps) {
       }
       if (response && response.success && wireCommand && wireCommand.type === "extension_ui_response") {
         clearPendingUi(channel, wireCommand.id);
+        setChannelPhase(channel, channel.pendingUi.size ? "waiting" : channel.streaming ? "thinking" : "idle");
+        pushPoolStatus();
+        sendToRenderer("pi:event", { __sf: channel.sessionFile, type: "extension_ui_resolved", id: wireCommand.id });
+        forwardExternalEvent(channel, { type: "extension_ui_resolved", id: wireCommand.id });
       }
       if (isPrompt && (!response || response.success === false)) {
         finishPrompt(channel);
@@ -406,7 +412,7 @@ function createChannelManager(deps) {
   }
   
   function forwardChannelEvent(channel, msg) {
-    if (!channel || channel.kernelRevision !== kernelRevision) return;
+    if (!channel || channel.dead || (channel.kernelRevision !== kernelRevision && pool.get(channel.sessionFile) !== channel)) return;
     if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user") {
       rememberChannelSessionKernel(channel);
       if (workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
@@ -503,7 +509,10 @@ function createChannelManager(deps) {
           .catch((error) => smokeLog(`workspace checkpoint finish failed: ${error && error.message ? error.message : error}`));
       }
       releaseSpareIfRedundant(channel.cwd);
-      if (!autoRetryPending) reapPool();
+      if (!autoRetryPending) {
+        if (channel.proxyStale || channel.kernelRevision !== kernelRevision) setTimeout(() => reapPool(), 0); // 先把最终事件送到界面，再断开过期频道
+        else reapPool();
+      }
     }
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
@@ -764,16 +773,18 @@ function createChannelManager(deps) {
     const current = kernelConfig(activeKernel || { id: activeKernelId, path: "" });
     const samePermission = next.permissionMode === current.permissionMode;
     if (next.id === current.id && next.path === current.path && samePermission) return { kernel: next.id };
+    if (typeof confirmKernelSwitch === "function" && !await confirmKernelSwitch()) return { kernel: current.id, cancelled: true };
     navigationSeq += 1;
     kernelRevision += 1;
     stopStartingChannels();
     projectStartInflight.clear();
     projectPrewarmRequests.clear();
     spareInflight.clear();
-    for (const channel of pool.values()) {
+    for (const channel of [...pool.values()]) {
+      if (!isChannelIdle(channel)) continue; // 正在运行/等审批的其他项目留在后台继续
+      pool.delete(channel.sessionFile);
       channel.client.stop();
     }
-    pool.clear();
     lastByProject.clear();
     activeKey = null;
     activeKernel = next;
@@ -951,6 +962,18 @@ function createChannelManager(deps) {
   
   /** 回收过期或超出内存预算的空闲后台进程。 */
   function reapPool({ reserveSlots = 0, expiredOnly = false } = {}) {
+    let staleRemoved = false;
+    for (const channel of [...pool.values()]) {
+      if ((channel.kernelRevision === kernelRevision && !channel.proxyStale) || !isChannelIdle(channel)) continue;
+      pool.delete(channel.sessionFile);
+      staleRemoved = true;
+      if (channel.sessionFile === activeKey) {
+        activeKey = null;
+        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, signal: channel.proxyStale ? "proxy-changed" : "kernel-changed" });
+      }
+      channel.client.stop();
+    }
+    if (staleRemoved) pushPoolStatus();
     const idle = [...pool.values()].filter(
       (channel) => channel.sessionFile !== activeKey && !channel.persistent && isChannelIdle(channel)
     );
@@ -986,14 +1009,20 @@ function createChannelManager(deps) {
 
   function restartForProxy() {
     const active = activeChannel();
-    const event = active
+    const event = active && isChannelIdle(active)
       ? { type: "__rpc_exit__", __sf: active.sessionFile, signal: "proxy-changed" }
       : null;
-    for (const channel of pool.values()) channel.client.stop();
+    for (const channel of [...pool.values()]) {
+      if (isChannelIdle(channel)) {
+        pool.delete(channel.sessionFile);
+        channel.client.stop();
+      } else channel.proxyStale = true; // 忙碌的频道完成当前轮后再以新代理重连
+    }
     stopStartingChannels();
-    pool.clear();
-    activeKey = null;
+    if (!active || !pool.has(active.sessionFile)) activeKey = null;
+    lastByProject.clear();
     if (event) sendToRenderer("pi:event", event);
+    pushPoolStatus();
   }
 
   function allChannelsIdle() {
@@ -1147,9 +1176,9 @@ function createChannelManager(deps) {
   function findProjectChannel(cwd) {
     const lastFile = lastByProject.get(cwd);
     let channel = lastFile ? pool.get(lastFile) : null;
-    if (channel && channel.dead) channel = null;
+    if (channel && (channel.dead || channel.kernelRevision !== kernelRevision || channel.proxyStale)) channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.kernelRevision !== kernelRevision || candidate.proxyStale) continue;
       if (channel && !channel.spare && candidate.spare) continue;
       if (channel && channel.spare && !candidate.spare) {
         channel = candidate;
@@ -1163,7 +1192,7 @@ function createChannelManager(deps) {
   function findIdleProjectChannel(cwd) {
     let channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.kernelRevision !== kernelRevision || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
     return channel;
@@ -1396,12 +1425,21 @@ function createChannelManager(deps) {
   }
 
   function sendToSession(sessionFile, command) {
-    const channel = pool.get(sessionFile);
-    return sendChannelCommand(channel, command);
+    return sendCommand({ ...command, __sessionFile: sessionFile });
   }
 
-  function sendCommand(command) {
+  async function sendCommand(command) {
     const targetFile = commandSessionFile(command);
+    if (targetFile && (!pool.get(targetFile) || pool.get(targetFile).dead || !pool.get(targetFile).client.running)) {
+      let mounting = headlessMounts.get(targetFile);
+      if (!mounting) {
+        mounting = mountSessionHeadless(targetFile);
+        headlessMounts.set(targetFile, mounting);
+        mounting.finally(() => { if (headlessMounts.get(targetFile) === mounting) headlessMounts.delete(targetFile); }).catch(() => {});
+      }
+      try { await mounting; }
+      catch (error) { return { type: "response", success: false, error: String(error && error.message || error) }; }
+    }
     return sendChannelCommand(targetFile ? pool.get(targetFile) : activeChannel(), command);
   }
   
@@ -1492,13 +1530,14 @@ function createChannelManager(deps) {
       || (external && external.kernel);
     if (sessionKernel && sessionKernel !== activeKernel.id) {
       const configured = typeof getAgentKernel === "function" ? kernelConfig(getAgentKernel()) : activeKernel;
-      await setKernel(sessionKernel === "pi"
+      const switched = await setKernel(sessionKernel === "pi"
         ? { id: "pi", path: configured.id === "pi" ? configured.path : "" }
         : {
             id: sessionKernel,
             path: configured.id === sessionKernel ? configured.path : "",
             permissionMode: configured.id === sessionKernel ? configured.permissionMode : "workspace",
           });
+      if (switched.cancelled) throw new Error("已取消切换内核");
     }
     const requestSeq = ++navigationSeq;
     const pooled = pool.get(file);
