@@ -252,13 +252,33 @@ async function main() {
       before: document.getElementById("input").value,
     };
   })()`);
-  await capture("pi-desktop-selection-add.png");
   selection.after = await evaluate(`(() => {
     document.querySelector(".chat-selection-add:not([hidden])")?.click();
-    return document.getElementById("input").value;
+    const input = document.getElementById("input");
+    const quote = input.querySelector('blockquote[data-composer-quote="conversation"]');
+    const html = input.getRichHtml();
+    const style = quote && getComputedStyle(quote);
+    const border = style?.borderLeftWidth;
+    const background = style?.backgroundImage;
+    input.setRichHtml(html);
+    return {
+      markdown: input.value,
+      quoteText: quote?.textContent,
+      restored: !!input.querySelector('blockquote[data-composer-quote="conversation"]'),
+      border,
+      background,
+    };
   })()`);
   check("选中会话内容后显示手动添加按钮", selection.buttonVisible, selection);
-  check("点击后只写入输入框，不自动发送", selection.before === "" && /引用会话内容：\s*> 短消息的回答。/.test(selection.after), selection);
+  check("引用卡片保留发送内容与草稿样式", selection.before === "" && /引用会话内容：\s*> 短消息的回答。/.test(selection.after.markdown) && selection.after.quoteText === "短消息的回答。" && selection.after.restored, selection);
+  check("引用卡片有独立的视觉边界", Number.parseFloat(selection.after.border) >= 2.5 && selection.after.background !== "none", selection.after);
+  const appendedQuote = await evaluate(`(() => {
+    const input = document.getElementById("input");
+    input.value = "请结合这段内容回答";
+    ChatComposer.addQuote("第一行\\n<第二行>");
+    return { markdown: input.value, html: input.getRichHtml(), quote: input.querySelector('blockquote[data-composer-quote="conversation"]')?.textContent };
+  })()`);
+  check("已有提问后追加多行引用且安全转义", /请结合这段内容回答\s+引用会话内容：\n> 第一行\n> <第二行>/.test(appendedQuote.markdown) && appendedQuote.quote === "第一行\n<第二行>" && appendedQuote.html.includes("&lt;第二行&gt;"), appendedQuote);
 
   if (failures) throw new Error(`${failures} check(s) failed`);
   console.log("  user message action bar checks passed");

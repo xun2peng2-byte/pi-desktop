@@ -23,9 +23,6 @@ async function createRaw(config) {
   if (secure && (config.ssl.caPath || config.ssl.certPath || config.ssl.keyPath || config.ssh?.enabled)) {
     throw new Error("ClickHouse HTTPS 使用系统信任的证书；自定义证书与同时启用 SSH 隧道暂不支持");
   }
-  if (!secure && !config.ssh?.enabled && !/^(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i.test(hostname)) {
-    throw new Error("远程 ClickHouse 必须启用 HTTPS 或 SSH 隧道，不能用明文 HTTP 发送密码");
-  }
   const { createClient } = requireDriver("clickhouse");
   const tunnel = config.ssh?.enabled
     ? await openTunnel({ ...config.ssh, targetHost: hostname, targetPort: Number(config.port) || DEFAULT_PORT })

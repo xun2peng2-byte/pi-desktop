@@ -60,6 +60,7 @@
 .usage-summary { padding: 0 2px; }
 .usage-summary-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 2px 0 22px; }
 .usage-kicker { color: var(--text-dim); font-size: 12px; font-weight: 600; }
+.usage-fast-badge { display: inline-block; margin-left: 10px; padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; vertical-align: middle; }
 .usage-total { margin-top: 5px; color: var(--text); font-size: clamp(30px, 4vw, 48px); font-weight: 750; line-height: 1.05; font-variant-numeric: tabular-nums; }
 .usage-total span { color: var(--text-faint); font-size: 15px; font-weight: 500; }
 .usage-range { margin-top: 8px; color: var(--text-faint); font-size: 11px; }

@@ -29,3 +29,31 @@ test("first-token latency uses warning colors above 5s and 10s", () => {
   assert.match(styles, /\.usage-first-token\.warn\s*\{ color: var\(--yellow\); \}/);
   assert.match(styles, /\.usage-first-token\.danger\s*\{ color: var\(--red\); \}/);
 });
+
+test("usage summary labels the current Codex Fast setting without marking historical rows", async () => {
+  const publicApi = "return { init, openContext, closeContext, onUsageUpdated, contextActiveTab, refresh };";
+  const instrumented = source.replace(publicApi, "return { renderSummary, refreshCodexStatus, setContext: (value) => { ctx = value; }, up };");
+  assert.notEqual(instrumented, source, "usage panel public API marker changed");
+  const sandbox = { window: {}, document: { getElementById: () => null }, escapeHtml: String, fmtTokens: String };
+  vm.runInNewContext(instrumented, sandbox, { filename: "usage-panel.js" });
+  const { renderSummary, refreshCodexStatus, setContext, up } = sandbox.window.UsagePanel;
+  const errors = [];
+  let status = { ok: true, connected: false, fastMode: true };
+  setContext({ api: { getCodexAccountStatus: async () => status }, toast: (message) => errors.push(message) });
+  up.open = true;
+
+  assert.doesNotMatch(renderSummary(), /Fast 已开启/);
+  await refreshCodexStatus();
+  assert.doesNotMatch(renderSummary(), /Fast 已开启/);
+  status = { ok: true, connected: true, fastMode: true };
+  await refreshCodexStatus();
+  assert.match(renderSummary(), /Codex 官方订阅 · Fast 已开启/);
+  assert.match(renderSummary(), /历史请求不一定使用 Fast/);
+  status = { ok: true, connected: true, fastMode: false };
+  await refreshCodexStatus();
+  assert.doesNotMatch(renderSummary(), /Fast 已开启/);
+  status = { ok: false, error: "读取失败" };
+  await refreshCodexStatus();
+  assert.deepEqual(errors, ["读取失败"]);
+  assert.match(styles, /\.usage-fast-badge\s*\{/);
+});

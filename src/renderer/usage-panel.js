@@ -17,6 +17,8 @@ window.UsagePanel = (() => {
     provider: "all",
     model: "all",
     data: null,
+    codexFast: false,
+    statusRequestId: 0,
     loading: false,
     timer: null,
     pollTimer: null,
@@ -141,7 +143,7 @@ window.UsagePanel = (() => {
     return `<div class="usage-summary">
       <div class="usage-summary-head">
         <div>
-          <div class="usage-kicker">Token 使用总览</div>
+          <div class="usage-kicker">Token 使用总览${up.codexFast ? '<span class="usage-fast-badge" data-tip="Codex 官方订阅当前已开启 Fast；历史请求不一定使用 Fast">Codex 官方订阅 · Fast 已开启</span>' : ""}</div>
           <div class="usage-total">${fmtExactTokens(d.total)} <span>tokens</span></div>
           <div class="usage-range">${escapeHtml(rangeLabel())}</div>
         </div>
@@ -441,6 +443,22 @@ window.UsagePanel = (() => {
     return JSON.stringify([params.from, params.to, params.provider, params.model, params.limit, params.offset, params.includeRequests]);
   }
 
+  async function refreshCodexStatus() {
+    const requestId = ++up.statusRequestId;
+    try {
+      const result = await ctx.api.getCodexAccountStatus();
+      if (!up.open || requestId !== up.statusRequestId) return;
+      if (!result || !result.ok) throw new Error((result && result.error) || "读取 Codex 账户状态失败");
+      up.codexFast = result.connected === true && result.fastMode === true;
+      render({ filters: false, tabs: false, content: false });
+    } catch (error) {
+      if (!up.open || requestId !== up.statusRequestId) return;
+      up.codexFast = false;
+      render({ filters: false, tabs: false, content: false });
+      ctx.toast(String(error && error.message ? error.message : error), "error");
+    }
+  }
+
   async function refresh() {
     if (!up.open) return;
     if (up.loading) {
@@ -543,7 +561,10 @@ window.UsagePanel = (() => {
       return;
     }
     const action = e.target.closest("[data-usage-action]");
-    if (action && action.dataset.usageAction === "refresh") refresh();
+    if (action && action.dataset.usageAction === "refresh") {
+      refresh();
+      refreshCodexStatus();
+    }
     const page = e.target.closest("[data-usage-page]");
     if (page && !page.disabled) {
       up.offset = page.dataset.usagePage === "previous"
@@ -582,6 +603,7 @@ window.UsagePanel = (() => {
     panel().classList.remove("hidden");
     render();
     refresh();
+    refreshCodexStatus();
     // Other pi processes can write session files without emitting renderer events.
     up.pollTimer = setInterval(() => {
       if (up.open) refresh();
@@ -594,6 +616,8 @@ window.UsagePanel = (() => {
     up.refreshQueued = false;
     up.loading = false;
     up.data = null;
+    up.codexFast = false;
+    up.statusRequestId += 1;
     up.offset = 0;
     clearTimeout(up.timer);
     clearInterval(up.pollTimer);

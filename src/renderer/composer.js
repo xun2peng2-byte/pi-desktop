@@ -51,6 +51,7 @@ function installRichComposerInput(input) {
     if (["DIV", "SECTION", "ARTICLE"].includes(node.tagName) && [...node.children].some((child) => blockTags.has(child.tagName))) return children;
     if (mapped) {
       const element = document.createElement(mapped);
+      if (node.tagName === "BLOCKQUOTE" && node.dataset.composerQuote === "conversation") element.dataset.composerQuote = "conversation";
       element.appendChild(children);
       return element;
     }
@@ -114,7 +115,10 @@ function installRichComposerInput(input) {
       case "CODE": return node.parentElement && node.parentElement.tagName === "PRE" ? node.textContent : inlineCode(node.textContent || "");
       case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\``;
       case "A": return `[${content()}](${node.getAttribute("href") || ""})`;
-      case "BLOCKQUOTE": return content().trim().split("\n").map((line) => `> ${line}`).join("\n");
+      case "BLOCKQUOTE": {
+        const quote = content().trim().split("\n").map((line) => `> ${line}`).join("\n");
+        return node.dataset.composerQuote === "conversation" ? `引用会话内容：\n${quote}` : quote;
+      }
       case "UL": case "OL": {
         const ordered = node.tagName === "OL";
         const lines = [...node.children].filter((child) => child.tagName === "LI").map((item, index) => {
@@ -1212,7 +1216,20 @@ function addComposerText(value) {
   return true;
 }
 
-window.ChatComposer = { addDatabaseReference, addContextReference, addText: addComposerText, hideDbRefPopover, hideContextReferencePopup };
+function addComposerQuote(value) {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  const input = els.input;
+  const escaped = document.createElement("div");
+  escaped.textContent = text;
+  input.focus();
+  input.setSelectionRange(input.value.length);
+  input.insertClipboardHtml(`<blockquote data-composer-quote="conversation">${escaped.innerHTML}</blockquote><div><br></div>`);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
+window.ChatComposer = { addDatabaseReference, addContextReference, addText: addComposerText, addQuote: addComposerQuote, hideDbRefPopover, hideContextReferencePopup };
 els.btnStop.addEventListener("click", () => {
   abortRequested = true; // 主动中断不播放完成提示音
   api.command({ type: "abort" });

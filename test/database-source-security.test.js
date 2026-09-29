@@ -47,7 +47,7 @@ test("PGlite storage rejects untrusted source IDs and stays below its root", () 
   assert.equal(pgliteDirectory(path, root, { id: "../..", type: "postgres" }), null);
 });
 
-test("ClickHouse refuses remote plaintext credentials and keeps HTTPS/SSH endpoints on cancellation", async (t) => {
+test("ClickHouse allows remote HTTP and keeps HTTP/HTTPS/SSH endpoints on cancellation", async (t) => {
   const drivers = require("../src/main/db/drivers");
   const ssh = require("../src/main/db/ssh-tunnel");
   const originalDriver = drivers.requireDriver;
@@ -61,15 +61,20 @@ test("ClickHouse refuses remote plaintext credentials and keeps HTTPS/SSH endpoi
   ssh.openTunnel = async () => ({ port: 34567, close: () => { tunnelClosed = true; } });
   t.after(() => { drivers.requireDriver = originalDriver; ssh.openTunnel = originalTunnel; });
   const clickhouse = require("../src/main/db/clickhouse");
-  await assert.rejects(clickhouse.createRaw({ host: "db.example", password: "secret" }), /必须启用 HTTPS 或 SSH/);
+  const http = await clickhouse.createRaw({ host: "db.example", password: "secret" });
+  assert.equal(clients[0].url, "http://db.example:8123");
+  http.lastQueryId = "query-http";
+  assert.equal(await clickhouse.cancel(http), true);
+  assert.equal(clients[1].url, clients[0].url);
+  clickhouse.closeRaw(http);
   const https = await clickhouse.createRaw({ host: "db.example", ssl: { enabled: true }, password: "secret" });
-  assert.equal(clients[0].url, "https://db.example:8443");
+  assert.equal(clients[2].url, "https://db.example:8443");
   https.lastQueryId = "query-1";
   assert.equal(await clickhouse.cancel(https), true);
-  assert.equal(clients[1].url, clients[0].url);
+  assert.equal(clients[3].url, clients[2].url);
   clickhouse.closeRaw(https);
   const tunneled = await clickhouse.createRaw({ host: "db.example", ssh: { enabled: true } });
-  assert.equal(clients[2].url, "http://127.0.0.1:34567");
+  assert.equal(clients[4].url, "http://127.0.0.1:34567");
   clickhouse.closeRaw(tunneled);
   assert.equal(tunnelClosed, true);
 });

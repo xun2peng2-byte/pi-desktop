@@ -631,8 +631,7 @@ function showChatSelectionButton() {
     chatSelectionButton.addEventListener("mousedown", (event) => event.preventDefault());
     chatSelectionButton.addEventListener("click", () => {
       const clipped = chatSelectionText.slice(0, 12000);
-      const quote = clipped.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
-      if (window.ChatComposer && ChatComposer.addText(`引用会话内容：\n${quote}`)) {
+      if (window.ChatComposer && ChatComposer.addQuote(clipped)) {
         if (clipped.length < chatSelectionText.length) toast("选中内容较长，已截取前 12000 个字符", "warning");
       }
       window.getSelection()?.removeAllRanges();
