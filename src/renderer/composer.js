@@ -8,6 +8,8 @@ function installRichComposerInput(input) {
   // Chromium 编辑兼容：零尺寸、无 src 的原子节点隔开粘贴格式，且原生重做能恢复光标。
   // 不塞空格/零宽字符，不发图片请求；空 alt 图片会被 sanitizeHtml 剔除，序列化也无正文。
   const typingBoundary = '<img data-composer-boundary width="0" height="0" alt="" draggable="false" aria-hidden="true">';
+  const quoteSelector = 'blockquote[data-composer-quote="conversation"]';
+  const quoteRemoveSelector = 'button[data-composer-quote-remove]';
   let pasteSeq = 0;
   let readOnly = false;
 
@@ -17,6 +19,7 @@ function installRichComposerInput(input) {
       return document.createTextNode(node.data);
     }
     if (node.nodeType !== Node.ELEMENT_NODE || droppedTags.has(node.tagName)) return null;
+    if (node.matches(quoteRemoveSelector)) return null;
     if (node.tagName === "IMG") return node.alt ? document.createTextNode(node.alt) : null;
     if (node.tagName === "BR" || node.tagName === "HR") return document.createElement(node.tagName.toLowerCase());
 
@@ -51,7 +54,10 @@ function installRichComposerInput(input) {
     if (["DIV", "SECTION", "ARTICLE"].includes(node.tagName) && [...node.children].some((child) => blockTags.has(child.tagName))) return children;
     if (mapped) {
       const element = document.createElement(mapped);
-      if (node.tagName === "BLOCKQUOTE" && node.dataset.composerQuote === "conversation") element.dataset.composerQuote = "conversation";
+      if (node.matches(quoteSelector)) {
+        if (!children.textContent.trim()) return null;
+        element.dataset.composerQuote = "conversation";
+      }
       element.appendChild(children);
       return element;
     }
@@ -102,6 +108,7 @@ function installRichComposerInput(input) {
   function serializeNode(node) {
     if (node.nodeType === Node.TEXT_NODE) return node.data.replace(/\u00a0/g, " ");
     if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    if (node.matches(quoteRemoveSelector)) return "";
     const content = () => serializeChildren(node);
     switch (node.tagName) {
       case "BR": return "\n";
@@ -116,6 +123,7 @@ function installRichComposerInput(input) {
       case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\``;
       case "A": return `[${content()}](${node.getAttribute("href") || ""})`;
       case "BLOCKQUOTE": {
+        if (node.matches(quoteSelector) && !node.textContent.trim()) return "";
         const quote = content().trim().split("\n").map((line) => `> ${line}`).join("\n");
         return node.dataset.composerQuote === "conversation" ? `引用会话内容：\n${quote}` : quote;
       }
@@ -157,7 +165,55 @@ function installRichComposerInput(input) {
   }
 
   function syncEmpty() {
+    for (const quote of input.querySelectorAll(quoteSelector)) {
+      if (quote.querySelector(quoteRemoveSelector)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.composerQuoteRemove = "";
+      button.contentEditable = "false";
+      button.setAttribute("aria-label", "删除整段引用");
+      button.title = "删除整段引用";
+      quote.prepend(button);
+    }
     input.dataset.empty = String(!markdownValue().trim());
+  }
+
+  function removeQuote(quote) {
+    if (readOnly) return;
+    input.focus();
+    // 临时作为行内原子节点删除，否则 Chromium 会留空壳或跳过首个不可编辑块。
+    const display = quote.style.display;
+    quote.contentEditable = "false";
+    quote.style.display = "inline";
+    const range = document.createRange();
+    range.selectNode(quote);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    // 使用原生编辑命令，让删除、光标、input 事件与撤销保持一致。
+    try { document.execCommand("delete"); }
+    finally {
+      quote.removeAttribute("contenteditable");
+      quote.style.display = display;
+    }
+  }
+
+  function deleteEmptyQuote(event) {
+    if (readOnly || event.isComposing || !event.inputType.startsWith("delete")) return;
+    const [target] = event.getTargetRanges();
+    if (!target) return;
+    const element = target.startContainer.nodeType === Node.ELEMENT_NODE ? target.startContainer : target.startContainer.parentElement;
+    const quote = element.closest(quoteSelector);
+    if (!quote || !quote.contains(target.endContainer)) return;
+    const before = document.createRange();
+    before.selectNodeContents(quote);
+    before.setEnd(target.startContainer, target.startOffset);
+    const after = document.createRange();
+    after.selectNodeContents(quote);
+    after.setStart(target.endContainer, target.endOffset);
+    if (before.toString().trim() || after.toString().trim()) return;
+    event.preventDefault();
+    removeQuote(quote);
   }
 
   function selectionRange() {
@@ -327,6 +383,14 @@ function installRichComposerInput(input) {
     input.replaceChildren(template.content);
     syncEmpty();
   };
+  input.addEventListener("mousedown", (event) => {
+    if (event.target.closest(quoteRemoveSelector)) event.preventDefault();
+  });
+  input.addEventListener("click", (event) => {
+    const button = event.target.closest(quoteRemoveSelector);
+    if (button) removeQuote(button.closest(quoteSelector));
+  });
+  input.addEventListener("beforeinput", deleteEmptyQuote);
   input.addEventListener("input", syncEmpty);
   syncEmpty();
 }
@@ -1331,6 +1395,7 @@ function restoreComposerDraft() {
 }
 
 els.input.addEventListener("keydown", (e) => {
+  if (e.target.closest("[data-composer-quote-remove]")) return;
   if (isImeKey(e)) return; // 输入法组合中：Enter/方向键/Esc 均交给输入法处理
   if (contextReferenceVisible()) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {

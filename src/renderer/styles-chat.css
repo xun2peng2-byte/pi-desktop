@@ -947,6 +947,7 @@
 #input :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: inherit; }
 #input blockquote { padding-left: 10px; border-left: 2px solid var(--border-strong); color: var(--text-dim); }
 #input blockquote[data-composer-quote="conversation"] {
+  position: relative;
   max-height: 150px;
   overflow-y: auto;
   margin: 4px 0 10px;
@@ -964,11 +965,29 @@
   content: "❝  引用会话";
   display: block;
   margin-bottom: 8px;
+  padding-right: 28px;
   color: var(--accent);
   font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.08em;
 }
+#input [data-composer-quote-remove] {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  user-select: none;
+}
+#input [data-composer-quote-remove]::before { content: "×"; font-size: 20px; line-height: 1; }
+#input [data-composer-quote-remove]:hover { color: var(--red); background: var(--diff-del-bg); }
+#input [data-composer-quote-remove]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #input :is(ul, ol) { padding-left: 24px; }
 #input code { padding: 1px 4px; border-radius: 5px; background: var(--tint); font-family: var(--mono); font-size: 0.9em; }
 #input pre { padding: 8px 10px; border-radius: 7px; overflow-x: auto; background: var(--tint); font-family: var(--mono); font-size: 0.9em; }
