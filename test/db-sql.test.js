@@ -51,6 +51,28 @@ test("PostgreSQL dollar-quoted 字符串不会被拆成多条语句", () => {
   assert.equal(tagged.length, 1);
 });
 
+test("Oracle 匿名块、嵌套 BEGIN 与存储过程不会被内部分号切碎", () => {
+  const parts = DbSql.splitStatements("BEGIN\n  IF 1=1 THEN\n    BEGIN NULL; END;\n  END IF;\nEND;\n/\nSELECT 1 FROM DUAL;", "oracle");
+  assert.equal(parts.length, 2);
+  assert.match(parts[0].text, /^BEGIN[\s\S]*END;$/);
+  assert.equal(parts[1].text, "SELECT 1 FROM DUAL");
+  const procedure = DbSql.splitStatements("CREATE OR REPLACE PROCEDURE P AS BEGIN NULL; END;\n/", "oracle");
+  assert.equal(procedure.length, 1);
+  assert.match(procedure[0].text, /NULL; END;$/);
+  const expression = DbSql.splitStatements("BEGIN x := CASE WHEN 1=1 THEN 1 ELSE 0 END; NULL; END; SELECT 2 FROM DUAL;", "oracle");
+  assert.equal(expression.length, 2);
+  assert.match(expression[0].text, /NULL; END;$/);
+});
+
+test("危险 SQL 提醒不把子查询的 WHERE 或字符串注释误当主语句 WHERE", () => {
+  assert.equal(DbSql.dangerousStatement("UPDATE users SET name='WHERE'"), "UPDATE（无 WHERE）");
+  assert.equal(DbSql.dangerousStatement("DELETE FROM users -- WHERE x=1"), "DELETE（无 WHERE）");
+  assert.equal(DbSql.dangerousStatement("UPDATE users SET flag=(SELECT 1 WHERE 1=1)"), "UPDATE（无 WHERE）");
+  assert.equal(DbSql.dangerousStatement("DELETE FROM users WHERE id=1"), "");
+  assert.equal(DbSql.dangerousStatement("DROP TABLE users"), "DROP");
+  assert.equal(DbSql.dangerousStatement("TRUNCATE TABLE users"), "TRUNCATE");
+});
+
 test("高亮不吞掉 dollar-quoted 内容", () => {
   const html = DbSql.highlight("SELECT $$a;b$$", "postgres");
   assert.match(html, /\$\$a;b\$\$/);

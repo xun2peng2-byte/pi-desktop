@@ -234,6 +234,8 @@ window.DbPanel = (() => {
 
   /** 标签关闭：丢弃内存快照（localStorage 保留，重开标签可恢复控制台）；若是当前展示的上下文则收起面板 */
   function closeContext(id) {
+    const view = dp.ctxId === id ? dp : dbCtxStore.get(id);
+    for (const tab of view?.tabs || []) Promise.resolve(tab.controller?.dispose?.()).catch(() => {});
     dbCtxStore.delete(id);
     if (dp.ctxId !== id) return;
     dp.open = false;
@@ -260,7 +262,25 @@ window.DbPanel = (() => {
   /** 面板内的关闭入口：标签页模式下由标签管理器关掉当前数据库标签 */
   function requestClose() {
     if (window.WorkspaceTabs) return WorkspaceTabs.closeTab(dp.ctxId || "db");
-    close();
+    return finishContext(dp.ctxId).then((ok) => { if (ok) close(); });
+  }
+
+  function hasPendingTransactions(id) {
+    const view = dp.ctxId === id ? dp : dbCtxStore.get(id);
+    return !!view?.tabs?.some((tab) => tab.kind === "console" && tab.controller?.isDirty?.());
+  }
+
+  async function finishContext(id) {
+    if (!hasPendingTransactions(id)) return true;
+    const yes = await ctx.confirmDialog({
+      title: "未提交的数据库事务",
+      message: "关闭数据库标签将回滚其中所有控制台尚未提交的事务。确认关闭？",
+      okText: "回滚并关闭", danger: true,
+    });
+    if (!yes) return false;
+    const view = dp.ctxId === id ? dp : dbCtxStore.get(id);
+    for (const tab of view.tabs) if (tab.kind === "console" && tab.controller?.isDirty?.() && await tab.controller.dispose() === false) return false;
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -573,10 +593,10 @@ window.DbPanel = (() => {
     if (idx < 0) return;
     const tab = dp.tabs[idx];
     if (tab.controller.isDirty && tab.controller.isDirty()) {
-      const ok = await ctx.confirmDialog({ title: "关闭标签", message: `「${tab.title}」有待提交更改，关闭将丢弃，确认？`, okText: "关闭", danger: true });
+      const ok = await ctx.confirmDialog({ title: "关闭标签", message: `「${tab.title}」有待提交更改，关闭将${tab.kind === "console" ? "回滚未提交事务" : "丢弃编辑"}，确认？`, okText: "关闭", danger: true });
       if (!ok) return;
     }
-    if (tab.controller.dispose) tab.controller.dispose();
+    if (tab.controller.dispose && await tab.controller.dispose() === false) return;
     dp.tabs.splice(idx, 1);
     if (dp.activeTab === id) dp.activeTab = dp.tabs.length ? dp.tabs[Math.max(0, idx - 1)].id : null;
     renderTabs();
@@ -998,6 +1018,7 @@ window.DbPanel = (() => {
 
   const api = {
     init, open, openContext, closeContext, close, isOpen, focusSearch,
+    hasPendingTransactions, finishContext,
     dismissTransientUi: closeCtxMenu,
     updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView,
   };

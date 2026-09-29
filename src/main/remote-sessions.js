@@ -83,7 +83,7 @@ class RemoteSessionIndex {
     if (event.type === "auto_retry_failed") entry.error = "自动继续失败";
     if (event.type === "message_end" || event.type === "message_start" || event.type === "message_update") {
       const text = preview(textOfMessage(event.message));
-      if (text) entry.preview = text;
+      if (text && !/\[\[pi-desktop:(?:auto-retry|restart-recovery)\]\]/.test(text)) entry.preview = text;
     }
     const changed = before !== stateOf(entry) || beforePreview !== entry.preview;
     if (changed || event.type === "agent_start" || event.type === "agent_settled") this.touch(entry);

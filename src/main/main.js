@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -18,6 +18,7 @@ if (app.isPackaged) {
 }
 
 const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
+const { restoreWindowBounds } = require("./window-bounds");
 const { AgentEnvironment } = require("./agent-environment");
 const { readGeneralSettings, registerGeneralSettingsIpc } = require("./general-settings");
 const { compileCacheKey, piVersionForCli, pruneCompileCaches, resolveCompileCachePath } = require("./compile-cache");
@@ -121,6 +122,19 @@ function smokeLog(msg) {
 
 let win = null;
 const windows = new Set(); // 主窗口 + 拆分出去的小窗：共享同一频道池与后端
+function confirmRunningSessions(action, parent = win) {
+  const running = channelManager.channelStates().filter((item) => item.busy || item.pendingUi);
+  if (!running.length || SILENT_TEST) return true;
+  const detail = running.slice(0, 10).map((item) => `• ${path.basename(item.file || item.cwd || "未保存会话")}（${item.cwd || "无项目"}）`).join("\n");
+  const options = {
+    type: "warning", title: "运行中的会话", buttons: ["取消", "继续"], defaultId: 0, cancelId: 0, noLink: true,
+    message: `${action}时仍有 ${running.length} 个会话正在运行或等待确认`,
+    detail: `${detail}${running.length > 10 ? `\n另有 ${running.length - 10} 个会话` : ""}\n\n关窗/退出会中断这些会话；切换内核或代理时，它们会在后台完成当前任务。`,
+  };
+  return (parent && !parent.isDestroyed()
+    ? dialog.showMessageBoxSync(parent, options)
+    : dialog.showMessageBoxSync(options)) === 1;
+}
 const startup = createStartupState();
 let remoteControl = null;
 let openProjectWith = null;
@@ -229,6 +243,8 @@ const configureSystemProxy = async () => {
   await configureElectronProxy(url);
 };
 const setSystemProxy = async (enabled) => {
+  if (enabled === getSystemProxyEnabled()) return { enabled, url: systemProxyUrl };
+  if (!confirmRunningSessions("切换系统代理")) return { canceled: true, enabled: getSystemProxyEnabled(), url: systemProxyUrl };
   if (enabled === true) {
     const url = await detectProxyUrl();
     if (!url) throw new Error("未检测到本机代理（已检查环境变量、系统代理与 127.0.0.1 常用端口），请先启动 Clash/Mihomo");
@@ -395,14 +411,18 @@ const imageGenerationBridge = new ImageGenerationBridge({
 // opts: { hash, mini, width, height, x, y }；mini 为标签页拆分出去的小窗（小尺寸 + 默认置顶）。
 function createWindow(opts = {}) {
   const mini = !!opts.mini;
+  const savedBounds = mini ? null : restoreWindowBounds(configStore.read().windowBounds, screen.getAllDisplays());
+  const appearance = appearanceStore.readPersisted();
+  const background = appearance.customThemes.find((theme) => theme.id === appearance.activeTheme)?.colors?.["--bg"] ||
+    ({ dark: "#1c1c1e", light: "#ffffff", onyx: "#000000", ocean: "#0d1622", forest: "#0c130e", sand: "#f5f2ea" }[appearance.activeTheme] || "#1c1c1e");
   const target = new BrowserWindow({
-    width: opts.width || (mini ? 460 : 1400),
-    height: opts.height || (mini ? 740 : 880),
+    width: opts.width || savedBounds?.width || (mini ? 460 : 1400),
+    height: opts.height || savedBounds?.height || (mini ? 740 : 880),
     minWidth: mini ? 340 : 1000,
     minHeight: mini ? 480 : 640,
-    x: opts.x,
-    y: opts.y,
-    backgroundColor: "#0c0c0e",
+    x: opts.x ?? savedBounds?.x,
+    y: opts.y ?? savedBounds?.y,
+    backgroundColor: background,
     title: "PI Desktop",
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     frame: false, // custom titlebar
@@ -460,13 +480,30 @@ function createWindow(opts = {}) {
   target.on("focus", () => {
     if (!target.isDestroyed()) target.flashFrame(false); // 聚焦后停止任务栏闪烁
   });
+  let boundsTimer;
+  const saveBounds = () => {
+    clearTimeout(boundsTimer);
+    if (!mini && !SILENT_TEST && !target.isDestroyed()) {
+      configStore.update((config) => { config.windowBounds = target.getNormalBounds(); });
+    }
+  };
+  if (!mini) {
+    for (const name of ["move", "resize"]) target.on(name, () => {
+      clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(saveBounds, 500);
+    });
+  }
+  target.on("close", (event) => {
+    if (target === win && !confirmRunningSessions("关闭窗口", target)) event.preventDefault();
+    else saveBounds();
+  });
   const windowId = target.webContents.id;
   target.on("closed", () => {
+    clearTimeout(boundsTimer);
     windows.delete(target);
     fileAccess.clear(windowId);
     if (target === win) {
       win = null;
-      if (remoteControl) remoteControl.stopPairing();
       killAllChannels();
       terminalManager.killAll();
     }
@@ -648,6 +685,7 @@ const channelManager = createChannelManager({
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
   emptyProjectCwd,
   workspaceCheckpoints,
+  confirmKernelSwitch: () => confirmRunningSessions("切换 Agent 内核"),
 });
 const {
   killAllChannels,
@@ -665,7 +703,9 @@ remoteControl = new RemoteControlManager({
   switchProject: (cwd) => channelManager.connectProject(cwd),
   switchSession: (file) => channelManager.switchToSession(file),
   newSession: () => channelManager.newSession(),
-  readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
+    readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
+    readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) =>
+      remoteFileReader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
   editMessage: async ({ selector, message }) => {
     const result = await forkUserMessage(channelManager, fs, shell, configStore, { ...selector, discardSource: true }, workspaceCheckpoints);
     if (!result.ok) throw new Error(result.error || "编辑消息失败");
@@ -899,4 +939,5 @@ startAppLifecycle({
   imageGenerationBridge,
   sshManager,
   remoteControl,
+  confirmExit: () => confirmRunningSessions("退出应用"),
 });

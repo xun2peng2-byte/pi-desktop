@@ -6,13 +6,15 @@ const SSH_IMPORT_ICON = '<svg viewBox="0 0 16 16"><path d="M8 2.5v7M5.4 7.2L8 9.
 const SSH_FOLDER_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.3h4l1.2 1.3h5.8v7H2.5z" stroke-linejoin="round"/></svg>';
 let sshEditingId = null;
 let sshDiscovery = null;
+let sshFormBaseline = null;
+let sshClosing = false;
 
 function applySshSnapshot(payload) {
   if (!payload) return;
   if (Array.isArray(payload.connections)) state.sshConnections = payload.connections;
   if (payload.runtime) state.sshRuntime = payload.runtime;
-  if (!els.sshOverlay.classList.contains("hidden")) renderSshList();
-  if (!els.sshRefPopover.classList.contains("hidden")) renderSshReferenceRows("");
+  if (!els.sshOverlay.classList.contains("hidden") && !sshFormBaseline && !sshDiscovery) renderSshList();
+  if (!els.sshRefPopover.classList.contains("hidden")) renderSshReferenceRows(els.sshRefPopover.querySelector(".db-ref-search")?.value || "");
 }
 
 async function refreshSshConnections() {
@@ -24,11 +26,26 @@ async function refreshSshConnections() {
   return result;
 }
 
-function closeSshManager() {
+async function confirmSshDraft() {
+  return !sshFormBaseline || sshFormBaseline === JSON.stringify(formConnection()) || await confirmDialog({
+    title: "未保存的 SSH 连接", message: "连接设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true,
+  });
+}
+
+async function closeSshManager() {
+  if (sshClosing) return;
+  sshClosing = true;
+  try { if (!await confirmSshDraft()) return; }
+  finally { sshClosing = false; }
   els.sshOverlay.classList.add("hidden");
   sshEditingId = null;
   sshDiscovery = null;
+  sshFormBaseline = null;
   els.input.focus();
+}
+
+async function backSshManager() {
+  if (await confirmSshDraft()) renderSshList();
 }
 
 async function openSshManager() {
@@ -52,6 +69,7 @@ function sshRuntimeMarkup() {
 }
 
 function renderSshList() {
+  sshFormBaseline = null;
   sshEditingId = null;
   sshDiscovery = null;
   const connections = state.sshConnections;
@@ -120,6 +138,7 @@ function renderSshForm(connection) {
     `</div>` +
     `<div class="modal-buttons"><button class="btn" data-ssh-back>返回</button><button class="btn btn-send" data-ssh-save>${editing ? "保存" : "添加"}</button></div>`;
   bindSshModalButtons();
+  sshFormBaseline = JSON.stringify(formConnection());
   setTimeout(() => els.sshModal.querySelector("#ssh-name")?.focus(), 0);
 }
 
@@ -241,6 +260,7 @@ async function importSelectedSsh(button) {
     return;
   }
   applySshSnapshot(result);
+  renderSshList();
   const imported = (result.imported || []).length;
   const skipped = (result.skipped || []).length;
   toast(skipped ? `已导入 ${imported} 个连接，跳过 ${skipped} 个已有连接` : `已导入 ${imported} 个 SSH 连接`, "success", 2800);
@@ -261,6 +281,7 @@ async function saveSshConnection(button) {
     return;
   }
   applySshSnapshot(result);
+  renderSshList();
   toast(`已保存 SSH 连接「${result.connection.name}」`, "success", 2200);
 }
 
@@ -320,7 +341,7 @@ function bindSshModalButtons() {
   modal.querySelector("[data-ssh-close]")?.addEventListener("click", closeSshManager);
   modal.querySelector("[data-ssh-add]")?.addEventListener("click", () => renderSshForm(null));
   modal.querySelector("[data-ssh-import]")?.addEventListener("click", () => discoverLocalSsh(false));
-  modal.querySelector("[data-ssh-back]")?.addEventListener("click", renderSshList);
+  modal.querySelector("[data-ssh-back]")?.addEventListener("click", backSshManager);
   modal.querySelector("[data-ssh-choose-directory]")?.addEventListener("click", () => discoverLocalSsh(true));
   modal.querySelector("[data-ssh-import-selected]")?.addEventListener("click", (event) => importSelectedSsh(event.currentTarget));
   modal.querySelector("[data-ssh-save]")?.addEventListener("click", (event) => saveSshConnection(event.currentTarget));
@@ -355,14 +376,14 @@ function renderSshReferenceRows(query) {
     [connection.name, connection.host, connection.username].some((value) => String(value || "").toLocaleLowerCase().includes(needle)),
   );
   list.innerHTML = connections.length
-    ? connections.map((connection) => `
+    ? connections.slice(0, 100).map((connection) => `
         <button class="db-ref-row" data-ssh-ref-id="${escapeHtml(connection.id)}">
           <span class="db-ref-row-icon ssh-ref-row-icon">${SSH_ICON}</span>
           <span class="db-ref-row-copy">
             <span class="db-ref-row-name">${escapeHtml(connection.name)}</span>
             <span class="db-ref-row-desc mono">${escapeHtml(connection.username)}@${escapeHtml(connection.host)}:${connection.port}</span>
           </span>
-        </button>`).join("")
+        </button>`).join("") + (connections.length > 100 ? `<div class="db-ref-empty">还有 ${connections.length - 100} 个结果，请缩小搜索范围</div>` : "")
     : `<div class="db-ref-empty">${state.sshConnections.length ? "没有匹配的 SSH 连接" : "暂无已保存的 SSH 连接"}</div>`;
 }
 
@@ -372,12 +393,13 @@ async function showSshReferencePicker() {
   els.sshRefPopover.innerHTML = `
     <div class="db-ref-pop-head"><span>引用 SSH 连接</span><button data-ssh-open data-tip="管理 SSH 连接">${SSH_ICON}</button></div>
     <input class="db-ref-search" type="search" placeholder="搜索已保存的 SSH 连接" spellcheck="false">
-    <div class="db-ref-list"><div class="db-ref-empty"><span class="db-ref-spinner"></span>正在读取...</div></div>`;
+    <div class="db-ref-list"></div>`;
+  renderSshReferenceRows(""); // 已有快照先显示，不让网络/磁盘 IPC 阻塞打开与搜索。
+  els.sshRefPopover.querySelector(".db-ref-search")?.focus();
   const result = await refreshSshConnections();
   if (els.sshRefPopover.classList.contains("hidden")) return;
-  renderSshReferenceRows("");
+  renderSshReferenceRows(els.sshRefPopover.querySelector(".db-ref-search")?.value || "");
   if (!result.ok) toast(result.error, "error");
-  els.sshRefPopover.querySelector(".db-ref-search")?.focus();
 }
 
 els.btnSsh.addEventListener("click", openSshManager);

@@ -90,6 +90,7 @@ const KernelSwitch = (() => {
     try {
       toast(`正在切换到 ${target.title}…`, "info", 2500);
       const result = await api.setAgentKernel({ id: kernelId });
+      if (result && result.cancelled) return false;
       if (!result || !result.ok) {
         showErrorToast(`切换到 ${target.title} 失败`, `${(result && result.error) || "未知错误"}\n\n${hintFor(kernelId)}`);
         if (kernelId === "dsh") openSettings({ status: { error: (result && result.error) || null } });

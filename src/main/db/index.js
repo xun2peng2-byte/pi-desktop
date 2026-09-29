@@ -14,7 +14,8 @@ const oracle = require("./oracle");
 const clickhouse = require("./clickhouse");
 const { resolvePiCli } = require("../pi-path");
 const { PiRpcClient } = require("../rpc-client");
-const { createPool } = require("./pool");
+const { createPool, classifyConnError } = require("./pool");
+const { createConsoleTransactions } = require("./console-transactions");
 const { buildChatContext } = require("./chat-context");
 const { effectiveSource, mergeSourceSecrets, migrateSources, toClientSource } = require("./source-secrets");
 const { pgliteDirectory } = require("./source-storage");
@@ -38,6 +39,7 @@ const MAX_ROWS_HARD_LIMIT = 10000;
 // 连接守卫池：数据库面板与模型工具隔离，避免共享事务 / search_path / USE 状态。
 const pool = createPool({ loadSources, effectiveConfig, adapters: ADAPTERS });
 const agentPool = createPool({ loadSources, effectiveConfig, adapters: ADAPTERS });
+let consoleTransactions = null;
 
 // ---------------------------------------------------------------------------
 // 数据源持久化（沿用应用 config 文件）
@@ -168,7 +170,7 @@ function exportChunk({ format, source, req, names, batch, first }) {
   if (format === "json") return `${first ? "[" : ","}${batch.map((row) => JSON.stringify(row)).join(",")}`;
   if (format === "insert") return `${first ? "" : "\n"}${toInsertSql(source.type, qualifiedTableFor(source, req), names, batch)}`;
   const csv = toCsv(names, batch);
-  return first ? csv : csv.slice(toCsv(names, []).length);
+  return first ? `\uFEFF${csv}` : csv.slice(toCsv(names, []).length);
 }
 
 async function exportRows(id, req, { source, format, file }) {
@@ -277,8 +279,23 @@ async function importMappedRows(entry, { req, first, iterator, mapper }) {
   }
 }
 
+async function* decodedImportChunks(filePath) {
+  const file = await fs.promises.open(filePath, "r");
+  const sample = Buffer.alloc(64 * 1024);
+  let bytesRead;
+  try { ({ bytesRead } = await file.read(sample, 0, sample.length, 0)); }
+  finally { await file.close(); }
+  // ponytail: 首 64KB 采样判别 UTF-8/GBK；纯 ASCII 开头且后面才出现中文时须提供显式编码选项。
+  let encoding = "utf-8";
+  try { new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, bytesRead), { stream: true }); }
+  catch { encoding = "gbk"; }
+  const decoder = new TextDecoder(encoding);
+  for await (const chunk of fs.createReadStream(filePath)) yield decoder.decode(chunk, { stream: true });
+  yield decoder.decode();
+}
+
 async function importRows(entry, req, filePath) {
-  const iterator = parseDelimitedStream(fs.createReadStream(filePath, { encoding: "utf8" }))[Symbol.asyncIterator]();
+  const iterator = parseDelimitedStream(decodedImportChunks(filePath))[Symbol.asyncIterator]();
   try {
     const first = await iterator.next();
     if (first.done) throw new Error("文件中没有可导入的行");
@@ -580,11 +597,12 @@ function registerIpc(options) {
   loadConfigRef = loadConfig;
   saveConfigRef = saveConfig;
   secretCodecRef = secretCodec;
+  consoleTransactions = createConsoleTransactions({ adapters, sourceById, effectiveConfig, applySessionScope, enqueueQuery });
 
   const handle = (channel, fn) => {
-    ipc.handle(channel, async (_e, ...args) => {
+    ipc.handle(channel, async (event, ...args) => {
       try {
-        return ok(await fn(...args));
+        return ok(await fn(...args, event));
       } catch (err) {
         return fail(err);
       }
@@ -598,7 +616,7 @@ function registerIpc(options) {
     return { sources: list, drivers: drivers.statusAll() };
   });
 
-  handle("db:saveSource", (source, prevId) => {
+  handle("db:saveSource", async (source, prevId) => {
     if (!source || typeof source !== "object" || Array.isArray(source)) throw new TypeError("数据源无效");
     const sources = loadSources();
     const requestedId = prevId || source.id;
@@ -611,11 +629,11 @@ function registerIpc(options) {
       id,
       createdAt: (prev && prev.createdAt) || Date.now(),
     }, source, prev, secretCodecRef);
+    await consoleTransactions.closeSource(id);
     // 关键字段变化 → 旧连接作废
     sources[id] = record;
     persistSources(sources);
-    connectionPool.disconnect(id);
-    agentConnectionPool.disconnect(id);
+    await Promise.all([connectionPool.disconnect(id), agentConnectionPool.disconnect(id)]);
     return { source: { ...toClient(record), runtime: connectionPool.status(id) } };
   });
 
@@ -636,6 +654,7 @@ function registerIpc(options) {
     const sources = loadSources();
     const source = typeof id === "string" && sources[id];
     if (!source) throw new Error("数据源不存在");
+    await consoleTransactions.closeSource(id);
     const dir = pgliteDirectory(path, electronApp.getPath("userData"), source);
     await Promise.all([connectionPool.disconnect(id), agentConnectionPool.disconnect(id)]);
     if (dir) fileSystem.rmSync(dir, { recursive: true, force: true });
@@ -663,9 +682,24 @@ function registerIpc(options) {
 
   handle("db:connect", (id) => pool.connect(id));
   handle("db:disconnect", async (id) => {
+    await consoleTransactions.closeSource(id);
     await Promise.all([pool.disconnect(id), agentPool.disconnect(id)]);
     return {};
   });
+  const transactionOwner = (event) => {
+    const owner = event?.sender?.id;
+    if (!Number.isInteger(owner)) throw new Error("控制台窗口无效");
+    return owner;
+  };
+  handle("db:beginTransaction", (id, db, schema, event) =>
+    enqueueQuery(id, () => consoleTransactions.begin(id, db, schema, transactionOwner(event), event.sender))
+  );
+  handle("db:commitTransaction", (id, transactionId, event) =>
+    consoleTransactions.finish(id, transactionId, transactionOwner(event), "commit")
+  );
+  handle("db:rollbackTransaction", (id, transactionId, event) =>
+    consoleTransactions.finish(id, transactionId, transactionOwner(event), "rollback")
+  );
   handle("db:cancelQuery", async (queryId) => {
     const query = activeQueries.get(String(queryId || ""));
     if (!query) return { cancelled: false };
@@ -678,9 +712,12 @@ function registerIpc(options) {
     }
     if (!killed && query.sourceId) {
       // 兜底：断开连接即中止服务器端语句（连接池下次操作会自动重连）
-      try { await pool.disconnect(query.sourceId); } catch { /* ignore */ }
+      try {
+        if (query.transactionId) await consoleTransactions.abort(query.transactionId);
+        else await pool.disconnect(query.sourceId);
+      } catch { /* ignore */ }
     }
-    return { cancelled: true, killed };
+    return { cancelled: true, killed, transactionEnded: !!(query.transactionId && !killed) };
   });
 
   // ---- 元数据 ----
@@ -723,13 +760,22 @@ function registerIpc(options) {
     return { data };
   });
 
-  handle("db:query", async (id, sql, db, schema, maxRows, options) => {
+  handle("db:query", async (id, sql, db, schema, maxRows, options, event) => {
     const source = sourceById(id);
     const statement = source.readOnly ? validateReadOnlySql(sql, source.type) : sql;
+    const head = statement.replace(/^(?:\s+|(?:--|#)[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)*/, "").trimStart();
+    if (/^(?:COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|START\s+TRANSACTION|ABORT|END|SET\s+(?:SESSION\s+)?(?:TRANSACTION|AUTOCOMMIT))\b/i.test(head) ||
+        (source.type !== "oracle" && /^BEGIN\b/i.test(head))) {
+      throw new Error("请使用控制台的事务按钮开始、提交或回滚，不能直接执行事务控制语句");
+    }
+    if (options?.transactionId && ["mysql", "oracle"].includes(source.type) &&
+        /^(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE)\b/i.test(head)) {
+      throw new Error("MySQL/Oracle 的 DDL 会隐式提交，请先结束手动事务再运行此语句");
+    }
     const limit = Math.max(1, Math.min(Number(maxRows) || 1000, MAX_ROWS_HARD_LIMIT));
     const queryId = typeof options?.queryId === "string" && options.queryId ? options.queryId : newId();
     const timeoutMs = Number(options?.timeoutMs);
-    const query = { sourceId: id, cancelled: false, cancelFn: null };
+    const query = { sourceId: id, transactionId: options?.transactionId || null, cancelled: false, cancelFn: null };
     activeQueries.set(queryId, query);
     let r;
     try {
@@ -737,7 +783,7 @@ function registerIpc(options) {
         if (query.cancelled) return { cancelled: true };
         // Console SQL can contain side-effecting CTEs/functions even when it begins with SELECT.
         // Never replay it after an uncertain connection failure.
-        return pool.withRaw(id, "write", async (entry) => {
+        const execute = async (entry) => {
           if (query.cancelled) return { cancelled: true };
           // 真取消：驱动支持时由适配器发服务器端命令（CH 的 KILL QUERY / Oracle 的 break）
           query.cancelFn = typeof entry.adapter.cancel === "function"
@@ -752,10 +798,20 @@ function registerIpc(options) {
             maxRows: limit + 1,
             queryId,
           });
-        }, { isCancelled: () => query.cancelled });
+        };
+        if (query.transactionId) {
+          const tx = consoleTransactions.get(query.transactionId, id, transactionOwner(event));
+          if (tx.db !== (db || null) || tx.schema !== (schema || null)) throw new Error("事务期间不能切换数据库或 Schema，请先提交或回滚");
+          return execute(tx); // 独占连接，断线后不得自动重连或重放未提交语句
+        }
+        return pool.withRaw(id, "write", execute, { isCancelled: () => query.cancelled });
       });
     } catch (error) {
       if (query.cancelled) return { cancelled: true };
+      if (query.transactionId && classifyConnError(error)) {
+        await consoleTransactions.abort(query.transactionId);
+        throw new Error(`事务连接已断开，未提交修改已回滚：${error.message}`);
+      }
       throw error;
     } finally {
       activeQueries.delete(queryId);
@@ -846,6 +902,7 @@ function agentBridgeEnvironment() {
 }
 
 function shutdown() {
+  if (consoleTransactions) consoleTransactions.shutdown();
   pool.shutdown();
   agentPool.shutdown();
   databaseAgentBridge.shutdown().catch(() => {});

@@ -47,6 +47,7 @@ function recordTaskDone(input = {}) {
 }
 
 let restartRecoveryNotified = false;
+const agentErrors = new Map();
 
 /** 重启后自动续跑的提示：app:init 返回或 __restart_recovery__ 事件任一先到都生效，只提示一次。 */
 function applyRestartRecovery(recovery) {
@@ -88,7 +89,12 @@ function handleEvent(raw) {
                       : event.type === "agent_settled" ? (event.autoRetryPending ? "retrying" : null)
                         : null;
   if (eventPhase && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(eventPhase);
-  if (event.type === "agent_settled" && !event.autoRetryPending && typeof setRunPhase === "function") setRunPhase(null);
+  if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(null);
+  const eventFile = __sf || state.activeFile;
+  if (event.type === "agent_start") agentErrors.delete(eventFile);
+  if (event.type === "agent_end" && event.error && !event.willRetry && !event.autoRetryPending) {
+    agentErrors.set(eventFile, typeof event.error === "string" ? event.error : event.error.message || String(event.error));
+  }
 
   // 重启恢复结果由主进程事件推送（app:init 不再等恢复完成）：
   // 响应与事件两条路径共用本函数，重复到达只提示一次。
@@ -111,9 +117,15 @@ function handleEvent(raw) {
   // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
-    if (event.type === "agent_settled") {
+    if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
+      notifyDone();
+      if (typeof NotificationCenter !== "undefined") {
+        NotificationCenter.showApproval({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
+      }
+    } else if (event.type === "agent_settled") {
       notifyDone(); // 完成提示音 + 失焦时闪烁任务栏
-      recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
+      recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf), error: agentErrors.get(eventFile) || event.error || false });
+      agentErrors.delete(eventFile);
       refreshSessions();
       if (window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
     }
@@ -188,6 +200,17 @@ function handleEvent(raw) {
     case "agent_end":
     case "agent_settled":
       if (event.type === "agent_end") {
+        if (event.error && !event.willRetry && !event.autoRetryPending) {
+          const lastAgentError = agentErrors.get(eventFile);
+          const last = [...state.blocks].reverse().find((block) => block.kind === "assistant" || block.kind === "user");
+          if (last && last.kind === "assistant" && last.stopReason === "error") {
+            last.message = { ...last.message, errorMessage: last.message?.errorMessage || lastAgentError };
+            flushScheduledRender(last);
+          } else {
+            const hint = PiMessageErrors.explain(lastAgentError);
+            appendBlock({ kind: "notice", level: "error", text: hint.text, action: { label: hint.label, kind: hint.action } });
+          }
+        }
         state.settlingTurnRevision = state.turnPresentationRevision;
         if (event.willRetry || event.autoRetryPending) {
           // 中间失败不是本轮最终结果。立即移除，避免在下一次尝试开始前闪出红框。
@@ -208,10 +231,10 @@ function handleEvent(raw) {
         setRunPhase(null);
         finalizeRunStats({
           aborted: abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted"),
-          error: !!(runSummary && runSummary.lastStopReason === "error"),
+          error: !!(agentErrors.get(eventFile) || event.error || (runSummary && runSummary.lastStopReason === "error")),
         });
         const aborted = abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted");
-        const failed = !!(runSummary && runSummary.lastStopReason === "error");
+        const failed = !!(agentErrors.get(eventFile) || event.error || (runSummary && runSummary.lastStopReason === "error"));
         const hadActivity = runHadActivity;
         finalizeSettledTurnPresentation();
         runHadActivity = false;
@@ -226,12 +249,13 @@ function handleEvent(raw) {
             sessionFile: __sf,
             sessionTitle,
             aborted,
-            error: failed, // 失败原因在会话里，通知只标记状态并支持一键跳过去
+            error: failed && (agentErrors.get(eventFile) || event.error || true),
             preview: failed ? "" : lastAssistantPreview(),
             durationMs: runStartedAt ? Date.now() - runStartedAt : undefined,
           });
         }
         refreshStats();
+        agentErrors.delete(eventFile);
         refreshSessionsDebounced();
         handleQueueOnSettle(wasAborted, __sf);
         // 当前会话完成但其标签未激活（正在看 Git/数据库页）→ 标签打未读点
@@ -523,6 +547,7 @@ function handleEvent(raw) {
       return;
 
     case "codex_ui_resolved":
+    case "extension_ui_resolved":
       if (typeof resolveExtensionUi === "function") resolveExtensionUi(event.id);
       return;
 

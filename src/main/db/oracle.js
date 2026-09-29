@@ -94,11 +94,15 @@ async function testConnection(config) {
   }
 }
 
-function normalizeValue(v) {
+async function normalizeValue(v) {
   if (v === null || v === undefined) return null;
   if (Buffer.isBuffer(v)) return `0x${v.toString("hex").slice(0, 64)}${v.length > 32 ? "…" : ""} (${v.length}B)`;
   if (typeof v === "bigint") return v.toString();
-  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Date) {
+    const pad = (n, length = 2) => String(n).padStart(length, "0");
+    return `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())} ${pad(v.getHours())}:${pad(v.getMinutes())}:${pad(v.getSeconds())}${v.getMilliseconds() ? `.${pad(v.getMilliseconds(), 3)}` : ""}`;
+  }
+  if (v && typeof v.getData === "function") return normalizeValue(await v.getData());
   if (typeof v === "object") return JSON.stringify(v); // LOB 句柄等兜底
   return v;
 }
@@ -107,6 +111,9 @@ function normalizeValue(v) {
 async function execute(raw, sql, binds = [], executionOptions = {}) {
   // autoCommit：oracledb 默认手动提交，网格编辑期望即改即生效
   const opts = { outFormat: raw.oracledb.OUT_FORMAT_OBJECT, maxRows: executionOptions.maxRows || 10000, autoCommit: !raw.inTx };
+  // 所有 NUMBER 都按十进制字符串取回：驱动先转 JS Number 后无法恢复长主键的精度。
+  const numberType = raw.oracledb.DB_TYPE_NUMBER || raw.oracledb.NUMBER;
+  if (numberType) opts.fetchAsString = [numberType];
   const previousCallTimeout = raw.conn.callTimeout;
   if (executionOptions.timeoutMs) raw.conn.callTimeout = Math.max(1, Number(executionOptions.timeoutMs) || 30000);
   let r;
@@ -117,11 +124,11 @@ async function execute(raw, sql, binds = [], executionOptions = {}) {
   }
   if (r.metaData && r.metaData.length) {
     const columns = r.metaData.map((m) => ({ name: m.name, type: m.dbTypeName || "" }));
-    const rows = (r.rows || []).map((row) => {
+    const rows = await Promise.all((r.rows || []).map(async (row) => {
       const out = {};
-      for (const [k, v] of Object.entries(row)) out[k] = normalizeValue(v);
+      for (const [k, v] of Object.entries(row)) out[k] = await normalizeValue(v);
       return out;
-    });
+    }));
     return { columns, rows };
   }
   return { columns: [], rows: [], affectedRows: r.rowsAffected != null ? r.rowsAffected : 0 };

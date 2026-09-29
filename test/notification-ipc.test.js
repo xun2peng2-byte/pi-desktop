@@ -101,6 +101,17 @@ test("同一会话短时间不重复弹；不同会话互不影响", () => {
   assert.equal(created.length, 3);
 });
 
+test("刚完成后的待审批是不同提醒，前台看别的会话也可收到", () => {
+  const { Notification, created } = fakeNotificationClass();
+  let focused = false;
+  const deps = { Notification, getWindow: () => fakeWindow({ focused }), now: () => 100000, shownAt: new Map() };
+  assert.equal(showSystemNotification(deps, { sessionFile: "/s/a.jsonl", title: "完成" }).ok, true);
+  focused = true;
+  assert.equal(showSystemNotification(deps, { sessionFile: "/s/a.jsonl", title: "待确认", attention: true }).ok, true);
+  assert.equal(showSystemNotification(deps, { sessionFile: "/s/a.jsonl", title: "待确认", attention: true }).reason, "duplicate");
+  assert.equal(created.length, 2);
+});
+
 test("系统不支持通知时静默降级", () => {
   const unsupported = function UnsupportedNotification() {};
   unsupported.isSupported = () => false;

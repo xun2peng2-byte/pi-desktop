@@ -6,11 +6,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { createRemoteFileReader } = require("../src/main/remote-files");
+const { createRemoteFileReader, MAX_DOWNLOAD_BYTES, DOWNLOAD_CHUNK_BYTES } = require("../src/main/remote-files");
 
 function project(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-remote-files-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sandbox = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-remote-files-"));
+  const root = path.join(sandbox, "project");
+  fs.mkdirSync(root);
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.writeFileSync(path.join(root, "src", "app.js"), "const a = 1;\n", "utf8");
   fs.writeFileSync(path.join(root, "logo.png"), Buffer.from("89504e470d0a1a0a0000000d", "hex"));
@@ -61,7 +63,11 @@ test("绝对路径也要落在项目目录内，越界一律拒绝", async (t) =
 test("项目内的符号链接不能绕过文件预览目录限制", async (t) => {
   const root = project(t);
   const reader = createRemoteFileReader({ fs, path });
-  fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
+  try { fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt")); }
+  catch (error) {
+    if (error.code === "EPERM") return t.skip("当前 Windows 用户无创建符号链接权限");
+    throw error;
+  }
   await assert.rejects(() => reader.read({ cwd: root, target: "link.txt" }), /只能预览项目目录内/);
   fs.symlinkSync(path.join(root, "src", "app.js"), path.join(root, "inside.txt"));
   assert.equal((await reader.read({ cwd: root, target: "inside.txt" })).text, "const a = 1;\n");
@@ -81,8 +87,56 @@ test("超过上限的文件只回元信息，不把整份内容搬到手机上",
   assert.equal(info.data, undefined);
 });
 
+test("预览读取时文件变大不会绕过体积限制", async (t) => {
+  const root = project(t);
+  const file = path.join(root, "grow.txt");
+  fs.writeFileSync(file, "x".repeat(1000));
+  const wrapped = { ...fs, promises: Object.create(fs.promises) };
+  wrapped.promises.stat = async (target) => {
+    const original = await fs.promises.stat(target);
+    if (path.basename(target) === "grow.txt") fs.appendFileSync(file, "y".repeat(2048));
+    return original;
+  };
+  const reader = createRemoteFileReader({ fs: wrapped, path, maxBytes: 1024 });
+  await assert.rejects(() => reader.read({ cwd: root, target: "grow.txt" }), /文件读取过程中已更改/);
+});
+
 test("目录不是文件，直接报错", async (t) => {
   const root = project(t);
   const reader = createRemoteFileReader({ fs, path });
   await assert.rejects(() => reader.read({ cwd: root, target: "src" }), /不是文件/);
+});
+
+test("大文件只能分块下载：完整还原且拒绝越界、改写、目录外符号链接和超限文件", async (t) => {
+  const root = project(t);
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 0x7e);
+  bytes[DOWNLOAD_CHUNK_BYTES + 9] = 0x33;
+  fs.writeFileSync(path.join(root, "large.bin"), bytes);
+  const reader = createRemoteFileReader({ fs, path });
+  const info = await reader.read({ cwd: root, target: "large.bin" });
+  assert.equal(info.kind, "too-large");
+  const parts = [];
+  for (let offset = 0; offset < info.size;) {
+    const part = await reader.readChunk({ cwd: root, target: "large.bin", offset, expectedSize: info.size, expectedMtime: info.mtimeMs });
+    const decoded = Buffer.from(part.data, "base64");
+    assert.ok(decoded.length <= DOWNLOAD_CHUNK_BYTES);
+    parts.push(decoded);
+    offset += decoded.length;
+  }
+  assert.deepEqual(Buffer.concat(parts), bytes);
+  const request = { cwd: root, target: "large.bin", offset: info.size, expectedSize: info.size, expectedMtime: info.mtimeMs };
+  await assert.rejects(() => reader.readChunk(request), /超出文件范围/);
+  await assert.rejects(() => reader.readChunk({ ...request, offset: -1 }), /下载位置/);
+  fs.appendFileSync(path.join(root, "large.bin"), "changed");
+  await assert.rejects(() => reader.readChunk({ ...request, offset: 0 }), /文件已更改/);
+  try { fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "escape.txt")); }
+  catch (error) { if (error.code !== "EPERM") throw error; }
+  if (fs.existsSync(path.join(root, "escape.txt"))) {
+    await assert.rejects(() => reader.readChunk({ ...request, offset: 0, target: "escape.txt" }), /只能下载项目目录内/);
+  }
+  const oversized = path.join(root, "oversized.bin");
+  fs.closeSync(fs.openSync(oversized, "w"));
+  fs.truncateSync(oversized, MAX_DOWNLOAD_BYTES + 1);
+  const tooBig = await reader.read({ cwd: root, target: "oversized.bin" });
+  await assert.rejects(() => reader.readChunk({ cwd: root, target: "oversized.bin", offset: 0, expectedSize: tooBig.size, expectedMtime: tooBig.mtimeMs }), /下载上限/);
 });

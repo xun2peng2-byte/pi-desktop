@@ -648,7 +648,7 @@ test("手机端新建会话：选项目 → 发 new_session → 桌面回执后�
       data: await encryptPayload(key, { type: "command_result", seq: 2, response: { success: true, data: { file: "fresh.jsonl", cwd: "C:/site" } } }),
     }),
   });
-  await tick();
+  for (let attempt = 0; attempt < 100 && registry.get("new-session").disabled; attempt += 1) await tick(1);
   assert.equal(registry.get("new-session").disabled, false);
   await drainUntil(drain, (payload) => payload.type === "subscribe" && payload.file === "fresh.jsonl", "订阅新会话");
   assert.equal(registry.get("remote-workspace").hidden, false);
@@ -865,7 +865,7 @@ test("适配器把同一条用户消息连发 start 和 end，手机只上一次
 test("手机端预览文件：请求带上会话与路径，回执把内容填进抽屉", async (t) => {
   const secret = createPairingSecret();
   const key = await importPairingKey(secret);
-  const { registry, socket, settle } = await boot({ sessionId: "g".repeat(24), secret, relayUrl: "wss://example.com/ws" });
+  const { context, registry, socket, settle } = await boot({ sessionId: "g".repeat(24), secret, relayUrl: "wss://example.com/ws" });
   settle(t);
   const send = async (payload) => {
     socket.emit("message", { data: JSON.stringify({ type: "data", data: await encryptPayload(key, payload) }) });
@@ -936,4 +936,32 @@ test("手机端预览文件：请求带上会话与路径，回执把内容填�
   // 遮罩点掉就关。
   registry.get("file-preview-scrim").click();
   assert.equal(preview.hidden, true);
+
+  // 超过预览上限后，浏览器按收到的偏移顺序拼块，绝不走一条超大的加密消息。
+  const saved = [];
+  context.Blob = Blob;
+  context.URL = class extends URL {
+    static createObjectURL(blob) { saved.push(blob); return "blob:download"; }
+    static revokeObjectURL() {}
+  };
+  await vm.runInContext('openFilePreview("large.bin")', context);
+  const largeRequest = (await drainUntil(drain, (payload) => payload.command?.type === "read_file", "预览大文件"))
+    .find((payload) => payload.command?.type === "read_file");
+  await send({ type: "command_result", seq: 4, epoch: "gen-1", localId: largeRequest.localId, response: {
+    success: true, data: { kind: "too-large", path: "large.bin", name: "large.bin", size: 131073, limit: 1024, downloadLimit: 64 * 1024 * 1024, mtimeMs: 12 },
+  } });
+  const actions = preview.children.find((node) => node.className === "sheet-actions");
+  actions.children.find((node) => node.textContent === "下载").click();
+  for (let index = 0; index < 2; index += 1) {
+    const command = (await drainUntil(drain, (payload) => payload.command?.type === "download_file", "文件分块命令"))
+      .find((payload) => payload.command?.type === "download_file");
+    assert.equal(command.command.offset, index * 128 * 1024);
+    assert.equal(command.command.file, "one.jsonl");
+    const bytes = Buffer.alloc(index ? 1 : 128 * 1024, index ? 0x33 : 0x7e);
+    await send({ type: "command_result", seq: 5 + index, epoch: "gen-1", localId: command.localId, response: {
+      success: true, data: { path: "large.bin", size: 131073, mtimeMs: 12, offset: command.command.offset, data: bytes.toString("base64") },
+    } });
+  }
+  assert.equal(saved.length, 1);
+  assert.deepEqual(Buffer.from(await saved[0].arrayBuffer()), Buffer.concat([Buffer.alloc(128 * 1024, 0x7e), Buffer.from([0x33])]));
 });

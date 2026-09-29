@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { EventEmitter } = require("node:events");
 const path = require("node:path");
+const os = require("node:os");
 const test = require("node:test");
 const vm = require("node:vm");
 
@@ -117,6 +118,8 @@ test("SQL console dbQuery reject restores running state", async () => {
   const context = vm.createContext({
     addResult() {},
     recordHistory() {},
+    DbSql: { dangerousStatement: () => "" },
+    updateTransactionControls() {},
   });
   const runStatements = vm.runInContext(`${source.slice(start, end)}; runStatements`, context);
   const classes = new Set();
@@ -135,6 +138,101 @@ test("SQL console dbQuery reject restores running state", async () => {
   assert.equal(c.running, false);
   assert.equal(classes.has("running"), false);
   assert.deepEqual(errors, ["查询失败"]);
+});
+
+test("SQL 控制台危险语句取消确认后不会送到数据库", async () => {
+  const source = read("renderer/db-panel-console.js");
+  const start = source.indexOf("  async function runStatements");
+  const end = source.indexOf("\n  // ---------------------------------------------------------------------------", start);
+  let queries = 0;
+  const context = vm.createContext({ DbSql: { dangerousStatement: () => "DELETE（无 WHERE）" } });
+  const runStatements = vm.runInContext(`${source.slice(start, end)}; runStatements`, context);
+  let dialog;
+  let release;
+  let confirms = 0;
+  const c = {
+    running: false,
+    tab: { title: "生产库 · 控制台", sourceId: "prod" },
+    ctx: {
+      confirmDialog: (options) => { dialog = options; confirms++; return new Promise((resolve) => { release = resolve; }); },
+      api: { dbQuery: () => { queries++; } },
+    },
+  };
+  const pending = runStatements(c, ["DELETE FROM users"]);
+  await runStatements(c, ["DELETE FROM users"]);
+  assert.equal(confirms, 1);
+  release(false);
+  await pending;
+  assert.equal(queries, 0);
+  assert.equal(c.running, false);
+  assert.match(dialog.message, /生产库.*prod.*DELETE/);
+});
+
+test("网格待提交编辑阻止翻页，确认后加载失败也恢复原页", async () => {
+  const source = read("renderer/db-panel-grid.js");
+  const start = source.indexOf("  async function confirmDiscard(g)");
+  const end = source.indexOf("\n  async function load(g,", start);
+  let allowed = false;
+  let loads = 0;
+  const context = vm.createContext({
+    dirtyCount: (tab) => tab.edits.size,
+    DbViews: { orderLabel: () => "" },
+    load: async () => { loads++; return false; },
+  });
+  const navigate = vm.runInContext(`${source.slice(start, end)}; navigate`, context);
+  const controls = { ".dbg-where": { value: "" }, ".dbg-where-clear": { hidden: true }, ".dbg-order-label": { textContent: "" } };
+  const g = {
+    tab: { page: 0, pageSize: 500, where: "", orderBy: [], edits: new Map([[0, { id: 2 }]]) },
+    el: { querySelector: (selector) => controls[selector] },
+    ctx: { confirmDialog: async () => allowed },
+  };
+  await navigate(g, () => { g.tab.page = 1; });
+  assert.equal(g.tab.page, 0);
+  assert.equal(loads, 0);
+  allowed = true;
+  await navigate(g, () => { g.tab.page = 1; });
+  assert.equal(g.tab.page, 0);
+  assert.equal(g.tab.edits.size, 1);
+  assert.equal(loads, 1);
+});
+
+test("网格请求进行时新编辑不会被旧响应覆盖，查询拒绝解除 loading", async () => {
+  const source = read("renderer/db-panel-grid.js");
+  const start = source.indexOf("  async function load(g,");
+  const end = source.indexOf("\n  /** 自动刷新", start);
+  let resolve;
+  const messages = [];
+  const context = vm.createContext({
+    dirtyCount: (tab) => tab.edits.size,
+    ensureEditState() {},
+    setLoading: (g, value) => { g.loading = value; },
+    renderTable() {}, renderStatus() {}, renderEditBar() {}, loadForeignKeys() {}, scheduleAutoRefresh() {},
+  });
+  const load = vm.runInContext(`${source.slice(start, end)}; load`, context);
+  const tab = { sourceId: "s1", table: "users", page: 0, pageSize: 500, edits: new Map(), newRows: [], deleted: new Set() };
+  const g = {
+    seq: 0, tab,
+    ctx: {
+      api: {
+        dbOpenTable: () => new Promise((done) => { resolve = done; }),
+        dbListColumns: async () => ({ ok: true, columns: [] }),
+      },
+      toast: (message) => messages.push(message),
+      showErrorToast: (message) => messages.push(message),
+    },
+  };
+  const first = load(g);
+  tab.edits.set(0, { name: { value: "未提交" } });
+  resolve({ ok: true, data: { columns: [], rows: [], pk: [], total: 0 } });
+  assert.equal(await first, false);
+  assert.equal(tab.edits.size, 1);
+  assert.equal(g.loading, false);
+  assert.match(messages[0], /保留待定更改/);
+  tab.edits.clear();
+  g.ctx.api.dbOpenTable = async () => { throw new Error("offline"); };
+  assert.equal(await load(g), false);
+  assert.equal(g.loading, false);
+  assert.match(messages.at(-1), /offline/);
 });
 
 test("schema 读取失败不写入成功缓存", async () => {
@@ -303,4 +401,24 @@ test("数据库适配器接收控制台查询超时", async () => {
     execute: async (_sql, _binds, options) => { oracleOptions = options; return { rowsAffected: 0 }; },
   } }, "SELECT 1", [], { maxRows: 13 });
   assert.equal(oracleOptions.maxRows, 13);
+});
+
+test("CSV 导出带 Excel BOM，GBK 导入按原文解码", async (t) => {
+  const source = read("main/db/index.js");
+  const exportStart = source.indexOf("function exportChunk(");
+  const exportEnd = source.indexOf("\nasync function exportRows", exportStart);
+  const transfer = require("../src/main/db/transfer");
+  const exportChunk = vm.runInNewContext(`${source.slice(exportStart, exportEnd)}; exportChunk`, { toCsv: transfer.toCsv });
+  assert.match(exportChunk({ format: "csv", names: ["姓名"], batch: [{ 姓名: "中文" }], first: true }), /^\uFEFF姓名,?\n中文/);
+
+  const decodeStart = source.indexOf("async function* decodedImportChunks(");
+  const decodeEnd = source.indexOf("\nasync function importRows", decodeStart);
+  const decode = vm.runInNewContext(`${source.slice(decodeStart, decodeEnd)}; decodedImportChunks`, { fs, Buffer, TextDecoder });
+  const dir = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-db-gbk-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "data.csv");
+  fs.writeFileSync(file, Buffer.from([0xD0, 0xD5, 0xC3, 0xFB, 0x0A, 0xD6, 0xD0, 0xCE, 0xC4, 0x0A])); // 姓名\n中文\n
+  let text = "";
+  for await (const part of decode(file)) text += part;
+  assert.equal(text, "姓名\n中文\n");
 });

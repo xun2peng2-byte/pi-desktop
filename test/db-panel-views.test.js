@@ -44,6 +44,13 @@ test("SSL 校验强度用封装下拉并回显当前模式", () => {
   assert.match(html, /<span class="pv-select-value">require（要求加密连接）<\/span>/);
 });
 
+test("ClickHouse 明文 HTTP 直连选项默认关闭并提示传输风险", () => {
+  const defaultHtml = DbViews.sourceDialog({ type: "clickhouse" }, []);
+  assert.match(defaultHtml, /data-field="allowInsecureHttp"\s*\/><span>允许明文 HTTP 直连（密码与数据会明文传输，仅限可信网络）/);
+  assert.match(DbViews.sourceDialog({ type: "clickhouse", allowInsecureHttp: true }, []), /data-field="allowInsecureHttp" checked/);
+  assert.doesNotMatch(DbViews.sourceDialog({ type: "mysql" }, []), /allowInsecureHttp/);
+});
+
 test("网格的自动刷新与页大小使用同一封装下拉", () => {
   const html = DbViews.gridShell({ where: "", orderBy: [], pageSize: 500, autoRefresh: 15 });
   assert.match(html, /input type="hidden" data-select-input class="dbg-autorefresh" value="15"/);

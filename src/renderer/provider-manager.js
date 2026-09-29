@@ -23,6 +23,22 @@ const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
 const CODEX_WEEK_MINUTES = 7 * 24 * 60;
 let pvCcSwitchImport = null;
 let pvProviderQuery = "";
+let pvBaseline = null;
+let pmBaseline = null;
+let pvClosing = false;
+
+function pvDraftSnapshot() {
+  return JSON.stringify([pvDraft.fields, pvDraft.keys, pvDraft.models]);
+}
+
+function pmFormSnapshot() {
+  return JSON.stringify([...els.providersModal.querySelectorAll("input, textarea")].map((input) => [input.value, input.checked]));
+}
+
+async function confirmProviderDraft() {
+  if (!pvDraft || (pvDraftSnapshot() === pvBaseline && (!pmBaseline || pmFormSnapshot() === pmBaseline))) return true;
+  return confirmDialog({ title: "未保存的供应商设置", message: "供应商或模型设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true });
+}
 
 function pvProviderFamily(id, config) {
   const family = config && typeof config.family === "string" ? config.family.trim() : "";
@@ -69,7 +85,14 @@ async function openProviderManager() {
   await renderProviderList();
 }
 
-function closeProviderManager() {
+async function closeProviderManager() {
+  if (pvClosing) return;
+  pvClosing = true;
+  try { if (!await confirmProviderDraft()) return; }
+  finally { pvClosing = false; }
+  pvDraft = null;
+  pvBaseline = null;
+  pmBaseline = null;
   els.providersOverlay.classList.add("hidden");
   els.input.focus();
 }
@@ -79,6 +102,9 @@ els.providersOverlay.addEventListener("click", (e) => {
 });
 
 async function renderProviderList() {
+  pvDraft = null;
+  pvBaseline = null;
+  pmBaseline = null;
   const m = els.providersModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>';
   const [res, codex] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus()]);
@@ -993,10 +1019,12 @@ function renderProviderForm(editingId, providers) {
     keys: pvLoadKeys(all, familyId, primary.apiKey || ""),
     models: Array.isArray(primary.models) ? JSON.parse(JSON.stringify(primary.models)) : [], // 深拷贝保真
   };
+  pvBaseline = pvDraftSnapshot();
   renderProviderFormUI();
 }
 
 function renderProviderFormUI() {
+  pmBaseline = null;
   const m = els.providersModal;
   const d = pvDraft;
   const f = d.fields;
@@ -1052,7 +1080,7 @@ function renderProviderFormUI() {
   m.querySelector("#pm-enrich").addEventListener("click", enrichDraftModels);
   m.querySelector("#pm-discover").addEventListener("click", discoverProviderModels);
   m.querySelector("#pm-add").addEventListener("click", () => renderModelForm(null));
-  m.querySelector("#pv-back").addEventListener("click", renderProviderList);
+  m.querySelector("#pv-back").addEventListener("click", async () => { if (await confirmProviderDraft()) renderProviderList(); });
   m.querySelector("#pv-save").addEventListener("click", () => saveProvider());
 }
 
@@ -1367,7 +1395,11 @@ function renderModelForm(index) {
     sec.style.pointerEvents = e.target.checked ? "" : "none";
   });
 
-  m.querySelector("#pm-cancel").addEventListener("click", renderProviderFormUI);
+  pmBaseline = pmFormSnapshot();
+  m.querySelector("#pm-cancel").addEventListener("click", async () => {
+    if (pmBaseline !== pmFormSnapshot() && !await confirmDialog({ title: "未保存的模型设置", message: "模型设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true })) return;
+    renderProviderFormUI();
+  });
   m.querySelector("#pm-done").addEventListener("click", () => {
     const id = m.querySelector("#pm-id").value.trim();
     if (!id) {

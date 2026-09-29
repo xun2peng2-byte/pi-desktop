@@ -74,6 +74,7 @@ els.btnSystemProxy.addEventListener("click", async () => {
   els.btnSystemProxy.disabled = true;
   try {
     const result = await api.setSystemProxy(!state.systemProxyEnabled);
+    if (result && result.canceled) return;
     if (!result || !result.ok) throw new Error((result && result.error) || "系统代理切换失败");
     state.systemProxyEnabled = result.enabled === true;
     state.systemProxyUrl = result.url || null;

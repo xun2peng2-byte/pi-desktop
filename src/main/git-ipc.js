@@ -41,6 +41,7 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPubli
   handle("gitproj:stage", operations.stage);
   handle("gitproj:unstage", operations.unstage);
   handle("gitproj:discard", operations.discard);
+  handle("gitproj:restoreDiscard", operations.restoreDiscard);
   handle("gitproj:rollback", operations.rollback);
   handle("gitproj:deleteFiles", operations.deleteFiles);
   handle("gitproj:addToGitignore", operations.addToGitignore);

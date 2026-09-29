@@ -73,8 +73,10 @@ async function createRaw(config) {
 
 function closeRaw(raw) {
   if (!raw) return;
-  try { raw.conn.end(); } catch { /* ignore */ }
+  let closing;
+  try { closing = raw.conn.end(); } catch { /* ignore */ }
   if (raw.tunnel) raw.tunnel.close();
+  return closing?.catch?.(() => {}); // 独占事务等待真正断线；共享池调用也不会留下未处理拒绝
 }
 
 /**

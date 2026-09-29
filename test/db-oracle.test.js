@@ -11,7 +11,7 @@ const read = (file) => fs.readFileSync(path.join(__dirname, "..", "src", file), 
 function load(driver, openTunnel = async () => null, platform = "win32") {
   const module = { exports: {} };
   vm.runInNewContext(read("main/db/oracle.js"), {
-    module, Buffer, process: { platform },
+    module, Buffer, Date, process: { platform },
     require: (id) => id === "./drivers" ? { requireDriver: () => driver }
       : id === "./ssh-tunnel" ? { openTunnel } : require(id),
   });
@@ -173,4 +173,20 @@ test("AI 只读查询的 Oracle 限行 SQL 也兼容 11g", () => {
   const oracle = {};
   const limit = vm.runInNewContext(`${source.slice(start, end)}; limitedAgentSql`, { oracle });
   assert.equal(limit(oracle, "SELECT * FROM items ORDER BY id", 5), 'SELECT * FROM (SELECT * FROM items ORDER BY id) "PI_DATABASE_TOOL" WHERE ROWNUM <= 5');
+});
+
+test("Oracle DATE 保持本地墙钟时间、NUMBER 不丢精度、CLOB 可读", async () => {
+  const oracle = load({});
+  let options;
+  const raw = { oracledb: { OUT_FORMAT_OBJECT: 4002, DB_TYPE_NUMBER: 2010 }, conn: {
+    async execute(_sql, _binds, opts) {
+      options = opts;
+      return rows([{ D: new Date(2026, 0, 1, 12, 34, 56), N: "123456789012345678901234567890", C: { getData: async () => "完整的中文 CLOB" } }]);
+    },
+  } };
+  const result = await oracle.run(raw, "SELECT D, N, C FROM T");
+  assert.deepEqual(Array.from(options.fetchAsString), [2010]);
+  assert.equal(result.rows[0].D, "2026-01-01 12:34:56");
+  assert.equal(result.rows[0].N, "123456789012345678901234567890");
+  assert.equal(result.rows[0].C, "完整的中文 CLOB");
 });

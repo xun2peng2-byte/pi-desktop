@@ -3,10 +3,14 @@
 // 全链路联调：桌面 RemoteControlManager ↔ 真实中继 ↔ 模拟手机，走真实 WebSocket 与端到端加密。
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 const { RemoteControlManager } = require("../src/main/remote-control");
 const { decryptPayload, encryptPayload, importPairingKey } = require("../src/main/remote-crypto");
 const { createRelayServer } = require("../deploy/pi-desktop-site/remote-relay/server");
+const { createRemoteFileReader, DOWNLOAD_CHUNK_BYTES } = require("../src/main/remote-files");
 
 function store() {
   const config = {};
@@ -32,6 +36,12 @@ async function waitFor(fn, label, timeoutMs = 5000) {
 }
 
 test("桌面与手机端到端联调：配对、快照、命令、批量事件、唤醒", async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-remote-e2e-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = Buffer.alloc(2 * 1024 * 1024 + 5, 0x61);
+  file[file.length - 1] = 0x62;
+  fs.writeFileSync(path.join(root, "big.bin"), file);
+  const reader = createRemoteFileReader({ fs, path });
   const relay = createRelayServer({ relayPath: "/ws" });
   relay.server.listen(0, "127.0.0.1");
   await once(relay.server, "listening");
@@ -41,7 +51,9 @@ test("桌面与手机端到端联调：配对、快照、命令、批量事件�
     configStore: store(),
     sendToRenderer: () => {},
     getSnapshot: async () => ({ cwd: "C:/repo", state: { sessionName: "联调", sessionFile: "s.jsonl" }, messages: [{ role: "user", content: "hi" }] }),
-    getNavigation: async () => ({ projects: ["C:/repo"], sessions: [] }),
+    getNavigation: async () => ({ projects: ["C:/repo"], sessions: [{ file: "s.jsonl", cwd: root }] }),
+    readProjectFile: ({ cwd, path: target }) => reader.read({ cwd, target }),
+    readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) => reader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
     getPendingUi: () => [],
     sendCommand: async (command) => {
       commands.push(command);
@@ -107,6 +119,24 @@ test("桌面与手机端到端联调：配对、快照、命令、批量事件�
   manager.forwardChannelEvent({ sessionFile: "s.jsonl", event: { type: "text_delta", delta: "b" } });
   const batch = await waitData((payload) => payload.type === "events", "手机收到合并事件");
   assert.equal(batch.events.length, 2);
+
+  const command = async (body, localId) => {
+    phone.send(JSON.stringify({ type: "data", data: await encryptPayload(key, { type: "command", command: body, localId }) }));
+    const receipt = await waitData((payload) => payload.type === "command_result" && payload.localId === localId, "手机收到文件分块");
+    assert.equal(receipt.response.success, true, receipt.response.error);
+    return receipt.response.data;
+  };
+  const info = await command({ type: "read_file", file: "s.jsonl", path: "big.bin" }, "preview");
+  assert.equal(info.kind, "too-large");
+  const parts = [];
+  for (let offset = 0; offset < info.size;) {
+    const part = await command({ type: "download_file", file: "s.jsonl", path: "big.bin", offset, expectedSize: info.size, expectedMtime: info.mtimeMs }, `chunk-${offset}`);
+    const bytes = Buffer.from(part.data, "base64");
+    assert.ok(bytes.length <= DOWNLOAD_CHUNK_BYTES);
+    parts.push(bytes);
+    offset += bytes.length;
+  }
+  assert.deepEqual(Buffer.concat(parts), file);
 
   received.length = 0;
   manager.notify("approval");

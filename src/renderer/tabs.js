@@ -157,11 +157,17 @@ window.WorkspaceTabs = (() => {
     persist();
   }
 
-  function closeTab(id, { activateNext = true, force = false } = {}) {
+  function closeTab(id, { activateNext = true, force = false, txConfirmed = false } = {}) {
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const tab = tabs[idx];
     if (tab.pinned && !force) return; // 固定标签不可关闭，先取消固定；删除会话时 force 摘掉
+    if (tab.kind === "db" && !force && !txConfirmed && window.DbPanel?.hasPendingTransactions(tab.id)) {
+      window.DbPanel.finishContext(tab.id).then((ok) => {
+        if (ok) closeTab(id, { activateNext, txConfirmed: true });
+      }).catch((error) => ctx.showErrorToast("关闭数据库标签失败", String(error.message || error)));
+      return;
+    }
     tabs.splice(idx, 1);
     doneSet.delete(tab.file || id);
     closePanelContext(tab);
@@ -413,6 +419,7 @@ window.WorkspaceTabs = (() => {
 
   function tabElFor(t) {
     const running = tabRunning(t);
+    const waiting = running && t.kind === "session" && ctx.state.runDetails.get(t.file)?.phase === "waiting";
     return TabsView.tabEl({
       id: t.id,
       kind: t.kind,
@@ -420,6 +427,7 @@ window.WorkspaceTabs = (() => {
       tooltip: tooltipFor(t),
       active: t.id === activeId,
       running,
+      waiting,
       done: !running && t.kind === "session" && doneSet.has(t.file),
       pinned: !!t.pinned,
     });
@@ -502,12 +510,14 @@ window.WorkspaceTabs = (() => {
     const items = overflowIds.map((id) => {
       const t = byId(id);
       const running = tabRunning(t);
+      const waiting = running && t.kind === "session" && ctx.state.runDetails.get(t.file)?.phase === "waiting";
       return {
         id: t.id,
         kind: t.kind,
         title: titleFor(t),
         tooltip: tooltipFor(t),
         running,
+        waiting,
         done: !running && t.kind === "session" && doneSet.has(t.file),
         pinned: !!t.pinned,
       };

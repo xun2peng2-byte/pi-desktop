@@ -30,7 +30,7 @@ const NOTIFY_SETTLED_MIN_MS = 60 * 1000;
 const EPOCH_BYTES = 8;
 const MAX_WATCHED_SESSIONS = 8;
 const MAX_PATH_CHARS = 1024;
-const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file"]);
+const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session", "edit_message", "read_file", "download_file"]);
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
 const SESSION_COMMANDS = new Set(["prompt", "abort", "extension_ui_response", "set_model", "set_thinking_level"]);
 
@@ -145,12 +145,18 @@ function validateRemoteAction(command, navigation, bundle) {
     if (!navigation.sessions.some((session) => session.file === command.file)) throw new TypeError("远程会话不在桌面会话列表中");
     return { type: command.type, file: command.file };
   }
-  if (command.type === "read_file") {
+  if (command.type === "read_file" || command.type === "download_file") {
     // 预览始终绑定一个会话：项目目录由桌面的会话清单说了算，手机说了不算。
     const session = navigation.sessions.find((item) => item.file === command.file);
     if (!session) throw new TypeError("远程会话不在桌面会话列表中");
     const target = typeof command.path === "string" ? command.path.trim() : "";
     if (!target || target.length > MAX_PATH_CHARS) throw new TypeError("远程文件路径无效");
+    if (command.type === "download_file") {
+      if (!Number.isSafeInteger(command.offset) || command.offset < 0 ||
+          !Number.isSafeInteger(command.expectedSize) || !Number.isFinite(command.expectedMtime)) throw new TypeError("下载位置或文件信息无效");
+      return { type: command.type, file: command.file, path: target, cwd: session.cwd,
+        offset: command.offset, expectedSize: command.expectedSize, expectedMtime: command.expectedMtime };
+    }
     return { type: command.type, file: command.file, path: target, cwd: session.cwd };
   }
   if (command.type === "new_session") {
@@ -222,6 +228,7 @@ class RemoteControlManager {
     this.switchSession = options.switchSession;
     this.newSession = options.newSession || null;
     this.readProjectFile = options.readProjectFile || null;
+    this.readProjectFileChunk = options.readProjectFileChunk || null;
     this.editMessage = options.editMessage;
     this.isActiveSession = options.isActiveSession;
     // 多会话能力：缺省时退回「只跟随桌面当前会话」的旧行为。
@@ -474,6 +481,7 @@ class RemoteControlManager {
     }
     this.sockets.clear();
     this.socketMeta.clear();
+    this.refreshPresence();
   }
 
   connectAll() {
@@ -487,7 +495,7 @@ class RemoteControlManager {
     try {
       const socket = new this.WebSocket(url);
       this.sockets.set(url, socket);
-      this.socketMeta.set(url, { lastRelaySeq: 0, alive: false });
+      this.socketMeta.set(url, { lastRelaySeq: 0, alive: false, mobileCount: 0 });
       listen(socket, "open", () => this.onOpen(url, socket));
       listen(socket, "message", (event) => this.onSocketMessage(url, socket, socketData(event)).catch((error) => this.onError(error)));
       listen(socket, "close", () => this.onClose(url, socket));
@@ -554,18 +562,18 @@ class RemoteControlManager {
   }
 
   refreshPresence() {
-    const connected = this.mobileCount > 0;
-    if (!connected) this.mobileCount = 0;
-    return connected;
+    const was = this.mobileCount > 0;
+    this.mobileCount = [...this.socketMeta.values()].reduce((sum, meta) => sum + (meta.mobileCount || 0), 0);
+    if (!this.mobileCount) this.deviceSubs.clear();
+    this.emitStatus();
+    return !was && this.mobileCount > 0;
   }
 
-  setMobileCount(count) {
-    const was = this.mobileCount > 0;
-    this.mobileCount = count;
-    const is = this.mobileCount > 0;
-    if (!is) this.deviceSubs.clear();
-    this.emitStatus();
-    return !was && is;
+  setMobileCount(url, count) {
+    const meta = this.socketMeta.get(url);
+    if (!meta) return false;
+    meta.mobileCount = Math.max(0, count);
+    return this.refreshPresence();
   }
 
   sendTo(url, payload) {
@@ -606,12 +614,12 @@ class RemoteControlManager {
       return;
     }
     if (message.type === "peer" && message.role === "mobile") {
-      if (this.setMobileCount(message.connected ? 1 : 0) && message.connected) await this.greetMobile();
+      if (this.setMobileCount(url, message.connected ? 1 : 0) && message.connected) await this.greetMobile();
       return;
     }
     if (message.type === "presence" && Array.isArray(message.devices)) {
       const count = message.devices.filter((device) => device && device.role === "mobile").length;
-      if (this.setMobileCount(count) && count > 0) await this.greetMobile();
+      if (this.setMobileCount(url, count) && count > 0) await this.greetMobile();
       return;
     }
     if (message.type === "catchup" && Array.isArray(message.items)) {
@@ -768,6 +776,10 @@ class RemoteControlManager {
 
   async subscribe(deviceId, file) {
     if (!file) throw new TypeError("远程会话标识无效");
+    if (this.getNavigation && !this.isActive(file)) {
+      const navigation = safeNavigation(await this.getNavigation());
+      if (!navigation.sessions.some((session) => session.file === file)) throw new TypeError("远程会话不在桌面会话列表中");
+    }
     const key = deviceId || "mobile";
     const set = this.deviceSubs.get(key) || new Set();
     if (!set.has(file)) {
@@ -914,6 +926,10 @@ class RemoteControlManager {
     const file = sessionFileOf(payload.file);
     const localId = typeof payload.localId === "string" ? payload.localId.slice(0, 64) : "";
     try {
+      if (this.getNavigation && !this.isActive(file)) {
+        const navigation = safeNavigation(await this.getNavigation());
+        if (!navigation.sessions.some((session) => session.file === file)) throw new TypeError("远程会话不在桌面会话列表中");
+      }
       const pending = new Map(this.sessionPending(file).map((request) => [request.id, request]));
       const command = sessionCommand(payload.command, pending);
       const response = await this.sendCommand({ ...command, __sessionFile: file });
@@ -959,16 +975,19 @@ class RemoteControlManager {
 
   async handleRemoteAction(input, localId = "") {
     const isEdit = input && input.type === "edit_message";
-    const isRead = input && input.type === "read_file";
+    const isRead = input && (input.type === "read_file" || input.type === "download_file");
     try {
-      const [rawBundle, rawNavigation] = await Promise.all([this.getSnapshot(), this.getNavigation()]);
-      const bundle = remoteBundle(rawBundle);
+      const [rawBundle, rawNavigation] = await Promise.all([
+        isEdit ? this.getSnapshot() : null, this.getNavigation(),
+      ]);
+      const bundle = isEdit ? remoteBundle(rawBundle) : null;
       const command = validateRemoteAction(input, safeNavigation(rawNavigation), bundle);
       let response;
       if (command.type === "switch_project") response = await this.switchProject(command.cwd);
       else if (command.type === "switch_session") response = await this.switchSession(command.file);
       else if (command.type === "new_session") response = await this.createSession(command.cwd);
       else if (command.type === "read_file") response = await this.readProjectFile(command);
+      else if (command.type === "download_file") response = await this.readProjectFileChunk(command);
       else response = await this.editMessage(command);
       await this.publish({ type: "command_result", localId, response: { success: true, data: response } });
       // 读文件不改变桌面状态，没必要顺带推一份快照回去。
@@ -1004,6 +1023,10 @@ class RemoteControlManager {
       this.scheduleIndex();
       this.notify("approval");
     }
+    if (event.type === "extension_ui_resolved" && event.id) {
+      this.pendingUi.delete(event.id);
+      this.scheduleIndex();
+    }
     if (event.type === "agent_settled") {
       this.scheduleIndex();
       this.notify("settled");
@@ -1027,7 +1050,11 @@ class RemoteControlManager {
   }
 
   shutdown() {
-    this.stopPairing();
+    // 退出只断线；只有用户主动关闭远程或撤销密钥才清除持久化配对。
+    this.pairingRevision += 1;
+    for (const name of ["reconnectTimer", "batchTimer", "indexTimer", "heartbeatTimer"]) this.clearTimer(name);
+    this.closeSockets();
+    this.pairing = null;
   }
 }
 

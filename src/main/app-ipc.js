@@ -126,7 +126,8 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgent
   ipcMain.handle("agentKernel:set", async (_event, config) => {
     try {
       const next = typeof validateAgentKernel === "function" ? validateAgentKernel(config) : config;
-      await channelManager.setKernel(next);
+      const switched = await channelManager.setKernel(next);
+      if (switched?.cancelled) return { ok: true, cancelled: true, kernel: getAgentKernel() };
       saveAgentKernel(next);
       return { ok: true, kernel: next };
     } catch (error) {

@@ -130,6 +130,25 @@ test("Oracle 测试和保存使用相同的兼容模式与客户端目录配置"
   }
 });
 
+test("ClickHouse 明文直连选项同时用于测试和保存", async () => {
+  const env = createEnv();
+  env.dp.dialog = {
+    source: { name: "ClickHouse", type: "clickhouse" },
+    el: {
+      querySelector: () => ({}),
+      querySelectorAll: () => [{ dataset: { field: "allowInsecureHttp" }, type: "checkbox", checked: true }],
+      remove() {},
+    },
+  };
+  const payloads = [];
+  env.ctx.api.dbTestConnection = async (payload) => { payloads.push(payload); return { ok: true }; };
+  env.ctx.api.dbSaveSource = async (payload) => { payloads.push(payload); return { ok: true }; };
+  const actions = loadDbPanelSources({}).create(env);
+  await actions.testConnectionInDialog();
+  await actions.saveSourceFromDialog();
+  assert.deepEqual(payloads.map((payload) => payload.allowInsecureHttp), [true, true]);
+});
+
 test("database context menu dispatches data-ctx actions", async () => {
   let clickHandler = null;
   const menu = {

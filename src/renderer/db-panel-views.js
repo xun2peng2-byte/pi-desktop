@@ -358,7 +358,9 @@ window.DbViews = (() => {
         <div class="db-note">Oracle 11.2 请使用与软件架构一致的 Instant Client 19 Basic 包（不是 21/23）。目录留空时按系统路径查找；Thick 模式对本次运行的所有 Oracle 连接生效。若已连接过 Thin 数据源或需更换客户端目录，请保存后重启并先连接此数据源。</div>
       </div>
     </div>` : ""}
-    ${src.type === "clickhouse" ? `<label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${src.ssl?.enabled ? "checked" : ""} /><span>使用 HTTPS（系统信任证书）</span></label>` : ""}`;
+    ${src.type === "clickhouse" ? `
+    <label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${src.ssl?.enabled ? "checked" : ""} /><span>使用 HTTPS（系统信任证书）</span></label>
+    <label class="db-check"><input type="checkbox" data-field="allowInsecureHttp" ${src.allowInsecureHttp ? "checked" : ""} /><span>允许明文 HTTP 直连（密码与数据会明文传输，仅限可信网络）</span></label>` : ""}`;
   }
 
   /** SSL / TLS（MySQL、PostgreSQL）：证书路径存配置，连接时读取，密码仍加密存储 */
@@ -564,6 +566,9 @@ window.DbViews = (() => {
         <button class="db-btn sm" data-caction="run-selected" data-tip="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
         <button class="db-btn sm" data-caction="run-all" data-tip="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
         <button class="db-btn sm danger-hover" data-caction="cancel" data-tip="停止当前查询">${icon("close")}<span>停止</span></button>
+        <button class="db-btn sm" data-caction="tx-begin" data-tip="开始独占连接的手动事务">开始事务</button>
+        <button class="db-btn sm" data-caction="tx-commit" data-tip="提交当前控制台的事务" disabled>提交</button>
+        <button class="db-btn sm danger-hover" data-caction="tx-rollback" data-tip="回滚当前控制台的事务" disabled>回滚</button>
         <button class="db-btn sm" data-caction="explain" data-tip="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
         <button class="db-btn sm" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
         <button class="db-btn sm" data-caction="history" data-tip="历史记录">${icon("history")}</button>
@@ -593,6 +598,7 @@ window.DbViews = (() => {
       </div>
       <div class="dbc-statusbar">
         <span class="dbc-dialect"></span>
+        <span class="dbc-tx-status" role="status"></span>
         <span class="dbc-caret-pos"></span>
         <span class="db-flex-spacer"></span>
         <span class="dbc-hint">Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全 · Ctrl+F 查找</span>

@@ -614,6 +614,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .session-meta .session-state { font-weight: 600; }
 .session-meta .session-state.running { color: var(--accent); }
 .session-meta .session-state.attention { color: var(--green); }
+.session-meta .session-state.waiting, .session-item.waiting .session-attention { color: var(--yellow); }
 .session-meta .session-proj {
   flex-shrink: 1;
   min-width: 0;
@@ -797,6 +798,7 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 @keyframes wtab-rot { to { transform: rotate(360deg); } }
 .wtab-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.wtab-waiting { flex: none; color: var(--yellow); font-weight: 800; }
 .wtab-close {
   width: 16px; height: 16px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;

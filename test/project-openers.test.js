@@ -62,6 +62,16 @@ test("Windows opener selection prefers native executables across command aliases
   );
 });
 
+test("isolated Windows profile without appData still opens general settings", async () => {
+  const openers = registerProjectOpenerIpc({
+    ipcMain: { handle() {} }, fs, path, platform: "win32",
+    app: { getPath() { throw new Error("Failed to get 'appData' path"); } },
+    execFile(_name, _args, _options, done) { done(new Error("not installed"), ""); },
+    selectProjectOpenerCommand: (items) => items[0] || null,
+  });
+  assert.deepEqual(await openers.listDefaultOpeners(), []);
+});
+
 test("default opener reads saved preferences on each open and supports custom applications", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-default-opener-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

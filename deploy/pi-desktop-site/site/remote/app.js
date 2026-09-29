@@ -743,6 +743,10 @@ function applyEvent(entry, event) {
     // 待确认的抽屉是在等人回答，晚 90ms 出现会让人以为没反应。
     return true;
   }
+  if ((event.type === "extension_ui_resolved" || event.type === "codex_ui_resolved") && entry.interaction?.id === event.id) {
+    entry.interaction = null;
+    return true;
+  }
   return false;
 }
 
@@ -1517,7 +1521,7 @@ function buildTurns(messages) {
   messages.forEach((message, index) => {
     if (!message || !message.role) return;
     if (message.role === "user") {
-      if (!textOf(message).trim()) return;
+      if (!textOf(message).trim() || /\[\[pi-desktop:(?:auto-retry|restart-recovery)\]\]/.test(textOf(message))) return;
       openTurn(message.__historyEntryId || (message.remoteSelector && message.remoteSelector.entryId) || `u${index}`);
       turn.user = message;
       return;
@@ -1914,7 +1918,7 @@ function buttonFor(label, action, style = "") {
 
 // --- 文件预览与下载 -------------------------------------------------------
 // 桌面只放行「该会话项目目录内」的文件，手机这边负责展示：
-// 文本直接看，图片直接显示，二进制和超限文件只给元信息。
+// 文本直接看，图片直接显示；超限文件按需分块下载，不进单条加密消息。
 
 const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
 
@@ -1926,6 +1930,7 @@ function formatSize(bytes) {
 }
 
 function closeFilePreview() {
+  state.filePreview?.pendingChunk?.reject(new Error("下载已取消"));
   state.filePreview = null;
   if (elements.filePreview) {
     elements.filePreview.hidden = true;
@@ -1935,12 +1940,9 @@ function closeFilePreview() {
 }
 
 /** 手机浏览器差异大：能触发下载就下载，不能就退回到复制文本 / 长按存图。 */
-function saveFile(info) {
+function saveFileBlob(parts, info) {
   try {
-    const bytes = info.kind === "text"
-      ? new TextEncoder().encode(info.text)
-      : Uint8Array.from(atob(info.data || ""), (character) => character.charCodeAt(0));
-    const blob = new Blob([bytes], { type: info.mediaType || "application/octet-stream" });
+    const blob = new Blob(parts, { type: info.mediaType || "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -1949,11 +1951,66 @@ function saveFile(info) {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
     tap(8);
     return true;
   } catch {
     return false;
+  }
+}
+
+function saveFile(info) {
+  try {
+    const bytes = info.kind === "text"
+      ? new TextEncoder().encode(info.text)
+      : Uint8Array.from(atob(info.data || ""), (character) => character.charCodeAt(0));
+    return saveFileBlob([bytes], info);
+  } catch { return false; }
+}
+
+function requestFileChunk(current, offset) {
+  const localId = base64Url(randomBytes(8));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => current.pendingChunk?.localId === localId && current.pendingChunk.reject(new Error("下载超时，请重试")), 25000);
+    current.pendingChunk = {
+      localId,
+      resolve: (value) => { clearTimeout(timer); current.pendingChunk = null; resolve(value); },
+      reject: (error) => { clearTimeout(timer); current.pendingChunk = null; reject(error); },
+    };
+    send({ type: "command", localId, command: {
+      type: "download_file", file: current.file, path: current.path, offset,
+      expectedSize: current.info.size, expectedMtime: current.info.mtimeMs,
+    } }).then((sent) => { if (!sent && current.pendingChunk?.localId === localId) current.pendingChunk.reject(new Error("电脑已离线，请重试")); });
+  });
+}
+
+async function downloadLargeFile(current) {
+  if (current.downloading || current.info.size > current.info.downloadLimit) return;
+  current.downloading = true;
+  renderFilePreview();
+  const chunks = [];
+  let offset = 0;
+  try {
+    // ponytail: 手机内存上限 64 MiB；再大的文件需要浏览器稳定支持流式保存后再开放。
+    while (offset < current.info.size) {
+      if (state.filePreview !== current) throw new Error("下载已取消");
+      const part = await requestFileChunk(current, offset);
+      const bytes = Uint8Array.from(atob(part.data || ""), (character) => character.charCodeAt(0));
+      if (part.path !== current.info.path || part.size !== current.info.size || part.mtimeMs !== current.info.mtimeMs ||
+          part.offset !== offset || !bytes.length || bytes.length > 128 * 1024 || offset + bytes.length > part.size) {
+        throw new Error("收到的文件分块无效，请重新下载");
+      }
+      chunks.push(bytes);
+      offset += bytes.length;
+      const meta = elements.filePreview.querySelector(".file-preview-meta");
+      if (meta) meta.textContent = `正在下载 ${formatSize(offset)} / ${formatSize(part.size)}`;
+    }
+    if (state.filePreview === current && !saveFileBlob(chunks, current.info)) throw new Error("浏览器不允许直接下载，请在电脑上打开");
+  } catch (error) {
+    if (state.filePreview === current) showNotice(error.message || String(error), "error");
+  } finally {
+    current.downloading = false;
+    if (state.filePreview === current) renderFilePreview();
   }
 }
 
@@ -1987,7 +2044,7 @@ function filePreviewBody(info) {
   const note = document.createElement("p");
   note.className = "file-preview-note";
   note.textContent = info.kind === "too-large"
-    ? `文件有 ${formatSize(info.size)}，超过手机预览上限（${formatSize(info.limit)}），请在电脑上打开。`
+    ? `文件有 ${formatSize(info.size)}，超过手机预览上限（${formatSize(info.limit)}）${info.size <= info.downloadLimit ? "，可下载到手机。" : `，也超过下载上限（${formatSize(info.downloadLimit)}），请在电脑上打开。`}`
     : "这是二进制文件，手机上不做预览，可以直接下载。";
   return note;
 }
@@ -2039,10 +2096,12 @@ function renderFilePreview() {
     const copy = buttonFor("复制全文", () => copyFileText(info, copy), "quiet");
     actions.appendChild(copy);
   }
-  if (info && info.kind !== "too-large") {
+  if (info && (info.kind !== "too-large" || info.size <= info.downloadLimit)) {
     const download = buttonFor("下载", () => {
-      if (!saveFile(info)) showNotice("这个浏览器不允许直接下载，长按内容另存即可。", "error");
+      if (info.kind === "too-large") downloadLargeFile(current);
+      else if (!saveFile(info)) showNotice("这个浏览器不允许直接下载，长按内容另存即可。", "error");
     }, "primary");
+    download.disabled = !!current.downloading;
     download.classList.add("with-icon");
     const icon = document.createElement("span");
     icon.className = "button-icon";
@@ -2058,7 +2117,7 @@ function renderFilePreview() {
 async function openFilePreview(path) {
   if (!path || !state.current) return;
   const localId = base64Url(randomBytes(8));
-  state.filePreview = { localId, path, info: null, error: "" };
+  state.filePreview = { localId, file: state.current, path, info: null, error: "" };
   renderFilePreview();
   tap(6);
   const sent = await send({
@@ -2073,6 +2132,12 @@ async function openFilePreview(path) {
 
 function applyFilePreviewResult(payload) {
   const current = state.filePreview;
+  if (current?.pendingChunk && current.pendingChunk.localId === payload.localId) {
+    const response = payload.response;
+    if (response?.success) current.pendingChunk.resolve(response.data);
+    else current.pendingChunk.reject(new Error(response?.error || "读取文件分块失败"));
+    return true;
+  }
   if (!current || !payload.localId || payload.localId !== current.localId) return false;
   const response = payload.response;
   if (!response || response.success === false) {
@@ -2119,8 +2184,7 @@ async function sendSessionCommand(command, options = {}) {
   }
   const sent = await send({ type: "command", file, localId, command });
   if (!sent && options.echo) {
-    entry.pendingEcho = entry.pendingEcho.filter((item) => item !== options.echo);
-    entry.messages = entry.messages.filter((item) => item !== options.echo);
+    options.echo.__failed = true; // 保留原文与「重发」入口，断线时绝不丢输入
     renderNow();
   }
   return sent;
@@ -2201,10 +2265,7 @@ async function renderCachedList() {
   return true;
 }
 
-// 点抽屉外的遮罩等同取消，符合原生底部弹层的习惯。
-if (elements.interactionScrim) {
-  elements.interactionScrim.addEventListener("click", () => respondInteraction({ cancelled: true }));
-}
+// 审批只能由抽屉内的明确按钮回应，遮罩误触不能等同于拒绝。
 
 if (elements.pickerScrim) elements.pickerScrim.addEventListener("click", () => closePicker());
 if (elements.filePreviewScrim) elements.filePreviewScrim.addEventListener("click", () => closeFilePreview());
