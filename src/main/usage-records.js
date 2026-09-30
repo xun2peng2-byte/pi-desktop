@@ -26,7 +26,25 @@ const COMPACT = Object.freeze({
   SUMMARY_FINGERPRINT: 21,
   TOKENS_BEFORE: 22,
   THINKING_LEVEL: 23,
+  SERVICE_TIER: 24,
 });
+
+function normalizeServiceTier(value) {
+  return ["priority", "fast", "default", "standard", "flex", "auto"].includes(value) ? value : null;
+}
+
+function resolveServiceTier(responseTier, requestTier) {
+  const requested = normalizeServiceTier(requestTier);
+  const returned = normalizeServiceTier(responseTier);
+  // 与 Pi Codex provider 一致：backend 的 default 回显不能覆盖已请求的 priority。
+  return returned === "default" && (requested === "priority" || requested === "fast")
+    ? requested : returned || requested;
+}
+
+// https://learn.chatgpt.com/docs/pricing : 按订阅包含额度 ×2.5 折算，非购买积分/美元扣费（×2）。
+function costMultiplier(provider, serviceTier) {
+  return provider === "openai-codex" && (serviceTier === "priority" || serviceTier === "fast") ? 2.5 : 1;
+}
 
 function finiteNumber(value) {
   const n = Number(value);
@@ -61,6 +79,7 @@ function usageShape(usage) {
     cacheRead,
     cacheWrite,
     totalTokens,
+    ...(normalizeServiceTier(u.serviceTier) ? { serviceTier: normalizeServiceTier(u.serviceTier) } : {}),
     cost: {
       input: finiteNumber(cost.input),
       output: finiteNumber(cost.output),
@@ -75,12 +94,13 @@ function usageShape(usage) {
  * 用当前模型价格重算记录成本；配置了峰谷定价时按记录时间戳选择高峰/低谷价格。
  * timestamp 缺省（如手动调用）时按主价格计算。
  */
-function repriceUsage(usage, pricing, timestamp) {
+function repriceUsage(usage, pricing, timestamp, provider) {
   const shaped = usageShape(usage);
   const rates = selectRates(normalizePricing(pricing), timestamp);
   if (!rates) return shaped;
   const cost = {};
-  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key]) / 1_000_000;
+  const multiplier = costMultiplier(provider, shaped.serviceTier);
+  for (const key of COST_KEYS) cost[key] = (shaped[key] * rates[key] * multiplier) / 1_000_000;
   cost.total = COST_KEYS.reduce((total, key) => total + cost[key], 0);
   return { ...shaped, cost };
 }
@@ -100,6 +120,7 @@ function sourceLabel(sourceType) {
   if (sourceType === "tool") return "工具请求";
   if (sourceType === "compaction") return "压缩摘要";
   if (sourceType === "branchSummary") return "分支摘要";
+  if (sourceType === "usage") return "附加用量 / 缓存预热";
   return "请求";
 }
 
@@ -130,6 +151,7 @@ function compactRecord(record) {
     record.summaryFingerprint || (record.summary ? textFingerprint(record.summary) : null),
     finiteNumber(record.tokensBefore),
     record.thinkingLevel || null,
+    usage.serviceTier || null,
   ];
 }
 
@@ -150,6 +172,7 @@ function expandCachedRecord(item, session) {
     cacheRead: item[COMPACT.CACHE_READ],
     cacheWrite: item[COMPACT.CACHE_WRITE],
     totalTokens: item[COMPACT.TOTAL],
+    ...(normalizeServiceTier(item[COMPACT.SERVICE_TIER]) ? { serviceTier: item[COMPACT.SERVICE_TIER] } : {}),
     cost: {
       input: item[COMPACT.COST_INPUT],
       output: item[COMPACT.COST_OUTPUT],
@@ -230,7 +253,8 @@ function addCompactUsage(target, item, pricing, firstTokenMs, totalDurationMs) {
   target.total += item[COMPACT.TOTAL];
   const rates = pricing ? selectRates(pricing, item[COMPACT.TIMESTAMP]) : null;
   target.cost += rates
-    ? (input * rates.input + output * rates.output + cacheRead * rates.cacheRead + cacheWrite * rates.cacheWrite) / 1_000_000
+    ? (input * rates.input + output * rates.output + cacheRead * rates.cacheRead + cacheWrite * rates.cacheWrite)
+      * costMultiplier(item[COMPACT.PROVIDER], item[COMPACT.SERVICE_TIER]) / 1_000_000
     : item[COMPACT.COST_TOTAL];
   target.requests += 1;
   if (item[COMPACT.SUCCESS]) target.success += 1;
@@ -297,12 +321,15 @@ module.exports = {
   compactRecordId,
   compactSession,
   compactTiming,
+  costMultiplier,
   expandCachedRecord,
   finiteNumber,
   markCacheDrops,
   normalizePricing,
+  normalizeServiceTier,
   optionalDuration,
   repriceUsage,
+  resolveServiceTier,
   sourceLabel,
   textFingerprint,
   usageShape,

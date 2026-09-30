@@ -402,6 +402,7 @@ const browserManager = new BrowserManager();
 const imageGenerationBridge = new ImageGenerationBridge({
   readModelsConfig,
   fetch: providerAutomation.fetch,
+  loadModelRuntime: () => piServices.runtime(),
 });
 
 // ---------------------------------------------------------------------------
@@ -669,6 +670,7 @@ const channelManager = createChannelManager({
   autoContinueMax: AUTO_CONTINUE_MAX,
   sendToRenderer,
   getRpcEnvironment: () => ({
+    PI_DESKTOP_CODEX_CONFIG_PATH: configStore.file,
     ...systemProxyEnvironment(),
     ...bashRuntime.environment({ appRoot: APP_ROOT }),
     ...sshManager.bridgeEnvironment(),
@@ -825,7 +827,14 @@ registerAgentIpc({
 });
 
 const restartIdleChannels = () => resourceReloader.restartIdleChannels();
+const { PiServices } = require("./pi-services");
+const piServices = new PiServices({ resolvePiCli, getAgentDir, agentRuntime, getCwd: () => channelManager.getCurrentCwd(),
+  openExternal: (url) => {
+    if (!/^https:\/\//i.test(url)) throw new Error("登录地址必须使用 HTTPS");
+    return shell.openExternal(url);
+  }, sendToRenderer });
 const platformIpc = registerPlatformIpc({
+  piServices,
   getGeneralSettings: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd),
   mapAgentPath: (value) => agentRuntime.toHostPath(value),
   ipcMain,

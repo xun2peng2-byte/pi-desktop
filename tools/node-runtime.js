@@ -8,6 +8,7 @@ const os = require("os");
 const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
+const { nodeVersionSupported } = require("./pi-compatibility");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
@@ -74,8 +75,7 @@ function nodeVersionOk(exe) {
   try {
     const r = spawnSync(exe, ["--version"], { encoding: "utf8" });
     if (r.status !== 0) return false;
-    const m = /^v(\d+)/.exec((r.stdout || "").trim());
-    return !!m && Number(m[1]) >= MIN_NODE_MAJOR;
+    return nodeVersionSupported((r.stdout || "").trim());
   } catch {
     return false;
   }

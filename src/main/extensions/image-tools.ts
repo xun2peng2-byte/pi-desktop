@@ -13,6 +13,7 @@ function imagePrompt(prompt: string): boolean {
 export default function imageToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "generate_image",
+    ...require("./tool-policy.js").toolPolicy("generate_image"),
     label: "生成图片",
     description:
       "Generate an image with the configured OpenAI Images-compatible model and save it inside the current project. " +
@@ -42,9 +43,10 @@ export default function imageToolsExtension(pi: ExtensionAPI) {
         body: JSON.stringify({ ...params, cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId() }),
         signal,
       });
-      const result = await response.json() as { ok: boolean; error?: string; path?: string; data?: string; mimeType?: string; providerId?: string; modelId?: string; bytes?: number };
+      const result = await response.json() as { ok: boolean; error?: string; path?: string; data?: string; mimeType?: string; providerId?: string; modelId?: string; bytes?: number; usage?: any };
       if (!response.ok || !result.ok) throw new Error(result.error || `生图代理请求失败（HTTP ${response.status}）`);
       return {
+        usage: result.usage,
         content: [
           { type: "text", text: `图片已生成：${result.path}\n模型：${result.providerId} / ${result.modelId}\n大小：${result.bytes} bytes` },
           { type: "image", data: result.data || "", mimeType: result.mimeType || "image/png" },

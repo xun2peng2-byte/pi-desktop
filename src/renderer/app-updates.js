@@ -386,6 +386,9 @@ function renderAboutDialog() {
         `<span class="mono">${v.pi.version ? "v" + escapeHtml(v.pi.version) : "未知"}` +
         (v.pi.source ? `<span class="about-src">${escapeHtml(v.pi.source)}</span>` : "") +
         `</span></div>`;
+      html += `<div class="about-row"><span>Pi 验收基线</span><span class="mono">${escapeHtml(v.pi.supportedVersion || "未知")}</span></div>`;
+      html += `<div class="about-row"><span>兼容检查</span><span>${v.pi.compatibility?.verified ? "已通过候选检查" : "待验证（不自动追 latest）"}</span></div>`;
+      if (!v.pi.compatibility?.verified) html += '<button class="btn" id="about-pi-verify">验证当前 Pi（需所有会话空闲）</button>';
     } else {
       html += `<div class="about-row"><span>pi CLI</span><span class="about-src-warn">未找到</span></div>`;
     }
@@ -423,7 +426,7 @@ function renderAboutDialog() {
       html +=
         `<div class="about-check-row has-update">` +
         `<span>⬆ pi 有新版本 <b>v${escapeHtml(r.pi.latest)}</b>（当前 v${escapeHtml(r.pi.current || "?")}）</span>` +
-        `<button class="btn" id="about-pi-update">立即更新</button></div>`;
+        (r.pi.canInstall ? `<button class="btn" id="about-pi-update">安装验收版 ${escapeHtml(r.pi.supportedVersion)}</button>` : '<span>未验收新版本不自动安装</span>') + `</div>`;
     } else if (r.pi && r.pi.updated) {
       html +=
         `<div class="about-check-row has-update">` +
@@ -457,6 +460,7 @@ function renderAboutDialog() {
   }
   const piUpdateBtn = m.querySelector("#about-pi-update");
   if (piUpdateBtn) piUpdateBtn.addEventListener("click", runPiUpdate);
+  m.querySelector("#about-pi-verify")?.addEventListener("click", runPiUpdate);
   const relaunchBtn = m.querySelector("#about-relaunch");
   if (relaunchBtn) {
     relaunchBtn.addEventListener("click", () => requestAppRelaunch(600));
@@ -500,11 +504,11 @@ async function runPiUpdate() {
     pi: res.updated ? { updated: true, version: res.version } : { current: res.version, latest: res.version, hasUpdate: false },
     at: Date.now(),
   };
+  aboutInfo = await api.versionInfo();
   if (res.updated) {
-    aboutInfo = await api.versionInfo();
     toast(`pi 已更新到 v${res.version}`, "info", 4000);
   } else {
-    toast("pi 已是最新版本", "info", 3000);
+    toast(res.verified ? "当前 Pi 已通过兼容检查" : "pi 已是验收版本", "info", 3000);
   }
   renderAboutDialog();
 }

@@ -213,7 +213,7 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
   };
 }
 
-const NATIVE_SOURCE_TYPES = new Set(["assistant", "tool", "compaction", "branchSummary"]);
+const NATIVE_SOURCE_TYPES = new Set(["assistant", "tool", "compaction", "branchSummary", "usage"]);
 const NATIVE_RECORD_FIELDS = [
   "entryId", "timestamp", "provider", "model", "usage", "sourceType", "success", "status",
   "stopReason", "firstTokenMs", "totalDurationMs", "summary", "tokensBefore",
@@ -360,6 +360,14 @@ function parseSessionLine(parser, raw) {
     if (level && entryAt > 0) parser.thinkingTimeline.push({ timestamp: entryAt, level });
     return;
   }
+  if (entry.type === "usage" && entry.usage) {
+    const at = entryAt || parser.lastEventAt;
+    const identity = inferProviderModel(parser.timeline, at, entry.provider, entry.model);
+    parser.records.push(buildRecord({ file: parser.file, cwd: parser.cwd, sessionName: parser.sessionName,
+      entryId: entry.id, timestamp: at, ...identity, usage: entry.usage, sourceType: "usage",
+      summary: entry.kind || "usage", success: true, stopReason: "stop", kernel: parser.kernel }));
+    return;
+  }
   if (entry.type === "message") {
     const message = entry.message || {};
     const at = timestampMs(message.timestamp) || entryAt || parser.lastEventAt;
@@ -389,7 +397,9 @@ function parseSessionLine(parser, raw) {
       return;
     }
     if (message.role === "toolResult" && message.usage) {
-      const identity = inferProviderModel(parser.timeline, at, message.provider, message.model);
+      const identity = message.toolName === "codemode" && message.nestedCalls
+        ? { provider: "nested-models", model: "mixed" }
+        : inferProviderModel(parser.timeline, at, message.provider || message.details?.providerId, message.model || message.details?.modelId);
       parser.records.push(
         buildRecord({
           file: parser.file,
@@ -655,11 +665,17 @@ class UsageStore {
     const thinkingLevel = normalizeThinkingLevel(event.thinkingLevel)
       || normalizeThinkingLevel(event.message && event.message.thinkingLevel)
       || normalizeThinkingLevel(known.thinkingLevel);
-    if (event.type === "message_end" && message && message.usage) {
+    if (event.type === "entry_appended" && event.entry?.type === "usage" && event.entry.usage) {
+      const entry = event.entry;
+      record = buildRecord({ file, cwd: event.cwd, entryId: entry.id, timestamp: timestampMs(entry.timestamp),
+        provider: entry.provider, model: entry.model, usage: entry.usage, sourceType: "usage",
+        summary: entry.kind || "usage", success: true, stopReason: "stop", kernel });
+    } else if (event.type === "message_end" && message && message.usage) {
       const at = timestampMs(message.timestamp) || observedAt;
-      const provider = message.provider || known.provider;
-      const model = message.model || known.model;
-      if (provider || model || kernel) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", kernel, thinkingLevel });
+      const mixed = message.role === "toolResult" && message.toolName === "codemode" && message.nestedCalls;
+      const provider = mixed ? "nested-models" : message.provider || (message.role === "toolResult" && message.details?.providerId) || known.provider;
+      const model = mixed ? "mixed" : message.model || (message.role === "toolResult" && message.details?.modelId) || known.model;
+      if (message.role === "assistant" && (provider || model || kernel)) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", kernel, thinkingLevel });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
       const firstTokenMs = matchingPending ? matchingPending.firstResponseAt - at : null;
@@ -930,7 +946,7 @@ class UsageStore {
         kernels.add(kernel);
         if (kernel === "codex" && historicalCodexFingerprints.has(codexUsageFingerprint(record))) continue;
         if (!matches(record.timestamp, record.provider, record.model, kernel)) continue;
-        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp) };
+        const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp, record.provider) };
         const groups = totalsFor(priced.provider, priced.model);
         addUsage(total, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
         addUsage(groups.provider, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
@@ -954,7 +970,7 @@ class UsageStore {
           let record = ref.record;
           if (!record) {
             record = this.withPersistedTiming(expandCachedRecord(ref.item, ref.session));
-            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp) };
+            record = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp, record.provider) };
           }
           return { ...record, providerName: providerName(record.provider) };
         });

@@ -170,6 +170,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     VISION_TOOLS_EXTENSION_PATH,
     TEST_RUNNER_EXTENSION_PATH,
     CONTEXT_METER_EXTENSION_PATH,
+    path.join(ROOT, "src", "main", "extensions", "desktop-integration.ts"),
   ]);
   const args = buildRpcArgs("C:/pi/cli.js");
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) {

@@ -13,6 +13,8 @@ const {
   sandboxPolicyForMode,
 } = require("./agent-kernels");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
+const { normalizeUsage } = require("./codex-usage");
+const { resolveServiceTier } = require("./usage-records");
 
 const DESKTOP_DEVELOPER_INSTRUCTIONS = [
   ...AGENT_GUIDANCE,
@@ -45,6 +47,7 @@ class CodexAdapter extends EventEmitter {
     this.platform = platform;
     this.permissionMode = normalizePermissionMode(permissionMode);
     this.fastMode = fastMode === true;
+    this.turnServiceTier = null;
     this.proc = null;
     this.pending = new Map();
     this.serverRequests = new Map();
@@ -247,9 +250,12 @@ class CodexAdapter extends EventEmitter {
           message: {
             role: "assistant",
             content: text,
+            timestamp: message && message.timestamp || Date.now(),
+            provider: this.model && this.model.provider || "openai-codex",
+            model: this.model && this.model.id || "unknown",
             stopReason: "stop",
             ...(item.phase ? { phase: item.phase } : {}),
-            ...(item.usage ? { usage: normalizeUsage(item.usage) } : {}),
+            ...(item.usage ? { usage: { ...normalizeUsage(item.usage), serviceTier: resolveServiceTier(item.serviceTier ?? item.service_tier, this.turnServiceTier) } } : {}),
           },
         });
       } else if (isToolItem(itemType)) {
@@ -508,6 +514,7 @@ class CodexAdapter extends EventEmitter {
       this.emit("event", { type: "agent_start" });
       try {
         const input = turnInputFromCommand(command, text);
+        this.turnServiceTier = this.fastMode ? "priority" : "default";
         const response = await this.sendRpc("turn/start", {
           threadId: this.threadId,
           input,
@@ -516,7 +523,7 @@ class CodexAdapter extends EventEmitter {
           approvalPolicy: approvalPolicyForMode(this.permissionMode),
           ...(this.model && this.model.id ? { model: this.model.id } : {}),
           ...(this.effort && this.effort !== "off" ? { effort: this.effort } : {}),
-          serviceTier: this.fastMode ? "priority" : null,
+          serviceTier: this.turnServiceTier === "priority" ? "priority" : null,
         }, options);
         const turn = response.data && response.data.turn;
         this.turnId = turn && turn.id ? String(turn.id) : null;
@@ -865,17 +872,6 @@ function normalizeModel(item, provider = "openai-codex") {
     contextWindow: value.contextWindow || value.context_window || 0,
     maxTokens: value.maxTokens || value.max_output_tokens || 0,
     isDefault: !!value.isDefault,
-  };
-}
-
-function normalizeUsage(usage) {
-  if (!usage || typeof usage !== "object") return usage || null;
-  return {
-    input: usage.input_tokens ?? usage.inputTokens ?? 0,
-    output: usage.output_tokens ?? usage.outputTokens ?? 0,
-    cacheRead: usage.cache_read_input_tokens ?? usage.cacheReadInputTokens ?? 0,
-    cacheWrite: usage.cache_creation_input_tokens ?? usage.cacheWriteInputTokens ?? 0,
-    total: usage.total_tokens ?? usage.totalTokens ?? 0,
   };
 }
 

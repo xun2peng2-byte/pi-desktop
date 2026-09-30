@@ -37,7 +37,7 @@ test("Pi runtime restores a corrupt writable copy from the packaged seed", (t) =
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  const result = runtime.installFromBundledSeed("0.0.0");
+  const result = runtime.installFromBundledSeed("0.0.0", { validate() {} });
   assert.deepEqual(result, {
     updated: true,
     version: "9.9.9",

@@ -6,6 +6,7 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { resolveCodexHome } = require("./codex-import");
+const { normalizeServiceTier } = require("./usage-records");
 
 const CODEX_SESSIONS_DIR = "sessions";
 const MAX_SESSION_DEPTH = 8;
@@ -54,9 +55,11 @@ function timestampMs(value) {
 
 function normalizeUsage(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const cached = Math.max(0, finiteNumber(value.cached_input_tokens ?? value.cachedInputTokens));
+  const cached = Math.max(0, finiteNumber(value.cached_input_tokens ?? value.cachedInputTokens
+    ?? value.cache_read_input_tokens ?? value.cacheReadInputTokens ?? value.input_tokens_details?.cached_tokens));
   const inputTokens = Math.max(0, finiteNumber(value.input_tokens ?? value.inputTokens));
-  const cacheWrite = Math.max(0, finiteNumber(value.cache_write_input_tokens ?? value.cacheWriteInputTokens));
+  const cacheWrite = Math.max(0, finiteNumber(value.cache_write_input_tokens ?? value.cacheWriteInputTokens
+    ?? value.cache_creation_input_tokens));
   const input = Math.max(0, inputTokens - cached);
   const output = Math.max(0, finiteNumber(value.output_tokens ?? value.outputTokens));
   if (input === 0 && output === 0 && cached === 0 && cacheWrite === 0) return null;
@@ -84,6 +87,7 @@ function createParser(file) {
     sessionId: sessionIdFromFile(file),
     provider: "openai-codex",
     model: "unknown",
+    serviceTier: null,
     records: [],
     ordinal: 0,
   };
@@ -114,6 +118,8 @@ function parseCodexLine(parser, raw) {
     if (typeof payload.cwd === "string" && payload.cwd) parser.cwd = payload.cwd;
     if (typeof payload.model === "string" && payload.model) parser.model = payload.model;
     if (typeof payload.model_provider === "string" && payload.model_provider) parser.provider = payload.model_provider;
+    // 缺少档位的旧回合保持未知，不能继承上一回合或当前 Fast 开关。
+    parser.serviceTier = normalizeServiceTier(payload.service_tier ?? payload.serviceTier);
     return;
   }
   if (entry.type !== "event_msg" || !payload || payload.type !== "token_count") return;
@@ -121,6 +127,8 @@ function parseCodexLine(parser, raw) {
   const info = payload.info && typeof payload.info === "object" ? payload.info : null;
   const usage = normalizeUsage(info && (info.last_token_usage || info.total_token_usage));
   if (!usage) return;
+  const serviceTier = normalizeServiceTier(info.service_tier ?? payload.service_tier) || parser.serviceTier;
+  if (serviceTier) usage.serviceTier = serviceTier;
   const timestamp = timestampMs(entry.timestamp) || timestampMs(payload.completed_at_ms);
   if (!timestamp) return;
   const ordinal = parser.ordinal++;

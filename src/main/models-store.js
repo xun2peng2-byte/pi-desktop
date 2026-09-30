@@ -52,11 +52,13 @@ class ModelsStore {
     try {
       json = JSON.parse(fs.readFileSync(this.file, "utf8"));
     } catch (error) {
-      if (error && error.code !== "ENOENT") json = {};
+      if (error && error.code !== "ENOENT") throw new Error("models.json 损坏，已保留原文件，请先修正后再保存");
     }
     update(json);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(json, null, 2) + "\n");
+    const temp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(json, null, 2) + "\n");
+    fs.renameSync(temp, this.file);
   }
 
   writeProviders(providers) {

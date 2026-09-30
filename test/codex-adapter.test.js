@@ -137,6 +137,17 @@ test("Codex sends the Fast service tier on thread and turn start", async () => {
   const turn = proc.writes.find((item) => item.method === "turn/start");
   assert.equal(thread.params.serviceTier, "priority");
   assert.equal(turn.params.serviceTier, "priority");
+  adapter.setFastMode(false);
+  proc.stdout.emit("data", Buffer.from(JSON.stringify({ method: "item/started", params: { item: { type: "agentMessage" } } }) + "\n"));
+  const events = [];
+  adapter.on("event", (event) => events.push(event));
+  proc.stdout.emit("data", Buffer.from(JSON.stringify({ method: "item/completed", params: { item: {
+    type: "agentMessage", text: "fast response", usage: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 10 },
+  } } }) + "\n"));
+  const usage = events.find((event) => event.type === "message_end").message.usage;
+  assert.equal(usage.serviceTier, "priority", "途中关闭 Fast 不改动当前回合计费");
+  assert.equal(usage.input, 60);
+  assert.equal(usage.cacheRead, 40);
   proc.stdout.emit("data", Buffer.from(JSON.stringify({ method: "turn/completed", params: {} }) + "\n"));
   adapter.setFastMode(false);
   await adapter.sendCommand({ type: "new_session" });

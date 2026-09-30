@@ -165,7 +165,7 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 
 ## 运行
 
-源码运行需要 [Node.js](https://nodejs.org/)（>=18）与 pnpm 10。**无需手动安装 pi**。
+源码运行需要 [Node.js](https://nodejs.org/)（>=22.19）与 pnpm 10。**无需手动安装 pi**。
 
 **clone 后启动**：
 
@@ -185,11 +185,13 @@ pnpm dev        # 开发模式：DevTools + 源码安全重载
 | 依赖 | 处理策略 |
 |------|---------|
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
-| **pi CLI** | `vendor/pi`（已安装）→ 联网 `npm install` 最新版到 vendor → 离线兜底解压 `assets/pi-runtime-v0.86.1-win32-x64.tar.gz`（含 node_modules，解压即用）→ 全局已装 pi 兜底 |
+| **pi CLI** | `vendor/pi`（已安装）→ 安装经过验收的 `0.99.1` → 离线兜底 `assets/pi-runtime-v0.99.1-win32-x64.tar.gz`；候选必须通过 RPC、扩展、落盘与上下文自检，不回退到全局 pi |
 | **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
 | **应用依赖** | `node_modules` 与 `package.json` / `pnpm-lock.yaml` 不一致时（缺依赖或清单刚被更新）自动执行 `pnpm install`，更新后无需手动补装 |
 
-**pi 版本自动更新**：每次 `pnpm start` 后台静默检查 npm 最新版（每天最多一次），有新版自动下载到 `vendor/pi/`，**下次启动生效**；更新失败不影响当前使用。
+**pi 版本更新保护**：后台每天最多检查一次，只发现新版本、不替换运行中的内核。关于窗口显示验收基线与兼容状态；手动验证/更新需要所有频道空闲，候选通过自检后原子切换，失败保留旧版并回滚。未验收的 npm `latest` 不自动安装。
+
+**新版 Pi 管理**：扩展管理器新增「内置与信任」「MCP」页，可管理 `builtin:*`、codemode/tool_search、桌面工具暴露策略、项目资源信任、全局/项目 MCP 配置预览与备份、连接检测和 OAuth。原生与旧 MCP 适配器可切换；旧包与配置保留，原生不支持 SSE / MCP Apps。模型管理增加 ChatGPT 登录、三类模型目录及图片限制/缓存/采样高级配置；生图保留 OpenAI Images 兼容实现，并接入 OpenRouter 原生运行时。导出菜单可浏览分页分支元数据并无摘要切换。实现与验证边界见 [新版 Pi 适配交付说明](docs/pi-0.99.1-implementation.md)。
 
 **打包自包含版本（目标机器免安装 Node）：**
 
@@ -304,16 +306,16 @@ src/main/     main.js（窗口/IPC/RPC 生命周期/项目配置）、rpc-client
               db/（数据源持久化与加密、连接守卫池、mysql/postgres/sqlite/pglite/oracle/clickhouse 适配器、事务提交、导入导出）
               extensions.js（扩展/技能/提示词/主题/包管理 + 加载诊断）、updater.js（git 自更新）
 src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态机 + 主题系统）、markdown.js
-tools/        start.js（免安装智能启动 + pi 自动更新）、pi-runtime.js、node-runtime.js、
+tools/        start.js（免安装智能启动 + pi 更新检查）、pi-runtime.js、node-runtime.js、
               prepare-electron.js、pack.js（绿色版打包）
 assets/       electron-v43.2.0-win32-x64.zip（Electron 官方运行时）
-               pi-runtime-v0.86.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
+               pi-runtime-v0.99.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
 test/         单元测试与隔离 CDP 端到端检查
 ```
 
 ## 已知边界 / Roadmap
 
-- 暂未做：fork/tree 视图、多窗口并行项目
+- 分支已支持轻量分页浏览与无摘要切换；暂未做：完整图形树、多窗口并行项目
 - 数据库暂未做：ER 图与结构对比 / 迁移、SQL Server 等更多适配器、网格的 Tree / Text / Transpose 视图、服务端结果集直接编辑
 - 全文搜索不索引折叠的工具输出与会话内查找不同源：工具输出仅在展开后可被页内查找命中
 - 扩展的 `ctx.ui.custom()` 等 TUI 专属能力在 RPC 模式下本身不可用（pi 限制）

@@ -674,8 +674,9 @@ class ProviderAutomation {
     if (!this.catalogPromise) {
       this.catalogPromise = (async () => {
         if (this.catalogLoader) return this.catalogLoader();
-        const module = await import(pathToFileURL(this.catalogFile).href);
-        return Object.values(module.MODELS || {}).flatMap((models) => Object.values(models || {}));
+        const catalogEntry = path.join(path.dirname(this.catalogFile), "providers", "all.js");
+        const module = await import(pathToFileURL(catalogEntry).href);
+        return module.getAllBuiltinModels();
       })().catch((error) => {
         this.catalogPromise = null;
         throw error;

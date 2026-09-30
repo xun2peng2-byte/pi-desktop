@@ -71,6 +71,7 @@ async function withMutationQueues<T>(paths: string[], index: number, operation: 
 export default function applyPatchExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "apply_patch",
+    ...require("./tool-policy.js").toolPolicy("apply_patch"),
     label: "apply_patch",
     description:
       "Apply one Codex-format patch to one or more files. Supports *** Add File, *** Update File, " +

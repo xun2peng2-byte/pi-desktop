@@ -482,17 +482,30 @@ async function normalizeImage(dataUrl) {
     const img = await loadImageEl(dataUrl);
     let mime = dataUrl.slice(5, dataUrl.indexOf(";")) || "image/png";
     let outUrl = dataUrl;
-    const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.naturalWidth, img.naturalHeight));
-    if (scale < 1 || dataUrl.length > MAX_IMAGE_B64) {
+    const profile = state.session?.model?.inputLimits?.images?.resize || {};
+    const width = Number(profile.maxWidth) > 0 ? Number(profile.maxWidth) : MAX_IMAGE_DIM;
+    const height = Number(profile.maxHeight) > 0 ? Number(profile.maxHeight) : MAX_IMAGE_DIM;
+    const budget = Number(profile.maxBytes) > 0 ? Math.min(MAX_IMAGE_B64, Number(profile.maxBytes)) : MAX_IMAGE_B64;
+    const scale = Math.min(1, width / img.naturalWidth, height / img.naturalHeight);
+    if (scale < 1 || dataUrl.length > budget) {
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
       canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
       outUrl = canvas.toDataURL("image/png");
       mime = "image/png";
-      if (outUrl.length > MAX_IMAGE_B64) {
-        outUrl = canvas.toDataURL("image/jpeg", 0.85);
+      if (outUrl.length > budget) {
+        const quality = Number.isFinite(profile.jpegQuality) ? Math.max(0.05, Math.min(1, profile.jpegQuality / 100)) : 0.85;
+        outUrl = canvas.toDataURL("image/jpeg", quality);
         mime = "image/jpeg";
+        while (outUrl.length > budget && canvas.width > 1 && canvas.height > 1) {
+          const previous = await loadImageEl(outUrl);
+          canvas.width = Math.max(1, Math.floor(canvas.width * 0.75));
+          canvas.height = Math.max(1, Math.floor(canvas.height * 0.75));
+          canvas.getContext("2d").drawImage(previous, 0, 0, canvas.width, canvas.height);
+          outUrl = canvas.toDataURL("image/jpeg", quality);
+        }
+        if (outUrl.length > budget) throw new Error("图片配置的体积上限过小");
       }
     }
     return { data: outUrl.slice(outUrl.indexOf(",") + 1), mimeType: mime, dataUrl: outUrl };

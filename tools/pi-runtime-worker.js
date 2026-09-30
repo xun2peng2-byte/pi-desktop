@@ -7,7 +7,8 @@ async function execute(operation) {
   if (operation === "latest-version") return runtime.latestVersion();
   if (operation === "install") return runtime.installOrUpdatePi();
   if (operation === "ensure-and-update") {
-    const health = await runtime.ensureHealthyVendored();
+    // 应用已启动后不能自愈替换正在使用的目录；启动器在开窗前负责修复。
+    const health = { action: "none" };
     const update = await runtime.backgroundUpdate();
     return { health, update };
   }

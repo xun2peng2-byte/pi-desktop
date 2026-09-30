@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 
-const PROTOCOL_VERSION: u64 = 1;
+const PROTOCOL_VERSION: u64 = 2;
 
 struct SessionParser {
     file: String,
@@ -96,11 +96,18 @@ impl SessionParser {
         }
 
         let entry_at = match entry_type {
-            "message" | "model_change" | "thinking_level_change" | "compaction" | "branch_summary" => timestamp_ms(object.get("timestamp"))
+            "message" | "model_change" | "thinking_level_change" | "compaction" | "branch_summary" | "usage" => timestamp_ms(object.get("timestamp"))
                 .map_err(|_| "会话记录包含无法解析的 timestamp".to_string())?,
             _ => 0.0,
         };
         let previous_event_at = self.last_event_at;
+
+        if entry_type == "usage" && is_truthy(object.get("usage")) {
+            let (provider, model) = self.infer_provider_model(entry_at, object.get("provider"), object.get("model"));
+            self.records.push(raw_record(object.get("id"), entry_at, provider, model, object.get("usage"),
+                "usage", true, json!("stop"), None, object.get("kind"), None, Value::Null));
+            return Ok(());
+        }
 
         if entry_type == "model_change" {
             let timeline_at = required_timestamp(object.get("timestamp"), "model_change")?;
@@ -165,8 +172,13 @@ impl SessionParser {
 
             if role == "toolResult" && is_truthy(message.get("usage")) {
                 require_record_timestamp(object, message, "toolResult")?;
-                let (provider, model) =
-                    self.infer_provider_model(at, message.get("provider"), message.get("model"));
+                let details = message.get("details").and_then(Value::as_object);
+                let (provider, model) = if message.get("toolName").and_then(Value::as_str) == Some("codemode") && message.contains_key("nestedCalls") {
+                    (json!("nested-models"), json!("mixed"))
+                } else {
+                    self.infer_provider_model(at, first_truthy(message.get("provider"), details.and_then(|value| value.get("providerId"))),
+                        first_truthy(message.get("model"), details.and_then(|value| value.get("modelId"))))
+                };
                 let is_error = is_truthy(message.get("isError"));
                 let total_duration =
                     if previous_event_at != 0.0 && completed_at >= previous_event_at {

@@ -109,7 +109,7 @@ function createRuntimeLoader(options) {
     if (createRuntime) return createRuntime({ authPath });
     const cliPath = resolvePiCli();
     if (!cliPath) throw new Error("找不到内置 Pi，无法使用 Codex 登录");
-    const entry = path.join(path.dirname(cliPath), "index.js");
+    const entry = require("./pi-path").resolvePiSdk(cliPath);
     const { ModelRuntime } = await import(pathToFileURL(entry).href);
     return ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
   };

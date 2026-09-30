@@ -46,7 +46,7 @@ test("manual disclosures preserve their anchor instead of forcing the chat to bo
   assert.match(blocks, /preserveChatScroll\(el, \(\) => \{/);
   assert.match(activity, /preserveChatScroll\(el, \(\) => \{/);
   // 操作行不再就地撑开正文：详情开在会话右侧审阅栏，对话流保持可见。
-  assert.match(activity, /openSessionInspectorTool\(block\)/);
+  assert.match(activity, /openSessionInspectorTool\(target\)/);
   assert.doesNotMatch(activity, /class="tool-body"/);
 });
 

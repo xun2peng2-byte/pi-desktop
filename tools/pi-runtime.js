@@ -12,8 +12,8 @@ const https = require("https");
 const { spawnSync } = require("child_process");
 const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn } = require("./node-runtime");
 const runtimeHealthCache = require("./runtime-health-cache");
-const { applyPiRuntimePatches, reportPatchFailures } = require("./pi-runtime-patches");
 const { missingUndeclaredDeps, ensureUndeclaredDeps } = require("./pi-missing-deps");
+const { SUPPORTED_PI_VERSION, validatePiRuntime } = require("./pi-compatibility");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
@@ -132,6 +132,10 @@ function cleanStaleSwapDirs() {
   } catch {
     return;
   }
+  if (!fs.existsSync(PI_DIR)) {
+    const backup = entries.find((name) => /^pi\.bak-\d+$/.test(name));
+    if (backup) fs.renameSync(path.join(vendorDir, backup), PI_DIR);
+  }
   for (const name of entries) {
     if (/^pi\.(new|bak)-\d+$/.test(name)) {
       fs.rmSync(path.join(vendorDir, name), { recursive: true, force: true });
@@ -139,19 +143,21 @@ function cleanStaleSwapDirs() {
   }
 }
 
-function swapPiDir(stagingDir) {
+function swapPiDir(stagingDir, { validate = (dir) => validatePiRuntime(dir, resolveNodeForSpawn() || process.execPath) } = {}) {
+  validate(stagingDir);
   const backupDir = `${PI_DIR}.bak-${process.pid}`;
   fs.rmSync(backupDir, { recursive: true, force: true });
   const hadOld = fs.existsSync(PI_DIR);
   if (hadOld) fs.renameSync(PI_DIR, backupDir); // 文件被占用时在此失败，旧树原样保留
   try {
     fs.renameSync(stagingDir, PI_DIR);
+    validate(PI_DIR);
   } catch (err) {
-    if (hadOld && !fs.existsSync(PI_DIR)) fs.renameSync(backupDir, PI_DIR); // 回滚
+    if (fs.existsSync(PI_DIR)) fs.rmSync(PI_DIR, { recursive: true, force: true });
+    if (hadOld) fs.renameSync(backupDir, PI_DIR); // 最终启动验证失败也回滚
     throw err;
   }
   fs.rmSync(backupDir, { recursive: true, force: true });
-  reportPatchFailures(applyPiRuntimePatches(PI_DIR), (message) => log(message));
 }
 
 function vendoredVersion() {
@@ -210,7 +216,7 @@ async function latestVersion() {
 }
 
 /** 打包应用的离线兜底：从不可变的包内 Pi 种子恢复到 userData。 */
-function installFromBundledSeed(current) {
+function installFromBundledSeed(current, options) {
   if (path.resolve(BUNDLED_PI_DIR) === path.resolve(PI_DIR)) {
     throw new Error("当前运行环境没有独立的包内 Pi 恢复种子");
   }
@@ -218,7 +224,7 @@ function installFromBundledSeed(current) {
   const stagingDir = freshStagingDir();
   fs.cpSync(BUNDLED_PI_DIR, stagingDir, { recursive: true, verbatimSymlinks: true });
   if (!piCliAt(stagingDir)) throw new Error("复制后的 Pi 恢复种子结构异常");
-  swapPiDir(stagingDir);
+  swapPiDir(stagingDir, options);
   const version = vendoredVersion();
   log(`pi-coding-agent ${version} 已从包内种子恢复`);
   return { updated: true, version, source: "bundled-seed", previous: current };
@@ -229,7 +235,7 @@ function installFromOfflineTgz(current) {
   const plat = `${process.platform}-${process.arch}`;
   const assets = fs
     .readdirSync(path.join(BUNDLED_ROOT, "assets"))
-    .filter((f) => f.startsWith("pi-runtime-v") && f.includes(`-${plat}.tar.gz`));
+    .filter((f) => f === `pi-runtime-v${SUPPORTED_PI_VERSION}-${plat}.tar.gz`);
   if (!assets.length) {
     throw new Error("assets/ 无匹配的开发离线运行时包");
   }
@@ -286,9 +292,12 @@ async function installOrUpdatePi({ force = false } = {}) {
 async function doInstallOrUpdatePi(force) {
   cleanStaleSwapDirs();
   const current = vendoredVersion();
-  const latest = await latestVersion();
+  const latest = SUPPORTED_PI_VERSION;
   if (!force && current && latest && current === latest) {
-    return { updated: false, version: current, source: "vendored" };
+    const nodeExe = resolveNodeForSpawn() || (await ensureNode());
+    const activeDir = piCliAt(PI_DIR) ? PI_DIR : BUNDLED_PI_DIR;
+    const check = validatePiRuntime(activeDir, nodeExe);
+    return { updated: false, version: current, source: "vendored", verified: true, checkedAt: check.checkedAt };
   }
   log(`安装 pi-coding-agent ${latest || ""} …`);
 
@@ -307,7 +316,7 @@ async function doInstallOrUpdatePi(force) {
     const env = npmEnv();
 
     // 统一走 node + npm-cli.js（Windows 的 npm 是 .cmd，无法直接 spawn）
-    const r = spawnSync(nodeExe, [npmCli, "install", "--omit=dev", "--no-audit", "--no-fund"], {
+    const r = spawnSync(nodeExe, [npmCli, "install", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"], {
       cwd: PI_PACKAGE_DIR,
       env,
       stdio: STDIO,
@@ -328,13 +337,14 @@ async function doInstallOrUpdatePi(force) {
     // 用 vendor/pi 做稳定路径：复制到暂存目录后原子交换
     const stagingDir = freshStagingDir();
     fs.cpSync(installedDir, stagingDir, { recursive: true, verbatimSymlinks: true });
-    swapPiDir(stagingDir);
+    swapPiDir(stagingDir, { validate: (dir) => validatePiRuntime(dir, nodeExe) });
 
     const version = vendoredVersion();
     log(`pi-coding-agent ${version} 就绪`);
     return { updated: true, version, source: "vendored", previous: current };
   } catch (err) {
     log(`在线安装不可用：${err.message}`);
+    if (current && !force) throw new Error(`候选升级失败，现有 Pi ${current} 已保留：${err.message}`);
     const recoveryErrors = [];
     try {
       return installFromBundledSeed(current);
@@ -396,7 +406,10 @@ async function backgroundUpdate({ intervalMs = 24 * 3600 * 1000 } = {}) {
     // ignore
   }
   try {
-    const r = await installOrUpdatePi();
+    // 后台仅发现新版，绝不改写仍有运行频道使用的目录。
+    const latest = await latestVersion();
+    const current = vendoredVersion();
+    const r = { latest, current, supportedVersion: SUPPORTED_PI_VERSION, hasUpdate: !!latest && latest !== current, updated: false };
     fs.mkdirSync(path.dirname(stampFile), { recursive: true });
     fs.writeFileSync(stampFile, String(Date.now()));
     return r;
@@ -417,6 +430,7 @@ module.exports = {
   smokeCheckVendored,
   vendoredVersion,
   latestVersion,
+  swapPiDir,
   HEALTH_CACHE_MAX_AGE_MS,
   HEALTH_STAMP_FILE,
   PI_DIR,

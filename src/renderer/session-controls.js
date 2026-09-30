@@ -135,7 +135,8 @@ function updatePickerLabels() {
     lastModelByProvider.set(providerFamilyId(current.provider), current.id);
   }
   const modelLabel = currentModelLabel();
-  els.modelPickerLabel.textContent = modelLabel || "选择模型";
+  const routed = state.session?.integration?.routedModel;
+  els.modelPickerLabel.textContent = routed ? `${modelLabel || "虚拟模型"} → ${routed.id}` : modelLabel || "选择模型";
   const provider = currentProviderId();
   const providerName = providerSwitchLabel(provider);
   els.providerPickerLabel.textContent = providerName || "未选择";
@@ -147,6 +148,7 @@ function updatePickerLabels() {
     els.modelPicker,
     levelLabel ? `选择模型与推理等级（当前：${modelLabel} · ${levelLabel}）` : `选择模型（当前：${modelLabel}）`
   );
+  updateCodexFastToggle();
 }
 
 /** 根面板：模型 / 推理等级两行，行尾显示当前值与抽屉入口箭头 */
@@ -495,6 +497,7 @@ els.btnExport.addEventListener("click", async () => {
   const menu = document.createElement("div");
   menu.className = "wtab-menu export-menu";
   menu.innerHTML = TabsView.ctxMenuHtml([
+    { act: "branches", label: "浏览会话分支（不生成摘要）" },
     { act: "html", label: "导出 HTML（含样式与代码高亮）" },
     { act: "markdown", label: "导出 Markdown（纯文本，便于归档）" },
   ]);
@@ -509,6 +512,7 @@ els.btnExport.addEventListener("click", async () => {
     if (!btn) return;
     const act = btn.dataset.act;
     closeExportMenu();
+    if (act === "branches") return openSessionBranches();
     if (act === "markdown") return exportSessionMarkdown();
     if (!(await ensureProjectReady())) return;
     const res = await api.command({ type: "export_html" });
@@ -525,6 +529,48 @@ document.addEventListener("keydown", (e) => {
 });
 
 let statsRefreshPromise = null;
+async function openSessionBranches() {
+  const file = state.activeFile;
+  if (!file || (state.session?.kernel || "pi") !== "pi") { toast("仅 Pi 会话支持分支浏览", "warning"); return; }
+  const overlay = els.appModalOverlay;
+  const modal = els.appModal;
+  let cursor = 0;
+  const entries = [];
+  let busy = false;
+  overlay.classList.remove("hidden");
+  overlay.onclick = (event) => { if (event.target === overlay && !busy) overlay.classList.add("hidden"); };
+  const load = async () => {
+    if (busy) return;
+    busy = true;
+    const page = await api.piBranchPage(file, cursor).catch((error) => ({ ok: false, error: error.message }));
+    busy = false;
+    if (file !== state.activeFile || overlay.classList.contains("hidden")) return;
+    if (!page.ok) { modal.textContent = page.error || "读取分支失败"; const close = document.createElement("button"); close.className = "btn"; close.textContent = "关闭"; close.onclick = () => overlay.classList.add("hidden"); modal.appendChild(close); return; }
+    cursor = page.cursor; entries.push(...page.entries);
+    modal.innerHTML = `<h3>会话分支</h3><p class="modal-message">叶子：${escapeHtml(page.leafId || "空")} · ${entries.length}/${page.total} 条目。切换不生成付费摘要、不删除原历史或回退文件。</p><div class="session-branch-list"></div><div class="modal-buttons">${page.hasMore ? '<button class="btn" id="branch-more">加载更多</button>' : ""}<button class="btn" id="branch-close">关闭</button></div>`;
+    const list = modal.querySelector(".session-branch-list");
+    for (const entry of entries) {
+      const button = document.createElement("button"); button.className = "btn session-branch-row";
+      button.textContent = `${entry.id === page.leafId ? "●" : entry.active ? "│" : "◇"} ${entry.id} ← ${entry.parentId || "root"} · ${entry.role || entry.type} · ${entry.preview || entry.label || ""}`;
+      button.disabled = state.isStreaming;
+      button.onclick = async () => {
+        if (file !== state.activeFile || busy) return;
+        if (!await confirmDialog({ title: "切换会话分支", message: "从此条目继续对话；旧分支仍保留，工作区文件不会自动回退。", okText: "切换" })) return;
+        busy = true;
+        try { const result = await api.piNavigateBranch(file, entry.id); if (!result.ok) throw new Error(result.error);
+          if (file === state.activeFile) applyConnectData(result.bundle); overlay.classList.add("hidden"); }
+        catch (error) { toast(error.message || "分支切换失败", "error"); }
+        finally { busy = false; }
+      };
+      list.appendChild(button);
+    }
+    modal.querySelector("#branch-more")?.addEventListener("click", load);
+    modal.querySelector("#branch-close").onclick = () => overlay.classList.add("hidden");
+  };
+  modal.textContent = "正在读取分支元数据…";
+  await load();
+}
+
 let statsRefreshQueued = false;
 
 function refreshStats() {
@@ -619,6 +665,7 @@ function contextSectionHtml() {
     `<span class="ctx-figures">~${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)}</span></div>` +
     `<div class="ctx-bar">${contextBarHtml(pct)}</div>`;
   if (total > 0) {
+    html += '<p class="stats-empty">构成分段为估算；总量以 Pi 报告为准。</p>';
     html += '<div class="ctx-legend">' + CONTEXT_ROWS.map((row) =>
       `<div class="ctx-legend-row"><span class="ctx-swatch ${row.cls}"></span>` +
       `<span class="ctx-legend-label">${row.label}</span>` +
@@ -727,9 +774,11 @@ function updateCodexFastToggle() {
 
   const connected = state.codexAccountConnected === true;
   const fastMode = state.codexFastMode === true;
-  // Fast 只对 Codex 官方账户有意义：未登录或当前不是 Codex 内核时整个控件不出现。
+  // Codex 内核与 Pi 内核的官方 OAuth 模型共用 Fast；API Key / 其他内核不显示。
   const kernelId = (state.session && state.session.kernel) || (state.agentKernel && state.agentKernel.id) || "pi";
-  const available = connected && kernelId === "codex";
+  const model = state.session && state.session.model;
+  const available = connected && (kernelId === "codex" ||
+    (kernelId === "pi" && model && model.provider === "openai-codex" && model.api === "openai-codex-responses"));
 
   toggle.classList.toggle("hidden", !available);
   toggle.disabled = !available;
@@ -766,7 +815,7 @@ els.codexFastToggle.addEventListener("click", async (e) => {
       showErrorToast("设置 Fast 模式失败", message);
     }
   } finally {
-    toggle.disabled = !state.codexAccountConnected;
+    updateCodexFastToggle();
   }
 });
 

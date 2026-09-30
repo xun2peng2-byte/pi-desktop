@@ -52,12 +52,66 @@ test("Codex Fast control sits beside the model picker and is OAuth-gated", () =>
   assert.equal(html.includes('id="thinking-picker"'), false, "推理等级已合并进模型选择器");
   assert.match(html, /id="model-drawer"[^>]+picker-drawer/, "模型 / 推理等级列表用右侧抽屉承载");
   assert.match(html, /id="codex-fast-toggle"[^>]+role="switch"/);
-  // 未登录 Codex、或当前会话不在 Codex 内核下时，整个 Fast 控件不出现
+  // 未登录时隐藏；Codex 内核与 Pi 内核的官方 OAuth 模型均支持 Fast。
   assert.match(html, /id="codex-fast-toggle"[^>]*\shidden/);
   assert.match(controls, /toggle\.classList\.toggle\("hidden", !available\)/);
   assert.match(controls, /state\.codexAccountConnected === true/);
-  assert.match(controls, /kernelId === "codex"/, "Fast 只在 Codex 内核下出现");
+  assert.match(controls, /kernelId === "codex"/);
+  assert.match(controls, /kernelId === "pi" && model && model\.provider === "openai-codex" && model\.api === "openai-codex-responses"/);
   assert.match(controls, /api\.setCodexFastMode\(enabled\)/);
+});
+
+test("Pi 官方 Codex 模型显示 Fast，并在切换 / 失败后同步开关状态", async () => {
+  const source = fs.readFileSync(path.join(rendererDir, "session-controls.js"), "utf8");
+  const toggle = fakeElement("button");
+  toggle.classList = {
+    toggle(name, on) { if (on) toggle.__classes.add(name); else toggle.__classes.delete(name); },
+  };
+  const state = {
+    session: { kernel: "pi", model: { provider: "openai-codex", api: "openai-codex-responses" } },
+    codexAccountConnected: true,
+    codexFastMode: true,
+  };
+  const calls = [];
+  const errors = [];
+  let rejected = false;
+  const sandbox = {
+    state, els: { codexFastToggle: toggle }, console, toast() {},
+    showErrorToast: (title, message) => errors.push([title, message]),
+    api: { setCodexFastMode: async (enabled) => {
+      calls.push(enabled);
+      if (rejected) throw new Error("fixture failure");
+      return { ok: true, fastMode: enabled };
+    } },
+  };
+  vm.runInNewContext(source.slice(source.indexOf("let codexAccountStatus"), source.indexOf("// 初始加载时检查 Codex 状态")), sandbox);
+  sandbox.updateCodexFastToggle();
+  assert.equal(toggle.__classes.has("hidden"), false);
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  const click = () => toggle.__handlers.get("click")[0]({ stopPropagation() {} });
+  await click();
+  assert.deepEqual(calls, [false]);
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  rejected = true;
+  await click();
+  assert.equal(state.codexFastMode, false);
+  assert.equal(toggle.disabled, false);
+  assert.equal(errors.at(-1)[1], "fixture failure");
+  state.session.model.provider = "openai";
+  sandbox.updateCodexFastToggle();
+  assert.equal(toggle.__classes.has("hidden"), true);
+  state.session.kernel = "codex";
+  sandbox.updateCodexFastToggle();
+  assert.equal(toggle.__classes.has("hidden"), false);
+  state.session.kernel = "dsh";
+  sandbox.updateCodexFastToggle();
+  assert.equal(toggle.__classes.has("hidden"), true);
+  state.session.kernel = "pi";
+  state.session.model.provider = "openai-codex";
+  state.codexAccountConnected = false;
+  sandbox.updateCodexFastToggle();
+  assert.equal(toggle.__classes.has("hidden"), true);
+  assert.equal(toggle.disabled, true);
 });
 
 test("all renderer toasts use the dismissible shared mount", () => {

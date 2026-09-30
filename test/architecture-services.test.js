@@ -394,6 +394,8 @@ test("model price changes notify the usage dashboard immediately", async () => {
     latest: "2.0.0",
     current: null,
     hasUpdate: false,
+    supportedVersion: "0.99.1",
+    canInstall: true,
   });
   assert.deepEqual(await handlers.get("pi:update")(), { ok: true, installed: "2.0.0" });
   assert.deepEqual(modelChanges, [
@@ -489,6 +491,7 @@ test("ResourceReloader restores an idle active session after Pi maintenance", as
   const active = { sessionFile: "active.jsonl", idle: true, client: { stop: () => stopped.push("active") } };
   const channels = {
     pool: new Map([[active.sessionFile, active]]),
+    allChannelsIdle: () => true,
     activeChannel: () => active,
     stopStartingChannels() {},
     switchToSession: async (file) => {

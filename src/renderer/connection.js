@@ -39,6 +39,7 @@ async function refreshGitButton(status) {
 }
 
 function applyConnectData(data, { retainConversation = false } = {}) {
+  if (data.state && data.integration) data.state.integration = data.integration;
   state.connected = true;
   state.projectConnecting = false;
   state.sessionPreparing = false;
@@ -107,7 +108,6 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
-  if (typeof updateCodexFastToggle === "function") updateCodexFastToggle(); // Fast 只在 Codex 内核下出现
   if (typeof updatePermissionPicker === "function") updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   updateStatusRight();

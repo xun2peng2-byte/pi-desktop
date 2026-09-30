@@ -5,10 +5,12 @@ const path = require("path");
 const { registerResultHandler } = require("./ipc-result");
 const { OPENCODE_GO, checkOpenCodeGoKey } = require("./provider-automation");
 const { describeImages } = require("./vision-describe");
+const { SUPPORTED_PI_VERSION, compatibilityStatus } = require("../../tools/pi-compatibility");
+const { piPackageRoot } = require("./pi-path");
 
 function piCliVersion(cliPath) {
   try {
-    const packageJson = path.join(path.dirname(cliPath), "..", "package.json");
+    const packageJson = path.join(piPackageRoot(cliPath) || path.join(path.dirname(cliPath), ".."), "package.json");
     return JSON.parse(fs.readFileSync(packageJson, "utf8")).version || null;
   } catch {
     return null;
@@ -33,6 +35,7 @@ function registerRuntimeIpc({
   codexAccount,
   getCodexFastMode,
   setCodexFastMode,
+  piServices,
 }) {
   const notifyUsagePricingChanged = () => {
     if (typeof sendToRenderer === "function") {
@@ -50,7 +53,8 @@ function registerRuntimeIpc({
       platform: process.platform,
       arch: process.arch,
       pi: cliPath
-        ? { version: piCliVersion(cliPath), source: piSourceLabel(cliPath), cliPath }
+        ? { version: piCliVersion(cliPath), source: piSourceLabel(cliPath), cliPath, supportedVersion: SUPPORTED_PI_VERSION,
+          compatibility: compatibilityStatus(piPackageRoot(cliPath) || path.dirname(path.dirname(cliPath))) }
         : null,
     };
   });
@@ -59,7 +63,8 @@ function registerRuntimeIpc({
     const latest = await piMaintenance.latestVersion();
     const cliPath = resolvePiCli();
     const current = cliPath ? piCliVersion(cliPath) : null;
-    return { latest, current, hasUpdate: Boolean(latest && current && latest !== current) };
+    return { latest, current, supportedVersion: SUPPORTED_PI_VERSION, canInstall: current !== SUPPORTED_PI_VERSION,
+      hasUpdate: Boolean(latest && current && latest !== current) };
   });
 
   registerResultHandler(ipcMain, "pi:update", async () => {
@@ -67,6 +72,34 @@ function registerRuntimeIpc({
   });
 
   registerResultHandler(ipcMain, "modelsConfig:read", () => modelsStore.read());
+
+  if (piServices) {
+    registerResultHandler(ipcMain, "pi:branchPage", (_event, file, cursor) => channelManager.branchPage(file, cursor));
+    registerResultHandler(ipcMain, "pi:navigateBranch", async (_event, file, id) => ({ bundle: await channelManager.navigateBranch(file, id) }));
+    registerResultHandler(ipcMain, "pi:integration", () => piServices.integration());
+    registerResultHandler(ipcMain, "pi:configureBuiltin", async (_event, value) => ({ integration: await piServices.configureBuiltin(value || {}), ...(await resourceReloader.restartIdleChannels()) }));
+    registerResultHandler(ipcMain, "pi:trust", async (_event, decision) => ({ trust: await piServices.setTrust(decision), ...(await resourceReloader.restartIdleChannels()) }));
+    registerResultHandler(ipcMain, "pi:mcpRead", (_event, scope) => piServices.mcpRead(scope));
+    registerResultHandler(ipcMain, "pi:mcpSave", async (_event, value) => {
+      const result = await piServices.mcpSave(value || {});
+      return { ...result, ...(result.applied ? await resourceReloader.restartIdleChannels() : {}) };
+    });
+    registerResultHandler(ipcMain, "pi:mcpRun", async (_event, value) => {
+      const result = await piServices.mcpRun(value || {});
+      if (result.reconnect) {
+        const channel = channelManager.activeChannel();
+        if (!channel || channel.kernel !== "pi") throw new Error("请先打开 Pi 会话");
+        const response = await channelManager.sendCommand({ type: "prompt", message: `/mcp reconnect ${result.reconnect}`, __sessionFile: channel.sessionFile });
+        if (!response.success) throw new Error(response.error);
+      }
+      return result;
+    });
+    registerResultHandler(ipcMain, "pi:modelCatalog", () => piServices.catalog());
+    registerResultHandler(ipcMain, "pi:loginOpenai", async () => ({ ...(await piServices.loginOpenai()), ...(await resourceReloader.restartIdleChannels()) }));
+    registerResultHandler(ipcMain, "pi:cancelLogin", () => { piServices.loginController?.abort(); return {}; });
+    registerResultHandler(ipcMain, "pi:logoutOpenai", async () => { await (await piServices.runtime()).logout("openai"); return resourceReloader.restartIdleChannels(); });
+    registerResultHandler(ipcMain, "pi:experimentalStatus", () => piServices.experimentalStatus());
+  }
 
   const requireCodexAccount = () => {
     if (!codexAccount) throw new Error("Codex 账户服务不可用");

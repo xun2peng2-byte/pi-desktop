@@ -50,7 +50,10 @@ async function confirmSensitiveCapture(params: { action: string; includeBody?: b
 export default function browserToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "browser",
+    ...require("./tool-policy.js").toolPolicy("browser"),
     label: "浏览器",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
       "Control a visible Chromium browser with Playwright. Use snapshot for structured page elements, " +
       "screenshot for visual or canvas inspection, console/network for debugging, and mouse/keyboard " +
@@ -101,7 +104,7 @@ export default function browserToolsExtension(pi: ExtensionAPI) {
       const content: Array<{ type: "text" | "image"; text?: string; data?: string; mimeType?: string }> = [];
       if (result.text) content.push({ type: "text", text: result.text });
       if (result.data && result.mimeType) content.push({ type: "image", data: result.data, mimeType: result.mimeType });
-      return { content, details: { action: params.action, artifactPath: result.path, result } };
+      return { content, structuredContent: result, details: { action: params.action, artifactPath: result.path, result } };
     },
   });
 

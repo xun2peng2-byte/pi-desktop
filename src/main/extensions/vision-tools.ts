@@ -1,5 +1,5 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 
 const TOOL_NAME = "describe_image";
 const MAX_OUTPUT_CHARS = 50000;
@@ -18,6 +18,7 @@ function compactOutput(text: string): string {
 }
 
 function syncToolForModel(pi: ExtensionAPI, model: { input?: readonly string[] } | undefined): void {
+  if (require("./tool-policy.js").toolPolicy(TOOL_NAME).exposure) return;
   const active = pi.getActiveTools();
   const supportsImages = model?.input?.includes("image") === true;
   const hasTool = active.includes(TOOL_NAME);
@@ -28,6 +29,7 @@ function syncToolForModel(pi: ExtensionAPI, model: { input?: readonly string[] }
 export default function visionToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: TOOL_NAME,
+    ...require("./tool-policy.js").toolPolicy(TOOL_NAME),
     label: "识图",
     description:
       "Describe the visual content of an image file as text. Use this whenever you need to " +

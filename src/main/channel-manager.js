@@ -90,6 +90,7 @@ function createChannelManager(deps) {
   let activeKernel = kernelConfig(typeof getAgentKernel === "function" ? getAgentKernel() : { id: "pi", path: "" });
   let activeKernelId = activeKernel.id;
   let channelSeq = 0;
+  let maintenanceActive = false;
   // Settings belong to a session, not to the process that currently hosts it.
   // A channel is only a live mirror of the entry keyed by sessionFile.
   const sessionSettings = new Map();
@@ -284,8 +285,11 @@ function createChannelManager(deps) {
     }
     const isPrompt = !!(wireCommand && wireCommand.type === "prompt");
     const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
+    const wasStreaming = channel.streaming;
+    let preparedTurn = null;
+    if (maintenanceActive && channel.kernel === "pi") return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
     try {
-      if (isPrompt) {
+      if (isPrompt && !wasStreaming) {
         resetAutoContinue(channel);
         if (workspaceCheckpoints && !isRecoveryPrompt) {
           try {
@@ -295,6 +299,7 @@ function createChannelManager(deps) {
               cwd: channel.cwd,
               message: wireCommand.message,
             });
+            preparedTurn = channel.workspaceTurn;
           } catch (error) {
             channel.workspaceTurn = null;
             smokeLog(`workspace checkpoint start failed: ${error && error.message ? error.message : error}`);
@@ -304,6 +309,13 @@ function createChannelManager(deps) {
         pushPoolStatus();
       }
       const response = await channel.client.sendCommand(wireCommand);
+      if (isPrompt && response?.success && ["handled", "queued"].includes(response.data?.disposition)) {
+        if (!channel.streaming) finishPrompt(channel);
+        if (preparedTurn && channel.workspaceTurn === preparedTurn && !channel.streaming) {
+          await workspaceCheckpoints.cancelTurn(preparedTurn);
+          channel.workspaceTurn = null;
+        }
+      }
       if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(wireCommand && wireCommand.type)) {
         channel.bundleCache.invalidate();
         if (wireCommand.type === "set_model" || wireCommand.type === "cycle_model") channel.extrasPromise = null;
@@ -413,6 +425,16 @@ function createChannelManager(deps) {
   
   function forwardChannelEvent(channel, msg) {
     if (!channel || channel.dead || (channel.kernelRevision !== kernelRevision && pool.get(channel.sessionFile) !== channel)) return;
+    if (msg?.type === "extension_ui_request" && msg.method === "setStatus") {
+      if (msg.statusKey === "pi-desktop:branch-page") {
+        try { channel.branchPage = JSON.parse(msg.statusText); } catch { channel.branchPage = null; }
+        return;
+      }
+      if (msg.statusKey === "pi-desktop:integration") {
+        try { channel.integration = JSON.parse(msg.statusText); channel.leafId = channel.integration.leafId; } catch { channel.integration = null; }
+        channel.bundleCache.invalidate();
+      }
+    }
     if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user") {
       rememberChannelSessionKernel(channel);
       if (workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
@@ -439,9 +461,13 @@ function createChannelManager(deps) {
     } else if (msg && msg.type === "session_tree" && msg.summaryEntry && msg.summaryEntry.usage) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
       sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+    } else if (msg?.type === "entry_appended" && msg.entry?.type === "usage") {
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
+      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
     let phaseChanged = false;
     if (msg && msg.type === "agent_start") {
+      channel.activeToolCalls = new Set();
       channel.streaming = true;
       clearPromptPending(channel);
       channel.runStartedAt = channel.runStartedAt || now();
@@ -456,9 +482,11 @@ function createChannelManager(deps) {
     } else if (msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant") {
       phaseChanged = setChannelPhase(channel, "responding") || phaseChanged;
     } else if (msg && msg.type === "tool_execution_start") {
+      (channel.activeToolCalls ||= new Set()).add(msg.toolCallId);
       phaseChanged = setChannelPhase(channel, "tool") || phaseChanged;
     } else if (msg && msg.type === "tool_execution_end") {
-      phaseChanged = setChannelPhase(channel, "thinking") || phaseChanged;
+      channel.activeToolCalls?.delete(msg.toolCallId);
+      phaseChanged = setChannelPhase(channel, channel.activeToolCalls?.size ? "tool" : "thinking") || phaseChanged;
     } else if (msg && msg.type === "compaction_start") {
       phaseChanged = setChannelPhase(channel, "compacting") || phaseChanged;
       // 压缩会杀死前缀缓存：异步估算损失带给渲染进程（scan 可能耗时，不阻塞转发）。
@@ -496,6 +524,7 @@ function createChannelManager(deps) {
     }
     let autoRetryPending = false;
     if (msg && msg.type === "agent_settled") {
+      channel.activeToolCalls?.clear();
       clearPromptPending(channel);
       channel.lastActive = now();
       autoRetryPending = scheduleAutoContinue(channel);
@@ -514,6 +543,7 @@ function createChannelManager(deps) {
         else reapPool();
       }
     }
+    if (channel.pendingUi.size && phaseChanged) setChannelPhase(channel, "waiting");
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
     sendToRenderer("pi:event", {
@@ -641,6 +671,7 @@ function createChannelManager(deps) {
   }
 
   async function spawnChannel(cwd, { prewarm = false, sessionFile = null, forkFrom = null } = {}) {
+    if (maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     if (!ensureChannelCapacity({ prewarm })) return null;
     const spawnRevision = kernelRevision;
     // Keep the in-memory selection authoritative between IPC persistence and
@@ -1036,7 +1067,7 @@ function createChannelManager(deps) {
   async function initialChannelHistory(channel) {
     const file = channel.sessionFile;
     if (file && file.endsWith(".jsonl") && fs.existsSync(file)) {
-      return historyStore.readInitialPage(file);
+      return historyStore.readInitialPage(file, { leafId: channel.leafId });
     }
     const response = await channel.client.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 });
     if (!response.success) throw new Error(response.error || "读取会话消息失败");
@@ -1064,7 +1095,7 @@ function createChannelManager(deps) {
     if (!configuredIds.size) return models;
     return models.filter((model) => {
       const ids = configuredIds.get(model.provider);
-      return !ids || ids.has(String(model.id).trim().replace(/^models\//, ""));
+      return model.api === "pi-virtual" || !ids || ids.has(String(model.id).trim().replace(/^models\//, ""));
     });
   }
 
@@ -1122,6 +1153,7 @@ function createChannelManager(deps) {
     return {
       cwd: channel.cwd,
       kernel: channel.kernel,
+      integration: channel.integration || null,
       state: stateRes && stateRes.success ? stateRes.data : null,
       messages: history.messages,
       history: {
@@ -1426,6 +1458,32 @@ function createChannelManager(deps) {
 
   function sendToSession(sessionFile, command) {
     return sendCommand({ ...command, __sessionFile: sessionFile });
+  }
+
+  async function branchPage(file, cursor = 0) {
+    const channel = pool.get(file);
+    if (!channel || channel.kernel !== "pi") throw new Error("当前会话不支持 Pi 分支浏览");
+    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("分支分页游标无效");
+    return runChannelOperation(channel, async () => {
+      assertChannelSession(channel, file);
+      const token = `page-${++channelSeq}`;
+      const result = await channel.client.sendCommand({ type: "prompt", message: `/desktop-branches ${token} ${cursor}` }, { timeoutMs: 30000 });
+      if (!result.success || channel.branchPage?.token !== token) throw new Error(result.error || "Pi 分支命令未返回分页数据，请重新连接会话");
+      return channel.branchPage;
+    });
+  }
+
+  async function navigateBranch(file, entryId) {
+    const channel = pool.get(file);
+    if (!channel || channel.kernel !== "pi" || !isChannelIdle(channel)) throw new Error("请先结束当前 Pi 会话的任务");
+    if (typeof entryId !== "string" || !/^[A-Za-z0-9_-]+$/.test(entryId)) throw new Error("分支 ID 无效");
+    await runChannelOperation(channel, async () => {
+      assertChannelSession(channel, file);
+      const response = await channel.client.sendCommand({ type: "prompt", message: `/desktop-branch ${entryId}` }, { timeoutMs: 30000 });
+      if (!response.success) throw new Error(response.error);
+      historyStore.invalidate(file); channel.bundleCache.invalidate();
+    });
+    return channelBundle(channel);
   }
 
   async function sendCommand(command) {
@@ -1788,10 +1846,13 @@ function createChannelManager(deps) {
     killAllChannels,
     restartForProxy,
     allChannelsIdle,
+    setMaintenanceActive: (enabled) => { maintenanceActive = enabled === true; },
     prepareProject,
     cancelPrepareProject,
     connectProject,
     sendToSession,
+    branchPage,
+    navigateBranch,
     sendCommand,
     switchToSession,
     newSession,

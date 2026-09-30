@@ -90,7 +90,7 @@ function buildOfflineAsset({ piDir = PI_DIR, assetsDir = ASSETS_DIR, platform = 
   const version = vendoredPiVersion(piDir);
   const name = assetName(version, platform);
   const archive = path.join(assetsDir, name);
-  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "pi-offline-asset-"));
+  const staging = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-offline-asset-"));
   try {
     copyPruned(piDir, path.join(staging, PACKAGE_DIR_NAME));
     fs.mkdirSync(path.join(staging, "pi"), { recursive: true }); // 与既有包布局一致

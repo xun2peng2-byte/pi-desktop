@@ -27,6 +27,7 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "vision-tools.ts"),
   path.join(__dirname, "extensions", "test-runner.ts"),
   path.join(__dirname, "extensions", "context-meter.ts"),
+  path.join(__dirname, "extensions", "desktop-integration.ts"),
 ]);
 
 function buildRpcArgs(cliPath, mapPath = (value) => value) {

@@ -2,6 +2,7 @@
 
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
+  if (typeof liveToolCalls !== "undefined") liveToolCalls.clear();
   state.turnPresentationRevision += 1;
   state.blocks = [];
   state.toolBlocks.clear();
@@ -256,6 +257,7 @@ function appendBlock(block) {
 }
 
 function rerenderBlock(block) {
+  if (block.parentTool) { rerenderBlock(block.parentTool); return; }
   if (block.kind === "tool" && block.group) refreshActivityGroup(block.group);
   if (!block.el) return;
   if (block.kind === "assistant") {
@@ -400,6 +402,7 @@ function createBlocksFromMessages(messages, options = {}) {
     const message = historyMessages[messageIndex];
     const previousMessage = messageIndex > 0 ? historyMessages[messageIndex - 1] : null;
     if (!message || !message.role) continue;
+    if (message.role === "system" || (message.role === "custom" && message.display === false)) continue;
 
     if (message.role === "user") {
       const rawText = messageText(message).trim();
@@ -488,6 +491,8 @@ function createBlocksFromMessages(messages, options = {}) {
       toolBlock.cancelled = !!(toolBlock.details && toolBlock.details.cancelled);
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
+      restoreNestedCalls(toolBlock, message.nestedCalls);
+      if (turn) turn.cost += message.usage?.cost?.total || 0;
       const endedAt = timestampMs(message.timestamp);
       if (endedAt != null && (toolBlock.group.endedAt == null || endedAt > toolBlock.group.endedAt)) toolBlock.group.endedAt = endedAt;
       continue;

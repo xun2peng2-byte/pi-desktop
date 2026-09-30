@@ -10,7 +10,7 @@ const { NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
 const DISK_CACHE_LIMIT = 64;
-const DISK_CACHE_VERSION = 1;
+const DISK_CACHE_VERSION = 2;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
@@ -47,6 +47,12 @@ class SessionHistoryStore {
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
+    if (options.leafId && snapshot.entryById.has(options.leafId)) {
+      const byId = new Map(snapshot.allEntries.filter((entry) => entry.id).map((entry) => [entry.id, entry]));
+      const branch = buildBranch(byId, options.leafId);
+      snapshot = { ...snapshot, entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system") };
+      this.cache.set(file, snapshot);
+    }
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
     const page = await readPage(snapshot, end, end - start, options);
@@ -256,7 +262,7 @@ function snapshotFromDescriptors(file, stat, all) {
     size: stat.size,
     mtimeMs: stat.mtimeMs,
     allEntries: all,
-    entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+    entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
     entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
   };

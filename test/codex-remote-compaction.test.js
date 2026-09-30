@@ -1,12 +1,17 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const test = require("node:test");
 
 const ROOT = path.join(__dirname, "..");
 const EXTENSION_PATH = path.join(ROOT, "src", "main", "extensions", "codex-remote-compaction.ts");
-const PI_DIR = path.join(ROOT, "vendor", "pi");
+const PI_DIR = fs.mkdtempSync(path.join(process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir(), "pi-codex-runtime-"));
+fs.cpSync(path.join(ROOT, "vendor", "pi"), PI_DIR, { recursive: true, verbatimSymlinks: true });
+test.after(() => fs.rmSync(PI_DIR, { recursive: true, force: true }));
 const REMOTE_KIND = "pi-desktop.codex-remote-compaction";
 const REMOTE_SUMMARY = "[PI Desktop: OpenAI Codex remote compaction]";
 
@@ -21,7 +26,7 @@ function codexModel() {
     baseUrl: "https://chatgpt.com/backend-api",
     reasoning: true,
     input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: { input: 5, output: 20, cacheRead: 0.5, cacheWrite: 0 },
     contextWindow: 200000,
     maxTokens: 32000,
   };
@@ -39,7 +44,7 @@ function compactionResponse(id = "cmp_1") {
     { type: "response.output_item.done", item: { type: "compaction", id, encrypted_content: "opaque" } },
     {
       type: "response.completed",
-      response: { usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 } },
+      response: { service_tier: "default", usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 } },
     },
   ];
   return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { status: 200 });
@@ -99,8 +104,8 @@ function bindRunner(runner, model, notifications) {
 
 async function createRunner(options = {}) {
   const [{ loadExtensions }, { ExtensionRunner }] = await Promise.all([
-    import("../vendor/pi/dist/core/extensions/loader.js"),
-    import("../vendor/pi/dist/core/extensions/runner.js"),
+    import(pathToFileURL(path.join(PI_DIR, "dist/core/extensions/loader.js"))),
+    import(pathToFileURL(path.join(PI_DIR, "dist/core/extensions/runner.js"))),
   ]);
   const loaded = await loadExtensions([EXTENSION_PATH], ROOT);
   assert.deepEqual(loaded.errors, []);
@@ -130,12 +135,13 @@ async function createRunner(options = {}) {
   };
   const modelRegistry = {
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: oauthToken() }),
+    registerProvider(_name, config) { this.subscriptionStream = config.streamSimple; },
   };
   const extensions = [...loaded.extensions, ...(options.extraExtensions || [])];
   const runner = new ExtensionRunner(extensions, loaded.runtime, ROOT, sessionManager, modelRegistry);
   const notifications = [];
   bindRunner(runner, options.model || codexModel(), notifications);
-  return { runner, notifications };
+  return { runner, notifications, modelRegistry };
 }
 
 test("Codex remote compaction wins before later Magic Context handler", async () => {
@@ -278,7 +284,7 @@ test("Codex replaces a Magic Context compaction marker before provider request",
 });
 
 test("session context applies opaque compaction only to its provider", async () => {
-  const { buildSessionContext } = await import("../vendor/pi/dist/core/session-manager.js");
+  const { buildSessionContext } = await import(pathToFileURL(path.join(PI_DIR, "dist/core/session-manager.js")));
   const timestamp = "2026-01-01T00:00:00.000Z";
   const details = {
     kind: REMOTE_KIND,
@@ -310,4 +316,91 @@ test("session context applies opaque compaction only to its provider", async () 
   assert.equal(other.messages.some((message) => message.role === "compactionSummary"), false);
   assert.equal(other.messages.some((message) => message.role === "user" && message.content[0].text === "old"), true);
   assert.equal(other.model.provider, "anthropic");
+});
+
+test("Pi Codex Fast follows persisted settings on normal and compaction requests", async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-codex-fast-"));
+  const configFile = path.join(root, "desktop.json");
+  const previousPath = process.env.PI_DESKTOP_CODEX_CONFIG_PATH;
+  process.env.PI_DESKTOP_CODEX_CONFIG_PATH = configFile;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PI_DESKTOP_CODEX_CONFIG_PATH;
+    else process.env.PI_DESKTOP_CODEX_CONFIG_PATH = previousPath;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const saveFast = (enabled) => fs.writeFileSync(configFile, JSON.stringify({ codexFastMode: enabled }));
+  const { runner, notifications, modelRegistry } = await createRunner();
+  const sendRequest = async (onRequest) => {
+    let body;
+    const stream = modelRegistry.subscriptionStream(codexModel(), { messages: [{ role: "user", content: [{ type: "text", text: "fixture" }], timestamp: 1 }] }, {
+      apiKey: oauthToken(),
+      transport: "sse",
+      onPayload: (payload) => runner.emitBeforeProviderRequest(payload),
+      fetch: async (_url, init) => {
+        const json = init.headers.get("content-encoding") === "zstd"
+          ? require("node:zlib").zstdDecompressSync(init.body).toString("utf8") : init.body;
+        body = JSON.parse(json);
+        await onRequest?.();
+        return compactionResponse();
+      },
+    });
+    const result = await stream.result();
+    assert.notEqual(result.stopReason, "error", result.errorMessage);
+    return { body, result };
+  };
+  let releaseFast;
+  let notifyFastSent;
+  const holdFastResponse = new Promise((resolve) => { releaseFast = resolve; });
+  const fastSent = new Promise((resolve) => { notifyFastSent = resolve; });
+  saveFast(true);
+  const pendingFast = sendRequest(async () => { notifyFastSent(); await holdFastResponse; });
+  await fastSent;
+  saveFast(false);
+  const standardRequest = await sendRequest();
+  releaseFast();
+  const fastRequest = await pendingFast;
+  assert.equal(fastRequest.body.service_tier, "priority", "必须在实际 HTTP 请求中发送 priority");
+  assert.equal(fastRequest.result.usage.serviceTier, "priority");
+  assert.equal(fastRequest.result.usage.cost.total, 0.00045, "订阅额度折算 ×2.5");
+  assert.equal(standardRequest.body.service_tier, undefined, "关闭后同一 Pi 频道的下一次请求恢复普通模式");
+  assert.equal(fastRequest.result.usage.serviceTier, "priority", "并发普通请求和开关切换不能改动已发 Fast 请求");
+  assert.equal(standardRequest.result.usage.serviceTier, "default");
+  assert.equal(standardRequest.result.usage.cost.total, 0.00018);
+
+  saveFast(true);
+  const other = await createRunner({ model: { ...codexModel(), provider: "openai", api: "openai-responses" } });
+  const payload = { input: [] };
+  assert.deepEqual(await other.runner.emitBeforeProviderRequest(payload), payload, "不能影响 API Key 供应商");
+  const originalFetch = global.fetch;
+  let compactBody;
+  global.fetch = async (_url, init) => {
+    compactBody = JSON.parse(init.body);
+    return compactionResponse();
+  };
+  try {
+    const result = await runner.emit({ type: "session_before_compact", preparation: preparation(), branchEntries: [], signal: new AbortController().signal });
+    assert.equal(compactBody.service_tier, "priority", "远程压缩也必须跟随 Fast");
+    assert.equal(result.compaction.usage.serviceTier, "priority");
+    assert.equal(result.compaction.usage.cost.total, 0.00045, "远程压缩同样折算 ×2.5");
+  } finally {
+    global.fetch = originalFetch;
+  }
+
+  fs.rmSync(configFile);
+  assert.deepEqual(await runner.emitBeforeProviderRequest(payload), payload, "缺少设置文件默认关闭");
+  fs.writeFileSync(configFile, "invalid JSON");
+  await runner.emitBeforeProviderRequest(payload);
+  assert.equal(notifications.at(-1).type, "error", "损坏配置必须给出可见错误");
+
+  const modelsPath = path.join(root, "models.json");
+  fs.writeFileSync(modelsPath, JSON.stringify({ providers: { "openai-codex": { modelOverrides: { "gpt-6.1-sol": { contextWindow: 1000000 } } } } }));
+  const { ModelRuntime } = await import(pathToFileURL(path.join(PI_DIR, "dist/core/model-runtime.js")));
+  const runtime = await ModelRuntime.create({ modelsPath, authPath: path.join(root, "auth.json"), refreshOnCreate: false, allowModelNetwork: false });
+  const modelCount = runtime.getModels("openai-codex").length;
+  runtime.registerProvider("openai-codex", { api: "openai-codex-responses", streamSimple: modelRegistry.subscriptionStream });
+  assert.equal(runtime.getModels("openai-codex").length, modelCount, "只装饰请求流，保留官方模型目录");
+  assert.equal(runtime.getError(), undefined);
+  const model = runtime.getModel("openai-codex", "gpt-6.1-sol");
+  assert.equal(model.contextWindow, 1000000);
+  assert.equal(model.maxTokens, 128000, "覆盖上下文不能改动最大输出");
 });

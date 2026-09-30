@@ -166,6 +166,7 @@ body.popout #sidebar-resizer { display: none; }
 .composer-session-controls .picker-label { max-width: 140px; }
 .composer-session-controls .picker-btn { color: var(--text-dim); }
 .composer-session-controls .picker-btn:hover { color: var(--text); background: var(--bg-hover); }
+.composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
 .composer-session-controls .picker-icon { width: 12.5px; height: 12.5px; color: var(--text-faint); }
 .composer-session-controls .picker-caret { width: 10px; height: 10px; }

@@ -37,6 +37,12 @@ function handleExtensionUi(req) {
       break;
     case "setStatus":
       if (req.statusKey === CONTEXT_BREAKDOWN_KEY) applyContextBreakdown(parseContextBreakdown(req.statusText));
+      else if (req.statusKey === "pi-desktop:integration") {
+        const data = parseContextBreakdown(req.statusText);
+        if (state.session) state.session.integration = data;
+        updatePickerLabels();
+      }
+      else if (req.statusKey === "pi-desktop:branch-page") break;
       else setStatusEntry(req.statusKey, req.statusText == null ? null : req.statusText);
       break;
     case "setTitle":

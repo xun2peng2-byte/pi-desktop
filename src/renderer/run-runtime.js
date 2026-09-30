@@ -372,6 +372,15 @@ async function sendQueueItem(item) {
     }
     return false;
   }
+  if (res.data?.disposition === "handled") {
+    if (sendFile === state.activeFile && !state.isStreaming) {
+      setRunPhase(null);
+      finalizeRunStats({});
+    }
+    setTimeout(() => maybeDrainQueue(), 0);
+    return true;
+  }
+  if (res.data?.disposition === "queued") return true;
   // 发送成功：当前会话立即置顶可见（新会话此时文件尚未落盘，先放占位条目）
   state.activeMsgCount++; // 不等 message_start 回传，避免「发完立刻切走」被误判为空会话
   const referenceTitle = (item.atts || [])

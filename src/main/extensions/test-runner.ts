@@ -32,6 +32,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "test_run",
+    ...require("./tool-policy.js").toolPolicy("test_run"),
     label: "静默测试",
     description:
       "Run a project test in an isolated background task. With ui=true, start a hidden " +

@@ -2,8 +2,9 @@
 
 const { registerResultHandler } = require("./ipc-result");
 
-function registerExtensionsIpc({ ipcMain, shell, extensions, packageConfigs, reloadResources, sendToRenderer, openDefaultPath = (target) => shell.openPath(target) }) {
-  registerResultHandler(ipcMain, "ext:scan", () => extensions.scanAll());
+function registerExtensionsIpc({ ipcMain, shell, extensions, piServices, packageConfigs, reloadResources, sendToRenderer, openDefaultPath = (target) => shell.openPath(target) }) {
+  registerResultHandler(ipcMain, "ext:scan", async () => ({ ...extensions.scanAll(),
+    ...(piServices ? { integration: await piServices.integration() } : {}) }));
 
   registerResultHandler(ipcMain, "ext:setEnabled", async (_event, type, file, enabled) => {
     extensions.setResourceEnabled(type, file, Boolean(enabled));

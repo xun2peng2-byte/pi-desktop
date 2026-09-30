@@ -1,3 +1,8 @@
+#em-codemode-budget { width: 110px; max-width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; }
+.session-branch-list { max-height: 50vh; overflow: auto; }
+.session-branch-row { display: block; width: 100%; margin: 4px 0; text-align: left; white-space: normal; }
+#em-mcp-json { min-height: 200px; width: 100%; font-family: var(--font-mono, monospace); }
+#em-tool-exposure { min-height: 90px; width: 100%; }
 /* ---------------- 弹窗 ---------------- */
 
 .modal-overlay {

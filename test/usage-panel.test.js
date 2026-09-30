@@ -57,3 +57,17 @@ test("usage summary labels the current Codex Fast setting without marking histor
   assert.deepEqual(errors, ["读取失败"]);
   assert.match(styles, /\.usage-fast-badge\s*\{/);
 });
+
+test("Fast 成本标记来自每次请求而不是当前开关，并说明订阅折算口径", () => {
+  const instrumented = source.replace("return { init, openContext, closeContext, onUsageUpdated, contextActiveTab, refresh };", "return { renderRequests, renderSummary, up };");
+  const sandbox = { window: {}, escapeHtml: String, fmtTokens: String };
+  vm.runInNewContext(instrumented, sandbox);
+  const { renderRequests, renderSummary, up } = sandbox.window.UsagePanel;
+  const row = { model: "gpt-6.1-sol", provider: "openai-codex", timestamp: Date.now(), success: true, usage: { serviceTier: "priority" } };
+  up.data = { requests: [row, { ...row, usage: {} }, { ...row, provider: "openai" }], totalRequests: 3 };
+  up.codexFast = false;
+  assert.equal((renderRequests().match(/Fast ×2\.5/g) || []).length, 1);
+  assert.match(renderSummary(), /订阅套餐额度 ×2\.5 折算，非实际美元扣费/);
+  up.codexFast = true;
+  assert.equal((renderRequests().match(/Fast ×2\.5/g) || []).length, 1);
+});

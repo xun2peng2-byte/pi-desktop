@@ -26,10 +26,11 @@ function sendJson(response, status, payload) {
 }
 
 class ImageGenerationBridge {
-  constructor({ readModelsConfig, fetch, env = process.env } = {}) {
+  constructor({ readModelsConfig, fetch, loadModelRuntime, env = process.env } = {}) {
     this.readModelsConfig = readModelsConfig || (() => ({ providers: {}, imageModel: null }));
     this.fetch = fetch || global.fetch;
     this.env = env;
+    this.loadModelRuntime = loadModelRuntime;
     this.server = null;
     this.bridge = null;
     this.token = crypto.randomBytes(24).toString("hex");
@@ -58,6 +59,7 @@ class ImageGenerationBridge {
           imageModel: config.imageModel,
           fetch: this.fetch,
           env: this.env,
+          loadModelRuntime: this.loadModelRuntime,
         });
         sendJson(response, 200, { ok: true, ...result });
       } catch (error) {

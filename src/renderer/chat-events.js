@@ -15,6 +15,7 @@ function fmtMoneyShort(n) {
 // compaction_start 已到达但缓存统计（异步 scan）尚未回来：标记后由
 // compaction_cache_stats 事件消费，避免统计迟到时无处挂载提示。
 let compactionCachePending = false;
+const liveToolCalls = new Set();
 
 const SESSION_TITLE_FALLBACK = new Set(["", "会话", "未命名会话", "(empty session)"]);
 
@@ -132,9 +133,17 @@ function handleEvent(raw) {
     return;
   }
 
+  if (event.type === "tool_execution_start") liveToolCalls.add(event.toolCallId);
+  if (event.type === "tool_execution_end") {
+    liveToolCalls.delete(event.toolCallId);
+    if (liveToolCalls.size) setRunPhase("tool");
+  }
+  if (["agent_start", "agent_settled", "__rpc_exit__"].includes(event.type)) liveToolCalls.clear();
+
   switch (event.type) {
-    case "__codex_device_code__": {
-      toast(`Codex 登录需要设备代码：${event.userCode || "未知"}；已打开验证页面`, "info", 120000);
+    case "__codex_device_code__":
+    case "__openai_device_code__": {
+      toast(`${event.type === "__openai_device_code__" ? "OpenAI" : "Codex"} 登录需要设备代码：${event.userCode || "未知"}；已打开验证页面`, "info", 120000);
       return;
     }
 
@@ -410,7 +419,13 @@ function handleEvent(raw) {
         // 之前降级为普通样式的引用可升级为可点击 chip
         recheckUnresolvedFileChips();
       } else if (message.role === "toolResult" && message.usage) {
+        const total = message.usage.cost?.total || 0;
+        if (runSummary?.statsBlock) runSummary.statsBlock.cost += total;
         refreshStats();
+      }
+      if (message.role === "toolResult" && message.nestedCalls) {
+        const parent = state.toolBlocks.get(message.toolCallId);
+        if (parent) { restoreNestedCalls(parent, message.nestedCalls); rerenderBlock(parent); }
       }
       return;
     }
@@ -428,7 +443,17 @@ function handleEvent(raw) {
       block.duration = null;
       block.output = "";
       block.details = null;
-      if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
+      if (event.parentToolCallId) {
+        let parent = state.toolBlocks.get(event.parentToolCallId);
+        if (!parent) {
+          parent = { kind: "tool", toolCallId: event.parentToolCallId, name: "codemode", status: "running", args: {} };
+          state.toolBlocks.set(parent.toolCallId, parent);
+          appendToolBlock(parent, { startedAt: block.startedAt });
+        }
+        block.parentTool = parent;
+        (parent.nestedTools ||= []).push(block);
+        rerenderBlock(parent);
+      } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
       else rerenderBlock(block);
       scrollToBottom();
       return;
@@ -536,6 +561,10 @@ function handleEvent(raw) {
 
     case "summarization_retry_finished":
       setStatusEntry("retry", null);
+      return;
+
+    case "entry_appended":
+      if (event.entry?.type === "usage") refreshStats();
       return;
 
     case "extension_error":

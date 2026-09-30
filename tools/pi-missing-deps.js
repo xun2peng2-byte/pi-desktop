@@ -44,6 +44,7 @@ function distImports(piDir, entry) {
 /** 列出该 pi 目录里「dist 用到了但没装上」的包 */
 function missingUndeclaredDeps(piDir, deps = UNDECLARED_DEPS) {
   if (typeof piDir !== "string" || !piDir) return [];
+  if (deps === UNDECLARED_DEPS && readVersion(piDir) !== "0.85.0") return [];
   return deps.filter((entry) => distImports(piDir, entry) && !hasPackage(piDir, entry.name));
 }
 

@@ -41,13 +41,17 @@ class ResourceReloader {
     try {
       const result = await maintenance.install({
         beforeStart: () => {
+          if (!this.channels.allChannelsIdle()) throw new Error("Pi 更新需要所有会话结束（包括后台任务、识图与待确认操作），请稍后重试");
+          this.channels.setMaintenanceActive?.(true);
           maintenanceStarted = true;
           restorableFile = this.stopIdleChannels();
         },
       });
+      this.channels.setMaintenanceActive?.(false);
       if (!restorableFile) return { ...result, restarted: false, bundle: null };
       return { ...result, ...(await this.restoreActive(restorableFile)) };
     } catch (error) {
+      this.channels.setMaintenanceActive?.(false);
       if (maintenanceStarted && restorableFile) {
         try {
           await this.restoreActive(restorableFile);
@@ -56,6 +60,8 @@ class ResourceReloader {
         }
       }
       throw error;
+    } finally {
+      this.channels.setMaintenanceActive?.(false);
     }
   }
 }

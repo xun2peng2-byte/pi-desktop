@@ -849,8 +849,44 @@ function bindToolRowOpen(el, block) {
   el.dataset.rowOpenBound = "1";
   el.addEventListener("click", (event) => {
     if (!event.target.closest(".tool-item-header")) return;
-    if (block.toolCallId && typeof openSessionInspectorTool === "function") openSessionInspectorTool(block);
+    const nestedId = event.target.closest("[data-nested-tool]")?.dataset.nestedTool;
+    const target = nestedId ? state.toolBlocks.get(nestedId) || block.nestedTools?.find((item) => item.toolCallId === nestedId) : block;
+    if (target?.toolCallId && typeof openSessionInspectorTool === "function") openSessionInspectorTool(target);
   });
+}
+
+function restoreNestedCalls(parent, snapshot) {
+  if (!snapshot?.calls) return;
+  parent.nestedIncomplete = snapshot.complete === false;
+  parent.nestedTools = snapshot.calls.map((call) => {
+    const live = parent.nestedTools?.find((item) => item.toolCallId === call.id);
+    return live || { kind: "tool", toolCallId: call.id, name: call.name, args: call.arguments || {},
+      status: call.status === "error" ? "error" : call.status === "unfinished" ? "waiting" : "done",
+      duration: call.durationMs == null ? null : call.durationMs / 1000, parentTool: parent,
+      output: call.error || "历史仅保存调用摘要，完整结果未记录。" };
+  });
+}
+
+function renderNestedCalls(el, block) {
+  if (!block.nestedTools?.length) return;
+  const details = document.createElement("details");
+  details.className = "tool-nested-calls";
+  const summary = document.createElement("summary");
+  summary.textContent = `${block.nestedTools.length} 个子调用${block.nestedIncomplete ? "（摘要不完整）" : ""}`;
+  details.open = block.nestedExpanded === true;
+  summary.addEventListener("click", (event) => {
+    event.preventDefault();
+    preserveChatScroll(el, () => { block.nestedExpanded = !details.open; details.open = block.nestedExpanded; });
+  });
+  details.appendChild(summary);
+  for (const item of block.nestedTools) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "btn tool-item-header";
+    button.dataset.nestedTool = item.toolCallId;
+    button.textContent = `${item.status === "error" ? "✗" : item.status === "running" ? "…" : "✓"} ${item.name} · ${toolKeyArg(item.args, item.name) || ""}`;
+    details.appendChild(button);
+  }
+  el.appendChild(details);
 }
 
 function renderToolCard(el, block) {
@@ -917,6 +953,7 @@ function renderToolCard(el, block) {
       metaHtml +
       '</button>';
     bindToolRowOpen(el, block);
+    renderNestedCalls(el, block);
     return;
   }
 
@@ -939,6 +976,7 @@ function renderToolCard(el, block) {
     metaHtml +
     '</button>';
   bindToolRowOpen(el, block);
+  renderNestedCalls(el, block);
 }
 
 /**

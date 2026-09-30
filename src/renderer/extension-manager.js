@@ -6,6 +6,8 @@
 // ---------------------------------------------------------------------------
 
 const EM_TABS = [
+  { id: "builtin", label: "内置与信任" },
+  { id: "mcp", label: "MCP" },
   { id: "context", label: "上下文" },
   { id: "extensions", label: "扩展" },
   { id: "skills", label: "技能" },
@@ -171,7 +173,8 @@ async function renderExtensionManager() {
   const counts = {};
   for (const t of EM_TABS) {
     counts[t.id] =
-      t.id === "packages"
+      t.id === "builtin" ? (res.integration?.builtins || []).length
+        : t.id === "mcp" ? "配置" : t.id === "packages"
         ? (res.packages || []).length
         : t.id === "context"
           ? ((res.context && res.context.files) || []).length
@@ -179,7 +182,7 @@ async function renderExtensionManager() {
   }
 
   let html = `<h3>扩展与插件</h3>`;
-  html += `<div class="modal-message">管理 pi 本体之外的所有附加内容（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。改动保存后 pi 自动热重启生效。</div>`;
+  html += `<div class="modal-message">管理 Pi 内置与附加资源（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。空闲频道热重启，运行中的会话不打断。</div>`;
   html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
   for (const t of EM_TABS) {
     const errDot =
@@ -250,8 +253,110 @@ function renderEmContent() {
   const container = els.extensionsModal.querySelector("#em-content");
   if (!container || !emData) return;
   if (emTab === "packages") renderEmPackages(container);
+  else if (emTab === "builtin") renderEmBuiltin(container);
+  else if (emTab === "mcp") void renderEmMcp(container);
   else if (emTab === "context") renderEmContext(container);
   else renderEmResources(container, emTab);
+}
+
+async function emIntegrationAction(task, text) {
+  const result = await emApiCall(task, text);
+  if (!result?.ok) { showErrorToast(result?.error || text); return false; }
+  if (result.bundle) applyConnectData(result.bundle);
+  toast(text, "info");
+  await renderExtensionManager();
+  return true;
+}
+
+function renderEmBuiltin(container) {
+  const data = emData.integration || {};
+  const trust = data.trust || {};
+  container.innerHTML = '<div class="em-hint">项目信任只允许加载配置、扩展和 MCP，不是工具沙箱。codemode 的脚本沙箱不限制所调用工具的系统权限。</div>' +
+    `<div class="em-row"><div class="em-row-main"><b>当前项目：${escapeHtml(trust.cwd || "未选择")}</b><p>${trust.trusted ? "已信任" : "未信任"}${trust.required ? " · 有受保护资源" : ""}</p></div>` +
+    '<button class="btn" id="em-trust">信任</button><button class="btn" id="em-distrust">不信任</button><button class="btn" id="em-reset-trust">恢复默认</button></div>' +
+    (data.builtins || []).map((item) => `<label class="em-row"><input type="checkbox" data-builtin="${escapeHtml(item.name)}" ${item.enabled ? "checked" : ""}><span>builtin:${escapeHtml(item.name)}</span></label>`).join("") +
+    (data.adapterInstalled ? '<p class="em-hint">检测到 pi-mcp-adapter。它的 /mcp 会替换原生 MCP；保留旧 SSE / MCP Apps 时使用旧适配器，迁移到原生时先备份并停用旧包扩展。</p>' : "") +
+    '<button class="btn" id="em-native-mcp">切换原生 MCP（保留旧包）</button><button class="btn" id="em-adapter-mcp">恢复旧适配器</button>' +
+    '<div class="pv-grid-2">' + UiSelect.markup({ inputId: "em-codemode-mode", value: data.codemode?.mode || "on", options: [{ value: "on", label: "on：兼容直接调用" }, { value: "only", label: "only：仅脚本编排" }], ariaLabel: "codemode 模式" }) +
+    `<label>工具声明预算（估算 tokens）<input id="em-codemode-budget" type="number" min="0" max="30000" value="${data.codemode?.inlineBudget ?? 3000}"></label></div>` +
+    '<button class="btn" id="em-codemode-enable">启用工具编排</button><button class="btn" id="em-codemode-disable">关闭工具编排</button>' +
+    `<label class="em-row"><input id="em-provider-diag" type="checkbox" ${data.diagnosticEnabled ? "checked" : ""}>可选供应商诊断（仅事件类型 / responseId，不记录完整请求或凭据）</label>` +
+    '<label class="pv-field">桌面工具暴露策略（JSON：direct / model-only / codemode / deferred / hidden）<textarea id="em-tool-exposure" spellcheck="false"></textarea></label>' +
+    '<button class="btn" id="em-tool-policy-save">保存工具策略</button><button class="btn" id="em-experimental">查看实验协议状态</button>';
+  UiSelect.bind(container);
+  container.querySelector("#em-tool-exposure").value = JSON.stringify(data.toolExposure || {}, null, 2);
+  container.querySelector("#em-tool-policy-save").onclick = async () => {
+    try { await emIntegrationAction(() => api.piConfigureBuiltin({ toolExposure: JSON.parse(container.querySelector("#em-tool-exposure").value) }), "工具策略已保存"); }
+    catch (error) { showErrorToast("工具策略不是有效 JSON", String(error.message || error)); }
+  };
+  for (const [id, implementation] of [["em-native-mcp", "native"], ["em-adapter-mcp", "adapter"]]) container.querySelector(`#${id}`).onclick = async () => {
+    if (!await confirmDialog({ title: "切换 MCP 实现", message: "只切换 MCP 包扩展和内置开关，不删除包、配置或认证。原生不支持 SSE 与 MCP Apps；任务结束后的会话重连生效。", okText: "切换" })) return;
+    await emIntegrationAction(() => api.piConfigureBuiltin({ implementation }), "MCP 实现已切换");
+  };
+  for (const [id, decision] of [["em-trust", true], ["em-distrust", false], ["em-reset-trust", null]]) {
+    container.querySelector(`#${id}`).onclick = async () => {
+      if (decision === true && !await confirmDialog({ title: "信任项目资源", message: "允许该项目加载扩展、配置和 MCP 命令。这些代码拥有智能体进程的系统权限。", okText: "信任" })) return;
+      await emIntegrationAction(() => api.piSetTrust(decision), "项目信任已保存");
+    };
+  }
+  container.querySelectorAll("[data-builtin]").forEach((input) => { input.onchange = () => emIntegrationAction(() => api.piConfigureBuiltin({ name: input.dataset.builtin, enabled: input.checked }), "内置扩展设置已保存"); });
+  for (const [id, enabled] of [["em-codemode-enable", true], ["em-codemode-disable", false]]) container.querySelector(`#${id}`).onclick = () => emIntegrationAction(() => api.piConfigureBuiltin({ codemode: {
+    enabled, mode: container.querySelector("#em-codemode-mode").value, inlineBudget: Number(container.querySelector("#em-codemode-budget").value),
+  } }), "工具编排设置已保存");
+  container.querySelector("#em-provider-diag").onchange = (event) => emIntegrationAction(() => api.piConfigureBuiltin({ diagnostics: event.target.checked }), "诊断开关已保存");
+  container.querySelector("#em-experimental").onclick = async () => {
+    const result = await api.piExperimentalStatus();
+    toast(result.reason || result.error || "实验协议不可用", "info", 8000);
+  };
+}
+
+let emMcpScope = "global";
+async function renderEmMcp(container) {
+  const seq = emRenderSeq;
+  container.innerHTML = '<p>正在读取 MCP 配置…</p>';
+  const result = await emApiCall(() => api.piMcpRead(emMcpScope), "读取 MCP 配置失败");
+  if (seq !== emRenderSeq || emTab !== "mcp" || !container.isConnected) return;
+  const config = result.config?.mcpServers ? result.config : { ...result.config, mcpServers: {} };
+  container.innerHTML = '<div class="em-hint">支持 stdio / streamable HTTP。密钥请用 ${ENV_NAME} 引用；原生不支持旧 SSE 或 MCP Apps。预览不会启动服务，检测与登录会启动配置的命令。</div>' +
+    UiSelect.markup({ inputId: "em-mcp-scope", value: emMcpScope, options: [{ value: "global", label: "全局配置" }, { value: "project", label: "当前项目（需信任）" }], ariaLabel: "MCP 配置范围" }) +
+    `<p>${escapeHtml(result.file || result.error || "")}</p><label class="pv-field">MCP JSON（配置 / 导入）<textarea id="em-mcp-json" spellcheck="false"></textarea></label>` +
+    '<div class="modal-buttons"><button class="btn" id="em-mcp-preview">预览导入</button><button class="btn" id="em-mcp-save">备份并保存</button><button class="btn" id="em-mcp-list">检测连接与工具</button></div>' +
+    '<div id="em-mcp-servers"></div><pre id="em-mcp-log" class="err-detail-pre" role="status"></pre>';
+  UiSelect.bind(container);
+  container.querySelector("#em-mcp-json").value = JSON.stringify(config, null, 2);
+  container.querySelector("#em-mcp-scope").onchange = (event) => { emMcpScope = event.target.value; void renderEmMcp(container); };
+  const log = (text) => { if (container.isConnected && seq === emRenderSeq && emTab === "mcp") container.querySelector("#em-mcp-log").textContent = text; };
+  const save = async (apply) => {
+    const scope = emMcpScope;
+    const text = container.querySelector("#em-mcp-json").value;
+    if (apply && !await confirmDialog({ title: "保存 MCP 配置", message: "原配置会备份。启用的服务可以执行系统命令；下一次重连会加载它们。", okText: "备份并保存" })) return;
+    const response = await emApiCall(() => api.piMcpSave({ scope, text, apply, expectedFile: result.file }), "MCP 保存失败");
+    if (!response.ok) return log(response.error);
+    if (response.bundle) applyConnectData(response.bundle);
+    log(`${apply ? "已备份并保存" : "仅预览，未保存或启动"}：${response.servers.join("、")}`);
+  };
+  container.querySelector("#em-mcp-preview").onclick = () => save(false);
+  container.querySelector("#em-mcp-save").onclick = () => save(true);
+  const run = async (action, name) => {
+    log("正在执行…");
+    const response = await emApiCall(() => api.piMcpRun({ scope: emMcpScope, action, name }), "MCP 操作失败");
+    log(response.output || response.error || "完成");
+  };
+  container.querySelector("#em-mcp-list").onclick = () => run("list");
+  const servers = container.querySelector("#em-mcp-servers");
+  for (const [name, server] of Object.entries(config.mcpServers)) {
+    const row = document.createElement("div"); row.className = "em-row";
+    row.innerHTML = `<div class="em-row-main"><b>${escapeHtml(name)}</b><p>${server.enabled === false ? "已禁用" : "已启用"} · ${escapeHtml(server.exposure || "codemode")}</p></div>` +
+      '<button class="btn" data-action="toggle">启停</button><button class="btn" data-action="login">登录</button><button class="btn" data-action="logout">登出</button><button class="btn" data-action="reconnect">重连</button>';
+    row.querySelectorAll("[data-action]").forEach((button) => { button.onclick = () => {
+      if (button.dataset.action === "toggle") {
+        try { const draft = JSON.parse(container.querySelector("#em-mcp-json").value); draft.mcpServers[name].enabled = draft.mcpServers[name].enabled === false;
+          container.querySelector("#em-mcp-json").value = JSON.stringify(draft, null, 2); log("启停已写入草稿，请备份并保存"); }
+        catch { log("请先修正 JSON 配置"); }
+      } else void run(button.dataset.action, name);
+    }; });
+    servers.appendChild(row);
+  }
 }
 
 const EM_TYPE_HINT = {

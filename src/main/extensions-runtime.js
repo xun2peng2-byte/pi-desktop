@@ -164,4 +164,4 @@ function runPackageCommand(action, source, onOutput) {
   });
 }
 
-module.exports = { diagnoseExtensions, parseLoadErrors, runPackageCommand };
+module.exports = { diagnoseExtensions, parseLoadErrors, runPackageCommand, nodeRuntimeEnv };

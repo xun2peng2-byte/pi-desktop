@@ -114,6 +114,22 @@ function outputPath(cwd, requested, format) {
 async function generateImage(prompt, options = {}) {
   const text = String(prompt || "").trim();
   if (!text) throw new Error("生图 prompt 不能为空");
+  const selected = options.imageModel;
+  if (selected?.provider === "openrouter" && options.loadModelRuntime) {
+    const runtime = await options.loadModelRuntime();
+    const model = runtime.getModelOfType("image", selected.provider, selected.model);
+    if (!model) throw new Error("所选原生生图模型不存在，请刷新模型目录");
+    const result = await runtime.generateImages(model, { input: [{ type: "text", text }] }, { signal: AbortSignal.timeout(options.timeoutMs || 120000) });
+    if (result.stopReason !== "stop") throw new Error(result.errorMessage || "原生生图失败或已取消");
+    const image = result.output.find((block) => block.type === "image");
+    if (!image) throw new Error("原生生图未返回图片");
+    const format = Object.keys(OUTPUT_FORMATS).find((key) => OUTPUT_FORMATS[key] === image.mimeType);
+    if (!format) throw new Error(`原生生图返回不支持的格式：${image.mimeType}`);
+    const bytes = validateImageBytes(Buffer.from(image.data, "base64"), format);
+    const target = outputPath(options.cwd || process.cwd(), options.path, format);
+    fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, bytes);
+    return { path: target, data: bytes.toString("base64"), mimeType: image.mimeType, providerId: model.provider, modelId: model.id, bytes: bytes.length, usage: result.usage };
+  }
   const env = options.env || process.env;
   const provider = findImageModel(options.providers, options.imageModel, env);
   if (!provider) throw new Error("未找到生图模型配置；请在供应商管理器中标记模型为「支持生图」并选择它");

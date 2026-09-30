@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { normalizeServiceTier, repriceUsage, resolveServiceTier } from "../usage-records.js";
 import {
   buildContextEntries,
   convertToLlm,
@@ -9,8 +11,11 @@ import type {
   SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
+  createAssistantMessageEventStream,
+  streamSimpleOpenAICodexResponses as streamCodex,
   convertResponsesMessages,
   convertResponsesTools,
+  normalizeContext,
 } from "@earendil-works/pi-ai";
 
 export const REMOTE_COMPACTION_KIND = "pi-desktop.codex-remote-compaction";
@@ -35,6 +40,19 @@ export interface RemoteCompactionDetails {
 
 function isObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// 每次请求读取已落盘的设置：Pi 频道无需重启，下一次请求即跟随 Fast 开关。
+function applyCodexFastMode(payload: JsonObject): JsonObject {
+  const file = process.env.PI_DESKTOP_CODEX_CONFIG_PATH;
+  if (!file) return payload;
+  let enabled = false;
+  try {
+    enabled = JSON.parse(readFileSync(file, "utf8")).codexFastMode === true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return enabled ? { ...payload, service_tier: "priority" } : payload;
 }
 
 export function isRemoteCompactionDetails(value: unknown): value is RemoteCompactionDetails {
@@ -87,7 +105,7 @@ function buildInput(event: SessionBeforeCompactEvent, model: JsonObject): JsonOb
   ]);
   const converted = convertResponsesMessages(
     model,
-    { systemPrompt: "", messages },
+    normalizeContext({ systemPrompt: "", messages }),
     ALLOWED_TOOL_CALL_PROVIDERS,
     { includeSystemPrompt: false },
   ) as JsonObject[];
@@ -135,6 +153,7 @@ async function parseCompactionResponse(response: Response) {
   if (!response.ok) throw new Error(`Codex remote compaction failed (${response.status}): ${text}`);
   const output: JsonObject[] = [];
   let usage: JsonObject | undefined;
+  let serviceTier: string | null = null;
   let completed = false;
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith("data:")) continue;
@@ -153,13 +172,14 @@ async function parseCompactionResponse(response: Response) {
     if (event.type === "response.completed" || event.type === "response.done") {
       completed = true;
       usage = event.response?.usage;
+      serviceTier = normalizeServiceTier(event.response?.service_tier);
     }
   }
   if (!completed) throw new Error("Codex remote compaction stream ended before completion");
   if (output.length !== 1 || output[0].type !== "compaction") {
     throw new Error("Codex remote compaction returned no compaction item");
   }
-  return { output, usage };
+  return { output, usage, serviceTier };
 }
 
 function toUsage(raw: JsonObject | undefined) {
@@ -253,7 +273,7 @@ export async function compactWithCodex(
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model as any);
   if (!auth.ok || !auth.apiKey) throw new Error(auth.ok ? "Codex OAuth credential is empty" : auth.error);
   const sessionId = ctx.sessionManager.getSessionId();
-  const body = {
+  const body = applyCodexFastMode({
     model: model.id,
     store: false,
     stream: true,
@@ -266,7 +286,7 @@ export async function compactWithCodex(
     prompt_cache_key: sessionId,
     text: { verbosity: "low" },
     include: ["reasoning.encrypted_content"],
-  };
+  });
   const response = await fetch(resolveResponsesUrl(auth.baseUrl || model.baseUrl), {
     method: "POST",
     headers: buildHeaders(auth.apiKey, extractAccountId(auth.apiKey), sessionId, auth.headers as JsonObject),
@@ -286,7 +306,7 @@ export async function compactWithCodex(
     summary: REMOTE_COMPACTION_SUMMARY,
     firstKeptEntryId: event.preparation.firstKeptEntryId,
     tokensBefore: event.preparation.tokensBefore,
-    usage: toUsage(result.usage),
+    usage: repriceUsage({ ...toUsage(result.usage), serviceTier: resolveServiceTier(result.serviceTier, body.service_tier || "default") }, model.cost, Date.now(), CODEX_PROVIDER),
     details,
   };
 }
@@ -308,7 +328,43 @@ export function replayRemoteCompaction(payload: unknown, ctx: ExtensionContext):
   };
 }
 
+// 每个流独立保存档位：后台缓存预热/嵌套请求不能串改前台请求的计费状态。
+export function streamCodexSubscription(...[model, context, options]: Parameters<typeof streamCodex>) {
+  const output = createAssistantMessageEventStream();
+  let requestTier: string | null = null;
+  let responseTier: string | null = null;
+  const upstream = streamCodex(model, context, {
+    ...options,
+    onPayload: async (payload, requestModel) => {
+      const replaced = await options?.onPayload?.(payload, requestModel);
+      const body = (replaced ?? payload) as JsonObject;
+      requestTier = normalizeServiceTier(body.service_tier) || "default";
+      return body;
+    },
+    onProviderStreamEvent: async (data, requestModel) => {
+      if (isObject(data)) responseTier = normalizeServiceTier(data.response?.service_tier) || responseTier;
+      await options?.onProviderStreamEvent?.(data, requestModel);
+    },
+  });
+  void (async () => {
+    for await (const event of upstream) {
+      if (event.type === "done" || event.type === "error") {
+        const message = event.type === "done" ? event.message : event.error;
+        message.usage = { ...message.usage, ...repriceUsage({ ...message.usage,
+          serviceTier: resolveServiceTier(responseTier, requestTier) }, model.cost, message.timestamp, CODEX_PROVIDER) };
+      }
+      output.push(event);
+    }
+    output.end();
+  })();
+  return output;
+}
+
 export default function codexRemoteCompactionExtension(pi: ExtensionAPI) {
+  pi.registerProvider(CODEX_PROVIDER, {
+    api: CODEX_API,
+    streamSimple: (model, context, options) => streamCodexSubscription(model as any, context, options),
+  });
   pi.on("session_before_compact", async (event, ctx) => {
     if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return undefined;
     try {
@@ -321,10 +377,11 @@ export default function codexRemoteCompactionExtension(pi: ExtensionAPI) {
     }
   });
   pi.on("before_provider_request", async (event, ctx) => {
+    if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return event.payload;
     if (!isObject(event.payload) || !Array.isArray(event.payload.input)) return event.payload;
     try {
       const replaced = await replaceMagicCompaction(pi, ctx, event.payload);
-      return replaced || replayRemoteCompaction(event.payload, ctx);
+      return applyCodexFastMode((replaced || replayRemoteCompaction(event.payload, ctx)) as JsonObject);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(message, "error");

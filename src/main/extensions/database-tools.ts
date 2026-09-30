@@ -45,7 +45,10 @@ function formatResult(result: BridgeResult): string {
 export default function databaseToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: TOOL_NAME,
+    ...require("./tool-policy.js").toolPolicy(TOOL_NAME),
     label: "数据库",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+    outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
       "Discover and read databases saved in pi-desktop without asking the user to attach them manually. " +
       "Actions: list returns a credential-free source catalog; schema without scope lists every live database/schema on a source, " +
@@ -129,6 +132,7 @@ export default function databaseToolsExtension(pi: ExtensionAPI) {
       if (!response.ok || !result.ok) throw new Error(result.error || `数据库代理请求失败（HTTP ${response.status}）`);
 
       return {
+        structuredContent: result,
         content: [{ type: "text", text: formatResult(result) }],
         details: {
           action: result.action || params.action,
@@ -143,7 +147,7 @@ export default function databaseToolsExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async () => {
     const active = pi.getActiveTools();
-    if (!active.includes(TOOL_NAME)) pi.setActiveTools([...active, TOOL_NAME]);
+    if (!require("./tool-policy.js").toolPolicy(TOOL_NAME).exposure && !active.includes(TOOL_NAME)) pi.setActiveTools([...active, TOOL_NAME]);
   });
 }
 

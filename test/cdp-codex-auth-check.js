@@ -166,6 +166,34 @@ async function main() {
   await checkAccountGroups(evaluate);
 
   await evaluate(`els.providersOverlay.classList.add("hidden")`);
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(200);
+  const fast = await evaluate(`(() => {
+    const model = { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "openai-codex", api: "openai-codex-responses", contextWindow: 1000000, reasoning: true };
+    state.session = { kernel: "pi", model, thinkingLevel: "high" };
+    state.models = [model];
+    state.codexAccountConnected = true;
+    state.codexFastMode = true;
+    updatePickerLabels();
+    const toggle = document.getElementById("codex-fast-toggle");
+    return { visible: toggle.checkVisibility(), active: toggle.classList.contains("active"), checked: toggle.getAttribute("aria-checked"), model: document.getElementById("model-picker-label").textContent };
+  })()`);
+  check("Pi 官方 Codex 模型显示已开启 Fast", fast.visible && fast.active && fast.checked === "true" && fast.model === "GPT-6.1 Sol", fast);
+  const fastShot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  fs.writeFileSync(path.join(ARTIFACTS, "pi-codex-fast.png"), Buffer.from(fastShot.data, "base64"));
+  const switched = await evaluate(`(() => {
+    state.session.model = { ...state.session.model, provider: "openai", api: "openai-responses" };
+    updatePickerLabels();
+    return document.getElementById("codex-fast-toggle").classList.contains("hidden");
+  })()`);
+  check("切换到 API Key 模型立即隐藏 Fast", switched, {});
+  const loggedOut = await evaluate(`(() => {
+    state.session.model = { ...state.session.model, provider: "openai-codex", api: "openai-codex-responses" };
+    state.codexAccountConnected = false;
+    updatePickerLabels();
+    return document.getElementById("codex-fast-toggle").classList.contains("hidden");
+  })()`);
+  check("退出官方登录后立即隐藏 Fast", loggedOut, {});
   ws.close();
   console.log(failures ? `${failures} check(s) failed` : "All checks passed");
   process.exit(failures ? 1 : 0);

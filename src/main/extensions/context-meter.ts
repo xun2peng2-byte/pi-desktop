@@ -42,11 +42,12 @@ function reportBreakdown(pi: ExtensionAPI, ctx: MeterContext): void {
     ctx.ui.setStatus(STATUS_KEY, undefined);
     return;
   }
-  const systemTokens = estimateTokens(ctx.getSystemPrompt());
-  const toolsTokens = estimateToolsTokens(pi);
+  const systemTokens = Math.min(usage.tokens, estimateTokens(ctx.getSystemPrompt()));
+  const toolsTokens = Math.min(Math.max(0, usage.tokens - systemTokens), estimateToolsTokens(pi));
   ctx.ui.setStatus(
     STATUS_KEY,
     JSON.stringify({
+      estimated: true,
       systemTokens,
       toolsTokens,
       messageTokens: Math.max(0, usage.tokens - systemTokens - toolsTokens),

@@ -30,4 +30,24 @@ function resolvePiCli() {
   return null;
 }
 
-module.exports = { resolvePiCli };
+function piPackageRoot(cli = resolvePiCli()) {
+  if (!cli) return null;
+  let dir = path.dirname(cli);
+  while (dir !== path.dirname(dir)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+      if (pkg.name === "@earendil-works/pi-coding-agent") return dir;
+    } catch { /* Walk from the CLI to its package, never to the user's global npm. */ }
+    dir = path.dirname(dir);
+  }
+  return null;
+}
+
+function resolvePiSdk(cli) {
+  const root = piPackageRoot(cli);
+  if (!root) throw new Error("找不到 Pi SDK 包根");
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  return path.join(root, pkg.exports?.["."]?.import || pkg.main || "dist/index.js");
+}
+
+module.exports = { resolvePiCli, resolvePiSdk, piPackageRoot };

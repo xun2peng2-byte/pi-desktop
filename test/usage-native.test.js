@@ -59,7 +59,7 @@ function writeFixture(root) {
     message("u1", "s1", { role: "user", timestamp: t0 + 1000, content: [{ type: "text", text: "hello" }] }, t0 + 1000),
     message("a1", "u1", {
       role: "assistant", timestamp: t0 + 1000, provider: "p1", model: "m1",
-      usage: usage(10, 5), stopReason: "stop", content: [],
+      usage: { ...usage(10, 5), serviceTier: "priority" }, stopReason: "stop", content: [],
     }, t0 + 2000),
     message("tool1", "a1", {
       role: "toolResult", timestamp: t0 + 3000, provider: "p1", model: "m1",

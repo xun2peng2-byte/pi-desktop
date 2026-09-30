@@ -6,7 +6,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 
-const PROTOCOL_VERSION = 1;
+const PROTOCOL_VERSION = 2;
 const NATIVE_ROOT = path.join("runtime", "native", "usage-parser");
 const BINARY_BASENAME = "pi-usage-parser";
 const MAX_OUTPUT_BYTES = 128 * 1024 * 1024;

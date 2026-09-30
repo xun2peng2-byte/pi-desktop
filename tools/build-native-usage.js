@@ -15,6 +15,7 @@ const {
   nativeUsageParserPath,
   sha256,
   verifyNativeUsageParserBundle,
+  PROTOCOL_VERSION,
 } = require("../src/main/usage-native");
 
 function log(message) {
@@ -47,6 +48,7 @@ function metadataFor(binary) {
     binary: binaryName(),
     sha256: sha256(binary),
     packageVersion: PKG.version,
+    protocol: PROTOCOL_VERSION,
   };
 }
 
@@ -71,18 +73,18 @@ function installBinary(source, { root = ROOT } = {}) {
   return destination;
 }
 
-function tryExisting() {
+function tryExisting(root = ROOT) {
   try {
-    const result = verifyNativeUsageParserBundle({ appRoot: ROOT });
-    return result.available ? result.path : null;
+    const result = verifyNativeUsageParserBundle({ appRoot: root });
+    return result.available && result.metadata.protocol === PROTOCOL_VERSION ? result.path : null;
   } catch {
     return null;
   }
 }
 
-function buildNativeUsageParser({ required = false, force = false } = {}) {
+function buildNativeUsageParser({ required = false, force = false, root = ROOT } = {}) {
   if (!force) {
-    const existing = tryExisting();
+    const existing = tryExisting(root);
     if (existing) {
       log(`已存在有效二进制：${path.relative(ROOT, existing)}`);
       return { available: true, path: existing, built: false };
@@ -110,14 +112,14 @@ function buildNativeUsageParser({ required = false, force = false } = {}) {
 
   // Resolve the Cargo output explicitly so a future runtime path change cannot
   // move the build artifact lookup.
-  const cargoBinary = path.join(CRATE_ROOT, "target", "release", binaryName());
+  const cargoBinary = path.join(process.env.CARGO_TARGET_DIR || path.join(CRATE_ROOT, "target"), "release", binaryName());
   if (!fs.existsSync(cargoBinary)) {
     const message = `Cargo 构建完成但未找到 ${path.relative(ROOT, cargoBinary)}`;
     if (required) throw new Error(message);
     warn(`${message}，运行时使用 JavaScript 回退`);
     return { available: false, reason: "binary-missing" };
   }
-  const installed = installBinary(cargoBinary);
+  const installed = installBinary(cargoBinary, { root });
   log(`已生成 ${path.relative(ROOT, installed)}`);
   return { available: true, path: installed, built: true };
 }

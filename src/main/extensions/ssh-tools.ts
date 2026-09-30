@@ -104,7 +104,10 @@ async function callBridge<T>(path: string, body: unknown, signal: AbortSignal, c
 export default function sshToolsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: EXEC_TOOL_NAME,
+    ...require("./tool-policy.js").toolPolicy(EXEC_TOOL_NAME),
     label: "SSH",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
       "Execute a shell command on a saved pi-desktop SSH connection. " +
       "Use the exact name inside an @ssh[name] reference as connection. " +
@@ -137,6 +140,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
       }
       return {
         content: [{ type: "text", text: output || `[SSH 命令成功，无输出；${meta}]` }],
+        structuredContent: result,
         details: {
           connection: result.connection?.name || params.connection,
           exitCode: result.exitCode,
@@ -150,7 +154,10 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: TRANSFER_TOOL_NAME,
+    ...require("./tool-policy.js").toolPolicy(TRANSFER_TOOL_NAME),
     label: "SSH 传输",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    outputSchema: Type.Object({}, { additionalProperties: true }),
     description:
       "Copy files and directories between this computer and a saved pi-desktop SSH connection over SFTP. " +
       "ssh_exec runs shell commands only and cannot carry file content, so use ssh_transfer whenever bytes must move. " +
@@ -204,6 +211,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
       ].join("\n");
       return {
         content: [{ type: "text", text: summary }],
+        structuredContent: result,
         details: {
           connection: result.connection?.name || params.connection,
           direction: result.direction,
@@ -220,7 +228,7 @@ export default function sshToolsExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async () => {
     const active = pi.getActiveTools();
-    const missing = TOOL_NAMES.filter((name) => !active.includes(name));
+    const missing = TOOL_NAMES.filter((name) => !active.includes(name) && !require("./tool-policy.js").toolPolicy(name).exposure);
     if (missing.length) pi.setActiveTools([...active, ...missing]);
   });
 

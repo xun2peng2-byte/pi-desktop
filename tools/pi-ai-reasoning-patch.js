@@ -27,6 +27,8 @@ const LOOP_ANCHOR = [
 const LOOP_PATCHED = [
   "    let lastRole = null;",
   "    let seenUserTurn = false;",
+  '    const stripReasoning = model.provider === "deepseek" || model.compat?.thinkingFormat === "deepseek";',
+  '    const lastUserIndex = transformedMessages.findLastIndex((message) => message.role === "user");',
   "    for (let i = 0; i < transformedMessages.length; i++) {",
   "        const msg = transformedMessages[i];",
 ].join("\n");
@@ -42,7 +44,7 @@ function patchedUserBlock(anchor) {
     "            // New user turn: strip reasoning_content from prior assistant messages.",
     "            // DeepSeek only requires it within the same tool loop; keeping it bloats",
     "            // the prefix and breaks byte-for-byte cache equality (non-deterministic).",
-    "            if (!seenUserTurn) {",
+    "            if (!seenUserTurn && stripReasoning && i === lastUserIndex) {",
     "                seenUserTurn = true;",
     "                for (const prior of params) {",
     '                    if (prior && prior.role === "assistant") {',
@@ -60,11 +62,11 @@ function patchedUserBlock(anchor) {
 const SIGNATURE_FORMS = [
   {
     from: "                    if (signature && isOpenAICompletionsReasoningField(signature)) {",
-    to: "                    if (signature && isOpenAICompletionsReasoningField(signature) && !seenUserTurn) {",
+    to: "                    if (signature && isOpenAICompletionsReasoningField(signature) && (!stripReasoning || i > lastUserIndex)) {",
   },
   {
     from: "                    if (signature && signature.length > 0) {",
-    to: "                    if (signature && signature.length > 0 && !seenUserTurn) {",
+    to: "                    if (signature && signature.length > 0 && (!stripReasoning || i > lastUserIndex)) {",
   },
 ];
 
@@ -83,6 +85,14 @@ function applyReasoningPatch(piDir) {
     source = fs.readFileSync(file, "utf8");
   } catch (error) {
     return { ok: false, reason: error && error.code === "ENOENT" ? "missing" : "read-failed" };
+  }
+  if (source.includes("let seenUserTurn = false;") && !source.includes("const lastUserIndex =")) {
+    source = source.replace("    let seenUserTurn = false;\n", "");
+    for (const anchor of USER_ANCHORS) {
+      const oldBlock = patchedUserBlock(anchor).replace("if (!seenUserTurn && stripReasoning && i === lastUserIndex)", "if (!seenUserTurn)");
+      source = source.replace(oldBlock, anchor);
+    }
+    source = source.replace(" && !seenUserTurn", "");
   }
   const hasStrip = source.includes("delete prior.reasoning_content;");
   const hasGate = SIGNATURE_FORMS.some((form) => source.includes(form.to));

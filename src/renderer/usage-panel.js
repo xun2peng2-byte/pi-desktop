@@ -149,7 +149,7 @@ window.UsagePanel = (() => {
         </div>
         <div class="usage-summary-side">
           <div><span>请求数</span><strong>${fmtExactTokens(d.requests)}</strong></div>
-          <div><span>总成本</span><strong class="money">${fmtMoney(d.cost)}</strong></div>
+          <div data-tip="按模型配置价格估算；Codex Fast 按订阅套餐额度 ×2.5 折算，非实际美元扣费。官方额度接口已包含 Fast 消耗，不重复乘倍数。未记录档位的历史请求不追溯加价。"><span>估算总成本</span><strong class="money">${fmtMoney(d.cost)}</strong></div>
         </div>
       </div>
       <div class="usage-metric-grid">
@@ -263,7 +263,7 @@ window.UsagePanel = (() => {
         return `<tr${r.cacheDrop ? ' class="usage-cache-drop"' : ""}>
           <td class="mono">${fmtDateTime(r.timestamp)}</td>
           <td>${escapeHtml(r.providerName || r.provider)}</td>
-          <td class="mono">${escapeHtml(r.model)}</td>
+          <td class="mono">${escapeHtml(r.model)}${r.provider === "openai-codex" && ["priority", "fast"].includes(u.serviceTier) ? '<span class="usage-fast-badge" data-tip="本次请求使用 Fast：订阅套餐额度 ×2.5 折算，非实际美元扣费">Fast ×2.5</span>' : ""}</td>
           <td>${escapeHtml(r.thinkingLevel || "-")}</td>
           <td class="num"><strong>${fmtExactTokens(u.input)}</strong><small>R${fmtExactTokens(u.cacheRead)}</small></td>
           <td class="num">${fmtExactTokens(u.output)}</td>

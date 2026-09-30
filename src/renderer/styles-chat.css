@@ -1,3 +1,7 @@
+/* 嵌套调用归属父工具；历史只恢复有界摘要，不伪造完整输出。 */
+.tool-nested-calls { margin: 4px 0 4px 30px; color: var(--text-muted); font-size: 12px; }
+.tool-nested-calls summary { cursor: pointer; }
+.tool-nested-calls > button { display: block; max-width: 100%; text-align: left; margin-top: 3px; white-space: normal; }
 /* ---------------- 聊天区 ---------------- */
 
 .chat-scroll-region { position: relative; flex: 1; min-height: 0; }

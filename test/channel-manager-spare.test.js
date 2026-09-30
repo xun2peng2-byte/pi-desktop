@@ -260,6 +260,38 @@ test("channel manager exposes the command routing API used by agent IPC", async 
   assert.equal(clients[0].commands.at(-1).type, "set_model");
 });
 
+test("新版 handled 不等待不存在的 run，queued 不清掉运行态", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  const client = clients[0];
+  const original = client.sendCommand.bind(client);
+  let disposition = "handled";
+  client.sendCommand = (command) => command.type === "prompt"
+    ? Promise.resolve({ success: true, data: { disposition } }) : original(command);
+  await manager.sendCommand({ type: "prompt", message: "/local" });
+  assert.equal(channel.promptPending, false);
+  assert.equal(channel.runPhase, "idle");
+  client.emit("event", { type: "agent_start" });
+  disposition = "queued";
+  await manager.sendCommand({ type: "prompt", message: "queued", streamingBehavior: "followUp" });
+  assert.equal(channel.streaming, true);
+});
+
+test("并行和嵌套工具结束不提前离开工具阶段", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  clients[0].emit("event", { type: "agent_start" });
+  clients[0].emit("event", { type: "tool_execution_start", toolCallId: "parent" });
+  clients[0].emit("event", { type: "tool_execution_start", toolCallId: "parent/1", parentToolCallId: "parent" });
+  clients[0].emit("event", { type: "tool_execution_end", toolCallId: "parent/1", parentToolCallId: "parent" });
+  assert.equal(manager.activeChannel().runPhase, "tool");
+  clients[0].emit("event", { type: "tool_execution_end", toolCallId: "parent" });
+  assert.equal(manager.activeChannel().runPhase, "thinking");
+});
+
 test("手机对已过期回收的会话发命令前无头重挂，不会误发到当前会话", async (t) => {
   const { manager, clients } = createHarness();
   t.after(() => manager.killAllChannels());

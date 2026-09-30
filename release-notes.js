@@ -7,6 +7,14 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.21",
+      date: "2026-09-29",
+      title: "PI Desktop v1.5.21 更新",
+      highlights: [
+        "PI Desktop v1.5.21 更新",
+      ],
+    },
+    {
       version: "1.5.20",
       date: "2026-09-22",
       title: "远程控制与数据库操作可靠性改进",

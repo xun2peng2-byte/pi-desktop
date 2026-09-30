@@ -1,0 +1,248 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
+const { resolvePiSdk, piPackageRoot } = require("./pi-path");
+const { nodeRuntimeEnv } = require("./extensions-runtime");
+
+const BUILTINS = ["mcp", "llama.cpp", "codemode", "tool-search"];
+const EXPOSURES = ["direct", "codemode", "codemode-deferred", "deferred", "hidden"];
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (error) { if (error.code === "ENOENT") return {}; throw new Error(`配置文件不能读取，未覆盖原文件：${file}`); }
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + "\n");
+  fs.renameSync(temp, file);
+}
+
+function validateMcp(config) {
+  if (!config || typeof config !== "object" || Array.isArray(config) || !config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers)) throw new Error("需要 mcpServers 对象");
+  for (const [name, server] of Object.entries(config.mcpServers)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || !server || typeof server !== "object" || Array.isArray(server)) throw new Error(`无效 MCP 服务：${name}`);
+    if (server.type === "sse") throw new Error(`${name} 使用旧 SSE，原生 MCP 不支持；请保留旧适配器或改为 streamable HTTP`);
+    if (server.type && !["stdio", "http", "streamable-http"].includes(server.type)) throw new Error(`${name} 传输类型无效`);
+    if (!!server.command === !!server.url) throw new Error(`${name} 必须且只能设置 command 或 url`);
+    if (server.command && (typeof server.command !== "string" || !server.command.trim() || server.command.includes("\0"))) throw new Error(`${name} command 无效`);
+    if (server.args && (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== "string" || arg.includes("\0")))) throw new Error(`${name} args 必须是文本数组`);
+    if (server.url && !/^https?:\/\//i.test(server.url)) throw new Error(`${name} 需要 HTTP(S) URL`);
+    if (server.exposure && !EXPOSURES.includes(server.exposure)) throw new Error(`${name} exposure 无效`);
+    if (server.enabled != null && typeof server.enabled !== "boolean") throw new Error(`${name} enabled 必须是布尔值`);
+    if (server.timeout != null && (!Number.isFinite(server.timeout) || server.timeout <= 0 || server.timeout > 3600)) throw new Error(`${name} timeout 无效`);
+    if (server.toolExposure && (typeof server.toolExposure !== "object" || Object.values(server.toolExposure).some((value) => !EXPOSURES.includes(value)))) throw new Error(`${name} toolExposure 无效`);
+  }
+  return config;
+}
+
+class PiServices {
+  constructor({ resolvePiCli, getAgentDir, getCwd, openExternal, sendToRenderer, agentRuntime, spawnFn = spawn, loadSdk } = {}) {
+    Object.assign(this, { resolvePiCli, getAgentDir, getCwd, openExternal, sendToRenderer, agentRuntime, spawnFn, loadSdk });
+    this.loginController = null;
+  }
+
+  sdk() { return this.loadSdk ? this.loadSdk() : import(pathToFileURL(resolvePiSdk(this.resolvePiCli())).href); }
+  async runtime() {
+    const { ModelRuntime } = await this.sdk();
+    const dir = this.getAgentDir();
+    return ModelRuntime.create({ authPath: path.join(dir, "auth.json"), modelsPath: path.join(dir, "models.json"),
+      modelsStorePath: path.join(dir, "models-store.json"), refreshOnCreate: false });
+  }
+
+  async trust() {
+    const cwd = this.getCwd();
+    if (!cwd) return { cwd: null, required: false, trusted: false, decision: null };
+    if (this.agentRuntime?.isWsl) {
+      const result = await this.runTrust(cwd, "inspect");
+      if (!result.success) throw new Error(result.output || "WSL 项目信任读取失败");
+      return { ...JSON.parse(result.stdout), cwd };
+    }
+    const { ProjectTrustStore, hasTrustRequiringProjectResources } = await this.sdk();
+    const store = new ProjectTrustStore(this.getAgentDir());
+    const decision = store.get(cwd);
+    const settings = readJson(path.join(this.getAgentDir(), "settings.json"));
+    return { cwd, required: hasTrustRequiringProjectResources(cwd), decision,
+      trusted: decision === true || (decision == null && settings.defaultProjectTrust === "always") };
+  }
+
+  async setTrust(decision) {
+    if (decision !== true && decision !== false && decision !== null) throw new Error("无效的信任决定");
+    const cwd = this.getCwd();
+    if (!cwd) throw new Error("请先选择项目");
+    if (this.agentRuntime?.isWsl) { const result = await this.runTrust(cwd, "set", decision); if (!result.success) throw new Error(result.output || "WSL 项目信任保存失败"); return this.trust(); }
+    const { ProjectTrustStore } = await this.sdk();
+    new ProjectTrustStore(this.getAgentDir()).set(cwd, decision);
+    return this.trust();
+  }
+
+  async configPath(scope) {
+    if (scope === "global") return path.join(this.getAgentDir(), "mcp.json");
+    if (scope !== "project") throw new Error("MCP 范围无效");
+    const trust = await this.trust();
+    if (!trust.cwd || !trust.trusted) throw new Error("先信任当前项目，才能编辑或启动项目 MCP 服务");
+    return path.join(trust.cwd, ".pi", "mcp.json");
+  }
+
+  async integration() {
+    const settings = readJson(path.join(this.getAgentDir(), "settings.json"));
+    const trust = await this.trust();
+    const adapters = (settings.packages || []).filter((item) => /pi-mcp-adapter/.test(typeof item === "string" ? item : item?.source || ""));
+    return { trust, adapterInstalled: adapters.length > 0, builtins: BUILTINS.map((name) => ({ name,
+      enabled: !(settings.extensions || []).includes(`-builtin:${name}`) })),
+      codemode: settings.codemode || {}, defaultTools: settings.defaultTools || [],
+      diagnosticEnabled: settings.desktopProviderDiagnostics === true, toolExposure: settings.desktopToolExposure || {},
+      implementation: settings.desktopMcpImplementation || (adapters.length ? "adapter" : "native") };
+  }
+
+  async configureBuiltin({ name, enabled, codemode, diagnostics, implementation, toolExposure }) {
+    const file = path.join(this.getAgentDir(), "settings.json");
+    const settings = readJson(file);
+    if (implementation) {
+      if (!["native", "adapter"].includes(implementation)) throw new Error("MCP 实现无效");
+      const saved = settings.desktopMcpAdapterBackup || {};
+      if (implementation === "adapter" && !Object.keys(saved).length && !(settings.packages || []).some((entry) => /pi-mcp-adapter/.test(typeof entry === "string" ? entry : entry?.source || ""))) throw new Error("未安装旧 MCP 适配器，不能切换到不可用的实现");
+      settings.packages = (settings.packages || []).map((entry) => {
+        const source = typeof entry === "string" ? entry : entry?.source;
+        if (!/pi-mcp-adapter/.test(source || "")) return entry;
+        if (implementation === "native") {
+          if (!Object.hasOwn(saved, source)) saved[source] = entry;
+          return { ...(typeof entry === "string" ? { source } : entry), extensions: [] };
+        }
+        return saved[source] || entry;
+      });
+      settings.desktopMcpAdapterBackup = saved;
+      settings.desktopMcpImplementation = implementation;
+      settings.extensions = (settings.extensions || []).filter((value) => !["+builtin:mcp", "-builtin:mcp"].includes(value));
+      settings.extensions.push(implementation === "native" ? "+builtin:mcp" : "-builtin:mcp");
+    }
+    if (toolExposure != null) {
+      const names = ["browser", "database", "ssh_exec", "ssh_transfer", "generate_image", "describe_image", "test_run", "todo_batch", "apply_patch"];
+      if (!toolExposure || typeof toolExposure !== "object" || Array.isArray(toolExposure) || Object.entries(toolExposure).some(([key, value]) => !names.includes(key) || !["direct", "model-only", "codemode", "deferred", "hidden"].includes(value))) throw new Error("工具暴露策略无效");
+      settings.desktopToolExposure = toolExposure;
+    }
+    if (name) {
+      if (!BUILTINS.includes(name) || typeof enabled !== "boolean") throw new Error("无效内置扩展设置");
+      settings.extensions = (settings.extensions || []).filter((value) => value !== `+builtin:${name}` && value !== `-builtin:${name}`);
+      settings.extensions.push(`${enabled ? "+" : "-"}builtin:${name}`);
+    }
+    if (codemode) {
+      if (!["on", "only"].includes(codemode.mode) || !Number.isSafeInteger(codemode.inlineBudget) || codemode.inlineBudget < 0 || codemode.inlineBudget > 30000) throw new Error("无效 codemode 设置");
+      settings.codemode = { ...settings.codemode, ...codemode };
+      const tools = (settings.defaultTools || []).filter((value) => !["codemode", "+codemode", "-codemode", "tool_search", "+tool_search", "-tool_search"].includes(value));
+      settings.defaultTools = [...tools, codemode.enabled === false ? "-codemode" : "+codemode", codemode.enabled === false ? "-tool_search" : "+tool_search"];
+    }
+    if (diagnostics != null) { if (typeof diagnostics !== "boolean") throw new Error("诊断开关无效"); settings.desktopProviderDiagnostics = diagnostics; }
+    writeJson(file, settings);
+    return this.integration();
+  }
+
+  async mcpRead(scope) {
+    const file = await this.configPath(scope);
+    return { file, config: readJson(file) };
+  }
+
+  async mcpSave({ scope, text, apply = false, expectedFile }) {
+    if (typeof apply !== "boolean") throw new Error("MCP 保存标记必须是布尔值");
+    if (typeof text !== "string" || Buffer.byteLength(text) > 1024 * 1024) throw new Error("MCP 配置超过 1MB 或不是文本");
+    const config = validateMcp(JSON.parse(text));
+    const file = await this.configPath(scope);
+    if (expectedFile && (typeof expectedFile !== "string" || path.resolve(expectedFile) !== path.resolve(file))) throw new Error("项目或配置范围已切换，请刷新后重试");
+    // 预览不会覆盖配置，也不会运行任意服务或展开凭据命令。
+    if (!apply) return { file, servers: Object.keys(config.mcpServers), applied: false };
+    if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.backup-${Date.now()}`);
+    writeJson(file, { ...readJson(file), ...config });
+    return { file, servers: Object.keys(config.mcpServers), applied: true };
+  }
+
+  async mcpRun({ scope, action, name }) {
+    if (!["list", "login", "logout", "reconnect"].includes(action)) throw new Error("MCP 操作无效");
+    const { config, file } = await this.mcpRead(scope);
+    if (action !== "list" && (!/^[A-Za-z0-9_-]+$/.test(name || "") || !Object.hasOwn(config.mcpServers || {}, name))) throw new Error("MCP 服务不存在");
+    const cwd = scope === "project" ? path.dirname(path.dirname(file)) : path.dirname(file);
+    if (action === "reconnect") return { output: "配置已验证；当前会话重连通过 /mcp reconnect 执行", reconnect: name };
+    return this.runCli(["mcp", action, ...(name ? [name] : [])], cwd);
+  }
+
+  runTrust(cwd, operation, decision = null) {
+    const map = (value) => this.agentRuntime.toAgentPath(value);
+    return this.runCli([map(resolvePiSdk(this.resolvePiCli())), map(this.getAgentDir()), map(cwd), operation, JSON.stringify(decision)], cwd,
+      path.resolve(__dirname, "../../tools/pi-project-trust.mjs"));
+  }
+
+  runCli(args, cwd, entry = this.resolvePiCli()) {
+    const { runtimeEnv, nodeExecutable } = nodeRuntimeEnv();
+    return new Promise((resolve, reject) => {
+      const env = { ...runtimeEnv, PI_CODING_AGENT_DIR: this.getAgentDir(), PI_SKIP_VERSION_CHECK: "1" };
+      const launch = this.agentRuntime?.isWsl
+        ? this.agentRuntime.launch(this.agentRuntime.resolveExecutable({ id: "pi" }), [this.agentRuntime.toAgentPath(entry), ...args],
+          { cwd, env: this.agentRuntime.agentEnv({ PI_CODING_AGENT_DIR: this.getAgentDir(), PI_SKIP_VERSION_CHECK: "1" }) })
+        : { executable: nodeExecutable(), args: [entry, ...args] };
+      const child = this.spawnFn(launch.executable, launch.args, {
+        cwd, env,
+        stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+      });
+      let output = "";
+      let stdout = "";
+      const stdoutDecoder = new StringDecoder("utf8");
+      const stderrDecoder = new StringDecoder("utf8");
+      const feed = (decoder) => (chunk) => { output = (output + decoder.write(chunk)).slice(-50000); };
+      child.stdout.on("data", (chunk) => { const text = stdoutDecoder.write(chunk); stdout = (stdout + text).slice(-50000); output = (output + text).slice(-50000); });
+      child.stderr.on("data", feed(stderrDecoder));
+      const timer = setTimeout(() => { child.kill(); reject(new Error("MCP 操作超时")); }, 180000);
+      child.on("error", (error) => { clearTimeout(timer); reject(error); });
+      child.on("close", (code) => { clearTimeout(timer); const tail = stdoutDecoder.end(); stdout += tail; output += tail + stderrDecoder.end(); resolve({ output, stdout, success: code === 0 }); });
+    });
+  }
+
+  async catalog() {
+    const runtime = await this.runtime();
+    const keys = ["type", "id", "provider", "name", "api", "input", "output", "contextWindow", "maxTokens", "reasoning", "cost", "thinkingLevelMap", "inputLimits", "promptCache", "compat"];
+    return { models: runtime.getAllModels().map((model) => Object.fromEntries(keys.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
+      credentials: await runtime.listCredentials() };
+  }
+
+  async loginOpenai() {
+    if (this.loginController) throw new Error("已有登录操作进行中");
+    const controller = new AbortController(); this.loginController = controller;
+    const timer = setTimeout(() => controller.abort(), 180000);
+    try {
+      await (await this.runtime()).login("openai", "oauth", {
+        signal: controller.signal,
+        notify: async (event) => {
+          if (event.type === "auth_url") await this.openExternal(event.url);
+          if (event.type === "device_code") { await this.openExternal(event.verificationUri); this.sendToRenderer("pi:event", { type: "__openai_device_code__", userCode: event.userCode }); }
+        },
+        prompt: (prompt) => {
+          if (prompt.type === "select") {
+            const option = prompt.options.find((item) => ["browser", "device_code"].includes(item.id));
+            if (option) return Promise.resolve(option.id);
+          }
+          // 浏览器回调完成会中止 manual_code 的等待，不记录任何凭据。
+          if (prompt.type === "manual_code") return new Promise((_resolve, reject) => {
+            const signal = prompt.signal || controller.signal;
+            if (signal.aborted) return reject(new Error("登录已取消"));
+            signal.addEventListener("abort", () => reject(new Error("登录已取消")), { once: true });
+          });
+          throw new Error(`此登录要求交互 ${prompt.type}，请使用 Pi CLI /login openai 完成后刷新`);
+        },
+      });
+      return { connected: true };
+    } finally { clearTimeout(timer); this.loginController = null; }
+  }
+
+  async experimentalStatus() {
+    const root = piPackageRoot(this.resolvePiCli());
+    const pkg = root ? readJson(path.join(root, "package.json")) : {};
+    return { productionBackend: "rpc", experimental: true, available: false,
+      reason: "实验 client/server 为 source-only，不进入生产包；使用独立源码探针验证",
+      exports: Object.keys(pkg.exports || {}).filter((name) => name.includes("client") || name.includes("experimental")) };
+  }
+}
+
+module.exports = { BUILTINS, PiServices, readJson, validateMcp, writeJson };

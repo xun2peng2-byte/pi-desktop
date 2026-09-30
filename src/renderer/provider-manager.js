@@ -107,7 +107,8 @@ async function renderProviderList() {
   pmBaseline = null;
   const m = els.providersModal;
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>';
-  const [res, codex] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus()]);
+  const [res, codex, nativeCatalog] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus(),
+    typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null]);
   if (!res || !res.ok) {
     m.innerHTML = `<h3>自定义供应商与模型</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div>`;
     return;
@@ -138,9 +139,15 @@ async function renderProviderList() {
   updatePickerLabels();
 
   let html = `<h3>自定义供应商与模型</h3>`;
+  if (nativeCatalog?.ok) {
+    const connected = nativeCatalog.credentials?.some((entry) => entry.providerId === "openai" && entry.type === "oauth");
+    html += `<div class="em-row"><div class="em-row-main"><b>OpenAI · Sign in with ChatGPT</b><p>${connected ? "已登录" : "使用 ChatGPT 订阅登录"}；保留 Codex legacy 与 API Key 配置。</p></div>` +
+      `<button class="btn" id="pv-openai-login">${connected ? "重新登录" : "登录"}</button><button class="btn" id="pv-openai-cancel">取消登录</button>` +
+      (connected ? '<button class="btn" id="pv-openai-logout">登出</button>' : "") + '</div>';
+  }
   html += `<div class="modal-message">保存在 <span class="mono">${escapeHtml(res.path)}</span>；保存后 pi 自动热重启，新供应商即刻可用。</div>`;
   if (res.error) {
-    html += `<div class="pv-error">models.json 存在语法错误（保存任一供应商将修复重建）：${escapeHtml(res.error)}</div>`;
+    html += `<div class="pv-error">models.json 存在语法错误；请先修正文件，保存不会覆盖或重建原配置：${escapeHtml(res.error)}</div>`;
   }
   const goConnected = Object.keys(providers).some(
     (id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim()
@@ -151,14 +158,17 @@ async function renderProviderList() {
   // 识图模型卡片：列出所有供应商中支持图片输入的模型，供无视觉模型回退与 agent 识图工具使用
   const visionModels = [];
   const imageModels = [];
+  for (const model of nativeCatalog?.models || []) {
+    if (model.type === "image") imageModels.push({ provider: model.provider, id: model.id, name: model.name || model.id });
+  }
   for (const id of ids) {
     const provider = providers[id] || {};
     const modelList = Array.isArray(provider.models) ? provider.models : [];
     for (const model of modelList) {
-      if (model && Array.isArray(model.input) && model.input.includes("image")) {
+      if (model && (!model.type || model.type === "chat") && Array.isArray(model.input) && model.input.includes("image")) {
         visionModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
       }
-      if (model && (model.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(model.id || "")))) {
+      if (model && !imageModels.some((entry) => entry.provider === id && entry.id === String(model.id)) && (model.type === "image" || model.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(model.id || "")))) {
         imageModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
       }
     }
@@ -170,6 +180,7 @@ async function renderProviderList() {
   if (!goConnected) html += renderGoCard(false);
   html += renderVisionModelCard(visionModels, res.visionModel || null);
   html += renderImageModelCard(imageModels, res.imageModel || null);
+  if (nativeCatalog?.ok) html += `<details class="pv-advanced"><summary>原生模型目录 · chat / image / classifier</summary><p>按 operation 区分同名模型。非聊天自定义协议通过 Pi 扩展注册；models.json 当前只定义聊天模型。</p><input id="pv-native-search" aria-label="搜索原生模型" placeholder="搜索模型或供应商"><div id="pv-native-models"></div></details>`;
   html += `</details>`;
   html +=
     `<div class="modal-buttons pv-footer">` +
@@ -179,6 +190,28 @@ async function renderProviderList() {
     `<button class="btn btn-send" id="pv-add">添加供应商</button>` +
     `</div></div>`;
   m.innerHTML = html;
+  const nativeSearch = m.querySelector("#pv-native-search");
+  if (nativeSearch) {
+    const show = () => {
+      const query = nativeSearch.value.toLowerCase();
+      m.querySelector("#pv-native-models").replaceChildren();
+      for (const model of nativeCatalog.models.filter((entry) => `${entry.provider}/${entry.id} ${entry.type || "chat"}`.toLowerCase().includes(query)).slice(0, 40)) {
+        const row = document.createElement("p"); row.textContent = `${model.type || "chat"} · ${model.provider}/${model.id}`;
+        m.querySelector("#pv-native-models").appendChild(row);
+      }
+    };
+    nativeSearch.oninput = show; show();
+  }
+  for (const [id, action] of [["pv-openai-login", "piLoginOpenai"], ["pv-openai-logout", "piLogoutOpenai"], ["pv-openai-cancel", "piCancelLogin"]]) {
+    const button = m.querySelector(`#${id}`);
+    if (button) button.onclick = async () => {
+      button.disabled = true;
+      try { const result = await api[action](); if (!result?.ok) throw new Error(result?.error || "操作失败");
+        if (result.bundle) applyConnectData(result.bundle); if (action !== "piCancelLogin") await renderProviderList(); }
+      catch (error) { showErrorToast("OpenAI 登录操作失败", String(error.message || error)); }
+      finally { button.disabled = false; }
+    };
+  }
 
   m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
   m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
@@ -203,12 +236,16 @@ async function renderProviderList() {
   const codexFast = m.querySelector("#pv-codex-fast");
   if (codexFast) codexFast.addEventListener("change", async () => {
     codexFast.disabled = true;
-    const result = await api.setCodexFastMode(codexFast.checked);
-    if (!result || !result.ok) {
+    try {
+      const result = await api.setCodexFastMode(codexFast.checked);
+      if (!result || !result.ok) throw new Error((result && result.error) || "Fast 模式设置失败");
+      await refreshCodexStatus();
+    } catch (error) {
       codexFast.checked = !codexFast.checked;
-      showErrorToast((result && result.error) || "Fast 模式设置失败", result && result.detail);
+      showErrorToast("Fast 模式设置失败", String(error && error.message ? error.message : error));
+    } finally {
+      codexFast.disabled = false;
     }
-    codexFast.disabled = false;
     renderProviderList();
   });
   const goOpen = m.querySelector("#pv-go-open");
@@ -1375,6 +1412,8 @@ function renderModelForm(index) {
         `<input type="text" class="pm-tlm-input" data-level="${lv}" placeholder="默认" value="${tlm[lv] === null ? "null" : escapeHtml(tlm[lv] ?? "")}"></label>`
     ).join("") +
     `</div></div>` +
+    '<details class="pm-section"><summary>高级配置 · 图片限制、缓存生命周期、采样与兼容</summary>' +
+    ["inputLimits", "promptCache", "samplingParams", "compat"].map((key) => `<label class="pv-field">${key}（JSON 对象）<textarea id="pm-advanced-${key}" spellcheck="false">${escapeHtml(md[key] ? JSON.stringify(md[key], null, 2) : "")}</textarea></label>`).join("") + '</details>' +
     `</div>` +
     `<div class="modal-buttons">` +
     `<button class="btn" id="pm-cancel">取消</button>` +
@@ -1406,7 +1445,7 @@ function renderModelForm(index) {
       toast("模型 ID 必填", "warning");
       return;
     }
-    const dup = pvDraft.models.findIndex((x, i) => x.id === id && i !== index);
+    const dup = pvDraft.models.findIndex((x, i) => x.id === id && (x.type || "chat") === (md.type || "chat") && i !== index);
     if (dup >= 0) {
       toast(`模型 ID 与第 ${dup + 1} 个模型重复：${id}`, "warning");
       return;
@@ -1430,6 +1469,18 @@ function renderModelForm(index) {
     }
 
     md.id = id;
+    const advanced = {};
+    try {
+      for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
+        const value = m.querySelector(`#pm-advanced-${key}`).value.trim();
+        if (!value) continue;
+        advanced[key] = JSON.parse(value);
+        if (!advanced[key] || typeof advanced[key] !== "object" || Array.isArray(advanced[key])) throw new Error(`${key} 需要 JSON 对象`);
+      }
+    } catch (error) { toast(`高级配置无效：${error.message}`, "warning"); return; }
+    for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
+      if (advanced[key]) md[key] = advanced[key]; else delete md[key];
+    }
     const name = m.querySelector("#pm-name").value.trim();
     if (name) md.name = name;
     else delete md.name;

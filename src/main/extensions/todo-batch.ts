@@ -52,6 +52,7 @@ export default function todoBatchExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "todo_batch",
+    ...require("./tool-policy.js").toolPolicy("todo_batch"),
     label: "Task Batch",
     description:
       "Manage the session task list. Use action=batch with operations for multiple known mutations; " +

@@ -53,6 +53,12 @@ const OLD_PATCHED_ANCHOR = PERSIST_GUARD + "        if (!this.flushed) {";
 /** 对指定 pi 目录应用「发送即落盘」补丁；幂等（含旧版输出自动升级）。 */
 function applySessionPersistPatch(piDir) {
   if (typeof piDir !== "string" || !piDir) return { ok: false, reason: "bad dir" };
+  try {
+    if (JSON.parse(fs.readFileSync(path.join(piDir, "package.json"), "utf8")).version === "0.99.1") {
+      // 不再修改已原生修复的版本；候选行为自检验证实际落盘契约。
+      return { ok: true, applied: false, native: true };
+    }
+  } catch { /* 旧版本和补丁单测夹具仍走原有匹配。 */ }
   const file = path.join(piDir, SESSION_MANAGER_REL);
   let source;
   try {

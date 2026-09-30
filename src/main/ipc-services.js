@@ -26,6 +26,7 @@ function registerExtensions(deps) {
     ipcMain: deps.ipcMain,
     shell: deps.shell,
     extensions: deps.extensions,
+    piServices: deps.piServices,
     packageConfigs: deps.packageConfigs,
     reloadResources: deps.restartIdleChannels,
     sendToRenderer: deps.sendToRenderer,
@@ -77,6 +78,7 @@ function registerRuntime(deps) {
     sendToRenderer: deps.sendToRenderer,
     channelManager: deps.channelManager,
     codexAccount: deps.codexAccount,
+    piServices: deps.piServices,
     getCodexFastMode: deps.getCodexFastMode,
     setCodexFastMode: deps.setCodexFastMode,
   });

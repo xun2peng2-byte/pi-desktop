@@ -163,13 +163,18 @@ const AGENT_METHOD_ANCHOR = [
   "    }",
 ].join("\n");
 
-const AGENT_METHOD_PATCHED = `${AGENT_METHOD_ANCHOR}
+const AGENT_METHOD_LEGACY = `${AGENT_METHOD_ANCHOR}
     _reloadRemoteCompactionContext() {
         const hasRemoteCompaction = this.sessionManager.getBranch().some((entry) => entry.type === "compaction" && entry.details?.kind === "pi-desktop.codex-remote-compaction");
         if (hasRemoteCompaction) {
             this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
         }
     }`;
+
+const AGENT_METHOD_PATCHED = AGENT_METHOD_LEGACY.replace(
+  "this.agent.state.messages = this.sessionManager.buildSessionContext().messages;",
+  "this.refreshContext();",
+);
 
 // 三个切换模型的入口都要在写 model_change 之后重建上下文。锚点只取 appendModelChange
 // 这一行：它后面接什么随 pi 版本变化（0.85 起 setDefaultModelAndProvider 被挪进
@@ -215,18 +220,20 @@ function replaceSessionLogic(source) {
 function prepareSources(piDir) {
   const sources = {};
   for (const [name, relative] of Object.entries(FILES)) {
+    if (name === "aiTypes" && !fs.existsSync(path.join(piDir, relative))) continue; // 发布包裁掉类型声明，不影响运行时。
     sources[name] = fs.readFileSync(path.join(piDir, relative), "utf8");
   }
   sources.runner = replaceBlock(sources.runner, RUNNER_DECL_OLD, RUNNER_DECL_NEW);
   sources.runner = replaceRunnerLogic(sources.runner);
   sources.runner = replaceRunnerReturn(sources.runner);
   sources.session = replaceSessionLogic(sources.session);
+  sources.agent = sources.agent.replace(AGENT_METHOD_LEGACY, AGENT_METHOD_PATCHED);
   sources.agent = replaceBlock(sources.agent, AGENT_METHOD_ANCHOR, AGENT_METHOD_PATCHED);
   for (const [original, patched] of AGENT_CALLS) {
     sources.agent = replaceBlock(sources.agent, original, patched);
   }
   sources.aiIndex = replaceBlock(sources.aiIndex, AI_INDEX_OLD, AI_INDEX_NEW);
-  sources.aiTypes = replaceBlock(sources.aiTypes, AI_TYPES_OLD, AI_TYPES_NEW);
+  if (sources.aiTypes) sources.aiTypes = replaceBlock(sources.aiTypes, AI_TYPES_OLD, AI_TYPES_NEW);
   return sources;
 }
 
@@ -241,6 +248,7 @@ function applyCodexCompactionPatch(piDir) {
   let applied = false;
   try {
     for (const [name, relative] of Object.entries(FILES)) {
+      if (sources[name] === undefined) continue;
       const file = path.join(piDir, relative);
       const current = fs.readFileSync(file, "utf8");
       if (current === sources[name]) continue;

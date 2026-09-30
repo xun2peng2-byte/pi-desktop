@@ -6,10 +6,14 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
 const test = require("node:test");
 const { pathToFileURL } = require("node:url");
 
-const PI_DIR = path.join(__dirname, "..", "vendor", "pi");
+const PI_DIR = fs.mkdtempSync(path.join(process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir(), "pi-summary-runtime-"));
+fs.cpSync(path.join(__dirname, "..", "vendor", "pi"), PI_DIR, { recursive: true, verbatimSymlinks: true });
+test.after(() => fs.rmSync(PI_DIR, { recursive: true, force: true }));
 const RESPONSES_MODULE = path.join(PI_DIR, "node_modules", "@earendil-works", "pi-ai", "dist", "api", "openai-responses.js");
 
 const { applyResponsesSummaryPatch } = require("../tools/pi-responses-summary-patch");
