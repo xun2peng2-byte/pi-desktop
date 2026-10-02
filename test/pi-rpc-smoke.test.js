@@ -8,7 +8,8 @@ const { spawn } = require("node:child_process");
 const test = require("node:test");
 
 const ROOT = path.join(__dirname, "..");
-const CLI = path.join(ROOT, "vendor", "pi", "dist", "cli.js");
+// 与 pi-path 一致：PI_CLI_PATH 指定时冒烟候选内核，否则测内置副本。
+const CLI = process.env.PI_CLI_PATH || path.join(ROOT, "vendor", "pi", "dist", "cli.js");
 const SMOKE_TIMEOUT_MS = 15_000;
 
 test("bundled Pi accepts a real RPC get_state command", async (t) => {

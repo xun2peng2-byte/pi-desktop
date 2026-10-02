@@ -311,13 +311,18 @@ function renderEmBuiltin(container) {
 }
 
 let emMcpScope = "global";
+// Pi 0.99.2 起 codemode-deferred 只是 codemode 的旧别名。
+const EM_MCP_EXPOSURE_LABEL = {
+  codemode: "codemode（检索发现）", "codemode-deferred": "codemode（旧别名 codemode-deferred）",
+  direct: "direct（直接可见）", deferred: "deferred（tool_search 加载）", hidden: "hidden（隐藏）",
+};
 async function renderEmMcp(container) {
   const seq = emRenderSeq;
   container.innerHTML = '<p>正在读取 MCP 配置…</p>';
   const result = await emApiCall(() => api.piMcpRead(emMcpScope), "读取 MCP 配置失败");
   if (seq !== emRenderSeq || emTab !== "mcp" || !container.isConnected) return;
   const config = result.config?.mcpServers ? result.config : { ...result.config, mcpServers: {} };
-  container.innerHTML = '<div class="em-hint">支持 stdio / streamable HTTP。密钥请用 ${ENV_NAME} 引用；原生不支持旧 SSE 或 MCP Apps。预览不会启动服务，检测与登录会启动配置的命令。</div>' +
+  container.innerHTML = '<div class="em-hint">支持 stdio / streamable HTTP。密钥请用 ${ENV_NAME} 引用；原生不支持旧 SSE 或 MCP Apps。预览不会启动服务，检测与登录会启动配置的命令。默认 codemode 暴露的服务在后台连接，模型需检索才能发现其工具；需要模型直接看到的工具请设为 direct。auth.provider 只能写在全局配置。</div>' +
     UiSelect.markup({ inputId: "em-mcp-scope", value: emMcpScope, options: [{ value: "global", label: "全局配置" }, { value: "project", label: "当前项目（需信任）" }], ariaLabel: "MCP 配置范围" }) +
     `<p>${escapeHtml(result.file || result.error || "")}</p><label class="pv-field">MCP JSON（配置 / 导入）<textarea id="em-mcp-json" spellcheck="false"></textarea></label>` +
     '<div class="modal-buttons"><button class="btn" id="em-mcp-preview">预览导入</button><button class="btn" id="em-mcp-save">备份并保存</button><button class="btn" id="em-mcp-list">检测连接与工具</button></div>' +
@@ -346,7 +351,10 @@ async function renderEmMcp(container) {
   const servers = container.querySelector("#em-mcp-servers");
   for (const [name, server] of Object.entries(config.mcpServers)) {
     const row = document.createElement("div"); row.className = "em-row";
-    row.innerHTML = `<div class="em-row-main"><b>${escapeHtml(name)}</b><p>${server.enabled === false ? "已禁用" : "已启用"} · ${escapeHtml(server.exposure || "codemode")}</p></div>` +
+    const meta = [server.enabled === false ? "已禁用" : "已启用", EM_MCP_EXPOSURE_LABEL[server.exposure || "codemode"] || server.exposure,
+      `工具前缀 mcp__${name.replace(/-/g, "_")}`];
+    row.innerHTML = `<div class="em-row-main"><b>${escapeHtml(name)}</b><p>${escapeHtml(meta.join(" · "))}</p>` +
+      (server.description ? `<p>${escapeHtml(server.description)}</p>` : "") + "</div>" +
       '<button class="btn" data-action="toggle">启停</button><button class="btn" data-action="login">登录</button><button class="btn" data-action="logout">登出</button><button class="btn" data-action="reconnect">重连</button>';
     row.querySelectorAll("[data-action]").forEach((button) => { button.onclick = () => {
       if (button.dataset.action === "toggle") {

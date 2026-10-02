@@ -394,7 +394,7 @@ test("model price changes notify the usage dashboard immediately", async () => {
     latest: "2.0.0",
     current: null,
     hasUpdate: false,
-    supportedVersion: "0.99.1",
+    supportedVersion: "1.0.0",
     canInstall: true,
   });
   assert.deepEqual(await handlers.get("pi:update")(), { ok: true, installed: "2.0.0" });

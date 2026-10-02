@@ -6,7 +6,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { applyPiRuntimePatches } = require("./pi-runtime-patches");
 
-const SUPPORTED_PI_VERSION = "0.99.1";
+const SUPPORTED_PI_VERSION = "1.0.0";
 const COMPATIBILITY_SCHEMA = 1;
 
 function nodeVersionSupported(version) {

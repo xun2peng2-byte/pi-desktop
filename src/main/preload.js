@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   terminalWrite: (id, data) => ipcRenderer.invoke("terminal:write", id, data),
   terminalResize: (id, cols, rows) => ipcRenderer.invoke("terminal:resize", id, cols, rows),
   terminalKill: (id) => ipcRenderer.invoke("terminal:kill", id),
+  terminalStatus: (id) => ipcRenderer.invoke("terminal:status", id),
   onTerminalData: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("terminal:data", listener);

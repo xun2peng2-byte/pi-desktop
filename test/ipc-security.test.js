@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { httpsUrl, installIpcSenderGuard, isTrustedRendererUrl } = require("../src/main/ipc-security");
+const { httpsUrl, installIpcSenderGuard, isTrustedRendererUrl, protectWindowNavigation, webUrl } = require("../src/main/ipc-security");
 
 test("IPC sender guard accepts only the main window local renderer", async () => {
   const handlers = new Map();
@@ -42,4 +42,25 @@ test("IPC guard permits a registered development window only at its allowlisted 
   assert.equal(await handlers.get("secure")(event), true);
   assert.throws(() => handlers.get("secure")({ ...event, senderFrame: { url: pathToFileURL(path.resolve("devtools/panel.js")).href } }), /非应用页面/);
   assert.throws(() => handlers.get("secure")({ ...event, sender: {} }), /非应用页面/);
+});
+
+test("chat links may open local http dev servers but never other schemes", () => {
+  assert.equal(webUrl("http://localhost:5173/docs"), "http://localhost:5173/docs");
+  assert.equal(webUrl("https://example.com/a?b=1"), "https://example.com/a?b=1");
+  assert.equal(webUrl("http://0.0.0.0:8000/"), "http://localhost:8000/", "监听地址换成浏览器能访问的 localhost");
+  assert.equal(webUrl("http://[::]:8000/"), "http://localhost:8000/");
+  assert.equal(webUrl("file:///etc/passwd"), null);
+  assert.equal(webUrl("javascript:alert(1)"), null);
+  assert.equal(webUrl("not a url"), null);
+});
+
+test("window.open from the renderer hands only web URLs to the system browser", () => {
+  const opened = [];
+  let openHandler = null;
+  const webContents = { on() {}, setWindowOpenHandler(handler) { openHandler = handler; } };
+  protectWindowNavigation(webContents, { rendererFile: path.resolve("src/renderer/index.html"), openExternal: (url) => opened.push(url) });
+
+  assert.deepEqual(openHandler({ url: "http://localhost:3000/" }), { action: "deny" });
+  assert.deepEqual(openHandler({ url: "file:///tmp/payload" }), { action: "deny" });
+  assert.deepEqual(opened, ["http://localhost:3000/"]);
 });

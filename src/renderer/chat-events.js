@@ -482,6 +482,7 @@ function handleEvent(raw) {
       const endedAt = Date.now();
       if (block.startedAt) block.duration = (endedAt - block.startedAt) / 1000;
       block.output = resultText(event.result);
+      block.images = resultImages(event.result);
       block.details = (event.result && event.result.details) || null;
       block.exitCode = event.result && (event.result.exitCode ?? event.result.exit_code ?? block.exitCode);
       block.cancelled = !!(event.result && event.result.cancelled);

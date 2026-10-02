@@ -23,10 +23,41 @@ function writeJson(file, value) {
   fs.renameSync(temp, file);
 }
 
-function validateMcp(config) {
+const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+
+/** Pi 1.0 的 MCP 命名空间：服务名中的 - 换成 _，仅 -/_ 不同的两个服务会被 Pi 拒绝。 */
+function mcpNamespace(name) {
+  return `mcp__${name.replace(/-/g, "_")}`;
+}
+
+function secureOrLoopback(value) {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname));
+}
+
+function validateMcp(config, { scope = "global", otherNames = [] } = {}) {
   if (!config || typeof config !== "object" || Array.isArray(config) || !config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers)) throw new Error("需要 mcpServers 对象");
+  if (config.autoEnableCodemode != null && typeof config.autoEnableCodemode !== "boolean") throw new Error("autoEnableCodemode 必须是布尔值");
+  const namespaces = new Map(otherNames.map((name) => [mcpNamespace(name), name]));
   for (const [name, server] of Object.entries(config.mcpServers)) {
     if (!/^[A-Za-z0-9_-]+$/.test(name) || !server || typeof server !== "object" || Array.isArray(server)) throw new Error(`无效 MCP 服务：${name}`);
+    const clash = namespaces.get(mcpNamespace(name));
+    if (clash && clash !== name) throw new Error(`${name} 与 ${clash} 仅 - / _ 不同，Pi 会拒绝其中一个；请改名`);
+    namespaces.set(mcpNamespace(name), name);
+    if (server.description != null && typeof server.description !== "string") throw new Error(`${name} description 必须是文本`);
+    if (server.oauth != null) {
+      if (typeof server.oauth !== "object" || Array.isArray(server.oauth)) throw new Error(`${name} oauth 必须是对象`);
+      if (server.oauth.clientName != null && (typeof server.oauth.clientName !== "string" || !server.oauth.clientName.trim())) throw new Error(`${name} oauth.clientName 必须是非空文本`);
+      if (server.oauth.authServerMetadataUrl != null && !secureOrLoopback(server.oauth.authServerMetadataUrl)) throw new Error(`${name} oauth.authServerMetadataUrl 需要 https，或本机 http`);
+    }
+    if (server.auth != null) {
+      // 项目文件不能决定把 /login 凭据发往哪里（与 Pi 一致）。
+      if (scope === "project") throw new Error(`${name} 的 auth 只能写在全局 mcp.json`);
+      if (!server.url) throw new Error(`${name} 的 auth 只用于 HTTP 服务`);
+      if (typeof server.auth !== "object" || Array.isArray(server.auth) || typeof server.auth.provider !== "string" || !server.auth.provider) throw new Error(`${name} auth.provider 必须是提供商名称`);
+      if (!secureOrLoopback(server.url)) throw new Error(`${name} 使用 auth 时需要 https，或本机 http`);
+    }
     if (server.type === "sse") throw new Error(`${name} 使用旧 SSE，原生 MCP 不支持；请保留旧适配器或改为 streamable HTTP`);
     if (server.type && !["stdio", "http", "streamable-http"].includes(server.type)) throw new Error(`${name} 传输类型无效`);
     if (!!server.command === !!server.url) throw new Error(`${name} 必须且只能设置 command 或 url`);
@@ -150,14 +181,22 @@ class PiServices {
   async mcpSave({ scope, text, apply = false, expectedFile }) {
     if (typeof apply !== "boolean") throw new Error("MCP 保存标记必须是布尔值");
     if (typeof text !== "string" || Buffer.byteLength(text) > 1024 * 1024) throw new Error("MCP 配置超过 1MB 或不是文本");
-    const config = validateMcp(JSON.parse(text));
     const file = await this.configPath(scope);
+    const config = validateMcp(JSON.parse(text), { scope, otherNames: await this.otherScopeServerNames(scope) });
     if (expectedFile && (typeof expectedFile !== "string" || path.resolve(expectedFile) !== path.resolve(file))) throw new Error("项目或配置范围已切换，请刷新后重试");
     // 预览不会覆盖配置，也不会运行任意服务或展开凭据命令。
     if (!apply) return { file, servers: Object.keys(config.mcpServers), applied: false };
     if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.backup-${Date.now()}`);
     writeJson(file, { ...readJson(file), ...config });
     return { file, servers: Object.keys(config.mcpServers), applied: true };
+  }
+
+  /** 另一范围已有的服务名：Pi 合并全局与项目配置后按命名空间判冲突。读不到时不阻断保存。 */
+  async otherScopeServerNames(scope) {
+    try {
+      const { config } = await this.mcpRead(scope === "project" ? "global" : "project");
+      return Object.keys(config.mcpServers || {});
+    } catch { return []; }
   }
 
   async mcpRun({ scope, action, name }) {

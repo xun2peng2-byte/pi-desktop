@@ -50,7 +50,7 @@ function scheduleUpdateChecks(checkForUpdatesAndNotify) {
 async function initializeStartup(options) {
   const {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
-    restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures,
+    restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures, prepareMcpAuth,
     listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
     startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd,
   } = options;
@@ -71,6 +71,7 @@ async function initializeStartup(options) {
       smokeLog(message);
       startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
     });
+    if (typeof prepareMcpAuth === "function") prepareMcpAuth(path.dirname(path.dirname(startupCli)));
     removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
       .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
   }

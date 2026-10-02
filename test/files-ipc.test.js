@@ -22,6 +22,7 @@ async function setup(t, fileSystem = fs, options = {}) {
   const revealed = [];
   const copied = [];
   const spawned = [];
+  const externals = [];
   const spawn = options.spawn || ((command, args, spawnOptions) => {
     spawned.push({ command, args, options: spawnOptions });
     const child = new EventEmitter();
@@ -32,7 +33,7 @@ async function setup(t, fileSystem = fs, options = {}) {
   registerFileIpc({
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     shell: {
-      openExternal() {},
+      openExternal(url) { externals.push(url); },
       showItemInFolder(target) { revealed.push(target); },
       async openPath(target) {
         opened.push(target);
@@ -54,8 +55,17 @@ async function setup(t, fileSystem = fs, options = {}) {
     mapAgentPath: options.mapAgentPath,
     searchWorkspaceEntries: options.searchWorkspaceEntries,
   });
-  return { root, handlers, opened, revealed, copied, spawned };
+  return { root, handlers, opened, revealed, copied, spawned, externals };
 }
+
+test("shell:openExternal opens web links, including local http dev servers, and nothing else", async (t) => {
+  const { handlers, externals } = await setup(t);
+  const open = handlers.get("shell:openExternal");
+  for (const url of ["https://example.com/", "http://localhost:5173/", "http://0.0.0.0:8000/", "file:///etc/hosts", "vscode://x", "javascript:alert(1)"]) {
+    await open(null, url);
+  }
+  assert.deepEqual(externals, ["https://example.com/", "http://localhost:5173/", "http://localhost:8000/"]);
+});
 
 test("files:openPath revalidates and opens the exact existing target", async (t) => {
   const { root, handlers, opened } = await setup(t);

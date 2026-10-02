@@ -1,9 +1,10 @@
 "use strict";
 
 class ResourceReloader {
-  constructor(channelManager, isChannelIdle) {
+  constructor(channelManager, isChannelIdle, { afterInstall } = {}) {
     this.channels = channelManager;
     this.isChannelIdle = isChannelIdle;
+    this.afterInstall = afterInstall;
   }
 
   stopIdleChannels() {
@@ -47,6 +48,8 @@ class ResourceReloader {
           restorableFile = this.stopIdleChannels();
         },
       });
+      // 新内核的 Pi 进程尚未启动：先整理与版本相关的用户数据，再恢复会话。
+      this.afterInstall?.();
       this.channels.setMaintenanceActive?.(false);
       if (!restorableFile) return { ...result, restarted: false, bundle: null };
       return { ...result, ...(await this.restoreActive(restorableFile)) };

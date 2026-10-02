@@ -486,6 +486,24 @@ async function copyAssistantAnswer(button) {
   }
 }
 
+// Shell 代码块的「运行」：在内置终端里执行，终端面板按需加载。
+function runCodeBlock(button) {
+  if (button.disabled) return;
+  const code = button.closest("pre")?.querySelector("code");
+  const command = code ? Markdown.commandText(code.textContent) : "";
+  if (!command) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  prepareTerminalPanel()
+    .then((panel) => panel.runCommand(command))
+    .catch((error) => toast(`在终端中运行失败：${String(error && error.message ? error.message : error)}`, "error"))
+    .finally(() => {
+      if (!button.isConnected) return;
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    });
+}
+
 els.chat.addEventListener("click", (e) => {
   const inlineAction = e.target.closest("[data-user-edit-action]");
   if (inlineAction) {
@@ -503,6 +521,11 @@ els.chat.addEventListener("click", (e) => {
   const assistantAction = e.target.closest("[data-assistant-action]");
   if (assistantAction) {
     if (assistantAction.dataset.assistantAction === "copy") copyAssistantAnswer(assistantAction);
+    return;
+  }
+  const runBtn = e.target.closest("[data-run-code]");
+  if (runBtn) {
+    runCodeBlock(runBtn);
     return;
   }
   const copyBtn = e.target.closest("[data-copy], [data-quote-copy]");

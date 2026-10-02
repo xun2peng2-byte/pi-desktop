@@ -185,13 +185,13 @@ pnpm dev        # 开发模式：DevTools + 源码安全重载
 | 依赖 | 处理策略 |
 |------|---------|
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
-| **pi CLI** | `vendor/pi`（已安装）→ 安装经过验收的 `0.99.1` → 离线兜底 `assets/pi-runtime-v0.99.1-win32-x64.tar.gz`；候选必须通过 RPC、扩展、落盘与上下文自检，不回退到全局 pi |
+| **pi CLI** | `vendor/pi`（已安装）→ 安装经过验收的 `1.0.0` → 离线兜底 `assets/pi-runtime-v1.0.0-win32-x64.tar.gz`；候选必须通过 RPC、扩展、落盘与上下文自检，不回退到全局 pi |
 | **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
 | **应用依赖** | `node_modules` 与 `package.json` / `pnpm-lock.yaml` 不一致时（缺依赖或清单刚被更新）自动执行 `pnpm install`，更新后无需手动补装 |
 
 **pi 版本更新保护**：后台每天最多检查一次，只发现新版本、不替换运行中的内核。关于窗口显示验收基线与兼容状态；手动验证/更新需要所有频道空闲，候选通过自检后原子切换，失败保留旧版并回滚。未验收的 npm `latest` 不自动安装。
 
-**新版 Pi 管理**：扩展管理器新增「内置与信任」「MCP」页，可管理 `builtin:*`、codemode/tool_search、桌面工具暴露策略、项目资源信任、全局/项目 MCP 配置预览与备份、连接检测和 OAuth。原生与旧 MCP 适配器可切换；旧包与配置保留，原生不支持 SSE / MCP Apps。模型管理增加 ChatGPT 登录、三类模型目录及图片限制/缓存/采样高级配置；生图保留 OpenAI Images 兼容实现，并接入 OpenRouter 原生运行时。导出菜单可浏览分页分支元数据并无摘要切换。实现与验证边界见 [新版 Pi 适配交付说明](docs/pi-0.99.1-implementation.md)。
+**新版 Pi 管理**：扩展管理器新增「内置与信任」「MCP」页，可管理 `builtin:*`、codemode/tool_search、桌面工具暴露策略、项目资源信任、全局/项目 MCP 配置预览与备份、连接检测和 OAuth。原生与旧 MCP 适配器可切换；旧包与配置保留，原生不支持 SSE / MCP Apps。模型管理增加 ChatGPT 登录、三类模型目录及图片限制/缓存/采样高级配置；生图保留 OpenAI Images 兼容实现，并接入 OpenRouter 原生运行时。导出菜单可浏览分页分支元数据并无摘要切换。实现与验证边界见 [新版 Pi 适配交付说明](docs/pi-0.99.1-implementation.md)；1.0.0 的变化与适配见 [Pi 1.0.0 适配说明](docs/pi-1.0.0-adaptation-research.md)。
 
 **打包自包含版本（目标机器免安装 Node）：**
 
@@ -309,7 +309,7 @@ src/renderer/ index.html、styles.css（主题变量）、app.js（聊天状态�
 tools/        start.js（免安装智能启动 + pi 更新检查）、pi-runtime.js、node-runtime.js、
               prepare-electron.js、pack.js（绿色版打包）
 assets/       electron-v43.2.0-win32-x64.zip（Electron 官方运行时）
-               pi-runtime-v0.99.1-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
+               pi-runtime-v1.0.0-win32-x64.tar.gz（源码开发的 pi CLI 离线运行时，发布包不携带）
 test/         单元测试与隔离 CDP 端到端检查
 ```
 

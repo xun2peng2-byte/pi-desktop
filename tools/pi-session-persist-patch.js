@@ -50,15 +50,16 @@ const PATCHED_BLOCK = [
 const PERSIST_GUARD = ["        if (!this.persist || !this.sessionFile)", "            return;", ""].join("\n");
 const OLD_PATCHED_ANCHOR = PERSIST_GUARD + "        if (!this.flushed) {";
 
+// 上游原生修复的形态：首次 flush 前检查是否已有 user/assistant 消息。
+const NATIVE_GUARD = [
+  "        if (!this.flushed) {",
+  "            if (!this._hasConversation())",
+  "                return;",
+].join("\n");
+
 /** 对指定 pi 目录应用「发送即落盘」补丁；幂等（含旧版输出自动升级）。 */
 function applySessionPersistPatch(piDir) {
   if (typeof piDir !== "string" || !piDir) return { ok: false, reason: "bad dir" };
-  try {
-    if (JSON.parse(fs.readFileSync(path.join(piDir, "package.json"), "utf8")).version === "0.99.1") {
-      // 不再修改已原生修复的版本；候选行为自检验证实际落盘契约。
-      return { ok: true, applied: false, native: true };
-    }
-  } catch { /* 旧版本和补丁单测夹具仍走原有匹配。 */ }
   const file = path.join(piDir, SESSION_MANAGER_REL);
   let source;
   try {
@@ -67,6 +68,9 @@ function applySessionPersistPatch(piDir) {
     return { ok: false, reason: error && error.code === "ENOENT" ? "missing" : "read-failed" };
   }
   if (source.includes(PATCHED_BLOCK)) return { ok: true, applied: false };
+  // 0.99.1 起上游 _persist 自带同语义守卫：按特征而非版本号识别，不再修改上游；
+  // 候选行为自检验证实际落盘契约。
+  if (source.includes(NATIVE_GUARD)) return { ok: true, applied: false, native: true };
   let patched = null;
   if (source.includes(DEFER_BLOCK)) {
     patched = source.replace(DEFER_BLOCK, PATCHED_BLOCK);

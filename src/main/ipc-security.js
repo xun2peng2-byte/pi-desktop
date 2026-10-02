@@ -21,6 +21,19 @@ function httpsUrl(value) {
   }
 }
 
+// 聊天里的链接和终端输出常指向本机开发服务（http://localhost:5173），允许 http/https；
+// 0.0.0.0 / [::] 是监听地址，浏览器无法直接访问，换成 localhost 再打开。
+function webUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "localhost";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function isTrustedSender(event, rendererFile, getWindow, getWindows, getAdditionalRendererFiles) {
   const allowedFiles = [rendererFile, ...(typeof getAdditionalRendererFiles === "function" ? getAdditionalRendererFiles() : [])];
   if (!event || !allowedFiles.some((file) => isTrustedRendererUrl(event.senderFrame && event.senderFrame.url, file))) return false;
@@ -46,10 +59,10 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   webContents.on("will-navigate", blockUntrusted);
   webContents.on("will-redirect", blockUntrusted);
   webContents.setWindowOpenHandler(({ url }) => {
-    const external = httpsUrl(url);
+    const external = webUrl(url);
     if (external) openExternal(external);
     return { action: "deny" };
   });
 }
 
-module.exports = { httpsUrl, installIpcSenderGuard, isTrustedRendererUrl, protectWindowNavigation };
+module.exports = { httpsUrl, installIpcSenderGuard, isTrustedRendererUrl, protectWindowNavigation, webUrl };

@@ -485,6 +485,7 @@ function createBlocksFromMessages(messages, options = {}) {
         if (message.toolCallId) toolBlocks.set(message.toolCallId, toolBlock);
       }
       toolBlock.output = resultText(message);
+      toolBlock.images = resultImages(message);
       toolBlock.details = message.details || null;
       toolBlock.status = message.isError || (toolBlock.details && toolBlock.details.error) ? "error" : "done";
       toolBlock.exitCode = toolBlock.details && (toolBlock.details.exitCode ?? toolBlock.details.exit_code);

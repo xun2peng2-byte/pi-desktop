@@ -5,13 +5,18 @@
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
   const DEFAULT_HEIGHT = 300;
+  // 新开的 shell 要等提示符打印完（输出停顿片刻）再送命令，否则命令会和启动输出交错。
+  const SHELL_QUIET_MS = 250;
+  const SHELL_READY_TIMEOUT_MS = 4000;
+  const MAX_LINK_ROWS = 40;
+  const TERMINAL_URL_RE = /\bhttps?:\/\/[^\s"'<>`]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`]*)?/gi;
   const sessions = new Map();
   const pendingData = new Map();
   const pendingExit = new Map();
 
   let ctx = null;
   let activeId = null;
-  let createInFlight = false;
+  let createPromise = null;
   let runtimePromise = null;
   let resizeFrame = 0;
   let focusPending = false;
@@ -77,7 +82,7 @@ window.TerminalPanel = (() => {
     ctx.els.btnTerminal.classList.add("active");
     ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
     ctx.els.btnTerminal.setAttribute("aria-label", "收起终端");
-    if (!sessions.size && !createInFlight) createTerminal();
+    if (!sessions.size && !createPromise) createTerminal();
     else scheduleFit(true);
   }
 
@@ -116,9 +121,13 @@ window.TerminalPanel = (() => {
     return runtimePromise;
   }
 
-  async function createTerminal() {
-    if (createInFlight) return;
-    createInFlight = true;
+  /** 并发调用共享同一次创建；成功时返回新会话，失败返回 null（错误已提示）。 */
+  function createTerminal() {
+    if (!createPromise) createPromise = startTerminal().finally(() => { createPromise = null; });
+    return createPromise;
+  }
+
+  async function startTerminal() {
     $("terminal-new").disabled = true;
     const empty = $("terminal-empty");
     empty.textContent = "正在加载终端…";
@@ -128,12 +137,12 @@ window.TerminalPanel = (() => {
       empty.textContent = "正在启动终端…";
       const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30 });
       if (!result || !result.ok) throw new Error((result && result.error) || "终端启动失败");
-      mountSession(result);
+      return mountSession(result);
     } catch (error) {
       empty.textContent = "终端启动失败";
       ctx.showErrorToast("终端启动失败", String(error && error.message ? error.message : error));
+      return null;
     } finally {
-      createInFlight = false;
       $("terminal-new").disabled = false;
     }
   }
@@ -154,9 +163,12 @@ window.TerminalPanel = (() => {
       scrollback: 5000,
       allowTransparency: true,
       theme: terminalTheme(),
+      // 程序用 OSC 8 输出的超链接同样直接用系统浏览器打开，不弹 xterm 默认的确认框。
+      linkHandler: { activate: (_event, uri) => openTerminalUrl(uri) },
     });
     terminal.loadAddon(fitAddon);
     terminal.open(container);
+    terminal.registerLinkProvider({ provideLinks: (line, callback) => callback(terminalLinks(terminal, line)) });
 
     const baseLabel = `${info.shell} · ${projectName(info.cwd)}`;
     const session = {
@@ -172,6 +184,7 @@ window.TerminalPanel = (() => {
       lastCols: 0,
       lastRows: 0,
     };
+    trackShellReady(session);
     sessions.set(info.id, session);
     terminal.onData((data) => {
       if (!session.exited) ctx.api.terminalWrite(session.id, data);
@@ -188,6 +201,7 @@ window.TerminalPanel = (() => {
     if (buffered) {
       terminal.write(buffered);
       pendingData.delete(info.id);
+      session.noteOutput();
     }
     const earlyExit = pendingExit.get(info.id);
     if (earlyExit) {
@@ -196,6 +210,95 @@ window.TerminalPanel = (() => {
     }
     $("terminal-empty").hidden = true;
     activate(info.id);
+    return session;
+  }
+
+  function trackShellReady(session) {
+    let resolveReady;
+    let quietTimer = 0;
+    session.ready = new Promise((resolve) => { resolveReady = resolve; });
+    const done = () => {
+      clearTimeout(quietTimer);
+      clearTimeout(fallbackTimer);
+      session.noteOutput = () => {};
+      resolveReady();
+    };
+    const fallbackTimer = setTimeout(done, SHELL_READY_TIMEOUT_MS);
+    session.noteOutput = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(done, SHELL_QUIET_MS);
+    };
+    session.markReady = done;
+  }
+
+  /**
+   * 聊天代码块的「运行」：送进当前空闲的终端；没有终端、已退出或前台正跑着别的程序时新开一个，
+   * 避免把命令敲进 dev server 之类正在运行的进程。走 paste 以便 shell 开启括号粘贴时多行命令整体执行。
+   */
+  async function runCommand(command) {
+    const text = String(command || "").replace(/\r\n?/g, "\n");
+    if (!text.trim()) return false;
+    show();
+    restorePanel();
+    const session = await targetSession();
+    if (!session) return false;
+    activate(session.id);
+    await session.ready;
+    if (session.exited || !sessions.has(session.id)) return false;
+    session.terminal.paste(text);
+    await ctx.api.terminalWrite(session.id, "\r");
+    return true;
+  }
+
+  async function targetSession() {
+    if (createPromise) return createPromise;
+    const current = sessions.get(activeId);
+    if (current && !current.exited && !(await isBusy(current))) return current;
+    return createTerminal();
+  }
+
+  async function isBusy(session) {
+    try {
+      const result = await ctx.api.terminalStatus(session.id);
+      return !!(result && result.ok && result.busy);
+    } catch {
+      return false;
+    }
+  }
+
+  function openTerminalUrl(raw) {
+    const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    ctx.api.openExternal(url);
+  }
+
+  /** 识别终端输出里的网址；软换行的多行会拼回一整行，长网址折行后也能整体点开。 */
+  function terminalLinks(terminal, bufferLineNumber) {
+    const buffer = terminal.buffer.active;
+    let first = bufferLineNumber - 1;
+    while (first > 0 && bufferLineNumber - first < MAX_LINK_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
+    let text = "";
+    const positions = [];
+    for (let y = first; y < buffer.length && y - first < MAX_LINK_ROWS; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line || (y > first && !line.isWrapped)) break;
+      for (let x = 0; x < line.length; x += 1) {
+        const cell = line.getCell(x);
+        // 宽字符占两格，第二格宽度为 0；按单元格记录坐标，中文混排时下划线位置才准确。
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars() || " ";
+        for (let i = 0; i < chars.length; i += 1) positions.push({ x: x + 1, y: y + 1 });
+        text += chars;
+      }
+    }
+    const links = [];
+    for (const match of text.matchAll(TERMINAL_URL_RE)) {
+      const raw = match[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
+      const start = positions[match.index];
+      const end = positions[match.index + raw.length - 1];
+      if (!start || !end || end.y < bufferLineNumber || start.y > bufferLineNumber) continue;
+      links.push({ range: { start, end }, text: raw, activate: () => openTerminalUrl(raw) });
+    }
+    return links.length ? links : undefined;
   }
 
   function handleClipboardShortcut(session, event) {
@@ -217,8 +320,10 @@ window.TerminalPanel = (() => {
   function onData(payload) {
     if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string") return;
     const session = sessions.get(payload.id);
-    if (session) session.terminal.write(payload.data);
-    else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
+    if (session) {
+      session.terminal.write(payload.data);
+      session.noteOutput();
+    } else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
   }
 
   function onExit(payload) {
@@ -231,6 +336,7 @@ window.TerminalPanel = (() => {
   function markExited(session, payload) {
     if (session.exited) return;
     session.exited = true;
+    session.markReady();
     const code = payload.exitCode == null ? "未知" : payload.exitCode;
     session.terminal.write(`\r\n\x1b[90m[进程已退出，代码 ${code}]\x1b[0m\r\n`);
     renderTabs();
@@ -511,5 +617,5 @@ window.TerminalPanel = (() => {
     }
   }
 
-  return { init, show, hide, toggle, createTerminal };
+  return { init, show, hide, toggle, createTerminal, runCommand };
 })();

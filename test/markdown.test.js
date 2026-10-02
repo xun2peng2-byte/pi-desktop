@@ -101,3 +101,54 @@ test("fenced content renders as a copyable card with an extensible action toolba
   assert.match(labeled, /<pre class="code-block">/);
   assert.match(labeled, /<span class="code-language">js<\/span>/);
 });
+
+test("shell fences get a run action only after the desktop opts in and the fence is closed", () => {
+  const markdown = loadMarkdown();
+  const source = "```bash\nnpm run dev\n```\n\n```js\nconsole.log(1)\n```\n\n```bash\nnpm te";
+
+  assert.doesNotMatch(markdown.render(source), /data-run-code/, "手机远程页与文件预览没有本机终端");
+  markdown.configure({ runShell: "posix" });
+  const html = markdown.render(source);
+  assert.equal((html.match(/data-run-code/g) || []).length, 1, "只有已闭合的 bash 围栏可运行");
+  assert.match(html, /<button type="button" data-run-code data-tip="在终端中运行" aria-label="在终端中运行"><svg/);
+  assert.doesNotMatch(markdown.render("```powershell\nGet-ChildItem\n```"), /data-run-code/);
+  assert.doesNotMatch(markdown.render("```bash\n\n```"), /data-run-code/);
+
+  markdown.configure({ runShell: "windows" });
+  assert.match(markdown.render("```powershell\nGet-ChildItem\n```"), /data-run-code/);
+  assert.doesNotMatch(markdown.render("```zsh\nls\n```"), /data-run-code/);
+});
+
+test("console transcripts run only their prompted command lines", () => {
+  const { commandText } = loadMarkdown();
+
+  assert.equal(commandText("$ npm install\nadded 3 packages\n$ npm test\n"), "npm install\nnpm test");
+  assert.equal(commandText("cd app\nnpm start\n\n"), "cd app\nnpm start");
+  assert.equal(commandText("cat <<'EOF' > a.txt\n  indented\nEOF\n"), "cat <<'EOF' > a.txt\n  indented\nEOF");
+});
+
+test("local dev addresses without a scheme open over http and keep their port in the label", () => {
+  const html = loadMarkdown().render("打开 localhost:5173/docs。也可以访问 127.0.0.1:8000，或者 http://localhost:3000/ 。");
+
+  assert.match(html, /href="http:\/\/localhost:5173\/docs"/);
+  assert.match(html, /<span class="external-link-label">localhost:5173 › docs<\/span><\/a>。也可以/);
+  assert.match(html, /href="http:\/\/127\.0\.0\.1:8000"/);
+  assert.match(html, /href="http:\/\/localhost:3000\/"/);
+  assert.match(html, /<span class="external-link-label">localhost:3000<\/span>/);
+  assert.doesNotMatch(html, /localhost:3000\/ 。"/);
+});
+
+test("bare links stop at full-width punctuation instead of swallowing the next sentence", () => {
+  const html = loadMarkdown().render("服务已启动：http://localhost:3000，然后刷新页面。");
+
+  assert.match(html, /href="http:\/\/localhost:3000"/);
+  assert.match(html, /<\/a>，然后刷新页面。<\/p>/);
+});
+
+test("inline code that is exactly a web address becomes a link and keeps code styling", () => {
+  const html = loadMarkdown().render("访问 `http://127.0.0.1:8000/a?b=1&c=2`、`localhost:5173`，配置项 `server.port` 保持不变。");
+
+  assert.match(html, /<a class="code-link" href="http:\/\/127\.0\.0\.1:8000\/a\?b=1&amp;c=2"[^>]*><code>http:\/\/127\.0\.0\.1:8000\/a\?b=1&amp;c=2<\/code><\/a>/);
+  assert.match(html, /<a class="code-link" href="http:\/\/localhost:5173"[^>]*><code>localhost:5173<\/code><\/a>/);
+  assert.match(html, /<code>server\.port<\/code>/);
+});

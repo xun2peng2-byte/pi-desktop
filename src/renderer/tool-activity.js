@@ -1030,6 +1030,10 @@ function renderToolBody(body, block, options = {}) {
     if (block.output) {
       outputHtml = `<div class="tool-output ${block.status === "error" || block.outputLoadError ? "error" : ""}">${escapeHtml(block.output)}</div>`;
     }
+    if (block.images && block.images.length) {
+      outputHtml += `<div class="tool-images">${block.images.map((img) =>
+        `<button type="button" class="message-image-trigger" data-image-preview aria-label="放大查看图片"><img src="data:${img.mimeType};base64,${img.data}" alt="工具结果图片"></button>`).join("")}</div>`;
+    }
   }
 
   if (block.name === "bash") {
@@ -1076,6 +1080,7 @@ async function hydrateToolBlock(block) {
       return;
     }
     block.output = resultText(response.message);
+    block.images = resultImages(response.message);
     block.details = response.message.details || null;
     block.lazyEntryId = null;
     block.outputLoadError = false;

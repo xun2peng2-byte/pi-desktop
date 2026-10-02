@@ -1,6 +1,7 @@
 "use strict";
 
 const { createWorkspaceEntrySearch } = require("./workspace-files");
+const { webUrl } = require("./ipc-security");
 
 function registerFileIpc(deps) {
   const {
@@ -16,13 +17,9 @@ function registerFileIpc(deps) {
   };
 
   ipcMain.handle("shell:openExternal", (_e, url) => {
-    try {
-      const external = new URL(url);
-      if (external.protocol === "https:") return shell.openExternal(external.toString());
-    } catch {
-      // Invalid URLs are rejected.
-    }
-    return undefined;
+    // Only web pages leave the app; file:, javascript: and custom schemes are rejected.
+    const external = webUrl(url);
+    return external ? shell.openExternal(external) : undefined;
   });
   
   ipcMain.handle("shell:showItem", (_e, p) => {

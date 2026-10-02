@@ -130,3 +130,22 @@ test("TerminalManager IPC handlers return bounded errors instead of throwing", (
     error: "终端会话不存在",
   });
 });
+
+test("TerminalManager reports a shell as busy while another foreground program runs", (t) => {
+  const { manager, spawned } = createHarness(t);
+  const owner = new FakeSender(3);
+  const { id } = manager.create(owner, {});
+  const terminal = spawned[0].terminal;
+
+  terminal.process = "bash";
+  assert.deepEqual(manager.status(owner, id), { busy: false });
+  terminal.process = "node";
+  assert.deepEqual(manager.status(owner, id), { busy: true });
+  terminal.process = "";
+  assert.deepEqual(manager.status(owner, id), { busy: false }, "拿不到前台进程时按空闲处理");
+  assert.throws(() => manager.status(new FakeSender(4), id), /不存在/);
+
+  manager.platform = "win32";
+  terminal.process = "xterm-256color";
+  assert.deepEqual(manager.status(owner, id), { busy: false }, "Windows 的 node-pty 只返回终端名");
+});

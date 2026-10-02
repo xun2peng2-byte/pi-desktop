@@ -55,6 +55,7 @@ class TerminalManager {
     ipcMain.handle("terminal:write", (event, id, data) => this.result(() => this.write(event.sender, id, data)));
     ipcMain.handle("terminal:resize", (event, id, cols, rows) => this.result(() => this.resize(event.sender, id, cols, rows)));
     ipcMain.handle("terminal:kill", (event, id) => this.result(() => this.kill(event.sender, id)));
+    ipcMain.handle("terminal:status", (event, id) => this.result(() => this.status(event.sender, id)));
   }
 
   result(action) {
@@ -87,7 +88,7 @@ class TerminalManager {
         COLORTERM: "truecolor",
       },
     });
-    const session = { id, ownerId: sender.id, sender, terminal, cwd, shell: shell.label, closed: false };
+    const session = { id, ownerId: sender.id, sender, terminal, cwd, shell: shell.label, shellFile: shell.file, closed: false };
     this.sessions.set(id, session);
     this.bindSender(sender);
     terminal.onData((data) => this.send(session, "terminal:data", { id, data }));
@@ -143,6 +144,21 @@ class TerminalManager {
       clampDimension(rows, MIN_ROWS, MAX_ROWS, 30)
     );
     return {};
+  }
+
+  // 聊天代码块「运行」只往空闲的 shell 里输入：前台进程不是 shell 本身（如正在跑 dev server）就算忙。
+  // Windows 的 node-pty 拿不到前台进程，始终视为空闲。
+  status(sender, id) {
+    const session = this.ownedSession(sender, id);
+    if (this.platform === "win32") return { busy: false };
+    let foreground = "";
+    try {
+      foreground = String(session.terminal.process || "");
+    } catch {
+      // Some platforms cannot report the foreground process.
+    }
+    const name = (value) => String(value || "").replace(/\\/g, "/").split("/").pop().replace(/^-/, "").replace(/\.exe$/i, "").toLowerCase();
+    return { busy: !!foreground && name(foreground) !== name(session.shellFile) };
   }
 
   kill(sender, id) {

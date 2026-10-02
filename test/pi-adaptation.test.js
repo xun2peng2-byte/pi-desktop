@@ -11,7 +11,7 @@ const { ResourceReloader } = require("../src/main/resource-reloader");
 const { resolvePiSdk } = require("../src/main/pi-path");
 
 test("Pi 基线与 Node 精确最低版本", () => {
-  assert.equal(SUPPORTED_PI_VERSION, "0.99.1");
+  assert.equal(SUPPORTED_PI_VERSION, "1.0.0");
   for (const version of ["20.19.0", "22.18.9", "garbage"]) assert.equal(nodeVersionSupported(version), false);
   for (const version of ["22.19.0", "v22.20.0", "24.11.0"]) assert.equal(nodeVersionSupported(version), true);
   assert.equal(compatibilityStatus("missing").verified, false);

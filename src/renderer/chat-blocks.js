@@ -77,6 +77,19 @@ function resultText(result) {
   return PiThinkingFilter.stripDcpTags(text);
 }
 
+// 工具结果里的图片（Pi 1.0 codemode 的 models.generateImages() 只返回 image block、不落盘）。
+// 只接受常见位图与合法 base64，避免把任意文本拼进 src；数量有上限，防止大结果撑爆渲染。
+const TOOL_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const TOOL_IMAGE_LIMIT = 4;
+function resultImages(result) {
+  if (!result || !Array.isArray(result.content)) return [];
+  return result.content
+    .filter((c) => c && c.type === "image" && TOOL_IMAGE_TYPES.includes(c.mimeType)
+      && typeof c.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(c.data))
+    .slice(0, TOOL_IMAGE_LIMIT)
+    .map((c) => ({ mimeType: c.mimeType, data: c.data }));
+}
+
 // --- todo 面板（rpiv-todo 扩展支持） --------------------------------------------
 //
 // rpiv-todo 的 TUI 面板用组件工厂注册 setWidget，RPC 模式会丢弃工厂（仅支持字符串

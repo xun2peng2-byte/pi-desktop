@@ -39,6 +39,7 @@ const { FrontendPackager } = require("./frontend-packager");
 const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
+const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
 const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, KERNELS, normalizePermissionMode, permissionModesForKernel } = require("./agent-kernels");
@@ -733,7 +734,17 @@ remoteControl = new RemoteControlManager({
 remoteControl.registerIpc(ipcMain);
 remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", error && error.message ? error.message : error));
 
-const resourceReloader = new ResourceReloader(channelManager, isChannelIdle);
+/** 按当前内核版本整理 MCP OAuth 凭据（1.0.0 改了 mcp-auth.json 的键），须在 Pi 进程启动前调用。 */
+function prepareMcpAuth(piDir) {
+  let version = null;
+  try { version = JSON.parse(fs.readFileSync(path.join(piDir, "package.json"), "utf8")).version; } catch { return; }
+  const result = prepareMcpAuthForPi(getAgentDir(), version);
+  if (result.action !== "none" && result.action !== "skipped") smokeLog(`mcp-auth ${result.action}: ${result.reason || result.backup || result.moved || ""}`);
+}
+
+const resourceReloader = new ResourceReloader(channelManager, isChannelIdle, {
+  afterInstall: () => { const cli = resolvePiCli(); if (cli) prepareMcpAuth(path.dirname(path.dirname(cli))); },
+});
 let developmentIdle = allChannelsIdle;
 // DEV_WORKBENCH_BEGIN
 const devWorkbench = DEV_WORKBENCH ? require("../../devtools/main").install({
@@ -928,6 +939,7 @@ startAppLifecycle({
   resolvePiCli,
   applyPiRuntimePatches,
   reportPatchFailures,
+  prepareMcpAuth,
   listMessagelessSessions,
   shell,
   smokeLog,
