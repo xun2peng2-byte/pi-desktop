@@ -103,14 +103,6 @@ const DEFAULT_BACKGROUND = Object.freeze({
   surfaceOpacity: 76,
 });
 
-const DEFAULT_APPEARANCE = Object.freeze({
-  version: 1,
-  activeTheme: "dark",
-  accent: null,
-  customThemes: [],
-  background: DEFAULT_BACKGROUND,
-});
-
 function isRecord(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -602,7 +594,6 @@ class AppearanceStore {
 module.exports = {
   AppearanceStore,
   BUILTIN_THEME_IDS,
-  DEFAULT_APPEARANCE,
   MAX_BACKGROUND_BYTES,
   MAX_THEME_BYTES,
   THEME_VARIABLES,

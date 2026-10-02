@@ -327,10 +327,6 @@ html[data-platform="mac"] .tb-btn.restart { margin-right: 6px; border-left: none
 .icon-btn.muted { color: var(--text-faint); }
 .icon-btn.active { color: var(--text); background: var(--bg-hover); }
 
-/* 工作区全局入口：保留图标识别，同时让供应商/插件不再依赖 tooltip 才能找到。 */
-.workspace-global-action { gap: 5px; padding: 0 8px; color: var(--text-dim); font-size: 11px; }
-.workspace-global-action svg { width: 14px; height: 14px; }
-.workspace-global-action:hover { color: var(--text); }
 
 /* ---------------- 侧边栏 ---------------- */
 
@@ -1045,7 +1041,6 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 .picker-search:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 
-.picker-group-label { font-size: 11px; letter-spacing: 0; color: var(--text-faint); font-weight: 600; padding: 9px 10px 5px; }
 
 .picker-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: var(--r-md); cursor: pointer; transition: background 0.14s var(--ease); }
 .picker-row:hover { background: var(--bg-hover); }

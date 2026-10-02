@@ -36,7 +36,6 @@ const { SshManager } = require("./ssh-manager");
 const bashRuntime = require("./bash-runtime");
 const SitePublisher = app.isPackaged ? null : require("./site-publisher").SitePublisher;
 const { FrontendPackager } = require("./frontend-packager");
-const { FrontendPublisher } = require("./frontend-publisher");
 const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
@@ -138,7 +137,6 @@ function confirmRunningSessions(action, parent = win) {
 }
 const startup = createStartupState();
 let remoteControl = null;
-let openProjectWith = null;
 const rendererFile = path.join(__dirname, "..", "renderer", "index.html");
 const fileAccess = createFileAccess({ path });
 const workspaceCheckpoints = new WorkspaceCheckpoints({
@@ -625,17 +623,6 @@ const sitePublisher = SitePublisher ? new SitePublisher({
   sendToRenderer,
 }) : null;
 const frontendPackager = new FrontendPackager({ sendToRenderer });
-const frontendPublisher = new FrontendPublisher({
-  listConnections: () => sshManager.listConnections(),
-  resolveConnection: (reference) => sshManager.resolveConnection(reference),
-  knownHostsFile: () => sshManager.knownHostsFile(),
-  sshRuntime: () => sshManager.runtimeInfo(),
-  loadConfig: (cwd) => (loadConfig().frontendPublish || {})[cwd],
-  saveConfig: (cwd, value) => configStore.update((config) => {
-    config.frontendPublish = { ...(config.frontendPublish || {}), [cwd]: value };
-  }),
-  sendToRenderer,
-});
 
 const { createChannelManager } = require("./channel-manager");
 
@@ -879,7 +866,6 @@ const platformIpc = registerPlatformIpc({
   git,
   gitOps,
   frontendPackager,
-  frontendPublisher,
   sitePublisher,
   contextCwds,
   updater,
@@ -896,7 +882,6 @@ const platformIpc = registerPlatformIpc({
   setCodexFastMode,
   fileAccess,
 });
-openProjectWith = platformIpc.openProjectWith;
 registerGeneralSettingsIpc({
   ipcMain, configStore, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
   getAgentKernel, openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
@@ -961,7 +946,6 @@ startAppLifecycle({
   appRoot: APP_ROOT,
   resolveStartupCwd,
   frontendPackager,
-  frontendPublisher,
   sitePublisher,
   dbManager,
   visionBridge,

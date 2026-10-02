@@ -40,7 +40,6 @@ function registerGit(deps) {
     git: deps.git,
     operations: deps.gitOps,
     packager: deps.frontendPackager,
-    frontendPublisher: deps.frontendPublisher,
     publisher: deps.sitePublisher,
     contextCwds: deps.contextCwds,
     getCwd: (webContents) => deps.contextCwds.get(webContents.id) || deps.channelManager.getCurrentCwd() || process.cwd(),

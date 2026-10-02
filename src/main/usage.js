@@ -9,7 +9,8 @@ const path = require("path");
 const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
-const { findCodexSessionFiles, parseCodexSessionFile } = require("./codex-usage");
+const { findCodexSessionFiles, parseCodexSessionFile, timestampMs } = require("./codex-usage");
+const { isKernelId } = require("./agent-kernels");
 const {
   COMPACT,
   addCompactUsage,
@@ -36,14 +37,8 @@ const { markCacheDrops } = require("./usage-records");
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const TIMING_SCHEMA_VERSION = 3;
 
-function timestampMs(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  const ms = Date.parse(value || "");
-  return Number.isFinite(ms) ? ms : 0;
-}
-
 function normalizeKernelId(value) {
-  return value === "pi" || value === "codex" || value === "dsh" ? value : null;
+  return isKernelId(value) ? value : null;
 }
 
 function normalizeThinkingLevel(value) {

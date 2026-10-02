@@ -60,53 +60,6 @@ function run(command, args, label, environment = process.env) {
   return finishRun(result, label);
 }
 
-function persistentWindowsPath(environment) {
-  if (process.platform !== "win32") return "";
-  const keys = [
-    "HKCU\\Environment",
-    "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
-  ];
-  const values = [];
-  for (const key of keys) {
-    const result = spawnSync("reg.exe", ["query", key, "/v", "Path"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const line = String(result.stdout || "").split(/\r?\n/).find((entry) => /^\s*Path\s+REG_\w+\s+/i.test(entry));
-    if (!line) continue;
-    const value = line.replace(/^\s*Path\s+REG_\w+\s+/i, "").trim();
-    values.push(value.replace(/%([^%]+)%/g, (_, name) => environment[name] || `%${name}%`));
-  }
-  return values.join(path.delimiter);
-}
-
-function effectiveEnvironment(environment = process.env) {
-  const registeredPath = persistentWindowsPath(environment);
-  if (!registeredPath) return environment;
-  const currentPath = environment.PATH || "";
-  return { ...environment, PATH: [currentPath, registeredPath].filter(Boolean).join(path.delimiter) };
-}
-
-function commandOnPath(names, environment = process.env) {
-  const resolver = process.platform === "win32" ? "where.exe" : "which";
-  for (const name of names) {
-    const result = spawnSync(resolver, [name], {
-      encoding: "utf8",
-      env: environment,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    if (result.error || result.status !== 0) continue;
-    const found = String(result.stdout || "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((file) => file && fs.existsSync(file));
-    if (found) return found;
-  }
-  return null;
-}
-
 function finishRun(result, label) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${label}失败（退出码 ${result.status}）`);

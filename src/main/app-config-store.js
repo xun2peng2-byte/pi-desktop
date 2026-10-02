@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("fs");
-const { VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
+const { VIRTUAL_SESSION_PREFIX, kernelForVirtualSession, isKernelId } = require("./agent-kernels");
 
 // 旧版本切到 dsh 内核时会把 dsh 自己会话表里的会话并进索引，标题是 `dsh 会话 <id 前 8 位>`。
 // 那批条目既不是桌面端建的会话，也没有历史镜像，等于空会话：只做兼容过滤，不再产生新条目。
@@ -231,11 +231,11 @@ class AppConfigStore {
     if (typeof file !== "string" || !file) return null;
     const value = this.load().sessionKernels;
     const kernel = value && typeof value === "object" ? value[file] : null;
-    return kernel === "pi" || kernel === "codex" || kernel === "dsh" ? kernel : null;
+    return isKernelId(kernel) ? kernel : null;
   }
 
   setSessionKernel(file, kernel) {
-    if (typeof file !== "string" || !file || !["pi", "codex", "dsh"].includes(kernel)) return null;
+    if (typeof file !== "string" || !file || !isKernelId(kernel)) return null;
     const config = this.load();
     const kernels = config.sessionKernels && typeof config.sessionKernels === "object" ? config.sessionKernels : null;
     // 每条用户消息都会调到这里：值未变化就不重写 342 KB 配置文件。

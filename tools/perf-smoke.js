@@ -17,7 +17,6 @@ const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
 const DEFAULT_RUNS = 1;
 const SMOKE_QUIT_MS = 30000;
-const ACTIONS_DELAY_MS = 15000; // app-lifecycle 在 quitMs - 15s 时注入渲染层脚本
 const EXIT_TIMEOUT_MS = SMOKE_QUIT_MS + 40000;
 
 function parseArgs(argv) {

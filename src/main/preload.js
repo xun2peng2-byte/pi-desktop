@@ -44,7 +44,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   remoteControlConfigure: (config) => ipcRenderer.invoke("remoteControl:configure", config),
   remoteControlStart: () => ipcRenderer.invoke("remoteControl:start"),
   remoteControlStop: () => ipcRenderer.invoke("remoteControl:stop"),
-  remoteControlDevices: () => ipcRenderer.invoke("remoteControl:devices"),
   remoteControlRevokeDevice: (id) => ipcRenderer.invoke("remoteControl:revokeDevice", id),
   remoteControlRestoreDevice: (id) => ipcRenderer.invoke("remoteControl:restoreDevice", id),
   remoteControlRemoveDevice: (id) => ipcRenderer.invoke("remoteControl:removeDevice", id),
@@ -75,7 +74,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 桌面主题与背景
   getAppearance: () => ipcRenderer.invoke("appearance:get"),
   saveAppearance: (preferences) => ipcRenderer.invoke("appearance:save", preferences),
-  importAppearanceTheme: () => ipcRenderer.invoke("appearance:importTheme"),
   importAppearanceThemeData: (payload) => ipcRenderer.invoke("appearance:importThemeData", payload),
   deleteAppearanceTheme: (id) => ipcRenderer.invoke("appearance:deleteTheme", id),
   importBackgroundImage: () => ipcRenderer.invoke("appearance:importBackground"),
@@ -93,7 +91,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 项目右键菜单：已检测到的 IDE/终端列表 + 用其打开项目目录
   listProjectOpeners: (force) => ipcRenderer.invoke("projects:listOpeners", { force: !!force }),
   openProjectWith: (id, dir) => ipcRenderer.invoke("projects:openWith", { id, dir }),
-  openPycharmProject: (dir) => ipcRenderer.invoke("projects:openPycharm", dir),
   writeClipboardText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
   writeClipboardMessage: (message) => ipcRenderer.invoke("clipboard:writeMessage", message),
   readClipboardText: () => ipcRenderer.invoke("clipboard:readText"),
@@ -180,7 +177,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   versionInfo: () => ipcRenderer.invoke("app:versionInfo"),
   piCheckUpdate: () => ipcRenderer.invoke("pi:checkUpdate"),
   piUpdate: () => ipcRenderer.invoke("pi:update"),
-  piIntegration: () => ipcRenderer.invoke("pi:integration"),
   piConfigureBuiltin: (value) => ipcRenderer.invoke("pi:configureBuiltin", value),
   piSetTrust: (decision) => ipcRenderer.invoke("pi:trust", decision),
   piMcpRead: (scope) => ipcRenderer.invoke("pi:mcpRead", scope),
@@ -237,14 +233,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
     const listener = (_event, msg) => callback(msg);
     ipcRenderer.on("git:frontendPackEvent", listener);
     return () => ipcRenderer.removeListener("git:frontendPackEvent", listener);
-  },
-  gitFrontendPublishStatus: () => ipcRenderer.invoke("gitproj:frontendPublishStatus"),
-  gitFrontendPublishStart: (payload) => ipcRenderer.invoke("gitproj:frontendPublishStart", payload || {}),
-  gitFrontendPublishCancel: (id) => ipcRenderer.invoke("gitproj:frontendPublishCancel", id),
-  onGitFrontendPublishEvent: (callback) => {
-    const listener = (_event, msg) => callback(msg);
-    ipcRenderer.on("git:frontendPublishEvent", listener);
-    return () => ipcRenderer.removeListener("git:frontendPublishEvent", listener);
   },
   gitSitePublishStatus: () => ipcRenderer.invoke("gitproj:sitePublishStatus"),
   gitSitePublishConfigure: (payload) => ipcRenderer.invoke("gitproj:sitePublishConfigure", payload || {}),
@@ -329,7 +317,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
   dbExplain: (id, sql, db, schema) => ipcRenderer.invoke("db:explain", id, sql, db, schema),
   dbUpdateCell: (id, req) => ipcRenderer.invoke("db:updateCell", id, req),
   dbInsertRow: (id, req) => ipcRenderer.invoke("db:insertRow", id, req),
-  dbDeleteRow: (id, req) => ipcRenderer.invoke("db:deleteRow", id, req),
   dbApplyChanges: (id, req) => ipcRenderer.invoke("db:applyChanges", id, req),
   dbForeignKeys: (id, db, schema, table) => ipcRenderer.invoke("db:foreignKeys", id, db, schema, table),
   dbExportTable: (id, req) => ipcRenderer.invoke("db:exportTable", id, req),

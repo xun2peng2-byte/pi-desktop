@@ -89,10 +89,6 @@ function discoveryUrls(baseUrl, api) {
   return urls;
 }
 
-function discoveryUrl(baseUrl, api) {
-  return discoveryUrls(baseUrl, api)[0];
-}
-
 function resolvedHeaders(config, env) {
   const headers = { accept: "application/json" };
   for (const [name, value] of Object.entries(config.headers || {})) {
@@ -768,7 +764,6 @@ module.exports = {
   applyCcSwitchPricing,
   checkOpenCodeGoKey,
   convertCcSwitchRows,
-  discoveryUrl,
   discoveryUrls,
   enrichFromCatalog,
   normalizeDiscoveryPayload,

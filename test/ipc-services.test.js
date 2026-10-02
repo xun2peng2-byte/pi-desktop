@@ -23,7 +23,7 @@ test("platform IPC composes feature registrars with their owned dependencies", a
   }
   const deps = {
     ipcMain: {}, app: {}, shell: {}, fs: {}, path: {}, clipboard: {}, dialog: {}, BrowserWindow: {}, execFile: () => {}, spawn: () => {}, platform: "test-platform",
-    appearanceStore: {}, extensions: {}, restartIdleChannels: () => {}, sendToRenderer: () => {}, git: {}, gitOps: {}, frontendPackager: {}, frontendPublisher: {}, sitePublisher: {}, contextCwds: new Map(), updater: {}, restartRecoveryStore: { save: () => {} }, channelManager: { killAllChannels: () => {}, runningSessions: () => [], getCurrentCwd: () => "/cwd" }, resolvePiCli: () => {}, modelsStore: {}, providerAutomation: {}, resourceReloader: {}, piMaintenance: {}, codexAccount: {}, getCodexFastMode: () => false, setCodexFastMode: () => false, resolveChatFile: () => {}, selectProjectOpenerCommand: () => {}, launchProjectOpener: () => {}, getWindow: () => null,
+    appearanceStore: {}, extensions: {}, restartIdleChannels: () => {}, sendToRenderer: () => {}, git: {}, gitOps: {}, frontendPackager: {}, sitePublisher: {}, contextCwds: new Map(), updater: {}, restartRecoveryStore: { save: () => {} }, channelManager: { killAllChannels: () => {}, runningSessions: () => [], getCurrentCwd: () => "/cwd" }, resolvePiCli: () => {}, modelsStore: {}, providerAutomation: {}, resourceReloader: {}, piMaintenance: {}, codexAccount: {}, getCodexFastMode: () => false, setCodexFastMode: () => false, resolveChatFile: () => {}, selectProjectOpenerCommand: () => {}, launchProjectOpener: () => {}, getWindow: () => null,
     UpdateController,
   };
   for (const name of ["registerAppearanceIpc", "registerExtensionsIpc", "registerGitIpc", "registerRuntimeIpc", "registerFileIpc", "registerProjectOpenerIpc"]) {

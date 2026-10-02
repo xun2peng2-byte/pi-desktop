@@ -11,8 +11,7 @@ const readline = require("readline");
 const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
-const { kernelForVirtualSession } = require("./agent-kernels");
-const KERNEL_IDS = Object.freeze(["pi", "codex", "dsh"]);
+const { kernelForVirtualSession, isKernelId } = require("./agent-kernels");
 
 const META_CACHE_VERSION = 1;
 
@@ -48,7 +47,7 @@ function configureExternalSessionResolver(resolver) {
 function resolveSessionKernel(file) {
   try {
     const kernel = sessionKernelResolver ? sessionKernelResolver(file) : null;
-    if (KERNEL_IDS.includes(kernel)) return kernel;
+    if (isKernelId(kernel)) return kernel;
     // 外部内核（codex/dsh）的会话只能用虚拟文件名索引；未登记的虚拟会话返回 null，
     // 不去猜它属于哪个内核。
     if (kernelForVirtualSession(file)) return null;
@@ -112,7 +111,7 @@ async function readSessionMeta(file) {
         if (entry.type === "session") header = entry;
         else continue; // header must be first
       }
-      if (entry.type === "session" && KERNEL_IDS.includes(entry.kernel)) kernel = entry.kernel;
+      if (entry.type === "session" && isKernelId(entry.kernel)) kernel = entry.kernel;
       if (entry.type === "session_info" && entry.name) name = entry.name;
       if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
         title = sessionTitleFromMessage(entry.message) || null;
@@ -327,13 +326,32 @@ async function listMessagelessSessions() {
 // 跨会话全文搜索：抽取 user/assistant 正文，按 mtime+size 内存缓存
 // ---------------------------------------------------------------------------
 
-const SEARCH_TEXT_CACHE_LIMIT = 200;
+// 按字符数限额的 LRU：会话数超过条目上限时整表清空会让每次搜索都重读全部会话文件。
+const SEARCH_TEXT_CACHE_CHARS = 32 * 1024 * 1024; // 原文与小写副本合计
 const SEARCH_FILE_SIZE_LIMIT = 25 * 1024 * 1024; // ponytail: 超大会话跳过，避免单次搜索卡死
-const searchTextCache = new Map();
+const searchTextCache = new Map(); // file -> { mtimeMs, size, text, hay }（Map 插入顺序即最近使用顺序）
+let searchTextCacheChars = 0;
 
+function cacheSearchText(file, entry) {
+  const previous = searchTextCache.get(file);
+  if (previous) {
+    searchTextCache.delete(file);
+    searchTextCacheChars -= previous.text.length * 2;
+  }
+  searchTextCache.set(file, entry);
+  searchTextCacheChars += entry.text.length * 2; // 原文 + 小写副本
+  for (const [oldest, value] of searchTextCache) {
+    if (searchTextCacheChars <= SEARCH_TEXT_CACHE_CHARS || oldest === file) break;
+    searchTextCache.delete(oldest);
+    searchTextCacheChars -= value.text.length * 2;
+  }
+  return entry;
+}
+
+/** 会话的 user/assistant 正文及其小写副本（供大小写不敏感搜索），按 mtime+size 缓存 */
 async function sessionSearchText(file, stat) {
   const hit = searchTextCache.get(file);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.text;
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return cacheSearchText(file, hit);
   let text = "";
   try {
     const raw = await fsp.readFile(file, "utf8");
@@ -356,10 +374,7 @@ async function sessionSearchText(file, stat) {
   } catch {
     text = "";
   }
-  // ponytail: 超上限全清重建；搜索是低频操作，重填缓存可接受
-  if (searchTextCache.size >= SEARCH_TEXT_CACHE_LIMIT) searchTextCache.clear();
-  searchTextCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, text });
-  return text;
+  return cacheSearchText(file, { mtimeMs: stat.mtimeMs, size: stat.size, text, hay: text.toLowerCase() });
 }
 
 function searchSnippet(text, at, needleLen) {
@@ -387,9 +402,8 @@ async function searchSessionContents(query, { limit = 30 } = {}) {
       return;
     }
     if (stat.size > SEARCH_FILE_SIZE_LIMIT) return;
-    const text = await sessionSearchText(session.file, stat);
+    const { text, hay } = await sessionSearchText(session.file, stat);
     if (!text) return;
-    const hay = text.toLowerCase();
     const at = hay.indexOf(needle);
     if (at === -1) return;
     let count = 1;

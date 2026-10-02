@@ -6,7 +6,6 @@ const { createChannelSettings } = require("./channel-settings");
 function createChannelManager(deps) {
   const {
     fs,
-    os,
     resolvePiCli,
     PiRpcClient,
     createAgentAdapter,
@@ -96,24 +95,16 @@ function createChannelManager(deps) {
   const sessionSettings = new Map();
   // 所有会话导航共享一个世代；迟到的新建/切换结果不得覆盖用户最后选择的项目或会话。
   let navigationSeq = 0;
-  const configuredMaxChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_CHANNELS || "", 10);
-  const MAX_POOL = Number.isSafeInteger(maxChannels)
-    ? Math.max(2, Math.min(10, maxChannels))
-    : Number.isSafeInteger(configuredMaxChannels)
-      ? Math.max(2, Math.min(10, configuredMaxChannels))
-      : 10;
-  const configuredIdleChannels = Number.parseInt(process.env.PI_DESKTOP_MAX_IDLE_CHANNELS || "", 10);
-  const MAX_IDLE_CHANNELS = Number.isSafeInteger(maxIdleChannels)
-    ? Math.max(0, Math.min(MAX_POOL - 1, maxIdleChannels))
-    : Number.isSafeInteger(configuredIdleChannels)
-      ? Math.max(0, Math.min(MAX_POOL - 1, configuredIdleChannels))
-      : 3;
-  const configuredIdleTtlMs = Number.parseInt(process.env.PI_DESKTOP_IDLE_CHANNEL_TTL_MS || "", 10);
-  const IDLE_CHANNEL_TTL_MS = Number.isFinite(idleChannelTtlMs)
-    ? Math.max(1000, Math.min(60 * 60 * 1000, idleChannelTtlMs))
-    : Number.isSafeInteger(configuredIdleTtlMs)
-      ? Math.max(1000, Math.min(60 * 60 * 1000, configuredIdleTtlMs))
-      : 15 * 60 * 1000;
+  // 显式参数优先，其次环境变量（整数），都缺省时用默认值；有效值夹到 [min, max]。
+  const clampedSetting = (option, envName, min, max, fallback, isValid = Number.isSafeInteger) => {
+    const configured = Number.parseInt(process.env[envName] || "", 10);
+    const value = isValid(option) ? option : Number.isSafeInteger(configured) ? configured : null;
+    return value === null ? fallback : Math.max(min, Math.min(max, value));
+  };
+  const MAX_POOL = clampedSetting(maxChannels, "PI_DESKTOP_MAX_CHANNELS", 2, 10, 10);
+  const MAX_IDLE_CHANNELS = clampedSetting(maxIdleChannels, "PI_DESKTOP_MAX_IDLE_CHANNELS", 0, MAX_POOL - 1, 3);
+  const IDLE_CHANNEL_TTL_MS = clampedSetting(idleChannelTtlMs, "PI_DESKTOP_IDLE_CHANNEL_TTL_MS",
+    1000, 60 * 60 * 1000, 15 * 60 * 1000, Number.isFinite);
   let idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
   if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
@@ -171,7 +162,6 @@ function createChannelManager(deps) {
     rememberChannelSessionKernel,
     replaceSessionSettings,
     rememberChannelSettings,
-    clearChannelSettings,
     syncSessionSettings,
     readChannelSettings,
     restoreChannelSettings,
@@ -449,21 +439,15 @@ function createChannelManager(deps) {
     }
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
-    const isAssistantStart = msg && msg.type === "message_start" && msg.message && msg.message.role === "assistant";
-    if (isAssistantStart) {
+    // assistant 的 message_start 只登记首字时间；其余携带用量的事件入账后通知界面刷新。
+    const isAssistantStart = msg?.type === "message_start" && msg.message?.role === "assistant";
+    const carriesUsage = (msg?.type === "message_end" && msg.message?.usage)
+      || (msg?.type === "compaction_end" && msg.result?.usage)
+      || (msg?.type === "session_tree" && msg.summaryEntry?.usage)
+      || (msg?.type === "entry_appended" && msg.entry?.type === "usage");
+    if (isAssistantStart || carriesUsage) {
       usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
-    } else if (msg && msg.type === "message_end" && msg.message && msg.message.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
-      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
-    } else if (msg && msg.type === "compaction_end" && msg.result && msg.result.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
-      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
-    } else if (msg && msg.type === "session_tree" && msg.summaryEntry && msg.summaryEntry.usage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
-      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
-    } else if (msg?.type === "entry_appended" && msg.entry?.type === "usage") {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel });
-      sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+      if (carriesUsage) sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
     let phaseChanged = false;
     if (msg && msg.type === "agent_start") {
@@ -546,17 +530,10 @@ function createChannelManager(deps) {
     if (channel.pendingUi.size && phaseChanged) setChannelPhase(channel, "waiting");
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
     // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
-    sendToRenderer("pi:event", {
-      __sf: channel.sessionFile,
-      ...msg,
-      ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
-      ...(autoRetryPending ? { autoRetryPending: true } : {}),
-    });
-    forwardExternalEvent(channel, {
-      ...msg,
-      ...(msg && msg.type === "agent_end" && channel.pendingContinue ? { autoRetryPending: true } : {}),
-      ...(autoRetryPending ? { autoRetryPending: true } : {}),
-    });
+    const retryFlag = autoRetryPending || (msg && msg.type === "agent_end" && channel.pendingContinue)
+      ? { autoRetryPending: true } : {};
+    sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg, ...retryFlag });
+    forwardExternalEvent(channel, { ...msg, ...retryFlag });
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {

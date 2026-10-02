@@ -14,7 +14,6 @@
 
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
 const { shell } = require("electron");
 
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
@@ -28,13 +27,6 @@ const {
 const packageConfigs = require("./package-configs");
 
 const RESOURCE_TYPES = ["extensions", "skills", "prompts", "themes"];
-
-const TYPE_LABEL = {
-  extensions: "扩展",
-  skills: "技能",
-  prompts: "提示词",
-  themes: "主题",
-};
 
 // pi 上下文文件：每个目录按此候选顺序只取第一个存在的文件（CLAUDE.md 为备选），
 // 全局 = agentDir 下，项目级 = 从会话 cwd 逐级向上（本面板只管理全局）。
@@ -736,7 +728,6 @@ const { diagnoseExtensions, runPackageCommand } = require("./extensions-runtime"
 
 module.exports = {
   RESOURCE_TYPES,
-  TYPE_LABEL,
   CONTEXT_CANDIDATES,
   scanAll,
   scanContextFiles,

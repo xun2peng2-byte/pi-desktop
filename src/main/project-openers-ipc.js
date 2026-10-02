@@ -198,13 +198,6 @@ function registerProjectOpenerIpc(deps) {
     });
   }
 
-  async function resolvePycharmCommand(event) {
-    const list = await detectProjectOpeners(false);
-    const detected = list.find((item) => item.id === "pycharm" && item.bin);
-    if (detected) return { ok: true, command: detected.bin };
-    return choosePycharmExecutable(event);
-  }
-
   async function openProjectWith(event, payload) {
     const id = payload && payload.id;
     const dir = payload && payload.dir;

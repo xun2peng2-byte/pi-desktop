@@ -76,7 +76,6 @@ function registerRuntimeIpc({
   if (piServices) {
     registerResultHandler(ipcMain, "pi:branchPage", (_event, file, cursor) => channelManager.branchPage(file, cursor));
     registerResultHandler(ipcMain, "pi:navigateBranch", async (_event, file, id) => ({ bundle: await channelManager.navigateBranch(file, id) }));
-    registerResultHandler(ipcMain, "pi:integration", () => piServices.integration());
     registerResultHandler(ipcMain, "pi:configureBuiltin", async (_event, value) => ({ integration: await piServices.configureBuiltin(value || {}), ...(await resourceReloader.restartIdleChannels()) }));
     registerResultHandler(ipcMain, "pi:trust", async (_event, decision) => ({ trust: await piServices.setTrust(decision), ...(await resourceReloader.restartIdleChannels()) }));
     registerResultHandler(ipcMain, "pi:mcpRead", (_event, scope) => piServices.mcpRead(scope));

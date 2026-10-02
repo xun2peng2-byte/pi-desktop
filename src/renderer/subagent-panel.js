@@ -9,7 +9,6 @@ window.SubagentPanel = (() => {
   let renderQueued = false;
 
   const root = () => document.getElementById("subagent-panel");
-  const esc = (value) => String(value == null ? "" : value).replace(/[&<>\"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
   const textOf = (value) => {
     if (!value) return "";
     if (typeof value === "string") return value;
@@ -193,7 +192,7 @@ window.SubagentPanel = (() => {
         for (const part of message.content || []) {
           if (part.type === "toolCall") {
             const summary = toolSummary(part.name, part.arguments);
-            chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${esc(summary.label)}</span><span class="sa-tool-value">${esc(short(summary.value, 160))}</span></div>`);
+            chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${escapeHtml(summary.label)}</span><span class="sa-tool-value">${escapeHtml(short(summary.value, 160))}</span></div>`);
           } else if (part.type === "text" && part.text && part.text.trim() !== final) {
             chunks.push(`<div class="sa-activity sa-agent-message md">${window.Markdown.render(part.text)}</div>`);
           }
@@ -202,7 +201,7 @@ window.SubagentPanel = (() => {
         const output = textOf(message).trim();
         if (output) {
           const summary = toolSummary(message.toolName, {});
-          chunks.push(`<details class="sa-tool-result"><summary>${esc(summary.label)} 输出</summary><pre>${esc(output)}</pre></details>`);
+          chunks.push(`<details class="sa-tool-result"><summary>${escapeHtml(summary.label)} 输出</summary><pre>${escapeHtml(output)}</pre></details>`);
         }
       }
     }
@@ -211,7 +210,7 @@ window.SubagentPanel = (() => {
         if (!activity) continue;
         if (activity.type === "toolCall") {
           const summary = toolSummary(activity.name, activity.args);
-          chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${esc(summary.label)}</span><span class="sa-tool-value">${esc(short(summary.value, 160))}</span></div>`);
+          chunks.push(`<div class="sa-activity sa-tool-activity"><span class="sa-activity-icon">${ICONS.tool}</span><span class="sa-tool-name">${escapeHtml(summary.label)}</span><span class="sa-tool-value">${escapeHtml(short(summary.value, 160))}</span></div>`);
         } else if (activity.type === "text" && activity.text && activity.text.trim() !== final) {
           chunks.push(`<div class="sa-activity sa-agent-message md">${window.Markdown.render(activity.text)}</div>`);
         }
@@ -232,8 +231,8 @@ window.SubagentPanel = (() => {
       ["缓存", formatTokens(usage.cacheRead)],
       ["成本", usage.cost ? `$${Number(usage.cost).toFixed(4)}` : "$0"],
     ];
-    return `<div class="sa-usage">${metrics.map(([label, value]) => `<div class="sa-metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>` +
-      (model || result.thinkingLevel ? `<div class="sa-runtime-meta">${model ? `<span>${esc(model)}</span>` : ""}${result.thinkingLevel ? `<span>思考强度 ${esc(result.thinkingLevel)}</span>` : ""}</div>` : "");
+    return `<div class="sa-usage">${metrics.map(([label, value]) => `<div class="sa-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</div>` +
+      (model || result.thinkingLevel ? `<div class="sa-runtime-meta">${model ? `<span>${escapeHtml(model)}</span>` : ""}${result.thinkingLevel ? `<span>思考强度 ${escapeHtml(result.thinkingLevel)}</span>` : ""}</div>` : "");
   }
 
   function selectedItem(context, items) {
@@ -263,8 +262,8 @@ window.SubagentPanel = (() => {
         <div class="sa-header-mark">${ICONS.branch}</div>
         <div class="sa-header-copy">
           <div class="sa-eyebrow">子代理工作区</div>
-          <div class="sa-heading-row"><h1>${esc(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
-          <div class="sa-summary"><span>${esc(modeLabel(mode))}</span><span>${esc(scope)} 范围</span><span>${done}/${items.length} 完成</span>${elapsed(context) ? `<span>${formatDuration(elapsed(context))}</span>` : ""}</div>
+          <div class="sa-heading-row"><h1>${escapeHtml(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
+          <div class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span>${elapsed(context) ? `<span>${formatDuration(elapsed(context))}</span>` : ""}</div>
         </div>
         <button class="sa-icon-button sa-parent-link" data-tip="打开所属会话" aria-label="打开所属会话">${ICONS.parent}</button>
       </header>
@@ -273,23 +272,23 @@ window.SubagentPanel = (() => {
           <div class="sa-list-title">代理</div>
           ${items.map((item) => {
             const status = itemStatus(context, item, items);
-            return `<button class="sa-agent-item${item.key === (selected && selected.key) ? " active" : ""}" data-key="${esc(item.key)}">
+            return `<button class="sa-agent-item${item.key === (selected && selected.key) ? " active" : ""}" data-key="${escapeHtml(item.key)}">
               <span class="sa-agent-state ${status}">${status === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(status)}</span>
-              <span class="sa-agent-copy"><strong>${esc(item.result.agent || "子代理")}</strong><span>${esc(item.role)} · ${esc(short(item.result.task, 36) || statusLabel(status))}</span></span>
+              <span class="sa-agent-copy"><strong>${escapeHtml(item.result.agent || "子代理")}</strong><span>${escapeHtml(item.role)} · ${escapeHtml(short(item.result.task, 36) || statusLabel(status))}</span></span>
             </button>`;
           }).join("")}
         </aside>
         <main class="sa-detail">
           <section class="sa-agent-head">
             <div class="sa-agent-avatar">${ICONS.agent}</div>
-            <div><div class="sa-role">${esc(selected ? selected.role : "子代理")}</div><h2>${esc(result.agent || "子代理")}</h2></div>
+            <div><div class="sa-role">${escapeHtml(selected ? selected.role : "子代理")}</div><h2>${escapeHtml(result.agent || "子代理")}</h2></div>
             <span class="sa-status ${currentStatus}">${currentStatus === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(currentStatus)} ${statusLabel(currentStatus)}</span>
           </section>
           <section class="sa-section sa-task-section">
             <div class="sa-section-title"><span>任务</span><button class="sa-inline-icon sa-copy-task" data-tip="复制任务" aria-label="复制任务">${ICONS.copy}</button></div>
-            <div class="sa-task">${esc(result.task || "未记录任务内容")}</div>
+            <div class="sa-task">${escapeHtml(result.task || "未记录任务内容")}</div>
           </section>
-          ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${esc(error)}</span></div>` : ""}
+          ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${escapeHtml(error)}</span></div>` : ""}
           <section class="sa-section">
             <div class="sa-section-title"><span>执行过程</span><span class="sa-count">${result.recentActivityTotal || (result.messages || []).length || 0}</span></div>
             <div class="sa-timeline">${renderActivity(result)}</div>
@@ -318,14 +317,14 @@ window.SubagentPanel = (() => {
       return;
     }
     if (context.error) {
-      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${esc(context.error)}</span><button class="sa-retry" data-tip="重试" aria-label="重试">${ICONS.retry}</button></div>`;
+      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${escapeHtml(context.error)}</span><button class="sa-retry" data-tip="重试" aria-label="重试">${ICONS.retry}</button></div>`;
       return;
     }
     try {
       element.innerHTML = renderContext(context);
     } catch (error) {
       context.error = String(error && error.message ? error.message : error);
-      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>子代理记录渲染失败</strong><span>${esc(context.error)}</span></div>`;
+      element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>子代理记录渲染失败</strong><span>${escapeHtml(context.error)}</span></div>`;
     }
   }
 

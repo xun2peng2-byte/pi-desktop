@@ -464,15 +464,16 @@ function handleEvent(raw) {
       if (!block) return;
       block.output = resultText(event.partialResult);
       block.details = (event.partialResult && event.partialResult.details) || block.details;
-      // 快速路径：直接更新输出文本（textContent 天然防注入且零解析开销）
-      const outEl = block.el && block.el.querySelector(".tool-output");
+      // 输出只在审阅栏「操作」页显示：正在看这个工具时直接改文本（textContent 天然防注入且零解析开销）
+      const showing = state.inspectorOpen && state.inspectorTab === "tool" && state.inspectorToolId === block.toolCallId;
+      const outEl = showing ? els.sessionInspectorBody.querySelector(".tool-output") : null;
       if (outEl) {
         const text = block.output || "执行中…";
         if (outEl.textContent !== text) outEl.textContent = text;
-        scrollToBottom();
-      } else {
-        scheduleRender(block);
       }
+      // 命令行内只有命令预览，逐段输出（约每 100ms 一次）不必重建行和整个审阅栏（会连带刷新 git 工作区）；
+      // 子任务 / 待办等工具的行内进度来自 details，仍按节流重渲染。
+      if (block.name !== "bash") scheduleRender(block);
       return;
     }
 

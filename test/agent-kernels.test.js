@@ -9,7 +9,6 @@ const {
   normalizePermissionMode,
   permissionModesForKernel,
   isPermissionModeSupported,
-  permissionProfileForMode,
   sandboxModeForMode,
   sandboxPolicyForMode,
   resolveKernelExecutable,
@@ -24,8 +23,6 @@ test("normalizes kernels and keeps Pi as the default", () => {
   assert.deepEqual(kernelConfig({ id: "codex" }), { id: "codex", path: "", permissionMode: "workspace" });
   assert.equal(normalizePermissionMode(":read-only"), "read-only");
   assert.equal(normalizePermissionMode("danger-full-access"), "full-access");
-  assert.equal(permissionProfileForMode("full-access"), ":danger-full-access");
-  assert.equal(permissionProfileForMode("unknown"), ":workspace");
   assert.deepEqual(sandboxPolicyForMode("read-only"), { type: "readOnly" });
   assert.deepEqual(sandboxPolicyForMode("full-access"), { type: "dangerFullAccess" });
   assert.deepEqual(sandboxPolicyForMode("unknown"), { type: "workspaceWrite" });

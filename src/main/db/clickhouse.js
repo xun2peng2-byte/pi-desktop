@@ -198,13 +198,6 @@ function chString(s) {
   return "'" + String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
 }
 
-function chLiteral(v) {
-  if (v === null || v === undefined) return "NULL";
-  if (typeof v === "number") return String(v);
-  if (typeof v === "boolean") return v ? "1" : "0";
-  return chString(v);
-}
-
 // ---------------------------------------------------------------------------
 // 数据浏览（只读）与插入
 // ---------------------------------------------------------------------------

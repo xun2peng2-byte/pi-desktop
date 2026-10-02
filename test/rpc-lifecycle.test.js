@@ -127,3 +127,24 @@ test("IPC error results preserve cancellation and stale navigation flags", () =>
     stale: true,
   });
 });
+
+test("JSONL framing joins lines split across chunks, strips CRLF and handles several lines per chunk", () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const proc = new EventEmitter();
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.stdin = new PassThrough();
+  const client = new PiRpcClient({ runtime: null, spawnFn: () => proc });
+  const events = [];
+  client.on("event", (event) => events.push(event));
+  client.start({ cwd: os.tmpdir(), cliPath: "/pi/cli.js", nodePath: process.execPath });
+  const big = "x".repeat(200000);
+  const emit = (text) => proc.stdout.emit("data", Buffer.from(text));
+  emit('{"type":"a"}\n{"type":"b","v":"');
+  emit(big.slice(0, 100000));
+  emit(`${big.slice(100000)}"}\r\n\nnoise\n{"type":"c"}`);
+  emit("\n");
+  assert.deepEqual(events.map((event) => event.type), ["a", "b", "c"]);
+  assert.equal(events[1].v.length, big.length);
+});

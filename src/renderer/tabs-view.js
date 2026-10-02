@@ -29,10 +29,6 @@ window.TabsView = (() => {
     return `<span class="wtab-icon">${SVGS[kind] || SVGS.session}</span>`;
   }
 
-  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
-  function esc(s) {
-    return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ESC[c]);
-  }
 
   /** 构建一个标签元素。opts: {id, kind, title, tooltip, active, running, done, pinned} */
   function tabEl(opts) {
@@ -43,7 +39,7 @@ window.TabsView = (() => {
     el.draggable = true; // 拖拽调整顺序（tabs.js 处理 drag* 事件）
     el.innerHTML =
       icon(opts.kind) +
-      `<span class="wtab-title">${esc(opts.title)}</span>` +
+      `<span class="wtab-title">${escapeHtml(opts.title)}</span>` +
       (opts.waiting
         ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
         : opts.running
@@ -63,10 +59,10 @@ window.TabsView = (() => {
       .map((it) =>
         it.sep
           ? `<div class="wtab-menu-sep"></div>`
-          : `<button class="wtab-menu-item${it.disabled ? " disabled" : ""}${it.danger ? " danger" : ""}" data-act="${esc(it.act)}"${it.disabled ? " disabled" : ""}>` +
+          : `<button class="wtab-menu-item${it.disabled ? " disabled" : ""}${it.danger ? " danger" : ""}" data-act="${escapeHtml(it.act)}"${it.disabled ? " disabled" : ""}>` +
             (it.icon ? `<span class="wtab-menu-ic">${it.icon}</span>` : "") +
-            `<span>${esc(it.label)}</span>` +
-            (it.hint ? `<span class="wtab-menu-hint">${esc(it.hint)}</span>` : "") +
+            `<span>${escapeHtml(it.label)}</span>` +
+            (it.hint ? `<span class="wtab-menu-hint">${escapeHtml(it.hint)}</span>` : "") +
             `</button>`
       )
       .join("");
@@ -78,8 +74,8 @@ window.TabsView = (() => {
       .map(
         (it) =>
           `<button class="wtab-add-menu" data-kind="${it.kind}">${icon(it.kind)}` +
-          `<span>${esc(it.label)}</span>` +
-          (it.kbd ? `<span class="wtab-add-kbd">${esc(PiPlatform.shortcut(it.kbd))}</span>` : "")
+          `<span>${escapeHtml(it.label)}</span>` +
+          (it.kbd ? `<span class="wtab-add-kbd">${escapeHtml(PiPlatform.shortcut(it.kbd))}</span>` : "")
       )
       .join("");
   }
@@ -89,9 +85,9 @@ window.TabsView = (() => {
     return items
       .map(
         (it) =>
-          `<button class="wtab-overflow-item" data-id="${esc(it.id)}" role="menuitem" data-tip="${esc(it.tooltip || it.title)}">` +
+          `<button class="wtab-overflow-item" data-id="${escapeHtml(it.id)}" role="menuitem" data-tip="${escapeHtml(it.tooltip || it.title)}">` +
           icon(it.kind) +
-          `<span class="wtab-overflow-title">${esc(it.title)}</span>` +
+          `<span class="wtab-overflow-title">${escapeHtml(it.title)}</span>` +
           (it.waiting
             ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
             : it.running
@@ -99,11 +95,11 @@ window.TabsView = (() => {
             : it.done
               ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
               : "") +
-          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : `<span class="wtab-overflow-close" data-close="${esc(it.id)}" data-tip="关闭标签页" role="button" aria-label="关闭标签页">${SVGS.close}</span>`) +
+          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : `<span class="wtab-overflow-close" data-close="${escapeHtml(it.id)}" data-tip="关闭标签页" role="button" aria-label="关闭标签页">${SVGS.close}</span>`) +
           `</button>`
       )
       .join("");
   }
 
-  return { icon, esc, tabEl, addMenuHtml, overflowMenuHtml, ctxMenuHtml, SVGS };
+  return { icon, tabEl, addMenuHtml, overflowMenuHtml, ctxMenuHtml, SVGS };
 })();

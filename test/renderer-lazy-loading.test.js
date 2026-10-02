@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 
 const ROOT = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
@@ -127,4 +128,17 @@ test("SSH、终端、远程控制面板不在首屏加载，点击时才注入�
     lazy.indexOf("event.__lazyReplay") < lazy.indexOf("element.removeEventListener(\"click\", handler, true)"),
     "首次点击先拦下并重放，不能漏给模块自己的处理器"
   );
+});
+
+test("从未加载的数据库面板代理可回答事务查询，关闭恢复的数据库标签不会抛错", async () => {
+  const stub = { addEventListener() {} };
+  const window = vm.createContext({
+    els: new Proxy({}, { get: () => stub }),
+    document: { addEventListener() {} },
+    toast() {},
+  });
+  window.window = window; // 渲染进程脚本共享全局作用域：window.X 与裸名 X 是同一个
+  vm.runInContext(read("src/renderer/lazy-panels.js"), window);
+  assert.equal(window.DbPanel.hasPendingTransactions("db-1"), false);
+  assert.equal(await window.DbPanel.finishContext("db-1"), true);
 });

@@ -6,7 +6,7 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { resolveCodexHome } = require("./codex-import");
-const { normalizeServiceTier } = require("./usage-records");
+const { finiteNumber, normalizeServiceTier } = require("./usage-records");
 
 const CODEX_SESSIONS_DIR = "sessions";
 const MAX_SESSION_DEPTH = 8;
@@ -40,11 +40,6 @@ async function findCodexSessionFiles(codexHomeOrSessionsRoot) {
 
   await walk(root, 0);
   return files;
-}
-
-function finiteNumber(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
 }
 
 function timestampMs(value) {

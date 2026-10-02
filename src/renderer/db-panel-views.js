@@ -4,7 +4,7 @@
 /* global escapeHtml */
 
 window.DbViews = (() => {
-  const e = (s) => escapeHtml(s == null ? "" : String(s));
+  const e = escapeHtml; // 全局 escapeHtml 已处理 null / 非字符串
 
   // ---------------------------------------------------------------------------
   // 图标

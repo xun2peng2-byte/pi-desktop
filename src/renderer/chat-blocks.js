@@ -685,7 +685,8 @@ function renderAssistantBody(bodyEl, block) {
     }
     // 文本：仅可见内容变化时重渲染；内联 reasoning 段已在上面统一过滤。
     const text = visibleTexts[i];
-    if (rec.rendered !== text) {
+    const changed = rec.rendered !== text;
+    if (changed) {
       rec.empty = !text.trim();
       rec.el.innerHTML = block.streaming ? Markdown.render(text) : Markdown.renderCached(text);
       rec.el.querySelectorAll("blockquote").forEach((quote) => {
@@ -700,8 +701,13 @@ function renderAssistantBody(bodyEl, block) {
       });
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
+      rec.chipsResolved = false;
+    }
+    // 流式期间正文每次节流渲染都会重建 DOM，解析结果随即作废：回复结束后只解析一次。
+    if (!block.streaming && !rec.chipsResolved) {
       processFileChips(rec.el, { sourceText: fileContext });
-    } else {
+      rec.chipsResolved = true;
+    } else if (!changed) {
       rec.el
         .querySelectorAll("[data-file-path].file-ref-candidate, .file-chip[data-file-path]")
         .forEach((ref) => setFileRefContext(ref, fileContext));

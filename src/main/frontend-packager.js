@@ -290,4 +290,6 @@ module.exports = {
   publicJob,
   replaceArtifact,
   stripTerminalControls,
+  errorText,
+  defaultKillTree,
 };

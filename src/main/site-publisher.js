@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
+const { errorText, stripTerminalControls, defaultKillTree } = require("./frontend-packager");
 
 const PRODUCT_NAME = "pi-desktop";
 const PUBLIC_BASE_URL = "http://175.16.7.116:10987";
@@ -19,10 +20,6 @@ function currentPlatformRelease(release) {
   if (release && release.platforms && release.platforms[key]) return release.platforms[key];
   if (key === "win32-x64" && release && release.schemaVersion === 1) return release;
   return null;
-}
-
-function errorText(error) {
-  return String(error && error.message ? error.message : error);
 }
 
 function semverTuple(value) {
@@ -191,12 +188,6 @@ function atomicWriteReleaseMetadata(packageFile, releaseNotesFile, version, note
   }
 }
 
-function stripTerminalControls(value) {
-  return String(value || "")
-    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "")
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
-}
-
 function phaseForOutput(output, current = "starting") {
   const text = String(output || "");
   if (/Running unit tests|TAP version/i.test(text)) return "testing";
@@ -233,21 +224,6 @@ function defaultNodeRuntime() {
   const executable = resolveNodeForSpawn();
   if (executable) return { executable, electronAsNode: false };
   return { executable: process.execPath, electronAsNode: true };
-}
-
-function defaultKillTree(child) {
-  if (!child || !child.pid) return;
-  if (process.platform === "win32") {
-    const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-      shell: false,
-    });
-    killer.on("error", () => {});
-    killer.unref?.();
-    return;
-  }
-  try { child.kill("SIGTERM"); } catch { /* process already exited */ }
 }
 
 class SitePublisher {

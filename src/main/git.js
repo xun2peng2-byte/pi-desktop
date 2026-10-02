@@ -187,6 +187,9 @@ async function operationState(root) {
 async function status(cwd) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
+  // 与 status 子进程并行；status 提前返回时忽略其错误，否则由下方 await 抛出
+  const operation = operationState(root);
+  operation.catch(() => {});
   const r = await runGit(["status", "--porcelain=v1", "-z", "--branch"], root);
   if (r.code !== 0) return { ok: false, error: shortErr(r) };
   if (r.truncated) return { ok: false, error: "Git 状态输出被截断，无法完整读取变更与冲突列表" };
@@ -219,7 +222,7 @@ async function status(cwd) {
     unstaged,
     untracked,
     conflicts,
-    operation: await operationState(root),
+    operation: await operation,
   };
 }
 

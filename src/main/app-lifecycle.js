@@ -102,7 +102,7 @@ async function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, frontendPublisher, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager, configStore, confirmExit } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, sshManager, remoteControl, channelManager, configStore, confirmExit } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
@@ -115,7 +115,6 @@ function registerShutdown(options) {
     if (devReloader) devReloader.stop();
     piMaintenance.shutdown();
     frontendPackager.shutdown();
-    frontendPublisher.shutdown();
     if (sitePublisher) sitePublisher.shutdown();
     dbManager.shutdown();
     visionBridge.shutdown().catch(() => {});

@@ -87,11 +87,9 @@ window.GitPanel = (() => {
     gp.popForm = null;
   }
 
-  const REFRESH_DEBOUNCE_MS = 250;
   const AI_SAVE_DEBOUNCE_MS = 400;
   const AI_STORAGE_KEY = "piDesktop.gitAi";
   const HIST_STORAGE_KEY = "piDesktop.gitHist";
-  let refreshTimer = null;
   let aiSaveTimer = null;
   let sitePublishUi = null;
   let frontendPackUi = null;
@@ -286,11 +284,6 @@ window.GitPanel = (() => {
   // ---------------------------------------------------------------------------
   // 数据加载
   // ---------------------------------------------------------------------------
-
-  function scheduleRefresh() {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(refreshAll, REFRESH_DEBOUNCE_MS);
-  }
 
   async function refreshAll() {
     if (!gp.open) return;

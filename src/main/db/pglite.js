@@ -4,14 +4,6 @@
 const fs = require("fs");
 const { requireDriver } = require("./drivers");
 
-function qi(name) {
-  return '"' + String(name).replace(/"/g, '""') + '"';
-}
-
-function qualified(schema, table) {
-  return schema ? `${qi(schema)}.${qi(table)}` : qi(table);
-}
-
 /** config.filePath 为数据目录（由管理器保证唯一） */
 async function createRaw(config) {
   const { PGlite } = requireDriver("pglite");

@@ -236,7 +236,6 @@ body.popout #sidebar-resizer { display: none; }
   #sidebar.collapsed { box-shadow: none; }
   #sidebar-resizer { display: none; }
   .topbar-action-label { display: none; }
-  .workspace-global-action span { display: none; }
 }
 
 @media (max-width: 900px) {

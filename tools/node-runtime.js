@@ -4,7 +4,6 @@
 "use strict";
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
@@ -80,10 +79,6 @@ function nodeVersionOk(exe) {
     return false;
   }
 }
-
-/** pi 要求的最低 Node 主版本（pi-coding-agent 的 engines.node；低了必崩，
- *  如 Node 20 缺 worker_threads.markAsUncloneable → undici 启动即报错） */
-const MIN_NODE_MAJOR = 22;
 
 // resolveNodeForSpawn 的结果缓存：找到后不再重复探测（spawnSync 会阻塞主进程）
 let _resolvedNode;
@@ -221,6 +216,5 @@ module.exports = {
   nodeExePath,
   npmCliPath,
   platformDirName,
-  MIN_NODE_MAJOR,
   ROOT,
 };

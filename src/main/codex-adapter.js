@@ -13,6 +13,7 @@ const {
   sandboxPolicyForMode,
 } = require("./agent-kernels");
 const { AGENT_GUIDANCE } = require("./agent-guidance");
+const { messageTextValue } = require("./dsh-acp"); // 纯函数：两个外部内核共用同一套消息文本提取
 const { normalizeUsage } = require("./codex-usage");
 const { resolveServiceTier } = require("./usage-records");
 
@@ -786,13 +787,6 @@ function normalizeImageInputs(images) {
 function normalizeImageMime(value) {
   const mime = String(value || "image/png").trim().toLowerCase();
   return /^image\/[a-z0-9.+-]+$/.test(mime) ? mime : "image/png";
-}
-
-function messageTextValue(message) {
-  const content = message && message.content;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n");
-  return "";
 }
 
 function isApprovalRequest(method) {

@@ -23,7 +23,6 @@ class UpdateController {
     this.ipcMain.handle("git:getStatus", () => this.status);
     this.ipcMain.handle("git:update", () => this.apply());
     this.ipcMain.handle("app:relaunch", () => this.scheduleRelaunch());
-    this.ipcMain.handle("git:relaunch", () => this.scheduleRelaunch());
   }
 
   scheduleRelaunch() {

@@ -859,11 +859,8 @@
 .gp-publish-field { display: block; margin-bottom: 13px; }
 .gp-publish-field > span { display: block; margin-bottom: 6px; color: var(--text-dim); font-size: 12px; font-weight: 600; }
 .gp-publish-modal .gp-publish-field input,
-.gp-publish-modal .gp-publish-field textarea,
-.gp-publish-modal .gp-publish-connection-select { width: 100%; }
+.gp-publish-modal .gp-publish-field textarea { width: 100%; }
 .gp-publish-modal .gp-publish-field textarea { min-height: 92px; resize: vertical; font-family: var(--sans); font-size: 13px; }
-.gp-publish-connection-select .pv-select-menu { z-index: 30; }
-.gp-publish-connection-select .pv-select-trigger:disabled { cursor: not-allowed; opacity: 0.55; }
 .gp-publish-target { margin: -5px 0 14px; color: var(--text-faint); }
 .gp-publish-inline-error { margin: 0 0 10px; color: var(--red); font-size: 12px; }
 .gp-publish-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }

@@ -64,14 +64,22 @@ async function walkFiles(fs, path, root) {
   return files;
 }
 
-function rank(entry, query, path) {
-  const relative = entry.path.toLocaleLowerCase();
-  const name = path.basename(entry.path).toLocaleLowerCase();
+/** 小写路径与文件名随索引缓存一次，避免每次按键在排序比较器里重复计算 */
+function indexEntries(entries, path) {
+  return entries.map((entry) => ({
+    ...entry,
+    lowerPath: entry.path.toLocaleLowerCase(),
+    lowerName: path.basename(entry.path).toLocaleLowerCase(),
+  }));
+}
+
+function rank(entry, query) {
   if (!query) return entry.path.split("/").length * 10 + (entry.kind === "directory" ? 0 : 1);
+  const name = entry.lowerName;
   if (name === query) return 0;
   if (name.startsWith(query)) return 1;
   if (name.includes(query)) return 2;
-  if (relative.startsWith(query)) return 3;
+  if (entry.lowerPath.startsWith(query)) return 3;
   return 4;
 }
 
@@ -91,7 +99,7 @@ function createWorkspaceEntrySearch({ fs, path, git, cacheMs = DEFAULT_CACHE_MS,
         if (result.code === 0) files = result.stdout.split("\0").filter(Boolean);
       }
       if (!files.length) files = await walkFiles(fs, path, root);
-      const entries = fileEntries(files);
+      const entries = indexEntries(fileEntries(files), path);
       cache.set(root, { at: Date.now(), entries });
       return entries;
     })();
@@ -107,18 +115,20 @@ function createWorkspaceEntrySearch({ fs, path, git, cacheMs = DEFAULT_CACHE_MS,
   return async function searchWorkspaceEntries(cwd, query = "") {
     const root = path.resolve(String(cwd || ""));
     const needle = String(query || "").trim().toLocaleLowerCase();
-    const entries = (await load(root))
-      .filter((entry) => !needle || entry.path.toLocaleLowerCase().includes(needle))
-      .sort((left, right) => rank(left, needle, path) - rank(right, needle, path) || left.path.localeCompare(right.path))
+    const ranked = [];
+    for (const entry of await load(root)) {
+      if (!needle || entry.lowerPath.includes(needle)) ranked.push({ entry, score: rank(entry, needle) });
+    }
+    return ranked
+      .sort((left, right) => left.score - right.score || left.entry.path.localeCompare(right.entry.path))
       .slice(0, limit)
-      .map((entry) => ({
+      .map(({ entry }) => ({
         kind: entry.kind,
         target: path.resolve(root, entry.path),
         label: path.basename(entry.path),
         description: entry.path,
         cwd: root,
       }));
-    return entries;
   };
 }
 

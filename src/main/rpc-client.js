@@ -123,15 +123,18 @@ class PiAdapter extends EventEmitter {
     // 也不能 reject 新进程的 pending（start() 内部的 stop() 会把旧进程的退出推到 start 之后）。
     const proc = this.proc;
     const decoder = new StringDecoder("utf8");
-    let buffer = "";
+    let buffer = ""; // 尚未遇到换行的残余行
 
     proc.stdout.on("data", (chunk) => {
-      buffer += decoder.write(chunk);
+      const text = decoder.write(chunk);
+      let start = 0;
       let idx;
       // Strict JSONL framing: split on \n only, strip a trailing \r.
-      while ((idx = buffer.indexOf("\n")) !== -1) {
-        let line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 1);
+      // 只在新到的分块里找换行：数 MB 的单行（agent_end 等）跨几十个分块时，不必每块都从头重扫累积缓冲。
+      while ((idx = text.indexOf("\n", start)) !== -1) {
+        let line = buffer + text.slice(start, idx);
+        buffer = "";
+        start = idx + 1;
         if (line.endsWith("\r")) line = line.slice(0, -1);
         if (!line.trim()) continue;
         let msg;
@@ -142,6 +145,7 @@ class PiAdapter extends EventEmitter {
         }
         this._dispatch(msg);
       }
+      buffer += text.slice(start);
     });
 
     proc.stderr.on("data", (chunk) => {

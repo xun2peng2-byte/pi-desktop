@@ -15,6 +15,11 @@ const KERNELS = Object.freeze({
   }),
 });
 
+/** 是否为已注册的内核 id（会话归属、配置与用量记录都以此为准） */
+function isKernelId(value) {
+  return typeof value === "string" && Object.hasOwn(KERNELS, value);
+}
+
 // 外部内核的会话在桌面端用虚拟文件名表示（真正的会话 id 存在内核自己的存储里）。
 const VIRTUAL_SESSION_PREFIX = Object.freeze({ codex: "codex-", dsh: "dsh-" });
 const EXTERNAL_KERNEL_IDS = Object.freeze(Object.keys(VIRTUAL_SESSION_PREFIX));
@@ -103,29 +108,27 @@ function isPermissionModeSupported(kernelId, value) {
   return permissionModesForKernel(kernelId).includes(normalizePermissionMode(value));
 }
 
-function permissionProfileForMode(value) {
-  const mode = normalizePermissionMode(value);
-  if (mode === "read-only") return ":read-only";
-  if (mode === "full-access") return ":danger-full-access";
-  return ":workspace";
+// 档位 → codex app-server 参数（thread/start 用 sandbox，turn/start 用 sandboxPolicy）
+const CODEX_PERMISSION_PARAMS = Object.freeze({
+  "read-only": Object.freeze({ sandboxMode: "read-only", sandboxPolicy: "readOnly", approvalPolicy: "on-request" }),
+  workspace: Object.freeze({ sandboxMode: "workspace-write", sandboxPolicy: "workspaceWrite", approvalPolicy: "on-request" }),
+  "full-access": Object.freeze({ sandboxMode: "danger-full-access", sandboxPolicy: "dangerFullAccess", approvalPolicy: "never" }),
+});
+
+function codexPermissionParams(value) {
+  return CODEX_PERMISSION_PARAMS[normalizePermissionMode(value)];
 }
 
 function sandboxPolicyForMode(value) {
-  const mode = normalizePermissionMode(value);
-  if (mode === "read-only") return { type: "readOnly" };
-  if (mode === "full-access") return { type: "dangerFullAccess" };
-  return { type: "workspaceWrite" };
+  return { type: codexPermissionParams(value).sandboxPolicy };
 }
 
 function sandboxModeForMode(value) {
-  const mode = normalizePermissionMode(value);
-  if (mode === "read-only") return "read-only";
-  if (mode === "full-access") return "danger-full-access";
-  return "workspace-write";
+  return codexPermissionParams(value).sandboxMode;
 }
 
 function approvalPolicyForMode(value) {
-  return normalizePermissionMode(value) === "full-access" ? "never" : "on-request";
+  return codexPermissionParams(value).approvalPolicy;
 }
 
 function findOnPath(command, platform = process.platform, fsImpl = fs, execImpl = execFileSync) {
@@ -284,6 +287,7 @@ function capabilityError(kernel, capability) {
 
 module.exports = {
   KERNELS,
+  isKernelId,
   kernelConfig,
   kernelForVirtualSession,
   virtualSessionFile,
@@ -300,7 +304,6 @@ module.exports = {
   KERNEL_PERMISSION_MODES,
   permissionModesForKernel,
   isPermissionModeSupported,
-  permissionProfileForMode,
   sandboxPolicyForMode,
   sandboxModeForMode,
   approvalPolicyForMode,

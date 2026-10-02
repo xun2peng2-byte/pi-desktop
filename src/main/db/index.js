@@ -848,12 +848,6 @@ function registerIpc(options) {
     return r;
   });
 
-  handle("db:deleteRow", async (id, req) => {
-    assertWritable(sourceById(id));
-    const r = await pool.withRaw(id, "write", (e) => e.adapter.deleteRow(e.raw, req));
-    return r;
-  });
-
   // ---- 批量更改（事务原子提交）/ 外键 / 导出 / 导入 ----
   handle("db:applyChanges", async (id, req) => {
     assertWritable(sourceById(id));

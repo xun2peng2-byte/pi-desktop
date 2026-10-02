@@ -30,7 +30,8 @@ async function waitForFile(file) {
 
 async function waitForDirectoryEntry(dir) {
   for (let attempt = 0; attempt < 100; attempt++) {
-    const names = await fs.readdir(dir).catch(() => []);
+    // 原子写入期间目录里会短暂出现 *.tmp，随后被 rename 掉：只认落盘后的正式文件
+    const names = (await fs.readdir(dir).catch(() => [])).filter((name) => !name.endsWith(".tmp"));
     if (names.length) return names[0];
     await new Promise((resolve) => setTimeout(resolve, 10));
   }

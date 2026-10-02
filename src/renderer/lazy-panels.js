@@ -161,6 +161,13 @@ window.LazyPanels = (() => {
       focusSearch(...args) {
         return actual && actual.focusSearch ? actual.focusSearch(...args) : false;
       },
+      // 模块未加载（如启动恢复后从未激活的数据库标签）时不可能有未提交事务，可直接关闭。
+      hasPendingTransactions(...args) {
+        return actual && actual.hasPendingTransactions ? actual.hasPendingTransactions(...args) : false;
+      },
+      finishContext(...args) {
+        return actual && actual.finishContext ? actual.finishContext(...args) : Promise.resolve(true);
+      },
       isOpen() {
         return actual && actual.isOpen ? actual.isOpen() : requestedOpen;
       },

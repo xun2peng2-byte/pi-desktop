@@ -37,16 +37,6 @@ function registerAppearanceIpc({ ipcMain, store, dialog, BrowserWindow }) {
   ipcMain.handle("appearance:save", (_event, preferences) =>
     result(() => store.updatePreferences(preferences))
   );
-  ipcMain.handle("appearance:importTheme", async (event) => {
-    const selection = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
-      title: "导入主题",
-      properties: ["openFile"],
-      filters: [{ name: "主题文件", extensions: ["json", "jsonc", "code-workspace"] }],
-    });
-    return selection.canceled || !selection.filePaths[0]
-      ? { ok: false, canceled: true }
-      : result(() => store.importTheme(selection.filePaths[0]));
-  });
   ipcMain.handle("appearance:importThemeData", (_event, payload) =>
     result(() => {
       const theme = decodeTheme(payload);

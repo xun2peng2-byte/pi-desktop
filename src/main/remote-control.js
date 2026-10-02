@@ -280,7 +280,6 @@ class RemoteControlManager {
     ipcMain.handle("remoteControl:configure", async (_event, config) => this.result(() => this.configure(config)));
     ipcMain.handle("remoteControl:start", async () => this.result(() => this.startPairing()));
     ipcMain.handle("remoteControl:stop", () => ({ ok: true, ...this.stopPairing() }));
-    ipcMain.handle("remoteControl:devices", () => ({ ok: true, devices: this.deviceRegistry.list() }));
     ipcMain.handle("remoteControl:revokeDevice", (_event, id) => this.deviceAction("revoke", id));
     ipcMain.handle("remoteControl:restoreDevice", (_event, id) => this.deviceAction("restore", id));
     ipcMain.handle("remoteControl:removeDevice", (_event, id) => this.deviceAction("remove", id));
