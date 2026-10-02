@@ -551,6 +551,8 @@
 .gp-error-title { font-size: 15px; font-weight: 650; letter-spacing: 0; }
 .gp-error-sub { font-size: 12.5px; color: var(--text-faint); line-height: 1.7; text-align: center; max-width: 380px; }
 .gp-error-state .btn { margin-top: 10px; }
+.gp-error-sub b { color: var(--text-dim); font-weight: 600; }
+.gp-error-actions { display: flex; gap: 8px; }
 
 /* --- AI 生成设置弹层 --- */
 .gp-commit { position: relative; }

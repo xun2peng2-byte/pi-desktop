@@ -25,7 +25,7 @@ const PiTooltip = (() => {
 
   function textOf(node) {
     const tip = node.getAttribute("data-tip");
-    return typeof tip === "string" ? tip.trim() : "";
+    return typeof tip === "string" ? PiPlatform.shortcutText(tip.trim()) : "";
   }
 
   function target(node) {
@@ -89,7 +89,7 @@ const PiTooltip = (() => {
     if (kbd) {
       const tag = document.createElement("kbd");
       tag.className = "pi-tooltip-kbd";
-      tag.textContent = kbd;
+      tag.textContent = PiPlatform.shortcutText(kbd);
       el.append(tag);
     }
     el.style.display = "block";

@@ -87,6 +87,7 @@ window.WorkspaceTabs = (() => {
       window.DbPanel.dismissTransientUi();
     }
     if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
+    if (kind !== "db" && window.DbPanel && window.DbPanel.clearContext) window.DbPanel.clearContext(); // 懒加载中切走时标记为非活动
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
@@ -219,6 +220,15 @@ window.WorkspaceTabs = (() => {
       if (existing) return activeId === existing.id ? closeTab(existing.id) : activate(existing.id);
       return newUsageTab();
     }
+  }
+
+  /** 打开（或激活）面板，不做切换关闭；供命令面板等「只打开」的入口使用 */
+  function showPanel(kind) {
+    if (kind === "git") return openGitTab(ctx.state.cwd || null);
+    const existing = [...tabs].reverse().find((t) => t.kind === kind);
+    if (existing) return activate(existing.id);
+    if (kind === "db") return newDbTab();
+    if (kind === "usage") return newUsageTab();
   }
 
   /** 当前项目的 Git 标签：无则建，有则激活，已激活则关 */
@@ -926,8 +936,6 @@ window.WorkspaceTabs = (() => {
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     bindWorkspaceEmptyRecent();
     $("btn-git").addEventListener("click", () => togglePanel("git"));
-    $("btn-db").addEventListener("click", () => togglePanel("db"));
-    $("btn-usage-dashboard").addEventListener("click", () => togglePanel("usage"));
     document.addEventListener("keydown", onKeydown);
     bindOverflowMenu();
     bindAddMenu();
@@ -1054,7 +1062,7 @@ window.WorkspaceTabs = (() => {
   }
 
   return {
-    init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, closeTab, closeSessionTab,
+    init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, showPanel, closeTab, closeSessionTab,
     isActive, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
     detachTab, claimPopout,
   };

@@ -127,8 +127,9 @@ window.LazyPanels = (() => {
         return proxy.load().then(async (loaded) => {
           if (token !== generation || !requestedOpen) return undefined;
           const result = await loaded.openContext(...args);
-          if (!active && loaded.clearContext) {
-            loaded.clearContext();
+          // 加载期间已切走（例如首次打开数据库后立即切回会话）：无论模块是否提供 clearContext 都要重新隐藏。
+          if (!active) {
+            if (loaded.clearContext) loaded.clearContext();
             const panelId = name === "GitPanel" ? "git-panel" : name === "DbPanel" ? "db-panel" : "";
             if (panelId) document.getElementById(panelId)?.classList.add("hidden");
           }

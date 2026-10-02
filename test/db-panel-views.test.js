@@ -10,8 +10,10 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "db-panel-views.js"), "utf8");
 const uiSelectSource = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "ui-select.js"), "utf8");
+const platformSource = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "platform.js"), "utf8");
 const sandbox = { escapeHtml: (value) => String(value == null ? "" : value) };
 sandbox.window = sandbox;
+vm.runInNewContext(platformSource, sandbox, { filename: "platform.js" });
 vm.runInNewContext(uiSelectSource, sandbox, { filename: "ui-select.js" });
 vm.runInNewContext(source, sandbox, { filename: "db-panel-views.js" });
 const DbViews = sandbox.DbViews;

@@ -325,7 +325,8 @@ window.DbPanel = (() => {
 
   function fullTreeHtml() {
     if (!dp.sources.length) {
-      return `<div class="dbt-hint">${DbViews.icon("db")}<p>还没有数据源</p><p class="dbt-hint-sub">点击上方「＋ 数据源」连接 MySQL / PostgreSQL / SQLite，或创建一个内置沙箱</p></div>`;
+      // 右侧欢迎页已有完整的类型卡片，这里只留一句提示，避免两处重复引导
+      return `<div class="dbt-hint compact"><p>暂无数据源</p><p class="dbt-hint-sub">在右侧选择数据库类型开始连接</p></div>`;
     }
     return dp.sources.map((s) => sourceTreeHtml(s, 0)).join("");
   }
@@ -430,10 +431,20 @@ window.DbPanel = (() => {
   function renderSideFoot() {
     const foot = document.getElementById("dbp-side-foot");
     if (!foot) return;
+    // 只有已添加的数据源缺驱动时才警告；尚未用到的数据库类型按需安装即可
     const missing = dp.drivers.filter((d) => !d.installed && !d.builtin);
-    foot.innerHTML = missing.length
-      ? `<button class="db-side-driver warn" data-action="install-driver-foot">${DbViews.icon("warn")}<span>${missing.length} 个驱动未安装，点击安装</span></button>`
-      : `<span class="db-side-driver ok">${DbViews.icon("check")}<span>驱动就绪</span></span>`;
+    const needed = neededDrivers();
+    foot.innerHTML = needed.length
+      ? `<button class="db-side-driver warn" data-action="install-driver-foot">${DbViews.icon("warn")}<span>${needed.length} 个数据源缺少驱动，点击安装</span></button>`
+      : missing.length
+        ? `<span class="db-side-driver muted">${DbViews.icon("download")}<span>驱动按需安装，连接时会提示</span></span>`
+        : `<span class="db-side-driver ok">${DbViews.icon("check")}<span>驱动就绪</span></span>`;
+  }
+
+  /** 已添加的数据源所需、但尚未安装的驱动 */
+  function neededDrivers() {
+    const used = new Set(dp.sources.map((source) => DbViews.driverKeyFor(source.type)));
+    return dp.drivers.filter((d) => !d.installed && !d.builtin && used.has(d.id));
   }
 
   // ---------------------------------------------------------------------------
@@ -924,7 +935,7 @@ window.DbPanel = (() => {
           ${DbViews.typeBadge(type)}
           <span class="db-newsrc-label">${escapeHtml(m.label)}</span>
           <span class="db-newsrc-hint">${escapeHtml(m.hint)}</span>
-          ${need ? '<span class="db-pill warn">需装驱动</span>' : ""}
+          ${need ? DbViews.driverPill() : ""}
         </button>`;
       })
       .join("");
@@ -971,9 +982,7 @@ window.DbPanel = (() => {
   }
 
   async function installMissingDrivers() {
-    for (const d of dp.drivers) {
-      if (!d.installed && !d.builtin) await installDriver(d.id);
-    }
+    for (const d of neededDrivers()) await installDriver(d.id);
   }
 
   // ---------------------------------------------------------------------------

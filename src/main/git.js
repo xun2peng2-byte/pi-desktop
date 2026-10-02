@@ -99,6 +99,15 @@ function invalidateRoot(cwd) {
   rootCache.delete(cwd);
 }
 
+/** 在项目目录初始化仓库；目录已位于某个仓库内时拒绝，避免嵌套仓库 */
+async function init(cwd) {
+  if (await repoRoot(cwd)) return { ok: false, error: "该目录已在 git 仓库中" };
+  const r = await runGit(["init"], cwd);
+  invalidateRoot(cwd);
+  if (r.code !== 0) return { ok: false, error: shortErr(r) };
+  return { ok: true, root: await repoRoot(cwd) };
+}
+
 // ---------------------------------------------------------------------------
 // porcelain 解析
 // ---------------------------------------------------------------------------
@@ -465,6 +474,7 @@ module.exports = {
   shortErr,
   repoRoot,
   invalidateRoot,
+  init,
   status,
   operationState,
   workspaceChanges,

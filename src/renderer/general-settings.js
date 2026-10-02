@@ -7,8 +7,14 @@ const GeneralSettings = (() => {
   let previousFocus;
   let selectedPage = "workspace";
   let returnObserver;
-  let savedDraft;
+  let saving = Promise.resolve();
   let closing = false;
+  // 每组字段独立自动保存：一组校验失败（如目录无效）不影响其他组。
+  const SAVE_GROUPS = {
+    directory: { emptyProjectCwd: "directory" },
+    opener: { defaultFileOpener: "opener", customFileOpener: "custom" },
+    environment: { agentEnvironment: "environment", wslDistribution: "distribution" },
+  };
   const field = (id) => overlay.querySelector(`#general-${id}`);
   const select = (id, value, options, label, disabled = false) => UiSelect.markup({
     inputId: `general-${id}`, value, options, ariaLabel: label, disabled,
@@ -72,6 +78,7 @@ const GeneralSettings = (() => {
       extensions: () => window.openExtensionManager(),
       remote: async () => { await LazyPanels.loadSequential(REMOTE_CONTROL_PATHS); return window.openRemoteControl(); },
       about: () => openAboutDialog(),
+      sessions: () => openSessionManager(),
     };
     if (!actions[panel]) return;
     const returnToSettings = !overlay.classList.contains("hidden");
@@ -80,7 +87,7 @@ const GeneralSettings = (() => {
     try {
       await actions[panel]();
       if (!returnToSettings) return;
-      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", kernel: "kernel-settings-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay" };
+      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", kernel: "kernel-settings-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay", sessions: "session-manager-overlay" };
       const child = document.getElementById(panelIds[panel]);
       if (!child || child.classList.contains("hidden")) return;
       UiSelect.closeAll(overlay);
@@ -105,16 +112,53 @@ const GeneralSettings = (() => {
     }
   }
 
-  function draft() {
-    return JSON.stringify(["directory", "opener", "custom", "environment", "distribution"].map((id) => field(id).value));
+  /** 当前值与已保存值不同的字段组 */
+  function pendingGroups() {
+    if (!info || !info.settings || !field("directory")) return [];
+    return Object.keys(SAVE_GROUPS).filter((group) =>
+      Object.entries(SAVE_GROUPS[group]).some(([key, id]) => field(id).value.trim() !== String(info.settings[key] ?? "")));
+  }
+
+  /** 排队保存一组字段；按调用顺序串行，执行时读取最新的输入值 */
+  function commit(group) {
+    saving = saving.then(() => saveGroup(group));
+    return saving;
+  }
+
+  async function saveGroup(group) {
+    if (!pendingGroups().includes(group)) {
+      // 改回已保存的值：之前的校验错误已不再适用
+      if (!pendingGroups().length) field("error").hidden = true;
+      return;
+    }
+    if (group === "opener" && field("opener").value === "custom" && !field("custom").value.trim()) {
+      field("status").textContent = "选择自定义应用后会自动保存。";
+      return;
+    }
+    const patch = {};
+    for (const [key, id] of Object.entries(SAVE_GROUPS[group])) patch[key] = field(id).value;
+    field("error").hidden = true;
+    field("status").textContent = group === "environment" && patch.agentEnvironment === "wsl" ? "正在检查 WSL 环境…" : "正在保存…";
+    try {
+      const result = await api.saveGeneralSettings(patch);
+      if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
+      info = { ...info, ...result };
+      renderStatus(true);
+    } catch (error) {
+      renderStatus(false);
+      showError(error);
+    }
   }
 
   async function close() {
     if (busy || closing) return;
     closing = true;
     try {
-      if (savedDraft && draft() !== savedDraft && !await confirmDialog({
-        title: "未保存的设置", message: "设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true,
+      // 关闭前提交仍在输入框里、尚未触发 change 的修改；保存失败的再请用户确认。
+      for (const group of pendingGroups()) await commit(group);
+      await saving;
+      if (pendingGroups().length && !await confirmDialog({
+        title: "未保存的设置", message: "部分设置未能保存，确定放弃这些修改？", okText: "放弃修改", danger: true,
       })) return;
     } finally { closing = false; }
     UiSelect.closeAll(overlay);
@@ -139,18 +183,19 @@ const GeneralSettings = (() => {
         '<div class="general-settings-row"><div><span>智能体环境</span><p>选择智能体执行命令和访问项目的运行环境。</p></div>' +
           `<div class="general-settings-control">${select("environment", settings.agentEnvironment, [{ value: "native", label: windows ? "Windows 原生" : "本机环境" }, ...(windows ? [{ value: "wsl", label: "适用于 Linux 的 Windows 子系统" }] : [])], "智能体环境", !windows)}</div></div>` +
         `<div id="general-wsl-row" class="general-settings-row"><div><span>WSL 发行版</span><p>Pi 需要 Linux 版 Node.js 22+；Codex 和 DeepSeek 需要在该发行版中安装并登录各自的 CLI。</p><p>桌面工具桥接和本机代理需要 WSL 能访问 Windows 的 localhost（例如镜像网络）。</p></div><div class="general-settings-control">${select("distribution", settings.wslDistribution, distributions, "WSL 发行版")}</div></div>` +
-      '</div><p class="general-settings-note">环境和工作目录更改在重启后生效；默认打开应用保存后立即生效。</p>' +
+      '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用立即生效。</p>' +
       '<p id="general-status" class="general-settings-status" role="status"></p><p id="general-error" class="general-settings-error" role="alert" hidden></p>' +
-      '<div class="modal-buttons"><button class="btn" id="general-restart" type="button" hidden>立即重启</button><button class="btn btn-send" id="general-save" type="button">保存设置</button></div>';
-    field("save").onclick = save;
+      '<div class="modal-buttons" id="general-actions" hidden><button class="btn btn-send" id="general-restart" type="button">立即重启</button></div>';
     field("restart").onclick = () => requestAppRelaunch(600);
     field("pick-directory").onclick = () => pick("directory", () => api.pickEmptyProjectDirectory());
     field("pick-application").onclick = () => pick("custom", () => api.pickDefaultApplication());
-    field("opener").onchange = updateVisibility;
-    field("environment").onchange = updateVisibility;
+    field("directory").onchange = () => commit("directory");
+    field("custom").onchange = () => commit("opener");
+    field("opener").onchange = () => { updateVisibility(); commit("opener"); };
+    field("environment").onchange = () => { updateVisibility(); commit("environment"); };
+    field("distribution").onchange = () => commit("environment");
     updateVisibility();
-    renderStatus();
-    savedDraft = draft();
+    renderStatus(false);
   }
 
   function updateVisibility() {
@@ -158,11 +203,11 @@ const GeneralSettings = (() => {
     field("wsl-row").hidden = field("environment").value !== "wsl";
   }
 
-  function renderStatus() {
+  function renderStatus(justSaved) {
     field("status").textContent = info.restartRequired
       ? `设置已保存，重启后应用。当前智能体仍在${info.activeSettings.agentEnvironment === "wsl" ? " WSL " : info.platform === "win32" ? " Windows " : "本机"}环境中运行。`
-      : "";
-    field("restart").hidden = !info.restartRequired;
+      : justSaved ? "已自动保存。" : "";
+    field("actions").hidden = !info.restartRequired;
   }
 
   function showError(error) {
@@ -171,34 +216,12 @@ const GeneralSettings = (() => {
   }
 
   async function pick(id, action) {
-    try { const value = await action(); if (value) field(id).value = value; } catch (error) { showError(error); }
-  }
-
-  async function save() {
-    if (busy) return;
-    const settings = {
-      emptyProjectCwd: field("directory").value, defaultFileOpener: field("opener").value, customFileOpener: field("custom").value,
-      agentEnvironment: field("environment").value, wslDistribution: field("distribution").value,
-    };
-    busy = true;
-    field("error").hidden = true;
-    const controls = [...overlay.querySelectorAll("button, input")];
-    const disabled = controls.map((item) => item.disabled);
-    controls.forEach((item) => { item.disabled = true; });
-    field("save").textContent = "正在检查并保存…";
     try {
-      const result = await api.saveGeneralSettings(settings);
-      if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
-      info = { ...info, ...result };
-      savedDraft = draft();
-      renderStatus();
-      toast(info.restartRequired ? "设置已保存，重启后生效" : "设置已保存", "success");
+      const value = await action();
+      if (!value) return;
+      field(id).value = value;
+      await commit(id === "custom" ? "opener" : "directory");
     } catch (error) { showError(error); }
-    finally {
-      busy = false;
-      controls.forEach((item, index) => { item.disabled = disabled[index]; });
-      field("save").textContent = "保存设置";
-    }
   }
 
   async function open() {
@@ -207,7 +230,6 @@ const GeneralSettings = (() => {
     returnObserver?.disconnect();
     returnObserver = null;
     previousFocus = document.activeElement;
-    savedDraft = null;
     overlay.classList.remove("hidden");
     field("workspace").innerHTML = '<p>正在读取设置和可用应用…</p>';
     selectPage(selectedPage);

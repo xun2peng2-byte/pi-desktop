@@ -35,6 +35,7 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, frontendPubli
   handle("gitproj:commitDetail", git.commitDetail);
   handle("gitproj:diff", git.diff, (options) => [options || {}]);
   ipcMain.handle("gitproj:workspaceChanges", (_event, cwd) => invokeAtCwd(cwd, git.workspaceChanges));
+  ipcMain.handle("gitproj:init", (_event, cwd) => invokeAtCwd(cwd, git.init));
   ipcMain.handle("gitproj:workspaceDiff", (_event, cwd, options) =>
     invokeAtCwd(cwd, git.diff, [{ ...(options || {}), head: !(options && options.untracked) }])
   );

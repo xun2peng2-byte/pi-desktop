@@ -183,7 +183,16 @@ function renderProjects() {
       expanded: expandedProjectCwds.has(p),
     }));
   }
-  if (!els.projectList.children.length) {
+  // 一个项目都没有时，搜索框没有意义：隐藏它并直接给出添加入口。
+  const noProjects = !state.projects.length;
+  els.projectFilter.closest(".session-filter-wrap").hidden = noProjects && !filter;
+  if (noProjects && !filter) {
+    els.projectList.innerHTML =
+      '<div class="side-empty side-empty-cta">' +
+      '<span>添加一个项目文件夹，会话与 Git、终端都会以它为工作目录。</span>' +
+      '<button class="btn side-empty-action" type="button" data-action="add-project">' +
+      '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加项目</button></div>';
+  } else if (!els.projectList.children.length) {
     els.projectList.innerHTML = `<div class="side-empty">没有匹配的项目</div>`;
   }
   if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
@@ -451,6 +460,9 @@ async function pickAndAddProject(switchTo = switchProject) {
 els.btnAddProject.addEventListener("click", () => {
   pickAndAddProject().catch((error) => toast(`打开项目失败：${error.message}`, "error"));
 });
+els.projectList.addEventListener("click", (event) => {
+  if (event.target.closest('[data-action="add-project"]')) els.btnAddProject.click();
+});
 
 // --- 会话列表 ---
 
@@ -656,6 +668,7 @@ function renderSessionList() {
     const label = state.sessionActiveOnly ? "暂无运行中或待查看会话" : "暂无最近会话";
     els.sessionList.innerHTML = `<div class="side-empty">${label}</div>`;
   }
+  els.sessionFilter.closest(".session-filter-wrap").hidden = !state.sessions.length && !state.sessionFilter.trim();
   const projectRunningCount = [...state.runningSessions.values()].filter((cwd) => cwd === state.cwd).length;
   const totalRunningCount = state.runningSessions.size;
   const attentionCount = attentionItems.length;

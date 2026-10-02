@@ -110,7 +110,6 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   if (typeof updatePermissionPicker === "function") updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
-  updateStatusRight();
   restoreComposerDraft();
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
@@ -175,7 +174,6 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   renderQueueChips();
   updatePickerLabels();
-  updateStatusRight();
   restoreComposerDraft();
 }
 
@@ -220,7 +218,6 @@ async function connectTo(cwd, startupSessions = null) {
   state.cwd = cwd;
   state.connected = false;
   state.projectConnecting = true;
-  updateStatusRight();
   renderSessionList();
   setConnDot("connecting");
   setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");

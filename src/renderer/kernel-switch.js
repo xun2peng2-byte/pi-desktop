@@ -50,7 +50,7 @@ const KernelSwitch = (() => {
       button.setAttribute("aria-pressed", String(isActive));
       button.disabled = busy;
     }
-    const total = `${meta(active).title}（Ctrl/⌘+Shift+K 循环切换）`;
+    const total = `${meta(active).title}（${PiPlatform.shortcut("Ctrl+Shift+K")} 循环切换）`;
     PiTooltip.setText(el, `Agent 内核：${total}`);
   }
 

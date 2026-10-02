@@ -107,7 +107,7 @@ window.DbAi = (() => {
     ta.selectionStart = ta.selectionEnd = ta.value.length;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
     close(a.c);
-    a.c.ctx.toast("SQL 已插入，Ctrl+Enter 运行", "info", 2200);
+    a.c.ctx.toast(PiPlatform.shortcutText("SQL 已插入，Ctrl+Enter 运行"), "info", 2200);
   }
 
   return { open, close };

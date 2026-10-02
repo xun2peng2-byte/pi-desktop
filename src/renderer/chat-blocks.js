@@ -15,12 +15,66 @@ function chatInner() {
   return inner;
 }
 
+// 新会话起步建议：点击只填入输入框（不自动发送），用户可继续补充后再发。
+const EMPTY_STARTERS = {
+  project: [
+    { title: "了解这个项目", prompt: "梳理这个项目的整体结构、核心模块和启动方式，给我一份简明的概览。" },
+    { title: "审查未提交的改动", prompt: "审查当前工作区里未提交的改动，指出潜在问题和可以改进的地方。" },
+    { title: "运行测试并修复", prompt: "运行项目的测试，定位失败的原因并修复。" },
+    { title: "补充单元测试", prompt: "为最近修改过的代码补充单元测试，覆盖主要分支和边界情况。" },
+  ],
+  empty: [
+    { title: "写一个脚本", prompt: "帮我写一个脚本：", desc: "描述需求，生成可直接运行的脚本" },
+    { title: "分析文件", prompt: "我会附上文件，请分析其中的内容并整理出要点。", desc: "可拖入 Excel / PDF / Word 等文件" },
+    { title: "解释一段代码或报错", prompt: "请解释下面这段内容：\n", desc: "粘贴代码、日志或报错信息" },
+    { title: "打开项目文件夹", action: "add-project", desc: "在代码仓库中工作，启用 Git 与终端" },
+  ],
+};
+
+function emptyStartersHtml(emptyProject) {
+  const starters = EMPTY_STARTERS[emptyProject ? "empty" : "project"];
+  const cards = starters.map((item, index) =>
+    `<button class="empty-starter" type="button" data-starter="${index}">` +
+    `<span class="empty-starter-title">${escapeHtml(item.title)}</span>` +
+    `<span class="empty-starter-desc">${escapeHtml(item.desc || item.prompt)}</span></button>`
+  ).join("");
+  const hint = PiPlatform.shortcutText("Ctrl+K 命令面板 · / 斜杠命令 · @ 引用会话、项目或 skill");
+  return `<div class="empty-starters" data-starter-set="${emptyProject ? "empty" : "project"}">${cards}</div>` +
+    `<div class="hint-keys">${escapeHtml(hint)}</div>`;
+}
+
+function useEmptyStarter(button) {
+  const set = button.closest("[data-starter-set]")?.dataset.starterSet;
+  const item = EMPTY_STARTERS[set]?.[Number(button.dataset.starter)];
+  if (!item) return;
+  if (item.action === "add-project") return els.btnAddProject.click();
+  const current = els.input.value.trim();
+  els.input.value = current ? `${current}\n\n${item.prompt}` : item.prompt;
+  els.input.focus();
+  const range = document.createRange();
+  range.selectNodeContents(els.input);
+  range.collapse(false);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  if (typeof autogrow === "function") autogrow();
+  if (typeof updateSendEnabled === "function") updateSendEnabled();
+}
+
+els.chat.addEventListener("click", (event) => {
+  const starter = event.target.closest(".empty-starter");
+  if (starter) useEmptyStarter(starter);
+});
+
 function renderEmptyState() {
   // 新会话已在前端建立时按正常空会话展示；项目后端仍可继续在后台初始化。
   const pending = state.projectConnecting && !state.sessionPreparing;
   const unavailable = !pending && !state.connected;
   const emptyProject = isEmptyProjectCwd(state.cwd);
-  const location = projectLocationLabel(state.cwd);
+  // 只显示项目名，完整路径放进悬停提示，避免长路径折成多行
+  const location = emptyProject
+    ? `<b>${escapeHtml(projectLocationLabel(state.cwd))}</b>`
+    : `<b data-tip="${escapeHtml(state.cwd || "")}">${escapeHtml(projectName(state.cwd || ""))}</b>`;
   els.chat.innerHTML = `
     <div class="chat-empty">
       <span class="empty-logo">π</span>
@@ -28,12 +82,13 @@ function renderEmptyState() {
       <p>${pending
         ? emptyProject
           ? `正在准备<b>空项目</b>对话…`
-          : `正在准备 <b>${escapeHtml(location)}</b> 的项目环境…`
+          : `正在准备 ${location} 的项目环境…`
         : unavailable
-          ? `暂时无法连接 <b>${escapeHtml(location)}</b>。`
+          ? `暂时无法连接 ${location}。`
           : emptyProject
             ? `已就绪 · 不绑定项目目录`
-            : `已在 <b>${escapeHtml(location)}</b> 就绪`}</p>
+            : `已在 ${location} 就绪`}</p>
+      ${pending || unavailable ? "" : emptyStartersHtml(emptyProject)}
     </div>`;
   stickToBottom = true;
   updateChatScrollButton();

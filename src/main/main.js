@@ -427,7 +427,10 @@ function createWindow(opts = {}) {
     backgroundColor: background,
     title: "PI Desktop",
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
-    frame: false, // custom titlebar
+    // Windows / Linux 自绘标题栏；macOS 保留系统红黄绿按钮，内容延伸到标题栏区域。
+    ...(process.platform === "darwin"
+      ? { titleBarStyle: "hidden", trafficLightPosition: { x: 14, y: 15 } }
+      : { frame: false }),
     show: !SILENT_TEST, // 自动化测试默认隐藏窗口，不打扰用户
     alwaysOnTop: mini, // 小窗默认置顶，盯着任务跑时不被盖住
     webPreferences: {
@@ -482,6 +485,12 @@ function createWindow(opts = {}) {
   target.on("focus", () => {
     if (!target.isDestroyed()) target.flashFrame(false); // 聚焦后停止任务栏闪烁
   });
+  // macOS 全屏时系统隐藏红黄绿按钮，渲染层据此收回为它们预留的标题栏空间。
+  for (const [name, fullscreen] of [["enter-full-screen", true], ["leave-full-screen", false]]) {
+    target.on(name, () => {
+      if (!target.isDestroyed()) target.webContents.send("window:fullscreen", fullscreen);
+    });
+  }
   let boundsTimer;
   const saveBounds = () => {
     clearTimeout(boundsTimer);

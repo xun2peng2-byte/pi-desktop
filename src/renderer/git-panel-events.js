@@ -9,7 +9,7 @@ window.GitPanelEvents = {
       toggleAiPop, resetAiPrompt, updateHistorySelection, closeBranchPop, dispatchPopAction,
       renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
       saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
-      msgEl, openPopForm, renderBranchPop, openFrontendPack, openSitePublish, openSitePublishOptions,
+      msgEl, openPopForm, renderBranchPop, openFrontendPack, openSitePublish, openSitePublishOptions, initRepo,
     } = env;
   // ---------------------------------------------------------------------------
   // 事件分发（委托，避免每次渲染重绑）
@@ -29,6 +29,8 @@ window.GitPanelEvents = {
     const conflictChoice = t.closest("[data-conflict-choice]");
     if (conflictChoice) return GitConflictUi.resolve({ ctx: env.ctx, gp, done: afterOp }, conflictChoice.dataset.conflictChoice);
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
+    if (id === "gp-init-repo") return initRepo(btn);
+    if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
     if (id === "gp-refresh") return refreshAll();
     if (id === "gp-frontend-pack") return openFrontendPack();
     if (id === "gp-site-publish") return openSitePublish();
@@ -400,7 +402,7 @@ window.GitPanelEvents = {
     updateCommitControls();
     const ta = msgEl();
     if (ta) ta.focus();
-    env.ctx.toast("已勾选该文件，填写提交信息后 Ctrl+Enter 提交", "info", 2500);
+    env.ctx.toast(PiPlatform.shortcutText("已勾选该文件，填写提交信息后 Ctrl+Enter 提交"), "info", 2500);
   }
 
   /** 创建标签弹窗（复用应用内 app-modal）：输入标签名 + 可选立即推送 */

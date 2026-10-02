@@ -2,6 +2,7 @@
 
 globalThis.PiRendererScriptManifest = Object.freeze([
   "../../release-notes.js",
+  "platform.js",
   "ui-tooltip.js",
   "ui-select.js",
   "provider-cost.js",
@@ -44,6 +45,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "subagent-panel.js",
   "tabs-view.js",
   "tabs.js",
+  "command-palette.js",
   "bootstrap.js",
 ]);
 

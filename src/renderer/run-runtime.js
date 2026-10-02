@@ -160,15 +160,6 @@ function setStatusEntry(key, text) {
   els.statusText.textContent = [...state.statusEntries.values()].join("  ·  ");
 }
 
-function updateStatusRight() {
-  const model = state.session && state.session.model;
-  // state.models 里有友好名；session.model 只有 provider/id 时补查
-  const named = model && state.models.find((m) => m.provider === model.provider && m.id === model.id);
-  const rawLabel = model ? (named && named.name) || model.name || model.id : "";
-  const modelLabel = isUnknownIdentity(rawLabel) ? "" : rawLabel;
-  els.statusRight.textContent = modelLabel;
-}
-
 // --- 本地发送队列 --------------------------------------------------------------
 // 运行中发送的消息默认进入本地队列（不直接 steer 插队）：
 // 当前回复完成后自动依序发出；chip 上可「插队」（立即中断当前回复并发送）

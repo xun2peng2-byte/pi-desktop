@@ -152,10 +152,48 @@ window.GitPanel = (() => {
     return document.getElementById("git-panel");
   }
 
-  /** 非仓库提示：标签绑定了仓库时附上路径，便于确认是哪个项目 */
+  function repoCwd() {
+    return gp.cwd || ctx.state.cwd || "";
+  }
+
+  /** 无项目会话的内部工作目录：不应在这里建仓库，引导用户打开项目 */
+  function inEmptyProject() {
+    return typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(repoCwd());
+  }
+
+  /** 非仓库提示：显示项目名，完整路径放在悬停提示里，避免长路径折成多行 */
   function notRepoHint() {
-    const base = "在项目目录中初始化 git 仓库后即可使用版本管理功能。";
-    return gp.cwd ? `${escapeHtml(gp.cwd)} — ${base}` : base;
+    if (inEmptyProject()) return "当前会话没有绑定项目。打开一个项目文件夹后即可使用版本管理。";
+    const cwd = repoCwd();
+    const name = cwd && typeof projectName === "function" ? projectName(cwd) : cwd;
+    const where = name ? `<b data-tip="${escapeHtml(cwd)}">${escapeHtml(name)}</b> ` : "";
+    return `${where}还没有初始化 git 仓库。初始化后即可查看改动、提交和管理分支。`;
+  }
+
+  function notRepoActions() {
+    const primary = inEmptyProject()
+      ? '<button class="btn btn-send" id="gp-open-project">打开项目文件夹…</button>'
+      : '<button class="btn btn-send" id="gp-init-repo">初始化 Git 仓库</button>';
+    return `<div class="gp-error-actions">${primary}<button class="btn" id="gp-close-err">关闭</button></div>`;
+  }
+
+  async function initRepo(button) {
+    const cwd = repoCwd();
+    if (!cwd || gp.busy) return;
+    gp.busy = true;
+    button.disabled = true;
+    button.textContent = "正在初始化…";
+    try {
+      const result = await ctx.api.gitInit(cwd);
+      if (!result || !result.ok) throw new Error((result && result.error) || "初始化失败");
+      ctx.toast(`已在 ${projectName(cwd)} 初始化 git 仓库`, "success", 2500);
+    } catch (error) {
+      ctx.toast(`初始化 git 仓库失败：${error.message || error}`, "error", 5000);
+    } finally {
+      gp.busy = false;
+    }
+    await refreshAll();
+    refreshButton();
   }
 
   function msgEl() {
@@ -268,9 +306,11 @@ window.GitPanel = (() => {
       refreshButton();
       return;
     }
+    const recovering = gp.notRepo || !!gp.loadError;
     gp.notRepo = false;
     gp.loadError = null;
     gp.status = st;
+    if (recovering) renderShell(); // 从「非仓库 / 加载失败」页恢复（如刚 git init）：先重建主界面骨架
     syncChecked();
     renderHeader();
     renderChanges();
@@ -362,9 +402,9 @@ window.GitPanel = (() => {
       p.innerHTML =
         `<div class="gp-error-state">` +
         `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
-        `<div class="gp-error-title">${gp.notRepo ? "当前项目不是 git 仓库" : "加载失败"}</div>` +
+        `<div class="gp-error-title">${gp.notRepo ? (inEmptyProject() ? "未打开项目" : "当前项目不是 git 仓库") : "加载失败"}</div>` +
         `<div class="gp-error-sub">${gp.notRepo ? notRepoHint() : escapeHtml(gp.loadError || "")}</div>` +
-        `<button class="btn" id="gp-close-err">关闭</button>` +
+        (gp.notRepo ? notRepoActions() : '<button class="btn" id="gp-close-err">关闭</button>') +
         `</div>`;
       return;
     }
@@ -399,7 +439,7 @@ window.GitPanel = (() => {
       `<textarea id="gp-ai-prompt" rows="6" spellcheck="false"></textarea></div>` +
       `<div class="gp-ai-hint">模板中的 <span class="mono">{{diff}}</span> 会被替换为变更内容；与默认模板一致或留空时使用默认提示词。<button class="gp-ai-reset" id="gp-ai-reset">重置为默认</button></div>` +
       `</div>` +
-      `<textarea id="gp-msg" placeholder="提交消息…（Ctrl+Enter 提交）" spellcheck="false"></textarea>` +
+      `<textarea id="gp-msg" placeholder="提交消息…（${PiPlatform.shortcut("Ctrl+Enter")} 提交）" spellcheck="false"></textarea>` +
       `<div class="gp-commit-btns">` +
       `<button class="btn btn-send" id="gp-commit">提交</button>` +
       `<button class="btn" id="gp-commit-push" data-tip="提交后推送到远端">提交并推送</button>` +
@@ -801,7 +841,7 @@ window.GitPanel = (() => {
     toggleAiPop, resetAiPrompt, updateHistorySelection, closeBranchPop, dispatchPopAction,
     renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
     saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
-    msgEl, openPopForm, renderBranchPop,
+    msgEl, openPopForm, renderBranchPop, initRepo,
     openFrontendPack: () => frontendPackUi && frontendPackUi.quickStart(),
     openSitePublish: () => sitePublishUi && sitePublishUi.quickStart(),
     openSitePublishOptions: () => sitePublishUi && sitePublishUi.open(),

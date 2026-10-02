@@ -12,6 +12,7 @@ const SIDEBAR_SNAP_COLLAPSE = 140; // 拖到该宽度以下松手 → 自动折�
 function applySidebarWidth(w, save) {
   const width = Math.round(Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, w)));
   els.sidebar.style.width = width + "px";
+  document.documentElement.style.setProperty("--sidebar-w", width + "px"); // 标题栏品牌区与侧栏对齐
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarWidth", String(width)); } catch (e) { /* ignore */ }
   }
@@ -26,7 +27,7 @@ function setSidebarCollapsed(collapsed, save = true) {
   els.btnSidebar.classList.toggle("active", collapsed);
   els.btnSidebar.setAttribute("aria-expanded", String(!collapsed));
   els.btnSidebar.setAttribute("aria-label", collapsed ? "展开侧边栏" : "折叠侧边栏");
-  PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）");
+  PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）")
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
   }
@@ -91,6 +92,7 @@ const SHORTCUT_GROUPS = [
   {
     label: "会话",
     items: [
+      ["Ctrl+K", "命令面板（搜索命令、项目与会话）"],
       ["Ctrl+N", "新建会话"],
       ["Ctrl+B", "折叠 / 展开侧边栏"],
       ["Ctrl+F", "会话内查找（空会话时搜索会话）"],
@@ -127,7 +129,7 @@ function renderShortcutsDialog() {
     SHORTCUT_GROUPS.map((group) =>
       `<div class="shortcuts-group"><div class="shortcuts-group-label">${group.label}</div>` +
       group.items.map(([keys, desc]) =>
-        `<div class="shortcuts-row"><span class="shortcuts-desc">${desc}</span><span class="shortcuts-keys">${keys.split("+").map((k) => `<kbd>${k}</kbd>`).join("<i>+</i>")}</span></div>`
+        `<div class="shortcuts-row"><span class="shortcuts-desc">${desc}</span><span class="shortcuts-keys">${PiPlatform.shortcutKeys(keys).map((k) => `<kbd>${k}</kbd>`).join(PiPlatform.isMac ? "" : "<i>+</i>")}</span></div>`
       ).join("") + "</div>"
     ).join("");
 }
@@ -154,10 +156,10 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
+  if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
     els.btnNewSession.click();
-  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     setSidebarCollapsed(!state.sidebarCollapsed);
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
@@ -171,7 +173,7 @@ document.addEventListener("keydown", (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     els.sessionFilter.focus();
-  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "g") {
+  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
     else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();

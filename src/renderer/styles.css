@@ -240,14 +240,20 @@ button { font-family: var(--sans); }
   user-select: none;
 }
 
+/* 品牌区与侧栏同宽，让标签从主区域左缘开始；侧栏折叠或小窗时收缩到内容宽度 */
 .titlebar-drag {
-  flex: 1;
+  flex: none;
+  width: calc(var(--sidebar-w, 280px) - 40px);
+  min-width: max-content;
   -webkit-app-region: drag;
   display: flex;
   align-items: center;
   gap: 9px;
   padding-left: 9px;
+  overflow: hidden;
 }
+html:has(#sidebar.collapsed) .titlebar-drag,
+body.popout .titlebar-drag { width: auto; padding-right: 6px; }
 
 #btn-sidebar {
   -webkit-app-region: no-drag;
@@ -292,6 +298,13 @@ button { font-family: var(--sans); }
 .tb-btn.restart:active svg { transform: rotate(45deg); }
 .tb-btn.restart:disabled { opacity: 0.55; cursor: wait; }
 .tb-btn.close:hover { background: #ff3b30; color: #fff; }
+
+/* macOS：系统红黄绿按钮在左上角，隐藏自绘窗口按钮并为其让出空间（全屏时系统按钮隐藏） */
+html[data-platform="mac"] :is(#win-min, #win-max, #win-close) { display: none; }
+html[data-platform="mac"] #titlebar { padding-left: 70px; }
+html[data-platform="mac"] .titlebar-drag { width: calc(var(--sidebar-w, 280px) - 110px); }
+html[data-platform="mac"][data-fullscreen="true"] #titlebar { padding-left: 0; }
+html[data-platform="mac"] .tb-btn.restart { margin-right: 6px; border-left: none; border-radius: 8px; margin-block: 5px; }
 
 /* ---------------- 幽灵图标按钮 ---------------- */
 
@@ -690,19 +703,23 @@ body.col-resizing * { cursor: col-resize !important; }
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
 
 /* --- 工作区标签栏（会话 / Git / 数据库标签页） --- */
+/* 标签栏并入标题栏：标签区按内容收缩，其后的空白段负责拖动窗口 */
 #tabbar {
   position: relative;
-  z-index: 80;
   display: flex;
   align-items: center;
-  height: 36px;
-  flex: none;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
+  flex: 1;
+  min-width: 0;
   -webkit-app-region: no-drag;
 }
+.tabbar-drag {
+  flex: 1 1 0;
+  min-width: 24px;
+  align-self: stretch;
+  -webkit-app-region: drag;
+}
 .wtabs {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;

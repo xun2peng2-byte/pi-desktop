@@ -113,3 +113,21 @@ test("Git branch views expose update, push, and merge for non-current branches",
   assert.doesNotMatch(page, /data-bact="update-branch" data-name="draft"/);
   assert.match(page, /data-bact="push-branch" data-name="draft"/);
 });
+
+test("init creates a repository once and refuses to nest inside an existing one", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-git-init-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal((await git.workspaceChanges(dir)).notRepo, true);
+
+  const created = await git.init(dir);
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(fs.realpathSync(created.root), fs.realpathSync(dir));
+  assert.equal((await git.workspaceChanges(dir)).ok, true);
+
+  const nested = path.join(dir, "sub");
+  fs.mkdirSync(nested);
+  const again = await git.init(nested);
+  assert.equal(again.ok, false);
+  assert.match(again.error, /已在 git 仓库中/);
+  assert.equal(fs.existsSync(path.join(nested, ".git")), false);
+});

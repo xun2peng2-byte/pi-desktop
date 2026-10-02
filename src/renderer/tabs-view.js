@@ -79,7 +79,7 @@ window.TabsView = (() => {
         (it) =>
           `<button class="wtab-add-menu" data-kind="${it.kind}">${icon(it.kind)}` +
           `<span>${esc(it.label)}</span>` +
-          (it.kbd ? `<span class="wtab-add-kbd">${esc(it.kbd)}</span>` : "")
+          (it.kbd ? `<span class="wtab-add-kbd">${esc(PiPlatform.shortcut(it.kbd))}</span>` : "")
       )
       .join("");
   }

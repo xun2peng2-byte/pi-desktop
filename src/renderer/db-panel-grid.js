@@ -401,8 +401,8 @@ window.DbGrid = (() => {
     const input = wrap.querySelector(long ? "textarea" : "input");
     input.value = curIsNull ? "" : String(cur);
     // 新行留空 = 不设该列（INSERT 走 DEFAULT）；改已有行留空 = 写 NULL
-    input.placeholder = isNew ? "留空=默认值 · Ctrl+Shift+N 写 NULL" : "留空即 NULL";
-    input.title = "Enter 提交 · Tab 下一格 · Ctrl+Shift+N / Ctrl+Alt+N 写 NULL · Esc 取消 · 点别处自动提交";
+    input.placeholder = isNew ? PiPlatform.shortcutText("留空=默认值 · Ctrl+Shift+N 写 NULL") : "留空即 NULL";
+    input.title = PiPlatform.shortcutText("Enter 提交 · Tab 下一格 · Ctrl+Shift+N / Alt+N 写 NULL · Esc 取消 · 点别处自动提交");
     input.focus();
     input.select();
     // isNull 仅在 Ctrl+Shift+N 或已有行留空提交时成立；输入任意字符即为具体值

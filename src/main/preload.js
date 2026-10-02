@@ -201,6 +201,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjCommitDetail: (hash) => ipcRenderer.invoke("gitproj:commitDetail", hash),
   gitProjDiff: (opts) => ipcRenderer.invoke("gitproj:diff", opts),
   gitWorkspaceChanges: (cwd) => ipcRenderer.invoke("gitproj:workspaceChanges", cwd),
+  gitInit: (cwd) => ipcRenderer.invoke("gitproj:init", cwd),
   gitWorkspaceDiff: (cwd, opts) => ipcRenderer.invoke("gitproj:workspaceDiff", cwd, opts),
   gitProjStage: (files) => ipcRenderer.invoke("gitproj:stage", files),
   gitProjUnstage: (files) => ipcRenderer.invoke("gitproj:unstage", files),
@@ -347,6 +348,11 @@ contextBridge.exposeInMainWorld("piDesktop", {
   minimize: () => ipcRenderer.invoke("window:minimize"),
   maximize: () => ipcRenderer.invoke("window:maximize"),
   closeWindow: () => ipcRenderer.invoke("window:close"),
+  onFullscreenChange: (callback) => {
+    const listener = (_event, fullscreen) => callback(!!fullscreen);
+    ipcRenderer.on("window:fullscreen", listener);
+    return () => ipcRenderer.removeListener("window:fullscreen", listener);
+  },
   flashFrame: () => ipcRenderer.invoke("window:flash"),
   // 标签页拆分到小窗：payload { nonce, x?, y? }，标签快照见 tabs.js，经 localStorage 传递
   detachTab: (payload) => ipcRenderer.invoke("window:detachTab", payload || {}),

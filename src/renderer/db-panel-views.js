@@ -12,6 +12,7 @@ window.DbViews = (() => {
 
   const ICONS = {
     plus: '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>',
+    download: '<svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.8 7.4L8 10.6l3.2-3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 13.2h10" stroke-linecap="round"/></svg>',
     minus: '<svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>',
     close: '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>',
     refresh: '<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.2v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -121,7 +122,7 @@ window.DbViews = (() => {
           <div class="db-welcome-sub">双击左侧树中的表查看数据，或为选中的数据源打开一个 SQL 控制台</div>
         </div>
         <div class="db-welcome-tips">
-          ${tipCard("console", "SQL 控制台", "Ctrl+Enter 运行当前语句，支持补全、多结果集与执行计划")}
+          ${tipCard("console", "SQL 控制台", PiPlatform.shortcutText("Ctrl+Enter 运行当前语句，支持补全、多结果集与执行计划"))}
           ${tipCard("spark", "AI 写 SQL", "用自然语言描述需求，由 pi 生成可执行的 SQL")}
           ${tipCard("table", "表编辑器", "双击单元格直接编辑，待定更改手动 / 自动提交")}
         </div>
@@ -153,6 +154,11 @@ window.DbViews = (() => {
     return `<div class="db-tip-card">${icon(ic)}<div><div class="db-tip-title">${e(title)}</div><div class="db-tip-sub">${e(sub)}</div></div></div>`;
   }
 
+  /** 驱动未装只是「首次使用前要装一下」，不是故障：用中性样式，避免整屏黄色警告 */
+  function driverPill() {
+    return `<span class="db-pill subtle" data-tip="首次连接时一键安装驱动">${icon("download")}按需安装</span>`;
+  }
+
   function driverKeyFor(type) {
     return type; // 驱动 id 与数据源类型一一对应
   }
@@ -165,8 +171,8 @@ window.DbViews = (() => {
       <div class="db-source-card-body">
         <div class="db-source-card-title">${e(m.label)}</div>
         <div class="db-source-card-sub">${e(m.hint)}</div>
+        ${needInstall ? driverPill() : ""}
       </div>
-      ${needInstall ? `<span class="db-pill warn">${icon("warn")}需装驱动</span>` : ""}
     </button>`;
   }
 
@@ -491,7 +497,7 @@ window.DbViews = (() => {
         <button class="db-btn sm dbg-order-btn" data-gaction="order-by" data-tip="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
         <div class="dbg-find">
           ${icon("search")}
-          <input class="dbg-find-input" placeholder="页内查找（Ctrl+F）" spellcheck="false" />
+          <input class="dbg-find-input" placeholder="页内查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
           <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
         </div>
         <span class="dbg-localfilter"></span>
@@ -525,7 +531,7 @@ window.DbViews = (() => {
       <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
       <div class="dbg-footer">
         <span class="dbg-status"></span>
-        <span class="dbg-keys">双击编辑（Enter 提交 · Esc 取消）· Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · 右键单元格可本地过滤 / 跳转关联行 · 拖拽框选 / Ctrl+A 全选 / Delete 删除</span>
+        <span class="dbg-keys">${PiPlatform.shortcutText("双击编辑（Enter 提交 · Esc 取消）· Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · 右键单元格可本地过滤 / 跳转关联行 · 拖拽框选 / Ctrl+A 全选 / Delete 删除")}</span>
         <span class="db-flex-spacer"></span>
         <div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
@@ -580,7 +586,7 @@ window.DbViews = (() => {
       </div>
       <div class="dbc-editor">
         <pre class="dbc-hl" aria-hidden="true"><code></code></pre>
-        <textarea class="dbc-input" spellcheck="false" placeholder="-- 输入 SQL，Ctrl+Enter 运行选中/当前语句
+        <textarea class="dbc-input" spellcheck="false" placeholder="-- 输入 SQL，${PiPlatform.shortcut("Ctrl+Enter")} 运行选中/当前语句
 -- 输入表名/关键字会有补全；试试「AI 写 SQL」"></textarea>
         <div class="dbc-completion" hidden></div>
       </div>
@@ -601,7 +607,7 @@ window.DbViews = (() => {
         <span class="dbc-tx-status" role="status"></span>
         <span class="dbc-caret-pos"></span>
         <span class="db-flex-spacer"></span>
-        <span class="dbc-hint">Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全 · Ctrl+F 查找</span>
+        <span class="dbc-hint">${PiPlatform.shortcutText("Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全 · Ctrl+F 查找")}</span>
       </div>
     </div>`;
   }
@@ -745,7 +751,7 @@ window.DbViews = (() => {
   }
 
   return {
-    icon, typeBadge, TYPE_META, driverKeyFor, dbSelect, UiSelect,
+    icon, typeBadge, TYPE_META, driverKeyFor, driverPill, dbSelect, UiSelect,
     shell, welcome, treeNode, sourceNode, emptyNode, skeletonNodes, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
     gridShell, orderLabel, consoleShell, resultTab, resultPane,

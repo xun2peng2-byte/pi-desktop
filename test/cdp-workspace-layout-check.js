@@ -95,8 +95,9 @@ async function main() {
   assert(wide.topbar.height <= 44, `顶部栏过高: ${wide.topbar.height}px`);
   assert(wide.topbarActions.join(",") === "btn-inspector,btn-git,btn-provider,btn-ssh,btn-sound,btn-export",
     `会话工具未与审阅并列: ${wide.topbarActions}`);
-  assert(wide.tabbarTools.join(",") === "btn-provider-manager,btn-db,btn-usage-dashboard,btn-extensions,btn-theme,btn-about,btn-terminal,btn-remote-control,wtab-add",
-    `全局模块未与终端并列: ${wide.tabbarTools}`);
+  // 标签栏已并入标题栏；数据库 / 用量 / 会话管理收进「+」菜单、命令面板与常规设置。
+  assert(wide.tabbarTools.join(",") === "btn-command-palette,btn-terminal,btn-notifications,btn-general-settings,wtab-add",
+    `标题栏全局工具不符合预期: ${wide.tabbarTools}`);
   assert(wide.chat.width >= 760, `宽屏聊天区过窄: ${wide.chat.width}px`);
   assert(wide.inspector.width >= 290 && wide.inspector.width <= 330, `审阅栏宽度异常: ${wide.inspector.width}px`);
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
@@ -139,21 +140,21 @@ async function main() {
     result.about = !document.getElementById("about-overlay").classList.contains("hidden");
     closeAboutDialog();
 
-    document.getElementById("btn-db").click();
+    WorkspaceTabs.togglePanel("db");
     await waitForUi(() => !document.getElementById("db-panel").classList.contains("hidden"));
     result.database = !document.getElementById("db-panel").classList.contains("hidden");
-    document.getElementById("btn-db").click();
+    WorkspaceTabs.togglePanel("db");
 
-    document.getElementById("btn-usage-dashboard").click();
+    WorkspaceTabs.togglePanel("usage");
     await waitForUi(() => !document.getElementById("usage-panel").classList.contains("hidden"));
     result.usage = !document.getElementById("usage-panel").classList.contains("hidden");
-    document.getElementById("btn-usage-dashboard").click();
+    WorkspaceTabs.togglePanel("usage");
     await waitForUi(() => document.getElementById("usage-panel").classList.contains("hidden"));
     result.usageClose = document.getElementById("usage-panel").classList.contains("hidden");
-    document.getElementById("btn-usage-dashboard").click();
+    WorkspaceTabs.togglePanel("usage");
     await waitForUi(() => !document.getElementById("usage-panel").classList.contains("hidden"));
     result.usageReopen = !document.getElementById("usage-panel").classList.contains("hidden");
-    document.getElementById("btn-usage-dashboard").click();
+    WorkspaceTabs.togglePanel("usage");
     return result;
   })()`);
   assert(Object.values(globalModules).every(Boolean), `无会话时全局模块不可用: ${JSON.stringify(globalModules)}`);

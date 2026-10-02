@@ -1,0 +1,261 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 命令面板（Ctrl+K / ⌘K）：一个输入框直达全部入口——新建、面板、内核、设置、
+// 项目与最近会话。命令只调用现有入口（按钮 / 公开函数），不复制业务逻辑。
+// ---------------------------------------------------------------------------
+
+const CommandPalette = (() => {
+  const MAX_SESSIONS = 8;
+  const SUBSTRING_SCORE = 5000; // score() 对连续子串命中给出的下限，子序列得分远低于它
+  let overlay = null;
+  let input = null;
+  let list = null;
+  let items = [];
+  let activeIndex = 0;
+  let previousFocus = null;
+
+  const click = (id) => () => document.getElementById(id)?.click();
+
+  function staticCommands() {
+    const commands = [
+      { group: "操作", label: "新建会话", keys: "new session xinjian", kbd: "Ctrl+N", run: () => els.btnNewSession.click() },
+      { group: "操作", label: "添加项目文件夹", keys: "add project folder tianjia", run: () => els.btnAddProject.click() },
+      { group: "操作", label: state.sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏", keys: "sidebar cebianlan", kbd: "Ctrl+B", run: () => setSidebarCollapsed(!state.sidebarCollapsed) },
+      { group: "操作", label: "搜索会话列表", keys: "search sessions sousuo", kbd: "Ctrl+Shift+F", run: focusSessionSearch },
+      { group: "操作", label: "导出当前会话", keys: "export html markdown daochu", run: click("btn-export"), when: () => !!state.activeFile },
+      { group: "操作", label: "打开会话审阅栏", keys: "inspector review shenyue", run: click("btn-inspector"), when: () => !!state.activeFile },
+      {
+        group: "操作", label: "压缩上下文", keys: "compact context yasuo",
+        run: () => window.piDesktop.command({ type: "compact" }),
+        when: () => state.connected && state.activeMsgCount > 0 && !state.isStreaming,
+      },
+      { group: "面板", label: "Git 管理", keys: "git", kbd: "Ctrl+G", run: () => WorkspaceTabs.showPanel("git") },
+      { group: "面板", label: "数据库", keys: "database db sql shujuku", kbd: "Ctrl+Shift+D", run: () => WorkspaceTabs.showPanel("db") },
+      { group: "面板", label: "Token 用量看板", keys: "usage token cost yongliang", run: () => WorkspaceTabs.showPanel("usage") },
+      { group: "面板", label: "终端", keys: "terminal shell zhongduan", kbd: "Ctrl+`", run: click("btn-terminal") },
+      { group: "面板", label: "通知中心", keys: "notifications tongzhi", run: click("btn-notifications") },
+      { group: "面板", label: "SSH 连接", keys: "ssh remote", run: click("btn-ssh") },
+      { group: "设置", label: "常规设置", keys: "settings preferences shezhi", run: () => GeneralSettings.open() },
+      { group: "设置", label: "主题与外观", keys: "theme appearance wallpaper zhuti", run: click("btn-theme") },
+      { group: "设置", label: "供应商与模型", keys: "provider model api key gongyingshang", run: click("btn-provider-manager") },
+      { group: "设置", label: "扩展与插件", keys: "extensions plugins skills kuozhan", run: click("btn-extensions") },
+      { group: "设置", label: "Agent 内核设置", keys: "kernel deepseek harness neihe", run: click("kernel-switch-settings") },
+      { group: "设置", label: "手机远程控制", keys: "remote mobile phone shouji", run: click("btn-remote-control") },
+      { group: "设置", label: "会话存储与备份", keys: "session manager backup zip beifen", run: click("btn-session-manager") },
+      { group: "设置", label: "快捷键速查", keys: "shortcuts keyboard kuaijiejian", kbd: "Ctrl+/", run: () => openShortcutsDialog() },
+      { group: "设置", label: "关于与更新", keys: "about update version guanyu", run: click("btn-about") },
+      { group: "设置", label: "重启应用", keys: "restart relaunch chongqi", run: () => requestAppRelaunch() },
+    ];
+    const current = KernelSwitch.currentId();
+    for (const kernel of KernelSwitch.KERNELS) {
+      commands.push({
+        group: "内核",
+        label: `切换到 ${kernel.title}`,
+        keys: `kernel ${kernel.id} ${kernel.label}`,
+        hint: kernel.id === current ? "当前" : "",
+        run: () => KernelSwitch.select(kernel.id),
+        when: () => kernel.id !== current,
+      });
+    }
+    return commands.filter((command) => !command.when || command.when());
+  }
+
+  function dynamicCommands() {
+    const projects = state.projects.map((cwd) => ({
+      group: "项目",
+      label: projectName(cwd),
+      hint: cwd === state.cwd ? "当前" : "",
+      detail: cwd,
+      keys: cwd,
+      run: () => switchProject(cwd),
+    }));
+    const sessions = [...state.sessions]
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      .map((session) => ({
+        group: "会话",
+        label: session.title || "未命名会话",
+        detail: session.cwd ? projectName(session.cwd) : "无项目",
+        hint: session.file === state.activeFile ? "当前" : "",
+        keys: session.cwd || "",
+        run: () => switchToSession(session.file),
+      }));
+    return { projects, sessions };
+  }
+
+  /** 子序列匹配打分：连续命中、词首命中加分；不匹配返回 -1 */
+  function score(text, query) {
+    const haystack = text.toLowerCase();
+    const index = haystack.indexOf(query);
+    if (index >= 0) return Math.max(SUBSTRING_SCORE, 10000 - index * 2 - (haystack.length - query.length) * 0.1);
+    let position = -1;
+    let total = 0;
+    for (const char of query) {
+      const next = haystack.indexOf(char, position + 1);
+      if (next < 0) return -1;
+      total += next === position + 1 ? 6 : 1;
+      position = next;
+    }
+    return total;
+  }
+
+  /** 按分数排序；substringOnly 时只接受连续子串（长标题做子序列匹配几乎全中） */
+  function ranked(rows, q, substringOnly) {
+    return rows
+      .map((row) => {
+        const scores = [score(row.label, q), score(row.keys || "", q), score(row.detail || "", q)];
+        if (substringOnly && scores.every((value) => value < SUBSTRING_SCORE)) return { row, value: -1 };
+        // 标题命中优先，其次关键词，再次附加说明
+        return { row, value: Math.max(scores[0], scores[1] >= 0 ? scores[1] - 500 : -1, scores[2] >= 0 ? scores[2] - 800 : -1) };
+      })
+      .filter((entry) => entry.value >= 0)
+      .sort((a, b) => b.value - a.value)
+      .map((entry) => entry.row);
+  }
+
+  /** 保持分组连续：分组按其最佳结果出现的先后排列，组内保留得分顺序 */
+  function groupInOrder(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!groups.has(row.group)) groups.set(row.group, []);
+      groups.get(row.group).push(row);
+    }
+    return [...groups.values()].flat();
+  }
+
+  function filtered(query) {
+    const q = query.trim().toLowerCase();
+    const commands = staticCommands();
+    const { projects, sessions } = dynamicCommands();
+    if (!q) return [...commands, ...sessions.slice(0, 5)];
+    return [
+      ...groupInOrder(ranked(commands, q, false)),
+      ...ranked(projects, q, true),
+      ...ranked(sessions, q, true).slice(0, MAX_SESSIONS),
+    ];
+  }
+
+  function render() {
+    items = filtered(input.value);
+    if (activeIndex >= items.length) activeIndex = Math.max(0, items.length - 1);
+    if (!items.length) {
+      list.innerHTML = '<div class="command-palette-empty">没有匹配的命令、项目或会话</div>';
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    let lastGroup = "";
+    list.innerHTML = items.map((item, index) => {
+      const head = item.group !== lastGroup ? `<div class="command-palette-group" role="presentation">${escapeHtml(item.group)}</div>` : "";
+      lastGroup = item.group;
+      const keys = item.kbd ? `<span class="command-palette-kbd">${escapeHtml(PiPlatform.shortcut(item.kbd))}</span>` : "";
+      const hint = item.hint ? `<span class="command-palette-hint">${escapeHtml(item.hint)}</span>` : "";
+      const detail = item.detail ? `<span class="command-palette-detail">${escapeHtml(item.detail)}</span>` : "";
+      return head +
+        `<div id="command-palette-item-${index}" class="command-palette-item${index === activeIndex ? " active" : ""}" role="option" aria-selected="${index === activeIndex}" data-index="${index}">` +
+        `<span class="command-palette-label">${escapeHtml(item.label)}</span>${detail}${hint}${keys}</div>`;
+    }).join("");
+    input.setAttribute("aria-activedescendant", `command-palette-item-${activeIndex}`);
+  }
+
+  function setActive(index) {
+    if (!items.length) return;
+    activeIndex = (index + items.length) % items.length;
+    list.querySelectorAll(".command-palette-item").forEach((row) => {
+      const selected = Number(row.dataset.index) === activeIndex;
+      row.classList.toggle("active", selected);
+      row.setAttribute("aria-selected", String(selected));
+      if (selected) row.scrollIntoView({ block: "nearest" });
+    });
+    input.setAttribute("aria-activedescendant", `command-palette-item-${activeIndex}`);
+  }
+
+  function execute(index) {
+    const item = items[index];
+    if (!item) return;
+    close(false);
+    Promise.resolve()
+      .then(() => item.run())
+      .catch((error) => toast(`执行「${item.label}」失败：${error && error.message ? error.message : error}`, "error"));
+  }
+
+  function focusSessionSearch() {
+    if (state.sidebarCollapsed) setSidebarCollapsed(false);
+    els.sessionFilter.closest(".session-filter-wrap").hidden = false;
+    els.sessionFilter.focus();
+  }
+
+  function ensure() {
+    if (overlay) return;
+    overlay = document.createElement("div");
+    overlay.id = "command-palette-overlay";
+    overlay.className = "modal-overlay command-palette-overlay hidden";
+    overlay.innerHTML =
+      '<div class="command-palette" role="dialog" aria-modal="true" aria-label="命令面板">' +
+      '<div class="command-palette-search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.3 3.3" stroke-linecap="round"/></svg>' +
+      '<input id="command-palette-input" type="text" placeholder="搜索命令、项目或会话…" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="command-palette-list" aria-autocomplete="list" /></div>' +
+      '<div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="命令"></div>' +
+      '<div class="command-palette-foot"><span>↑↓ 选择</span><span>↩ 执行</span><span>Esc 关闭</span></div>' +
+      "</div>";
+    document.body.appendChild(overlay);
+    input = overlay.querySelector("#command-palette-input");
+    list = overlay.querySelector("#command-palette-list");
+    input.addEventListener("input", () => { activeIndex = 0; render(); });
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "ArrowDown") { event.preventDefault(); setActive(activeIndex + 1); }
+      else if (event.key === "ArrowUp") { event.preventDefault(); setActive(activeIndex - 1); }
+      else if (event.key === "Enter") { event.preventDefault(); execute(activeIndex); }
+    });
+    overlay.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+    });
+    overlay.addEventListener("mousedown", (event) => { if (event.target === overlay) close(); });
+    list.addEventListener("mousemove", (event) => {
+      const row = event.target.closest(".command-palette-item");
+      if (row && Number(row.dataset.index) !== activeIndex) setActive(Number(row.dataset.index));
+    });
+    list.addEventListener("click", (event) => {
+      const row = event.target.closest(".command-palette-item");
+      if (row) execute(Number(row.dataset.index));
+    });
+  }
+
+  function isOpen() {
+    return !!overlay && !overlay.classList.contains("hidden");
+  }
+
+  function open() {
+    ensure();
+    if (isOpen()) return;
+    previousFocus = document.activeElement;
+    if (typeof closeAllPopovers === "function") closeAllPopovers();
+    input.value = "";
+    activeIndex = 0;
+    render();
+    overlay.classList.remove("hidden");
+    input.focus();
+  }
+
+  function close(restoreFocus = true) {
+    if (!isOpen()) return;
+    overlay.classList.add("hidden");
+    if (restoreFocus && previousFocus && document.contains(previousFocus)) previousFocus.focus();
+    previousFocus = null;
+  }
+
+  function otherDialogOpen() {
+    return [...document.querySelectorAll(".modal-overlay")]
+      .some((element) => element !== overlay && !element.hidden && !element.classList.contains("hidden"));
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (!PiPlatform.isModKey(event) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
+    if (event.target.closest && event.target.closest(".xterm")) return; // 终端内保留 ⌘K / Ctrl+K 给 shell
+    event.preventDefault();
+    if (isOpen()) close();
+    else if (!otherDialogOpen()) open();
+  });
+  document.getElementById("btn-command-palette")?.addEventListener("click", open);
+
+  return { open, close, isOpen, score };
+})();

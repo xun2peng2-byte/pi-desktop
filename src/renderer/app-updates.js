@@ -543,4 +543,12 @@ els.btnSettingsRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
-els.titlebarDrag.addEventListener("dblclick", () => api.maximize());
+// macOS 由系统按「双击窗口标题栏」偏好处理拖拽区双击，渲染层不再重复切换。
+if (!PiPlatform.isMac) {
+  for (const region of [els.titlebarDrag, document.querySelector("#tabbar .tabbar-drag")]) {
+    region?.addEventListener("dblclick", () => api.maximize());
+  }
+}
+if (api.onFullscreenChange) {
+  api.onFullscreenChange((fullscreen) => { document.documentElement.dataset.fullscreen = String(fullscreen); });
+}

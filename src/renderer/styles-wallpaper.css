@@ -27,8 +27,8 @@ html[data-has-background="true"] body::after {
 }
 body > #titlebar,
 body > #app { position: relative; }
-body > #titlebar,
 body > #app { z-index: 1; }
+body > #titlebar { z-index: 2; } /* 标题栏内标签栏的弹层需盖住下方内容 */
 body > .modal-overlay { z-index: 100; }
 body > #appearance-overlay { z-index: 130; }
 body > #app-modal-overlay { z-index: 140; }
@@ -37,7 +37,6 @@ body > #toasts { z-index: 200; }
 body > #boot-screen { z-index: 300; }
 
 html[data-has-background="true"] #titlebar,
-html[data-has-background="true"] #tabbar,
 html[data-has-background="true"] #topbar {
   background: color-mix(in srgb, var(--bg-panel) var(--wallpaper-surface-opacity), transparent);
   backdrop-filter: blur(14px) saturate(1.14);
@@ -94,6 +93,7 @@ html[data-immersive="true"] #titlebar {
   -webkit-backdrop-filter: blur(8px) saturate(1.08);
 }
 html[data-immersive="true"] .titlebar-title { opacity: 0; }
+html[data-immersive="true"] .titlebar-drag { flex: 1; width: auto; } /* 标签栏隐藏后由品牌区承担整段拖动 */
 html[data-immersive="true"] .brand-mark { opacity: 0.58; }
 html[data-immersive="true"] #app-relaunch { display: none; }
 html[data-immersive="true"] :is(#btn-sidebar, #sidebar, #sidebar-resizer, #tabbar, #topbar, #terminal-panel, #statusbar) {

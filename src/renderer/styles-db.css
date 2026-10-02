@@ -72,6 +72,7 @@
   font-size: 10.5px; padding: 2px 7px; border-radius: 99px; flex: none;
 }
 .db-pill.warn { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 13%, transparent); }
+.db-pill.subtle { color: var(--text-faint); background: var(--tint); border: 1px solid var(--border); }
 .db-pill .db-ic { width: 11px; height: 11px; }
 
 /* ---------- 顶栏 ---------- */
@@ -116,6 +117,7 @@
 .dbt-hint .db-ic { width: 26px; height: 26px; opacity: 0.4; margin-bottom: 8px; }
 .dbt-hint p { margin: 4px 0; }
 .dbt-hint-sub { font-size: 11px; line-height: 1.6; opacity: 0.75; }
+.dbt-hint.compact { padding: 18px 14px; }
 
 .dbp-side-foot { flex: none; border-top: 1px solid var(--border); padding: 7px 12px; }
 .db-side-driver {
@@ -124,6 +126,7 @@
   color: var(--text-dim); padding: 2px 4px; border-radius: 6px; width: 100%; text-align: left;
 }
 .db-side-driver.ok { color: var(--green); cursor: default; }
+.db-side-driver.muted { color: var(--text-faint); cursor: default; }
 .db-side-driver.warn { color: var(--yellow); }
 .db-side-driver.warn:hover { background: var(--bg-hover); }
 
@@ -218,6 +221,7 @@
 .db-source-card-body { flex: 1; min-width: 0; }
 .db-source-card-title { font-size: 13px; font-weight: 650; }
 .db-source-card-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.db-source-card-body .db-pill { margin-top: 6px; }
 
 .db-welcome-tips { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: min(680px, 92%); }
 .db-tip-card {

@@ -12,6 +12,7 @@ const TIMEOUT_MS = 15000;
 const DEFAULT_WIDTH = 280;
 const RESIZE_DELTA = 80;
 const COMPACT_VIEWPORT = { width: 460, height: 740 };
+const MOD = process.platform === "darwin" ? "Meta" : "Control"; // 主修饰键：macOS ⌘，其他 Ctrl
 
 async function screenshot(page, name) {
   await page.screenshot({ path: path.join(ARTIFACT_DIR, `${name}.png`), scale: "css" });
@@ -62,14 +63,16 @@ async function checkPlacementAndToggle(page) {
   assert.deepEqual(layout, { parent: "titlebar", first: true, region: "no-drag", controls: "sidebar", dragRegion: "drag" });
   const original = await button.boundingBox();
   const titlebar = await page.locator("#titlebar").boundingBox();
-  assert.ok(original.x < titlebar.height && original.y >= 0 && original.y + original.height <= titlebar.height);
+  // macOS 左侧为系统红黄绿按钮预留约 70px，按钮紧随其后
+  const leftLimit = process.platform === "darwin" ? titlebar.height + 80 : titlebar.height;
+  assert.ok(original.x < leftLimit && original.y >= 0 && original.y + original.height <= titlebar.height, JSON.stringify(original));
   for (const theme of ["dark", "light"]) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     await button.click();
     await checkState(page, true);
     assert.deepEqual(await button.boundingBox(), original, "收起后入口不能移动");
     await screenshot(page, `sidebar-${theme}-collapsed`);
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press(`${MOD}+b`);
     await checkState(page, false);
     await button.hover();
     await page.locator(".pi-tooltip").waitFor({ state: "visible" });
@@ -110,7 +113,7 @@ async function checkResizeAndPersistence(page) {
 
 async function checkOtherViews(page) {
   const original = await page.locator("#btn-sidebar").boundingBox();
-  await page.locator("#btn-db").click();
+  await page.evaluate(() => WorkspaceTabs.togglePanel("db"));
   await page.locator("#db-panel").waitFor({ state: "visible" });
   assert.ok(!(await page.locator("#session-view").isVisible()));
   await page.locator("#btn-sidebar").click();
@@ -119,7 +122,7 @@ async function checkOtherViews(page) {
   await screenshot(page, "sidebar-database");
   await page.locator("#btn-sidebar").click();
   await checkState(page, false);
-  await page.locator("#btn-db").click();
+  await page.evaluate(() => WorkspaceTabs.togglePanel("db"));
   await page.locator("#session-view").waitFor({ state: "visible" });
   await page.setViewportSize(COMPACT_VIEWPORT);
   await page.locator("#btn-sidebar").click();

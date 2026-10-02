@@ -36,6 +36,8 @@ test("控制台外壳包含默认库/schema 下拉挂载点", () => {
   const uiSelectSource = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "ui-select.js"), "utf8");
   const viewsSandbox = { escapeHtml: (value) => String(value == null ? "" : value) };
   viewsSandbox.window = viewsSandbox;
+  const platformSource = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "platform.js"), "utf8");
+  vm.runInNewContext(platformSource, viewsSandbox, { filename: "platform.js" });
   vm.runInNewContext(uiSelectSource, viewsSandbox, { filename: "ui-select.js" });
   vm.runInNewContext(viewsSource, viewsSandbox, { filename: "db-panel-views.js" });
   const html = viewsSandbox.DbViews.consoleShell({ dialect: "postgres" });

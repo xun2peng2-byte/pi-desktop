@@ -66,7 +66,7 @@ async function main() {
     await evaluate("state.cwd")
   );
   const emptyUi = await evaluate(`({
-    status: document.getElementById('status-right').textContent,
+    status: document.getElementById('statusbar').textContent,
     body: (document.querySelector('#chat .chat-empty p') || {}).textContent || '',
   })`);
   check(

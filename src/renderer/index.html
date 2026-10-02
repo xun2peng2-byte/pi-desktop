@@ -62,6 +62,44 @@
       <span class="brand-mark">π</span>
       <span class="titlebar-title">PI Desktop</span>
     </div>
+    <!-- 工作区标签栏（并入标题栏）：会话 / Git / 数据库标签页来回切换，空白处可拖动窗口 -->
+    <div id="tabbar">
+      <div id="wtabs" class="wtabs"></div>
+      <div class="tabbar-drag" aria-hidden="true"></div>
+      <div class="wtabs-right">
+        <!-- 更新提示放在标签栏（各视图常驻），否则切到 Git/数据库视图就看不到有新版本 -->
+        <button id="update-chip" class="update-chip hidden" data-tip="有新版本可用，点击查看更新">
+          <span class="update-chip-dot"></span>
+          <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
+          <span id="update-chip-label">1</span>
+        </button>
+        <button id="btn-command-palette" class="icon-btn" type="button" data-tip="命令面板（Ctrl+K）" aria-label="命令面板" aria-haspopup="dialog">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.3 3.3" stroke-linecap="round"/></svg>
+        </button>
+        <button id="btn-terminal" class="icon-btn" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false" aria-controls="terminal-panel">
+          <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="btn-notifications" class="icon-btn" type="button" data-tip="通知中心" aria-label="通知中心" aria-expanded="false">
+          <svg viewBox="0 0 16 16"><path d="M8 2a3.8 3.8 0 00-3.8 3.8c0 2.9-1.2 4-1.9 4.7-.3.3-.1.9.4.9h10.6c.5 0 .7-.6.4-.9-.7-.7-1.9-1.8-1.9-4.7A3.8 3.8 0 008 2z" stroke-linejoin="round"/><path d="M6.6 13.4a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>
+          <span id="notif-badge" class="notif-badge" hidden></span>
+        </button>
+        <button id="btn-general-settings" class="icon-btn" type="button" data-tip="常规设置" aria-label="常规设置">
+          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M6.9 1.8h2.2l.4 1.7 1.2.7 1.7-.5 1.1 1.9-1.3 1.2v1.4l1.3 1.2-1.1 1.9-1.7-.5-1.2.7-.4 1.7H6.9l-.4-1.7-1.2-.7-1.7.5-1.1-1.9 1.3-1.2V7.3L2.5 6.1l1.1-1.9 1.7.5 1.2-.7z" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="picker-anchor">
+          <button id="wtab-add" class="icon-btn" data-tip="打开…">
+            <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
+          </button>
+          <div id="wtab-add-pop" class="picker-popover hidden"></div>
+        </div>
+        <div class="picker-anchor wtab-overflow-anchor">
+          <button id="wtab-overflow" class="icon-btn" data-tip="更多标签页" aria-label="更多标签页" aria-haspopup="menu" aria-expanded="false" hidden>
+            <svg viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div id="wtab-overflow-pop" class="picker-popover wtab-overflow-pop" role="menu" hidden></div>
+        </div>
+      </div>
+    </div>
     <div class="titlebar-controls">
       <button id="btn-immersive" class="tb-btn immersive-toggle hidden" data-tip="进入沉浸模式" aria-label="进入沉浸模式" aria-pressed="false">
         <svg class="immersive-enter-icon" viewBox="0 0 16 16"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
@@ -142,51 +180,7 @@
 
     <!-- 主区域 -->
     <main id="main">
-      <!-- 工作区标签栏：会话 / Git / 数据库标签页来回切换 -->
-      <div id="tabbar">
-        <div id="wtabs" class="wtabs"></div>
-        <div class="wtabs-right">
-          <!-- 更新提示放在标签栏（各视图常驻），否则切到 Git/数据库视图就看不到有新版本 -->
-          <button id="update-chip" class="update-chip hidden" data-tip="有新版本可用，点击查看更新">
-            <span class="update-chip-dot"></span>
-            <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12.8h10" stroke-linecap="round"/></svg>
-            <span id="update-chip-label">1</span>
-          </button>
-          <button id="btn-usage-dashboard" class="icon-btn" type="button" data-tip="用量看板" aria-label="用量看板">
-            <svg viewBox="0 0 16 16"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
-          </button>
-          <button id="btn-db" class="icon-btn" type="button" data-tip="数据库（Ctrl+Shift+D）" aria-label="数据库">
-            <svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
-          </button>
-          <button id="btn-general-settings" class="icon-btn" type="button" data-tip="常规设置" aria-label="常规设置">
-            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke-linecap="round"/></svg>
-          </button>
-          <button id="btn-terminal" class="icon-btn" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false" aria-controls="terminal-panel">
-            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <button id="btn-notifications" class="icon-btn" type="button" data-tip="通知中心" aria-label="通知中心" aria-expanded="false">
-            <svg viewBox="0 0 16 16"><path d="M8 2a3.8 3.8 0 00-3.8 3.8c0 2.9-1.2 4-1.9 4.7-.3.3-.1.9.4.9h10.6c.5 0 .7-.6.4-.9-.7-.7-1.9-1.8-1.9-4.7A3.8 3.8 0 008 2z" stroke-linejoin="round"/><path d="M6.6 13.4a1.5 1.5 0 002.8 0" stroke-linecap="round"/></svg>
-            <span id="notif-badge" class="notif-badge" hidden></span>
-          </button>
-          <button id="btn-session-manager" class="icon-btn" type="button" data-tip="会话管理" aria-label="会话管理">
-            <svg viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.2h5M5.5 8h5M5.5 10.8h3"/></svg>
-          </button>
-          <div class="picker-anchor">
-            <button id="wtab-add" class="icon-btn" data-tip="打开…">
-              <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>
-            </button>
-            <div id="wtab-add-pop" class="picker-popover hidden"></div>
-          </div>
-          <div class="picker-anchor wtab-overflow-anchor">
-            <button id="wtab-overflow" class="icon-btn" data-tip="更多标签页" aria-label="更多标签页" aria-haspopup="menu" aria-expanded="false" hidden>
-              <svg viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div id="wtab-overflow-pop" class="picker-popover wtab-overflow-pop" role="menu" hidden></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 视图栈：会话视图 / Git / 数据库 / 用量看板互斥显示，标签栏始终可见 -->
+      <!-- 视图栈：会话视图 / Git / 数据库 / 用量看板互斥显示，标题栏中的标签栏始终可见 -->
       <div id="view-stack">
       <section id="session-view">
       <header id="topbar">
@@ -402,7 +396,6 @@
 
       <footer id="statusbar">
         <span id="status-text"></span>
-        <span id="status-right"></span>
       </footer>
     </main>
   </div>
@@ -487,6 +480,7 @@
       </section>
       <section id="general-application" role="tabpanel" aria-labelledby="general-tab-application" hidden>
         <div class="general-settings-rows">
+          <div class="general-settings-row"><div><span>会话存储与备份</span><p>查看本地会话记录，迁移存储位置或导出 ZIP 备份。</p></div><div class="general-settings-control"><button id="btn-session-manager" class="btn" type="button" data-general-panel="sessions" aria-label="会话管理">管理会话</button></div></div>
           <div class="general-settings-row"><div><span>关于与更新</span><p>查看应用版本、更新日志，检查应用及运行时更新。</p></div><div class="general-settings-control"><button id="btn-about" class="btn" type="button" data-general-panel="about" aria-label="关于 PI Desktop">查看详情</button></div></div>
           <div class="general-settings-row"><div><span>重启应用</span><p>重新启动 PI Desktop，应用已保存的环境和目录设置。</p></div><div class="general-settings-control"><button id="settings-relaunch" class="btn" type="button" aria-label="一键重启应用">立即重启</button></div></div>
         </div>

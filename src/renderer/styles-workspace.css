@@ -28,7 +28,8 @@ body.popout #sidebar-resizer { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.project-switcher-anchor { min-width: 0; }
+/* 项目名自带最大宽度与省略号，不参与收缩；空间不足时由会话名输入框让位 */
+.project-switcher-anchor { min-width: 0; flex-shrink: 0; max-width: 45%; }
 #session-project-picker { max-width: 100%; padding: 0 6px; }
 #session-project-picker .picker-caret { width: 11px; height: 11px; flex: none; }
 .project-switcher {
@@ -200,16 +201,22 @@ body.popout #sidebar-resizer { display: none; }
 @keyframes drawer-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 .composer-stats-anchor .popover { top: auto; right: 0; bottom: calc(100% + 8px); }
 .composer-stats-anchor .stats {
-  display: grid;
-  place-items: center;
-  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 28px;
   height: 28px;
   margin: 0;
-  padding: 0;
+  padding: 0 7px 0 5px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 999px;
   background: transparent;
 }
+.composer-stats-anchor .stats.idle { padding: 0 5px; }
+.ctx-ring-label { font-size: 10.5px; line-height: 1; color: var(--text-faint); }
+.ctx-ring-label:empty { display: none; }
+.stats-btn.warn .ctx-ring-label { color: var(--yellow); }
+.stats-btn.danger .ctx-ring-label { color: var(--red); }
 
 @media (max-width: 1100px) {
   #topbar { gap: 6px; padding-left: 8px; padding-right: 8px; }

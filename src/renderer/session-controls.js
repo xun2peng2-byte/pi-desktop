@@ -306,18 +306,8 @@ function rebuildProviderSwitcher() {
     if (!group.keys.has(provider)) group.keys.set(provider, []);
     group.keys.get(provider).push(model);
   }
+  // 内核只在顶栏三段开关（及 Ctrl+Shift+K）切换，供应商列表不再重复列出。
   let html = "";
-  // 内核是模型之外的另一层选择：列在最上面，点一下切内核并新开会话。
-  if (typeof KernelSwitch !== "undefined") {
-    const activeKernel = KernelSwitch.currentId();
-    html += '<div class="global-provider-group kernel-group">' +
-      '<div class="global-provider-group-head"><span class="global-provider-name">内核</span></div>' +
-      KernelSwitch.KERNELS.map((kernel) =>
-        `<button class="global-provider-option kernel-option${kernel.id === activeKernel ? " active" : ""}" type="button" role="option" aria-selected="${kernel.id === activeKernel}" data-kernel="${kernel.id}">` +
-        `<span class="global-provider-name">${escapeHtml(kernel.title)}</span><span class="global-provider-check">✓</span></button>`
-      ).join("") +
-      "</div>";
-  }
   for (const group of groups) {
     const keys = [...group.keys.entries()];
     if (keys.length === 1) {
@@ -341,13 +331,6 @@ function rebuildProviderSwitcher() {
     '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>' +
     '<span>管理供应商与模型…</span></button>';
   els.providerPickerList.innerHTML = html;
-  els.providerPickerList.querySelectorAll(".kernel-option").forEach((row) => {
-    row.addEventListener("click", (event) => {
-      event.stopPropagation();
-      closeAllPopovers();
-      KernelSwitch.select(row.dataset.kernel);
-    });
-  });
   els.providerPickerList.querySelectorAll(".global-provider-option").forEach((row) => {
     row.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -407,7 +390,6 @@ async function chooseModel(provider, modelId, options = {}) {
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     if (levels && levels.success) state.thinkingLevels = levels.data.levels;
     rebuildModelPicker();
-    updateStatusRight();
     refreshStats();
     toast(options.success ? options.success(res.data) : `已切换模型：${res.data.name || res.data.id}`, "info", 2500);
   } else if (!res || (!res.cancelled && !res.stale)) {
@@ -612,7 +594,7 @@ els.stats.innerHTML =
   '<svg class="ctx-ring" viewBox="0 0 14 14" aria-hidden="true">' +
   `<circle class="ctx-ring-track" cx="7" cy="7" r="${RING_RADIUS}"/>` +
   `<circle class="ctx-ring-fill" cx="7" cy="7" r="${RING_RADIUS}" transform="rotate(-90 7 7)"/>` +
-  "</svg>";
+  '</svg><span class="ctx-ring-label"></span>';
 
 function contextPercent() {
   const cu = (state.stats && state.stats.contextUsage) || {};
@@ -626,6 +608,9 @@ function renderContextRing(percent) {
   els.stats.classList.toggle("warn", percent != null && percent >= 70);
   els.stats.classList.toggle("danger", percent != null && percent >= 90);
   els.stats.classList.toggle("idle", percent == null);
+  // 只有圆环时小百分比像加载动画，旁边直接写出数字。
+  const label = els.stats.querySelector(".ctx-ring-label");
+  if (label) label.textContent = percent == null ? "" : clamped < 1 ? "<1%" : `${Math.round(clamped)}%`;
   PiTooltip.setText(els.stats, percent == null ? "上下文占用（压缩后暂无数据）" : `上下文已用 ${fmtPercent(percent)}%`);
 }
 
@@ -744,7 +729,6 @@ function applyStats(data) {
     ? data.contextUsage.percent
     : null;
   renderContextRing(percent);
-  if (typeof updateStatusRight === "function") updateStatusRight();
   maybeWarnContextUsage(percent);
 }
 

@@ -100,14 +100,14 @@ async function screenshot(name) {
   check("顶栏存在三段式内核开关", JSON.stringify(switchState.segments) === JSON.stringify(["pi", "codex", "dsh"]), switchState);
   check("开关高亮当前内核", switchState.active === switchState.kernel, switchState);
 
-  // 第二入口：供应商切换器顶部的「内核」分组也要能切。
+  // 内核只有顶栏一个入口：供应商切换器不再重复列出内核分组。
   const switcher = await evaluate(`(() => {
     rebuildProviderSwitcher();
-    const options = [...els.providerPickerList.querySelectorAll(".kernel-option")].map((row) => row.dataset.kernel);
+    const options = els.providerPickerList.querySelectorAll(".kernel-option, [data-kernel]").length;
     els.providerPickerList.classList.add("hidden");
     return options;
   })()`);
-  check("供应商切换器带内核分组", JSON.stringify(switcher) === JSON.stringify(["pi", "codex", "dsh"]), switcher);
+  check("供应商切换器不重复内核分组", switcher === 0, switcher);
 
   // 归零到内置 Pi：既保证下面每次都是真实切换，也让 dsh 会话落在全新会话上。
   if (switchState.active !== "pi") {
