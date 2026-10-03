@@ -1,0 +1,18 @@
+# 阿里云下载站路由（https://routercode.top/pi-desktop/）。
+# 客户端更新器禁止跟随跳转，更新地址必须直接写 HTTPS，HTTP 入口只做跳转给浏览器用。
+
+# Insert inside the HTTP site block before its catch-all `handle` route.
+@pi_desktop_site_plain path /pi-desktop /pi-desktop/*
+handle @pi_desktop_site_plain {
+	redir https://routercode.top{uri} 308
+}
+
+# Insert inside the HTTPS site block before its catch-all `handle` route.
+@pi_desktop_site_root path /pi-desktop
+handle @pi_desktop_site_root {
+	redir /pi-desktop/ 308
+}
+
+handle_path /pi-desktop/* {
+	reverse_proxy pi-desktop-download-site:80
+}

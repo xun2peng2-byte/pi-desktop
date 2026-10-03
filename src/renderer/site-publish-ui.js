@@ -46,8 +46,10 @@ window.SitePublishUi = {
     }
 
     function matchingCurrent(job) {
-      const currentCwd = gp().cwd || (gp().sitePublish && gp().sitePublish.cwd);
-      return !!(job && job.cwd && currentCwd && job.cwd === currentCwd);
+      if (!job || !job.cwd) return false;
+      // 发布任务记录的是 realpath；面板路径经过符号链接（如 macOS 的 /var → /private/var）时以发布状态里的 realpath 为准
+      const statusCwd = gp().sitePublish && gp().sitePublish.cwd;
+      return job.cwd === gp().cwd || job.cwd === statusCwd;
     }
 
     function runningJob() {
@@ -63,10 +65,12 @@ window.SitePublishUi = {
       const running = matchingCurrent(job);
       const busy = launching || running;
       const label = launching ? "准备中" : running ? "发布中" : "发布";
+      const names = selectedNames(status.targets || []);
+      const tip = running ? "查看 PI Desktop 更新包发布进度" : `一键构建并发布 PI Desktop 更新包${names ? `到${names}` : ""}`;
       return (
         `<div class="gp-publish-actions">` +
         `<button class="btn gp-op gp-publish-btn${busy ? " running" : ""}" id="gp-site-publish" ` +
-        `data-tip="${running ? "查看 PI Desktop 更新包发布进度" : "一键构建并发布 PI Desktop 更新包"}">` +
+        `data-tip="${escapeHtml(tip)}">` +
         (busy
           ? `<span class="spinner"></span>`
           : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.8V2.7M4.8 5.9L8 2.7l3.2 3.2M3 9.8v2.7c0 .55.45 1 1 1h8c.55 0 1-.45 1-1V9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`) +
@@ -95,10 +99,34 @@ window.SitePublishUi = {
       return (status.staged || []).length + (status.unstaged || []).length + (status.untracked || []).length;
     }
 
+    function selectedNames(targets) {
+      return targets.filter((target) => target.selected).map((target) => target.name).join("、");
+    }
+
+    function targetHtml(target) {
+      const ssh = target.connectionId ? `${target.user}@${target.host}:${target.port}` : "未找到密钥 SSH 连接，请先在 SSH 管理中添加";
+      const online = target.publicError ? "版本读取失败" : target.publicVersion ? `线上 v${target.publicVersion}` : "尚未部署";
+      const mode = target.publicError ? "" : target.fullDeploy ? " · 首次整站（含安装包）" : " · 更新包";
+      // 没有密钥连接的服务器不能勾选
+      const checked = target.selected && target.connectionId ? " checked" : "";
+      const disabled = target.connectionId ? "" : " disabled";
+      return (
+        `<label class="gp-publish-field gp-publish-site" data-publish-target="${escapeHtml(target.id)}">` +
+        `<span><input type="checkbox" data-publish-target-check value="${escapeHtml(target.id)}"${checked}${disabled} />${escapeHtml(target.name)}${mode}</span>` +
+        `<div class="gp-publish-target mono">${escapeHtml(target.baseUrl)}<br>${escapeHtml(ssh)} · ${escapeHtml(online)}</div></label>`
+      );
+    }
+
+    /** 当前勾选不能发布的原因；可以发布时返回空字符串 */
+    function selectionProblem(status, ids) {
+      if (!ids.length) return "请至少选择一台发布服务器";
+      const failed = (status.targets || []).find((target) => ids.includes(target.id) && target.publicError);
+      return failed ? `${failed.name}：${failed.publicError}` : "";
+    }
+
     function formHtml(status) {
       const version = status.suggestedVersion || status.localVersion || "";
-      const configuration = status.configuration || {};
-      const target = status.target || {};
+      const targets = status.targets || [];
       const changes = dirtyCount();
       return (
         `<h3>发布 PI Desktop 更新包</h3>` +
@@ -107,19 +135,15 @@ window.SitePublishUi = {
         `<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
         `<span>本次 <b>v${escapeHtml(version)}</b></span>` +
         `</div>` +
-        (status.publicError ? `<div class="gp-publish-alert error">${escapeHtml(status.publicError)}</div>` : "") +
-        (status.configError ? `<div class="gp-publish-alert error">${escapeHtml(status.configError)}</div>` : "") +
-        (!status.configured ? `<div class="gp-publish-alert">请先在 SSH 管理中添加体检中心服务器的密钥连接。</div>` : "") +
         (changes ? `<div class="gp-publish-alert">将包含当前工作区的 ${changes} 项未提交改动</div>` : "") +
-        `<div class="gp-publish-config-title">固定发布目标</div>` +
-        `<div class="gp-publish-field"><span>更新服务</span><div class="gp-publish-target mono" id="gp-publish-base-url">${escapeHtml(configuration.baseUrl || "")}</div></div>` +
-        `<div class="gp-publish-field"><span>体检中心服务器</span><div class="gp-publish-target mono" id="gp-publish-target">${target.host ? `${escapeHtml(target.username)}@${escapeHtml(target.host)}:${target.port}` : "未找到密钥 SSH 连接"}</div></div>` +
+        `<div class="gp-publish-config-title">发布服务器</div>` +
+        targets.map(targetHtml).join("") +
         `<div class="gp-publish-config-title">版本信息</div>` +
         `<label class="gp-publish-field"><span>版本</span><input id="gp-publish-version" type="text" value="${escapeHtml(version)}" spellcheck="false" autocomplete="off" /></label>` +
         `<label class="gp-publish-field"><span>更新说明</span><textarea id="gp-publish-notes" rows="4" maxlength="4000" spellcheck="false">${escapeHtml(`PI Desktop v${version} 更新`)}</textarea></label>` +
         `<div class="gp-publish-inline-error hidden" id="gp-publish-form-error"></div>` +
         `<div class="modal-buttons"><button class="btn" id="gp-publish-cancel">取消</button>` +
-        `<button class="btn btn-send" id="gp-publish-start" ${status.configured && !status.publicError ? "" : "disabled"}>开始发布</button></div>`
+        `<button class="btn btn-send" id="gp-publish-start">开始发布</button></div>`
       );
     }
 
@@ -128,6 +152,10 @@ window.SitePublishUi = {
       if (!error) return;
       error.textContent = message;
       error.classList.remove("hidden");
+    }
+
+    function hideFormError() {
+      document.getElementById("gp-publish-form-error")?.classList.add("hidden");
     }
 
     function applyStartResponse(status, response) {
@@ -185,10 +213,26 @@ window.SitePublishUi = {
       const versionInput = modal.querySelector("#gp-publish-version");
       const notesInput = modal.querySelector("#gp-publish-notes");
       const startButton = modal.querySelector("#gp-publish-start");
+      const checks = [...modal.querySelectorAll("[data-publish-target-check]")];
+      const selectedIds = () => checks.filter((check) => check.checked).map((check) => check.value);
+      const syncSelection = () => {
+        const problem = selectionProblem(status, selectedIds());
+        startButton.disabled = !!problem;
+        if (problem) showFormError(problem);
+        else hideFormError();
+      };
+      for (const check of checks) check.addEventListener("change", syncSelection);
+      syncSelection();
       const close = () => closeModal();
       modal.querySelector("#gp-publish-cancel").addEventListener("click", close);
       overlay.onclick = (event) => { if (event.target === overlay) close(); };
       startButton.addEventListener("click", async () => {
+        const targets = selectedIds();
+        const problem = selectionProblem(status, targets);
+        if (problem) {
+          showFormError(problem);
+          return;
+        }
         const version = versionInput.value.trim();
         const notes = notesInput.value.trim();
         if (!/^\d+\.\d+\.\d+$/.test(version)) {
@@ -206,6 +250,7 @@ window.SitePublishUi = {
         const response = await env.ctx.api.gitSitePublishStart({
           version,
           notes,
+          targets,
         });
         if (!response || !response.ok) {
           startButton.disabled = false;
@@ -244,11 +289,17 @@ window.SitePublishUi = {
       return String(output || "").replace(/\r(?!\n)/g, "\n");
     }
 
+    function jobTargetNames(job) {
+      return (job && Array.isArray(job.targets) ? job.targets : []).map((target) => target.name).join("、");
+    }
+
     function progressHtml(job) {
       const running = job && job.state === "running";
       const stateClass = job ? job.state : "running";
+      const names = jobTargetNames(job);
       return (
-        `<div class="gp-publish-progress-head"><div><h3>发布 PI Desktop v${escapeHtml(job.version || "")} 更新包</h3>` +
+        `<div class="gp-publish-progress-head"><div><h3>发布 PI Desktop v${escapeHtml(job.version || "")} 更新包` +
+        (names ? `<span class="gp-publish-sites" id="gp-publish-sites">${escapeHtml(names)}</span>` : "") + `</h3>` +
         `<div class="gp-publish-phase ${stateClass}" id="gp-publish-phase"><span class="${running ? "spinner" : "gp-publish-state-dot"}"></span>${escapeHtml(phaseLabel(job))}</div></div>` +
         `<span class="gp-publish-elapsed" id="gp-publish-elapsed"></span></div>` +
         (job.error ? `<div class="gp-publish-alert error">${escapeHtml(job.error)}</div>` : "") +
@@ -362,7 +413,10 @@ window.SitePublishUi = {
           env.refreshAll();
         }
         if (modalJobId === event.job.id) showProgress(event.job);
-        if (event.job.state === "succeeded") env.ctx.toast(`PI Desktop v${event.job.version} 更新包发布完成`, "success", 7000);
+        if (event.job.state === "succeeded") {
+          const names = jobTargetNames(event.job);
+          env.ctx.toast(`PI Desktop v${event.job.version} 更新包已发布${names ? `到${names}` : ""}`, "success", 7000);
+        }
         else if (event.job.state === "failed") env.ctx.showErrorToast("PI Desktop 发布失败", event.job.output || event.job.error);
       }
     }

@@ -44,9 +44,31 @@ test("download site exposes the release and updater routes", () => {
   assert.match(html, /data-platform-label/);
   assert.match(html, /id="changelog"/);
   assert.match(html, /data-changelog/);
-  assert.match(html, /src="\/release-notes\.js"/);
+  assert.match(html, /src="release-notes\.js"/);
   assert.match(html, /数据库工作台/);
   assert.doesNotMatch(html, /https?:\/\/(?:unpkg|cdn|cdnjs)/i);
+  // 阿里云站点挂在 /pi-desktop/ 下，页面资源与版本接口只能用相对路径
+  assert.doesNotMatch(html, /(?:href|src)="\/(?!\/)/);
+  const app = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "site", "app.js"), "utf8");
+  assert.match(app, /fetch\("api\/v1\/release"/);
+});
+
+test("Aliyun download site serves the 1panel-compatible static root behind the Caddy prefix", () => {
+  const nginx = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "nginx-download.conf"), "utf8");
+  const caddy = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "caddy-download-routes.caddyfile"), "utf8");
+  const compose = fs.readFileSync(path.join(ROOT, "deploy", "pi-desktop-site", "compose.download-site.yaml"), "utf8");
+  const { PUBLISH_TARGETS } = require("../tools/publish-targets");
+  const aliyun = PUBLISH_TARGETS.find((target) => target.id === "aliyun");
+  // 缺失的版本信息必须是 404：发布脚本据此判断首次建站，不能落到页面兜底
+  assert.match(nginx, /location = \/api\/v1\/release \{[\s\S]*?try_files \$uri =404;/);
+  assert.match(nginx, /location ~ \^\/update\/\(\?:\[a-z0-9-\]\+\/\)\?latest\\\.json\$ \{[\s\S]*?expires -1;/);
+  assert.match(nginx, /location ~ \\\.part-\\d\+\$ \{\s*return 404;/);
+  assert.doesNotMatch(nginx, /\/index\.html;/);
+  assert.match(caddy, /handle_path \/pi-desktop\/\* \{\s*reverse_proxy pi-desktop-download-site:80/);
+  assert.match(compose, /container_name: pi-desktop-download-site/);
+  assert.match(compose, /\.\/index:\/usr\/share\/nginx\/html:ro/);
+  assert.equal(aliyun.baseUrl, "https://routercode.top/pi-desktop");
+  assert.equal(aliyun.remoteRoot, "/opt/pi-desktop-site/index");
 });
 
 test("release preparation creates compatible immutable manifests", async (t) => {

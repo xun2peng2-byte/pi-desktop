@@ -8,10 +8,11 @@
   const releases = [
     {
       version: "1.5.21",
-      date: "2026-09-29",
-      title: "PI Desktop v1.5.21 更新",
+      date: "2026-10-03",
+      title: "新增阿里云下载与更新站点（routercode.top/pi-desktop）",
       highlights: [
-        "PI Desktop v1.5.21 更新",
+        "新增阿里云下载与更新站点（routercode.top/pi-desktop）",
+        "客户端同时检查两个更新站点，任一站点不可用都不影响自动更新",
       ],
     },
     {

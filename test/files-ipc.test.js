@@ -227,16 +227,16 @@ test("file attachment handlers reject paths not authorized by a user file action
 test("workspace reference search is scoped to the active project", async (t) => {
   const calls = [];
   const { root, handlers } = await setup(t, fs, {
-    searchWorkspaceEntries: async (cwd, query) => {
-      calls.push({ cwd, query });
+    searchWorkspaceEntries: async (cwd, query, kind) => {
+      calls.push({ cwd, query, kind });
       return [{ kind: "file", target: path.join(cwd, "main.js"), label: "main.js" }];
     },
   });
 
-  const result = await handlers.get("files:searchWorkspace")(null, { cwd: root, query: "main" });
+  const result = await handlers.get("files:searchWorkspace")(null, { cwd: root, query: "main", kind: "file" });
   assert.equal(result.ok, true);
   assert.equal(result.entries[0].label, "main.js");
-  assert.deepEqual(calls, [{ cwd: root, query: "main" }]);
+  assert.deepEqual(calls, [{ cwd: root, query: "main", kind: "file" }]);
 
   const rejected = await handlers.get("files:searchWorkspace")(null, { cwd: path.dirname(root), query: "secret" });
   assert.equal(rejected.ok, false);

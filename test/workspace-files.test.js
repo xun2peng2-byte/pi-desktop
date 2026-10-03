@@ -35,4 +35,9 @@ test("workspace search returns absolute file and directory references", async (t
     ["file", "src/lib/helper.js"],
   ]);
   assert.ok(entries.every((entry) => path.isAbsolute(entry.target) && entry.cwd === root));
+
+  const filesOnly = await search(root, "lib", "file");
+  assert.deepEqual(filesOnly.map((entry) => entry.description), ["src/lib/helper.js"]);
+  const directoriesOnly = await search(root, "", "directory");
+  assert.deepEqual(directoriesOnly.map((entry) => entry.description), ["src", "src/lib"]);
 });

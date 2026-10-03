@@ -912,18 +912,59 @@ function selectedContextReferenceKeys() {
     .map((attachment) => contextReferenceKey(attachment.referenceKind, attachment.target)));
 }
 
+// @ 引用分两步：先选类型（文件 / 目录 / 对话 / 项目 / Skill），选中后在输入框写入「类型:」前缀，
+// 再在该类型内搜索。也可以直接手打前缀，如 @f:xx、@chat:xx、@项目：xx，中英文冒号都可以；
+// 不带前缀直接输入关键词时，仍按全部类别混合搜索，并把名称匹配的类型排在最前。
+const CONTEXT_REFERENCE_SCOPES = [
+  { key: "file", label: "文件", prefix: "文件:", description: "当前项目中的文件", aliases: ["file", "files", "f", "文件"] },
+  { key: "directory", label: "目录", prefix: "目录:", description: "当前项目中的目录", aliases: ["dir", "dirs", "d", "目录"] },
+  { key: "session", label: "对话", prefix: "对话:", description: "所有项目的历史对话", aliases: ["chat", "chats", "session", "sessions", "c", "对话", "会话"] },
+  { key: "project", label: "项目", prefix: "项目:", description: "已添加的项目", aliases: ["project", "projects", "proj", "p", "项目"] },
+  { key: "skill", label: "Skill", prefix: "skill:", description: "为本条消息启用一个 Skill", aliases: ["skill", "skills", "技能"] },
+];
+
+function parseContextReferenceQuery(query) {
+  const rawQuery = String(query || "").trim();
+  // 兼容旧写法：单独输入 @skill / @skills 直接进入 Skill 列表
+  if (/^skills?$/i.test(rawQuery)) return { scope: "skill", needle: "" };
+  const match = /^([^:：]+)[:：](.*)$/.exec(rawQuery);
+  const alias = match && match[1].toLocaleLowerCase();
+  const scope = alias && CONTEXT_REFERENCE_SCOPES.find((item) => item.aliases.includes(alias));
+  if (!scope) return { scope: "all", needle: rawQuery };
+  return { scope: scope.key, needle: match[2].trim() };
+}
+
 function contextReferenceCandidates(query) {
   const rawQuery = String(query || "").trim();
-  const skillSelector = /^skills?(?::(.*))?$/i.exec(rawQuery);
-  const skillMode = !!skillSelector;
-  const needle = String(skillMode ? skillSelector[1] || "" : rawQuery).toLocaleLowerCase();
+  const { scope, needle: scopedNeedle } = parseContextReferenceQuery(rawQuery);
+  const scoped = scope !== "all";
+  const inScope = (key) => scope === "all" || scope === key;
+  const needle = scopedNeedle.toLocaleLowerCase();
   const selected = selectedContextReferenceKeys();
+  // 第一步：没有选类型时只列类型；输入了关键词则把名称匹配的类型放在混合结果前面
+  const scopes = scoped ? [] : CONTEXT_REFERENCE_SCOPES
+    .filter((item) => !needle || [item.label, ...item.aliases].some((name) => name.toLocaleLowerCase().startsWith(needle)))
+    .map((item) => ({ kind: "scope", target: item.key, label: item.label, description: item.description, hint: `@${item.prefix}` }));
+  if (!scoped && !needle) return { scopes, files: [], directories: [], sessions: [], projects: [], skills: [], scope };
   const matches = (...values) => !needle || values.some((value) => String(value || "").toLocaleLowerCase().includes(needle));
-  const sessions = (skillMode ? [] : state.sessions)
+  // 按匹配程度排序再截断：标题前缀 > 标题包含 > 名称 > 项目/路径；同档保持最近优先，
+  // 否则较早的精确匹配会被大量"标题里顺带出现关键词"的新对话挤出列表。
+  const sessionRank = (session) => {
+    if (!needle) return 0;
+    const title = String(session.title || "").toLocaleLowerCase();
+    if (title.startsWith(needle)) return 0;
+    if (title.includes(needle)) return 1;
+    if (String(session.name || "").toLocaleLowerCase().includes(needle)) return 2;
+    return 3;
+  };
+  const sessions = (inScope("session") ? state.sessions : [])
     .filter((session) => session.file && session.file !== state.activeFile)
     .filter((session) => !selected.has(contextReferenceKey("session", session.file)))
     .filter((session) => matches(session.title, session.name, session.cwd, projectName(session.cwd || "")))
-    .slice(0, needle ? 8 : 5)
+    .map((session, order) => ({ session, order, rank: sessionRank(session) }))
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .map((entry) => entry.session)
+    .slice(0, scoped ? 40 : needle ? 8 : 5)
     .map((session) => ({
       kind: "session",
       target: session.file,
@@ -931,22 +972,22 @@ function contextReferenceCandidates(query) {
       description: [projectName(session.cwd || ""), fmtTime(session.mtime)].filter(Boolean).join(" · "),
       cwd: session.cwd || "",
     }));
-  const projects = (skillMode ? [] : state.projects)
+  const projects = (inScope("project") ? state.projects : [])
     .filter((cwd) => !selected.has(contextReferenceKey("project", cwd)))
     .filter((cwd) => matches(projectName(cwd), cwd))
-    .slice(0, needle ? 8 : 5)
+    .slice(0, scoped ? 40 : needle ? 8 : 5)
     .map((cwd) => ({ kind: "project", target: cwd, label: projectName(cwd), description: cwd, cwd }));
-  const workspace = skillMode || workspaceReferenceQuery !== rawQuery || workspaceReferenceCwd !== state.cwd
+  const workspace = !(inScope("file") || inScope("directory")) || workspaceReferenceQuery !== rawQuery || workspaceReferenceCwd !== state.cwd
     ? []
     : workspaceReferenceItems.filter((item) => !selected.has(contextReferenceKey(item.kind, item.target)));
-  const files = workspace.filter((item) => item.kind === "file").slice(0, 12);
-  const directories = workspace.filter((item) => item.kind === "directory").slice(0, 10);
-  const skills = state.commands
+  const files = inScope("file") ? workspace.filter((item) => item.kind === "file").slice(0, scoped ? 40 : 12) : [];
+  const directories = inScope("directory") ? workspace.filter((item) => item.kind === "directory").slice(0, scoped ? 40 : 10) : [];
+  const skills = (inScope("skill") ? state.commands : [])
     .filter((command) => command && command.source === "skill" && command.name && command.name.startsWith("skill:"))
     .filter((command) => /^skill:[^\s]{1,200}$/.test(command.name))
     .filter((command) => !selected.has(contextReferenceKey("skill", command.name)))
     .filter((command) => matches(command.name.slice("skill:".length), command.description, command.sourceInfo && command.sourceInfo.path))
-    .slice(0, needle ? 10 : skillMode ? 50 : 7)
+    .slice(0, scoped ? 50 : needle ? 10 : 7)
     .map((command) => ({
       kind: "skill",
       target: command.name,
@@ -954,13 +995,50 @@ function contextReferenceCandidates(query) {
       description: command.description || "Skill",
       cwd: command.sourceInfo && command.sourceInfo.path || "",
     }));
-  return { files, directories, sessions, projects, skills, skillMode };
+  return { scopes, files, directories, sessions, projects, skills, scope };
+}
+
+function contextReferenceHeaderHtml(scopeKey, needle) {
+  const scope = CONTEXT_REFERENCE_SCOPES.find((item) => item.key === scopeKey);
+  if (scope) {
+    return '<div class="context-ref-header">' +
+      `<button type="button" class="context-ref-back" data-context-ref-back data-tip="返回选择类型">` +
+      `<svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>${escapeHtml(scope.label)}</button>` +
+      `<span>${needle ? "Enter 选择" : "输入以筛选 · ⌫ 返回"}</span></div>`;
+  }
+  return `<div class="context-ref-header"><span>引用上下文</span><span>${needle ? "Enter 选择" : "选择类型"}</span></div>`;
+}
+
+const CONTEXT_REFERENCE_EMPTY_TEXT = {
+  all: "没有匹配的文件、目录、对话、项目或 Skill",
+  file: "没有匹配的文件",
+  directory: "没有匹配的目录",
+  session: "没有匹配的对话",
+  project: "没有匹配的项目",
+  skill: "没有可用或匹配的 Skill",
+};
+
+/**
+ * 把 @ 后的查询改写为指定类型的前缀；scopeKey 为空时清空回到类型列表。
+ * 从类型列表进入时丢弃用来匹配类型名的那段文字（如 @对 → @对话:），
+ * 否则 @f 选「文件」会变成 @文件:f。
+ */
+function setContextReferenceScope(scopeKey) {
+  const trigger = findContextReferenceTrigger() || contextReferenceTrigger;
+  if (!trigger) return;
+  const scope = CONTEXT_REFERENCE_SCOPES.find((item) => item.key === scopeKey);
+  els.input.setRangeText(scope ? scope.prefix : "", trigger.start + 1, trigger.end, "end");
+  els.input.dispatchEvent(new Event("input", { bubbles: true }));
+  els.input.focus();
 }
 
 function renderContextReferencePopup(groups) {
-  contextReferenceItems = [...groups.files, ...groups.directories, ...groups.sessions, ...groups.projects, ...groups.skills];
+  contextReferenceItems = [...groups.scopes, ...groups.files, ...groups.directories, ...groups.sessions, ...groups.projects, ...groups.skills];
+  const trigger = contextReferenceTrigger;
+  const needle = trigger ? parseContextReferenceQuery(trigger.query).needle : "";
   if (!contextReferenceItems.length) {
-    els.contextRefPopup.innerHTML = `<div class="context-ref-empty">${groups.skillMode ? "没有可用或匹配的 Skill" : "没有匹配的文件、目录、对话、项目或 Skill"}</div>`;
+    els.contextRefPopup.innerHTML = contextReferenceHeaderHtml(groups.scope, needle) +
+      `<div class="context-ref-empty">${CONTEXT_REFERENCE_EMPTY_TEXT[groups.scope] || CONTEXT_REFERENCE_EMPTY_TEXT.all}</div>`;
     els.contextRefPopup.classList.remove("hidden");
     return;
   }
@@ -971,19 +1049,21 @@ function renderContextReferencePopup(groups) {
     const rows = items.map((item) => {
       const index = itemIndex++;
       const selected = index === contextReferenceIndex;
-      const icon = item.kind === "session" ? CHAT_REF_ICON : item.kind === "skill" ? SKILL_REF_ICON : item.kind === "file" ? FILE_REF_ICON : PROJECT_REF_ICON;
-      const kindLabel = item.kind === "session" ? "对话" : item.kind === "skill" ? "Skill" : item.kind === "file" ? "文件" : item.kind === "directory" ? "目录" : "项目";
-      return `<button type="button" class="context-ref-item${selected ? " selected" : ""}" data-context-ref-index="${index}" role="option" aria-selected="${selected}">` +
-        `<span class="context-ref-icon ${item.kind}">${icon}</span>` +
+      const iconKind = item.kind === "scope" ? item.target : item.kind;
+      const icon = iconKind === "session" ? CHAT_REF_ICON : iconKind === "skill" ? SKILL_REF_ICON : iconKind === "file" ? FILE_REF_ICON : PROJECT_REF_ICON;
+      const kindLabel = item.kind === "scope" ? escapeHtml(item.hint)
+        : item.kind === "session" ? "对话" : item.kind === "skill" ? "Skill" : item.kind === "file" ? "文件" : item.kind === "directory" ? "目录" : "项目";
+      return `<button type="button" class="context-ref-item${item.kind === "scope" ? " scope" : ""}${selected ? " selected" : ""}" data-context-ref-index="${index}" role="option" aria-selected="${selected}">` +
+        `<span class="context-ref-icon ${iconKind}">${icon}</span>` +
         `<span class="context-ref-copy"><span class="context-ref-name">${escapeHtml(item.label)}</span>` +
         `<span class="context-ref-description">${escapeHtml(item.description)}</span></span>` +
         `<span class="context-ref-kind">${kindLabel}</span></button>`;
     }).join("");
-    return `<div class="context-ref-section"><div class="context-ref-section-label">${label}</div>${rows}</div>`;
+    return `<div class="context-ref-section">${label ? `<div class="context-ref-section-label">${label}</div>` : ""}${rows}</div>`;
   };
   els.contextRefPopup.innerHTML =
-    '<div class="context-ref-header"><span>引用上下文</span><span>输入以筛选</span></div>' +
-    groupHtml("文件", groups.files) + groupHtml("目录", groups.directories) +
+    contextReferenceHeaderHtml(groups.scope, needle) +
+    groupHtml(needle ? "类型" : "", groups.scopes) + groupHtml("文件", groups.files) + groupHtml("目录", groups.directories) +
     groupHtml("对话", groups.sessions) + groupHtml("项目", groups.projects) + groupHtml("Skills", groups.skills);
   els.contextRefPopup.classList.remove("hidden");
   els.contextRefPopup.querySelector(".context-ref-item.selected")?.scrollIntoView({ block: "nearest" });
@@ -995,8 +1075,10 @@ function loadWorkspaceReferenceCandidates(trigger) {
   workspaceReferenceQuery = rawQuery;
   workspaceReferenceCwd = state.cwd;
   workspaceReferenceItems = [];
-  if (!state.cwd || /^skills?(?::.*)?$/i.test(rawQuery)) return;
-  api.searchWorkspaceEntries(state.cwd, rawQuery).then((result) => {
+  const { scope, needle } = parseContextReferenceQuery(rawQuery);
+  // 类型列表阶段（只输入了 @）不需要扫描文件
+  if (!state.cwd || !["all", "file", "directory"].includes(scope) || (scope === "all" && !needle)) return;
+  api.searchWorkspaceEntries(state.cwd, needle, scope === "all" ? "" : scope).then((result) => {
     const current = findContextReferenceTrigger();
     if (request !== workspaceReferenceRequest || !current || state.cwd !== trigger.cwd || current.query.trim() !== rawQuery) return;
     workspaceReferenceItems = result && result.ok && Array.isArray(result.entries) ? result.entries : [];
@@ -1064,6 +1146,7 @@ function pickContextReferenceSelection(index = contextReferenceIndex) {
   const item = contextReferenceItems[index];
   const trigger = contextReferenceTrigger;
   if (!item || !trigger) return;
+  if (item.kind === "scope") return setContextReferenceScope(item.target);
   if (!addContextReference(item)) return;
   let end = trigger.end;
   if (/\s/.test(els.input.value.charAt(end)) && /\s/.test(els.input.value.charAt(trigger.start - 1))) end++;
@@ -1074,6 +1157,11 @@ function pickContextReferenceSelection(index = contextReferenceIndex) {
 }
 
 els.contextRefPopup.addEventListener("mousedown", (event) => {
+  if (event.target.closest("[data-context-ref-back]")) {
+    event.preventDefault();
+    setContextReferenceScope("");
+    return;
+  }
   const row = event.target.closest("[data-context-ref-index]");
   if (!row) return;
   event.preventDefault();
@@ -1425,6 +1513,16 @@ els.input.addEventListener("keydown", (e) => {
       e.preventDefault();
       hideContextReferencePopup();
       return;
+    }
+    // 已选类型且还没输入关键词时，退格整段删掉「类型:」前缀回到类型列表
+    const trigger = findContextReferenceTrigger();
+    if (e.key === "Backspace" && trigger) {
+      const { scope, needle } = parseContextReferenceQuery(trigger.query);
+      if (scope !== "all" && !needle) {
+        e.preventDefault();
+        setContextReferenceScope("");
+        return;
+      }
     }
   }
   if (slashVisible()) {

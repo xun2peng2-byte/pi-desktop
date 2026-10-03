@@ -189,7 +189,11 @@ function registerFileIpc(deps) {
       }
       return {
         ok: true,
-        entries: await searchWorkspaceEntries(cwd, String((payload && payload.query) || "").slice(0, 200)),
+        entries: await searchWorkspaceEntries(
+          cwd,
+          String((payload && payload.query) || "").slice(0, 200),
+          String((payload && payload.kind) || ""),
+        ),
       };
     } catch (error) {
       return { ok: false, error: String(error && error.message ? error.message : error), entries: [] };

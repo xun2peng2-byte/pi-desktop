@@ -15,6 +15,7 @@ test("pack removes the development-only PI Desktop publisher", (t) => {
     "src/main/site-publisher.js",
     "src/renderer/site-publish-ui.js",
     "tools/publish-site.js",
+    "tools/publish-targets.js",
     "tools/site-upload.js",
   ];
   for (const relative of files) {

@@ -112,11 +112,14 @@ function createWorkspaceEntrySearch({ fs, path, git, cacheMs = DEFAULT_CACHE_MS,
     }
   }
 
-  return async function searchWorkspaceEntries(cwd, query = "") {
+  /** kind 为 "file" / "directory" 时只返回该类条目，避免另一类占满结果上限 */
+  return async function searchWorkspaceEntries(cwd, query = "", kind = "") {
     const root = path.resolve(String(cwd || ""));
     const needle = String(query || "").trim().toLocaleLowerCase();
+    const onlyKind = kind === "file" || kind === "directory" ? kind : "";
     const ranked = [];
     for (const entry of await load(root)) {
+      if (onlyKind && entry.kind !== onlyKind) continue;
       if (!needle || entry.lowerPath.includes(needle)) ranked.push({ entry, score: rank(entry, needle) });
     }
     return ranked

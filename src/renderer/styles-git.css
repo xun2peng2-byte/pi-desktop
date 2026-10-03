@@ -862,6 +862,13 @@
 .gp-publish-modal .gp-publish-field textarea { width: 100%; }
 .gp-publish-modal .gp-publish-field textarea { min-height: 92px; resize: vertical; font-family: var(--sans); font-size: 13px; }
 .gp-publish-target { margin: -5px 0 14px; color: var(--text-faint); }
+.gp-publish-site { cursor: pointer; }
+.gp-publish-site > span { display: flex; align-items: center; gap: 7px; }
+.gp-publish-modal .gp-publish-site input[type="checkbox"] { accent-color: var(--accent); width: 13px; height: 13px; margin: 0; flex: none; cursor: pointer; }
+.gp-publish-site:has(input:disabled) { cursor: default; opacity: .6; }
+.gp-publish-site:has(input:disabled) input { cursor: default; }
+.gp-publish-site .gp-publish-target { margin-left: 20px; }
+.gp-publish-sites { margin-left: 8px; color: var(--text-faint); font-size: 12px; font-weight: 400; }
 .gp-publish-inline-error { margin: 0 0 10px; color: var(--red); font-size: 12px; }
 .gp-publish-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .gp-publish-progress-head h3 { margin-bottom: 7px; }

@@ -131,7 +131,7 @@ function applyRelease(release) {
 
 async function loadRelease() {
   try {
-    const response = await fetch("/api/v1/release", { cache: "no-store" });
+    const response = await fetch("api/v1/release", { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const release = await response.json();
     if (!release || !release.version) throw new Error("invalid release manifest");

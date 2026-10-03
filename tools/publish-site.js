@@ -11,16 +11,20 @@ const { prepareRelease } = require("../deploy/pi-desktop-site/prepare-release");
 const { launchSftpWithMarker } = require("../src/main/ssh-core");
 const sshRuntime = require("./ssh-runtime");
 const { buildRemoteCommand, uploadArchive } = require("./site-upload");
+const { PUBLISH_TARGETS, findPublishTarget, manifestUrlFor } = require("./publish-targets");
 
 const ROOT = path.join(__dirname, "..");
 const PACKAGE_FILE = path.join(ROOT, "package.json");
-const DEFAULT_BASE_URL = "http://175.16.7.116:10987";
-const DEFAULT_SSH_HOST = "175.16.7.116";
-const DEFAULT_SSH_USER = "ubuntu";
-const DEFAULT_SSH_PORT = 1022;
-// 1panel 静态站点根目录（网站目录 = /opt/1panel/www/sites/<站点>/index），可用 PI_SITE_REMOTE_ROOT 覆盖
-const DEFAULT_REMOTE_ROOT = "/opt/1panel/www/sites/175.16.7.116/index";
-const DEFAULT_IDENTITY_FILE = path.join(os.homedir(), ".ssh", "体检中心服务器.key");
+// 旧的单站点参数：任一出现时只发布一个站点，未指定的项沿用 --target（默认体检中心）的固定配置
+const SINGLE_TARGET_ENV = [
+  "PI_SITE_BASE_URL",
+  "PI_SITE_SSH_HOST",
+  "PI_SITE_SSH_USER",
+  "PI_SITE_SSH_PORT",
+  "PI_SITE_SSH_KEY",
+  "PI_SITE_REMOTE_ROOT",
+  "PI_SITE_VERIFY_URL",
+];
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 function platformKey(platform = process.platform, arch = process.arch) {
@@ -37,20 +41,92 @@ function log(message) {
   process.stdout.write(`[site-publish] ${message}\n`);
 }
 
+function httpUrl(value, label) {
+  const url = new URL(value);
+  if (!/^https?:$/.test(url.protocol)) throw new Error(`${label} must use HTTP or HTTPS`);
+  return url.toString().replace(/\/$/, "");
+}
+
+function defaultIdentityFile(target) {
+  const file = path.join(os.homedir(), ".ssh", target.defaultKey);
+  return target.defaultKey && fs.existsSync(file) ? file : "";
+}
+
+function normalizeTarget(target, knownHostsFile) {
+  const port = Number(target.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("SSH port must be between 1 and 65535");
+  if (!target.host || /\s/.test(target.host)) throw new Error("Invalid SSH host");
+  if (!target.user || /\s/.test(target.user)) throw new Error("Invalid SSH user");
+  if (!path.posix.isAbsolute(target.remoteRoot)) throw new Error("Remote root must be an absolute path");
+  const baseUrl = httpUrl(target.baseUrl, "Base URL");
+  return {
+    ...target,
+    port,
+    baseUrl,
+    // 公网验收地址，默认与 baseUrl 相同；站点尚未对外开放时可用隧道地址验收
+    verifyUrl: target.verifyUrl ? httpUrl(target.verifyUrl, "Verify URL") : baseUrl,
+    knownHostsFile,
+    siteDir: path.join(ROOT, "release", "site", target.id),
+  };
+}
+
+/**
+ * 发布目标来源（按优先级）：
+ *  1. PI_SITE_TARGETS：GUI 传入固定站点 id 与已保存 SSH 连接里的私钥；
+ *  2. 旧的单站点参数（--host、PI_SITE_SSH_KEY 等）：只发布一个站点；
+ *  3. --target=<id>[,<id>]，缺省为全部固定站点，私钥默认取 ~/.ssh/<defaultKey>。
+ */
+function resolveTargets(targetIds, single, env) {
+  const knownHostsFile = env.PI_SITE_KNOWN_HOSTS || path.join(os.homedir(), ".pi-desktop", "release-known-hosts");
+  const agent = env.PI_SITE_SSH_AUTH === "key";
+  if (env.PI_SITE_TARGETS) {
+    let entries;
+    try {
+      entries = JSON.parse(env.PI_SITE_TARGETS);
+    } catch {
+      throw new Error("PI_SITE_TARGETS must be a JSON array");
+    }
+    if (!Array.isArray(entries) || !entries.length) throw new Error("PI_SITE_TARGETS must be a non-empty JSON array");
+    return entries.map((entry) => normalizeTarget({
+      ...findPublishTarget(entry && entry.id),
+      identityFile: String(entry.identityFile || ""),
+      identityPassphrase: String(entry.identityPassphrase || ""),
+      keyAuth: true,
+    }, knownHostsFile));
+  }
+  if (Object.keys(single).length || SINGLE_TARGET_ENV.some((name) => env[name])) {
+    if (targetIds.length > 1) throw new Error("Single-target overrides cannot be combined with several --target values");
+    const base = findPublishTarget(targetIds[0] || PUBLISH_TARGETS[0].id);
+    const identityFile = single.identityFile || env.PI_SITE_SSH_KEY || defaultIdentityFile(base);
+    return [normalizeTarget({
+      ...base,
+      baseUrl: single.baseUrl || env.PI_SITE_BASE_URL || base.baseUrl,
+      host: single.host || env.PI_SITE_SSH_HOST || base.host,
+      user: single.user || env.PI_SITE_SSH_USER || base.user,
+      port: single.port || env.PI_SITE_SSH_PORT || base.port,
+      remoteRoot: single.remoteRoot || env.PI_SITE_REMOTE_ROOT || base.remoteRoot,
+      verifyUrl: single.verifyUrl || env.PI_SITE_VERIFY_URL || "",
+      identityFile,
+      identityPassphrase: env.PI_SITE_SSH_KEY_PASSPHRASE || "",
+      keyAuth: agent || !!identityFile,
+    }, knownHostsFile)];
+  }
+  const ids = targetIds.length ? [...new Set(targetIds)] : PUBLISH_TARGETS.map((target) => target.id);
+  return ids.map((id) => {
+    const target = findPublishTarget(id);
+    const identityFile = defaultIdentityFile(target);
+    return normalizeTarget({
+      ...target,
+      identityFile,
+      identityPassphrase: "",
+      keyAuth: agent || !!identityFile,
+    }, knownHostsFile);
+  });
+}
+
 function parseArgs(argv, env = process.env) {
   const options = {
-    baseUrl: env.PI_SITE_BASE_URL || DEFAULT_BASE_URL,
-    host: env.PI_SITE_SSH_HOST || DEFAULT_SSH_HOST,
-    user: env.PI_SITE_SSH_USER || DEFAULT_SSH_USER,
-    port: Number(env.PI_SITE_SSH_PORT || DEFAULT_SSH_PORT),
-    identityFile: env.PI_SITE_SSH_KEY || (fs.existsSync(DEFAULT_IDENTITY_FILE) ? DEFAULT_IDENTITY_FILE : ""),
-    identityPassphrase: env.PI_SITE_SSH_KEY_PASSPHRASE || "",
-    keyAuth: env.PI_SITE_SSH_AUTH === "key" || !!env.PI_SITE_SSH_KEY,
-    knownHostsFile: env.PI_SITE_KNOWN_HOSTS || path.join(os.homedir(), ".pi-desktop", "release-known-hosts"),
     notes: env.PI_SITE_RELEASE_NOTES || "",
-    remoteRoot: env.PI_SITE_REMOTE_ROOT || DEFAULT_REMOTE_ROOT,
-    // 公网验收地址，默认与 baseUrl 相同；站点尚未对外开放时可用隧道地址验收
-    verifyUrl: env.PI_SITE_VERIFY_URL || "",
     buildOnly: false,
     deployOnly: false,
     updateOnly: false,
@@ -58,6 +134,8 @@ function parseArgs(argv, env = process.env) {
     skipTests: false,
     keepArchive: false,
   };
+  const targetIds = [];
+  const single = {};
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     const take = (name) => {
@@ -71,13 +149,14 @@ function parseArgs(argv, env = process.env) {
     };
     let value;
     if ((value = take("--notes")) !== null) options.notes = value;
-    else if ((value = take("--base-url")) !== null) options.baseUrl = value;
-    else if ((value = take("--host")) !== null) options.host = value;
-    else if ((value = take("--user")) !== null) options.user = value;
-    else if ((value = take("--port")) !== null) options.port = Number(value);
-    else if ((value = take("--identity")) !== null) options.identityFile = value;
-    else if ((value = take("--remote-root")) !== null) options.remoteRoot = value;
-    else if ((value = take("--verify-url")) !== null) options.verifyUrl = value;
+    else if ((value = take("--target")) !== null) targetIds.push(...value.split(",").map((id) => id.trim()).filter(Boolean));
+    else if ((value = take("--base-url")) !== null) single.baseUrl = value;
+    else if ((value = take("--host")) !== null) single.host = value;
+    else if ((value = take("--user")) !== null) single.user = value;
+    else if ((value = take("--port")) !== null) single.port = value;
+    else if ((value = take("--identity")) !== null) single.identityFile = value;
+    else if ((value = take("--remote-root")) !== null) single.remoteRoot = value;
+    else if ((value = take("--verify-url")) !== null) single.verifyUrl = value;
     else if (argument === "--archive-deploy") options.archiveDeploy = true;
     else if (argument === "--build-only") options.buildOnly = true;
     else if (argument === "--deploy-only") options.deployOnly = true;
@@ -87,22 +166,17 @@ function parseArgs(argv, env = process.env) {
     else throw new Error(`Unknown option: ${argument}`);
   }
   if (options.buildOnly && options.deployOnly) throw new Error("--build-only and --deploy-only cannot be combined");
-  if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) throw new Error("SSH port must be between 1 and 65535");
-  if (!options.host || /\s/.test(options.host)) throw new Error("Invalid SSH host");
-  if (!options.user || /\s/.test(options.user)) throw new Error("Invalid SSH user");
-  if (!path.posix.isAbsolute(options.remoteRoot)) throw new Error("Remote root must be an absolute path");
-  const baseUrl = new URL(options.baseUrl);
-  if (!/^https?:$/.test(baseUrl.protocol)) throw new Error("Base URL must use HTTP or HTTPS");
-  options.baseUrl = baseUrl.toString().replace(/\/$/, "");
-  if (options.verifyUrl) {
-    const verify = new URL(options.verifyUrl);
-    if (!/^https?:$/.test(verify.protocol)) throw new Error("Verify URL must use HTTP or HTTPS");
-    options.verifyUrl = verify.toString().replace(/\/$/, "");
-  } else {
-    options.verifyUrl = options.baseUrl;
-  }
+  options.targets = resolveTargets(targetIds, single, env);
+  if (options.archiveDeploy && options.targets.length !== 1) throw new Error("--archive-deploy publishes exactly one target");
   if (!options.deployOnly && !options.notes.trim()) throw new Error("Release notes are required (--notes)");
   return options;
+}
+
+/** 客户端更新清单地址：固定站点互为镜像，只发布其中一个也写入全部站点；自定义站点只写它自己 */
+function updateManifestUrls(targets, key = platformKey()) {
+  const known = targets.every((target) => PUBLISH_TARGETS.some((item) => item.baseUrl === target.baseUrl));
+  const sources = known ? PUBLISH_TARGETS : targets;
+  return [...new Set(sources.map((target) => manifestUrlFor(target.baseUrl, key)))];
 }
 
 function versionTuple(value) {
@@ -219,14 +293,14 @@ function tarExecutable() {
   return "tar";
 }
 
-function createDeployArchive(version) {
+function createDeployArchive(version, releaseRoot) {
   const stageRoot = path.join(ROOT, "release", `.site-publish-${version}`);
   const archive = path.join(ROOT, "release", `pi-desktop-site-${version}.tar`);
   try {
     createDeployStage({
       stageRoot,
       siteRoot: path.join(ROOT, "deploy", "pi-desktop-site", "site"),
-      releaseRoot: path.join(ROOT, "release", "site"),
+      releaseRoot,
       deployScript: path.join(ROOT, "deploy", "pi-desktop-site", "deploy-release.sh"),
       composeFile: path.join(ROOT, "deploy", "pi-desktop-site", "compose.yaml"),
       nginxConfig: path.join(ROOT, "deploy", "pi-desktop-site", "nginx.conf"),
@@ -448,12 +522,26 @@ function runSftpBatch(invocation, batch) {
   });
 }
 
+/** 站点根目录下需要预先创建的远程目录（由浅到深）；sftp 的 put 不会自动建目录 */
+function remoteDirectories(files, root) {
+  const directories = new Set();
+  const base = path.posix.normalize(root).replace(/\/$/, "");
+  for (const [, remote] of files) {
+    for (let directory = path.posix.dirname(remote); directory.startsWith(`${base}/`); directory = path.posix.dirname(directory)) {
+      directories.add(directory);
+    }
+  }
+  return [base, ...[...directories].sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))];
+}
+
 /**
  * 逐文件上传：先写 .part-<pid> 再 rename。没有 -b 时 sftp 出错会继续执行，
  * 因此带口令的私钥分两批跑，确认全部 put 成功后才开始 rename，避免半成品被换到线上。
+ * 传入 root 时先用 -mkdir 补齐目录（"-" 前缀忽略已存在的错误），首次建站也能直接上传。
  * 批处理末尾补 exit：没有 -b 时 sftp 是交互模式，不补会在传完后一直等下一行输入。
  */
-async function sftpUploadFiles(files, invocation) {
+async function sftpUploadFiles(files, invocation, { root = "" } = {}) {
+  const mkdirs = root ? remoteDirectories(files, root).map((directory) => `-mkdir ${sftpQuote(directory)}\n`).join("") : "";
   const pairs = files.map(([local, remote]) => {
     const temporary = `${remote}.part-${process.pid}`;
     return {
@@ -462,10 +550,10 @@ async function sftpUploadFiles(files, invocation) {
     };
   });
   if (!invocation.stagedUploads) {
-    await runSftpBatch(invocation, `${pairs.map((pair) => pair.put + pair.rename).join("")}exit\n`);
+    await runSftpBatch(invocation, `${mkdirs}${pairs.map((pair) => pair.put + pair.rename).join("")}exit\n`);
     return;
   }
-  await runSftpBatch(invocation, `${pairs.map((pair) => pair.put).join("")}exit\n`);
+  await runSftpBatch(invocation, `${mkdirs}${pairs.map((pair) => pair.put).join("")}exit\n`);
   await runSftpBatch(invocation, `${pairs.map((pair) => pair.rename).join("")}exit\n`);
 }
 
@@ -487,14 +575,31 @@ function verificationBase(config) {
   return config.verifyUrl || config.baseUrl;
 }
 
-/** 线上版本信息；首次建站（尚无 release.json）时返回 null */
+/**
+ * 线上版本信息；首次建站（HTTP 404）时返回 null。
+ * 其他错误必须中止：把不可达当成空站点会让合并后的 release.json 丢掉另一个平台。
+ */
 async function readOnlineRelease(config) {
+  const url = `${verificationBase(config)}/api/v1/release`;
+  let response;
   try {
-    return await requestJson(`${verificationBase(config)}/api/v1/release`);
+    response = await request("GET", url, { maxBytes: 1024 * 1024 });
   } catch (error) {
-    log(`线上还没有版本信息（${error.message}），按本地清单生成`);
-    return null;
+    throw new Error(`${config.name || config.host} 版本信息读取失败（${error.message}）：${url}`);
   }
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw new Error(`${config.name || config.host} 版本信息读取失败（HTTP ${response.status}）：${url}`);
+  try {
+    return JSON.parse(response.body.toString("utf8"));
+  } catch {
+    throw new Error(`${config.name || config.host} 版本信息不是有效 JSON：${url}`);
+  }
+}
+
+/** 线上当前平台已有安装包（整站发布过）时才能只推更新包 */
+function hasOnlineInstallers(release, key = platformKey()) {
+  const current = platformRelease(release, key);
+  return !!(current && Array.isArray(current.downloads) && current.downloads.length);
 }
 
 /** 合成版本信息：保留线上其他平台条目，当前平台在本地没有安装包时沿用线上安装包
@@ -512,7 +617,7 @@ function mergeOnlinePlatforms(localRelease, onlineRelease, key) {
 }
 
 /** 写出待上传的版本信息（合并线上其他平台），返回文件路径 */
-function writeMergedRelease(siteDir, config, onlineRelease, key) {
+function writeMergedRelease(siteDir, onlineRelease, key) {
   const localRelease = JSON.parse(fs.readFileSync(path.join(siteDir, "release.json"), "utf8"));
   const merged = mergeOnlinePlatforms(localRelease, onlineRelease, key);
   const file = path.join(siteDir, ".release-merged.json");
@@ -523,9 +628,9 @@ function writeMergedRelease(siteDir, config, onlineRelease, key) {
 /** 整站发布：页面、安装包与更新包一起上传（首次建站、安装包更新时使用） */
 async function uploadFullSite(config, runtime, version) {
   const key = platformKey();
-  const siteDir = path.join(ROOT, "release", "site");
+  const siteDir = config.siteDir;
   if (!fs.existsSync(path.join(siteDir, "release.json"))) throw new Error(`站点目录缺少 release.json：${siteDir}`);
-  const mergedRelease = writeMergedRelease(siteDir, config, await readOnlineRelease(config), key);
+  const mergedRelease = writeMergedRelease(siteDir, await readOnlineRelease(config), key);
   const prefix = (files) => files.map(([local, relative]) => [local, `${config.remoteRoot}/${relative}`]);
   // 页面文件（手机远程控制页由中继单独部署）、更新说明、安装包与更新包
   const files = [
@@ -537,22 +642,22 @@ async function uploadFullSite(config, runtime, version) {
     [mergedRelease, `${config.remoteRoot}/api/v1/release`],
   ];
   const megabytes = files.reduce((total, [local]) => total + fs.statSync(local).size, 0) / 1024 / 1024;
-  log(`整站上传 v${version}：${files.length} 个文件 / ${megabytes.toFixed(1)}MB → ${config.remoteRoot}`);
-  await sftpUploadFiles(files, buildSftpInvocation(config, runtime));
+  log(`${config.name} 整站上传 v${version} via SFTP：${files.length} 个文件 / ${megabytes.toFixed(1)}MB → ${config.user}@${config.host}:${config.port}:${config.remoteRoot}`);
+  await sftpUploadFiles(files, buildSftpInvocation(config, runtime), { root: config.remoteRoot });
   const release = await requestJson(`${verificationBase(config)}/api/v1/release`);
   if (platformRelease(release, key)?.version !== version) {
-    throw new Error(`公网站点校验失败：期望 v${version}，实际 v${platformRelease(release, key)?.version || "未知"}`);
+    throw new Error(`${config.name} 公网站点校验失败：期望 v${version}，实际 v${platformRelease(release, key)?.version || "未知"}`);
   }
-  log(`Public verification passed: PI Desktop v${version} full site`);
+  log(`Public verification passed: ${config.name} PI Desktop v${version} full site`);
 }
 
 async function uploadUpdateOnly(config, runtime, version) {
   const key = platformKey();
   const root = config.remoteRoot;
-  const siteDir = path.join(ROOT, "release", "site");
+  const siteDir = config.siteDir;
 
   // 只更新更新包：保留线上完整下载包与其他平台条目，仅提升本平台版本与更新清单。
-  const mergedRelease = writeMergedRelease(siteDir, config, await readOnlineRelease(config), key);
+  const mergedRelease = writeMergedRelease(siteDir, await readOnlineRelease(config), key);
 
   const files = [
     [path.join(siteDir, "update", key, `app-${version}.zip`), `${root}/update/${key}/app-${version}.zip`],
@@ -568,18 +673,18 @@ async function uploadUpdateOnly(config, runtime, version) {
   }
 
   const invocation = buildSftpInvocation(config, runtime);
-  log(`Uploading v${version} update package via SFTP to ${config.user}@${config.host}:${config.port}:${root}`);
-  await sftpUploadFiles(files, invocation);
+  log(`${config.name} Uploading v${version} update package via SFTP to ${config.user}@${config.host}:${config.port}:${root}`);
+  await sftpUploadFiles(files, invocation, { root });
 
   const latest = await requestJson(`${verificationBase(config)}/update/${key}/latest.json`);
   if (latest.version !== version) {
-    throw new Error(`Public ${key} latest.json mismatch: ${latest.version || "missing"}`);
+    throw new Error(`${config.name} public ${key} latest.json mismatch: ${latest.version || "missing"}`);
   }
   const published = await requestJson(`${verificationBase(config)}/api/v1/release`);
   if (platformRelease(published, key)?.version !== version) {
-    throw new Error(`Public ${key} release.json mismatch: ${platformRelease(published, key)?.version || "missing"}`);
+    throw new Error(`${config.name} public ${key} release.json mismatch: ${platformRelease(published, key)?.version || "missing"}`);
   }
-  log(`Public verification passed: PI Desktop v${version} update package`);
+  log(`Public verification passed: ${config.name} PI Desktop v${version} update package`);
 }
 
 function sshRuntimeFromEnvironment(environment = process.env) {
@@ -593,13 +698,27 @@ function sshRuntimeFromEnvironment(environment = process.env) {
   return { available: true, path: sshpassPath, sshPath, sftpPath };
 }
 
-async function ensureNewerThanPublic(baseUrl, version) {
-  const current = await requestJson(`${baseUrl}/api/v1/release`);
-  const published = platformRelease(current);
-  if (published && compareVersions(version, published.version) <= 0) {
-    throw new Error(`package.json version ${version} must be greater than public ${platformKey()} version ${published.version}`);
+/** 发布版本必须高于每个站点上当前平台的线上版本 */
+function ensureNewerThanPublic(targets, onlineReleases, version) {
+  for (const target of targets) {
+    const published = platformRelease(onlineReleases.get(target.id));
+    if (published && compareVersions(version, published.version) <= 0) {
+      throw new Error(`package.json version ${version} must be greater than ${target.name} ${platformKey()} version ${published.version}`);
+    }
+    log(`Version preflight passed: ${target.name} ${platformKey()} v${published?.version || "none"} -> local v${version}`);
   }
-  log(`Version preflight passed: public ${platformKey()} v${published?.version || "none"} -> local v${version}`);
+}
+
+/**
+ * 决定每个站点的上传方式：默认整站；--update-only 时只推更新包，
+ * 但线上还没有当前平台安装包的站点（新加入的发布服务器）自动整站发布一次。
+ */
+function planTargets(options, onlineReleases, key = platformKey()) {
+  return options.targets.map((target) => {
+    const full = !options.updateOnly || !hasOnlineInstallers(onlineReleases.get(target.id), key);
+    if (options.updateOnly && full) log(`${target.name} 线上还没有 ${key} 安装包，本次对该站点整站发布`);
+    return { ...target, full };
+  });
 }
 
 async function buildRelease(options, packageJson, { runCommand = run, prepare = prepareRelease } = {}) {
@@ -609,22 +728,27 @@ async function buildRelease(options, packageJson, { runCommand = run, prepare = 
   }
   if (!options.skipTests) runCommand(process.execPath, ["--test", ...testFiles()], "Running unit tests");
   const key = platformKey();
-  const packArgs = ["tools/pack.js", "--update", `--update-url=${options.baseUrl}/update/${key}/latest.json`];
-  if (!options.updateOnly) packArgs.push("--zip");
-  if (process.platform === "darwin" && !options.updateOnly) packArgs.push("--dmg");
-  runCommand(process.execPath, packArgs, options.updateOnly ? "Building the update package" : "Building portable and update packages", {
+  // 任一站点需要整站发布时才生成安装包，否则只打更新包
+  const full = options.targets.some((target) => target.full);
+  const [manifestUrl, ...mirrors] = updateManifestUrls(options.targets, key);
+  const packArgs = ["tools/pack.js", "--update", `--update-url=${manifestUrl}`, ...mirrors.map((url) => `--update-mirror=${url}`)];
+  if (full) packArgs.push("--zip");
+  if (process.platform === "darwin" && full) packArgs.push("--dmg");
+  runCommand(process.execPath, packArgs, full ? "Building portable and update packages" : "Building the update package", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
-  if (process.platform === "win32" && !options.updateOnly) buildInstaller(packageJson.version, packageJson.name);
-  await prepare({
-    baseUrl: options.baseUrl,
-    version: packageJson.version,
-    notes: options.notes,
-    sourceRoot: path.join(ROOT, "release"),
-    outputRoot: path.join(ROOT, "release", "site"),
-    updateOnly: options.updateOnly,
-  });
-  log(`Release files prepared for v${packageJson.version}`);
+  if (process.platform === "win32" && full) buildInstaller(packageJson.version, packageJson.name);
+  for (const target of options.targets) {
+    await prepare({
+      baseUrl: target.baseUrl,
+      version: packageJson.version,
+      notes: options.notes,
+      sourceRoot: path.join(ROOT, "release"),
+      outputRoot: target.siteDir,
+      updateOnly: !target.full,
+    });
+  }
+  log(`Release files prepared for v${packageJson.version}: ${options.targets.map((target) => `${target.name}（${target.full ? "整站" : "更新包"}）`).join("、")}`);
 }
 
 async function main() {
@@ -632,15 +756,24 @@ async function main() {
   const packageJson = JSON.parse(fs.readFileSync(PACKAGE_FILE, "utf8"));
   const version = packageJson.version;
   versionTuple(version);
-  await ensureNewerThanPublic(options.verifyUrl, version);
-  if (!options.buildOnly && !options.keyAuth && !options.identityFile) {
-    throw new Error("PI Desktop publication requires PI_SITE_SSH_KEY or SSH Agent authentication");
+  const onlineReleases = new Map();
+  for (const target of options.targets) onlineReleases.set(target.id, await readOnlineRelease(target));
+  ensureNewerThanPublic(options.targets, onlineReleases, version);
+  options.targets = planTargets(options, onlineReleases);
+  if (!options.buildOnly) {
+    for (const target of options.targets) {
+      if (!target.keyAuth && !target.identityFile) {
+        throw new Error(`${target.name} requires ~/.ssh/${target.defaultKey}, PI_SITE_SSH_KEY or SSH Agent authentication (PI_SITE_SSH_AUTH=key)`);
+      }
+    }
   }
 
   if (!options.deployOnly) await buildRelease(options, packageJson);
-  const releaseJson = JSON.parse(fs.readFileSync(path.join(ROOT, "release", "site", "release.json"), "utf8"));
-  if (releaseJson.version !== version || releaseJson.product !== "PI Desktop" || !platformRelease(releaseJson)) {
-    throw new Error("Prepared release does not match package.json or the PI Desktop product name");
+  for (const target of options.targets) {
+    const releaseJson = JSON.parse(fs.readFileSync(path.join(target.siteDir, "release.json"), "utf8"));
+    if (releaseJson.version !== version || releaseJson.product !== "PI Desktop" || !platformRelease(releaseJson)) {
+      throw new Error(`Prepared release for ${target.name} does not match package.json or the PI Desktop product name`);
+    }
   }
   if (options.buildOnly) {
     log(`Build-only completed: PI Desktop v${version}`);
@@ -649,31 +782,34 @@ async function main() {
 
   const preparedRuntime = sshRuntimeFromEnvironment() || await sshRuntime.ensureSshpass();
   if (!preparedRuntime.available) throw new Error(preparedRuntime.reason || "Bundled SSH runtime is unavailable");
-  fs.mkdirSync(path.dirname(options.knownHostsFile), { recursive: true });
+  fs.mkdirSync(path.dirname(options.targets[0].knownHostsFile), { recursive: true });
 
-  if (options.updateOnly) {
-    await uploadUpdateOnly(options, preparedRuntime, version);
-    log(`Published PI Desktop v${version} update package via SFTP (installers kept online)`);
+  if (options.archiveDeploy) {
+    const [target] = options.targets;
+    const archive = createDeployArchive(version, target.siteDir);
+    try {
+      const archiveSize = fs.statSync(archive).size;
+      const archiveSha256 = await fileSha256(archive);
+      const invocation = buildSshInvocation({ ...target, version, archiveSize, archiveSha256 }, preparedRuntime);
+      log(`Opening resumable SSH upload to ${target.user}@${target.host}:${target.port}`);
+      await uploadArchive(archive, invocation);
+      await verifyPublicRelease(target.baseUrl, version);
+      log(`Published PI Desktop v${version} with a verified resumable upload`);
+    } finally {
+      if (!options.keepArchive) fs.rmSync(archive, { force: true });
+    }
     return;
   }
 
-  if (!options.archiveDeploy) {
-    await uploadFullSite(options, preparedRuntime, version);
-    log(`Published PI Desktop v${version} full site via SFTP`);
-    return;
-  }
-
-  const archive = createDeployArchive(version);
-  try {
-    const archiveSize = fs.statSync(archive).size;
-    const archiveSha256 = await fileSha256(archive);
-    const invocation = buildSshInvocation({ ...options, version, archiveSize, archiveSha256 }, preparedRuntime);
-    log(`Opening resumable SSH upload to ${options.user}@${options.host}:${options.port}`);
-    await uploadArchive(archive, invocation);
-    await verifyPublicRelease(options.baseUrl, version);
-    log(`Published PI Desktop v${version} with a verified resumable upload`);
-  } finally {
-    if (!options.keepArchive) fs.rmSync(archive, { force: true });
+  // 逐个站点上传，任一失败即停止；已成功的站点保持新版本，下次发布用更高版本号补齐
+  for (const target of options.targets) {
+    if (target.full) {
+      await uploadFullSite(target, preparedRuntime, version);
+      log(`Published PI Desktop v${version} full site to ${target.name} via SFTP`);
+    } else {
+      await uploadUpdateOnly(target, preparedRuntime, version);
+      log(`Published PI Desktop v${version} update package to ${target.name} via SFTP (installers kept online)`);
+    }
   }
 }
 
@@ -693,15 +829,21 @@ module.exports = {
   compareVersions,
   createDeployArchive,
   createDeployStage,
+  ensureNewerThanPublic,
+  hasOnlineInstallers,
   linkTree,
   mergeOnlinePlatforms,
   parseArgs,
+  planTargets,
   platformKey,
   platformRelease,
+  readOnlineRelease,
+  remoteDirectories,
   sftpUploadFiles,
   sshRuntimeFromEnvironment,
   uploadArchive,
   uploadFullSite,
+  updateManifestUrls,
   uploadUpdateOnly,
   verifyPublicRelease,
   versionTuple,

@@ -278,7 +278,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   copyFile: (p) => ipcRenderer.invoke("files:copyFile", { path: p }),
   openPathWith: (p) => ipcRenderer.invoke("files:openWith", { path: p }),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
-  searchWorkspaceEntries: (cwd, query) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query }),
+  searchWorkspaceEntries: (cwd, query, kind) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query, kind }),
 
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
   readClipboardFiles: () => ipcRenderer.invoke("clipboard:readFiles"),

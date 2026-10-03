@@ -8,6 +8,8 @@ const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const test = require("node:test");
 
+const http = require("node:http");
+
 const {
   buildRelease,
   buildRemoteCommand,
@@ -15,17 +17,25 @@ const {
   buildSshInvocation,
   compareVersions,
   createDeployStage,
+  ensureNewerThanPublic,
   mergeOnlinePlatforms,
   parseArgs,
+  planTargets,
+  platformKey,
+  readOnlineRelease,
+  remoteDirectories,
+  sftpUploadFiles,
   sshRuntimeFromEnvironment,
+  updateManifestUrls,
   uploadArchive,
 } = require("../tools/publish-site");
+const { PUBLISH_TARGETS } = require("../tools/publish-targets");
 
 const ROOT = path.join(__dirname, "..");
 const ARCHIVE_SHA = "a".repeat(64);
 
 test("release prepares generated assets before tests and stops on every failed gate", async () => {
-  const options = { baseUrl: "https://example.test", notes: "test", updateOnly: true };
+  const options = { notes: "test", targets: [{ id: "custom", name: "测试站点", baseUrl: "https://example.test", siteDir: "/tmp/site", full: false }] };
   const steps = [
     "tools/sync-remote-assets.js",
     ...(process.platform === "win32" ? ["tools/pi-offline-asset.js"] : []),
@@ -77,13 +87,146 @@ function uploadInvocation(archive, overrides = {}) {
 test("site publisher parses a guarded single-target release configuration", () => {
   const options = parseArgs(["--notes", "provider dropdown", "--host=example.test", "--port=2222"], {});
   assert.equal(options.notes, "provider dropdown");
-  assert.equal(options.host, "example.test");
-  assert.equal(options.port, 2222);
-  assert.equal(options.remoteRoot, "/opt/1panel/www/sites/175.16.7.116/index");
+  assert.equal(options.targets.length, 1);
+  const [target] = options.targets;
+  assert.equal(target.id, "tjzx");
+  assert.equal(target.host, "example.test");
+  assert.equal(target.port, 2222);
+  assert.equal(target.remoteRoot, "/opt/1panel/www/sites/175.16.7.116/index");
+  assert.equal(target.verifyUrl, target.baseUrl);
   assert.equal(options.buildOnly, false);
   assert.equal(options.deployOnly, false);
   assert.throws(() => parseArgs([], {}), /notes/i);
   assert.throws(() => parseArgs(["--notes=x", "--build-only", "--deploy-only"], {}), /cannot be combined/);
+  assert.throws(() => parseArgs(["--notes=x", "--port=0"], {}), /SSH port/);
+  assert.throws(() => parseArgs(["--notes=x", "--remote-root=relative"], {}), /absolute/);
+  assert.throws(() => parseArgs(["--notes=x", "--base-url=ftp://example.test"], {}), /HTTP/);
+});
+
+test("release targets default to every fixed site and accept GUI credentials", () => {
+  const all = parseArgs(["--notes=x"], {});
+  assert.deepEqual(all.targets.map((target) => target.id), PUBLISH_TARGETS.map((target) => target.id));
+  assert.deepEqual(all.targets.map((target) => target.siteDir), PUBLISH_TARGETS.map((target) => path.join(ROOT, "release", "site", target.id)));
+  const aliyun = parseArgs(["--notes=x", "--target", "aliyun"], {}).targets;
+  assert.deepEqual(aliyun.map((target) => [target.id, target.baseUrl, target.remoteRoot, target.user, target.port]), [
+    ["aliyun", "https://routercode.top/pi-desktop", "/opt/pi-desktop-site/index", "root", 22],
+  ]);
+  assert.throws(() => parseArgs(["--notes=x", "--target=missing"], {}), /Unknown publish target/);
+  assert.throws(() => parseArgs(["--notes=x", "--target=tjzx,aliyun", "--host=example.test"], {}), /several --target/);
+  assert.throws(() => parseArgs(["--notes=x", "--archive-deploy"], {}), /exactly one target/);
+
+  const gui = parseArgs(["--notes=x", "--update-only"], {
+    PI_SITE_TARGETS: JSON.stringify([
+      { id: "tjzx", identityFile: "/keys/tjzx", identityPassphrase: "secret" },
+      { id: "aliyun", identityFile: "/keys/aliyun" },
+    ]),
+    // GUI 会清掉单站点变量；即使残留也不能把固定站点改走
+    PI_SITE_SSH_HOST: "attacker.example.test",
+  });
+  assert.equal(gui.updateOnly, true);
+  assert.deepEqual(gui.targets.map((target) => [target.id, target.host, target.identityFile, target.identityPassphrase, target.keyAuth]), [
+    ["tjzx", "175.16.7.116", "/keys/tjzx", "secret", true],
+    ["aliyun", "47.251.176.197", "/keys/aliyun", "", true],
+  ]);
+  assert.throws(() => parseArgs(["--notes=x"], { PI_SITE_TARGETS: "[]" }), /non-empty/);
+  assert.throws(() => parseArgs(["--notes=x"], { PI_SITE_TARGETS: "{" }), /JSON array/);
+  assert.throws(() => parseArgs(["--notes=x"], { PI_SITE_TARGETS: JSON.stringify([{ id: "other" }]) }), /Unknown publish target/);
+});
+
+test("clients receive every fixed site as an update mirror", () => {
+  const all = parseArgs(["--notes=x"], {}).targets;
+  const expected = PUBLISH_TARGETS.map((target) => `${target.baseUrl}/update/darwin-arm64/latest.json`);
+  assert.deepEqual(updateManifestUrls(all, "darwin-arm64"), expected);
+  // 只发布阿里云时客户端仍保留体检中心为主站
+  assert.deepEqual(updateManifestUrls(parseArgs(["--notes=x", "--target=aliyun"], {}).targets, "darwin-arm64"), expected);
+  // 自定义站点（测试环境）不能把正式站点写进客户端
+  const custom = parseArgs(["--notes=x", "--base-url=https://staging.example.test"], {}).targets;
+  assert.deepEqual(updateManifestUrls(custom, "darwin-arm64"), ["https://staging.example.test/update/darwin-arm64/latest.json"]);
+});
+
+test("one build packs every mirror and prepares each site with its own URLs", async () => {
+  const packs = [];
+  const prepared = [];
+  const targets = parseArgs(["--notes=x"], {}).targets.map((target, index) => ({ ...target, full: index === 1 }));
+  await buildRelease({ notes: "双站点", skipTests: true, targets }, { version: "1.5.30", name: "pi-desktop" }, {
+    runCommand: (_command, args) => { if (args[0] === "tools/pack.js") packs.push(args); },
+    prepare: (options) => prepared.push(options),
+  });
+  assert.equal(packs.length, 1);
+  const key = platformKey();
+  assert.ok(packs[0].includes(`--update-url=${PUBLISH_TARGETS[0].baseUrl}/update/${key}/latest.json`));
+  assert.ok(packs[0].includes(`--update-mirror=${PUBLISH_TARGETS[1].baseUrl}/update/${key}/latest.json`));
+  // 有站点需要整站时才打安装包
+  assert.ok(packs[0].includes("--zip"));
+  assert.deepEqual(prepared.map((item) => [item.baseUrl, item.outputRoot, item.updateOnly]), targets.map((target) => [target.baseUrl, target.siteDir, !target.full]));
+
+  packs.length = 0;
+  await buildRelease({ notes: "x", skipTests: true, targets: targets.map((target) => ({ ...target, full: false })) }, { version: "1.5.30", name: "pi-desktop" }, {
+    runCommand: (_command, args) => { if (args[0] === "tools/pack.js") packs.push(args); },
+    prepare: () => {},
+  });
+  assert.equal(packs[0].includes("--zip"), false);
+  assert.equal(packs[0].includes("--dmg"), false);
+});
+
+test("update-only publication fully deploys a site that has no installers yet", () => {
+  const key = platformKey();
+  const options = parseArgs(["--notes=x", "--update-only"], {});
+  const online = new Map([
+    ["tjzx", { platforms: { [key]: { version: "1.5.20", downloads: [{ kind: "installer" }] } } }],
+    ["aliyun", null],
+  ]);
+  assert.deepEqual(planTargets(options, online, key).map((target) => [target.id, target.full]), [["tjzx", false], ["aliyun", true]]);
+  // 线上有版本但没有当前平台安装包（只推过更新包）同样要整站
+  online.set("aliyun", { platforms: { [key]: { version: "1.5.20", downloads: [] } } });
+  assert.equal(planTargets(options, online, key)[1].full, true);
+  // 不带 --update-only 时全部整站
+  assert.deepEqual(planTargets(parseArgs(["--notes=x"], {}), online, key).map((target) => target.full), [true, true]);
+
+  ensureNewerThanPublic(options.targets, new Map([["tjzx", online.get("tjzx")], ["aliyun", null]]), "1.5.21");
+  assert.throws(
+    () => ensureNewerThanPublic(options.targets, new Map([["tjzx", null], ["aliyun", online.get("tjzx")]]), "1.5.20"),
+    /阿里云服务器/,
+  );
+});
+
+test("online release lookup treats only HTTP 404 as a new site", async (t) => {
+  let status = 404;
+  const server = http.createServer((_request, response) => {
+    response.statusCode = status;
+    response.end(status === 200 ? JSON.stringify({ product: "PI Desktop" }) : "missing");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const target = { name: "测试站点", verifyUrl: `http://127.0.0.1:${server.address().port}` };
+  assert.equal(await readOnlineRelease(target), null);
+  status = 200;
+  assert.deepEqual(await readOnlineRelease(target), { product: "PI Desktop" });
+  // 站点故障不能当成空站点，否则合并后的 release.json 会丢掉其他平台
+  status = 502;
+  await assert.rejects(readOnlineRelease(target), /测试站点.*HTTP 502/);
+  await assert.rejects(readOnlineRelease({ name: "离线站点", verifyUrl: "http://127.0.0.1:1" }), /离线站点 版本信息读取失败/);
+});
+
+test("SFTP uploads create missing site directories before staged renames", async (t) => {
+  const root = temporaryDirectory(t);
+  const capture = path.join(root, "batch.txt");
+  const invocation = {
+    command: process.execPath,
+    args: ["-e", `process.stdin.pipe(require("fs").createWriteStream(${JSON.stringify(capture)}, { flags: "a" }))`],
+    env: {},
+    marker: null,
+    stagedUploads: false,
+  };
+  assert.deepEqual(remoteDirectories([["x", "/srv/site/update/k/latest.json"], ["y", "/srv/site/index.html"]], "/srv/site/"), [
+    "/srv/site",
+    "/srv/site/update",
+    "/srv/site/update/k",
+  ]);
+  await sftpUploadFiles([[path.join(root, "latest.json"), "/srv/site/update/k/latest.json"]], invocation, { root: "/srv/site" });
+  const batch = fs.readFileSync(capture, "utf8");
+  assert.match(batch, /^-mkdir "\/srv\/site"\n-mkdir "\/srv\/site\/update"\n-mkdir "\/srv\/site\/update\/k"\nput /);
+  assert.match(batch, /rename "\/srv\/site\/update\/k\/latest\.json\.part-\d+" "\/srv\/site\/update\/k\/latest\.json"\nexit\n$/);
 });
 
 test("semantic release ordering prevents immutable version replacement", () => {

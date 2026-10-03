@@ -7,7 +7,7 @@ const { app, BrowserWindow } = require("electron");
 
 const ROOT = path.join(__dirname, "..");
 const SITE_ROOT = path.join(ROOT, "deploy", "pi-desktop-site", "site");
-const RELEASE_ROOT = path.join(ROOT, "release", "site");
+const RELEASE_ROOT = path.join(ROOT, "release", "site", process.env.PI_SITE_TARGET || "tjzx");
 const OUTPUT_ROOT = path.join(ROOT, "release");
 
 const TYPES = {

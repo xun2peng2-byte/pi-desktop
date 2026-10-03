@@ -94,6 +94,48 @@ test("updater rejects signed manifests for another platform or architecture", as
   assert.match(wrongArch.status.error, /架构不匹配/);
 });
 
+test("updater checks every mirror and picks the highest signed version", async (t) => {
+  const versions = { primary: "9.9.9", mirror: "9.9.10" };
+  const servers = {};
+  for (const name of ["primary", "mirror"]) {
+    servers[name] = await serve((server) => signManifest({
+      ...manifest(`http://127.0.0.1:${server.address().port}/app.zip`),
+      version: versions[name],
+    }, KEYS.privateKey));
+    t.after(() => servers[name].close());
+  }
+  const url = (name) => `http://127.0.0.1:${servers[name].address().port}/latest.json`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-update-mirrors-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.0.0" }));
+  const writeConfig = (manifestUrl, mirrors) => fs.writeFileSync(path.join(root, "update.json"), JSON.stringify({ manifestUrl, mirrors }));
+  const check = () => updater.checkForUpdates(root, { currentVersion: "1.0.0", updatePublicKey: KEYS.publicKey });
+
+  writeConfig(url("primary"), [url("mirror")]);
+  let status = await check();
+  assert.equal(status.error, null);
+  assert.equal(status.latestVersion, "9.9.10");
+  assert.equal(status.manifestUrl, url("mirror"));
+  assert.equal(new URL(status.url).origin, new URL(url("mirror")).origin);
+
+  // 同版本优先主站
+  versions.mirror = "9.9.9";
+  status = await check();
+  assert.equal(status.manifestUrl, url("primary"));
+
+  // 主站不可达时用镜像站
+  writeConfig("http://127.0.0.1:1/latest.json", [url("mirror")]);
+  status = await check();
+  assert.equal(status.error, null);
+  assert.equal(status.manifestUrl, url("mirror"));
+
+  // 全部不可达时报告主站错误
+  writeConfig("http://127.0.0.1:1/latest.json", ["http://127.0.0.1:2/latest.json"]);
+  status = await check();
+  assert.match(status.error, /获取更新信息失败/);
+  assert.equal(status.detail, "http://127.0.0.1:1/latest.json");
+});
+
 test("release signing key must match the client public key", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-update-key-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

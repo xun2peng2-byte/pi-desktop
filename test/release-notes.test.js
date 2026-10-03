@@ -43,7 +43,7 @@ test("application and website both load the shared release notes catalog", () =>
 
   assert.match(renderer, /<script src="renderer-script-manifest\.js"><\/script>/);
   assert.match(rendererManifest, /"\.\.\/\.\.\/release-notes\.js"/);
-  assert.match(website, /<script src="\/release-notes\.js" defer><\/script>/);
+  assert.match(website, /<script src="release-notes\.js" defer><\/script>/);
   assert.match(website, /data-changelog/);
   assert.match(pack, /release-notes\.js/);
   assert.match(publish, /site", "release-notes\.js/);

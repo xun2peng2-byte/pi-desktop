@@ -354,7 +354,36 @@ function readUpdateConfig(appPath) {
   return null;
 }
 
-/** http 模式检查：GET latest.json，与当前版本比较 */
+/** 更新清单地址：主站在前，mirrors 为其他发布站点（去重） */
+function updateManifestUrls(cfg) {
+  const urls = [cfg.manifestUrl, ...(Array.isArray(cfg.mirrors) ? cfg.mirrors : [])]
+    .filter((url) => typeof url === "string" && url.trim());
+  return [...new Set(urls)];
+}
+
+/** 读取并校验单个站点的更新清单；失败时返回 { error, detail } */
+async function readManifestCandidate(manifestUrl, opts) {
+  let manifest;
+  try {
+    manifest = await fetchJson(manifestUrl);
+    verifyManifest(manifest, opts.updatePublicKey || UPDATE_PUBLIC_KEY);
+  } catch (err) {
+    return { manifestUrl, error: `获取更新信息失败：${err.message}`, detail: manifestUrl };
+  }
+  if (manifest.platform && manifest.platform !== process.platform) {
+    return { manifestUrl, error: `更新清单平台不匹配：${manifest.platform}`, detail: manifestUrl };
+  }
+  if (manifest.arch && manifest.arch !== process.arch) {
+    return { manifestUrl, error: `更新清单架构不匹配：${manifest.arch}`, detail: manifestUrl };
+  }
+  const packageUrl = new URL(manifest.url, new URL(manifestUrl));
+  if (packageUrl.origin !== new URL(manifestUrl).origin) {
+    return { manifestUrl, error: "更新包地址与更新清单不同源", detail: packageUrl.toString() };
+  }
+  return { manifestUrl, manifest, packageUrl: packageUrl.toString(), error: null };
+}
+
+/** http 模式检查：并行 GET 各站点 latest.json，取签名有效且版本最高的一份（同版本按配置顺序） */
 async function checkHttpUpdate(appPath, currentVersion, opts = {}) {
   const base = {
     mode: "http",
@@ -382,27 +411,17 @@ async function checkHttpUpdate(appPath, currentVersion, opts = {}) {
   }
   base.manifestUrl = cfg.manifestUrl;
 
-  let manifest;
-  try {
-    manifest = await fetchJson(cfg.manifestUrl);
-    verifyManifest(manifest, opts.updatePublicKey || UPDATE_PUBLIC_KEY);
-  } catch (err) {
-    return { ...base, error: `获取更新信息失败：${err.message}`, detail: cfg.manifestUrl };
-  }
-  if (manifest.platform && manifest.platform !== process.platform) {
-    return { ...base, error: `更新清单平台不匹配：${manifest.platform}`, detail: cfg.manifestUrl };
-  }
-  if (manifest.arch && manifest.arch !== process.arch) {
-    return { ...base, error: `更新清单架构不匹配：${manifest.arch}`, detail: cfg.manifestUrl };
-  }
+  const candidates = await Promise.all(updateManifestUrls(cfg).map((url) => readManifestCandidate(url, opts)));
+  const valid = candidates.filter((candidate) => !candidate.error);
+  if (!valid.length) return { ...base, error: candidates[0].error, detail: candidates[0].detail };
+  const chosen = valid.reduce((best, candidate) => (
+    compareVersions(candidate.manifest.version, best.manifest.version) > 0 ? candidate : best
+  ));
+  const { manifest } = chosen;
+  base.manifestUrl = chosen.manifestUrl;
   base.latestVersion = manifest.version;
   base.notes = typeof manifest.notes === "string" ? manifest.notes : "";
-  const manifestUrl = new URL(cfg.manifestUrl);
-  const packageUrl = new URL(manifest.url, manifestUrl);
-  if (packageUrl.origin !== manifestUrl.origin) {
-    return { ...base, error: "更新包地址与更新清单不同源", detail: packageUrl.toString() };
-  }
-  base.url = packageUrl.toString();
+  base.url = chosen.packageUrl;
   base.sha256 = manifest.sha256.toLowerCase();
   base.size = manifest.size;
   base.manifestVerified = true;

@@ -9,11 +9,10 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
+const { PUBLISH_TARGETS } = require("../tools/publish-targets");
+
 const PORT = Number(process.env.CDP_PORT || 9688);
-const PUBLISH_HOST = "175.16.7.116";
-const PUBLISH_PORT = 1022;
-const PUBLISH_USER = "ubuntu";
-const REMOTE_ROOT = "/opt/1panel/www/sites/175.16.7.116/index";
+const TARGET_IDS = PUBLISH_TARGETS.map((target) => target.id);
 const ARTIFACT_DIR = process.env.PI_TEST_ARTIFACT_DIR || os.tmpdir();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let failures = 0;
@@ -52,8 +51,10 @@ const fs = require("fs");
 const path = require("path");
 const count = path.join(__dirname, "..", "spawn-count.txt");
 fs.appendFileSync(count, "1\\n");
-if (process.env.PI_SITE_SSH_HOST !== "${PUBLISH_HOST}" || process.env.PI_SITE_SSH_PORT !== "${PUBLISH_PORT}" ||
-    process.env.PI_SITE_SSH_USER !== "${PUBLISH_USER}" || process.env.PI_SITE_REMOTE_ROOT !== "${REMOTE_ROOT}" ||
+const targets = JSON.parse(process.env.PI_SITE_TARGETS || "[]");
+if (JSON.stringify(targets.map((target) => target.id)) !== ${JSON.stringify(JSON.stringify(TARGET_IDS))} ||
+    targets.some((target) => !fs.existsSync(target.identityFile || "")) ||
+    process.env.PI_SITE_SSH_HOST || process.env.PI_SITE_REMOTE_ROOT ||
     process.env.PI_SITE_SSH_AUTH !== "key" ||
     process.env.PI_SITE_SSH_PASSWORD ||
     !fs.existsSync(process.env.PI_SITE_SSHPASS_PATH || "") || !fs.existsSync(process.env.PI_SITE_SSH_PATH || "")) {
@@ -99,20 +100,22 @@ async function main() {
     await send("Page.reload", { ignoreCache: true });
     await waitFor(`!!document.getElementById("boot-screen") && document.getElementById("boot-screen").classList.contains("hidden") && !!window.GitPanel`);
 
-    const saved = await evaluate(`(async () => {
-      const listed = await window.piDesktop.sshList();
-      const existing = listed.ok && listed.connections.find((item) => item.name === "发布服务器 E2E" && item.authType === "key");
-      if (existing) return { ok: true, connection: existing, reused: true };
-      return window.piDesktop.sshSave({
-        name: "发布服务器 E2E",
-        host: ${JSON.stringify(PUBLISH_HOST)},
-        port: ${PUBLISH_PORT},
-        username: ${JSON.stringify(PUBLISH_USER)},
-        authType: "key",
-        keyPath: ${JSON.stringify(path.join(fixture, "e2e-private-key"))}
-      });
-    })()`);
-    check("isolated key-authenticated publish server is saved", saved && saved.ok && saved.connection && saved.connection.authType === "key", saved);
+    for (const publishTarget of PUBLISH_TARGETS) {
+      const saved = await evaluate(`(async () => {
+        const name = ${JSON.stringify(`发布服务器 E2E ${publishTarget.id}`)};
+        const listed = await window.piDesktop.sshList();
+        const existing = listed.ok && listed.connections.find((item) => item.name === name && item.authType === "key");
+        return window.piDesktop.sshSave({
+          name,
+          host: ${JSON.stringify(publishTarget.host)},
+          port: ${publishTarget.port},
+          username: ${JSON.stringify(publishTarget.user)},
+          authType: "key",
+          keyPath: ${JSON.stringify(path.join(fixture, "e2e-private-key"))}
+        }, existing ? existing.id : undefined);
+      })()`);
+      check(`isolated key-authenticated ${publishTarget.id} server is saved`, saved && saved.ok && saved.connection && saved.connection.authType === "key", saved);
+    }
 
     await evaluate(`window.WorkspaceTabs.openGitTab(${JSON.stringify(fixture)})`);
     await waitFor(`!!document.getElementById("gp-site-publish") && document.getElementById("gp-site-publish").getBoundingClientRect().width > 0`);
@@ -127,18 +130,37 @@ async function main() {
     await waitFor(`!!document.getElementById("gp-publish-start")`);
     const form = await evaluate(`(() => ({
       heading: document.querySelector("#app-modal h3").textContent,
-      baseUrl: document.getElementById("gp-publish-base-url").textContent,
+      targets: [...document.querySelectorAll("[data-publish-target]")].map((row) => ({ id: row.dataset.publishTarget, text: row.textContent })),
       version: document.getElementById("gp-publish-version").value,
       notes: document.getElementById("gp-publish-notes").value,
-      target: document.getElementById("gp-publish-target").textContent,
       startDisabled: document.getElementById("gp-publish-start").disabled,
       overflow: document.getElementById("app-modal").scrollWidth > document.getElementById("app-modal").clientWidth + 1,
       hasSaveSettings: !!document.getElementById("gp-publish-save-config"),
     }))()`);
     check("release options show the next public version", form.heading === "发布 PI Desktop 更新包" && /^\d+\.\d+\.\d+$/.test(form.version) && form.version !== "0.0.1", form);
     check("fixed target is ready without a save-settings step", !form.startDisabled && !form.hasSaveSettings && !fs.existsSync(path.join(fixture, "spawn-count.txt")), form);
-    check("fixed website and medical-center server are shown", form.baseUrl === "http://175.16.7.116:10987" && form.target.includes(`${PUBLISH_USER}@${PUBLISH_HOST}:${PUBLISH_PORT}`), form);
+    check("every fixed release site and its SSH server are shown", PUBLISH_TARGETS.every((publishTarget) => form.targets.some((row) => (
+      row.id === publishTarget.id && row.text.includes(publishTarget.baseUrl) && row.text.includes(`${publishTarget.user}@${publishTarget.host}:${publishTarget.port}`)
+    ))), form);
     check("desktop release form has no horizontal overflow", !form.overflow, form);
+
+    const selection = await evaluate(`(() => {
+      const checks = [...document.querySelectorAll("[data-publish-target-check]")];
+      const start = document.getElementById("gp-publish-start");
+      const error = document.getElementById("gp-publish-form-error");
+      const toggle = (check, value) => { check.checked = value; check.dispatchEvent(new Event("change")); };
+      const before = checks.map((check) => check.checked);
+      checks.forEach((check) => toggle(check, false));
+      const none = { disabled: start.disabled, error: error.classList.contains("hidden") ? "" : error.textContent };
+      toggle(checks[checks.length - 1], true);
+      const single = start.disabled;
+      checks.forEach((check) => toggle(check, true));
+      return { count: checks.length, before, none, single, all: start.disabled };
+    })()`);
+    check("server checkboxes default to every site and gate the start button", (
+      selection.count === PUBLISH_TARGETS.length && selection.before.every(Boolean) &&
+      selection.none.disabled && selection.none.error.includes("至少选择一台") && !selection.single && !selection.all
+    ), selection);
 
     const configShot = path.join(ARTIFACT_DIR, "pi-desktop-site-publish-config.png");
     await screenshot(configShot);
@@ -161,7 +183,11 @@ async function main() {
     check("saved configuration starts without a launch error", !launchError, { launchError, launchDetail });
     if (launchError) throw new Error(launchDetail || launchError);
     await waitFor(`document.getElementById("gp-publish-log").textContent.includes("Running unit tests")`);
-    check("one header click starts the running task", await evaluate(`document.getElementById("gp-site-publish").textContent.trim() === "发布中"`));
+    const headerState = await evaluate(`(() => ({
+      text: document.getElementById("gp-site-publish")?.textContent.trim(),
+      log: document.getElementById("gp-publish-log")?.textContent.slice(-200),
+    }))()`);
+    check("one header click starts the running task", headerState.text === "发布中", headerState);
 
     await evaluate(`document.getElementById("gp-publish-background").click(); document.getElementById("gp-site-publish").click(); document.getElementById("gp-site-publish").click()`);
     await sleep(500);

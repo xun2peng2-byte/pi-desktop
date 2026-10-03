@@ -104,6 +104,7 @@ function removeDevelopmentPublisher(appDir) {
     "src/main/site-publisher.js",
     "src/renderer/site-publish-ui.js",
     "tools/publish-site.js",
+    "tools/publish-targets.js",
     "tools/site-upload.js",
   ]) {
     fs.rmSync(path.join(appDir, relative), { force: true });
@@ -246,7 +247,7 @@ function copyNativeUsageParser(appDir) {
   return true;
 }
 
-async function populateApp(appDir, manifestUrl) {
+async function populateApp(appDir, manifestUrl, mirrors = []) {
   const piCli = path.join(ROOT, "vendor", "pi", "dist", "cli.js");
   if (!fs.existsSync(piCli)) throw new Error("vendor/pi 不存在；先运行一次 pnpm start");
   fs.mkdirSync(appDir, { recursive: true });
@@ -257,7 +258,9 @@ async function populateApp(appDir, manifestUrl) {
   await copyBashRuntime(appDir);
   copyNativeUsageParser(appDir);
   if (manifestUrl) {
-    fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify({ manifestUrl, platform: PLATFORM_KEY }, null, 2) + "\n");
+    // mirrors：其他发布站点的同平台清单，客户端并行检查、取签名有效且版本最高的一份
+    const config = { manifestUrl, ...(mirrors.length ? { mirrors } : {}), platform: PLATFORM_KEY };
+    fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify(config, null, 2) + "\n");
   }
 }
 
@@ -349,6 +352,7 @@ async function main() {
   const manifestArg = args.find((value) => value.startsWith("--update-url="));
   const manifestUrl = manifestArg ? manifestArg.slice("--update-url=".length) : PKG.updateUrl || "";
   if (args.includes("--update") && !manifestUrl) throw new Error("--update 需要 --update-url=<latest.json 地址>");
+  const mirrors = args.filter((value) => value.startsWith("--update-mirror=")).map((value) => value.slice("--update-mirror=".length));
 
   const vendorDir = path.join(ROOT, "vendor", "electron");
   ensureElectron(vendorDir);
@@ -359,7 +363,7 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const bundle = process.platform === "darwin" ? createMacBundle(outDir) : buildWindowsBundle(outDir);
-  await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "");
+  await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "", mirrors);
   const pruneReport = prunePackagedBundle({
     appDir: bundle.appDir,
     bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
