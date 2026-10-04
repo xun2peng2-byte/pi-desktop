@@ -61,6 +61,17 @@
           };
         }
         break;
+      // 工具参数是逐段到达的 JSON 文本：原样累积，需要实时显示的地方（Artifact 面板）再宽松解析。
+      case "toolcall_delta": {
+        const part = Number.isInteger(index) && Array.isArray(message.content) ? message.content[index] : null;
+        if (part && part.type === "toolCall" && typeof event.delta === "string") part.partialJson = (part.partialJson || "") + event.delta;
+        break;
+      }
+      case "toolcall_checkpoint": {
+        const part = Number.isInteger(index) && Array.isArray(message.content) ? message.content[index] : null;
+        if (part && part.type === "toolCall" && typeof event.json === "string") part.partialJson = event.json;
+        break;
+      }
       case "toolcall_end":
         if (event.toolCall && Number.isInteger(index) && index >= 0) {
           if (!Array.isArray(message.content)) message.content = [];

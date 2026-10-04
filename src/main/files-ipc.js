@@ -88,9 +88,11 @@ function registerFileIpc(deps) {
       const { info, result } = resolveExistingFile(payload);
       if (result) return result;
       const err = await openDefaultPath(info.resolved);
-      return err
-        ? { ok: false, error: err, resolved: info.resolved }
-        : { ok: true, resolved: info.resolved, isDir: info.isDir };
+      if (!err) return { ok: true, resolved: info.resolved, isDir: info.isDir };
+      if (info.isDir) return { ok: false, error: err, resolved: info.resolved };
+      // 系统里没有能打开该类型的应用（如 macOS 上的 .apk）时退回到在文件管理器中定位文件
+      shell.showItemInFolder(info.resolved);
+      return { ok: true, revealed: true, resolved: info.resolved, isDir: false };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }

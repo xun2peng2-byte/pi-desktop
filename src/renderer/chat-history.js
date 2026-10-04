@@ -301,6 +301,7 @@ function flushScheduledRender(block) {
 
 function rebuildChat() {
   // 注意：不要在这里清空 state.blocks（历史数据由 buildBlocksFromMessages 填充）
+  if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
   els.chat.innerHTML = "";
   state.currentAssistant = null;
   if (!state.blocks.length) {

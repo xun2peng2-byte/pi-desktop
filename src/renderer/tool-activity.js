@@ -186,7 +186,7 @@ function toolRowMeta(name, block) {
 }
 
 // 常见内建工具：动作名已经说清楚了，行里不再重复原始工具名（DSH 同样只给动作名）。
-const TOOL_COMMON_NAMES = new Set(["read", "edit", "write", "apply_patch", "bash", "todo", "todo_batch", "grep", "glob", "web_search"]);
+const TOOL_COMMON_NAMES = new Set(["read", "edit", "write", "apply_patch", "bash", "todo", "todo_batch", "grep", "glob", "web_search", "artifact"]);
 
 /** 展示用工具名：只有标签不足以区分的工具才补上原始名称，避免行内噪音。 */
 function toolRowKey(name) {
@@ -456,7 +456,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   const nextUserOffset = blocks.slice(userIndex + 1).findIndex((block) => block.kind === "user");
   const end = nextUserOffset < 0 ? blocks.length : userIndex + 1 + nextUserOffset;
   const turnBlocks = blocks.slice(userIndex + 1, end);
-  if (turnBlocks.some((block) => ["turnProcess", "turnFiles", "turnActions"].includes(block.kind) || block.isTurnFinal)) return null;
+  if (turnBlocks.some((block) => ["turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind) || block.isTurnFinal)) return null;
 
   // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
   // 运行期间批次是展开的（操作行直接可见），这里连同已挂载的行一起收回折叠态。
@@ -481,7 +481,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   const finalIndex = blocks.indexOf(finalBlock);
   const processItems = blocks
     .slice(userIndex + 1, finalIndex)
-    .filter((block) => !answerBlocks.has(block) && !["runStats", "turnProcess", "turnFiles", "turnActions"].includes(block.kind));
+    .filter((block) => !answerBlocks.has(block) && !["runStats", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
   let processBlock = null;
   if (processItems.length) {
     processBlock = {
@@ -493,6 +493,10 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
     for (const item of processItems) item.processOwner = processBlock;
     blocks.splice(blocks.indexOf(processItems[0]), 0, processBlock);
   }
+
+  const artifacts = collectTurnArtifacts(turnBlocks);
+  const artifactsBlock = artifacts.length ? { id: nextBlockId(), kind: "turnArtifacts", artifacts } : null;
+  if (artifactsBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, artifactsBlock);
 
   const files = PiTurnSummary.collectChangedFiles(turnBlocks);
   const filesBlock = files.length
@@ -510,12 +514,12 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
         },
       }
     : null;
-  if (filesBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, filesBlock);
+  if (filesBlock) blocks.splice(blocks.indexOf(artifactsBlock || finalBlock) + 1, 0, filesBlock);
   const actionsBlock = PiThinkingFilter.visibleMessageText(finalBlock.message).trim()
     ? { id: nextBlockId(), kind: "turnActions", answerBlock: finalBlock }
     : null;
-  if (actionsBlock) blocks.splice(blocks.indexOf(filesBlock || finalBlock) + 1, 0, actionsBlock);
-  return { processBlock, finalBlock, filesBlock, actionsBlock };
+  if (actionsBlock) blocks.splice(blocks.indexOf(filesBlock || artifactsBlock || finalBlock) + 1, 0, actionsBlock);
+  return { processBlock, finalBlock, artifactsBlock, filesBlock, actionsBlock };
 }
 
 function mountTurnDecoration(block) {
@@ -535,6 +539,7 @@ function mountTurnDecoration(block) {
 function mountCompletedTurnDecoration(decoration) {
   if (!decoration) return;
   mountTurnDecoration(decoration.processBlock);
+  mountTurnDecoration(decoration.artifactsBlock);
   mountTurnDecoration(decoration.filesBlock);
   mountTurnDecoration(decoration.actionsBlock);
   if (decoration.finalBlock.el) decoration.finalBlock.el.classList.add("turn-final");
@@ -838,6 +843,85 @@ function renderSubagentCard(el, block) {
   </button>`;
 }
 
+const ARTIFACT_CARD_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M2 5.5h12" stroke-linecap="round"/>' +
+  '<path d="M6.6 8.2L5 9.8l1.6 1.6M9.4 8.2L11 9.8l-1.6 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ARTIFACT_TYPE_LABELS = { html: "HTML", markdown: "文档", document: "文档", svg: "SVG" };
+
+/** artifact 工具调用的展示信息：完成后以 details（主进程落盘结果）为准，运行中退回调用参数。 */
+function artifactToolInfo(block) {
+  const args = block && block.args && typeof block.args === "object" ? block.args : {};
+  const details = block && block.details && typeof block.details === "object" ? block.details : {};
+  return {
+    action: String(details.action || args.action || ""),
+    id: String(details.id || args.id || ""),
+    title: String(details.title || args.title || "Artifact"),
+    type: String(details.type || args.type || ""),
+    version: Number(details.version) || null,
+  };
+}
+
+/** 改动了 Artifact 的调用（读取与失败的不算）。 */
+function isArtifactChangeBlock(block) {
+  return !!block && block.kind === "tool" && block.name === "artifact" && block.status !== "error" && artifactToolInfo(block).action !== "read";
+}
+
+/** 新建 / 重写显示成卡片；逐节填写和局部修改是同一份成品的进度，按普通工具行显示，免得刷屏。 */
+function isArtifactCardBlock(block) {
+  return isArtifactChangeBlock(block) && ["create", "rewrite"].includes(artifactToolInfo(block).action);
+}
+
+function artifactCardHtml(info, status) {
+  const running = status === "running" || status === "waiting";
+  const ready = status === "done" && /^[a-f0-9]{12}$/.test(info.id);
+  const meta = running
+    ? (info.action === "create" ? "正在生成…" : "正在更新…")
+    : [ARTIFACT_TYPE_LABELS[info.type] || "", info.version ? `v${info.version}` : "", info.action === "create" ? "新建" : "已更新"].filter(Boolean).join(" · ");
+  const data = ready
+    ? ` data-artifact-open="${escapeHtml(info.id)}" data-artifact-version="${info.version || ""}" data-artifact-title="${escapeHtml(info.title)}"`
+    : " disabled";
+  return `<button type="button" class="artifact-card"${data} aria-label="${escapeHtml(`打开 Artifact：${info.title}`)}">` +
+    `<span class="artifact-card-icon">${running ? '<span class="spinner"></span>' : ARTIFACT_CARD_ICON}</span>` +
+    '<span class="artifact-card-text">' +
+    `<span class="artifact-card-title">${escapeHtml(info.title)}</span>` +
+    `<span class="artifact-card-meta">${escapeHtml(meta)}</span>` +
+    '</span>' +
+    (ready ? '<span class="artifact-card-action">打开</span>' : "") +
+    '</button>';
+}
+
+function renderArtifactToolCard(el, block) {
+  el.className = `tool-card artifact-tool-card st-${block.status || "waiting"}`;
+  el.removeAttribute("role");
+  el.removeAttribute("tabindex");
+  el.innerHTML = artifactCardHtml(artifactToolInfo(block), block.status);
+}
+
+/** 本轮产出的 Artifact（同一个多次修改只保留最后一次），在最终答复下方以卡片列出。 */
+function collectTurnArtifacts(turnBlocks) {
+  const found = new Map();
+  const visit = (block) => {
+    if (!block) return;
+    if (block.kind === "activity" || block.kind === "turnProcess") {
+      for (const item of block.items || []) visit(item);
+      return;
+    }
+    if (block.status !== "done" || !isArtifactChangeBlock(block)) return;
+    const info = artifactToolInfo(block);
+    if (!/^[a-f0-9]{12}$/.test(info.id)) return;
+    const created = found.has(info.id) ? found.get(info.id).action === "create" : info.action === "create";
+    found.delete(info.id);
+    found.set(info.id, { ...info, action: created ? "create" : info.action });
+  };
+  for (const block of turnBlocks) visit(block);
+  return [...found.values()];
+}
+
+function renderTurnArtifacts(el, block) {
+  el.className = "turn-artifacts";
+  el.innerHTML = (block.artifacts || []).map((info) => artifactCardHtml(info, "done")).join("");
+}
+
 function openSubagentBlock(block) {
   if (!window.WorkspaceTabs || !window.SubagentPanel || !block || !block.toolCallId) return;
   window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
@@ -894,6 +978,10 @@ function renderToolCard(el, block) {
   else delete el.dataset.toolCallId;
   if (block.name === "subagent") {
     renderSubagentCard(el, block);
+    return;
+  }
+  if (isArtifactCardBlock(block)) {
+    renderArtifactToolCard(el, block);
     return;
   }
   const isCommand = block.name === "bash";

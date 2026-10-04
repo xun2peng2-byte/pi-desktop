@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
+const { isBlockedArtifactNavigation } = require("./artifact-protocol");
 
 function isTrustedRendererUrl(value, rendererFile) {
   try {
@@ -58,6 +59,10 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   };
   webContents.on("will-navigate", blockUntrusted);
   webContents.on("will-redirect", blockUntrusted);
+  // Artifact 沙箱 iframe 只能在自己的协议内跳转（版本切换），外链由宿主确认后交给系统浏览器。
+  webContents.on("will-frame-navigate", (details) => {
+    if (isBlockedArtifactNavigation(details)) details.preventDefault();
+  });
   webContents.setWindowOpenHandler(({ url }) => {
     const external = webUrl(url);
     if (external) openExternal(external);

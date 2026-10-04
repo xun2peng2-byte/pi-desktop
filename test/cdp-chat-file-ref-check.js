@@ -219,7 +219,7 @@ async function main() {
   check(
     "confirmed file has the requested context-menu actions",
     result.final.contextMenuActs.join("|") === "open|open-with|reveal|copy-file|copy-path"
-      && result.final.contextMenuLabels.join("|") === "打开|选择打开方式…|在资源管理器中显示|复制|复制绝对路径",
+      && /^打开\|选择打开方式…\|在(?:资源管理器|访达|文件管理器)中显示\|复制\|复制绝对路径$/.test(result.final.contextMenuLabels.join("|")),
     result.final
   );
   check("copy absolute path writes the resolved target", result.final.copiedPath === path.join(output, existingName), result.final);

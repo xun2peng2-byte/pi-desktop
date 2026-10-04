@@ -3,11 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;" />
+        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact:; frame-src pi-artifact:;" />
   <title>PI Desktop</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-chat.css" />
   <link rel="stylesheet" href="styles-session-inspector.css" />
+  <link rel="stylesheet" href="styles-artifact-viewer.css" />
   <link rel="stylesheet" href="styles-workspace.css" />
   <link rel="stylesheet" href="styles-chat-actions.css" />
   <link rel="stylesheet" href="styles-overlays.css" />
@@ -332,6 +333,10 @@
         </div>
       </div>
       </div>
+      <aside id="artifact-dock" class="artifact-dock" aria-label="Artifact" hidden>
+        <div class="artifact-dock-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
+        <div class="artifact-dock-body"></div>
+      </aside>
       <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
         <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="session-inspector-head">
@@ -354,6 +359,7 @@
 
       <!-- Token 使用看板（标签页） -->
       <section id="usage-panel" class="usage-panel hidden"></section>
+      <section id="artifacts-panel" class="artifacts-panel hidden"></section>
 
       <!-- 子代理执行详情（由聊天中的 subagent 调用打开） -->
       <section id="subagent-panel" class="subagent-panel hidden"></section>

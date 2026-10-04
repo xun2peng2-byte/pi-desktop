@@ -13,7 +13,7 @@ window.WorkspaceTabs = (() => {
   const IS_POPOUT = POPOUT_NONCE_RE.test(location.hash || ""); // 小窗模式：单标签 + 独立存储，不与主窗口布局互踩
 
   let ctx = null; // { api, state, els, toast, switchToSession, newSession, openGitTabPicker, projectName }
-  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage'|'subagent', file?, cwd?, toolCallId?}]
+  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage'|'subagent'|'artifacts'|'artifact', file?, cwd?, toolCallId?, artifactId?}]
   let activeId = null;
   let dbTabSeq = 0; // 数据库标签序号（多开，各自独立视图状态）
   let restored = false; // restore() 完成前禁止 persist：启动时 sync 先于 restore 运行，提前持久化会冲掉保存的布局
@@ -27,6 +27,9 @@ window.WorkspaceTabs = (() => {
   const $ = (id) => document.getElementById(id);
   const sessionId = (file) => `session:${file}`;
   const gitTabId = (cwd) => `git:${cwd || ""}`;
+  const ARTIFACTS_GALLERY_ID = "artifacts:gallery";
+  const artifactTabId = (artifactId) => `artifact:${artifactId}`;
+  const isArtifactKind = (kind) => kind === "artifact" || kind === "artifacts";
   const byId = (id) => tabs.find((t) => t.id === id);
 
   // ---------------------------------------------------------------------------
@@ -42,7 +45,7 @@ window.WorkspaceTabs = (() => {
       const data = {
         tabs: tabs.map((t) => ({
           id: t.id, kind: t.kind, file: t.file, cwd: t.cwd,
-          toolCallId: t.toolCallId, label: t.label,
+          toolCallId: t.toolCallId, label: t.label, artifactId: t.artifactId,
           title: t.customTitle || undefined, pinned: t.pinned || undefined,
         })),
         active: activeId,
@@ -87,12 +90,14 @@ window.WorkspaceTabs = (() => {
       window.DbPanel.dismissTransientUi();
     }
     if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
+    if (!isArtifactKind(kind) && window.ArtifactsPanel) window.ArtifactsPanel.clearContext();
     if (kind !== "db" && window.DbPanel && window.DbPanel.clearContext) window.DbPanel.clearContext(); // 懒加载中切走时标记为非活动
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
     $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
+    $("artifacts-panel").classList.toggle("hidden", !isArtifactKind(kind));
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
     if (kind === "empty") renderWorkspaceEmptyRecent();
     if (kind === "git") openGitPanel(tab);
@@ -101,6 +106,7 @@ window.WorkspaceTabs = (() => {
       if (kind === "db") openDbPanel(tab);
       else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
       else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
+      else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
     }
   }
 
@@ -203,6 +209,7 @@ window.WorkspaceTabs = (() => {
     if (tab.kind === "db" && window.DbPanel) window.DbPanel.closeContext(tab.id);
     if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
     if (tab.kind === "subagent" && window.SubagentPanel) window.SubagentPanel.closeContext(tab.id);
+    if (isArtifactKind(tab.kind) && window.ArtifactsPanel) window.ArtifactsPanel.closeContext(tab.id);
   }
 
   /** 顶栏按钮 / 快捷键：Git = 当前项目标签开关；数据库 = 关当前/回最近/新建 */
@@ -220,6 +227,10 @@ window.WorkspaceTabs = (() => {
       if (existing) return activeId === existing.id ? closeTab(existing.id) : activate(existing.id);
       return newUsageTab();
     }
+    if (kind === "artifacts") {
+      if (activeId === ARTIFACTS_GALLERY_ID) return closeTab(ARTIFACTS_GALLERY_ID);
+      return showArtifacts();
+    }
   }
 
   /** 打开（或激活）面板，不做切换关闭；供命令面板等「只打开」的入口使用 */
@@ -229,6 +240,7 @@ window.WorkspaceTabs = (() => {
     if (existing) return activate(existing.id);
     if (kind === "db") return newDbTab();
     if (kind === "usage") return newUsageTab();
+    if (kind === "artifacts") return showArtifacts();
   }
 
   /** 当前项目的 Git 标签：无则建，有则激活，已激活则关 */
@@ -258,6 +270,42 @@ window.WorkspaceTabs = (() => {
     const id = "usage:dashboard";
     if (!byId(id)) tabs.push({ id, kind: "usage" });
     activate(id);
+  }
+
+  /** Artifacts 画廊：全局唯一标签 */
+  function showArtifacts() {
+    if (!byId(ARTIFACTS_GALLERY_ID)) tabs.push({ id: ARTIFACTS_GALLERY_ID, kind: "artifacts" });
+    activate(ARTIFACTS_GALLERY_ID);
+  }
+
+  /** 单个 Artifact 的查看标签：同一个 Artifact 只开一个，再次打开即激活。 */
+  function openArtifactTab(artifactId, options = {}) {
+    if (!artifactId) return;
+    const id = artifactTabId(artifactId);
+    let tab = byId(id);
+    if (!tab) {
+      tab = { id, kind: "artifact", artifactId, label: options.title || "Artifact" };
+      const active = tabs.findIndex((t) => t.id === activeId);
+      tabs.splice(active < 0 ? tabs.length : active + 1, 0, tab); // 紧挨着当前标签打开，便于来回对照
+    } else if (options.title) {
+      tab.label = options.title;
+    }
+    tab.version = options.version || null;
+    activate(id);
+  }
+
+  /** 查看页读到最新元数据后同步标签名（Artifact 改名后旧标签跟着变）。 */
+  function setArtifactTabTitle(artifactId, title) {
+    const tab = byId(artifactTabId(artifactId));
+    if (!tab || !title || tab.label === title) return;
+    tab.label = title;
+    render();
+    persist();
+  }
+
+  /** Artifact 被删除：关闭它的查看标签。 */
+  function closeArtifactTab(artifactId) {
+    if (byId(artifactTabId(artifactId))) closeTab(artifactTabId(artifactId), { force: true });
   }
 
   function uniqueSubagentLabel(base, id) {
@@ -456,6 +504,8 @@ window.WorkspaceTabs = (() => {
     }
     if (t.kind === "usage") return "Token 用量";
     if (t.kind === "subagent") return t.label || "子代理";
+    if (t.kind === "artifacts") return "Artifacts";
+    if (t.kind === "artifact") return t.label || "Artifact";
     const entry = ctx.state.sessions.find((s) => s.file === t.file);
     let title = entry && entry.title;
     if (t.file === ctx.state.activeFile) {
@@ -477,6 +527,8 @@ window.WorkspaceTabs = (() => {
     }
     if (t.kind === "usage") return "Token 使用看板";
     if (t.kind === "subagent") return `${t.label || "子代理"} · 所属会话 ${t.file || "未知"}`;
+    if (t.kind === "artifacts") return "Artifacts：模型生成的页面、文档与图";
+    if (t.kind === "artifact") return `${t.label || "Artifact"} · Artifact`;
     return t.file;
   }
 
@@ -597,6 +649,12 @@ window.WorkspaceTabs = (() => {
       } else if (st.kind === "subagent") {
         if (!st.id || !st.toolCallId || !st.file || (!known.has(st.file) && st.file !== ctx.state.activeFile)) continue;
         tab = byId(st.id) || { id: st.id, kind: "subagent", file: st.file, toolCallId: st.toolCallId, label: st.label || "子代理" };
+      } else if (st.kind === "artifacts") {
+        tab = byId(ARTIFACTS_GALLERY_ID) || { id: ARTIFACTS_GALLERY_ID, kind: "artifacts" };
+      } else if (st.kind === "artifact") {
+        if (typeof st.artifactId !== "string" || !/^[a-f0-9]{12}$/.test(st.artifactId)) continue;
+        const id = artifactTabId(st.artifactId);
+        tab = byId(id) || { id, kind: "artifact", artifactId: st.artifactId, label: st.label || "Artifact" };
       }
       if (!tab || merged.includes(tab)) continue;
       if (st.title) tab.customTitle = st.title;
@@ -703,7 +761,7 @@ window.WorkspaceTabs = (() => {
       ctx.toast("空会话先发送一条消息后再拆分到小窗", "warning");
       return;
     }
-    if (t.kind !== "session" && t.kind !== "git" && t.kind !== "db" && t.kind !== "usage") {
+    if (t.kind !== "session" && t.kind !== "git" && t.kind !== "db" && t.kind !== "usage" && !isArtifactKind(t.kind)) {
       ctx.toast("该标签暂不支持拆分到小窗", "warning");
       return;
     }
@@ -711,6 +769,7 @@ window.WorkspaceTabs = (() => {
     const snapshot = {
       kind: t.kind, file: t.file || null, cwd: t.cwd || null,
       title: t.customTitle || null, pinned: !!t.pinned,
+      artifactId: t.artifactId || null, label: t.label || null,
     };
     try {
       localStorage.setItem(POPOUT_REQ_KEY, JSON.stringify({ nonce, tab: snapshot }));
@@ -762,6 +821,10 @@ window.WorkspaceTabs = (() => {
       tab = { id: gitTabId(cwd), kind: "git", cwd };
     } else if (snap.kind === "db") tab = { id: `db:${++dbTabSeq}`, kind: "db" };
     else if (snap.kind === "usage") tab = byId("usage:dashboard") || { id: "usage:dashboard", kind: "usage" };
+    else if (snap.kind === "artifacts") tab = { id: ARTIFACTS_GALLERY_ID, kind: "artifacts" };
+    else if (snap.kind === "artifact" && snap.artifactId) {
+      tab = { id: artifactTabId(snap.artifactId), kind: "artifact", artifactId: snap.artifactId, label: snap.label || "Artifact" };
+    }
     if (!tab) {
       render();
       return;
@@ -896,6 +959,7 @@ window.WorkspaceTabs = (() => {
     { kind: "git", label: "Git…", kbd: "Ctrl+G" },
     { kind: "db", label: "数据库", kbd: "Ctrl+Shift+D" },
     { kind: "usage", label: "Token 用量" },
+    { kind: "artifacts", label: "Artifacts" },
   ];
 
   function bindEvents() {
@@ -1001,6 +1065,7 @@ window.WorkspaceTabs = (() => {
       if (kind === "git") return ctx.openGitTabPicker(); // 选项目后打开/激活该仓库的 Git 标签
       if (kind === "db") return newDbTab(); // 「+」菜单每次都新开一个数据库标签
       if (kind === "usage") return newUsageTab();
+      if (kind === "artifacts") return showArtifacts();
       togglePanel(kind);
     });
     document.addEventListener("click", (e) => {
@@ -1064,6 +1129,7 @@ window.WorkspaceTabs = (() => {
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, showPanel, closeTab, closeSessionTab,
     isActive, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
+    showArtifacts, openArtifactTab, setArtifactTabTitle, closeArtifactTab,
     detachTab, claimPopout,
   };
 })();

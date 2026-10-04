@@ -83,6 +83,7 @@ const TOOL_EXTRA_LABELS = {
   web_search: "搜索",
   glob: "查找",
   find: "查找",
+  artifact: "Artifact",
   bash: "Bash",
   shell: "Bash",
   exec: "Bash",
@@ -125,6 +126,18 @@ function applyPatchKeyArg(patch) {
 function toolKeyArg(args, toolName = "") {
   if (!args || typeof args !== "object") return "";
   if (toolName === "apply_patch") return applyPatchKeyArg(args.patch);
+  // Artifact 的 content 可能有几千行：行内只显示标题或 id。
+  if (toolName === "artifact") {
+    if (args.action === "fill") {
+      // 行里显示这一节的标题（content 以「## 标题」开头），没有时退回章节 key
+      const heading = typeof args.content === "string" ? (args.content.match(/^\s*#{1,6}\s+(.+)/) || [])[1] : "";
+      const label = argText(heading) || argText(args.section);
+      return label ? `撰写「${label.length > 40 ? label.slice(0, 40) + "…" : label}」` : "撰写章节";
+    }
+    if (args.action === "update") return "修改内容";
+    if (args.action === "read") return "读取最新内容";
+    return argText(args.title) || argText(args.id) || "";
+  }
   const preferred = ["path", "command", "pattern", "file_path", "filePath", "query", "url"];
   for (const key of preferred) {
     const text = argText(args[key]);

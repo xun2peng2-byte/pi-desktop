@@ -210,6 +210,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
+window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
 els.btnProviderManager.addEventListener("click", window.openProviderManager);

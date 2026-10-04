@@ -10,6 +10,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "tool-icons.js",
   "thinking-filter.js",
   "assistant-stream.js",
+  "artifact-doc.js",
   "memory-cache.js",
   "message-errors.js",
   "database-reference.js",
@@ -45,6 +46,8 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "subagent-panel.js",
   "tabs-view.js",
   "tabs.js",
+  "artifact-viewer.js",
+  "artifact-dock.js",
   "command-palette.js",
   "bootstrap.js",
 ]);

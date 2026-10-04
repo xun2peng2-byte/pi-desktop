@@ -33,6 +33,7 @@ const CommandPalette = (() => {
       { group: "面板", label: "Git 管理", keys: "git", kbd: "Ctrl+G", run: () => WorkspaceTabs.showPanel("git") },
       { group: "面板", label: "数据库", keys: "database db sql shujuku", kbd: "Ctrl+Shift+D", run: () => WorkspaceTabs.showPanel("db") },
       { group: "面板", label: "Token 用量看板", keys: "usage token cost yongliang", run: () => WorkspaceTabs.showPanel("usage") },
+      { group: "面板", label: "Artifacts", keys: "artifacts artifact gallery chengpin yemian", run: () => WorkspaceTabs.showPanel("artifacts") },
       { group: "面板", label: "终端", keys: "terminal shell zhongduan", kbd: "Ctrl+`", run: click("btn-terminal") },
       { group: "面板", label: "通知中心", keys: "notifications tongzhi", run: click("btn-notifications") },
       { group: "面板", label: "SSH 连接", keys: "ssh remote", run: click("btn-ssh") },

@@ -28,7 +28,7 @@ test("打包版把首屏脚本按清单顺序合成一个 bundle", (t) => {
   const bundle = fs.readFileSync(path.join(rendererDir, "renderer.bundle.js"), "utf8");
 
   assert.equal(report.scripts, manifest.length);
-  assert.equal(report.styles, 10);
+  assert.equal(report.styles, 11);
   new vm.Script(bundle, { filename: "renderer.bundle.js" });
   let cursor = -1;
   for (const file of manifest) {

@@ -7,6 +7,7 @@
 let userMessageActionPending = false;
 let activeUserMessageEditor = null;
 let fileContextMenuEl = null;
+const FILE_MANAGER_NAME = PiPlatform.isMac ? "访达" : PiPlatform.isWindows ? "资源管理器" : "文件管理器";
 
 function closeFileContextMenu() {
   if (!fileContextMenuEl) return;
@@ -63,7 +64,7 @@ function openFileContextMenu(chip, x, y) {
   const items = [
     { act: "open", label: chip.classList.contains("file-chip--dir") ? "打开文件夹" : "打开" },
     { act: "open-with", label: "选择打开方式…", disabled: chip.classList.contains("file-chip--dir") },
-    { act: "reveal", label: "在资源管理器中显示" },
+    { act: "reveal", label: `在${FILE_MANAGER_NAME}中显示` },
     { sep: true },
     { act: "copy-file", label: "复制" },
     { act: "copy-path", label: "复制绝对路径" },
@@ -523,6 +524,14 @@ els.chat.addEventListener("click", (e) => {
     if (assistantAction.dataset.assistantAction === "copy") copyAssistantAnswer(assistantAction);
     return;
   }
+  const artifactCard = e.target.closest("[data-artifact-open]");
+  if (artifactCard) {
+    // 聊天里的卡片在侧栏打开（与对话并排），侧栏里可以再展开成标签页
+    const options = { title: artifactCard.dataset.artifactTitle || "", version: Number(artifactCard.dataset.artifactVersion) || null };
+    if (window.ArtifactDock) ArtifactDock.open(artifactCard.dataset.artifactOpen, options);
+    else if (window.WorkspaceTabs) WorkspaceTabs.openArtifactTab(artifactCard.dataset.artifactOpen, options);
+    return;
+  }
   const runBtn = e.target.closest("[data-run-code]");
   if (runBtn) {
     runCodeBlock(runBtn);
@@ -584,6 +593,7 @@ els.chat.addEventListener("click", (e) => {
           };
           filePathCache.set(key, info);
           applyFileRefInfo(chip, info);
+          if (res.revealed) toast(`没有可打开此类文件的应用，已在${FILE_MANAGER_NAME}中显示`);
           return;
         }
         if (res && res.exists === false) return updateMissingFileChip(chip, res);

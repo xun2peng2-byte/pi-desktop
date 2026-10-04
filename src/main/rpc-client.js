@@ -21,6 +21,7 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "desktop-tools.ts"),
   path.join(__dirname, "extensions", "browser-tools.ts"),
   path.join(__dirname, "extensions", "image-tools.ts"),
+  path.join(__dirname, "extensions", "artifact-tools.ts"),
   path.join(__dirname, "extensions", "apply-patch.ts"),
   path.join(__dirname, "extensions", "ssh-tools.ts"),
   path.join(__dirname, "extensions", "database-tools.ts"),

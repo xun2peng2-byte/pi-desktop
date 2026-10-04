@@ -280,6 +280,22 @@ contextBridge.exposeInMainWorld("piDesktop", {
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
   searchWorkspaceEntries: (cwd, query, kind) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query, kind }),
 
+  // Artifacts：模型产出的独立页面 / 文档 / 图，正文由 pi-artifact:// 协议在沙箱 iframe 中加载
+  artifactsList: () => ipcRenderer.invoke("artifacts:list"),
+  artifactsGet: (id) => ipcRenderer.invoke("artifacts:get", { id }),
+  artifactsRead: (id, version) => ipcRenderer.invoke("artifacts:read", { id, version }),
+  artifactsDelete: (id) => ipcRenderer.invoke("artifacts:delete", { id }),
+  artifactsEditBlock: (payload) => ipcRenderer.invoke("artifacts:editBlock", payload),
+  artifactsSave: (id, baseVersion, content) => ipcRenderer.invoke("artifacts:save", { id, baseVersion, content }),
+  artifactsReveal: (id, version) => ipcRenderer.invoke("artifacts:reveal", { id, version }),
+  artifactsOpenDefault: (id, version) => ipcRenderer.invoke("artifacts:openDefault", { id, version }),
+  artifactsExport: (id, version) => ipcRenderer.invoke("artifacts:export", { id, version }),
+  onArtifactsChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("artifacts:changed", listener);
+    return () => ipcRenderer.removeListener("artifacts:changed", listener);
+  },
+
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
   readClipboardFiles: () => ipcRenderer.invoke("clipboard:readFiles"),
   readClipboardImage: () => ipcRenderer.invoke("clipboard:readImage"),

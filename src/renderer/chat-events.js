@@ -4,6 +4,14 @@
 // RPC 事件处理
 // ---------------------------------------------------------------------------
 
+/** artifact 工具调用的参数片段交给侧栏实时显示（模型还在写，工具尚未执行）。 */
+function forwardArtifactToolCall(message, assistantEvent) {
+  if (!window.ArtifactDock || !assistantEvent || !/^toolcall_/.test(assistantEvent.type || "")) return;
+  const part = Array.isArray(message.content) ? message.content[assistantEvent.contentIndex] : null;
+  if (!part || part.type !== "toolCall" || part.name !== "artifact") return;
+  ArtifactDock.onToolCallPart(part, assistantEvent.type === "toolcall_end");
+}
+
 /** 金额短格式：≥1 元两位小数，以下按需增位，零返回 ¥0 */
 function fmtMoneyShort(n) {
   if (n == null || !isFinite(n) || n <= 0) return "¥0";
@@ -199,6 +207,7 @@ function handleEvent(raw) {
     }
 
     case "agent_start":
+      if (window.ArtifactDock) ArtifactDock.onRunStart();
       state.turnPresentationRevision += 1;
       setStreaming(true);
       setRunPhase("thinking");
@@ -368,6 +377,7 @@ function handleEvent(raw) {
         closeCurrentActivityGroup();
         block.activityBoundaryApplied = true;
       }
+      forwardArtifactToolCall(message, event.assistantMessageEvent);
       scheduleRender(block);
       return;
     }
@@ -455,6 +465,7 @@ function handleEvent(raw) {
         rerenderBlock(parent);
       } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
       else rerenderBlock(block);
+      if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolStart(block);
       scrollToBottom();
       return;
     }
@@ -491,6 +502,7 @@ function handleEvent(raw) {
       block.status = logicalError ? "error" : "done";
       if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
       if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
+      if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
       rerenderBlock(block);
       scrollToBottom();
       return;

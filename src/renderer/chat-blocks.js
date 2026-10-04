@@ -460,6 +460,12 @@ function buildBlockEl(block) {
       return el;
     }
 
+    case "turnArtifacts": {
+      const el = document.createElement("div");
+      renderTurnArtifacts(el, block);
+      return el;
+    }
+
     case "turnFiles": {
       const el = document.createElement("div");
       renderTurnFiles(el, block);

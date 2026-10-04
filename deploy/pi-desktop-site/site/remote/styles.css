@@ -1109,6 +1109,24 @@ main {
   tab-size: 2;
 }
 
+/* 整块只有一个路径的代码块：手机端无法打开本机文件，按普通代码文本显示 */
+.message-content pre > code > .file-ref-candidate {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+
+.message-content pre > code > .file-ref-candidate svg {
+  display: none;
+}
+
+.message-content pre > code > .file-ref-candidate .file-chip-name {
+  white-space: pre;
+}
+
 /* 表格：横向可滑，表头常亮，隔行用极淡的底区分 */
 .message-content table {
   display: block;

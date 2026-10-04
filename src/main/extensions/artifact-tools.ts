@@ -1,0 +1,164 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+
+type ArtifactSummary = {
+  id: string;
+  title: string;
+  type: string;
+  typeLabel: string;
+  version: number;
+  pending?: Array<{ key: string; intent: string }>;
+};
+
+type BridgeResult = {
+  ok: boolean;
+  error?: string;
+  action?: string;
+  version?: number;
+  content?: string;
+  truncated?: boolean;
+  artifact?: ArtifactSummary;
+  edits?: Array<{ id: string; title: string; version: number; typeLabel: string }>;
+};
+
+function requireText(value: unknown, name: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`该 action 需要参数 ${name}`);
+  return value;
+}
+
+async function callBridge(body: Record<string, unknown>, signal?: AbortSignal): Promise<BridgeResult> {
+  const bridge = process.env.PI_DESKTOP_ARTIFACT_BRIDGE;
+  const token = process.env.PI_DESKTOP_ARTIFACT_TOKEN;
+  if (!bridge || !token) throw new Error("pi-desktop Artifact 服务尚未就绪，请重启应用后重试");
+  const response = await fetch(`${bridge}/artifact`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const result = await response.json() as BridgeResult;
+  if (!response.ok || !result.ok) throw new Error(result.error || `Artifact 服务请求失败（HTTP ${response.status}）`);
+  return result;
+}
+
+function pendingText(artifact: ArtifactSummary): string {
+  const pending = artifact.pending || [];
+  if (!pending.length) return "";
+  return `\n待写章节（按顺序逐节 action=fill，每次一节）：\n${pending.map((item) => `- ${item.key}：${item.intent}`).join("\n")}`;
+}
+
+export default function artifactToolsExtension(pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "artifact",
+    ...require("./tool-policy.js").toolPolicy("artifact"),
+    label: "Artifact",
+    description:
+      "Create and edit an Artifact: a standalone deliverable shown in a panel beside the chat — a document (Markdown), " +
+      "an HTML page or app, or an SVG graphic. The panel opens automatically and the user watches it being written; " +
+      "the user can also edit documents directly. Every change becomes a new version. Artifacts are stored by the desktop app, not in the project.",
+    promptSnippet: "Write documents, HTML pages and SVG graphics in a live panel beside the chat (outline first, then one section per call)",
+    promptGuidelines: [
+      "Use artifact for substantial self-contained deliverables the user will read, keep, edit or reuse outside the chat: documents (reports, plans, proposals, guides, analyses, specs, long answers), interactive HTML tools, demos, dashboards and games, and SVG diagrams. Do not use it for changes to project files (use edit/write), short answers, or files the user asked for inside the project.",
+      "Documents are written outline first. The FIRST call of the turn, before any research, file reading or thinking it through, is artifact action=create type=document with the title and an outline: one item per section whose intent says what the section will hold or what you will look up for it. The panel opens on the user's screen immediately, showing the plan.",
+      "Then fill the document ONE section per call, in reading order: action=fill with the section key and content = \"## <heading>\\n\\n<body>\". Research or read what a section needs right before filling it, and write one short chat line about what you are working on between calls. Never write a whole multi-section document in one call. A short note (a few paragraphs) may be created whole with content instead of an outline.",
+      "Document style: the first sentence of the document and of each section states its point; specifics over adjectives (numbers with units, names, dates); short paragraphs; tables for items compared on several attributes; no intro, recap or 'key takeaways' sections; write in the user's language.",
+      "type=html must be one complete self-contained file with inline CSS and JS. External scripts and stylesheets may only come from https://cdnjs.cloudflare.com, https://cdn.jsdelivr.net or https://unpkg.com; all other network requests (fetch, XHR, external images) are blocked, and localStorage, sessionStorage and cookies are unavailable in the sandbox, so keep state in memory and inline images as data URIs or SVG. Support light and dark mode with prefers-color-scheme.",
+      "To change an existing artifact reuse its id, never create a duplicate: action=update replaces old_str (exactly one match in the latest version) with new_str; action=rewrite replaces the whole content. The user may edit artifacts directly and their edits win: when told the user edited an artifact, or when unsure of its current text, call action=read first and keep the user's changes.",
+      "After creating or finishing an artifact, reply in one or two sentences: what it is and that the user can edit it or ask for changes. Do not paste its content into the chat.",
+    ],
+    parameters: Type.Object({
+      action: StringEnum(["create", "fill", "update", "rewrite", "read"] as const, {
+        description: "create a new artifact, fill one outlined section of a document, update part of one, rewrite one entirely, or read its latest content",
+      }),
+      id: Type.Optional(Type.String({ description: "Artifact id returned by create (required for fill, update, rewrite and read)" })),
+      section: Type.Optional(Type.String({ description: "Section key from the outline to fill (action=fill), e.g. s1" })),
+      title: Type.Optional(Type.String({ maxLength: 120, description: "Short human-readable title (required for create; optional rename on update/rewrite)" })),
+      type: Type.Optional(StringEnum(["document", "html", "svg"] as const, { description: "Artifact type (required for create)" })),
+      outline: Type.Optional(Type.Array(Type.Object({
+        key: Type.Optional(Type.String({ description: "Short section key, defaults to s1, s2…" })),
+        intent: Type.String({ description: "What this section will hold, or what you will look up for it, e.g. \"Risks: what could slip and the fallback\"" }),
+      }, { additionalProperties: false }), { description: "Document outline for create: one item per section, filled later with action=fill" })),
+      lead: Type.Optional(Type.String({ description: "Optional opening sentence under the document title (create with outline)" })),
+      old_str: Type.Optional(Type.String({ description: "Exact text to replace; must occur exactly once in the latest version (update)" })),
+      new_str: Type.Optional(Type.String({ description: "Replacement text (update); may be empty to delete old_str" })),
+      content: Type.Optional(Type.String({ description: "Full content (create without outline, rewrite) or the section's Markdown starting with its ## heading (fill)" })),
+    }, { additionalProperties: false }),
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      const body: Record<string, unknown> = { action: params.action, toolCallId };
+      if (params.action === "create") {
+        body.title = requireText(params.title, "title");
+        body.type = requireText(params.type, "type");
+        const outline = Array.isArray(params.outline) ? params.outline : [];
+        if (outline.length && params.type !== "document") throw new Error("outline 只用于 type=document");
+        if (outline.length) {
+          body.outline = outline;
+          if (params.lead) body.lead = params.lead;
+        } else {
+          body.content = requireText(params.content, "content（或文档的 outline）");
+        }
+        body.cwd = ctx.cwd;
+        body.sessionFile = ctx.sessionManager.getSessionFile() || "";
+      } else {
+        body.id = requireText(params.id, "id");
+        if (params.title) body.title = params.title;
+        if (params.action === "fill") {
+          body.section = requireText(params.section, "section");
+          body.content = requireText(params.content, "content");
+        } else if (params.action === "update") {
+          body.old_str = requireText(params.old_str, "old_str");
+          body.new_str = typeof params.new_str === "string" ? params.new_str : "";
+        } else if (params.action === "rewrite") {
+          body.content = requireText(params.content, "content");
+        }
+      }
+      if (params.action !== "read") onUpdate?.({ content: [{ type: "text", text: "正在保存 Artifact…" }], details: { running: true } });
+      const result = await callBridge(body, signal);
+      const artifact = result.artifact as ArtifactSummary;
+      const details = {
+        id: artifact.id, title: artifact.title, type: artifact.type, version: result.version, action: params.action,
+        section: params.action === "fill" ? params.section : undefined,
+        pending: (artifact.pending || []).length,
+      };
+      const head = `「${artifact.title}」（id: ${artifact.id}，${artifact.typeLabel}，版本 v${result.version}）`;
+      if (params.action === "read") {
+        const note = result.truncated ? "\n\n[内容过长，已截断；请用 update 精确修改]" : "";
+        return { content: [{ type: "text", text: `Artifact${head}最新内容：\n\n${result.content || ""}${note}` }], details };
+      }
+      if (params.action === "create" && (artifact.pending || []).length) {
+        return {
+          content: [{ type: "text", text: `文档大纲已创建并在用户屏幕上打开：${head}。${pendingText(artifact)}` }],
+          details,
+        };
+      }
+      const verb = params.action === "create" ? "已创建" : params.action === "fill" ? `已写入 ${params.section}` : "已更新";
+      const rest = pendingText(artifact) || (artifact.type === "markdown" && params.action === "fill" ? "\n所有章节都已写完。" : "");
+      return {
+        content: [{ type: "text", text: `Artifact ${verb}：${head}。${rest}` }],
+        details,
+      };
+    },
+  });
+
+  // 新一轮开始前：用户在面板里直接改过本会话的 Artifact 时提醒模型——先读再改，保留用户的改动。
+  // 以隐藏的上下文消息注入（不改系统提示词，不破坏提示词缓存，聊天里也不显示）。
+  pi.on("before_agent_start", async (_event, ctx) => {
+    let edits: BridgeResult["edits"] = [];
+    try {
+      const sessionFile = ctx.sessionManager.getSessionFile();
+      if (!sessionFile || !process.env.PI_DESKTOP_ARTIFACT_BRIDGE) return;
+      edits = (await callBridge({ action: "user-edits", sessionFile })).edits || [];
+    } catch {
+      return;
+    }
+    if (!edits.length) return;
+    const list = edits.map((item) => `「${item.title}」（id: ${item.id}，${item.typeLabel}，现为 v${item.version}）`).join("、");
+    return {
+      message: {
+        customType: "pi-desktop-artifact-edits",
+        content: `用户在上一轮之后直接编辑了这些 Artifact：${list}。修改它们之前先用 artifact action=read 查看最新内容，保留用户的改动。`,
+        display: false,
+      },
+    };
+  });
+}

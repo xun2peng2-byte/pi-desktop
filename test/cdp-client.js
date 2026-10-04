@@ -23,7 +23,8 @@ function createCdpClient(socket) {
     pending.clear();
   });
 
-  function send(method, params = {}) {
+  // sessionId 用于 Target.attachToTarget({ flatten: true }) 附着的子目标（如进程外 iframe）。
+  function send(method, params = {}, sessionId) {
     return new Promise((resolve, reject) => {
       const id = ++requestId;
       const timer = setTimeout(() => {
@@ -31,7 +32,7 @@ function createCdpClient(socket) {
         reject(new Error(`CDP request timed out after ${REQUEST_TIMEOUT_MS}ms: ${method}`));
       }, REQUEST_TIMEOUT_MS);
       pending.set(id, { resolve, reject, timer });
-      socket.send(JSON.stringify({ id, method, params }));
+      socket.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
     });
   }
 

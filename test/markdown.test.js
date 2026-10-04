@@ -102,6 +102,29 @@ test("fenced content renders as a copyable card with an extensible action toolba
   assert.match(labeled, /<span class="code-language">js<\/span>/);
 });
 
+test("a plain fence holding only a file path becomes a file candidate inside the code card", () => {
+  const markdown = loadMarkdown();
+  const html = markdown.render("```\n/Users/mac/Downloads/work/out/app-signed.apk\n```");
+
+  assert.match(html, /<pre class="code-block code-block-plain code-block-file">/);
+  assert.match(
+    html,
+    /<code><code class="file-ref-candidate" data-file-path="\/Users\/mac\/Downloads\/work\/out\/app-signed\.apk"><svg[\s\S]*<span class="file-chip-name">\/Users\/mac\/Downloads\/work\/out\/app-signed\.apk<\/span><\/code><\/code>/
+  );
+  assert.match(html, /data-copy/, "复制键仍复制整段路径");
+  assert.match(markdown.render("```text\nC:\\out\\a & b.zip\n```"), /data-file-path="C:\\out\\a &amp; b\.zip"/);
+
+  for (const source of [
+    "```bash\nadb install -r /Users/mac/out/app.apk\n```",
+    "```bash\n/Users/mac/out/build.sh\n```",
+    "```\n/Users/mac/out/a.apk\n/Users/mac/out/b.apk\n```",
+    "```\nHP = 0x12345678\n```",
+    "```\n/Users/mac/out/app.apk",
+  ]) {
+    assert.doesNotMatch(markdown.render(source), /file-ref-candidate|code-block-file/, source);
+  }
+});
+
 test("shell fences get a run action only after the desktop opts in and the fence is closed", () => {
   const markdown = loadMarkdown();
   const source = "```bash\nnpm run dev\n```\n\n```js\nconsole.log(1)\n```\n\n```bash\nnpm te";

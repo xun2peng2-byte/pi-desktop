@@ -153,7 +153,7 @@ class PiServices {
       settings.extensions.push(implementation === "native" ? "+builtin:mcp" : "-builtin:mcp");
     }
     if (toolExposure != null) {
-      const names = ["browser", "database", "ssh_exec", "ssh_transfer", "generate_image", "describe_image", "test_run", "todo_batch", "apply_patch"];
+      const names = ["browser", "database", "ssh_exec", "ssh_transfer", "generate_image", "artifact", "describe_image", "test_run", "todo_batch", "apply_patch"];
       if (!toolExposure || typeof toolExposure !== "object" || Array.isArray(toolExposure) || Object.entries(toolExposure).some(([key, value]) => !names.includes(key) || !["direct", "model-only", "codemode", "deferred", "hidden"].includes(value))) throw new Error("工具暴露策略无效");
       settings.desktopToolExposure = toolExposure;
     }

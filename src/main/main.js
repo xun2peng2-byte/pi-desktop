@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -71,6 +71,10 @@ const dbManager = require("./db");
 const { VisionBridge } = require("./vision-bridge");
 const { BrowserManager } = require("./browser-manager");
 const { ImageGenerationBridge } = require("./image-generation-bridge");
+const { ArtifactStore } = require("./artifact-store");
+const { ArtifactBridge } = require("./artifact-bridge");
+const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
+const { registerArtifactIpc } = require("./artifacts-ipc");
 const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
@@ -87,6 +91,9 @@ const {
   restartContinuePrompt,
   canScheduleRecovery,
 } = require("./auto-continue");
+
+// pi-artifact:// 必须在 app ready 之前登记为标准安全协议，iframe 才能按独立来源加载。
+registerArtifactScheme(protocol);
 
 const DEV = !app.isPackaged && process.argv.includes("--dev");
 // DEV_WORKBENCH_BEGIN
@@ -403,6 +410,20 @@ const imageGenerationBridge = new ImageGenerationBridge({
   fetch: providerAutomation.fetch,
   loadModelRuntime: () => piServices.runtime(),
 });
+const artifactStore = new ArtifactStore({ root: path.join(getAgentDir(), "artifacts") });
+const artifactBridge = new ArtifactBridge({
+  store: artifactStore,
+  mapAgentPath: (value) => agentRuntime.toHostPath(value),
+  onChange: (payload) => sendToRenderer("artifacts:changed", payload),
+});
+const artifactThumbnails = new ArtifactThumbnails({ BrowserWindow, store: artifactStore });
+app.whenReady().then(() => {
+  protocol.handle(ARTIFACT_SCHEME, createArtifactProtocolHandler({ store: artifactStore, thumbnails: artifactThumbnails }));
+});
+registerArtifactIpc({
+  ipcMain, store: artifactStore, dialog, shell, fs, BrowserWindow, getWindow: () => win,
+  onChange: (payload) => sendToRenderer("artifacts:changed", payload),
+});
 
 // ---------------------------------------------------------------------------
 // Window
@@ -675,6 +696,7 @@ const channelManager = createChannelManager({
     ...visionBridge.environment(),
     ...browserManager.environment(),
     ...imageGenerationBridge.environment(),
+    ...artifactBridge.environment(),
   }),
   onChannelEvent: (payload) => {
     if (remoteControl) remoteControl.forwardChannelEvent(payload);
@@ -914,6 +936,10 @@ function startAgentBridges() {
       smokeLog(`image generation bridge failed: ${error && error.message}`);
       console.error("[image generation bridge]", error);
     }),
+    artifactBridge.startBridge().catch((error) => {
+      smokeLog(`artifact bridge failed: ${error && error.message}`);
+      console.error("[artifact bridge]", error);
+    }),
   ]);
 }
 
@@ -951,6 +977,7 @@ startAppLifecycle({
   visionBridge,
   browserManager,
   imageGenerationBridge,
+  artifactBridge,
   sshManager,
   remoteControl,
   confirmExit: () => confirmRunningSessions("退出应用"),

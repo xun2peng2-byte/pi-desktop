@@ -105,6 +105,24 @@ test("default application handles files and directories while reveal still uses 
   assert.deepEqual(revealed, [file]);
 });
 
+test("files without an associated application are revealed in the file manager instead", async (t) => {
+  const { root, handlers, revealed } = await setup(t, fs, { openDefaultPath: async () => "Failed to open path" });
+  const apk = path.join(root, "app-signed.apk");
+  await fsp.writeFile(apk, "apk");
+
+  assert.deepEqual(await handlers.get("files:openPath")(null, { path: apk }), {
+    ok: true,
+    revealed: true,
+    resolved: apk,
+    isDir: false,
+  });
+  assert.deepEqual(revealed, [apk]);
+
+  const failedDir = await handlers.get("files:openPath")(null, { path: root });
+  assert.equal(failedDir.ok, false, "目录打开失败不退回定位，避免在父目录里打开同一个目录");
+  assert.deepEqual(revealed, [apk]);
+});
+
 test("Linux file references resolve through the host mapper before opening", async (t) => {
   let target;
   const { root, handlers, opened } = await setup(t, fs, { mapAgentPath: (value) => value === "/home/me/file.txt" ? target : value });

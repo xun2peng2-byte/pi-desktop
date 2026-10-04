@@ -95,6 +95,16 @@
     );
   }
 
+  // 模型常把产物路径单独放进一个无语言围栏；只有这种「整块就是一个路径」的纯文本块才当文件引用，
+  // 带语言的块（bash 等）里的路径属于命令的一部分，保持原样。
+  const PATH_FENCE_LANGUAGES = new Set(["", "text", "txt", "plaintext", "plain", "path"]);
+
+  function fencedFilePath(item) {
+    if (!item.closed || !PATH_FENCE_LANGUAGES.has(item.lang.toLowerCase())) return "";
+    const value = item.code.trim();
+    return !value.includes("\n") && looksLikeFilePath(value) ? value : "";
+  }
+
   // 中文行文里网址后面常紧跟全角标点和正文，网址在这些字符处截断。
   const URL_CHAR = "[^\\s<)\"，。！？；：、（）【】「」《》“”‘’]";
   // 本机开发服务常被写成不带协议的 localhost:3000，补上 http:// 后同样可以点开。
@@ -250,12 +260,14 @@
         const run = runnable
           ? `<button type="button" data-run-code data-tip="在终端中运行" aria-label="在终端中运行">${RUN_ICON}</button>`
           : "";
+        const filePath = fencedFilePath(item);
+        const body = filePath ? fileCandidateHtml(escapeHtml(filePath), escapeHtml(filePath)) : escapeHtml(item.code);
         html.push(
-          `<pre class="code-block${item.lang ? "" : " code-block-plain"}">` +
+          `<pre class="code-block${item.lang ? "" : " code-block-plain"}${filePath ? " code-block-file" : ""}">` +
             `<div class="code-header">${language}<div class="code-actions" role="toolbar" aria-label="代码块操作">` +
             run +
             `<button type="button" data-copy data-tip="复制内容" aria-label="复制内容">${COPY_ICON}</button>` +
-            `</div></div><code>${escapeHtml(item.code)}</code></pre>`
+            `</div></div><code>${body}</code></pre>`
         );
         i++;
         continue;
