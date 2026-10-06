@@ -48,6 +48,8 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "tabs.js",
   "artifact-viewer.js",
   "artifact-dock.js",
+  "plan-mode.js",
+  "worktrees.js",
   "command-palette.js",
   "bootstrap.js",
 ]);

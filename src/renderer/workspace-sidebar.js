@@ -45,7 +45,7 @@ function projectItemEl(p, { running = false, phase = null, pinned = false, expan
   el.className =
     "project-item" +
     (pinned ? " pinned" : "") +
-    (p === state.cwd ? " active" : "") +
+    (p === state.cwd || (window.Worktrees && Worktrees.projectOf(state.cwd) === p) ? " active" : "") +
     (running ? " running" : "") +
     (expanded ? " expanded" : "");
   el.dataset.cwd = p;
@@ -112,8 +112,9 @@ function isRecentUnscopedSession(session) {
 
 function sessionsForProject(cwd) {
   const filter = state.sessionFilter.toLowerCase();
+  // 工作树里的会话挂在原项目下面
   return state.sessions.filter((session) =>
-    session.cwd === cwd &&
+    (session.cwd === cwd || (window.Worktrees && Worktrees.projectOf(session.cwd) === cwd)) &&
     !state.pinned.has(session.file) &&
     sessionMatchesFilter(session, filter)
   );
@@ -162,11 +163,14 @@ function renderProjectGroup(cwd, options) {
 }
 
 function renderProjects() {
-  const runningCwds = new Set(state.runningSessions.values());
+  // 工作树里运行的会话算在原项目头上
+  const ownerOf = (cwd) => (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
+  const runningCwds = new Set([...state.runningSessions.values()].map(ownerOf));
   const latestRuns = new Map();
   for (const run of state.runDetails.values()) {
-    const current = latestRuns.get(run.cwd);
-    if (!current || (run.startedAt || 0) > (current.startedAt || 0)) latestRuns.set(run.cwd, run);
+    const owner = ownerOf(run.cwd);
+    const current = latestRuns.get(owner);
+    if (!current || (run.startedAt || 0) > (current.startedAt || 0)) latestRuns.set(owner, run);
   }
   const filter = state.projectFilter.trim().toLowerCase();
   const matches = (cwd) => {
@@ -249,6 +253,7 @@ async function openProjectMenu(p, x, y) {
 
   const items = [
     { act: "new-session", label: "新建会话", icon: PROJ_MENU_SVGS.chat },
+    { act: "new-worktree-session", label: "在新工作树中新建会话", icon: PROJ_MENU_SVGS.git },
     { act: "open-git", label: "打开 Git 窗口", icon: PROJ_MENU_SVGS.git },
     { act: "pin", label: isPinned ? "取消固定" : "固定项目", icon: PROJ_MENU_SVGS.pin },
     { sep: true },
@@ -282,6 +287,8 @@ async function openProjectMenu(p, x, y) {
 
     if (act === "new-session") {
       await createProjectSession(p);
+    } else if (act === "new-worktree-session") {
+      if (window.Worktrees) await Worktrees.createSession(p);
     } else if (act === "open-git") {
       if (window.WorkspaceTabs) window.WorkspaceTabs.openGitTab(p);
       else if (window.GitPanel) window.GitPanel.openContext(p);
@@ -533,6 +540,10 @@ function buildSessionItemEl(session, opts) {
   if (running) el.classList.add(waiting ? "waiting" : "running");
   const size = formatSessionFileSize(session.size);
   const kernelBadge = sessionKernelBadge(session.kernel);
+  const worktree = !showProject && window.Worktrees ? Worktrees.forCwd(session.cwd) : null;
+  const worktreeBadge = worktree
+    ? `<span class="session-kernel session-worktree" data-tip="${escapeHtml(`在工作树 ${worktree.branch} 中`)}">⎇ ${escapeHtml(worktree.name)}</span>`
+    : "";
   const absTime = session.mtime ? new Date(session.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
   const timeHtml = `<span data-mtime="${session.mtime || 0}"${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(session.mtime)}</span>`;
   const stateMeta = running
@@ -546,7 +557,7 @@ function buildSessionItemEl(session, opts) {
     (waiting ? `<span class="session-attention waiting" data-tip="等待你确认"></span>` : running ? `<span class="session-live" data-tip="正在运行"></span>` : "") +
     (needsAttention ? `<span class="session-attention" data-tip="已完成，待查看"></span>` : "") +
     `</div>` +
-    `<div class="session-meta">${kernelBadge}${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +
+    `<div class="session-meta">${kernelBadge}${worktreeBadge}${projHtml}${stateMeta}${timeHtml}${size ? `<span>${size}</span>` : ""}</div>` +
     `</div><div class="session-actions">` +
     `<button class="session-pin" data-tip="${pinned ? "取消置顶" : "置顶"}"><svg viewBox="0 0 16 16"><path d="M10.2 2.2l3.6 3.6-1.3.5-2 2-.2 2.4-1 1L6.6 9 3.9 11.7l-.7-.7L5.9 8.3 3.2 5.6l1-1 2.4-.2 2-2 .5-1.3z" stroke-linejoin="round"/></svg></button>` +
     `<button class="session-del" data-tip="删除会话">${ICON_X_SM}</button>` +

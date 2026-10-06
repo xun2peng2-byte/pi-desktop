@@ -168,6 +168,8 @@ body.popout #sidebar-resizer { display: none; }
 .composer-session-controls .picker-btn { color: var(--text-dim); }
 .composer-session-controls .picker-btn:hover { color: var(--text); background: var(--bg-hover); }
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
 .composer-session-controls .picker-icon { width: 12.5px; height: 12.5px; color: var(--text-faint); }
 .composer-session-controls .picker-caret { width: 10px; height: 10px; }
@@ -295,3 +297,26 @@ body.popout #sidebar-resizer { display: none; }
   .kernel-switch button[data-kernel="codex"],
   .kernel-switch button[data-kernel="dsh"] { max-width: 72px; }
 }
+
+/* 工作树条：会话在独立工作树里时显示在标题栏下方 */
+.worktree-bar {
+  display: flex; flex: none; align-items: center; gap: 8px; flex-wrap: wrap;
+  min-height: 38px; padding: 5px 12px 5px 16px;
+  border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+  color: var(--text-dim); font-size: 12px;
+}
+.worktree-bar[hidden] { display: none; }
+.worktree-bar.busy { opacity: 0.7; }
+.worktree-bar .wt-icon { display: inline-flex; color: var(--accent); }
+.worktree-bar .wt-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.worktree-bar .wt-label { color: var(--text); font-weight: 620; }
+.worktree-bar .wt-branch { padding: 1px 6px; border-radius: 5px; background: var(--tint); color: var(--text); font: 11.5px var(--mono); }
+.worktree-bar .wt-base { color: var(--text-faint); }
+.worktree-bar .wt-stats { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.worktree-bar .wt-add { color: var(--green, #2ea043); font-variant-numeric: tabular-nums; }
+.worktree-bar .wt-del { color: var(--red, #d1242f); font-variant-numeric: tabular-nums; }
+.worktree-bar .wt-warn { color: var(--yellow, #b08800); }
+.worktree-bar .wt-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.worktree-bar .btn { height: 26px; padding: 0 10px; font-size: 12px; }
+.worktree-bar .wt-discard:hover:not(:disabled) { color: var(--red, #d1242f); border-color: color-mix(in srgb, var(--red, #d1242f) 40%, transparent); }
+.session-meta .session-worktree { color: var(--accent); border-color: var(--accent-border); }

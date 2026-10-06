@@ -165,6 +165,7 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
     BROWSER_TOOLS_EXTENSION_PATH,
     IMAGE_TOOLS_EXTENSION_PATH,
     path.join(ROOT, "src", "main", "extensions", "artifact-tools.ts"),
+    path.join(ROOT, "src", "main", "extensions", "plan-mode.ts"),
     APPLY_PATCH_EXTENSION_PATH,
     SSH_TOOLS_EXTENSION_PATH,
     DATABASE_TOOLS_EXTENSION_PATH,

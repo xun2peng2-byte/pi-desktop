@@ -24,6 +24,8 @@ function parseContextBreakdown(text) {
 
 function handleExtensionUi(req) {
   if (req && req.id && (req.id === activeModalId || modalQueue.some((item) => item && item.id === req.id))) return;
+  // 计划模式的方案审批：在聊天里的方案卡片上作答，不弹窗
+  if (window.PlanMode && PlanMode.showReview(req)) return;
   switch (req.method) {
     case "select":
     case "confirm":
@@ -69,6 +71,7 @@ function handleExtensionUi(req) {
 
 function resolveExtensionUi(id) {
   if (!id) return;
+  if (window.PlanMode) PlanMode.resolveReview(id);
   for (let index = modalQueue.length - 1; index >= 0; index -= 1) {
     if (modalQueue[index] && modalQueue[index].id === id) modalQueue.splice(index, 1);
   }

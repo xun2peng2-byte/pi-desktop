@@ -230,6 +230,7 @@
           </button>
         </div>
       </header>
+      <div id="worktree-bar" class="worktree-bar" role="region" aria-label="工作树" hidden></div>
 
       <div id="session-workspace" class="session-workspace">
       <div class="chat-surface">
@@ -313,6 +314,10 @@
                 </button>
                 <div id="permission-popover" class="picker-popover hidden" role="menu" aria-label="Agent 权限档位"></div>
               </div>
+              <button id="plan-mode-toggle" class="picker-btn plan-mode-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="计划模式" data-tip="计划模式：先调研并写出方案，确认后再动手">
+                <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.6h6.2a1.2 1.2 0 011.2 1.2v9.4a1.2 1.2 0 01-1.2 1.2H4.8a1.2 1.2 0 01-1.2-1.2V4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.2 6.2h4M6.2 8.7h4M6.2 11.2h2.4" stroke-linecap="round"/><path d="M2.6 2.2l1 1 1.8-1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="picker-label">计划</span>
+              </button>
               <button id="codex-fast-toggle" class="picker-btn codex-fast-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="Codex Fast 模式" data-tip="开启 Fast 模式" disabled>
                 <svg class="picker-icon codex-fast-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 1.8L3.7 8.2h3.5l-.6 6 5.7-7.4H8.8l.6-5z" stroke-linejoin="round"/></svg>
                 <span class="picker-label">Fast</span>

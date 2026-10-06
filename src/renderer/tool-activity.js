@@ -186,7 +186,7 @@ function toolRowMeta(name, block) {
 }
 
 // 常见内建工具：动作名已经说清楚了，行里不再重复原始工具名（DSH 同样只给动作名）。
-const TOOL_COMMON_NAMES = new Set(["read", "edit", "write", "apply_patch", "bash", "todo", "todo_batch", "grep", "glob", "web_search", "artifact"]);
+const TOOL_COMMON_NAMES = new Set(["read", "edit", "write", "apply_patch", "bash", "todo", "todo_batch", "grep", "glob", "web_search", "artifact", "enter_plan_mode", "exit_plan_mode"]);
 
 /** 展示用工具名：只有标签不足以区分的工具才补上原始名称，避免行内噪音。 */
 function toolRowKey(name) {
@@ -450,6 +450,11 @@ function finalAnswerAssistantBlocks(turnBlocks) {
   return list;
 }
 
+/** exit_plan_mode 的工具块不进活动批次，单独作为方案卡片显示。 */
+function isPlanCardBlock(block) {
+  return !!block && block.kind === "tool" && block.name === "exit_plan_mode";
+}
+
 function decorateCompletedTurnBlocks(blocks, userBlock) {
   const userIndex = blocks.indexOf(userBlock);
   if (userIndex < 0) return null;
@@ -479,9 +484,10 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
   // 连续答复文本（如「分析…」+「总结…」两条无工具消息）留在可见区，不折叠。
   const answerBlocks = new Set(finalAnswerAssistantBlocks(turnBlocks));
   const finalIndex = blocks.indexOf(finalBlock);
+  // 方案卡片留在可见区：回看时一眼能看到这一轮是按哪个方案做的
   const processItems = blocks
     .slice(userIndex + 1, finalIndex)
-    .filter((block) => !answerBlocks.has(block) && !["runStats", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
+    .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && !["runStats", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
   let processBlock = null;
   if (processItems.length) {
     processBlock = {
@@ -978,6 +984,11 @@ function renderToolCard(el, block) {
   else delete el.dataset.toolCallId;
   if (block.name === "subagent") {
     renderSubagentCard(el, block);
+    return;
+  }
+  // 计划模式提交的方案：聊天里的方案卡片，等待用户批准
+  if (block.name === "exit_plan_mode" && window.PlanMode) {
+    PlanMode.renderToolBlock(el, block);
     return;
   }
   if (isArtifactCardBlock(block)) {

@@ -4,11 +4,13 @@
 // RPC 事件处理
 // ---------------------------------------------------------------------------
 
-/** artifact 工具调用的参数片段交给侧栏实时显示（模型还在写，工具尚未执行）。 */
+/** artifact / exit_plan_mode 工具调用的参数片段交给侧栏、方案卡片实时显示（模型还在写，工具尚未执行）。 */
 function forwardArtifactToolCall(message, assistantEvent) {
-  if (!window.ArtifactDock || !assistantEvent || !/^toolcall_/.test(assistantEvent.type || "")) return;
+  if (!assistantEvent || !/^toolcall_/.test(assistantEvent.type || "")) return;
   const part = Array.isArray(message.content) ? message.content[assistantEvent.contentIndex] : null;
-  if (!part || part.type !== "toolCall" || part.name !== "artifact") return;
+  if (!part || part.type !== "toolCall") return;
+  if (part.name === "exit_plan_mode" && window.PlanMode) PlanMode.onToolCallPart(part);
+  if (part.name !== "artifact" || !window.ArtifactDock) return;
   ArtifactDock.onToolCallPart(part, assistantEvent.type === "toolcall_end");
 }
 
@@ -217,6 +219,8 @@ function handleEvent(raw) {
 
     case "agent_end":
     case "agent_settled":
+      if (window.Worktrees) Worktrees.refresh(400);
+      if (window.PlanMode && !event.willRetry && !event.autoRetryPending) PlanMode.settle();
       if (event.type === "agent_end") {
         if (event.error && !event.willRetry && !event.autoRetryPending) {
           const lastAgentError = agentErrors.get(eventFile);
@@ -419,7 +423,10 @@ function handleEvent(raw) {
           if (part.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
             const toolBlock = toolBlockFromCall(part);
             state.toolBlocks.set(part.id, toolBlock);
-            appendToolBlock(toolBlock, { startedAt: message.timestamp });
+            if (isPlanCardBlock(toolBlock)) {
+              closeCurrentActivityGroup();
+              appendBlock(toolBlock);
+            } else appendToolBlock(toolBlock, { startedAt: message.timestamp });
           }
         }
         // 每条助手消息落地即刷新右上角 token/上下文统计，
@@ -453,6 +460,7 @@ function handleEvent(raw) {
       block.duration = null;
       block.output = "";
       block.details = null;
+      block.streaming = false;
       if (event.parentToolCallId) {
         let parent = state.toolBlocks.get(event.parentToolCallId);
         if (!parent) {
@@ -463,6 +471,12 @@ function handleEvent(raw) {
         block.parentTool = parent;
         (parent.nestedTools ||= []).push(block);
         rerenderBlock(parent);
+      } else if (isPlanCardBlock(block)) {
+        // 方案卡片不并入「已执行 N 项操作」：单独一块，后续操作另起一批
+        if (!block.el) {
+          closeCurrentActivityGroup();
+          appendBlock(block);
+        } else rerenderBlock(block);
       } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
       else rerenderBlock(block);
       if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolStart(block);
@@ -503,6 +517,7 @@ function handleEvent(raw) {
       if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
       if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
       if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
+      else if (window.Worktrees && /^(edit|write|apply_patch|bash)$/.test(block.name || "")) Worktrees.refresh(600);
       rerenderBlock(block);
       scrollToBottom();
       return;

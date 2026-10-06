@@ -149,6 +149,8 @@ function updatePickerLabels() {
     levelLabel ? `选择模型与推理等级（当前：${modelLabel} · ${levelLabel}）` : `选择模型（当前：${modelLabel}）`
   );
   updateCodexFastToggle();
+  if (window.PlanMode) PlanMode.sync();
+  if (window.Worktrees) Worktrees.refresh();
 }
 
 /** 根面板：模型 / 推理等级两行，行尾显示当前值与抽屉入口箭头 */

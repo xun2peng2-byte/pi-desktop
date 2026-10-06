@@ -85,6 +85,8 @@ const TOOL_EXTRA_LABELS = {
   glob: "查找",
   find: "查找",
   artifact: "Artifact",
+  exit_plan_mode: "提交方案",
+  enter_plan_mode: "进入计划模式",
   bash: "Bash",
   shell: "Bash",
   exec: "Bash",
@@ -128,6 +130,9 @@ function toolKeyArg(args, toolName = "") {
   if (!args || typeof args !== "object") return "";
   if (toolName === "apply_patch") return applyPatchKeyArg(args.patch);
   // Artifact 的 content 可能有几千行：行内只显示标题或 id。
+  // 方案正文可能很长：行内不显示；进入计划模式只显示理由
+  if (toolName === "exit_plan_mode") return "";
+  if (toolName === "enter_plan_mode") return argText(args.reason) || "先调研并给出方案";
   if (toolName === "artifact") {
     if (args.action === "fill") {
       // 行里显示这一节的标题（content 以「## 标题」开头），没有时退回章节 key

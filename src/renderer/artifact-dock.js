@@ -3,7 +3,7 @@
 // 每个会话记住自己打开的是哪个 Artifact，切回会话时恢复。
 "use strict";
 
-/* global ArtifactViewer, ArtifactDoc, WorkspaceTabs */
+/* global ArtifactViewer, ArtifactDoc, WorkspaceTabs, sendTextPrompt */
 
 window.ArtifactDock = (() => {
   const ID_RE = /^[a-f0-9]{12}$/;
@@ -222,8 +222,20 @@ window.ArtifactDock = (() => {
     if (viewer.id === payload.id) viewer.refresh();
   }
 
+  // -------------------------------------------------------------------------
+  // 代用户发请求（选区修改等）
+  // -------------------------------------------------------------------------
+
+  /** 让当前会话的模型处理一条关于 Artifact 的请求：回到会话视图、在侧栏打开它（看着它被改），再发送。 */
+  async function askAgent(text, { artifactId = null } = {}) {
+    if (window.WorkspaceTabs) WorkspaceTabs.activateCurrentSession();
+    suppressAutoOpen = false;
+    if (artifactId) open(artifactId);
+    return sendTextPrompt(text);
+  }
+
   return {
-    init, open, close, syncSession, onRunStart, onToolCallPart, onToolStart, onToolEnd,
+    init, open, close, syncSession, onRunStart, onToolCallPart, onToolStart, onToolEnd, askAgent,
     isOpen: () => isOpen,
     currentId: () => (viewer ? viewer.id : null),
   };

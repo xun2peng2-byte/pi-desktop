@@ -102,6 +102,22 @@ class PiServices {
       trusted: decision === true || (decision == null && settings.defaultProjectTrust === "always") };
   }
 
+  /** 新建的工作树沿用原项目的信任决定，项目里的 .pi 资源和 MCP 才能照常加载。 */
+  async copyTrust(fromCwd, toCwd) {
+    if (!fromCwd || !toCwd) return;
+    if (this.agentRuntime?.isWsl) {
+      const inspected = await this.runTrust(fromCwd, "inspect");
+      if (!inspected.success) return;
+      const { decision } = JSON.parse(inspected.stdout);
+      if (decision === true || decision === false) await this.runTrust(toCwd, "set", decision);
+      return;
+    }
+    const { ProjectTrustStore } = await this.sdk();
+    const store = new ProjectTrustStore(this.getAgentDir());
+    const decision = store.get(fromCwd);
+    if (decision === true || decision === false) store.set(toCwd, decision);
+  }
+
   async setTrust(decision) {
     if (decision !== true && decision !== false && decision !== null) throw new Error("无效的信任决定");
     const cwd = this.getCwd();

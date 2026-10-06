@@ -1247,6 +1247,19 @@ async function resolveChatReferenceContext(referenceAtts) {
 async function sendCurrentInput() {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
+  // 「/plan 要做的事」：进入计划模式，后面的内容照常发出；只有 /plan 时只切换模式
+  if (window.PlanMode && /^\/plan(\s|$)/i.test(els.input.value.trim())) {
+    const rest = await PlanMode.consumeCommand(els.input.value);
+    if (rest !== null) {
+      els.input.value = rest;
+      autogrow();
+      saveComposerDraft();
+      if (!rest && !state.pendingAttachments.length) {
+        updateSendEnabled();
+        return false;
+      }
+    }
+  }
   const text = els.input.value.trim();
   const richHtml = typeof els.input.getRichHtml === "function" ? els.input.getRichHtml() : "";
   const atts = state.pendingAttachments.slice();
@@ -1366,6 +1379,26 @@ async function sendCurrentInput() {
 }
 
 els.btnSend.addEventListener("click", sendCurrentInput);
+
+/**
+ * 由其他模块代用户发一条纯文本消息（Artifact 选区修改、执行计划等），输入框里的草稿保持不动。
+ * 运行中同样进入本地队列，当前回复结束后自动发送。
+ */
+async function sendTextPrompt(text) {
+  const message = String(text || "").trim();
+  if (!message) return false;
+  if (!(await ensureConversationReady())) return false;
+  const item = { id: ++queueSeq, rawText: message, rawHtml: "", atts: [], message, images: [] };
+  if (state.isStreaming) {
+    const qs = queueState();
+    qs.items.push(item);
+    qs.paused = false;
+    renderQueueChips();
+    toast("已加入队列，当前回复完成后自动发送", "info", 2600);
+    return true;
+  }
+  return await sendQueueItem(item);
+}
 
 function addComposerText(value) {
   const text = String(value || "").trim();
@@ -1614,7 +1647,11 @@ function updateSlashPopup() {
     return;
   }
   const query = match[1].toLowerCase();
-  slashItems = state.commands
+  // 桌面端自己的 /plan（计划模式）排在 pi 的命令前面
+  const desktopCommands = window.PlanMode && PlanMode.available()
+    ? [{ name: "plan", description: "进入计划模式：先调研并给出方案，批准后再动手（可接要做的事）" }]
+    : [];
+  slashItems = [...desktopCommands, ...state.commands.filter((c) => c.name !== "plan")]
     .filter((c) => c.name && c.name.toLowerCase().includes(query))
     .slice(0, 12);
   slashIndex = 0;

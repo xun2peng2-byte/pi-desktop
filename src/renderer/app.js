@@ -502,6 +502,9 @@ function messageImages(message) {
 
 function projectName(p) {
   if (isEmptyProjectCwd(p)) return "空项目";
+  // 工作树显示为「原项目 ⎇ 名字」
+  const worktree = window.Worktrees && Worktrees.forCwd(p);
+  if (worktree) return `${projectName(worktree.project)} ⎇ ${worktree.name}`;
   const value = String(p || "");
   return value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || value;
 }
@@ -528,7 +531,10 @@ function parseUserMessage(rawText) {
 // 应用内确认弹窗（Electron 不支持 window.confirm）
 // ---------------------------------------------------------------------------
 
-function confirmDialog({ title, message, okText = "确定", cancelText = "取消", danger = false }) {
+/**
+ * 确认弹窗。传 input（{ value, placeholder, label }）时多一个输入框，确定后返回输入的文字（取消返回 false）。
+ */
+function confirmDialog({ title, message, okText = "确定", cancelText = "取消", danger = false, input = null }) {
   return new Promise((resolve) => {
     const m = els.appModal;
     m.innerHTML = "";
@@ -540,6 +546,17 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
       msg.className = "modal-message";
       msg.textContent = message;
       m.appendChild(msg);
+    }
+    let field = null;
+    if (input) {
+      field = document.createElement("input");
+      field.type = "text";
+      field.className = "modal-input";
+      field.value = input.value || "";
+      field.placeholder = input.placeholder || "";
+      field.spellcheck = false;
+      if (input.label) field.setAttribute("aria-label", input.label);
+      m.appendChild(field);
     }
     const buttons = document.createElement("div");
     buttons.className = "modal-buttons";
@@ -557,12 +574,27 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
       els.appModalOverlay.classList.add("hidden");
       resolve(value);
     };
+    const confirm = () => done(field ? field.value.trim() : true);
     cancelBtn.addEventListener("click", () => done(false));
-    okBtn.addEventListener("click", () => done(true));
+    okBtn.addEventListener("click", confirm);
     els.appModalOverlay.onclick = (e) => {
       if (e.target === els.appModalOverlay) done(false);
     };
     els.appModalOverlay.classList.remove("hidden");
-    okBtn.focus();
+    if (field) {
+      field.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          confirm();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          done(false);
+        }
+      });
+      field.focus();
+      field.select();
+    } else {
+      okBtn.focus();
+    }
   });
 }

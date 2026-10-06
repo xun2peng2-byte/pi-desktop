@@ -37,13 +37,19 @@ function sendJson(response, status, payload) {
 }
 
 class ArtifactBridge {
-  constructor({ store, mapAgentPath = (value) => value, onChange = () => {} } = {}) {
+  constructor({ store, planModes = null, mapAgentPath = (value) => value, onChange = () => {}, onPlanChange = () => {} } = {}) {
     this.store = store;
+    this.planModes = planModes;
+    this.onPlanChange = onPlanChange;
     this.mapAgentPath = mapAgentPath;
     this.onChange = onChange;
     this.server = null;
     this.bridge = null;
     this.token = crypto.randomBytes(24).toString("hex");
+  }
+
+  isPlanSession(sessionFile) {
+    return !!(this.planModes && sessionFile && this.planModes.isOn(this.mapAgentPath(sessionFile)));
   }
 
   environment() {
@@ -58,6 +64,17 @@ class ArtifactBridge {
       this.store.markAgentSeen(body.id);
       const truncated = Buffer.byteLength(content, "utf8") > READ_LIMIT;
       return { ok: true, action, artifact, version, content: truncated ? content.slice(0, READ_LIMIT) : content, truncated };
+    }
+    // 计划模式扩展读写本会话的计划模式开关（同一个按会话文件查询的本地桥顺带回答）
+    if (action === "plan-state") {
+      return { ok: true, action, plan: this.isPlanSession(body.sessionFile) };
+    }
+    if (action === "plan-set") {
+      if (!this.planModes || !body.sessionFile) throw new Error("计划模式不可用");
+      const sessionFile = this.mapAgentPath(body.sessionFile);
+      const plan = this.planModes.set(sessionFile, body.on === true);
+      this.onPlanChange({ sessionFile, on: plan });
+      return { ok: true, action, plan };
     }
     // 新一轮开始前：本会话的 Artifact 里有哪些被用户直接改过（提醒模型先读再改）
     if (action === "user-edits") {

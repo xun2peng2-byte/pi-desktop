@@ -633,6 +633,25 @@ function createChannelManager(deps) {
     return true;
   }
 
+  /**
+   * 目录即将被删除（清理工作树）：停掉这个目录下所有空闲的进程（含备用进程）。
+   * 有会话正在运行，或它就是当前显示的会话时拒绝，交给调用方提示用户。
+   */
+  function releaseCwd(cwd) {
+    const channels = [...new Set([...pool.values(), ...startingChannels])].filter((channel) => channel.cwd === cwd && !channel.dead);
+    if (channels.some((channel) => isChannelBusy(channel))) return { ok: false, busy: true };
+    if (channels.some((channel) => channel.sessionFile && channel.sessionFile === activeKey)) return { ok: false, active: true };
+    for (const channel of channels) {
+      if (startingChannels.has(channel)) {
+        startingChannels.delete(channel);
+        channel.client.stop();
+      } else {
+        disposeChannel(channel, "worktree removed");
+      }
+    }
+    return { ok: true };
+  }
+
   function ensureChannelCapacity({ prewarm = false, reserveSlots = 0 } = {}) {
     const targetSize = Math.max(1, MAX_POOL - Math.max(0, reserveSlots));
     if (channelCount() < targetSize) return true;
@@ -1816,6 +1835,7 @@ function createChannelManager(deps) {
     resetAutoContinue,
     pushPoolStatus,
     poolStatus,
+    releaseCwd,
     runningSessions,
     resumeInterruptedSessions,
     reapPool,

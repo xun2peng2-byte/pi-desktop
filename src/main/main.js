@@ -75,6 +75,8 @@ const { ArtifactStore } = require("./artifact-store");
 const { ArtifactBridge } = require("./artifact-bridge");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
+const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
+const { WorktreeStore, createWorktreeService, registerWorktreeIpc } = require("./worktrees");
 const { registerAppIpc } = require("./app-ipc");
 const { forkUserMessage, registerAgentIpc, sendCommand: sendAgentCommand } = require("./agent-ipc");
 const { registerPlatformIpc } = require("./ipc-services");
@@ -179,6 +181,12 @@ try { fs.mkdirSync(emptyProjectCwd, { recursive: true }); } catch (error) {
 activeGeneralSettings.emptyProjectCwd = emptyProjectCwd;
 configStore.fallbackCwd = emptyProjectCwd;
 for (const directory of [emptyProjectCwd, ...(configStore.read().emptyProjectDirectories || [])]) configStore.excludedProjects.add(directory);
+// 工作树目录不进项目列表：它的会话挂在原项目下面显示
+const worktreeStore = new WorktreeStore({ file: path.join(app.getPath("userData"), "worktrees.json") });
+const excludeWorktreeProjects = () => {
+  for (const record of worktreeStore.list()) configStore.excludedProjects.add(record.cwd);
+};
+excludeWorktreeProjects();
 const agentRuntime = new AgentEnvironment({ environment: activeGeneralSettings.agentEnvironment, distribution: activeGeneralSettings.wslDistribution });
 require("./agent-environment").configureAgentEnvironment(agentRuntime);
 require("./sessions").configureSessionPathMapper((value) => agentRuntime.toHostPath(value));
@@ -196,6 +204,9 @@ const loadConfig = () => configStore.read();
 // 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
 const resolveStartupCwd = () => {
   const lastCwd = loadConfig().lastCwd;
+  // 上次停在工作树里：目录还在就回到那里，否则回到它的原项目
+  const worktree = worktreeStore.get(lastCwd);
+  if (worktree) return fs.existsSync(worktree.cwd) ? worktree.cwd : usableProjectCwd(worktree.project, emptyProjectCwd);
   return configStore.excludedProjects.has(lastCwd) ? emptyProjectCwd : usableProjectCwd(lastCwd, emptyProjectCwd);
 };
 const saveConfig = (config) => configStore.write(config);
@@ -411,8 +422,13 @@ const imageGenerationBridge = new ImageGenerationBridge({
   loadModelRuntime: () => piServices.runtime(),
 });
 const artifactStore = new ArtifactStore({ root: path.join(getAgentDir(), "artifacts") });
+const planModeStore = new PlanModeStore({ file: path.join(app.getPath("userData"), "plan-mode-sessions.json") });
+const broadcastPlanMode = (payload) => sendToRenderer("planMode:changed", payload);
+registerPlanModeIpc({ ipcMain, store: planModeStore, onChange: broadcastPlanMode });
 const artifactBridge = new ArtifactBridge({
   store: artifactStore,
+  planModes: planModeStore,
+  onPlanChange: broadcastPlanMode,
   mapAgentPath: (value) => agentRuntime.toHostPath(value),
   onChange: (payload) => sendToRenderer("artifacts:changed", payload),
 });
@@ -862,6 +878,18 @@ const piServices = new PiServices({ resolvePiCli, getAgentDir, agentRuntime, get
     if (!/^https:\/\//i.test(url)) throw new Error("登录地址必须使用 HTTPS");
     return shell.openExternal(url);
   }, sendToRenderer });
+const worktreeService = createWorktreeService({
+  git,
+  store: worktreeStore,
+  isCwdBusy: (cwd) => channelManager.poolStatus().some((entry) => entry.cwd === cwd),
+  releaseCwd: (cwd) => channelManager.releaseCwd(cwd),
+  copyTrust: (fromCwd, toCwd) => piServices.copyTrust(fromCwd, toCwd),
+  onChange: (change) => {
+    excludeWorktreeProjects();
+    sendToRenderer("worktrees:changed", change);
+  },
+});
+registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore });
 const platformIpc = registerPlatformIpc({
   piServices,
   getGeneralSettings: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd),

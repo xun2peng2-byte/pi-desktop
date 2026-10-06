@@ -23,6 +23,9 @@ window.ArtifactViewer = (() => {
     next: '<svg viewBox="0 0 16 16"><path d="M6.2 3.5L10.7 8l-4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     expand: '<svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.3 2.7L9 7M6.5 13.5h-4v-4M2.7 13.3L7 9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round"/></svg>',
+    spark: '<svg viewBox="0 0 16 16"><path d="M8 2.2l1.3 3.4 3.5 1.3-3.5 1.3L8 11.7 6.7 8.2 3.2 6.9l3.5-1.3z" stroke-linejoin="round"/><path d="M12.6 10.6l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" stroke-linejoin="round"/></svg>',
+    pencil: '<svg viewBox="0 0 16 16"><path d="M10.6 2.9l2.5 2.5-7.4 7.4-3 .5.5-3z" stroke-linejoin="round"/><path d="M9.3 4.2l2.5 2.5" stroke-linecap="round"/></svg>',
+    send: '<svg viewBox="0 0 16 16"><path d="M8 13V3.5M4 7.2L8 3.2l4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     html: '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M2 5.5h12" stroke-linecap="round"/><path d="M6.6 8.2L5 9.8l1.6 1.6M9.4 8.2L11 9.8l-1.6 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     markdown: '<svg viewBox="0 0 16 16"><path d="M4.2 1.8h4.6l3 3v9.4H4.2z" stroke-linejoin="round"/><path d="M8.8 1.8v3h3M6 8h4M6 10.5h4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     svg: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="10.5" r="3"/><path d="M8.5 2.5l5 8.5h-6.5" stroke-linejoin="round"/></svg>',
@@ -58,6 +61,26 @@ window.ArtifactViewer = (() => {
     target.insertAdjacentHTML("beforeend", CARET);
   }
 
+  // 选中文字后的快捷要求；「AI 修改…」让用户自己写
+  const SELECTION_ACTIONS = [
+    { act: "rewrite", label: "改写", instruction: "改写得更清楚、更通顺，意思不变" },
+    { act: "shorten", label: "精简", instruction: "精简，删掉冗余的话，保留关键信息" },
+    { act: "expand", label: "扩写", instruction: "扩写，补充具体的细节、数字或例子" },
+  ];
+  const SELECTION_TEXT_LIMIT = 1500;
+  const SELECTION_SOURCE_LIMIT = 6000;
+
+  const clip = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
+
+  /** 发给会话的修改请求：带上选中的文字和它所在段落的 Markdown 原文，模型据此用 update 精确替换。 */
+  function selectionPrompt(artifact, selection, instruction) {
+    const quote = clip(selection.text, SELECTION_TEXT_LIMIT).split("\n").map((line) => `> ${line}`).join("\n");
+    const source = clip(selection.source, SELECTION_SOURCE_LIMIT);
+    return `请修改 Artifact「${artifact.title}」（id: ${artifact.id}）中我选中的这部分：\n\n${quote}\n\n` +
+      `它所在段落的 Markdown 原文：\n\n\`\`\`\`markdown\n${source}\n\`\`\`\`\n\n要求：${instruction}\n\n` +
+      "只改选中的部分（为了通顺可以微调同一段落），其他内容保持不变。用 artifact action=update，old_str 从上面的原文里逐字截取。改完用一句话说明改了什么。";
+  }
+
   function sectionLabel(intent) {
     const text = String(intent || "");
     const head = text.split(/[:：]/)[0].trim();
@@ -91,6 +114,7 @@ window.ArtifactViewer = (() => {
       this.renderQueued = false;
       this.follow = true;
       this.menuEl = null;
+      this.selectionBar = null;
       this.root.innerHTML = '<div class="av"><header class="av-bar"></header><div class="av-stage"></div></div>';
       host.appendChild(this.root);
       this.bind();
@@ -99,6 +123,7 @@ window.ArtifactViewer = (() => {
 
     destroy() {
       this.closeMenu();
+      this.hideSelectionBar();
       viewers.delete(this);
       this.request++;
       this.listeners.abort();
@@ -314,6 +339,7 @@ window.ArtifactViewer = (() => {
     }
 
     render() {
+      if (this.selectionBar && !this.selectionBar.contains(document.activeElement)) this.hideSelectionBar();
       this.renderHeader();
       const stage = this.stage;
       if (!stage) return;
@@ -615,6 +641,138 @@ window.ArtifactViewer = (() => {
     }
 
     // -----------------------------------------------------------------------
+    // 选中文字 → 让 AI 修改
+    // -----------------------------------------------------------------------
+
+    /** 当前选区落在文档的哪些块上：返回选中的文字与这些块的原文；不可用时返回 null。 */
+    selectionInfo() {
+      if (!this.artifact || this.artifact.type !== "markdown" || this.view !== "preview") return null;
+      if (!this.isLatest() || this.stream || this.draft || this.editing) return null;
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+      const range = selection.getRangeAt(0);
+      const doc = this.root.querySelector(".ad-doc");
+      if (!doc || !doc.contains(range.commonAncestorContainer)) return null;
+      const text = selection.toString().trim();
+      if (text.length < 2) return null;
+      const blockOf = (node) => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(".ad-block, .ad-pending");
+      const elements = this.blockEls.map((entry) => entry.el);
+      const first = elements.indexOf(blockOf(range.startContainer));
+      let last = elements.indexOf(blockOf(range.endContainer));
+      // 三击选中整段时选区终点落在下一块的开头：那一块并没有被选中
+      if (last > first && range.endOffset === 0) last--;
+      if (first < 0 || last < first) return null;
+      const blocks = elements.slice(first, last + 1).map((el) => el.__block).filter((block) => block && block.kind === "md");
+      if (!blocks.length) return null;
+      return { text, source: blocks.map((block) => block.source).join("\n\n"), rect: range.getBoundingClientRect() };
+    }
+
+    onSelectionEnd() {
+      // 等浏览器把选区定下来（双击选词、Shift+方向键）
+      requestAnimationFrame(() => {
+        const info = this.selectionInfo();
+        if (info) this.showSelectionBar(info);
+        else if (this.selectionBar && !this.selectionBar.contains(document.activeElement)) this.hideSelectionBar();
+      });
+    }
+
+    showSelectionBar(info) {
+      this.hideSelectionBar();
+      const bar = document.createElement("div");
+      bar.className = "av-sel-bar";
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "让 AI 修改选中的文字");
+      bar.innerHTML =
+        `<span class="av-sel-ai">${ICONS.spark}</span>` +
+        SELECTION_ACTIONS.map((item) => `<button type="button" data-sel-act="${item.act}">${item.label}</button>`).join("") +
+        '<button type="button" data-sel-act="custom">AI 修改…</button>' +
+        '<span class="av-sel-sep" aria-hidden="true"></span>' +
+        `<button type="button" class="av-sel-icon" data-sel-act="edit" data-tip="自己编辑这一段" aria-label="自己编辑这一段">${ICONS.pencil}</button>`;
+      document.body.appendChild(bar);
+      this.selectionBar = bar;
+      this.selection = info;
+      this.placeSelectionBar();
+      // 按下按钮不要清掉文档里的选区
+      bar.addEventListener("mousedown", (event) => {
+        if (!event.target.closest("input")) event.preventDefault();
+      });
+      bar.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-sel-act]");
+        if (!button) return;
+        const act = button.dataset.selAct;
+        if (act === "custom") return this.showSelectionInput();
+        if (act === "send") return this.submitSelectionInput();
+        if (act === "edit") {
+          const el = this.blockEls.find((entry) => entry.el.__block && this.selection.source.startsWith(entry.el.__block.source))?.el;
+          this.hideSelectionBar();
+          window.getSelection()?.removeAllRanges();
+          if (el) this.startEdit(el);
+          return;
+        }
+        const preset = SELECTION_ACTIONS.find((item) => item.act === act);
+        if (preset) this.askAboutSelection(preset.instruction);
+      });
+    }
+
+    placeSelectionBar() {
+      const bar = this.selectionBar;
+      const rect = this.selection && this.selection.rect;
+      if (!bar || !rect) return;
+      const width = bar.offsetWidth;
+      const height = bar.offsetHeight;
+      const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8));
+      const above = rect.top - height - 8;
+      bar.style.left = `${Math.round(left)}px`;
+      bar.style.top = `${Math.round(above >= 8 ? above : Math.min(rect.bottom + 8, window.innerHeight - height - 8))}px`;
+    }
+
+    showSelectionInput() {
+      const bar = this.selectionBar;
+      if (!bar) return;
+      bar.classList.add("av-sel-bar--input");
+      bar.innerHTML =
+        `<span class="av-sel-ai">${ICONS.spark}</span>` +
+        '<input type="text" class="av-sel-input" placeholder="告诉 AI 怎么改，例如：语气更正式" aria-label="修改要求" maxlength="500">' +
+        `<button type="button" class="av-sel-icon av-sel-send" data-sel-act="send" data-tip="发送" aria-label="发送">${ICONS.send}</button>`;
+      this.placeSelectionBar();
+      const input = bar.querySelector("input");
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          this.submitSelectionInput();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          this.hideSelectionBar();
+        }
+      });
+      input.focus();
+    }
+
+    submitSelectionInput() {
+      const value = this.selectionBar?.querySelector("input")?.value.trim();
+      if (value) this.askAboutSelection(value);
+      else this.selectionBar?.querySelector("input")?.focus();
+    }
+
+    hideSelectionBar() {
+      if (!this.selectionBar) return;
+      this.selectionBar.remove();
+      this.selectionBar = null;
+      this.selection = null;
+    }
+
+    askAboutSelection(instruction) {
+      const selection = this.selection;
+      const artifact = this.artifact;
+      this.hideSelectionBar();
+      if (!selection || !artifact) return;
+      window.getSelection()?.removeAllRanges();
+      if (!this.ctx.askAgent) return this.ctx.toast("当前无法发送给模型", "warning");
+      Promise.resolve(this.ctx.askAgent(selectionPrompt(artifact, selection, instruction), { artifactId: artifact.id }))
+        .catch((error) => this.ctx.toast(errorText(error), "error"));
+    }
+
+    // -----------------------------------------------------------------------
     // 操作
     // -----------------------------------------------------------------------
 
@@ -768,12 +926,25 @@ window.ArtifactViewer = (() => {
       this.root.addEventListener("wheel", (event) => {
         if (event.deltaY < 0 && (this.stream || this.draft)) this.follow = false;
       }, { passive: true });
+      // 选中文档里的文字：浮出「让 AI 改」工具条
+      this.root.addEventListener("mouseup", (event) => {
+        if (event.button === 0 && event.target.closest(".ad-doc")) this.onSelectionEnd();
+      });
+      this.root.addEventListener("keyup", (event) => {
+        if (event.shiftKey && event.target.closest && !event.target.closest("textarea, input")) this.onSelectionEnd();
+      });
+      this.root.addEventListener("scroll", () => this.hideSelectionBar(), { capture: true, passive: true });
       const { signal } = this.listeners;
+      document.addEventListener("mousedown", (event) => {
+        if (this.selectionBar && !this.selectionBar.contains(event.target)) this.hideSelectionBar();
+      }, { signal });
       document.addEventListener("click", (event) => {
         if (this.menuEl && !event.target.closest(".av-menu")) this.closeMenu();
       }, { signal });
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") this.closeMenu();
+        if (event.key !== "Escape") return;
+        this.closeMenu();
+        this.hideSelectionBar();
       }, { signal });
       window.addEventListener("blur", () => this.closeMenu(), { signal });
     }

@@ -463,7 +463,13 @@ function createBlocksFromMessages(messages, options = {}) {
       for (const part of message.content || []) {
         if (part.type !== "toolCall") continue;
         const toolBlock = toolBlockFromCall(part);
-        attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, { startedAt: message.timestamp });
+        if (isPlanCardBlock(toolBlock)) {
+          // 方案卡片单独一块；之后的工具调用另起一批
+          activityGroup = null;
+          blocks.push(toolBlock);
+        } else {
+          attachToolToActivityGroup(ensureActivityGroup(message.timestamp), toolBlock, { startedAt: message.timestamp });
+        }
         if (toolBlock.toolCallId) toolBlocks.set(toolBlock.toolCallId, toolBlock);
       }
       continue;
@@ -496,7 +502,7 @@ function createBlocksFromMessages(messages, options = {}) {
       restoreNestedCalls(toolBlock, message.nestedCalls);
       if (turn) turn.cost += message.usage?.cost?.total || 0;
       const endedAt = timestampMs(message.timestamp);
-      if (endedAt != null && (toolBlock.group.endedAt == null || endedAt > toolBlock.group.endedAt)) toolBlock.group.endedAt = endedAt;
+      if (endedAt != null && toolBlock.group && (toolBlock.group.endedAt == null || endedAt > toolBlock.group.endedAt)) toolBlock.group.endedAt = endedAt;
       continue;
     }
 

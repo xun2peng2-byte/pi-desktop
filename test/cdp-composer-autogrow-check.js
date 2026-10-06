@@ -1,6 +1,6 @@
 "use strict";
 
-// 通过 test_run(ui=true) 运行；验证输入框空态紧凑、输入后增高、超限后滚动。
+// 通过 test_run(ui=true) 运行；验证输入框始终独占一行、输入后增高、超限后滚动。
 const fs = require("node:fs");
 const path = require("node:path");
 const { createCdpClient } = require("./cdp-client");
@@ -45,7 +45,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const inputRect = input.getBoundingClientRect();
     const composerRect = document.getElementById("composer").getBoundingClientRect();
-    return { inputHeight: inputRect.height, composerHeight: composerRect.height, scrollHeight: input.scrollHeight };
+    const toolbarRect = document.querySelector("#composer .composer-toolbar").getBoundingClientRect();
+    return {
+      inputHeight: inputRect.height,
+      inputWidth: inputRect.width,
+      toolbarWidth: toolbarRect.width,
+      inputAboveToolbar: inputRect.bottom <= toolbarRect.top + 1,
+      composerHeight: composerRect.height,
+      scrollHeight: input.scrollHeight,
+    };
   })()`);
 
   const empty = await measure("");
@@ -55,7 +63,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const shrunk = await measure("缩回一行");
   const cleared = await measure("");
 
-  if (!(empty.composerHeight < single.composerHeight)) throw new Error(`空态未收起：${JSON.stringify({ empty, single })}`);
+  // 空态也保持上下两层：输入区占满整行，不被工具栏挤窄；首字输入时不跳布局。
+  if (!(empty.inputAboveToolbar && empty.inputWidth >= empty.toolbarWidth - 1)) throw new Error(`空态输入区被工具栏挤压：${JSON.stringify(empty)}`);
+  if (!(empty.composerHeight === single.composerHeight)) throw new Error(`首字输入时布局跳动：${JSON.stringify({ empty, single })}`);
   if (!(multiline.inputHeight > single.inputHeight)) throw new Error(`输入框未随内容增高：${JSON.stringify({ single, multiline })}`);
   if (!(long.inputHeight <= 221 && long.scrollHeight > long.inputHeight)) throw new Error(`输入框未在上限后滚动：${JSON.stringify(long)}`);
   if (!(shrunk.inputHeight === single.inputHeight && cleared.composerHeight === empty.composerHeight)) {

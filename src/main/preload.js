@@ -290,6 +290,24 @@ contextBridge.exposeInMainWorld("piDesktop", {
   artifactsReveal: (id, version) => ipcRenderer.invoke("artifacts:reveal", { id, version }),
   artifactsOpenDefault: (id, version) => ipcRenderer.invoke("artifacts:openDefault", { id, version }),
   artifactsExport: (id, version) => ipcRenderer.invoke("artifacts:export", { id, version }),
+  worktreesList: () => ipcRenderer.invoke("worktrees:list"),
+  worktreesInspect: (project) => ipcRenderer.invoke("worktrees:inspect", { project }),
+  worktreesCreate: (project, name) => ipcRenderer.invoke("worktrees:create", { project, name }),
+  worktreesStatus: (cwd) => ipcRenderer.invoke("worktrees:status", { cwd }),
+  worktreesMerge: (cwd, message) => ipcRenderer.invoke("worktrees:merge", { cwd, message }),
+  worktreesRemove: (cwd, discard) => ipcRenderer.invoke("worktrees:remove", { cwd, discard }),
+  onWorktreesChanged: (cb) => {
+    const listener = (_event, payload) => cb(payload || {});
+    ipcRenderer.on("worktrees:changed", listener);
+    return () => ipcRenderer.removeListener("worktrees:changed", listener);
+  },
+  getPlanMode: (sessionFile) => ipcRenderer.invoke("planMode:get", { sessionFile }),
+  setPlanMode: (sessionFile, on) => ipcRenderer.invoke("planMode:set", { sessionFile, on }),
+  onPlanModeChanged: (cb) => {
+    const listener = (_event, payload) => cb(payload || {});
+    ipcRenderer.on("planMode:changed", listener);
+    return () => ipcRenderer.removeListener("planMode:changed", listener);
+  },
   onArtifactsChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("artifacts:changed", listener);
