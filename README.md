@@ -22,6 +22,13 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 - 🔎 会话内查找（Ctrl+F）：CSS Highlight 高亮不改写 DOM，流式渲染不冲突，Enter/Shift+Enter 在匹配间跳转
 - ✏️ 会话名可编辑，⤒ 一键导出 HTML / Markdown 会话文件
 
+**跨会话记忆（常规设置 → 跨会话记忆）**
+- 默认关闭，由用户启用；目前接入 Pi 内核（包括 WSL）。全局偏好跨项目共享，项目事实仅在相同工作目录使用，无项目任务只使用全局记忆。
+- 模型通过 `memory` 工具自动保存当前用户消息中长期有效的偏好和事实；可关闭自动保存，仅接受“请记住…”等明确请求。没有额外的后台模型调用，也不扫描旧聊天。
+- 设置中可查看、添加、编辑、删除、清空全局与当前项目记忆；支持暂停当前会话的记忆读取和写入。暂停不是无痕模式，聊天记录仍保留，删除聊天不删除记忆。
+- 条目保存在用户数据目录的 `memory.json`，启用后作为上下文发送给当前模型供应商。每次模型请求读取最新条目，更新有版本冲突检查，损坏文件不自动覆盖；常见凭据格式会被拒绝，但这不是敏感数据识别或沙箱安全保证。
+- 首版上限 200 条，每条 1000 字符，注入预算 12000 字符；超出预算的条目仍可用 `memory list` 查看。尚无向量检索、历史聊天 RAG、自动回填或跨设备同步；已出现在聊天/模型回复里的信息不会因删除记忆而撤回。
+
 **附件**
 - 🖼️ 图片附件：截图 Ctrl+V 直贴、拖入图片文件、回形针选择，自动缩放至 1568px 并控制体积，经 RPC `images` 字段直发模型
 - 📎 文件附件：Excel / Word / PPT / PDF / 压缩包 / 音视频 / 文本等任意文件，以路径引用发给 pi，由 read/bash 等工具直接读取处理
@@ -43,6 +50,13 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 - 🔔 完成提示音：任务完成（含后台会话）播放「叮—咚」双音提醒，窗口失焦时同时闪烁任务栏；在常规设置 → 外观与提醒中开关，选择持久保存，Esc 主动中断时不响
 - 🔔 通知中心：顶栏铃铛收纳全部 toast 历史（未读红点、一键清空），错过的提示可追溯
 - 🗜️ 上下文 ≥85% 时会话内主动提醒，一键压缩上下文；回落后再次接近上限会重新提醒
+
+**智能交互回答（Intelligent UI）**
+- 模型可按问题选择文字或交互界面：计算器、可调图表、对比卡片、示意图和小游戏使用 `artifact` 工具生成 HTML / SVG，直接出现在对话中，不再自动弹出右侧面板。
+- 界面按正文呈现：不显示 Artifact 外框、标题栏或版本标签，与文字同宽、同字体并跟随聊天主题；源码、版本、导出与独立标签页操作收在轻量入口中。
+- 生成时在同一沙箱内逐步更新只读布局，不再反复加载 iframe；成功保存后启用按钮、输入框和滑块，新界面就绪前保留旧预览。本地交互不需要再次发送消息，内容高度自动展开到对话流中；完成答复不会重置正在操作的界面，历史会话按版本恢复。
+- 沿用沙箱与 CSP：页面不能访问宿主文件、数据库、工具或浏览器存储，不能任意联网；外部链接仍需用户确认。界面输入状态只在当前页面保留，重新加载会恢复生成时的初值。
+- 文档仍在可编辑侧栏中逐节显示；HTML / SVG 保留源码、版本、导出和独立标签页入口。需要支持 `artifact` 工具的智能体与模型，不是直接接入 ChatGPT 的专有组件编译器。
 
 **数据库工作台（对齐 PyCharm Database 的核心工作流）**
 - 🗄️ 数据源：MySQL / PostgreSQL / Oracle / ClickHouse / SQLite / 内置 PGlite 沙箱；驱动按需一键安装，SSH 隧道与 SSL/TLS（prefer / require / verify-full，支持 CA、客户端证书与私钥），密码加密存储，数据源可勾选只读保护
@@ -135,7 +149,7 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 - 🎛️ 输入框右下角（占用环旁）的「模型 + 推理等级」控件：弹层显示当前模型与思考强度，点任一行从右侧抽出抽屉式列表（模型按 provider 分组、可搜索；思考级别含自动档），列表与两行互不覆盖；未登录 Codex 账户时不显示 Fast 开关
 - ⚙️ 统一常规设置入口；用量、数据库、终端、通知中心、会话管理保留在顶栏直接打开
 - 🕐 发送按钮旁的上下文占用环：点击展开占用百分比与总量、系统提示词 / 工具定义 / 对话消息构成，以及 token 明细与会话成本
-- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时标签栏右侧（会话 / Git / 数据库等视图都常驻）出现呼吸蓝点徽标与 toast，窗口不在前台时另推送系统通知；点击徽标打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD，依赖清单有变化时先自动 `pnpm install` 再重启（避免更新后缺依赖启动即崩）；绿色版模式下载增量包校验后退出，由辅助脚本覆盖文件并拉起新版本（robocopy /MIR，大二进制文件自动保留）
+- ⬆️ 应用更新提示：启动与每 10 分钟自动检查（开发环境 `git fetch` main 分支 / 绿色版轮询更新服务器 latest.json），有更新时标签栏右侧（会话 / Git / 数据库等视图都常驻）出现呼吸蓝点徽标与 toast，窗口不在前台时另推送系统通知；点击徽标打开更新弹窗（git：新提交列表 / 绿色版：版本号与更新说明），一键更新并自动重启；git 模式未提交改动自动 stash 暂存、更新后恢复（冲突时保留 stash 并明确提示）、失败自动回退 ORIG_HEAD，依赖清单有变化时先自动 `pnpm install` 再重启（避免更新后缺依赖启动即崩）；绿色版模式下载完整应用与运行时包，校验后退出，由辅助脚本备份、替换和验证文件并拉起新版本，失败时回滚
 
 **自定义供应商与模型（models.json，全图形化编辑）**
 - 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
@@ -158,7 +172,7 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 └────────────────────────────────────────────────────────────┘
 ```
 
-- 后端直接 spawn `node <pi>/dist/cli.js --mode rpc`（自动从全局 npm 根解析 pi 安装路径），协议见 pi 的 `docs/rpc.md`
+- 后端直接 spawn 内置便携 Node 与 Pi 的 `--mode rpc`，只使用经过验收的包内运行时，不回退到全局 npm；协议见 pi 的 `docs/rpc.md`
 - 事件流（`message_update`/`tool_execution_*`/`queue_update`…）经 IPC 推送到渲染进程驱动 UI
 - 浏览器 Agent 由主进程 `BrowserManager` 持有 Playwright 浏览器，`browser-tools.ts` 通过本机随机令牌 HTTP 桥接到 Pi 扩展；页面操作、Console / Network 与 Trace 统一使用 Playwright
 - 主题存于 localStorage，项目列表/最近文件夹存于 userData 配置
@@ -186,7 +200,7 @@ pnpm dev        # 开发模式：DevTools + 源码安全重载
 |------|---------|
 | **Electron** | `vendor/electron`（已解压）→ `assets/electron-v43.2.0-win32-x64.zip`（自动解压）→ `node_modules/electron`（手动 install 时） |
 | **pi CLI** | `vendor/pi`（已安装）→ 安装经过验收的 `1.0.0` → 离线兜底 `assets/pi-runtime-v1.0.0-win32-x64.tar.gz`；候选必须通过 RPC、扩展、落盘与上下文自检，不回退到全局 pi |
-| **Node**（仅安装 pi 时需要） | 系统 Node（>=18）→ 自动下载便携 Node 到 `vendor/node/`（不污染系统） |
+| **Node** | 复用内置便携 Node，缺失时自动下载到 `vendor/node/`（不污染系统，不依赖用户的全局 Node） |
 | **应用依赖** | `node_modules` 与 `package.json` / `pnpm-lock.yaml` 不一致时（缺依赖或清单刚被更新）自动执行 `pnpm install`，更新后无需手动补装 |
 
 **pi 版本更新保护**：后台每天最多检查一次，只发现新版本、不替换运行中的内核。关于窗口显示验收基线与兼容状态；手动验证/更新需要所有频道空闲，候选通过自检后原子切换，失败保留旧版并回滚。未验收的 npm `latest` 不自动安装。
@@ -220,8 +234,8 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 | 组件 | 打包内容 | 说明 |
 |------|---------|------|
 | Electron | `vendor/electron`（解压态） | Windows 目录或 macOS `.app` 应用壳 |
-| pi CLI | `vendor/pi` → `resources/app/vendor/pi` | 包内只读种子；更新副本位于用户数据目录，损坏时从种子恢复 |
-| Node | `vendor/node/<平台-架构>` | 内置便携 Node，供 pi 和扩展安装使用 |
+| pi CLI | `vendor/pi` → `resources/app/runtime/pi` | 完整更新携带只读恢复种子；损坏的用户数据目录副本在启动频道前离线恢复 |
+| Node | `vendor/node/<平台-架构>` → `resources/app/runtime/node` | 完整更新携带便携 Node，供 Pi 与扩展安装使用 |
 | SSH | Windows OpenSSH + sshpass / macOS 系统 OpenSSH + 内置 sshpass | 两个平台都支持密码 SSH 连接 |
 | tools | `tools/pi-runtime.js`、`node-runtime.js` | 主进程 pi 更新/便携 Node 下载逻辑 |
 
@@ -232,27 +246,28 @@ APPLE_NOTARY_PROFILE="pi-desktop-notary" pnpm pack:dmg
 私钥必须保存在发布机密钥存储并做离线加密备份，不能提交仓库；加载时会验证其公钥与客户端内置公钥一致，误用其他私钥会直接中止发布。
 
 ```bash
-# 1. 打包并生成增量更新产物（更新服务器地址随包写入 update.json）
+# 1. 打包并生成完整应用与运行时更新产物（更新服务器地址随包写入 update.json）
 node tools/pack.js --update --update-url=https://你的服务器/update/<平台-架构>/latest.json --zip
 
 # 2. 把 release/update/ 下的清单和包上传到平台更新目录：
 #    latest.json        更新清单（版本号 / 包地址 / 更新说明）
-#    app-<版本>.zip     Windows 应用文件增量包或 macOS 完整签名 App ZIP
+#    app-<版本>.zip     Windows 完整应用与运行时包，或 macOS 完整签名 App ZIP
 ```
 
-应用自更新按运行环境自动选路（开发 = git 拉取，绿色版 = http 增量）：
+应用自更新按运行环境自动选路（开发 = git 拉取，绿色版 = HTTP 完整应用更新）：
 
 | 环境 | 机制 |
 |------|------|
 | 开发环境（仓库内运行） | `git fetch` 检测 main 分支 → `git pull --ff-only` → `app.relaunch()` |
-| Windows 打包版 | 下载并校验应用文件 ZIP → 退出后由辅助脚本 robocopy 覆盖并重启 |
+| Windows 打包版 | 下载完整应用与运行时 ZIP → 校验真实 Pi RPC → 退出后备份、替换、再次校验并重启；失败回滚 |
 | macOS 安装版 | 下载并校验完整 App ZIP 与代码签名 → 退出后原子替换 `.app` 并重启 |
 
 说明：
-- Windows 增量包排除开发期 Electron 缓存与 `vendor/`；macOS 为保证签名完整性始终更新整个 `.app`
+- Windows 更新包包含 `resources/app` 的完整快照，Pi、Node、SSH/Bash 与全部应用依赖均随包分发；Pi/Node 移至 `runtime/`，兼容旧更新器的 `/XD vendor`，不再只换代码而保留损坏的内核。macOS 为保证签名完整性始终更新整个 `.app`
+- 打包程序在开启任何频道前通过独立 worker 检查实际 RPC，缺失依赖或内核版本不符时优先从包内种子恢复，不修改凭据、配置与会话。旧更新器还会跳过依赖内部名为 `vendor` 的目录，首次升级用带 SHA-256 校验的兼容归档补齐，并恢复完整 Node/npm；新版更新器仅精确保留顶层旧目录，覆盖前备份、失败时回滚
 - macOS 对外更新必须使用 Developer ID 签名并完成 Apple 公证；客户端会拒绝 ad-hoc、发布团队不一致或未通过 Gatekeeper 的更新包
 - 更新后 `update.json` 随新包保留，更新渠道配置不丢；也可用环境变量 `PI_DESKTOP_UPDATE_URL` 覆盖
-- 升级 Electron 运行时（exe 本体）需重新发完整安装包；日常迭代只发增量包即可
+- 日常应用、Pi 与 Node 更新无需重装。当前 Electron 外壳固定为 43.2.0；跨 Electron 外壳版本升级仍需发布完整程序包，与本次依赖恢复无关
 
 ## 推送自动发布
 
@@ -280,7 +295,7 @@ git push origin v1.5.3
 ```
 
 流水线默认跳过 Inno Setup（只上传更新包）；配置 `PI_RELEASE_WITH_INSTALLER=1` 且在 Windows 构建机安装 Inno Setup 后会整站上传页面与安装程序。
-增量包是当前 `resources/app` 的完整快照，客户端从任意旧版本都可以直接跳到清单中的最新版本。
+更新包是当前 `resources/app` 的完整快照（包括全部应用运行时），客户端无需逐版本升级即可跳到清单中的最新版本。
 站点按平台并存：macOS 与 Windows 各自发布时只替换自己平台的条目，`release.json` 里另一个平台的下载入口保持不变；
 历史版本的更新包不再自动清理，需要时手动删除站点目录里的旧 `app-<版本>.zip`。
 
@@ -288,7 +303,10 @@ git push origin v1.5.3
 
 ```bash
 npm run smoke   # 无界面验证 RPC 后端链路
-node test/http-update-smoke.js   # 绿色版 http 更新链路（检查/下载/解压/替换/保留策略）
+# 以下两项通过 test_run 隔离执行，不使用真实用户目录或固定 CDP 端口：
+node test/packaged-startup-check.js         # 实际 ZIP 解压后，无系统 Node 的 exe 冷启动
+node test/windows-runtime-upgrade-check.js # 上一版正式更新器 → 最新完整更新 → 损坏 Pi 离线恢复
+# 后者需已发布的上一版完整 ZIP（UPGRADE_BASELINE 指定；本次验收默认 .tmp-release/baseline-1.5.23/portable.zip）
 ```
 
 带界面的自动化冒烟（自动发 prompt、写日志、截图、定时退出、指定主题）：

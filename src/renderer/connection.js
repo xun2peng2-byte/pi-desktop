@@ -79,6 +79,8 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   renderContextRing(null);
   if (data.stats) applyStats(data.stats);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
+  state.backgroundTasks = data.backgroundTasks || [];
+  state.runLastActivityAt = Date.now();
   setStreaming(connectedStreaming);
   setRunPhase(connectedStreaming ? "thinking" : null);
   setStatusEntry("compaction", null);
@@ -107,6 +109,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
+  applyBackgroundTasks(state.backgroundTasks);
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   if (typeof updatePermissionPicker === "function") updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
@@ -164,6 +167,8 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   renderContextRing(null);
   els.sessionName.value = (session && session.sessionName) || "";
   const streaming = !!(session && session.isStreaming);
+  state.backgroundTasks = [];
+  state.runLastActivityAt = Date.now();
   setStreaming(streaming);
   setRunPhase(streaming ? "thinking" : null);
   setStatusEntry("compaction", null);

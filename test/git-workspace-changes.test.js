@@ -121,7 +121,7 @@ test("init creates a repository once and refuses to nest inside an existing one"
 
   const created = await git.init(dir);
   assert.equal(created.ok, true, JSON.stringify(created));
-  assert.equal(fs.realpathSync(created.root), fs.realpathSync(dir));
+  assert.equal(fs.realpathSync.native(created.root), fs.realpathSync.native(dir));
   assert.equal((await git.workspaceChanges(dir)).ok, true);
 
   const nested = path.join(dir, "sub");

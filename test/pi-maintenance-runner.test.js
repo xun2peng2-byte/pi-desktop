@@ -51,6 +51,19 @@ test("PiMaintenanceRunner executes work in a separate Node process", async () =>
   assert.equal(calls[0][2].stdio[0], "ignore");
 });
 
+test("启动恢复只在独立 worker 中执行，不在 Electron 主线程拷贝或加载 SDK", async () => {
+  const child = fakeChild();
+  const runner = new PiMaintenanceRunner({
+    appRoot: "/app", resolveNode: () => "/runtime/node",
+    spawnFn: (_file, args) => {
+      assert.equal(args[1], "prepare-startup");
+      setImmediate(() => complete(child, { action: "repaired" }));
+      return child;
+    },
+  });
+  assert.deepEqual(await runner.prepareStartup(), { action: "repaired" });
+});
+
 test("PiMaintenanceRunner serializes mutating maintenance operations", async () => {
   const children = [];
   const starts = [];

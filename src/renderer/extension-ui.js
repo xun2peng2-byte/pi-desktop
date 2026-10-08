@@ -36,7 +36,8 @@ function handleExtensionUi(req) {
       toast(req.message || "", req.notifyType || "info");
       break;
     case "setStatus":
-      if (req.statusKey === CONTEXT_BREAKDOWN_KEY) applyContextBreakdown(parseContextBreakdown(req.statusText));
+      if (req.statusKey === "pi-desktop:test-jobs") applyBackgroundTasks(parseContextBreakdown(req.statusText));
+      else if (req.statusKey === CONTEXT_BREAKDOWN_KEY) applyContextBreakdown(parseContextBreakdown(req.statusText));
       else if (req.statusKey === "pi-desktop:integration") {
         const data = parseContextBreakdown(req.statusText);
         if (state.session) state.session.integration = data;

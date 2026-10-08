@@ -8,6 +8,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { bundledRuntimeDir } = require("./runtime-root");
 
 function resolvePiCli() {
   if (process.env.PI_CLI_PATH && fs.existsSync(process.env.PI_CLI_PATH)) {
@@ -20,7 +21,7 @@ function resolvePiCli() {
     path.join(__dirname, "..", ".."),
   ].filter(Boolean);
   for (const root of roots) {
-    const vendored = path.join(root, "vendor", "pi", "dist", "cli.js");
+    const vendored = path.join(bundledRuntimeDir(root, "pi"), "dist", "cli.js");
     try {
       if (fs.existsSync(vendored)) return vendored;
     } catch {

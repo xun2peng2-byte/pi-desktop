@@ -7,8 +7,8 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
-const { copyRuntimeDependencies } = require("../tools/pack");
-const { pruneRuntimeDependencies } = require("../tools/package-prune");
+const { copyRuntimeDependencies, verifyPackagedPiRuntime } = require("../tools/pack");
+const { pruneRuntimeDependencies, prunePiSeed } = require("../tools/package-prune");
 
 function assertQrRuntime(modules, appDir) {
   const qr = spawnSync(
@@ -64,4 +64,19 @@ test("pack copies and executes the pruned native PTY runtime", (t) => {
   assert.match(smoke.stdout, /prune-ok/);
 
   assertQrRuntime(modules, appDir);
+});
+
+test("pack validates a standalone Pi seed and rejects a missing cross-spawn dependency", (t) => {
+  const appDir = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-pack-rpc-"));
+  t.after(() => fs.rmSync(appDir, { recursive: true, force: true }));
+  const root = path.join(__dirname, "..");
+  for (const relative of ["vendor/pi", "src", "tools"]) {
+    fs.cpSync(path.join(root, relative), path.join(appDir, relative), { recursive: true, dereference: true });
+  }
+  copyRuntimeDependencies(appDir);
+  prunePiSeed(appDir);
+  const nodeExe = require("../tools/node-runtime").resolveNodeForSpawn();
+  verifyPackagedPiRuntime(appDir, nodeExe);
+  fs.rmSync(path.join(appDir, "vendor", "pi", "node_modules", "cross-spawn"), { recursive: true, force: true });
+  assert.throws(() => verifyPackagedPiRuntime(appDir, nodeExe), /包内 Pi RPC 启动校验失败/);
 });

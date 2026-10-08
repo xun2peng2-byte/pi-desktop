@@ -721,7 +721,8 @@ function planTargets(options, onlineReleases, key = platformKey()) {
   });
 }
 
-async function buildRelease(options, packageJson, { runCommand = run, prepare = prepareRelease } = {}) {
+async function buildRelease(options, packageJson, { runCommand = run, prepare = prepareRelease, installer = buildInstaller } = {}) {
+  runCommand(process.execPath, ["tools/pi-runtime-worker.js", "install"], "Preparing the supported Pi runtime");
   runCommand(process.execPath, ["tools/sync-remote-assets.js"], "Synchronizing remote shared assets");
   if (process.platform === "win32") {
     runCommand(process.execPath, ["tools/pi-offline-asset.js"], "Preparing the offline Pi runtime asset");
@@ -737,7 +738,7 @@ async function buildRelease(options, packageJson, { runCommand = run, prepare = 
   runCommand(process.execPath, packArgs, full ? "Building portable and update packages" : "Building the update package", {
     env: { PI_UPDATE_NOTES: options.notes },
   });
-  if (process.platform === "win32" && full) buildInstaller(packageJson.version, packageJson.name);
+  if (process.platform === "win32" && full) installer(packageJson.version, packageJson.name);
   for (const target of options.targets) {
     await prepare({
       baseUrl: target.baseUrl,
@@ -821,6 +822,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildInstaller,
   buildRelease,
   buildRemoteCommand,
   buildSftpInvocation,

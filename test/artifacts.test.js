@@ -117,7 +117,13 @@ test("artifact pages carry the sandbox CSP and a link bridge for every type", ()
   const html = buildArtifactPage({ type: "html", title: "x", content: "<!doctype html><html><head><title>t</title></head><body>hi</body></html>" });
   assert.match(html, /^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"/);
   assert.match(html, /pi-artifact:open-link/);
+  assert.match(html, /pi-artifact:resize/);
   assert.match(html, /<title>t<\/title>/);
+  assert.doesNotMatch(html, /html\.pi-inline/);
+  const inline = buildArtifactPage({ type: "html", title: "x", content: "<h1>x</h1>", inline: true });
+  assert.match(inline, /html\.pi-inline/);
+  assert.match(inline, /pi-artifact:presentation/);
+  assert.match(inline, /pi-artifact:rendered/);
   assert.match(injectHead("<p>bare</p>"), /^<!doctype html><head><meta charset/);
   assert.match(injectHead("<!DOCTYPE html><body>x</body>"), /^<!DOCTYPE html><head>/);
   assert.match(injectHead("<html lang=\"zh\"><body>x</body></html>"), /^<html lang="zh"><head><meta charset/);
@@ -228,6 +234,9 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   assert.deepEqual(loaded.errors, []);
   const definition = loaded.extensions[0].tools.get("artifact").definition;
   assert.match(definition.description, /standalone deliverable/);
+  assert.match(definition.description, /directly inside the conversation/);
+  assert.ok(definition.promptGuidelines.some((line) => /Intelligent UI proactively/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /not a website in a card/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /Do not use it for changes to project files/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /FIRST call of the turn/.test(line) && /outline/.test(line)), "文档先列提纲");
   assert.ok(definition.promptGuidelines.some((line) => /ONE section per call/.test(line)), "逐节填写");
@@ -393,4 +402,15 @@ test("completed turns surface artifact cards after the final answer, deduplicate
   assert.match(card, /HTML · v2 · 新建/);
   assert.equal(vm.runInContext("isArtifactCardBlock(blocks[2].items[2])", context), false, "read 调用按普通工具行显示");
   assert.match(vm.runInContext('artifactCardHtml({ action: "update", id: "", title: "x", type: "", version: null }, "running")', context), /disabled[\s\S]*正在更新/);
+
+  const intro = { kind: "assistant", message: { text: "拖动滑块观察结果。" } };
+  const explanation = { kind: "assistant", message: { text: "输入金额和人数，即时计算分摊金额。" } };
+  const uiActivity = { kind: "activity", items: [tool("create", { id, type: "html", version: 1, action: "create" })] };
+  const ui = { kind: "interactive", info: { id, type: "html", version: 1 } };
+  context.blocks = [user, intro, explanation, uiActivity, ui, { kind: "assistant", message: { text: "可以继续调整。" } }];
+  const uiDecoration = vm.runInContext("decorateCompletedTurnBlocks(blocks, user)", context);
+  assert.equal(intro.processOwner, undefined, "UI 前的讲解保留在正文，而不是折叠为执行过程");
+  assert.equal(explanation.processOwner, undefined);
+  assert.ok(context.blocks.indexOf(uiDecoration.processBlock) < context.blocks.indexOf(intro), "工具摘要不插进讲解与界面之间");
+  assert.equal(uiDecoration.artifactsBlock, null, "不再重复生成 Artifact 外壳卡片");
 });

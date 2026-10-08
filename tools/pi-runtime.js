@@ -14,12 +14,14 @@ const { ensureNode, hasLocalNode, nodeExePath, npmCliPath, resolveNodeForSpawn }
 const runtimeHealthCache = require("./runtime-health-cache");
 const { missingUndeclaredDeps, ensureUndeclaredDeps } = require("./pi-missing-deps");
 const { SUPPORTED_PI_VERSION, validatePiRuntime } = require("./pi-compatibility");
+const { bundledRuntimeDir } = require("../src/main/runtime-root");
+const { applyRuntimeSupplement } = require("./runtime-supplement");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
 const PKG_NAME = "@earendil-works/pi-coding-agent";
 const PI_DIR = path.join(ROOT, "vendor", "pi");
-const BUNDLED_PI_DIR = path.join(BUNDLED_ROOT, "vendor", "pi");
+const BUNDLED_PI_DIR = bundledRuntimeDir(BUNDLED_ROOT, "pi");
 const PI_PACKAGE_DIR = path.join(ROOT, "vendor", "pi-runtime");
 const NPM_REGISTRY = "https://registry.npmjs.org";
 const MIRROR_REGISTRY = "https://registry.npmmirror.com";
@@ -29,7 +31,6 @@ const HEALTH_STAMP_FILE = path.join(ROOT, "vendor", ".pi-health.json");
 const LOCK_STALE_MS = 10 * 60 * 1000; // 进程崩溃遗留的锁超过该时长可被抢走
 const LOCK_WAIT_MS = 120000;
 const LOCK_RETRY_MS = 1000;
-const SMOKE_TIMEOUT_MS = 15000;
 const HEALTH_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function log(msg) {
@@ -57,15 +58,10 @@ function vendoredCli() {
 function smokeCheckVendored(nodeExe) {
   const cli = vendoredCli();
   if (!cli || !nodeExe) return false;
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const r = spawnSync(nodeExe, [cli, "--version"], {
-    env,
-    stdio: "pipe",
-    timeout: SMOKE_TIMEOUT_MS,
-    windowsHide: true,
-  });
-  return !r.error && r.status === 0;
+  try {
+    validatePiRuntime(path.dirname(path.dirname(cli)), nodeExe, { writeStamp: false });
+    return true;
+  } catch { return false; }
 }
 
 // ---------------------------------------------------------------------------
@@ -223,6 +219,7 @@ function installFromBundledSeed(current, options) {
   if (!piCliAt(BUNDLED_PI_DIR)) throw new Error("包内 Pi 恢复种子缺少 dist/cli.js");
   const stagingDir = freshStagingDir();
   fs.cpSync(BUNDLED_PI_DIR, stagingDir, { recursive: true, verbatimSymlinks: true });
+  applyRuntimeSupplement(BUNDLED_ROOT, "pi", stagingDir);
   if (!piCliAt(stagingDir)) throw new Error("复制后的 Pi 恢复种子结构异常");
   swapPiDir(stagingDir, options);
   const version = vendoredVersion();
@@ -296,10 +293,21 @@ async function doInstallOrUpdatePi(force) {
   if (!force && current && latest && current === latest) {
     const nodeExe = resolveNodeForSpawn() || (await ensureNode());
     const activeDir = piCliAt(PI_DIR) ? PI_DIR : BUNDLED_PI_DIR;
-    const check = validatePiRuntime(activeDir, nodeExe);
-    return { updated: false, version: current, source: "vendored", verified: true, checkedAt: check.checkedAt };
+    try {
+      const check = validatePiRuntime(activeDir, nodeExe, { writeStamp: false });
+      return { updated: false, version: current, source: "vendored", verified: true, checkedAt: check.checkedAt };
+    } catch (error) {
+      log(`当前 Pi 校验失败，重新恢复完整运行时：${error.message}`);
+      force = true;
+    }
   }
   log(`安装 pi-coding-agent ${latest || ""} …`);
+
+  // 发布包优先从随本次更新携带的完整种子恢复，不依赖用户 npm、系统 Node 或网络。
+  if (path.resolve(BUNDLED_PI_DIR) !== path.resolve(PI_DIR) && piCliAt(BUNDLED_PI_DIR)) {
+    try { return installFromBundledSeed(current); }
+    catch (error) { log(`包内 Pi 恢复失败：${error.message}`); }
+  }
 
   try {
     const nodeExe = await ensureNode();
@@ -370,8 +378,7 @@ function healthFingerprintFiles(nodeExe, cli = vendoredCli()) {
 
 async function ensureHealthyVendored({ useCachedCheck = false, cacheMaxAgeMs = HEALTH_CACHE_MAX_AGE_MS } = {}) {
   const cli = vendoredCli();
-  await ensureVendoredDeps();
-  if (useCachedCheck && cli && hasLocalNode()) {
+  if (useCachedCheck && cli && vendoredVersion() === SUPPORTED_PI_VERSION && hasLocalNode()) {
     const cachedNode = nodeExePath();
     if (runtimeHealthCache.isFresh(
       HEALTH_STAMP_FILE,

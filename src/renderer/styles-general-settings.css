@@ -21,6 +21,21 @@
 .general-settings-note { color: var(--text-faint); font-size: 12px; line-height: 1.6; margin-top: 18px; }
 .general-settings-status { color: var(--accent); font-size: 12px; line-height: 1.6; }
 .general-settings-error { color: var(--red); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.general-settings-control input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+.memory-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.memory-editor { display: grid; gap: 8px; padding: 16px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 12px; }
+.memory-editor[hidden] { display: none; }
+.memory-editor label { font-size: 12px; color: var(--text-dim); }
+.memory-editor input, .memory-editor textarea { width: 100%; box-sizing: border-box; }
+.memory-editor textarea { resize: vertical; }
+.memory-editor .pv-select { width: 100%; }
+.memory-list { display: grid; gap: 10px; }
+.memory-item { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; }
+.memory-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.memory-item-head span { color: var(--text-faint); font-size: 11px; }
+.memory-item p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); line-height: 1.6; font-size: 13px; }
+.memory-item-actions { display: flex; gap: 8px; }
+.memory-storage { overflow-wrap: anywhere; }
 @media (max-width: 620px) {
   .general-settings-nav { overflow-x: auto; gap: 2px; }
   .general-settings-nav button { padding: 8px 10px; }

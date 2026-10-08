@@ -177,6 +177,8 @@ const state = {
   runStarts: new Map(), // 各会话本次运行的开始时间：file -> ms（切换重挂时计时不重置）
   runPhase: null, // 当前会话运行阶段
   runStartedAt: null,
+  runLastActivityAt: null,
+  backgroundTasks: [], // 当前会话中尚未结束的异步测试（不随 agent_settled 清除）
   turnPresentationRevision: 0, // 防止旧轮次的异步总结改写当前运行态
   settlingTurnRevision: null, // agent_end 与 settled 之间的运行代次
   sessionFilter: "",

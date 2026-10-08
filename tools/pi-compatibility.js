@@ -24,7 +24,7 @@ function compatibilityStatus(piDir) {
   }
 }
 
-function validatePiRuntime(piDir, nodeExe, { spawn = spawnSync } = {}) {
+function validatePiRuntime(piDir, nodeExe, { spawn = spawnSync, writeStamp = true } = {}) {
   const version = JSON.parse(fs.readFileSync(path.join(piDir, "package.json"), "utf8")).version;
   if (version !== SUPPORTED_PI_VERSION) throw new Error(`Pi ${version} 尚未通过本产品验收，仅允许 ${SUPPORTED_PI_VERSION}`);
   const patches = applyPiRuntimePatches(piDir);
@@ -45,7 +45,7 @@ function validatePiRuntime(piDir, nodeExe, { spawn = spawnSync } = {}) {
     const evidence = JSON.parse(result.stdout.trim());
     const check = { schema: COMPATIBILITY_SCHEMA, version, supportedVersion: SUPPORTED_PI_VERSION, node: evidence.node,
       checkedAt: new Date().toISOString(), evidence, patches };
-    fs.writeFileSync(path.join(piDir, ".desktop-compatibility.json"), JSON.stringify(check, null, 2));
+    if (writeStamp) fs.writeFileSync(path.join(piDir, ".desktop-compatibility.json"), JSON.stringify(check, null, 2));
     return check;
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }

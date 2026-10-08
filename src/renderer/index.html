@@ -266,6 +266,7 @@
       <div id="queue-chips" class="queue-chips"></div>
       <div id="todo-panel" class="todo-panel hidden"></div>
 
+      <div id="streaming-indicator" class="streaming-indicator hidden" role="status" aria-live="off"></div>
       <div id="composer">
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
@@ -289,9 +290,6 @@
               </button>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>
-            <span id="streaming-indicator" class="streaming-indicator hidden" data-tip="pi 正在工作">
-              <span class="braille">⠋</span><span>工作中 0.0s</span>
-            </span>
           </div>
           <div class="composer-toolbar-right">
             <div class="composer-session-controls">
@@ -465,9 +463,11 @@
         <button id="general-tab-workspace" type="button" role="tab" data-general-page="workspace" aria-controls="general-workspace" aria-selected="true">工作环境</button>
         <button id="general-tab-appearance" type="button" role="tab" data-general-page="appearance" aria-controls="general-appearance" aria-selected="false" tabindex="-1">外观与提醒</button>
         <button id="general-tab-agents" type="button" role="tab" data-general-page="agents" aria-controls="general-agents" aria-selected="false" tabindex="-1">模型与连接</button>
+        <button id="general-tab-memory" type="button" role="tab" data-general-page="memory" aria-controls="general-memory" aria-selected="false" tabindex="-1">跨会话记忆</button>
         <button id="general-tab-application" type="button" role="tab" data-general-page="application" aria-controls="general-application" aria-selected="false" tabindex="-1">应用</button>
       </div>
       <section id="general-workspace" role="tabpanel" aria-labelledby="general-tab-workspace"></section>
+      <section id="general-memory" role="tabpanel" aria-labelledby="general-tab-memory" hidden></section>
       <section id="general-appearance" role="tabpanel" aria-labelledby="general-tab-appearance" hidden>
         <div class="general-settings-rows">
           <div class="general-settings-row"><div><span>主题与外观</span><p>主题、强调色、背景图片和沉浸模式。</p></div><div class="general-settings-control"><button id="btn-theme" class="btn" type="button" data-general-panel="appearance" aria-label="主题与外观">设置外观</button></div></div>

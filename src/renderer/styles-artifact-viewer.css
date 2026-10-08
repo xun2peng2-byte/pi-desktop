@@ -53,6 +53,7 @@ body.col-resizing-dock iframe { pointer-events: none; }
   border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 10.5px; font-weight: 650;
 }
 .av-status { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 600; }
+.av-status-error { color: var(--danger, #d15b5b); }
 .av-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: av-pulse 1.1s ease-in-out infinite; }
 @keyframes av-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1); } }
 .av-actions { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin-left: auto; }
@@ -142,3 +143,23 @@ body.col-resizing-dock iframe { pointer-events: none; }
 
 .artifacts-panel > .av-root { flex: 1; }
 .artifacts-panel .ad-doc { max-width: 860px; }
+
+/* ---------------- 对话内智能交互回答 ---------------- */
+
+.chat-interactive { min-width: 0; padding: 0 6px; }
+.av-inline { display: block; border: 0; border-radius: 0; background: transparent; }
+.av-inline .av { background: transparent; }
+.av-inline .av-bar { order: 2; min-height: 28px; padding: 0; margin-top: 6px; border: 0; background: transparent; }
+.av-inline .av-bar[hidden] { display: none; }
+.av-inline-status { color: var(--text-faint); font-size: 12px; }
+.av-inline-status.av-status-error { color: var(--red, #d15b5b); }
+.av-inline .av-inline-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .12s ease; }
+.chat-interactive:hover .av-inline-actions,.chat-interactive:focus-within .av-inline-actions { opacity: 1; }
+.av-inline .av-stage { display: block; min-height: 32px; background: transparent; }
+.av-inline .av-frame { display: block; width: 100%; height: 240px; background: transparent; }
+.av-inline .av-frame-pending { position: absolute; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
+.av-inline .av-draft-frame { pointer-events: none; }
+.av-inline .av-empty { align-items: flex-start; justify-content: flex-start; min-height: 32px; padding: 0; text-align: left; }
+.av-inline .av-code-scroll { max-height: 560px; overflow: auto; }
+@media (hover: none) { .av-inline .av-inline-actions { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .av-inline .av-inline-actions { transition: none; } }

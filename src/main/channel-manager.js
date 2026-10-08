@@ -36,6 +36,7 @@ function createChannelManager(deps) {
     autoContinueMax,
     sendToRenderer,
     getRpcEnvironment,
+    getRuntimeReady,
     smokeLog,
     onChannelEvent,
     confirmKernelSwitch,
@@ -416,6 +417,13 @@ function createChannelManager(deps) {
   function forwardChannelEvent(channel, msg) {
     if (!channel || channel.dead || (channel.kernelRevision !== kernelRevision && pool.get(channel.sessionFile) !== channel)) return;
     if (msg?.type === "extension_ui_request" && msg.method === "setStatus") {
+      if (msg.statusKey === "pi-desktop:test-jobs") {
+        try {
+          const tasks = JSON.parse(msg.statusText || "[]");
+          channel.backgroundTasks = Array.isArray(tasks) ? tasks.filter((task) => task && ["running", "cancelling"].includes(task.status)) : [];
+        } catch { channel.backgroundTasks = []; }
+        pushPoolStatus();
+      }
       if (msg.statusKey === "pi-desktop:branch-page") {
         try { channel.branchPage = JSON.parse(msg.statusText); } catch { channel.branchPage = null; }
         return;
@@ -564,8 +572,8 @@ function createChannelManager(deps) {
       out.push({
         file: ch.sessionFile,
         cwd: ch.cwd,
-        phase: ch.runPhase || (ch.promptPending ? "starting" : "thinking"),
-        startedAt: ch.runStartedAt || null,
+        phase: !ch.streaming && ch.backgroundTasks?.length ? "background" : ch.runPhase || (ch.promptPending ? "starting" : "thinking"),
+        startedAt: ch.runStartedAt || ch.backgroundTasks?.[0]?.startedAt || null,
       });
     }
     return out;
@@ -648,6 +656,7 @@ function createChannelManager(deps) {
   }
 
   async function spawnChannel(cwd, { prewarm = false, sessionFile = null, forkFrom = null } = {}) {
+    if (typeof getRuntimeReady === "function") await getRuntimeReady();
     if (maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     if (!ensureChannelCapacity({ prewarm })) return null;
     const spawnRevision = kernelRevision;
@@ -662,7 +671,7 @@ function createChannelManager(deps) {
     }
     if (kernel.id === "pi" && !cliPath) {
       throw new Error(
-        "找不到 pi CLI（dist/cli.js）。请先全局安装：npm i -g @earendil-works/pi-coding-agent"
+        "内置 Pi 运行时不可用，请检查应用更新或查看启动错误。"
       );
     }
     const agentEnvironment = typeof getRpcEnvironment === "function" ? getRpcEnvironment() : {};
@@ -1178,6 +1187,7 @@ function createChannelManager(deps) {
       return {
         ...bundle,
         pendingUi: [...channel.pendingUi.values()],
+        backgroundTasks: channel.backgroundTasks || [],
       };
     });
   }

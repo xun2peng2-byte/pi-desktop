@@ -31,6 +31,8 @@ export default function desktopIntegration(pi: ExtensionAPI) {
   pi.on("session_start", report);
   pi.on("model_select", report);
   pi.on("message_end", report);
+  // message_end 扩展先于历史 append；settled 后重取叶子，避免重挂会话截掉最终回答。
+  pi.on("agent_settled", report);
   pi.on("session_tree", report);
   pi.on("tool_call", async (event, ctx) => {
     if (policy.toolPolicy(event.toolName).exposure === "hidden") return { block: true, reason: "桌面工具策略已禁用此工具（包含嵌套调用）" };

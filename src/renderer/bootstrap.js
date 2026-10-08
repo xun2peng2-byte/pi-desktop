@@ -28,6 +28,7 @@ if (typeof GitPanel !== "undefined") GitPanel.init(panelContext);
 if (typeof DbPanel !== "undefined") DbPanel.init(panelContext);
 if (typeof UsagePanel !== "undefined") UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
 const artifactContext = { api, state, toast, confirmDialog, showErrorToast, projectName, openSession: openSessionFromNotification };
+if (typeof IntelligentUI !== "undefined") IntelligentUI.init(artifactContext);
 if (typeof ArtifactsPanel !== "undefined") ArtifactsPanel.init(artifactContext);
 if (typeof ArtifactDock !== "undefined") ArtifactDock.init(artifactContext);
 if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });

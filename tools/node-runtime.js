@@ -8,11 +8,13 @@ const path = require("path");
 const https = require("https");
 const { spawnSync } = require("child_process");
 const { nodeVersionSupported } = require("./pi-compatibility");
+const { bundledRuntimeDir } = require("../src/main/runtime-root");
+const { applyRuntimeSupplement, runtimeSupplement } = require("./runtime-supplement");
 
 const BUNDLED_ROOT = process.env.PI_DESKTOP_BUNDLED_ROOT || path.join(__dirname, "..");
 const ROOT = process.env.PI_DESKTOP_RUNTIME_ROOT || BUNDLED_ROOT;
 const NODE_DIR = path.join(ROOT, "vendor", "node");
-const BUNDLED_NODE_DIR = path.join(BUNDLED_ROOT, "vendor", "node");
+const BUNDLED_NODE_DIR = bundledRuntimeDir(BUNDLED_ROOT, "node");
 const NODE_DOWNLOAD_BASES = ["https://npmmirror.com/mirrors/node", "https://nodejs.org/dist"];
 // 与 Electron 43 内置 Node 同代，保证稳定；如需升级改这里即可
 const FALLBACK_NODE_VERSION = "v24.11.0";
@@ -29,7 +31,11 @@ function platformDirName() {
 
 function nodeExeAt(nodeDir) {
   const exe = process.platform === "win32" ? "node.exe" : "node";
-  const root = path.join(nodeDir, platformDirName(), "node-v" + resolvedVersion() + `-${platformDirName()}`);
+  let version;
+  try { version = fs.readFileSync(path.join(nodeDir, "version.txt"), "utf8").trim().replace(/^v/, ""); }
+  catch { version = resolvedVersion(); }
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("内置 Node 版本文件格式错误");
+  const root = path.join(nodeDir, platformDirName(), "node-v" + version + `-${platformDirName()}`);
   // Windows 包布局：node.exe 直接在根；官方 tar.gz（mac/linux）：bin/node
   const direct = path.join(root, exe);
   const underBin = path.join(root, "bin", exe);
@@ -53,6 +59,7 @@ function resolvedVersion() {
   for (const file of versionFiles) {
     try {
       v = fs.readFileSync(file, "utf8").trim();
+      if (!/^v?\d+\.\d+\.\d+$/.test(v) || !nodeVersionSupported(v)) { v = null; continue; }
       break;
     } catch {
       // Try the bundled seed, then the fixed fallback.
@@ -66,7 +73,7 @@ function resolvedVersion() {
 
 /** 是否已有可用的便携 Node */
 function hasLocalNode() {
-  return fs.existsSync(nodeExePath());
+  try { return fs.existsSync(nodeExePath()); } catch { return false; }
 }
 
 /** 校验某个 node 可执行文件是否满足 pi 的最低版本要求 */
@@ -93,7 +100,10 @@ let _resolvedNode;
  * macOS 上 Electron 二进制仍会作为 GUI 应用向 LaunchServices 注册，Dock 与
  * 活动监视器会多出图标；真实 node 是纯后台进程，无此问题。
  */
-function resolveNodeForSpawn() {
+function resetNodeResolution() { _version = null; _resolvedNode = null; }
+
+function resolveNodeForSpawn({ preferBundled = false } = {}) {
+  if (preferBundled && nodeVersionOk(bundledNodeExePath())) return bundledNodeExePath();
   if (_resolvedNode) return _resolvedNode;
   let found = null;
   if (hasLocalNode() && nodeVersionOk(nodeExePath())) found = nodeExePath();
@@ -151,7 +161,51 @@ function extractArchive(archivePath, destDir, archiveType) {
 
 /** 确保打包的便携 Node 可用（没有就下载）；返回 node 可执行路径。
  *  刻意不复用用户系统 Node：版本不可控，新版 pi 要求 Node >= 22。 */
-async function ensureNode() {
+function npmVersionOk(executable) {
+  const cli = npmCliPath(executable);
+  if (!cli) return false;
+  const home = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || require("os").tmpdir(), "node-health-"));
+  try {
+    const allowed = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TEMP"]);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toUpperCase()))), HOME: home, USERPROFILE: home };
+    const result = spawnSync(executable, [cli, "--version", `--userconfig=${path.join(home, "empty.npmrc")}`], { cwd: home, env, encoding: "utf8", timeout: 15000, windowsHide: true });
+    return !result.error && result.status === 0;
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+
+function restoreBundledNode() {
+  const supplement = runtimeSupplement(BUNDLED_ROOT);
+  if (!supplement || path.resolve(NODE_DIR) === path.resolve(BUNDLED_NODE_DIR)) return null;
+  const stamp = path.join(NODE_DIR, ".runtime-supplement");
+  let restoredHash;
+  try { restoredHash = fs.readFileSync(stamp, "utf8").trim(); } catch { /* First restoration. */ }
+  if (restoredHash === supplement.sha256 && hasLocalNode() && nodeVersionOk(nodeExePath()) && npmVersionOk(nodeExePath())) return nodeExePath();
+  fs.mkdirSync(path.dirname(NODE_DIR), { recursive: true });
+  const staging = `${NODE_DIR}.new-${process.pid}`, backup = `${NODE_DIR}.bak-${process.pid}`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  fs.cpSync(BUNDLED_NODE_DIR, staging, { recursive: true, dereference: true });
+  try {
+    applyRuntimeSupplement(BUNDLED_ROOT, "node", staging);
+    const candidate = nodeExeAt(staging);
+    if (!nodeVersionOk(candidate) || !npmVersionOk(candidate)) throw new Error("包内 Node/npm 启动校验失败");
+    fs.writeFileSync(path.join(staging, ".runtime-supplement"), supplement.sha256);
+    fs.rmSync(backup, { recursive: true, force: true });
+    const hadOld = fs.existsSync(NODE_DIR);
+    if (hadOld) fs.renameSync(NODE_DIR, backup);
+    try { fs.renameSync(staging, NODE_DIR); }
+    catch (error) { if (hadOld) fs.renameSync(backup, NODE_DIR); throw error; }
+    try { fs.rmSync(backup, { recursive: true, force: true }); } catch { log("旧 Node 备份正在使用，暂时保留"); }
+    resetNodeResolution();
+    log("完整 Node/npm 已从包内恢复");
+    return nodeExePath();
+  } finally { fs.rmSync(staging, { recursive: true, force: true }); }
+}
+
+async function ensureNode({ restoreBundled = false } = {}) {
+  if (restoreBundled) {
+    const restored = restoreBundledNode();
+    if (restored) return restored;
+  }
   if (hasLocalNode() && nodeVersionOk(nodeExePath())) return nodeExePath();
   if (nodeVersionOk(bundledNodeExePath())) return bundledNodeExePath();
 
@@ -209,6 +263,8 @@ function npmCliPath(nodeExe) {
 
 module.exports = {
   ensureNode,
+  nodeExeAt,
+  resetNodeResolution,
   download,
   hasLocalNode,
   resolveNodeForSpawn,

@@ -134,18 +134,28 @@ test("background test jobs can be queried and cancelled", async () => {
   const extensionPath = path.join(ROOT, "src", "main", "extensions", "test-runner.ts");
   const loaded = await loadExtensions([extensionPath], ROOT);
   const tools = loaded.extensions[0].tools;
+  const snapshots = [];
+  const ctx = { ui: { setStatus(key, text) {
+    assert.equal(key, "pi-desktop:test-jobs");
+    snapshots.push(JSON.parse(text));
+  } } };
   const started = await tools.get("test_run").definition.execute("job-1", {
     command: 'node -e "setTimeout(() => {}, 10000)"',
     background: true,
-  });
+  }, undefined, undefined, ctx);
   const jobId = started.details.jobId;
   assert.equal(started.details.status, "running");
+  assert.equal(snapshots[0][0].jobId, jobId);
+  assert.equal(snapshots[0][0].command, 'node -e "setTimeout(() => {}, 10000)"');
+  assert.ok(snapshots[0][0].startedAt > 0);
   const cancelled = await tools.get("test_cancel").definition.execute("cancel-1", { jobId });
   assert.equal(cancelled.details.status, "cancelling");
+  assert.equal(snapshots.at(-1)[0].status, "cancelling");
   for (let attempt = 0; attempt < CANCELLATION_POLL_ATTEMPTS; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, CANCELLATION_POLL_INTERVAL_MS));
     const status = await tools.get("test_status").definition.execute("status-1", { jobId });
     if (status.details.status === "cancelled") {
+      assert.deepEqual(snapshots.at(-1), []);
       fs.rmSync(status.details.result.artifactDir, { recursive: true, force: true });
       return;
     }

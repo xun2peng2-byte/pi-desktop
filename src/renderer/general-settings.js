@@ -49,7 +49,7 @@ const GeneralSettings = (() => {
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.stopPropagation(); close(); }
       if (event.key === "Tab") {
-        const controls = [...overlay.querySelectorAll("button:not(:disabled):not([tabindex='-1']), input:not([type=hidden]):not(:disabled)")].filter((item) => item.getClientRects().length);
+        const controls = [...overlay.querySelectorAll("button:not(:disabled):not([tabindex='-1']), input:not([type=hidden]):not(:disabled), textarea:not(:disabled)")].filter((item) => item.getClientRects().length);
         const first = controls[0];
         const last = controls[controls.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -67,6 +67,7 @@ const GeneralSettings = (() => {
       tab.tabIndex = selected ? 0 : -1;
       field(tab.dataset.generalPage).hidden = !selected;
     });
+    if (page === "memory") MemorySettings.open(field("memory"));
   }
 
   async function openPanel(panel, trigger) {
@@ -154,6 +155,7 @@ const GeneralSettings = (() => {
     if (busy || closing) return;
     closing = true;
     try {
+      if (!await MemorySettings.canLeave()) return;
       // 关闭前提交仍在输入框里、尚未触发 change 的修改；保存失败的再请用户确认。
       for (const group of pendingGroups()) await commit(group);
       await saving;
