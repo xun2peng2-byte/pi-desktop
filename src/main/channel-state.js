@@ -1,7 +1,7 @@
 "use strict";
 
 function isChannelBusy(channel) {
-  return !!(channel && !channel.dead && (channel.streaming || channel.promptPending || channel.visionPending));
+  return !!(channel && !channel.dead && (channel.streaming || channel.promptPending || channel.visionPending || channel.backgroundTasks?.length));
 }
 
 function hasPendingChannelWork(channel) {
@@ -21,6 +21,7 @@ function isChannelIdle(channel) {
     !channel.streaming &&
     !channel.promptPending &&
     !channel.visionPending &&
+    !channel.backgroundTasks?.length &&
     !hasPendingChannelWork(channel)
   );
 }

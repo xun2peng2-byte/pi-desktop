@@ -49,7 +49,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
       "Use background=true when the agent should continue while a test runs; use test_status to inspect it and test_cancel to cancel it.",
     ],
     parameters: TestRunParameters,
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const controller = new AbortController();
       let background = false;
       const onAbort = () => controller.abort();
@@ -67,15 +67,19 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
         });
         if (params.background) {
           background = true;
-          const job = { id: randomUUID(), status: "running", controller };
+          const publish = () => ctx?.ui.setStatus("pi-desktop:test-jobs", JSON.stringify([...jobs.values()]
+            .filter((job) => ["running", "cancelling"].includes(job.status))
+            .map(({ id, status, command, startedAt }) => ({ jobId: id, status, command, startedAt }))));
+          const job = { id: randomUUID(), status: "running", controller, command: params.command, startedAt: Date.now(), publish };
           jobs.set(job.id, job);
+          publish();
           run().then((result) => {
             job.result = result;
             job.status = result.cancelled ? "cancelled" : result.timedOut || result.exitCode !== 0 ? "failed" : "passed";
           }).catch((error) => {
             job.error = error.message;
             job.status = controller.signal.aborted ? "cancelled" : "failed";
-          }).finally(() => active.delete(controller));
+          }).finally(() => { active.delete(controller); publish(); });
           return textResult(`测试任务已启动：${job.id}`, jobSummary(job));
         }
         const result = await run();
@@ -114,6 +118,7 @@ export default function testRunnerExtension(pi: ExtensionAPI) {
       if (!job) throw new Error(`找不到测试任务：${params.jobId}`);
       if (job.status === "running") {
         job.status = "cancelling";
+        job.publish();
         job.controller.abort();
       }
       return textResult(JSON.stringify(jobSummary(job)), jobSummary(job));

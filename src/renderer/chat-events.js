@@ -4,7 +4,7 @@
 // RPC 事件处理
 // ---------------------------------------------------------------------------
 
-/** artifact / exit_plan_mode 工具调用的参数片段交给侧栏、方案卡片实时显示（模型还在写，工具尚未执行）。 */
+/** 工具参数实时展示：HTML / SVG 内嵌对话，文档进入侧栏，exit_plan_mode 显示方案卡片。 */
 function forwardArtifactToolCall(message, assistantEvent) {
   if (!assistantEvent || !/^toolcall_/.test(assistantEvent.type || "")) return;
   const part = Array.isArray(message.content) ? message.content[assistantEvent.contentIndex] : null;
@@ -143,6 +143,9 @@ function handleEvent(raw) {
     return;
   }
 
+  if (["agent_start", "message_start", "message_update", "tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event.type)) {
+    state.runLastActivityAt = Date.now();
+  }
   if (event.type === "tool_execution_start") liveToolCalls.add(event.toolCallId);
   if (event.type === "tool_execution_end") {
     liveToolCalls.delete(event.toolCallId);
@@ -185,8 +188,10 @@ function handleEvent(raw) {
     }
 
     case "__rpc_exit__": {
+      if (window.ArtifactDock) ArtifactDock.onRunEnd();
       // 只有当前活动会话的意外退出才提示（主动停止已被主进程过滤）
       if (typeof resetExtensionUi === "function") resetExtensionUi();
+      applyBackgroundTasks([]);
       if (!state.connected) return;
       state.connected = false;
       setConnDot("disconnected");
@@ -248,6 +253,7 @@ function handleEvent(raw) {
       if (event.type === "agent_settled") {
         if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
         if (state.settlingTurnRevision != null && state.settlingTurnRevision !== state.turnPresentationRevision) return;
+        if (window.ArtifactDock) ArtifactDock.onRunEnd();
         state.settlingTurnRevision = null;
         setStreaming(false);
         setRunPhase(null);
@@ -290,6 +296,7 @@ function handleEvent(raw) {
       return;
 
     case "auto_retry_failed":
+      if (window.ArtifactDock) ArtifactDock.onRunEnd();
       // 恢复 prompt 未能发出时，刚才的错误就是最终结果，必须重新展示。
       if (state.retryArtifact && !state.blocks.includes(state.retryArtifact)) appendBlock(state.retryArtifact);
       state.retryArtifact = null;
@@ -457,6 +464,7 @@ function handleEvent(raw) {
       block.args = event.args || {};
       block.status = "running";
       block.startedAt = Date.now(); // 计时
+      block.lastActivityAt = block.startedAt;
       block.duration = null;
       block.output = "";
       block.details = null;
@@ -480,6 +488,7 @@ function handleEvent(raw) {
       } else if (!block.group) appendToolBlock(block, { startedAt: block.startedAt });
       else rerenderBlock(block);
       if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolStart(block);
+      updateRunIndicator();
       scrollToBottom();
       return;
     }
@@ -487,6 +496,7 @@ function handleEvent(raw) {
     case "tool_execution_update": {
       const block = state.toolBlocks.get(event.toolCallId);
       if (!block) return;
+      block.lastActivityAt = Date.now();
       block.output = resultText(event.partialResult);
       block.details = (event.partialResult && event.partialResult.details) || block.details;
       // 输出只在审阅栏「操作」页显示：正在看这个工具时直接改文本（textContent 天然防注入且零解析开销）
@@ -499,6 +509,7 @@ function handleEvent(raw) {
       // 命令行内只有命令预览，逐段输出（约每 100ms 一次）不必重建行和整个审阅栏（会连带刷新 git 工作区）；
       // 子任务 / 待办等工具的行内进度来自 details，仍按节流重渲染。
       if (block.name !== "bash") scheduleRender(block);
+      updateRunIndicator();
       return;
     }
 
@@ -519,6 +530,7 @@ function handleEvent(raw) {
       if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
       else if (window.Worktrees && /^(edit|write|apply_patch|bash)$/.test(block.name || "")) Worktrees.refresh(600);
       rerenderBlock(block);
+      updateRunIndicator();
       scrollToBottom();
       return;
     }

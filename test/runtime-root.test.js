@@ -3,9 +3,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const test = require("node:test");
 
-const { runtimeRootForInstallation } = require("../src/main/runtime-root");
+const { bundledRuntimeDir, runtimeRootForInstallation } = require("../src/main/runtime-root");
 
 test("packaged runtimes are stable per installation and isolated between installations", () => {
   const userData = path.join(path.parse(process.cwd()).root, "users", "tester", "pi-desktop");
@@ -31,4 +32,19 @@ test("packaged startup uses the installation runtime for Pi and a version-keyed 
   assert.match(main, /process\.env\.NODE_COMPILE_CACHE = resolveCompileCachePath\(\{/);
   assert.match(main, /pruneCompileCaches\(\{/);
   assert.doesNotMatch(main, /PI_DESKTOP_RUNTIME_ROOT \|\| app\.getPath\("userData"\)\n\s*\),\n\s*"compile-cache"/);
+});
+
+test("新版完整 runtime 优先于旧 vendor，便携 Node 按各自目录的版本解析", (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-seed-path-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(bundledRuntimeDir(root, "pi"), path.join(root, "vendor", "pi"));
+  fs.mkdirSync(path.join(root, "runtime", "pi"), { recursive: true });
+  assert.equal(bundledRuntimeDir(root, "pi"), path.join(root, "runtime", "pi"));
+  const { nodeExeAt, platformDirName } = require("../tools/node-runtime");
+  const nodeRoot = path.join(root, "runtime", "node");
+  fs.mkdirSync(nodeRoot);
+  fs.writeFileSync(path.join(nodeRoot, "version.txt"), "v24.11.0");
+  assert.equal(nodeExeAt(nodeRoot), path.join(nodeRoot, platformDirName(), `node-v24.11.0-${platformDirName()}`, process.platform === "win32" ? "node.exe" : "node"));
+  fs.writeFileSync(path.join(nodeRoot, "version.txt"), "../outside");
+  assert.throws(() => nodeExeAt(nodeRoot), /版本文件格式错误/);
 });

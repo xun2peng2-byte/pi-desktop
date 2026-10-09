@@ -15,6 +15,7 @@ const APP_ROOT = path.join(__dirname, "..", "..");
 if (app.isPackaged) {
   process.env.PI_DESKTOP_RUNTIME_ROOT ||= runtimeRootForInstallation(app.getPath("userData"), APP_ROOT);
   process.env.PI_DESKTOP_BUNDLED_ROOT ||= APP_ROOT;
+  delete process.env.PI_CLI_PATH; // 自定义 CLI 是开发出口，发布包只使用经过验收的内置运行时。
 }
 
 const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
@@ -73,6 +74,7 @@ const { BrowserManager } = require("./browser-manager");
 const { ImageGenerationBridge } = require("./image-generation-bridge");
 const { ArtifactStore } = require("./artifact-store");
 const { ArtifactBridge } = require("./artifact-bridge");
+const { MemoryService } = require("./memory-service");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
 const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
@@ -433,6 +435,13 @@ const artifactBridge = new ArtifactBridge({
   onChange: (payload) => sendToRenderer("artifacts:changed", payload),
 });
 const artifactThumbnails = new ArtifactThumbnails({ BrowserWindow, store: artifactStore });
+const memoryService = new MemoryService({
+  file: path.join(app.getPath("userData"), "memory.json"),
+  excludedCwds: [...configStore.excludedProjects],
+  mapAgentPath: (value) => agentRuntime.toHostPath(value),
+  onChange: () => sendToRenderer("memory:changed", {}),
+});
+memoryService.registerIpc(ipcMain);
 app.whenReady().then(() => {
   protocol.handle(ARTIFACT_SCHEME, createArtifactProtocolHandler({ store: artifactStore, thumbnails: artifactThumbnails }));
 });
@@ -713,7 +722,9 @@ const channelManager = createChannelManager({
     ...browserManager.environment(),
     ...imageGenerationBridge.environment(),
     ...artifactBridge.environment(),
+    ...memoryService.environment(),
   }),
+  getRuntimeReady: () => startup.agentBridgesReady,
   onChannelEvent: (payload) => {
     if (remoteControl) remoteControl.forwardChannelEvent(payload);
   },
@@ -808,7 +819,7 @@ const devReloader = DEV && !SILENT_TEST
   : null;
 const piMaintenance = new PiMaintenanceRunner({
   appRoot: APP_ROOT,
-  resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
+  resolveNode: (operation) => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn({ preferBundled: operation === "prepare-startup" }),
 });
 
 // ---------------------------------------------------------------------------
@@ -968,6 +979,10 @@ function startAgentBridges() {
       smokeLog(`artifact bridge failed: ${error && error.message}`);
       console.error("[artifact bridge]", error);
     }),
+    memoryService.startBridge().catch((error) => {
+      smokeLog(`memory bridge failed: ${error && error.message}`);
+      startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`);
+    }),
   ]);
 }
 
@@ -993,6 +1008,11 @@ startAppLifecycle({
   smokeLog,
   prepareProject,
   piMaintenance,
+  preparePiRuntime: app.isPackaged && !agentRuntime.isWsl ? async () => {
+    const result = await piMaintenance.prepareStartup();
+    require("../../tools/node-runtime").resetNodeResolution();
+    return result;
+  } : null,
   checkForUpdatesAndNotify,
   startAgentBridges,
   sendToRenderer,
@@ -1006,6 +1026,7 @@ startAppLifecycle({
   browserManager,
   imageGenerationBridge,
   artifactBridge,
+  memoryService,
   sshManager,
   remoteControl,
   confirmExit: () => confirmRunningSessions("退出应用"),

@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const ArtifactDoc = require("../renderer/artifact-doc");
+const ArtifactInline = require("../renderer/artifact-inline");
 
 const SCHEME = "pi-artifact";
 const CDN_SOURCES = ["https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://unpkg.com"];
@@ -32,7 +33,10 @@ const LINK_BRIDGE =
   "<script>(()=>{const send=(url)=>{try{parent.postMessage({type:\"pi-artifact:open-link\",url:String(url)},\"*\")}catch(e){}};" +
   "document.addEventListener(\"click\",(event)=>{const link=event.target&&event.target.closest?event.target.closest(\"a[href]\"):null;" +
   "if(!link)return;const raw=link.getAttribute(\"href\")||\"\";if(raw.startsWith(\"#\")||/^javascript:/i.test(raw))return;" +
-  "event.preventDefault();send(link.href)},true);window.open=(url)=>{send(url);return null}})();</script>";
+  "event.preventDefault();send(link.href)},true);window.open=(url)=>{send(url);return null};" +
+  "addEventListener('DOMContentLoaded',()=>{let queued=false;const resize=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;" +
+  "parent.postMessage({type:'pi-artifact:resize',height:Math.max(document.body.scrollHeight,Math.ceil(document.body.getBoundingClientRect().height))},'*')})};" +
+  "new ResizeObserver(resize).observe(document.body);resize()})})();</script>";
 
 const HEAD_PREFIX = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">${LINK_BRIDGE}`;
 
@@ -62,22 +66,24 @@ function escapeHtml(value) {
 }
 
 /** 在页面最前面插入 CSP 与链接桥：meta CSP 与响应头叠加生效，页面自带的 CSP 只能更严。 */
-function injectHead(html) {
+function injectHead(html, inline = false) {
+  const prefix = HEAD_PREFIX + (inline ? `<style>${ArtifactInline.style}</style><script>${ArtifactInline.script()}</script>` : "");
   const head = html.match(/<head\b[^>]*>/i);
-  if (head) return html.slice(0, head.index + head[0].length) + HEAD_PREFIX + html.slice(head.index + head[0].length);
+  if (head) return html.slice(0, head.index + head[0].length) + prefix + html.slice(head.index + head[0].length);
   const root = html.match(/<html\b[^>]*>/i);
-  if (root) return html.slice(0, root.index + root[0].length) + `<head>${HEAD_PREFIX}</head>` + html.slice(root.index + root[0].length);
+  if (root) return html.slice(0, root.index + root[0].length) + `<head>${prefix}</head>` + html.slice(root.index + root[0].length);
   const doctype = html.match(/^\s*<!doctype[^>]*>/i);
-  if (doctype) return doctype[0] + `<head>${HEAD_PREFIX}</head>` + html.slice(doctype[0].length);
-  return `<!doctype html><head>${HEAD_PREFIX}</head>${html}`;
+  if (doctype) return doctype[0] + `<head>${prefix}</head>` + html.slice(doctype[0].length);
+  return `<!doctype html><head>${prefix}</head>${html}`;
 }
 
-function buildArtifactPage({ type, title, content }, renderMarkdown) {
-  if (type === "html") return injectHead(content);
+function buildArtifactPage({ type, title, content, inline = false }, renderMarkdown) {
+  if (type === "html") return injectHead(content, inline);
   if (type === "svg") {
-    return `<!doctype html><html><head>${HEAD_PREFIX}<title>${escapeHtml(title)}</title><style>` +
+    const page = `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>` +
       "html,body{margin:0;height:100%}body{display:grid;place-items:center;background:transparent}" +
       "svg{max-width:100vw;max-height:100vh;height:auto}</style></head><body>" + content + "</body></html>";
+    return injectHead(page, inline);
   }
   // 大纲占位按块渲染成「待写」卡片，其余文本照常交给安全的 Markdown 渲染器。
   const body = ArtifactDoc.splitBlocks(content)
@@ -140,7 +146,8 @@ function createArtifactProtocolHandler({ store, renderMarkdown = loadMarkdownRen
         return file ? response(fs.readFileSync(file), 200, "image/png") : response("Not found", 404, "text/plain; charset=utf-8");
       }
       const { artifact, content } = store.read(target.id, target.version);
-      return response(buildArtifactPage({ type: artifact.type, title: artifact.title, content }, renderMarkdown), 200, "text/html; charset=utf-8");
+      const inline = new URL(request.url).searchParams.get("inline") === "1";
+      return response(buildArtifactPage({ type: artifact.type, title: artifact.title, content, inline }, renderMarkdown), 200, "text/html; charset=utf-8");
     } catch (error) {
       return response(escapeHtml(error && error.message ? error.message : String(error)), 404, "text/plain; charset=utf-8");
     }

@@ -54,3 +54,12 @@ test("dead and missing channels are neither busy nor reusable", () => {
   assert.equal(isChannelBusy(null), false);
   assert.equal(isChannelIdle(null), false);
 });
+
+test("background jobs keep a settled channel busy until cleanup completes", () => {
+  const channel = { streaming: false, backgroundTasks: [{ status: "cancelling" }] };
+  assert.equal(isChannelBusy(channel), true);
+  assert.equal(isChannelIdle(channel), false);
+  channel.backgroundTasks = [];
+  assert.equal(isChannelBusy(channel), false);
+  assert.equal(isChannelIdle(channel), true);
+});

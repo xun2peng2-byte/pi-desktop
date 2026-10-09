@@ -14,6 +14,7 @@ const os = require("os");
 const path = require("path");
 const { createCdpClient } = require("./cdp-client");
 const { ArtifactStore } = require("../src/main/artifact-store");
+const { getSessionsRoot } = require("../src/main/sessions");
 
 const PORT = process.env.CDP_PORT || 9555;
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR;
@@ -317,7 +318,7 @@ async function main() {
 
   // 模拟 Agent 在工作树里改了代码，并有一个写进历史的会话（侧栏才会列出）
   fs.writeFileSync(path.join(worktreeDir, "src", "feature.js"), "export const feature = 1;\n");
-  const sessionsDir = path.join(AGENT_DIR, "sessions", "--e2e-worktree--");
+  const sessionsDir = path.join(getSessionsRoot(), "--e2e-worktree--");
   fs.mkdirSync(sessionsDir, { recursive: true });
   const worktreeCwd = await evaluate("state.cwd");
   const now = new Date().toISOString();

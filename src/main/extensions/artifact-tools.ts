@@ -54,18 +54,22 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
     ...require("./tool-policy.js").toolPolicy("artifact"),
     label: "Artifact",
     description:
-      "Create and edit an Artifact: a standalone deliverable shown in a panel beside the chat — a document (Markdown), " +
-      "an HTML page or app, or an SVG graphic. The panel opens automatically and the user watches it being written; " +
-      "the user can also edit documents directly. Every change becomes a new version. Artifacts are stored by the desktop app, not in the project.",
-    promptSnippet: "Write documents, HTML pages and SVG graphics in a live panel beside the chat (outline first, then one section per call)",
+      "Create and edit an Artifact: a standalone deliverable or an Intelligent UI answer. HTML apps and SVG visuals " +
+      "appear automatically, directly inside the conversation, with progressive layout previews and working controls after saving; no Open button or user click is needed. " +
+      "Markdown documents open in an editable panel beside the chat. Every change becomes a new version. Artifacts are stored by the desktop app, not in the project.",
+    promptSnippet: "Automatically show Intelligent UI inline in chat; keep explanations in chat and use the editing panel only for standalone documents",
     promptGuidelines: [
-      "Use artifact for substantial self-contained deliverables the user will read, keep, edit or reuse outside the chat: documents (reports, plans, proposals, guides, analyses, specs, long answers), interactive HTML tools, demos, dashboards and games, and SVG diagrams. Do not use it for changes to project files (use edit/write), short answers, or files the user asked for inside the project.",
-      "Documents are written outline first. The FIRST call of the turn, before any research, file reading or thinking it through, is artifact action=create type=document with the title and an outline: one item per section whose intent says what the section will hold or what you will look up for it. The panel opens on the user's screen immediately, showing the plan.",
+      "Use Intelligent UI proactively when interaction helps answer the question: calculators, adjustable charts, comparisons, visual explanations, small games and planning tools. Use artifact action=create type=html (or type=svg for a diagram); it runs directly in the conversation, not in a separate side panel. Do not just paste HTML code or describe controls the user cannot use. Plain questions still deserve plain text; do not force every answer into a UI.",
+      "Choose the response format by the user's task: normal explanations, workflow descriptions and long text answers stay in chat. Use type=html for Intelligent UI with controls or dynamic charts, and type=svg for diagrams; never use type=document for an interactive answer. HTML/SVG appear automatically in the conversation without an Open button, extra user click or confirmation.",
+      "Keep interactive answers compact, responsive and accessible: labelled native inputs, keyboard-operable buttons, validation and live results. Match the user's language. Put CSS and body markup before the final script so the layout can appear progressively; the preview is read-only until the full artifact is saved. Avoid fixed page heights and body min-height:100vh. Local calculations and controls need no extra model request. Never invent real-time data or imply that a button can access host files, databases or execute agent tools: the sandbox has no such access.",
+      "Inline UI is part of the answer, not a website in a card: use a transparent page, zero body padding and full available width; do not add an outer border, shadow, centered max-width container, repeated app title bar or project/version badges. Individual charts, fields and purposeful panels may still have structure. Prefer the host CSS variables --pi-fg, --pi-bg, --pi-muted, --pi-line, --pi-soft and --pi-accent (with standalone fallbacks) and inherit the body font. Keep explanatory prose as ordinary chat text around the UI.",
+      "Use type=document only for a standalone deliverable the user wants to edit, export or reuse outside the chat, such as a report, plan, proposal, guide or spec. Do not create a document just because an answer is long, or as a substitute for an inline explanation or Intelligent UI. Do not use artifact for changes to project files (use edit/write) or files the user asked for inside the project.",
+      "When a standalone document is needed, documents are written outline first. The FIRST call of the turn, before any research, file reading or thinking it through, is artifact action=create type=document with the title and an outline: one item per section whose intent says what the section will hold or what you will look up for it. The panel opens on the user's screen immediately, showing the plan.",
       "Then fill the document ONE section per call, in reading order: action=fill with the section key and content = \"## <heading>\\n\\n<body>\". Research or read what a section needs right before filling it, and write one short chat line about what you are working on between calls. Never write a whole multi-section document in one call. A short note (a few paragraphs) may be created whole with content instead of an outline.",
       "Document style: the first sentence of the document and of each section states its point; specifics over adjectives (numbers with units, names, dates); short paragraphs; tables for items compared on several attributes; no intro, recap or 'key takeaways' sections; write in the user's language.",
       "type=html must be one complete self-contained file with inline CSS and JS. External scripts and stylesheets may only come from https://cdnjs.cloudflare.com, https://cdn.jsdelivr.net or https://unpkg.com; all other network requests (fetch, XHR, external images) are blocked, and localStorage, sessionStorage and cookies are unavailable in the sandbox, so keep state in memory and inline images as data URIs or SVG. Support light and dark mode with prefers-color-scheme.",
       "To change an existing artifact reuse its id, never create a duplicate: action=update replaces old_str (exactly one match in the latest version) with new_str; action=rewrite replaces the whole content. The user may edit artifacts directly and their edits win: when told the user edited an artifact, or when unsure of its current text, call action=read first and keep the user's changes.",
-      "After creating or finishing an artifact, reply in one or two sentences: what it is and that the user can edit it or ask for changes. Do not paste its content into the chat.",
+      "After creating or finishing HTML/SVG, reply in one or two sentences that the user can use it directly above; never tell them to click Open or open a panel to use Intelligent UI. For documents, say what it is and that the user can edit it or ask for changes. Do not paste artifact content into the chat.",
     ],
     parameters: Type.Object({
       action: StringEnum(["create", "fill", "update", "rewrite", "read"] as const, {
@@ -74,7 +78,7 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
       id: Type.Optional(Type.String({ description: "Artifact id returned by create (required for fill, update, rewrite and read)" })),
       section: Type.Optional(Type.String({ description: "Section key from the outline to fill (action=fill), e.g. s1" })),
       title: Type.Optional(Type.String({ maxLength: 120, description: "Short human-readable title (required for create; optional rename on update/rewrite)" })),
-      type: Type.Optional(StringEnum(["document", "html", "svg"] as const, { description: "Artifact type (required for create)" })),
+      type: Type.Optional(StringEnum(["document", "html", "svg"] as const, { description: "Required for create: html = interactive UI automatically inline in chat; svg = diagram automatically inline; document = standalone editable document in a separate panel (not an interactive answer)" })),
       outline: Type.Optional(Type.Array(Type.Object({
         key: Type.Optional(Type.String({ description: "Short section key, defaults to s1, s2…" })),
         intent: Type.String({ description: "What this section will hold, or what you will look up for it, e.g. \"Risks: what could slip and the fallback\"" }),
@@ -133,8 +137,9 @@ export default function artifactToolsExtension(pi: ExtensionAPI) {
       }
       const verb = params.action === "create" ? "已创建" : params.action === "fill" ? `已写入 ${params.section}` : "已更新";
       const rest = pendingText(artifact) || (artifact.type === "markdown" && params.action === "fill" ? "\n所有章节都已写完。" : "");
+      const inline = artifact.type === "html" || artifact.type === "svg" ? "\n已自动内嵌显示在会话中，可直接使用，无需点击「打开」。" : "";
       return {
-        content: [{ type: "text", text: `Artifact ${verb}：${head}。${rest}` }],
+        content: [{ type: "text", text: `Artifact ${verb}：${head}。${inline}${rest}` }],
         details,
       };
     },

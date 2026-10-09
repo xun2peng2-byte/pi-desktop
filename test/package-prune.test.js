@@ -141,3 +141,15 @@ test("pi 依赖里的类型声明与包文档一并裁剪", (t) => {
   assert.equal(fs.existsSync(path.join(openai, "LICENSE")), true);
   assert.equal(fs.existsSync(path.join(openai, "src", "index.ts")), true, "运行时代码不动");
 });
+
+test("新版 runtime/pi 与 runtime/node 执行同样的裁剪与内容验收", (t) => {
+  const { appDir, bundleRoot } = fixture(t);
+  for (const name of ["pi", "node"]) {
+    fs.renameSync(path.join(appDir, "vendor", name), path.join(appDir, "runtime", name));
+  }
+  prunePackagedBundle({ appDir, bundleRoot });
+  fs.rmSync(path.join(appDir, "assets", "pi-runtime-v0.1.0-win32-x64.tar.gz"));
+  assert.equal(fs.existsSync(path.join(appDir, "runtime", "pi", "dist", "cli.js")), true);
+  assert.equal(fs.existsSync(path.join(appDir, "runtime", "pi", "docs")), false);
+  assert.equal(verifyPackagedBundle({ appDir, bundleRoot }), true);
+});

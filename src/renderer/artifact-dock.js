@@ -149,7 +149,14 @@ window.ArtifactDock = (() => {
   }
 
   function onRunStart() {
+    pendingParts.clear();
+    if (window.IntelligentUI) IntelligentUI.finishPending();
     suppressAutoOpen = false;
+  }
+
+  function onRunEnd() {
+    pendingParts.clear();
+    if (window.IntelligentUI) IntelligentUI.finishPending();
   }
 
   // -------------------------------------------------------------------------
@@ -178,6 +185,7 @@ window.ArtifactDock = (() => {
   function route(toolCallId, args, ended) {
     const action = args && args.action;
     if (!action || action === "read") return;
+    if (window.IntelligentUI && IntelligentUI.route(toolCallId, args)) return;
     if (action === "create") {
       if (!args.type) return;
       if (!isOpen && suppressAutoOpen) return;
@@ -187,6 +195,8 @@ window.ArtifactDock = (() => {
       return;
     }
     if (!ID_RE.test(args.id || "")) return;
+    // 未知类型等工具结果确认后再展示，避免跨会话修改 HTML 时误弹出文档侧栏。
+    if (window.IntelligentUI && viewer.id !== args.id && !IntelligentUI.typeOf(args.id)) return;
     if (!isOpen && suppressAutoOpen) return;
     if (!isOpen || viewer.id !== args.id) open(args.id);
     viewer.applyStream(toolCallId, args, ended);
@@ -201,6 +211,7 @@ window.ArtifactDock = (() => {
   function onToolEnd(block) {
     if (!viewer || !block || block.name !== "artifact") return;
     const details = block.details && typeof block.details === "object" ? block.details : {};
+    if (window.IntelligentUI && IntelligentUI.complete(block)) return;
     const failed = block.status === "error" || !ID_RE.test(details.id || "");
     viewer.endStream(block.toolCallId, failed);
     if (failed || details.action === "read") return;
@@ -235,7 +246,7 @@ window.ArtifactDock = (() => {
   }
 
   return {
-    init, open, close, syncSession, onRunStart, onToolCallPart, onToolStart, onToolEnd, askAgent,
+    init, open, close, syncSession, onRunStart, onRunEnd, onToolCallPart, onToolStart, onToolEnd, askAgent,
     isOpen: () => isOpen,
     currentId: () => (viewer ? viewer.id : null),
   };

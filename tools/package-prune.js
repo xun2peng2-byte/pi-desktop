@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { bundledRuntimeDir } = require("../src/main/runtime-root");
 const { verifyNativeUsageParserBundle } = require("../src/main/usage-native");
 
 function treeBytes(target) {
@@ -81,7 +82,7 @@ function pruneRuntimeDependencies(appDir, { platform = process.platform, arch = 
 
 function prunePiSeed(appDir) {
   const report = emptyReport();
-  const piRoot = path.join(appDir, "vendor", "pi");
+  const piRoot = bundledRuntimeDir(appDir, "pi");
   removeTarget(path.join(piRoot, "docs"), report);
   removeTarget(path.join(piRoot, "examples"), report);
   removeMatchingFiles(piRoot, (_file, name) => name.endsWith(".map"), report);
@@ -95,7 +96,7 @@ function prunePiSeed(appDir) {
 
 function prunePortableNode(appDir) {
   const report = emptyReport();
-  const nodeRoot = path.join(appDir, "vendor", "node");
+  const nodeRoot = bundledRuntimeDir(appDir, "node");
   removeNamedDirectories(nodeRoot, "corepack", report);
   removeMatchingFiles(nodeRoot, (_file, name) => name === "corepack", report);
   removeMatchingFiles(nodeRoot, (_file, name) => name.endsWith(".map"), report);
@@ -180,7 +181,8 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   const modules = path.join(appDir, "node_modules");
   const nodePty = path.join(modules, "node-pty");
   const expectedPrebuild = path.join(nodePty, "prebuilds", `${platform}-${arch}`);
-  if (!fs.existsSync(path.join(appDir, "vendor", "pi", "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
+  const piRoot = bundledRuntimeDir(appDir, "pi");
+  if (!fs.existsSync(path.join(piRoot, "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
   if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${platform}-${arch}`);
   for (const executable of platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
@@ -198,14 +200,14 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   }
   const debugFiles = listMatchingFiles(modules, (_file, name) => name.endsWith(".pdb") || name.endsWith(".map"));
   if (debugFiles.length) errors.push(`运行时依赖仍包含 ${debugFiles.length} 个 PDB/source map`);
-  const piMaps = listMatchingFiles(path.join(appDir, "vendor", "pi"), (_file, name) => name.endsWith(".map"));
+  const piMaps = listMatchingFiles(piRoot, (_file, name) => name.endsWith(".map"));
   if (piMaps.length) errors.push(`Pi 种子仍包含 ${piMaps.length} 个 source map`);
-  const piModules = path.join(appDir, "vendor", "pi", "node_modules");
+  const piModules = path.join(piRoot, "node_modules");
   const piDeclarations = listMatchingFiles(piModules, (_file, name) => /\.d\.(ts|mts|cts)$/.test(name));
   if (piDeclarations.length) errors.push(`Pi 依赖仍包含 ${piDeclarations.length} 个类型声明文件`);
   const piDocs = listMatchingFiles(piModules, (_file, name) => /^(readme|changelog|history)\.(md|markdown|rst|txt)$/i.test(name));
   if (piDocs.length) errors.push(`Pi 依赖仍包含 ${piDocs.length} 个包文档`);
-  const portableNodeRoot = path.join(appDir, "vendor", "node");
+  const portableNodeRoot = bundledRuntimeDir(appDir, "node");
   const nodeMaps = listMatchingFiles(portableNodeRoot, (_file, name) => name.endsWith(".map"));
   if (nodeMaps.length) errors.push(`便携 Node 仍包含 ${nodeMaps.length} 个 source map`);
   const nodeDocs = listMatchingFiles(portableNodeRoot, (_file, name) => /^(CHANGELOG|README)\.md$/i.test(name));
@@ -227,8 +229,8 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
     collectCorepack(portableNodeRoot);
     if (corepackPackages.length) errors.push("便携 Node 仍包含未使用的 Corepack 包");
   }
-  if (fs.existsSync(path.join(appDir, "vendor", "pi", "docs"))) errors.push("Pi 种子仍包含 docs");
-  if (fs.existsSync(path.join(appDir, "vendor", "pi", "examples"))) errors.push("Pi 种子仍包含 examples");
+  if (fs.existsSync(path.join(piRoot, "docs"))) errors.push("Pi 种子仍包含 docs");
+  if (fs.existsSync(path.join(piRoot, "examples"))) errors.push("Pi 种子仍包含 examples");
 
   try {
     verifyNativeUsageParserBundle({ appRoot: appDir, platform, arch });

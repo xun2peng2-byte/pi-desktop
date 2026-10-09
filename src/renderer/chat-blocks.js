@@ -24,7 +24,7 @@ const EMPTY_STARTERS = {
     { title: "补充单元测试", prompt: "为最近修改过的代码补充单元测试，覆盖主要分支和边界情况。" },
   ],
   empty: [
-    { title: "写一个脚本", prompt: "帮我写一个脚本：", desc: "描述需求，生成可直接运行的脚本" },
+    { title: "创建交互小工具", prompt: "做一个能直接在对话中调整参数的预算规划器。", desc: "在回答里直接使用计算器、滑块和图表" },
     { title: "分析文件", prompt: "我会附上文件，请分析其中的内容并整理出要点。", desc: "可拖入 Excel / PDF / Word 等文件" },
     { title: "解释一段代码或报错", prompt: "请解释下面这段内容：\n", desc: "粘贴代码、日志或报错信息" },
     { title: "打开项目文件夹", action: "add-project", desc: "在代码仓库中工作，启用 Git 与终端" },
@@ -153,7 +153,7 @@ function resultImages(result) {
 // 自己渲染面板。与扩展本体一致的规则：
 //   - 错误结果（details.error / isError）不改状态；
 //   - 重放 = 取最后一条合法快照（last-write-wins）；
-//   - status === "deleted" 不显示；clear 后快照为空 → 面板隐藏。
+//   - status === "deleted" 不显示；空列表或全部完成 → 面板隐藏，历史快照保留。
 
 const TODO_TOOL_NAME = "todo";
 const TODO_BATCH_TOOL_NAME = "todo_batch";
@@ -250,7 +250,7 @@ function renderTodoPanel() {
   const root = els.todoPanel;
   if (!root) return;
   const tasks = state.todo ? state.todo.tasks.filter((task) => task.status !== "deleted") : [];
-  if (!tasks.length) {
+  if (tasks.every((task) => task.status === "completed")) {
     root.classList.add("hidden");
     root.replaceChildren();
     return;
@@ -463,6 +463,12 @@ function buildBlockEl(block) {
     case "turnArtifacts": {
       const el = document.createElement("div");
       renderTurnArtifacts(el, block);
+      return el;
+    }
+
+    case "interactive": {
+      const el = document.createElement("div");
+      if (window.IntelligentUI) IntelligentUI.render(el, block);
       return el;
     }
 

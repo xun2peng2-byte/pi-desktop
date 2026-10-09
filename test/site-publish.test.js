@@ -37,6 +37,7 @@ const ARCHIVE_SHA = "a".repeat(64);
 test("release prepares generated assets before tests and stops on every failed gate", async () => {
   const options = { notes: "test", targets: [{ id: "custom", name: "测试站点", baseUrl: "https://example.test", siteDir: "/tmp/site", full: false }] };
   const steps = [
+    "tools/pi-runtime-worker.js",
     "tools/sync-remote-assets.js",
     ...(process.platform === "win32" ? ["tools/pi-offline-asset.js"] : []),
     "--test",
@@ -151,6 +152,7 @@ test("one build packs every mirror and prepares each site with its own URLs", as
   await buildRelease({ notes: "双站点", skipTests: true, targets }, { version: "1.5.30", name: "pi-desktop" }, {
     runCommand: (_command, args) => { if (args[0] === "tools/pack.js") packs.push(args); },
     prepare: (options) => prepared.push(options),
+    installer: () => {},
   });
   assert.equal(packs.length, 1);
   const key = platformKey();

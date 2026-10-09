@@ -1,5 +1,5 @@
 // Build a self-contained PI Desktop package for the current host platform.
-// Windows: portable directory/ZIP plus app-file incremental update package.
+// Windows: portable directory/ZIP plus complete app/runtime update package.
 // macOS: branded .app/ZIP/DMG plus a complete app-bundle update package.
 "use strict";
 
@@ -11,7 +11,9 @@ const { spawnSync } = require("node:child_process");
 const ROOT = path.join(__dirname, "..");
 const PKG = require(path.join(ROOT, "package.json"));
 const PLATFORM_KEY = `${process.platform}-${process.arch}`;
-const { prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
+const { bundledRuntimeDir } = require("../src/main/runtime-root");
+const { listDirectoriesNamed, prunePackagedBundle, verifyPackagedBundle } = require("./package-prune");
+const { ARCHIVE_NAME } = require("./runtime-supplement");
 const { bundleRenderer } = require("./renderer-bundle");
 const { signManifest } = require("../src/main/update-signature");
 const { loadUpdateSigningKey } = require("./update-signing-key");
@@ -159,8 +161,8 @@ function copyApplication(appDir) {
   copy(path.join(ROOT, "src"), path.join(appDir, "src"));
   copy(path.join(ROOT, "assets"), path.join(appDir, "assets"));
   copy(path.join(ROOT, "tools"), path.join(appDir, "tools"));
-  copy(path.join(ROOT, "vendor", "pi"), path.join(appDir, "vendor", "pi"));
-  normalizePackageSymlinks(path.join(appDir, "vendor", "pi"));
+  copy(path.join(ROOT, "vendor", "pi"), path.join(appDir, "runtime", "pi"));
+  normalizePackageSymlinks(path.join(appDir, "runtime", "pi"));
   fs.copyFileSync(path.join(ROOT, "release-notes.js"), path.join(appDir, "release-notes.js"));
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(appDir, "package.json"));
   copyRuntimeDependencies(appDir);
@@ -193,12 +195,12 @@ async function copyNodeRuntime(appDir) {
   const runtime = require("./node-runtime");
   await runtime.ensureNode();
   const source = path.join(ROOT, "vendor", "node");
-  const destination = path.join(appDir, "vendor", "node");
+  const destination = path.join(appDir, "runtime", "node");
   fs.mkdirSync(destination, { recursive: true });
-  const versionFile = path.join(source, "version.txt");
-  if (fs.existsSync(versionFile)) fs.copyFileSync(versionFile, path.join(destination, "version.txt"));
+  fs.writeFileSync(path.join(destination, "version.txt"), `v${runtime.resolvedVersion()}\n`);
   copy(path.join(source, runtime.platformDirName()), path.join(destination, runtime.platformDirName()));
   log(`已内置便携 Node（${runtime.platformDirName()}）`);
+  return path.join(destination, path.relative(source, runtime.resolveNodeForSpawn()));
 }
 
 async function copySshRuntime(appDir) {
@@ -253,15 +255,40 @@ async function populateApp(appDir, manifestUrl, mirrors = []) {
   fs.mkdirSync(appDir, { recursive: true });
   prepareNativeUsageParser();
   copyApplication(appDir);
-  await copyNodeRuntime(appDir);
+  const nodeExe = await copyNodeRuntime(appDir);
   await copySshRuntime(appDir);
   await copyBashRuntime(appDir);
   copyNativeUsageParser(appDir);
+  fs.writeFileSync(path.join(appDir, "runtime", "bundle.json"), JSON.stringify({
+    schema: 1, version: PKG.version, platform: process.platform, arch: process.arch,
+  }, null, 2) + "\n");
   if (manifestUrl) {
     // mirrors：其他发布站点的同平台清单，客户端并行检查、取签名有效且版本最高的一份
     const config = { manifestUrl, ...(mirrors.length ? { mirrors } : {}), platform: PLATFORM_KEY };
     fs.writeFileSync(path.join(appDir, "update.json"), JSON.stringify(config, null, 2) + "\n");
   }
+  return nodeExe;
+}
+
+function verifyPackagedPiRuntime(appDir, nodeExe) {
+  // 校验拷贝、裁剪后的包，不能借用开发仓库里的依赖或桌面扩展。
+  run(nodeExe, ["-e", "require(process.argv[1]).validatePiRuntime(process.argv[2], process.execPath)",
+    path.join(appDir, "tools", "pi-compatibility.js"), bundledRuntimeDir(appDir, "pi")], "包内 Pi RPC 启动校验");
+}
+
+function createRuntimeSupplement(appDir) {
+  if (process.platform !== "win32") return;
+  // 旧更新器的 /XD vendor 会跳过依赖内部同名目录。首次升级用小型归档补齐，
+  // 新更新器精确排除顶层旧目录，不再需要这条兼容路径。
+  const runtimeDir = path.join(appDir, "runtime");
+  const directories = listDirectoriesNamed(runtimeDir, "vendor");
+  const archive = path.join(runtimeDir, ARCHIVE_NAME);
+  run(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
+    ["-czf", archive, "-C", runtimeDir, ...directories.map((dir) => path.relative(runtimeDir, dir))], "打包旧更新器兼容资源");
+  const marker = path.join(runtimeDir, "bundle.json");
+  const bundle = JSON.parse(fs.readFileSync(marker, "utf8"));
+  bundle.supplement = { sha256: sha256(archive), size: fs.statSync(archive).size };
+  fs.writeFileSync(marker, JSON.stringify(bundle, null, 2) + "\n");
 }
 
 function powershellQuote(value) {
@@ -326,7 +353,6 @@ function writeManifest(updateDir, manifestUrl, updatePackage, packageType) {
 function createWindowsUpdate(appDir, updatePackage) {
   const stage = path.join(path.dirname(updatePackage), ".stage-app");
   copy(appDir, stage);
-  fs.rmSync(path.join(stage, "vendor"), { recursive: true, force: true });
   for (const file of fs.readdirSync(path.join(stage, "assets"))) {
     if (/^(electron|pi-runtime)-.*\.(zip|tar\.gz)$/i.test(file)) fs.rmSync(path.join(stage, "assets", file), { force: true });
   }
@@ -363,15 +389,17 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
 
   const bundle = process.platform === "darwin" ? createMacBundle(outDir) : buildWindowsBundle(outDir);
-  await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "", mirrors);
+  const nodeExe = await populateApp(bundle.appDir, args.includes("--update") ? manifestUrl : "", mirrors);
   const pruneReport = prunePackagedBundle({
     appDir: bundle.appDir,
     bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
   });
+  createRuntimeSupplement(bundle.appDir);
   verifyPackagedBundle({
     appDir: bundle.appDir,
     bundleRoot: process.platform === "darwin" ? bundle.appPath : outDir,
   });
+  verifyPackagedPiRuntime(bundle.appDir, nodeExe);
   log(`已裁剪 ${(pruneReport.removedBytes / 1024 / 1024).toFixed(1)} MiB 非运行时内容`);
   const executable = process.platform === "darwin" ? finishMacBundle(bundle) : finishWindowsBundle(outDir);
   log(`已生成 ${path.relative(ROOT, executable)}`);
@@ -419,4 +447,5 @@ module.exports = {
   removeDevelopmentPublisher,
   removeDevelopmentWorkbench,
   run,
+  verifyPackagedPiRuntime,
 };

@@ -56,6 +56,10 @@ class PiMaintenanceRunner {
     return this.enqueueInstall("ensure-and-update");
   }
 
+  prepareStartup() {
+    return this.enqueueInstall("prepare-startup");
+  }
+
   enqueueInstall(operation, beforeStart) {
     const task = this.installQueue.catch(() => {}).then(() => {
       if (typeof beforeStart === "function") beforeStart();
@@ -66,7 +70,7 @@ class PiMaintenanceRunner {
   }
 
   run(operation) {
-    const executable = this.resolveNode();
+    const executable = this.resolveNode(operation);
     if (!executable) return Promise.reject(new Error("未找到可用于 Pi 维护的内置 Node 运行时"));
     const env = { ...this.env };
     if (process.versions.electron && executable === process.execPath) env.ELECTRON_RUN_AS_NODE = "1";

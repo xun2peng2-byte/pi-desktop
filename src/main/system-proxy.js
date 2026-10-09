@@ -10,6 +10,7 @@
 const { execFile } = require("child_process");
 const net = require("net");
 const path = require("path");
+const { bundledRuntimeDir } = require("./runtime-root");
 
 const PROXY_URL_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 const PROXY_NO_PROXY_KEYS = ["NO_PROXY", "no_proxy"];
@@ -122,7 +123,7 @@ function defaultReadOsProxy() {
 function resolveUndici() {
   const candidates = [];
   if (process.env.PI_DESKTOP_UNDICI_DIR) candidates.push(process.env.PI_DESKTOP_UNDICI_DIR);
-  candidates.push(path.join(__dirname, "..", "..", "vendor", "pi", "node_modules", "undici"));
+  candidates.push(path.join(bundledRuntimeDir(path.join(__dirname, "..", ".."), "pi"), "node_modules", "undici"));
   let lastError = null;
   for (const candidate of candidates) {
     try { return require(candidate); } catch (error) { lastError = error; }

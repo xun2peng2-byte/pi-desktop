@@ -7,6 +7,33 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.24",
+      date: "2026-10-08",
+      title: "完整运行时在线更新，无需重新安装",
+      highlights: [
+        "Windows 更新包包含 Pi、便携 Node 和完整应用依赖，兼容旧版更新器，直接在线升级无需重新安装。",
+        "启动会话前校验真实 Pi RPC，依赖缺失或内核版本不符时优先从包内完整运行时离线恢复。",
+        "更新前后校验运行时，文件替换失败自动恢复旧应用，并保留用户配置与会话。",
+      ],
+    },
+    {
+      version: "1.5.23",
+      date: "2026-10-08",
+      title: "修复 Windows 下载包启动失败并更新完整安装包",
+      highlights: [
+        "重新发布完整 Windows 安装包与绿色包，内置通过验收的 Pi 1.0.0 及完整运行时依赖。",
+        "打包后使用包内 Node 校验桌面扩展与真实 RPC 启动，缺失 cross-spawn 等依赖时阻止发布。",
+      ],
+    },
+    {
+      version: "1.5.22",
+      date: "2026-09-30",
+      title: "PI Desktop v1.5.22 更新",
+      highlights: [
+        "PI Desktop v1.5.22 更新",
+      ],
+    },
+    {
       version: "1.5.21",
       date: "2026-10-03",
       title: "新增阿里云下载与更新站点（routercode.top/pi-desktop）",

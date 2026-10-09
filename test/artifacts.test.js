@@ -117,7 +117,13 @@ test("artifact pages carry the sandbox CSP and a link bridge for every type", ()
   const html = buildArtifactPage({ type: "html", title: "x", content: "<!doctype html><html><head><title>t</title></head><body>hi</body></html>" });
   assert.match(html, /^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"/);
   assert.match(html, /pi-artifact:open-link/);
+  assert.match(html, /pi-artifact:resize/);
   assert.match(html, /<title>t<\/title>/);
+  assert.doesNotMatch(html, /html\.pi-inline/);
+  const inline = buildArtifactPage({ type: "html", title: "x", content: "<h1>x</h1>", inline: true });
+  assert.match(inline, /html\.pi-inline/);
+  assert.match(inline, /pi-artifact:presentation/);
+  assert.match(inline, /pi-artifact:rendered/);
   assert.match(injectHead("<p>bare</p>"), /^<!doctype html><head><meta charset/);
   assert.match(injectHead("<!DOCTYPE html><body>x</body>"), /^<!DOCTYPE html><head>/);
   assert.match(injectHead("<html lang=\"zh\"><body>x</body></html>"), /^<html lang="zh"><head><meta charset/);
@@ -228,7 +234,13 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   assert.deepEqual(loaded.errors, []);
   const definition = loaded.extensions[0].tools.get("artifact").definition;
   assert.match(definition.description, /standalone deliverable/);
-  assert.ok(definition.promptGuidelines.some((line) => /Do not use it for changes to project files/.test(line)));
+  assert.match(definition.description, /directly inside the conversation/);
+  assert.ok(definition.promptGuidelines.some((line) => /Intelligent UI proactively/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /long text answers stay in chat/.test(line) && /never use type=document for an interactive answer/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /Do not create a document just because an answer is long/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /never tell them to click Open/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /not a website in a card/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /Do not use artifact for changes to project files/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /FIRST call of the turn/.test(line) && /outline/.test(line)), "文档先列提纲");
   assert.ok(definition.promptGuidelines.some((line) => /ONE section per call/.test(line)), "逐节填写");
   assert.deepEqual(definition.parameters.properties.action.enum, ["create", "fill", "update", "rewrite", "read"]);
@@ -250,9 +262,15 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   const created = await definition.execute("call-1", { action: "create", title: "Dashboard", type: "html", content: "<p>1</p>" }, undefined, undefined, ctx);
   assert.equal(created.details.version, 1);
   assert.match(created.content[0].text, /已创建：「Dashboard」/);
+  assert.match(created.content[0].text, /已自动内嵌显示在会话中[\s\S]*无需点击「打开」/);
   assert.equal(store.get(created.details.id).sessionFile, "/sessions/demo.jsonl");
   const updated = await definition.execute("call-2", { action: "update", id: created.details.id, old_str: "1", new_str: "2" }, undefined, undefined, ctx);
   assert.equal(updated.details.version, 2);
+  assert.match(updated.content[0].text, /已自动内嵌显示在会话中/);
+  const diagram = await definition.execute("svg", { action: "create", title: "流程图", type: "svg", content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' }, undefined, undefined, ctx);
+  assert.match(diagram.content[0].text, /已自动内嵌显示在会话中/);
+  const read = await definition.execute("read-ui", { action: "read", id: created.details.id }, undefined, undefined, ctx);
+  assert.doesNotMatch(read.content[0].text, /已自动内嵌显示在会话中/);
   await assert.rejects(definition.execute("call-3", { action: "create", type: "html", content: "x" }, undefined, undefined, ctx), /title/);
 
   // 文档：先列提纲（屏幕上立刻出现骨架），再逐节 fill
@@ -269,6 +287,7 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   assert.match(first.content[0].text, /已写入 s1[\s\S]*- s2：/);
   const last = await definition.execute("call-7", { action: "fill", id: outline.details.id, section: "s2", content: "## 风险\n\n供应商延期。" }, undefined, undefined, ctx);
   assert.match(last.content[0].text, /所有章节都已写完/);
+  assert.doesNotMatch(last.content[0].text, /已自动内嵌显示在会话中/);
   assert.equal(store.read(outline.details.id).content, "# 季度计划\n\n## 目标\n\n上线新版本。\n\n## 风险\n\n供应商延期。\n");
 
   // 用户在面板里改过 → 下一轮开始前以隐藏消息提醒模型先读再改，只提醒一次
@@ -393,4 +412,18 @@ test("completed turns surface artifact cards after the final answer, deduplicate
   assert.match(card, /HTML · v2 · 新建/);
   assert.equal(vm.runInContext("isArtifactCardBlock(blocks[2].items[2])", context), false, "read 调用按普通工具行显示");
   assert.match(vm.runInContext('artifactCardHtml({ action: "update", id: "", title: "x", type: "", version: null }, "running")', context), /disabled[\s\S]*正在更新/);
+
+  const intro = { kind: "assistant", message: { text: "拖动滑块观察结果。" } };
+  const explanation = { kind: "assistant", message: { text: "输入金额和人数，即时计算分摊金额。" } };
+  const uiActivity = { kind: "activity", items: [tool("create", { id, type: "html", version: 1, action: "create" })] };
+  const ui = { kind: "interactive", info: { id, type: "html", version: 1 } };
+  const plan = { kind: "tool", name: "exit_plan_mode", status: "done" };
+  context.blocks = [user, plan, intro, explanation, uiActivity, ui, { kind: "assistant", message: { text: "可以继续调整。" } }];
+  const uiDecoration = vm.runInContext("decorateCompletedTurnBlocks(blocks, user)", context);
+  assert.equal(plan.processOwner, undefined, "同轮方案卡片不折叠进执行过程");
+  assert.equal(ui.processOwner, undefined, "同轮智能 UI 不折叠进执行过程");
+  assert.equal(intro.processOwner, undefined, "UI 前的讲解保留在正文，而不是折叠为执行过程");
+  assert.equal(explanation.processOwner, undefined);
+  assert.ok(context.blocks.indexOf(uiDecoration.processBlock) < context.blocks.indexOf(intro), "工具摘要不插进讲解与界面之间");
+  assert.equal(uiDecoration.artifactsBlock, null, "不再重复生成 Artifact 外壳卡片");
 });

@@ -78,6 +78,7 @@ const RUN_PHASE_LABELS = Object.freeze({
   compacting: "压缩上下文",
   retrying: "重试中",
   finishing: "收尾中",
+  background: "后台测试运行中",
 });
 
 function runPhaseLabel(phase) {
@@ -108,38 +109,68 @@ function stopRunTimer() {
   syncRunUiTimer();
 }
 
+function applyBackgroundTasks(tasks) {
+  state.backgroundTasks = Array.isArray(tasks)
+    ? tasks.filter((task) => task && ["running", "cancelling"].includes(task.status)) : [];
+  updateRunIndicator();
+  syncRunUiTimer();
+}
+
 function updateRunIndicator() {
-  if (state.sendPreparing && !state.isStreaming) {
-    const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
-    els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>正在准备回答…</span>`;
-    return;
+  const background = state.backgroundTasks || [];
+  const visible = state.sendPreparing || state.isStreaming || background.length > 0;
+  els.streamingIndicator.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const now = Date.now();
+  const tools = state.isStreaming ? [...(state.toolBlocks?.values() || [])].filter((block) =>
+    !block.parentTool && (block.status === "running" || (block.status === "waiting" && block.group === state.currentActivityGroup))) : [];
+  const tool = tools[0];
+  let label = state.sendPreparing && !state.isStreaming ? "正在准备回答…" : runPhaseLabel(state.runPhase);
+  let target = "";
+  let startedAt = state.isStreaming ? state.runStartedAt : null;
+  let lastActivityAt = state.isStreaming ? state.runLastActivityAt || startedAt : null;
+  if (tool && state.runPhase !== "waiting") {
+    label = `等待工具结果 · ${toolRowLabel(tool.name)}${tools.length > 1 ? `（${tools.length} 项操作运行中）` : ""}`;
+    target = toolKeyArg(tool.args, tool.name);
+    startedAt = tool.startedAt || tool.group?.startedAt || startedAt;
+    lastActivityAt = tool.lastActivityAt || state.runLastActivityAt || startedAt;
+  } else if (!state.isStreaming && !state.sendPreparing && background.length) {
+    label = background[0].status === "cancelling" ? "后台测试取消中" : "后台测试运行中";
+    if (background.length > 1) label += `（${background.length} 项）`;
+    target = background[0].command || "";
+    startedAt = background[0].startedAt;
+    lastActivityAt = null;
   }
-  if (!state.isStreaming || !state.runStartedAt) return;
-  const secs = (Date.now() - state.runStartedAt) / 1000;
+  const elapsed = startedAt ? `已运行 ${fmtDuration(Math.max(0, now - startedAt) / 1000)}` : "";
+  const silent = lastActivityAt && now - lastActivityAt >= 10000 && state.runPhase !== "waiting";
+  const note = silent ? `${fmtDuration((now - lastActivityAt) / 1000)} 暂无新输出，仍在等待结果`
+    : background.length ? `${background.length} 项后台测试尚未结束，等待结果` : "";
   const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
-  els.streamingIndicator.innerHTML = `<span class="braille">${frame}</span><span>${escapeHtml(runPhaseLabel(state.runPhase))} ${fmtDuration(secs)}</span>`;
+  const html = `<span class="braille" aria-hidden="true">${frame}</span><div class="run-activity-body">` +
+    `<div class="run-activity-title"><span>${escapeHtml(label)}</span><span class="run-activity-time">${escapeHtml(elapsed)}</span></div>` +
+    (target ? `<div class="run-activity-target" title="${escapeHtml(target)}">${escapeHtml(target)}</div>` : "") +
+    (note ? `<div class="run-activity-note">${escapeHtml(note)}</div>` : "") + '</div>';
+  if (els.streamingIndicator.innerHTML !== html) els.streamingIndicator.innerHTML = html;
 }
 
 function setComposerPreparing(on) {
   state.sendPreparing = !!on;
   if (state.isStreaming) return;
-  els.streamingIndicator.classList.toggle("hidden", !state.sendPreparing);
   els.btnStop.classList.add("hidden");
-  if (state.sendPreparing) updateRunIndicator();
+  updateRunIndicator();
   syncRunUiTimer(true);
 }
 
 function setStreaming(on) {
   state.isStreaming = on;
   if (on) state.sendPreparing = false;
-  els.streamingIndicator.classList.toggle("hidden", !on && !state.sendPreparing);
   els.btnStop.classList.toggle("hidden", !on);
   if (on) {
     runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
     startRunTimer();
   } else {
     stopRunTimer();
-    if (state.sendPreparing) updateRunIndicator();
+    updateRunIndicator();
   }
   renderQueueChips(); // 队列按钮文案随运行状态切换（插队/发送）
 }

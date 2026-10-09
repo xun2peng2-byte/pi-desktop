@@ -11,7 +11,7 @@ function ensureRunSummary() {
 
 function hasActiveRunUi() {
   const block = runSummary && runSummary.statsBlock;
-  return state.sendPreparing || state.isStreaming || !!(block && !block.finalized);
+  return state.sendPreparing || state.isStreaming || !!state.backgroundTasks?.length || !!(block && !block.finalized);
 }
 
 function runUiDelay() {
@@ -483,11 +483,24 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
 
   // 连续答复文本（如「分析…」+「总结…」两条无工具消息）留在可见区，不折叠。
   const answerBlocks = new Set(finalAnswerAssistantBlocks(turnBlocks));
+  // 交互回答前的说明也是正文，不应因为调用了 artifact 就收进执行过程。
+  for (let i = 0; i < turnBlocks.length; i++) {
+    if (turnBlocks[i].kind !== "interactive") continue;
+    for (let j = i - 1; j >= 0; j--) {
+      const previous = turnBlocks[j];
+      if (previous.kind === "activity" && (previous.items || []).every((item) => item.name === "artifact")) continue;
+      if (previous.kind === "assistant") {
+        if (PiThinkingFilter.visibleMessageText(previous.message).trim()) answerBlocks.add(previous);
+        continue;
+      }
+      break;
+    }
+  }
   const finalIndex = blocks.indexOf(finalBlock);
   // 方案卡片留在可见区：回看时一眼能看到这一轮是按哪个方案做的
   const processItems = blocks
     .slice(userIndex + 1, finalIndex)
-    .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && !["runStats", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
+    .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && !["runStats", "interactive", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
   let processBlock = null;
   if (processItems.length) {
     processBlock = {
@@ -497,10 +510,14 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
       expanded: false,
     };
     for (const item of processItems) item.processOwner = processBlock;
-    blocks.splice(blocks.indexOf(processItems[0]), 0, processBlock);
+    const firstAnswer = turnBlocks.some((block) => block.kind === "interactive")
+      ? turnBlocks.find((block) => answerBlocks.has(block) || block.kind === "interactive")
+      : null;
+    blocks.splice(blocks.indexOf(firstAnswer || processItems[0]), 0, processBlock);
   }
 
-  const artifacts = collectTurnArtifacts(turnBlocks);
+  const inlineIds = new Set(turnBlocks.filter((block) => block.kind === "interactive").map((block) => block.info?.id).filter(Boolean));
+  const artifacts = collectTurnArtifacts(turnBlocks).filter((info) => !inlineIds.has(info.id));
   const artifactsBlock = artifacts.length ? { id: nextBlockId(), kind: "turnArtifacts", artifacts } : null;
   if (artifactsBlock) blocks.splice(blocks.indexOf(finalBlock) + 1, 0, artifactsBlock);
 
@@ -925,7 +942,15 @@ function collectTurnArtifacts(turnBlocks) {
 
 function renderTurnArtifacts(el, block) {
   el.className = "turn-artifacts";
-  el.innerHTML = (block.artifacts || []).map((info) => artifactCardHtml(info, "done")).join("");
+  for (const info of block.artifacts || []) {
+    if (window.IntelligentUI && IntelligentUI.isInteractive(info.type)) {
+      const host = document.createElement("div");
+      el.appendChild(host);
+      IntelligentUI.render(host, { info, toolCalls: [], pending: false });
+    } else {
+      el.insertAdjacentHTML("beforeend", artifactCardHtml(info, "done"));
+    }
+  }
 }
 
 function openSubagentBlock(block) {
@@ -991,7 +1016,7 @@ function renderToolCard(el, block) {
     PlanMode.renderToolBlock(el, block);
     return;
   }
-  if (isArtifactCardBlock(block)) {
+  if (isArtifactCardBlock(block) && !(window.IntelligentUI && IntelligentUI.isInteractive(artifactToolInfo(block).type))) {
     renderArtifactToolCard(el, block);
     return;
   }

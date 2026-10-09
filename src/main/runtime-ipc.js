@@ -19,7 +19,7 @@ function piCliVersion(cliPath) {
 
 function piSourceLabel(cliPath) {
   if (!cliPath) return null;
-  return cliPath.replace(/\\/g, "/").includes("/vendor/pi/") ? "内置" : "自定义";
+  return /\/(?:vendor|runtime)\/pi\//.test(cliPath.replace(/\\/g, "/")) ? "内置" : "自定义";
 }
 
 function registerRuntimeIpc({

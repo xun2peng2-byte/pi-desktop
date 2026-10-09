@@ -78,6 +78,43 @@ test("streaming thought label follows the current run phase", () => {
   assert.equal(label.textContent, "等待操作");
 });
 
+test("todo panel hides completed snapshots without discarding task history", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8");
+  const classes = new Set();
+  const panel = {
+    innerHTML: "",
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+    },
+    replaceChildren() { this.innerHTML = ""; },
+    addEventListener() {},
+  };
+  const state = { todo: null, todoCollapsed: false };
+  const context = vm.createContext({ els: { todoPanel: panel }, state, escapeHtml: String });
+  vm.runInContext(source.slice(source.indexOf('const TODO_TOOL_NAME = "todo";'), source.indexOf("function renderDiff(")), context);
+  for (const [statuses, hidden] of [
+    [[], true], [["deleted"], true], [["completed", "completed"], true], [["completed", "deleted"], true],
+    [["completed", "pending"], false], [["completed", "in_progress"], false],
+  ]) {
+    context.applyTodoDetails({ tasks: statuses.map((status, i) => ({ id: i + 1, subject: `任务 ${i + 1}`, status })), nextId: 4 });
+    assert.equal(classes.has("hidden"), hidden, statuses.join(","));
+    assert.equal(state.todo.tasks.length, statuses.length);
+    if (hidden) assert.equal(panel.innerHTML, "");
+    else assert.match(panel.innerHTML, /todo-rows/);
+  }
+  const completed = { tasks: [{ id: 1, subject: "已完成", status: "completed" }], nextId: 2 };
+  context.replayTodoFromMessages([{ role: "toolResult", toolName: "todo_batch", details: completed }], { reset: true });
+  assert.equal(classes.has("hidden"), true);
+  assert.equal(state.todo.tasks[0].status, "completed");
+  assert.match(context.todoRowHtml(state.todo.tasks[0]), /todo-row done/);
+  context.applyTodoDetails({ todos: [{ id: 1, text: "旧格式任务", done: true }], nextId: 2 });
+  assert.equal(classes.has("hidden"), true);
+  context.applyTodoDetails({ todos: [{ id: 1, text: "重新打开", done: false }], nextId: 2 });
+  assert.equal(classes.has("hidden"), false);
+});
+
 test("history summaries use a collapsed disclosure instead of a notice", () => {
   const history = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-history.js"), "utf8");
   const blocks = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8");

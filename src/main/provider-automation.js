@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { pathToFileURL } = require("url");
+const { bundledRuntimeDir } = require("./runtime-root");
 
 const MAX_MODEL_COUNT = 2500;
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
@@ -659,8 +660,8 @@ class ProviderAutomation {
     this.timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
     this.catalogLoader = options.catalogLoader || null;
     this.catalogFile = options.catalogFile || path.join(
-      options.appRoot || path.join(__dirname, "..", ".."),
-      "vendor", "pi", "node_modules", "@earendil-works", "pi-ai", "dist", "models.generated.js"
+      bundledRuntimeDir(options.appRoot || path.join(__dirname, "..", ".."), "pi"),
+      "node_modules", "@earendil-works", "pi-ai", "dist", "models.generated.js"
     );
     this.ccSwitchDbPath = options.ccSwitchDbPath;
     this.catalogPromise = null;

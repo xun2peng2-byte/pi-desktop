@@ -1,5 +1,6 @@
 import { resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "../../../vendor/pi/dist/index.js";
 
@@ -51,16 +52,16 @@ const fallbackMutationQueue: MutationQueue = async (filePath, operation) => {
   }
 };
 
-// Incremental desktop updates preserve the installed vendor directory. Probe the
-// shared queue at runtime so installations with an older Pi still load safely.
-const mutationQueuePromise: Promise<MutationQueue> = import(
-  "../../../vendor/pi/dist/core/tools/file-mutation-queue.js"
+// 使用正在运行的 Pi 的队列，完整运行时更新后不能再引用旧 vendor 的锁。
+const piRoot = require("../pi-path.js").piPackageRoot();
+const mutationQueuePromise: Promise<MutationQueue> = piRoot ? import(
+  pathToFileURL(resolvePath(piRoot, "dist/core/tools/file-mutation-queue.js")).href
 ).then(
   (module) => typeof module.withFileMutationQueue === "function"
     ? module.withFileMutationQueue as MutationQueue
     : fallbackMutationQueue,
   () => fallbackMutationQueue,
-);
+) : Promise.resolve(fallbackMutationQueue);
 
 async function withMutationQueues<T>(paths: string[], index: number, operation: () => Promise<T>): Promise<T> {
   if (index >= paths.length) return operation();

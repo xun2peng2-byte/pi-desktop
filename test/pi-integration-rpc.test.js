@@ -6,6 +6,44 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { PiRpcClient } = require("../src/main/rpc-client");
+const { SessionHistoryStore } = require("../src/main/session-history");
+
+test("结束后同步已落盘的叶子，首次重挂保留最终回答和虚拟模型路由", async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-final-answer-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { loadExtensions } = await import("../vendor/pi/dist/core/extensions/loader.js");
+  const { SessionManager } = await import("../vendor/pi/dist/core/session-manager.js");
+  const loaded = await loadExtensions([path.resolve("src/main/extensions/desktop-integration.ts")], root);
+  assert.deepEqual(loaded.errors, []);
+  loaded.runtime.getActiveTools = () => [];
+  const sessionManager = SessionManager.create(root, path.join(root, "sessions"));
+  const reports = [];
+  const ctx = { cwd: root, model: { api: "pi-virtual" }, sessionManager,
+    ui: { setStatus: (key, text) => { if (key === "pi-desktop:integration") reports.push(JSON.parse(text)); } } };
+  const emit = async (type, message) => {
+    for (const handler of loaded.extensions[0].handlers.get(type) || []) await handler({ type, message }, ctx);
+  };
+  sessionManager.appendMessage({ role: "user", content: "检查修改", timestamp: Date.now() });
+  sessionManager.appendMessage({ role: "assistant", content: [{ type: "thinking", thinking: "检查文件中" }], stopReason: "stop", timestamp: Date.now() });
+  const answer = { role: "assistant", content: [{ type: "text", text: "已修复并验证。" }], stopReason: "stop",
+    provider: "fixture", model: "final-model", thinkingLevel: "high", timestamp: Date.now() };
+  // Pi 1.0 先调 message_end 扩展，再 appendMessage；结束时必须重新取叶子。
+  await emit("message_end", answer);
+  const finalId = sessionManager.appendMessage(answer);
+  await emit("agent_settled");
+  const report = reports.at(-1);
+  assert.equal(report.leafId, finalId);
+  assert.deepEqual(report.routedModel, { provider: "fixture", id: "final-model", thinkingLevel: "high" });
+  const page = await new SessionHistoryStore().readInitialPage(sessionManager.getSessionFile(), { leafId: report.leafId });
+  assert.deepEqual(page.messages.at(-1).content, answer.content);
+
+  // 显式切到旧分支仍遵循真实叶子，不能用「总取文件最后一条」掩盖同步问题。
+  sessionManager.branch(page.messages[0].__historyEntryId);
+  await emit("session_tree");
+  const branch = await new SessionHistoryStore().readInitialPage(sessionManager.getSessionFile(), { leafId: reports.at(-1).leafId });
+  assert.equal(branch.messages.length, 1);
+  assert.equal(branch.messages[0].role, "user");
+});
 
 test("真实 RPC 扩展命令返回 handled 和有界分支元数据，不调用模型", async (t) => {
   const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-branch-rpc-"));

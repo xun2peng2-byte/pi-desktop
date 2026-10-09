@@ -2,6 +2,8 @@
 
 // Chat history pagination, block mounting, and message replay.
 function clearChat() {
+  if (window.IntelligentUI) IntelligentUI.reset();
+  if (window.ArtifactDock) ArtifactDock.syncSession(null);
   if (typeof liveToolCalls !== "undefined") liveToolCalls.clear();
   state.turnPresentationRevision += 1;
   state.blocks = [];
@@ -147,6 +149,7 @@ function applyHistoryPage(page) {
 function prependHistoryMessages(messages, page) {
   const built = createBlocksFromMessages(messages, page || {});
   const joinsPartialTurn = !!(page && page.partialEnd && state.history.partialStart);
+  if (joinsPartialTurn && window.IntelligentUI) IntelligentUI.mergeEarlier(built.blocks, state.blocks);
   mergeToolBlocksAtBoundary(built);
   mergeActivityGroupsAtBoundary(built, page);
   const inner = chatInner();
@@ -301,6 +304,7 @@ function flushScheduledRender(block) {
 
 function rebuildChat() {
   // 注意：不要在这里清空 state.blocks（历史数据由 buildBlocksFromMessages 填充）
+  if (window.IntelligentUI) IntelligentUI.reset();
   if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
   els.chat.innerHTML = "";
   state.currentAssistant = null;
@@ -499,6 +503,7 @@ function createBlocksFromMessages(messages, options = {}) {
       toolBlock.cancelled = !!(toolBlock.details && toolBlock.details.cancelled);
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
+      if (window.IntelligentUI) IntelligentUI.replay(blocks, toolBlock);
       restoreNestedCalls(toolBlock, message.nestedCalls);
       if (turn) turn.cost += message.usage?.cost?.total || 0;
       const endedAt = timestampMs(message.timestamp);

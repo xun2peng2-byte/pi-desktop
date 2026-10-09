@@ -52,7 +52,7 @@ async function initializeStartup(options) {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
     restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures, prepareMcpAuth,
     listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
-    startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd,
+    startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd, preparePiRuntime,
   } = options;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
   // 先开窗再配置代理：代理探测（scutil 三秒超时 + 多端口探测）不应阻塞首帧。
@@ -61,22 +61,34 @@ async function initializeStartup(options) {
   const pendingRestartRecovery = restartRecoveryStore.take();
   if (devReloader) devReloader.start();
   if (processRef.platform === "darwin" && silentTest) app.hide();
-  startup.agentBridgesReady = startAgentBridges();
-
-  const startupCli = resolvePiCli();
-  if (startupCli) {
-    // 补丁失效是静默降级（Codex 远程压缩 / reasoning 剥离会在用户毫不知情下退回 pi 默认行为），
-    // 必须同时写进启动告警交给渲染层弹出，不能只写 smoke 日志。
-    reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), (message) => {
+  // 打包程序直接从 exe 启动，不经过 tools/start.js；必须在任何频道启动前完成恢复。
+  startup.agentBridgesReady = (async () => {
+    try {
+      if (typeof preparePiRuntime === "function") {
+        const health = await preparePiRuntime();
+        smokeLog(`startup Pi runtime ready: ${health.action || "none"} / ${health.version || "verified"}`);
+      }
+      const startupCli = resolvePiCli();
+      if (startupCli) {
+        reportPatchFailures(applyPiRuntimePatches(path.dirname(path.dirname(startupCli))), (message) => {
+          smokeLog(message);
+          startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
+        });
+        if (typeof prepareMcpAuth === "function") prepareMcpAuth(path.dirname(path.dirname(startupCli)));
+        removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
+          .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
+      }
+      await startAgentBridges();
+    } catch (error) {
+      const message = `内置 Pi 运行时准备失败：${error.message}`;
+      startup.startupWarnings.push(message);
       smokeLog(message);
-      startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
-    });
-    if (typeof prepareMcpAuth === "function") prepareMcpAuth(path.dirname(path.dirname(startupCli)));
-    removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
-      .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
-  }
+      throw new Error(message, { cause: error });
+    }
+  })();
   startup.startupRecoveryReady = startup.agentBridgesReady
     .then(() => channelManager.resumeInterruptedSessions(pendingRestartRecovery))
+    .catch((error) => ({ restored: [], failed: [{ reason: error.message }] }))
     .then((result) => {
       startup.startupRecoveryResult = { ...result, pending: false };
       // app:init 已不再等待恢复：完成后用事件把结果补给渲染层。
@@ -87,10 +99,9 @@ async function initializeStartup(options) {
     });
   const startupCwd = resolveStartupCwd();
   // 预热只需桥接就绪就能拿到 RPC 环境，不必等中断会话全部恢复。
-  const startupWarmup = startupCli
-    ? startup.agentBridgesReady.then(() => prepareProject(startupCwd))
-      .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`))
-    : Promise.resolve();
+  const startupWarmup = startup.agentBridgesReady
+    .then(() => resolvePiCli() ? prepareProject(startupCwd) : undefined)
+    .catch((error) => smokeLog(`startup prewarm failed: ${error && error.message}`));
   if (!silentTest) {
     schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog });
     scheduleUpdateChecks(checkForUpdatesAndNotify);
@@ -102,7 +113,7 @@ async function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, sshManager, remoteControl, channelManager, configStore, confirmExit } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager, remoteControl, channelManager, configStore, confirmExit } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
@@ -121,6 +132,7 @@ function registerShutdown(options) {
     browserManager.close().catch(() => {});
     imageGenerationBridge.shutdown().catch(() => {});
     if (artifactBridge) artifactBridge.shutdown().catch(() => {});
+    if (memoryService) memoryService.shutdown().catch(() => {});
     sshManager.shutdown().catch(() => {});
     if (remoteControl) remoteControl.shutdown();
     channelManager.killAllChannels();

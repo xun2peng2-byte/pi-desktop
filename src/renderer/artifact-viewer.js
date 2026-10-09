@@ -1,10 +1,10 @@
-// Artifact 查看器：会话侧栏（dock）与工作区标签页共用的一个组件。
+// Artifact 查看器：对话内交互回答、会话侧栏（dock）与工作区标签页共用。
 // - 文档（Markdown）直接在应用里渲染：按块显示，大纲占位显示为「待写」卡片，双击一块即可原地编辑；
 // - 模型正在写的内容（工具参数的流式片段）实时叠加显示：逐节填写时那一节边写边出现；
-// - HTML / SVG 在沙箱 iframe 中运行（pi-artifact:// 协议），生成过程中先显示滚动的源码。
+// - HTML / SVG 在沙箱 iframe 中运行；对话内生成时显示只读布局，侧栏与源码视图显示代码。
 "use strict";
 
-/* global escapeHtml, fmtTime, copyText, Markdown, ArtifactDoc, TabsView, WorkspaceTabs */
+/* global escapeHtml, fmtTime, copyText, Markdown, ArtifactDoc, ArtifactInline, TabsView, WorkspaceTabs */
 
 window.ArtifactViewer = (() => {
   const ID_RE = /^[a-f0-9]{12}$/;
@@ -39,6 +39,18 @@ window.ArtifactViewer = (() => {
   window.addEventListener("message", (event) => {
     for (const viewer of viewers) viewer.handleFrameMessage(event);
   });
+  let themeQueued = false;
+  new MutationObserver(() => {
+    if (themeQueued) return;
+    themeQueued = true;
+    requestAnimationFrame(() => {
+      themeQueued = false;
+      for (const viewer of viewers) {
+        if (viewer.mode !== "inline") continue;
+        for (const frame of viewer.stage.querySelectorAll(".av-frame")) viewer.sendPresentation(frame);
+      }
+    });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-base", "class", "style"] });
 
   /** 流式参数里的大纲 → 骨架文档（还没写完的条目先不显示）。 */
   function draftOutlineText(args) {
@@ -87,6 +99,19 @@ window.ArtifactViewer = (() => {
     return (head && head.length <= 24 ? head : text.slice(0, 24)) || "";
   }
 
+  /** 未完成代码只预览布局：template 保持解析惰性，独立 CSP + 无脚本沙箱禁止执行与联网。 */
+  function draftMarkup(content) {
+    const template = document.createElement("template");
+    template.innerHTML = String(content || "");
+    template.content.querySelectorAll("script, noscript, meta, base, link, iframe, frame, object, embed").forEach((el) => el.remove());
+    for (const el of template.content.querySelectorAll("*")) {
+      for (const attr of [...el.attributes]) {
+        if (/^on/i.test(attr.name) || ["href", "xlink:href", "action", "formaction", "target", "autofocus"].includes(attr.name)) el.removeAttribute(attr.name);
+      }
+    }
+    return template.innerHTML;
+  }
+
   class Viewer {
     constructor(host, options = {}) {
       // 自己的根元素：销毁时连同其上的事件一起移除，宿主容器可以反复复用
@@ -95,6 +120,7 @@ window.ArtifactViewer = (() => {
       this.listeners = new AbortController();
       this.ctx = options.ctx;
       this.mode = options.mode || "tab";
+      if (this.mode === "inline") this.root.classList.add("av-inline");
       this.onClose = options.onClose || null;
       this.onExpand = options.onExpand || null;
       this.id = null;
@@ -122,6 +148,7 @@ window.ArtifactViewer = (() => {
     }
 
     destroy() {
+      clearTimeout(this.draftTimer);
       this.closeMenu();
       this.hideSelectionBar();
       viewers.delete(this);
@@ -294,9 +321,16 @@ window.ArtifactViewer = (() => {
       const draftArgs = this.draft ? this.draft.args || {} : null;
       const type = artifact ? artifact.type : draftArgs ? draftArgs.type : "";
       const title = artifact ? artifact.title : draftArgs ? draftArgs.title || "新 Artifact" : this.error ? "Artifact" : "正在打开…";
-      const status = this.streamStatus();
+      const status = this.notice || this.streamStatus();
       const button = (act, icon, label, disabled = false) =>
         `<button type="button" class="av-icon-btn" data-av-act="${act}" data-tip="${label}" aria-label="${label}"${disabled ? " disabled" : ""}>${icon}</button>`;
+      if (this.mode === "inline") {
+        bar.hidden = !status && !artifact;
+        const html = (status ? `<span class="av-inline-status${this.notice ? " av-status-error" : ""}" role="${this.notice ? "alert" : "status"}">${escapeHtml(status)}</span>` : "") +
+          (artifact ? '<div class="av-inline-actions" role="toolbar" aria-label="交互回答操作">' + button("copy", ICONS.copy, "复制界面源码") + button("menu", ICONS.more, "交互回答更多操作") + '</div>' : "");
+        if (html !== this.headerHtml) { this.headerHtml = html; bar.innerHTML = html; }
+        return;
+      }
       let meta = "";
       let actions = "";
       if (artifact) {
@@ -330,7 +364,7 @@ window.ArtifactViewer = (() => {
         `<span class="av-title-icon">${typeIcon(type)}</span>` +
         '<div class="av-title-text">' +
         `<h2 data-tip="${escapeHtml(title)}">${escapeHtml(title)}</h2>` +
-        `<div class="av-meta">${status ? `<span class="av-status"><span class="av-status-dot"></span>${escapeHtml(status)}</span>` : meta}</div>` +
+        `<div class="av-meta">${status ? `<span class="av-status${this.notice ? " av-status-error" : ""}"${this.notice ? ' role="alert"' : ""}>${this.notice ? "" : '<span class="av-status-dot"></span>'}${escapeHtml(status)}</span>` : meta}</div>` +
         '</div></div>' +
         `<div class="av-actions">${actions}</div>`;
       if (html === this.headerHtml) return;
@@ -353,6 +387,7 @@ window.ArtifactViewer = (() => {
       }
       if (this.draft) return this.renderDraft();
       if (!this.artifact) {
+        if (this.mode === "inline" && stage.querySelector(".av-frame")) return;
         this.blockEls = [];
         stage.innerHTML = '<div class="av-empty"><span class="spinner"></span><span>正在打开…</span></div>';
         return;
@@ -367,7 +402,37 @@ window.ArtifactViewer = (() => {
         const text = Array.isArray(args.outline) && args.outline.length ? draftOutlineText(args) : (args.content || `# ${args.title || ""}`);
         return this.renderBlocks(text, { editable: false, tail: !this.draft.ended && !Array.isArray(args.outline) });
       }
+      if (this.mode === "inline") return this.renderDraftPage(args.content || "");
       this.renderCode(args.content || "", !this.draft.ended);
+    }
+
+    renderDraftPage(content) {
+      if (typeof content !== "string") content = "";
+      if (!content.trim()) {
+        this.stage.innerHTML = '<div class="av-empty"><span class="spinner"></span><span>正在构建交互界面…</span></div>';
+        return;
+      }
+      let iframe = this.stage.querySelector(":scope > .av-draft-frame");
+      if (!iframe) {
+        iframe = document.createElement("iframe");
+        iframe.className = "av-frame av-draft-frame";
+        iframe.title = "正在生成的界面（只读预览）";
+        iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.setAttribute("referrerpolicy", "no-referrer");
+        iframe.inert = true;
+        const nonce = crypto.randomUUID().replaceAll("-", "");
+        const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none'; base-uri 'none'`;
+        iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+          `<meta name="viewport" content="width=device-width,initial-scale=1"><style>${ArtifactInline.style}</style><script nonce="${nonce}">${ArtifactInline.script(true)}</script></head><body></body></html>`;
+        this.mountFrame(iframe);
+      }
+      // ponytail: 250ms 重建只读预览 DOM，但不重载 iframe；超大 UI 再换增量组件协议。
+      this.draftContent = content;
+      if (this.draftTimer) return;
+      this.draftTimer = setTimeout(() => {
+        this.draftTimer = null;
+        if (iframe.isConnected) this.sendPresentation(iframe);
+      }, 250);
     }
 
     /** 文档：阅读视图按块渲染（含流式叠加），Markdown 视图可整篇编辑。 */
@@ -531,7 +596,9 @@ window.ArtifactViewer = (() => {
     /** HTML / SVG：预览走沙箱 iframe；修改中或源码视图显示代码。 */
     renderPage() {
       const args = this.stream ? this.stream.args || {} : null;
-      if (args && args.action === "rewrite") return this.renderCode(args.content || "", !this.stream.ended);
+      if (args && args.action === "rewrite") return this.mode === "inline"
+        ? this.renderDraftPage(args.content || "")
+        : this.renderCode(args.content || "", !this.stream.ended);
       if (this.view === "source") {
         const version = this.currentVersion();
         if (this.contentVersion !== version) {
@@ -543,17 +610,50 @@ window.ArtifactViewer = (() => {
         return this.renderCode(this.content || "", false);
       }
       const version = this.currentVersion();
-      const current = this.stage.querySelector(":scope > .av-frame");
-      if (current && current.dataset.src === `${this.artifact.id}/v${version}`) return;
+      if ([...this.stage.querySelectorAll(":scope > .av-frame")].some((frame) => frame.dataset.src === `${this.artifact.id}/v${version}`)) return;
       this.blockEls = [];
       const iframe = document.createElement("iframe");
       iframe.className = "av-frame";
       iframe.title = this.artifact.title;
       iframe.setAttribute("sandbox", SANDBOX);
       iframe.setAttribute("referrerpolicy", "no-referrer");
+      if (this.mode === "inline") iframe.loading = "lazy";
       iframe.dataset.src = `${this.artifact.id}/v${version}`;
-      iframe.src = `pi-artifact://${this.artifact.id}/v${version}`;
-      this.stage.replaceChildren(iframe);
+      iframe.src = `pi-artifact://${this.artifact.id}/v${version}${this.mode === "inline" ? "?inline=1" : ""}`;
+      this.mountFrame(iframe);
+    }
+
+    mountFrame(frame) {
+      if (this.mode !== "inline") return this.stage.replaceChildren(frame);
+      frame.classList.add("av-frame-pending");
+      this.stage.appendChild(frame); // 旧预览留到新界面完成布局，避免中间闪白或变回加载框。
+    }
+
+    sendPresentation(frame) {
+      if (frame.dataset.ready !== "true") return;
+      const text = document.querySelector(".msg-assistant .md") || document.querySelector(".assistant-body") || this.root;
+      const style = getComputedStyle(text), root = getComputedStyle(document.documentElement);
+      const fg = root.getPropertyValue("--text").trim() || style.color;
+      const rgb = style.color.match(/[\d.]+/g)?.slice(0, 3).map(Number) || [0, 0, 0];
+      const theme = {
+        fg, bg: root.getPropertyValue("--bg").trim(), muted: root.getPropertyValue("--text-dim").trim(),
+        line: root.getPropertyValue("--border-strong").trim(), soft: root.getPropertyValue("--accent-soft").trim(), accent: root.getPropertyValue("--accent").trim(),
+        font: style.fontFamily, size: style.fontSize, leading: style.lineHeight, scheme: rgb.reduce((a, b) => a + b, 0) > 384 ? "dark" : "light",
+      };
+      const preview = frame.classList.contains("av-draft-frame");
+      frame.style.colorScheme = theme.scheme; // 父子 scheme 一致时 Chromium 才保留 iframe 的透明画布。
+      frame.contentWindow.postMessage({ type: preview ? "pi-artifact:preview" : "pi-artifact:presentation", theme,
+        ...(preview ? { html: draftMarkup(this.draftContent) } : {}),
+      }, "*");
+    }
+
+    setView(view) {
+      if (view === this.view) return;
+      if (this.editing) this.finishEdit(true);
+      this.view = view;
+      this.blockEls = [];
+      this.stage.replaceChildren();
+      return this.artifact && this.artifact.type !== "markdown" && view === "source" ? this.load() : this.render();
     }
 
     // -----------------------------------------------------------------------
@@ -789,6 +889,7 @@ window.ArtifactViewer = (() => {
       if (act === "gallery") return window.WorkspaceTabs && WorkspaceTabs.showArtifacts();
       if (!artifact) return;
       const version = this.currentVersion();
+      if (act === "view-source" || act === "view-preview") return this.setView(act === "view-source" ? "source" : "preview");
       if (act === "expand") return this.onExpand ? this.onExpand(artifact.id, version) : WorkspaceTabs.openArtifactTab(artifact.id, { title: artifact.title, version });
       if (act === "prev-version" || act === "next-version") {
         const versions = artifact.versions.map((item) => item.version);
@@ -827,7 +928,15 @@ window.ArtifactViewer = (() => {
       this.closeMenu();
       const artifact = this.artifact;
       if (!artifact || !anchor) return;
+      const versions = artifact.versions.map((item) => item.version), index = versions.indexOf(this.currentVersion());
       const items = [
+        ...(this.mode === "inline" ? [
+          { act: this.view === "source" ? "view-preview" : "view-source", label: this.view === "source" ? "返回交互界面" : "查看源码" },
+          { act: "expand", label: "在标签页中打开" },
+          { act: "prev-version", label: "上一个版本", disabled: index <= 0 },
+          { act: "next-version", label: "下一个版本", disabled: index < 0 || index >= versions.length - 1 },
+          { sep: true },
+        ] : []),
         { act: "reload", label: "重新加载" },
         { act: "export", label: "导出…" },
         { act: "reveal", label: "在文件管理器中显示" },
@@ -859,9 +968,22 @@ window.ArtifactViewer = (() => {
     }
 
     async handleFrameMessage(event) {
-      const frame = this.root.querySelector(".av-frame");
-      if (!frame || event.source !== frame.contentWindow) return;
+      const frame = [...this.root.querySelectorAll(".av-frame")].find((item) => event.source === item.contentWindow);
+      if (!frame) return;
       const data = event.data;
+      if (this.mode === "inline" && ["pi-artifact:ready", "pi-artifact:rendered", "pi-artifact:resize"].includes(data?.type)) {
+        if (data.type === "pi-artifact:ready") {
+          frame.dataset.ready = "true";
+          this.sendPresentation(frame);
+          return;
+        }
+        if (typeof data.height === "number" && Number.isFinite(data.height)) frame.style.height = `${Math.min(20000, Math.max(32, Math.ceil(data.height)))}px`;
+        if (data.type === "pi-artifact:rendered" && frame.classList.contains("av-frame-pending")) {
+          for (const child of [...this.stage.children]) if (child !== frame) child.remove();
+          frame.classList.remove("av-frame-pending"); // 不移动新 iframe，避免浏览器再次加载它。
+        }
+        return;
+      }
       if (!data || data.type !== "pi-artifact:open-link" || typeof data.url !== "string" || linkConfirmOpen) return;
       let url;
       try {
@@ -891,12 +1013,7 @@ window.ArtifactViewer = (() => {
         const view = event.target.closest("[data-av-view]");
         if (view && this.root.contains(view)) {
           const next = view.dataset.avView === "source" ? "source" : "preview";
-          if (next === this.view) return;
-          if (this.editing) this.finishEdit(true);
-          this.view = next;
-          this.blockEls = [];
-          this.stage.replaceChildren();
-          return this.artifact && this.artifact.type !== "markdown" && next === "source" ? this.load() : this.render();
+          return this.setView(next);
         }
         const act = event.target.closest("[data-av-act]");
         if (act && this.root.contains(act) && !act.disabled) {

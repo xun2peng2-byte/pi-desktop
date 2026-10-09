@@ -103,7 +103,7 @@ test("session persist 补丁按特征识别上游原生修复，不依赖版本�
 });
 
 test("工具结果图片只接受常见位图与合法 base64，并限制数量", () => {
-  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8");
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "chat-blocks.js"), "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf("const TOOL_IMAGE_TYPES");
   const end = source.indexOf("\n}\n", start) + 3;
   const context = {};

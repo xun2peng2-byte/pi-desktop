@@ -212,6 +212,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     readSessionCwd: options.readSessionCwd || (async () => "/project"),
     getSessionsRoot: () => "/sessions",
     getAgentKernel: options.getAgentKernel,
+    getRuntimeReady: options.getRuntimeReady,
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
     readModelsConfig: options.readModelsConfig || (() => ({ providers: {} })),
@@ -258,6 +259,23 @@ test("channel manager exposes the command routing API used by agent IPC", async 
 
   assert.equal(response.success, true);
   assert.equal(clients[0].commands.at(-1).type, "set_model");
+});
+
+test("共享频道入口等待运行时就绪，失败时不创建任何 RPC 进程", async (t) => {
+  const gate = deferred();
+  const { manager, clients } = createHarness(new Map(), { getRuntimeReady: () => gate.promise });
+  t.after(() => manager.killAllChannels());
+  const connected = manager.connectProject("/project");
+  await nextTurn();
+  assert.equal(clients.length, 0);
+  gate.resolve();
+  await connected;
+  assert.equal(clients.length, 1);
+  manager.killAllChannels();
+  const failed = createHarness(new Map(), { getRuntimeReady: async () => { throw new Error("运行时失效"); } });
+  t.after(() => failed.manager.killAllChannels());
+  await assert.rejects(failed.manager.connectProject("/project"), /运行时失效/);
+  assert.equal(failed.clients.length, 0);
 });
 
 test("新版 handled 不等待不存在的 run，queued 不清掉运行态", async (t) => {
@@ -498,6 +516,28 @@ test("channel bundles restore pending extension UI requests after a renderer rel
   const bundle = await manager.connectProject("/project");
 
   assert.deepEqual(bundle.pendingUi, [request]);
+});
+
+test("background tests survive settlement, bundle reload and new-session navigation", async (t) => {
+  const { manager } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const channel = manager.activeChannel();
+  const tasks = [{ jobId: "test-1", status: "running", command: "node --test", startedAt: Date.now() }];
+  const publish = (value) => channel.client.emit("event", {
+    type: "extension_ui_request", method: "setStatus", statusKey: "pi-desktop:test-jobs", statusText: JSON.stringify(value),
+  });
+  publish(tasks);
+  channel.client.emit("event", { type: "agent_settled" });
+  assert.deepEqual((await manager.getActiveBundle()).backgroundTasks, tasks);
+  assert.equal(manager.poolStatus()[0].phase, "background");
+  assert.equal(isChannelIdle(channel), false);
+  await manager.newSession();
+  assert.notEqual(manager.activeChannel(), channel);
+  assert.equal(channel.client.running, true);
+  publish([]);
+  assert.equal(isChannelBusy(channel), false);
+  assert.deepEqual(channel.backgroundTasks, []);
 });
 
 test("successful extension UI responses clear the channel pending request", async (t) => {

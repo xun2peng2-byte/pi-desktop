@@ -18,6 +18,12 @@ contextBridge.exposeInMainWorld("piDesktop", {
   saveGeneralSettings: (settings) => ipcRenderer.invoke("generalSettings:save", settings),
   pickEmptyProjectDirectory: () => ipcRenderer.invoke("generalSettings:pickDirectory"),
   pickDefaultApplication: () => ipcRenderer.invoke("generalSettings:pickApplication"),
+  memoryRequest: (payload) => ipcRenderer.invoke("memory:request", payload),
+  onMemoryChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("memory:changed", listener);
+    return () => ipcRenderer.removeListener("memory:changed", listener);
+  },
   getAgentKernel: () => ipcRenderer.invoke("agentKernel:get"),
   setAgentKernel: (config) => ipcRenderer.invoke("agentKernel:set", config || {}),
   setAgentKernelPermission: (mode) => ipcRenderer.invoke("agentKernel:setPermission", mode),
