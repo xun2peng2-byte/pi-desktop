@@ -117,6 +117,7 @@ async function main() {
     await emit({ type: "agent_settled" });
     await page.waitForFunction(() => state.blocks.some((block) => block.isTurnFinal));
     assert.equal(await page.locator("#chat .chat-interactive").count(), 1);
+    assert.equal(await page.locator("#chat [data-artifact-open]").count(), 0, "交互回答不能退化成需要点击打开的卡片");
     assert.equal(await page.getByText(INTRO, { exact: true }).isVisible(), true, "UI 前的说明不能被折叠隐藏");
     assert.equal(await page.locator("#chat .chat-interactive").evaluate((el) => el.hidden), false);
     assert.equal(await frame.locator("#answer").textContent(), "¥94.00", "final presentation must not reload the running UI");
@@ -198,6 +199,13 @@ async function main() {
     await emit({ type: "tool_execution_end", toolCallId: "doc", toolName: "artifact", result: { content: [], details: { action: "create", id: doc.id, title: "计划", type: "markdown", version: 1 } } });
     await page.locator("#artifact-dock .ad-pending").waitFor();
     assert.equal(await page.locator("#artifact-dock").evaluate((el) => el.hidden), false);
+    await page.evaluate(() => ArtifactDock.close({ byUser: true }));
+    await emit({ type: "tool_execution_start", toolCallId: "inline-after-close", toolName: "artifact", args });
+    await emit({ type: "tool_execution_end", toolCallId: "inline-after-close", toolName: "artifact", result: { content: [], details } });
+    await frame.locator("body[data-executed=true]").waitFor();
+    assert.equal(await page.locator("#artifact-dock").evaluate((el) => el.hidden), true, "关闭文档面板不能影响下一份 UI 的自动内嵌展示");
+    await frame.getByLabel("参与人数", { exact: true }).fill("10");
+    assert.equal(await frame.locator("#answer").textContent(), "¥94.00");
     assert.deepEqual(errors, []);
     console.log("Intelligent UI checks passed: frameless text alignment, theme, stable preview window, controls, source menu, full-height flow, sandbox, history and document compatibility");
   } catch (error) {

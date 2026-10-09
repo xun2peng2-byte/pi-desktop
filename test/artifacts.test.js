@@ -236,8 +236,11 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   assert.match(definition.description, /standalone deliverable/);
   assert.match(definition.description, /directly inside the conversation/);
   assert.ok(definition.promptGuidelines.some((line) => /Intelligent UI proactively/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /long text answers stay in chat/.test(line) && /never use type=document for an interactive answer/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /Do not create a document just because an answer is long/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /never tell them to click Open/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /not a website in a card/.test(line)));
-  assert.ok(definition.promptGuidelines.some((line) => /Do not use it for changes to project files/.test(line)));
+  assert.ok(definition.promptGuidelines.some((line) => /Do not use artifact for changes to project files/.test(line)));
   assert.ok(definition.promptGuidelines.some((line) => /FIRST call of the turn/.test(line) && /outline/.test(line)), "文档先列提纲");
   assert.ok(definition.promptGuidelines.some((line) => /ONE section per call/.test(line)), "逐节填写");
   assert.deepEqual(definition.parameters.properties.action.enum, ["create", "fill", "update", "rewrite", "read"]);
@@ -259,9 +262,15 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   const created = await definition.execute("call-1", { action: "create", title: "Dashboard", type: "html", content: "<p>1</p>" }, undefined, undefined, ctx);
   assert.equal(created.details.version, 1);
   assert.match(created.content[0].text, /已创建：「Dashboard」/);
+  assert.match(created.content[0].text, /已自动内嵌显示在会话中[\s\S]*无需点击「打开」/);
   assert.equal(store.get(created.details.id).sessionFile, "/sessions/demo.jsonl");
   const updated = await definition.execute("call-2", { action: "update", id: created.details.id, old_str: "1", new_str: "2" }, undefined, undefined, ctx);
   assert.equal(updated.details.version, 2);
+  assert.match(updated.content[0].text, /已自动内嵌显示在会话中/);
+  const diagram = await definition.execute("svg", { action: "create", title: "流程图", type: "svg", content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' }, undefined, undefined, ctx);
+  assert.match(diagram.content[0].text, /已自动内嵌显示在会话中/);
+  const read = await definition.execute("read-ui", { action: "read", id: created.details.id }, undefined, undefined, ctx);
+  assert.doesNotMatch(read.content[0].text, /已自动内嵌显示在会话中/);
   await assert.rejects(definition.execute("call-3", { action: "create", type: "html", content: "x" }, undefined, undefined, ctx), /title/);
 
   // 文档：先列提纲（屏幕上立刻出现骨架），再逐节 fill
@@ -278,6 +287,7 @@ test("artifact tool extension loads through Pi and posts to the desktop bridge",
   assert.match(first.content[0].text, /已写入 s1[\s\S]*- s2：/);
   const last = await definition.execute("call-7", { action: "fill", id: outline.details.id, section: "s2", content: "## 风险\n\n供应商延期。" }, undefined, undefined, ctx);
   assert.match(last.content[0].text, /所有章节都已写完/);
+  assert.doesNotMatch(last.content[0].text, /已自动内嵌显示在会话中/);
   assert.equal(store.read(outline.details.id).content, "# 季度计划\n\n## 目标\n\n上线新版本。\n\n## 风险\n\n供应商延期。\n");
 
   // 用户在面板里改过 → 下一轮开始前以隐藏消息提醒模型先读再改，只提醒一次
