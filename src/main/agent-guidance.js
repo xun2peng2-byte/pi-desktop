@@ -41,7 +41,10 @@ const VISION_TOOL_GUIDANCE = `## 识图工具
 
 当需要理解图片内容（用户附带的截图/图片文件、read 工具读到的图片、界面报错截图等）而当前模型不支持图片输入时，自动调用 \`describe_image\` 工具获取图片的文字描述，再基于描述继续任务，不要跳过图片内容。一次调用描述一张图片；同一张图不要重复描述。`;
 
+// 智能界面（```dil）：方言说明较长，单独维护在 genui/guidance.js，与编译器、组件实现保持一致。
+const { GENUI_GUIDANCE } = require("./genui/guidance");
+
 /** 依次以多个 --append-system-prompt 传给 pi 的规则文本列表。 */
-const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE];
+const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE, GENUI_GUIDANCE];
 
 module.exports = { AGENT_GUIDANCE };

@@ -42,7 +42,7 @@ function lastAssistantPreview() {
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const block = blocks[i];
     if (!block || block.kind !== "assistant" || !block.message) continue;
-    const text = PiThinkingFilter.visibleMessageText(block.message);
+    const text = GenuiSegments.plainText(PiThinkingFilter.visibleMessageText(block.message));
     if (text && text.trim()) return text.trim();
   }
   return "";

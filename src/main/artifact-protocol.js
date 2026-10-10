@@ -212,8 +212,9 @@ class ArtifactThumbnails {
   }
 }
 
-function registerArtifactScheme(protocol) {
-  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }]);
+/** registerSchemesAsPrivileged 只能调用一次：其他沙箱协议（如 pi-genui）随这里一起登记。 */
+function registerArtifactScheme(protocol, extraSchemes = []) {
+  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }, ...extraSchemes]);
 }
 
 /** 生成页面的 iframe 只能在 pi-artifact:// 内部跳转；外链交给宿主确认，不在框内打开。 */

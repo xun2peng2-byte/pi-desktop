@@ -5,6 +5,7 @@
 
 const crypto = require("node:crypto");
 const http = require("node:http");
+const { changesToContext } = require("./genui/state-store");
 
 // 内容上限 2MB，JSON 转义后会略大一些。
 const BODY_LIMIT = 4 * 1024 * 1024;
@@ -37,8 +38,9 @@ function sendJson(response, status, payload) {
 }
 
 class ArtifactBridge {
-  constructor({ store, planModes = null, mapAgentPath = (value) => value, onChange = () => {}, onPlanChange = () => {} } = {}) {
+  constructor({ store, planModes = null, genuiStates = null, mapAgentPath = (value) => value, onChange = () => {}, onPlanChange = () => {} } = {}) {
     this.store = store;
+    this.genuiStates = genuiStates;
     this.planModes = planModes;
     this.onPlanChange = onPlanChange;
     this.mapAgentPath = mapAgentPath;
@@ -75,6 +77,11 @@ class ArtifactBridge {
       const plan = this.planModes.set(sessionFile, body.on === true);
       this.onPlanChange({ sessionFile, on: plan });
       return { ok: true, action, plan };
+    }
+    // 新一轮开始前：用户在本会话的智能界面上改过、模型还没看到的状态（genui_state_snapshots）
+    if (action === "genui-state") {
+      const changes = this.genuiStates && body.sessionFile ? this.genuiStates.takeChanges(this.mapAgentPath(body.sessionFile)) : [];
+      return { ok: true, action, count: changes.length, context: changesToContext(changes) };
     }
     // 新一轮开始前：本会话的 Artifact 里有哪些被用户直接改过（提醒模型先读再改）
     if (action === "user-edits") {

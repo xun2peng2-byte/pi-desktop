@@ -53,6 +53,12 @@ function installIpcSenderGuard(ipcMain, { rendererFile, getWindow, getWindows, g
   });
 }
 
+function isBlockedGenuiNavigation(details) {
+  if (!details || details.isMainFrame) return false;
+  const current = details.frame && typeof details.frame.url === "string" ? details.frame.url : "";
+  return current.startsWith("pi-genui:") && String(details.url || "") !== "pi-genui://runner/";
+}
+
 function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   const blockUntrusted = (event, url) => {
     if (!isTrustedRendererUrl(url, rendererFile)) event.preventDefault();
@@ -60,8 +66,9 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   webContents.on("will-navigate", blockUntrusted);
   webContents.on("will-redirect", blockUntrusted);
   // Artifact 沙箱 iframe 只能在自己的协议内跳转（版本切换），外链由宿主确认后交给系统浏览器。
+  // 智能界面沙箱 iframe 永远停在 pi-genui://runner/。
   webContents.on("will-frame-navigate", (details) => {
-    if (isBlockedArtifactNavigation(details)) details.preventDefault();
+    if (isBlockedArtifactNavigation(details) || isBlockedGenuiNavigation(details)) details.preventDefault();
   });
   webContents.setWindowOpenHandler(({ url }) => {
     const external = webUrl(url);
@@ -70,4 +77,4 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   });
 }
 
-module.exports = { httpsUrl, installIpcSenderGuard, isTrustedRendererUrl, protectWindowNavigation, webUrl };
+module.exports = { httpsUrl, installIpcSenderGuard, isBlockedGenuiNavigation, isTrustedRendererUrl, protectWindowNavigation, webUrl };

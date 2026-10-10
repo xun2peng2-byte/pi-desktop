@@ -34,6 +34,7 @@ const artifactContext = {
 if (typeof PlanMode !== "undefined") PlanMode.init();
 if (typeof Worktrees !== "undefined") Worktrees.init();
 if (typeof IntelligentUI !== "undefined") IntelligentUI.init(artifactContext);
+if (typeof GenUI !== "undefined") GenUI.init(artifactContext);
 if (typeof ArtifactsPanel !== "undefined") ArtifactsPanel.init(artifactContext);
 if (typeof ArtifactDock !== "undefined") ArtifactDock.init(artifactContext);
 if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });

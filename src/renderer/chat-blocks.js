@@ -512,6 +512,21 @@ const COMPLETION_REVIEW_PATTERN = /^\s*\[\s*completion review\s*\/\s*completion-
 const COMPLETION_REVIEW_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 
+/** 给新渲染的引用块补上「复制引用」按钮（已有按钮的跳过）。 */
+function decorateMarkdown(el) {
+  el.querySelectorAll("blockquote").forEach((quote) => {
+    if (quote.querySelector(":scope > .quote-copy")) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "quote-copy";
+    button.setAttribute("data-quote-copy", "");
+    button.setAttribute("data-tip", "复制引用");
+    button.setAttribute("aria-label", "复制引用");
+    button.innerHTML = ASSISTANT_COPY_ICON;
+    quote.appendChild(button);
+  });
+}
+
 function createTextEl() {
   const el = document.createElement("div");
   el.className = "md";
@@ -696,23 +711,20 @@ function renderAssistantBody(bodyEl, block) {
       continue;
     }
     // 文本：仅可见内容变化时重渲染；内联 reasoning 段已在上面统一过滤。
+    // 含 ```dil 智能界面的 part 由 GenUI 拆成 Markdown 与界面片段分别更新；流式结束时也要通知界面。
     const text = visibleTexts[i];
+    const streaming = !!block.streaming;
     const changed = rec.rendered !== text;
-    if (changed) {
+    if (changed || (rec.genui && rec.renderedStreaming !== streaming)) {
       rec.empty = !text.trim();
-      rec.el.innerHTML = block.streaming ? Markdown.render(text) : Markdown.renderCached(text);
-      rec.el.querySelectorAll("blockquote").forEach((quote) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "quote-copy";
-        button.setAttribute("data-quote-copy", "");
-        button.setAttribute("data-tip", "复制引用");
-        button.setAttribute("aria-label", "复制引用");
-        button.innerHTML = ASSISTANT_COPY_ICON;
-        quote.appendChild(button);
-      });
+      const live = window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateMarkdown });
+      if (!live) {
+        rec.el.innerHTML = streaming ? Markdown.render(text) : Markdown.renderCached(text);
+        decorateMarkdown(rec.el);
+      }
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
+      rec.renderedStreaming = streaming;
       rec.chipsResolved = false;
     }
     // 流式期间正文每次节流渲染都会重建 DOM，解析结果随即作废：回复结束后只解析一次。

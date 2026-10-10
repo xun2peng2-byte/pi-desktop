@@ -77,6 +77,9 @@ const { ArtifactBridge } = require("./artifact-bridge");
 const { MemoryService } = require("./memory-service");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
+const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
+const { GenuiStateStore } = require("./genui/state-store");
+const { registerGenuiIpc } = require("./genui/ipc");
 const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
 const { WorktreeStore, createWorktreeService, registerWorktreeIpc } = require("./worktrees");
 const { registerAppIpc } = require("./app-ipc");
@@ -96,8 +99,8 @@ const {
   canScheduleRecovery,
 } = require("./auto-continue");
 
-// pi-artifact:// 必须在 app ready 之前登记为标准安全协议，iframe 才能按独立来源加载。
-registerArtifactScheme(protocol);
+// pi-artifact:// 与智能界面沙箱 pi-genui:// 必须在 app ready 之前登记为标准安全协议，iframe 才能按独立来源加载。
+registerArtifactScheme(protocol, [RUNNER_SCHEME_PRIVILEGE]);
 
 const DEV = !app.isPackaged && process.argv.includes("--dev");
 // DEV_WORKBENCH_BEGIN
@@ -427,8 +430,11 @@ const artifactStore = new ArtifactStore({ root: path.join(getAgentDir(), "artifa
 const planModeStore = new PlanModeStore({ file: path.join(app.getPath("userData"), "plan-mode-sessions.json") });
 const broadcastPlanMode = (payload) => sendToRenderer("planMode:changed", payload);
 registerPlanModeIpc({ ipcMain, store: planModeStore, onChange: broadcastPlanMode });
+const genuiStateStore = new GenuiStateStore({ root: path.join(app.getPath("userData"), "genui-state") });
+registerGenuiIpc({ ipcMain, store: genuiStateStore });
 const artifactBridge = new ArtifactBridge({
   store: artifactStore,
+  genuiStates: genuiStateStore,
   planModes: planModeStore,
   onPlanChange: broadcastPlanMode,
   mapAgentPath: (value) => agentRuntime.toHostPath(value),
@@ -444,6 +450,7 @@ const memoryService = new MemoryService({
 memoryService.registerIpc(ipcMain);
 app.whenReady().then(() => {
   protocol.handle(ARTIFACT_SCHEME, createArtifactProtocolHandler({ store: artifactStore, thumbnails: artifactThumbnails }));
+  protocol.handle(GENUI_SCHEME, createRunnerProtocolHandler());
 });
 registerArtifactIpc({
   ipcMain, store: artifactStore, dialog, shell, fs, BrowserWindow, getWindow: () => win,

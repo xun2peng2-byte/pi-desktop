@@ -3,6 +3,8 @@
 // 远程会话索引：把「桌面当前视图」升级成「整台机器的会话清单」。
 // 手机据此看到全部项目/会话的实时状态（运行中、待确认、空闲），
 // 而不再只是桌面正在显示的那一个会话。
+const { plainText } = require("../renderer/genui-segments");
+
 const PREVIEW_CHARS = 140;
 const MAX_TRACKED = 512;
 const STATE_ORDER = { attention: 0, running: 1, error: 2, idle: 3 };
@@ -18,7 +20,8 @@ function textOfMessage(message) {
 }
 
 function preview(value) {
-  const text = String(value || "").replace(/\s+/g, " ").trim();
+  // 智能界面的 DIL 源码换成标签，会话清单只显示文字摘要
+  const text = String(plainText(String(value || ""))).replace(/\s+/g, " ").trim();
   return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
 }
 
