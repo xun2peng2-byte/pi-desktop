@@ -335,7 +335,7 @@ test("Oracle 只读事务期间关闭 autoCommit，退出时恢复", async () =>
   const states = [];
   const oracle = { run: async (raw, sql) => { states.push([sql, raw.inTx]); } };
   const runReadOnly = vm.runInNewContext(`${source.slice(start, end)}; runAgentReadOnly`, {
-    oracle, mysql: {}, postgres: {}, sqlite: {}, clickhouse: {}, AGENT_QUERY_TIMEOUT_MS: 30000,
+    oracle, mysql: {}, postgres: {}, mssql: {}, sqlite: {}, clickhouse: {}, AGENT_QUERY_TIMEOUT_MS: 30000,
   });
   const raw = { inTx: false };
   assert.equal(await runReadOnly({ adapter: oracle, raw }, "SELECT 1", {
@@ -352,7 +352,7 @@ test("常规 MySQL/PostgreSQL SELECT 在数据库端限行，不改写带锁或�
   const mysql = {};
   const postgres = {};
   const pglite = {};
-  const limit = vm.runInNewContext(`${source.slice(start, end)}; boundedConsoleSql`, { mysql, postgres, pglite, oracle: {} });
+  const limit = vm.runInNewContext(`${source.slice(start, end)}; boundedConsoleSql`, { mysql, postgres, pglite, oracle: {}, mssql: {} });
   assert.equal(limit(mysql, "SELECT id FROM items;", 101), "SELECT * FROM (SELECT id FROM items) AS pi_database_tool LIMIT 101");
   assert.equal(limit(postgres, "WITH x AS (SELECT 1) SELECT * FROM x", 101), "SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) AS pi_database_tool LIMIT 101");
   for (const sql of ["SELECT * FROM items FOR UPDATE", "SELECT 1; DELETE FROM items", "WITH changed AS (UPDATE items SET id=2 RETURNING *) SELECT * FROM changed"]) {

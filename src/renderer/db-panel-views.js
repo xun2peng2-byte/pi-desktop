@@ -59,6 +59,7 @@ window.DbViews = (() => {
   const TYPE_META = {
     mysql: { label: "MySQL / MariaDB", hint: "3306", glyph: "My", color: "#00758f" },
     postgres: { label: "PostgreSQL", hint: "5432", glyph: "Pg", color: "#336791" },
+    mssql: { label: "SQL Server", hint: "1433", glyph: "Ms", color: "#cc2927" },
     oracle: { label: "Oracle", hint: "1521", glyph: "Or", color: "#c74634" },
     clickhouse: { label: "ClickHouse", hint: "8123 · 只读 OLAP", glyph: "Ch", color: "#c9a227" },
     sqlite: { label: "SQLite", hint: "本地文件", glyph: "Li", color: "#0f80cc" },
@@ -135,7 +136,7 @@ window.DbViews = (() => {
       <div class="db-welcome-hero">
         <div class="db-welcome-mark">π</div>
         <div class="db-welcome-title">连接你的第一个数据库</div>
-        <div class="db-welcome-sub">支持 MySQL · PostgreSQL · SQLite · 内置沙箱；驱动按需一键安装</div>
+        <div class="db-welcome-sub">支持 MySQL · PostgreSQL · SQL Server · SQLite · 内置沙箱；驱动按需一键安装</div>
       </div>
       <div class="db-source-cards">
         ${Object.entries(TYPE_META)
@@ -317,20 +318,20 @@ window.DbViews = (() => {
     </div>`;
   }
 
-  const NET_TYPES = new Set(["mysql", "postgres", "oracle", "clickhouse"]);
+  const NET_TYPES = new Set(["mysql", "postgres", "mssql", "oracle", "clickhouse"]);
 
   function defaultName(type) {
     return (TYPE_META[type] ? TYPE_META[type].label : type) || "数据源";
   }
 
   function defaultPort(type) {
-    return { mysql: 3306, postgres: 5432, oracle: 1521, clickhouse: 8123 }[type] || 3306;
+    return { mysql: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123 }[type] || 3306;
   }
 
   function hostFields(src) {
     const port = src.port || (src.type === "clickhouse" && src.ssl?.enabled ? 8443 : defaultPort(src.type));
     const dbLabel = src.type === "mysql" ? "数据库（可空，默认全库）" : src.type === "clickhouse" ? "数据库（默认 default）" : "数据库";
-    const dbPlaceholder = src.type === "postgres" ? "postgres" : src.type === "clickhouse" ? "default" : "";
+    const dbPlaceholder = src.type === "postgres" ? "postgres" : src.type === "mssql" ? "master" : src.type === "clickhouse" ? "default" : "";
     const dbField = src.type === "oracle"
       ? `<label class="db-field grow"><span>服务名（Service Name）</span>
           <input class="db-input" data-field="serviceName" value="${e(src.serviceName || "")}" placeholder="ORCL / XEPDB1" spellcheck="false" /></label>`
@@ -355,8 +356,11 @@ window.DbViews = (() => {
       <label class="db-check"><input type="checkbox" data-field="savePassword" ${src.hasPassword !== false ? "checked" : ""} /><span>保存密码</span></label>
     </div>
     ${src.type === "mysql" || src.type === "postgres" ? sslFields(src) : ""}
+    ${src.type === "mssql" ? mssqlFields(src) : ""}
     ${src.type === "oracle" ? `
     <div class="db-ssh-block">
+      <label class="db-check"><input type="checkbox" data-field="oracleAutoLegacy" ${src.oracleAutoLegacy !== false ? "checked" : ""} /><span>版本不兼容时自动使用已安装的旧版客户端（独立进程）</span></label>
+      <div class="db-note">仅在版本、认证协议或客户端加载不兼容时切换；密码和网络错误不会重试。macOS ARM 连接 11.2 需安装 x64 兼容运行时（Client 19 + Rosetta），无需降级整个应用。</div>
       <label class="db-check db-ssh-toggle"><input type="checkbox" data-field="oracleThick" ${src.oracleThick ? "checked" : ""} /><span>兼容旧版 Oracle（Thick 模式，需安装 Instant Client 19+）</span></label>
       <div class="db-ssl-body db-oracle-client-body" ${src.oracleThick ? "" : "hidden"}>
         <label class="db-field"><span>Instant Client 目录（Windows / macOS；Linux 请配置系统库搜索路径）</span>
@@ -367,6 +371,17 @@ window.DbViews = (() => {
     ${src.type === "clickhouse" ? `
     <label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${src.ssl?.enabled ? "checked" : ""} /><span>使用 HTTPS（系统信任证书）</span></label>
     <label class="db-check"><input type="checkbox" data-field="allowInsecureHttp" ${src.allowInsecureHttp ? "checked" : ""} /><span>允许明文 HTTP 直连（密码与数据会明文传输，仅限可信网络）</span></label>` : ""}`;
+  }
+
+  function mssqlFields(src) {
+    const ssl = src.ssl || {};
+    return `<div class="db-ssh-block">
+      <div class="db-note">使用 SQL Server 用户名 / 密码认证；命名实例请填写实际 TCP 端口。Schema 选择用于浏览和补全，SQL 请使用 [schema].[table]。批处理以独占一行的 GO 分隔。</div>
+      <label class="db-check"><input type="checkbox" data-field="ssl.enabled" ${ssl.enabled !== false ? "checked" : ""} /><span>使用 TLS 加密连接（默认开启）</span></label>
+      <label class="db-check"><input type="checkbox" data-field="trustServerCertificate" ${src.trustServerCertificate ? "checked" : ""} /><span>信任服务器证书（跳过证书校验，仅限可信服务器）</span></label>
+      <label class="db-field"><span>CA 证书（可空，使用系统信任）</span>
+        <input class="db-input" data-field="ssl.caPath" value="${e(ssl.caPath || "")}" placeholder="ca.pem" spellcheck="false" /></label>
+    </div>`;
   }
 
   /** SSL / TLS（MySQL、PostgreSQL）：证书路径存配置，连接时读取，密码仍加密存储 */

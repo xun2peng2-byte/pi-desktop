@@ -18,11 +18,27 @@ vm.runInNewContext(uiSelectSource, sandbox, { filename: "ui-select.js" });
 vm.runInNewContext(source, sandbox, { filename: "db-panel-views.js" });
 const DbViews = sandbox.DbViews;
 
+test("SQL Server 卡片与对话框提供 1433、SQL 认证、默认 TLS 和显式证书信任选项", () => {
+  assert.equal(DbViews.TYPE_META.mssql.label, "SQL Server");
+  const html = DbViews.sourceDialog({ type: "mssql" }, [{ id: "mssql", label: "SQL Server", installed: false }]);
+  assert.match(html, /data-field="port" type="number" value="1433"/);
+  assert.match(html, /data-field="database"[^>]*placeholder="master"/);
+  assert.match(html, /data-field="ssl.enabled" checked/);
+  assert.doesNotMatch(html, /data-field="trustServerCertificate" checked/);
+  assert.match(html, /data-driver="mssql"/);
+  assert.match(html, /data-field="ssh.enabled"/);
+  const saved = DbViews.sourceDialog({ type: "mssql", ssl: { enabled: false }, trustServerCertificate: true }, []);
+  assert.doesNotMatch(saved, /data-field="ssl.enabled" checked/);
+  assert.match(saved, /data-field="trustServerCertificate" checked/);
+});
+
 test("Oracle 对话框提供旧版兼容配置并回显客户端目录", () => {
   const html = DbViews.sourceDialog({ type: "oracle", oracleThick: true, oracleClientDir: "C:\\oracle\\client" }, []);
   assert.match(html, /data-field="oracleThick" checked/);
   assert.match(html, /data-field="oracleClientDir" value="C:\\oracle\\client"/);
   assert.match(html, /Instant Client 19 Basic/);
+  assert.match(html, /data-field="oracleAutoLegacy" checked/);
+  assert.doesNotMatch(DbViews.sourceDialog({ type: "oracle", oracleAutoLegacy: false }, []), /data-field="oracleAutoLegacy" checked/);
   assert.doesNotMatch(html, /db-oracle-client-body" hidden/);
   assert.match(DbViews.sourceDialog({ type: "oracle" }, []), /db-oracle-client-body" hidden/);
   assert.doesNotMatch(DbViews.sourceDialog({ type: "mysql" }, []), /oracleThick/);

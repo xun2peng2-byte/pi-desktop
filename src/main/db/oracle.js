@@ -1,9 +1,10 @@
-// Oracle 适配器（默认 Thin；旧版数据库可通过本机 Instant Client 启用 Thick）
+// Oracle 适配器（默认 Thin；版本不兼容时可自动使用已安装的隔离 Client 19）
 "use strict";
 
 const { randomBytes } = require("crypto");
 const { requireDriver } = require("./drivers");
 const { openTunnel } = require("./ssh-tunnel");
+const { legacyRuntime, connectLegacy, compatibilityCode } = require("./oracle-legacy");
 
 const CONNECT_TIMEOUT_SEC = 15;
 let thickClientDir; // node-oracledb 模式是进程级的，不能为不同数据源切换客户端目录
@@ -16,9 +17,7 @@ function qualified(schema, table) {
   return schema ? `${qi(schema)}.${qi(table)}` : qi(table);
 }
 
-/** config: { host, port, serviceName, user, password, oracleThick?, oracleClientDir?, ssh? } */
-async function createRaw(config) {
-  const oracledb = requireDriver("oracle");
+function initializeClient(oracledb, config) {
   if (config.oracleThick) {
     const dir = String(config.oracleClientDir || "").trim();
     if (dir && process.platform === "linux") throw new Error("Linux 请在启动软件前将 Oracle Instant Client 加入系统库搜索路径，不要填写客户端目录");
@@ -37,6 +36,28 @@ async function createRaw(config) {
       thickClientDir = dir;
     }
   }
+}
+
+async function connectClient(config, options) {
+  const oracledb = requireDriver("oracle");
+  try {
+    initializeClient(oracledb, config);
+    return { conn: await oracledb.getConnection(options), oracledb };
+  } catch (error) {
+    const code = compatibilityCode(error);
+    const runtime = config.oracleAutoLegacy !== false && code ? legacyRuntime() : null;
+    if (!runtime) throw error;
+    console.warn(`[oracle] ${code}，自动切换至隔离的 Instant Client 19 兼容进程`);
+    try {
+      return { conn: await connectLegacy(runtime, options), oracledb };
+    } catch (legacyError) {
+      throw new Error(`Oracle 自动兼容切换失败（原错误 ${code}）：${legacyError.message}`, { cause: legacyError });
+    }
+  }
+}
+
+/** config: { host, port, serviceName, user, password, oracleThick?, oracleClientDir?, oracleAutoLegacy?, ssh? } */
+async function createRaw(config) {
   let host = config.host || "127.0.0.1";
   let port = Number(config.port) || 1521;
   let tunnel = null;
@@ -47,17 +68,17 @@ async function createRaw(config) {
   }
   const service = config.serviceName || "ORCL";
   try {
-    const conn = await oracledb.getConnection({
+    const client = await connectClient(config, {
       user: config.user || "",
       password: config.password || "",
       // Easy Connect Plus 超时参数同时适用于 Thin 和 Instant Client 19+。
       connectString: `${host}:${port}/${service}?connect_timeout=${CONNECT_TIMEOUT_SEC}&transport_connect_timeout=${CONNECT_TIMEOUT_SEC}`,
     });
-    return { conn, tunnel, oracledb };
+    return { ...client, tunnel };
   } catch (err) {
     if (tunnel) tunnel.close();
     if (/NJS-138|NJS-116/.test(`${err.code} ${err.message}`)) {
-      throw new Error(`${err.message}\n请在数据源设置中勾选「兼容旧版 Oracle」，配置 Oracle Instant Client（11.2 使用 19 Basic 包），保存后重启软件并先连接此数据源。`, { cause: err });
+      throw new Error(`${err.message}\n请启用「自动使用已安装的旧版客户端」并安装兼容运行时，或勾选「兼容旧版 Oracle」手动配置 Instant Client（11.2 使用 19 Basic 包）。`, { cause: err });
     }
     throw err;
   }

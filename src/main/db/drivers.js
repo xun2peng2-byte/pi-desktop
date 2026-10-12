@@ -13,6 +13,7 @@ const { createRequire } = require("module");
 const DRIVERS = {
   mysql: { label: "MySQL / MariaDB", pkgs: { mysql2: "^3.11.0" }, require: "mysql2" },
   postgres: { label: "PostgreSQL", pkgs: { pg: "^8.13.0" }, require: "pg" },
+  mssql: { label: "SQL Server", pkgs: { tedious: "^19.2.1" }, require: "tedious" },
   oracle: { label: "Oracle", pkgs: { oracledb: "^7.0.0" }, require: "oracledb" },
   clickhouse: { label: "ClickHouse", pkgs: { "@clickhouse/client": "^1.23.0" }, require: "@clickhouse/client" },
   // SQLite 走 Node 内置 node:sqlite（Node ≥ 22.5）；运行时不支持则标记不可用
@@ -193,4 +194,4 @@ function install(id, opId, send) {
   });
 }
 
-module.exports = { DRIVERS, status, statusAll, installedVersion, requireDriver, install };
+module.exports = { DRIVERS, driversDir, status, statusAll, installedVersion, requireDriver, install };

@@ -48,7 +48,7 @@ window.DbConsole = (() => {
   }
 
   function dialectLabel(tab) {
-    const map = { mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite", pglite: "PGlite", oracle: "Oracle", clickhouse: "ClickHouse" };
+    const map = { mysql: "MySQL", postgres: "PostgreSQL", mssql: "SQL Server", sqlite: "SQLite", pglite: "PGlite", oracle: "Oracle", clickhouse: "ClickHouse" };
     return map[tab.dialect] || tab.dialect;
   }
 
@@ -340,7 +340,7 @@ window.DbConsole = (() => {
           className: "dbc-scope-select",
           name: "console-scope",
           value: current,
-          tip: kind === "db" ? "当前数据库（执行与补全上下文）" : "当前 Schema（执行与补全上下文）",
+          tip: tab.dialect === "mssql" ? "当前 Schema（浏览与补全；SQL 请显式指定 [schema].[table]）" : kind === "db" ? "当前数据库（执行与补全上下文）" : "当前 Schema（执行与补全上下文）",
           ariaLabel: kind === "db" ? "切换数据库" : "切换 Schema",
           options,
         });
@@ -456,7 +456,7 @@ window.DbConsole = (() => {
 
   function updateTransactionControls(c) {
     const active = !!c.tab.transactionId;
-    const supported = ["mysql", "postgres", "sqlite", "oracle"].includes(c.tab.dialect);
+    const supported = ["mysql", "postgres", "mssql", "sqlite", "oracle"].includes(c.tab.dialect);
     c.el.querySelector('[data-caction="tx-begin"]').disabled = active || !supported || c.txBusy;
     for (const action of ["tx-commit", "tx-rollback"]) {
       c.el.querySelector(`[data-caction="${action}"]`).disabled = !active || c.running || c.txBusy;
@@ -527,7 +527,7 @@ window.DbConsole = (() => {
     c.confirming = true;
     try {
       for (const sql of sqlList) {
-        const danger = DbSql.dangerousStatement(sql);
+        const danger = DbSql.dangerousStatement(sql, c.tab.dialect);
         if (!danger) continue;
         const source = String(c.tab.title || c.tab.sourceId).split(" · ")[0];
         const approved = await c.ctx.confirmDialog({
@@ -561,7 +561,9 @@ window.DbConsole = (() => {
           break;
         }
         const rec = { sql, durationMs: Date.now() - started, ...(res.ok ? res : { error: res.error }) };
-        addResult(c, rec);
+        if (res.ok && res.resultSets?.length) {
+          for (const result of res.resultSets) addResult(c, { ...rec, ...result });
+        } else addResult(c, rec);
         recordHistory(c, sql, !res.ok);
         if (!res.ok && /事务已结束|事务连接已断开/.test(res.error || "")) c.tab.transactionId = null;
         if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
@@ -677,7 +679,7 @@ window.DbConsole = (() => {
   }
 
   function explainCurrent(c) {
-    const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart);
+    const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart, c.tab.dialect);
     if (!stmt) return c.ctx.toast("没有可解释的语句", "warning", 2000);
     explainSql(c, stmt.text);
   }

@@ -16,18 +16,21 @@ window.DbSql = (() => {
   ];
   const KEYWORDS_MYSQL = ["AUTO_INCREMENT", "UNSIGNED", "ZEROFILL", "ENGINE", "CHARSET", "COLLATE", "DUAL", "STRAIGHT_JOIN", "SQL_CALC_FOUND_ROWS", "SHOW", "DESCRIBE", "USE"];
   const KEYWORDS_PG = ["SERIAL", "BIGSERIAL", "RETURNING", "MATERIALIZED", "SEQUENCE", "SCHEMA", "VACUUM", "ILIKE", "SIMILAR", "NOWAIT", "CONFLICT", "DO", "NOTHING", "ARRAY", "JSONB"];
+  const KEYWORDS_MSSQL = ["TOP", "PERCENT", "TIES", "IDENTITY", "NVARCHAR", "BIT", "DATETIME2", "UNIQUEIDENTIFIER", "APPLY", "OUTPUT", "MERGE", "GO", "DECLARE", "EXEC", "USE", "ISNULL", "GETDATE", "TRY_CAST", "TRY_CONVERT", "DATEADD", "DATEDIFF"];
   const KEYWORDS_ORACLE = ["DUAL", "SYSDATE", "ROWNUM", "ROWID", "MINUS", "CONNECT", "START", "PRIOR", "NOCYCLE", "SIBLINGS", "NVL", "NVL2", "DECODE", "TRUNC", "VARCHAR2", "NVARCHAR2", "NUMBER", "CLOB", "NCLOB", "BLOB", "BFILE", "TIMESTAMP", "MERGE", "DIRECTORY", "SYNONYM", "SEQUENCE", "CURSOR", "FETCH", "BULK", "COLLECT", "PIPELINED", "PRAGMA"];
   const KEYWORDS_CH = ["FINAL", "SAMPLE", "PREWHERE", "ARRAY", "JOIN", "LIMIT", "SETTINGS", "FORMAT", "JSON", "JSONEachRow", "TabSeparated", "TTL", "ENGINE", "MergeTree", "ReplacingMergeTree", "SummingMergeTree", "AggregatingMergeTree", "PARTITION", "ORDER", "PRIMARY", "MATERIALIZED", "ALIAS", "CODEC", "LowCardinality", "Nullable", "DateTime", "UInt8", "UInt16", "UInt32", "UInt64", "Int8", "Int16", "Int32", "Int64", "Float32", "Float64", "String", "FixedString", "UUID", "Enum", "Tuple", "Nested", "AggregateFunction", "SimpleAggregateFunction", "toDate", "toDateTime", "toYYYYMM", "now", "today", "yesterday", "groupArray", "argMax", "uniq", "uniqExact", "quantile", "quantiles", "dictGet", "IN", "GLOBAL", "LOCAL", "DISTRIBUTED", "REPLICATED", "SHARD"];
 
   const kwSet = new Set(KEYWORDS_COMMON);
   const kwSetMysql = new Set([...KEYWORDS_COMMON, ...KEYWORDS_MYSQL]);
   const kwSetPg = new Set([...KEYWORDS_COMMON, ...KEYWORDS_PG]);
+  const kwSetMssql = new Set([...KEYWORDS_COMMON, ...KEYWORDS_MSSQL]);
   const kwSetOracle = new Set([...KEYWORDS_COMMON, ...KEYWORDS_ORACLE]);
   const kwSetCh = new Set([...KEYWORDS_COMMON, ...KEYWORDS_CH]);
 
   function keywordsFor(dialect) {
     if (dialect === "mysql") return kwSetMysql;
     if (dialect === "postgres" || dialect === "pglite") return kwSetPg;
+    if (dialect === "mssql") return kwSetMssql;
     if (dialect === "oracle") return kwSetOracle;
     if (dialect === "clickhouse") return kwSetCh;
     return kwSet;
@@ -52,13 +55,36 @@ window.DbSql = (() => {
       .join("|"),
     "g"
   );
+  const TSQL_TOKEN_RE = /(?<comment>--[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>[Nn]?'(?:[^']|'')*'|"(?:[^"]|"")*")|(?<qident>\[(?:[^\]]|\]\])*\])|(?<num>0[xX][0-9A-Fa-f]*|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(?<word>[@#]{0,2}[A-Za-z_][A-Za-z0-9_$]*)|(?<op><>|!=|>=|<=|[-+*/%<>=~!@#&|^?:;,.()])/g;
+
+  function blockCommentEnd(sql, start) {
+    const markers = /\/\*|\*\//g;
+    markers.lastIndex = start;
+    let depth = 0;
+    for (let token; (token = markers.exec(sql)); ) {
+      depth += token[0] === "/*" ? 1 : -1;
+      if (!depth) return markers.lastIndex;
+    }
+    return sql.length;
+  }
+
+  function* tokensFor(sql, dialect) {
+    if (dialect !== "mssql") { TOKEN_RE.lastIndex = 0; yield* sql.matchAll(TOKEN_RE); return; }
+    TSQL_TOKEN_RE.lastIndex = 0;
+    for (let token; (token = TSQL_TOKEN_RE.exec(sql)); ) {
+      if (token.groups.comment?.startsWith("/*")) {
+        TSQL_TOKEN_RE.lastIndex = blockCommentEnd(sql, token.index);
+        token[0] = sql.slice(token.index, TSQL_TOKEN_RE.lastIndex);
+      }
+      yield token;
+    }
+  }
 
   function highlight(sql, dialect) {
     const kws = keywordsFor(dialect);
     let html = "";
     let last = 0;
-    TOKEN_RE.lastIndex = 0;
-    for (const m of sql.matchAll(TOKEN_RE)) {
+    for (const m of tokensFor(sql, dialect)) {
       if (m.index > last) html += esc(sql.slice(last, m.index));
       const g = m.groups || {};
       if (g.comment != null) html += `<span class="sql-cm">${esc(g.comment)}</span>`;
@@ -81,7 +107,8 @@ window.DbSql = (() => {
   }
 
   /** 去掉字符串/注释，便于语句边界识别（保留位置：用空格等长替换） */
-  function mask(sql) {
+  function mask(sql, dialect) {
+    if (dialect === "mssql") return maskTsql(sql);
     return sql.replace(TOKEN_RE, (m, ...rest) => {
       const g = rest[rest.length - 1] || {};
       if (g.comment != null || g.str != null || g.dq != null) return " ".repeat(m.length);
@@ -89,9 +116,35 @@ window.DbSql = (() => {
     });
   }
 
+  /** T-SQL has escaped brackets, nested comments, #temp names and no backslash string escape. */
+  function maskTsql(sql) {
+    let output = "";
+    let end = 0;
+    for (const token of tokensFor(sql, "mssql")) {
+      output += sql.slice(end, token.index);
+      const groups = token.groups;
+      output += groups.comment != null || groups.str != null || groups.qident != null
+        ? token[0].replace(/[^\r\n]/g, " ") : token[0];
+      end = token.index + token[0].length;
+    }
+    return output + sql.slice(end);
+  }
+
+  function splitTsqlBatches(sql) {
+    const out = [];
+    let start = 0;
+    for (const match of mask(sql, "mssql").matchAll(/^[\t ]*GO[\t ]*(?:\r?\n|$)/gim)) {
+      pushStmt(out, sql, start, match.index);
+      start = match.index + match[0].length;
+    }
+    pushStmt(out, sql, start, sql.length);
+    return out;
+  }
+
   /** 语句拆分：Oracle 匿名块/存储过程的内部分号不作为语句边界。 */
   function splitStatements(sql, dialect) {
-    const masked = mask(sql);
+    if (dialect === "mssql") return splitTsqlBatches(sql);
+    const masked = mask(sql, dialect);
     const out = [];
     let start = 0;
     for (let i = 0; i < masked.length; i++) {
@@ -153,8 +206,9 @@ window.DbSql = (() => {
   }
 
   /** 只做运行前保护，不改写 SQL；忽略注释/字符串里的 WHERE。 */
-  function dangerousStatement(sql) {
-    const text = mask(sql).trim();
+  function dangerousStatement(sql, dialect) {
+    const text = mask(sql, dialect).trim();
+    if (dialect === "mssql" && /\b(?:UPDATE|DELETE|DROP|TRUNCATE|EXEC(?:UTE)?)\b/i.test(text)) return "T-SQL 写入 / 执行批处理";
     const beginning = /^([A-Za-z]+)/.exec(text)?.[1]?.toUpperCase();
     if (!["WITH", "UPDATE", "DELETE", "DROP", "TRUNCATE", "BEGIN", "DECLARE"].includes(beginning)) return "";
     let first = beginning;
@@ -244,8 +298,7 @@ window.DbSql = (() => {
   function format(sql, dialect) {
     const kws = keywordsFor(dialect);
     const tokens = [];
-    TOKEN_RE.lastIndex = 0;
-    for (const m of sql.matchAll(TOKEN_RE)) {
+    for (const m of tokensFor(sql, dialect)) {
       const g = m.groups || {};
       if (g.comment != null) { tokens.push({ t: "comment", v: m[0] }); continue; }
       if (g.word != null && kws.has(g.word.toUpperCase())) tokens.push({ t: "kw", v: g.word.toUpperCase() });

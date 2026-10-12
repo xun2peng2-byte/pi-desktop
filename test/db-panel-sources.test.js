@@ -111,6 +111,7 @@ test("Oracle 测试和保存使用相同的兼容模式与客户端目录配置"
     el: {
       querySelector: () => result,
       querySelectorAll: () => [
+        { dataset: { field: "oracleAutoLegacy" }, type: "checkbox", checked: false },
         { dataset: { field: "oracleThick" }, type: "checkbox", checked: true },
         { dataset: { field: "oracleClientDir" }, value: "C:\\oracle\\client" },
       ],
@@ -125,6 +126,7 @@ test("Oracle 测试和保存使用相同的兼容模式与客户端目录配置"
   await actions.saveSourceFromDialog();
   assert.equal(payloads.length, 2);
   for (const payload of payloads) {
+    assert.equal(payload.oracleAutoLegacy, false);
     assert.equal(payload.oracleThick, true);
     assert.equal(payload.oracleClientDir, "C:\\oracle\\client");
   }
@@ -147,6 +149,35 @@ test("ClickHouse 明文直连选项同时用于测试和保存", async () => {
   await actions.testConnectionInDialog();
   await actions.saveSourceFromDialog();
   assert.deepEqual(payloads.map((payload) => payload.allowInsecureHttp), [true, true]);
+});
+
+test("SQL Server 测试与保存使用相同的 TLS、证书信任和数据库配置", async () => {
+  const env = createEnv();
+  env.dp.dialog = {
+    source: { name: "SQL Server", type: "mssql" },
+    el: {
+      querySelector: () => ({}), remove() {},
+      querySelectorAll: () => [
+        { dataset: { field: "ssl.enabled" }, type: "checkbox", checked: true },
+        { dataset: { field: "trustServerCertificate" }, type: "checkbox", checked: true },
+        { dataset: { field: "database" }, value: "sales" },
+        { dataset: { field: "port" }, value: "1433" },
+      ],
+    },
+  };
+  const payloads = [];
+  env.ctx.api.dbTestConnection = async (payload) => { payloads.push(payload); return { ok: true }; };
+  env.ctx.api.dbSaveSource = async (payload) => { payloads.push(payload); return { ok: true }; };
+  const actions = loadDbPanelSources({}).create(env);
+  await actions.testConnectionInDialog();
+  await actions.saveSourceFromDialog();
+  assert.equal(payloads.length, 2);
+  for (const payload of payloads) {
+    assert.equal(payload.ssl.enabled, true);
+    assert.equal(payload.trustServerCertificate, true);
+    assert.equal(payload.database, "sales");
+    assert.equal(payload.port, 1433);
+  }
 });
 
 test("database context menu dispatches data-ctx actions", async () => {

@@ -27,6 +27,7 @@ function classifyConnError(err) {
   // mysql2：enqueue 时发现连接已 fatal / 已 closed，命令根本没入队
   if (/PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR|PROTOCOL_ENQUEUE_HANDSHAKE_AFTER_FATAL/.test(code)) return "safe";
   if (/cannot enqueue/i.test(msg)) return "safe";
+  if (/^(ENOTOPEN|EINVALIDSTATE)$/.test(code)) return "safe"; // Tedious rejects before sending a request.
   // pg：连接已关闭且不可查询（请求未发出）
   if (/client was closed and is not queryable/i.test(msg)) return "safe";
   if (/connection (is|was) closed|in closed state/i.test(msg) && !/closed by remote/i.test(msg)) return "safe";
@@ -36,6 +37,7 @@ function classifyConnError(err) {
     return "unsafe";
   }
   if (/PROTOCOL_CONNECTION_LOST|PROTOCOL_SEQUENCE_TIMEOUT|PROTOCOL_PACKETS_OUT_OF_ORDER/.test(code)) return "unsafe";
+  if (code === "ESOCKET") return "unsafe";
   if (/ER_CONNECTION_|ER_QUERY_INTERRUPTED/.test(code)) return "unsafe";
   if (/connection (lost|terminated|reset|timed out)|socket hang up|closed by remote|read (ECONNRESET|ETIMEDOUT)/i.test(msg)) {
     return "unsafe";

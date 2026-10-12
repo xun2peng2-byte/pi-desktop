@@ -25,8 +25,11 @@ const FORBIDDEN_TOKENS = new Set([
   "PG_TRY_ADVISORY_LOCK", "PG_TERMINATE_BACKEND", "PG_CANCEL_BACKEND", "PG_RELOAD_CONF",
   "PG_ROTATE_LOGFILE", "PG_SWITCH_WAL", "PG_CREATE_RESTORE_POINT", "PG_LOGICAL_EMIT_MESSAGE",
   "GET_LOCK", "RELEASE_LOCK", "DBLINK", "DBLINK_EXEC", "UTL_HTTP", "UTL_FILE", "DBMS_SCHEDULER", "DBMS_PIPE",
+  "OPENROWSET", "OPENQUERY", "OPENDATASOURCE", "UPDLOCK", "XLOCK", "HOLDLOCK",
+  "DBCC", "WAITFOR", "CHECKPOINT", "SHUTDOWN", "DENY", "RECONFIGURE",
 ]);
 const REMOTE_FUNCTION_PATTERN = /\b(?:FILE|URL|REMOTE|REMOTE_SECURE|S3|HDFS|MYSQL|POSTGRESQL)\s*\(/i;
+const MSSQL_BATCH_TOKENS = new Set(["DECLARE", "PRINT", "RETURN", "GOTO", "IF", "WHILE", "BREAK", "CONTINUE", "THROW", "RAISERROR"]);
 
 function text(value, maxLength = 240) {
   return String(value == null ? "" : value).replace(/[\r\n\t\0]+/g, " ").trim().slice(0, maxLength);
@@ -62,7 +65,7 @@ function scanSql(sql, dialect) {
       if (dialect === "mysql" && input[index + 2] === "!") {
         throw new Error("数据库工具不允许 MySQL 可执行注释");
       }
-      const nestedComments = dialect === "postgres" || dialect === "pglite";
+      const nestedComments = dialect === "postgres" || dialect === "pglite" || dialect === "mssql";
       index += 2;
       let depth = 1;
       while (index < input.length && depth > 0) {
@@ -99,7 +102,7 @@ function scanSql(sql, dialect) {
       let closed = false;
       let quoted = "";
       while (index < input.length) {
-        if (input[index] === "\\" && quote === "'" && index + 1 < input.length) {
+        if (dialect !== "mssql" && input[index] === "\\" && quote === "'" && index + 1 < input.length) {
           index += 2;
           continue;
         }
@@ -123,10 +126,10 @@ function scanSql(sql, dialect) {
     }
 
     if (char === "[") {
-      const end = input.indexOf("]", index + 1);
-      if (end < 0) throw new Error("SQL 方括号标识符未闭合");
-      const quoted = input.slice(index + 1, end);
-      index = end + 1;
+      const match = /^\[((?:[^\]]|\]\])*)\]/.exec(input.slice(index));
+      if (!match) throw new Error("SQL 方括号标识符未闭合");
+      const quoted = match[1].replace(/\]\]/g, "]");
+      index += match[0].length;
       const functionIdentifier = /^\s*\(/.test(input.slice(index));
       output += functionIdentifier && /^[A-Za-z_][A-Za-z0-9_$#]*$/.test(quoted) ? ` ${quoted} ` : " ? ";
       continue;
@@ -136,6 +139,26 @@ function scanSql(sql, dialect) {
     index += 1;
   }
   return output;
+}
+
+function validateTsqlStatement(statement, tokens) {
+  if (tokens.some((token) => MSSQL_BATCH_TOKENS.has(token) || /^XP_/.test(token))) {
+    throw new Error("数据库工具拒绝 T-SQL 批处理控制或扩展过程");
+  }
+  let depth = 0;
+  let selected = false;
+  let union = false;
+  for (const match of statement.matchAll(/\bSELECT\b|\b(?:UNION|EXCEPT|INTERSECT)\b|[()]/gi)) {
+    const token = match[0].toUpperCase();
+    if (token === "(") depth++;
+    else if (token === ")") depth--;
+    else if (!depth && token !== "SELECT") union = true;
+    else if (!depth) {
+      if (selected && !union) throw new Error("数据库工具只允许执行一条 SQL");
+      selected = true;
+      union = false;
+    }
+  }
 }
 
 function validateReadOnlySql(value, dialect) {
@@ -165,6 +188,10 @@ function validateReadOnlySql(value, dialect) {
   if (REMOTE_FUNCTION_PATTERN.test(statement)) {
     throw new Error("数据库工具不允许调用文件、网络或远程数据源函数");
   }
+  if (dialect === "mssql" && /\bNEXT\s+VALUE\s+FOR\b/i.test(statement)) {
+    throw new Error("数据库工具不允许修改 SQL Server 序列");
+  }
+  if (dialect === "mssql") validateTsqlStatement(statement, tokens);
   return sql.replace(/;\s*$/, "").trim();
 }
 
@@ -178,6 +205,7 @@ function defaultScope(source) {
   if (source.type === "sqlite") return "main";
   if (DATABASE_SCOPED_TYPES.has(source.type)) return text(source.database, 180);
   if (source.type === "postgres" || source.type === "pglite") return "public";
+  if (source.type === "mssql") return "dbo";
   if (source.type === "oracle") return text(source.user, 180);
   return "";
 }
@@ -205,6 +233,7 @@ function buildAgentScopeCatalog(source, data) {
     ...(shown.length ? shown.map((name) => `- ${name}`) : ["- (none)"]),
     ...(names.length > shown.length ? [`- ... ${names.length - shown.length} more omitted`] : []),
     `Use the exact target ${scopeKind} as scope in the next schema or query call.`,
+    ...(source.type === "mssql" ? ["SQL Server scope is a schema in the configured database. Qualify SQL objects as [schema].[table]; scope does not change the login's default schema."] : []),
   ].join("\n");
 }
 

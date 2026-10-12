@@ -5,7 +5,7 @@ const crypto = require("node:crypto");
 // 控制台事务使用独占连接，绝不借用元数据、网格或其它控制台的共享连接。
 function createConsoleTransactions({ adapters, sourceById, effectiveConfig, applySessionScope, enqueueQuery }) {
   const transactions = new Map();
-  const supported = new Set(["mysql", "postgres", "sqlite", "oracle"]);
+  const supported = new Set(["mysql", "postgres", "mssql", "sqlite", "oracle"]);
 
   function get(token, sourceId, owner) {
     const tx = transactions.get(token);

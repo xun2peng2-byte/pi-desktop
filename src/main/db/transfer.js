@@ -125,6 +125,7 @@ function toCsv(columns, rows) {
 
 function quoteIdent(dialect, name) {
   const s = String(name);
+  if (dialect === "mssql") return "[" + s.replace(/]/g, "]]") + "]";
   return dialect === "mysql" || dialect === "clickhouse" ? "`" + s.replace(/`/g, "``") + "`" : '"' + s.replace(/"/g, '""') + '"';
 }
 
@@ -134,7 +135,7 @@ function sqlLiteral(dialect, value) {
   if (typeof value === "boolean") return value ? "1" : "0";
   const s = typeof value === "object" ? JSON.stringify(value) : String(value);
   const escaped = (dialect === "mysql" ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''");
-  return "'" + escaped + "'";
+  return (dialect === "mssql" ? "N'" : "'") + escaped + "'";
 }
 
 function toInsertSql(dialect, qualifiedName, columns, rows) {

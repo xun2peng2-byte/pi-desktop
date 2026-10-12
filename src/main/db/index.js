@@ -8,6 +8,7 @@ const { app, ipcMain, dialog } = require("electron");
 const drivers = require("./drivers");
 const mysql = require("./mysql");
 const postgres = require("./postgres");
+const mssql = require("./mssql");
 const sqlite = require("./sqlite");
 const pglite = require("./pglite");
 const oracle = require("./oracle");
@@ -28,7 +29,7 @@ const {
   validateReadOnlySql,
 } = require("./agent-tools");
 
-const ADAPTERS = { mysql, postgres, sqlite, pglite, oracle, clickhouse };
+const ADAPTERS = { mysql, postgres, mssql, sqlite, pglite, oracle, clickhouse };
 // 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
 const DB_SCOPED = new Set([mysql, sqlite, clickhouse]);
 const AI_TIMEOUT_MS = 120000;
@@ -162,6 +163,7 @@ const IMPORT_MAX_ROWS = 50000;
 
 function qualifiedTableFor(source, req) {
   const q = (name) => quoteIdent(source.type, name);
+  if (source.type === "mssql") return `${q(req.schema || "dbo")}.${q(req.table)}`;
   const scope = source.type === "sqlite" || source.type === "pglite" ? null : req.db || req.schema || null;
   return scope ? `${q(scope)}.${q(req.table)}` : q(req.table);
 }
@@ -347,7 +349,7 @@ function enqueueAgentOperation(id, task) {
 /** 把连接会话切到目标库 / schema（幂等：已是目标值则跳过） */
 async function applySessionScope(entry, db, schema) {
   const { adapter, raw } = entry;
-  if (adapter === mysql && db && entry.sessionDb !== db) {
+  if ((adapter === mysql || adapter === mssql) && db && (adapter === mssql ? raw.database : entry.sessionDb) !== db) {
     await adapter.setDatabase(raw, db);
     entry.sessionDb = db;
   } else if ((adapter === postgres || adapter === pglite) && schema && entry.sessionSchema !== schema) {
@@ -377,6 +379,7 @@ function metadataReader(connectionPool = pool) {
 }
 
 function limitedAgentSql(adapter, sql, rowLimit) {
+  if (adapter === mssql) return sql; // T-SQL CTE / ORDER BY cannot be wrapped; the driver bounds streamed rows.
   if (!/^(SELECT|WITH)\b/i.test(sql)) return sql;
   if (adapter === oracle) {
     return `SELECT * FROM (${sql}) "PI_DATABASE_TOOL" WHERE ROWNUM <= ${rowLimit}`;
@@ -399,7 +402,7 @@ async function runAgentReadOnly(entry, sql, { maxRows, execute } = {}) {
     ? adapter.runReadOnly(raw, sql, { timeoutMs: AGENT_QUERY_TIMEOUT_MS, maxRows })
     : adapter.run(raw, sql));
 
-  if (adapter === clickhouse) return run();
+  if (adapter === clickhouse || adapter === mssql) return run();
   if (adapter === sqlite) {
     const state = raw.conn.prepare("PRAGMA query_only").get();
     const wasReadOnly = Number(state && (state.query_only ?? Object.values(state)[0])) === 1;
@@ -817,10 +820,9 @@ function registerIpc(options) {
       activeQueries.delete(queryId);
     }
     if (query.cancelled || (r && r.cancelled)) return { cancelled: true };
-    if (r.rows.length > limit) {
-      return { ...r, rows: r.rows.slice(0, limit), truncated: true };
-    }
-    return r;
+    const cap = (result) => result.rows.length > limit
+      ? { ...result, rows: result.rows.slice(0, limit), truncated: true } : result;
+    return r.resultSets ? { ...cap(r), resultSets: r.resultSets.map(cap) } : cap(r);
   });
 
   handle("db:explain", async (id, sql, db, schema) => {

@@ -12,6 +12,24 @@ sandbox.window = sandbox;
 vm.runInNewContext(source, sandbox, { filename: "db-sql.js" });
 const DbSql = sandbox.DbSql;
 
+test("T-SQL 批处理保留变量、临时表和分号，只按 GO 拆分", () => {
+  const sql = "DECLARE @n int = 1; SELECT @n;\nGO -- next\nSELECT * FROM #temp; SELECT N'a\\';\nGO\nSELECT [semi;name]]x];";
+  const parts = DbSql.splitStatements(sql, "mssql");
+  assert.equal(parts.length, 3);
+  assert.equal(parts[0].text, "DECLARE @n int = 1; SELECT @n;");
+  assert.match(parts[1].text, /#temp/);
+  assert.equal(DbSql.statementAt(sql, sql.length, "mssql").text, "SELECT [semi;name]]x];");
+  const nested = "SELECT 1; /* outer /* inner */\nGO\n*/ SELECT 2;";
+  assert.equal(DbSql.splitStatements(nested, "mssql").length, 1);
+  assert.equal(DbSql.dangerousStatement("SELECT 1; DELETE FROM t", "mssql"), "T-SQL 写入 / 执行批处理");
+  assert.equal(DbSql.dangerousStatement("SELECT 'DELETE' AS [UPDATE]", "mssql"), "");
+  assert.equal(DbSql.keywordsFor("mssql").has("TOP"), true);
+  assert.match(DbSql.format("select [order]]name], #temp from [dbo].[items] where note = 'a\\'", "mssql"), /\[order\]\]name\]/);
+  assert.match(DbSql.highlight("SELECT #temp, [order]", "mssql"), /sql-id/);
+  assert.match(DbSql.format("select N'中文', 0x01ff", "mssql"), /N'中文', 0x01ff/);
+  assert.equal(DbSql.splitStatements("SELECT 1 /* comment ' /* nested */\nGO\n*/; SELECT 2", "mssql").length, 1);
+});
+
 test("别名补全解析回真实表名", () => {
   const sql = "SELECT u. FROM users u";
   const ctx = DbSql.completionContext(sql, sql.indexOf(".") + 1);

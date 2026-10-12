@@ -910,10 +910,11 @@ window.DbGrid = (() => {
   }
 
   function toInsertSql(tab, cols, rows) {
-    const q = tab.dialect === "mysql" ? (s) => "`" + s + "`" : (s) => '"' + s + '"';
-    const lit = (v) => (v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : "'" + String(v).replace(/'/g, "''") + "'");
+    const q = tab.dialect === "mssql" ? (s) => "[" + String(s).replace(/]/g, "]]") + "]" : tab.dialect === "mysql" ? (s) => "`" + s + "`" : (s) => '"' + s + '"';
+    const lit = (v) => (v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : quoteForDialect(tab.dialect, v));
+    const table = tab.dialect === "mssql" ? `${q(tab.schema || "dbo")}.${q(tab.table)}` : q(tab.table);
     return rows
-      .map((r) => `INSERT INTO ${q(tab.table)} (${cols.map((c) => q(c.name)).join(", ")}) VALUES (${cols.map((c) => lit(r[c.name])).join(", ")});`)
+      .map((r) => `INSERT INTO ${table} (${cols.map((c) => q(c.name)).join(", ")}) VALUES (${cols.map((c) => lit(r[c.name])).join(", ")});`)
       .join("\n");
   }
 
@@ -1392,7 +1393,7 @@ window.DbGrid = (() => {
   function quoteForDialect(dialect, value) {
     const s = String(value);
     const escaped = (dialect === "mysql" ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''");
-    return "'" + escaped + "'";
+    return (dialect === "mssql" ? "N'" : "'") + escaped + "'";
   }
 
   function openRelatedRow(g, id) {

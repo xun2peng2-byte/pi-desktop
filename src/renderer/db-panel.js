@@ -691,6 +691,7 @@ window.DbPanel = (() => {
     // Oracle 的对象定位按 schema（= 用户名，大写）
     let schema = grpKind === "schema" ? grpName || null : null;
     if (!schema && (src.type === "postgres" || src.type === "pglite")) schema = "public";
+    if (!schema && src.type === "mssql") schema = "dbo";
     if (!schema && src.type === "oracle") schema = (src.user || "").toUpperCase();
     // 标题带库/schema 名，不同库的控制台不再同名；同源同库多开时编号区分
     const dbName = db || schema;
@@ -794,7 +795,7 @@ window.DbPanel = (() => {
       case "close": requestClose(); break;
       case "new-source": showNewSourceMenu(act); break;
       case "new-source-of":
-        openSourceDialog({ type: act.dataset.type, port: { mysql: 3306, postgres: 5432, oracle: 1521, clickhouse: 8123 }[act.dataset.type] });
+        openSourceDialog({ type: act.dataset.type, port: { mysql: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123 }[act.dataset.type] });
         break;
       case "new-console":
         if (src) return openConsoleTab(src, nodeEl && nodeEl.dataset.grp);

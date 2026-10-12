@@ -72,6 +72,7 @@ test("INSERT 生成按方言转义（MySQL 反斜杠、标识符引号）", () =
   assert.equal(sql, "INSERT INTO `db`.`t` (`id`, `name`) VALUES (1, 'A');");
   const pg = toInsertSql("postgres", '"public"."t"', ["id"], [{ id: null }]);
   assert.equal(pg, 'INSERT INTO "public"."t" ("id") VALUES (NULL);');
+  assert.equal(toInsertSql("mssql", "[dbo].[items]", ["na]me"], [{ "na]me": "中文'" }]), "INSERT INTO [dbo].[items] ([na]]me]) VALUES (N'中文''');");
 });
 
 test("导出按页写入，满页后空页不会破坏 JSON，也不会执行重复 COUNT", async () => {

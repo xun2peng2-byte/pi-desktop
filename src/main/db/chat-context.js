@@ -11,6 +11,7 @@ const DEFAULT_LIMITS = Object.freeze({
 const TYPE_LABELS = Object.freeze({
   mysql: "MySQL / MariaDB",
   postgres: "PostgreSQL",
+  mssql: "SQL Server",
   sqlite: "SQLite",
   pglite: "PGlite",
   oracle: "Oracle",
@@ -62,6 +63,7 @@ function sourceSummary(source) {
     if (source.user) lines.push(`用户：${clean(source.user, 180)}`);
   }
   if (source.ssh && source.ssh.enabled) lines.push("SSH 隧道：已配置（凭据和私钥信息未发送）");
+  if (source.type === "mssql") lines.push("Schema 仅用于对象定位；SQL 请显式使用 [schema].[table]，不会修改登录用户的默认 Schema。");
   if (source.passwordEnc || source.hasPassword) lines.push("数据库密码：已保存（凭据未发送）");
   return lines;
 }

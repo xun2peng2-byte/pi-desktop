@@ -8,11 +8,14 @@ const vm = require("node:vm");
 
 const read = (file) => fs.readFileSync(path.join(__dirname, "..", "src", file), "utf8");
 
-function load(driver, openTunnel = async () => null, platform = "win32") {
+function load(driver, openTunnel = async () => null, { platform = "win32", legacy = {} } = {}) {
   const module = { exports: {} };
   vm.runInNewContext(read("main/db/oracle.js"), {
-    module, Buffer, Date, process: { platform },
+    module, Buffer, Date, console, process: { platform },
     require: (id) => id === "./drivers" ? { requireDriver: () => driver }
+      : id === "./oracle-legacy" ? {
+        ...require("../src/main/db/oracle-legacy"), legacyRuntime: () => null, ...legacy,
+      }
       : id === "./ssh-tunnel" ? { openTunnel } : require(id),
   });
   return module.exports;
@@ -68,7 +71,7 @@ test("Linux Thick 使用系统库搜索路径，不传 libDir", async () => {
     initOracleClient(value) { options = value; this.thin = false; },
     async getConnection() { return {}; },
   };
-  const oracle = load(driver, undefined, "linux");
+  const oracle = load(driver, undefined, { platform: "linux" });
   await assert.rejects(oracle.createRaw({ oracleThick: true, oracleClientDir: "/opt/oracle" }), /系统库搜索路径/);
   await oracle.createRaw({ oracleThick: true });
   assert.deepEqual(Object.keys(options), []);
@@ -94,6 +97,42 @@ test("旧版/旧口令错误给出兼容指引，普通错误保留原样，失�
     });
   }
   assert.equal(closed, 3);
+});
+
+test("只在兼容错误时自动切换，尊重关闭选项，切换失败仍释放隧道", async () => {
+  const runtime = { libDir: "client19" };
+  let error;
+  let fallbackFailure = false;
+  let switched = 0;
+  let closed = 0;
+  const oracle = load({ getConnection: async () => { throw error; } },
+    async () => ({ port: 41234, close: () => { closed++; } }), { legacy: {
+      legacyRuntime: () => runtime,
+      connectLegacy: async (actual, options) => {
+        assert.equal(actual, runtime);
+        assert.match(options.connectString, /^127\.0\.0\.1:41234\//);
+        assert.equal(options.password, "secret");
+        switched++;
+        if (fallbackFailure) throw new Error("ORA-01017");
+        return { close: async () => {} };
+      },
+    } });
+  const config = { ssh: { enabled: true }, password: "secret" };
+  for (const code of ["NJS-138", "NJS-116", "ORA-03134", "DPI-1047", "NJS-118"]) {
+    error = new Error("wrapped", { cause: new Error(code) });
+    await oracle.closeRaw(await oracle.createRaw(config));
+  }
+  assert.equal(switched, 5);
+  for (const code of ["ORA-01017", "ECONNREFUSED"]) {
+    error = new Error(code);
+    await assert.rejects(oracle.createRaw(config), (actual) => actual === error);
+  }
+  error = new Error("ORA-03134");
+  await assert.rejects(oracle.createRaw({ ...config, oracleAutoLegacy: false }), /ORA-03134/);
+  assert.equal(switched, 5);
+  fallbackFailure = true;
+  await assert.rejects(oracle.createRaw(config), /原错误 ORA-03134.*ORA-01017/);
+  assert.equal(closed, 9);
 });
 
 test("版本探测与连接测试不依赖 12c 语法，版本查询失败时使用 DB_NAME", async () => {
@@ -171,7 +210,7 @@ test("AI 只读查询的 Oracle 限行 SQL 也兼容 11g", () => {
   const start = source.indexOf("function limitedAgentSql(");
   const end = source.indexOf("\nfunction boundedConsoleSql", start);
   const oracle = {};
-  const limit = vm.runInNewContext(`${source.slice(start, end)}; limitedAgentSql`, { oracle });
+  const limit = vm.runInNewContext(`${source.slice(start, end)}; limitedAgentSql`, { oracle, mssql: {} });
   assert.equal(limit(oracle, "SELECT * FROM items ORDER BY id", 5), 'SELECT * FROM (SELECT * FROM items ORDER BY id) "PI_DATABASE_TOOL" WHERE ROWNUM <= 5');
 });
 
