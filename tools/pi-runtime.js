@@ -277,6 +277,35 @@ async function ensureVendoredDeps(piDir = PI_DIR) {
   return result;
 }
 
+/** 把 npm 提升到 vendor/pi-runtime/node_modules 的依赖补进 <piDir>/node_modules。
+ *  包自带 npm-shrinkwrap.json 时（≤1.0.0）npm 把依赖嵌套装进包目录，只拷包目录就够；
+ *  1.0.4 起上游不再发布 shrinkwrap，依赖全被提升到顶层，只拷包目录会丢光依赖，
+ *  `pi --mode rpc` 一启动就 ERR_MODULE_NOT_FOUND。pi-runtime 只装了 pi 一个包，
+ *  顶层其余条目就是它的完整依赖闭包；包内已嵌套的同名依赖是 pi 指定的版本，保留不覆盖。 */
+function copyHoistedDeps(hoistedDir, piDir) {
+  const copied = [];
+  let entries;
+  try {
+    entries = fs.readdirSync(hoistedDir, { withFileTypes: true });
+  } catch {
+    return copied;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue; // .bin 垫片与 .package-lock.json 指向旧位置，不带
+    const names = entry.name.startsWith("@") && entry.isDirectory()
+      ? fs.readdirSync(path.join(hoistedDir, entry.name)).map((name) => `${entry.name}/${name}`)
+      : [entry.name];
+    for (const name of names) {
+      if (name === PKG_NAME) continue;
+      const dest = path.join(piDir, "node_modules", name);
+      if (fs.existsSync(dest)) continue;
+      fs.cpSync(path.join(hoistedDir, name), dest, { recursive: true, verbatimSymlinks: true });
+      copied.push(name);
+    }
+  }
+  return copied;
+}
+
 /**
  * 安装/更新 pi 到 vendor/pi：
  *  - 优先 npm 安装（版本最新、依赖正确）
@@ -345,6 +374,8 @@ async function doInstallOrUpdatePi(force) {
     // 用 vendor/pi 做稳定路径：复制到暂存目录后原子交换
     const stagingDir = freshStagingDir();
     fs.cpSync(installedDir, stagingDir, { recursive: true, verbatimSymlinks: true });
+    const hoisted = copyHoistedDeps(path.join(PI_PACKAGE_DIR, "node_modules"), stagingDir);
+    if (hoisted.length) log(`已带上 npm 提升到顶层的 ${hoisted.length} 个依赖`);
     swapPiDir(stagingDir, { validate: (dir) => validatePiRuntime(dir, nodeExe) });
 
     const version = vendoredVersion();
@@ -430,6 +461,7 @@ module.exports = {
   resolvePiCli,
   installOrUpdatePi,
   ensureVendoredDeps,
+  copyHoistedDeps,
   installFromBundledSeed,
   backgroundUpdate,
   ensureHealthyVendored,

@@ -5,14 +5,14 @@ description: Use the visible Playwright browser to build, inspect, debug, and ve
 
 # Browser Use
 
-Use the `browser` tool when a task depends on the actual rendered web page, a local development server, a Canvas game, or a visual result.
+Use the visible `browser` tool only when the user explicitly requests visible browser interaction or a demo. Routine code verification must stay in the background: run the smallest relevant check through `test_run`, with Playwright `headless: true` for web pages or `ui=true` for an isolated hidden Electron instance. Save screenshots there if needed; UI changes alone do not require opening this browser.
 
 ## Workflow
 
 1. Start the project or development server with the normal project command.
 2. Call `browser` with `action: "open"` for the first URL, normally the local development URL.
 3. Call `action: "snapshot"` before interacting with normal HTML controls. Use the returned `ref` values for `click`, `fill`, and `hover`.
-4. Call `action: "screenshot"` after UI changes, for visual designs, Canvas, games, charts, and animations.
+4. Call `action: "screenshot"` only when visual inspection is needed for the requested interaction, such as visual designs, Canvas, games, charts, or animations.
 5. Call `action: "console"` and `action: "network"` when the page is blank, broken, or reports a runtime problem.
    - Console entries include timestamps, page IDs, source locations and page-error stacks (generated source positions, not automatically source-mapped).
    - Network includes successful, pending, redirected and failed requests with IDs, methods and completion timings. Use `requestId` for headers. Add `includeBody: true` only for a specific completed text response; the user must approve first.

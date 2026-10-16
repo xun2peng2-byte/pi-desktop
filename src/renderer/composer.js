@@ -13,9 +13,13 @@ function installRichComposerInput(input) {
   let pasteSeq = 0;
   let readOnly = false;
 
+  function codeLanguage(node) {
+    return node.querySelector("code")?.className.match(/(?:^|\s)language-([\w#+.-]+)(?=\s|$)/)?.[1] || "";
+  }
+
   function cleanNode(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      if (!node.data.trim() && node.parentElement && [...node.parentElement.children].some((child) => blockTags.has(child.tagName))) return null;
+      if (!node.data.trim() && node.parentNode && [...node.parentNode.children].some((child) => blockTags.has(child.tagName))) return null;
       return document.createTextNode(node.data);
     }
     if (node.nodeType !== Node.ELEMENT_NODE || droppedTags.has(node.tagName)) return null;
@@ -48,6 +52,8 @@ function installRichComposerInput(input) {
       const pre = document.createElement("pre");
       const code = document.createElement("code");
       code.textContent = node.textContent || "";
+      const language = codeLanguage(node);
+      if (language) code.className = `language-${language}`;
       pre.appendChild(code);
       return pre;
     }
@@ -120,7 +126,7 @@ function installRichComposerInput(input) {
       case "SUP": return `<sup>${content()}</sup>`;
       case "SUB": return `<sub>${content()}</sub>`;
       case "CODE": return node.parentElement && node.parentElement.tagName === "PRE" ? node.textContent : inlineCode(node.textContent || "");
-      case "PRE": return `\`\`\`\n${node.textContent || ""}\n\`\`\``;
+      case "PRE": return `\`\`\`${codeLanguage(node)}\n${node.textContent || ""}\n\`\`\``;
       case "A": return `[${content()}](${node.getAttribute("href") || ""})`;
       case "BLOCKQUOTE": {
         if (node.matches(quoteSelector) && !node.textContent.trim()) return "";
@@ -693,6 +699,17 @@ function clipboardEmbeddedImages(html) {
 }
 
 function insertClipboardContent(html, text) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const formatted = "h1, h2, h3, h4, h5, h6, strong, b, em, i, s, del, strike, u, code, pre, a, blockquote, ul, ol, table, hr, sup, sub";
+  // 网页已有语义格式时保留；纯文本及编辑器的无语义 HTML 才解析 Markdown。
+  if (text && !template.content.querySelector(formatted)) {
+    template.innerHTML = Markdown.render(text.replace(/\r\n?/g, "\n"), { editable: true });
+    if (template.content.querySelector(formatted)) {
+      const first = template.content.firstElementChild;
+      html = template.content.childElementCount === 1 && first.tagName === "P" ? first.innerHTML : template.innerHTML;
+    }
+  }
   if (html) els.input.insertClipboardHtml(html, text);
   else if (text) els.input.insertPlainText(text);
   els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
@@ -719,7 +736,7 @@ els.input.addEventListener("paste", (e) => {
     })();
     return;
   }
-  if (embedded.html && typeof els.input.insertClipboardHtml === "function") {
+  if (embedded.html || text) {
     e.preventDefault();
     insertClipboardContent(embedded.html, text);
     return;

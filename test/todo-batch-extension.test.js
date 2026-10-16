@@ -191,6 +191,12 @@ test("desktop RPC loads bundled extensions and excludes only legacy todo", () =>
   assert.match(guidanceText, /当前代理直接完成/);
   assert.match(guidanceText, /允许用户已安装并配置的 Shadow Mind 扩展/);
   assert.match(guidanceText, /优先调用 `test_run`/);
+  assert.match(guidanceText, /不要过度防御性编程/);
+  assert.match(guidanceText, /最小验证即可/);
+  assert.match(guidanceText, /不要默认跑全量测试/);
+  assert.match(guidanceText, /`ui=false`/);
+  assert.match(guidanceText, /`headless: true`/);
+  assert.match(guidanceText, /不弹窗口、不抢焦点/);
   assert.equal(args.filter((arg) => arg === "--append-system-prompt").length, AGENT_GUIDANCE.length);
   for (const guidance of AGENT_GUIDANCE) {
     const index = args.indexOf(guidance);

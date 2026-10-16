@@ -148,8 +148,9 @@
     );
   }
 
-  function renderInline(escaped) {
+  function renderInline(escaped, editable = false) {
     let s = escaped;
+    const link = (url, label, compact) => editable ? `<a href="${url}">${label}</a>` : externalLinkHtml(url, label, compact);
     // code span / 文件 chip 先转换为占位符，避免后续裸路径匹配命中已生成标签的属性或内容
     const stash = [];
     const stashHtml = (html) => {
@@ -158,6 +159,7 @@
     };
     // Inline code marks conservative file candidates; a bare web address stays clickable.
     s = s.replace(/`([^`\n]+)`/g, (_m, c) => {
+      if (editable) return stashHtml("<code>" + c + "</code>");
       const url = webAddress(c);
       if (url) return stashHtml(`<a class="code-link" href="${url}" target="_blank" rel="noreferrer" title="${url}"><code>${c}</code></a>`);
       return stashHtml(looksLikeFilePath(c) ? fileCandidateHtml(c, c) : "<code>" + c + "</code>");
@@ -172,22 +174,25 @@
     s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
     // Markdown uses <...> destinations when a local path contains spaces.
     s = s.replace(/\[([^\]]+)\]\(&lt;([^\r\n]+?)&gt;\)/g, (_m, t, u) => {
-      if (/^https?:/i.test(u)) return externalLinkHtml(u, t, t === u);
+      if (/^https?:/i.test(u)) return link(u, t, t === u);
+      if (editable) return stashHtml(_m);
       if (/^(?:mailto:|#)/i.test(u)) return stashHtml(_m);
       return stashHtml(fileCandidateHtml(u, t));
     });
     // links [text](url)
-    s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, t, u) => externalLinkHtml(u, t, t === u));
+    s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, t, u) => link(u, t, t === u));
     // Explicit local links are still inert until the target is confirmed to exist.
-    s = s.replace(/\[([^\]]+)\]\((?!https?:|mailto:|#)([^)\s]+)\)/g, (_m, t, u) => stashHtml(fileCandidateHtml(u, t)));
+    s = s.replace(/\[([^\]]+)\]\((?!https?:|mailto:|#)([^)\s]+)\)/g, (_m, t, u) => stashHtml(editable ? _m : fileCandidateHtml(u, t)));
     // bare urls
     s = s.replace(new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g"), (_m, pre, raw) => {
+      if (editable) return _m;
       const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
       const url = match[1];
       return pre + externalLinkHtml(url, url, true) + match[2];
     });
     // bare local dev addresses (localhost:5173, 127.0.0.1:8000/docs)
     s = s.replace(new RegExp(`(^|[\\s(（：])(${LOCAL_ADDRESS})`, "gi"), (_m, pre, raw) => {
+      if (editable) return _m;
       const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
       return pre + externalLinkHtml(`http://${match[1]}`, match[1], true) + match[2];
     });
@@ -195,6 +200,7 @@
     s = s.replace(
       /(^|[\s(（>])(([A-Za-z]:[\\/]|\\\\)[^\s<>"'|?*]+)/g,
       (m, pre, p) => {
+        if (editable) return m;
         let path = p;
         let tail = "";
         // 剥离路径后的标点（，。；、）等），直到以「.扩展名」结尾
@@ -235,15 +241,16 @@
     return l.split("|").map((c) => c.trim());
   }
 
-  function renderBlocks(text, stash) {
+  function renderBlocks(text, stash, editable = false) {
     const lines = text.split("\n");
     const html = [];
     let i = 0;
     let para = [];
+    const inline = (value) => renderInline(value, editable);
 
     function flushPara() {
       if (!para.length) return;
-      html.push("<p>" + para.map(renderInline).join("<br>") + "</p>");
+      html.push("<p>" + para.map(inline).join("<br>") + "</p>");
       para = [];
     }
 
@@ -256,6 +263,12 @@
       if (phMatch) {
         flushPara();
         const item = stash[Number(phMatch[1])];
+        if (editable) {
+          const language = item.lang ? ` class="language-${escapeHtml(item.lang)}"` : "";
+          html.push(`<pre><code${language}>${escapeHtml(item.code)}</code></pre>`);
+          i++;
+          continue;
+        }
         const language = item.lang ? `<span class="code-language">${escapeHtml(item.lang)}</span>` : "";
         const runnable = item.closed && runnableLanguages.has(item.lang.toLowerCase()) && commandText(item.code);
         const run = runnable
@@ -285,7 +298,7 @@
       if (h) {
         flushPara();
         const level = h[1].length;
-        html.push(`<h${level}>${renderInline(escapeHtml(h[2]))}</h${level}>`);
+        html.push(`<h${level}>${inline(escapeHtml(h[2]))}</h${level}>`);
         i++;
         continue;
       }
@@ -306,7 +319,7 @@
           quote.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
-        html.push(`<blockquote>${renderBlocks(quote.join("\n"), stash)}</blockquote>`);
+        html.push(`<blockquote>${renderBlocks(quote.join("\n"), stash, editable)}</blockquote>`);
         continue;
       }
 
@@ -320,9 +333,9 @@
           rows.push(splitRow(lines[i]));
           i++;
         }
-        let t = "<table><thead><tr>" + header.map((c) => `<th>${renderInline(escapeHtml(c))}</th>`).join("") + "</tr></thead><tbody>";
+        let t = "<table><thead><tr>" + header.map((c) => `<th>${inline(escapeHtml(c))}</th>`).join("") + "</tr></thead><tbody>";
         for (const row of rows) {
-          t += "<tr>" + row.map((c) => `<td>${renderInline(escapeHtml(c))}</td>`).join("") + "</tr>";
+          t += "<tr>" + row.map((c) => `<td>${inline(escapeHtml(c))}</td>`).join("") + "</tr>";
         }
         t += "</tbody></table>";
         html.push(t);
@@ -337,7 +350,7 @@
           items.push(lines[i].trim().replace(/^[-*+]\s+/, ""));
           i++;
         }
-        html.push("<ul>" + items.map((it) => `<li>${renderInline(escapeHtml(it))}</li>`).join("") + "</ul>");
+        html.push("<ul>" + items.map((it) => `<li>${inline(escapeHtml(it))}</li>`).join("") + "</ul>");
         continue;
       }
 
@@ -349,7 +362,7 @@
           items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ""));
           i++;
         }
-        html.push("<ol>" + items.map((it) => `<li>${renderInline(escapeHtml(it))}</li>`).join("") + "</ol>");
+        html.push("<ol>" + items.map((it) => `<li>${inline(escapeHtml(it))}</li>`).join("") + "</ol>");
         continue;
       }
 
@@ -360,11 +373,11 @@
     return html.join("\n");
   }
 
-  function render(src) {
+  function render(src, { editable = false } = {}) {
     if (!src) return "";
     const stash = [];
     const withoutCode = extractCode(String(src), stash);
-    return renderBlocks(withoutCode, stash);
+    return renderBlocks(withoutCode, stash, editable);
   }
 
   function renderCached(src) {

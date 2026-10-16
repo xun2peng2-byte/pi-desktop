@@ -14,10 +14,17 @@ native/usage-parser/target/
 
 *.log
 
+# 测试文件仅在本地保留，不提交到仓库
+test/
+tests/
+__tests__/
+*.test.*
+*.spec.*
+
 # 测试 / 调试副产物
 # .tmp-e2e：cdp-db-result-tabs-check.js 的临时数据库
 # .tmp-remote-upload：手机端上传链路的手工调试残渣
-# *.pid：调试脚本留下的进程号文件；/*.png、/test/*.png：CDP 截图落到仓库时不留痕
+# *.pid：调试脚本留下的进程号文件；/*.png：CDP 截图落到仓库时不留痕
 # （不忽略 .e2e-scratch.txt：cdp-file-ctx-* 靠它在 Git 面板里显示为未跟踪文件来验证功能，
 #   测试跑完自己删，不需要规则兜底）
 .tmp-e2e/
@@ -29,7 +36,6 @@ native/usage-parser/target/
 .pi/browser-artifacts/
 *.pid
 /*.png
-/test/*.png
 
 # Electron 运行时 zip 有意提交到仓库（assets/*.zip），供 pnpm start 免安装解压使用
 

@@ -30,8 +30,10 @@ export default function desktopIntegration(pi: ExtensionAPI) {
   };
   pi.on("session_start", report);
   pi.on("model_select", report);
-  pi.on("message_end", report);
-  // message_end 扩展先于历史 append；settled 后重取叶子，避免重挂会话截掉最终回答。
+  // message_end 早于 append：只在已落盘的边界同步，避免重挂时截掉当前消息。
+  pi.on("context", report);
+  pi.on("tool_execution_start", report);
+  pi.on("turn_end", report);
   pi.on("agent_settled", report);
   pi.on("session_tree", report);
   pi.on("tool_call", async (event, ctx) => {

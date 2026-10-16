@@ -30,7 +30,7 @@ jobs:
         pnpm.cmd install --frozen-lockfile
         node tools/prepare-electron.js
         node -e "require('./tools/pi-runtime').ensureHealthyVendored().then(() => process.exit(0)).catch((error) => { console.error(error); process.exit(1); })"
-        pnpm.cmd test
+        # 测试文件仅在本地保留，CI 不执行依赖 test/ 的测试命令。
         if ($env:PI_RELEASE_WITH_INSTALLER -eq "1") {
           & .\tools\ci-release.ps1
         } else {

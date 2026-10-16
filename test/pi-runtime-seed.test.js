@@ -47,3 +47,36 @@ test("Pi runtime restores a corrupt writable copy from the packaged seed", (t) =
   assert.equal(fs.existsSync(path.join(runtimeRoot, "vendor", "pi", "broken.txt")), false);
   assert.equal(fs.readFileSync(path.join(runtimeRoot, "vendor", "pi", "dist", "cli.js"), "utf8"), "console.log('seed')");
 });
+
+test("Pi runtime carries npm-hoisted dependencies into the vendored copy", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-runtime-hoisted-"));
+  const write = (file, content = "{}") => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  };
+  try {
+    const hoisted = path.join(root, "pi-runtime", "node_modules");
+    const piDir = path.join(root, "pi");
+    write(path.join(hoisted, "@earendil-works", "pi-coding-agent", "package.json"));
+    write(path.join(hoisted, "@earendil-works", "pi-ai", "package.json"), '{"version":"1.0.4"}');
+    write(path.join(hoisted, "chalk", "package.json"), '{"version":"6.0.0"}');
+    write(path.join(hoisted, "yaml", "package.json"), '{"version":"hoisted"}');
+    write(path.join(hoisted, ".bin", "pi"));
+    write(path.join(hoisted, ".package-lock.json"));
+    // shrinkwrap 嵌套进包目录的同名依赖是 pi 指定的版本，不能被顶层覆盖
+    write(path.join(piDir, "node_modules", "yaml", "package.json"), '{"version":"nested"}');
+
+    const runtime = require("../tools/pi-runtime");
+    assert.deepEqual(runtime.copyHoistedDeps(hoisted, piDir).sort(), ["@earendil-works/pi-ai", "chalk"]);
+    const read = (...parts) => JSON.parse(fs.readFileSync(path.join(piDir, "node_modules", ...parts, "package.json"), "utf8"));
+    assert.equal(read("@earendil-works", "pi-ai").version, "1.0.4");
+    assert.equal(read("chalk").version, "6.0.0");
+    assert.equal(read("yaml").version, "nested");
+    assert.equal(fs.existsSync(path.join(piDir, "node_modules", "@earendil-works", "pi-coding-agent")), false);
+    assert.equal(fs.existsSync(path.join(piDir, "node_modules", ".bin")), false);
+    assert.equal(fs.existsSync(path.join(piDir, "node_modules", ".package-lock.json")), false);
+    assert.deepEqual(runtime.copyHoistedDeps(path.join(root, "missing"), piDir), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

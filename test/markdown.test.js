@@ -175,3 +175,25 @@ test("inline code that is exactly a web address becomes a link and keeps code st
   assert.match(html, /<a class="code-link" href="http:\/\/localhost:5173"[^>]*><code>localhost:5173<\/code><\/a>/);
   assert.match(html, /<code>server\.port<\/code>/);
 });
+
+test("editable markdown keeps semantic formatting without chat decorations", () => {
+  const markdown = loadMarkdown();
+  markdown.configure({ runShell: "posix" });
+  const source = [
+    "# WebRTC", "", "**重点** 和 `README.md`、`http://localhost:3000`。", "",
+    "[文档](https://example.com/docs)", "", "https://example.com/long/path", "",
+    "> - 项目", "", "```bash", "npm test", "```", "", "```", "README.md", "```",
+  ].join("\n");
+  const html = markdown.render(source, { editable: true });
+  assert.match(html, /<h1>WebRTC<\/h1>/);
+  assert.match(html, /<strong>重点<\/strong>/);
+  assert.match(html, /<code>README\.md<\/code>/);
+  assert.match(html, /<code>http:\/\/localhost:3000<\/code>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/docs">文档<\/a>/);
+  assert.match(html, /<p>https:\/\/example\.com\/long\/path<\/p>/);
+  assert.match(html, /<blockquote><ul><li>项目<\/li><\/ul><\/blockquote>/);
+  assert.match(html, /<pre><code class="language-bash">npm test<\/code><\/pre>/);
+  assert.match(html, /<pre><code>README\.md<\/code><\/pre>/);
+  assert.doesNotMatch(html, /code-header|file-ref|external-link|code-link|<button|<svg/);
+  assert.match(markdown.render(source), /code-header/, "普通聊天渲染不受编辑模式影响");
+});

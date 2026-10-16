@@ -8,6 +8,44 @@ const test = require("node:test");
 const { PiRpcClient } = require("../src/main/rpc-client");
 const { SessionHistoryStore } = require("../src/main/session-history");
 
+test("运行中在落盘后同步历史位置，重挂保留用户消息和工具记录", { timeout: 60000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-running-history-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { loadExtensions } = await import("../vendor/pi/dist/core/extensions/loader.js");
+  const { SessionManager } = await import("../vendor/pi/dist/core/session-manager.js");
+  const loaded = await loadExtensions([path.resolve("src/main/extensions/desktop-integration.ts")], root);
+  assert.deepEqual(loaded.errors, []);
+  loaded.runtime.getActiveTools = () => [];
+  const sessionManager = SessionManager.create(root, path.join(root, "sessions"));
+  let integration;
+  const ctx = { cwd: root, model: { api: "openai-completions" }, sessionManager,
+    ui: { setStatus: (key, text) => { if (key === "pi-desktop:integration") integration = JSON.parse(text); } } };
+  const emit = async (type, message) => {
+    for (const handler of loaded.extensions[0].handlers.get(type) || []) await handler({ type, message }, ctx);
+  };
+  const append = async (message) => {
+    await emit("message_end", message);
+    return sessionManager.appendMessage(message);
+  };
+  const store = new SessionHistoryStore();
+  const read = () => store.readInitialPage(sessionManager.getSessionFile(), { leafId: integration.leafId });
+  sessionManager.appendModelChange("fixture", "fixture-model");
+  await emit("session_start");
+  const userId = await append({ role: "user", content: "发送后立即切换页面", timestamp: Date.now() });
+  await emit("context"); // 真实 Pi 在用户消息 append 后、等待模型之前准备 context。
+  assert.equal(integration.leafId, userId);
+  assert.equal((await read()).messages.at(-1).content, "发送后立即切换页面");
+
+  const assistantId = await append({ role: "assistant", content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }], stopReason: "toolUse", timestamp: Date.now() });
+  await emit("tool_execution_start");
+  assert.equal(integration.leafId, assistantId);
+  assert.equal((await read()).messages.at(-1).role, "assistant");
+  const resultId = await append({ role: "toolResult", toolCallId: "call", toolName: "read", content: [{ type: "text", text: "done" }], timestamp: Date.now() });
+  await emit("turn_end");
+  assert.equal(integration.leafId, resultId);
+  assert.equal((await read()).messages.at(-1).role, "toolResult");
+});
+
 test("结束后同步已落盘的叶子，首次重挂保留最终回答和虚拟模型路由", async (t) => {
   const root = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "pi-final-answer-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

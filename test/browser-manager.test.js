@@ -122,14 +122,14 @@ test("browser extension registers its tool and skill guidance", async () => {
   const definition = loaded.extensions[0].tools.get("browser").definition;
   assert.ok(loaded.extensions[0].handlers.has("agent_settled"));
   assert.match(definition.description, /Playwright/);
+  assert.ok(definition.promptGuidelines.some((line) => /test_run with headless Playwright/.test(line)));
   assert.match(JSON.stringify(definition.parameters), /snapshot|screenshot|console/);
   for (const action of ["diagnostics", "trace_start", "trace_stop"]) {
     assert.ok(JSON.stringify(definition.parameters).includes(action));
   }
-  assert.match(
-    fs.readFileSync(path.join(__dirname, "..", "src", "main", "extensions", "browser-use", "SKILL.md"), "utf8"),
-    /snapshot.*screenshot.*verify/s,
-  );
+  const skill = fs.readFileSync(path.join(__dirname, "..", "src", "main", "extensions", "browser-use", "SKILL.md"), "utf8");
+  assert.match(skill, /snapshot.*screenshot.*verify/s);
+  assert.match(skill, /`test_run`.*`headless: true`/);
 });
 
 test("browser capture requires consent before sending a bridge request", async (t) => {

@@ -27,9 +27,15 @@ const DIRECT_AGENT_EXECUTION = `## 代理执行规则
 
 禁止模型调用 \`subagent\` 工具，包括 single、parallel 和 chain 模式；也禁止模型通过其他工具或命令主动启动、触发或委派子代理。分析、实现、检索和测试均必须由当前代理直接完成，不因任务复杂、可并行或上下文较长而例外。
 
-允许用户已安装并配置的 Shadow Mind 扩展在 \`turn_end\` 后自主执行只读影子审查。模型不得主动触发 Shadow Mind、向其委派任务或把其运行结果作为完成当前任务的前置条件。
+允许用户已安装并配置的 Shadow Mind 扩展在 \`turn_end\` 后自主执行只读影子审查。模型不得主动触发 Shadow Mind、向其委派任务或把其运行结果作为完成当前任务的前置条件。`;
 
-修改软件后需要测试时，优先调用 \`test_run\`，不要手动启动可见 Electron 或固定 CDP 端口。UI 测试只能把遵守 \`PI_TEST_ROOT\` / \`PI_TEST_ARTIFACT_DIR\` 的脚本称为并发隔离测试；仍使用固定 \`C:/tmp\`、\`/tmp\` 或仓库输出路径的现有脚本不具备并发安全性。`;
+const CODING_AND_VERIFICATION = `## 编码与验证（最小必要改动）
+
+- 只实现当前需求并在根因处修复；不要过度防御性编程，不为假想故障添加重复校验、宽泛 try/catch、静默兜底、重试、兼容层或额外抽象。保留真实外部输入边界的校验、安全检查和防止数据丢失的错误处理；失败必须明确暴露。
+- 修改后做一次与改动范围匹配的最小验证即可：优先复用现有的定向测试或语法/静态检查，覆盖本次改动的关键行为后就停止。不要默认跑全量测试、覆盖率、反复回归或新建测试框架；仅在检查失败、涉及明确高风险或用户要求时扩大范围。纯提示词、文案或配置修改不启动 UI；不要为了测试而测试。
+- 测试必须后台无头或隐藏运行，不弹窗口、不抢焦点、不操作用户正在使用的浏览器或桌面会话。优先调用 \`test_run\`，普通检查保持默认 \`ui=false\`；确需验证桌面 UI 时才用 \`ui=true\` 启动隔离的隐藏 Electron，并读取注入的 \`CDP_PORT\`，禁止手动启动可见 Electron 或使用固定 CDP 端口。网页检查通过 \`test_run\` 执行 Playwright，使用 \`headless: true\`。
+- 常规代码验证不要调用会打开可见窗口的 \`browser\` 工具，也不要因修改了 UI 就自动打开浏览器或截图；只有用户明确要求可见浏览器交互或演示时才使用它。需要截图时从无头/隐藏实例保存文件，不展示窗口。
+- UI 测试只能把遵守 \`PI_TEST_ROOT\` / \`PI_TEST_ARTIFACT_DIR\` 的脚本称为并发隔离测试；仍使用固定 \`C:/tmp\`、\`/tmp\` 或仓库输出路径的现有脚本不具备并发安全性。验证失败必须如实报告，不得跳过失败后声称通过。`;
 
 // 回复语言跟随用户：中文用户会话里的过渡句、阶段性总结、标题等一律中文。
 const REPLY_LANGUAGE = `## 回复语言
@@ -45,6 +51,6 @@ const VISION_TOOL_GUIDANCE = `## 识图工具
 const { GENUI_GUIDANCE } = require("./genui/guidance");
 
 /** 依次以多个 --append-system-prompt 传给 pi 的规则文本列表。 */
-const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE, GENUI_GUIDANCE];
+const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, CODING_AND_VERIFICATION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE, GENUI_GUIDANCE];
 
 module.exports = { AGENT_GUIDANCE };
