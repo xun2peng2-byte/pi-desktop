@@ -396,6 +396,10 @@
 .turn-process-chevron svg { display: block; width: 13px; height: 13px; }
 .turn-process.expanded .turn-process-chevron { transform: rotate(90deg); }
 .turn-process-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 完全展开：过程标题只作分隔，不再提供折叠。 */
+.turn-process.static .turn-process-header { cursor: default; }
+.turn-process.static .turn-process-header:hover { color: var(--text-faint); background: transparent; }
+.turn-process.static .turn-process-chevron { display: none; }
 
 /* Completion review 是过程性审阅结果，默认仅保留一行入口。 */
 .completion-review-header {
@@ -684,6 +688,9 @@
 .activity-body { display: none; margin: 2px 0 5px 17px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); }
 .activity-group.expanded .activity-body { display: flex; flex-direction: column; gap: 1px; }
 .activity-body > .tool-card { max-width: none; margin: 0; }
+/* 完全展开：不分批，没有标题行与缩进线，操作行直接平铺。 */
+.activity-group.flat > .activity-header { display: none; }
+.activity-group.flat .activity-body { margin: 2px 0; padding: 0; border-left: 0; }
 
 /* 组内每个工具都提供第二层 disclosure；历史正文只在展开具体工具时读取。 */
 .tool-card-inline { min-width: 0; }
@@ -774,6 +781,9 @@
 /* 运行中让最新一行留在可视区（与 DSH 的 data-follow-end 一致）。 */
 .reasoning-summary[data-follow-end] { display: flex; justify-content: flex-end; }
 .reasoning-summary[data-follow-end] .reasoning-summary-text { flex: none; width: max-content; min-width: 100%; overflow: visible; text-overflow: clip; }
+/* 简洁模式：思考结束后只留标题，不再预览首行（运行中仍跟随最新一行）。 */
+:root[data-transcript-view="compact"] .reasoning-row:not(.st-running):not(.expanded) > .reasoning-header > .tool-sep,
+:root[data-transcript-view="compact"] .reasoning-row:not(.st-running):not(.expanded) .reasoning-summary { display: none; }
 .reasoning-row.st-running > .reasoning-header { position: relative; overflow: hidden; }
 .reasoning-row.st-running > .reasoning-header::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;

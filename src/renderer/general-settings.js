@@ -45,6 +45,8 @@ const GeneralSettings = (() => {
         tabs[next].focus();
       });
     });
+    renderTranscriptView();
+    PiTranscriptView.subscribe(renderTranscriptView);
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.stopPropagation(); close(); }
@@ -56,6 +58,32 @@ const GeneralSettings = (() => {
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       }
     });
+  }
+
+  /** 下拉已经显示目标值时不重建，避免刚选完就把带焦点的触发器换掉。 */
+  function syncPreferenceSelect(id, value, options, label, disabled, onChange) {
+    const input = field(id);
+    const trigger = input?.closest(".pv-select")?.querySelector(".pv-select-trigger");
+    if (input && trigger && input.value === value && trigger.disabled === disabled) return;
+    const focused = !!trigger && trigger === document.activeElement;
+    field(`${id}-control`).innerHTML = select(id, value, options, label, disabled);
+    field(id).onchange = (event) => onChange(event.target.value);
+    if (focused) field(`${id}-control`).querySelector(".pv-select-trigger")?.focus();
+  }
+
+  /** 工作步骤展示（DSH 的 Work details）：纯前端偏好，选择即生效，不经过主进程保存。 */
+  function renderTranscriptView() {
+    const view = PiTranscriptView;
+    const mode = view.getMode();
+    const verbose = mode === "verbose";
+    field("transcript-desc").textContent = `${view.MODE_DESCRIPTIONS[mode]}。最终答复始终可见。`;
+    field("collapse-desc").textContent = verbose
+      ? "完全展开模式不收起过程，此项暂不生效。"
+      : "选择何时自动收起已完成一轮的分析与执行过程。";
+    syncPreferenceSelect("transcript", mode,
+      view.MODES.map((value) => ({ value, label: view.MODE_LABELS[value] })), "工作步骤展示", false, view.setMode);
+    syncPreferenceSelect("collapse", view.getCollapseTiming(),
+      view.COLLAPSE_TIMINGS.map((value) => ({ value, label: view.TIMING_LABELS[value] })), "工作步骤收起时机", verbose, view.setCollapseTiming);
   }
 
   function selectPage(page) {

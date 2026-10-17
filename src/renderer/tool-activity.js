@@ -218,6 +218,34 @@ function joinPreview(parts) {
     .join(" · ");
 }
 
+const DETAILED_TRANSCRIPT_POLICY = Object.freeze({
+  mode: "detailed",
+  foldCompletedTurns: true,
+  stepGrouping: "history",
+  liveProcessDetail: true,
+  settledReasoningPreview: true,
+  collapseTiming: "completion",
+});
+
+/** 当前「工作步骤展示」策略；单独加载本文件（如测试）时按原有的详细模式呈现。 */
+function transcriptPolicy() {
+  return typeof PiTranscriptView !== "undefined" ? PiTranscriptView.policy() : DETAILED_TRANSCRIPT_POLICY;
+}
+
+/** 完全展开模式不收起整轮过程：标题仍作为分隔保留，但不再提供折叠。 */
+function turnProcessExpanded(block) {
+  return !transcriptPolicy().foldCompletedTurns || !!(block && block.expanded);
+}
+
+/** 完全展开模式不分批：执行记录没有标题行，操作直接平铺在对话里。 */
+function activityGroupFlat() {
+  return transcriptPolicy().stepGrouping === "none";
+}
+
+function activityGroupExpanded(group) {
+  return activityGroupFlat() || !!group.expanded;
+}
+
 function turnProcessMetrics(block) {
   let notes = 0;
   let operations = 0;
@@ -239,21 +267,26 @@ function turnProcessLabel(block) {
 }
 
 function syncTurnProcessItems(block) {
+  const expanded = turnProcessExpanded(block);
   for (const item of block.items || []) {
     if (!item.el) continue;
     item.el.classList.add("turn-process-item");
-    item.el.hidden = !block.expanded;
+    item.el.hidden = !expanded;
   }
 }
 
 function refreshTurnProcess(block) {
   const el = block && block.el;
   if (!el) return;
-  el.className = `turn-process${block.expanded ? " expanded" : ""}`;
+  const foldable = transcriptPolicy().foldCompletedTurns;
+  const expanded = turnProcessExpanded(block);
+  el.className = `turn-process${expanded ? " expanded" : ""}${foldable ? "" : " static"}`;
   const header = el.querySelector(".turn-process-header");
   if (header) {
-    header.setAttribute("aria-expanded", block.expanded ? "true" : "false");
-    PiTooltip.setText(header, block.expanded ? "收起分析与执行过程" : "展开分析与执行过程");
+    header.disabled = !foldable;
+    if (foldable) header.setAttribute("aria-expanded", expanded ? "true" : "false");
+    else header.removeAttribute("aria-expanded");
+    PiTooltip.setText(header, foldable ? (expanded ? "收起分析与执行过程" : "展开分析与执行过程") : "");
   }
   const label = el.querySelector(".turn-process-label");
   if (label) label.textContent = turnProcessLabel(block);
@@ -270,8 +303,10 @@ function renderTurnProcess(el, block) {
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     el.addEventListener("click", (event) => {
-      if (!event.target.closest(".turn-process-header")) return;
+      if (!event.target.closest(".turn-process-header") || !transcriptPolicy().foldCompletedTurns) return;
       preserveChatScroll(el, () => {
+        // 用户亲手开合后，不再由「下次有新消息时」替它收起。
+        block.deferredCollapse = false;
         block.expanded = !block.expanded;
         refreshTurnProcess(block);
       });
@@ -455,20 +490,27 @@ function isPlanCardBlock(block) {
   return !!block && block.kind === "tool" && block.name === "exit_plan_mode";
 }
 
-function decorateCompletedTurnBlocks(blocks, userBlock) {
+/**
+ * @param {{deferCollapse?: boolean}} [options] deferCollapse：收起时机为「下次有新消息时」，
+ *   过程先保持展开，等下一条提问发出再由 collapseDeferredTurnProcesses 收回。
+ */
+function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
   const userIndex = blocks.indexOf(userBlock);
   if (userIndex < 0) return null;
   const nextUserOffset = blocks.slice(userIndex + 1).findIndex((block) => block.kind === "user");
   const end = nextUserOffset < 0 ? blocks.length : userIndex + 1 + nextUserOffset;
   const turnBlocks = blocks.slice(userIndex + 1, end);
   if (turnBlocks.some((block) => ["turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind) || block.isTurnFinal)) return null;
+  const deferCollapse = options.deferCollapse === true;
 
   // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
   // 运行期间批次是展开的（操作行直接可见），这里连同已挂载的行一起收回折叠态。
-  for (const block of turnBlocks) {
-    if (block.kind !== "activity") continue;
-    block.expanded = false;
-    if (block.el) renderActivityGroup(block.el, block);
+  if (!deferCollapse) {
+    for (const block of turnBlocks) {
+      if (block.kind !== "activity" || !block.expanded) continue;
+      block.expanded = false;
+      if (block.el && !activityGroupFlat()) renderActivityGroup(block.el, block);
+    }
   }
 
   let finalBlock = null;
@@ -507,7 +549,8 @@ function decorateCompletedTurnBlocks(blocks, userBlock) {
       id: nextBlockId(),
       kind: "turnProcess",
       items: processItems,
-      expanded: false,
+      expanded: deferCollapse,
+      deferredCollapse: deferCollapse,
     };
     for (const item of processItems) item.processOwner = processBlock;
     const firstAnswer = turnBlocks.some((block) => block.kind === "interactive")
@@ -586,7 +629,9 @@ function turnUserBefore(block) {
 function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
   const userBlock = finalBlock && turnUserBefore(finalBlock);
   if (!userBlock) return false;
-  const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
+  const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock, {
+    deferCollapse: transcriptPolicy().collapseTiming === "next-input",
+  });
   if (!decoration) {
     if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
     return !!finalBlock.isTurnFinal;
@@ -687,13 +732,17 @@ function refreshActivityGroup(group) {
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupMetrics(group);
-  el.className = `activity-group st-${metrics.status}${group.expanded ? " expanded" : ""}`;
+  const policy = transcriptPolicy();
+  const flat = policy.stepGrouping === "none";
+  const expanded = flat || !!group.expanded;
+  // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
+  el.className = `activity-group st-${metrics.status}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}`;
   const summary = el.querySelector(".activity-summary");
   if (summary) summary.textContent = activityGroupSummary(group, metrics);
-  // 折叠态下仍然让用户看见"当前在做什么"，否则只有数字会显得像卡住了。
+  // 折叠态下仍然让用户看见"当前在做什么"，否则只有数字会显得像卡住了；简洁模式只留批次计数。
   const current = el.querySelector(".activity-current");
   if (current) {
-    const item = metrics.status === "running" && !group.expanded ? activityGroupRunningItem(group) : null;
+    const item = metrics.status === "running" && !expanded && policy.liveProcessDetail ? activityGroupRunningItem(group) : null;
     current.hidden = !item;
     const icon = current.querySelector(".activity-current-icon");
     const label = current.querySelector(".activity-current-text");
@@ -715,8 +764,9 @@ function refreshActivityGroup(group) {
   }
   const header = el.querySelector(".activity-header");
   if (header) {
-    header.setAttribute("aria-expanded", group.expanded ? "true" : "false");
-    PiTooltip.setText(header, group.expanded ? "收起执行记录" : "展开执行记录");
+    header.hidden = flat;
+    header.setAttribute("aria-expanded", expanded ? "true" : "false");
+    PiTooltip.setText(header, expanded ? "收起执行记录" : "展开执行记录");
   }
 }
 
@@ -756,6 +806,7 @@ function renderActivityGroup(el, group) {
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
     const toggle = () => {
+      if (activityGroupFlat()) return;
       group.expanded = !group.expanded;
       if (group.expanded) mountActivityItems(group);
       else {
@@ -773,7 +824,7 @@ function renderActivityGroup(el, group) {
       toggle();
     });
   }
-  if (group.expanded) mountActivityItems(group);
+  if (activityGroupExpanded(group)) mountActivityItems(group);
   else for (const item of group.items) item.el = null;
   refreshActivityGroup(group);
 }
@@ -787,7 +838,7 @@ function closeCurrentActivityGroup() {
   state.currentActivityGroup = null;
   if (!group || !group.expanded) return;
   group.expanded = false;
-  if (group.el) renderActivityGroup(group.el, group);
+  if (group.el && !activityGroupFlat()) renderActivityGroup(group.el, group);
 }
 
 function attachToolToActivityGroup(group, toolBlock, timing = {}) {
@@ -798,7 +849,7 @@ function attachToolToActivityGroup(group, toolBlock, timing = {}) {
   const endedAt = timestampMs(timing.endedAt);
   if (startedAt != null && (group.startedAt == null || startedAt < group.startedAt)) group.startedAt = startedAt;
   if (endedAt != null && (group.endedAt == null || endedAt > group.endedAt)) group.endedAt = endedAt;
-  if (group.el && group.expanded) {
+  if (group.el && activityGroupExpanded(group)) {
     const body = group.el.querySelector(".activity-body");
     toolBlock.el = buildBlockEl(toolBlock);
     // 运行中批次展开时，每个操作落地即淡入一行（DSH 会话里新行动画的手感）。
@@ -811,9 +862,10 @@ function attachToolToActivityGroup(group, toolBlock, timing = {}) {
 function ensureCurrentActivityGroup(startedAt = Date.now()) {
   const current = state.currentActivityGroup;
   if (current && state.blocks.includes(current)) return current;
-  // 运行中的批次默认展开：每个操作以单行折叠态直接出现在对话里，
-  // 整轮结束由过程折叠收回（DSH 的会话手感）。历史回放走 chat-history 的收起状态。
-  const group = createActivityGroup(startedAt, true);
+  // 详细模式下运行中的批次默认展开：每个操作以单行折叠态直接出现在对话里，
+  // 整轮结束由过程折叠收回（DSH 的会话手感）；简洁/标准模式只留一行批次标题。
+  // 历史回放走 chat-history 的收起状态。
+  const group = createActivityGroup(startedAt, transcriptPolicy().stepGrouping !== "collapsed");
   state.currentActivityGroup = group;
   appendBlock(group);
   return group;
@@ -822,6 +874,53 @@ function ensureCurrentActivityGroup(startedAt = Date.now()) {
 function appendToolBlock(toolBlock, timing) {
   attachToolToActivityGroup(ensureCurrentActivityGroup(timing && timing.startedAt), toolBlock, timing);
 }
+
+/** 收起时机为「下次有新消息时」：新提问发出（或改回「回答结束后」）时收回上一轮保留展开的过程。 */
+function collapseDeferredTurnProcesses() {
+  for (const block of state.blocks) {
+    if (block.kind !== "turnProcess" || !block.deferredCollapse) continue;
+    block.deferredCollapse = false;
+    block.expanded = false;
+    for (const item of block.items || []) {
+      if (item.kind !== "activity" || !item.expanded) continue;
+      item.expanded = false;
+      if (item.el && !activityGroupFlat()) renderActivityGroup(item.el, item);
+    }
+    refreshTurnProcess(block);
+  }
+}
+
+/** 切换展示模式时的阅读锚点：视口里第一个不会随模式显隐的块。 */
+function transcriptViewAnchor() {
+  const top = els.chat.getBoundingClientRect().top;
+  for (const child of chatInner().children) {
+    if (child.hidden || child.classList.contains("turn-process-item") || child.classList.contains("activity-group")) continue;
+    if (child.getBoundingClientRect().bottom > top) return child;
+  }
+  return null;
+}
+
+/** 「工作步骤展示」变化后就地重绘现有对话：贴底阅读的留在新底部，其余读者保持阅读位置。 */
+function applyTranscriptViewToChat(policy = transcriptPolicy()) {
+  const update = () => {
+    if (policy.collapseTiming === "completion") collapseDeferredTurnProcesses();
+    for (const block of state.blocks) {
+      if (block.kind === "activity" && block.el) renderActivityGroup(block.el, block);
+    }
+    // 过程项要在批次重绘之后同步显隐。
+    for (const block of state.blocks) {
+      if (block.kind === "turnProcess" && block.el) refreshTurnProcess(block);
+    }
+  };
+  const anchor = stickToBottom ? null : transcriptViewAnchor();
+  if (anchor) preserveChatScroll(anchor, update);
+  else {
+    update();
+    scrollToBottom();
+  }
+}
+
+if (typeof PiTranscriptView !== "undefined") PiTranscriptView.subscribe(applyTranscriptViewToChat);
 
 function commandDetailHtml(block) {
   const command = block.args && typeof block.args.command === "string" ? block.args.command : "";

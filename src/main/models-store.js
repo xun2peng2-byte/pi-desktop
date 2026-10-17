@@ -24,6 +24,24 @@ function familyMemberIds(providers, familyId) {
   return Object.keys(providers || {}).filter((id) => providerFamily(id, providers[id]) === familyId);
 }
 
+function enableMappedReasoningEffort(provider) {
+  if (!Array.isArray(provider.models)) return provider;
+  const models = provider.models.map((model) => {
+    if ((model.api || provider.api) !== "openai-completions" || !model.reasoning) return model;
+    const supportsEffort = model.compat?.supportsReasoningEffort ?? provider.compat?.supportsReasoningEffort;
+    const hasMapping = Object.values(model.thinkingLevelMap || {}).some((value) => typeof value === "string" && value.trim());
+    if (supportsEffort !== false || !hasMapping) return model;
+    // 显式思考映射优先于旧版兼容模式；不改变同供应商其他模型的兼容设置。
+    return { ...model, compat: { ...model.compat, supportsReasoningEffort: true } };
+  });
+  return models.every((model, index) => model === provider.models[index]) ? provider : { ...provider, models };
+}
+
+function normalizeThinkingEffort(providers) {
+  const entries = Object.entries(providers).map(([id, config]) => [id, enableMappedReasoningEffort(config)]);
+  return entries.every(([id, config]) => config === providers[id]) ? providers : Object.fromEntries(entries);
+}
+
 class ModelsStore {
   constructor(agentDir) {
     this.file = path.join(agentDir, "models.json");
@@ -47,6 +65,15 @@ class ModelsStore {
     }
   }
 
+  migrateThinkingEffort() {
+    const { providers, error } = this.read();
+    if (error) return { changed: false, error };
+    const normalized = normalizeThinkingEffort(providers);
+    if (normalized === providers) return { changed: false };
+    this.writeProviders(normalized);
+    return { changed: true };
+  }
+
   updateJson(update) {
     let json = {};
     try {
@@ -55,6 +82,7 @@ class ModelsStore {
       if (error && error.code !== "ENOENT") throw new Error("models.json 损坏，已保留原文件，请先修正后再保存");
     }
     update(json);
+    if (json.providers) json.providers = normalizeThinkingEffort(json.providers);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const temp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(json, null, 2) + "\n");

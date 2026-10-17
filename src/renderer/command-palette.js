@@ -67,6 +67,17 @@ const CommandPalette = (() => {
         when: () => kernel.id !== current,
       });
     }
+    const transcriptMode = PiTranscriptView.getMode();
+    for (const mode of PiTranscriptView.MODES) {
+      commands.push({
+        group: "设置",
+        label: `工作步骤展示：${PiTranscriptView.MODE_LABELS[mode]}`,
+        keys: `transcript view work details ${mode} gongzuo buzhou zhanshi`,
+        detail: PiTranscriptView.MODE_DESCRIPTIONS[mode],
+        run: () => PiTranscriptView.setMode(mode),
+        when: () => mode !== transcriptMode,
+      });
+    }
     return commands.filter((command) => !command.when || command.when());
   }
 

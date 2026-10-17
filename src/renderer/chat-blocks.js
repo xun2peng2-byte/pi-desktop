@@ -304,7 +304,7 @@ function renderDiff(patch) {
 function finalizeBlockEl(block, el) {
   if (!block || !block.processOwner) return el;
   el.classList.add("turn-process-item");
-  el.hidden = !block.processOwner.expanded;
+  el.hidden = !turnProcessExpanded(block.processOwner);
   return el;
 }
 

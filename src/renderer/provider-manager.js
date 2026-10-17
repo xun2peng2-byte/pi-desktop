@@ -1087,7 +1087,7 @@ function renderProviderFormUI() {
     `<button class="btn" id="pm-add">+ 添加模型</button>` +
     `</div></div>` +
     `<div class="pm-list" id="pm-list"></div>` +
-    `<label class="pv-check"><input type="checkbox" id="pv-compat" ${f.compatOff ? "checked" : ""}> 兼容模式：不使用 developer 角色与 reasoning_effort（Ollama / vLLM 常用）</label>` +
+    `<label class="pv-check"><input type="checkbox" id="pv-compat" ${f.compatOff ? "checked" : ""}> 兼容模式：不使用 developer 角色（不屏蔽已配置的思考强度映射）</label>` +
     `<details class="pv-advanced"${f.headersText ? " open" : ""}>` +
     `<summary>自定义请求头（可选）</summary>` +
     `<textarea id="pv-headers" rows="2" placeholder="每行一个 Key: Value，例如 x-secret: $MY_SECRET">${escapeHtml(f.headersText)}</textarea>` +
@@ -1404,7 +1404,7 @@ function renderModelForm(index) {
     `</div>` +
     `<div class="pm-section" id="pm-tlm-section" ${md.reasoning ? "" : "style=\"opacity:0.45;pointer-events:none\""}>` +
     `<div class="pm-section-title">思考强度映射（thinkingLevelMap）</div>` +
-    `<div class="pm-section-hint">把 pi 的思考级别映射为发送给该供应商的实际值（如供应商只认 <span class="mono">max</span>，就给 max 级填 <span class="mono">max</span>）。留空 = 不映射；填 <span class="mono">null</span> = 显式关闭该级别。</div>` +
+    `<div class="pm-section-hint">把 pi 的思考级别映射为发送给该供应商的实际值（如供应商只认 <span class="mono">max</span>，就给 max 级填 <span class="mono">max</span>）。显式映射优先于禁用 reasoning_effort 的兼容设置。留空 = 不映射；填 <span class="mono">null</span> = 显式关闭该级别。</div>` +
     `<div class="pm-tlm-grid">` +
     PV_THINKING_LEVELS.map(
       (lv) =>
@@ -1625,15 +1625,11 @@ async function saveProvider() {
     else delete cfg.apiKey;
     if (Object.keys(headers).length) cfg.headers = headers;
     else delete cfg.headers;
-    if (f.compatOff) {
-      cfg.compat = { ...(base.compat || {}), supportsDeveloperRole: false, supportsReasoningEffort: false };
-    } else if (base.compat) {
-      const compat = { ...base.compat };
-      delete compat.supportsDeveloperRole;
-      delete compat.supportsReasoningEffort;
-      if (Object.keys(compat).length) cfg.compat = compat;
-      else delete cfg.compat;
-    }
+    const compat = { ...base.compat };
+    if (f.compatOff) compat.supportsDeveloperRole = false;
+    else delete compat.supportsDeveloperRole;
+    if (Object.keys(compat).length) cfg.compat = compat;
+    else delete cfg.compat;
     if (multi) cfg.keyLabel = String(key.label || "").trim() || (key.id === id ? "默认" : key.id);
     else delete cfg.keyLabel;
     members[key.id] = cfg;

@@ -21,6 +21,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "database-reference.js",
   "chat-reference.js",
   "turn-summary.js",
+  "transcript-view.js",
   "notification-classify.js",
   "notification-history.js",
   "app.js",

@@ -165,7 +165,7 @@ WSL 模式下，Pi 使用所选发行版中的 Linux 版 Node.js（22.19+）运�
 **自定义供应商与模型（models.json，全图形化编辑）**
 - 🔌 供应商表单：Base URL / API 类型（OpenAI Completions·Responses / Anthropic / Google）/ API Key / 自定义请求头 / 兼容模式，编辑时保留 oauth、modelOverrides 等未暴露字段
 - 🧠 模型子表单全图形化：思考开关、图片输入开关、上下文窗口与最大输出（支持 `258k` / `1m` 简写自动换算）
-- 🎚️ 思考强度映射（thinkingLevelMap）：7 个级别（off/minimal/low/medium/high/xhigh/max）逐级别填写映射值，`null` 显式关闭；仅思考模型可编辑
+- 🎚️ 思考强度映射（thinkingLevelMap）：7 个级别（off/minimal/low/medium/high/xhigh/max）逐级别填写映射值，`null` 显式关闭；仅思考模型可编辑。OpenAI Completions 的显式映射优先于禁用 reasoning_effort 的兼容设置，旧配置启动时自动修复；兼容模式仅控制 developer 角色
 - 💰 价格管理：输入 / 输出 / 缓存读取 / 缓存写入 四宫格（USD / 百万 tokens），驱动会话成本统计；全空则不记录
 - 🛡️ 全量保真：模型以原对象为基础编辑，`api` / `baseUrl` / `headers` / 单模型 `compat` 等未暴露字段保存后不丢失；ID 查重、数字格式校验
 - ♨️ 保存后自动热重启空闲 pi 进程，新模型与定价即刻生效

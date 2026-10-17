@@ -341,6 +341,7 @@ function handleEvent(raw) {
         state.currentActivityGroup = null;
         const images = messageImages(message);
         if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
+          collapseDeferredTurnProcesses();
           const userBlock = {
             kind: "user", text, rawText, images,
             databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
