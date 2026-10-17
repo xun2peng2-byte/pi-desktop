@@ -84,13 +84,17 @@ function installRichComposerInput(input) {
     return result;
   }
 
-  function sanitizeHtml(html) {
+  function sanitizeHtml(html, unwrapParagraph = false) {
     const template = document.createElement("template");
     template.innerHTML = String(html || "");
     const holder = document.createElement("div");
     for (const child of template.content.childNodes) {
       const clean = cleanNode(child);
       if (clean) holder.appendChild(clean);
+    }
+    // 单段落剪贴板只是行内片段的外壳，不能让 Chromium 在前后补换行。
+    if (unwrapParagraph && holder.childNodes.length === 1 && holder.firstElementChild?.matches("p, div")) {
+      return holder.firstElementChild.innerHTML;
     }
     return holder.innerHTML;
   }
@@ -276,7 +280,7 @@ function installRichComposerInput(input) {
   }
 
   function insertHtml(html, fallbackText = "") {
-    const clean = sanitizeHtml(html);
+    const clean = sanitizeHtml(html, true);
     if (!clean) return insertText(fallbackText);
     const markerId = `composer-paste-${++pasteSeq}`;
     const insert = clean + typingBoundary.replace("<img ", `<img id="${markerId}" `);
@@ -698,6 +702,30 @@ function clipboardEmbeddedImages(html) {
   return { sources, html: template.innerHTML };
 }
 
+// 外部复制（终端、编辑器、整段网页选择）常在末尾附带换行/空行，粘贴后不应多出一行。
+function trimPasteBreak(text, html) {
+  const plain = String(text || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+  if (!html) return { text: plain, html };
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  trimEmptyTail(template.content);
+  return { text: plain, html: template.innerHTML };
+}
+
+function trimEmptyTail(node) {
+  for (let last = node.lastChild; last;) {
+    const emptyBlock = /^(P|DIV)$/.test(last.nodeName) && !last.textContent.trim() &&
+      !last.querySelector("img, hr, table, ul, ol, pre, blockquote");
+    if (last.nodeType === Node.TEXT_NODE && !last.data.trim()) last.remove();
+    else if (last.nodeType === Node.ELEMENT_NODE && (last.nodeName === "BR" || emptyBlock)) last.remove();
+    else if (last.nodeType === Node.ELEMENT_NODE && last.nodeName !== "PRE" && last.querySelector("br, p, div")) {
+      trimEmptyTail(last);
+      return;
+    } else return;
+    last = node.lastChild;
+  }
+}
+
 function insertClipboardContent(html, text) {
   const template = document.createElement("template");
   template.innerHTML = html;
@@ -718,12 +746,12 @@ function insertClipboardContent(html, text) {
 els.input.addEventListener("paste", (e) => {
   const cd = e.clipboardData;
   if (!cd) return;
-  const text = cd.getData("text/plain") || cd.getData("text");
   const embedded = clipboardEmbeddedImages(cd.getData("text/html"));
+  const { text, html } = trimPasteBreak(cd.getData("text/plain") || cd.getData("text"), embedded.html);
   const fileItems = [...(cd.items || [])].filter((i) => i.kind === "file");
   if (embedded.sources.length || fileItems.length) {
     e.preventDefault();
-    insertClipboardContent(embedded.html, text);
+    insertClipboardContent(html, text);
     // HTML 和原生图像是同一内容的两种格式，不能重复附加。
     for (const item of fileItems) {
       if (embedded.sources.length && item.type.startsWith("image/")) continue;
@@ -736,9 +764,9 @@ els.input.addEventListener("paste", (e) => {
     })();
     return;
   }
-  if (embedded.html || text) {
+  if (html || text) {
     e.preventDefault();
-    insertClipboardContent(embedded.html, text);
+    insertClipboardContent(html, text);
     return;
   }
   // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）

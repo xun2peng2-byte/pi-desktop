@@ -99,7 +99,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     input.setSelectionRange(input.value.length);
     const data = new DataTransfer();
     data.setData("text/plain", "advisor");
-    data.setData("text/html", "<strong><code>advisor</code></strong>");
+    data.setData("text/html", "<p><strong><code>advisor</code></strong></p>");
     input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
   })()`);
   // 真实浏览器输入，不能用 value/setRichHtml 绕开光标格式继承。
@@ -142,6 +142,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     ["bold", "<strong>advisor</strong>", "**advisor**"],
     ["italic", "<em>advisor</em>", "_advisor_"],
     ["code", "<code>advisor</code>", "`advisor`"],
+    ["paragraph", "<p><code>advisor</code></p>", "`advisor`"],
+    ["div", "<div><code>advisor</code></div>", "`advisor`"],
+    ["wrapped-paragraph", "<div><p><code>advisor</code></p></div>", "`advisor`"],
+    ["explicit-break", "<p><code>advisor</code><br>第二行</p>", "`advisor`\n第二行"],
     ["link", '<a href="https://example.com">advisor</a>', "[advisor](https://example.com)"],
     ["draft", "<strong><code>advisor</code></strong>", "**`advisor`**"],
     ["fallback", "<strong><code>advisor</code></strong>", "**`advisor`**"],
@@ -202,6 +206,25 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       assert.equal(await client.evaluate("els.input.value"), value + "继续", "组合输入结束后继续普通输入");
     }
     console.log(`PASS ${name}`);
+  }
+  // 外部复制常在末尾附换行/空行（终端、编辑器、整段网页选择），粘贴后不应多出一行。
+  for (const [name, text, html, expected] of [
+    ["plain-trailing-newline", "hello\n", "", "hello"],
+    ["plain-crlf", "a\r\nb\r\n", "", "a\nb"],
+    ["trailing-empty-paragraph", "hello\n\n", "<p>hello</p><p><br></p>", "hello"],
+    ["trailing-br-wrapper", "hello\n", "<div>hello<br></div>", "hello"],
+  ]) {
+    const value = await client.evaluate(`(() => {
+      els.input.value = "前";
+      els.input.focus();
+      els.input.setSelectionRange(els.input.value.length);
+      const data = new DataTransfer();
+      data.setData("text/plain", ${JSON.stringify(text)});
+      if (${JSON.stringify(html)}) data.setData("text/html", ${JSON.stringify(html)});
+      els.input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      return els.input.value;
+    })()`);
+    assert.equal(value, "前" + expected, name);
   }
   // 新消息仍保持原样；发送端不靠删除 Markdown 字符掩盖显示问题。
   await client.evaluate('els.input.value = ""; els.input.focus()');
