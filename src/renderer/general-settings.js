@@ -81,7 +81,7 @@ const GeneralSettings = (() => {
     field("transcript-desc").textContent = `${view.MODE_DESCRIPTIONS[mode]}。最终答复始终可见。`;
     field("collapse-desc").textContent = verbose
       ? "完全展开模式不收起过程，此项暂不生效。"
-      : "选择何时自动收起已完成一轮的分析与执行过程。";
+      : "回答结束后：只保留最终答复。下次有新消息时：最近一轮继续显示说明和每批操作摘要，新提问后再收起。";
     syncPreferenceSelect("transcript", mode,
       view.MODES.map((value) => ({ value, label: view.MODE_LABELS[value] })), "工作步骤展示", false, view.setMode);
     syncPreferenceSelect("collapse", view.getCollapseTiming(),

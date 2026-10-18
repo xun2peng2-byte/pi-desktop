@@ -4,6 +4,9 @@ release/
 vendor/
 tools/release.config.json
 
+# PyCharm / IntelliJ 本地配置（含工作区设置与检查配置）
+/.idea/
+
 # 构建产物：/runtime 由 pnpm pack 与 tools/{bash,ssh}-runtime.js 生成
 # （runtime/bash|ssh|native/*），源码仓库里不提交；native/usage-parser/target 是 Cargo 输出
 /runtime/

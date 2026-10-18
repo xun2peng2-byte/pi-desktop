@@ -136,6 +136,7 @@ test("history run stats use assistant completion rather than generation start", 
     isAutoContinueMessage: () => false,
     assistantMessageVisible: () => true,
     decorateCompletedTurnBlocks: () => {},
+    transcriptPolicy: () => ({ collapseTiming: "completion" }),
   });
   vm.runInContext(source.slice(start, end), context);
   const startedAt = Date.parse("2026-01-01T00:00:00.000Z");

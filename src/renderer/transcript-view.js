@@ -4,7 +4,7 @@
 // 偏好只改变呈现，不改会话数据；任何一档都不会隐藏最终答复。
 //   compact  简洁     只看结果：运行中的执行批次收起且不显示当前操作，思考行不留摘要
 //   standard 标准     重要步骤与结果：运行中批次收起，标题实时显示正在执行的操作
-//   detailed 详细     运行中批次展开，整轮结束后收进「分析与执行过程」（默认，原有行为）
+//   detailed 详细     本轮运行期间直接平铺步骤，历史批次保留摘要入口
 //   verbose  完全展开 不收起整轮过程，也不分批，所有步骤直接平铺
 // 收起时机与档位独立：回答结束后立即收起，或保留到下一条消息发出时再收起。
 (function initTranscriptView(root, factory) {
@@ -14,17 +14,17 @@
 })(typeof window !== "undefined" ? window : globalThis, function createTranscriptViewApi(root) {
   const MODES = ["compact", "standard", "detailed", "verbose"];
   const COLLAPSE_TIMINGS = ["completion", "next-input"];
-  const DEFAULT_MODE = "detailed";
-  const DEFAULT_COLLAPSE_TIMING = "completion";
+  const DEFAULT_MODE = "standard";
+  const DEFAULT_COLLAPSE_TIMING = "next-input";
   const MODE_STORAGE_KEY = "piDesktop.transcriptView";
   const TIMING_STORAGE_KEY = "piDesktop.collapseTiming";
 
   const MODE_LABELS = { compact: "简洁", standard: "标准", detailed: "详细", verbose: "完全展开" };
   const MODE_DESCRIPTIONS = {
-    compact: "只看结果：过程收成一行，不显示正在执行的操作",
-    standard: "重要步骤与结果：过程收起，标题实时显示当前操作",
-    detailed: "运行时逐条展示操作，结束后收起过程",
-    verbose: "所有思考、说明与操作始终平铺展开",
+    compact: "每批步骤只显示操作类型摘要，点击查看工具记录",
+    standard: "说明与操作摘要交替展示，运行中显示当前任务，点击展开一批步骤",
+    detailed: "本轮运行时直接平铺步骤，历史步骤按批次收起；工具输出仍按需展开",
+    verbose: "运行和历史步骤始终平铺，保留全部说明；工具输出仍按需展开",
   };
   const TIMING_LABELS = { completion: "回答结束后", "next-input": "下次有新消息时" };
 

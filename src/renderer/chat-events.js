@@ -341,7 +341,7 @@ function handleEvent(raw) {
         state.retryArtifact = null;
         state.retryArtifactHandled = false;
         state.activeMsgCount++;
-        state.currentActivityGroup = null;
+        closeCurrentActivityGroup();
         const images = messageImages(message);
         if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
           collapseDeferredTurnProcesses();

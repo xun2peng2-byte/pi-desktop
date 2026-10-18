@@ -5,12 +5,13 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const crypto = require("crypto");
 const path = require("path");
+const { createFileChangeCollector } = require("../renderer/turn-summary");
 const { NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("./auto-continue");
 
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
 const DISK_CACHE_LIMIT = 64;
-const DISK_CACHE_VERSION = 2;
+const DISK_CACHE_VERSION = 3;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
@@ -64,6 +65,38 @@ class SessionHistoryStore {
   async prepare(file) {
     const page = await this.readInitialPage(file);
     return { total: page.total, cursor: page.cursor };
+  }
+
+  /** 汇总当前分支的全部文件修改，包括分页和压缩之前的记录；不读取无关工具输出。 */
+  async readFileChanges(file, options = {}) {
+    validateFile(file);
+    const stat = await fsp.stat(file);
+    let snapshot = this.cache.get(file);
+    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
+      snapshot = (await this.resolveInitialSnapshot(file, stat, snapshot)).snapshot;
+      this.queuePersist(snapshot);
+    }
+    this.touch(file, snapshot);
+    const leafId = options.leafId && snapshot.entryById.has(options.leafId) ? options.leafId : null;
+    const key = leafId || "latest";
+    if (!snapshot.fileChangeReads) snapshot.fileChangeReads = new Map();
+    if (!snapshot.fileChangeReads.has(key)) {
+      const branch = leafId ? buildBranch(snapshot.entryById, leafId) : snapshot.branchEntries;
+      const read = (async () => {
+        const collector = createFileChangeCollector();
+        const handle = await fsp.open(file, "r");
+        try {
+          for (const entry of branch) {
+            if (!(entry.toolCallIds && entry.toolCallIds.length) && !entry.hasNestedCalls && !collector.needsResult(entry.toolCallId)) continue;
+            collector.accept(await readMessageFromHandle(handle, entry, false));
+          }
+          return collector.records();
+        } finally { await handle.close(); }
+      })();
+      snapshot.fileChangeReads.set(key, read);
+      read.catch(() => snapshot.fileChangeReads.delete(key));
+    }
+    return snapshot.fileChangeReads.get(key);
   }
 
   /** @private 合并同一文件同一版本的并发索引请求。 */
@@ -311,6 +344,7 @@ function describeEntry(entry, offset, length) {
     hasDisplayText: !!(message && ["user", "assistant"].includes(message.role) && messageHasText(message)),
     toolCallId: message && message.role === "toolResult" && typeof message.toolCallId === "string" ? message.toolCallId : null,
     toolCallIds: toolCalls.map((part) => part.id),
+    hasNestedCalls: !!(message && message.role === "toolResult" && message.nestedCalls && Array.isArray(message.nestedCalls.calls)),
     outputLineCount: message && ["toolResult", "bashExecution"].includes(message.role) ? messageLineCount(message) : 0,
     firstKeptEntryId: entry.firstKeptEntryId || null,
     offset,

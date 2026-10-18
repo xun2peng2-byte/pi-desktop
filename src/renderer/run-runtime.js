@@ -164,7 +164,7 @@ function setComposerPreparing(on) {
 function setStreaming(on) {
   state.isStreaming = on;
   if (on) state.sendPreparing = false;
-  els.btnStop.classList.toggle("hidden", !on);
+  updateSendEnabled();
   if (on) {
     runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
     startRunTimer();
@@ -239,10 +239,24 @@ function resolveBusySendMode(complementary) {
 function updateSendButtonTip() {
   if (!els.btnSend) return;
   let tip = "发送（Enter）";
-  if (state.isStreaming) {
+  const commandDraft = els.input?.value.trim().startsWith("/");
+  let modeLabel = "";
+  if (state.isStreaming && !commandDraft) {
     const enter = resolveBusySendMode(false);
     const other = resolveBusySendMode(true);
     tip = `${SendMode.LABELS[enter]}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${SendMode.LABELS[other]}` : "");
+    modeLabel = SendMode.LABELS[enter];
+  }
+  if (els.composerSendMode) {
+    els.composerSendMode.textContent = modeLabel;
+    els.composerSendMode.hidden = !modeLabel || els.btnSend.classList.contains("hidden") || els.btnSend.disabled;
+  }
+  if (els.input) {
+    const placeholder = state.isStreaming
+      ? (steerAvailable() && queueState().items.length ? "继续输入… Ctrl+Enter 将排队消息全部插话发送" : "继续输入，补充要求或下一步任务…")
+      : "发送消息，@ 引用 · / 命令";
+    els.input.dataset.placeholder = placeholder;
+    els.input.setAttribute("aria-placeholder", placeholder);
   }
   PiTooltip.setText(els.btnSend, tip);
   els.btnSend.setAttribute("aria-label", tip);
@@ -368,6 +382,7 @@ function renderQueueChips() {
       editor.setSelectionRange(editor.value.length, editor.value.length);
     }
   }
+  updateSendButtonTip();
 }
 
 function autosizeQueueEditor(editor) {

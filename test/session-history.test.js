@@ -16,6 +16,44 @@ async function writeSession(dir, entries) {
   return file;
 }
 
+test("会话文件变更覆盖分页及压缩前历史，并隔离会话和废弃分支", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-session-changes-"));
+  const entry = (id, parentId, message) => ({ type: "message", id, parentId, timestamp: "2026-01-01T00:00:00.000Z", message });
+  const edit = (id, parentId, name) => [
+    entry(`${id}-call`, parentId, { role: "assistant", content: [{ type: "toolCall", id, name: "edit", arguments: { path: name, oldText: "old", newText: "next" } }] }),
+    entry(`${id}-result`, `${id}-call`, { role: "toolResult", toolCallId: id, toolName: "edit", content: [] }),
+  ];
+  const entries = [
+    messageEntry("start", null, "first"),
+    ...edit("old", "start", "old.js"),
+    ...edit("discarded", "old-result", "discarded.js"),
+    entry("nested", "old-result", { role: "toolResult", toolCallId: "code", toolName: "codemode", nestedCalls: { calls: [
+      { id: "child", name: "write", arguments: { path: "nested.js", content: "child" }, status: "done" },
+      { id: "unfinished", name: "write", arguments: { path: "unfinished.js", content: "child" }, status: "unfinished" },
+    ] } }),
+    { type: "compaction", id: "compact", parentId: "nested", firstKeptEntryId: "nested", summary: "summary" },
+  ];
+  let parent = "compact";
+  for (let index = 0; index < 60; index++) {
+    entries.push(messageEntry(`u${index}`, parent, `message ${index}`));
+    parent = `u${index}`;
+  }
+  entries.push(...edit("recent", parent, "recent.js"));
+  const file = await writeSession(dir, entries);
+  const second = path.join(dir, "second.jsonl");
+  await fs.writeFile(second, edit("other", null, "other.js").map((item) => JSON.stringify(item)).join("\n") + "\n");
+  const store = new SessionHistoryStore({ pageSize: 2 });
+  const page = await store.readInitialPage(file);
+  assert.equal(page.hasMore, true);
+  const paths = async (target, options) => (await store.readFileChanges(target, options)).flatMap((record) => record.files.map((item) => item.path));
+  assert.deepEqual(await paths(file), ["old.js", "nested.js", "recent.js"]);
+  assert.deepEqual(await paths(second), ["other.js"]);
+  assert.deepEqual(await paths(file, { leafId: "discarded-result" }), ["old.js", "discarded.js"]);
+  assert.deepEqual(await paths(file), ["old.js", "nested.js", "recent.js"]);
+  await fs.appendFile(file, edit("appended", "recent-result", "new.js").map((item) => JSON.stringify(item)).join("\n") + "\n");
+  assert.deepEqual(await paths(file), ["old.js", "nested.js", "recent.js", "new.js"]);
+});
+
 async function waitForFile(file) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {

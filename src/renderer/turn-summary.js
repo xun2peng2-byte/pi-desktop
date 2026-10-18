@@ -166,6 +166,49 @@
     }));
   }
 
+  function structuredToolChanges(tool, args) {
+    const details = tool.details || {};
+    const changes = Array.isArray(details.changes) && details.changes.length ? details.changes : args.changes;
+    if (Array.isArray(changes) && changes.length) {
+      return changes.flatMap((change) => {
+        if (!change || typeof change !== "object") return [];
+        const path = change.path || change.filePath;
+        if (!path) return [];
+        const kind = String(change.kind && typeof change.kind === "object" ? change.kind.type : change.kind || change.type || "").toLowerCase();
+        const diff = change.diff || change.patch || "";
+        return [{ path, status: /add|create/.test(kind) ? "added" : /delete|remove/.test(kind) ? "deleted" : "modified", ...diffStats(diff), diff }];
+      });
+    }
+    const patch = details.patch || args.patch;
+    if (typeof patch !== "string" || !patch) return [];
+    const native = parseApplyPatchFileChanges(patch);
+    if (native.length) return native;
+    const files = [];
+    let lines = [];
+    let before = "";
+    let after = "";
+    const cleanPath = (value) => value.replace(/\t.*$/, "").replace(/^[ab]\//, "");
+    const flush = () => {
+      const path = after === "/dev/null" ? before : after;
+      if (path) {
+        const diff = lines.join("\n");
+        files.push({ path, status: after === "/dev/null" ? "deleted" : before === "/dev/null" ? "added" : "modified", ...diffStats(diff), diff });
+      }
+      lines = []; before = ""; after = "";
+    };
+    for (const line of patch.split(/\r?\n/)) {
+      if (line.startsWith("diff --git ") || line.startsWith("--- ") && after) flush();
+      if (line.startsWith("--- ")) before = cleanPath(line.slice(4));
+      if (line.startsWith("+++ ")) after = cleanPath(line.slice(4));
+      lines.push(line);
+    }
+    flush();
+    if (!files.length && (args.path || args.file_path || args.filePath)) {
+      files.push({ path: args.path || args.file_path || args.filePath, status: "modified", ...diffStats(patch), diff: patch });
+    }
+    return files;
+  }
+
   function mergeStatus(previous, next) {
     if (!previous) return next;
     if (previous === "added" && next === "modified") return "added";
@@ -177,11 +220,14 @@
   function collectToolBlocks(blocks) {
     const tools = [];
     const visited = new Set();
+    const callIds = new Set();
     const visit = (block) => {
       if (!block || visited.has(block)) return;
       visited.add(block);
       if (block.kind === "tool") {
-        tools.push(block);
+        if (!block.toolCallId || !callIds.has(block.toolCallId)) tools.push(block);
+        if (block.toolCallId) callIds.add(block.toolCallId);
+        for (const item of block.nestedTools || []) visit(item);
         return;
       }
       if (block.kind === "activity" || block.kind === "turnProcess") {
@@ -192,12 +238,13 @@
     return tools;
   }
 
-  function collectChangedFiles(blocks) {
+  function mergeChangedFiles(changes, cwd = "") {
     const files = new Map();
-    const add = (change) => {
+    for (const change of changes || []) {
       const path = normalizePath(change && change.path);
-      if (!path) return;
-      const key = pathKey(path);
+      if (!path) continue;
+      const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(path);
+      const key = canonicalPath(cwd && !absolute ? `${cwd}/${path}` : path);
       const previous = files.get(key);
       files.set(key, {
         path,
@@ -206,25 +253,37 @@
         del: (previous && previous.del || 0) + (change.del || 0),
         diffs: [
           ...(previous && Array.isArray(previous.diffs) ? previous.diffs : []),
+          ...(Array.isArray(change.diffs) ? change.diffs : []),
           ...(change.diff ? [change.diff] : []),
         ],
         ...(change.fromPath ? { fromPath: normalizePath(change.fromPath) } : previous && previous.fromPath ? { fromPath: previous.fromPath } : {}),
       });
-    };
+    }
+    return [...files.values()];
+  }
+
+  function collectChangedFiles(blocks) {
+    const changes = [];
+    const add = (change) => changes.push(change);
 
     for (const tool of collectToolBlocks(blocks)) {
-      if (tool.status !== "done") continue;
+      if (tool.status !== "done" || tool.cancelled) continue;
       const args = tool.args && typeof tool.args === "object" ? tool.args : {};
-      if (tool.name === "apply_patch") {
-        for (const change of parseApplyPatchFileChanges(args.patch)) add(change);
+      const structured = ["edit", "write", "apply_patch"].includes(tool.name) ? structuredToolChanges(tool, args) : [];
+      if (structured.length) {
+        structured.forEach(add);
+      } else if (tool.name === "apply_patch") {
+        continue;
       } else if (tool.name === "edit") {
         const path = args.path || args.file_path || args.filePath;
-        const exactPatch = tool.details && typeof tool.details.patch === "string" ? tool.details.patch : "";
+        const exactPatch = tool.details && typeof tool.details.patch === "string" ? tool.details.patch : args.patch || "";
         if (exactPatch) {
           add({ path, status: "modified", ...diffStats(exactPatch), diff: exactPatch });
           continue;
         }
-        const edits = Array.isArray(args.edits) ? args.edits : [];
+        const edits = Array.isArray(args.edits) ? args.edits
+          : typeof args.oldText === "string" || typeof args.old_string === "string"
+            ? [{ oldText: args.oldText ?? args.old_string, newText: args.newText ?? args.new_string }] : [];
         if (!edits.length) {
           add({ path, status: "modified", add: 0, del: 0 });
           continue;
@@ -252,7 +311,48 @@
         });
       }
     }
-    return [...files.values()];
+    return mergeChangedFiles(changes);
+  }
+
+  /** 按工具调用保留修改记录，完整历史与实时消息可按 ID 合并而不重复计数。 */
+  function collectFileChangeRecords(blocks) {
+    return collectToolBlocks(blocks).flatMap((tool) => {
+      // 子工具由遍历单独处理，避免在父工具记录里重复累计。
+      const files = collectChangedFiles([{ ...tool, nestedTools: [] }]);
+      return files.length ? [{ toolCallId: tool.toolCallId || null, files }] : [];
+    });
+  }
+
+  function createFileChangeCollector() {
+    const calls = new Map();
+    const records = new Map();
+    return {
+      needsResult: (id) => calls.has(id),
+      accept(message) {
+        if (!message) return;
+        if (message.role === "toolResult" && Array.isArray(message.nestedCalls && message.nestedCalls.calls)) {
+          for (const call of message.nestedCalls.calls) {
+            if (!call || !call.id || call.status === "error" || call.status === "unfinished") continue;
+            const files = collectChangedFiles([{ kind: "tool", name: call.name, args: call.arguments, status: "done" }]);
+            if (files.length) records.set(call.id, { toolCallId: call.id, files });
+          }
+        }
+        if (message.role === "assistant" && Array.isArray(message.content)) {
+          for (const call of message.content) {
+            if (call && call.type === "toolCall" && ["edit", "write", "apply_patch"].includes(call.name)) calls.set(call.id, call);
+          }
+        } else if (message.role === "toolResult" && calls.has(message.toolCallId)) {
+          const call = calls.get(message.toolCallId);
+          calls.delete(message.toolCallId);
+          if (message.isError || message.cancelled || message.details && (message.details.error || message.details.cancelled)) return;
+          const files = collectChangedFiles([{
+            kind: "tool", name: call.name, args: call.arguments, details: message.details, status: "done",
+          }]);
+          if (files.length) records.set(message.toolCallId, { toolCallId: message.toolCallId, files });
+        }
+      },
+      records: () => [...records.values()],
+    };
   }
 
   function collectLatestTurnFiles(blocks) {
@@ -274,5 +374,6 @@
     return collectChangedFiles(turnBlocks);
   }
 
-  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects, changedLineRange };
+  return { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects, changedLineRange,
+    mergeChangedFiles, collectFileChangeRecords, createFileChangeCollector };
 });

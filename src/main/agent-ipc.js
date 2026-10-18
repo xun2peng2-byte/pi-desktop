@@ -7,6 +7,7 @@ const { exportSessionArchive, importSessionArchive } = require("./session-archiv
 const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
 const { kernelForVirtualSession } = require("./agent-kernels");
+const { createFileChangeCollector } = require("../renderer/turn-summary");
 
 function errorMessage(error) {
   return String(error && error.message ? error.message : error);
@@ -225,6 +226,24 @@ function isExternalSessionFile(file) {
 }
 
 function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
+  ipcMain.handle("sessions:fileChanges", async (_event, file) => {
+    try {
+      const channel = channelManager.pool.get(file);
+      if (isExternalSessionFile(file)) {
+        if (!channel || channel.dead || !channel.client.running) throw new Error("会话尚未就绪");
+        const response = await channel.client.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 });
+        if (channel.sessionFile !== file) throw new Error("会话已切换");
+        if (!response.success) throw new Error(response.error || "读取会话修改记录失败");
+        const collector = createFileChangeCollector();
+        for (const message of response.data.messages || []) collector.accept(message);
+        return { ok: true, records: collector.records() };
+      }
+      const target = validSessionFile(file, getSessionsRoot);
+      return { ok: true, records: await channelManager.historyStore.readFileChanges(target, { leafId: channel && channel.leafId }) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
   // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
     if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };

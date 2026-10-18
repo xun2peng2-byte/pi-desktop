@@ -153,7 +153,7 @@ body.popout #sidebar-resizer { display: none; }
 .global-provider-empty { padding: 9px 7px 7px; color: var(--text-faint); font-size: 11px; }
 .global-theme-popover { position: fixed; z-index: 130; }
 
-.composer-session-controls { min-width: 0; display: flex; align-items: center; gap: 3px; }
+.composer-session-controls { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; }
 .composer-session-controls .picker-btn {
   height: 27px;
   max-width: 200px;
@@ -173,6 +173,24 @@ body.popout #sidebar-resizer { display: none; }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
 .composer-session-controls .picker-icon { width: 12.5px; height: 12.5px; color: var(--text-faint); }
 .composer-session-controls .picker-caret { width: 10px; height: 10px; }
+
+/* 根据聊天面板本身的宽度收紧；打开文件预览或审阅栏也能即时适配。 */
+@container conversation (max-width: 660px) {
+  .composer-session-controls .picker-btn { max-width: 150px; padding-inline: 7px; }
+  #permission-picker .picker-label,
+  #plan-mode-toggle .picker-label,
+  #codex-fast-toggle .picker-label { display: none; }
+}
+@container conversation (max-width: 480px) {
+  .composer-session-controls .picker-btn { max-width: 100%; padding-inline: 6px; }
+  #model-picker .picker-label,
+  #model-picker .picker-effort,
+  .composer-send-mode { display: none; }
+  .composer-toolbar-right { gap: 4px; }
+}
+@container conversation (max-width: 380px) {
+  .composer-toolbar-right { flex-basis: 100%; }
+}
 
 /* 模型/推理等级：两行面板留在触发器正上方，二级列表更小并从右侧滑出 */
 .composer-picker-anchor { --picker-drawer-w: 200px; }

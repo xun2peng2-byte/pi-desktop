@@ -104,6 +104,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     rebuildChat();
     refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
   }
+  if (typeof resetSessionFileChanges === "function") resetSessionFileChanges();
   if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
     finalizeSettledTurnPresentation();
   }
@@ -177,6 +178,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   resetTurnNavigator();
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
+  if (typeof resetSessionFileChanges === "function") resetSessionFileChanges();
   refreshRunMetrics();
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   renderQueueChips();

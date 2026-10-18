@@ -1,7 +1,6 @@
 "use strict";
 
-// Session review drawer. Files reuse the current chat's tool snapshots and
-// live Git worktrees; opening it never changes conversation data.
+// 会话修改与项目工作区分别展示；会话记录不混入共享目录里的其他改动。
 
 const SESSION_INSPECTOR_STORAGE_KEY = "piDesktop.sessionInspectorOpen";
 const SESSION_INSPECTOR_WIDTH_KEY = "piDesktop.sessionInspectorWidth";
@@ -20,6 +19,55 @@ const inspectorWorkspace = {
   error: "",
   notRepo: false,
 };
+const inspectorSessionChanges = { file: null, cwd: null, records: [], loading: false, error: "", revision: 0 };
+let sessionFileChangesTimer = null;
+
+function resetSessionFileChanges() {
+  clearTimeout(sessionFileChangesTimer);
+  Object.assign(inspectorSessionChanges, {
+    file: state.activeFile, cwd: state.cwd, records: [], loading: !!state.activeFile, error: "",
+    revision: inspectorSessionChanges.revision + 1,
+  });
+  state.inspectorExpandedFile = null;
+  renderSessionInspector();
+  scheduleSessionFileChangesRefresh(0);
+}
+
+function scheduleSessionFileChangesRefresh(delay = 120) {
+  clearTimeout(sessionFileChangesTimer);
+  if (!state.activeFile || !api.sessionFileChanges) return;
+  sessionFileChangesTimer = setTimeout(refreshSessionFileChanges, delay);
+}
+
+async function refreshSessionFileChanges() {
+  const file = state.activeFile;
+  const cwd = state.cwd;
+  const revision = ++inspectorSessionChanges.revision;
+  const current = () => file === state.activeFile && cwd === state.cwd && revision === inspectorSessionChanges.revision;
+  if (!file || !api.sessionFileChanges) return;
+  try {
+    const result = await api.sessionFileChanges(file);
+    if (!current()) return;
+    if (!result || !result.ok) throw new Error(result && result.error || "读取会话修改记录失败");
+    Object.assign(inspectorSessionChanges, { file, cwd, records: result.records || [], loading: false, error: "" });
+  } catch (error) {
+    if (!current()) return;
+    inspectorSessionChanges.loading = false;
+    inspectorSessionChanges.error = String(error && error.message || error);
+  }
+  if (current()) renderSessionInspector();
+}
+
+function renderSessionChanges(files) {
+  if (!els.sessionChangesBar || !els.sessionChanges) return;
+  els.sessionChangesBar.hidden = !files.length;
+  const totals = files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
+  const label = `${files.length} 个文件已更改`;
+  els.sessionChanges.innerHTML = `<span>${label}</span><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>`;
+  els.sessionChanges.setAttribute("aria-label", `${label}，增加 ${totals.add} 行，删除 ${totals.del} 行，查看本会话修改明细`);
+  els.sessionChanges.setAttribute("aria-expanded", String(state.inspectorOpen && state.inspectorTab === "files"));
+  PiTooltip.setText(els.sessionChanges, "本会话已记录的文件修改，行数按修改操作累计。点击查看明细");
+}
 
 function inspectorPathKey(value) {
   const path = String(value || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "");
@@ -83,11 +131,16 @@ function inspectorActivityItems() {
 
 function inspectorData() {
   const current = inspectorWorkspace.cwd === state.cwd;
+  const workspace = state.inspectorTab === "workspace";
+  const sessionFiles = inspectorSessionFiles();
+  const sessionCurrent = inspectorSessionChanges.file === state.activeFile && inspectorSessionChanges.cwd === state.cwd;
   return {
-    files: current ? inspectorWorkspace.files : [],
-    filesLoading: !!state.cwd && (!current || inspectorWorkspace.loading),
-    filesError: current ? inspectorWorkspace.error : "",
-    notRepo: current && inspectorWorkspace.notRepo,
+    files: workspace ? current ? inspectorWorkspace.files : [] : sessionFiles,
+    sessionFiles,
+    sessionScope: !workspace,
+    filesLoading: workspace ? !!state.cwd && (!current || inspectorWorkspace.loading) : sessionCurrent && inspectorSessionChanges.loading,
+    filesError: workspace ? current ? inspectorWorkspace.error : "" : sessionCurrent ? inspectorSessionChanges.error : "",
+    notRepo: workspace && current && inspectorWorkspace.notRepo,
     tasks: inspectorTasks(),
     activity: inspectorActivityItems(),
   };
@@ -113,9 +166,12 @@ function inspectorWorkspaceKey(files) {
 }
 
 function inspectorSessionFiles() {
-  const changed = typeof PiTurnSummary !== "undefined"
-    ? PiTurnSummary.collectChangedFiles(state.blocks)
-    : [];
+  if (typeof PiTurnSummary === "undefined") return [];
+  const records = inspectorSessionChanges.file === state.activeFile && inspectorSessionChanges.cwd === state.cwd
+    ? inspectorSessionChanges.records : [];
+  const recorded = new Set(records.map((record) => record.toolCallId).filter(Boolean));
+  const local = PiTurnSummary.collectFileChangeRecords(state.blocks).filter((record) => !record.toolCallId || !recorded.has(record.toolCallId));
+  const changed = PiTurnSummary.mergeChangedFiles([...records, ...local].flatMap((record) => record.files), state.cwd);
   return changed.map((file) => {
     const absolute = inspectorAbsolutePath(file.path);
     const cwd = inspectorProjectForFile(file.path, state.cwd, state.projects) || (absolute ? null : state.cwd);
@@ -129,6 +185,8 @@ function inspectorSessionFiles() {
       gitPath,
       absolutePath,
       source: "session",
+      diffs: file.diffs || [],
+      diffLoading: false,
       sessionChanged: true,
       statsKnown: true,
     };
@@ -221,9 +279,8 @@ async function refreshInspectorWorkspace() {
     }));
     if (cwd !== state.cwd) return;
     const currentResult = workspaceResults.find((entry) => entry.cwd === cwd)?.result;
-    const files = combineInspectorFiles(sessionFiles, workspaceResults);
+    const files = combineInspectorFiles([], workspaceResults);
     const workspaceChanged = inspectorWorkspaceKey(files) !== inspectorWorkspaceKey(inspectorWorkspace.files);
-    const hasSessionFiles = sessionFiles.length > 0;
     const currentError = currentResult && !currentResult.ok ? currentResult.error || "无法读取工作区变更" : "";
     const shouldRender = workspaceChanged || inspectorWorkspace.loading || !!inspectorWorkspace.error || inspectorWorkspace.notRepo;
     if (!currentResult || !currentResult.ok) {
@@ -231,8 +288,8 @@ async function refreshInspectorWorkspace() {
         cwd,
         files: mergeInspectorWorkspaceFiles(files),
         loading: false,
-        error: hasSessionFiles ? "" : currentError,
-        notRepo: !hasSessionFiles && !!(currentResult && currentResult.notRepo),
+        error: currentError,
+        notRepo: !!(currentResult && currentResult.notRepo),
       });
     } else {
       Object.assign(inspectorWorkspace, {
@@ -266,7 +323,7 @@ async function refreshInspectorWorkspace() {
 }
 
 function scheduleInspectorWorkspaceRefresh(delay = 80) {
-  if (!state.inspectorOpen || document.visibilityState === "hidden") return;
+  if (!state.inspectorOpen || state.inspectorTab !== "workspace" || document.visibilityState === "hidden") return;
   clearTimeout(inspectorWorkspaceRefreshTimer);
   inspectorWorkspaceRefreshTimer = setTimeout(() => {
     inspectorWorkspaceRefreshTimer = null;
@@ -275,6 +332,7 @@ function scheduleInspectorWorkspaceRefresh(delay = 80) {
 }
 
 async function refreshInspectorFileDiff(filePath) {
+  if (state.inspectorTab !== "workspace") return;
   const cwd = state.cwd;
   const file = inspectorWorkspace.cwd === cwd
     ? inspectorWorkspace.files.find((item) => inspectorFileKey(item) === filePath || item.path === filePath)
@@ -312,7 +370,8 @@ function inspectorTabHtml(id, label, count) {
 
 function renderInspectorTabs(data) {
   els.sessionInspectorTabs.innerHTML =
-    inspectorTabHtml("files", "变更", data.files.length) +
+    inspectorTabHtml("files", "会话", data.sessionFiles.length) +
+    inspectorTabHtml("workspace", "工作区", 0) +
     inspectorTabHtml("todo", "任务", data.tasks.length) +
     inspectorTabHtml("activity", "活动", data.activity.length) +
     inspectorTabHtml("tool", "操作", 0);
@@ -389,9 +448,9 @@ function renderInspectorFiles(data) {
   const files = data.files;
   if (data.filesLoading && !files.length) return inspectorEmptyHtml("正在读取变更", "");
   if (data.notRepo && !files.length) return inspectorEmptyHtml("当前项目不是 Git 仓库", "");
-  if (data.filesError) return inspectorEmptyHtml("无法读取工作区变更", data.filesError);
+  if (data.filesError && !files.length) return inspectorEmptyHtml(data.sessionScope ? "无法读取会话变更" : "无法读取工作区变更", data.filesError);
   if (!files.length) {
-    return inspectorEmptyHtml("当前没有文件变更", "");
+    return inspectorEmptyHtml(data.sessionScope ? "本会话还没有文件修改" : "当前没有文件变更", "");
   }
   const totals = files.reduce((sum, file) => ({
     add: sum.add + (file.add || 0),
@@ -420,11 +479,13 @@ function renderInspectorFiles(data) {
       detail + "</div>";
   }).join("");
   return `<div class="session-inspector-summary">` +
-    `<span>${files.length} 个文件</span>` +
+    `<span>${data.sessionScope ? "本会话 · " : "工作区 · "}${files.length} 个文件</span>` +
     (hasStats ? `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` : "") +
     `<span class="session-inspector-git-actions">${[...new Set(files.map((file) => file.cwd).filter(Boolean))].map((cwd) =>
       `<button type="button" class="session-inspector-git" data-inspector-action="git" data-inspector-git-cwd="${escapeHtml(cwd)}">在 Git 中审阅 ${escapeHtml(projectName(cwd))}</button>`
     ).join("")}</span></div>` +
+    (data.sessionScope ? '<div class="session-inspector-scope-note">仅本会话已记录的修改，行数按修改操作累计。</div>' : "") +
+    (data.filesError ? `<div class="session-inspector-scope-note">完整历史暂未加载：${escapeHtml(data.filesError)}</div>` : "") +
     `<div class="session-inspector-files">${rows}</div>`;
 }
 
@@ -466,7 +527,7 @@ function renderInspectorActivity(data) {
 
 function updateInspectorBadge(data) {
   const openTasks = data.tasks.filter((task) => task.status !== "completed").length;
-  const value = data.files.length || openTasks;
+  const value = (data.sessionFiles || data.files).length || openTasks;
   els.inspectorBadge.hidden = !value;
   els.inspectorBadge.textContent = value > 99 ? "99+" : String(value || "");
   const needsAttention = els.btnInspector.classList.contains("needs-attention");
@@ -479,12 +540,12 @@ function updateInspectorBadge(data) {
 
 function renderSessionInspector() {
   if (!els.sessionInspector) return;
+  const data = inspectorData();
+  renderSessionChanges(data.sessionFiles);
   if (!state.inspectorOpen) {
-    const files = inspectorWorkspace.cwd === state.cwd ? inspectorWorkspace.files : [];
-    updateInspectorBadge({ files, tasks: inspectorTasks() });
+    updateInspectorBadge(data);
     return;
   }
-  const data = inspectorData();
   renderInspectorTabs(data);
   if (state.inspectorTab === "todo") els.sessionInspectorBody.innerHTML = renderInspectorTodo(data);
   else if (state.inspectorTab === "activity") els.sessionInspectorBody.innerHTML = renderInspectorActivity(data);
@@ -511,6 +572,7 @@ function setSessionInspectorSummary() {
   state.inspectorExpandedFile = null;
   if (!state.inspectorOpen) els.btnInspector.classList.add("needs-attention");
   renderSessionInspector();
+  scheduleSessionFileChangesRefresh();
 }
 
 function setSessionInspectorOpen(open, save = true) {
@@ -545,6 +607,12 @@ function applySessionInspectorWidth(width, save = false) {
 }
 
 els.btnInspector.addEventListener("click", () => setSessionInspectorOpen(!state.inspectorOpen));
+els.sessionChanges.addEventListener("click", () => {
+  state.inspectorTab = "files";
+  state.inspectorExpandedFile = null;
+  setSessionInspectorOpen(true);
+  scheduleSessionFileChangesRefresh(0);
+});
 els.sessionInspectorClose.addEventListener("click", () => setSessionInspectorOpen(false));
 els.sessionInspectorTabs.addEventListener("click", (event) => {
   const button = event.target.closest("[data-inspector-tab]");
@@ -552,6 +620,7 @@ els.sessionInspectorTabs.addEventListener("click", (event) => {
   state.inspectorTab = button.dataset.inspectorTab;
   state.inspectorExpandedFile = null;
   renderSessionInspector();
+  scheduleInspectorWorkspaceRefresh(0);
 });
 els.sessionInspectorBody.addEventListener("click", async (event) => {
   const gitButton = event.target.closest('[data-inspector-action="git"]');
@@ -629,11 +698,14 @@ window.addEventListener("resize", () => {
   const open = saved === "1";
   setSessionInspectorOpen(open, false);
   setInterval(() => {
-    if (state.inspectorOpen && document.visibilityState !== "hidden") refreshInspectorWorkspace();
+    if (state.inspectorOpen && state.inspectorTab === "workspace" && document.visibilityState !== "hidden") refreshInspectorWorkspace();
   }, SESSION_INSPECTOR_POLL_MS);
 })();
 
-window.addEventListener("focus", () => scheduleInspectorWorkspaceRefresh(0));
+window.addEventListener("focus", () => {
+  scheduleInspectorWorkspaceRefresh(0);
+  scheduleSessionFileChangesRefresh(0);
+});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") scheduleInspectorWorkspaceRefresh(0);
 });

@@ -3,6 +3,50 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { parseApplyPatchChanges, parseApplyPatchFileChanges, collectChangedFiles, collectLatestTurnFiles, collectChangedProjects } = require("../src/renderer/turn-summary");
+const { mergeChangedFiles, collectFileChangeRecords, createFileChangeCollector } = require("../src/renderer/turn-summary");
+
+test("会话修改按规范路径合并，嵌套工具按调用 ID 去重，失败或取消不计入", () => {
+  const nested = { kind: "tool", toolCallId: "child", name: "edit", status: "done", args: { path: "C:/Work/src/a.js", oldText: "old", newText: "new\nnext" } };
+  const records = collectFileChangeRecords([
+    { kind: "tool", name: "subagent", status: "done", nestedTools: [nested] },
+    nested,
+    { ...nested, status: "error", toolCallId: "failed" },
+    { ...nested, cancelled: true, toolCallId: "cancelled" },
+    { kind: "tool", name: "write", toolCallId: "second", status: "done", args: { path: "src/./a.js", content: "third" } },
+  ]);
+  assert.equal(records.length, 2);
+  const files = mergeChangedFiles(records.flatMap((record) => record.files), "c:/work");
+  assert.equal(files.length, 1);
+  assert.equal(files[0].add, 3);
+  assert.equal(files[0].del, 1);
+});
+
+test("会话修改支持 Codex 多文件 unified diff 和逐文件 changes", () => {
+  const files = collectChangedFiles([{
+    kind: "tool", name: "apply_patch", status: "done", args: { patch:
+      "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1 +1,2 @@\n-old\n+new\n+next\n" +
+      "diff --git a/b.js b/b.js\n--- /dev/null\n+++ b/b.js\n@@ -0,0 +1 @@\n+created" },
+  }, {
+    kind: "tool", name: "edit", status: "done", args: { changes: [{ path: "c.js", kind: { type: "delete" }, diff: "@@ -1 +0,0 @@\n-removed" }] },
+  }]);
+  assert.deepEqual(files.map(({ path, status, add, del }) => ({ path, status, add, del })), [
+    { path: "a.js", status: "modified", add: 2, del: 1 },
+    { path: "b.js", status: "added", add: 1, del: 0 },
+    { path: "c.js", status: "deleted", add: 0, del: 1 },
+  ]);
+});
+
+test("历史修改收集器只统计成功且有配对调用的操作", () => {
+  const collector = createFileChangeCollector();
+  collector.accept({ role: "assistant", content: ["ok", "bad", "pending"].map((id) => ({ type: "toolCall", id, name: "write", arguments: { path: `${id}.txt`, content: "one\ntwo" } })) });
+  assert.equal(collector.needsResult("ok"), true);
+  collector.accept({ role: "toolResult", toolCallId: "ok" });
+  collector.accept({ role: "toolResult", toolCallId: "bad", isError: true });
+  collector.accept({ role: "toolResult", toolCallId: "orphan", toolName: "write" });
+  collector.accept({ role: "toolResult", toolCallId: "ok" });
+  assert.equal(collector.records().length, 1);
+  assert.equal(collector.records()[0].files[0].add, 2);
+});
 
 test("parseApplyPatchChanges extracts add, update, delete, and move targets", () => {
   const patch = [

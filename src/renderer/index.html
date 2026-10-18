@@ -270,6 +270,9 @@
       <div id="todo-panel" class="todo-panel hidden"></div>
 
       <div id="streaming-indicator" class="streaming-indicator hidden" role="status" aria-live="off"></div>
+      <div id="session-changes-bar" class="session-changes-bar" hidden>
+        <button id="session-changes" class="session-changes" type="button" aria-controls="session-inspector" aria-expanded="false"></button>
+      </div>
       <div id="composer">
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
@@ -323,13 +326,15 @@
                 <span class="picker-label">Fast</span>
               </button>
             </div>
-            <button id="btn-stop" class="btn btn-stop hidden" data-tip="中断当前任务（Esc）">
-              <svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/></svg>
-              <span>停止</span>
-            </button>
-            <button id="btn-send" class="btn-send" data-tip="发送（Enter）">
-              <svg viewBox="0 0 16 16"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
+            <span id="composer-send-mode" class="composer-send-mode" hidden></span>
+            <div class="composer-submit">
+              <button id="btn-stop" class="btn btn-stop hidden" type="button" data-tip="中断当前任务（Esc）" aria-label="停止当前任务（Esc）">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/></svg>
+              </button>
+              <button id="btn-send" class="btn-send" type="button" data-tip="发送（Enter）" aria-label="发送（Enter）">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
           </div>
         </div>
       </div>

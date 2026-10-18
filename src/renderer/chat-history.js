@@ -390,7 +390,7 @@ function createBlocksFromMessages(messages, options = {}) {
     if (turn && !turn.anchorBlock) turn.anchorBlock = activityGroup;
     return activityGroup;
   };
-  const flushTurn = (decorate = true) => {
+  const flushTurn = (decorate = true, deferCollapse = false) => {
     if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
     if (options.partialStart && !sawUser) return;
     const statsBlock = {
@@ -404,7 +404,7 @@ function createBlocksFromMessages(messages, options = {}) {
       error: turn.lastStopReason === "error",
     };
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
-    if (decorate && turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock);
+    if (decorate && turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock, { deferCollapse });
   };
   const historyMessages = messages || [];
   for (let messageIndex = 0; messageIndex < historyMessages.length; messageIndex++) {
@@ -448,7 +448,10 @@ function createBlocksFromMessages(messages, options = {}) {
       const visible = assistantMessageVisible(message);
       // GPT/Codex 常按“阶段说明 -> 工具批次 -> 下一段说明”输出。可见文本是自然的
       // 展示边界；纯 toolCall assistant 消息则继续并入上一批，避免过度碎片化。
-      if (visible) activityGroup = null;
+      if (visible) {
+        if (activityGroup) activityGroup.closed = true;
+        activityGroup = null;
+      }
       const block = visible
         ? {
             id: nextBlockId(),
@@ -557,7 +560,16 @@ function createBlocksFromMessages(messages, options = {}) {
     const text = messageText(message).trim();
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
-  if (!options.partialEnd) flushTurn(!options.isStreaming);
+  if (!options.partialEnd) flushTurn(!options.isStreaming, transcriptPolicy().collapseTiming === "next-input");
+  // 重开会话也保留最近一轮的展示阶段；旧轮次不因切档而被当作运行中。
+  if (options.isStreaming) {
+    const lastUser = blocks.findLastIndex((block) => block.kind === "user");
+    for (const block of blocks.slice(lastUser + 1)) if (block.kind === "activity") block.presentationLive = true;
+  }
+  for (const block of blocks) {
+    if (block.kind === "activity" && block !== activityGroup) block.closed = true;
+  }
+  if (activityGroup && !options.isStreaming && !options.partialEnd) activityGroup.closed = true;
   return { blocks, toolBlocks, lastActivityGroup: activityGroup };
 }
 

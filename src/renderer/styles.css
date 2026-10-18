@@ -905,6 +905,8 @@ body.col-resizing * { cursor: col-resize !important; }
 }
 #session-view.hidden { display: none; }
 .chat-surface {
+  --conversation-gutter: 24px;
+  container: conversation / inline-size;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -912,6 +914,9 @@ body.col-resizing * { cursor: col-resize !important; }
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
+}
+@media (max-width: 700px) {
+  .chat-surface { --conversation-gutter: 14px; }
 }
 
 /* --- 空工作区 --- */

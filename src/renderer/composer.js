@@ -1334,7 +1334,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
   };
 
   composerSendPending = true;
-  els.btnSend.disabled = true;
+  updateSendEnabled();
   els.input.readOnly = true;
   els.btnAttach.disabled = true;
   els.btnDbRef.disabled = true;
@@ -1663,8 +1663,20 @@ els.input.addEventListener("keydown", (e) => {
 });
 
 function updateSendEnabled() {
-  // 有附件时即使无文本也可发送；发送中（composerSendPending）由 sendCurrentInput 自己管理 disabled
-  els.btnSend.disabled = composerSendPending || (!els.input.value.trim() && !state.pendingAttachments.length);
+  // DSH 式主操作位：运行中空草稿显示停止，有文字或附件时原位切换为发送。
+  // 准备发送期间仍保留停止入口；Esc 在编辑草稿时也能中断当前任务。
+  const hasDraft = !!els.input.value.trim() || state.pendingAttachments.length > 0;
+  const showStop = state.isStreaming && (composerSendPending || !hasDraft);
+  const previous = document.activeElement;
+  const focusedAction = previous === els.btnSend || previous === els.btnStop;
+  els.btnStop.classList.toggle("hidden", !showStop);
+  els.btnSend.classList.toggle("hidden", showStop);
+  els.btnSend.disabled = composerSendPending || !hasDraft;
+  if (focusedAction && previous.classList.contains("hidden")) {
+    const next = showStop ? els.btnStop : els.btnSend;
+    (next.disabled ? els.input : next).focus({ preventScroll: true });
+  }
+  updateSendButtonTip();
 }
 
 els.input.addEventListener("input", () => {

@@ -100,6 +100,45 @@ function registerFixture(workspaceCheckpoints) {
   return { handlers, events, channel, channelManager, deleted };
 }
 
+test("文件修改 IPC 按指定会话和当前分支查询，不依赖全局活动会话", async () => {
+  const { handlers, channelManager, channel } = registerFixture();
+  const calls = [];
+  channel.leafId = "current-leaf";
+  channelManager.historyStore.readFileChanges = async (file, options) => {
+    calls.push([file, options.leafId]);
+    return [{ toolCallId: "edit", files: [{ path: `${path.basename(file)}.js` }] }];
+  };
+  const request = handlers.get("sessions:fileChanges");
+  const first = await request(null, channel.sessionFile);
+  const second = await request(null, "/sessions/second.jsonl");
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.notDeepEqual(first.records, second.records);
+  assert.deepEqual(calls, [[path.resolve(channel.sessionFile), "current-leaf"], [path.resolve("/sessions/second.jsonl"), undefined]]);
+  assert.equal((await request(null, "/outside/private.jsonl")).ok, false);
+});
+
+test("外部内核修改统计读取目标频道，拒绝读取期间已被切换的频道", async () => {
+  const { handlers, channelManager } = registerFixture();
+  const target = "dsh-file-changes-fixture";
+  let switchDuringRead = false;
+  const channel = {
+    sessionFile: target,
+    client: { running: true, async sendCommand() {
+      if (switchDuringRead) channel.sessionFile = "dsh-other";
+      return { success: true, data: { messages: [
+        { role: "assistant", content: [{ type: "toolCall", id: "write", name: "write", arguments: { path: "result.js", content: "next" } }] },
+        { role: "toolResult", toolCallId: "write", content: [] },
+      ] } };
+    } },
+  };
+  channelManager.pool.set(target, channel);
+  const read = handlers.get("sessions:fileChanges");
+  assert.equal((await read(null, target)).records[0].files[0].path, "result.js");
+  switchDuringRead = true;
+  assert.equal((await read(null, target)).ok, false);
+});
+
 test("agent IPC previews and explicitly restores workspace checkpoints before forking", async () => {
   const calls = [];
   const workspaceCheckpoints = {
