@@ -1,0 +1,8 @@
+# Usage statistics: a Host half that folds TokenUsage out of the session logs and
+# serves it over one read-only route, plus a Client half that renders the panel.
+- insert:
+    - id: usage-stats
+      name: '@local/dsh-usage-stats'
+      config:
+        maxSessions: 60
+        cacheMs: 20000

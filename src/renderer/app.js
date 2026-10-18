@@ -52,8 +52,7 @@ const els = {
   sessionProjectLabel: $("session-project-label"),
   sessionProjectPicker: $("session-project-picker"),
   projectSwitcher: $("project-switcher"),
-  stats: $("stats"),
-  statsPopover: $("stats-popover"),
+  composerMetrics: $("composer-metrics"),
   btnTerminal: $("btn-terminal"),
   btnRemoteControl: $("btn-remote-control"),
   usagePanel: $("usage-panel"),
@@ -477,11 +476,6 @@ function fmtDuration(secs) {
   const h = Math.floor(m / 60);
   const rm = m % 60;
   return rm ? `${h}h ${rm}m` : `${h}h`;
-}
-
-function fmtPercent(p) {
-  if (p == null) return "?";
-  return p >= 10 ? String(Math.round(p)) : p.toFixed(1);
 }
 
 function messageText(message) {

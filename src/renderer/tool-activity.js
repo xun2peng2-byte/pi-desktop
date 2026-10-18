@@ -379,6 +379,10 @@ function renderTurnFiles(el, block) {
       '</span>' +
       `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
+      (file.status !== "deleted" && window.FilePreviewDock
+        ? `<button type="button" class="turn-file-preview" data-fp-open="${escapeHtml(file.path)}" data-fp-cwd="${escapeHtml(file.cwd || block.cwd || state.cwd || "")}" ` +
+          `data-tip="在侧栏预览 ${escapeHtml(file.path)}" aria-label="在侧栏预览 ${escapeHtml(file.path)}">${FILE_PREVIEW_ICON}</button>`
+        : "") +
       '</div>' +
       `<div class="turn-file-detail" data-turn-file-detail="${index}"${expanded ? "" : " hidden"}>${expanded ? turnFileDetailHtml(file) : ""}</div>` +
       '</li>';
@@ -1197,9 +1201,22 @@ function renderToolCard(el, block) {
     (preview ? '<span class="tool-sep" aria-hidden="true"></span>' + `<span class="tool-preview">${escapeHtml(preview)}</span>` : "") +
     badgeHtml +
     metaHtml +
-    '</button>';
+    '</button>' +
+    toolFilePreviewButton(block);
   bindToolRowOpen(el, block);
   renderNestedCalls(el, block);
+}
+
+const FILE_PREVIEW_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M9.5 2.5v11" /></svg>';
+
+/** 读取 / 编辑 / 写入成功后，行尾给一个「在侧栏预览」按钮（DSH 工具行的文件名链接）。 */
+function toolFilePreviewButton(block) {
+  if (!window.FilePreviewDock || block.status !== "done" || !["read", "edit", "write"].includes(block.name)) return "";
+  const args = block.args || {};
+  const target = [args.path, args.file_path, args.filePath].find((value) => typeof value === "string" && value.trim());
+  if (!target) return "";
+  return `<button type="button" class="tool-file-preview" data-fp-open="${escapeHtml(target)}" ` +
+    `data-tip="在侧栏预览 ${escapeHtml(target)}" aria-label="在侧栏预览 ${escapeHtml(target)}">${FILE_PREVIEW_ICON}</button>`;
 }
 
 /**

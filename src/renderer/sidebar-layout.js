@@ -226,7 +226,8 @@ function applyFileRefInfo(ref, info) {
     unresolvedFileRefs.delete(chip);
     chip.dataset.resolved = info.resolved || "";
     chip.classList.toggle("file-chip--dir", !!info.isDir);
-    PiTooltip.setText(chip, (info.resolved || chip.getAttribute("data-file-path")) + "\n点击打开，右键查看更多操作");
+    PiTooltip.setText(chip, (info.resolved || chip.getAttribute("data-file-path")) +
+      (info.isDir ? "\n点击打开，右键查看更多操作" : "\n点击在侧栏预览，Ctrl+点击用默认应用打开，右键查看更多操作"));
     chip.setAttribute("aria-label", `打开${info.isDir ? "文件夹" : "文件"}：${chip.textContent || info.resolved || ""}`);
     return chip;
   }

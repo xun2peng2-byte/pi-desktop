@@ -36,13 +36,14 @@ const CONFIG_OPTIONS = [
   },
 ];
 
-function fakeDsh({ protocolVersion = 1, version = "0.1.5-rc.2" } = {}) {
+function fakeDsh({ protocolVersion = 1, version = "0.1.5-rc.2", image = false } = {}) {
   const proc = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
   const writes = [];
   const pendingPrompts = [];
   let sessionSeq = 0;
+  let configOptions = structuredClone(CONFIG_OPTIONS);
   const send = (message) => setImmediate(() => proc.stdout.emit("data", Buffer.from(`${JSON.stringify(message)}\n`)));
   proc.stdin = {
     write(line, callback) {
@@ -52,14 +53,23 @@ function fakeDsh({ protocolVersion = 1, version = "0.1.5-rc.2" } = {}) {
       if (message.id == null) return; // 通知（session/cancel）
       const respond = (result) => send({ jsonrpc: "2.0", id: message.id, result });
       if (message.method === "initialize") {
-        respond({ protocolVersion, agentInfo: { name: "deepseek-harness-acp", version: "0.0.1" }, agentCapabilities: { promptCapabilities: { image: false } } });
+        respond({ protocolVersion, agentInfo: { name: "deepseek-harness-acp", version: "0.0.1" }, agentCapabilities: { promptCapabilities: { image } } });
       } else if (message.method === "session/new") {
         sessionSeq += 1;
-        respond({ sessionId: `session-${sessionSeq}`, configOptions: CONFIG_OPTIONS });
+        configOptions = structuredClone(CONFIG_OPTIONS);
+        respond({ sessionId: `session-${sessionSeq}`, configOptions });
       } else if (message.method === "session/resume") {
-        respond({ sessionId: message.params.sessionId, configOptions: CONFIG_OPTIONS });
+        configOptions = structuredClone(CONFIG_OPTIONS);
+        respond({ sessionId: message.params.sessionId, configOptions });
       } else if (message.method === "session/set_config_option") {
-        respond({ configOptions: CONFIG_OPTIONS });
+        if (proc.rejectConfig) {
+          send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "configuration rejected" } });
+          return;
+        }
+        if (message.params.configId === "model" && proc.modelConfigOptions) configOptions = proc.modelConfigOptions;
+        configOptions = configOptions.map((option) => option.id === message.params.configId
+          ? { ...option, currentValue: message.params.value } : option);
+        respond({ configOptions });
       } else if (message.method === "session/prompt") {
         pendingPrompts.push(message);
       } else {
@@ -100,13 +110,14 @@ function fakeDsh({ protocolVersion = 1, version = "0.1.5-rc.2" } = {}) {
 
 function createAdapter(overrides = {}) {
   const proc = overrides.proc || fakeDsh();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-adapter-"));
+  const dir = fs.mkdtempSync(path.join(process.env.PI_TEST_ROOT || os.tmpdir(), "dsh-adapter-"));
   const adapter = new DshAcpAdapter({
     executable: process.execPath,
     spawnFn: () => proc,
     fsImpl: fs,
     historyDir: dir,
     execFileImpl: (_file, _args, _options, callback) => callback(null, `${proc.version}\n`, ""),
+    prepareConfig: () => ({ launchArgs: ["--profile", "acp"], selection: null, dispose() {} }),
     ...overrides.options,
   });
   return { adapter, proc, dir };
@@ -114,6 +125,18 @@ function createAdapter(overrides = {}) {
 
 async function tick() {
   for (let index = 0; index < 8; index += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** prompt 受理即返回，本轮结局只在事件流里：等 agent_settled。 */
+function settled(adapter) {
+  return new Promise((resolve) => {
+    const onEvent = (event) => {
+      if (event.type !== "agent_settled") return;
+      adapter.off("event", onEvent);
+      resolve(event);
+    };
+    adapter.on("event", onEvent);
+  });
 }
 
 async function waitFor(predicate) {
@@ -218,6 +241,39 @@ test("一轮 prompt 把 ACP 通知翻译成 pi 事件，并写入历史镜像", 
   assert.deepEqual(lines.map((entry) => entry.message.role), ["user", "assistant", "toolResult", "assistant"]);
   assert.equal(lines[1].message.content[0].type, "toolCall");
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("prompt 受理即返回：运行中可读快照，已结束的消息即时落镜像", async (t) => {
+  const { adapter, proc, dir } = createAdapter();
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  await adapter.sendCommand({ type: "get_state" });
+  const mirror = () => fs.readFileSync(path.join(dir, "session-1.jsonl"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line).message.role);
+
+  // 不等 session/prompt 的响应（整轮结束才回）就应答，频道操作队列不被整轮占住。
+  const response = await adapter.sendCommand({ type: "prompt", message: "长任务" });
+  assert.equal(response.success, true);
+  assert.equal(adapter.turnActive, true);
+  assert.equal((await adapter.sendCommand({ type: "get_state" })).data.isStreaming, true);
+  assert.deepEqual(mirror(), ["user"]);
+
+  await waitFor(() => proc.pendingPrompts.length === 1);
+  proc.pushUpdate({ sessionUpdate: "tool_call", toolCallId: "t1", title: "bash", rawInput: { command: "ls" } });
+  proc.pushUpdate({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "a\n" } }] });
+  proc.pushUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "进行中" } });
+  await waitFor(() => adapter.activeAssistant && adapter.activeAssistant.content.length === 1);
+
+  // 快照与 pi 一致：不含仍在输出的助手段（中途切回靠后续增量 + message_end 补齐，不重复渲染）。
+  const snapshot = (await adapter.sendCommand({ type: "get_messages" })).data.messages;
+  assert.deepEqual(snapshot.map((message) => message.role), ["user", "assistant", "toolResult"]);
+  assert.deepEqual(mirror(), ["user", "assistant", "toolResult"]);
+
+  const done = settled(adapter);
+  proc.finishPrompt();
+  await done;
+  assert.deepEqual(mirror(), ["user", "assistant", "toolResult", "assistant"]);
 });
 
 test("模型与推理档位通过 set_config_option 下发，取消走 session/cancel 通知", async () => {
@@ -363,16 +419,80 @@ test("协议版本与版本门槛不匹配时拒绝启动", async () => {
   fs.rmSync(stale.dir, { recursive: true, force: true });
 });
 
-test("图片附件按 ACP 能力显式拒绝，不静默丢弃", async () => {
-  const { adapter, proc, dir } = createAdapter();
+test("图片附件按真实 ACP 能力发送，并在历史中保留原图", async (t) => {
+  const { adapter, proc, dir } = createAdapter({ proc: fakeDsh({ image: true }) });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
   await adapter.start({ cwd: "/project" });
-  await adapter.sendCommand({ type: "get_state" });
-  await assert.rejects(
-    () => adapter.sendCommand({ type: "prompt", message: "看图", images: [{ data: "aGVsbG8=", mimeType: "image/png" }] }),
-    /暂不支持图片输入/
-  );
+  const state = await adapter.sendCommand({ type: "get_state" });
+  assert.equal(state.data.promptCapabilities.image, true);
+  const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+  const prompt = adapter.sendCommand({ type: "prompt", message: "看图", images: [image] });
+  await waitFor(() => proc.pendingPrompts.length === 1);
+  assert.deepEqual(proc.pendingPrompts[0].params.prompt, [{ type: "text", text: "看图" }, image]);
+  proc.finishPrompt();
+  await prompt;
+  const history = (await adapter.sendCommand({ type: "get_messages" })).data.messages;
+  assert.deepEqual(history[0].content, [{ type: "text", text: "看图" }, image]);
+  const mirror = JSON.parse(fs.readFileSync(path.join(dir, "session-1.jsonl"), "utf8").trim());
+  assert.deepEqual(mirror.message.content, history[0].content);
+});
+
+test("文本 DSH 路由通过已配置识图服务接力，原图不丢、不改会话模型", async (t) => {
+  const calls = [];
+  const { adapter, proc, dir } = createAdapter({ options: {
+    describePromptImages: async (...args) => {
+      calls.push(args);
+      return { ok: true, description: "截图显示权限错误", providerId: "vision", modelId: "fixture" };
+    },
+  } });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  const images = [{ data: "aGVsbG8=", mimeType: "image/png" }];
+  const prompt = adapter.sendCommand({ type: "prompt", message: "怎么修复？", images });
+  await waitFor(() => proc.pendingPrompts.length === 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][2], { sessionId: "session-1", sessionKey: "dsh-session-1" });
+  const blocks = proc.pendingPrompts[0].params.prompt;
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0].text, /怎么修复？[\s\S]*vision\/fixture[\s\S]*权限错误/);
+  proc.finishPrompt();
+  await prompt;
+  assert.equal(adapter.messages[0].content[1].data, images[0].data);
+  assert.equal(adapter.model.id, "deepseek-v4-flash");
+});
+
+test("识图失败明确结束本轮，不静默丢图或向文本 ACP 发送图片", async (t) => {
+  const { adapter, proc, dir } = createAdapter({ options: {
+    describePromptImages: async () => ({ ok: false, error: "未配置识图模型" }),
+  } });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  const done = settled(adapter);
+  const result = await adapter.sendCommand({ type: "prompt", message: "看图", images: [{ data: "aGVsbG8=", mimeType: "image/png" }] });
+  assert.equal(result.success, true);
+  assert.match((await done).error, /未配置识图模型/);
   assert.equal(proc.pendingPrompts.length, 0);
-  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(adapter.turnActive, false);
+  assert.equal(adapter.messages[0].content[1].data, "aGVsbG8=");
+});
+
+test("识图期间取消立即结算，迟到的描述不会触发模型请求", async (t) => {
+  let finishVision;
+  const { adapter, proc, dir } = createAdapter({ options: {
+    describePromptImages: () => new Promise((resolve) => { finishVision = resolve; }),
+  } });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  const done = settled(adapter);
+  await adapter.sendCommand({ type: "prompt", message: "看图", images: [{ data: "aGVsbG8=", mimeType: "image/png" }] });
+  await waitFor(() => !!finishVision);
+  await adapter.sendCommand({ type: "abort" });
+  assert.equal((await done).error, undefined);
+  assert.deepEqual(adapter.messages.map((message) => message.role), ["user"]);
+  assert.equal(adapter.turnActive, false);
+  finishVision({ ok: true, description: "迟到描述", modelId: "fixture", providerId: "vision" });
+  await tick();
+  assert.equal(proc.pendingPrompts.length, 0);
 });
 
 test("一轮失败以「本轮出错」收尾：留在会话里，且不当作未送达消息", async () => {
@@ -381,15 +501,13 @@ test("一轮失败以「本轮出错」收尾：留在会话里，且不当作�
   adapter.on("event", (event) => events.push(event));
   await adapter.start({ cwd: "/project" });
   await adapter.sendCommand({ type: "get_state" });
-  const prompt = adapter.sendCommand({ type: "prompt", message: "会失败" });
-  await waitFor(() => proc.pendingPrompts.length === 1);
-  proc.failPrompt("llm-deepseek: no API key for provider route \"deepseek-official\"");
-  const response = await prompt;
-  await tick();
+  const done = settled(adapter);
+  const response = await adapter.sendCommand({ type: "prompt", message: "会失败" });
   // 命令级 success 必须为真：渲染层把 success:false 的 prompt 视为未送达并重发。
   assert.equal(response.success, true);
-  assert.equal(response.data.stopReason, "error");
-  assert.match(response.error, /no API key/);
+  await waitFor(() => proc.pendingPrompts.length === 1);
+  proc.failPrompt("llm-deepseek: no API key for provider route \"deepseek-official\"");
+  assert.match((await done).error, /no API key/);
   const end = events.find((event) => event.type === "agent_end");
   assert.match(end.error, /no API key/);
   assert.equal(events.at(-1).type, "agent_settled");
@@ -410,4 +528,125 @@ test("虚拟会话命名空间与版本比较是纯函数", () => {
   assert.equal(versionAtLeast("0.1.5-rc.2", "0.1.5"), true);
   assert.equal(versionAtLeast("0.1.4", "0.1.5"), false);
   assert.equal(versionAtLeast("1.0.0", "0.1.5"), true);
+});
+
+test("DSH 导入的默认模型与推理设置应用于首个及后续新会话", async (t) => {
+  let disposed = false;
+  let launchArgs;
+  const proc = fakeDsh();
+  const { adapter, dir } = createAdapter({ proc, options: {
+    spawnFn: (_file, args) => { launchArgs = args; return proc; },
+    platform: "linux",
+    prepareConfig: () => ({
+      launchArgs: ["--profile", "acp", "--patch", "/shared.yml"],
+      selection: { model: { provider: "deepseek-official", id: "deepseek-flash" }, thinkingLevel: "max" },
+      dispose() { disposed = true; },
+    }),
+  } });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  assert.deepEqual(launchArgs, ["--profile", "acp", "--patch", "/shared.yml"]);
+  const initial = (await adapter.sendCommand({ type: "get_state" })).data;
+  assert.equal(initial.model.id, "deepseek-flash");
+  assert.equal(initial.thinkingLevel, "max");
+  await adapter.sendCommand({ type: "new_session" });
+  const next = (await adapter.sendCommand({ type: "get_state" })).data;
+  assert.equal(next.sessionFile, "dsh-session-2");
+  assert.equal(next.model.id, "deepseek-flash");
+  assert.equal(next.thinkingLevel, "max");
+  adapter.stop();
+  assert.equal(disposed, true);
+});
+
+test("配置变更被拒绝时不伪造成功状态，能力更新清掉过期推理档位", async (t) => {
+  const { adapter, proc, dir } = createAdapter();
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  const initial = (await adapter.sendCommand({ type: "get_state" })).data;
+  proc.rejectConfig = true;
+  await assert.rejects(adapter.sendCommand({ type: "set_model", provider: "deepseek-official", modelId: "deepseek-flash" }), /configuration rejected/);
+  await assert.rejects(adapter.sendCommand({ type: "set_thinking_level", level: "max" }), /configuration rejected/);
+  assert.deepEqual((await adapter.sendCommand({ type: "get_state" })).data, initial);
+  proc.pushUpdate({ sessionUpdate: "config_option_update", configOptions: [CONFIG_OPTIONS[0]] });
+  await tick();
+  assert.deepEqual((await adapter.sendCommand({ type: "get_available_thinking_levels" })).data.levels, ["off"]);
+  assert.equal((await adapter.sendCommand({ type: "get_state" })).data.thinkingLevel, "off");
+});
+
+test("版本探测期间停止频道，不会在迟到结果之后启动僵尸进程", async (t) => {
+  let finishProbe;
+  const { adapter, proc, dir } = createAdapter({ options: {
+    execFileImpl: (_file, _args, _options, callback) => { finishProbe = callback; },
+  } });
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const starting = adapter.start({ cwd: "/project" });
+  adapter.stop();
+  finishProbe(null, "0.1.5", "");
+  await assert.rejects(starting, /启动已取消/);
+  assert.equal(adapter.running, false);
+  assert.equal(proc.writes.length, 0);
+});
+
+test("工具增量不提前结算，结果中的图片保留在事件和镜像中", async (t) => {
+  const { adapter, proc, dir } = createAdapter();
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const events = [];
+  adapter.on("event", (event) => events.push(event));
+  await adapter.start({ cwd: "/project" });
+  const done = settled(adapter);
+  await adapter.sendCommand({ type: "prompt", message: "截图" });
+  await waitFor(() => proc.pendingPrompts.length === 1);
+  proc.pushUpdate({ sessionUpdate: "tool_call", toolCallId: "shot", title: "screenshot" });
+  proc.pushUpdate({ sessionUpdate: "tool_call_update", toolCallId: "shot", status: "in_progress",
+    content: [{ type: "content", content: { type: "text", text: "working" } }] });
+  await tick();
+  assert.equal(events.filter((event) => event.type === "tool_execution_end").length, 0);
+  assert.equal(events.find((event) => event.type === "tool_execution_update").partialResult.output, "working");
+  const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+  proc.pushUpdate({ sessionUpdate: "tool_call_update", toolCallId: "shot", status: "completed",
+    content: [{ type: "content", content: image }] });
+  proc.finishPrompt();
+  await done;
+  assert.deepEqual(events.find((event) => event.type === "tool_execution_end").result.content, [image]);
+  assert.deepEqual(adapter.messages.find((message) => message.role === "toolResult").content, [image]);
+});
+
+test("切模型不重发新模型不支持的旧档位，供应商默认档位可往返", async (t) => {
+  const { adapter, proc, dir } = createAdapter();
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await adapter.start({ cwd: "/project" });
+  await adapter.sendCommand({ type: "get_state" });
+  proc.modelConfigOptions = [CONFIG_OPTIONS[0], { ...CONFIG_OPTIONS[1], currentValue: "",
+    options: [{ value: "", name: "Provider default" }, { value: "low" }] }];
+  const before = proc.writes.length;
+  await adapter.sendCommand({ type: "set_model", modelId: "deepseek-flash" });
+  const changes = proc.writes.slice(before).filter((message) => message.method === "session/set_config_option");
+  assert.deepEqual(changes.map((message) => message.params.configId), ["model"]);
+  assert.equal(adapter.thinkingLevel, "default");
+  assert.deepEqual(adapter.thinkingLevels, ["default", "low"]);
+  await adapter.sendCommand({ type: "set_thinking_level", level: "default" });
+  assert.equal(proc.writes.at(-1).params.value, "");
+  proc.modelConfigOptions = [CONFIG_OPTIONS[0]];
+  await adapter.sendCommand({ type: "set_model", modelId: "deepseek-v4-flash" });
+  assert.equal(adapter.model.reasoning, false);
+});
+
+test("权限请求补回工具详情，未知选项不得自动放行", async (t) => {
+  const { adapter, proc, dir } = createAdapter();
+  t.after(() => { adapter.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const events = [];
+  adapter.on("event", (event) => events.push(event));
+  await adapter.start({ cwd: "/project" });
+  await adapter.sendCommand({ type: "get_state" });
+  proc.pushUpdate({ sessionUpdate: "tool_call", toolCallId: "native-call", title: "bash", rawInput: { command: "rm build" } });
+  await tick();
+  proc.stdout.emit("data", Buffer.from(JSON.stringify({ id: "native-approval-2", method: "session/request_permission", params: {
+    toolCall: { toolCallId: "native-call" }, options: [{ optionId: "yes", name: "Allow once", kind: "allow_once" }],
+  } }) + "\n"));
+  const request = events.filter((event) => event.type === "extension_ui_request").at(-1);
+  assert.match(request.message, /rm build/);
+  await assert.rejects(adapter.sendCommand({ type: "extension_ui_response", id: request.id, value: "typo" }), /选项无效/);
+  assert.equal(proc.serverResponses().length, 0);
+  await adapter.sendCommand({ type: "extension_ui_response", id: request.id, cancelled: true });
+  assert.deepEqual(proc.serverResponses().at(-1).result.outcome, { outcome: "cancelled" });
 });

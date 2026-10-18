@@ -156,9 +156,8 @@ function registerRuntimeIpc({
   // 流式识图：立即返回 requestId，识别增量通过 pi:event 的 __vision_stream__ 推送。
   // 识别期间把所属频道标记 visionPending：防止被当作空闲频道复用/回收，
   // 保证切换会话后原会话的频道与消息仍然真实存在。
-  let visionSeq = 0;
-  registerResultHandler(ipcMain, "vision:stream", (_event, { text, images, file, sessionId } = {}) => {
-    const requestId = `vision-${++visionSeq}`;
+  registerResultHandler(ipcMain, "vision:stream", (_event, { text, images, file, sessionId, requestId } = {}) => {
+    if (typeof requestId !== "string" || !requestId) throw new TypeError("缺少识图请求 ID");
     const config = modelsStore.read();
     const channel = channelManager && file ? channelManager.pool.get(file) : null;
     const push = (payload) => sendToRenderer("pi:event", { type: "__vision_stream__", requestId, ...payload });

@@ -125,6 +125,9 @@ function handleEvent(raw) {
     window.SubagentPanel.updateFromEvent(__sf || state.activeFile, event);
   }
 
+  // 插话簿记先于后台过滤：后台会话的插话同样要出列或退回队列
+  if (typeof noteSteerEvent === "function") noteSteerEvent(eventFile, event);
+
   // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
@@ -352,6 +355,7 @@ function handleEvent(raw) {
           // steer 插队提问：上一段统计先定格，再为本问题另起一段
           if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
           newRunStatsBlock(userBlock);
+          refreshRunMetrics(); // 轮次 +1，指标行立即跟上
         }
       } else if (message.role === "assistant") {
         // 已收到下一次模型消息，说明恢复 prompt 确实启动；旧错误不再需要回滚。
@@ -360,14 +364,17 @@ function handleEvent(raw) {
         state.activeMsgCount++;
         // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
         if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
+        noteRunStepStart(); // 一步一个助手消息：tok/s 的计时起点
         const block = newAssistantBlock(message, true);
         state.currentAssistant = block;
         appendBlock(block);
+        refreshRunMetrics(); // 步数 +1
       }
       return;
     }
 
     case "message_update": {
+      noteRunStepDelta(); // 首个增量决定 tok/s 的计时窗口
       let block = state.currentAssistant;
       let message = event.message;
       if (!message && block) message = AssistantStream.apply(block.message, event.assistantMessageEvent);
@@ -437,8 +444,9 @@ function handleEvent(raw) {
             } else appendToolBlock(toolBlock, { startedAt: message.timestamp });
           }
         }
-        // 每条助手消息落地即刷新右上角 token/上下文统计，
+        // 每条助手消息落地即结算本步实测速度，并刷新 token/上下文统计，
         // 不必等整轮 agent_settled（一轮可能跑很久，期间一直显示旧值）
+        noteRunStepEnd(message.usage);
         refreshStats();
         // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
         // 之前降级为普通样式的引用可升级为可点击 chip

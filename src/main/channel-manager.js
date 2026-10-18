@@ -11,6 +11,7 @@ function createChannelManager(deps) {
     createAgentAdapter,
     agentRuntime,
     getAgentKernel,
+    getKernelConfig,
     getCodexFastMode,
     AsyncRevisionCache,
     isChannelBusy,
@@ -21,6 +22,7 @@ function createChannelManager(deps) {
     SessionHistoryStore,
     UsageStore,
     readModelsConfig,
+    describePromptImages,
     getLastSelectedModel,
     rememberLastSelectedModel,
     rememberCwd,
@@ -57,6 +59,7 @@ function createChannelManager(deps) {
   const PROMPT_START_GRACE_MS = 10000;
   const BUNDLE_MUTATING_COMMANDS = new Set([
     "prompt",
+    "steer",
     "bash",
     "compact",
     "set_model",
@@ -674,7 +677,7 @@ function createChannelManager(deps) {
     throw channelCapacityError();
   }
 
-  async function spawnChannel(cwd, { prewarm = false, sessionFile = null, forkFrom = null } = {}) {
+  async function spawnChannel(cwd, { prewarm = false, sessionFile = null, forkFrom = null, kernel: requestedKernel = activeKernel } = {}) {
     if (typeof getRuntimeReady === "function") await getRuntimeReady();
     if (maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     if (!ensureChannelCapacity({ prewarm })) return null;
@@ -682,7 +685,7 @@ function createChannelManager(deps) {
     // Keep the in-memory selection authoritative between IPC persistence and
     // the next renderer reconnect. This also makes a same-kernel path change
     // take effect immediately instead of reusing the old executable.
-    const kernel = activeKernel || (typeof getAgentKernel === "function" ? getAgentKernel() : { id: "pi" });
+    const kernel = requestedKernel;
     const cliPath = kernel.id === "pi" ? resolvePiCli() : null;
     let executable = null;
     if (kernel.id !== "pi") {
@@ -704,6 +707,7 @@ function createChannelManager(deps) {
         permissionMode: kernel.permissionMode,
         fastMode: kernel.id === "codex" && typeof getCodexFastMode === "function" && getCodexFastMode() === true,
         historyDir: kernel.id === "dsh" ? dshHistoryDir : null,
+        describePromptImages,
       })
       : new PiRpcClient();
     const channel = {
@@ -720,6 +724,7 @@ function createChannelManager(deps) {
       lastActive: now(),
       id: ++channelSeq,
       kernel: kernel.id,
+      kernelConfig: { ...kernel },
       kernelRevision,
       bundleCache: new AsyncRevisionCache({ maxAgeMs: 30000 }),
       pendingUi: new Map(),
@@ -730,7 +735,11 @@ function createChannelManager(deps) {
       operationTail: null,
     };
     client.on("event", (msg) => forwardChannelEvent(channel, msg));
-    client.on("session_updated", () => rememberChannelSessionKernel(channel));
+    client.on("session_updated", () => {
+      rememberChannelSessionKernel(channel);
+      channel.bundleCache.invalidate();
+      channel.extrasPromise = null;
+    });
     client.on("exit", (info) => {
       startingChannels.delete(channel);
       channel.dead = true;
@@ -791,6 +800,7 @@ function createChannelManager(deps) {
         try {
           await applyRememberedModelIfEmpty(channel);
         } catch (error) {
+          if (kernel.id === "dsh") throw error;
           smokeLog(`remembered model apply failed: ${error && error.message ? error.message : error}`);
         }
       }
@@ -810,6 +820,11 @@ function createChannelManager(deps) {
     const samePermission = next.permissionMode === current.permissionMode;
     if (next.id === current.id && next.path === current.path && samePermission) return { kernel: next.id };
     if (typeof confirmKernelSwitch === "function" && !await confirmKernelSwitch()) return { kernel: current.id, cancelled: true };
+    commitKernel(next);
+    return { kernel: next.id };
+  }
+
+  function commitKernel(next, preparedChannel = null) {
     navigationSeq += 1;
     kernelRevision += 1;
     stopStartingChannels();
@@ -817,6 +832,7 @@ function createChannelManager(deps) {
     projectPrewarmRequests.clear();
     spareInflight.clear();
     for (const channel of [...pool.values()]) {
+      if (channel === preparedChannel) continue;
       if (!isChannelIdle(channel)) continue; // 正在运行/等审批的其他项目留在后台继续
       pool.delete(channel.sessionFile);
       channel.client.stop();
@@ -825,8 +841,31 @@ function createChannelManager(deps) {
     activeKey = null;
     activeKernel = next;
     activeKernelId = next.id;
+    if (preparedChannel) preparedChannel.kernelRevision = kernelRevision;
     pushPoolStatus();
-    return { kernel: next.id };
+  }
+
+  // 新内核的握手、配置与首屏全部成功后才接管；失败不拆掉用户正在看的会话。
+  async function switchKernel(nextKernel, { commit } = {}) {
+    const next = kernelConfig(nextKernel);
+    if (typeof confirmKernelSwitch === "function" && !await confirmKernelSwitch()) {
+      return { kernel: activeKernelId, cancelled: true };
+    }
+    const requestSeq = ++navigationSeq;
+    const channel = await spawnChannel(runtimeState.currentCwd, { kernel: next });
+    try {
+      const bundle = await channelBundle(channel);
+      assertCurrentNavigation(requestSeq, "内核切换请求已过期");
+      if (commit) commit();
+      commitKernel(next, channel);
+      setActive(channel);
+      reapPool();
+      return { kernel: next.id, bundle };
+    } catch (error) {
+      if (pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+      channel.client.stop();
+      throw error;
+    }
   }
 
   async function setCodexFastMode(enabled) {
@@ -852,6 +891,7 @@ function createChannelManager(deps) {
     activeKernel = { ...activeKernel, permissionMode: next };
     for (const channel of pool.values()) {
       if (channel.kernel !== activeKernel.id) continue;
+      channel.kernelConfig = { ...channel.kernelConfig, permissionMode: next };
       if (channel.client && typeof channel.client.setPermissionMode === "function") {
         channel.client.setPermissionMode(next);
       }
@@ -1138,7 +1178,7 @@ function createChannelManager(deps) {
       error.stale = true;
       throw error;
     }
-    const configuredProviders = readModelsConfig().providers || {};
+    const configuredProviders = channel.kernel === "pi" ? readModelsConfig().providers || {} : {};
     const providerNames = {};
     const providerMeta = {};
     for (const [id, config] of Object.entries(configuredProviders)) {
@@ -1205,6 +1245,7 @@ function createChannelManager(deps) {
       // renderer reload can restore a confirmation that is still pending in RPC.
       return {
         ...bundle,
+        agentKernel: { ...channel.kernelConfig },
         pendingUi: [...channel.pendingUi.values()],
         backgroundTasks: channel.backgroundTasks || [],
       };
@@ -1593,7 +1634,8 @@ function createChannelManager(deps) {
     const sessionKernel = (typeof getSessionKernel === "function" ? getSessionKernel(file) : null)
       || (external && external.kernel);
     if (sessionKernel && sessionKernel !== activeKernel.id) {
-      const configured = typeof getAgentKernel === "function" ? kernelConfig(getAgentKernel()) : activeKernel;
+      const configured = typeof getKernelConfig === "function" ? getKernelConfig(sessionKernel)
+        : typeof getAgentKernel === "function" ? kernelConfig(getAgentKernel()) : activeKernel;
       const switched = await setKernel(sessionKernel === "pi"
         ? { id: "pi", path: configured.id === "pi" ? configured.path : "" }
         : {
@@ -1886,6 +1928,7 @@ function createChannelManager(deps) {
     getActiveKernel: () => ({ ...activeKernel }),
     forgetExternalSession: (file) => typeof forgetExternalSession === "function" ? forgetExternalSession(file) : false,
     setKernel,
+    switchKernel,
     setCodexFastMode,
     setPermissionMode,
   };

@@ -2,6 +2,11 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const vm = require("node:vm");
+const { registerRuntimeIpc } = require("../src/main/runtime-ipc");
 
 const {
   findVisionModel,
@@ -276,4 +281,56 @@ test("describeImages serializes concurrent calls through a single queue", async 
   assert.equal(maxActive.value, 1, "同一时刻最多一个识图请求在飞");
   assert.equal(result[0].description, "第一张");
   assert.equal(result[1].description, "第二张");
+});
+
+test("识图事件先于 IPC 响应到达也能匹配同一个请求，不会挂住发送", async () => {
+  const block = {};
+  let context;
+  let passedId;
+  const source = (name) => fs.readFileSync(path.join(__dirname, "../src/renderer", name), "utf8");
+  context = vm.createContext({
+    window: {}, crypto, state: { activeFile: "dsh-session" },
+    els: { btnSound: { addEventListener() {} }, queueChips: { addEventListener() {} } },
+    rerenderUserBlock() {},
+    api: { visionStream: async (_text, _images, _file, requestId) => {
+      passedId = requestId;
+      context.handleEvent({ type: "__vision_stream__", requestId, delta: "描述增量" });
+      context.handleEvent({ type: "__vision_stream__", requestId, ok: true,
+        description: "截图中的错误", providerId: "vision-fixture", modelId: "model-fixture" });
+      return { ok: true, requestId };
+    } },
+  });
+  vm.runInContext(source("run-runtime.js"), context);
+  vm.runInContext(source("chat-events.js"), context);
+  const result = await context.visionDescribeStream("看图", [], "dsh-session", block);
+  assert.match(passedId, /^[a-f0-9-]{36}$/);
+  assert.equal(result.description, "截图中的错误");
+  assert.equal(block.visionText, "描述增量");
+  assert.equal(context.window.__visionWaiters.size, 0);
+});
+
+test("主进程沿用调用方识图 ID，配置错误可见且释放频道占用", async () => {
+  const handlers = new Map();
+  const events = [];
+  const channel = { dead: false };
+  registerRuntimeIpc({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    modelsStore: { read: () => ({ providers: {} }) },
+    providerAutomation: {},
+    channelManager: { pool: new Map([["dsh-session", channel]]), pushPoolStatus() {} },
+    sendToRenderer: (_name, event) => events.push(event),
+  });
+  const result = await handlers.get("vision:stream")({}, {
+    text: "看图", images: [], file: "dsh-session", requestId: "caller-owned-id",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result.ok, true);
+  assert.equal(result.requestId, "caller-owned-id");
+  assert.equal(events[0].requestId, "caller-owned-id");
+  assert.equal(events[0].ok, false);
+  assert.match(events[0].error, /未找到/);
+  assert.equal(channel.visionPending, false);
+  const invalid = await handlers.get("vision:stream")({}, { text: "看图" });
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.error, /请求 ID/);
 });

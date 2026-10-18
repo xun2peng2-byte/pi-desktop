@@ -187,7 +187,8 @@ class AppConfigStore {
   // ---------------------------------------------------------------------------
 
   getLastSelectedModel(kernel = null) {
-    const value = this.load().lastSelectedModel;
+    const config = this.load();
+    const value = (kernel && config.lastSelectedModels?.[kernel]) || config.lastSelectedModel;
     if (!value || typeof value !== "object") return null;
     const provider = typeof value.provider === "string" ? value.provider : "";
     const modelId = typeof value.modelId === "string" ? value.modelId : "";
@@ -201,12 +202,17 @@ class AppConfigStore {
       return false;
     }
     return this.update((config) => {
+      const previous = config.lastSelectedModel;
+      const selections = { ...config.lastSelectedModels };
+      if (isKernelId(previous?.kernel) && !selections[previous.kernel]) selections[previous.kernel] = previous;
       config.lastSelectedModel = {
         provider,
         modelId,
         ...(typeof kernel === "string" && kernel ? { kernel } : {}),
         timestamp: Date.now(),
       };
+      if (isKernelId(kernel)) selections[kernel] = config.lastSelectedModel;
+      config.lastSelectedModels = selections;
       return true;
     });
   }

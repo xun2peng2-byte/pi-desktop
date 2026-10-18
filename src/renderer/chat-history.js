@@ -4,6 +4,7 @@
 function clearChat() {
   if (window.IntelligentUI) IntelligentUI.reset();
   if (window.GenUI) GenUI.reset();
+  if (window.FilePreviewDock) FilePreviewDock.syncSession(null);
   if (window.ArtifactDock) ArtifactDock.syncSession(null);
   if (typeof liveToolCalls !== "undefined") liveToolCalls.clear();
   state.turnPresentationRevision += 1;
@@ -307,6 +308,7 @@ function rebuildChat() {
   // 注意：不要在这里清空 state.blocks（历史数据由 buildBlocksFromMessages 填充）
   if (window.IntelligentUI) IntelligentUI.reset();
   if (window.GenUI) GenUI.reset();
+  if (window.FilePreviewDock) FilePreviewDock.syncSession(state.activeFile);
   if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
   els.chat.innerHTML = "";
   state.currentAssistant = null;

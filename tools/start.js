@@ -167,6 +167,14 @@ async function main() {
     process.exit(1);
   });
   child.on("exit", (code, signal) => {
+    // 0x80000003 / STATUS_BREAKPOINT：Chromium 在初始化阶段直接断点退出。
+    // 最常见原因是项目目录被打了「低完整性」标签（目录被低完整性沙箱处理过就会
+    // 如此）：目录里的 electron.exe 只能以低完整性级别启动，拿不到初始化 Chromium
+    // 沙箱所需的权限，于是立刻崩溃且不打印任何日志。
+    if (!signal && (code === 2147483651 || code === -2147483645)) {
+      log("Electron 崩溃（0x80000003）：项目目录可能带有「低完整性」标签。");
+      log(`修复：icacls "${ROOT}" /setintegritylevel (OI)(CI)M /T /C /Q`);
+    }
     process.exit(signal ? 0 : (code ?? 0));
   });
   process.on("SIGINT", () => child.kill("SIGINT"));

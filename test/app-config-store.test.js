@@ -136,3 +136,13 @@ test("损坏的配置被隔离备份，而不是当成空配置继续覆盖", (t
   assert.equal(fs.readFileSync(path.join(dir, backup), "utf8"), "{ not json");
   assert.match(warnings.join("\n"), /配置文件无法解析/);
 });
+
+test("各内核分别记忆模型，切换不会覆盖另一内核的选择，并保留旧版记录", (t) => {
+  const { store } = fixture(t, { lastSelectedModel: { provider: "pi-provider", modelId: "pi-model", kernel: "pi" } });
+  store.rememberLastSelectedModel("dsh-provider", "dsh-model", "dsh");
+  store.rememberLastSelectedModel("codex", "gpt", "codex");
+  assert.equal(store.getLastSelectedModel("pi").modelId, "pi-model");
+  assert.equal(store.getLastSelectedModel("dsh").modelId, "dsh-model");
+  assert.equal(store.getLastSelectedModel("codex").modelId, "gpt");
+  assert.equal(store.getLastSelectedModel().kernel, "codex");
+});

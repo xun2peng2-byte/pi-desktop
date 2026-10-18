@@ -80,6 +80,8 @@ window.ArtifactDock = (() => {
 
   function open(id, options = {}) {
     if (!viewer || !ID_RE.test(id || "")) return;
+    // 与文件预览侧栏互斥；切回会话恢复时不动对方（各自记着自己的开合）
+    if (!options.restore && window.FilePreviewDock && FilePreviewDock.isOpen()) FilePreviewDock.close();
     show();
     if (viewer.id !== id || options.version || viewer.draft) viewer.open(id, { version: options.version || null });
     remember();
@@ -144,7 +146,7 @@ window.ArtifactDock = (() => {
     pendingParts.clear();
     suppressAutoOpen = false;
     const saved = sessionFile ? sessions.get(sessionFile) : null;
-    if (saved && saved.open && saved.id) open(saved.id);
+    if (saved && saved.open && saved.id) open(saved.id, { restore: true });
     else close();
   }
 

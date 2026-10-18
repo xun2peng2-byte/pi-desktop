@@ -1,4 +1,4 @@
-// 输入框「模型 + 推理等级」两级菜单与上下文占用环 / 构成面板回归检查（对齐 dsh）。
+// 输入框「模型 + 推理等级」两级菜单与输入框下方运行指标行回归检查（对齐 dsh）。
 // 通过 test_run(ui=true) 运行：CDP_PORT 由任务注入，截图写入 PI_TEST_ARTIFACT_DIR；
 // 模型目录来自 modelsFile fixture（test/fixtures/composer-models.json）。
 "use strict";
@@ -37,10 +37,15 @@ async function waitFor(expression, timeoutMs = 30000, label = expression) {
   throw new Error(`waitFor timeout: ${label}`);
 }
 
+/** 截图只是回归证据；无头实例的 captureScreenshot 偶发超时，不影响检查结论 */
 async function screenshot(name) {
-  const shot = await send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync(path.join(ARTIFACTS, name), Buffer.from(shot.data, "base64"));
-  console.log(`  screenshot -> ${path.join(ARTIFACTS, name)}`);
+  try {
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(ARTIFACTS, name), Buffer.from(shot.data, "base64"));
+    console.log(`  screenshot -> ${path.join(ARTIFACTS, name)}`);
+  } catch (error) {
+    console.log(`  screenshot skipped (${name}): ${error.message}`);
+  }
 }
 
 /** 更新内容弹窗会遮住输入框，截图前先关掉 */
@@ -89,14 +94,8 @@ async function dismissReleaseNotes() {
       effortText: document.getElementById("model-picker-effort").textContent,
       modelText: document.getElementById("model-picker-label").textContent,
       inRightToolbar: !!document.querySelector(".composer-toolbar-right .composer-picker-anchor #model-picker"),
-      pickerBeforeRing: (() => {
-        const picker = document.getElementById("model-picker");
-        const ring = document.getElementById("stats");
-        return picker.compareDocumentPosition(ring) === Node.DOCUMENT_POSITION_FOLLOWING;
-      })(),
-      hasRing: !!document.querySelector("#stats .ctx-ring .ctx-ring-fill"),
-      ringInRightGroup: !!document.querySelector(".composer-toolbar-right .composer-stats-anchor #stats"),
-      ringDash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
+      pickerBeforeSend: picker.compareDocumentPosition(document.getElementById("btn-send")) === Node.DOCUMENT_POSITION_FOLLOWING,
+      hasStatsButton: !!document.getElementById("stats") || !!document.querySelector(".composer-stats-anchor"),
       models: state.models.map((model) => ({ id: model.id, reasoning: !!model.reasoning })),
       sessionModel: state.session && state.session.model ? state.session.model.id : null,
       thinkingLevels: state.thinkingLevels,
@@ -106,8 +105,8 @@ async function dismissReleaseNotes() {
   check("触发器显示推理等级", typeof trigger.effortText === "string" && trigger.effortText.length > 0, trigger);
   check("fixture 模型目录已加载", trigger.models.length === 2, trigger.models);
   check("会话模型来自 fixture 且支持思考", trigger.sessionModel === "fixture-reasoner", trigger);
-  check("上下文环位于发送按钮一侧", trigger.hasRing && trigger.ringInRightGroup, trigger);
-  check("模型与推理等级在输入框右下侧（环与发送按钮之前）", trigger.inRightToolbar && trigger.pickerBeforeRing, trigger);
+  check("输入框里的统计按钮已移除", trigger.hasStatsButton === false, trigger);
+  check("模型与推理等级在输入框右下侧（发送按钮之前）", trigger.inRightToolbar && trigger.pickerBeforeSend, trigger);
 
   // --- 一级菜单：模型 / 推理等级 --------------------------------------------------
   await evaluate(`(() => { document.getElementById("model-picker").click(); })()`);
@@ -262,66 +261,109 @@ async function dismissReleaseNotes() {
     autoPick,
   );
 
-  // --- 上下文构成面板：数学与图例 --------------------------------------------------
-  const panel = await evaluate(`(async () => {
-    // 新会话没有真实占用，这里注入一组构造值验证渲染数学；refreshStats 会在异步回包后
+  // --- 运行指标 dock：轮/步 · tok/s | tokens · 缓存命中 | 上下文 --------------------
+  const metrics = await evaluate(`(async () => {
+    // 新会话没有真实占用，这里注入一组构造值验证渲染；refreshStats 会在异步回包后
     // 覆写 state.stats，因此检查期间挂起它，保证读到的是确定状态。
     const restoreRefresh = refreshStats;
     refreshStats = async () => {};
     try {
       applyStats({ tokens: { input: 100, output: 200, cacheRead: 0, cacheWrite: 0, total: 300 }, contextUsage: { tokens: 183000, contextWindow: 1000000, percent: 18.3 }, userMessages: 1, assistantMessages: 1, toolCalls: 0, totalMessages: 2 });
       applyContextBreakdown({ systemTokens: 1700, toolsTokens: 6800, messageTokens: 134000 });
-      const dash = document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray;
-      document.getElementById("stats").click();
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      const popover = document.getElementById("stats-popover");
-      const rect = popover.getBoundingClientRect();
-      return {
-        dash,
-        headline: popover.querySelector(".ctx-head")?.textContent || "",
-        segments: [...popover.querySelectorAll(".ctx-seg")].map((segment) => ({
-          cls: segment.className.replace("ctx-seg", "").trim(),
-          width: Number.parseFloat(segment.style.width),
-        })),
-        legend: [...popover.querySelectorAll(".ctx-legend-row")].map((row) => row.textContent),
-        tokenRows: [...popover.querySelectorAll(".stats-row")].length,
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const row = document.getElementById("composer-metrics");
+      const rect = row.getBoundingClientRect();
+      const composerRect = document.getElementById("composer").getBoundingClientRect();
+      // 轮/步取 stats 与块计数的较大值：fixture 会话里可能已有历史块
+      const turns = Math.max(1, state.blocks.filter((block) => block.kind === "user").length);
+      const steps = Math.max(1, state.blocks.filter((block) => block.kind === "assistant").length);
+      const snapshot = {
+        hidden: row.hidden,
+        expectedTurnText: turns + " 轮 " + steps + " 步",
+        text: row.textContent.replace(/\\s+/g, " ").trim(),
+        dash: row.querySelector(".cm-ring-fill")?.getAttribute("stroke-dasharray") || "",
+        buttons: row.querySelectorAll("button.cm-pill").length,
+        belowComposer: rect.top >= composerRect.bottom - 1,
+        centered: Math.abs((rect.left + rect.right) / 2 - (composerRect.left + composerRect.right) / 2) <= 8,
         fits: rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight,
       };
+      // 点开读数弹出明细面板（dsh 的 dock 同样如此）
+      const openPanel = (stat) => {
+        row.querySelector('.cm-anchor[data-stat="' + stat + '"] [data-cm-toggle]').click();
+        const panel = row.querySelector('.cm-anchor[data-stat="' + stat + '"] .cm-panel');
+        const details = [...panel.querySelectorAll(".cm-details dt")];
+        const values = [...panel.querySelectorAll(".cm-details dd")];
+        const panelRect = panel.getBoundingClientRect();
+        return {
+          open: !panel.classList.contains("hidden"),
+          head: (panel.querySelector(".cm-panel-head")?.textContent || "").replace(/\\s+/g, " ").trim(),
+          rows: details.map((dt, index) => dt.textContent + " " + (values[index] ? values[index].textContent : "")),
+          segments: [...panel.querySelectorAll(".cm-segment")].map((segment) => ({
+            cls: segment.className.replace("cm-segment", "").trim(),
+            width: Number.parseFloat(segment.style.width),
+          })),
+          legend: [...panel.querySelectorAll(".cm-legend-row")].map((item) => item.textContent.replace(/\\s+/g, " ").trim()),
+          insideWindow: panelRect.left >= 0 && panelRect.right <= window.innerWidth,
+        };
+      };
+      const usagePanel = openPanel("usage");
+      const contextPanel = openPanel("context");
+      const openCount = row.querySelectorAll(".cm-panel:not(.hidden)").length;
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const closedOnOutside = row.querySelectorAll(".cm-panel:not(.hidden)").length;
+      return { ...snapshot, usagePanel, contextPanel, openCount, closedOnOutside };
     } finally {
       refreshStats = restoreRefresh;
     }
   })()`);
+  check("dock 显示轮/步、tokens、缓存命中与上下文",
+    !metrics.hidden && metrics.text.includes(metrics.expectedTurnText) && metrics.text.includes("300 tok") &&
+    metrics.text.includes("缓存命中 0%") && metrics.text.includes("18%"), metrics);
+  check("dock 贴在输入框正下方并居中", metrics.belowComposer && metrics.centered && metrics.fits, metrics);
+  // 构造值里没有步计时，会话统计退化为纯读数；Token 用量与上下文是可点开的按钮
+  check("有明细的读数都是按钮", metrics.buttons === 2, metrics.buttons);
+  check("Token 用量面板列出缓存与输入输出",
+    metrics.usagePanel.open && metrics.usagePanel.head.includes("Token 用量") && metrics.usagePanel.head.includes("300 tok") &&
+    metrics.usagePanel.rows.join(" | ").includes("未缓存输入 100 tok") &&
+    metrics.usagePanel.rows.join(" | ").includes("缓存读取 0 tok") &&
+    metrics.usagePanel.rows.join(" | ").includes("输出 200 tok"), metrics.usagePanel);
+  check("上下文面板显示已用占比与总量",
+    metrics.contextPanel.open && metrics.contextPanel.head.includes("上下文已用") &&
+    metrics.contextPanel.head.includes("~183K / 1M"), metrics.contextPanel);
   const expectedSegments = [
-    [18.3 * (1700 / 142500), "ctx-system"],
-    [18.3 * (6800 / 142500), "ctx-tools"],
-    [18.3 * (134000 / 142500), "ctx-messages"],
+    [18 * (1700 / 142500), "cm-system"],
+    [18 * (6800 / 142500), "cm-tools"],
+    [18 * (134000 / 142500), "cm-messages"],
   ];
-  check("环描边反映占用百分比", /^[\d.]+[, ]/.test(panel.dash) && Math.abs(Number.parseFloat(panel.dash) - 34.5575 * 0.183) < 0.05, panel.dash);
-  check("面板显示「上下文已用 18%」与总量", panel.headline.includes("上下文已用") && panel.headline.includes("18%") && panel.headline.includes("~183.0k") && panel.headline.includes("1.0M"), panel.headline);
   check(
-    "分段条按构成比例切段",
-    panel.segments.length === 3 &&
-      panel.segments.every((segment, index) => segment.cls === expectedSegments[index][1] && Math.abs(segment.width - expectedSegments[index][0]) < 0.05),
-    panel.segments,
+    "上下文分段条按构成比例切段",
+    metrics.contextPanel.segments.length === 3 &&
+      metrics.contextPanel.segments.every((segment, index) => segment.cls === expectedSegments[index][1] && Math.abs(segment.width - expectedSegments[index][0]) < 0.05),
+    metrics.contextPanel.segments,
   );
   check(
-    "图例列出三行构成与 token 数",
-    panel.legend.length === 3 &&
-      panel.legend[0].includes("系统提示词") && panel.legend[0].includes("~1.7k") &&
-      panel.legend[1].includes("工具定义") && panel.legend[1].includes("~6.8k") &&
-      panel.legend[2].includes("对话消息") && panel.legend[2].includes("~134.0k"),
-    panel.legend,
+    "上下文图例列出三行构成与 token 数",
+    metrics.contextPanel.legend.length === 3 &&
+      metrics.contextPanel.legend[0].includes("系统提示词") && metrics.contextPanel.legend[0].includes("~1.7K") &&
+      metrics.contextPanel.legend[1].includes("工具定义") && metrics.contextPanel.legend[1].includes("~6.8K") &&
+      metrics.contextPanel.legend[2].includes("对话消息") && metrics.contextPanel.legend[2].includes("~134K"),
+    metrics.contextPanel.legend,
   );
-  check("保留 Token 明细", panel.tokenRows >= 5, panel.tokenRows);
-  check("面板不出窗口", panel.fits, panel);
-  await screenshot("composer-context-panel.png");
+  check("面板不出窗口", metrics.usagePanel.insideWindow && metrics.contextPanel.insideWindow, metrics);
+  check("同一时刻只开一个面板", metrics.openCount === 1, metrics.openCount);
+  check("点面板外收起", metrics.closedOnOutside === 0, metrics.closedOnOutside);
+  check("占用环弧长随百分比变化", Math.abs(Number.parseFloat(metrics.dash) - 34.5575 * 0.18) < 0.05, metrics.dash);
+  await screenshot("composer-metrics.png");
 
-  // 浅色主题下同一面板仍分段可读
+  // 浅色主题下指标行仍在、上下文占比可读
   await evaluate(`document.documentElement.dataset.theme = "light"`);
   await sleep(400);
-  const lightSegments = await evaluate(`document.querySelectorAll("#stats-popover .ctx-seg").length`);
-  check("浅色主题下分段条保持", lightSegments === 3, lightSegments);
-  await screenshot("composer-context-panel-light.png");
+  const lightMetrics = await evaluate(`(() => {
+    const row = document.getElementById("composer-metrics");
+    return { text: row.textContent.replace(/\\s+/g, " ").trim(), visible: !row.hidden && row.getBoundingClientRect().height > 0 };
+  })()`);
+  check("浅色主题下指标行保持", lightMetrics.visible && lightMetrics.text.includes("18%"), lightMetrics);
+  await screenshot("composer-metrics-light.png");
   await evaluate(`document.documentElement.dataset.theme = "dark"`);
 
   // --- 窄窗口（小窗尺寸）：抽屉不能越出窗口 ---------------------------------------

@@ -212,6 +212,7 @@ function createHarness(stateGates = new Map(), options = {}) {
     readSessionCwd: options.readSessionCwd || (async () => "/project"),
     getSessionsRoot: () => "/sessions",
     getAgentKernel: options.getAgentKernel,
+    getKernelConfig: options.getKernelConfig,
     getRuntimeReady: options.getRuntimeReady,
     SessionHistoryStore: EmptyHistoryStore,
     UsageStore: EmptyUsageStore,
@@ -346,6 +347,74 @@ test("切换内核可取消；确认后只停空闲频道，不中断运行中�
   clients[0].emit("event", { type: "agent_settled" });
   await waitFor(() => { manager.reapPool(); return !manager.pool.has(old.sessionFile); });
   assert.equal(manager.pool.has(old.sessionFile), false);
+});
+
+test("内核与新会话准备完成之前保留旧频道，成功后一次接管", async (t) => {
+  const gate = deferred();
+  const { manager, clients } = createHarness(new Map([[2, gate.promise]]));
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const original = manager.activeChannel();
+  let persisted = false;
+  const switching = manager.switchKernel({ id: "dsh", path: process.execPath }, { commit: () => {
+    assert.equal(manager.activeChannel(), original);
+    assert.equal(original.client.running, true);
+    persisted = true;
+  } });
+  await waitFor(() => clients.length === 2);
+  assert.equal(manager.activeChannel(), original);
+  assert.equal(manager.getActiveKernel().id, "pi");
+  assert.equal(persisted, false);
+  gate.resolve();
+  const result = await switching;
+  assert.equal(persisted, true);
+  assert.equal(result.bundle.kernel, "dsh");
+  assert.equal(result.bundle.agentKernel.path, process.execPath);
+  assert.equal(manager.activeChannel().kernel, "dsh");
+  assert.equal(original.client.running, false);
+});
+
+test("目标内核首屏或配置持久化失败时，旧会话仍可正常发送", async (t) => {
+  const { manager, clients } = createHarness();
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const original = manager.activeChannel();
+  await assert.rejects(manager.switchKernel({ id: "dsh", path: process.execPath }, {
+    commit: () => { throw new Error("disk full"); },
+  }), /disk full/);
+  assert.equal(manager.activeChannel(), original);
+  assert.equal(manager.getActiveKernel().id, "pi");
+  assert.equal(clients[1].running, false);
+  assert.equal((await manager.sendCommand({ type: "prompt", message: "still usable" })).success, true);
+});
+
+test("迟到的内核切换不能覆盖用户随后选择的项目", async (t) => {
+  const gate = deferred();
+  const { manager, clients } = createHarness(new Map([[2, gate.promise]]));
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  let persisted = false;
+  const switching = manager.switchKernel({ id: "dsh", path: process.execPath }, { commit: () => { persisted = true; } });
+  await waitFor(() => clients.length === 2);
+  await manager.connectProject("/other");
+  gate.resolve();
+  await assert.rejects(switching, (error) => error.stale === true);
+  assert.equal(manager.activeChannel().cwd, "/other");
+  assert.equal(manager.activeChannel().kernel, "pi");
+  assert.equal(persisted, false);
+  assert.equal(clients[1].running, false);
+});
+
+test("外部内核不受 Pi 同名供应商的模型过滤影响", async (t) => {
+  const { manager } = createHarness(new Map(), {
+    readModelsConfig: () => ({ providers: { shared: { name: "Pi", models: [{ id: "pi-only" }] } } }),
+    availableModels: [{ provider: "shared", id: "dsh-only", providerName: "DSH provider" }],
+  });
+  t.after(() => manager.killAllChannels());
+  await manager.connectProject("/project");
+  const { bundle } = await manager.switchKernel({ id: "dsh", path: process.execPath });
+  assert.equal(bundle.models[0].id, "dsh-only");
+  assert.equal(bundle.providerNames.shared, "DSH provider");
 });
 
 test("切换代理时运行中的频道完成后才被回收", async (t) => {

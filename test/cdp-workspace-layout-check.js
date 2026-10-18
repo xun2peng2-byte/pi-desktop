@@ -103,8 +103,9 @@ async function main() {
   assert(wide.composer.width <= 820, `输入框超过阅读宽度: ${wide.composer.width}px`);
   assert(wide.composerControls.length === 2 && wide.composerControls[0] === "picker-anchor composer-picker-anchor",
     `模型选择器未独占输入框左侧控件: ${JSON.stringify(wide.composerControls)}`);
-  assert(wide.composerRight[0] === "composer-session-controls" && wide.composerRight[1] === "picker-anchor composer-stats-anchor",
-    `模型/推理等级未放在输入框右下侧（占用环之前）: ${JSON.stringify(wide.composerRight)}`);
+  assert(wide.composerRight[0] === "composer-session-controls" && wide.composerRight.at(-1) === "btn-send" &&
+    !wide.composerRight.some((item) => String(item).includes("composer-stats-anchor")),
+    `模型/推理等级未放在输入框右下侧: ${JSON.stringify(wide.composerRight)}`);
   assert(wide.fastHidden, "未登录 Codex 时不应显示 Fast 开关");
 
   const globalModules = await evaluate(`(async () => {
@@ -161,22 +162,24 @@ async function main() {
 
   const contextSummary = await evaluate(`(() => {
     applyStats({ contextUsage: { percent: 44, tokens: 4400, contextWindow: 10000 }, tokens: { total: 23800 }, cost: 1.2345 });
+    const row = document.getElementById("composer-metrics");
     const withUsage = {
-      dash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
-      tip: document.getElementById("stats").getAttribute("data-tip"),
+      dash: row.querySelector(".cm-ring-fill").getAttribute("stroke-dasharray"),
+      tip: row.querySelector(".cm-context").getAttribute("data-tip"),
+      text: row.textContent,
     };
     applyStats({ tokens: { total: 23800 }, cost: 1.2345 });
     const withoutUsage = {
-      dash: document.querySelector("#stats .ctx-ring-fill").style.strokeDasharray,
-      idle: document.getElementById("stats").classList.contains("idle"),
+      hasContext: !!row.querySelector(".cm-context"),
+      text: row.textContent,
     };
     return { withUsage, withoutUsage };
   })()`);
-  assert(Math.abs(Number.parseFloat(contextSummary.withUsage.dash) - 34.5575 * 0.44) < 0.05,
+  assert(Math.abs(Number.parseFloat(contextSummary.withUsage.dash) - 32.6726 * 0.44) < 0.05,
     `上下文占用环未反映占用百分比: ${JSON.stringify(contextSummary.withUsage)}`);
   assert(contextSummary.withUsage.tip.includes("44%"), `占用环缺少占用提示: ${contextSummary.withUsage.tip}`);
-  assert(contextSummary.withoutUsage.idle && contextSummary.withoutUsage.dash.startsWith("0"),
-    `无占用数据时占用环异常: ${JSON.stringify(contextSummary.withoutUsage)}`);
+  assert(!contextSummary.withoutUsage.hasContext && contextSummary.withoutUsage.text.includes("23.8K tok"),
+    `无占用数据时指标行异常: ${JSON.stringify(contextSummary.withoutUsage)}`);
 
   const providerPicker = await evaluate(`(() => {
     window.__layoutOriginalModelState = { models: state.models, providerNames: state.providerNames, providerMeta: state.providerMeta, session: state.session };

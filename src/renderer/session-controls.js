@@ -4,7 +4,7 @@
 // 会话控制：供应商、模型与思考强度选择器
 // ---------------------------------------------------------------------------
 
-const LEVEL_LABELS = { off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
+const LEVEL_LABELS = { default: "默认", off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
 const LEVEL_DESCS = {
   off: "不思考，直接回答",
   minimal: "极少量推理",
@@ -20,11 +20,11 @@ let openPickerPane = null; // 已展开的抽屉："model" | "effort" | null
 const lastModelByProvider = new Map();
 
 function closeAllPopovers() {
-  for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.statsPopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
   setPickerPaneState(null);
-  for (const btn of [els.modelPicker, els.permissionPicker, els.btnTheme, els.stats, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.permissionPicker, els.btnTheme, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -569,7 +569,6 @@ function refreshStats() {
     if (!res || !res.success) return;
     if (cwd !== state.cwd || file !== state.activeFile) return;
     applyStats(res.data);
-    if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
   })().finally(() => {
     statsRefreshPromise = null;
     if (statsRefreshQueued) {
@@ -580,131 +579,66 @@ function refreshStats() {
   return statsRefreshPromise;
 }
 
-// --- 上下文占用环 + 构成面板（对齐 dsh 的 composer 占用指示） -------------------
+// --- 运行指标（输入框下方一行） ------------------------------------------------
+// 轮/步、tokens、缓存命中率、上下文占用都在这里汇总；tok/s 按本进程实测的
+// 每步窗口累加成整段会话速度（与 dsh 同口径），按会话文件记住，切回来仍显示。
 
-/** 环几何：14px viewBox、2px 描边，与 dsh 的占用环一致 */
-const RING_RADIUS = 5.5;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-/** 面板图例行：数组顺序即分段条的颜色顺序 */
-const CONTEXT_ROWS = [
-  { key: "systemTokens", label: "系统提示词", cls: "ctx-system" },
-  { key: "toolsTokens", label: "工具定义", cls: "ctx-tools" },
-  { key: "messageTokens", label: "对话消息", cls: "ctx-messages" },
-];
+const runMetricsState = {
+  byFile: new Map(), // sessionFile -> { llmMs, decodeMs, decodeTokens, ttftMs, ttftSteps }
+  stepStartedAt: null,
+  firstDeltaAt: null,
+};
 
-els.stats.innerHTML =
-  '<svg class="ctx-ring" viewBox="0 0 14 14" aria-hidden="true">' +
-  `<circle class="ctx-ring-track" cx="7" cy="7" r="${RING_RADIUS}"/>` +
-  `<circle class="ctx-ring-fill" cx="7" cy="7" r="${RING_RADIUS}" transform="rotate(-90 7 7)"/>` +
-  '</svg><span class="ctx-ring-label"></span>';
+function metricsFileKey() {
+  return state.activeFile || "__pending__";
+}
 
-function contextPercent() {
-  const cu = (state.stats && state.stats.contextUsage) || {};
+/** 新的助手步开始（message_start）：起计时，等首个增量。 */
+function noteRunStepStart() {
+  runMetricsState.stepStartedAt = Date.now();
+  runMetricsState.firstDeltaAt = null;
+}
+
+/** 首个流式增量到达：tok/s 的窗口从这里开始（不含首字等待）。 */
+function noteRunStepDelta() {
+  if (runMetricsState.stepStartedAt && !runMetricsState.firstDeltaAt) runMetricsState.firstDeltaAt = Date.now();
+}
+
+/** 一步结束（message_end）：把本步用时与输出 token 累加进会话总计并刷新指标行。 */
+function noteRunStepEnd(usage) {
+  const next = PiRunMetrics.addStep(runMetricsState.byFile.get(metricsFileKey()), {
+    outputTokens: usage && usage.output,
+    startedAt: runMetricsState.stepStartedAt,
+    firstDeltaAt: runMetricsState.firstDeltaAt,
+    endedAt: Date.now(),
+  });
+  if (next) runMetricsState.byFile.set(metricsFileKey(), next);
+  runMetricsState.stepStartedAt = null;
+  runMetricsState.firstDeltaAt = null;
+  refreshRunMetrics();
+}
+
+/** 重算并渲染指标行；没有可展示的数据时整行隐藏。 */
+function refreshRunMetrics() {
+  if (!els.composerMetrics || !window.PiRunMetrics) return false;
+  const summary = PiRunMetrics.summarize({
+    stats: state.stats,
+    blocks: state.blocks,
+    timing: runMetricsState.byFile.get(metricsFileKey()) || null,
+  });
+  return PiRunMetrics.renderInto(els.composerMetrics, summary, { breakdown: state.contextBreakdown });
+}
+
+function contextPercentOf(stats) {
+  const cu = (stats && stats.contextUsage) || {};
   return cu.percent != null && isFinite(cu.percent) ? cu.percent : null;
-}
-
-function renderContextRing(percent) {
-  const clamped = percent == null ? 0 : Math.max(0, Math.min(100, percent));
-  const fill = els.stats.querySelector(".ctx-ring-fill");
-  if (fill) fill.style.strokeDasharray = `${(RING_CIRCUMFERENCE * clamped) / 100} ${RING_CIRCUMFERENCE}`;
-  els.stats.classList.toggle("warn", percent != null && percent >= 70);
-  els.stats.classList.toggle("danger", percent != null && percent >= 90);
-  els.stats.classList.toggle("idle", percent == null);
-  // 只有圆环时小百分比像加载动画，旁边直接写出数字。
-  const label = els.stats.querySelector(".ctx-ring-label");
-  if (label) label.textContent = percent == null ? "" : clamped < 1 ? "<1%" : `${Math.round(clamped)}%`;
-  PiTooltip.setText(els.stats, percent == null ? "上下文占用（压缩后暂无数据）" : `上下文已用 ${fmtPercent(percent)}%`);
-}
-
-/** 上下文构成总量；扩展未上报（如 Codex 通道）时为 0 */
-function contextBreakdownTotal() {
-  const bd = state.contextBreakdown;
-  if (!bd) return 0;
-  return CONTEXT_ROWS.reduce((sum, row) => sum + (Number(bd[row.key]) || 0), 0);
-}
-
-function statsRow(label, value, strong) {
-  return `<div class="stats-row"><span class="stats-label">${escapeHtml(label)}</span>` +
-    `<span class="stats-value${strong ? " strong" : ""}">${escapeHtml(value)}</span></div>`;
-}
-
-/** 占用条：有构成数据时按构成比例切段，否则退化为单段总量 */
-function contextBarHtml(percent) {
-  const bd = state.contextBreakdown;
-  const total = contextBreakdownTotal();
-  const segments = total > 0
-    ? CONTEXT_ROWS.map((row) => ({ cls: row.cls, width: (percent * (Number(bd[row.key]) || 0)) / total }))
-    : [{ cls: "", width: percent }];
-  return segments
-    .filter((segment) => segment.width > 0)
-    .map((segment) => `<span class="ctx-seg ${segment.cls}" style="width:${segment.width}%"></span>`)
-    .join("");
-}
-
-function contextSectionHtml() {
-  const pct = contextPercent();
-  if (pct == null) return '<div class="popover-title">上下文</div><div class="stats-empty">压缩后暂无占用数据</div>';
-  const cu = state.stats.contextUsage;
-  const total = contextBreakdownTotal();
-  let html =
-    '<div class="ctx-head"><span class="ctx-headline">上下文已用</span>' +
-    `<span class="ctx-pct">${fmtPercent(pct)}%</span>` +
-    `<span class="ctx-figures">~${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)}</span></div>` +
-    `<div class="ctx-bar">${contextBarHtml(pct)}</div>`;
-  if (total > 0) {
-    html += '<p class="stats-empty">构成分段为估算；总量以 Pi 报告为准。</p>';
-    html += '<div class="ctx-legend">' + CONTEXT_ROWS.map((row) =>
-      `<div class="ctx-legend-row"><span class="ctx-swatch ${row.cls}"></span>` +
-      `<span class="ctx-legend-label">${row.label}</span>` +
-      `<span class="ctx-legend-value">~${fmtTokens(state.contextBreakdown[row.key])}</span></div>`).join("") + "</div>";
-  }
-  return html;
-}
-
-function renderStatsPopover() {
-  const d = state.stats;
-  if (!d) {
-    els.statsPopover.innerHTML = '<div class="stats-empty">暂无统计数据</div>';
-    return;
-  }
-  const t = d.tokens || {};
-
-  let html = contextSectionHtml();
-
-  html += '<div class="popover-title">Token 明细</div><div class="stats-grid">';
-  html += statsRow("输入", fmtTokens(t.input));
-  html += statsRow("输出", fmtTokens(t.output));
-  html += statsRow("缓存读取", fmtTokens(t.cacheRead));
-  html += statsRow("缓存写入", fmtTokens(t.cacheWrite));
-  html += statsRow("总计", fmtTokens(t.total), true);
-  html += "</div>";
-
-  html += '<div class="popover-title">会话</div><div class="stats-grid">';
-  html += statsRow("用户消息", String(d.userMessages ?? 0));
-  html += statsRow("助手消息", String(d.assistantMessages ?? 0));
-  html += statsRow("工具调用", String(d.toolCalls ?? 0));
-  html += statsRow("总消息数", String(d.totalMessages ?? 0));
-  html += "</div>";
-
-  if (typeof d.cost === "number") {
-    html += '<div class="popover-title">成本</div>';
-    html += `<div class="stats-cost">$${d.cost.toFixed(4)}</div>`;
-  }
-  els.statsPopover.innerHTML = html;
 }
 
 /** 内置扩展上报的上下文构成（{systemTokens, toolsTokens, messageTokens} 或 null） */
 function applyContextBreakdown(payload) {
   state.contextBreakdown = payload && typeof payload === "object" ? payload : null;
-  if (!els.statsPopover.classList.contains("hidden")) renderStatsPopover();
+  refreshRunMetrics();
 }
-
-els.stats.addEventListener("click", (e) => {
-  e.stopPropagation();
-  renderStatsPopover();
-  togglePopover(els.statsPopover, els.stats);
-  if (!els.statsPopover.classList.contains("hidden")) refreshStats();
-});
 
 // 上下文占用提醒：≥85% 提示一次（按会话去重），回落到 70% 以下后允许再次提醒
 let contextWarnedFor = null;
@@ -726,12 +660,9 @@ function maybeWarnContextUsage(percent) {
 }
 
 function applyStats(data) {
-  state.stats = data;
-  const percent = data.contextUsage && data.contextUsage.percent != null && isFinite(data.contextUsage.percent)
-    ? data.contextUsage.percent
-    : null;
-  renderContextRing(percent);
-  maybeWarnContextUsage(percent);
+  state.stats = data && typeof data === "object" ? data : null;
+  refreshRunMetrics();
+  maybeWarnContextUsage(contextPercentOf(state.stats));
 }
 
 // ---------------------------------------------------------------------------

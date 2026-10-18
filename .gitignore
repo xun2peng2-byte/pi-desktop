@@ -15,6 +15,7 @@ native/usage-parser/target/
 *.log
 
 # 测试文件仅在本地保留，不提交到仓库
+# 已被 Git 跟踪的测试文件需取消跟踪，以下忽略规则才会生效
 test/
 tests/
 __tests__/

@@ -124,7 +124,8 @@ html[data-immersive="true"] .chat-scroll-region,
 html[data-immersive="true"] .widget-area,
 html[data-immersive="true"] .queue-chips,
 html[data-immersive="true"] .todo-panel,
-html[data-immersive="true"] #composer {
+html[data-immersive="true"] #composer,
+html[data-immersive="true"] #composer-metrics {
   position: relative;
   z-index: 1;
 }
@@ -147,7 +148,7 @@ html[data-immersive="true"] .chat-empty {
   html[data-immersive="true"] .chat-surface::before {
     background: color-mix(in srgb, var(--bg) 28%, transparent);
   }
-  html[data-immersive="true"] :is(.todo-panel, #composer) { width: calc(100% - 24px); }
+  html[data-immersive="true"] :is(.todo-panel, #composer, #composer-metrics) { width: calc(100% - 24px); }
   html[data-immersive="true"] #composer { margin-bottom: 12px; }
 }
 

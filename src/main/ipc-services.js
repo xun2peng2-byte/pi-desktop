@@ -88,6 +88,7 @@ function registerFileAndOpeners(deps) {
   deps.registerFileIpc({
     openDefaultPath: (target) => projectOpeners.openDefaultPath(target),
     mapAgentPath: deps.mapAgentPath,
+    filePreview: deps.filePreview,
     ipcMain: deps.ipcMain,
     shell: deps.shell,
     path: deps.path,

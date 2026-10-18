@@ -47,6 +47,8 @@ const GeneralSettings = (() => {
     });
     renderTranscriptView();
     PiTranscriptView.subscribe(renderTranscriptView);
+    renderBusyEnter();
+    SendMode.subscribe(renderBusyEnter);
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.stopPropagation(); close(); }
@@ -84,6 +86,16 @@ const GeneralSettings = (() => {
       view.MODES.map((value) => ({ value, label: view.MODE_LABELS[value] })), "工作步骤展示", false, view.setMode);
     syncPreferenceSelect("collapse", view.getCollapseTiming(),
       view.COLLAPSE_TIMINGS.map((value) => ({ value, label: view.TIMING_LABELS[value] })), "工作步骤收起时机", verbose, view.setCollapseTiming);
+  }
+
+  /** 繁忙时的发送行为（DSH 的 busyEnter）：排队发送 / 插话发送，纯前端偏好。 */
+  function renderBusyEnter() {
+    const mode = SendMode.get();
+    field("busy-enter-desc").textContent = mode === "steer"
+      ? "运行中按 Enter 插话：不中断当前回复，在当前步骤结束后送达；Ctrl+Enter 排队发送。插话仅 Pi 内核可用。"
+      : "运行中按 Enter 排队：当前回复完成后自动发送；Ctrl+Enter 插话发送。插话仅 Pi 内核可用。";
+    syncPreferenceSelect("busy-enter", mode,
+      ["queue", "steer"].map((value) => ({ value, label: SendMode.LABELS[value] })), "繁忙时的发送行为", false, SendMode.set);
   }
 
   function selectPage(page) {

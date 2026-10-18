@@ -298,45 +298,12 @@
 .project-item .run-spin { margin-left: 2px; }
 .project-item.running .project-icon { color: var(--accent); }
 
-/* ---------------- 上下文占用环 + 构成面板 ---------------- */
-
-.stats-btn { cursor: pointer; background: transparent; transition: border-color 0.18s var(--ease), background 0.18s var(--ease), color 0.18s var(--ease), box-shadow 0.18s var(--ease); }
-.stats-btn:hover { border-color: var(--border-strong); color: var(--text); background: var(--tint); }
-.stats-btn.open { border-color: var(--accent-border); box-shadow: var(--ring); }
-.stats-btn.idle { opacity: 0.6; }
-
-.ctx-ring { width: 18px; height: 18px; display: block; }
-.ctx-ring-track { fill: none; stroke: var(--border-strong); stroke-width: 2; }
-.ctx-ring-fill { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray 0.35s var(--ease), stroke 0.2s var(--ease); }
-.stats-btn.warn .ctx-ring-fill { stroke: var(--yellow); }
-.stats-btn.danger .ctx-ring-fill { stroke: var(--red); }
-
-.stats-popover { width: 320px; padding: 10px 12px 12px; }
-.ctx-head { display: flex; align-items: baseline; gap: 6px; padding: 2px 2px 8px; }
-.ctx-headline { font-size: 12.5px; color: var(--text-dim); }
-.ctx-pct { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.ctx-figures { margin-left: auto; font-size: 11.5px; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.ctx-bar { display: flex; gap: 2px; height: 6px; margin: 0 2px 8px; border-radius: 999px; background: var(--tint); overflow: hidden; }
-.ctx-seg { display: block; height: 100%; background: var(--accent); transition: width 0.35s var(--ease); }
-.ctx-system { background: var(--ctx-system); }
-.ctx-tools { background: var(--ctx-tools); }
-.ctx-messages { background: var(--ctx-messages); }
-.ctx-legend { padding: 0 2px 2px; }
-.ctx-legend-row { display: flex; align-items: center; gap: 8px; padding: 3.5px 0; font-size: 12.5px; }
-.ctx-swatch { width: 9px; height: 9px; flex: none; border-radius: 3px; }
-.ctx-legend-label { color: var(--text-dim); }
-.ctx-legend-value { margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+/* ---------------- 供应商额度条 ---------------- */
 
 .usage-bar { height: 6px; border-radius: 999px; background: var(--tint); overflow: hidden; margin: 0 2px 4px; }
 .usage-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.35s var(--ease); }
 .usage-fill.warn { background: var(--yellow); }
 .usage-fill.danger { background: var(--red); }
-.stats-grid { padding: 0 2px 4px; }
-.stats-row { display: flex; justify-content: space-between; align-items: baseline; padding: 3.5px 0; font-size: 12.5px; }
-.stats-label { color: var(--text-dim); }
-.stats-value { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.stats-value.strong { font-weight: 700; color: var(--accent); }
-.stats-cost { font-size: 18px; font-weight: 650; padding: 2px 2px 4px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .stats-empty { font-size: 12px; color: var(--text-faint); padding: 4px 2px 8px; }
 
 /* ---------------- 自定义供应商管理弹窗 ---------------- */

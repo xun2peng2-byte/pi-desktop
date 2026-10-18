@@ -142,22 +142,23 @@ test("memory tool loads through Pi and injects fresh request-local data without 
   const context = { cwd: ctx.cwd, sessionManager: { getSessionFile: () => ctx.sessionFile }, ui: { notify: (message) => notices.push(message) } };
   const user = { role: "user", content: "hello", timestamp: 1 };
   const initial = { messages: [user] };
-  assert.match((await handler(initial, context)).messages.at(-1).content, /"active":false/);
+  assert.match((await handler(initial, context)).messages[0].content, /"active":false/);
   await assert.rejects(tool.execute("a", { action: "save", ...payload() }, undefined, undefined, context), /关闭/);
   service.store.configure({ enabled: true }, ctx);
   const saved = await tool.execute("b", { action: "save", ...payload() }, undefined, undefined, context);
   const item = JSON.parse(saved.content[0].text).item;
   const first = await handler(initial, context);
-  assert.match(first.messages.at(-1).content, /简短的中文回答/);
-  assert.equal(first.messages.at(-1).display, false);
+  assert.match(first.messages[0].content, /简短的中文回答/);
+  assert.equal(first.messages[0].display, false);
+  assert.equal(first.messages[1], user, "记忆位于原始对话之前");
   assert.equal(initial.messages.length, 1, "不改变原始会话消息数组");
   const edited = service.store.mutate("save", { ...item, text: "手动改成详细回答" }, ctx).item;
   const next = await handler({ messages: first.messages }, context);
   assert.equal(next.messages.length, 2, "旧注入不累计");
-  assert.match(next.messages.at(-1).content, /详细回答/);
-  assert.doesNotMatch(next.messages.at(-1).content, /简短的中文回答/);
+  assert.match(next.messages[0].content, /详细回答/);
+  assert.doesNotMatch(next.messages[0].content, /简短的中文回答/);
   await tool.execute("c", { action: "delete", id: edited.id, revision: edited.revision }, undefined, undefined, context);
-  assert.doesNotMatch((await handler(initial, context)).messages.at(-1).content, /详细回答/);
+  assert.doesNotMatch((await handler(initial, context)).messages[0].content, /详细回答/);
   assert.deepEqual(notices, []);
   delete process.env.PI_DESKTOP_MEMORY_BRIDGE;
   await handler(initial, context); await handler(initial, context);
@@ -166,7 +167,7 @@ test("memory tool loads through Pi and injects fresh request-local data without 
   assert.ok(require("../src/main/rpc-client").DESKTOP_EXTENSION_PATHS.includes(extensionPath));
 });
 
-test("real Pi sessions send current memories to the model but never persist injected memory messages", async (t) => {
+test("real Pi sessions preserve the request prefix and never persist injected memory messages", { timeout: 60000 }, async (t) => {
   const { options, ctx, root } = setup(t);
   const service = new MemoryService(options);
   await service.startBridge(); t.after(() => service.shutdown());
@@ -210,13 +211,19 @@ test("real Pi sessions send current memories to the model but never persist inje
   const first = await create();
   await first.session.prompt("hello");
   assert.match(JSON.stringify(requests.at(-1).messages), /remembered-unique-value/);
+  const { convertResponsesMessages } = await import("../vendor/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js");
+  const inputs = (context) => convertResponsesMessages(model, context, new Set([model.provider]));
+  const expectedPrefix = inputs({ messages: [...requests.at(-1).messages, first.session.messages.at(-1)] });
+  await first.session.prompt("continue with unchanged memory");
+  assert.deepEqual(inputs(requests.at(-1)).slice(0, expectedPrefix.length), expectedPrefix,
+    "未变更的记忆必须留在固定位置，后续请求才能复用上一请求的完整前缀");
   const second = await create();
   await second.session.prompt("new chat");
   assert.match(JSON.stringify(requests.at(-1).messages), /remembered-unique-value/);
   service.store.mutate("delete", item, ctx);
   await second.session.prompt("after deletion");
   assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /remembered-unique-value/);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
   for (const { session, manager } of [first, second]) {
     assert.doesNotMatch(JSON.stringify(session.messages), /remembered-unique-value|pi-desktop-memory/);
     assert.doesNotMatch(fs.readFileSync(manager.getSessionFile(), "utf8"), /remembered-unique-value|pi-desktop-memory/);

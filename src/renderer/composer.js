@@ -1289,7 +1289,7 @@ async function resolveChatReferenceContext(referenceAtts) {
   return { references: [], context: "" };
 }
 
-async function sendCurrentInput() {
+async function sendCurrentInput({ complementary = false } = {}) {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
   // 「/plan 要做的事」：进入计划模式，后面的内容照常发出；只有 /plan 时只切换模式
@@ -1401,13 +1401,14 @@ async function sendCurrentInput() {
 
     const item = { id: ++queueSeq, rawText: text, rawHtml: richHtml, atts, message, images };
 
-    // 运行中：默认进入本地队列等待（chip 上可「插队」立即中断插入，或「取回」回到输入框）
+    // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
     if (state.isStreaming) {
+      if (resolveBusySendMode(complementary) === "steer") return await steerQueueItem(item);
       const qs = queueState();
       qs.items.push(item);
       qs.paused = false;
       renderQueueChips();
-      toast("已加入队列，当前回复完成后自动发送", "info", 2600);
+      toast(steerAvailable() ? "已加入队列，当前回复完成后自动发送（Ctrl+Enter 插话）" : "已加入队列，当前回复完成后自动发送", "info", 2600);
       return true;
     }
     return await sendQueueItem(item);
@@ -1423,7 +1424,7 @@ async function sendCurrentInput() {
   }
 }
 
-els.btnSend.addEventListener("click", sendCurrentInput);
+els.btnSend.addEventListener("click", (event) => sendCurrentInput({ complementary: event.ctrlKey || event.metaKey }));
 
 /**
  * 由其他模块代用户发一条纯文本消息（Artifact 选区修改、执行计划等），输入框里的草稿保持不动。
@@ -1474,8 +1475,7 @@ function addComposerQuote(value) {
 
 window.ChatComposer = { addDatabaseReference, addContextReference, addText: addComposerText, addQuote: addComposerQuote, hideDbRefPopover, hideContextReferencePopup };
 els.btnStop.addEventListener("click", () => {
-  abortRequested = true; // 主动中断不播放完成提示音
-  api.command({ type: "abort" });
+  abortCurrentRun();
 });
 
 // --- 输入法（IME）组合保护 --------------------------------------------------
@@ -1651,12 +1651,14 @@ els.input.addEventListener("keydown", (e) => {
       return;
     }
   }
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
     e.preventDefault();
-    sendCurrentInput();
+    const complementary = e.ctrlKey || e.metaKey;
+    // 空输入框 Ctrl+Enter：把排队消息全部插话发送
+    if (complementary && !els.input.value.trim() && !state.pendingAttachments.length && steerAllQueued()) return;
+    sendCurrentInput({ complementary });
   } else if (e.key === "Escape" && state.isStreaming) {
-    abortRequested = true;
-    api.command({ type: "abort" });
+    abortCurrentRun();
   }
 });
 

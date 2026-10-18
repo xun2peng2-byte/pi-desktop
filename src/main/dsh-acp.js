@@ -28,6 +28,30 @@ function contentText(content) {
   return "";
 }
 
+function contentImages(content) {
+  if (!content) return [];
+  if (Array.isArray(content)) return content.flatMap(contentImages);
+  if (content.type === "image") return [{ type: "image", data: content.data, mimeType: content.mimeType }];
+  return content.content ? contentImages(content.content) : [];
+}
+
+const IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function promptImages(images) {
+  if (images == null) return [];
+  if (!Array.isArray(images)) throw new TypeError("DSH 图片附件必须是数组");
+  return images.map((image) => {
+    const inline = typeof image?.data === "string" && image.data.match(/^data:([^;]+);base64,(.*)$/);
+    const data = inline ? inline[2] : image?.data;
+    const mimeType = inline ? inline[1] : image?.mimeType;
+    if (!IMAGE_MEDIA_TYPES.has(mimeType)) throw new TypeError("DSH 图片附件需要 PNG、JPEG、WebP 或 GIF");
+    if (typeof data !== "string" || !data || Buffer.from(data, "base64").toString("base64") !== data) {
+      throw new TypeError("DSH 图片附件需要有效的 base64 数据");
+    }
+    return { type: "image", data, mimeType };
+  });
+}
+
 function toolCallDescription(toolCall) {
   if (!toolCall || typeof toolCall !== "object") return "DeepSeek Harness 想要执行一个工作区操作。";
   const title = String(toolCall.title || toolCall.kind || "工具");
@@ -116,6 +140,8 @@ module.exports = {
   rpcError,
   bodyText,
   contentText,
+  contentImages,
+  promptImages,
   toolCallDescription,
   findToolCall,
   messageTextValue,

@@ -172,7 +172,8 @@ function setStreaming(on) {
     stopRunTimer();
     updateRunIndicator();
   }
-  renderQueueChips(); // 队列按钮文案随运行状态切换（插队/发送）
+  renderQueueChips(); // 队列按钮文案随运行状态切换（插话/插队/发送）
+  updateSendButtonTip();
 }
 
 function setConnDot(status) {
@@ -192,18 +193,70 @@ function setStatusEntry(key, text) {
 }
 
 // --- 本地发送队列 --------------------------------------------------------------
-// 运行中发送的消息默认进入本地队列（不直接 steer 插队）：
-// 当前回复完成后自动依序发出；chip 上可「插队」（立即中断当前回复并发送）
-// 或「取回」（从队列移除并放回输入框）。队列按会话文件保存，切走再切回仍在。
+// 借鉴 DSH 的 Queue / Steer：运行中发送有两种方式——
+//   排队发送：进入本地队列，当前回复完成后自动依序发出；
+//   插话发送：pi `steer`，不中断当前回复，在当前工具调用结束后作为用户消息送进本轮。
+// Enter 与发送按钮使用常规设置里的「繁忙时的发送行为」，Ctrl+Enter 使用另一种；
+// 输入框为空时 Ctrl+Enter 把排队消息全部插话发送。只有 Pi 内核支持插话，
+// Codex / DSH 内核始终排队，队列项上的「插队」仍是中断当前回复后立即发送。
+// 队列按会话文件保存，切走再切回仍在；Esc/停止时未送达的插话退回队列并暂停。
 
 let queueSeq = 0;
 let jumpPending = null; // 已点「插队」、等待当前回复中断后立即发送的队列项
+let queueCollapsed = false;
+let queueEditing = null; // { id, draft }：正在行内编辑的排队消息
+
+const SendMode = (() => {
+  const KEY = "piDesktop.busyEnter";
+  const LABELS = { queue: "排队发送", steer: "插话发送" };
+  const listeners = new Set();
+  const read = () => {
+    try { return localStorage.getItem(KEY) === "steer" ? "steer" : "queue"; } catch { return "queue"; }
+  };
+  return {
+    LABELS,
+    get: read,
+    set(value) {
+      try { localStorage.setItem(KEY, value === "steer" ? "steer" : "queue"); } catch { /* 只影响下次启动 */ }
+      for (const listener of listeners) listener(read());
+    },
+    subscribe(listener) { listeners.add(listener); },
+  };
+})();
+
+function steerAvailable() {
+  return !!state.isStreaming && (state.session?.kernel || "pi") === "pi";
+}
+
+/** 本次发送的实际方式：Enter/按钮用偏好，Ctrl+Enter 用另一种；不支持插话时一律排队。 */
+function resolveBusySendMode(complementary) {
+  if (!steerAvailable()) return "queue";
+  const preferred = SendMode.get();
+  if (!complementary) return preferred;
+  return preferred === "queue" ? "steer" : "queue";
+}
+
+function updateSendButtonTip() {
+  if (!els.btnSend) return;
+  let tip = "发送（Enter）";
+  if (state.isStreaming) {
+    const enter = resolveBusySendMode(false);
+    const other = resolveBusySendMode(true);
+    tip = `${SendMode.LABELS[enter]}（Enter）` + (other !== enter ? ` · Ctrl+Enter ${SendMode.LABELS[other]}` : "");
+  }
+  PiTooltip.setText(els.btnSend, tip);
+  els.btnSend.setAttribute("aria-label", tip);
+}
+SendMode.subscribe(() => {
+  updateSendButtonTip();
+  renderQueueChips();
+});
 
 function queueStateForFile(file) {
   const key = file || "__pending__";
   let qs = state.sendQueues.get(key);
   if (!qs) {
-    qs = { items: [], paused: false };
+    qs = { items: [], paused: false, steering: [] };
     state.sendQueues.set(key, qs);
   }
   return qs;
@@ -216,7 +269,7 @@ function queueState() {
 function pruneEmptySendQueues() {
   const activeKey = state.activeFile || "__pending__";
   for (const [key, queue] of state.sendQueues) {
-    if (key !== activeKey && !queue.items.length) state.sendQueues.delete(key);
+    if (key !== activeKey && !queue.items.length && !queue.steering.length) state.sendQueues.delete(key);
   }
 }
 
@@ -229,26 +282,74 @@ function chipLabel(item) {
   return label || "[消息]";
 }
 
+/** 纯文本消息才能行内编辑：附件、引用、技能展开都已拼进 message，改文字会对不上。 */
+function queueItemEditable(item) {
+  return !(item.atts && item.atts.length) && !(item.images && item.images.length) && item.message === item.rawText;
+}
+
+const QUEUE_ICONS = {
+  edit: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3-8 8H2.5v-3z" stroke-linejoin="round"/></svg>',
+  recall: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4L2.5 7.5 6 11" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 7.5h6.5a4 4 0 010 8H8" stroke-linecap="round"/></svg>',
+  remove: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round"/></svg>',
+  save: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevron: '<svg class="queue-head-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+function queueItemChip(item, qs) {
+  const label = chipLabel(item);
+  if (queueEditing && queueEditing.id === item.id) {
+    return `<div class="queue-chip local editing" data-qid="${item.id}">` +
+      `<span class="tag">编辑</span>` +
+      `<textarea class="queue-edit" rows="1" aria-label="编辑排队消息">${escapeHtml(queueEditing.draft)}</textarea>` +
+      `<button class="queue-icon" data-act="save" data-tip="保存排队消息（Enter）" aria-label="保存排队消息">${QUEUE_ICONS.save}</button>` +
+      `<button class="queue-icon" data-act="cancel-edit" data-tip="取消编辑（Esc）" aria-label="取消编辑">${QUEUE_ICONS.remove}</button>` +
+      `</div>`;
+  }
+  let primary;
+  if (steerAvailable()) primary = `<button class="queue-act jump" data-act="steer" data-tip="不中断当前回复，在当前步骤结束后插入这条消息">插话</button>`;
+  else if (state.isStreaming) primary = `<button class="queue-act jump" data-act="jump" data-tip="立即终止当前回复并发送此消息">插队</button>`;
+  else primary = `<button class="queue-act jump" data-act="jump" data-tip="立即发送">发送</button>`;
+  const editable = queueItemEditable(item);
+  return `<div class="queue-chip local" data-qid="${item.id}">` +
+    `<span class="tag${qs.paused ? " paused" : ""}">${qs.paused ? "已暂停" : "排队"}</span>` +
+    `<span class="queue-text" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+    primary +
+    `<button class="queue-icon" data-act="edit"${editable ? "" : " disabled"} data-tip="${editable ? "编辑排队消息" : "包含附件或引用，请「取回」后编辑"}" aria-label="编辑排队消息">${QUEUE_ICONS.edit}</button>` +
+    `<button class="queue-icon" data-act="recall" data-tip="取回：从队列移除并放回输入框" aria-label="取回到输入框">${QUEUE_ICONS.recall}</button>` +
+    `<button class="queue-icon" data-act="remove" data-tip="删除排队消息" aria-label="删除排队消息">${QUEUE_ICONS.remove}</button>` +
+    `</div>`;
+}
+
 function renderQueueChips() {
   const chips = [];
   const qs = queueState();
-  for (const item of qs.items) {
+  // 已插话、等待当前步骤结束后送达的消息
+  for (const item of qs.steering) {
     const label = chipLabel(item);
-    const jumpText = state.isStreaming ? "插队" : "发送";
-    const jumpTitle = state.isStreaming ? "立即终止当前回复并发送此消息" : "立即发送";
     chips.push(
-      `<div class="queue-chip local" data-qid="${item.id}">` +
-        `<span class="tag${qs.paused ? " paused" : ""}">${qs.paused ? "已暂停" : "排队"}</span>` +
-        `<span class="queue-text" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
-        `<button class="queue-act jump" data-act="jump" data-tip="${jumpTitle}">${jumpText}</button>` +
-        `<button class="queue-act" data-act="recall" data-tip="从队列移除并放回输入框">取回</button>` +
-        `</div>`
+      `<div class="queue-chip steering"><span class="tag">插话</span>` +
+      `<span class="queue-text" data-tip="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
+      `<span class="queue-note">当前步骤结束后送达</span></div>`
     );
   }
-  // pi 原生队列（扩展等 steer/followUp 进去的消息）：只读展示
-  for (const text of state.queue.steering) {
+  const items = qs.items;
+  if (items.length > 1) {
+    const steerAll = steerAvailable()
+      ? `<button class="queue-act jump" data-act="steer-all" data-tip="全部插话发送（输入框为空时 Ctrl+Enter）">全部插话</button>`
+      : "";
     chips.push(
-      `<div class="queue-chip"><span class="tag">插队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
+      `<div class="queue-head${queueCollapsed ? " collapsed" : ""}">` +
+      `<button class="queue-head-toggle" data-act="toggle" aria-expanded="${queueCollapsed ? "false" : "true"}">` +
+      `${QUEUE_ICONS.chevron}<span>${items.length} 条排队消息${qs.paused ? "（已暂停）" : ""}</span></button>${steerAll}</div>`
+    );
+  }
+  if (!(items.length > 1 && queueCollapsed)) {
+    for (const item of items) chips.push(queueItemChip(item, qs));
+  }
+  // pi 原生队列里不是本应用插话的消息（扩展等 steer/followUp 进去的）：只读展示
+  for (const text of state.queue.steering.slice(qs.steering.length)) {
+    chips.push(
+      `<div class="queue-chip"><span class="tag">插话</span><span class="queue-text">${escapeHtml(text)}</span></div>`
     );
   }
   for (const text of state.queue.followUp) {
@@ -256,7 +357,22 @@ function renderQueueChips() {
       `<div class="queue-chip"><span class="tag">排队</span><span class="queue-text">${escapeHtml(text)}</span></div>`
     );
   }
+  const focused = document.activeElement && document.activeElement.classList.contains("queue-edit");
   els.queueChips.innerHTML = chips.join("");
+  const editor = els.queueChips.querySelector(".queue-edit");
+  if (editor) {
+    autosizeQueueEditor(editor);
+    if (focused || queueEditing.focus) {
+      queueEditing.focus = false;
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    }
+  }
+}
+
+function autosizeQueueEditor(editor) {
+  editor.style.height = "auto";
+  editor.style.height = Math.min(editor.scrollHeight, 160) + "px";
 }
 
 /** 发送一个队列项；被拒时放回队首（不丢消息与附件） */
@@ -282,11 +398,9 @@ function autoThinkingLevel(message) {
 const visionWaiters = new Map();
 window.__visionWaiters = visionWaiters; // chat-events 的 __vision_stream__ 分发入口
 
-let visionSeq = 0;
-
 /** 发起流式识图；识别期间增量实时渲染到块上，返回完整结果。 */
 function visionDescribeStream(message, images, file, block) {
-  const requestId = `r${++visionSeq}`;
+  const requestId = crypto.randomUUID();
   return new Promise((resolve) => {
     visionWaiters.set(requestId, {
       resolve,
@@ -297,7 +411,7 @@ function visionDescribeStream(message, images, file, block) {
       },
     });
     api
-      .visionStream(message, images, file)
+      .visionStream(message, images, file, requestId)
       .then((res) => {
         if (!res || !res.ok) {
           visionWaiters.delete(requestId);
@@ -330,7 +444,9 @@ async function sendQueueItem(item) {
   let pendingVisionBlock = null;
   // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
-  const needsVision = images && images.length && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages();
+  // DSH 在适配器内按 ACP 能力处理图片，确保桌面与远程入口一致，并保留原图历史。
+  const needsVision = state.session?.kernel !== "dsh" && images && images.length
+    && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages();
   if (needsVision) {
     pendingVisionBlock = {
       kind: "user",
@@ -466,8 +582,7 @@ function jumpQueuedItem(qid) {
     return;
   }
   jumpPending = item;
-  abortRequested = true; // 主动中断不播放完成提示音
-  api.command({ type: "abort" }).then((res) => {
+  abortCurrentRun().then((res) => {
     // 中断失败（如进程已死）→ 消息放回队列，不丢
     if (res && res.success === false && jumpPending === item) {
       jumpPending = null;
@@ -498,12 +613,216 @@ function recallQueuedItem(qid) {
   els.input.focus();
 }
 
+// --- 插话（steer） -----------------------------------------------------------
+
+/** 插话发送：不中断当前回复，pi 在当前工具调用结束、下一次模型请求前送达。 */
+async function steerQueueItem(item) {
+  const file = state.activeFile;
+  const qs = queueStateForFile(file);
+  let message = item.message;
+  let images = item.images;
+  // 会话模型不识图：先识别成文字再插话（与排队发送的识图回退一致，只是不预渲染本地块）
+  if (images && images.length && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages()) {
+    qs.steering.push(item);
+    renderQueueChips();
+    const described = await visionDescribeStream(message, images, file, null);
+    qs.steering.splice(qs.steering.indexOf(item), 1);
+    if (described && described.ok && described.description) {
+      message = `${message}\n\n[图片内容（opencode/${described.modelId || "MiMo-V2.5"} 识别）]\n${described.description}`;
+      images = undefined;
+    } else {
+      toast(`图片识别失败（${(described && described.error) || "未知错误"}），图片将按原样发送`, "warning", 5000);
+    }
+    // 识别期间本轮已结束：改为普通发送，避免插话进空闲会话后无人处理
+    if (!state.isStreaming || state.activeFile !== file) {
+      qs.items.unshift({ ...item, message, images });
+      renderQueueChips();
+      if (state.activeFile === file) maybeDrainQueue();
+      return false;
+    }
+  }
+  // 先登记再发送：pi 可能在响应返回前就把插话送进本轮
+  qs.steering.push(item);
+  renderQueueChips();
+  const cmd = { type: "steer", message, __sessionFile: file };
+  if (images && images.length) cmd.images = images;
+  const res = await api.command(cmd);
+  const index = qs.steering.indexOf(item);
+  if (!res || res.success === false) {
+    if (index >= 0) qs.steering.splice(index, 1);
+    qs.items.unshift(item);
+    renderQueueChips();
+    if (!res || (!res.cancelled && !res.stale)) toast(`插话发送失败：${(res && res.error) || "未知错误"}，消息已放回队列`, "error");
+    if (state.activeFile === file && !state.isStreaming) maybeDrainQueue();
+    return false;
+  }
+  // 输入处理器（扩展）直接消费了这条插话：不会再出现在本轮里
+  if (res.data?.disposition === "handled" && index >= 0) {
+    qs.steering.splice(index, 1);
+    renderQueueChips();
+  }
+  return true;
+}
+
+function steerQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  if (!steerAvailable()) {
+    jumpQueuedItem(qid);
+    return;
+  }
+  const [item] = qs.items.splice(idx, 1);
+  qs.paused = false;
+  renderQueueChips();
+  steerQueueItem(item);
+}
+
+/** 把排队消息按先后全部插话发送（DSH：空输入框 Ctrl+Enter） */
+function steerAllQueued() {
+  if (!steerAvailable()) return false;
+  const qs = queueState();
+  if (!qs.items.length) return false;
+  const items = qs.items.splice(0);
+  qs.paused = false;
+  renderQueueChips();
+  (async () => {
+    for (const item of items) await steerQueueItem(item);
+  })();
+  return true;
+}
+
+/** 未送达的插话退回队首（Esc/停止、本轮意外结束或进程退出时调用） */
+function restoreSteeringToQueue(file, extraTexts = []) {
+  const qs = queueStateForFile(file);
+  const restored = qs.steering.splice(0);
+  for (const text of extraTexts) {
+    if (text) restored.push({ id: ++queueSeq, rawText: text, rawHtml: "", atts: [], message: text, images: [] });
+  }
+  if (!restored.length) return 0;
+  qs.items.unshift(...restored);
+  qs.paused = true;
+  if (file === state.activeFile) renderQueueChips();
+  return restored.length;
+}
+
+/**
+ * 用户主动中断：pi 的 abort 会继续处理仍在队列里的插话，
+ * 所以先 clear_queue 把它们拿回本地队列（暂停），再中断。
+ */
+async function abortCurrentRun() {
+  abortRequested = true; // 主动中断不播放完成提示音
+  const file = state.activeFile;
+  const qs = queueStateForFile(file);
+  if (qs.steering.length || state.queue.steering.length || state.queue.followUp.length) {
+    const cleared = await api.command({ type: "clear_queue", __sessionFile: file }).catch(() => null);
+    const data = cleared && cleared.success !== false ? cleared.data || {} : {};
+    const steering = Array.isArray(data.steering) ? data.steering : [];
+    const extra = steering.slice(qs.steering.length).concat(Array.isArray(data.followUp) ? data.followUp : []);
+    const restored = restoreSteeringToQueue(file, extra);
+    if (restored) toast(`已中断，${restored} 条未送达的插话已放回队列`, "info", 3200);
+  }
+  return api.command({ type: "abort" });
+}
+
+/** 事件簿记（含后台会话）：插话送达时出列；本轮结束或进程退出时退回未送达的插话。 */
+function noteSteerEvent(file, event) {
+  const qs = state.sendQueues && state.sendQueues.get(file || "__pending__");
+  if (!qs || !qs.steering.length) return;
+  if (event.type === "message_start" && event.message && event.message.role === "user") {
+    qs.steering.shift();
+    if (file === state.activeFile) renderQueueChips();
+  } else if (event.type === "agent_settled" && !event.autoRetryPending) {
+    // pi 不会再自动继续：残留的插话从 pi 队列清掉并退回本地队列，下一条照常排队发出
+    api.command({ type: "clear_queue", __sessionFile: file }).catch(() => {});
+    restoreSteeringToQueue(file);
+    qs.paused = false;
+  } else if (event.type === "__rpc_exit__") {
+    restoreSteeringToQueue(file);
+  }
+}
+
+// --- 行内编辑 / 删除 -----------------------------------------------------------
+
+function startQueueEdit(qid) {
+  const item = queueState().items.find((x) => x.id === qid);
+  if (!item || !queueItemEditable(item)) return;
+  queueEditing = { id: qid, draft: item.rawText, focus: true };
+  renderQueueChips();
+}
+
+function saveQueueEdit() {
+  if (!queueEditing) return;
+  const qs = queueState();
+  const item = qs.items.find((x) => x.id === queueEditing.id);
+  const text = queueEditing.draft.trim();
+  queueEditing = null;
+  if (!item) {
+    toast("编辑失败：这条消息可能已经开始发送", "warning");
+  } else if (!text) {
+    qs.items.splice(qs.items.indexOf(item), 1);
+  } else {
+    item.rawText = text;
+    item.rawHtml = "";
+    item.message = text;
+  }
+  renderQueueChips();
+}
+
+function cancelQueueEdit() {
+  queueEditing = null;
+  renderQueueChips();
+}
+
+function removeQueuedItem(qid) {
+  const qs = queueState();
+  const idx = qs.items.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  qs.items.splice(idx, 1);
+  if (queueEditing && queueEditing.id === qid) queueEditing = null;
+  renderQueueChips();
+}
+
 els.queueChips.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-act]");
-  if (!btn) return;
+  if (!btn || btn.disabled) return;
+  const act = btn.dataset.act;
+  if (act === "toggle") {
+    queueCollapsed = !queueCollapsed;
+    renderQueueChips();
+    return;
+  }
+  if (act === "steer-all") {
+    steerAllQueued();
+    return;
+  }
+  if (act === "save") return saveQueueEdit();
+  if (act === "cancel-edit") return cancelQueueEdit();
   const chip = btn.closest("[data-qid]");
   if (!chip) return;
   const qid = Number(chip.dataset.qid);
-  if (btn.dataset.act === "jump") jumpQueuedItem(qid);
-  else if (btn.dataset.act === "recall") recallQueuedItem(qid);
+  if (act === "steer") steerQueuedItem(qid);
+  else if (act === "jump") jumpQueuedItem(qid);
+  else if (act === "edit") startQueueEdit(qid);
+  else if (act === "recall") recallQueuedItem(qid);
+  else if (act === "remove") removeQueuedItem(qid);
+});
+
+els.queueChips.addEventListener("input", (e) => {
+  if (!e.target.classList.contains("queue-edit") || !queueEditing) return;
+  queueEditing.draft = e.target.value;
+  autosizeQueueEditor(e.target);
+});
+
+els.queueChips.addEventListener("keydown", (e) => {
+  if (!e.target.classList.contains("queue-edit")) return;
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    saveQueueEdit();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    cancelQueueEdit();
+  }
 });

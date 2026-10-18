@@ -25,8 +25,12 @@ function updateMissingFileChip(chip, result) {
 }
 
 async function runFileContextAction(action, chip, resolved) {
+  if (action === "preview") {
+    await previewFileChip(chip);
+    return;
+  }
   if (action === "open") {
-    chip.click();
+    openFileChipExternally(chip);
     return;
   }
   if (action === "copy-path") {
@@ -62,7 +66,8 @@ function openFileContextMenu(chip, x, y) {
   const resolved = chip.dataset.resolved;
   if (!resolved) return;
   const items = [
-    { act: "open", label: chip.classList.contains("file-chip--dir") ? "打开文件夹" : "打开" },
+    ...(chip.classList.contains("file-chip--dir") ? [] : [{ act: "preview", label: "在侧栏预览" }]),
+    { act: "open", label: chip.classList.contains("file-chip--dir") ? "打开文件夹" : "用默认应用打开" },
     { act: "open-with", label: "选择打开方式…", disabled: chip.classList.contains("file-chip--dir") },
     { act: "reveal", label: `在${FILE_MANAGER_NAME}中显示` },
     { sep: true },
@@ -573,39 +578,12 @@ els.chat.addEventListener("click", (e) => {
   if (chip) {
     e.preventDefault();
     if (chip.getAttribute("aria-busy") === "true") return;
-    const raw = chip.getAttribute("data-file-path");
-    const resolved = chip.dataset.resolved || "";
-    const context = chip.__fileContext || "";
-    const contextKey = chip.__fileContextKey || PiMemoryCache.textFingerprint(context);
-    const key = fileRefCacheKey(state.cwd || "", raw, contextKey);
-    chip.classList.add("file-chip--opening");
-    chip.setAttribute("aria-busy", "true");
-    if ("disabled" in chip) chip.disabled = true;
-    api
-      .openPath(resolved || raw, resolved ? "" : state.cwd, resolved ? "" : context)
-      .then((res) => {
-        if (res && res.ok) {
-          const info = {
-            t: Date.now(),
-            exists: true,
-            resolved: res.resolved,
-            isDir: !!res.isDir,
-          };
-          filePathCache.set(key, info);
-          applyFileRefInfo(chip, info);
-          if (res.revealed) toast(`没有可打开此类文件的应用，已在${FILE_MANAGER_NAME}中显示`);
-          return;
-        }
-        if (res && res.exists === false) return updateMissingFileChip(chip, res);
-        toast((res && res.error) || "打开文件失败", "error");
-      })
-      .catch(() => toast("打开文件失败", "error"))
-      .finally(() => {
-        if (!chip.isConnected) return;
-        chip.classList.remove("file-chip--opening");
-        chip.removeAttribute("aria-busy");
-        if ("disabled" in chip) chip.disabled = false;
-      });
+    // 文件默认在右侧预览栏打开（DSH 式）；Ctrl/⌘+点击、文件夹仍交给系统
+    if (!(e.ctrlKey || e.metaKey) && !chip.classList.contains("file-chip--dir") && window.FilePreviewDock) {
+      previewFileChip(chip);
+      return;
+    }
+    openFileChipExternally(chip);
     return;
   }
   const link = e.target.closest("a[href]");
@@ -614,6 +592,56 @@ els.chat.addEventListener("click", (e) => {
     api.openExternal(link.href);
   }
 });
+
+/** 在侧栏预览文件引用；路径里的 :行号 / #L行号 用来定位。目录或无法预览时退回系统打开。 */
+async function previewFileChip(chip) {
+  const raw = chip.getAttribute("data-file-path") || "";
+  const resolved = chip.dataset.resolved || "";
+  const lineMatch = raw.match(/(?::|#L)(\d+)(?::\d+)?$/);
+  const opened = await FilePreviewDock.open({
+    path: resolved || raw,
+    cwd: resolved ? "" : state.cwd,
+    context: resolved ? "" : chip.__fileContext || "",
+    line: lineMatch ? Number(lineMatch[1]) : null,
+  });
+  if (opened === false) openFileChipExternally(chip);
+}
+
+function openFileChipExternally(chip) {
+  const raw = chip.getAttribute("data-file-path");
+  const resolved = chip.dataset.resolved || "";
+  const context = chip.__fileContext || "";
+  const contextKey = chip.__fileContextKey || PiMemoryCache.textFingerprint(context);
+  const key = fileRefCacheKey(state.cwd || "", raw, contextKey);
+  chip.classList.add("file-chip--opening");
+  chip.setAttribute("aria-busy", "true");
+  if ("disabled" in chip) chip.disabled = true;
+  api
+    .openPath(resolved || raw, resolved ? "" : state.cwd, resolved ? "" : context)
+    .then((res) => {
+      if (res && res.ok) {
+        const info = {
+          t: Date.now(),
+          exists: true,
+          resolved: res.resolved,
+          isDir: !!res.isDir,
+        };
+        filePathCache.set(key, info);
+        applyFileRefInfo(chip, info);
+        if (res.revealed) toast(`没有可打开此类文件的应用，已在${FILE_MANAGER_NAME}中显示`);
+        return;
+      }
+      if (res && res.exists === false) return updateMissingFileChip(chip, res);
+      toast((res && res.error) || "打开文件失败", "error");
+    })
+    .catch(() => toast("打开文件失败", "error"))
+    .finally(() => {
+      if (!chip.isConnected) return;
+      chip.classList.remove("file-chip--opening");
+      chip.removeAttribute("aria-busy");
+      if ("disabled" in chip) chip.disabled = false;
+    });
+}
 
 els.chat.addEventListener("contextmenu", (event) => {
   const chip = event.target.closest("button.file-chip[data-file-path][data-resolved]");

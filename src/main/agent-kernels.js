@@ -201,7 +201,10 @@ function kernelLaunchArgs(id) {
 
 /** cmd.exe `call` 的命令行：只给含空格的参数加引号，保持既有启动串形状。 */
 function windowsCmdLine(args) {
-  return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
+  return args.map((arg) => {
+    if (/[&|<>^%!"\r\n]/.test(arg)) throw new Error("Windows CLI 参数包含不安全字符");
+    return /\s/.test(arg) ? `"${arg}"` : arg;
+  }).join(" ");
 }
 
 // Windows 上 npm 全局装的 CLI 是 .cmd，只能交给 cmd.exe 执行；这一句命令行必须 verbatim 传给

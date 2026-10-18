@@ -18,7 +18,10 @@ function sessionSwitchCommand(file, metadata) {
   if (!metadata || !["codex", "dsh"].includes(metadata.kernel)) return command;
   if (metadata.model && typeof metadata.model.id === "string") command.model = metadata.model;
   if (typeof metadata.thinkingLevel === "string" && metadata.thinkingLevel) command.thinkingLevel = metadata.thinkingLevel;
-  if (typeof metadata.name === "string" && metadata.name.trim()) command.named = true;
+  if (typeof metadata.name === "string" && metadata.name.trim()) {
+    command.name = metadata.name;
+    command.named = true;
+  }
   return command;
 }
 

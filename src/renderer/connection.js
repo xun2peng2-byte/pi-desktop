@@ -57,7 +57,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     ? { ...data.state, kernel: data.kernel || data.state.kernel || null }
     : data.state;
   // 主进程可能随会话隐含换内核（例如从列表点开 dsh 会话）：顶栏开关跟随真实内核。
-  if (typeof KernelSwitch !== "undefined") KernelSwitch.adopt(data.kernel);
+  if (typeof KernelSwitch !== "undefined") KernelSwitch.adopt(data.agentKernel || data.kernel);
   state.activeFile = (data.state && data.state.sessionFile) || null;
   syncNotificationSeen(state.activeFile);
   const history = data.history || {
@@ -76,7 +76,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   refreshContextReferencePopup();
   state.stats = null;
   state.contextBreakdown = null;
-  renderContextRing(null);
+  refreshRunMetrics();
   if (data.stats) applyStats(data.stats);
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   state.backgroundTasks = data.backgroundTasks || [];
@@ -102,6 +102,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     resetTurnNavigator();
     buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
     rebuildChat();
+    refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
   }
   if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
     finalizeSettledTurnPresentation();
@@ -164,7 +165,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   state.stats = null;
   state.contextBreakdown = null;
   state.todo = null;
-  renderContextRing(null);
+  refreshRunMetrics();
   els.sessionName.value = (session && session.sessionName) || "";
   const streaming = !!(session && session.isStreaming);
   state.backgroundTasks = [];
@@ -176,6 +177,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   resetTurnNavigator();
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
+  refreshRunMetrics();
   if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
   renderQueueChips();
   updatePickerLabels();

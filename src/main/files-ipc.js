@@ -2,13 +2,14 @@
 
 const { createWorkspaceEntrySearch } = require("./workspace-files");
 const { webUrl } = require("./ipc-security");
+const { registerFilePreviewIpc } = require("./file-preview");
 
 function registerFileIpc(deps) {
   const {
     ipcMain, shell, path, resolveChatFile, clipboard, fs, dialog, BrowserWindow,
     getWindow, getCurrentCwd, fileAccess, spawn, platform = process.platform,
     openDefaultPath = (target) => shell.openPath(target), mapAgentPath = (value) => value,
-    git, searchWorkspaceEntries = createWorkspaceEntrySearch({ fs, path, git }),
+    git, searchWorkspaceEntries = createWorkspaceEntrySearch({ fs, path, git }), filePreview,
   } = deps;
 
   const canonicalPath = (value) => {
@@ -97,6 +98,8 @@ function registerFileIpc(deps) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }
   });
+
+  if (filePreview) registerFilePreviewIpc({ ipcMain, service: filePreview, resolveTarget: resolveExistingFile });
 
   ipcMain.handle("files:revealPath", (_e, payload) => {
     try {

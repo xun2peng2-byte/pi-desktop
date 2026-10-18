@@ -22,7 +22,7 @@ function registerHandlers(overrides = {}) {
     configStore: { addProject() {}, removeProject() {}, setProjectPinned() {}, reorderProjects() {} },
     appearanceStore: { getState: () => ({}) },
     emptyProjectCwd: "/empty",
-    channelManager: { getCurrentCwd: () => "/project", setKernel: async () => {} },
+    channelManager: { getCurrentCwd: () => "/project", switchKernel: async () => {} },
     ...overrides,
   });
   return handlers;
@@ -37,12 +37,35 @@ test("kernel IPC rebuilds channels before persisting the new kernel", async () =
     saveAgentKernel: (value) => { order.push("save"); current = value; },
     channelManager: {
       getCurrentCwd: () => "/project",
-      setKernel: async (value) => { order.push(`switch:${value.id}`); assert.equal(current.id, "pi"); },
+      switchKernel: async (value, { commit }) => {
+        order.push(`prepare:${value.id}`);
+        assert.equal(current.id, "pi");
+        commit();
+        order.push("activate");
+        return { bundle: { kernel: value.id } };
+      },
     },
   });
   const result = await handlers.get("agentKernel:set")(null, { id: "codex" });
-  assert.deepEqual(result, { ok: true, kernel: { id: "codex", path: "", permissionMode: "workspace" } });
-  assert.deepEqual(order, ["switch:codex", "save"]);
+  assert.deepEqual(result, { ok: true, kernel: { id: "codex", path: "", permissionMode: "workspace" }, bundle: { kernel: "codex" } });
+  assert.deepEqual(order, ["prepare:codex", "save", "activate"]);
+});
+
+test("kernel IPC 不持久化失败、取消和已过期的切换", async () => {
+  let saved = false;
+  let stale = false;
+  const handlers = registerHandlers({
+    getAgentKernel: () => ({ id: "pi" }),
+    saveAgentKernel: () => { saved = true; },
+    channelManager: { switchKernel: async () => {
+      if (stale) throw Object.assign(new Error("navigation changed"), { stale: true });
+      throw new Error("handshake failed");
+    } },
+  });
+  assert.deepEqual(await handlers.get("agentKernel:set")(null, { id: "dsh" }), { ok: false, error: "handshake failed" });
+  stale = true;
+  assert.deepEqual(await handlers.get("agentKernel:set")(null, { id: "dsh" }), { ok: false, error: "navigation changed", stale: true });
+  assert.equal(saved, false);
 });
 
 test("permission IPC hot-applies the mode and persists the returned kernel", async () => {

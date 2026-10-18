@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Usage Statistics",
+    "description": "Aggregates token consumption from every session log and renders it as a Usage panel: totals, per-model, per-day, and per-session breakdowns."
+  }
+}

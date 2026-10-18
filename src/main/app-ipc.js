@@ -126,12 +126,11 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgent
   ipcMain.handle("agentKernel:set", async (_event, config) => {
     try {
       const next = typeof validateAgentKernel === "function" ? validateAgentKernel(config) : config;
-      const switched = await channelManager.setKernel(next);
+      const switched = await channelManager.switchKernel(next, { commit: () => saveAgentKernel(next) });
       if (switched?.cancelled) return { ok: true, cancelled: true, kernel: getAgentKernel() };
-      saveAgentKernel(next);
-      return { ok: true, kernel: next };
+      return { ok: true, kernel: next, bundle: switched.bundle };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: String(error && error.message ? error.message : error), ...(error.stale ? { stale: true } : {}) };
     }
   });
   // 权限档位切换不重启内核：热下发给在跑的适配器并持久化。

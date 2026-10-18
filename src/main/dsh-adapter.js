@@ -9,20 +9,25 @@
 //     因此建会话/恢复会话后必须显式下发模型与推理档位（本文件的 _applySelection）。
 //   - 只发「已提交」消息块（agent_message_chunk 整块到达），没有逐 token 流式。
 //   - 会话日志是 dsh 私有的压缩格式，历史只能在桌面端自己镜像（historyDir）。
+//   - session/prompt 的响应要等整轮结束才回；桌面端的 prompt 必须像 pi RPC 一样「受理即返回」，
+//     否则频道操作队列被整轮占住，切回会话、新建会话、侧边栏落条目都要等本轮跑完。
 
 const { spawn, execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { StringDecoder } = require("string_decoder");
 const EventEmitter = require("events");
+const { prepareDshConfig } = require("./dsh-config");
 const {
   bodyText,
   contentText,
+  contentImages,
   findToolCall,
   messageTextValue,
   modelOptionToModels,
   normalizeModelSelection,
   parseModelValue,
+  promptImages,
   rpcError,
   toolCallDescription,
 } = require("./dsh-acp");
@@ -61,6 +66,8 @@ class DshAcpAdapter extends EventEmitter {
     platform = process.platform,
     historyDir = null,
     execFileImpl = execFile,
+    prepareConfig = prepareDshConfig,
+    describePromptImages,
   } = {}) {
     super();
     this.executable = executable;
@@ -70,6 +77,10 @@ class DshAcpAdapter extends EventEmitter {
     this.fsImpl = fsImpl;
     this.platform = platform;
     this.execFileImpl = execFileImpl;
+    this.prepareConfig = prepareConfig;
+    this.describePromptImages = describePromptImages;
+    this.promptCapabilities = { image: false };
+    this.importedConfig = null;
     this.permissionMode = normalizePermissionMode(permissionMode);
     this.historyDir = typeof historyDir === "string" && historyDir ? historyDir : null;
     this.proc = null;
@@ -92,7 +103,9 @@ class DshAcpAdapter extends EventEmitter {
     this.textIndex = null;
     this.thinkingIndex = null;
     this.turnActive = false;
-    this.turnStartIndex = 0;
+    // 已追加进镜像文件的消息数：消息一结束就落盘，切走/崩溃都不丢本轮已完成的部分
+    this.mirroredCount = 0;
+    this.cancelPromptPreparation = null;
     this.generation = 0;
     this.intentionalStop = false;
     this.agentInfo = null;
@@ -122,7 +135,9 @@ class DshAcpAdapter extends EventEmitter {
   async start({ cwd }) {
     this.stop();
     this.intentionalStop = false;
+    const generation = this.generation;
     this.cwd = cwd;
+    this.promptCapabilities = { image: false };
     this.sessionId = null;
     this.sessionFile = null;
     this.sessionName = null;
@@ -134,6 +149,7 @@ class DshAcpAdapter extends EventEmitter {
     this.thinkingLevel = "off";
     this.usage = null;
     this.messages = [];
+    this.mirroredCount = 0;
     this.resetAssistant();
     this.turnActive = false;
     if (!this.executable) throw new Error("DeepSeek Harness CLI 路径为空");
@@ -143,9 +159,13 @@ class DshAcpAdapter extends EventEmitter {
       platform: this.platform,
       fsImpl: this.fsImpl,
     });
-    const generation = ++this.generation;
+    if (generation !== this.generation) throw new Error("DSH 启动已取消");
+    this.importedConfig = this.prepareConfig({
+      fsImpl: this.fsImpl, runtime: this.runtime, env: { ...process.env, ...this.extraEnv },
+    });
     const launch = buildKernelLaunch({ id: "dsh", path: this.executable }, {
       runtime: this.runtime, cwd, env: this.extraEnv,
+      launchArgs: this.importedConfig.launchArgs,
       platform: this.platform,
       fsImpl: this.fsImpl,
     });
@@ -181,6 +201,8 @@ class DshAcpAdapter extends EventEmitter {
     proc.on("exit", (code, signal) => {
       if (this.proc !== proc || this.generation !== generation) return;
       this.proc = null;
+      if (this.importedConfig) this.importedConfig.dispose();
+      this.importedConfig = null;
       this._rejectAll(new Error(`dsh acp exited (code=${code}, signal=${signal})`));
       this.permissionRequests.clear();
       this.emit("exit", { code, signal, intentional: this.intentionalStop });
@@ -197,12 +219,17 @@ class DshAcpAdapter extends EventEmitter {
       throw new Error(`DeepSeek Harness 的 ACP 协议版本不匹配（需要 ${DSH_ACP_PROTOCOL_VERSION}，实际 ${info.protocolVersion}），请升级 dsh`);
     }
     this.agentInfo = info.agentInfo || null;
+    this.promptCapabilities = { image: false, ...info.agentCapabilities?.promptCapabilities };
     return response;
   }
 
   stop() {
     this.intentionalStop = true;
     this.generation += 1;
+    if (this.cancelPromptPreparation) this.cancelPromptPreparation();
+    this.cancelPromptPreparation = null;
+    if (this.importedConfig) this.importedConfig.dispose();
+    this.importedConfig = null;
     if (!this.proc) return;
     const proc = this.proc;
     this.proc = null;
@@ -301,18 +328,20 @@ class DshAcpAdapter extends EventEmitter {
       }
       // 完全访问模式：桌面端已有能力自动放行，避免每步都弹窗。
       if (this.permissionMode === "full-access") {
-        const allowed = options.find((option) => /allow/i.test(option.kind)) || options[0];
-        this._sendServerResponse(message.id, { outcome: { outcome: "selected", optionId: allowed.optionId } });
+        const allowed = options.find((option) => option.kind === "allow_once" || option.kind === "allow_always");
+        this._sendServerResponse(message.id, { outcome: allowed
+          ? { outcome: "selected", optionId: allowed.optionId } : { outcome: "cancelled" } });
         return;
       }
       const id = `dsh-request-${String(message.id)}`;
+      const call = findToolCall(this.messages, params.toolCall?.toolCallId);
       this.permissionRequests.set(id, { wireId: message.id, options });
       this.emit("event", {
         type: "extension_ui_request",
         id,
         method: "select",
         title: "DeepSeek Harness 请求权限",
-        message: toolCallDescription(params.toolCall),
+        message: toolCallDescription({ title: call?.name, rawInput: call?.arguments, ...params.toolCall }),
         options: options.map((option) => option.name),
         dshMethod: method,
       });
@@ -322,6 +351,7 @@ class DshAcpAdapter extends EventEmitter {
   }
 
   _handleUpdate(params) {
+    if (params.sessionId && params.sessionId !== this.sessionId) return;
     const update = params.update && typeof params.update === "object" ? params.update : {};
     const kind = String(update.sessionUpdate || "");
     if (kind === "agent_message_chunk") {
@@ -344,6 +374,11 @@ class DshAcpAdapter extends EventEmitter {
       if (Number.isFinite(update.used) && Number.isFinite(update.size) && update.size > 0) {
         this.usage = { used: update.used, size: update.size };
       }
+      return;
+    }
+    if (kind === "config_option_update") {
+      this._applyConfigOptions(update.configOptions);
+      this.emit("session_updated");
       return;
     }
     if (kind === "current_mode_update" || kind === "available_commands_update" || kind === "plan") return;
@@ -388,6 +423,7 @@ class DshAcpAdapter extends EventEmitter {
       },
     });
     this.resetAssistant();
+    this._flushMirror();
   }
 
   _appendText(delta) {
@@ -435,14 +471,23 @@ class DshAcpAdapter extends EventEmitter {
     if (!toolCallId) return;
     const status = String(update.status || "");
     const output = contentText(update.content);
+    const images = contentImages(update.content);
+    const content = [...(output ? [{ type: "text", text: output }] : []), ...images];
     const isError = status === "failed" || status === "error" || status === "declined";
     const call = findToolCall(this.messages, toolCallId);
+    if (update.rawInput !== undefined && call) call.arguments = update.rawInput;
+    if (!["completed", "failed", "error", "declined"].includes(status)) {
+      this.emit("event", { type: "tool_execution_update", toolCallId,
+        toolName: call?.name || "tool", partialResult: { output, content } });
+      return;
+    }
     this.messages.push({
       role: "toolResult",
       toolCallId,
       toolName: call ? call.name : "tool",
       args: call ? call.arguments : {},
       output,
+      content,
       details: { status: status || "completed" },
       isError,
       timestamp: Date.now(),
@@ -451,7 +496,7 @@ class DshAcpAdapter extends EventEmitter {
       type: "tool_execution_end",
       toolCallId,
       toolName: call ? call.name : "tool",
-      result: { output, details: { status: status || "completed" } },
+      result: { output, content, details: { status: status || "completed" } },
       isError,
     });
     this._endAssistantSegment("toolUse");
@@ -461,7 +506,7 @@ class DshAcpAdapter extends EventEmitter {
     const mapped = error ? "error" : STOP_REASON_MAP[stopReason] || "stop";
     this._endAssistantSegment(mapped, error);
     this.turnActive = false;
-    this._writeMirror();
+    this._flushMirror();
     this.emit("event", {
       type: "agent_end",
       messages: this.messages.slice(),
@@ -481,11 +526,15 @@ class DshAcpAdapter extends EventEmitter {
     return this.historyDir && this.sessionId ? path.join(this.historyDir, `${this.sessionId}.jsonl`) : null;
   }
 
-  _writeMirror() {
+  /** 追加所有已结束的消息；进行中的助手段（及排在它后面的工具结果）等段结束再写。 */
+  _flushMirror() {
     const file = this._mirrorPath();
     if (!file) return;
-    const appended = this.messages.slice(this.turnStartIndex);
-    if (!appended.length) return;
+    const active = this.activeAssistant ? this.messages.indexOf(this.activeAssistant) : -1;
+    const end = active >= 0 ? active : this.messages.length;
+    if (end <= this.mirroredCount) return;
+    const appended = this.messages.slice(this.mirroredCount, end);
+    this.mirroredCount = end;
     const lines = appended.map((message) => JSON.stringify({ type: "message", message })).join("\n");
     try {
       this.fsImpl.mkdirSync(path.dirname(file), { recursive: true });
@@ -532,6 +581,7 @@ class DshAcpAdapter extends EventEmitter {
 
   _applyConfigOptions(configOptions) {
     if (!configOptions) return;
+    this.configOptions = configOptions;
     const modelOption = configOptions.find((option) => option && option.id === MODEL_CONFIG_ID);
     const effortOption = configOptions.find((option) => option && option.id === EFFORT_CONFIG_ID);
     if (modelOption) {
@@ -540,11 +590,14 @@ class DshAcpAdapter extends EventEmitter {
     }
     if (effortOption) {
       const levels = (Array.isArray(effortOption.options) ? effortOption.options : [])
-        .map((option) => String((option && option.value) || ""))
-        .filter(Boolean);
-      if (levels.length) this.thinkingLevels = levels;
-      this.thinkingLevel = String(effortOption.currentValue || this.thinkingLevel || "off");
+        .map((option) => option.value === "" ? "default" : String(option.value));
+      this.thinkingLevels = levels;
+      this.thinkingLevel = effortOption.currentValue === "" ? "default" : String(effortOption.currentValue);
+    } else {
+      this.thinkingLevels = ["off"];
+      this.thinkingLevel = "off";
     }
+    if (this.model) this.model = { ...this.model, reasoning: !!effortOption };
   }
 
   getSessionMetadata() {
@@ -567,10 +620,11 @@ class DshAcpAdapter extends EventEmitter {
     };
   }
 
-  async _startSession() {
+  async _startSession({ selection = this.importedConfig?.selection } = {}) {
     if (this.sessionId) return;
     const response = await this.sendRpc("session/new", { cwd: this.cwd, mcpServers: [] });
     this._adoptSession(response.data);
+    if (selection) await this._applySelection(selection);
     this.emit("session_updated");
   }
 
@@ -580,32 +634,34 @@ class DshAcpAdapter extends EventEmitter {
     const response = await this.sendRpc("session/resume", { sessionId: id, cwd: this.cwd, mcpServers: [] });
     this._adoptSession(response.data, id);
     this.messages = this._readMirror(this.sessionId);
-    this.resetAssistant();    this.sessionName = typeof selection.name === "string" && selection.name.trim() ? selection.name : null;
+    this.mirroredCount = this.messages.length;
+    this.resetAssistant();
+    this.sessionName = typeof selection.name === "string" && selection.name.trim() ? selection.name : null;
     this.sessionNameExplicit = selection.named === true;
     // ACP profile 不读 settings.yaml 的默认模型：恢复会话后必须显式下发，否则会落到
     // 默认的 deepseek-v4-flash。没有索引记录时保持 dsh 自己的 currentValue。
-    if (selection.model && typeof selection.model.id === "string") this.model = normalizeModelSelection(selection.model);
-    if (typeof selection.thinkingLevel === "string" && selection.thinkingLevel) this.thinkingLevel = selection.thinkingLevel;
-    await this._applySelection();
+    await this._applySelection(selection);
     this.emit("session_updated");
   }
 
   /** 把当前模型/推理档位下发到 dsh；任一项不被接受时显式失败。 */
-  async _applySelection() {
+  async _setConfigOption(configId, value) {
+    if (configId === EFFORT_CONFIG_ID && value === "default") value = "";
+    const response = await this.sendRpc("session/set_config_option", { sessionId: this.sessionId, configId, value });
+    if (!Array.isArray(response.data?.configOptions)) throw new Error("DSH 未返回配置项状态");
+    this._applyConfigOptions(response.data.configOptions);
+  }
+
+  async _applySelection({ model = this.model, thinkingLevel } = {}) {
     if (!this.sessionId) return;
-    if (this.model && this.model.id) {
-      await this.sendRpc("session/set_config_option", {
-        sessionId: this.sessionId,
-        configId: MODEL_CONFIG_ID,
-        value: JSON.stringify([this.model.provider, this.model.id]),
-      });
+    const effort = thinkingLevel || this.thinkingLevel;
+    if (model && model.id) {
+      await this._setConfigOption(MODEL_CONFIG_ID, JSON.stringify([model.provider, model.id]));
     }
-    const effort = this.thinkingLevel || "off";
-    await this.sendRpc("session/set_config_option", {
-      sessionId: this.sessionId,
-      configId: EFFORT_CONFIG_ID,
-      value: effort,
-    });
+    if (this.configOptions.some((option) => option.id === EFFORT_CONFIG_ID)
+      && (thinkingLevel !== undefined || this.thinkingLevels.includes(effort))) {
+      await this._setConfigOption(EFFORT_CONFIG_ID, effort);
+    }
   }
 
   _state() {
@@ -616,6 +672,8 @@ class DshAcpAdapter extends EventEmitter {
       thinkingLevel: this.thinkingLevel || "off",
       messageCount: this.messages.length,
       isStreaming: this.turnActive,
+      kernel: "dsh",
+      promptCapabilities: { ...this.promptCapabilities },
     };
   }
 
@@ -644,13 +702,17 @@ class DshAcpAdapter extends EventEmitter {
         return this._prompt(command, options);
       case "abort": {
         if (!this.sessionId || !this.turnActive) return { type: "response", success: true, data: {} };
+        if (this.cancelPromptPreparation) this.cancelPromptPreparation();
         // ACP 的取消是通知，本轮 session/prompt 会以 stopReason: cancelled 结算。
         this._sendNotification("session/cancel", { sessionId: this.sessionId });
         return { type: "response", success: true, data: {} };
       }
       case "get_messages": {
         if (!this.sessionId) await this._startSession();
-        return { type: "response", success: true, data: { messages: this.messages.slice() } };
+        // 与 pi 一致：快照不含仍在流式输出的助手段，中途切回的界面靠后续增量与 message_end 补齐，
+        // 否则这一段会在快照和增量里各渲染一次。
+        const messages = this.messages.filter((message) => message !== this.activeAssistant);
+        return { type: "response", success: true, data: { messages } };
       }
       case "get_session_stats":
         return { type: "response", success: true, data: this._stats() };
@@ -668,8 +730,8 @@ class DshAcpAdapter extends EventEmitter {
         const provider = String(command.provider || (this.model && this.model.provider) || "");
         const match = this.models.find((item) => item.id === command.modelId && (!provider || item.provider === provider))
           || this.models.find((item) => item.id === command.modelId);
-        this.model = match || { id: command.modelId, name: command.modelId, provider, reasoning: true };
-        await this._applySelection();
+        const model = match || normalizeModelSelection({ id: command.modelId, provider });
+        await this._applySelection({ model });
         this.emit("session_updated");
         return { type: "response", success: true, data: this.model };
       }
@@ -682,12 +744,7 @@ class DshAcpAdapter extends EventEmitter {
       case "set_thinking_level": {
         if (typeof command.level !== "string" || !command.level.trim()) throw new TypeError("dsh 推理档位无效");
         if (!this.sessionId) await this._startSession();
-        this.thinkingLevel = String(command.level);
-        await this.sendRpc("session/set_config_option", {
-          sessionId: this.sessionId,
-          configId: EFFORT_CONFIG_ID,
-          value: this.thinkingLevel,
-        });
+        await this._setConfigOption(EFFORT_CONFIG_ID, command.level);
         this.emit("session_updated");
         return { type: "response", success: true, data: { thinkingLevel: this.thinkingLevel } };
       }
@@ -702,17 +759,14 @@ class DshAcpAdapter extends EventEmitter {
         const previousEffort = this.thinkingLevel;
         await this._closeSession();
         this.messages = [];
+        this.mirroredCount = 0;
         this.resetAssistant();
         this.usage = null;
         this.sessionName = null;
         this.sessionNameExplicit = false;
         this.sessionId = null;
         this.sessionFile = null;
-        await this._startSession();
-        // dsh 的新会话回到自己的默认模型：桌面端的选择是用户偏好，必须重新下发。
-        this.model = previousModel;
-        this.thinkingLevel = previousEffort;
-        await this._applySelection();
+        await this._startSession({ selection: { model: previousModel, thinkingLevel: previousEffort } });
         this.emit("session_updated");
         return { type: "response", success: true, data: { sessionFile: this.sessionFile } };
       }
@@ -766,26 +820,41 @@ class DshAcpAdapter extends EventEmitter {
     if (!this.sessionId) await this._startSession();
     if (this.turnActive) return Promise.reject(new Error("dsh 正在运行，无法并发发送"));
     const text = String(command.message || "");
-    if (Array.isArray(command.images) && command.images.length) {
-      throw new Error("DeepSeek Harness 的 ACP 会话暂不支持图片输入（promptCapabilities.image = false），请改用文本或文件引用");
-    }
+    const images = promptImages(command.images);
     const timestamp = Date.now();
-    const userMessage = { role: "user", content: text, timestamp };
-    // 镜像从这条用户消息开始（含本轮的全部消息）
-    this.turnStartIndex = this.messages.length;
+    const userMessage = { role: "user", content: images.length
+      ? [...(text ? [{ type: "text", text }] : []), ...images] : text, timestamp };
     this.messages.push(userMessage);
+    this._flushMirror();
     this.emit("event", { type: "message_start", message: userMessage });
     this.emit("event", { type: "message_end", message: userMessage });
     this.turnActive = true;
     this.emit("event", { type: "agent_start" });
+    // 受理即返回（同 pi RPC 的 prompt 应答）：本轮进展与结局全部走事件流。
+    // _runPrompt 自己把失败结算成本轮错误；只有进程已被替换（generation 变化）时才会抛出，那时无人等待。
+    this._runPrompt({ text, images, options, generation: this.generation }).catch(() => {});
+    return { type: "response", success: true, data: {} };
+  }
+
+  async _runPrompt({ text, images, options, generation }) {
     try {
+      const cancelled = new Promise((resolve) => { this.cancelPromptPreparation = () => resolve(null); });
+      const prompt = await Promise.race([this._promptBlocks(text, images), cancelled]);
+      if (generation !== this.generation) return { type: "response", success: true, data: { stopReason: "cancelled" } };
+      this.cancelPromptPreparation = null;
+      if (prompt === null) {
+        this._finishTurn("cancelled");
+        return { type: "response", success: true, data: { stopReason: "cancelled" } };
+      }
       const response = await this.sendRpc("session/prompt", {
         sessionId: this.sessionId,
-        prompt: [{ type: "text", text }],
+        prompt,
       }, { ...options, timeoutMs: options.timeoutMs || PROMPT_TIMEOUT_MS });
       this._finishTurn(response.data && response.data.stopReason);
       return response;
     } catch (error) {
+      if (generation !== this.generation) throw error;
+      this.cancelPromptPreparation = null;
       const message = String(error && error.message ? error.message : error);
       // 这一轮已经被桌面端接受并开了 agent_start：失败作为「本轮出错」回传，而不是命令级拒绝，
       // 否则渲染层会把队列里这条消息当成未送达而无限重试。
@@ -796,18 +865,29 @@ class DshAcpAdapter extends EventEmitter {
     }
   }
 
+  async _promptBlocks(text, images) {
+    if (!images.length || this.promptCapabilities.image) return [{ type: "text", text }, ...images];
+    if (!this.describePromptImages) throw new Error("DSH 当前路由不支持图片，请配置桌面端识图模型");
+    this.emit("event", { type: "extension_ui_request", method: "notify", notifyType: "info",
+      message: "DSH 当前路由不接收图片，正在使用桌面端识图模型解析；会话模型保持不变。" });
+    const result = await this.describePromptImages(text, images, { sessionId: this.sessionId, sessionKey: this.sessionFile });
+    if (!result?.ok || !result.description) throw new Error(`图片识别失败：${result?.error || "识图模型未返回描述"}`);
+    return [{ type: "text", text: `${text}\n\n[图片内容（${result.providerId}/${result.modelId} 识别）]\n${result.description}` }];
+  }
+
   _replyToPermission(command) {
     const request = this.permissionRequests.get(command.id);
     if (!request) return Promise.reject(new Error("dsh 权限请求已失效"));
-    this.permissionRequests.delete(command.id);
     if (command.cancelled || command.confirmed === false) {
+      this.permissionRequests.delete(command.id);
       this._sendServerResponse(request.wireId, { outcome: { outcome: "cancelled" } });
       return Promise.resolve({ type: "response", command: command.type, success: true });
     }
     const value = String(command.value || "");
     const matched = request.options.find((option) => option.name === value);
-    const allowed = matched || request.options.find((option) => /allow/i.test(option.kind)) || request.options[0];
-    this._sendServerResponse(request.wireId, { outcome: { outcome: "selected", optionId: allowed.optionId } });
+    if (!matched) return Promise.reject(new Error("dsh 权限选项无效"));
+    this.permissionRequests.delete(command.id);
+    this._sendServerResponse(request.wireId, { outcome: { outcome: "selected", optionId: matched.optionId } });
     return Promise.resolve({ type: "response", command: command.type, success: true });
   }
 }

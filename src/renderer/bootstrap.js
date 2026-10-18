@@ -37,6 +37,7 @@ if (typeof IntelligentUI !== "undefined") IntelligentUI.init(artifactContext);
 if (typeof GenUI !== "undefined") GenUI.init(artifactContext);
 if (typeof ArtifactsPanel !== "undefined") ArtifactsPanel.init(artifactContext);
 if (typeof ArtifactDock !== "undefined") ArtifactDock.init(artifactContext);
+if (typeof FilePreviewDock !== "undefined") FilePreviewDock.init(artifactContext);
 if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });
 if (typeof NotificationCenter !== "undefined") {
   // 通知中心：任务完成 → 记入历史 + 失焦时发系统通知；点条目/系统通知 → 跳到对应会话。

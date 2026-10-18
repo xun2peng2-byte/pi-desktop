@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol, net } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -42,6 +42,8 @@ const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-r
 const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
+const { readDshProfileConfig } = require("./dsh-config");
+const { describeImages } = require("./vision-describe");
 const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, KERNELS, normalizePermissionMode, permissionModesForKernel } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
@@ -78,6 +80,7 @@ const { MemoryService } = require("./memory-service");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
 const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
+const { SCHEME: PREVIEW_SCHEME, SCHEME_PRIVILEGE: PREVIEW_SCHEME_PRIVILEGE, createFilePreviewService } = require("./file-preview");
 const { GenuiStateStore } = require("./genui/state-store");
 const { registerGenuiIpc } = require("./genui/ipc");
 const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
@@ -100,7 +103,7 @@ const {
 } = require("./auto-continue");
 
 // pi-artifact:// 与智能界面沙箱 pi-genui:// 必须在 app ready 之前登记为标准安全协议，iframe 才能按独立来源加载。
-registerArtifactScheme(protocol, [RUNNER_SCHEME_PRIVILEGE]);
+registerArtifactScheme(protocol, [RUNNER_SCHEME_PRIVILEGE, PREVIEW_SCHEME_PRIVILEGE]);
 
 const DEV = !app.isPackaged && process.argv.includes("--dev");
 // DEV_WORKBENCH_BEGIN
@@ -297,6 +300,14 @@ const getDshPath = () => {
   return typeof value === "string" ? value.trim() : "";
 };
 const getDshKernel = () => ({ id: "dsh", path: getDshPath() });
+const getKernelConfig = (id) => {
+  const config = loadConfig();
+  const current = getAgentKernel();
+  const saved = config[agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels"]?.[id];
+  const next = kernelConfig(saved || (current.id === id ? current : { id }));
+  if (id === "dsh" && !next.path) next.path = getDshPath();
+  return next;
+};
 const getAgentKernelStatus = () => {
   const kernel = getAgentKernel();
   if (agentRuntime.isWsl) {
@@ -313,7 +324,7 @@ const getAgentKernelStatus = () => {
   }
 };
 const validateAgentKernel = (value) => {
-  const next = kernelConfig(value);
+  const next = kernelConfig({ ...getKernelConfig(kernelConfig(value).id), ...value });
   if (next.id === "dsh" && !next.path) next.path = getDshPath();
   if (agentRuntime.isWsl) agentRuntime.resolveExecutable(next);
   else if (next.id !== "pi") resolveKernelExecutable(next);
@@ -322,6 +333,9 @@ const validateAgentKernel = (value) => {
 const saveAgentKernel = (value) => {
   const next = validateAgentKernel(value);
   configStore.update((config) => {
+    const key = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
+    const previous = getAgentKernel();
+    config[key] = { ...config[key], [previous.id]: previous, [next.id]: next };
     config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next;
     if (next.id === "dsh" && next.path) config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next.path;
   });
@@ -335,6 +349,8 @@ const saveDshPath = (value) => {
   }
   configStore.update((config) => {
     config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next;
+    const preferences = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
+    config[preferences] = { ...config[preferences], dsh: { ...getKernelConfig("dsh"), path: next } };
     const key = agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel";
     if (kernelConfig(config[key]).id === "dsh") config[key] = { id: "dsh", path: next, permissionMode: kernelConfig(config[key]).permissionMode };
   });
@@ -356,7 +372,11 @@ const saveAgentPermissionMode = (value) => {
   let path = active.id === current.id ? current.path : "";
   if (active.id === "dsh" && !path) path = getDshPath();
   const next = { id: active.id, path, permissionMode: mode };
-  configStore.update((config) => { config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next; });
+  configStore.update((config) => {
+    config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next;
+    const key = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
+    config[key] = { ...config[key], [next.id]: next };
+  });
   return next;
 };
 
@@ -365,9 +385,11 @@ async function getDshStatus() {
   let executable = null;
   let version = null;
   let error = null;
+  let configProfiles = [];
   try {
     executable = agentRuntime.isWsl ? agentRuntime.resolveExecutable(kernel) : resolveKernelExecutable(kernel);
     version = (await probeKernelVersion(kernel, { runtime: agentRuntime })).version;
+    configProfiles = readDshProfileConfig({ runtime: agentRuntime }).profiles;
   } catch (probeError) {
     error = String(probeError && probeError.message ? probeError.message : probeError);
   }
@@ -377,6 +399,7 @@ async function getDshStatus() {
     version,
     path: kernel.path,
     error,
+    configProfiles,
     // 只数桌面端自己索引过的会话：dsh 自己的会话表里全是各客户端启动时留下的空会话。
     sessions: configStore.getDshSessions().length,
   };
@@ -450,9 +473,12 @@ const memoryService = new MemoryService({
   onChange: () => sendToRenderer("memory:changed", {}),
 });
 memoryService.registerIpc(ipcMain);
+// 侧栏文件预览：pi-preview:// 只读提供聊天里点开的文件（见 file-preview.js）
+const filePreview = createFilePreviewService({ fs, path });
 app.whenReady().then(() => {
   protocol.handle(ARTIFACT_SCHEME, createArtifactProtocolHandler({ store: artifactStore, thumbnails: artifactThumbnails }));
   protocol.handle(GENUI_SCHEME, createRunnerProtocolHandler());
+  protocol.handle(PREVIEW_SCHEME, filePreview.createProtocolHandler(net));
 });
 registerArtifactIpc({
   ipcMain, store: artifactStore, dialog, shell, fs, BrowserWindow, getWindow: () => win,
@@ -494,6 +520,8 @@ function createWindow(opts = {}) {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      // 只用于 Chromium 内置 PDF 查看器（侧栏文件预览的 PDF 走 pi-preview:// iframe）
+      plugins: true,
       paintWhenInitiallyHidden: true,
       autoplayPolicy: "no-user-gesture-required", // 完成提示音无需用户手势
     },
@@ -690,6 +718,7 @@ const channelManager = createChannelManager({
   createAgentAdapter,
   getAgentKernel,
   getAgentKernelStatus,
+  getKernelConfig,
   getCodexFastMode,
   AsyncRevisionCache,
   isChannelBusy,
@@ -700,6 +729,11 @@ const channelManager = createChannelManager({
   SessionHistoryStore,
   UsageStore,
   readModelsConfig,
+  describePromptImages: (text, images, context) => {
+    const config = readModelsConfig();
+    return describeImages(text, images, { ...context, providers: config.providers,
+      visionModel: config.visionModel, fetch: providerAutomation.fetch });
+  },
   getLastSelectedModel: (kernel) => configStore.getLastSelectedModel(kernel),
   rememberLastSelectedModel: (provider, modelId, kernel) => configStore.rememberLastSelectedModel(provider, modelId, kernel),
   rememberCwd,
@@ -912,6 +946,7 @@ const worktreeService = createWorktreeService({
 registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore });
 const platformIpc = registerPlatformIpc({
   piServices,
+  filePreview,
   getGeneralSettings: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd),
   mapAgentPath: (value) => agentRuntime.toHostPath(value),
   ipcMain,

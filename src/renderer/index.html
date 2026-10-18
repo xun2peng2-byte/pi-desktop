@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact:; frame-src pi-artifact: pi-genui:;" />
+        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact: pi-preview:; media-src 'self' pi-preview:; frame-src pi-artifact: pi-genui: pi-preview:;" />
   <title>PI Desktop</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-chat.css" />
   <link rel="stylesheet" href="styles-session-inspector.css" />
   <link rel="stylesheet" href="styles-artifact-viewer.css" />
+  <link rel="stylesheet" href="styles-file-preview.css" />
   <link rel="stylesheet" href="styles-genui.css" />
   <link rel="stylesheet" href="styles-workspace.css" />
   <link rel="stylesheet" href="styles-chat-actions.css" />
@@ -322,10 +323,6 @@
                 <span class="picker-label">Fast</span>
               </button>
             </div>
-            <div class="picker-anchor composer-stats-anchor">
-              <button id="stats" class="stats stats-btn" data-tip="上下文占用" aria-haspopup="dialog" aria-expanded="false"></button>
-              <div id="stats-popover" class="popover stats-popover hidden"></div>
-            </div>
             <button id="btn-stop" class="btn btn-stop hidden" data-tip="中断当前任务（Esc）">
               <svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/></svg>
               <span>停止</span>
@@ -336,10 +333,17 @@
           </div>
         </div>
       </div>
+      <div id="composer-metrics" class="composer-metrics" aria-label="运行指标" hidden></div>
       </div>
       <aside id="artifact-dock" class="artifact-dock" aria-label="Artifact" hidden>
         <div class="artifact-dock-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="artifact-dock-body"></div>
+      </aside>
+      <aside id="file-preview-dock" class="file-preview-dock" aria-label="文件预览" hidden>
+        <div class="fp-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
+        <div class="fp-tabs"></div>
+        <div class="fp-head"></div>
+        <div class="fp-body"></div>
       </aside>
       <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
         <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
@@ -480,8 +484,9 @@
           <div class="general-settings-row"><div><span>完成提示音</span><p>智能体完成任务时播放提示音，开启时可试听。</p></div><div class="general-settings-control"><button id="btn-sound" class="btn general-settings-toggle" type="button" aria-label="完成提示音" aria-pressed="true">已开启</button></div></div>
           <div class="general-settings-row"><div><span>工作步骤展示</span><p id="general-transcript-desc">选择对话里显示多少思考与工具调用细节，最终答复始终可见。</p></div><div class="general-settings-control" id="general-transcript-control"></div></div>
           <div class="general-settings-row"><div><span>工作步骤收起时机</span><p id="general-collapse-desc">选择何时自动收起已完成一轮的分析与执行过程。</p></div><div class="general-settings-control" id="general-collapse-control"></div></div>
+          <div class="general-settings-row"><div><span>繁忙时的发送行为</span><p id="general-busy-enter-desc">智能体运行时 Enter 键和发送按钮的行为；Ctrl+Enter 使用另一种。插话仅 Pi 内核可用。</p></div><div class="general-settings-control" id="general-busy-enter-control"></div></div>
         </div>
-        <p class="general-settings-note">外观、提示音与工作步骤展示的更改会自动保存，立即生效。</p>
+        <p class="general-settings-note">外观、提示音、工作步骤展示与发送行为的更改会自动保存，立即生效。</p>
       </section>
       <section id="general-agents" role="tabpanel" aria-labelledby="general-tab-agents" hidden>
         <div class="general-settings-rows">

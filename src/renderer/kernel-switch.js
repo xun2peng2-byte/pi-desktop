@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // Agent 内核一键切换（内置 Pi / 本机 Codex / DeepSeek Harness）
 //
-// 切换语义：把默认内核设为目标内核，停掉当前进程池，并立刻在当前项目新开一个会话。
+// 切换语义：目标内核及其新会话准备成功后，再接管当前项目；失败保留原会话。
 // 不把正在跑的 Pi 会话「换成」另一个内核 —— 会话历史属于各自内核，混着切没有意义。
 // ---------------------------------------------------------------------------
 
@@ -15,6 +15,7 @@ const KernelSwitch = (() => {
   ]);
 
   let busy = false;
+  let pendingKernel = null;
   let dshStatus = null;
 
   function meta(id) {
@@ -27,9 +28,10 @@ const KernelSwitch = (() => {
 
   /** 主进程会随会话隐含切内核（从列表点开 dsh 会话）：顶栏必须对齐真实内核，
    *  否则顶栏显示 pi、真实内核却是 dsh，点「Pi」还会被当成「已经在该内核」而毫无反应。 */
-  function adopt(kernelId) {
-    if (!kernelId || kernelId === currentId()) return false;
-    state.agentKernel = { ...(state.agentKernel || {}), id: kernelId };
+  function adopt(kernel) {
+    if (!kernel) return false;
+    const next = typeof kernel === "string" ? { id: kernel } : kernel;
+    state.agentKernel = { ...next };
     render();
     if (typeof updatePermissionPicker === "function") updatePermissionPicker();
     return true;
@@ -44,14 +46,16 @@ const KernelSwitch = (() => {
     if (!el) return;
     const active = currentId();
     el.dataset.kernel = active;
+    el.setAttribute("aria-busy", String(busy));
     for (const button of el.querySelectorAll("button[data-kernel]")) {
       const isActive = button.dataset.kernel === active;
       button.classList.toggle("active", isActive);
       button.setAttribute("aria-pressed", String(isActive));
+      button.classList.toggle("switching", button.dataset.kernel === pendingKernel);
       button.disabled = busy;
     }
     const total = `${meta(active).title}（${PiPlatform.shortcut("Ctrl+Shift+K")} 循环切换）`;
-    PiTooltip.setText(el, `Agent 内核：${total}`);
+    PiTooltip.setText(el, busy ? `正在切换到 ${meta(pendingKernel).title}…` : `Agent 内核：${total}`);
   }
 
   function build() {
@@ -76,41 +80,52 @@ const KernelSwitch = (() => {
     return "确认 pi CLI 可用（npm i -g @earendil-works/pi-coding-agent）。";
   }
 
+  function prepareSwitch(kernelId) {
+    const previous = snapshotActiveSession();
+    const operation = api.setAgentKernel({ id: kernelId }).then((result) => {
+      if (sessionPreparePromise !== operation) return false;
+      if (result && result.cancelled) return false;
+      if (result && result.stale) return false;
+      if (!result || !result.ok) {
+        throw new Error((result && result.error) || "未知错误");
+      }
+      applyConnectData({ ...result.bundle, agentKernel: result.kernel });
+      cleanupEmptySession(previous);
+      refreshSessions();
+      return true;
+    });
+    state.sessionPreparing = true;
+    sessionPreparePromise = operation;
+    return operation;
+  }
+
   async function select(kernelId) {
     const target = meta(kernelId);
     if (busy) return false;
-    // 「已经在该内核」只能以真实在跑的会话为准：顶栏状态可能落后于主进程。
-    const activeSessionKernel = (state.session && state.session.kernel) || null;
-    if (kernelId === currentId() && (!activeSessionKernel || activeSessionKernel === kernelId)) {
-      toast(`已经在 ${target.title} 内核`);
-      return true;
-    }
+    const activeSessionKernel = state.session && state.session.kernel;
+    if (kernelId === currentId() && (!activeSessionKernel || activeSessionKernel === kernelId)) return true;
     busy = true;
+    pendingKernel = kernelId;
     render();
+    let operation = null;
     try {
-      toast(`正在切换到 ${target.title}…`, "info", 2500);
-      const result = await api.setAgentKernel({ id: kernelId });
-      if (result && result.cancelled) return false;
-      if (!result || !result.ok) {
-        showErrorToast(`切换到 ${target.title} 失败`, `${(result && result.error) || "未知错误"}\n\n${hintFor(kernelId)}`);
-        if (kernelId === "dsh") openSettings({ status: { error: (result && result.error) || null } });
-        return false;
-      }
-      state.agentKernel = result.kernel || { id: kernelId, path: "" };
-      render();
-      if (typeof updatePermissionPicker === "function") updatePermissionPicker();
-      const created = await beginNewSession();
-      if (created === false) {
-        showErrorToast(`已切到 ${target.title}，但新会话创建失败`, "请手动新建会话，或检查项目目录是否可用。");
-        return false;
-      }
-      toast(`已切到 ${target.title}，并在当前项目新开了会话`, "success");
-      return true;
+      if (!(await ensureConversationReady())) throw new Error("当前项目尚未连接，请先完成项目连接");
+      setStatusEntry("kernel-switch", `正在切换到 ${target.title}…`);
+      operation = prepareSwitch(kernelId);
+      return await operation;
     } catch (error) {
-      showErrorToast(`切换到 ${target.title} 失败`, String(error && error.message ? error.message : error));
+      const message = String(error && error.message ? error.message : error);
+      showErrorToast(`切换到 ${target.title} 失败`, `${message}\n\n${hintFor(kernelId)}`);
+      if (kernelId === "dsh") openSettings({ status: { error: message } });
       return false;
     } finally {
+      if (operation && sessionPreparePromise === operation) {
+        sessionPreparePromise = null;
+        state.sessionPreparing = false;
+      }
+      setStatusEntry("kernel-switch", null);
       busy = false;
+      pendingKernel = null;
       render();
     }
   }
@@ -129,7 +144,7 @@ const KernelSwitch = (() => {
     overlay.innerHTML =
       '<div class="modal kernel-settings" role="dialog" aria-label="Agent 内核设置">' +
       "<h3>Agent 内核设置</h3>" +
-      '<div class="modal-message">DeepSeek Harness 通过 ACP 协议接入。CLI 由 dsh 自己管理凭据，桌面端不读不写 ~/.dsh。</div>' +
+      '<div class="modal-message">通过 ACP 接入，自动继承 DSH desktop / web 中的供应商、默认模型与推理设置；ACP 自定义配置优先。原配置不会被覆盖，凭据继续由 DSH 管理。</div>' +
       '<div class="kernel-settings-status" id="kernel-settings-status">正在检测…</div>' +
       '<label class="kernel-settings-field"><span>dsh CLI 绝对路径</span>' +
       '<input id="kernel-settings-dsh-path" type="text" spellcheck="false" placeholder="留空则自动查找 ~/.npm-global/bin/dsh" /></label>' +
@@ -181,6 +196,7 @@ const KernelSwitch = (() => {
       return;
     }
     const parts = [`dsh ${status.version || "已就绪"}`, status.executable || "自动查找", `${status.sessions || 0} 个桌面端会话`];
+    if (status.configProfiles && status.configProfiles.length) parts.push(`继承配置：${status.configProfiles.join(" / ")}`);
     line.textContent = parts.join(" · ");
     line.classList.add("ok");
     line.classList.remove("error");
