@@ -10,7 +10,7 @@ const MAX_IMAGE_DIMENSION = 8192;
 const MAX_IMAGE_PIXELS = 40 * 1024 * 1024;
 const MAX_CUSTOM_THEMES = 32;
 const MIN_SURFACE_OPACITY = 20;
-const BUILTIN_THEME_IDS = new Set(["dark", "light", "onyx", "ocean", "forest", "sand"]);
+const BUILTIN_THEME_IDS = new Set(["system", "dark", "light", "onyx", "ocean", "forest", "sand"]);
 
 const THEME_VARIABLES = new Set([
   "--bg",
@@ -289,7 +289,7 @@ function sanitizeAppearance(value) {
   }
   const customThemes = [...byId.values()];
   const validThemeIds = new Set([...BUILTIN_THEME_IDS, ...customThemes.map((theme) => theme.id)]);
-  const activeTheme = validThemeIds.has(source.activeTheme) ? source.activeTheme : "dark";
+  const activeTheme = validThemeIds.has(source.activeTheme) ? source.activeTheme : "system";
   const accentColor = normalizeHexColor(source.accent && source.accent.color);
   const accent = accentColor
     ? { id: cleanLabel(source.accent.id, "custom", 32), color: accentColor }
@@ -519,7 +519,7 @@ class AppearanceStore {
   deleteTheme(id) {
     const current = this.readPersisted();
     current.customThemes = current.customThemes.filter((theme) => theme.id !== id);
-    if (current.activeTheme === id) current.activeTheme = "dark";
+    if (current.activeTheme === id) current.activeTheme = "system";
     this.persist(current);
     return this.getState();
   }

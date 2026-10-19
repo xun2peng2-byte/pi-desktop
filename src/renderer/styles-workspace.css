@@ -4,33 +4,49 @@
 body.popout #sidebar,
 body.popout #sidebar-resizer { display: none; }
 
+/* 中栏头部（DSH 的 SessionHeader）：会话标题 + 工作区胶囊，右侧是内核 / 供应商 / 工具与右侧栏开关。
+   整行可拖动窗口，交互元素各自 no-drag；Windows 右上角给窗口按钮让位，
+   macOS 收起左栏时给红黄绿按钮让位。 */
 #topbar {
   position: relative;
   z-index: 70;
-  min-height: 43px;
+  height: 56px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 calc(12px + var(--window-controls-w)) 0 24px;
+  border-bottom: 0.5px solid var(--border);
   background: var(--bg);
+  -webkit-app-region: drag;
 }
+#topbar :is(button, input, .picker-anchor, .kernel-switch, .picker-popover) { -webkit-app-region: no-drag; }
+html[data-platform="mac"]:not([data-fullscreen="true"]):has(#sidebar.collapsed) #topbar { padding-left: 20px; }
+/* 小窗没有左栏，红黄绿按钮直接压在中栏头部上 */
+html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { padding-left: 84px; }
 
-.topbar-left { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; }
+.topbar-left { min-width: 0; flex: 1; display: flex; align-items: center; gap: 6px; }
 .topbar-right { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
 .session-project-label {
   max-width: 170px;
   overflow: hidden;
-  color: var(--text-faint);
+  color: var(--text-dim);
   font-size: 12px;
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* 项目名自带最大宽度与省略号，不参与收缩；空间不足时由会话名输入框让位 */
 .project-switcher-anchor { min-width: 0; flex-shrink: 0; max-width: 45%; }
-#session-project-picker { max-width: 100%; padding: 0 6px; }
+#session-project-picker { max-width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; }
+#session-project-picker::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  flex: none;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 #session-project-picker .picker-caret { width: 11px; height: 11px; flex: none; }
 .project-switcher {
   left: 0;
@@ -68,29 +84,32 @@ body.popout #sidebar-resizer { display: none; }
 .project-switcher-check { flex: none; margin-left: auto; visibility: hidden; }
 .project-switcher-item[aria-current="true"] .project-switcher-check { visibility: visible; }
 .project-switcher-actions { flex: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
-.session-identity-separator { width: 12px; height: 12px; flex: none; color: var(--text-faint); }
 .topbar-action {
-  min-width: 30px;
-  height: 30px;
+  min-width: 28px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: 0.5px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 .topbar-action:hover { color: var(--text); background: var(--bg-hover); }
 /* 常驻激活态用中性分层而不是蓝色：全屏唯一的蓝色落点留给真正的强调（发送、当前选择） */
 .topbar-action.active, .topbar-action.open { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
 .topbar-action:focus-visible { outline: none; box-shadow: var(--ring); }
-.topbar-action.icon-only { width: 30px; padding: 0; }
-.topbar-action svg { width: 14px; height: 14px; }
+.topbar-action.icon-only { width: 28px; padding: 0; border-radius: 50%; }
+.topbar-action svg { width: 15px; height: 15px; }
+.topbar-action.icon-only svg { width: 17px; height: 17px; }
+/* 右侧栏开关（DSH 头部最右的面板图标）：角标是审阅待看数 */
+.rightbar-toggle { position: relative; }
+.rightbar-toggle .topbar-action-badge { position: absolute; top: -3px; right: -5px; }
 .topbar-action:not(.icon-only) #provider-picker-label { min-width: 34px; max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #btn-inspector.needs-attention:not(.active) {
   color: var(--green);
@@ -153,26 +172,34 @@ body.popout #sidebar-resizer { display: none; }
 .global-provider-empty { padding: 9px 7px 7px; color: var(--text-faint); font-size: 11px; }
 .global-theme-popover { position: fixed; z-index: 130; }
 
-.composer-session-controls { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; }
-.composer-session-controls .picker-btn {
-  height: 27px;
-  max-width: 200px;
-  gap: 5px;
-  padding: 0 9px;
+/* 输入卡片里的选择器（DSH 的 select / PermissionSelect）：无边框文字按钮，13px 中等字重 */
+.composer-session-controls { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+:is(.composer-session-controls, .composer-toolbar-left) .picker-btn {
+  height: 28px;
+  max-width: 220px;
+  gap: 4px;
+  padding: 0 6px 0 8px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
-  font-size: 11.5px;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
 }
-.composer-session-controls .picker-label { max-width: 140px; }
-.composer-session-controls .picker-btn { color: var(--text-dim); }
-.composer-session-controls .picker-btn:hover { color: var(--text); background: var(--bg-hover); }
+:is(.composer-session-controls, .composer-toolbar-left) .picker-label { max-width: 160px; font-weight: 500; }
+:is(.composer-session-controls, .composer-toolbar-left) .picker-btn:hover,
+:is(.composer-session-controls, .composer-toolbar-left) .picker-btn.open { color: var(--text); background: var(--bg-hover); box-shadow: none; }
+#model-picker .picker-icon { display: none; }
+#model-picker .picker-label { color: var(--text); }
+#model-picker .picker-effort { color: var(--text-faint); font-weight: 400; }
+.composer-toolbar-left #permission-picker { border-radius: 24px; }
+.composer-toolbar-left #permission-picker .picker-icon { width: 14px; height: 14px; color: inherit; }
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
-.composer-session-controls .picker-icon { width: 12.5px; height: 12.5px; color: var(--text-faint); }
-.composer-session-controls .picker-caret { width: 10px; height: 10px; }
+.composer-session-controls .picker-icon { width: 13px; height: 13px; color: var(--text-faint); }
+:is(.composer-session-controls, .composer-toolbar-left) .picker-caret { width: 12px; height: 12px; color: var(--dsh-caption); }
 
 /* 根据聊天面板本身的宽度收紧；打开文件预览或审阅栏也能即时适配。 */
 @container conversation (max-width: 660px) {
@@ -193,51 +220,48 @@ body.popout #sidebar-resizer { display: none; }
 }
 
 /* 模型/推理等级：两行面板留在触发器正上方，二级列表更小并从右侧滑出 */
-.composer-picker-anchor { --picker-drawer-w: 200px; }
+.composer-picker-anchor { --picker-drawer-w: 260px; }
 .composer-picker-anchor .picker-popover {
   top: auto;
   left: auto;
   right: 0;
   bottom: calc(100% + 8px);
   padding: 4px;
-  border-radius: var(--r-md);
+  border-radius: 12px;
 }
-.composer-picker-anchor .picker-popover.picker-root { width: 196px; }
+.composer-picker-anchor .picker-popover.picker-root { width: 248px; }
+.composer-toolbar-left .composer-picker-anchor .picker-popover { left: 0; right: auto; }
 .composer-picker-anchor .picker-popover.picker-drawer {
   right: auto;
   left: calc(100% + 8px);
   width: var(--picker-drawer-w);
-  max-height: min(240px, 46vh);
+  max-height: min(360px, 56vh);
   animation: drawer-in 0.18s var(--ease);
 }
-.composer-picker-anchor .picker-cell { height: 30px; padding: 0 8px; font-size: 12.5px; gap: 6px; }
-.composer-picker-anchor .picker-cell .cell-chevron { width: 11px; height: 11px; }
-.composer-picker-anchor .picker-search { padding: 4px 8px; font-size: 11.5px; margin-bottom: 3px; }
-.composer-picker-anchor .picker-row { padding: 4px 7px; gap: 6px; }
-.composer-picker-anchor .picker-row .row-title { font-size: 12px; }
-.composer-picker-anchor .picker-row .row-desc { font-size: 10px; }
-.composer-picker-anchor .picker-row .row-meta { font-size: 10px; }
-.composer-picker-anchor .picker-row .check { font-size: 11px; }
+.composer-picker-anchor .picker-cell .cell-chevron { width: 12px; height: 12px; }
+.composer-picker-anchor .picker-search { padding: 6px 10px; font-size: 13px; margin-bottom: 4px; }
+.composer-picker-anchor .picker-row .row-desc { font-size: 12px; }
+.composer-picker-anchor .picker-row .row-meta { font-size: 11px; }
 @keyframes drawer-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 
 @media (max-width: 1100px) {
-  #topbar { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  #topbar { gap: 6px; padding-left: 14px; padding-right: calc(8px + var(--window-controls-w)); }
   .session-project-label { max-width: 120px; }
 }
 
+/* 窄窗口（DSH 的 LG 断点）：左栏默认收成图标轨，手动展开时浮在中栏之上，中栏位置不动 */
 @media (max-width: 980px) {
-  #sidebar {
+  #sidebar:not(.collapsed) {
     position: fixed;
     z-index: 95;
-    top: 42px;
+    top: 0;
     bottom: 0;
     left: 0;
-    height: calc(100vh - 42px);
-    box-shadow: 14px 0 34px rgb(0 0 0 / 0.3);
+    height: 100vh;
+    box-shadow: var(--shadow-lg);
   }
-  #sidebar.collapsed { box-shadow: none; }
+  #app:has(#sidebar:not(.collapsed)) #main { margin-left: 56px; }
   #sidebar-resizer { display: none; }
-  .topbar-action-label { display: none; }
 }
 
 @media (max-width: 900px) {
@@ -336,3 +360,21 @@ body.popout #sidebar-resizer { display: none; }
 .worktree-bar .btn { height: 26px; padding: 0 10px; font-size: 12px; }
 .worktree-bar .wt-discard:hover:not(:disabled) { color: var(--red, #d1242f); border-color: color-mix(in srgb, var(--red, #d1242f) 40%, transparent); }
 .session-meta .session-worktree { color: var(--accent); border-color: var(--accent-border); }
+
+/* ---------------------------------------------------------------------------
+   右侧停靠栏（DSH 的 rightbar）：文件预览 / Artifact / 审阅贴在窗口右缘、占满高度，
+   与中栏头部并列；头部同为 56px、0.5px 分隔线。最右边那一栏给 Windows 窗口按钮让位。
+   --------------------------------------------------------------------------- */
+:is(.file-preview-dock, .artifact-dock, .session-inspector) { border-left: 0.5px solid var(--border-strong); background: var(--bg); }
+.session-inspector-head, .fp-tabs, .artifact-dock .av-bar { min-height: 56px; border-bottom: 0.5px solid var(--border); }
+.session-inspector-head { padding-left: 16px; }
+.session-inspector-title { font-size: 14px; font-weight: 500; }
+.session-workspace:is(.has-file-preview, .has-artifact-dock, .inspector-open) #topbar { padding-right: 12px; }
+.session-inspector-head { padding-right: calc(8px + var(--window-controls-w)); }
+.session-workspace:not(.inspector-open) .fp-tabs { padding-right: calc(6px + var(--window-controls-w)); }
+.session-workspace:not(.inspector-open) .artifact-dock .av-bar { padding-right: calc(10px + var(--window-controls-w)); }
+
+/* 全局面板（Git / 数据库 / 用量 / Artifacts / 子代理）占满中栏；Windows / Linux 顶部留出窗口按钮条 */
+html:not([data-platform="mac"]) #view-stack > :is(#git-panel, #db-panel, #usage-panel, #artifacts-panel, #subagent-panel, #workspace-empty) {
+  padding-top: var(--window-controls-h);
+}

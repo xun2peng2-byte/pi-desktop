@@ -1,6 +1,6 @@
 // Lists pi sessions from the session storage directory, grouped by project
-// cwd. Reads only the head of each .jsonl file to extract the header, the
-// display name (session_info) and the first user message for a title.
+// cwd. Keeps the header, first user title and latest session_info; append-only
+// updates resume at the last complete JSONL record instead of rescanning.
 "use strict";
 
 const fs = require("fs");
@@ -12,8 +12,9 @@ const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { kernelForVirtualSession, isKernelId } = require("./agent-kernels");
+const { scanLines } = require("./session-history");
 
-const META_CACHE_VERSION = 1;
+const META_CACHE_VERSION = 2;
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
 const metaCache = new Map();
@@ -89,51 +90,32 @@ function sessionTitleFromMessage(message) {
   return labels.length ? labels.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
 }
 
-async function readSessionMeta(file) {
-  const stream = fs.createReadStream(file, { encoding: "utf8" });
-  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  let header = null;
-  let name = null;
-  let title = null;
-  let kernel = null;
-  let lines = 0;
+async function readSessionMeta(file, { size, previous = null } = {}) {
+  let meta = previous ? { ...previous } : null;
+  let scannedBytes = previous?.scannedBytes || 0;
   try {
-    for await (const line of rl) {
-      if (!line.trim()) continue;
-      lines++;
+    await scanLines(file, (line, offset, length) => {
+      const complete = offset + length < size;
+      if (complete) scannedBytes = offset + length + 1;
+      if (!line.length || (meta?.firstTitle && !line.includes('"session_info"'))) return;
       let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
+      try { entry = JSON.parse(line.toString("utf8")); }
+      catch (error) { if (!complete) return; throw error; }
+      if (!meta && entry.type === "session") {
+        meta = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
+          name: null, firstTitle: null, ...(isKernelId(entry.kernel) ? { kernel: entry.kernel } : {}) };
       }
-      if (!header) {
-        if (entry.type === "session") header = entry;
-        else continue; // header must be first
+      if (!meta) return;
+      if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
+      if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
+        meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
       }
-      if (entry.type === "session" && isKernelId(entry.kernel)) kernel = entry.kernel;
-      if (entry.type === "session_info" && entry.name) name = entry.name;
-      if (!title && entry.type === "message" && entry.message && entry.message.role === "user") {
-        title = sessionTitleFromMessage(entry.message) || null;
-      }
-      if (title && lines > 400) break; // good enough; don't scan huge files forever
-      if (lines > 2000) break;
-    }
-  } catch {
+    }, { start: scannedBytes, endExclusive: size });
+  } catch (error) {
+    console.warn(`[pi-desktop] session metadata read failed: ${error.message}`);
     return null;
-  } finally {
-    rl.close();
-    stream.destroy();
   }
-  if (!header) return null;
-  return {
-    id: header.id || null,
-    cwd: sessionPathMapper(header.cwd || null),
-    timestamp: header.timestamp || null,
-    name,
-    title: name || title || "(empty session)",
-    ...(kernel ? { kernel } : {}),
-  };
+  return meta ? { ...meta, scannedBytes, title: meta.name || meta.firstTitle || "(empty session)" } : null;
 }
 
 function configureSessionMetadataCache(file) {
@@ -201,7 +183,8 @@ async function sessionListEntry(file) {
   const hit = metaCache.get(file);
   let meta = hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.meta : null;
   if (!meta) {
-    meta = await readSessionMeta(file);
+    const previous = hit && stat.size > hit.size ? hit.meta : null;
+    meta = await readSessionMeta(file, { size: stat.size, previous });
     if (meta) {
       metaCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, meta });
       metaCacheDirty = true;

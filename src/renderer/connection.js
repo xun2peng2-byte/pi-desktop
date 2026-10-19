@@ -39,6 +39,8 @@ async function refreshGitButton(status) {
 }
 
 function applyConnectData(data, { retainConversation = false } = {}) {
+  const adoptPending = (state.projectConnecting && !state.activeFile)
+    || (state.sessionPreparing && !!state.activeFile?.startsWith("ephemeral-ui-new-"));
   if (data.state && data.integration) data.state.integration = data.integration;
   state.connected = true;
   state.projectConnecting = false;
@@ -115,7 +117,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
   if (typeof updatePermissionPicker === "function") updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
-  restoreComposerDraft();
+  restoreComposerDraft({ adoptPending });
   for (const err of data.errors || []) toast(err, "error", 8000);
   // 重挂到空闲会话：其排队中的消息自动续发（用户中断暂停过的除外）
   maybeDrainQueue();
@@ -249,12 +251,12 @@ async function connectTo(cwd, startupSessions = null) {
       }
       return false;
     }
-    state.connected = true;
-    state.projectConnecting = false;
     setConnDot("connected");
     // 用户在冷项目准备期间点了新会话：保持已经显示的前端空会话，
     // 仅把项目频道标为就绪；紧接着的 new_session 会提交最终 bundle。
     if (!state.sessionPreparing) applyConnectData(res.data);
+    state.connected = true;
+    state.projectConnecting = false;
     cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
     const chromeRefresh = Promise.all([
       sessionsReady || refreshSessions(false),

@@ -625,6 +625,7 @@ function recallQueuedItem(qid) {
   }
   renderAttachTray();
   if (typeof updateSendEnabled === "function") updateSendEnabled();
+  saveComposerDraft();
   els.input.focus();
 }
 

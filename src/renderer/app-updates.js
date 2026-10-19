@@ -544,9 +544,13 @@ els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
 // macOS 由系统按「双击窗口标题栏」偏好处理拖拽区双击，渲染层不再重复切换。
+// 拖动区是左栏品牌行与中栏头部：只有双击空白处才最大化，双击标题输入框、按钮不受影响。
 if (!PiPlatform.isMac) {
-  for (const region of [els.titlebarDrag, document.querySelector("#tabbar .tabbar-drag")]) {
-    region?.addEventListener("dblclick", () => api.maximize());
+  for (const region of [els.titlebarDrag, document.getElementById("topbar")]) {
+    region?.addEventListener("dblclick", (event) => {
+      if (event.target.closest("button, input, .picker-anchor, .kernel-switch")) return;
+      api.maximize();
+    });
   }
 }
 if (api.onFullscreenChange) {

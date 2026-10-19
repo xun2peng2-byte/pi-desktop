@@ -4,6 +4,8 @@
     <modules>
       <module fileurl="file://$PROJECT_DIR$/.idea/gyp-next.iml" filepath="$PROJECT_DIR$/.idea/gyp-next.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/gyp-next@1.iml" filepath="$PROJECT_DIR$/.idea/gyp-next@1.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/gyp-next@2.iml" filepath="$PROJECT_DIR$/.idea/gyp-next@2.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/gyp-next@3.iml" filepath="$PROJECT_DIR$/.idea/gyp-next@3.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/pi-desktop.iml" filepath="$PROJECT_DIR$/.idea/pi-desktop.iml" />
     </modules>
   </component>

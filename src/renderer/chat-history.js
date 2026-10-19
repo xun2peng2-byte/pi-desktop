@@ -102,12 +102,13 @@ let earlierHistoryLoad = null;
 /** 直接拉取更早一页；同一会话的滚动、手动加载和终态总结复用同一个请求。 */
 function loadEarlierHistoryPage() {
   const file = state.activeFile;
-  if (earlierHistoryLoad && earlierHistoryLoad.file === file) return earlierHistoryLoad.promise;
+  const history = state.history;
+  if (earlierHistoryLoad && earlierHistoryLoad.history === history) return earlierHistoryLoad.promise;
   if (state.sessionPreparing || !state.history.hasMore || state.history.loading || !file) return Promise.resolve();
   const cursor = state.history.cursor;
   state.history.loading = true;
   updateSentinel();
-  const load = { file, promise: null };
+  const load = { file, history, promise: null };
   load.promise = (async () => {
     const heightBefore = els.chat.scrollHeight;
     const topBefore = els.chat.scrollTop;
@@ -117,7 +118,7 @@ function loadEarlierHistoryPage() {
     } catch (error) {
       response = { ok: false, error: error && error.message ? error.message : "加载更早消息失败" };
     }
-    if (file !== state.activeFile) return;
+    if (file !== state.activeFile || history !== state.history) return;
     if (!response || !response.ok) {
       toast((response && response.error) || "加载更早消息失败", "error");
       return;
@@ -127,7 +128,7 @@ function loadEarlierHistoryPage() {
     els.chat.scrollTop = topBefore + els.chat.scrollHeight - heightBefore;
   })().finally(() => {
     if (earlierHistoryLoad === load) earlierHistoryLoad = null;
-    if (file === state.activeFile) {
+    if (file === state.activeFile && history === state.history) {
       state.history.loading = false;
       updateSentinel();
     }

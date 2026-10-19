@@ -61,7 +61,7 @@ function useEmptyStarter(button) {
   if (typeof updateSendEnabled === "function") updateSendEnabled();
 }
 
-els.chat.addEventListener("click", (event) => {
+els.emptyStarters.addEventListener("click", (event) => {
   const starter = event.target.closest(".empty-starter");
   if (starter) useEmptyStarter(starter);
 });
@@ -75,10 +75,10 @@ function renderEmptyState() {
   const location = emptyProject
     ? `<b>${escapeHtml(projectLocationLabel(state.cwd))}</b>`
     : `<b data-tip="${escapeHtml(state.cwd || "")}">${escapeHtml(projectName(state.cwd || ""))}</b>`;
+  // DSH 式首屏：标题与状态居中，输入卡片紧随其后，起步建议放在输入卡片下方（#empty-starters）
   els.chat.innerHTML = `
     <div class="chat-empty">
-      <span class="empty-logo">π</span>
-      <h2>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</h2>
+      <h2><span class="empty-logo" aria-hidden="true">π</span>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</h2>
       <p>${pending
         ? emptyProject
           ? `正在准备<b>空项目</b>对话…`
@@ -88,8 +88,8 @@ function renderEmptyState() {
           : emptyProject
             ? `已就绪 · 不绑定项目目录`
             : `已在 ${location} 就绪`}</p>
-      ${pending || unavailable ? "" : emptyStartersHtml(emptyProject)}
     </div>`;
+  els.emptyStarters.innerHTML = pending || unavailable ? "" : emptyStartersHtml(emptyProject);
   stickToBottom = true;
   updateChatScrollButton();
 }
@@ -715,12 +715,11 @@ function renderAssistantBody(bodyEl, block) {
     const text = visibleTexts[i];
     const streaming = !!block.streaming;
     const changed = rec.rendered !== text;
-    if (changed || (rec.genui && rec.renderedStreaming !== streaming)) {
+    if (changed || rec.renderedStreaming !== streaming) {
       rec.empty = !text.trim();
       const live = window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateMarkdown });
       if (!live) {
-        rec.el.innerHTML = streaming ? Markdown.render(text) : Markdown.renderCached(text);
-        decorateMarkdown(rec.el);
+        Markdown.renderInto(rec.el, text, { streaming, decorate: decorateMarkdown });
       }
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;

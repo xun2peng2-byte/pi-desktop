@@ -1,17 +1,56 @@
-.general-settings { width: min(840px, 94vw); max-height: 88vh; overflow-y: auto; }
-.general-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
-.general-settings-head h3 { margin: 0; }
-.general-settings-nav { display: flex; gap: 6px; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.general-settings-nav button { padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-.general-settings-nav button:hover { background: var(--bg-hover); color: var(--text); }
-.general-settings-nav button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
-.general-settings-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.general-settings > [role="tabpanel"] { min-height: 320px; }
-.general-settings-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
-.general-settings-rows { border: 1px solid var(--border); border-radius: 14px; padding: 0 20px; }
-.general-settings-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(240px, 1fr); align-items: center; gap: 22px; padding: 20px 0; }
-.general-settings-row + .general-settings-row { border-top: 1px solid var(--border); }
-.general-settings-row p { color: var(--text-faint); font-size: 12px; line-height: 1.6; margin: 6px 0 0; }
+/* 设置（DSH 的 settings 弹窗）：左侧竖排分类，右侧是「名称 + 说明 | 控件」的行，0.5px 分隔线 */
+.general-settings {
+  width: min(880px, 94vw);
+  height: min(760px, 88vh);
+  max-height: none;
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 28px;
+  padding: 24px 24px 0;
+  overflow: hidden;
+}
+.general-settings-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
+.general-settings-head h3 { margin: 0; font-size: 18px; font-weight: 500; }
+.general-settings-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text); cursor: pointer; }
+.general-settings-close:hover { background: var(--bg-hover); }
+.general-settings-close svg { width: 16px; height: 16px; }
+.general-settings-nav { display: flex; flex-direction: column; gap: 4px; align-self: start; }
+.general-settings-nav button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; white-space: nowrap; }
+.general-settings-nav button svg { width: 16px; height: 16px; flex: none; }
+.general-settings-nav button:hover { background: var(--bg-hover); }
+.general-settings-nav button[aria-selected="true"] { background: var(--dsh-nav-active); font-weight: 500; }
+.general-settings-nav button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.general-settings > [role="tabpanel"] { grid-column: 2; grid-row: 2; min-height: 0; overflow-y: auto; padding: 0 4px 24px 0; }
+/* 开关（DSH Switch）：按钮保留文字给读屏，视觉上是 36×20 的拨钮 */
+.general-settings-toggle {
+  position: relative; width: 36px; min-height: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px;
+  background: var(--dsh-button-dimmed); color: transparent; font-size: 0; overflow: hidden;
+  transition: background 0.18s var(--ease);
+}
+.general-settings-toggle::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.18s var(--ease);
+}
+.general-settings-toggle:hover { background: var(--dsh-selector-hover); }
+.general-settings-toggle[aria-pressed="true"], .general-settings-toggle[aria-pressed="true"]:hover { background: var(--accent); }
+.general-settings-toggle[aria-pressed="true"]::after { transform: translateX(16px); }
+/* 外观：浅色 / 深色 / 跟随系统 三张卡片（DSH 外观设置） */
+.general-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.general-theme-card {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 84px;
+  border: 0.5px solid var(--border-strong); border-radius: 12px; background: transparent; color: var(--text);
+  font: inherit; font-size: 14px; cursor: pointer; transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.general-theme-card svg { width: 18px; height: 18px; }
+.general-theme-card:hover { background: var(--bg-hover); }
+.general-theme-card[aria-checked="true"] { background: var(--dsh-selector); border-color: color-mix(in srgb, var(--text) 32%, transparent); font-weight: 500; }
+.general-settings-row.general-theme-row { grid-template-columns: 1fr; gap: 10px; }
+.general-settings-rows { padding: 0; }
+.general-settings-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(200px, auto); align-items: center; gap: 22px; padding: 14px 0; }
+.general-settings-row + .general-settings-row { border-top: 0.5px solid var(--border-strong); }
+.general-settings-row > div:first-child > span { font-size: 14px; line-height: 22px; color: var(--text); }
+.general-settings-row p { color: var(--text-faint); font-size: 12px; line-height: 18px; margin: 2px 0 0; }
 .general-settings-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .general-settings-control input { width: 100%; min-width: 0; }
 .general-settings-control .btn { flex-shrink: 0; }
@@ -36,9 +75,10 @@
 .memory-item p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); line-height: 1.6; font-size: 13px; }
 .memory-item-actions { display: flex; gap: 8px; }
 .memory-storage { overflow-wrap: anywhere; }
-@media (max-width: 620px) {
-  .general-settings-nav { overflow-x: auto; gap: 2px; }
-  .general-settings-nav button { padding: 8px 10px; }
-  .general-settings-row { grid-template-columns: 1fr; gap: 12px; padding: 16px 0; }
-  .general-settings-rows { padding: 0 14px; }
+@media (max-width: 720px) {
+  .general-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+  .general-settings-nav { flex-direction: row; overflow-x: auto; gap: 2px; margin-bottom: 12px; }
+  .general-settings-nav button { padding: 0 10px; min-height: 34px; }
+  .general-settings > [role="tabpanel"] { grid-column: 1; grid-row: 3; }
+  .general-settings-row { grid-template-columns: 1fr; gap: 12px; padding: 14px 0; }
 }

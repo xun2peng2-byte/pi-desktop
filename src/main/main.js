@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol, net } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol, net, nativeTheme } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -495,7 +495,10 @@ function createWindow(opts = {}) {
   const savedBounds = mini ? null : restoreWindowBounds(configStore.read().windowBounds, screen.getAllDisplays());
   const appearance = appearanceStore.readPersisted();
   const background = appearance.customThemes.find((theme) => theme.id === appearance.activeTheme)?.colors?.["--bg"] ||
-    ({ dark: "#1c1c1e", light: "#ffffff", onyx: "#000000", ocean: "#0d1622", forest: "#0c130e", sand: "#f5f2ea" }[appearance.activeTheme] || "#1c1c1e");
+    ({
+      system: nativeTheme.shouldUseDarkColors ? "#151517" : "#ffffff",
+      dark: "#151517", light: "#ffffff", onyx: "#000000", ocean: "#0d1622", forest: "#0c130e", sand: "#f5f2ea",
+    }[appearance.activeTheme] || "#151517");
   const target = new BrowserWindow({
     width: opts.width || savedBounds?.width || (mini ? 460 : 1400),
     height: opts.height || savedBounds?.height || (mini ? 740 : 880),
@@ -508,7 +511,7 @@ function createWindow(opts = {}) {
     icon: path.join(__dirname, "..", "..", "assets", "icon.ico"), // 任务栏/窗口图标，与左上角 π 标识一致
     // Windows / Linux 自绘标题栏；macOS 保留系统红黄绿按钮，内容延伸到标题栏区域。
     ...(process.platform === "darwin"
-      ? { titleBarStyle: "hidden", trafficLightPosition: { x: 14, y: 15 } }
+      ? { titleBarStyle: "hidden", trafficLightPosition: { x: 16, y: 21 } }
       : { frame: false }),
     show: !SILENT_TEST, // 自动化测试默认隐藏窗口，不打扰用户
     alwaysOnTop: mini, // 小窗默认置顶，盯着任务跑时不被盖住

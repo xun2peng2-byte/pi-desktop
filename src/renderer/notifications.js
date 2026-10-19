@@ -221,6 +221,9 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
       event.stopPropagation();
       toggle(false);
     }, true);
+    window.addEventListener("resize", () => {
+      if (!panel.hidden) position();
+    });
     return panel;
   }
 
@@ -300,8 +303,24 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     const anchor = ctx.els.btnNotifications;
     if (!anchor || !panel) return;
     const rect = anchor.getBoundingClientRect();
-    panel.style.top = `${Math.round(rect.bottom + 6)}px`;
-    panel.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right - 8))}px`;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(380, vw * 0.92);
+    Object.assign(panel.style, { top: "", right: "", bottom: "", left: "" });
+    if (rect.top < vh / 2) {
+      // 入口在窗口上半部：向下展开、右对齐
+      panel.style.top = `${Math.round(rect.bottom + 6)}px`;
+      panel.style.right = `${Math.max(8, Math.round(vw - rect.right - 8))}px`;
+      return;
+    }
+    // 入口在左栏底部（DSH 布局）：向上展开；左栏收成图标轨时贴着图标向右展开
+    const left = anchor.closest("#sidebar.collapsed")
+      ? rect.right + 8
+      : Math.min(rect.left, (anchor.closest("#sidebar")?.getBoundingClientRect().left ?? rect.left) + 8);
+    panel.style.left = `${Math.round(Math.max(8, Math.min(left, vw - width - 8)))}px`;
+    panel.style.bottom = anchor.closest("#sidebar.collapsed")
+      ? `${Math.max(8, Math.round(vh - rect.bottom))}px`
+      : `${Math.round(vh - rect.top + 6)}px`;
   }
 
   function toggle(open) {
@@ -313,8 +332,8 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
       return;
     }
     position();
-    render();
     panel.hidden = false;
+    render();
     if (ctx.els.btnNotifications) ctx.els.btnNotifications.setAttribute("aria-expanded", "true");
     store.markAllRead();
   }

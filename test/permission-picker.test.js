@@ -21,6 +21,7 @@ function fakeElement() {
     classes: new Set(),
     addEventListener() {},
     querySelectorAll: () => [],
+    querySelector: () => ({ focus: () => { el.focused = true; } }),
     setAttribute() {},
     hasAttribute: () => false,
   };
@@ -82,6 +83,8 @@ test("dsh 内核显示两档权限（工作区 / 完全访问），不提供只�
   assert.match(html, /data-mode="full-access"/);
   assert.doesNotMatch(html, /data-mode="read-only"/);
   assert.match(html, /权限请求转给用户确认/);
+  assert.equal(els.permissionPopover.focused, true);
+  assert.match(html, /<button type="button" class="picker-row/);
 });
 
 test("codex 内核显示只读 / 工作区 / 完全访问三档", () => {
@@ -128,14 +131,15 @@ test("重复选择当前档位不发请求；内核拒绝时给出错误提示",
   assert.equal(rejected.sandbox.state.agentKernel.permissionMode, "workspace", "失败时不能改本地状态");
 });
 
-test("权限选择框挂在模型选择器与 Fast 开关之间，且桥接到 preload", () => {
+test("权限选择框在输入卡片左侧工具区（DSH 布局，位于模型选择器之前），且桥接到 preload", () => {
   const html = fs.readFileSync(path.join(rendererDir, "index.html"), "utf8");
   const controls = fs.readFileSync(path.join(rendererDir, "session-controls.js"), "utf8");
   const preload = fs.readFileSync(path.join(__dirname, "..", "src", "main", "preload.js"), "utf8");
   const appIpc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "app-ipc.js"), "utf8");
 
-  assert.ok(html.indexOf('id="model-picker"') < html.indexOf('id="permission-picker"'));
-  assert.ok(html.indexOf('id="permission-picker"') < html.indexOf('id="codex-fast-toggle"'));
+  const left = html.slice(html.indexOf('class="composer-toolbar-left"'), html.indexOf('class="composer-toolbar-right"'));
+  assert.match(left, /id="permission-picker"/);
+  assert.ok(html.indexOf('id="permission-picker"') < html.indexOf('id="model-picker"'));
   assert.match(html, /id="permission-picker"[^>]*hidden/);
   assert.match(html, /id="permission-popover"/);
   assert.match(controls, /api\.setAgentKernelPermission\(modeId\)/);

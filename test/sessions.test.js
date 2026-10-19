@@ -41,7 +41,7 @@ test("会话列表元数据跨进程生命周期写入独立缓存", async (t) =
   assert.equal(cold.length, 1);
   assert.equal(cold[0].title, "cached title");
   assert.equal(cold[0].kernel, "pi");
-  assert.equal(stored.version, 1);
+  assert.equal(stored.version, 2);
   assert.equal(stored.entries.length, 1);
   assert.deepEqual(restored, cold);
 

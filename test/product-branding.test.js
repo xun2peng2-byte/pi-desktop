@@ -36,7 +36,7 @@ test("application and download site use the exact PI Desktop brand", () => {
 
   assert.match(main, /title: "PI Desktop"/);
   assert.match(renderer, /<title>PI Desktop<\/title>/);
-  assert.match(renderer, /class="titlebar-title">PI Desktop<\/span>/);
+  assert.match(renderer, /class="brand-name">PI Desktop<\/span>/);
   assert.match(renderer, /关于 PI Desktop/);
   assert.match(updates, /class="about-name">PI Desktop<\/div>/);
   assert.match(website, /<h1>PI Desktop<\/h1>/);

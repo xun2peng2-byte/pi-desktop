@@ -26,8 +26,8 @@ function setSidebarCollapsed(collapsed, save = true) {
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
   els.btnSidebar.setAttribute("aria-expanded", String(!collapsed));
-  els.btnSidebar.setAttribute("aria-label", collapsed ? "展开侧边栏" : "折叠侧边栏");
-  PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "折叠侧边栏（Ctrl+B）")
+  els.btnSidebar.setAttribute("aria-label", collapsed ? "展开侧边栏" : "收起侧边栏");
+  PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "收起侧边栏（Ctrl+B）");
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
   }
@@ -97,7 +97,6 @@ const SHORTCUT_GROUPS = [
       ["Ctrl+B", "折叠 / 展开侧边栏"],
       ["Ctrl+F", "会话内查找（空会话时搜索会话）"],
       ["Ctrl+Shift+F", "搜索会话列表"],
-      ["Ctrl+Tab", "切换标签页"],
       ["Ctrl+G", "Git 管理"],
       ["Ctrl+Shift+D", "数据库面板"],
       ["Ctrl+`", "终端面板"],
@@ -169,10 +168,10 @@ document.addEventListener("keydown", (e) => {
     if (dbHandled) return;
     // 有会话内容时优先会话内查找；空会话退回侧边栏会话搜索
     if (window.ChatFind && state.activeMsgCount > 0) window.ChatFind.open();
-    else els.sessionFilter.focus();
+    else focusSessionSearch();
   } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
-    els.sessionFilter.focus();
+    focusSessionSearch();
   } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");

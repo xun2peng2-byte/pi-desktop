@@ -38,7 +38,9 @@ const GeneralSettings = (() => {
       tab.addEventListener("keydown", (event) => {
         const tabs = [...overlay.querySelectorAll("[data-general-page]")];
         const index = tabs.indexOf(tab);
-        const next = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
+        const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+        const backward = event.key === "ArrowUp" || event.key === "ArrowLeft";
+        const next = forward ? (index + 1) % tabs.length : backward ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
         if (next < 0) return;
         event.preventDefault();
         selectPage(tabs[next].dataset.generalPage);

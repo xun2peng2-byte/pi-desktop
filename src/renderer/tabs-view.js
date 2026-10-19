@@ -1,6 +1,6 @@
 // ============================================================================
-// pi desktop — 工作区标签栏展示层（纯函数，无状态）
-// 由 tabs.js 调用：图标集、标签元素构建、转义。
+// pi desktop — 视图图标与右键菜单展示层（纯函数，无状态）
+// 侧栏会话 / 项目、Artifact、消息等处的右键菜单共用 ctxMenuHtml；SVGS 是各视图的图标集。
 // ============================================================================
 
 window.TabsView = (() => {
@@ -34,30 +34,7 @@ window.TabsView = (() => {
   }
 
 
-  /** 构建一个标签元素。opts: {id, kind, title, tooltip, active, running, done, pinned} */
-  function tabEl(opts) {
-    const el = document.createElement("div");
-    el.className = "wtab" + (opts.active ? " active" : "") + (opts.pinned ? " pinned" : "");
-    el.dataset.id = opts.id;
-    PiTooltip.setText(el, opts.tooltip || opts.title);
-    el.draggable = true; // 拖拽调整顺序（tabs.js 处理 drag* 事件）
-    el.innerHTML =
-      icon(opts.kind) +
-      `<span class="wtab-title">${escapeHtml(opts.title)}</span>` +
-      (opts.waiting
-        ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
-        : opts.running
-        ? `<span class="wtab-spin" data-tip="正在运行"></span>`
-        : opts.done
-          ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
-          : "") +
-      (opts.pinned
-        ? `<span class="wtab-pin" data-tip="已固定">${SVGS.pin}</span>`
-        : `<button class="wtab-close" data-tip="关闭标签页">${SVGS.close}</button>`);
-    return el;
-  }
-
-  /** 标签右键菜单。items: [{act, label, icon?, disabled?, danger?, hint?} | {sep: true}] */
+  /** 右键菜单。items: [{act, label, icon?, disabled?, danger?, hint?} | {sep: true}] */
   function ctxMenuHtml(items) {
     return items
       .map((it) =>
@@ -72,38 +49,5 @@ window.TabsView = (() => {
       .join("");
   }
 
-  /** 「＋」菜单内容。items: [{kind, label, kbd}] */
-  function addMenuHtml(items) {
-    return items
-      .map(
-        (it) =>
-          `<button class="wtab-add-menu" data-kind="${it.kind}">${icon(it.kind)}` +
-          `<span>${escapeHtml(it.label)}</span>` +
-          (it.kbd ? `<span class="wtab-add-kbd">${escapeHtml(PiPlatform.shortcut(it.kbd))}</span>` : "")
-      )
-      .join("");
-  }
-
-  /** 溢出标签菜单。items: [{id, kind, title, tooltip, running, done, pinned}] */
-  function overflowMenuHtml(items) {
-    return items
-      .map(
-        (it) =>
-          `<button class="wtab-overflow-item" data-id="${escapeHtml(it.id)}" role="menuitem" data-tip="${escapeHtml(it.tooltip || it.title)}">` +
-          icon(it.kind) +
-          `<span class="wtab-overflow-title">${escapeHtml(it.title)}</span>` +
-          (it.waiting
-            ? `<span class="wtab-waiting" data-tip="等待你确认">!</span>`
-            : it.running
-            ? `<span class="wtab-spin" data-tip="正在运行"></span>`
-            : it.done
-              ? `<span class="wtab-dot" data-tip="已完成，点击查看"></span>`
-              : "") +
-          (it.pinned ? `<span class="wtab-overflow-pin" data-tip="已固定">${SVGS.pin}</span>` : `<span class="wtab-overflow-close" data-close="${escapeHtml(it.id)}" data-tip="关闭标签页" role="button" aria-label="关闭标签页">${SVGS.close}</span>`) +
-          `</button>`
-      )
-      .join("");
-  }
-
-  return { icon, tabEl, addMenuHtml, overflowMenuHtml, ctxMenuHtml, SVGS };
+  return { icon, ctxMenuHtml, SVGS };
 })();

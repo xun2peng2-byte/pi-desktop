@@ -48,12 +48,7 @@ class SessionHistoryStore {
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
-    if (options.leafId && snapshot.entryById.has(options.leafId)) {
-      const byId = new Map(snapshot.allEntries.filter((entry) => entry.id).map((entry) => [entry.id, entry]));
-      const branch = buildBranch(byId, options.leafId);
-      snapshot = { ...snapshot, entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system") };
-      this.cache.set(file, snapshot);
-    }
+    if (options.leafId) snapshot = snapshotForBranch(snapshot, options.leafId);
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
     const page = await readPage(snapshot, end, end - start, options);
@@ -115,7 +110,7 @@ class SessionHistoryStore {
   /**
    * 从稳定索引继续读取更早一页。
    * @param {string} file 会话文件路径。
-   * @param {number} cursor 上一页返回的起始游标。
+   * @param {{position: number, leafId: string|null}} cursor 上一页的位置及固定分支。
    * @returns {Promise<object>} 更早的消息页。
    */
   async readOlderPage(file, cursor, options = {}) {
@@ -128,7 +123,8 @@ class SessionHistoryStore {
       this.cache.set(file, snapshot);
     }
     this.touch(file, snapshot);
-    return readPage(snapshot, Math.min(cursor, snapshot.entries.length), this.pageSize, options);
+    const branch = snapshotForBranch(snapshot, cursor.leafId);
+    return readPage(branch, Math.min(cursor.position, branch.entries.length), this.pageSize, options);
   }
 
   /**
@@ -250,11 +246,23 @@ function validateFile(file) {
   }
 }
 
-/** @param {number} cursor 待验证的分页游标。 */
+/** 分页必须携带分支，不能在缓存淘汰后猜测用户当时看到的叶子。 */
 function validateCursor(cursor) {
-  if (!Number.isSafeInteger(cursor) || cursor < 0) {
+  if (!cursor || !Number.isSafeInteger(cursor.position) || cursor.position < 0
+    || !(cursor.leafId === null || (typeof cursor.leafId === "string" && cursor.leafId))) {
     throw new TypeError("会话历史游标无效");
   }
+}
+
+function snapshotForBranch(snapshot, leafId) {
+  if (leafId === snapshot.leafId) return snapshot;
+  if (!snapshot.entryById.has(leafId)) throw new Error("会话历史分支不存在，请重新加载会话");
+  const branch = buildBranch(snapshot.entryById, leafId);
+  return {
+    ...snapshot, leafId,
+    entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
+    branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+  };
 }
 
 /** 首屏尽量补齐最新用户轮次，但超长轮次必须保持分页，避免老会话一次性渲染数百条。 */
@@ -294,6 +302,7 @@ function snapshotFromDescriptors(file, stat, all) {
     file,
     size: stat.size,
     mtimeMs: stat.mtimeMs,
+    leafId,
     allEntries: all,
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
@@ -412,7 +421,7 @@ async function readPage(snapshot, endExclusive, pageSize, options = {}) {
   const nextEntry = snapshot.entries[endExclusive];
   return {
     messages,
-    cursor: start,
+    cursor: { position: start, leafId: snapshot.leafId },
     hasMore: start > 0,
     total: snapshot.entries.length,
     remaining: start,
@@ -611,4 +620,4 @@ function stripCarriageReturn(line) {
   return line.length && line[line.length - 1] === 13 ? line.subarray(0, -1) : line;
 }
 
-module.exports = { SessionHistoryStore };
+module.exports = { SessionHistoryStore, scanLines };

@@ -344,6 +344,7 @@ window.GenUI = (() => {
     }
     if (rec.genui && rec.genui.container !== rec.el) teardown(rec);
     if (!rec.genui) {
+      Markdown.resetStream(rec.el);
       rec.el.className = "md-flow";
       rec.el.textContent = "";
       rec.genui = { container: rec.el, items: [] };
@@ -371,10 +372,10 @@ window.GenUI = (() => {
       }
       if (rec.el.children[i] !== item.el) rec.el.insertBefore(item.el, rec.el.children[i] || null);
       if (segment.kind === "md") {
-        if (item.rendered !== segment.text) {
-          item.el.innerHTML = streaming ? Markdown.render(segment.text) : Markdown.renderCached(segment.text);
-          decorate?.(item.el);
+        if (item.rendered !== segment.text || item.streaming !== streaming) {
+          Markdown.renderInto(item.el, segment.text, { streaming, decorate });
           item.rendered = segment.text;
+          item.streaming = streaming;
         }
       } else {
         item.view.setSource(segment.source, { streaming, closed: segment.closed });

@@ -25,10 +25,7 @@ html[data-has-background="true"] body::after {
   inset: 0;
   background: rgb(var(--wallpaper-overlay-rgb) / var(--wallpaper-overlay-opacity));
 }
-body > #titlebar,
-body > #app { position: relative; }
-body > #app { z-index: 1; }
-body > #titlebar { z-index: 2; } /* 标题栏内标签栏的弹层需盖住下方内容 */
+body > #app { position: relative; z-index: 1; }
 body > .modal-overlay { z-index: 100; }
 body > #appearance-overlay { z-index: 130; }
 body > #app-modal-overlay { z-index: 140; }
@@ -36,7 +33,6 @@ body > .drop-overlay { z-index: 250; }
 body > #toasts { z-index: 200; }
 body > #boot-screen { z-index: 300; }
 
-html[data-has-background="true"] #titlebar,
 html[data-has-background="true"] #topbar {
   background: color-mix(in srgb, var(--bg-panel) var(--wallpaper-surface-opacity), transparent);
   backdrop-filter: blur(14px) saturate(1.14);
@@ -86,18 +82,30 @@ html[data-immersive="true"] .immersive-exit-icon { display: block; }
 /* Immersive mode keeps the window controls and composer usable while turning
    the rest of the application chrome into a full-bleed wallpaper view. */
 html[data-has-background="true"][data-immersive="true"] body::after { opacity: 0.42; }
-html[data-immersive="true"] #titlebar {
-  background: color-mix(in srgb, var(--bg-panel) 34%, transparent);
-  border-bottom-color: transparent;
-  backdrop-filter: blur(8px) saturate(1.08);
-  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+/* 沉浸模式收起左栏与头部；退出按钮原本在左栏底部，此时单独浮在右上角 */
+html[data-immersive="true"] #sidebar {
+  width: 0 !important;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
-html[data-immersive="true"] .titlebar-title { opacity: 0; }
-html[data-immersive="true"] .titlebar-drag { flex: 1; width: auto; } /* 标签栏隐藏后由品牌区承担整段拖动 */
-html[data-immersive="true"] .brand-mark { opacity: 0.58; }
-html[data-immersive="true"] #app-relaunch { display: none; }
-html[data-immersive="true"] :is(#btn-sidebar, #sidebar, #sidebar-resizer, #tabbar, #topbar, #terminal-panel, #statusbar) {
+html[data-immersive="true"] #sidebar > :not(.sidebar-bottom),
+html[data-immersive="true"] .sidebar-bottom > :not(.sidebar-bottom-tools),
+html[data-immersive="true"] .sidebar-bottom-tools > :not(#btn-immersive),
+html[data-immersive="true"] :is(#sidebar-resizer, #topbar, #terminal-panel, #statusbar) {
   display: none !important;
+}
+html[data-immersive="true"] #btn-immersive {
+  position: fixed;
+  top: 8px;
+  right: calc(8px + var(--window-controls-w));
+  z-index: 80;
+  background: color-mix(in srgb, var(--bg-panel) 60%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 html[data-immersive="true"] .chat-surface {
   margin: 0;
@@ -152,11 +160,6 @@ html[data-immersive="true"] .chat-empty {
   html[data-immersive="true"] #composer { margin-bottom: 12px; }
 }
 
-/* The filtered top bar owns a stacking context and must stay above work views. */
-#topbar {
-  position: relative;
-  z-index: 70;
-}
 .theme-anchor .popover { width: 244px; max-height: min(620px, calc(100vh - 82px)); overflow-y: auto; }
 .theme-row {
   width: 100%;

@@ -16,10 +16,12 @@ const LEVEL_DESCS = {
 };
 
 let openPopoverEl = null;
+let openPopoverTrigger = null;
 let openPickerPane = null; // 已展开的抽屉："model" | "effort" | null
 const lastModelByProvider = new Map();
 
-function closeAllPopovers() {
+function closeAllPopovers({ restoreFocus = false } = {}) {
+  const trigger = openPopoverTrigger;
   for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
@@ -29,6 +31,8 @@ function closeAllPopovers() {
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
   openPopoverEl = null;
+  openPopoverTrigger = null;
+  if (restoreFocus) trigger?.focus();
 }
 
 function togglePopover(pop, btn) {
@@ -39,8 +43,9 @@ function togglePopover(pop, btn) {
     btn.classList.add("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "true");
     openPopoverEl = pop;
+    openPopoverTrigger = btn;
     const search = pop.querySelector(".picker-search");
-    if (search) setTimeout(() => search.focus(), 30);
+    search?.focus();
   }
 }
 
@@ -170,16 +175,16 @@ function pickerRootHtml() {
 function pickerModelPaneHtml() {
   const key = currentModelKey();
   const models = modelsForProvider(currentProviderId());
-  let html = '<input class="picker-search" type="text" placeholder="搜索模型…">';
+  let html = '<input class="picker-search" type="text" aria-label="搜索模型" placeholder="搜索模型…">';
   for (const model of models) {
     const k = `${model.provider}/${model.id}`;
     const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
     const searchName = `${model.name || ""} ${model.id}`.trim().toLowerCase();
     html +=
-      `<div class="picker-row ${k === key ? "active" : ""}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
+      `<button type="button" class="picker-row ${k === key ? "active" : ""}" aria-pressed="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
       `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
       (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
-      `<span class="check">✓</span></div>`;
+      `<span class="check">✓</span></button>`;
   }
   if (!models.length) html += '<div class="picker-empty">当前供应商没有可用模型</div>';
   return html;
@@ -188,19 +193,19 @@ function pickerModelPaneHtml() {
 function pickerEffortPaneHtml() {
   const cur = currentThinkingLevel();
   const autoRow =
-    `<div class="picker-row ${cur === "auto" ? "active" : ""}" data-level="auto">` +
+    `<button type="button" class="picker-row ${cur === "auto" ? "active" : ""}" aria-pressed="${cur === "auto"}" data-level="auto">` +
     `<div class="row-main"><div class="row-title">自动 <span class="row-meta">auto</span></div>` +
     `<div class="row-desc">按消息复杂度自动选择思考强度</div></div>` +
-    `<span class="check">✓</span></div>`;
+    `<span class="check">✓</span></button>`;
   return (
     autoRow +
     state.thinkingLevels
       .map(
         (level) =>
-          `<div class="picker-row ${level === cur ? "active" : ""}" data-level="${level}">` +
+          `<button type="button" class="picker-row ${level === cur ? "active" : ""}" aria-pressed="${level === cur}" data-level="${level}">` +
           `<div class="row-main"><div class="row-title">${LEVEL_LABELS[level] || level} <span class="row-meta">${level}</span></div>` +
           `<div class="row-desc">${LEVEL_DESCS[level] || ""}</div></div>` +
-          `<span class="check">✓</span></div>`
+          `<span class="check">✓</span></button>`
       )
       .join("") +
     (state.thinkingLevels.length ? "" : '<div class="picker-empty">当前模型不支持推理等级</div>')
@@ -244,8 +249,54 @@ function bindPickerRows(scope) {
       row.style.display = !q || row.dataset.name.includes(q) ? "" : "none";
     });
   });
-  search.addEventListener("keydown", (e) => e.stopPropagation());
-  setTimeout(() => search.focus(), 30);
+}
+
+function pickerKeyAction(event, scope) {
+  if (event.key === "Escape") return "close";
+  if (scope === els.modelDrawer && event.key === "ArrowLeft") return "close";
+  if (scope === els.modelPopover && event.key === "ArrowRight") return "select";
+  if (event.key === "Enter" && event.target.matches(".picker-search")) return "select";
+  if (event.target.matches("input") && ["Home", "End"].includes(event.key)) return "ignore";
+  return "move";
+}
+
+function pickerNavigationIndex(key, index, count) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key) || !count) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (index < 0) return key === "ArrowUp" ? count - 1 : 0;
+  return (index + (key === "ArrowUp" ? -1 : 1) + count) % count;
+}
+
+function handlePickerNavigation(event, scope) {
+  const action = pickerKeyAction(event, scope);
+  if (action === "ignore") return;
+  if (action === "close") {
+    event.preventDefault(); event.stopPropagation();
+    if (scope === els.modelDrawer) togglePickerDrawer(openPickerPane);
+    else closeAllPopovers({ restoreFocus: true });
+    return;
+  }
+  const rows = [...scope.querySelectorAll(".picker-row, .picker-cell")].filter((row) => !row.hidden && row.style.display !== "none");
+  const index = rows.indexOf(document.activeElement);
+  if (action === "select") {
+    event.preventDefault(); event.stopPropagation();
+    (rows[index] || rows[0])?.click();
+    return;
+  }
+  const next = pickerNavigationIndex(event.key, index, rows.length);
+  if (next < 0) return;
+  event.preventDefault(); event.stopPropagation();
+  rows[next].focus();
+}
+
+for (const scope of [els.modelPopover, els.modelDrawer, els.permissionPopover]) {
+  scope.addEventListener("keydown", (event) => handlePickerNavigation(event, scope));
+}
+for (const trigger of [els.modelPicker, els.permissionPicker]) {
+  trigger.parentElement.addEventListener("focusout", (event) => {
+    if (event.relatedTarget && !trigger.parentElement.contains(event.relatedTarget)) closeAllPopovers();
+  });
 }
 
 function renderPickerRoot() {
@@ -272,7 +323,10 @@ function togglePickerDrawer(pane) {
     bindPickerRows(els.modelDrawer);
   }
   renderPickerRoot();
-  if (openPickerPane) placePickerDrawer(); // 根面板高度已确定后再定位
+  if (openPickerPane) {
+    placePickerDrawer(); // 根面板高度已确定后再定位
+    (els.modelDrawer.querySelector(".picker-search, .picker-row.active") || els.modelDrawer.querySelector(".picker-row"))?.focus();
+  } else els.modelPopover.querySelector(`[data-pane="${pane}"]`)?.focus();
 }
 
 /** 重新打开选择器：回到根面板并收起抽屉 */
@@ -376,7 +430,7 @@ async function chooseProvider(provider) {
 }
 
 async function chooseModel(provider, modelId, options = {}) {
-  closeAllPopovers();
+  closeAllPopovers({ restoreFocus: true });
   const targetCwd = options.targetCwd !== undefined ? options.targetCwd : state.cwd;
   const targetFile = options.targetFile !== undefined ? options.targetFile : state.activeFile;
   if (!(await ensureConversationReady())) return;
@@ -400,7 +454,7 @@ async function chooseModel(provider, modelId, options = {}) {
 }
 
 async function chooseThinkingLevel(level) {
-  closeAllPopovers();
+  closeAllPopovers({ restoreFocus: true });
   const targetCwd = state.cwd;
   const targetFile = state.activeFile;
   if (!(await ensureConversationReady())) return;
@@ -425,7 +479,10 @@ els.modelPicker.addEventListener("click", (e) => {
   e.stopPropagation();
   const willOpen = els.modelPopover.classList.contains("hidden");
   togglePopover(els.modelPopover, els.modelPicker);
-  if (willOpen) rebuildModelPicker();
+  if (willOpen) {
+    rebuildModelPicker();
+    els.modelPopover.querySelector(".picker-cell")?.focus();
+  }
 });
 els.btnProvider.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -797,10 +854,10 @@ function permissionPopoverHtml() {
   return permissionModes()
     .map(
       (mode) =>
-        `<div class="picker-row ${mode.id === current ? "active" : ""}" data-mode="${mode.id}" role="menuitemradio" aria-checked="${mode.id === current}">` +
+        `<button type="button" class="picker-row ${mode.id === current ? "active" : ""}" data-mode="${mode.id}" role="menuitemradio" aria-checked="${mode.id === current}">` +
         `<div class="row-main"><div class="row-title">${escapeHtml(mode.label)} <span class="row-meta">${mode.id}</span></div>` +
         `<div class="row-desc">${escapeHtml(mode.desc)}</div></div>` +
-        `<span class="check">✓</span></div>`
+        `<span class="check">✓</span></button>`
     )
     .join("");
 }
@@ -817,10 +874,11 @@ function togglePermissionPicker() {
     });
   }
   togglePopover(els.permissionPopover, els.permissionPicker);
+  if (willOpen) els.permissionPopover.querySelector(".picker-row.active")?.focus();
 }
 
 async function choosePermission(modeId) {
-  closeAllPopovers();
+  closeAllPopovers({ restoreFocus: true });
   const target = permissionModes().find((mode) => mode.id === modeId);
   if (!target || modeId === currentPermissionMode()) return;
   try {

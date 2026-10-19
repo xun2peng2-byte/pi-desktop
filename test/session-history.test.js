@@ -241,7 +241,7 @@ test("超长最新轮次保持首屏分页上限", async () => {
 
   assert.deepEqual(page.messages.map((message) => message.role), ["assistant", "toolResult", "assistant", "toolResult"]);
   assert.equal(page.messages.length, 4);
-  assert.equal(page.cursor, 15);
+  assert.equal(page.cursor.position, 15);
   assert.equal(page.hasMore, true);
   assert.equal(page.partialStart, true);
 });
@@ -284,7 +284,7 @@ test("自动续跑的隐藏用户消息不作为首屏轮次起点", async () =>
   assert.equal(page.messages.length, 2);
   assert.equal(page.messages[0].role, "user");
   assert.match(page.messages[0].content[0].text, /^\[\[pi-desktop:auto-retry\]\]/);
-  assert.equal(page.cursor, 6);
+  assert.equal(page.cursor.position, 6);
   assert.equal(page.partialStart, true);
 });
 

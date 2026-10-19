@@ -256,7 +256,9 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   ipcMain.handle("sessions:initialHistory", async (_event, file) => {
     try {
       if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
-      return { ok: true, page: await channelManager.historyStore.readInitialPage(validSessionFile(file, getSessionsRoot)) };
+      const target = validSessionFile(file, getSessionsRoot);
+      const leafId = channelManager.pool?.get(target)?.leafId;
+      return { ok: true, page: await channelManager.historyStore.readInitialPage(target, { leafId }) };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }

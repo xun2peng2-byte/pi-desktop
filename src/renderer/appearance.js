@@ -5,8 +5,9 @@
 // ---------------------------------------------------------------------------
 
 const THEMES = [
-  { id: "dark", name: "深色", dot: "#1a1a1f" },
+  { id: "system", name: "跟随系统", dot: "linear-gradient(135deg, #ffffff 50%, #151517 50%)" },
   { id: "light", name: "浅色", dot: "#ffffff" },
+  { id: "dark", name: "深色", dot: "#151517" },
   { id: "onyx", name: "墨黑", dot: "#000000" },
   { id: "ocean", name: "海洋", dot: "#13253a" },
   { id: "forest", name: "森林", dot: "#152218" },
@@ -99,7 +100,7 @@ function normalizeAppearanceState(value) {
   }
 
   const validIds = new Set([...THEMES.map((theme) => theme.id), ...customThemes.map((theme) => theme.id)]);
-  const activeTheme = validIds.has(source.activeTheme) ? source.activeTheme : "dark";
+  const activeTheme = validIds.has(source.activeTheme) ? source.activeTheme : "system";
   const accentColor = appearanceColor(source.accent && source.accent.color);
   const accent = accentColor
     ? { id: String(source.accent.id || "custom").slice(0, 32), color: accentColor.slice(0, 7) }
@@ -248,11 +249,27 @@ function applyWallpaper() {
   syncImmersiveMode(true);
 }
 
+const SYSTEM_DARK_QUERY = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+
+/** 「跟随系统」按系统深浅色落到 DSH 的 light / dark 配色；其余主题原样返回。 */
+function resolvedThemeId(themeId) {
+  if (themeId !== "system") return themeId;
+  return SYSTEM_DARK_QUERY && SYSTEM_DARK_QUERY.matches ? "dark" : "light";
+}
+
+if (SYSTEM_DARK_QUERY) {
+  SYSTEM_DARK_QUERY.addEventListener("change", () => {
+    if (appearanceState.activeTheme === "system") applyAppearance();
+  });
+}
+
 function applyAppearance() {
   const root = document.documentElement;
   const style = root.style;
   const custom = customThemeById(appearanceState.activeTheme);
-  root.dataset.theme = custom ? custom.base : appearanceState.activeTheme;
+  root.dataset.theme = custom ? custom.base : resolvedThemeId(appearanceState.activeTheme);
+  if (custom) root.dataset.customTheme = "true";
+  else delete root.dataset.customTheme;
   for (const name of CUSTOM_THEME_VARIABLES) style.removeProperty(name);
   if (custom) {
     for (const [name, color] of Object.entries(custom.colors)) style.setProperty(name, color);
@@ -393,7 +410,23 @@ function themeCheckIcon() {
   return '<svg viewBox="0 0 16 16"><path d="M3.5 8.2l2.8 2.8 6.2-6.2"/></svg>';
 }
 
+/** 设置 →「外观与提醒」顶部的三张配色卡片（DSH 外观设置），跟随当前主题选中 */
+function renderGeneralThemeCards() {
+  const box = document.getElementById("general-theme-cards");
+  if (!box) return;
+  const current = getTheme();
+  for (const card of box.querySelectorAll("[data-theme-choice]")) {
+    card.setAttribute("aria-checked", String(card.dataset.themeChoice === current));
+  }
+}
+
+document.getElementById("general-theme-cards")?.addEventListener("click", (event) => {
+  const card = event.target.closest("[data-theme-choice]");
+  if (card) applyTheme(card.dataset.themeChoice);
+});
+
 function renderThemePicker() {
+  renderGeneralThemeCards();
   const currentTheme = getTheme();
   let html = THEMES.map((theme) =>
     `<button class="theme-row ${theme.id === currentTheme ? "active" : ""}" type="button" data-theme-id="${theme.id}">` +

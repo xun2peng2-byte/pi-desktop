@@ -674,7 +674,7 @@ async function finalizeSettledTurnPresentation(revision = state.turnPresentation
     ) {
       const cursor = state.history.cursor;
       await loadEarlierHistoryPage();
-      if (state.history.cursor >= cursor) break;
+      if (state.history.cursor.position >= cursor.position) break;
     }
     if (current()) finalizeLatestTurnPresentation(finalBlock);
   } catch (error) {

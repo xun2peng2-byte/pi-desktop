@@ -19,6 +19,7 @@ function preview(message: any): string {
 
 export default function desktopIntegration(pi: ExtensionAPI) {
   let frames = 0;
+  let diagnosticsEnabled = false;
   const types: Record<string, number> = {};
   let responseId: string | undefined;
   const report = (_event: any, ctx: any) => {
@@ -74,8 +75,12 @@ export default function desktopIntegration(pi: ExtensionAPI) {
     },
   });
 
+  // 每轮开始读取一次配置；开关更改在下一轮生效，不在每个 provider 帧上同步读盘。
+  pi.on("before_agent_start", () => {
+    diagnosticsEnabled = settings().desktopProviderDiagnostics === true;
+  });
   pi.on("provider_stream_event", (event) => {
-    if (!settings().desktopProviderDiagnostics) return;
+    if (!diagnosticsEnabled) return;
     frames++;
     const data = event.data as any;
     const type = typeof data?.type === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(data.type) ? data.type : "provider_event";
@@ -84,7 +89,7 @@ export default function desktopIntegration(pi: ExtensionAPI) {
     if (typeof id === "string" && /^[A-Za-z0-9_:.-]{1,200}$/.test(id)) responseId = id;
   });
   pi.on("agent_settled", (_event, ctx) => {
-    if (!frames || !settings().desktopProviderDiagnostics) return;
+    if (!frames) return;
     const dir = join(ctx.cwd, ".pi", "diagnostics");
     mkdirSync(dir, { recursive: true });
     const file = join(dir, "provider-events.ndjson");

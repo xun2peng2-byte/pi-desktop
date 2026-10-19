@@ -41,6 +41,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   const imageRequests = [];
+  await client.evaluate(`window.__roundTripComposerDraft = () => {
+    saveComposerDraft();
+    const file = state.activeFile;
+    state.activeFile = "rich-paste-other-session";
+    restoreComposerDraft();
+    state.activeFile = file;
+    restoreComposerDraft();
+  }`);
   await client.send("Network.enable");
   ws.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
@@ -64,9 +72,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     });
     const pastedHtml = input.getRichHtml();
     const pastedMarkdown = input.value;
-    saveComposerDraft();
-    input.value = "";
-    restoreComposerDraft();
+    window.__roundTripComposerDraft();
     return {
       html: pastedHtml,
       markdown: pastedMarkdown,
@@ -169,9 +175,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       try { input.insertClipboardHtml(${JSON.stringify(html)}, "advisor"); }
       finally { document.execCommand = command; }
       if (name === "draft") {
-        saveComposerDraft();
-        input.value = "";
-        restoreComposerDraft();
+        window.__roundTripComposerDraft();
         input.setSelectionRange(input.value.length);
       }
       if (name === "ime") {
@@ -237,9 +241,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const lines = await client.evaluate(`(() => {
       const value = els.input.value;
       const html = els.input.innerHTML;
-      saveComposerDraft();
-      els.input.value = "";
-      restoreComposerDraft();
+      window.__roundTripComposerDraft();
       return { value, html, restored: els.input.value };
     })()`);
     assert.equal(lines.value, text, JSON.stringify(lines));
@@ -253,9 +255,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const roundTrip = await client.evaluate(`(() => {
       els.input.setRichHtml(${JSON.stringify(html)});
       const value = els.input.value;
-      saveComposerDraft();
-      els.input.value = "";
-      restoreComposerDraft();
+      window.__roundTripComposerDraft();
       return { value, restored: els.input.value };
     })()`);
     assert.equal(roundTrip.restored, roundTrip.value, "富文本段落草稿往返");

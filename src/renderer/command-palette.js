@@ -198,12 +198,6 @@ const CommandPalette = (() => {
       .catch((error) => toast(`执行「${item.label}」失败：${error && error.message ? error.message : error}`, "error"));
   }
 
-  function focusSessionSearch() {
-    if (state.sidebarCollapsed) setSidebarCollapsed(false);
-    els.sessionFilter.closest(".session-filter-wrap").hidden = false;
-    els.sessionFilter.focus();
-  }
-
   function ensure() {
     if (overlay) return;
     overlay = document.createElement("div");

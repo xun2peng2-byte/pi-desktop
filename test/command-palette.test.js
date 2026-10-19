@@ -29,16 +29,19 @@ test("连续子串优先于零散子序列，不匹配返回 -1", () => {
   assert.ok(score("Token 用量看板", "token") >= 0, "不区分大小写");
 });
 
-test("标签栏并入标题栏，窗口按钮仍在最右侧", () => {
-  const titlebar = html.slice(html.indexOf('<div id="titlebar">'), html.indexOf('<div id="app">'));
-  assert.match(titlebar, /<div id="tabbar">/);
-  assert.match(titlebar, /class="tabbar-drag"/, "标签后保留可拖动窗口的空白段");
-  assert.ok(titlebar.indexOf('id="tabbar"') < titlebar.indexOf('class="titlebar-controls"'));
+test("DSH 布局：没有标题栏标签页，拖动区是左栏品牌行，窗口按钮浮在右上角", () => {
+  const controls = html.slice(html.indexOf('<div id="titlebar"'), html.indexOf('<div id="app">'));
+  assert.equal(html.includes('id="tabbar"'), false);
+  assert.equal(html.includes('id="wtabs"'), false);
+  assert.match(controls, /class="window-controls"/);
+  assert.match(controls, /id="win-min"[\s\S]*id="win-max"[\s\S]*id="win-close"/);
+  assert.match(html, /class="sidebar-brand" id="titlebar-drag"/);
 });
 
-test("低频入口移出标题栏：数据库 / 用量走「+」菜单与命令面板，会话管理进常规设置", () => {
-  assert.equal(html.includes('id="btn-db"'), false);
-  assert.equal(html.includes('id="btn-usage-dashboard"'), false);
+test("工具入口在左栏底部：Git / 数据库 / Artifacts / 用量 / 终端在中栏打开，会话管理进常规设置", () => {
+  const nav = html.slice(html.indexOf('class="sidebar-nav"'), html.indexOf('class="sidebar-bottom"'));
+  for (const view of ["git", "db", "artifacts", "usage"]) assert.match(nav, new RegExp(`data-nav-view="${view}"`));
+  assert.match(nav, /id="btn-terminal"/);
   const settings = html.slice(html.indexOf('id="general-settings-overlay"'), html.indexOf('id="session-manager-overlay"'));
   assert.match(settings, /id="btn-session-manager"[^>]+data-general-panel="sessions"/);
   assert.match(html, /id="btn-command-palette"/);

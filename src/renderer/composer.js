@@ -12,6 +12,11 @@ function installRichComposerInput(input) {
   const quoteRemoveSelector = 'button[data-composer-quote-remove]';
   let pasteSeq = 0;
   let readOnly = false;
+  let cachedMarkdown;
+  let caretCache = null;
+  const invalidateInputCache = () => { cachedMarkdown = undefined; caretCache = null; };
+  const inputObserver = new MutationObserver(invalidateInputCache);
+  inputObserver.observe(input, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href", "data-composer-quote"] });
 
   function codeLanguage(node) {
     return node.querySelector("code")?.className.match(/(?:^|\s)language-([\w#+.-]+)(?=\s|$)/)?.[1] || "";
@@ -171,7 +176,9 @@ function installRichComposerInput(input) {
   }
 
   function markdownValue(root = input) {
-    return serializeChildren(root).replace(/\r/g, "");
+    if (root !== input) return serializeChildren(root).replace(/\r/g, "");
+    if (inputObserver.takeRecords().length) invalidateInputCache();
+    return cachedMarkdown ??= serializeChildren(input).replace(/\r/g, "");
   }
 
   function syncEmpty() {
@@ -235,6 +242,8 @@ function installRichComposerInput(input) {
 
   function markdownOffset(container, offset) {
     if (container !== input && !input.contains(container)) return markdownValue().length;
+    if (container === input && offset === input.childNodes.length) return markdownValue().length;
+    if (container === input && offset === 0) return 0;
     const path = [];
     for (let node = container; node && node !== input; node = node.parentNode) path.unshift([...node.parentNode.childNodes].indexOf(node));
     const clone = input.cloneNode(true);
@@ -249,6 +258,19 @@ function installRichComposerInput(input) {
     const serialized = markdownValue(clone);
     const index = serialized.indexOf(marker);
     return index < 0 ? markdownValue().length : index;
+  }
+
+  function selectionOffsets() {
+    const value = markdownValue(); // 同步消费尚未投递的 DOM 变更，避免同一事件里读到旧缓存。
+    const range = selectionRange();
+    if (!range) return { start: value.length, end: value.length };
+    const { startContainer, startOffset, endContainer, endOffset } = range;
+    if (caretCache && caretCache.startContainer === startContainer && caretCache.startOffset === startOffset
+      && caretCache.endContainer === endContainer && caretCache.endOffset === endOffset) return caretCache;
+    const start = markdownOffset(startContainer, startOffset);
+    const end = range.collapsed ? start : markdownOffset(endContainer, endOffset);
+    caretCache = { startContainer, startOffset, endContainer, endOffset, start, end };
+    return caretCache;
   }
 
   function placeCaretAtEnd() {
@@ -339,17 +361,11 @@ function installRichComposerInput(input) {
     },
     selectionStart: {
       configurable: true,
-      get: () => {
-        const range = selectionRange();
-        return range ? markdownOffset(range.startContainer, range.startOffset) : markdownValue().length;
-      },
+      get: () => selectionOffsets().start,
     },
     selectionEnd: {
       configurable: true,
-      get: () => {
-        const range = selectionRange();
-        return range ? markdownOffset(range.endContainer, range.endOffset) : markdownValue().length;
-      },
+      get: () => selectionOffsets().end,
     },
   });
 
@@ -487,12 +503,12 @@ function loadImageEl(src) {
 }
 
 /** 缩放过大图片；体积仍过大时转 JPEG。返回 { data, mimeType, dataUrl } */
-async function normalizeImage(dataUrl) {
+async function normalizeImage(dataUrl, model = state.session?.model) {
   try {
     const img = await loadImageEl(dataUrl);
     let mime = dataUrl.slice(5, dataUrl.indexOf(";")) || "image/png";
     let outUrl = dataUrl;
-    const profile = state.session?.model?.inputLimits?.images?.resize || {};
+    const profile = model?.inputLimits?.images?.resize || {};
     const width = Number(profile.maxWidth) > 0 ? Number(profile.maxWidth) : MAX_IMAGE_DIM;
     const height = Number(profile.maxHeight) > 0 ? Number(profile.maxHeight) : MAX_IMAGE_DIM;
     const budget = Number(profile.maxBytes) > 0 ? Math.min(MAX_IMAGE_B64, Number(profile.maxBytes)) : MAX_IMAGE_B64;
@@ -524,70 +540,76 @@ async function normalizeImage(dataUrl) {
   }
 }
 
-async function addImageAttachment(dataUrl, name) {
-  const norm = await normalizeImage(dataUrl);
-  if (!norm) {
-    toast("图片读取失败", "error");
-    return;
-  }
-  if (norm.data.length > MAX_IMAGE_B64) {
-    toast("图片过大，无法附加", "warning");
-    return;
-  }
-  state.pendingAttachments.push({
-    id: ++attachSeq,
-    kind: "image",
-    name: name || `图片-${timestampName()}.png`,
-    size: Math.round((norm.data.length * 3) / 4),
-    data: norm.data,
-    mimeType: norm.mimeType,
-    previewUrl: norm.dataUrl,
+async function addImageAttachment(dataUrl, name, owner = captureComposerOwner()) {
+  return loadComposerAttachment(owner, async () => {
+    const norm = await normalizeImage(dataUrl, owner.model);
+    if (!norm) {
+      toast("图片读取失败", "error");
+      return;
+    }
+    if (norm.data.length > MAX_IMAGE_B64) {
+      toast("图片过大，无法附加", "warning");
+      return;
+    }
+    appendComposerAttachment(owner, {
+      id: ++attachSeq,
+      kind: "image",
+      name: name || `图片-${timestampName()}.png`,
+      size: Math.round((norm.data.length * 3) / 4),
+      data: norm.data,
+      mimeType: norm.mimeType,
+      previewUrl: norm.dataUrl,
+    });
   });
-  renderAttachTray();
 }
 
 /** 按路径添加附件：图片文件转 base64（模型直接看图），其余文件以路径引用 */
-async function addPathAttachment(p, knownSize) {
-  const name = baseName(p);
-  const ext = extOf(name);
-  const stat = Number.isFinite(knownSize) ? { size: knownSize } : await api.fileStat(p);
-  if (!stat) {
-    toast(`文件不存在：${name}`, "error");
-    return;
-  }
-  if (IMAGE_MIME_BY_EXT[ext]) {
-    const res = await api.readFileBase64(p);
-    if (res && res.ok) {
-      await addImageAttachment(`data:${IMAGE_MIME_BY_EXT[ext]};base64,${res.data}`, name);
+async function addPathAttachment(p, knownSize, owner = captureComposerOwner()) {
+  return loadComposerAttachment(owner, async () => {
+    const name = baseName(p);
+    const ext = extOf(name);
+    const stat = Number.isFinite(knownSize) ? { size: knownSize } : await api.fileStat(p);
+    if (!stat) {
+      toast(`文件不存在：${name}`, "error");
       return;
     }
-    // 读取失败（如超过 30MB）→ 退化为路径引用
-  }
-  if (state.pendingAttachments.some((a) => a.kind === "file" && a.path === p)) return;
-  const kind = fileKind(ext);
-  state.pendingAttachments.push({
-    id: ++attachSeq,
-    kind: "file",
-    name,
-    path: p,
-    size: stat.size,
-    ext,
-    typeLabel: kind.label,
-    kindCls: kind.cls,
+    if (IMAGE_MIME_BY_EXT[ext]) {
+      const res = await api.readFileBase64(p);
+      if (res && res.ok) {
+        await addImageAttachment(`data:${IMAGE_MIME_BY_EXT[ext]};base64,${res.data}`, name, owner);
+        return;
+      }
+      // 读取失败（如超过 30MB）→ 退化为路径引用
+    }
+    const kind = fileKind(ext);
+    appendComposerAttachment(owner, {
+      id: ++attachSeq,
+      kind: "file",
+      name,
+      path: p,
+      size: stat.size,
+      ext,
+      typeLabel: kind.label,
+      kindCls: kind.cls,
+    });
   });
-  renderAttachTray();
 }
 
-function addBrowserFile(file) {
+function addBrowserFile(file, owner = captureComposerOwner()) {
   const ext = extOf(file.name);
   if (file.type.startsWith("image/") || IMAGE_MIME_BY_EXT[ext]) {
-    const reader = new FileReader();
-    reader.onload = () => addImageAttachment(reader.result, file.name);
-    reader.readAsDataURL(file);
-    return;
+    return loadComposerAttachment(owner, async () => {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      await addImageAttachment(dataUrl, file.name, owner);
+    }).catch((error) => toast(`附件读取失败：${error.message}`, "error"));
   }
   const osPath = api.getPathForFile(file);
-  if (osPath) addPathAttachment(osPath, file.size);
+  if (osPath) return addPathAttachment(osPath, file.size, owner);
   else toast(`无法获取文件路径：${file.name}`, "warning");
 }
 
@@ -746,6 +768,7 @@ function insertClipboardContent(html, text) {
 els.input.addEventListener("paste", (e) => {
   const cd = e.clipboardData;
   if (!cd) return;
+  const owner = captureComposerOwner();
   const embedded = clipboardEmbeddedImages(cd.getData("text/html"));
   const { text, html } = trimPasteBreak(cd.getData("text/plain") || cd.getData("text"), embedded.html);
   const fileItems = [...(cd.items || [])].filter((i) => i.kind === "file");
@@ -757,10 +780,10 @@ els.input.addEventListener("paste", (e) => {
       if (embedded.sources.length && item.type.startsWith("image/")) continue;
       const file = item.getAsFile();
       if (!file) continue;
-      addBrowserFile(file);
+      addBrowserFile(file, owner);
     }
     (async () => {
-      for (const source of embedded.sources) await addImageAttachment(source);
+      for (const source of embedded.sources) await addImageAttachment(source, undefined, owner);
     })();
     return;
   }
@@ -772,16 +795,16 @@ els.input.addEventListener("paste", (e) => {
   // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）
   if (!text) {
     e.preventDefault();
-    (async () => {
+    loadComposerAttachment(owner, async () => {
       const paths = await api.readClipboardFiles();
       if (paths && paths.length) {
-        for (const p of paths) await addPathAttachment(p);
+        for (const p of paths) await addPathAttachment(p, undefined, owner);
         return;
       }
       // 兜底：某些截图工具只写图像数据，渲染进程 paste 事件拿不到
       const dataUrl = await api.readClipboardImage();
-      if (dataUrl) addImageAttachment(dataUrl, `截图-${timestampName()}.png`);
-    })();
+      if (dataUrl) await addImageAttachment(dataUrl, `截图-${timestampName()}.png`, owner);
+    }).catch((error) => toast(`剪贴板读取失败：${error.message}`, "error"));
   }
 });
 
@@ -821,9 +844,10 @@ window.addEventListener("drop", (e) => {
 // --- 回形针：系统文件选择器 -----------------------------------------------------
 
 els.btnAttach.addEventListener("click", async () => {
+  const owner = captureComposerOwner();
   const paths = await api.pickFiles();
-  for (const p of paths || []) await addPathAttachment(p);
-  els.input.focus();
+  for (const p of paths || []) await addPathAttachment(p, undefined, owner);
+  if (owner === composerOwner) els.input.focus();
 });
 
 // --- 数据库引用选择器 ----------------------------------------------------------
@@ -940,9 +964,11 @@ function hideContextReferencePopup() {
 
 function findContextReferenceTrigger() {
   const input = els.input;
-  const caret = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const value = input.value;
+  if (!value.includes("@")) return null;
+  const caret = input.selectionStart ?? value.length;
   if (input.selectionEnd !== caret) return null;
-  const match = input.value.slice(0, caret).match(/(^|[\s(])@([^\s@\[\]]*)$/);
+  const match = value.slice(0, caret).match(/(^|[\s(])@([^\s@\[\]]*)$/);
   if (!match) return null;
   return { start: caret - match[2].length - 1, end: caret, query: match[2] };
 }
@@ -1292,9 +1318,11 @@ async function resolveChatReferenceContext(referenceAtts) {
 async function sendCurrentInput({ complementary = false } = {}) {
   if (composerSendPending) return false;
   if (!els.input.value.trim() && !state.pendingAttachments.length) return false;
+  const owner = captureComposerOwner();
   // 「/plan 要做的事」：进入计划模式，后面的内容照常发出；只有 /plan 时只切换模式
   if (window.PlanMode && /^\/plan(\s|$)/i.test(els.input.value.trim())) {
     const rest = await PlanMode.consumeCommand(els.input.value);
+    if (owner !== composerOwner) return false;
     if (rest !== null) {
       els.input.value = rest;
       autogrow();
@@ -1314,7 +1342,6 @@ async function sendCurrentInput({ complementary = false } = {}) {
   const clearSubmittedComposer = () => {
     recordInputHistory(text);
     els.input.value = "";
-    restoredDraftEcho = null;
     autogrow();
     const sentIds = new Set(atts.map((att) => att.id));
     state.pendingAttachments = state.pendingAttachments.filter((att) => !sentIds.has(att.id));
@@ -1322,18 +1349,11 @@ async function sendCurrentInput({ complementary = false } = {}) {
     saveComposerDraft(); // 已发送：清掉该会话的草稿
   };
   const restoreSubmittedComposer = () => {
-    if (!els.input.value) {
-      if (richHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(richHtml);
-      else els.input.value = text;
-    }
-    const existingIds = new Set(state.pendingAttachments.map((att) => att.id));
-    state.pendingAttachments = [...atts.filter((att) => !existingIds.has(att.id)), ...state.pendingAttachments];
-    autogrow();
-    renderAttachTray();
-    saveComposerDraft(); // 发送失败文本回到输入框：草稿同步恢复
+    restoreComposerSubmission(owner, { text, html: richHtml, attachments: atts });
   };
 
   composerSendPending = true;
+  owner.pending += 1;
   updateSendEnabled();
   els.input.readOnly = true;
   els.btnAttach.disabled = true;
@@ -1350,6 +1370,11 @@ async function sendCurrentInput({ complementary = false } = {}) {
       if (staged) restoreSubmittedComposer();
       return false;
     }
+    if (owner !== composerOwner) {
+      if (staged) restoreSubmittedComposer();
+      toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
+      return false;
+    }
     if (!text && !atts.length) return false;
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
     const databases = atts.filter((att) => att.kind === "database");
@@ -1363,7 +1388,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
     ]);
     if (state.cwd !== target.cwd || state.activeFile !== target.file || state.session !== target.session) {
       if (staged) restoreSubmittedComposer();
-      toast("会话已切换，消息仍保留在输入区", "warning", 3000);
+      toast("会话已切换，消息保留在原会话的输入区", "warning", 3000);
       return false;
     }
     const validChatReferences = chatReferenceContext && Array.isArray(chatReferenceContext.references)
@@ -1414,6 +1439,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
     return await sendQueueItem(item);
   } finally {
     setComposerPreparing(false);
+    resolvedComposerOwner(owner).pending -= 1;
     composerSendPending = false;
     els.input.readOnly = false;
     els.btnAttach.disabled = false;
@@ -1494,9 +1520,6 @@ function isImeKey(e) {
 // --- 输入历史（↑ 召回）+ 草稿持久化 --------------------------------------------
 const INPUT_HISTORY_KEY = "piDesktop.inputHistory";
 const INPUT_HISTORY_LIMIT = 50;
-const DRAFTS_KEY = "piDesktop.inputDrafts";
-const RICH_DRAFTS_KEY = "piDesktop.inputRichDrafts";
-const DRAFTS_LIMIT = 30;
 
 let inputHistory = (() => {
   try {
@@ -1505,7 +1528,6 @@ let inputHistory = (() => {
   } catch { return []; }
 })();
 let historyNav = null; // { index, stash } — 正在历史中游走
-let restoredDraftEcho = null; // 上次恢复进输入框的草稿原文：未被用户改动时才允许被切换会话覆盖
 
 function recordInputHistory(text) {
   const t = String(text || "").trim();
@@ -1516,61 +1538,6 @@ function recordInputHistory(text) {
     try { localStorage.setItem(INPUT_HISTORY_KEY, JSON.stringify(inputHistory)); } catch { /* 忽略持久化失败 */ }
   }
   historyNav = null;
-}
-
-function composerDraftKey() {
-  return state.activeFile || `new@${state.cwd || ""}`;
-}
-
-function loadComposerDrafts() {
-  try {
-    const v = JSON.parse(localStorage.getItem(DRAFTS_KEY));
-    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-  } catch { return {}; }
-}
-
-function loadComposerRichDrafts() {
-  try {
-    const v = JSON.parse(localStorage.getItem(RICH_DRAFTS_KEY));
-    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-  } catch { return {}; }
-}
-
-function saveComposerDraft() {
-  try {
-    const drafts = loadComposerDrafts();
-    const richDrafts = loadComposerRichDrafts();
-    const key = composerDraftKey();
-    if (els.input.value) {
-      drafts[key] = els.input.value;
-      if (typeof els.input.getRichHtml === "function") richDrafts[key] = els.input.getRichHtml();
-    } else {
-      delete drafts[key];
-      delete richDrafts[key];
-    }
-    // ponytail: 超上限按插入顺序淘汰最旧；不刷新热度，够用了
-    const keys = Object.keys(drafts);
-    if (keys.length > DRAFTS_LIMIT) for (const k of keys.slice(0, keys.length - DRAFTS_LIMIT)) {
-      delete drafts[k];
-      delete richDrafts[k];
-    }
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
-    localStorage.setItem(RICH_DRAFTS_KEY, JSON.stringify(richDrafts));
-  } catch { /* 忽略持久化失败 */ }
-}
-
-/** 会话/项目切换落地后恢复对应草稿；输入框里是用户真实输入（非草稿回显）时不动。 */
-function restoreComposerDraft() {
-  const current = els.input.value;
-  if (current && current !== restoredDraftEcho) return;
-  const value = loadComposerDrafts()[composerDraftKey()] || "";
-  if (current === value) return;
-  const richHtml = loadComposerRichDrafts()[composerDraftKey()] || "";
-  if (value && richHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(richHtml);
-  else els.input.value = value;
-  restoredDraftEcho = value || null;
-  autogrow();
-  updateSendEnabled();
 }
 
 els.input.addEventListener("keydown", (e) => {
@@ -1628,7 +1595,6 @@ els.input.addEventListener("keydown", (e) => {
       if (historyNav.index > 0) {
         historyNav.index--;
         els.input.value = inputHistory[historyNav.index];
-        restoredDraftEcho = null;
         autogrow();
         updateSendEnabled();
         els.input.setSelectionRange(els.input.value.length, els.input.value.length);
@@ -1644,7 +1610,6 @@ els.input.addEventListener("keydown", (e) => {
         els.input.value = historyNav.stash;
         historyNav = null;
       }
-      restoredDraftEcho = null;
       autogrow();
       updateSendEnabled();
       els.input.setSelectionRange(els.input.value.length, els.input.value.length);
@@ -1685,7 +1650,7 @@ els.input.addEventListener("input", () => {
   updateSendEnabled();
   updateContextReferencePopup();
   updateSlashPopup();
-  saveComposerDraft();
+  scheduleComposerDraftSave();
 });
 updateSendEnabled();
 

@@ -45,12 +45,18 @@ function loadSnapshotActiveSession() {
   assert.ok(start >= 0, "snapshotActiveSession is defined");
   const end = sidebar.indexOf("\n}", start) + 2;
   const context = vm.createContext({});
+  const drafts = read("src/renderer/composer-drafts.js");
+  const helperStart = drafts.indexOf("function composerHasPendingContent");
+  const helperEnd = drafts.indexOf("\n}", helperStart) + 2;
+  vm.runInContext(drafts.slice(helperStart, helperEnd), context);
   vm.runInContext(`${sidebar.slice(start, end)}; snapshotActiveSession`, context);
   const snap = context.snapshotActiveSession;
   return {
     snap,
     withState: (extra) => {
-      context.state = { isStreaming: false, activeMsgCount: 0, runningSessions: new Set(), ...extra };
+      context.state = { isStreaming: false, activeMsgCount: 0, pendingAttachments: [], runningSessions: new Set(), ...extra };
+      context.els = { input: { value: extra.draft || "" } };
+      context.composerOwner = { pending: extra.pendingLoads || 0 };
       return snap();
     },
   };
@@ -69,4 +75,7 @@ test("vision-pending session is not cleaned up as empty", () => {
   assert.equal(withState({ activeFile: "a.jsonl", isStreaming: true }).empty, false);
   assert.equal(withState({ activeFile: "a.jsonl", runningSessions: new Set(["a.jsonl"]) }).empty, false);
   assert.equal(withState({ activeFile: "a.jsonl", activeMsgCount: 1 }).empty, false);
+  assert.equal(withState({ activeFile: "a.jsonl", draft: "未发送草稿" }).empty, false);
+  assert.equal(withState({ activeFile: "a.jsonl", pendingAttachments: [{ id: 1 }] }).empty, false);
+  assert.equal(withState({ activeFile: "a.jsonl", pendingLoads: 1 }).empty, false);
 });
