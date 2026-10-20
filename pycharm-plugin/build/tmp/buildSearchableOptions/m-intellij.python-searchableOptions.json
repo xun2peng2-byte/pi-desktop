@@ -1,2 +1,0 @@
-{"id":"preferences.keymap","name":"|b|messages.KeyMapBundle|k|keymap.display.name|","entries":[{"hit":"|b|messages.PythonProBundle|k|action.RescanPythonModulesAndPackages.description|","path":"ActionManager"},{"hit":"|b|messages.PythonProBundle|k|action.RescanPythonModulesAndPackages.text|","path":"ActionManager"}]}
-{"id":"com.intellij.python.pro.flask.configuration.FlaskConfigurable","name":"|b|messages.PythonProBundle|k|flask.configurable.name|","entries":[{"hit":"|b|messages.PythonProBundle|k|flask.configurable.name|"}]}
