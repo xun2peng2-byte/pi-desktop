@@ -209,7 +209,9 @@ function handleEvent(raw) {
       }
       const code = event.code != null ? `code ${event.code}` : event.signal || "unknown";
       if (SMOKE) console.log(`[smoke] rpc exit event ${code}`);
-      toast(`pi 进程意外退出（${code}），正在自动重连…`, "error", 8000);
+      // 主动改配置引起的重启（*‑changed）不是意外退出，不要用红色错误吓人。
+      const planned = typeof event.signal === "string" && event.signal.endsWith("-changed");
+      toast(planned ? "智能体连接已按新配置重启，正在重连…" : `pi 进程意外退出（${code}），正在自动重连…`, planned ? "info" : "error", 8000);
       setTimeout(() => {
         if (!state.connected && state.cwd) connectTo(state.cwd);
       }, 1500);

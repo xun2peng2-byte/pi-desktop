@@ -154,7 +154,7 @@ function listDirectoriesNamed(root, name, output = []) {
 
 function verifyNoWorkbench(appDir) {
   if (fs.existsSync(path.join(appDir, "devtools"))) throw new Error("生产包仍包含开发者工作台目录");
-  for (const relative of ["src/main/main.js", "src/main/preload.js", "src/renderer/bootstrap.js", "src/renderer/renderer.bundle.js"]) {
+  for (const relative of ["src/main/main.js", "src/main/preload.js", "src/main/rpc-client.js", "src/renderer/bootstrap.js", "src/renderer/renderer.bundle.js"]) {
     const file = path.join(appDir, relative);
     if (fs.existsSync(file) && /DEV_WORKBENCH_|piDevtools|devworkbench:|[./]devtools\//.test(fs.readFileSync(file, "utf8"))) {
       throw new Error(`生产包仍引用开发者工作台：${relative}`);

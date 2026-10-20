@@ -179,3 +179,74 @@ async function boot() {
 boot().catch((error) => {
   bootError(`启动失败：${error && error.message ? error.message : error}\n\n请重新打开 PI Desktop。`);
 });
+
+// DEV_WORKBENCH_BEGIN
+// 破限提示词开关（机制移植自 ZiChuanLan/pi-purge）：把 pi 自身的系统提示词换成 persona 文件。
+// 与发布功能同一种存在方式：源码运行期有，打包时 removeDevelopmentWorkbench 删除 devtools/
+// 并剥离本段，安装包里既没有按钮也没有 IPC。
+const PURGE_MODE_LABELS = ["strict", "replace", "append"];
+async function initPurgeSwitch() {
+  const rows = document.querySelector("#general-agents .general-settings-rows");
+  if (!rows || typeof api.getPurge !== "function") return;
+  const initial = await api.getPurge();
+  if (!initial || !initial.ok) return;
+
+  const row = document.createElement("div");
+  row.className = "general-settings-row";
+  const label = document.createElement("div");
+  const title = document.createElement("span");
+  title.textContent = "破限提示词（开发）";
+  const desc = document.createElement("p");
+  label.append(title, desc);
+  const control = document.createElement("div");
+  control.className = "general-settings-control";
+  const modeBtn = document.createElement("button");
+  modeBtn.id = "btn-purge-mode";
+  modeBtn.className = "btn";
+  modeBtn.type = "button";
+  const toggle = document.createElement("button");
+  toggle.id = "btn-purge";
+  toggle.className = "btn general-settings-toggle";
+  toggle.type = "button";
+  control.append(modeBtn, toggle);
+  row.append(label, control);
+  rows.append(row);
+
+  let purge = { enabled: initial.enabled === true, mode: initial.mode, persona: initial.persona };
+  const paint = () => {
+    toggle.textContent = purge.enabled ? "已开启" : "已关闭";
+    toggle.setAttribute("aria-pressed", String(purge.enabled));
+    toggle.classList.toggle("active", purge.enabled);
+    toggle.setAttribute("aria-label", purge.enabled ? "破限提示词：开" : "破限提示词：关");
+    modeBtn.textContent = `模式：${purge.mode}`;
+    modeBtn.disabled = !purge.enabled;
+    desc.textContent = `把 pi 自身系统提示词换成 ${purge.persona || "（未设置）"}。strict 会一并丢掉 AGENTS.md、技能与桌面端内置规则；切换后重启智能体连接。`;
+  };
+  const apply = async (patch, done) => {
+    toggle.disabled = true;
+    modeBtn.disabled = true;
+    try {
+      const result = await api.setPurge(patch);
+      if (result && result.canceled) return;
+      if (!result || !result.ok) throw new Error((result && result.error) || "破限开关切换失败");
+      purge = { enabled: result.enabled === true, mode: result.mode, persona: result.persona };
+      paint();
+      toast(`${done}，Agent 频道已重启`, "success");
+    } catch (error) {
+      showErrorToast("破限开关切换失败", String(error && error.message ? error.message : error));
+    } finally {
+      toggle.disabled = false;
+      modeBtn.disabled = !purge.enabled;
+    }
+  };
+
+  toggle.addEventListener("click", () => apply({ enabled: !purge.enabled }, purge.enabled ? "已关闭破限提示词" : "已开启破限提示词"));
+  modeBtn.addEventListener("click", () => {
+    const next = PURGE_MODE_LABELS[(PURGE_MODE_LABELS.indexOf(purge.mode) + 1) % PURGE_MODE_LABELS.length];
+    apply({ mode: next }, `破限模式已切换为 ${next}`);
+  });
+
+  paint();
+}
+initPurgeSwitch().catch((error) => showErrorToast("破限开关初始化失败", String(error && error.message ? error.message : error)));
+// DEV_WORKBENCH_END

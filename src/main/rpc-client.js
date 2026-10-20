@@ -34,9 +34,19 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
   path.join(__dirname, "extensions", "desktop-integration.ts"),
 ]);
 
+// DEV_WORKBENCH_BEGIN
+// 破限提示词扩展（移植自 ZiChuanLan/pi-purge）：仅在桌面端注入 PI_DESKTOP_PURGE=1 时加载。
+// 生产包会删掉 devtools/ 并剥离本段，开关也只存在于开发模式。
+const PURGE_EXTENSION_PATH = path.join(__dirname, "..", "..", "devtools", "purge", "extension.ts");
+let purgeExtensionEnabled = false;
+// DEV_WORKBENCH_END
+
 function buildRpcArgs(cliPath, mapPath = (value) => value) {
   const args = [mapPath(cliPath), "--mode", "rpc"];
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) args.push("--extension", mapPath(extensionPath));
+  // DEV_WORKBENCH_BEGIN
+  if (purgeExtensionEnabled) args.push("--extension", mapPath(PURGE_EXTENSION_PATH));
+  // DEV_WORKBENCH_END
   args.push("--exclude-tools", "todo");
   for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
   return args;
@@ -84,6 +94,9 @@ class PiAdapter extends EventEmitter {
     this.cwd = cwd;
 
     const env = { ...process.env, ...sessionStorageEnvironment(), ...(extraEnv || {}) };
+    // DEV_WORKBENCH_BEGIN
+    purgeExtensionEnabled = env.PI_DESKTOP_PURGE === "1";
+    // DEV_WORKBENCH_END
     let executable = nodePath;
     if (!executable) {
       // 优先真实 Node：Electron 二进制即使带 ELECTRON_RUN_AS_NODE=1，在 macOS

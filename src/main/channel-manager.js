@@ -1083,10 +1083,10 @@ function createChannelManager(deps) {
     activeKey = null;
   }
 
-  function restartForProxy() {
+  function restartForProxy(signal = "proxy-changed") {
     const active = activeChannel();
     const event = active && isChannelIdle(active)
-      ? { type: "__rpc_exit__", __sf: active.sessionFile, signal: "proxy-changed" }
+      ? { type: "__rpc_exit__", __sf: active.sessionFile, signal }
       : null;
     for (const channel of [...pool.values()]) {
       if (isChannelIdle(channel)) {

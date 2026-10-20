@@ -121,7 +121,7 @@ function removeDevelopmentPublisher(appDir) {
 
 function removeDevelopmentWorkbench(appDir) {
   fs.rmSync(path.join(appDir, "devtools"), { recursive: true, force: true });
-  for (const relative of ["src/main/main.js", "src/main/preload.js", "src/renderer/bootstrap.js"]) {
+  for (const relative of ["src/main/main.js", "src/main/preload.js", "src/main/rpc-client.js", "src/renderer/bootstrap.js"]) {
     const file = path.join(appDir, relative);
     const source = fs.readFileSync(file, "utf8");
     const stripped = source.replace(/^[ \t]*\/\/ DEV_WORKBENCH_BEGIN\r?\n[\s\S]*?^[ \t]*\/\/ DEV_WORKBENCH_END\r?\n/gm, "");

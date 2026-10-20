@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // app / connection
   init: () => ipcRenderer.invoke("app:init"),
   setSystemProxy: (enabled) => ipcRenderer.invoke("systemProxy:set", enabled === true),
+  // DEV_WORKBENCH_BEGIN
+  getPurge: () => ipcRenderer.invoke("purge:get"),
+  setPurge: (patch) => ipcRenderer.invoke("purge:set", patch || {}),
+  // DEV_WORKBENCH_END
   getGeneralSettings: () => ipcRenderer.invoke("generalSettings:get"),
   saveGeneralSettings: (settings) => ipcRenderer.invoke("generalSettings:save", settings),
   pickEmptyProjectDirectory: () => ipcRenderer.invoke("generalSettings:pickDirectory"),

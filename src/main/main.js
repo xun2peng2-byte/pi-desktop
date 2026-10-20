@@ -710,6 +710,57 @@ const sitePublisher = SitePublisher ? new SitePublisher({
 }) : null;
 const frontendPackager = new FrontendPackager({ sendToRenderer });
 
+// DEV_WORKBENCH_BEGIN
+// ---------------------------------------------------------------------------
+// 破限提示词开关（机制移植自 ZiChuanLan/pi-purge）：把 pi 自身的系统提示词换成
+// config.purge.persona 指向的人设文件。与发布功能同一种存在方式：只在源码运行期（任何
+// 未打包启动）可用，打包时 removeDevelopmentWorkbench 删除 devtools/ 并剥离本段，
+// 安装包里既没有代码也没有扩展与默认人设。
+const PURGE_MODES = Object.freeze(["strict", "replace", "append"]);
+const PURGE_PERSONA_DEFAULT = path.join(APP_ROOT, "devtools", "purge", "persona.md");
+const readPurge = () => {
+  const value = configStore.read().purge || {};
+  return {
+    enabled: value.enabled === true,
+    mode: PURGE_MODES.includes(value.mode) ? value.mode : "strict",
+    persona: typeof value.persona === "string" && value.persona.trim() ? value.persona.trim() : PURGE_PERSONA_DEFAULT,
+  };
+};
+const purgeEnvironment = () => {
+  const purge = readPurge();
+  if (!purge.enabled) return {};
+  return { PI_DESKTOP_PURGE: "1", PI_DESKTOP_PURGE_MODE: purge.mode, PI_DESKTOP_PURGE_PERSONA: purge.persona };
+};
+const setPurge = (patch) => {
+  const input = patch && typeof patch === "object" ? patch : {};
+  const next = readPurge();
+  if ("enabled" in input) next.enabled = input.enabled === true;
+  if ("mode" in input) {
+    if (!PURGE_MODES.includes(input.mode)) throw new Error(`未知破限模式：${input.mode}`);
+    next.mode = input.mode;
+  }
+  if ("persona" in input) {
+    const value = String(input.persona || "").trim();
+    if (value && !path.isAbsolute(value)) throw new Error("人设文件必须是绝对路径");
+    next.persona = value ? value : PURGE_PERSONA_DEFAULT;
+  }
+  if (next.enabled && !fs.existsSync(next.persona)) throw new Error(`人设文件不存在：${next.persona}`);
+  if (!confirmRunningSessions("切换破限提示词")) return { canceled: true };
+  configStore.update((config) => { config.purge = next; });
+  // 与系统代理同一条重启路径：闲置频道立即重建，忙碌的等本轮结束后重连。
+  channelManager.restartForProxy("purge-changed");
+  return { canceled: false };
+};
+ipcMain.handle("purge:get", () => ({ ok: true, ...readPurge() }));
+ipcMain.handle("purge:set", (_event, patch) => {
+  try {
+    return { ok: true, ...setPurge(patch), ...readPurge() };
+  } catch (error) {
+    return { ok: false, error: String(error && error.message ? error.message : error), ...readPurge() };
+  }
+});
+// DEV_WORKBENCH_END
+
 const { createChannelManager } = require("./channel-manager");
 
 const channelManager = createChannelManager({
@@ -769,6 +820,9 @@ const channelManager = createChannelManager({
     ...imageGenerationBridge.environment(),
     ...artifactBridge.environment(),
     ...memoryService.environment(),
+    // DEV_WORKBENCH_BEGIN
+    ...purgeEnvironment(),
+    // DEV_WORKBENCH_END
   }),
   getRuntimeReady: () => startup.agentBridgesReady,
   onChannelEvent: (payload) => {
