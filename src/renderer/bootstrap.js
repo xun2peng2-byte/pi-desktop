@@ -248,5 +248,148 @@ async function initPurgeSwitch() {
 
   paint();
 }
-initPurgeSwitch().catch((error) => showErrorToast("破限开关初始化失败", String(error && error.message ? error.message : error)));
+
+// metis-reverse 逆向 MCP 开关：开启后每个 pi 会话按需注册 metis-reverse 服务（可选附带它的技能）。
+// 与破限开关一样只在源码运行期存在，打包时随本段一起剥离。
+async function initMetisSwitch() {
+  const rows = document.querySelector("#general-agents .general-settings-rows");
+  if (!rows || typeof api.getMetis !== "function") return;
+  const initial = await api.getMetis();
+  if (!initial || !initial.ok) return;
+
+  const row = document.createElement("div");
+  row.className = "general-settings-row";
+  const label = document.createElement("div");
+  const title = document.createElement("span");
+  title.textContent = "metis-reverse 逆向 MCP（开发）";
+  const desc = document.createElement("p");
+  label.append(title, desc);
+  const control = document.createElement("div");
+  control.className = "general-settings-control";
+  control.style.flexWrap = "wrap";
+  const button = (id, text) => {
+    const element = document.createElement("button");
+    element.id = id;
+    element.className = "btn";
+    element.type = "button";
+    if (text) element.textContent = text;
+    return element;
+  };
+  const dirBtn = button("btn-metis-root", "目录…");
+  const installBtn = button("btn-metis-install");
+  const skillBtn = button("btn-metis-skill");
+  const toggle = button("btn-metis");
+  toggle.classList.add("general-settings-toggle");
+  control.append(dirBtn, installBtn, skillBtn, toggle);
+  row.append(label, control);
+  rows.append(row);
+
+  let metis = initial;
+  let busy = false;
+  const paint = () => {
+    toggle.textContent = metis.enabled ? "已开启" : "已关闭";
+    toggle.setAttribute("aria-pressed", String(metis.enabled));
+    toggle.classList.toggle("active", metis.enabled);
+    toggle.setAttribute("aria-label", metis.enabled ? "metis-reverse：开" : "metis-reverse：关");
+    skillBtn.textContent = `技能：${metis.skill ? "开" : "关"}`;
+    skillBtn.title = "附带 metis-reverse 自带的 SKILL.md。它的规则很强势（要求一律走 MCP），关掉则只保留工具";
+    installBtn.textContent = metis.installing ? "安装中…" : metis.ready ? "重新同步" : metis.cloned ? "安装依赖" : "安装";
+    installBtn.title = metis.cloned ? "按 uv.lock 重新安装依赖（不会 git pull）" : "git clone --depth 1 到该目录，再执行 uv sync（约 700 MB）";
+    for (const element of [dirBtn, installBtn, skillBtn, toggle]) element.disabled = busy || metis.installing;
+    desc.textContent = metis.installing ? `正在获取并安装依赖，首次需要几分钟：${metis.root}`
+      : !metis.cloned ? `未安装。点“安装”会获取到 ${metis.root}；需要 git 与 uv。`
+      : !metis.ready ? `仓库在 ${metis.root}，依赖尚未安装。`
+      : `仓库：${metis.root}。开启后 pi 会话可按需加载它的 31 个逆向工具；不写 mcp.json，切换后重启智能体连接。`;
+  };
+  const apply = async (call, done, restart) => {
+    busy = true;
+    paint();
+    try {
+      const result = await call();
+      if (result) metis = result;
+      if (!result || result.canceled) return;
+      if (!result.ok) throw new Error(result.error || "metis-reverse 设置失败");
+      if (done) toast(restart && metis.enabled ? `${done}，Agent 频道已重启` : done, "success");
+    } catch (error) {
+      metis = { ...metis, installing: false };
+      showErrorToast("metis-reverse 设置失败", String(error && error.message ? error.message : error));
+    } finally {
+      busy = false;
+      paint();
+    }
+  };
+
+  toggle.addEventListener("click", () => {
+    const enabled = !metis.enabled;
+    apply(() => api.setMetis({ enabled }), enabled ? "已开启 metis-reverse" : "已关闭 metis-reverse，Agent 频道已重启", enabled);
+  });
+  skillBtn.addEventListener("click", () => apply(() => api.setMetis({ skill: !metis.skill }), `metis-reverse 技能已${metis.skill ? "关闭" : "开启"}`, true));
+  dirBtn.addEventListener("click", () => apply(() => api.chooseMetisRoot(), "metis-reverse 目录已更新", true));
+  installBtn.addEventListener("click", () => {
+    metis = { ...metis, installing: true };
+    apply(() => api.installMetis(), "metis-reverse 已安装，可以开启");
+  });
+
+  paint();
+}
+
+// 工作台 Seep MCP 交给模型：仓库与 Python 在开发者工作台里配置，这里只开关 pi 会话是否注册它。
+async function initSeepAgentSwitch() {
+  const rows = document.querySelector("#general-agents .general-settings-rows");
+  if (!rows || typeof api.getSeepAgent !== "function") return;
+  const initial = await api.getSeepAgent();
+  if (!initial || !initial.ok) return;
+
+  const row = document.createElement("div");
+  row.className = "general-settings-row";
+  const label = document.createElement("div");
+  const title = document.createElement("span");
+  title.textContent = "Seep 交给模型（开发）";
+  const desc = document.createElement("p");
+  label.append(title, desc);
+  const control = document.createElement("div");
+  control.className = "general-settings-control";
+  const toggle = document.createElement("button");
+  toggle.id = "btn-seep-agent";
+  toggle.className = "btn general-settings-toggle";
+  toggle.type = "button";
+  control.append(toggle);
+  row.append(label, control);
+  rows.append(row);
+
+  let seep = initial;
+  const paint = () => {
+    toggle.textContent = seep.enabled ? "已开启" : "已关闭";
+    toggle.setAttribute("aria-pressed", String(seep.enabled));
+    toggle.classList.toggle("active", seep.enabled);
+    toggle.setAttribute("aria-label", seep.enabled ? "Seep 交给模型：开" : "Seep 交给模型：关");
+    desc.textContent = seep.mcpAvailable
+      ? `把工作台连接的 Seep-Reverse-Lab（${seep.root}，Python：${seep.python}）注册进 pi 会话，模型按需求自动调用；切换后重启智能体连接。`
+      : "还没有可用的 Seep 仓库，先在开发者工作台“Seep 工具 → 连接设置”里获取或选择。";
+  };
+  toggle.addEventListener("click", async () => {
+    const enabled = !seep.enabled;
+    toggle.disabled = true;
+    try {
+      const result = await api.setSeepAgent({ enabled });
+      if (result) seep = result;
+      if (!result || result.canceled) return;
+      if (!result.ok) throw new Error(result.error || "Seep 开关切换失败");
+      toast(`${enabled ? "已把 Seep 交给模型" : "已收回 Seep"}，Agent 频道已重启`, "success");
+    } catch (error) {
+      showErrorToast("Seep 开关切换失败", String(error && error.message ? error.message : error));
+    } finally {
+      toggle.disabled = false;
+      paint();
+    }
+  });
+
+  paint();
+}
+initPurgeSwitch()
+  .catch((error) => showErrorToast("破限开关初始化失败", String(error && error.message ? error.message : error)))
+  .then(() => initMetisSwitch())
+  .catch((error) => showErrorToast("metis-reverse 开关初始化失败", String(error && error.message ? error.message : error)))
+  .then(() => initSeepAgentSwitch())
+  .catch((error) => showErrorToast("Seep 开关初始化失败", String(error && error.message ? error.message : error)));
 // DEV_WORKBENCH_END

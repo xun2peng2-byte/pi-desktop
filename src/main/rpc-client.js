@@ -39,6 +39,12 @@ const DESKTOP_EXTENSION_PATHS = Object.freeze([
 // 生产包会删掉 devtools/ 并剥离本段，开关也只存在于开发模式。
 const PURGE_EXTENSION_PATH = path.join(__dirname, "..", "..", "devtools", "purge", "extension.ts");
 let purgeExtensionEnabled = false;
+// metis-reverse 逆向 MCP 扩展：仅在桌面端注入 PI_DESKTOP_METIS=1 时加载，同样随 devtools/ 一起剥离。
+const METIS_EXTENSION_PATH = path.join(__dirname, "..", "..", "devtools", "metis", "extension.ts");
+let metisExtensionEnabled = false;
+// 工作台 Seep MCP 交给模型：仅在桌面端注入 PI_DESKTOP_SEEP=1 时加载。
+const SEEP_EXTENSION_PATH = path.join(__dirname, "..", "..", "devtools", "seep-extension.ts");
+let seepExtensionEnabled = false;
 // DEV_WORKBENCH_END
 
 function buildRpcArgs(cliPath, mapPath = (value) => value) {
@@ -46,6 +52,8 @@ function buildRpcArgs(cliPath, mapPath = (value) => value) {
   for (const extensionPath of DESKTOP_EXTENSION_PATHS) args.push("--extension", mapPath(extensionPath));
   // DEV_WORKBENCH_BEGIN
   if (purgeExtensionEnabled) args.push("--extension", mapPath(PURGE_EXTENSION_PATH));
+  if (metisExtensionEnabled) args.push("--extension", mapPath(METIS_EXTENSION_PATH));
+  if (seepExtensionEnabled) args.push("--extension", mapPath(SEEP_EXTENSION_PATH));
   // DEV_WORKBENCH_END
   args.push("--exclude-tools", "todo");
   for (const text of AGENT_GUIDANCE) args.push("--append-system-prompt", text);
@@ -96,6 +104,8 @@ class PiAdapter extends EventEmitter {
     const env = { ...process.env, ...sessionStorageEnvironment(), ...(extraEnv || {}) };
     // DEV_WORKBENCH_BEGIN
     purgeExtensionEnabled = env.PI_DESKTOP_PURGE === "1";
+    metisExtensionEnabled = env.PI_DESKTOP_METIS === "1";
+    seepExtensionEnabled = env.PI_DESKTOP_SEEP === "1";
     // DEV_WORKBENCH_END
     let executable = nodePath;
     if (!executable) {

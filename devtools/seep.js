@@ -28,6 +28,22 @@ function runGitClone(destination) {
   });
 }
 
+/**
+ * 交给 pi.registerMcpServer 的配置：与工具控制台同一个入口，开启"交给模型"后会话里的模型按用户
+ * 需求自动调用。工具按需加载（deferred），不占常驻上下文。
+ */
+function seepServerConfig(root, python) {
+  return {
+    command: python,
+    args: [path.join(root, SERVER)],
+    cwd: root,
+    env: { PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+    exposure: "deferred",
+    timeout: 600,
+    description: "Seep-Reverse-Lab: reverse engineering toolkit (static/dynamic analysis of executables, APKs and games) with a reverse-engineering knowledge base",
+  };
+}
+
 function mcpSession({ root, python, toolName, args = {} }) {
   return new Promise((resolve, reject) => {
     const child = spawn(python, [path.join(root, SERVER)], {
@@ -223,4 +239,4 @@ class SeepIntegration {
   }
 }
 
-module.exports = { SeepIntegration, isSeepRoot, mcpSession };
+module.exports = { SeepIntegration, isSeepRoot, seepServerConfig, mcpSession };

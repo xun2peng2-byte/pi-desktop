@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // DEV_WORKBENCH_BEGIN
   getPurge: () => ipcRenderer.invoke("purge:get"),
   setPurge: (patch) => ipcRenderer.invoke("purge:set", patch || {}),
+  getMetis: () => ipcRenderer.invoke("metis:get"),
+  setMetis: (patch) => ipcRenderer.invoke("metis:set", patch || {}),
+  chooseMetisRoot: () => ipcRenderer.invoke("metis:choose"),
+  installMetis: () => ipcRenderer.invoke("metis:install"),
+  getSeepAgent: () => ipcRenderer.invoke("seepAgent:get"),
+  setSeepAgent: (patch) => ipcRenderer.invoke("seepAgent:set", patch || {}),
   // DEV_WORKBENCH_END
   getGeneralSettings: () => ipcRenderer.invoke("generalSettings:get"),
   saveGeneralSettings: (settings) => ipcRenderer.invoke("generalSettings:save", settings),
