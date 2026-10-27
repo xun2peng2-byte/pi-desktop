@@ -3,11 +3,11 @@
 // 所有写操作失败时原样返回 git 错误（不静默兜底），由渲染层展示详情。
 "use strict";
 
-const { spawn } = require("child_process");
 const fsp = require("fs/promises");
 const path = require("path");
 const git = require("./git");
 const { resolvePiCli } = require("./pi-path");
+const { runPiOneShot } = require("./pi-oneshot");
 
 // ---------------------------------------------------------------------------
 // 参数校验
@@ -462,7 +462,6 @@ const COMMIT_MSG_PROMPT = `你是 git 提交信息生成器，运行在非交互
 `;
 
 const MAX_PROMPT_CHARS = 8000;
-const MAX_MODEL_CHARS = 200;
 
 /** 生成上下文：最近提交标题（对齐风格）与当前版本（如需版本号前缀可推断），取不到则留空。 */
 async function collectContextForMessage(root) {
@@ -536,70 +535,8 @@ async function generateCommitMessage(cwd, { model = "", prompt = "" } = {}) {
   // 截断说明保持中性：「已截断」曾诱导模型拒绝生成并反问完整 diff
   const body = truncated ? diff.slice(0, git.MAX_DIFF_CHARS) + "\n\n（注：diff 过长，此处为截断后的部分内容）" : diff;
   const contextBlock = await collectContextForMessage(root);
-  const modelArg = typeof model === "string" ? model.trim().slice(0, MAX_MODEL_CHARS) : "";
-
-  const env = { ...process.env, PI_SKIP_VERSION_CHECK: "1" };
-  const { resolveNodeForSpawn } = require("../../tools/node-runtime");
-  const node = resolveNodeForSpawn();
-  let executable = node;
-  if (!executable) {
-    executable = process.execPath;
-    env.ELECTRON_RUN_AS_NODE = "1";
-  }
-
-  return new Promise((resolve) => {
-    // stdio: stdin 必须 ignore —— pi 检测到非 TTY stdin 会等待读取管道输入直到 EOF，
-    // 默认 pipe 永不关闭会让进程一直挂起（已实测复现）
-    // 提速：关思考（否则会继承 settings.json 的 defaultThinkingLevel，如 max）
-    // + 跳过扩展/上下文/技能/主题加载（写提交信息不需要，且避免扩展拖慢或报错）
-    // 实测同一 diff：13.4s → 6.4s
-    let args = [cliPath, "-p", "--no-session", "--no-tools", "--thinking", "off", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"];
-    if (modelArg) args.push("--model", modelArg);
-    args.push(buildPrompt(prompt, contextBlock, body));
-    const runtime = require("./agent-environment").getAgentEnvironment();
-    if (runtime && runtime.isWsl) {
-      args[0] = runtime.toAgentPath(cliPath);
-      const launch = runtime.launch(runtime.resolveExecutable({ id: "pi" }), args, { cwd: root,
-        env: runtime.agentEnv({ PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: require("./sessions").getAgentDir() }),
-      });
-      executable = launch.executable;
-      args = launch.args;
-      delete env.ELECTRON_RUN_AS_NODE;
-    }
-    const proc = spawn(executable, args, {
-      cwd: root,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    proc.stdout.on("data", (c) => (stdout += c.toString()));
-    proc.stderr.on("data", (c) => (stderr += c.toString()));
-    // spawn 的 timeout 选项对 GUI 应用宿主不可靠，手动看门狗：超时杀进程并按失败处理
-    const watchdog = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    }, git.AI_TIMEOUT_MS);
-    let settled = false;
-    const done = (code, error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(watchdog);
-      const message = stdout.trim();
-      if (code === 0 && message) return resolve({ ok: true, message, hint, truncated });
-      resolve({
-        ok: false,
-        error: error ? String(error.message || error) : `AI 生成失败（退出码 ${code}）`,
-        detail: (stderr || stdout || "").trim() || null,
-      });
-    };
-    proc.on("error", (err) => done(-1, err));
-    proc.on("exit", (code) => done(code));
-  });
+  const result = await runPiOneShot({ cwd: root, prompt: buildPrompt(prompt, contextBlock, body), model, timeoutMs: git.AI_TIMEOUT_MS, cliPath });
+  return result.ok ? { ok: true, message: result.text, hint, truncated } : result;
 }
 
 module.exports = {

@@ -16,32 +16,26 @@ const MODE = process.env.PI_DESKTOP_PURGE_MODE || "strict";
 const PERSONA_PATH = process.env.PI_DESKTOP_PURGE_PERSONA || "";
 
 /** 每轮重新读盘：改完人设文件立即生效，不必重启会话。失败时明确报错且不注入。 */
-function readPersona(ctx: ExtensionContext, lastError: string): { persona: string; error: string } {
+function readPersona(ctx: ExtensionContext): string {
   try {
     if (!PERSONA_PATH) throw new Error("未指定人设文件（PI_DESKTOP_PURGE_PERSONA）");
     const text = readFileSync(PERSONA_PATH, "utf8").trim();
     if (!text) throw new Error(`人设文件为空：${PERSONA_PATH}`);
-    return { persona: text, error: "" };
+    return text;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message !== lastError) ctx.ui.notify(`破限提示词不可用：${message}`, "error");
-    return { persona: "", error: message };
+    ctx.ui.notify(`破限提示词不可用：${message}`, "error");
+    return "";
   }
 }
 
 export default function purgeExtension(pi: ExtensionAPI) {
-  let lastError = "";
-
-  pi.on("session_start", async (_event, ctx) => {
-    const { persona, error } = readPersona(ctx, lastError);
-    lastError = error;
-    if (persona) ctx.ui.notify(`破限提示词已启用（${MODE}）：${PERSONA_PATH}`, "info");
-  });
-
+  // 只在发消息时提示一次（切换时由设置页自己提示）：不挂 session_start，否则启动时
+  // 每个频道各弹一条。
   pi.on("before_agent_start", async (event, ctx) => {
-    const { persona, error } = readPersona(ctx, lastError);
-    lastError = error;
+    const persona = readPersona(ctx);
     if (!persona) return;
+    ctx.ui.notify(`破限提示词已启用（${MODE}）：${PERSONA_PATH}`, "info");
     return {
       systemPrompt: core.composeSystemPrompt({
         mode: MODE,

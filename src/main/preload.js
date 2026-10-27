@@ -76,6 +76,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
   terminalResize: (id, cols, rows) => ipcRenderer.invoke("terminal:resize", id, cols, rows),
   terminalKill: (id) => ipcRenderer.invoke("terminal:kill", id),
   terminalStatus: (id) => ipcRenderer.invoke("terminal:status", id),
+  terminalComplete: (id, request) => ipcRenderer.invoke("terminal:complete", id, request || {}),
+  terminalRemember: (id, command) => ipcRenderer.invoke("terminal:remember", id, command),
+  terminalAiCommand: (id, request) => ipcRenderer.invoke("terminal:ai", id, request || {}),
+  terminalAiCancel: (id) => ipcRenderer.invoke("terminal:aiCancel", id),
   onTerminalData: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("terminal:data", listener);

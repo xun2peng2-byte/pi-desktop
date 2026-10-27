@@ -65,6 +65,10 @@ const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
 const { resolveCodexSessionsRoot } = require("./codex-usage");
 const { TerminalManager } = require("./terminal-manager");
+const { ShellIntegration } = require("./shell-integration");
+const { TerminalCompletion } = require("./terminal-completion");
+const { TerminalHistory } = require("./terminal-history");
+const { TerminalAi } = require("./terminal-ai");
 const extManager = require("./extensions");
 const packageConfigs = require("./package-configs");
 const updater = require("./updater");
@@ -646,6 +650,7 @@ ipcMain.handle("window:detachTab", (event, payload) => {
   return { ok: true };
 });
 
+const terminalSuggestMode = () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd).terminalSuggest;
 const terminalManager = new TerminalManager({
   pty: require("node-pty"),
   fs,
@@ -653,6 +658,21 @@ const terminalManager = new TerminalManager({
   platform: process.platform,
   env: process.env,
   homeDir: app.getPath("home"),
+  integration: new ShellIntegration({
+    fs,
+    path,
+    targetDir: path.join(app.getPath("userData"), "shell-integration"),
+    enabled: () => terminalSuggestMode() !== "off",
+  }),
+  completion: new TerminalCompletion({ homeDir: app.getPath("home"), history: new TerminalHistory() }),
+  ai: new TerminalAi({
+    homeDir: app.getPath("home"),
+    settings: () => {
+      const settings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+      return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
+    },
+  }),
+  suggestMode: terminalSuggestMode,
 });
 terminalManager.registerIpc(ipcMain);
 

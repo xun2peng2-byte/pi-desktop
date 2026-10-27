@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon */
+/* global Terminal, FitAddon, TerminalPrompt, TerminalSuggest */
 
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
@@ -23,6 +23,8 @@ window.TerminalPanel = (() => {
   let previousHeight = DEFAULT_HEIGHT;
   let minimizedRestoreHeight = DEFAULT_HEIGHT;
   let minimizedRestoreMaximized = false;
+  // 补全模式（auto / manual / off）随新建终端从主进程带回，常规设置里修改后立即通知过来。
+  let suggestMode = "off";
 
   const $ = (id) => document.getElementById(id);
   const panel = () => $("terminal-panel");
@@ -33,6 +35,10 @@ window.TerminalPanel = (() => {
     bindEvents();
     ctx.api.onTerminalData(onData);
     ctx.api.onTerminalExit(onExit);
+    window.addEventListener("pi:terminal-suggest-mode", (event) => {
+      suggestMode = event.detail;
+      if (suggestMode === "off") for (const session of sessions.values()) session.suggest?.hide();
+    });
     const observer = new ResizeObserver(() => scheduleFit());
     observer.observe($("terminal-stage"));
     new MutationObserver(() => {
@@ -168,6 +174,12 @@ window.TerminalPanel = (() => {
     });
     terminal.loadAddon(fitAddon);
     terminal.open(container);
+    if (info.integration && info.suggest) suggestMode = info.suggest;
+    // 先挂上提示符跟踪再写入缓冲的输出，启动阶段的提示符标记才不会漏掉。
+    const tracker = info.integration ? TerminalPrompt.createTracker(terminal) : null;
+    const suggest = tracker ? TerminalSuggest.attach({
+      terminal, container, sessionId: info.id, api: ctx.api, tracker, getMode: () => suggestMode, getSessionModel: sessionModelKey,
+    }) : null;
     terminal.registerLinkProvider({ provideLinks: (line, callback) => callback(terminalLinks(terminal, line)) });
 
     const baseLabel = `${info.shell} · ${projectName(info.cwd)}`;
@@ -179,6 +191,8 @@ window.TerminalPanel = (() => {
       container,
       terminal,
       fitAddon,
+      tracker,
+      suggest,
       exited: false,
       closing: false,
       lastCols: 0,
@@ -187,9 +201,11 @@ window.TerminalPanel = (() => {
     trackShellReady(session);
     sessions.set(info.id, session);
     terminal.onData((data) => {
-      if (!session.exited) ctx.api.terminalWrite(session.id, data);
+      if (session.exited) return;
+      suggest?.onUserInput(data);
+      ctx.api.terminalWrite(session.id, data);
     });
-    terminal.attachCustomKeyEventHandler((event) => handleClipboardShortcut(session, event));
+    terminal.attachCustomKeyEventHandler((event) => (!suggest || suggest.handleKey(event)) && handleClipboardShortcut(session, event));
     terminal.onTitleChange((title) => {
       const clean = String(title || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
       if (!clean) return;
@@ -266,6 +282,12 @@ window.TerminalPanel = (() => {
     }
   }
 
+  /** 终端 AI 默认跟随当前聊天会话的模型（常规设置里可单独指定）。 */
+  function sessionModelKey() {
+    const model = ctx.state.session && ctx.state.session.model;
+    return model ? `${model.provider}/${model.id}` : "";
+  }
+
   function openTerminalUrl(raw) {
     const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
     ctx.api.openExternal(url);
@@ -337,6 +359,7 @@ window.TerminalPanel = (() => {
     if (session.exited) return;
     session.exited = true;
     session.markReady();
+    session.suggest?.hide();
     const code = payload.exitCode == null ? "未知" : payload.exitCode;
     session.terminal.write(`\r\n\x1b[90m[进程已退出，代码 ${code}]\x1b[0m\r\n`);
     renderTabs();
@@ -363,6 +386,8 @@ window.TerminalPanel = (() => {
         return;
       }
     }
+    session.suggest?.dispose();
+    session.tracker?.dispose();
     session.terminal.dispose();
     session.container.remove();
     sessions.delete(id);

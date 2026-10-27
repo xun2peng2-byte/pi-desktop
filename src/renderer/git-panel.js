@@ -2,7 +2,7 @@
 // 操作实现（提交、分支、远端、AI）在 git-panel-ops.js；HTML 构建在 git-panel-views.js
 "use strict";
 
-/* global GitViews, GitPanelOps, SitePublishUi, FrontendPackUi, escapeHtml, refreshGitButton */
+/* global GitViews, GitPanelOps, GitProjectPicker, SitePublishUi, FrontendPackUi, escapeHtml, refreshGitButton */
 
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
@@ -93,6 +93,7 @@ window.GitPanel = (() => {
   let aiSaveTimer = null;
   let sitePublishUi = null;
   let frontendPackUi = null;
+  let projectPicker = null;
   let detailSeq = 0;
 
   /** 历史过滤按仓库记忆：有绑定 cwd 用仓库级 key，否则用全局 key（旧版数据兼容） */
@@ -120,6 +121,7 @@ window.GitPanel = (() => {
     ctx = context;
     sitePublishUi = typeof SitePublishUi === "undefined" ? null : SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
     frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
+    projectPicker = GitProjectPicker.create({ ctx, gp, repoCwd, choose: switchProject });
     if (sitePublishUi) ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
     ctx.api.onGitFrontendPackEvent((event) => frontendPackUi.onEvent(event));
     ctx.api.gitProjAiDefaults().then((d) => {
@@ -133,12 +135,14 @@ window.GitPanel = (() => {
     panel.addEventListener("keydown", onPanelKeydown);
     panel.addEventListener("contextmenu", onPanelContextMenu);
     document.addEventListener("click", onDocumentClick);
+    projectPicker.bind(panel);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || !gp.open) return;
       // 标签页模式：Git 标签不是当前标签时不响应
       if (window.WorkspaceTabs && !WorkspaceTabs.isActive("git")) return;
       if (document.querySelector(".modal-overlay:not(.hidden)")) return;
       if (gp.ctxMenu) return closeCtxMenu();
+      if (projectPicker.isOpen()) return projectPicker.close();
       if (gp.branchPopOpen) return closeBranchPop();
       if (gp.aiPopOpen) return closeAiPop();
       requestClose();
@@ -219,6 +223,7 @@ window.GitPanel = (() => {
       frontendPackUi.refreshStatus();
       return;
     }
+    projectPicker.close();
     if (gp.open) contextStore.set(gp.cwd, snapshotCtx());
     const snap = contextStore.get(cwd);
     applyCtx(snap || freshCtxState());
@@ -267,8 +272,14 @@ window.GitPanel = (() => {
 
   /** 面板内的关闭入口：标签页模式下由标签管理器关掉当前 Git 标签 */
   function requestClose() {
-    if (window.WorkspaceTabs) return WorkspaceTabs.closeTab(gp.cwd ? `git:${gp.cwd}` : "git");
+    if (window.WorkspaceTabs) return WorkspaceTabs.closeTab(`git:${gp.cwd || ""}`);
     close();
+  }
+
+  /** 头部项目切换：Git 视图只有一个，切仓库即重绑它的上下文 */
+  function switchProject(cwd) {
+    if (window.WorkspaceTabs) return WorkspaceTabs.openGitTab(cwd);
+    return openContext(cwd);
   }
 
   /** 项目切换后：只更新顶栏按钮（Git 标签各自绑定仓库，不随当前项目变化） */
@@ -392,13 +403,16 @@ window.GitPanel = (() => {
   function renderShell() {
     const p = panelEl();
     if (gp.notRepo || gp.loadError) {
+      // 保留头部：非仓库 / 加载失败时也要能直接切到别的项目
       p.innerHTML =
+        `<div class="gp-header" id="gp-header"></div>` +
         `<div class="gp-error-state">` +
         `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
         `<div class="gp-error-title">${gp.notRepo ? (inEmptyProject() ? "未打开项目" : "当前项目不是 git 仓库") : "加载失败"}</div>` +
         `<div class="gp-error-sub">${gp.notRepo ? notRepoHint() : escapeHtml(gp.loadError || "")}</div>` +
         (gp.notRepo ? notRepoActions() : '<button class="btn" id="gp-close-err">关闭</button>') +
         `</div>`;
+      renderHeader();
       return;
     }
     p.innerHTML =
@@ -456,6 +470,18 @@ window.GitPanel = (() => {
   function renderHeader() {
     const h = document.getElementById("gp-header");
     if (!h) return;
+    const pickerFocus = projectPicker.focusState(); // 重建头部前取，否则项目搜索框随头部销毁而失焦
+    if (gp.notRepo || gp.loadError) {
+      h.innerHTML =
+        `<div class="gp-title">${projectPicker.chipHtml()}</div>` +
+        `<div class="gp-actions">` +
+        `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
+        `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
+        `</div>` +
+        projectPicker.popHtml();
+      projectPicker.render(pickerFocus);
+      return;
+    }
     const s = gp.status;
     const branch = s ? s.branch || "(游离 HEAD)" : "…";
     const sync = s && (s.ahead > 0 || s.behind > 0)
@@ -464,6 +490,7 @@ window.GitPanel = (() => {
     const busy = !!gp.busy || gp.committing;
     h.innerHTML =
       `<div class="gp-title">` +
+      projectPicker.chipHtml() +
       `<button class="gp-branch-chip" id="gp-branch-btn" data-tip="切换 / 新建分支">` +
       `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
       `<span class="gp-branch-name">${escapeHtml(branch)}</span>` +
@@ -480,8 +507,10 @@ window.GitPanel = (() => {
       `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
       `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
       `</div>` +
-      `<div class="gp-branch-pop hidden" id="gp-branch-pop"></div>`;
+      `<div class="gp-branch-pop hidden" id="gp-branch-pop"></div>` +
+      projectPicker.popHtml();
     if (gp.branchPopOpen) renderBranchPop();
+    projectPicker.render(pickerFocus);
     updateCommitControls();
   }
 

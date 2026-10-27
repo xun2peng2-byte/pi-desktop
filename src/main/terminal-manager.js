@@ -16,7 +16,7 @@ function clampDimension(value, min, max, fallback) {
 
 function selectShell({ platform, env, existsSync }) {
   const override = String(env.PI_DESKTOP_TERMINAL_SHELL || "").trim();
-  if (override) return { file: override, args: [], label: shellLabel(override) };
+  if (override) return { file: override, args: [], label: shellLabel(override), custom: true };
 
   if (platform === "win32") {
     const root = env.SystemRoot || env.WINDIR || "C:\\Windows";
@@ -39,13 +39,17 @@ function shellLabel(file) {
 }
 
 class TerminalManager {
-  constructor({ pty, fs, path, platform, env, homeDir }) {
+  constructor({ pty, fs, path, platform, env, homeDir, integration = null, completion = null, ai = null, suggestMode = () => "off" }) {
     this.pty = pty;
     this.fs = fs;
     this.path = path;
     this.platform = platform;
     this.env = env;
     this.homeDir = homeDir;
+    this.integration = integration;
+    this.completion = completion;
+    this.ai = ai;
+    this.suggestMode = suggestMode;
     this.sessions = new Map();
     this.destroyBound = new Set();
   }
@@ -56,6 +60,22 @@ class TerminalManager {
     ipcMain.handle("terminal:resize", (event, id, cols, rows) => this.result(() => this.resize(event.sender, id, cols, rows)));
     ipcMain.handle("terminal:kill", (event, id) => this.result(() => this.kill(event.sender, id)));
     ipcMain.handle("terminal:status", (event, id) => this.result(() => this.status(event.sender, id)));
+    ipcMain.handle("terminal:remember", (event, id, command) => this.result(() => this.remember(event.sender, id, command)));
+    ipcMain.handle("terminal:aiCancel", (event, id) => this.result(() => this.cancelAi(event.sender, id)));
+    ipcMain.handle("terminal:ai", async (event, id, request) => {
+      try {
+        return await this.generateCommand(event.sender, id, request);
+      } catch (error) {
+        return { ok: false, error: String(error && error.message ? error.message : error) };
+      }
+    });
+    ipcMain.handle("terminal:complete", async (event, id, request) => {
+      try {
+        return { ok: true, ...(await this.complete(event.sender, id, request)) };
+      } catch (error) {
+        return { ok: false, error: String(error && error.message ? error.message : error) };
+      }
+    });
   }
 
   result(action) {
@@ -76,19 +96,21 @@ class TerminalManager {
       env: this.env,
       existsSync: (file) => this.fs.existsSync(file),
     });
+    const integration = this.integration ? this.integration.launch(shell, this.env) : { kind: "", args: [], env: {} };
     const id = crypto.randomUUID();
-    const terminal = this.pty.spawn(shell.file, shell.args, {
+    const terminal = this.pty.spawn(shell.file, [...shell.args, ...integration.args], {
       name: "xterm-256color",
       cols,
       rows,
       cwd,
       env: {
         ...this.env,
+        ...integration.env,
         TERM: "xterm-256color",
         COLORTERM: "truecolor",
       },
     });
-    const session = { id, ownerId: sender.id, sender, terminal, cwd, shell: shell.label, shellFile: shell.file, closed: false };
+    const session = { id, ownerId: sender.id, sender, terminal, cwd, shell: shell.label, shellFile: shell.file, integration: integration.kind, closed: false };
     this.sessions.set(id, session);
     this.bindSender(sender);
     terminal.onData((data) => this.send(session, "terminal:data", { id, data }));
@@ -98,7 +120,7 @@ class TerminalManager {
       this.sessions.delete(id);
       this.send(session, "terminal:exit", { id, exitCode, signal });
     });
-    return { id, cwd, shell: shell.label };
+    return { id, cwd, shell: shell.label, integration: integration.kind, suggest: integration.kind ? this.suggestMode() : "off" };
   }
 
   resolveCwd(value) {
@@ -161,6 +183,50 @@ class TerminalManager {
     return { busy: !!foreground && name(foreground) !== name(session.shellFile) };
   }
 
+  /** 补全浮层的候选；shell 上报的目录无效时退回终端启动目录。 */
+  async complete(sender, id, request) {
+    const session = this.ownedSession(sender, id);
+    if (!this.completion) return { items: [] };
+    const payload = request && typeof request === "object" ? request : {};
+    return this.completion.complete({
+      line: payload.line,
+      cwd: typeof payload.cwd === "string" && payload.cwd ? payload.cwd : session.cwd,
+      path: payload.path,
+      histfile: payload.histfile,
+      shell: session.integration,
+      manual: payload.manual === true,
+    });
+  }
+
+  /** 输入行里 # 后面的需求交给 AI 生成命令；cwd 无效时退回终端启动目录。 */
+  async generateCommand(sender, id, request) {
+    const session = this.ownedSession(sender, id);
+    if (!this.ai) return { ok: false, error: "当前版本不支持 AI 生成命令" };
+    const payload = request && typeof request === "object" ? request : {};
+    let cwd = session.cwd;
+    if (typeof payload.cwd === "string" && this.path.isAbsolute(payload.cwd)) {
+      try {
+        if (this.fs.statSync(payload.cwd).isDirectory()) cwd = payload.cwd;
+      } catch {
+        // Keep the directory the terminal started in.
+      }
+    }
+    return this.ai.generate(id, { request: payload.request, cwd, shell: session.shell, sessionModel: payload.sessionModel });
+  }
+
+  cancelAi(sender, id) {
+    this.ownedSession(sender, id);
+    if (this.ai) this.ai.cancel(id);
+    return {};
+  }
+
+  /** 用户在终端里按回车执行的命令，只记在内存里给历史补全用。 */
+  remember(sender, id, command) {
+    this.ownedSession(sender, id);
+    if (this.completion && typeof this.completion.remember === "function") this.completion.remember(command);
+    return {};
+  }
+
   kill(sender, id) {
     const session = this.ownedSession(sender, id);
     this.closeSession(session);
@@ -170,6 +236,7 @@ class TerminalManager {
   closeSession(session) {
     if (!session || session.closed) return;
     session.closed = true;
+    if (this.ai) this.ai.cancel(session.id);
     this.sessions.delete(session.id);
     try {
       session.terminal.kill();

@@ -76,19 +76,32 @@ function prepareSkill(root, baseDir) {
   for (const [name, content] of references) hash.update(`\0${name}\0`).update(content);
   const target = path.join(baseDir, hash.digest("hex").slice(0, 16));
   const skillDir = path.join(target, "metis-reverse");
-  if (fs.existsSync(path.join(skillDir, "SKILL.md"))) return skillDir;
+  const complete = () => fs.existsSync(path.join(skillDir, "SKILL.md"))
+    && references.every(([name]) => fs.existsSync(path.join(skillDir, "references", name)));
+  if (complete()) return skillDir;
 
   const staging = `${target}.${process.pid}.tmp`;
   fs.rmSync(staging, { recursive: true, force: true });
   fs.mkdirSync(path.join(staging, "metis-reverse", "references"), { recursive: true });
   for (const [name, content] of references) fs.writeFileSync(path.join(staging, "metis-reverse", "references", name), content);
   fs.writeFileSync(path.join(staging, "metis-reverse", "SKILL.md"), skill);
+  // macOS 会定期删掉 $TMPDIR 里几天没访问的文件、只留空目录骨架；残缺的旧副本先挪走再删，
+  // 否则 rename 会一直 ENOTEMPTY。挪走前再查一次，别把别的进程刚落好的那份删了。
+  if (fs.existsSync(target) && !complete()) {
+    const stale = `${target}.${process.pid}.stale`;
+    try {
+      fs.renameSync(target, stale);
+      fs.rmSync(stale, { recursive: true, force: true });
+    } catch {
+      // 另一个进程已经挪走了，下面的 rename 照常进行。
+    }
+  }
   try {
     fs.renameSync(staging, target);
   } catch (error) {
     // 另一个进程先一步落盘：用它的那份。
     fs.rmSync(staging, { recursive: true, force: true });
-    if (!fs.existsSync(path.join(skillDir, "SKILL.md"))) throw error;
+    if (!complete()) throw error;
   }
   return skillDir;
 }

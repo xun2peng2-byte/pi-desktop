@@ -195,6 +195,7 @@ window.GitPanel = LazyPanels.create("GitPanel", [
   "git-panel-events.js",
   "git-conflicts.js",
   "git-panel-ops.js",
+  "git-project-picker.js",
   "git-panel.js",
 ], "Git 面板");
 
@@ -222,7 +223,7 @@ els.btnExtensions.addEventListener("click", window.openExtensionManager);
 // ---------------------------------------------------------------------------
 const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-manager.js"];
 const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
-const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-panel.js"];
+const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
 
 let terminalPanelReady = null;
 function prepareTerminalPanel() {

@@ -13,6 +13,7 @@ const GeneralSettings = (() => {
   const SAVE_GROUPS = {
     directory: { emptyProjectCwd: "directory" },
     opener: { defaultFileOpener: "opener", customFileOpener: "custom" },
+    terminal: { terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking" },
     environment: { agentEnvironment: "environment", wslDistribution: "distribution" },
   };
   const field = (id) => overlay.querySelector(`#general-${id}`);
@@ -186,6 +187,7 @@ const GeneralSettings = (() => {
       const result = await api.saveGeneralSettings(patch);
       if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
       info = { ...info, ...result };
+      if (group === "terminal") window.dispatchEvent(new CustomEvent("pi:terminal-suggest-mode", { detail: info.settings.terminalSuggest }));
       renderStatus(true);
     } catch (error) {
       renderStatus(false);
@@ -215,6 +217,10 @@ const GeneralSettings = (() => {
     const windows = info.platform === "win32";
     const openers = [{ value: "system", label: "系统默认" }, ...info.openers.map((item) => ({ value: item.id, label: item.label })), { value: "custom", label: "自定义应用…" }];
     if (!openers.some((item) => item.value === settings.defaultFileOpener)) openers.push({ value: settings.defaultFileOpener, label: "原应用不可用，请重新选择" });
+    const sessionModel = state.session && state.session.model ? `${state.session.model.provider}/${state.session.model.id}` : "";
+    const aiModels = [{ value: "", label: sessionModel ? `跟随当前会话（${sessionModel}）` : "跟随当前会话" },
+      ...(state.models || []).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
+    if (settings.terminalAiModel && !aiModels.some((item) => item.value === settings.terminalAiModel)) aiModels.push({ value: settings.terminalAiModel, label: `${settings.terminalAiModel}（不可用）` });
     const distributions = [{ value: "", label: "系统默认发行版" }, ...info.distributions.map((name) => ({ value: name, label: name }))];
     if (settings.wslDistribution && !info.distributions.includes(settings.wslDistribution)) distributions.push({ value: settings.wslDistribution, label: `${settings.wslDistribution}（未检测到）` });
     field("workspace").innerHTML =
@@ -224,10 +230,16 @@ const GeneralSettings = (() => {
         '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击文件或文件夹时，使用此应用打开。</p></div>' +
           `<div class="general-settings-control">${select("opener", settings.defaultFileOpener, openers, "默认文件打开应用")}</div></div>` +
         `<div id="general-custom-row" class="general-settings-row"><label for="general-custom">自定义打开应用</label><div class="general-settings-control"><input id="general-custom" type="text" spellcheck="false" value="${escapeHtml(settings.customFileOpener)}" placeholder="应用程序的绝对路径"><button class="btn" id="general-pick-application" type="button">选择</button></div></div>` +
+        '<div class="general-settings-row"><div><span>终端命令补全</span><p>在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-ai-model", settings.terminalAiModel, aiModels, "终端 AI 模型")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端 AI 思考</span><p>默认关闭，响应最快；复杂需求可以调高，等待时间会变长。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-ai-thinking", settings.terminalAiThinking, [{ value: "off", label: "关闭（最快）" }, { value: "low", label: "低" }, { value: "medium", label: "中" }, { value: "high", label: "高" }], "终端 AI 思考")}</div></div>` +
         '<div class="general-settings-row"><div><span>智能体环境</span><p>选择智能体执行命令和访问项目的运行环境。</p></div>' +
           `<div class="general-settings-control">${select("environment", settings.agentEnvironment, [{ value: "native", label: windows ? "Windows 原生" : "本机环境" }, ...(windows ? [{ value: "wsl", label: "适用于 Linux 的 Windows 子系统" }] : [])], "智能体环境", !windows)}</div></div>` +
         `<div id="general-wsl-row" class="general-settings-row"><div><span>WSL 发行版</span><p>Pi 需要 Linux 版 Node.js 22+；Codex 和 DeepSeek 需要在该发行版中安装并登录各自的 CLI。</p><p>桌面工具桥接和本机代理需要 WSL 能访问 Windows 的 localhost（例如镜像网络）。</p></div><div class="general-settings-control">${select("distribution", settings.wslDistribution, distributions, "WSL 发行版")}</div></div>` +
-      '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用立即生效。</p>' +
+      '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用和终端补全立即生效（从关闭切回开启后，新开的终端才有补全）。</p>' +
       '<p id="general-status" class="general-settings-status" role="status"></p><p id="general-error" class="general-settings-error" role="alert" hidden></p>' +
       '<div class="modal-buttons" id="general-actions" hidden><button class="btn btn-send" id="general-restart" type="button">立即重启</button></div>';
     field("restart").onclick = () => requestAppRelaunch(600);
@@ -236,6 +248,9 @@ const GeneralSettings = (() => {
     field("directory").onchange = () => commit("directory");
     field("custom").onchange = () => commit("opener");
     field("opener").onchange = () => { updateVisibility(); commit("opener"); };
+    field("terminal-suggest").onchange = () => commit("terminal");
+    field("terminal-ai-model").onchange = () => commit("terminal");
+    field("terminal-ai-thinking").onchange = () => commit("terminal");
     field("environment").onchange = () => { updateVisibility(); commit("environment"); };
     field("distribution").onchange = () => commit("environment");
     updateVisibility();

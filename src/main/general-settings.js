@@ -4,6 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { AgentEnvironment } = require("./agent-environment");
 
+const TERMINAL_SUGGEST_MODES = ["auto", "manual", "off"];
+const TERMINAL_AI_THINKING = ["off", "low", "medium", "high"];
+
 function readGeneralSettings(config, defaultCwd) {
   const value = config.generalSettings || {};
   return {
@@ -12,6 +15,10 @@ function readGeneralSettings(config, defaultCwd) {
     emptyProjectCwd: typeof value.emptyProjectCwd === "string" && value.emptyProjectCwd.trim() ? value.emptyProjectCwd : defaultCwd,
     defaultFileOpener: typeof value.defaultFileOpener === "string" ? value.defaultFileOpener : "system",
     customFileOpener: typeof value.customFileOpener === "string" ? value.customFileOpener : "",
+    terminalSuggest: TERMINAL_SUGGEST_MODES.includes(value.terminalSuggest) ? value.terminalSuggest : "auto",
+    // 终端 AI 生成命令：模型留空表示跟随当前聊天会话；思考默认关闭，优先速度。
+    terminalAiModel: typeof value.terminalAiModel === "string" ? value.terminalAiModel : "",
+    terminalAiThinking: TERMINAL_AI_THINKING.includes(value.terminalAiThinking) ? value.terminalAiThinking : "off",
   };
 }
 
@@ -47,6 +54,9 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
         next[key] = patch[key].trim();
       }
       if (!["native", "wsl"].includes(next.agentEnvironment)) throw new Error("无效智能体环境");
+      if (!TERMINAL_SUGGEST_MODES.includes(next.terminalSuggest)) throw new Error("无效终端补全设置");
+      if (!TERMINAL_AI_THINKING.includes(next.terminalAiThinking)) throw new Error("无效终端 AI 思考设置");
+      if (next.terminalAiModel.length > 200 || /[\u0000-\u001f]/.test(next.terminalAiModel)) throw new Error("无效终端 AI 模型");
       if (next.agentEnvironment === "wsl" && platform !== "win32") throw new Error("WSL 仅适用于 Windows");
       if (!path.isAbsolute(next.emptyProjectCwd) || !fs.statSync(next.emptyProjectCwd).isDirectory()) throw new Error("请选择已存在的绝对目录");
       fs.accessSync(next.emptyProjectCwd, fs.constants.W_OK);

@@ -58,6 +58,26 @@
 .gp-branch-chip svg { width: 13px; height: 13px; }
 .gp-branch-chip .gp-caret { width: 10px; height: 10px; opacity: 0.7; }
 .gp-branch-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 项目切换：Git 视图全局唯一，在头部切换要管理的仓库 */
+.gp-proj-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 5.5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--tint);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.gp-proj-chip:hover, .gp-proj-chip[aria-expanded="true"] { background: var(--bg-hover); border-color: var(--accent-border); }
+.gp-proj-chip svg { width: 13px; height: 13px; flex-shrink: 0; color: var(--text-dim); }
+.gp-proj-chip .gp-caret { width: 10px; height: 10px; opacity: 0.7; }
+.gp-proj-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gp-header-sync { display: inline-flex; gap: 5px; }
 .gp-sync { font-family: var(--mono); font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; }
 .gp-sync.behind { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 13%, transparent); }
@@ -383,8 +403,8 @@
 .gp-branch-row.cur .gp-branch-actions { opacity: 1; }
 .gp-cur-badge { font-size: 10.5px; font-weight: 600; color: var(--accent); padding: 2px 9px; }
 
-/* --- 分支弹出层（PyCharm 风格：搜索 + 快捷操作 + 分区） --- */
-.gp-branch-pop {
+/* --- 分支 / 项目弹出层（PyCharm 风格：搜索 + 快捷操作 + 分区） --- */
+.gp-branch-pop, .gp-proj-pop {
   position: absolute;
   top: calc(100% + 6px);
   left: 12px;
@@ -402,7 +422,34 @@
   animation: pop 0.2s var(--ease-spring);
   overflow: hidden;
 }
-.gp-branch-pop.hidden { display: none; }
+.gp-branch-pop.hidden, .gp-proj-pop.hidden { display: none; }
+.gp-proj-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px 6px 6px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.gp-proj-item:hover, .gp-proj-item:focus-visible { background: var(--bg-hover); outline: none; }
+.gp-proj-item.cur .gp-pop-check, .gp-proj-item.cur .gp-proj-item-name { color: var(--accent); font-weight: 600; }
+.gp-proj-item .gp-pop-check { text-align: center; }
+.gp-proj-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.gp-proj-item-name, .gp-proj-item-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-proj-item-name { font-size: 12.5px; }
+/* 长路径从左侧省略，保留能区分项目的末段；内容两端的 LRM 防止 rtl 把首尾斜杠挪位 */
+.gp-proj-item-path { font-size: 10.5px; color: var(--text-faint); font-family: var(--mono); direction: rtl; text-align: left; }
+.gp-proj-item-tag { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; background: var(--tint); color: var(--text-dim); font-size: 10.5px; }
+.gp-proj-empty { padding: 14px; text-align: center; font-size: 12px; color: var(--text-faint); }
+.gp-proj-foot { padding: 6px; border-top: 1px solid var(--border); flex-shrink: 0; }
+.gp-proj-foot .gp-pop-act { width: 100%; border: 0; background: none; color: var(--text); text-align: left; }
+.gp-proj-foot .gp-pop-act:focus-visible { background: var(--bg-hover); outline: none; }
 .gp-pop-search { position: relative; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .gp-pop-search svg {
   position: absolute;

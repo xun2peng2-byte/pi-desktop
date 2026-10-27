@@ -11,6 +11,7 @@ window.WorkspaceTabs = (() => {
   "use strict";
 
   const STORAGE_KEY = "piDesktop.workspaceTabs";
+  const GIT_LAST_KEY = "piDesktop.gitLastCwd"; // Git 视图上次管理的仓库：从导航进 Git 时直接回到它
   const POPOUT_REQ_KEY = "piDesktop.popoutRequest"; // 主窗口写入视图快照 → 小窗启动时认领（localStorage 跨窗口共享）
   const POPOUT_NONCE_RE = /^#popout=(.+)$/;
   const IS_POPOUT = POPOUT_NONCE_RE.test(location.hash || ""); // 小窗模式：单视图 + 独立存储，不与主窗口布局互踩
@@ -220,17 +221,55 @@ window.WorkspaceTabs = (() => {
 
   /** 打开（或激活）面板，不做切换关闭；供命令面板等「只打开」的入口使用 */
   function showPanel(kind) {
-    if (kind === "git") return openGitTab(ctx.state.cwd || null);
+    if (kind === "git") return openGitTab(defaultGitCwd());
     if (kind === "db") return newDbTab();
     if (kind === "usage") return newUsageTab();
     if (kind === "artifacts") return showArtifacts();
   }
 
-  /** 项目选择器选定后：打开（或激活）指定仓库的 Git 视图 */
+  /** Git 视图全局只有一个条目：打开指定仓库即把它重绑到该 cwd（各仓库视图状态由 GitPanel 快照） */
   function openGitTab(cwd) {
-    const id = gitTabId(cwd);
-    if (!byId(id)) tabs.push({ id, kind: "git", cwd });
-    activate(id);
+    let tab = tabs.find((t) => t.kind === "git");
+    if (!tab) {
+      tab = { id: gitTabId(cwd), kind: "git", cwd };
+      tabs.push(tab);
+    } else if (tab.cwd !== cwd) {
+      tab.cwd = cwd;
+      tab.id = gitTabId(cwd);
+    }
+    if (cwd) {
+      try {
+        localStorage.setItem(GIT_LAST_KEY, cwd);
+      } catch (e) {}
+    }
+    activate(tab.id);
+  }
+
+  /** 导航 / 快捷键进 Git：沿用上次管理的仓库；没有（或已移出项目列表）时退回当前项目、再退回第一个项目 */
+  function defaultGitCwd() {
+    const { state } = ctx;
+    const known = (cwd) => !!cwd && (state.projects.includes(cwd) || cwd === state.cwd);
+    const entry = tabs.find((t) => t.kind === "git");
+    if (entry && known(entry.cwd)) return entry.cwd;
+    let last = null;
+    try {
+      last = localStorage.getItem(GIT_LAST_KEY);
+    } catch (e) {}
+    if (known(last)) return last;
+    const isEmpty = typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(state.cwd);
+    if (state.cwd && !isEmpty) return state.cwd;
+    return state.projects[0] || state.cwd || null;
+  }
+
+  /** 顶栏分支按钮显示的是当前会话项目：点它打开的也是这个项目，再点回到会话 */
+  function toggleCurrentProjectGit() {
+    const cwd = ctx.state.cwd || null;
+    const entry = tabs.find((t) => t.kind === "git");
+    if (isActive("git") && entry && entry.cwd === cwd) {
+      if (activateCurrentSession()) return;
+      return closeTab(activeId);
+    }
+    openGitTab(cwd);
   }
 
   /** 数据库视图：中栏只有一个，内部的控制台 / 表页由数据库面板自己分页 */
@@ -423,7 +462,7 @@ window.WorkspaceTabs = (() => {
       restored = true;
       return render();
     }
-    const idMap = mergeSavedTabs(saved.tabs);
+    const idMap = mergeSavedTabs(saved.tabs, saved.active);
     ensureCurrentSessionTab();
     const target = byId(idMap.get(saved.active) || saved.active) || tabs.find((t) => t.kind === "session") || tabs[0];
     restored = true; // 先放行 persist，activate 会带着合并后的布局落盘
@@ -435,16 +474,24 @@ window.WorkspaceTabs = (() => {
   }
 
   /** 恢复面板条目（会话只保留当前活动的那一个），返回旧 id → 新 id 映射 */
-  function mergeSavedTabs(savedTabs) {
+  function mergeSavedTabs(savedTabs, savedActive) {
     const known = new Set(ctx.state.sessions.map((s) => s.file));
     const idMap = new Map();
     const merged = tabs.filter((t) => t.kind === "session");
     let hasDb = false;
+    // 旧版每个仓库一个 Git 条目：只保留上次停留的那个（否则取第一个），其余映射过去
+    const gitSaved = savedTabs.filter((t) => t.kind === "git");
+    const keepGit = gitSaved.find((t) => t.id === savedActive) || gitSaved[0];
     for (const st of savedTabs) {
       let tab = null;
       if (st.kind === "git") {
-        const cwd = st.cwd || null;
-        tab = byId(gitTabId(cwd)) || { id: gitTabId(cwd), kind: "git", cwd };
+        const kept = merged.find((t) => t.kind === "git");
+        if (kept) {
+          if (st.id) idMap.set(st.id, kept.id);
+          continue;
+        }
+        const cwd = keepGit.cwd || null;
+        tab = tabs.find((t) => t.kind === "git") || { id: gitTabId(cwd), kind: "git", cwd };
       } else if (st.kind === "db" && !hasDb) {
         // 数据库视图 id 保持稳定：控制台 / 表页的持久化视图按 ctxId 存档
         const savedId = typeof st.id === "string" && /^db:\d+$/.test(st.id) ? st.id : null;
@@ -599,7 +646,7 @@ window.WorkspaceTabs = (() => {
   function bindEvents() {
     $("we-new-session").addEventListener("click", () => ctx.newSession());
     bindWorkspaceEmptyRecent();
-    $("btn-git").addEventListener("click", () => togglePanel("git"));
+    $("btn-git").addEventListener("click", toggleCurrentProjectGit);
     // 左栏导航：data-nav-view 声明目标面板，再点一次回到会话
     document.addEventListener("click", (e) => {
       const item = e.target.closest("[data-nav-view]");

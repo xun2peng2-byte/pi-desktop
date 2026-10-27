@@ -1071,7 +1071,18 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
 
 /* ---------------- 侧边栏全文搜索结果 ---------------- */
 
-.session-search-hit { cursor: pointer; }
+/* 命中行是标题 + 两行摘要 + 元信息的三段结构，需解除普通会话行的 32px 定高 */
+.session-item.session-search-hit {
+  height: auto;
+  min-height: 32px;
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  cursor: pointer;
+}
+.session-search-hit .session-main { flex: 1; min-width: 0; }
+.session-search-hit .session-title { margin-right: 0; }
+.session-search-hit .session-meta { display: flex; max-width: 100%; margin-top: 2px; }
 .session-search-snippet {
   font-size: 11.5px;
   color: var(--text-dim);
