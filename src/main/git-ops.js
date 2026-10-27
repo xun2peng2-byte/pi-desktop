@@ -57,27 +57,29 @@ async function unstage(cwd, files) {
 async function discard(cwd, files) {
   assertFiles(files);
   const root = await mustRoot(cwd);
+  const listed = await git.runGit(["ls-files", "-z", "--", ...files], root);
+  if (listed.code !== 0) return { ok: false, error: git.shortErr(listed) };
+  const trackedSet = new Set(listed.stdout.split("\0").filter(Boolean));
+  const untracked = files.filter((file) => !trackedSet.has(file));
+  if (untracked.length) {
+    // 未跟踪文件先入索引才能进带 pathspec 的 stash；
+    // 不能改用 stash push -u：它内部 git add 被 .gitignore 命中的目录时会失败
+    const staged = await git.runGit(["add", "--", ...untracked], root);
+    if (staged.code !== 0) return { ok: false, error: git.shortErr(staged) };
+  }
   const before = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
-  const saved = await git.runGit(["stash", "push", "-u", "-m", "PI Desktop 丢弃前备份", "--", ...files], root);
+  const saved = await git.runGit(["stash", "push", "-m", "PI Desktop 丢弃前备份", "--", ...files], root);
   if (saved.code !== 0) return { ok: false, error: git.shortErr(saved) };
   const after = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
   const backup = after.code === 0 && after.stdout.trim() !== before.stdout.trim() ? after.stdout.trim() : null;
   if (!backup) return { ok: true }; // 没有更改可丢弃
   const restored = await git.runGit(["stash", "apply", "--index", backup], root);
   if (restored.code !== 0) return { ok: false, error: `备份已保存为 ${backup}，但恢复工作区失败：${git.shortErr(restored)}` };
-  const listed = await git.runGit(["ls-files", "-z", "--", ...files], root);
-  if (listed.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(listed)}` };
-  const trackedSet = new Set(listed.stdout.split("\0").filter(Boolean));
-  const tracked = files.filter((file) => trackedSet.has(file));
-  const untracked = files.filter((file) => !trackedSet.has(file));
-  if (tracked.length) {
-    const restored = await git.runGit(["checkout", "--", ...tracked], root);
-    if (restored.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(restored)}` };
-  }
-  if (untracked.length) {
-    const cleaned = await git.runGit(["clean", "-f", "--", ...untracked], root);
-    if (cleaned.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(cleaned)}` };
-  }
+  // 只回滚选中路径：索引和工作区一起回 HEAD，新增文件退回未跟踪后由 clean 删掉
+  const rolled = await rollback(root, files);
+  if (!rolled.ok) return { ok: false, error: `备份 ${backup} 已保留：${rolled.error}` };
+  const cleaned = await git.runGit(["clean", "-f", "--", ...files], root);
+  if (cleaned.code !== 0) return { ok: false, error: `备份 ${backup} 已保留：${git.shortErr(cleaned)}` };
   return { ok: true, backup };
 }
 

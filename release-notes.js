@@ -7,6 +7,19 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createReleaseNotesCatalog() {
   const releases = [
     {
+      version: "1.5.25",
+      date: "2026-10-20",
+      title: "组件式智能界面、SQL Server 数据源与逆向 MCP",
+      highlights: [
+        "新增组件式智能界面（DIL）并自动内嵌展示，与自由 HTML 界面并存。",
+        "新增 SQL Server 数据源支持。",
+        "新增开发期破限提示词开关并接入打包剥离流程。",
+        "优化会话历史分支游标与输入性能。",
+        "新增开发期 metis-reverse 逆向 MCP 开关，可选目录、安装依赖与技能配置。",
+        "新增 Seep「交给模型」开关，开启后会话注册 seep MCP 并由模型按需自动调用。",
+      ],
+    },
+    {
       version: "1.5.24",
       date: "2026-10-08",
       title: "完整运行时在线更新，无需重新安装",

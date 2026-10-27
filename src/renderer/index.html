@@ -58,20 +58,6 @@
   </script>
 </head>
 <body>
-  <!-- 窗口控制：DSH 式无标题栏布局，拖动区是侧栏品牌行与中栏头部。
-       Windows / Linux 的自绘窗口按钮浮在右上角；macOS 使用系统红黄绿按钮。 -->
-  <div id="titlebar" class="window-controls">
-    <button id="win-min" class="tb-btn" data-tip="最小化" aria-label="最小化">
-      <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
-    </button>
-    <button id="win-max" class="tb-btn" data-tip="最大化 / 还原" aria-label="最大化或还原">
-      <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
-    </button>
-    <button id="win-close" class="tb-btn close" data-tip="关闭" aria-label="关闭">
-      <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>
-    </button>
-  </div>
-
   <div id="app">
     <!-- 左栏（DSH ui-sidebar）：品牌 + 新会话 + 工作区树 + 工具入口 + 设置 -->
     <aside id="sidebar">
@@ -594,6 +580,23 @@
       <div id="boot-message">正在启动 pi…</div>
       <div class="boot-bar"><span></span></div>
     </div>
+  </div>
+
+  <!-- 窗口控制：DSH 式无标题栏布局，拖动区是侧栏品牌行与中栏头部。
+       Windows / Linux 的自绘窗口按钮浮在右上角；macOS 使用系统红黄绿按钮。
+       必须留在 body 最后一个：Chromium 计算可拖动区域时按 DOM 顺序覆盖，
+       不看 z-index。放在 #app 之前会被 #topbar 的 drag 区盖掉，
+       右上角三个按钮就会变成窗口拖动条、点不动（WM_NCHITTEST 返回 HTCAPTION）。 -->
+  <div id="titlebar" class="window-controls">
+    <button id="win-min" class="tb-btn" data-tip="最小化" aria-label="最小化">
+      <svg viewBox="0 0 16 16"><path d="M3.5 8h9" stroke-linecap="round"/></svg>
+    </button>
+    <button id="win-max" class="tb-btn" data-tip="最大化 / 还原" aria-label="最大化或还原">
+      <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
+    </button>
+    <button id="win-close" class="tb-btn close" data-tip="关闭" aria-label="关闭">
+      <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg>
+    </button>
   </div>
 
   <!-- 经典脚本仍共享 renderer 状态，但加载顺序集中在一个可测试的清单中。 -->
