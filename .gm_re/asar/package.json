@@ -1,0 +1,14 @@
+{
+  "name": "gold-miner-classic",
+  "productName": "Gold Miner: Classic Edition",
+  "version": "2.0.0",
+  "description": "Gold Miner: Classic Edition",
+  "main": "electron-main.js",
+  "author": "Margarite Entertainment",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "steamworks-ffi-node": "0.10.4",
+    "koffi": "2.16.2"
+  }
+}
