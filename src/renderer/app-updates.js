@@ -474,10 +474,10 @@ async function runAboutCheck() {
   aboutCheckResult = null;
   renderAboutDialog();
   const [gitRes, piRes] = await Promise.all([
-    api.gitCheckUpdates().catch((e) => ({ error: String(e && e.message ? e.message : e) })),
+    api.gitCheckUpdates().catch((e) => ({ error: errorText(e) })),
     api.piCheckUpdate().then(
       (r) => (r && r.ok ? r : { error: (r && r.error) || "检查失败" }),
-      (e) => ({ error: String(e && e.message ? e.message : e) })
+      (e) => ({ error: errorText(e) })
     ),
   ]);
   gitStatus = gitRes;
@@ -533,7 +533,7 @@ function requestAppRelaunch(delay = 0) {
       els.btnRelaunch.disabled = false;
       els.btnSettingsRelaunch.disabled = false;
       els.relaunchOverlay.classList.add("hidden");
-      toast(`重启失败：${err && err.message ? err.message : String(err)}`, "error", 5000);
+      toast(`重启失败：${errorText(err)}`, "error", 5000);
     }
   }, Math.max(0, delay));
 }

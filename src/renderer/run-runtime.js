@@ -93,7 +93,7 @@ function setRunPhase(phase, { startedAt = null } = {}) {
   }
   if (phase) setStatusEntry("agent", `${runPhaseLabel(phase)}…`);
   else if (!state.isStreaming) setStatusEntry("agent", null);
-  if (typeof refreshStreamingThought === "function") refreshStreamingThought();
+  refreshStreamingThought();
   updateRunIndicator();
 }
 
@@ -422,7 +422,7 @@ function visionDescribeStream(message, images, file, block) {
       onDelta: (delta) => {
         if (!block) return;
         block.visionText = String(block.visionText || "") + delta;
-        if (typeof rerenderUserBlock === "function") rerenderUserBlock(block);
+        rerenderUserBlock(block);
       },
     });
     api
@@ -461,7 +461,7 @@ async function sendQueueItem(item) {
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
   // DSH 在适配器内按 ACP 能力处理图片，确保桌面与远程入口一致，并保留原图历史。
   const needsVision = state.session?.kernel !== "dsh" && images && images.length
-    && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages();
+    && !currentModelSupportsImages();
   if (needsVision) {
     pendingVisionBlock = {
       kind: "user",
@@ -624,7 +624,7 @@ function recallQueuedItem(qid) {
     state.pendingAttachments = item.atts.concat(state.pendingAttachments);
   }
   renderAttachTray();
-  if (typeof updateSendEnabled === "function") updateSendEnabled();
+  updateSendEnabled();
   saveComposerDraft();
   els.input.focus();
 }
@@ -638,7 +638,7 @@ async function steerQueueItem(item) {
   let message = item.message;
   let images = item.images;
   // 会话模型不识图：先识别成文字再插话（与排队发送的识图回退一致，只是不预渲染本地块）
-  if (images && images.length && typeof currentModelSupportsImages === "function" && !currentModelSupportsImages()) {
+  if (images && images.length && !currentModelSupportsImages()) {
     qs.steering.push(item);
     renderQueueChips();
     const described = await visionDescribeStream(message, images, file, null);

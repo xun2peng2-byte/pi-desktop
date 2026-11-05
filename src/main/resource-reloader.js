@@ -1,5 +1,7 @@
 "use strict";
 
+const { errorText } = require("./error-text");
+
 class ResourceReloader {
   constructor(channelManager, isChannelIdle, { afterInstall } = {}) {
     this.channels = channelManager;
@@ -59,7 +61,7 @@ class ResourceReloader {
         try {
           await this.restoreActive(restorableFile);
         } catch (restoreError) {
-          error.message += `；恢复当前会话失败：${restoreError && restoreError.message ? restoreError.message : restoreError}`;
+          error.message += `；恢复当前会话失败：${errorText(restoreError)}`;
         }
       }
       throw error;

@@ -24,7 +24,7 @@ window.ArtifactsPanel = (() => {
 
   const root = () => document.getElementById("artifacts-panel");
   const api = () => ctx.api;
-  const errorText = (error) => String(error && error.message ? error.message : error);
+  const errorText = (error) => errorText(error);
   const pathKey = (value) => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
   function init(context) {

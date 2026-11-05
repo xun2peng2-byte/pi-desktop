@@ -229,7 +229,7 @@ const DETAILED_TRANSCRIPT_POLICY = Object.freeze({
 
 /** 当前「工作步骤展示」策略；单独加载本文件（如测试）时按原有的详细模式呈现。 */
 function transcriptPolicy() {
-  return typeof PiTranscriptView !== "undefined" ? PiTranscriptView.policy() : DETAILED_TRANSCRIPT_POLICY;
+  return PiTranscriptView.policy();
 }
 
 /** 完全展开模式不收起整轮过程：标题仍作为分隔保留，但不再提供折叠。 */
@@ -349,7 +349,7 @@ async function rollbackTurnFiles(block) {
     block.rolledBack = true;
     toast(result.alreadyRestored ? "这些文件已经回退" : `已回退 ${result.count} 个文件`, "info", 2600);
   } catch (error) {
-    toast(`文件回退失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+    toast(`文件回退失败：${errorText(error)}`, "error", 8000);
   } finally {
     block.rollbackPending = false;
     if (block.el && block.el.isConnected) renderTurnFiles(block.el, block);
@@ -645,12 +645,11 @@ function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
     deferCollapse: transcriptPolicy().collapseTiming === "next-input",
   });
   if (!decoration) {
-    if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
+    setSessionInspectorSummary();
     return !!finalBlock.isTurnFinal;
   }
   mountCompletedTurnDecoration(decoration);
-  if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
-  else if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  setSessionInspectorSummary();
   scrollToBottom();
   return true;
 }
@@ -664,7 +663,7 @@ async function finalizeSettledTurnPresentation(revision = state.turnPresentation
     && revision === state.turnPresentationRevision
     && !state.isStreaming;
   if (!current()) return;
-  if (typeof setSessionInspectorSummary === "function") setSessionInspectorSummary();
+  setSessionInspectorSummary();
   try {
     while (
       current() &&
@@ -678,7 +677,7 @@ async function finalizeSettledTurnPresentation(revision = state.turnPresentation
     }
     if (current()) finalizeLatestTurnPresentation(finalBlock);
   } catch (error) {
-    console.warn(`[pi-desktop] 自动生成会话总结失败: ${error && error.message ? error.message : error}`);
+    console.warn(`[pi-desktop] 自动生成会话总结失败: ${errorText(error)}`);
   }
 }
 
@@ -805,17 +804,8 @@ function activityGroupSummary(group, metrics, activity = activityGroupActivity(g
   return labels.join("，") + (activity.categories.length > 3 ? "等" : "");
 }
 
-/** 正在执行的那一项操作；用于折叠态下的实时进度反馈（DSH 的 turn process 同款）。 */
-function activityGroupRunningItem(group) {
-  const items = Array.isArray(group.items) ? group.items : [];
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].status === "running" || items[i].status === "waiting") return items[i];
-  }
-  return null;
-}
-
 function refreshActivityGroup(group) {
-  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  scheduleSessionInspectorRender();
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupMetrics(group);
@@ -1052,7 +1042,7 @@ function applyTranscriptViewToChat(policy = transcriptPolicy()) {
   }
 }
 
-if (typeof PiTranscriptView !== "undefined") PiTranscriptView.subscribe(applyTranscriptViewToChat);
+PiTranscriptView.subscribe(applyTranscriptViewToChat);
 
 function commandDetailHtml(block) {
   const command = block.args && typeof block.args.command === "string" ? block.args.command : "";
@@ -1198,7 +1188,7 @@ function bindToolRowOpen(el, block) {
     const nestedId = event.target.closest("[data-nested-tool]")?.dataset.nestedTool;
     const target = nestedId ? state.toolBlocks.get(nestedId) || block.nestedTools?.find((item) => item.toolCallId === nestedId) : block;
     if (nestedId || event.ctrlKey || event.metaKey) {
-      if (target?.toolCallId && typeof openSessionInspectorTool === "function") openSessionInspectorTool(target);
+      if (target?.toolCallId) openSessionInspectorTool(target);
       return;
     }
     preserveChatScroll(el, () => {

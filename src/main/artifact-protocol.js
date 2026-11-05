@@ -11,6 +11,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const ArtifactDoc = require("../renderer/artifact-doc");
 const ArtifactInline = require("../renderer/artifact-inline");
+const { errorText } = require("./error-text");
 
 const SCHEME = "pi-artifact";
 const CDN_SOURCES = ["https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://unpkg.com"];
@@ -149,7 +150,7 @@ function createArtifactProtocolHandler({ store, renderMarkdown = loadMarkdownRen
       const inline = new URL(request.url).searchParams.get("inline") === "1";
       return response(buildArtifactPage({ type: artifact.type, title: artifact.title, content, inline }, renderMarkdown), 200, "text/html; charset=utf-8");
     } catch (error) {
-      return response(escapeHtml(error && error.message ? error.message : String(error)), 404, "text/plain; charset=utf-8");
+      return response(escapeHtml(errorText(error)), 404, "text/plain; charset=utf-8");
     }
   };
 }

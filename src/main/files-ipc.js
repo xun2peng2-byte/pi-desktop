@@ -3,6 +3,7 @@
 const { createWorkspaceEntrySearch } = require("./workspace-files");
 const { webUrl } = require("./ipc-security");
 const { registerFilePreviewIpc } = require("./file-preview");
+const { errorText } = require("./error-text");
 
 function registerFileIpc(deps) {
   const {
@@ -32,8 +33,8 @@ function registerFileIpc(deps) {
   // 聊天文件引用（Codex 风格文件 chip）：解析相对会话目录的路径并打开/校验
   // ---------------------------------------------------------------------------
 
-  function resolveExistingFile(payload) {
-    const info = resolveChatFile(
+  async function resolveExistingFile(payload) {
+    const info = await resolveChatFile(
       mapAgentPath(payload && payload.path),
       mapAgentPath(payload && payload.cwd),
       payload && payload.context
@@ -86,7 +87,7 @@ function registerFileIpc(deps) {
   /** Open only a path that resolves to one exact, existing filesystem entry. */
   ipcMain.handle("files:openPath", async (_e, payload) => {
     try {
-      const { info, result } = resolveExistingFile(payload);
+      const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
       const err = await openDefaultPath(info.resolved);
       if (!err) return { ok: true, resolved: info.resolved, isDir: info.isDir };
@@ -95,31 +96,31 @@ function registerFileIpc(deps) {
       shell.showItemInFolder(info.resolved);
       return { ok: true, revealed: true, resolved: info.resolved, isDir: false };
     } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
+      return { ok: false, error: errorText(err) };
     }
   });
 
   if (filePreview) registerFilePreviewIpc({ ipcMain, service: filePreview, resolveTarget: resolveExistingFile });
 
-  ipcMain.handle("files:revealPath", (_e, payload) => {
+  ipcMain.handle("files:revealPath", async (_e, payload) => {
     try {
-      const { info, result } = resolveExistingFile(payload);
+      const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
       shell.showItemInFolder(info.resolved);
       return { ok: true, resolved: info.resolved, isDir: info.isDir };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 
-  ipcMain.handle("files:copyPath", (_e, payload) => {
+  ipcMain.handle("files:copyPath", async (_e, payload) => {
     try {
-      const { info, result } = resolveExistingFile(payload);
+      const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
       clipboard.writeText(info.resolved);
       return { ok: true, resolved: info.resolved, isDir: info.isDir };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 
@@ -152,26 +153,26 @@ function registerFileIpc(deps) {
     else clipboard.writeBuffer("text/uri-list", Buffer.from(`file://${encodeURI(target)}\r\n`, "utf8"));
   }
 
-  ipcMain.handle("files:copyFile", (_e, payload) => {
+  ipcMain.handle("files:copyFile", async (_e, payload) => {
     try {
-      const { info, result } = resolveExistingFile(payload);
+      const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
       writeFilesToClipboard(info.resolved);
       return { ok: true, resolved: info.resolved, isDir: info.isDir };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 
   ipcMain.handle("files:openWith", async (event, payload) => {
     try {
-      const { info, result } = resolveExistingFile(payload);
+      const { info, result } = await resolveExistingFile(payload);
       if (result) return result;
       if (info.isDir) return { ok: false, error: "文件夹不支持选择打开方式" };
       const opened = await chooseApplication(event, info.resolved);
       return opened ? { ok: true, resolved: info.resolved } : { ok: false, cancelled: true };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   
@@ -179,11 +180,11 @@ function registerFileIpc(deps) {
   ipcMain.handle("files:resolvePaths", (_e, payload) => {
     const list = (payload && payload.paths) || [];
     const cwd = payload && payload.cwd;
-    return list.map((reference) => {
+    return Promise.all(list.map(async (reference) => {
       const input = typeof reference === "string" ? reference : reference && reference.path;
       const context = typeof reference === "object" && reference ? reference.context : "";
-      return { input, ...resolveChatFile(mapAgentPath(input), mapAgentPath(cwd), context) };
-    });
+      return { input, ...(await resolveChatFile(mapAgentPath(input), mapAgentPath(cwd), context)) };
+    }));
   });
 
   ipcMain.handle("files:searchWorkspace", async (_event, payload) => {
@@ -201,7 +202,7 @@ function registerFileIpc(deps) {
         ),
       };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error), entries: [] };
+      return { ok: false, error: errorText(error), entries: [] };
     }
   });
   
@@ -310,7 +311,7 @@ function registerFileIpc(deps) {
       const data = await fs.promises.readFile(filePath);
       return { ok: true, data: data.toString("base64"), size: stat.size };
     } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
+      return { ok: false, error: errorText(err) };
     }
   });
   

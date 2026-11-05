@@ -4,7 +4,6 @@
 // 离线运行：node tools/contract-probes/probe-patches.js
 // 失败即退出码 1：pi 更新后补丁未应用 / 源码格式漂移都会在这里暴露。
 
-const fs = require("fs");
 const path = require("path");
 const { applyPiRuntimePatches } = require("../pi-runtime-patches");
 

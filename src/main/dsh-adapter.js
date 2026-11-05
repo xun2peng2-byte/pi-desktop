@@ -40,6 +40,7 @@ const {
   virtualSessionFile,
   virtualSessionId,
 } = require("./agent-kernels");
+const { errorText } = require("./error-text");
 
 const RPC_TIMEOUT_MS = 30000;
 // 一轮 prompt 可能跑很久（工具链、长任务）；超时只作为进程卡死的兜底。
@@ -419,7 +420,7 @@ class DshAcpAdapter extends EventEmitter {
         content: assistant.content,
         stopReason,
         timestamp: assistant.timestamp,
-        ...(error ? { errorMessage: String(error && error.message ? error.message : error) } : {}),
+        ...(error ? { errorMessage: errorText(error) } : {}),
       },
     });
     this.resetAssistant();
@@ -510,11 +511,11 @@ class DshAcpAdapter extends EventEmitter {
     this.emit("event", {
       type: "agent_end",
       messages: this.messages.slice(),
-      ...(error ? { error: String(error && error.message ? error.message : error) } : {}),
+      ...(error ? { error: errorText(error) } : {}),
     });
     this.emit("event", {
       type: "agent_settled",
-      ...(error ? { error: String(error && error.message ? error.message : error) } : {}),
+      ...(error ? { error: errorText(error) } : {}),
     });
   }
 
@@ -540,7 +541,7 @@ class DshAcpAdapter extends EventEmitter {
       this.fsImpl.mkdirSync(path.dirname(file), { recursive: true });
       this.fsImpl.appendFileSync(file, `${lines}\n`);
     } catch (error) {
-      this.emit("event", { type: "protocol_notice", method: "history_mirror_failed", params: { error: String(error && error.message ? error.message : error) } });
+      this.emit("event", { type: "protocol_notice", method: "history_mirror_failed", params: { error: errorText(error) } });
     }
   }
 
@@ -812,7 +813,7 @@ class DshAcpAdapter extends EventEmitter {
       await this.sendRpc("session/close", { sessionId: this.sessionId });
     } catch (error) {
       // 关闭只影响 dsh 自己的会话句柄；失败不阻断桌面端的会话切换。
-      this.emit("event", { type: "protocol_notice", method: "session_close_failed", params: { error: String(error && error.message ? error.message : error) } });
+      this.emit("event", { type: "protocol_notice", method: "session_close_failed", params: { error: errorText(error) } });
     }
   }
 
@@ -855,7 +856,7 @@ class DshAcpAdapter extends EventEmitter {
     } catch (error) {
       if (generation !== this.generation) throw error;
       this.cancelPromptPreparation = null;
-      const message = String(error && error.message ? error.message : error);
+      const message = errorText(error);
       // 这一轮已经被桌面端接受并开了 agent_start：失败作为「本轮出错」回传，而不是命令级拒绝，
       // 否则渲染层会把队列里这条消息当成未送达而无限重试。
       if (!this.activeAssistant) this._assistant();

@@ -1,5 +1,7 @@
 "use strict";
 
+const { errorText } = require("./error-text");
+
 function createStartupState() {
   return {
     agentBridgesReady: Promise.resolve(),
@@ -57,7 +59,13 @@ async function initializeStartup(options) {
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
   // 先开窗再配置代理：代理探测（scutil 三秒超时 + 多端口探测）不应阻塞首帧。
   createWindow();
-  if (typeof configureSystemProxy === "function") await configureSystemProxy();
+  // 代理探测与本机准备并行：只有可能联网的运行时修复和频道启动（继承代理环境）需要等它。
+  // 探测失败只降级为直连并提示，不能让后续桥接、恢复与预热全部停摆。
+  const proxyReady = Promise.resolve().then(configureSystemProxy).catch((error) => {
+    const message = `系统代理配置失败，本次使用直连：${errorText(error)}`;
+    startup.startupWarnings.push(message);
+    smokeLog(message);
+  });
   const pendingRestartRecovery = restartRecoveryStore.take();
   if (devReloader) devReloader.start();
   if (processRef.platform === "darwin" && silentTest) app.hide();
@@ -65,6 +73,8 @@ async function initializeStartup(options) {
   startup.agentBridgesReady = (async () => {
     try {
       if (typeof preparePiRuntime === "function") {
+        // 运行时损坏时会联网重装 Pi，必须走已确定的代理。
+        await proxyReady;
         const health = await preparePiRuntime();
         smokeLog(`startup Pi runtime ready: ${health.action || "none"} / ${health.version || "verified"}`);
       }
@@ -78,6 +88,8 @@ async function initializeStartup(options) {
         removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
           .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
       }
+      // 频道的 RPC 环境在桥接就绪后生成，代理结果必须先落定。
+      await proxyReady;
       await startAgentBridges();
     } catch (error) {
       const message = `内置 Pi 运行时准备失败：${error.message}`;

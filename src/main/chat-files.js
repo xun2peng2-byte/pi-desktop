@@ -3,7 +3,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFile } = require("child_process");
 const { fileURLToPath } = require("url");
 
 function isWindowsAbsolute(value) {
@@ -133,22 +133,18 @@ function suffixSearchRoots(cwd) {
   return [...new Set(roots.filter((root) => typeof root === "string" && isAbsolutePath(root)))];
 }
 
+// 异步执行：Spotlight 最长要等 SPOTLIGHT_TIMEOUT_MS，同步调用会冻结主进程的全部 IPC 与流式事件。
 function mdfind(args) {
-  try {
-    const out = execFileSync("mdfind", args, {
-      encoding: "utf8",
-      timeout: SPOTLIGHT_TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024,
+  return new Promise((resolve) => {
+    execFile("mdfind", args, { encoding: "utf8", timeout: SPOTLIGHT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, out) => {
+      resolve(error ? [] : out.split("\n").map((line) => line.trim()).filter(Boolean));
     });
-    return out.split("\n").map((line) => line.trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
+  });
 }
 
 // mdfind -name 对含括号/空格的名字会分词、漏掉精确目标；glob 查询也只支持首尾通配，
 // 所以两种查询都只作为候选来源，最终由调用方按路径段精确过滤。
-function spotlightBasenameSearch(basename) {
+async function spotlightBasenameSearch(basename) {
   if (!basename) return [];
   const query = `kMDItemFSName == '*${basename.replace(/'/g, "\\'")}'c`;
   return mdfind([query]);
@@ -156,12 +152,12 @@ function spotlightBasenameSearch(basename) {
 
 // 截断路径的中间段（如微信附件的 32 位 hash 目录名）往往唯一且 ASCII 安全，
 // 用它定位父目录再拼接剩余段，比直接查长文件名可靠。
-function spotlightDirAnchorSearch(segments) {
+async function spotlightDirAnchorSearch(segments) {
   if (segments.length < 2) return [];
   const anchor = segments[0];
   const rest = segments.slice(1);
   const found = [];
-  for (const hit of mdfind(["-name", anchor])) {
+  for (const hit of await mdfind(["-name", anchor])) {
     if (basenameOf(hit) !== anchor) continue;
     const stat = statPath(hit);
     if (!stat || !stat.isDirectory()) continue;
@@ -171,7 +167,7 @@ function spotlightDirAnchorSearch(segments) {
   return found;
 }
 
-function findByPathSuffix(remainder, cwd) {
+async function findByPathSuffix(remainder, cwd) {
   const segments = String(remainder || "").split(/[\\/]+/).filter(Boolean);
   if (!segments.length) return [];
   const local = segments.join(path.sep);
@@ -181,17 +177,21 @@ function findByPathSuffix(remainder, cwd) {
     if (statPath(candidate)) found.add(normalizeAbsolutePath(candidate));
   }
   if (process.platform === "darwin") {
-    for (const hit of spotlightBasenameSearch(segments[segments.length - 1])) {
+    const [basenameHits, anchorHits] = await Promise.all([
+      spotlightBasenameSearch(segments[segments.length - 1]),
+      spotlightDirAnchorSearch(segments),
+    ]);
+    for (const hit of basenameHits) {
       const parts = hit.split(path.sep);
       const offset = parts.length - segments.length;
       if (offset >= 0 && segments.every((seg, i) => parts[offset + i] === seg)) found.add(hit);
     }
-    for (const hit of spotlightDirAnchorSearch(segments)) found.add(hit);
+    for (const hit of anchorHits) found.add(hit);
   }
   return [...found];
 }
 
-function resolveChatFile(input, cwd, contextText) {
+async function resolveChatFile(input, cwd, contextText) {
   const value = typeof input === "string" ? input.trim() : "";
   const literal = resolveChatPath(value, cwd);
   const literalStat = statPath(literal);
@@ -229,7 +229,7 @@ function resolveChatFile(input, cwd, contextText) {
   if (matches.size > 1) return resultFor(null, null, { ambiguous: true, ...locationInfo });
 
   if (ELLIPSIS_PREFIX_RE.test(pathValue)) {
-    const found = findByPathSuffix(pathValue.replace(ELLIPSIS_PREFIX_RE, ""), cwd);
+    const found = await findByPathSuffix(pathValue.replace(ELLIPSIS_PREFIX_RE, ""), cwd);
     if (found.length === 1) return resultFor(found[0], statPath(found[0]), locationInfo);
     if (found.length > 1) return resultFor(null, null, { ambiguous: true, ...locationInfo });
   }

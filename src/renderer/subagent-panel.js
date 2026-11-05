@@ -323,7 +323,7 @@ window.SubagentPanel = (() => {
     try {
       element.innerHTML = renderContext(context);
     } catch (error) {
-      context.error = String(error && error.message ? error.message : error);
+      context.error = errorText(error);
       element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>子代理记录渲染失败</strong><span>${escapeHtml(context.error)}</span></div>`;
     }
   }
@@ -396,7 +396,7 @@ window.SubagentPanel = (() => {
       response = await api.loadSubagent(tab.file, tab.toolCallId);
     } catch (error) {
       context.loading = false;
-      context.error = String(error && error.message ? error.message : error);
+      context.error = errorText(error);
       render();
       return;
     }

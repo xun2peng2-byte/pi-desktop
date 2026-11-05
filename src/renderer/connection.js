@@ -8,7 +8,7 @@ let gitButtonRefreshSeq = 0;
 
 /** 用户已经能看到这个会话了（切换 / 打开 / 切回前台）：对应通知立即算已读，不用再点一次铃铛。 */
 function syncNotificationSeen(file) {
-  if (typeof NotificationCenter !== "undefined") NotificationCenter.markSessionSeen(file);
+  NotificationCenter.markSessionSeen(file);
 }
 
 function historyPageMatchesBundle(page, data) {
@@ -59,7 +59,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     ? { ...data.state, kernel: data.kernel || data.state.kernel || null }
     : data.state;
   // 主进程可能随会话隐含换内核（例如从列表点开 dsh 会话）：顶栏开关跟随真实内核。
-  if (typeof KernelSwitch !== "undefined") KernelSwitch.adopt(data.agentKernel || data.kernel);
+  KernelSwitch.adopt(data.agentKernel || data.kernel);
   state.activeFile = (data.state && data.state.sessionFile) || null;
   syncNotificationSeen(state.activeFile);
   const history = data.history || {
@@ -106,16 +106,16 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     rebuildChat();
     refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
   }
-  if (typeof resetSessionFileChanges === "function") resetSessionFileChanges();
-  if (!connectedStreaming && typeof finalizeSettledTurnPresentation === "function") {
+  resetSessionFileChanges();
+  if (!connectedStreaming) {
     finalizeSettledTurnPresentation();
   }
   // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
-  if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
+  restorePendingVisionBlocks();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   applyBackgroundTasks(state.backgroundTasks);
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
-  if (typeof updatePermissionPicker === "function") updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
+  updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   restoreComposerDraft({ adoptPending });
   for (const err of data.errors || []) toast(err, "error", 8000);
@@ -127,9 +127,9 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   if (window.WorkspaceTabs) WorkspaceTabs.sync();
   // The RPC child can outlive a renderer reload while waiting for extension UI.
   // Restore those requests so a pending write confirmation is not orphaned.
-  if (typeof resetExtensionUi === "function") resetExtensionUi();
+  resetExtensionUi();
   for (const request of Array.isArray(data.pendingUi) ? data.pendingUi : []) {
-    if (typeof handleExtensionUi === "function") handleExtensionUi(request);
+    handleExtensionUi(request);
   }
 }
 
@@ -180,9 +180,9 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   resetTurnNavigator();
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
-  if (typeof resetSessionFileChanges === "function") resetSessionFileChanges();
+  resetSessionFileChanges();
   refreshRunMetrics();
-  if (typeof restorePendingVisionBlocks === "function") restorePendingVisionBlocks();
+  restorePendingVisionBlocks();
   renderQueueChips();
   updatePickerLabels();
   restoreComposerDraft();
@@ -298,7 +298,7 @@ function switchCurrentSessionProject(cwd) {
     try {
       res = await api.connect(cwd, sourceFile);
     } catch (error) {
-      res = { ok: false, error: String(error && error.message ? error.message : error) };
+      res = { ok: false, error: errorText(error) };
     }
     if (seq !== projectConnectSeq) return false;
     state.projectConnecting = false;

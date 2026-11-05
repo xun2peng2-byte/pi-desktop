@@ -5,6 +5,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { errorText } = require("./error-text");
 
 const CACHE_DIR = "compile-cache";
 const CACHE_KEY_PATTERN = /^node[0-9.]+-pi[0-9A-Za-z.+_-]+$/;
@@ -79,7 +80,7 @@ function pruneCompileCaches({ userData, currentDir, log = () => {} }) {
       fs.rmSync(target, { recursive: true, force: true });
       removed += 1;
     } catch (error) {
-      log(`compile cache cleanup failed ${target}: ${error && error.message ? error.message : error}`);
+      log(`compile cache cleanup failed ${target}: ${errorText(error)}`);
     }
   };
 

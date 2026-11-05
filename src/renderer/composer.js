@@ -666,7 +666,7 @@ function renderAttachTray() {
   const atts = state.pendingAttachments;
   els.attachTray.classList.toggle("hidden", !atts.length);
   els.attachTray.innerHTML = "";
-  if (typeof updateSendEnabled === "function") updateSendEnabled();
+  updateSendEnabled();
   for (const att of atts) {
     const chip = document.createElement("div");
     chip.className = `attach-chip ${att.kind}`;

@@ -9,8 +9,9 @@ if (window.piDevtools) {
 }
 // DEV_WORKBENCH_END
 
-// 单个渲染脚本加载失败（如 dev 热重载中途）不得拖垮整个工作台：缺失的全局用 typeof 守卫降级。
-const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask: typeof startAgentTask === "function" ? startAgentTask : async () => { throw new Error("当前版本无法启动 AI 处理会话"); } };
+// 首屏脚本由 renderer-script-manifest.js 按序全部加载，这里直接引用它们的全局；
+// 只有真正按需加载的模块（如终端面板）才需要判断是否已就绪。
+const panelContext = { api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail, startAgentTask };
 const workspaceContext = {
   api,
   state,
@@ -24,22 +25,22 @@ const workspaceContext = {
   cleanupSessionNow,
 };
 
-if (typeof GitPanel !== "undefined") GitPanel.init(panelContext);
-if (typeof DbPanel !== "undefined") DbPanel.init(panelContext);
-if (typeof UsagePanel !== "undefined") UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
+GitPanel.init(panelContext);
+DbPanel.init(panelContext);
+UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
 const artifactContext = {
   api, state, toast, confirmDialog, showErrorToast, projectName, openSession: openSessionFromNotification,
   askAgent: (text, options) => ArtifactDock.askAgent(text, options),
 };
-if (typeof PlanMode !== "undefined") PlanMode.init();
-if (typeof Worktrees !== "undefined") Worktrees.init();
-if (typeof IntelligentUI !== "undefined") IntelligentUI.init(artifactContext);
-if (typeof GenUI !== "undefined") GenUI.init(artifactContext);
-if (typeof ArtifactsPanel !== "undefined") ArtifactsPanel.init(artifactContext);
-if (typeof ArtifactDock !== "undefined") ArtifactDock.init(artifactContext);
-if (typeof FilePreviewDock !== "undefined") FilePreviewDock.init(artifactContext);
+PlanMode.init();
+Worktrees.init();
+IntelligentUI.init(artifactContext);
+GenUI.init(artifactContext);
+ArtifactsPanel.init(artifactContext);
+ArtifactDock.init(artifactContext);
+FilePreviewDock.init(artifactContext);
 if (typeof TerminalPanel !== "undefined") TerminalPanel.init({ api, state, els, toast, showErrorToast });
-if (typeof NotificationCenter !== "undefined") {
+{
   // 通知中心：任务完成 → 记入历史 + 失焦时发系统通知；点条目/系统通知 → 跳到对应会话。
   NotificationCenter.init({
     api,
@@ -50,7 +51,7 @@ if (typeof NotificationCenter !== "undefined") {
     currentSession: () => state.activeFile,
   });
 }
-if (typeof WorkspaceTabs !== "undefined") WorkspaceTabs.init(workspaceContext);
+WorkspaceTabs.init(workspaceContext);
 
 // Existing CDP fixtures inspect state and call the preload API through these aliases.
 // Application modules never consume them; initialization flows only through this bootstrap.
@@ -78,7 +79,7 @@ function renderSystemProxyButton() {
     : "系统代理：关（点击开启）";
   els.btnSystemProxy.setAttribute("aria-label", label);
   els.btnSystemProxy.dataset.tip = label;
-  if (typeof PiTooltip !== "undefined") PiTooltip.setText(els.btnSystemProxy, label);
+  PiTooltip.setText(els.btnSystemProxy, label);
 }
 
 els.btnSystemProxy.addEventListener("click", async () => {
@@ -92,7 +93,7 @@ els.btnSystemProxy.addEventListener("click", async () => {
     renderSystemProxyButton();
     toast(state.systemProxyEnabled ? `已启用系统代理 ${state.systemProxyUrl || ""}，Agent 频道已重启` : "已关闭系统代理，Agent 频道已重启", "success");
   } catch (error) {
-    showErrorToast("系统代理切换失败", String(error && error.message ? error.message : error));
+    showErrorToast("系统代理切换失败", errorText(error));
   } finally {
     els.btnSystemProxy.disabled = false;
     renderSystemProxyButton();
@@ -127,7 +128,7 @@ async function boot() {
   // 启动阶段发现的降级（例如 Pi 运行时补丁未生效）：主进程只能写日志，用户可见提示在这里补。
   for (const warning of info.startupWarnings || []) toast(warning, "error", 12000);
   state.agentKernel = info.agentKernel || { id: "pi", path: "" };
-  if (typeof KernelSwitch !== "undefined") KernelSwitch.render();
+  KernelSwitch.render();
   const appearanceReady = loadStartupAppearance(info.appearance);
   if (state.agentKernel.id === "pi" && !info.piFound) {
     await appearanceReady;
@@ -157,7 +158,7 @@ async function boot() {
   await sessionsReady.catch(() => {});
   applyRestartRecovery(info.restartRecovery);
   // 小窗启动（#popout=nonce）时认领拆分出去的标签，否则恢复主窗口布局。
-  if (typeof WorkspaceTabs !== "undefined" && !WorkspaceTabs.claimPopout()) {
+  if (!WorkspaceTabs.claimPopout()) {
     WorkspaceTabs.restore(projectConnectSeq === startupConnectSeq);
   }
   await appearanceReady;
@@ -177,7 +178,7 @@ async function boot() {
 }
 
 boot().catch((error) => {
-  bootError(`启动失败：${error && error.message ? error.message : error}\n\n请重新打开 PI Desktop。`);
+  bootError(`启动失败：${errorText(error)}\n\n请重新打开 PI Desktop。`);
 });
 
 // DEV_WORKBENCH_BEGIN
@@ -233,7 +234,7 @@ async function initPurgeSwitch() {
       paint();
       toast(`${done}，Agent 频道已重启`, "success");
     } catch (error) {
-      showErrorToast("破限开关切换失败", String(error && error.message ? error.message : error));
+      showErrorToast("破限开关切换失败", errorText(error));
     } finally {
       toggle.disabled = false;
       modeBtn.disabled = !purge.enabled;
@@ -312,7 +313,7 @@ async function initMetisSwitch() {
       if (done) toast(restart && metis.enabled ? `${done}，Agent 频道已重启` : done, "success");
     } catch (error) {
       metis = { ...metis, installing: false };
-      showErrorToast("metis-reverse 设置失败", String(error && error.message ? error.message : error));
+      showErrorToast("metis-reverse 设置失败", errorText(error));
     } finally {
       busy = false;
       paint();
@@ -377,7 +378,7 @@ async function initSeepAgentSwitch() {
       if (!result.ok) throw new Error(result.error || "Seep 开关切换失败");
       toast(`${enabled ? "已把 Seep 交给模型" : "已收回 Seep"}，Agent 频道已重启`, "success");
     } catch (error) {
-      showErrorToast("Seep 开关切换失败", String(error && error.message ? error.message : error));
+      showErrorToast("Seep 开关切换失败", errorText(error));
     } finally {
       toggle.disabled = false;
       paint();
@@ -387,9 +388,9 @@ async function initSeepAgentSwitch() {
   paint();
 }
 initPurgeSwitch()
-  .catch((error) => showErrorToast("破限开关初始化失败", String(error && error.message ? error.message : error)))
+  .catch((error) => showErrorToast("破限开关初始化失败", errorText(error)))
   .then(() => initMetisSwitch())
-  .catch((error) => showErrorToast("metis-reverse 开关初始化失败", String(error && error.message ? error.message : error)))
+  .catch((error) => showErrorToast("metis-reverse 开关初始化失败", errorText(error)))
   .then(() => initSeepAgentSwitch())
-  .catch((error) => showErrorToast("Seep 开关初始化失败", String(error && error.message ? error.message : error)));
+  .catch((error) => showErrorToast("Seep 开关初始化失败", errorText(error)));
 // DEV_WORKBENCH_END

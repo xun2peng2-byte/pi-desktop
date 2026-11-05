@@ -4,6 +4,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { resolvePiCli } = require("./pi-path");
 const { getAgentDir } = require("./sessions");
+const { errorText } = require("./error-text");
 
 function nodeRuntimeEnv() {
   const env = { ...process.env };
@@ -79,7 +80,7 @@ function diagnoseExtensions() {
     proc.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk.toString()).slice(-100 * 1024);
     });
-    proc.on("error", (err) => finish({ errors: [], diagError: String(err && err.message ? err.message : err) }));
+    proc.on("error", (err) => finish({ errors: [], diagError: errorText(err) }));
     // close 才保证 stderr 已排空，否则扩展加载错误会被截掉尾巴
     proc.on("close", () => {
       finish({ errors: parseLoadErrors(stderr), rawStderr: stderr.trim() || null });

@@ -1,21 +1,26 @@
 "use strict";
 
-const http = require("node:http");
-const { randomBytes } = require("node:crypto");
 const { MemoryStore } = require("./memory-store");
+const { LocalBridge } = require("./local-bridge");
 
 class MemoryService {
   constructor({ mapAgentPath = (value) => value, onChange = () => {}, ...options }) {
     this.store = new MemoryStore(options);
     this.mapAgentPath = mapAgentPath;
     this.onChange = onChange;
-    this.token = randomBytes(24).toString("hex");
-    this.server = null;
-    this.url = "";
+    this.localBridge = new LocalBridge({
+      routes: ["/memory"],
+      limit: 32 * 1024,
+      requestTimeout: 10000,
+      messages: { tooLarge: "记忆请求过大", invalid: "记忆请求不是有效 JSON" },
+      envKeys: { url: "PI_DESKTOP_MEMORY_BRIDGE", token: "PI_DESKTOP_MEMORY_TOKEN" },
+      errorPayload: (error) => ({ ok: false, error: error.message }),
+      handle: (body) => this.handle(body),
+    });
   }
 
   environment() {
-    return this.url ? { PI_DESKTOP_MEMORY_BRIDGE: this.url, PI_DESKTOP_MEMORY_TOKEN: this.token } : {};
+    return this.localBridge.environment();
   }
 
   handle(body, agent = true) {
@@ -45,34 +50,12 @@ class MemoryService {
     });
   }
 
-  async startBridge() {
-    if (this.server) return this.url;
-    this.server = http.createServer(async (request, response) => {
-      const reply = (status, payload) => { response.writeHead(status, { "content-type": "application/json; charset=utf-8" }); response.end(JSON.stringify(payload)); };
-      if (request.method !== "POST" || request.url !== "/memory" || request.headers.authorization !== `Bearer ${this.token}`) { reply(404, { ok: false }); return; }
-      try {
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of request) {
-          size += chunk.length;
-          if (size > 32 * 1024) throw new Error("记忆请求过大");
-          chunks.push(chunk);
-        }
-        reply(200, this.handle(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
-      } catch (error) { reply(400, { ok: false, error: error.message }); }
-    });
-    this.server.requestTimeout = 10000;
-    await new Promise((resolve, reject) => { this.server.once("error", reject); this.server.listen(0, "127.0.0.1", resolve); });
-    this.url = `http://127.0.0.1:${this.server.address().port}`;
-    return this.url;
+  startBridge() {
+    return this.localBridge.start();
   }
 
-  async shutdown() {
-    if (!this.server) return;
-    const server = this.server;
-    this.server = null; this.url = "";
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+  shutdown() {
+    return this.localBridge.close();
   }
 }
 

@@ -1,9 +1,10 @@
 "use strict";
 
 const path = require("node:path");
+const { errorText } = require("./error-text");
 
 function errorResult(error) {
-  return { ok: false, error: String(error && error.message ? error.message : error) };
+  return { ok: false, error: errorText(error) };
 }
 
 function safeFileName(title) {

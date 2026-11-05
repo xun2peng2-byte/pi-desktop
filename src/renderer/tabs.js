@@ -150,13 +150,13 @@ window.WorkspaceTabs = (() => {
   async function activateSession(tab) {
     const already = activeId === tab.id && ctx.state.activeFile === tab.file;
     // 会话已经切到用户眼前（含从 Git / 数据库视图回到同一个会话）：它的完成通知立即算已读。
-    if (typeof NotificationCenter !== "undefined") NotificationCenter.markSessionSeen(tab.file);
+    NotificationCenter.markSessionSeen(tab.file);
     activeId = tab.id;
     const clearedDone = doneSet.delete(tab.file);
     showView("session");
     ctx.els.input.focus(); // 只在主动激活会话时聚焦；后台 sync 不抢走菜单/搜索框焦点。
     render();
-    if (clearedDone && typeof renderSessionList === "function") renderSessionList();
+    if (clearedDone) renderSessionList();
     persist();
     if (already) return;
     const ok = await ctx.switchToSession(tab.file);
@@ -256,7 +256,7 @@ window.WorkspaceTabs = (() => {
       last = localStorage.getItem(GIT_LAST_KEY);
     } catch (e) {}
     if (known(last)) return last;
-    const isEmpty = typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(state.cwd);
+    const isEmpty = isEmptyProjectCwd(state.cwd);
     if (state.cwd && !isEmpty) return state.cwd;
     return state.projects[0] || state.cwd || null;
   }
@@ -427,7 +427,7 @@ window.WorkspaceTabs = (() => {
     if (sessionId(file) === activeId) return;
     doneSet.add(file);
     render();
-    if (typeof renderSessionList === "function") renderSessionList();
+    renderSessionList();
   }
 
   function isDone(file) {

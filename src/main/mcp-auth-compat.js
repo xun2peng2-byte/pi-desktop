@@ -8,6 +8,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { errorText } = require("./error-text");
 
 const FILE = "mcp-auth.json";
 const UPGRADE_BACKUP = `${FILE}.pre-1.0.0`;
@@ -63,7 +64,7 @@ function prepareMcpAuthForPi(agentDir, piVersion) {
     writeStates(file, states);
     return { action: "downgrade", moved };
   } catch (error) {
-    return { action: "failed", reason: error && error.message ? error.message : String(error) };
+    return { action: "failed", reason: errorText(error) };
   }
 }
 

@@ -10,6 +10,7 @@
 
 const crypto = require("crypto");
 const { pathToFileURL } = require("url");
+const { errorText } = require("./error-text");
 
 const SCHEME = "pi-preview";
 const SCHEME_PRIVILEGE = { scheme: SCHEME, privileges: { standard: true, secure: true, stream: true } };
@@ -177,11 +178,11 @@ function createFilePreviewService({ fs, path, platform = process.platform }) {
 }
 
 function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
-  const failure = (error) => ({ ok: false, error: String(error && error.message ? error.message : error) });
+  const failure = (error) => ({ ok: false, error: errorText(error) });
 
   ipcMain.handle("files:preview", async (_event, payload) => {
     try {
-      const resolved = resolveTarget(payload);
+      const resolved = await resolveTarget(payload);
       if (resolved.result) return resolved.result;
       if (resolved.info.isDir) return { ok: false, isDir: true, resolved: resolved.info.resolved };
       const token = service.register(resolved.info.resolved);

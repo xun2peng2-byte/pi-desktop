@@ -1,6 +1,7 @@
 "use strict";
 
 const { MAX_BACKGROUND_BYTES, MAX_THEME_BYTES } = require("./appearance-store");
+const { errorText } = require("./error-text");
 
 const BACKGROUND_DATA_URL = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/]+={0,2})$/i;
 
@@ -29,7 +30,7 @@ function registerAppearanceIpc({ ipcMain, store, dialog, BrowserWindow }) {
     try {
       return { ok: true, appearance: task() };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   };
 

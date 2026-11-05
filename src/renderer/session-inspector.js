@@ -166,7 +166,6 @@ function inspectorWorkspaceKey(files) {
 }
 
 function inspectorSessionFiles() {
-  if (typeof PiTurnSummary === "undefined") return [];
   const records = inspectorSessionChanges.file === state.activeFile && inspectorSessionChanges.cwd === state.cwd
     ? inspectorSessionChanges.records : [];
   const recorded = new Set(records.map((record) => record.toolCallId).filter(Boolean));
@@ -266,15 +265,13 @@ async function refreshInspectorWorkspace() {
   }
   try {
     const sessionFiles = inspectorSessionFiles();
-    const changedProjects = typeof PiTurnSummary !== "undefined"
-      ? PiTurnSummary.collectChangedProjects(sessionFiles, cwd, state.projects)
-      : [];
+    const changedProjects = PiTurnSummary.collectChangedProjects(sessionFiles, cwd, state.projects);
     const queryCwds = [...new Set([cwd, ...changedProjects].filter(Boolean))];
     const workspaceResults = await Promise.all(queryCwds.map(async (project) => {
       try {
         return { cwd: project, result: await api.gitWorkspaceChanges(project) };
       } catch (error) {
-        return { cwd: project, result: { ok: false, error: String(error && error.message ? error.message : error) } };
+        return { cwd: project, result: { ok: false, error: errorText(error) } };
       }
     }));
     if (cwd !== state.cwd) return;
@@ -308,7 +305,7 @@ async function refreshInspectorWorkspace() {
         cwd,
         files: [],
         loading: false,
-        error: String(error && error.message ? error.message : error),
+        error: errorText(error),
         notRepo: false,
       });
       renderSessionInspector();
@@ -356,7 +353,7 @@ async function refreshInspectorFileDiff(filePath) {
     const current = inspectorWorkspace.files.find((item) => inspectorFileKey(item) === filePath || item.path === filePath);
     if (!current || inspectorWorkspace.cwd !== cwd) return;
     current.diffLoading = false;
-    current.diffError = String(error && error.message ? error.message : error);
+    current.diffError = errorText(error);
     renderSessionInspector();
   }
 }
@@ -583,6 +580,7 @@ function setSessionInspectorOpen(open, save = true) {
   if (state.inspectorOpen) els.btnInspector.classList.remove("needs-attention");
   els.btnInspector.setAttribute("aria-expanded", state.inspectorOpen ? "true" : "false");
   document.documentElement.dataset.inspectorOpen = state.inspectorOpen ? "true" : "false";
+  // 本函数在脚本加载期就会被初始化调用，此时后加载的 sidebar-layout.js 还没定义 setSidebarCollapsed。
   if (state.inspectorOpen && window.innerWidth <= 1050 && typeof setSidebarCollapsed === "function") {
     setSidebarCollapsed(true, false);
   }
@@ -682,7 +680,7 @@ let inspectorResizeTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(inspectorResizeTimer);
   inspectorResizeTimer = setTimeout(() => {
-    if (window.innerWidth <= 1050 && state.inspectorOpen && !state.sidebarCollapsed && typeof setSidebarCollapsed === "function") {
+    if (window.innerWidth <= 1050 && state.inspectorOpen && !state.sidebarCollapsed) {
       setSidebarCollapsed(true, false);
     }
   }, 80);

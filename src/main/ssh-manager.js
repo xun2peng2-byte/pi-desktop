@@ -1,11 +1,11 @@
 "use strict";
 
 const fs = require("node:fs");
-const http = require("node:http");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
+const { LocalBridge } = require("./local-bridge");
 const {
   SshConnectionStore,
   buildSftpInvocation,
@@ -22,9 +22,9 @@ const {
   planTransfer,
   runSftpBatch,
 } = require("./ssh-transfer");
+const { errorText } = require("./error-text");
 
 // 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
-const ROUTES = new Set(["/execute", "/transfer"]);
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -484,33 +484,6 @@ class SshExecutor {
   }
 }
 
-function jsonResponse(response, status, payload) {
-  const body = Buffer.from(JSON.stringify(payload));
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": body.length });
-  response.end(body);
-}
-
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bytes = 0;
-    request.on("data", (chunk) => {
-      bytes += chunk.length;
-      if (bytes > MAX_REQUEST_BYTES) {
-        reject(new Error("request too large"));
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); }
-      catch { reject(new Error("invalid JSON")); }
-    });
-    request.on("error", reject);
-  });
-}
-
 class SshManager {
   constructor(options) {
     this.store = new SshConnectionStore(options.file, options.codec);
@@ -522,9 +495,14 @@ class SshManager {
       runtimeResolver: options.runtimeResolver,
       spawn: options.spawn,
     });
-    this.server = null;
-    this.bridge = null;
-    this.token = crypto.randomBytes(32).toString("hex");
+    this.localBridge = new LocalBridge({
+      routes: ["/execute", "/transfer"],
+      limit: MAX_REQUEST_BYTES,
+      tokenBytes: 32,
+      messages: { tooLarge: "request too large", invalid: "invalid JSON" },
+      envKeys: { url: "PI_DESKTOP_SSH_BRIDGE", token: "PI_DESKTOP_SSH_TOKEN" },
+      handle: (body, { route, signal }) => this.handleBridgeRequest(route, body, signal),
+    });
     this.sendToRenderer = options.sendToRenderer || (() => {});
     this.homeDir = options.homeDir || require("node:os").homedir();
     this.localUsername = options.localUsername || "";
@@ -617,7 +595,7 @@ class SshManager {
   registerIpc(ipcMain) {
     const handle = (channel, callback) => ipcMain.handle(channel, async (_event, ...args) => {
       try { return { ok: true, ...(await callback(...args)) }; }
-      catch (error) { return { ok: false, error: String(error && error.message ? error.message : error) }; }
+      catch (error) { return { ok: false, error: errorText(error) }; }
     });
     handle("ssh:list", async () => this.snapshot());
     handle("ssh:save", async (input, previousId) => {
@@ -665,66 +643,38 @@ class SshManager {
   }
 
   runtimeInfo() {
-    return { ...this.executor.runtimeStatus(), bridgeReady: !!this.bridge };
+    return { ...this.executor.runtimeStatus(), bridgeReady: !!this.localBridge.url };
   }
 
   bridgeEnvironment() {
-    return this.bridge ? {
-      PI_DESKTOP_SSH_BRIDGE: this.bridge,
-      PI_DESKTOP_SSH_TOKEN: this.token,
-    } : {};
+    return this.localBridge.environment();
   }
 
-  async startBridge() {
-    if (this.server) return this.bridge;
-    this.server = http.createServer(async (request, response) => {
-      const expected = `Bearer ${this.token}`;
-      const authorized = request.method === "POST" && request.headers.authorization === expected;
-      const route = authorized && ROUTES.has(request.url) ? request.url : null;
-      if (!route) {
-        jsonResponse(response, 404, { ok: false, error: "not found" });
-        return;
-      }
-      const controller = new AbortController();
-      response.on("close", () => { if (!response.writableEnded) controller.abort(); });
-      try {
-        const body = await readJson(request);
-        const result = route === "/transfer"
-          ? await this.executor.transferReference(body.connection, {
-            direction: body.direction,
-            localPath: body.localPath,
-            remotePath: body.remotePath,
-            recursive: body.recursive,
-            cwd: body.cwd,
-            timeoutSeconds: body.timeoutSeconds,
-            signal: controller.signal,
-          })
-          : await this.executor.executeReference(body.connection, body.command, {
-            timeoutSeconds: body.timeoutSeconds,
-            signal: controller.signal,
-          });
-        jsonResponse(response, 200, { ok: true, ...result });
-      } catch (error) {
-        if (!response.headersSent) jsonResponse(response, 400, { ok: false, error: String(error && error.message ? error.message : error) });
-      }
-    });
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = this.server.address();
-    this.bridge = `http://127.0.0.1:${address.port}`;
-    return this.bridge;
+  async handleBridgeRequest(route, body, signal) {
+    const result = route === "/transfer"
+      ? await this.executor.transferReference(body.connection, {
+        direction: body.direction,
+        localPath: body.localPath,
+        remotePath: body.remotePath,
+        recursive: body.recursive,
+        cwd: body.cwd,
+        timeoutSeconds: body.timeoutSeconds,
+        signal,
+      })
+      : await this.executor.executeReference(body.connection, body.command, {
+        timeoutSeconds: body.timeoutSeconds,
+        signal,
+      });
+    return { ok: true, ...result };
+  }
+
+  startBridge() {
+    return this.localBridge.start();
   }
 
   async shutdown() {
     await this.executor.closeAll();
-    if (this.server) {
-      const server = this.server;
-      this.server = null;
-      this.bridge = null;
-      await new Promise((resolve) => server.close(resolve));
-    }
+    await this.localBridge.close();
   }
 }
 

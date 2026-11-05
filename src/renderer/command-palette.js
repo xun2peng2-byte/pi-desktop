@@ -195,7 +195,7 @@ const CommandPalette = (() => {
     close(false);
     Promise.resolve()
       .then(() => item.run())
-      .catch((error) => toast(`执行「${item.label}」失败：${error && error.message ? error.message : error}`, "error"));
+      .catch((error) => toast(`执行「${item.label}」失败：${errorText(error)}`, "error"));
   }
 
   function ensure() {
@@ -242,7 +242,7 @@ const CommandPalette = (() => {
     ensure();
     if (isOpen()) return;
     previousFocus = document.activeElement;
-    if (typeof closeAllPopovers === "function") closeAllPopovers();
+    closeAllPopovers();
     input.value = "";
     activeIndex = 0;
     render();

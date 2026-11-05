@@ -553,7 +553,7 @@ window.GitPanelEvents = {
 
     return {
       onPanelClick, onPanelChange, onPanelInput, onPanelKeydown, onDocumentClick,
-      onPanelContextMenu, afterOp,
+      onPanelContextMenu, afterOp, closeCtxMenu,
     };
   },
 };

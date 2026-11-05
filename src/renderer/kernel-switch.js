@@ -33,7 +33,7 @@ const KernelSwitch = (() => {
     const next = typeof kernel === "string" ? { id: kernel } : kernel;
     state.agentKernel = { ...next };
     render();
-    if (typeof updatePermissionPicker === "function") updatePermissionPicker();
+    updatePermissionPicker();
     return true;
   }
 
@@ -114,7 +114,7 @@ const KernelSwitch = (() => {
       operation = prepareSwitch(kernelId);
       return await operation;
     } catch (error) {
-      const message = String(error && error.message ? error.message : error);
+      const message = errorText(error);
       showErrorToast(`切换到 ${target.title} 失败`, `${message}\n\n${hintFor(kernelId)}`);
       if (kernelId === "dsh") openSettings({ status: { error: message } });
       return false;
@@ -168,7 +168,7 @@ const KernelSwitch = (() => {
         toast("已保存 dsh CLI 路径", "success");
         await refreshStatus();
       } catch (error) {
-        showErrorToast("dsh CLI 路径不可用", String(error && error.message ? error.message : error));
+        showErrorToast("dsh CLI 路径不可用", errorText(error));
       } finally {
         button.disabled = false;
       }
@@ -207,7 +207,7 @@ const KernelSwitch = (() => {
     try {
       dshStatus = await api.getDshStatus();
     } catch (error) {
-      dshStatus = { ok: false, error: String(error && error.message ? error.message : error) };
+      dshStatus = { ok: false, error: errorText(error) };
     }
     renderStatus(dshStatus && dshStatus.ok !== false ? dshStatus : { error: (dshStatus && dshStatus.error) || "dsh 检测失败" });
     const input = document.querySelector("#kernel-settings-dsh-path");

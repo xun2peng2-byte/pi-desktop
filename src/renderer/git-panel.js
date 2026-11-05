@@ -160,14 +160,14 @@ window.GitPanel = (() => {
 
   /** 无项目会话的内部工作目录：不应在这里建仓库，引导用户打开项目 */
   function inEmptyProject() {
-    return typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(repoCwd());
+    return isEmptyProjectCwd(repoCwd());
   }
 
   /** 非仓库提示：显示项目名，完整路径放在悬停提示里，避免长路径折成多行 */
   function notRepoHint() {
     if (inEmptyProject()) return "当前会话没有绑定项目。打开一个项目文件夹后即可使用版本管理。";
     const cwd = repoCwd();
-    const name = cwd && typeof projectName === "function" ? projectName(cwd) : cwd;
+    const name = cwd ? projectName(cwd) : cwd;
     const where = name ? `<b data-tip="${escapeHtml(cwd)}">${escapeHtml(name)}</b> ` : "";
     return `${where}还没有初始化 git 仓库。初始化后即可查看改动、提交和管理分支。`;
   }
@@ -870,7 +870,7 @@ window.GitPanel = (() => {
   });
   const {
     onPanelClick, onPanelChange, onPanelInput, onPanelKeydown, onDocumentClick,
-    onPanelContextMenu, afterOp,
+    onPanelContextMenu, afterOp, closeCtxMenu,
   } = events;
 
   return {

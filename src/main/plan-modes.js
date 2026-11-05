@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { errorText } = require("./error-text");
 
 const MAX_SESSIONS = 500;
 
@@ -49,7 +50,7 @@ function registerPlanModeIpc({ ipcMain, store, onChange = () => {} }) {
       onChange({ sessionFile, on: result });
       return { ok: true, on: result };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }

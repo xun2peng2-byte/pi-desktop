@@ -8,10 +8,7 @@ const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
 const { kernelForVirtualSession } = require("./agent-kernels");
 const { createFileChangeCollector } = require("../renderer/turn-summary");
-
-function errorMessage(error) {
-  return String(error && error.message ? error.message : error);
-}
+const { errorText } = require("./error-text");
 
 function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
   ipcMain.handle("pi:connect", async (_event, cwd, forkFrom) => {
@@ -104,7 +101,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
       try {
         await workspaceCheckpoints.undoRestore(restoredToken);
       } catch (undoError) {
-        error.message = `${errorMessage(error)}；工作区自动还原失败：${errorMessage(undoError)}`;
+        error.message = `${errorText(error)}；工作区自动还原失败：${errorText(undoError)}`;
       }
     }
     throw error;
@@ -120,7 +117,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
         restoredToken,
       });
     } catch (error) {
-      warning = `会话已分支，但工作区检查点未能继续跟踪：${errorMessage(error)}`;
+      warning = `会话已分支，但工作区检查点未能继续跟踪：${errorText(error)}`;
     }
   }
   if (request.discardSource === true && result.sourceFile) {
@@ -130,7 +127,7 @@ async function forkUserMessage(channelManager, fs, shell, configStore, selector,
       channelManager.historyStore.invalidate(result.sourceFile);
       sourceDiscarded = true;
     } catch (error) {
-      warning = [warning, `已切换到新的会话分支，但原会话移入回收站失败：${errorMessage(error)}`].filter(Boolean).join("；");
+      warning = [warning, `已切换到新的会话分支，但原会话移入回收站失败：${errorText(error)}`].filter(Boolean).join("；");
     }
   }
   return { ok: true, ...result, warning, sourceDiscarded, workspaceRestored: !!restoredToken };
@@ -145,7 +142,7 @@ function registerForkIpc({ ipcMain, channelManager, fs, shell, configStore, work
       const message = await checkpointMessage(channelManager, channel.sessionFile, selector || {});
       return { ok: true, ...(await workspaceCheckpoints.preview({ sessionFile: channel.sessionFile, message })) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error), available: false };
+      return { ok: false, error: errorText(error), available: false };
     }
   });
   ipcMain.handle("pi:forkUserMessage", async (_event, selector) => {
@@ -206,7 +203,7 @@ function registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceConte
         })),
       };
     } catch (error) {
-      return { ok: false, error: errorMessage(error), references: [], context: "" };
+      return { ok: false, error: errorText(error), references: [], context: "" };
     }
   });
 }
@@ -241,7 +238,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
       const target = validSessionFile(file, getSessionsRoot);
       return { ok: true, records: await channelManager.historyStore.readFileChanges(target, { leafId: channel && channel.leafId }) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
@@ -250,7 +247,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
     try {
       return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:initialHistory", async (_event, file) => {
@@ -260,7 +257,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
       const leafId = channelManager.pool?.get(target)?.leafId;
       return { ok: true, page: await channelManager.historyStore.readInitialPage(target, { leafId }) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
@@ -269,7 +266,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
       validSessionFile(file, getSessionsRoot);
       return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
@@ -277,7 +274,7 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
     try {
       return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:subagent", (_event, file, toolCallId) => readSubagent(channelManager, listSessions, file, toolCallId));
@@ -291,7 +288,7 @@ async function readSubagent(channelManager, listSessions, file, toolCallId) {
     if (!known.some((session) => path.resolve(session.file) === normalized)) throw new Error("子代理所属会话不存在");
     return { ok: true, exchange: await channelManager.historyStore.readToolExchange(file, toolCallId) };
   } catch (error) {
-    return { ok: false, error: errorMessage(error) };
+    return { ok: false, error: errorText(error) };
   }
 }
 
@@ -300,7 +297,7 @@ function registerSessionIpc({ ipcMain, channelManager, listSessions, searchSessi
     try {
       return { ok: true, sessions: await listSessions(), pinned: getPinned() };
     } catch (error) {
-      return { ok: false, error: errorMessage(error), sessions: [], pinned: [] };
+      return { ok: false, error: errorText(error), sessions: [], pinned: [] };
     }
   });
   ipcMain.handle("sessions:search", async (_event, query) => {
@@ -308,7 +305,7 @@ function registerSessionIpc({ ipcMain, channelManager, listSessions, searchSessi
       if (typeof searchSessionContents !== "function") return { ok: true, matches: [] };
       return { ok: true, matches: await searchSessionContents(query) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error), matches: [] };
+      return { ok: false, error: errorText(error), matches: [] };
     }
   });
   registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
@@ -332,7 +329,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
         dialog, parent: dialogParent(event, BrowserWindow), source: getSessionsRoot(), configStore,
       });
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:export", async (event) => {
@@ -345,7 +342,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       if (result.canceled || !result.filePath) return { ok: true, canceled: true };
       return { ok: true, ...(await exportSessionArchive(getSessionsRoot(), result.filePath)) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:exportMarkdown", async (event, file) => {
@@ -365,7 +362,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       await fsp.writeFile(result.filePath, md, "utf8");
       return { ok: true, path: result.filePath };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:import", async (event) => {
@@ -378,7 +375,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       if (result.canceled || !result.filePaths[0]) return { ok: true, canceled: true };
       return { ok: true, ...(await importSessionArchive(result.filePaths[0], getSessionsRoot())) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:clear", async () => {
@@ -392,7 +389,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       }
       return { ok: true, deleted };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }
@@ -437,7 +434,7 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
     if (fs.existsSync(target)) await shell.trashItem(target);
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: errorMessage(error) };
+    return { ok: false, error: errorText(error) };
   }
 }
 
@@ -466,7 +463,7 @@ async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages,
     await shell.trashItem(target);
     return { ok: true, deleted: true };
   } catch (error) {
-    return { ok: false, error: errorMessage(error) };
+    return { ok: false, error: errorText(error) };
   }
 }
 
@@ -481,7 +478,7 @@ function registerAgentIpc(deps) {
     try {
       return { ok: true, data: await deps.channelManager.usageStore.query(filters || {}) };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }

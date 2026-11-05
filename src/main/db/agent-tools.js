@@ -1,7 +1,7 @@
 "use strict";
 
-const crypto = require("node:crypto");
-const http = require("node:http");
+const { LocalBridge } = require("../local-bridge");
+const { errorText } = require("../error-text");
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_SQL_BYTES = 32 * 1024;
@@ -377,7 +377,7 @@ function createDatabaseAgentService(options) {
 }
 
 function safeError(error, secrets = []) {
-  let message = String(error && error.message ? error.message : error || "数据库工具请求失败");
+  let message = errorText(error || "数据库工具请求失败");
   for (const secret of Array.isArray(secrets) ? secrets : []) {
     const value = String(secret == null ? "" : secret);
     if (value.length >= 4) message = message.split(value).join("[REDACTED]");
@@ -388,93 +388,36 @@ function safeError(error, secrets = []) {
     .slice(0, 1200);
 }
 
-function jsonResponse(response, status, payload) {
-  const body = Buffer.from(JSON.stringify(payload));
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": body.length });
-  response.end(body);
-}
-
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bytes = 0;
-    request.on("data", (chunk) => {
-      bytes += chunk.length;
-      if (bytes > MAX_REQUEST_BYTES) {
-        reject(new Error("数据库工具请求过大"));
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); }
-      catch { reject(new Error("数据库工具请求不是有效 JSON")); }
-    });
-    request.on("error", reject);
-  });
-}
-
 class DatabaseAgentBridge {
   constructor(options) {
     if (!options || typeof options.execute !== "function") throw new TypeError("database bridge execute callback is required");
     this.execute = options.execute;
     this.getSecrets = typeof options.getSecrets === "function" ? options.getSecrets : null;
-    this.server = null;
-    this.bridge = null;
-    this.token = crypto.randomBytes(32).toString("hex");
+    this.localBridge = new LocalBridge({
+      routes: ["/tool"],
+      limit: MAX_REQUEST_BYTES,
+      tokenBytes: 32,
+      messages: { tooLarge: "数据库工具请求过大", invalid: "数据库工具请求不是有效 JSON" },
+      envKeys: { url: "PI_DESKTOP_DATABASE_BRIDGE", token: "PI_DESKTOP_DATABASE_TOKEN" },
+      handle: async (body) => ({ ok: true, ...(await this.execute(body)) }),
+      errorPayload: (error) => {
+        let secrets = [];
+        try { secrets = this.getSecrets ? this.getSecrets() : []; } catch { /* use generic redaction */ }
+        return { ok: false, error: safeError(error, secrets) };
+      },
+    });
   }
 
   environment() {
-    return this.bridge ? {
-      PI_DESKTOP_DATABASE_BRIDGE: this.bridge,
-      PI_DESKTOP_DATABASE_TOKEN: this.token,
-    } : {};
+    return this.localBridge.environment();
   }
 
-  async start() {
-    if (this.server) return this.bridge;
-    const server = http.createServer(async (request, response) => {
-      const expected = `Bearer ${this.token}`;
-      if (request.method !== "POST" || request.url !== "/tool" || request.headers.authorization !== expected) {
-        jsonResponse(response, 404, { ok: false, error: "not found" });
-        return;
-      }
-      try {
-        const body = await readJson(request);
-        const result = await this.execute(body);
-        jsonResponse(response, 200, { ok: true, ...result });
-      } catch (error) {
-        let secrets = [];
-        try { secrets = this.getSecrets ? this.getSecrets() : []; } catch { /* use generic redaction */ }
-        if (!response.headersSent) jsonResponse(response, 400, { ok: false, error: safeError(error, secrets) });
-      }
-    });
-    this.server = server;
-    try {
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => {
-          server.removeListener("error", reject);
-          resolve();
-        });
-      });
-    } catch (error) {
-      this.server = null;
-      try { server.close(); } catch { /* ignore */ }
-      throw error;
-    }
-    const address = server.address();
-    this.bridge = `http://127.0.0.1:${address.port}`;
-    return this.bridge;
+  start() {
+    return this.localBridge.start();
   }
 
-  async shutdown() {
-    if (!this.server) return;
-    const server = this.server;
-    this.server = null;
-    this.bridge = null;
-    await new Promise((resolve) => server.close(resolve));
+  shutdown() {
+    return this.localBridge.close();
   }
 }
 

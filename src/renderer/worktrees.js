@@ -18,7 +18,7 @@ window.Worktrees = (() => {
   const bar = () => document.getElementById("worktree-bar");
   const forCwd = (cwd) => records.find((record) => record.cwd === cwd) || null;
   const projectOf = (cwd) => (forCwd(cwd) || {}).project || null;
-  const errorText = (error) => String(error && error.message ? error.message : error);
+  const errorText = (error) => errorText(error);
 
   async function load() {
     try {
@@ -27,8 +27,8 @@ window.Worktrees = (() => {
     } catch {
       records = [];
     }
-    if (typeof renderSessionList === "function") renderSessionList();
-    if (typeof updateSessionIdentity === "function") updateSessionIdentity();
+    renderSessionList();
+    updateSessionIdentity();
     refresh();
   }
 

@@ -272,7 +272,7 @@ window.GenUI = (() => {
       }
       if (name === "sendMessage") {
         const text = String(args[0] ?? "").trim();
-        if (text && typeof sendTextPrompt === "function") {
+        if (text) {
           this.flushState(); // 先把界面状态落盘，下一轮的隐藏上下文才能带上
           await sendTextPrompt(text);
         }

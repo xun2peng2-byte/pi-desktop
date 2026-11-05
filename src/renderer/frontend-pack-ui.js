@@ -123,7 +123,7 @@ window.FrontendPackUi = {
         gp().frontendPack = { ...status, active: observed };
         if (cwd === gp().cwd) showProgress(observed);
       } catch (error) {
-        env.ctx.showErrorToast("前端打包启动失败", String(error && error.message ? error.message : error));
+        env.ctx.showErrorToast("前端打包启动失败", errorText(error));
       } finally {
         launchingCwd = null;
         env.renderHeader();

@@ -74,7 +74,7 @@ async function sessionManagerMutation(action, repairCurrent = false) {
       await beginNewSession();
     }
   } catch (error) {
-    toast(String(error && error.message ? error.message : error), "error");
+    toast(errorText(error), "error");
   } finally {
     sessionManagerBusy = false;
   }
@@ -114,7 +114,7 @@ async function migrateSessionManager() {
     const restarted = await api.relaunch();
     if (!restarted || !restarted.ok) throw new Error("迁移计划已保存，但自动重启失败，请重新启动应用");
   } catch (error) {
-    toast(String(error && error.message ? error.message : error), "error");
+    toast(errorText(error), "error");
   } finally {
     sessionManagerBusy = false;
   }
@@ -130,7 +130,7 @@ async function openSessionManager() {
     renderSessionManager();
     els.sessionManagerOverlay.classList.remove("hidden");
   } catch (error) {
-    toast(String(error && error.message ? error.message : error), "error");
+    toast(errorText(error), "error");
   }
 }
 

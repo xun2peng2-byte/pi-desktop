@@ -782,7 +782,7 @@ els.codexFastToggle.addEventListener("click", async (e) => {
       throw new Error((result && result.error) || "设置 Fast 模式失败");
     }
   } catch (error) {
-    const message = error && error.message ? error.message : String(error);
+    const message = errorText(error);
     if (message.includes("CODEX_FAST_REQUIRES_OAUTH")) {
       toast("只有已登录 Codex 官方账户才能使用 Fast 模式", "error");
     } else {
@@ -887,10 +887,10 @@ async function choosePermission(modeId) {
     state.agentKernel = result.kernel || { ...(state.agentKernel || {}), permissionMode: modeId };
     updatePermissionPicker();
     // 从列表点开的外部内核会话会隐含切内核：档位落在该内核上，顶栏也要跟着对齐。
-    if (typeof KernelSwitch !== "undefined" && KernelSwitch && typeof KernelSwitch.render === "function") KernelSwitch.render();
+    KernelSwitch.render();
     toast(`Agent 权限已切换为「${target.label}」`, "success", 2500);
   } catch (error) {
-    showErrorToast("设置 Agent 权限失败", String(error && error.message ? error.message : error));
+    showErrorToast("设置 Agent 权限失败", errorText(error));
   }
 }
 

@@ -5,6 +5,7 @@ const {
   normalizePycharmExecutable,
   parseRegistryInstallLocations,
 } = require("./pycharm-discovery");
+const { errorText } = require("./error-text");
 
 function registerProjectOpenerIpc(deps) {
   const {
@@ -223,7 +224,7 @@ function registerProjectOpenerIpc(deps) {
       else await launchProjectOpener(opener.bin, resolved);
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
+      return { ok: false, error: errorText(err) };
     }
   }
 

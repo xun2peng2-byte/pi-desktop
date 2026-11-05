@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { errorText } = require("./error-text");
 
 const MIN_COLS = 10;
 const MAX_COLS = 500;
@@ -56,7 +57,8 @@ class TerminalManager {
 
   registerIpc(ipcMain) {
     ipcMain.handle("terminal:create", (event, payload) => this.result(() => this.create(event.sender, payload)));
-    ipcMain.handle("terminal:write", (event, id, data) => this.result(() => this.write(event.sender, id, data)));
+    // 每次按键一条消息：单向发送，不为每个字符往返一次 Promise；会话已结束等失败直接忽略。
+    ipcMain.on("terminal:write", (event, id, data) => { this.result(() => this.write(event.sender, id, data)); });
     ipcMain.handle("terminal:resize", (event, id, cols, rows) => this.result(() => this.resize(event.sender, id, cols, rows)));
     ipcMain.handle("terminal:kill", (event, id) => this.result(() => this.kill(event.sender, id)));
     ipcMain.handle("terminal:status", (event, id) => this.result(() => this.status(event.sender, id)));
@@ -66,14 +68,14 @@ class TerminalManager {
       try {
         return await this.generateCommand(event.sender, id, request);
       } catch (error) {
-        return { ok: false, error: String(error && error.message ? error.message : error) };
+        return { ok: false, error: errorText(error) };
       }
     });
     ipcMain.handle("terminal:complete", async (event, id, request) => {
       try {
         return { ok: true, ...(await this.complete(event.sender, id, request)) };
       } catch (error) {
-        return { ok: false, error: String(error && error.message ? error.message : error) };
+        return { ok: false, error: errorText(error) };
       }
     });
   }
@@ -82,7 +84,7 @@ class TerminalManager {
     try {
       return { ok: true, ...action() };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   }
 

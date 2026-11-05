@@ -323,7 +323,7 @@ async function submitUserMessageEdit(line) {
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
   } catch (error) {
-    toast(`修改消息失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+    toast(`修改消息失败：${errorText(error)}`, "error", 8000);
   } finally {
     if (line.isConnected) {
       line.classList.remove("is-edit-pending");
@@ -382,7 +382,7 @@ async function recallUserMessage(block) {
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
   } catch (error) {
-    toast(`撤回消息失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+    toast(`撤回消息失败：${errorText(error)}`, "error", 8000);
   } finally {
     hideChatLoading();
     userMessageActionPending = false;
@@ -422,7 +422,7 @@ async function regenerateUserMessage(block) {
     if (response.warning) toast(response.warning, "warning", 8000);
     await refreshSessions();
   } catch (error) {
-    toast(`重新生成失败：${String(error && error.message ? error.message : error)}`, "error", 8000);
+    toast(`重新生成失败：${errorText(error)}`, "error", 8000);
   } finally {
     userMessageActionPending = false;
   }
@@ -447,7 +447,7 @@ async function copyUserMessage(block) {
     if (!result?.ok) throw new Error(result?.error || "剪贴板写入失败");
     toast("消息和图片已复制", "info", 1200);
   } catch (error) {
-    showErrorToast("复制失败", String(error && error.message ? error.message : error));
+    showErrorToast("复制失败", errorText(error));
   }
 }
 
@@ -483,7 +483,7 @@ async function copyAssistantAnswer(button) {
       button.setAttribute("aria-label", "复制回答");
     }, 1400);
   } catch (error) {
-    toast(`复制回答失败：${String(error && error.message ? error.message : error)}`, "error");
+    toast(`复制回答失败：${errorText(error)}`, "error");
   } finally {
     if (button.isConnected) {
       button.disabled = false;
@@ -502,7 +502,7 @@ function runCodeBlock(button) {
   button.setAttribute("aria-busy", "true");
   prepareTerminalPanel()
     .then((panel) => panel.runCommand(command))
-    .catch((error) => toast(`在终端中运行失败：${String(error && error.message ? error.message : error)}`, "error"))
+    .catch((error) => toast(`在终端中运行失败：${errorText(error)}`, "error"))
     .finally(() => {
       if (!button.isConnected) return;
       button.disabled = false;

@@ -4,6 +4,7 @@
 // 流式输出时同一段源码的前缀会反复到来，结果按源码缓存。
 
 const { compile } = require("./compiler");
+const { errorText } = require("../error-text");
 
 const CACHE_LIMIT = 64;
 
@@ -30,7 +31,7 @@ function registerGenuiIpc({ ipcMain, store }) {
     try {
       return { ok: true, ...run(payload || {}) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   handle("genui:compile", ({ source }) => {

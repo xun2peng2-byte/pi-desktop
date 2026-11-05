@@ -765,7 +765,7 @@ window.DbPanel = (() => {
   const {
     openSourceDialog, closeDialog, toggleGroupPicker, filterGroupPicker, saveSourceFromDialog,
     testConnectionInDialog, offerDriverInstall, installDriver, onDriverProgress, onPanelContextMenu,
-    closeCtxMenu, deleteSource, showTableDdl,
+    closeCtxMenu, showTableDdl,
   } = sources;
 
   // ---------------------------------------------------------------------------
