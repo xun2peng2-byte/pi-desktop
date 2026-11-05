@@ -3,7 +3,6 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const yaml = require("js-yaml");
 
 const SHARED_IDS = new Set(["agent-default-model", "llm-deepseek", "llm-deepseek-account", "llm-pi-ai"]);
 const SOURCE_PROFILES = ["web", "desktop"];
@@ -12,18 +11,27 @@ const SOURCE_PROFILES = ["web", "desktop"];
 class DshExpression {
   constructor(value) { this.value = value; }
 }
-const SCHEMA = yaml.DEFAULT_SCHEMA.extend(new yaml.Type("tag:yaml.org,2002:js", {
-  kind: "scalar",
-  construct: (value) => new DshExpression(value),
-  instanceOf: DshExpression,
-  represent: (value) => value.value,
-}));
+// js-yaml 只在读写 DSH 配置时用到，推迟到首次使用再加载，不占主进程启动时间。
+let yamlRuntime = null;
+function yamlWithSchema() {
+  if (yamlRuntime) return yamlRuntime;
+  const yaml = require("js-yaml");
+  const schema = yaml.DEFAULT_SCHEMA.extend(new yaml.Type("tag:yaml.org,2002:js", {
+    kind: "scalar",
+    construct: (value) => new DshExpression(value),
+    instanceOf: DshExpression,
+    represent: (value) => value.value,
+  }));
+  yamlRuntime = { yaml, schema };
+  return yamlRuntime;
+}
 
 function readPatch(file, fsImpl) {
   let text;
   try { text = fsImpl.readFileSync(file, "utf8"); }
   catch (error) { if (error.code === "ENOENT") return []; throw error; }
-  const entries = yaml.load(text, { schema: SCHEMA, filename: file });
+  const { yaml, schema } = yamlWithSchema();
+  const entries = yaml.load(text, { schema, filename: file });
   if (!Array.isArray(entries)) throw new Error(`DSH 配置必须是 patch 数组：${file}`);
   return entries;
 }
@@ -89,8 +97,9 @@ function prepareDshConfig(options = {}) {
   const entries = config.selection ? [...config.entries, { id: "acp", config: {
     provider: config.selection.model.provider, model: config.selection.model.id,
   } }] : config.entries;
+  const { yaml, schema } = yamlWithSchema();
   try {
-    fsImpl.writeFileSync(file, yaml.dump(entries, { schema: SCHEMA }), { mode: 0o600 });
+    fsImpl.writeFileSync(file, yaml.dump(entries, { schema }), { mode: 0o600 });
   } catch (error) {
     fsImpl.rmSync(dir, { recursive: true, force: true });
     throw error;

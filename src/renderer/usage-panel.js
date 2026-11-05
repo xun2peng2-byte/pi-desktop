@@ -455,7 +455,7 @@ window.UsagePanel = (() => {
       if (!up.open || requestId !== up.statusRequestId) return;
       up.codexFast = false;
       render({ filters: false, tabs: false, content: false });
-      ctx.toast(String(error && error.message ? error.message : error), "error");
+      ctx.toast(errorText(error), "error");
     }
   }
 
@@ -504,7 +504,7 @@ window.UsagePanel = (() => {
       }
     } catch (err) {
       if (!up.open || requestId !== up.requestId) return;
-      if (ctx && ctx.toast) ctx.toast(String(err && err.message ? err.message : err), "error");
+      if (ctx && ctx.toast) ctx.toast(errorText(err), "error");
     } finally {
       if (requestId === up.requestId) {
         up.loading = false;

@@ -46,10 +46,16 @@ function isTrustedSender(event, rendererFile, getWindow, getWindows, getAddition
 }
 
 function installIpcSenderGuard(ipcMain, { rendererFile, getWindow, getWindows, getAdditionalRendererFiles }) {
+  const trusted = (event) => isTrustedSender(event, rendererFile, getWindow, getWindows, getAdditionalRendererFiles);
   const register = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) => register(channel, (event, ...args) => {
-    if (!isTrustedSender(event, rendererFile, getWindow, getWindows, getAdditionalRendererFiles)) throw new Error(`拒绝来自非应用页面的 IPC：${channel}`);
+    if (!trusted(event)) throw new Error(`拒绝来自非应用页面的 IPC：${channel}`);
     return listener(event, ...args);
+  });
+  // 单向消息（如终端按键）没有应答可以报错：来自非应用页面的直接丢弃。
+  const listen = ipcMain.on.bind(ipcMain);
+  ipcMain.on = (channel, listener) => listen(channel, (event, ...args) => {
+    if (trusted(event)) listener(event, ...args);
   });
 }
 

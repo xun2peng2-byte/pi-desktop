@@ -203,7 +203,7 @@ window.SitePublishUi = {
       } catch (error) {
         launching = false;
         env.renderHeader();
-        env.ctx.showErrorToast("PI Desktop 发布启动失败", String(error && error.message ? error.message : error));
+        env.ctx.showErrorToast("PI Desktop 发布启动失败", errorText(error));
       }
     }
 

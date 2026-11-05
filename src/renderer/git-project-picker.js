@@ -11,7 +11,7 @@ window.GitProjectPicker = {
     let open = false;
     let query = "";
 
-    const isEmpty = (cwd) => !cwd || (typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(cwd));
+    const isEmpty = (cwd) => !cwd || isEmptyProjectCwd(cwd);
 
     /** 侧栏项目顺序（置顶在前）保持稳定，便于肌肉记忆；当前仓库不在列表里时补在末尾 */
     function projects() {

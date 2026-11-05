@@ -57,8 +57,8 @@ function useEmptyStarter(button) {
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
-  if (typeof autogrow === "function") autogrow();
-  if (typeof updateSendEnabled === "function") updateSendEnabled();
+  autogrow();
+  updateSendEnabled();
 }
 
 els.emptyStarters.addEventListener("click", (event) => {
@@ -208,7 +208,7 @@ function applyTodoDetails(details) {
   if (!snapshot) return;
   state.todo = snapshot;
   renderTodoPanel();
-  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  scheduleSessionInspectorRender();
 }
 
 /**
@@ -227,7 +227,7 @@ function replayTodoFromMessages(messages, { reset = false } = {}) {
     if (snapshot) state.todo = snapshot;
   }
   renderTodoPanel();
-  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  scheduleSessionInspectorRender();
 }
 
 /** 单条任务行 HTML（输入区任务面板与执行记录正文共用）。 */
@@ -630,7 +630,7 @@ function renderCompletionReview(bodyEl, block, text) {
 }
 
 function streamingThoughtLabel() {
-  return state.runPhase && typeof runPhaseLabel === "function" ? runPhaseLabel(state.runPhase) : "思考中";
+  return state.runPhase ? runPhaseLabel(state.runPhase) : "思考中";
 }
 
 function refreshStreamingThought() {

@@ -244,7 +244,7 @@ function renderProjects() {
       '<button class="btn side-empty-action" type="button" data-action="add-project">' +
       '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加工作区</button></div>';
   }
-  if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
+  refreshContextReferencePopup();
 }
 
 // --- 项目右键菜单：新建会话 / Git / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
@@ -406,7 +406,7 @@ async function moveProject(srcCwd, targetCwd, before) {
   } catch (error) {
     state.projects = previous;
     renderProjects();
-    toast(`项目排序失败：${String(error && error.message ? error.message : error)}`, "error");
+    toast(`项目排序失败：${errorText(error)}`, "error");
   }
 }
 
@@ -835,8 +835,8 @@ function applyRunningSessions(running) {
     if (item.startedAt) state.runStarts.set(item.file, item.startedAt);
   }
   const activeRun = state.activeFile && details.get(state.activeFile);
-  if (activeRun && typeof setRunPhase === "function") setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
-  else if (state.activeFile && typeof setRunPhase === "function" && !next.has(state.activeFile)) setRunPhase(null);
+  if (activeRun) setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
+  else if (state.activeFile && !next.has(state.activeFile)) setRunPhase(null);
   return true;
 }
 
@@ -1009,7 +1009,7 @@ async function fetchSessionSnapshot() {
   const stubs = [...pendingStubs.values()].map((s) => s.entry);
   state.sessions = [...stubs, ...res.sessions];
   if (Array.isArray(res.pinned)) state.pinned = new Set(res.pinned);
-  if (typeof refreshContextReferencePopup === "function") refreshContextReferencePopup();
+  refreshContextReferencePopup();
   return true;
 }
 
@@ -1232,7 +1232,7 @@ function beginNewSession() {
     try {
       res = await api.newSession();
     } catch (error) {
-      res = { ok: false, error: String(error && error.message ? error.message : error) };
+      res = { ok: false, error: errorText(error) };
     }
     if (seq !== sessionPrepareSeq || cwd !== state.cwd || pendingNewSessionFile !== file) return false;
     if (!res || !res.ok || res.cancelled) {
@@ -1246,7 +1246,7 @@ function beginNewSession() {
       pendingNewSessionPrev = null;
       applyConnectData(res.bundle);
     } catch (error) {
-      failPending(String(error && error.message ? error.message : error));
+      failPending(errorText(error));
       connectTo(cwd);
       return false;
     }
@@ -1287,13 +1287,13 @@ function createUnscopedSession() {
 els.btnNewSession.addEventListener("click", (event) => {
   event.stopPropagation(); // 位于「未分组」标题行内，不触发开合
   // 兜底：新建链路任何未预期拒绝都必须落 toast，不能静默（Ctrl+N / 空态按钮都经此入口）。
-  createUnscopedSession().catch((error) => toast(String(error && error.message ? error.message : error), "error"));
+  createUnscopedSession().catch((error) => toast(errorText(error), "error"));
 });
 
 // 左栏顶部「新会话」：在当前工作区新建（DSH 的主按钮）；中栏停在面板上时一并回到会话
 els.btnNewChat.addEventListener("click", () => {
   if (window.WorkspaceTabs && WorkspaceTabs.activeKind() !== "session") WorkspaceTabs.activateCurrentSession();
-  beginNewSession().catch((error) => toast(String(error && error.message ? error.message : error), "error"));
+  beginNewSession().catch((error) => toast(errorText(error), "error"));
 });
 
 let sessionSwitching = false;
@@ -1326,7 +1326,7 @@ function adoptFreshHistoryPage(file, page) {
   buildBlocksFromMessages(page.messages || [], { ...state.history, isStreaming: false });
   rebuildChat();
   scrollToBottom(true);
-  if (typeof finalizeSettledTurnPresentation === "function") finalizeSettledTurnPresentation();
+  finalizeSettledTurnPresentation();
   return true;
 }
 
@@ -1405,7 +1405,7 @@ async function switchToSession(file) {
       try {
         res = await api.switchSession(file);
       } catch (error) {
-        res = { ok: false, error: String(error && error.message ? error.message : error) };
+        res = { ok: false, error: errorText(error) };
       }
       completed = true;
       if (res && res.ok) {

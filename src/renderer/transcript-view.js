@@ -73,7 +73,7 @@
       applyRoot();
       const policy = policyFor(mode, collapseTiming);
       for (const listener of [...listeners]) {
-        try { listener(policy); } catch (error) { console.warn(`[pi-desktop] 工作步骤展示刷新失败: ${error && error.message ? error.message : error}`); }
+        try { listener(policy); } catch (error) { console.warn(`[pi-desktop] 工作步骤展示刷新失败: ${errorText(error)}`); }
       }
     };
     applyRoot();

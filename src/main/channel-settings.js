@@ -1,5 +1,7 @@
 "use strict";
 
+const { errorText } = require("./error-text");
+
 function cloneSessionSettings(settings) {
   if (!settings || typeof settings !== "object") return null;
   const next = {};
@@ -33,11 +35,11 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
         ? channel.client.getSessionMetadata()
         : null;
       if (!metadata || (!metadata.hasMessages && !metadata.named)) return;
-      if (typeof rememberSessionKernel === "function") rememberSessionKernel(channel.sessionFile, channel.kernel);
-      if (typeof rememberExternalSession === "function") rememberExternalSession(metadata);
+      rememberSessionKernel(channel.sessionFile, channel.kernel);
+      rememberExternalSession(metadata);
       return;
     }
-    if (typeof rememberSessionKernel === "function") rememberSessionKernel(channel.sessionFile, channel.kernel);
+    rememberSessionKernel(channel.sessionFile, channel.kernel);
   }
 
   function replace(channel, data) {
@@ -89,7 +91,7 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
       return { ok: true, settings, stateResponse: response, sessionFile: channel.sessionFile };
     } catch (error) {
       if (token === channel.settingsSyncToken && clearOnFailure && expectedSessionFile) clear(channel, expectedSessionFile);
-      smokeLog(`session settings sync failed: ${error && error.message ? error.message : error}`);
+      smokeLog(`session settings sync failed: ${errorText(error)}`);
       return { ok: false, settings: null, stateResponse: { success: false, error: (error && error.message) || "会话状态读取失败" }, sessionFile: channel.sessionFile };
     }
   }
@@ -127,7 +129,7 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
         else smokeLog(`new_session model restore failed: ${(response && response.error) || "unknown error"}`);
       } catch (error) {
         if (error && error.stale) throw error;
-        smokeLog(`new_session model restore failed: ${error && error.message ? error.message : error}`);
+        smokeLog(`new_session model restore failed: ${errorText(error)}`);
       }
     }
     if (settings && typeof settings.thinkingLevel === "string" && settings.thinkingLevel) {
@@ -139,13 +141,13 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
         else smokeLog(`new_session thinking restore failed: ${(response && response.error) || "unknown error"}`);
       } catch (error) {
         if (error && error.stale) throw error;
-        smokeLog(`new_session thinking restore failed: ${error && error.message ? error.message : error}`);
+        smokeLog(`new_session thinking restore failed: ${errorText(error)}`);
       }
     }
   }
 
   function rememberedModelSelection(kernel) {
-    const remembered = typeof getLastSelectedModel === "function" ? getLastSelectedModel(kernel) : null;
+    const remembered = getLastSelectedModel(kernel);
     if (!remembered || typeof remembered !== "object") return null;
     const provider = typeof remembered.provider === "string" ? remembered.provider : "";
     const modelId = typeof remembered.modelId === "string" ? remembered.modelId : "";

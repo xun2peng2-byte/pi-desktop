@@ -31,7 +31,7 @@ window.ArtifactViewer = (() => {
     svg: '<svg viewBox="0 0 16 16"><circle cx="5.5" cy="10.5" r="3"/><path d="M8.5 2.5l5 8.5h-6.5" stroke-linejoin="round"/></svg>',
   };
   const typeIcon = (type) => ICONS[type === "document" ? "markdown" : type] || ICONS.html;
-  const errorText = (error) => String(error && error.message ? error.message : error);
+  const errorText = (error) => errorText(error);
 
   // 沙箱页面的链接请求统一由宿主确认：只认当前显示的 iframe 发来的 http(s) 地址。
   const viewers = new Set();

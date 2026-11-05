@@ -146,7 +146,7 @@ window.TerminalPanel = (() => {
       return mountSession(result);
     } catch (error) {
       empty.textContent = "终端启动失败";
-      ctx.showErrorToast("终端启动失败", String(error && error.message ? error.message : error));
+      ctx.showErrorToast("终端启动失败", errorText(error));
       return null;
     } finally {
       $("terminal-new").disabled = false;
@@ -262,7 +262,7 @@ window.TerminalPanel = (() => {
     await session.ready;
     if (session.exited || !sessions.has(session.id)) return false;
     session.terminal.paste(text);
-    await ctx.api.terminalWrite(session.id, "\r");
+    ctx.api.terminalWrite(session.id, "\r");
     return true;
   }
 

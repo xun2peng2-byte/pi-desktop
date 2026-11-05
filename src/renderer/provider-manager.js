@@ -242,7 +242,7 @@ async function renderProviderList() {
       await refreshCodexStatus();
     } catch (error) {
       codexFast.checked = !codexFast.checked;
-      showErrorToast("Fast 模式设置失败", String(error && error.message ? error.message : error));
+      showErrorToast("Fast 模式设置失败", errorText(error));
     } finally {
       codexFast.disabled = false;
     }
@@ -1671,7 +1671,7 @@ function applyModelsChangeResult(res, msg) {
     toast(`${msg}；运行中的会话结束后生效，新会话立即生效`, "info", 4500);
   }
   rebuildModelPicker();
-  if (typeof refreshCodexStatus === "function") refreshCodexStatus();
+  refreshCodexStatus();
   renderProviderList();
 }
 

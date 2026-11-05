@@ -72,7 +72,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 内嵌终端（PTY）
   terminalCreate: (options) => ipcRenderer.invoke("terminal:create", options || {}),
-  terminalWrite: (id, data) => ipcRenderer.invoke("terminal:write", id, data),
+  terminalWrite: (id, data) => ipcRenderer.send("terminal:write", id, data),
   terminalResize: (id, cols, rows) => ipcRenderer.invoke("terminal:resize", id, cols, rows),
   terminalKill: (id) => ipcRenderer.invoke("terminal:kill", id),
   terminalStatus: (id) => ipcRenderer.invoke("terminal:status", id),

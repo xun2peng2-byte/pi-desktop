@@ -184,7 +184,7 @@ els.chatTurnNavOlder.addEventListener("click", async () => {
     await loadEarlierHistoryPage();
     syncTurnNavigation({ revealActive: true });
   } catch (error) {
-    toast(`加载更早消息失败：${String(error && error.message ? error.message : error)}`, "error");
+    toast(`加载更早消息失败：${errorText(error)}`, "error");
   } finally {
     els.chatTurnNavOlder.disabled = false;
     els.chatTurnNav.removeAttribute("aria-busy");

@@ -2,6 +2,7 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 const { registerResultHandler } = require("./ipc-result");
+const { errorText } = require("./error-text");
 
 function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
@@ -38,7 +39,7 @@ function registerSystemProxyIpc({ ipcMain, setSystemProxy }) {
     try {
       return { ok: true, ...(await setSystemProxy(enabled === true)) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }
@@ -130,7 +131,7 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgent
       if (switched?.cancelled) return { ok: true, cancelled: true, kernel: getAgentKernel() };
       return { ok: true, kernel: next, bundle: switched.bundle };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error), ...(error.stale ? { stale: true } : {}) };
+      return { ok: false, error: errorText(error), ...(error.stale ? { stale: true } : {}) };
     }
   });
   // 权限档位切换不重启内核：热下发给在跑的适配器并持久化。
@@ -139,7 +140,7 @@ function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgent
     try {
       return { ok: true, kernel: saveAgentPermissionMode(value) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }
@@ -179,7 +180,7 @@ function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
     try {
       return { ok: true, ...(await getDshStatus()) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("dsh:setPath", (_event, value) => {
@@ -187,7 +188,7 @@ function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
     try {
       return { ok: true, ...saveDshPath(value) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("dsh:openWeb", async () => {
@@ -195,7 +196,7 @@ function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
     try {
       return { ok: true, ...(await openDshWeb()) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
 }

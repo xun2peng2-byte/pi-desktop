@@ -7,6 +7,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { errorText } = require("./error-text");
 
 const BRANCH_PREFIX = "pi/";
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
@@ -283,7 +284,7 @@ function registerWorktreeIpc({ ipcMain, service, store }) {
     try {
       return { ok: true, ...(await run(payload || {})) };
     } catch (error) {
-      return { ok: false, error: String(error && error.message ? error.message : error) };
+      return { ok: false, error: errorText(error) };
     }
   });
   handle("worktrees:list", () => ({ items: store.list() }));

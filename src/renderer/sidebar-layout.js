@@ -19,7 +19,7 @@ function applySidebarWidth(w, save) {
 }
 
 function setSidebarCollapsed(collapsed, save = true) {
-  if (!collapsed && window.innerWidth <= 1050 && typeof setSessionInspectorOpen === "function" && state.inspectorOpen) {
+  if (!collapsed && window.innerWidth <= 1050 && state.inspectorOpen) {
     setSessionInspectorOpen(false);
   }
   state.sidebarCollapsed = collapsed;

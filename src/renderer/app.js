@@ -247,7 +247,7 @@ async function copyText(text, successMessage = "已复制", ms = 1200) {
     if (successMessage) toast(successMessage, "info", ms);
     return true;
   } catch (error) {
-    showErrorToast("复制失败", String(error && error.message ? error.message : error));
+    showErrorToast("复制失败", errorText(error));
     return false;
   }
 }
@@ -271,7 +271,7 @@ function createErrorActionButton(action, { toastLink = false, onSuccess } = {}) 
     } catch (error) {
       showErrorToast(
         `${action.label}失败`,
-        String(error && error.message ? error.message : error || "未知错误")
+        errorText(error || "未知错误")
       );
     } finally {
       if (button.isConnected) {
@@ -449,18 +449,6 @@ function fmtTime(ms) {
   if (diff < 86400e3) return `${Math.floor(diff / 3600e3)} 小时前`;
   if (diff < 7 * 86400e3) return `${Math.floor(diff / 86400e3)} 天前`;
   return new Date(ms).toLocaleDateString("zh-CN");
-}
-
-/** 会话列表按日期分组：今天 / 昨天 / 本周 / 更早 */
-function sessionDayGroup(ms) {
-  const d = new Date(ms);
-  const now = new Date();
-  const dayStart = (t) => { const x = new Date(t); x.setHours(0, 0, 0, 0); return x.getTime(); };
-  const days = Math.floor((dayStart(now) - dayStart(d)) / 86400e3);
-  if (days <= 0) return "今天";
-  if (days === 1) return "昨天";
-  if (days < 7) return "本周";
-  return "更早";
 }
 
 function fmtTokens(n) {

@@ -171,7 +171,7 @@ window.PlanMode = (() => {
       appendBlock(block);
     }
     if (!block.streaming) return;
-    const args = part.partialJson && typeof ArtifactDoc !== "undefined" ? ArtifactDoc.parsePartialJson(part.partialJson) : part.arguments;
+    const args = part.partialJson ? ArtifactDoc.parsePartialJson(part.partialJson) : part.arguments;
     if (args && typeof args === "object" && typeof args.plan === "string") block.args = { plan: args.plan };
     if (block.previewTimer) return;
     block.previewTimer = setTimeout(() => {

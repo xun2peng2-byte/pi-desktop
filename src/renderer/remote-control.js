@@ -78,7 +78,7 @@ async function startRemotePairing(relayInput, lanInput, webInput) {
     remoteControlStatus = result;
     renderRemoteControl();
   } catch (error) {
-    showErrorToast("手机远程控制启动失败", String(error && error.message ? error.message : error));
+    showErrorToast("手机远程控制启动失败", errorText(error));
   }
 }
 
@@ -87,7 +87,7 @@ async function saveRemoteConfigurationFromForm(relayInput, lanInput, webInput) {
     await saveRemoteConfiguration(relayInput, lanInput, webInput);
     toast("远程控制配置已保存", "success", 2500);
   } catch (error) {
-    showErrorToast("远程控制配置保存失败", String(error && error.message ? error.message : error));
+    showErrorToast("远程控制配置保存失败", errorText(error));
   }
 }
 

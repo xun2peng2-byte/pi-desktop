@@ -1,6 +1,36 @@
 "use strict";
 
+const fs = require("node:fs");
+const path = require("node:path");
 const globals = require("globals");
+
+/**
+ * 渲染层是按 renderer-script-manifest.js 顺序加载的普通脚本，共享同一个全局作用域。
+ * 把每个脚本的顶层声明登记为彼此可见的全局，no-undef 才能跨文件发现拼错的名字和缺失的依赖。
+ */
+function rendererScriptGlobals(dir) {
+  const declared = {};
+  const patterns = [
+    /^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/gm,
+    /^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm,
+    // 也包括 IIFE 内部挂到全局对象上的模块（如 window.Markdown、UMD 的 root.ChatReference）。
+    /^\s*(?:if \([^)]*\)\s*)?(?:window|globalThis)\.([A-Za-z_$][\w$]*)\s*=(?!=)/gm,
+    /\broot\.([A-Za-z_$][\w$]*)\s*=(?!=)/g,
+  ];
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".js"))) {
+    const source = fs.readFileSync(path.join(dir, file), "utf8");
+    for (const pattern of patterns) for (const match of source.matchAll(pattern)) declared[match[1]] = "writable";
+    for (const match of source.matchAll(/^(?:const|let|var)\s*\{([^}]*)\}\s*=/gm)) {
+      for (const part of match[1].split(",")) {
+        const name = part.split(":").pop().split("=")[0].trim();
+        if (name) declared[name] = "writable";
+      }
+    }
+  }
+  return declared;
+}
+
+const unusedVars = ["error", { args: "none", caughtErrors: "none", varsIgnorePattern: "^_", destructuredArrayIgnorePattern: "^_", ignoreRestSiblings: true }];
 
 const correctnessRules = {
   "constructor-super": "error",
@@ -58,15 +88,17 @@ module.exports = [
       sourceType: "commonjs",
       globals: globals.node,
     },
-    rules: { ...correctnessRules, "no-undef": "error" },
+    rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": unusedVars },
   },
   {
     files: ["src/renderer/**/*.js", "devtools/panel.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "script",
-      globals: globals.browser,
+      // module：同时被主进程 require 的脚本按 typeof module 判断后导出。
+      globals: { ...globals.browser, ...rendererScriptGlobals(path.join(__dirname, "src", "renderer")), module: "readonly" },
     },
-    rules: correctnessRules,
+    // 顶层声明是跨脚本共享的全局，只检查函数内的局部变量是否闲置。
+    rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": [unusedVars[0], { ...unusedVars[1], vars: "local" }] },
   },
 ];

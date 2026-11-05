@@ -438,7 +438,7 @@ window.GitPanelOps = (() => {
         await recovery.run();
       } catch (error) {
         const retry = { ...recovery, label: `重试 ${recovery.label}` };
-        fail(ctx, "AI 自动处理启动失败", { error: error && error.message ? error.message : error }, [retry]);
+        fail(ctx, "AI 自动处理启动失败", { error: errorText(error) }, [retry]);
       }
       return;
     }

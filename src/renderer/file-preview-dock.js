@@ -333,8 +333,6 @@ window.FilePreviewDock = (() => {
     collapse: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
   };
 
-  const KIND_LABELS = { markdown: "Markdown", csv: "表格", html: "HTML", image: "图片", pdf: "PDF", video: "视频", audio: "音频", text: "代码" };
-
   function render({ keepScroll = false } = {}) {
     if (!dock) return;
     renderTabs();

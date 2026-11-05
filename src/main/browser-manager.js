@@ -1,12 +1,11 @@
 "use strict";
 
-const crypto = require("node:crypto");
 const fs = require("node:fs");
-const http = require("node:http");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { BrowserSession } = require("./browser-session");
 const { redactText } = require("./browser-diagnostics");
+const { LocalBridge } = require("./local-bridge");
 
 const BODY_LIMIT = 2 * 1024 * 1024;
 function findOnPath(command, env = process.env) {
@@ -44,25 +43,6 @@ function findBrowserExecutable(env = process.env, existsSync = fs.existsSync) {
   return null;
 }
 
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    request.on("data", (chunk) => {
-      body += chunk;
-      if (Buffer.byteLength(body) > BODY_LIMIT) reject(new Error("浏览器请求体过大"));
-    });
-    request.on("end", () => {
-      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error("浏览器请求不是有效 JSON")); }
-    });
-    request.on("error", reject);
-  });
-}
-
-function sendJson(response, status, payload) {
-  response.writeHead(status, { "content-type": "application/json" });
-  response.end(JSON.stringify(payload));
-}
-
 class BrowserManager {
   constructor({ playwright, env = process.env, fsImpl = fs } = {}) {
     // playwright-core 同步加载约 100ms，且只有真正用浏览器工具时才需要，推迟到首次启动浏览器。
@@ -71,16 +51,17 @@ class BrowserManager {
     this.fs = fsImpl;
     this.browser = null;
     this.sessions = new Map();
-    this.server = null;
-    this.bridge = null;
-    this.token = crypto.randomBytes(24).toString("hex");
+    this.localBridge = new LocalBridge({
+      routes: ["/tool"],
+      limit: BODY_LIMIT,
+      messages: { tooLarge: "浏览器请求体过大", invalid: "浏览器请求不是有效 JSON" },
+      envKeys: { url: "PI_DESKTOP_BROWSER_BRIDGE", token: "PI_DESKTOP_BROWSER_TOKEN" },
+      handle: async (body, { signal }) => ({ ok: true, ...(await this.execute(body, signal)) }),
+    });
   }
 
   environment() {
-    return this.bridge ? {
-      PI_DESKTOP_BROWSER_BRIDGE: this.bridge,
-      PI_DESKTOP_BROWSER_TOKEN: this.token,
-    } : {};
+    return this.localBridge.environment();
   }
 
   async ensureBrowser() {
@@ -167,41 +148,15 @@ class BrowserManager {
     await browser.close();
   }
 
-  async startBridge() {
-    if (this.server) return this.bridge;
-    this.server = http.createServer(async (request, response) => {
-      if (request.method !== "POST" || request.url !== "/tool" || request.headers.authorization !== `Bearer ${this.token}`) {
-        sendJson(response, 404, { ok: false, error: "not found" });
-        return;
-      }
-      try {
-        const body = await readJson(request);
-        const controller = new AbortController();
-        request.on("aborted", () => controller.abort());
-        response.on("close", () => {
-          if (!response.writableEnded) controller.abort();
-        });
-        const result = await this.execute(body, controller.signal);
-        sendJson(response, 200, { ok: true, ...result });
-      } catch (error) {
-        sendJson(response, 400, { ok: false, error: String(error && error.message ? error.message : error) });
-      }
-    });
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, "127.0.0.1", resolve);
-    });
-    this.bridge = `http://127.0.0.1:${this.server.address().port}`;
-    return this.bridge;
+  startBridge() {
+    return this.localBridge.start();
   }
 
   async close() {
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession(sessionId);
     await this.closeBrowserIfIdle();
-    if (this.server) await new Promise((resolve) => this.server.close(resolve));
-    this.server = null;
-    this.bridge = null;
+    await this.localBridge.close();
   }
 }
 
-module.exports = { BODY_LIMIT, BrowserManager, browserCandidates, findBrowserExecutable, readJson };
+module.exports = { BODY_LIMIT, BrowserManager, browserCandidates, findBrowserExecutable };

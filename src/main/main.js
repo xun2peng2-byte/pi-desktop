@@ -42,9 +42,8 @@ const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-r
 const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
 const { PiRpcClient } = require("./rpc-client");
 const { createAgentAdapter } = require("./agent-adapter");
-const { readDshProfileConfig } = require("./dsh-config");
 const { describeImages } = require("./vision-describe");
-const { kernelConfig, resolveKernelExecutable, buildKernelLaunch, kernelForVirtualSession, probeKernelVersion, KERNELS, normalizePermissionMode, permissionModesForKernel } = require("./agent-kernels");
+const { kernelForVirtualSession } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
@@ -78,6 +77,7 @@ const dbManager = require("./db");
 const { VisionBridge } = require("./vision-bridge");
 const { BrowserManager } = require("./browser-manager");
 const { ImageGenerationBridge } = require("./image-generation-bridge");
+const { errorText } = require("./error-text");
 const { ArtifactStore } = require("./artifact-store");
 const { ArtifactBridge } = require("./artifact-bridge");
 const { MemoryService } = require("./memory-service");
@@ -98,6 +98,8 @@ const { createFileAccess } = require("./file-access");
 const { WorkspaceCheckpoints } = require("./workspace-checkpoints");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
+const { createSystemProxyController } = require("./system-proxy-controller");
+const { createKernelSettings } = require("./kernel-settings");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -226,7 +228,7 @@ const saveConfig = (config) => configStore.write(config);
 setImmediate(() => {
   configStore.pruneMissingSessionKernels()
     .then((removed) => { if (removed) smokeLog(`pruned ${removed} stale session kernel entries`); })
-    .catch((error) => console.warn(`[pi-desktop] 清理失效会话记录失败: ${error && error.message ? error.message : error}`));
+    .catch((error) => console.warn(`[pi-desktop] 清理失效会话记录失败: ${errorText(error)}`));
   const reclaimed = pruneCompileCaches({
     userData: app.getPath("userData"),
     currentDir: process.env.NODE_COMPILE_CACHE,
@@ -234,188 +236,16 @@ setImmediate(() => {
   });
   if (reclaimed) smokeLog(`removed ${reclaimed} stale compile caches`);
 });
-const { detectProxyUrl, proxyEnvForUrl, applyProcessProxy, clearProcessProxy } = require("./system-proxy");
-const SYSTEM_PROXY_PRELOAD = path.join(__dirname, "system-proxy.js");
-let systemProxyUrl = typeof configStore.read().systemProxyUrl === "string" ? configStore.read().systemProxyUrl : null;
-const getSystemProxyEnabled = () => configStore.read().systemProxyEnabled === true;
-const getSystemProxyUrl = () => systemProxyUrl;
-const systemProxyEnvironment = () => getSystemProxyEnabled() && systemProxyUrl
-  ? proxyEnvForUrl(systemProxyUrl)
-  : {};
-const configureElectronProxy = (url) => {
-  if (!url) return session.defaultSession.setProxy({ mode: "direct" });
-  const parsed = new URL(url);
-  const port = Number(parsed.port) || 80;
-  const rule = `${parsed.hostname}:${port}`;
-  return session.defaultSession.setProxy({
-    proxyRules: `http=${rule};https=${rule}`,
-    proxyBypassRules: "localhost,127.0.0.1,::1",
-  });
-};
-const configureSystemProxy = async () => {
-  if (!getSystemProxyEnabled()) {
-    clearProcessProxy();
-    await session.defaultSession.setProxy({ mode: "direct" });
-    return;
-  }
-  const url = await detectProxyUrl();
-  if (!url) {
-    systemProxyUrl = null;
-    configStore.update((config) => { config.systemProxyEnabled = false; config.systemProxyUrl = null; });
-    clearProcessProxy();
-    await session.defaultSession.setProxy({ mode: "direct" });
-    return;
-  }
-  systemProxyUrl = url;
-  configStore.update((config) => { config.systemProxyEnabled = true; config.systemProxyUrl = url; });
-  applyProcessProxy(url, { preloadPath: SYSTEM_PROXY_PRELOAD });
-  await configureElectronProxy(url);
-};
-const setSystemProxy = async (enabled) => {
-  if (enabled === getSystemProxyEnabled()) return { enabled, url: systemProxyUrl };
-  if (!confirmRunningSessions("切换系统代理")) return { canceled: true, enabled: getSystemProxyEnabled(), url: systemProxyUrl };
-  if (enabled === true) {
-    const url = await detectProxyUrl();
-    if (!url) throw new Error("未检测到本机代理（已检查环境变量、系统代理与 127.0.0.1 常用端口），请先启动 Clash/Mihomo");
-    systemProxyUrl = url;
-    applyProcessProxy(url, { preloadPath: SYSTEM_PROXY_PRELOAD });
-    await configureElectronProxy(url);
-    await session.defaultSession.closeAllConnections();
-    configStore.update((config) => { config.systemProxyEnabled = true; config.systemProxyUrl = url; });
-    channelManager.restartForProxy();
-    return { enabled: true, url };
-  }
-  systemProxyUrl = null;
-  clearProcessProxy();
-  await session.defaultSession.setProxy({ mode: "direct" });
-  await session.defaultSession.closeAllConnections();
-  configStore.update((config) => { config.systemProxyEnabled = false; config.systemProxyUrl = null; });
-  channelManager.restartForProxy();
-  return { enabled: false, url: null };
-};
-const getAgentKernel = (environment = agentRuntime.environment) => {
-  const config = loadConfig();
-  return kernelConfig(environment === "wsl" ? config.wslAgentKernel || { ...config.agentKernel, path: "" } : config.agentKernel);
-};
-// DeepSeek Harness 的 CLI 路径单独持久化：切到 Pi/Codex 时 agentKernel.path 会换成别的内核的
-// 路径，不能拿它当 dsh 的配置源（Codex 曾经踩过这个坑，见 agent-kernels 的候选路径注释）。
-const getDshPath = () => {
-  const value = loadConfig()[agentRuntime.isWsl ? "wslDshPath" : "dshPath"];
-  return typeof value === "string" ? value.trim() : "";
-};
-const getDshKernel = () => ({ id: "dsh", path: getDshPath() });
-const getKernelConfig = (id) => {
-  const config = loadConfig();
-  const current = getAgentKernel();
-  const saved = config[agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels"]?.[id];
-  const next = kernelConfig(saved || (current.id === id ? current : { id }));
-  if (id === "dsh" && !next.path) next.path = getDshPath();
-  return next;
-};
-const getAgentKernelStatus = () => {
-  const kernel = getAgentKernel();
-  if (agentRuntime.isWsl) {
-    try { return { kernel, available: true, executable: agentRuntime.resolveExecutable(kernel), error: null }; }
-    catch (error) { return { kernel, available: false, executable: null, error: error.message }; }
-  }
-  if (kernel.id === "pi") return { kernel, available: !!resolvePiCli(), executable: resolvePiCli() || null, error: null };
-  try {
-    const source = kernel.id === "dsh" && !kernel.path ? getDshKernel() : kernel;
-    const executable = resolveKernelExecutable(source);
-    return { kernel: { ...kernel, path: source.path }, available: true, executable, error: null };
-  } catch (error) {
-    return { kernel, available: false, executable: null, error: String(error && error.message ? error.message : error) };
-  }
-};
-const validateAgentKernel = (value) => {
-  const next = kernelConfig({ ...getKernelConfig(kernelConfig(value).id), ...value });
-  if (next.id === "dsh" && !next.path) next.path = getDshPath();
-  if (agentRuntime.isWsl) agentRuntime.resolveExecutable(next);
-  else if (next.id !== "pi") resolveKernelExecutable(next);
-  return next;
-};
-const saveAgentKernel = (value) => {
-  const next = validateAgentKernel(value);
-  configStore.update((config) => {
-    const key = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
-    const previous = getAgentKernel();
-    config[key] = { ...config[key], [previous.id]: previous, [next.id]: next };
-    config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next;
-    if (next.id === "dsh" && next.path) config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next.path;
-  });
-  return next;
-};
-const saveDshPath = (value) => {
-  const next = String(value || "").trim();
-  if (next) {
-    if (agentRuntime.isWsl) agentRuntime.resolveExecutable({ id: "dsh", path: next });
-    else resolveKernelExecutable({ id: "dsh", path: next });
-  }
-  configStore.update((config) => {
-    config[agentRuntime.isWsl ? "wslDshPath" : "dshPath"] = next;
-    const preferences = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
-    config[preferences] = { ...config[preferences], dsh: { ...getKernelConfig("dsh"), path: next } };
-    const key = agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel";
-    if (kernelConfig(config[key]).id === "dsh") config[key] = { id: "dsh", path: next, permissionMode: kernelConfig(config[key]).permissionMode };
-  });
-  return { path: next };
-};
-// 权限档位是内核级设置：不重启进程池，直接把新档位下发给在跑的适配器
-// （dsh 立即影响后续权限请求，codex 下一轮 turn/start 生效），并持久化给之后新建的频道。
-// 内核以「当前正在说话」的为准：从列表点开外部内核会话会隐含切内核，此时配置档位也要对齐，
-// 否则会出现界面按 dsh 显示权限、主进程却按 pi 拒绝的矛盾。
-const saveAgentPermissionMode = (value) => {
-  const active = channelManager.getActiveKernel();
-  const modes = permissionModesForKernel(active.id);
-  if (!modes.length) throw new Error(`${KERNELS[active.id].label} 不支持权限档位设置`);
-  const mode = normalizePermissionMode(value);
-  if (!modes.includes(mode)) throw new Error(`${KERNELS[active.id].label} 不支持「${mode}」权限档位`);
-  channelManager.setPermissionMode(mode);
-  const current = getAgentKernel();
-  // 路径沿用各自内核的配置源：dsh 的绝对路径单独存在 dshPath，别被空 path 覆盖掉。
-  let path = active.id === current.id ? current.path : "";
-  if (active.id === "dsh" && !path) path = getDshPath();
-  const next = { id: active.id, path, permissionMode: mode };
-  configStore.update((config) => {
-    config[agentRuntime.isWsl ? "wslAgentKernel" : "agentKernel"] = next;
-    const key = agentRuntime.isWsl ? "wslAgentKernels" : "agentKernels";
-    config[key] = { ...config[key], [next.id]: next };
-  });
-  return next;
-};
-
-async function getDshStatus() {
-  const kernel = getDshKernel();
-  let executable = null;
-  let version = null;
-  let error = null;
-  let configProfiles = [];
-  try {
-    executable = agentRuntime.isWsl ? agentRuntime.resolveExecutable(kernel) : resolveKernelExecutable(kernel);
-    version = (await probeKernelVersion(kernel, { runtime: agentRuntime })).version;
-    configProfiles = readDshProfileConfig({ runtime: agentRuntime }).profiles;
-  } catch (probeError) {
-    error = String(probeError && probeError.message ? probeError.message : probeError);
-  }
-  return {
-    available: !error,
-    executable,
-    version,
-    path: kernel.path,
-    error,
-    configProfiles,
-    // 只数桌面端自己索引过的会话：dsh 自己的会话表里全是各客户端启动时留下的空会话。
-    sessions: configStore.getDshSessions().length,
-  };
-}
-
-async function openDshWeb() {
-  // 同样走 buildKernelLaunch：Windows 上 npm 的 dsh 是 .cmd，spawn 会 EINVAL。
-  const launch = buildKernelLaunch(getDshKernel(), { launchArgs: ["web"], runtime: agentRuntime, cwd: resolveStartupCwd() });
-  const child = spawn(launch.executable, launch.args, { detached: true, stdio: "ignore", windowsHide: false, cwd: resolveStartupCwd(), windowsVerbatimArguments: launch.windowsVerbatimArguments === true });
-  child.unref();
-  return { ok: true, executable: launch.executable };
-}
+const systemProxy = createSystemProxyController({
+  getSession: () => session.defaultSession,
+  configStore,
+  confirmSwitch: () => confirmRunningSessions("切换系统代理"),
+  restartChannels: () => channelManager.restartForProxy(),
+});
+const {
+  getAgentKernel, getKernelConfig, getAgentKernelStatus, validateAgentKernel,
+  saveAgentKernel, saveDshPath, saveAgentPermissionMode, getDshStatus, openDshWeb,
+} = createKernelSettings({ configStore, agentRuntime, resolvePiCli, getChannelManager: () => channelManager, resolveStartupCwd });
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
@@ -731,160 +561,10 @@ const sitePublisher = SitePublisher ? new SitePublisher({
 const frontendPackager = new FrontendPackager({ sendToRenderer });
 
 // DEV_WORKBENCH_BEGIN
-// ---------------------------------------------------------------------------
-// 破限提示词开关（机制移植自 ZiChuanLan/pi-purge）：把 pi 自身的系统提示词换成
-// config.purge.persona 指向的人设文件。与发布功能同一种存在方式：只在源码运行期（任何
-// 未打包启动）可用，打包时 removeDevelopmentWorkbench 删除 devtools/ 并剥离本段，
-// 安装包里既没有代码也没有扩展与默认人设。
-const PURGE_MODES = Object.freeze(["strict", "replace", "append"]);
-const PURGE_PERSONA_DEFAULT = path.join(APP_ROOT, "devtools", "purge", "persona.md");
-const readPurge = () => {
-  const value = configStore.read().purge || {};
-  return {
-    enabled: value.enabled === true,
-    mode: PURGE_MODES.includes(value.mode) ? value.mode : "strict",
-    persona: typeof value.persona === "string" && value.persona.trim() ? value.persona.trim() : PURGE_PERSONA_DEFAULT,
-  };
-};
-const purgeEnvironment = () => {
-  const purge = readPurge();
-  if (!purge.enabled) return {};
-  return { PI_DESKTOP_PURGE: "1", PI_DESKTOP_PURGE_MODE: purge.mode, PI_DESKTOP_PURGE_PERSONA: purge.persona };
-};
-const setPurge = (patch) => {
-  const input = patch && typeof patch === "object" ? patch : {};
-  const next = readPurge();
-  if ("enabled" in input) next.enabled = input.enabled === true;
-  if ("mode" in input) {
-    if (!PURGE_MODES.includes(input.mode)) throw new Error(`未知破限模式：${input.mode}`);
-    next.mode = input.mode;
-  }
-  if ("persona" in input) {
-    const value = String(input.persona || "").trim();
-    if (value && !path.isAbsolute(value)) throw new Error("人设文件必须是绝对路径");
-    next.persona = value ? value : PURGE_PERSONA_DEFAULT;
-  }
-  if (next.enabled && !fs.existsSync(next.persona)) throw new Error(`人设文件不存在：${next.persona}`);
-  if (!confirmRunningSessions("切换破限提示词")) return { canceled: true };
-  configStore.update((config) => { config.purge = next; });
-  // 与系统代理同一条重启路径：闲置频道立即重建，忙碌的等本轮结束后重连。
-  channelManager.restartForProxy("purge-changed");
-  return { canceled: false };
-};
-ipcMain.handle("purge:get", () => ({ ok: true, ...readPurge() }));
-ipcMain.handle("purge:set", (_event, patch) => {
-  try {
-    return { ok: true, ...setPurge(patch), ...readPurge() };
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error), ...readPurge() };
-  }
-});
-
-// metis-reverse 逆向 MCP 开关（Wholiver/metis-reverse）：与破限提示词同一种存在方式，只在
-// 源码运行期可用。服务由 devtools/metis/extension.ts 按会话 registerMcpServer，不写 mcp.json，
-// 所以打包版与普通 pi 都看不到它；仓库与 .venv 放在 config.metis.root（默认 userData 下）。
-const metisCore = require("../../devtools/metis/metis-core");
-const METIS_ROOT_DEFAULT = path.join(app.getPath("userData"), "dev-workbench", "metis-reverse");
-let metisInstalling = null;
-const readMetis = () => {
-  const value = configStore.read().metis || {};
-  const root = typeof value.root === "string" && value.root.trim() ? value.root.trim() : METIS_ROOT_DEFAULT;
-  return { enabled: value.enabled === true, skill: value.skill !== false, root, installing: !!metisInstalling, ...metisCore.metisStatus(root) };
-};
-const metisEnvironment = () => {
-  const metis = readMetis();
-  if (!metis.enabled) return {};
-  // *_DIR 结尾：WSL 内核下 agentEnv 会自动换成 /mnt/... 路径。
-  return { PI_DESKTOP_METIS: "1", PI_DESKTOP_METIS_DIR: metis.root, PI_DESKTOP_METIS_SKILL: metis.skill ? "1" : "0" };
-};
-const setMetis = (patch) => {
-  const input = patch && typeof patch === "object" ? patch : {};
-  const current = readMetis();
-  const next = { ...current };
-  if ("enabled" in input) next.enabled = input.enabled === true;
-  if ("skill" in input) next.skill = input.skill === true;
-  if ("root" in input) {
-    const value = String(input.root || "").trim();
-    if (value && !path.isAbsolute(value)) throw new Error("metis-reverse 目录必须是绝对路径");
-    next.root = value ? value : METIS_ROOT_DEFAULT;
-  }
-  if (next.enabled) {
-    if (metisInstalling) throw new Error("metis-reverse 正在安装，完成后再开启");
-    const status = metisCore.metisStatus(next.root);
-    if (!status.cloned) throw new Error(`目录里没有 metis-reverse：${next.root}。先点“安装”，或选择已有仓库`);
-    if (!status.ready) throw new Error(`依赖尚未安装：先点“安装”，或在 ${next.root} 执行 uv ${metisCore.SYNC_ARGS.join(" ")}`);
-    const problem = metisCore.piSettingsProblem(getAgentDir());
-    if (problem) throw new Error(problem);
-  }
-  const save = () => configStore.update((config) => { config.metis = { enabled: next.enabled, skill: next.skill, root: next.root }; });
-  // 关着时改目录或技能不影响任何会话，不必打断。
-  if (!current.enabled && !next.enabled) { save(); return { canceled: false }; }
-  if (!confirmRunningSessions("切换 metis-reverse")) return { canceled: true };
-  save();
-  channelManager.restartForProxy("metis-changed");
-  return { canceled: false };
-};
-const metisResult = (fn) => {
-  try {
-    return { ok: true, ...fn(), ...readMetis() };
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error), ...readMetis() };
-  }
-};
-ipcMain.handle("metis:get", () => ({ ok: true, ...readMetis() }));
-ipcMain.handle("metis:set", (_event, patch) => metisResult(() => setMetis(patch)));
-ipcMain.handle("metis:choose", async () => {
-  const selected = await dialog.showOpenDialog(win, { title: "选择 metis-reverse 仓库目录", properties: ["openDirectory", "createDirectory"] });
-  if (selected.canceled || !selected.filePaths[0]) return { ok: true, canceled: true, ...readMetis() };
-  return metisResult(() => setMetis({ root: selected.filePaths[0] }));
-});
-ipcMain.handle("metis:install", async () => {
-  if (metisInstalling) return { ok: false, error: "metis-reverse 正在安装", ...readMetis() };
-  let failure = null;
-  metisInstalling = metisCore.installMetis(readMetis().root);
-  try {
-    await metisInstalling;
-  } catch (error) {
-    failure = error;
-  } finally {
-    metisInstalling = null;
-  }
-  return failure
-    ? { ok: false, error: String(failure && failure.message ? failure.message : failure), ...readMetis() }
-    : { ok: true, ...readMetis() };
-});
-
-// 工作台 Seep MCP 交给模型：仓库与 Python 仍在开发者工作台的 Seep 连接设置里配置
-// （dev-workbench/seep.json），这里只决定 pi 会话是否注册它，让模型按用户需求自动调用。
-const { SeepIntegration } = require("../../devtools/seep");
-const seepStatus = () => new SeepIntegration(path.join(app.getPath("userData"), "dev-workbench")).status();
-const readSeepAgent = () => ({ enabled: (configStore.read().seepAgent || {}).enabled === true, ...seepStatus() });
-const seepEnvironment = () => {
-  const seep = readSeepAgent();
-  if (!seep.enabled) return {};
-  return { PI_DESKTOP_SEEP: "1", PI_DESKTOP_SEEP_DIR: seep.root, PI_DESKTOP_SEEP_PYTHON_PATH: seep.python };
-};
-const setSeepAgent = (patch) => {
-  const enabled = !!(patch && patch.enabled === true);
-  if (enabled === readSeepAgent().enabled) return { canceled: false };
-  if (enabled) {
-    const status = seepStatus();
-    if (!status.mcpAvailable) throw new Error(`还没有可用的 Seep 仓库：先在开发者工作台“Seep 工具 → 连接设置”里获取或选择（${status.root}）`);
-    const problem = metisCore.piSettingsProblem(getAgentDir());
-    if (problem) throw new Error(problem);
-  }
-  if (!confirmRunningSessions("切换 Seep 交给模型")) return { canceled: true };
-  configStore.update((config) => { config.seepAgent = { enabled }; });
-  channelManager.restartForProxy("seep-changed");
-  return { canceled: false };
-};
-ipcMain.handle("seepAgent:get", () => ({ ok: true, ...readSeepAgent() }));
-ipcMain.handle("seepAgent:set", (_event, patch) => {
-  try {
-    return { ok: true, ...setSeepAgent(patch), ...readSeepAgent() };
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error), ...readSeepAgent() };
-  }
+// 破限提示词 / metis-reverse / Seep 交给模型：只在源码运行期存在，打包时随 devtools/ 一起剥离。
+const devAgentIntegrations = require("../../devtools/agent-integrations").installAgentIntegrations({
+  ipcMain, dialog, configStore, userData: app.getPath("userData"), getAgentDir, getWindow: () => win,
+  confirmRunningSessions, restartChannels: (reason) => channelManager.restartForProxy(reason),
 });
 // DEV_WORKBENCH_END
 
@@ -938,7 +618,7 @@ const channelManager = createChannelManager({
   sendToRenderer,
   getRpcEnvironment: () => ({
     PI_DESKTOP_CODEX_CONFIG_PATH: configStore.file,
-    ...systemProxyEnvironment(),
+    ...systemProxy.environment(),
     ...bashRuntime.environment({ appRoot: APP_ROOT }),
     ...sshManager.bridgeEnvironment(),
     ...dbManager.agentBridgeEnvironment(),
@@ -948,9 +628,7 @@ const channelManager = createChannelManager({
     ...artifactBridge.environment(),
     ...memoryService.environment(),
     // DEV_WORKBENCH_BEGIN
-    ...purgeEnvironment(),
-    ...metisEnvironment(),
-    ...seepEnvironment(),
+    ...devAgentIntegrations.environment(),
     // DEV_WORKBENCH_END
   }),
   getRuntimeReady: () => startup.agentBridgesReady,
@@ -1006,7 +684,7 @@ remoteControl = new RemoteControlManager({
   defaultWebUrl: process.env.PI_DESKTOP_REMOTE_WEB_URL || "",
 });
 remoteControl.registerIpc(ipcMain);
-remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", error && error.message ? error.message : error));
+remoteControl.resume().catch((error) => console.warn("[remote-control] resume failed:", errorText(error)));
 
 /** 按当前内核版本整理 MCP OAuth 凭据（1.0.0 改了 mcp-auth.json 的键），须在 Pi 进程启动前调用。 */
 function prepareMcpAuth(piDir) {
@@ -1087,10 +765,9 @@ registerAppIpc({
   resolveStartupCwd,
   channelManager,
   sessionStorageResult,
-  getSystemProxyEnabled,
-  getSystemProxyUrl,
-  setSystemProxy,
-  configureSystemProxy,
+  getSystemProxyEnabled: systemProxy.isEnabled,
+  getSystemProxyUrl: systemProxy.url,
+  setSystemProxy: systemProxy.set,
 });
 registerAgentIpc({
   ipcMain,
@@ -1184,36 +861,21 @@ const { checkForUpdatesAndNotify } = platformIpc;
 // ---------------------------------------------------------------------------
 
 function startAgentBridges() {
-  return Promise.all([
-    sshManager.startBridge().catch((error) => {
-      smokeLog(`ssh bridge failed: ${error && error.message}`);
-      console.error("[ssh bridge]", error);
-    }),
-    dbManager.startAgentBridge().catch((error) => {
-      smokeLog(`database bridge failed: ${error && error.message}`);
-      console.error("[database bridge]", error);
-    }),
-    visionBridge.startBridge().catch((error) => {
-      smokeLog(`vision bridge failed: ${error && error.message}`);
-      console.error("[vision bridge]", error);
-    }),
-    browserManager.startBridge().catch((error) => {
-      smokeLog(`browser bridge failed: ${error && error.message}`);
-      console.error("[browser bridge]", error);
-    }),
-    imageGenerationBridge.startBridge().catch((error) => {
-      smokeLog(`image generation bridge failed: ${error && error.message}`);
-      console.error("[image generation bridge]", error);
-    }),
-    artifactBridge.startBridge().catch((error) => {
-      smokeLog(`artifact bridge failed: ${error && error.message}`);
-      console.error("[artifact bridge]", error);
-    }),
-    memoryService.startBridge().catch((error) => {
-      smokeLog(`memory bridge failed: ${error && error.message}`);
-      startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`);
-    }),
-  ]);
+  const bridges = [
+    ["ssh", () => sshManager.startBridge()],
+    ["database", () => dbManager.startAgentBridge()],
+    ["vision", () => visionBridge.startBridge()],
+    ["browser", () => browserManager.startBridge()],
+    ["image generation", () => imageGenerationBridge.startBridge()],
+    ["artifact", () => artifactBridge.startBridge()],
+    ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
+  ];
+  // 单个桥接失败只让对应工具不可用，不影响其它桥接与频道启动。
+  return Promise.all(bridges.map(([name, start, onError]) => start().catch((error) => {
+    smokeLog(`${name} bridge failed: ${error && error.message}`);
+    if (onError) onError(error);
+    else console.error(`[${name} bridge]`, error);
+  })));
 }
 
 startAppLifecycle({
@@ -1245,6 +907,7 @@ startAppLifecycle({
   } : null,
   checkForUpdatesAndNotify,
   startAgentBridges,
+  configureSystemProxy: systemProxy.configure,
   sendToRenderer,
   silentTest: SILENT_TEST,
   appRoot: APP_ROOT,

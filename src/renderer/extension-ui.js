@@ -62,7 +62,7 @@ function handleExtensionUi(req) {
     case "set_editor_text":
       els.input.value = req.text || "";
       autogrow();
-      if (typeof updateSendEnabled === "function") updateSendEnabled();
+      updateSendEnabled();
       els.input.focus();
       break;
     default:

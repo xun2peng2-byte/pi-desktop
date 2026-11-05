@@ -7,12 +7,9 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const { createZipFromDirectory } = require("./zip-directory");
+const { errorText } = require("./error-text");
 
 const MAX_OUTPUT_LENGTH = 256 * 1024;
-
-function errorText(error) {
-  return String(error && error.message ? error.message : error);
-}
 
 function stripTerminalControls(value) {
   return String(value || "")
@@ -290,6 +287,5 @@ module.exports = {
   publicJob,
   replaceArtifact,
   stripTerminalControls,
-  errorText,
   defaultKillTree,
 };

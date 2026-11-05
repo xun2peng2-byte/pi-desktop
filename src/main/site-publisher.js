@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
-const { errorText, stripTerminalControls, defaultKillTree } = require("./frontend-packager");
+const { stripTerminalControls, defaultKillTree } = require("./frontend-packager");
+const { errorText } = require("./error-text");
 const { PUBLISH_TARGETS } = require("../../tools/publish-targets");
 
 const PRODUCT_NAME = "pi-desktop";

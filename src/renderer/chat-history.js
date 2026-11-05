@@ -6,7 +6,7 @@ function clearChat() {
   if (window.GenUI) GenUI.reset();
   if (window.FilePreviewDock) FilePreviewDock.syncSession(null);
   if (window.ArtifactDock) ArtifactDock.syncSession(null);
-  if (typeof liveToolCalls !== "undefined") liveToolCalls.clear();
+  liveToolCalls.clear();
   state.turnPresentationRevision += 1;
   state.blocks = [];
   state.toolBlocks.clear();
@@ -23,7 +23,7 @@ function clearChat() {
   els.chat.innerHTML = "";
   stickToBottom = true;
   updateChatScrollButton();
-  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
+  syncTurnNavigation();
 }
 
 // --- 历史懒加载（性能）：首屏只渲染最后 INITIAL_RENDER 块，向上滚动自动加载 ---
@@ -80,7 +80,7 @@ function insertEarlierBlocks() {
   state.renderStart = from;
   inner.insertBefore(frag, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
   updateSentinel();
-  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
+  syncTurnNavigation();
   // 保持滚动位置，不跳屏
   els.chat.scrollTop += els.chat.scrollHeight - heightBefore;
 }
@@ -145,7 +145,7 @@ function applyHistoryPage(page) {
   state.history.remaining = page.remaining || 0;
   state.history.partialStart = !!page.partialStart;
   state.history.partialEnd = !!page.partialEnd;
-  if (typeof syncTurnNavigation === "function") syncTurnNavigation();
+  syncTurnNavigation();
 }
 
 /** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
@@ -258,7 +258,7 @@ function appendBlock(block) {
   if (empty) empty.remove();
   block.el = buildBlockEl(block);
   inner.appendChild(block.el);
-  if (block.kind === "user" && typeof syncTurnNavigation === "function") syncTurnNavigation({ revealActive: true });
+  if (block.kind === "user") syncTurnNavigation({ revealActive: true });
   scrollToBottom();
 }
 
@@ -315,7 +315,7 @@ function rebuildChat() {
   state.currentAssistant = null;
   if (!state.blocks.length) {
     renderEmptyState();
-    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+    scheduleSessionInspectorRender();
     return;
   }
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
@@ -329,8 +329,8 @@ function rebuildChat() {
     frag.appendChild(block.el);
   }
   inner.appendChild(frag);
-  if (typeof syncTurnNavigation === "function") syncTurnNavigation({ revealActive: true });
-  if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  syncTurnNavigation({ revealActive: true });
+  scheduleSessionInspectorRender();
   scrollToBottom(true);
 }
 

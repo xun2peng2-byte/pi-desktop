@@ -53,7 +53,6 @@ function lastAssistantPreview() {
  * @param {{ file?: string, title?: string, aborted?: boolean, error?: string, preview?: string, durationMs?: number }} input
  */
 function recordTaskDone(input = {}) {
-  if (typeof NotificationCenter === "undefined") return null;
   return NotificationCenter.showTaskDone(input);
 }
 
@@ -99,8 +98,8 @@ function handleEvent(raw) {
                     : event.type === "agent_end" ? (event.willRetry || event.autoRetryPending ? "retrying" : "finishing")
                       : event.type === "agent_settled" ? (event.autoRetryPending ? "retrying" : null)
                         : null;
-  if (eventPhase && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(eventPhase);
-  if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile) && typeof setRunPhase === "function") setRunPhase(null);
+  if (eventPhase && (!__sf || __sf === state.activeFile)) setRunPhase(eventPhase);
+  if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile)) setRunPhase(null);
   const eventFile = __sf || state.activeFile;
   if (event.type === "agent_start") agentErrors.delete(eventFile);
   if (event.type === "agent_end" && event.error && !event.willRetry && !event.autoRetryPending) {
@@ -126,14 +125,14 @@ function handleEvent(raw) {
   }
 
   // 插话簿记先于后台过滤：后台会话的插话同样要出列或退回队列
-  if (typeof noteSteerEvent === "function") noteSteerEvent(eventFile, event);
+  noteSteerEvent(eventFile, event);
 
   // 后台会话事件：不干扰当前视图；项目正在切换时 activeFile 为空，
   // 旧频道的迟到事件也必须走后台路径，不能写进新项目的空白页。
   if (__sf && __sf !== state.activeFile) {
     if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
       notifyDone();
-      if (typeof NotificationCenter !== "undefined") {
+      {
         NotificationCenter.showApproval({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
       }
     } else if (event.type === "agent_settled") {
@@ -193,7 +192,7 @@ function handleEvent(raw) {
     case "__rpc_exit__": {
       if (window.ArtifactDock) ArtifactDock.onRunEnd();
       // 只有当前活动会话的意外退出才提示（主动停止已被主进程过滤）
-      if (typeof resetExtensionUi === "function") resetExtensionUi();
+      resetExtensionUi();
       applyBackgroundTasks([]);
       if (!state.connected) return;
       state.connected = false;
@@ -629,7 +628,7 @@ function handleEvent(raw) {
 
     case "codex_ui_resolved":
     case "extension_ui_resolved":
-      if (typeof resolveExtensionUi === "function") resolveExtensionUi(event.id);
+      resolveExtensionUi(event.id);
       return;
 
     case "bash_execution_update":

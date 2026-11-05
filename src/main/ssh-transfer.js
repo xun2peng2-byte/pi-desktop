@@ -16,6 +16,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn: defaultSpawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
+const { errorText } = require("./error-text");
 
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const MIN_TIMEOUT_SECONDS = 1;
@@ -195,7 +196,7 @@ function runSftpBatch(options = {}) {
         exitCode: null,
         timedOut: false,
         cancelled: false,
-        spawnError: String(error && error.message ? error.message : error),
+        spawnError: errorText(error),
         durationMs: Date.now() - startedAt,
       });
       return;
@@ -244,7 +245,7 @@ function runSftpBatch(options = {}) {
     child.stderr?.on("data", (chunk) => { append(stderr.write(chunk)); scanMarker(); });
     child.stdin?.on("error", () => { /* 远端提前断开时忽略 EPIPE */ });
     child.once("error", (error) => {
-      spawnError = String(error && error.message ? error.message : error);
+      spawnError = errorText(error);
       finish(null);
     });
     child.once("close", (code) => finish(code));

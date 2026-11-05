@@ -11,6 +11,7 @@ const { execFile } = require("child_process");
 const net = require("net");
 const path = require("path");
 const { bundledRuntimeDir } = require("./runtime-root");
+const { errorText } = require("./error-text");
 
 const PROXY_URL_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 const PROXY_NO_PROXY_KEYS = ["NO_PROXY", "no_proxy"];
@@ -129,7 +130,7 @@ function resolveUndici() {
     try { return require(candidate); } catch (error) { lastError = error; }
   }
   try { return require("undici"); } catch (error) { lastError = error; }
-  throw new Error(`找不到 undici，无法接管代理：${lastError && lastError.message ? lastError.message : lastError}`);
+  throw new Error(`找不到 undici，无法接管代理：${errorText(lastError)}`);
 }
 
 // 全局 fetch 换成同源 undici fetch + EnvHttpProxyAgent（与 OpenAI SDK 兼容，
@@ -191,7 +192,7 @@ if (process.env.PI_DESKTOP_APPLY_PROXY_ON_LOAD === "1" && explicitEnvProxyUrl())
   try {
     enableFetchProxy();
   } catch (error) {
-    console.error(`[pi-desktop] proxy preload failed: ${error && error.message ? error.message : error}`);
+    console.error(`[pi-desktop] proxy preload failed: ${errorText(error)}`);
   }
 }
 

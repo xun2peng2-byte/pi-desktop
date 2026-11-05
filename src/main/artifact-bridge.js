@@ -3,39 +3,13 @@
 // pi 扩展里的 artifact 工具经这个本机 HTTP 桥把内容交给主进程落盘：
 // 存储只由主进程管理（WSL 内核下扩展看到的路径与桌面不同），写完立即通知渲染层刷新。
 
-const crypto = require("node:crypto");
-const http = require("node:http");
 const { changesToContext } = require("./genui/state-store");
+const { LocalBridge } = require("./local-bridge");
 
 // 内容上限 2MB，JSON 转义后会略大一些。
 const BODY_LIMIT = 4 * 1024 * 1024;
 // 回给模型的 read 结果上限：太长时截断并提示用 update 精确修改。
 const READ_LIMIT = 200 * 1024;
-
-function readJson(request) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    request.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > BODY_LIMIT) {
-        reject(new Error("Artifact 请求体过大"));
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on("end", () => {
-      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); } catch { reject(new Error("Artifact 请求不是有效 JSON")); }
-    });
-    request.on("error", reject);
-  });
-}
-
-function sendJson(response, status, payload) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
-  response.end(JSON.stringify(payload));
-}
 
 class ArtifactBridge {
   constructor({ store, planModes = null, genuiStates = null, mapAgentPath = (value) => value, onChange = () => {}, onPlanChange = () => {} } = {}) {
@@ -45,9 +19,13 @@ class ArtifactBridge {
     this.onPlanChange = onPlanChange;
     this.mapAgentPath = mapAgentPath;
     this.onChange = onChange;
-    this.server = null;
-    this.bridge = null;
-    this.token = crypto.randomBytes(24).toString("hex");
+    this.localBridge = new LocalBridge({
+      routes: ["/artifact"],
+      limit: BODY_LIMIT,
+      messages: { tooLarge: "Artifact 请求体过大", invalid: "Artifact 请求不是有效 JSON" },
+      envKeys: { url: "PI_DESKTOP_ARTIFACT_BRIDGE", token: "PI_DESKTOP_ARTIFACT_TOKEN" },
+      handle: (body) => this.handle(body),
+    });
   }
 
   isPlanSession(sessionFile) {
@@ -55,7 +33,7 @@ class ArtifactBridge {
   }
 
   environment() {
-    return this.bridge ? { PI_DESKTOP_ARTIFACT_BRIDGE: this.bridge, PI_DESKTOP_ARTIFACT_TOKEN: this.token } : {};
+    return this.localBridge.environment();
   }
 
   /** 执行一次工具请求；返回值原样回给扩展。 */
@@ -112,33 +90,12 @@ class ArtifactBridge {
     return { ok: true, action, artifact: result.artifact, version: result.version };
   }
 
-  async startBridge() {
-    if (this.server) return this.bridge;
-    this.server = http.createServer(async (request, response) => {
-      if (request.method !== "POST" || request.url !== "/artifact" || request.headers.authorization !== `Bearer ${this.token}`) {
-        sendJson(response, 404, { ok: false, error: "not found" });
-        return;
-      }
-      try {
-        sendJson(response, 200, this.handle(await readJson(request)));
-      } catch (error) {
-        sendJson(response, 400, { ok: false, error: String(error && error.message ? error.message : error) });
-      }
-    });
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, "127.0.0.1", resolve);
-    });
-    this.bridge = `http://127.0.0.1:${this.server.address().port}`;
-    return this.bridge;
+  startBridge() {
+    return this.localBridge.start();
   }
 
-  async shutdown() {
-    if (!this.server) return;
-    const server = this.server;
-    this.server = null;
-    this.bridge = null;
-    await new Promise((resolve) => server.close(resolve));
+  shutdown() {
+    return this.localBridge.close();
   }
 }
 

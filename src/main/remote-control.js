@@ -1,7 +1,6 @@
 "use strict";
 
 const { randomBytes } = require("node:crypto");
-const QRCode = require("qrcode");
 const {
   createPairingSecret,
   encodeBase64Url,
@@ -11,6 +10,7 @@ const {
 } = require("./remote-crypto");
 const { RemoteSessionIndex } = require("./remote-sessions");
 const { RemoteDeviceRegistry, isDeviceId } = require("./remote-devices");
+const { errorText } = require("./error-text");
 
 // 30 天设备信任：扫一次管一个月，不再 1 小时过期反复扫码。
 const PAIRING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -34,9 +34,7 @@ const REMOTE_ACTIONS = new Set(["switch_project", "switch_session", "new_session
 // 手机可以在任意会话上直接执行的命令，均按会话文件定向路由。
 const SESSION_COMMANDS = new Set(["prompt", "abort", "extension_ui_response", "set_model", "set_thinking_level"]);
 
-function messageOf(error) {
-  return String(error && error.message ? error.message : error || "未知错误");
-}
+const messageOf = (error) => errorText(error || "未知错误");
 
 function localhost(hostname) {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
@@ -240,7 +238,8 @@ class RemoteControlManager {
     this.isDesktopFocused = options.isDesktopFocused || (() => false);
     this.WebSocket = options.WebSocket || globalThis.WebSocket;
     this.randomBytes = options.randomBytes || randomBytes;
-    this.qrcode = options.qrcode || QRCode;
+    // qrcode（连同 pngjs）加载约 10 ms，只有展示配对二维码时才需要。
+    this.qrcode = options.qrcode || null;
     this.now = options.now || Date.now;
     this.setTimeout = options.setTimeout || setTimeout;
     this.clearTimeout = options.clearTimeout || clearTimeout;
@@ -393,7 +392,7 @@ class RemoteControlManager {
       relayUrls,
       key: await importPairingKey(secret),
       pairUrl: url,
-      qrDataUrl: await this.qrcode.toDataURL(url, {
+      qrDataUrl: await (this.qrcode ||= require("qrcode")).toDataURL(url, {
         margin: 4,
         width: 320,
         color: { dark: "#000000ff", light: "#ffffffff" },

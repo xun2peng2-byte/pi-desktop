@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const { VIRTUAL_SESSION_PREFIX, kernelForVirtualSession, isKernelId } = require("./agent-kernels");
+const { errorText } = require("./error-text");
 
 // 旧版本切到 dsh 内核时会把 dsh 自己会话表里的会话并进索引，标题是 `dsh 会话 <id 前 8 位>`。
 // 那批条目既不是桌面端建的会话，也没有历史镜像，等于空会话：只做兼容过滤，不再产生新条目。
@@ -50,7 +51,7 @@ class AppConfigStore {
     } catch {
       // 备份失败不阻断启动，下面的警告仍然要说清楚发生了什么
     }
-    console.warn(`[pi-desktop] 配置文件无法解析，已备份为 ${backup}：${error && error.message ? error.message : error}`);
+    console.warn(`[pi-desktop] 配置文件无法解析，已备份为 ${backup}：${errorText(error)}`);
   }
 
   read() {
@@ -103,7 +104,7 @@ class AppConfigStore {
       this.writeFileAtomic(config);
     } catch (error) {
       // 仍然不让调用方失败（导航状态不该阻断界面），但不能再无声无息。
-      console.warn(`[pi-desktop] 配置写入失败：${error && error.message ? error.message : error}`);
+      console.warn(`[pi-desktop] 配置写入失败：${errorText(error)}`);
     }
   }
 
