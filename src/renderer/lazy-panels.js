@@ -197,6 +197,7 @@ window.GitPanel = LazyPanels.create("GitPanel", [
   "git-panel-events.js",
   "git-conflicts.js",
   "git-panel-ops.js",
+  "git-clone-dialog.js",
   "git-project-picker.js",
   "git-panel.js",
 ], "Git 面板");

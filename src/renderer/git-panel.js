@@ -2,7 +2,7 @@
 // 操作实现（提交、分支、远端、AI）在 git-panel-ops.js；HTML 构建在 git-panel-views.js
 "use strict";
 
-/* global GitViews, GitPanelOps, GitProjectPicker, SitePublishUi, FrontendPackUi, GitDiffView, GitModel, escapeHtml, refreshGitButton */
+/* global GitViews, GitPanelOps, GitProjectPicker, GitCloneDialog, SitePublishUi, FrontendPackUi, GitDiffView, GitModel, escapeHtml, refreshGitButton, renderProjects */
 
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
@@ -152,7 +152,7 @@ window.GitPanel = (() => {
     loadDiffPrefs();
     sitePublishUi = typeof SitePublishUi === "undefined" ? null : SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
     frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
-    projectPicker = GitProjectPicker.create({ ctx, gp, repoCwd, choose: switchProject });
+    projectPicker = GitProjectPicker.create({ ctx, gp, repoCwd, choose: switchProject, clone: cloneRepository });
     if (sitePublishUi) ctx.api.onGitSitePublishEvent((event) => sitePublishUi.onEvent(event));
     ctx.api.onGitFrontendPackEvent((event) => frontendPackUi.onEvent(event));
     ctx.api.gitProjAiDefaults().then((d) => {
@@ -224,7 +224,26 @@ window.GitPanel = (() => {
     const primary = inEmptyProject()
       ? '<button class="btn btn-send" id="gp-open-project">打开项目文件夹…</button>'
       : '<button class="btn btn-send" id="gp-init-repo">初始化 Git 仓库</button>';
-    return `<div class="gp-error-actions">${primary}<button class="btn" id="gp-close-err">关闭</button></div>`;
+    return `<div class="gp-error-actions">${primary}<button class="btn" id="gp-clone-repo">克隆仓库…</button>` +
+      `<button class="btn" id="gp-close-err">关闭</button></div>`;
+  }
+
+  /** 克隆仓库：对话框完成克隆后把目录加入工作区，并把 Git 视图切到新仓库 */
+  async function cloneRepository() {
+    projectPicker.close();
+    const projects = (ctx.state.projects || []).filter((cwd) => !isEmptyProjectCwd(cwd));
+    const hint = inEmptyProject() ? projects[0] || "" : repoCwd();
+    const dir = await GitCloneDialog.open(ctx, { hintCwd: hint });
+    if (!dir) return null;
+    try {
+      ctx.state.projects = await ctx.api.addProject(dir);
+      if (typeof renderProjects === "function") renderProjects();
+    } catch (error) {
+      ctx.toast(`已克隆到 ${dir}，但加入工作区失败：${error.message || error}`, "error", 6000);
+    }
+    ctx.toast(`已克隆到 ${dir}`, "success", 4000);
+    await switchProject(dir);
+    return dir;
   }
 
   async function initRepo(button) {
@@ -1034,7 +1053,7 @@ window.GitPanel = (() => {
     renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
     saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
     msgEl, openPopForm, renderBranchPop, initRepo, openDiff, reloadDiff, reloadLog, loadMoreLog,
-    renderHistoryRows, saveDiffPrefs,
+    renderHistoryRows, saveDiffPrefs, cloneRepository,
     openFrontendPack: () => frontendPackUi && frontendPackUi.quickStart(),
     openSitePublish: () => sitePublishUi && sitePublishUi.quickStart(),
     openSitePublishOptions: () => sitePublishUi && sitePublishUi.open(),
@@ -1053,6 +1072,7 @@ window.GitPanel = (() => {
     close,
     isOpen,
     onProjectChanged,
+    cloneRepository,
     refresh: refreshAll, // 标签重新激活时同步最新状态
     // 供 ops 模块使用
     _ui: {

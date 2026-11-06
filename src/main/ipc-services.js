@@ -42,6 +42,9 @@ function registerGit(deps) {
     packager: deps.frontendPackager,
     publisher: deps.sitePublisher,
     contextCwds: deps.contextCwds,
+    dialog: deps.dialog,
+    BrowserWindow: deps.BrowserWindow,
+    getWindow: deps.getWindow,
     getCwd: (webContents) => deps.contextCwds.get(webContents.id) || deps.channelManager.getCurrentCwd() || process.cwd(),
   });
 }

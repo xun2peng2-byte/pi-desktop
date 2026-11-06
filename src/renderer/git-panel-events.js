@@ -10,7 +10,7 @@ window.GitPanelEvents = {
       renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
       saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, closeAiPop,
       msgEl, openPopForm, renderBranchPop, openFrontendPack, openSitePublish, openSitePublishOptions, initRepo,
-      openDiff, reloadDiff, reloadLog, loadMoreLog, renderHistoryRows, saveDiffPrefs,
+      openDiff, reloadDiff, reloadLog, loadMoreLog, renderHistoryRows, saveDiffPrefs, cloneRepository,
     } = env;
   // ---------------------------------------------------------------------------
   // 事件分发（委托，避免每次渲染重绑）
@@ -39,6 +39,7 @@ window.GitPanelEvents = {
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-init-repo") return initRepo(btn);
     if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
+    if (id === "gp-clone-repo") return cloneRepository();
     if (id === "gp-refresh") return refreshAll();
     if (id === "gp-frontend-pack") return openFrontendPack();
     if (id === "gp-site-publish") return openSitePublish();

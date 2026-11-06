@@ -2,8 +2,9 @@
 
 const { errorResult } = require("./ipc-result");
 const conflicts = require("./git-conflicts");
+const cloner = require("./git-clone");
 
-function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds }) {
+function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, getCwd, contextCwds, dialog, BrowserWindow, getWindow }) {
   ipcMain.handle("gitproj:setContext", (event, cwd) => {
     if (typeof cwd === "string" && cwd.trim()) contextCwds.set(event.sender.id, cwd.trim());
     else contextCwds.delete(event.sender.id);
@@ -77,6 +78,31 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
   ipcMain.handle("gitproj:undoPeek", (event, cwd) =>
     cwd === undefined ? invoke(event, operations.undoPeek) : invokeAtCwd(cwd, operations.undoPeek));
   handle("gitproj:genCommitMsg", operations.generateCommitMessage, (options) => [options || {}]);
+
+  // 克隆仓库：进度只推给发起克隆的窗口
+  const wrap = async (fn) => {
+    try {
+      return await fn();
+    } catch (error) {
+      return errorResult(error);
+    }
+  };
+  ipcMain.handle("gitproj:cloneDefaults", (_event, hintCwd) => wrap(() => cloner.defaults(hintCwd, app.getPath("home"))));
+  ipcMain.handle("gitproj:cloneInspect", (_event, target) => wrap(() => cloner.inspectTarget(target)));
+  ipcMain.handle("gitproj:clone", (event, payload) => wrap(() => cloner.clone(payload, (progress) => {
+    if (!event.sender.isDestroyed()) event.sender.send("git:cloneEvent", progress);
+  })));
+  ipcMain.handle("gitproj:cloneCancel", (_event, id) => wrap(() => cloner.cancel(id)));
+  ipcMain.handle("gitproj:pickCloneDir", (event, defaultPath) => wrap(async () => {
+    if (!dialog) return { ok: false, error: "当前环境不支持选择目录" };
+    const parent = (BrowserWindow && BrowserWindow.fromWebContents(event.sender)) || (getWindow && getWindow()) || undefined;
+    const result = await dialog.showOpenDialog(parent, {
+      title: "选择克隆到的目录",
+      defaultPath: typeof defaultPath === "string" && defaultPath ? defaultPath : app.getPath("home"),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return { ok: true, path: result.canceled || !result.filePaths[0] ? null : result.filePaths[0] };
+  }));
   ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: operations.COMMIT_MSG_PROMPT }));
 
   if (packager) {

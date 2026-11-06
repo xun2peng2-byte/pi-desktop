@@ -5,9 +5,10 @@
 /* global escapeHtml, projectName, isEmptyProjectCwd, pickAndAddProject, PROJ_MENU_SVGS */
 
 window.GitProjectPicker = {
-  create({ ctx, gp, repoCwd, choose }) {
+  create({ ctx, gp, repoCwd, choose, clone }) {
     const CARET = '<svg class="gp-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    const ADD_ICON = '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>';
+    const OPEN_ICON = PROJ_MENU_SVGS.folder;
+    const CLONE_ICON = '<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>';
     let open = false;
     let query = "";
 
@@ -48,14 +49,17 @@ window.GitProjectPicker = {
       if (!pop) return;
       pop.classList.toggle("hidden", !open);
       if (!open) return;
+      // 与 PyCharm 项目菜单一致：顶部是「打开…」「克隆仓库…」，下面是可搜索的项目列表
       pop.innerHTML =
+        `<div class="gp-proj-acts">` +
+        `<button class="gp-pop-act" type="button" data-proj-act="browse">${OPEN_ICON}<span class="gp-pop-act-label">打开…</span></button>` +
+        (clone ? `<button class="gp-pop-act" type="button" data-proj-act="clone">${CLONE_ICON}<span class="gp-pop-act-label">克隆仓库…</span></button>` : "") +
+        `</div>` +
         `<div class="gp-pop-search">` +
         `<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>` +
         `<input id="gp-proj-q" type="text" placeholder="搜索项目…" value="${escapeHtml(query)}" spellcheck="false" autocomplete="off" />` +
         `</div>` +
-        `<div class="gp-pop-body" id="gp-proj-list" role="listbox"></div>` +
-        `<div class="gp-proj-foot"><button class="gp-pop-act" type="button" data-proj-act="browse">${ADD_ICON}` +
-        `<span class="gp-pop-act-label">浏览其他目录…</span></button></div>`;
+        `<div class="gp-pop-body" id="gp-proj-list" role="listbox"></div>`;
       renderList();
       if (focus) {
         const q = document.getElementById("gp-proj-q");
@@ -129,6 +133,10 @@ window.GitProjectPicker = {
       if (!btn) return;
       if (btn.id === "gp-proj-btn") return toggle();
       if (btn.dataset.projAct === "browse") return browse();
+      if (btn.dataset.projAct === "clone") {
+        close();
+        return clone();
+      }
       pick(btn.dataset.cwd);
     }
 

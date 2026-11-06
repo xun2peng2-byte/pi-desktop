@@ -39,6 +39,13 @@ const CommandPalette = (() => {
         when: () => state.connected && state.activeMsgCount > 0 && !state.isStreaming,
       },
       { group: "面板", label: "Git 管理", keys: "git", kbd: "Ctrl+G", run: () => WorkspaceTabs.showPanel("git") },
+      {
+        group: "操作", label: "克隆 Git 仓库…", keys: "git clone repository kelong cangku",
+        // Git 面板按需加载：加载前 window.GitPanel 是带 load() 的代理，加载后被真实模块替换
+        run: () => Promise.resolve(typeof GitPanel.load === "function" ? GitPanel.load() : GitPanel)
+          .then((panel) => panel.cloneRepository())
+          .catch((error) => toast(`打开克隆对话框失败：${(error && error.message) || error}`, "error")),
+      },
       { group: "面板", label: "数据库", keys: "database db sql shujuku", kbd: "Ctrl+Shift+D", run: () => WorkspaceTabs.showPanel("db") },
       { group: "面板", label: "Token 用量看板", keys: "usage token cost yongliang", run: () => WorkspaceTabs.showPanel("usage") },
       { group: "面板", label: "Artifacts", keys: "artifacts artifact gallery chengpin yemian", run: () => WorkspaceTabs.showPanel("artifacts") },

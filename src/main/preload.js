@@ -254,6 +254,16 @@ contextBridge.exposeInMainWorld("piDesktop", {
   gitProjUndo: (payload, cwd) => ipcRenderer.invoke("gitproj:undo", payload, cwd),
   gitProjUndoPeek: (cwd) => ipcRenderer.invoke("gitproj:undoPeek", cwd),
   gitProjGenCommitMsg: (opts) => ipcRenderer.invoke("gitproj:genCommitMsg", opts),
+  gitProjCloneDefaults: (hintCwd) => ipcRenderer.invoke("gitproj:cloneDefaults", hintCwd),
+  gitProjCloneInspect: (target) => ipcRenderer.invoke("gitproj:cloneInspect", target),
+  gitProjClone: (payload) => ipcRenderer.invoke("gitproj:clone", payload),
+  gitProjCloneCancel: (id) => ipcRenderer.invoke("gitproj:cloneCancel", id),
+  gitProjPickCloneDir: (defaultPath) => ipcRenderer.invoke("gitproj:pickCloneDir", defaultPath),
+  onGitCloneEvent: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("git:cloneEvent", listener);
+    return () => ipcRenderer.removeListener("git:cloneEvent", listener);
+  },
   gitProjAiDefaults: () => ipcRenderer.invoke("gitproj:aiDefaults"),
   gitFrontendPackStatus: () => ipcRenderer.invoke("gitproj:frontendPackStatus"),
   gitFrontendPackStart: () => ipcRenderer.invoke("gitproj:frontendPackStart"),
