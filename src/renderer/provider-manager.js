@@ -1211,7 +1211,8 @@ async function enrichDraftModels() {
   }
   pvDraft.models = res.models;
   renderProviderFormUI();
-  toast(res.enrichedCount ? `已自动补全 ${res.enrichedCount} 项模型配置` : "现有模型配置已完整", "info");
+  if (!res.enrichedCount && res.catalogWarning) toast(`未补全任何配置（${res.catalogWarning}）`, "warning");
+  else toast(res.enrichedCount ? `已自动补全 ${res.enrichedCount} 项模型配置` : "现有模型配置已完整", "info");
 }
 
 async function discoverProviderModels() {
@@ -1571,7 +1572,15 @@ async function autofillModelForm() {
   m.querySelector("#pm-reasoning").dispatchEvent(new Event("change"));
   button.disabled = false;
   button.textContent = "自动填写";
-  toast(res.enrichedCount ? `已自动填写 ${res.enrichedCount} 项配置` : "未找到该模型的元数据", res.enrichedCount ? "info" : "warning");
+  const match = Array.isArray(res.matches) ? res.matches[0] : null;
+  if (!res.enrichedCount) {
+    toast(res.catalogWarning ? `未找到该模型的元数据（${res.catalogWarning}）` : "未找到该模型的元数据", "warning");
+    return;
+  }
+  const origin = match
+    ? `（来源：${match.source === "models.dev" ? "models.dev" : "内置模型库"} · ${match.provider}${match.id !== id ? ` / ${match.id}` : ""}）`
+    : "";
+  toast(`已自动填写 ${res.enrichedCount} 项配置${origin}`, "info");
 }
 
 async function saveProvider() {

@@ -138,6 +138,58 @@ window.GitViews = (() => {
     );
   }
 
+  /** Unix 秒 → 中文相对时间（主进程固定英文输出，相对时间统一在界面格式化） */
+  function relTime(seconds, now = Date.now()) {
+    if (!seconds) return "";
+    const diff = Math.max(0, now / 1000 - seconds);
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
+    if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))} 个月前`;
+    return `${Math.floor(diff / (86400 * 365))} 年前`;
+  }
+
+  function absTime(seconds) {
+    if (!seconds) return "";
+    const d = new Date(seconds * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 提交图（分道布局见 GitModel.GraphLayout）
+  // ---------------------------------------------------------------------------
+
+  const GRAPH = { laneW: 14, rowH: 48, maxLanes: 12, colors: 8 };
+
+  function graphX(lane) {
+    return 9 + Math.min(lane, GRAPH.maxLanes) * GRAPH.laneW;
+  }
+
+  function graphPath(fromLane, toLane, y1, y2) {
+    const x1 = graphX(fromLane);
+    const x2 = graphX(toLane);
+    if (x1 === x2) return `M${x1} ${y1}V${y2}`;
+    const my = (y1 + y2) / 2;
+    return `M${x1} ${y1}C${x1} ${my} ${x2} ${my} ${x2} ${y2}`;
+  }
+
+  /** 单行提交图：上半段从行顶到节点，下半段从节点到行底；行高固定，相邻行的线首尾相接 */
+  function graphSvg(row) {
+    const lanes = Math.min(Math.max(row.width, row.lane + 1, 1), GRAPH.maxLanes + 1);
+    const width = graphX(lanes - 1) + 9;
+    const mid = GRAPH.rowH / 2;
+    const edges = row.edges.map((e) => {
+      const d = e.lower ? graphPath(e.from, e.to, mid, GRAPH.rowH) : graphPath(e.from, e.to, 0, mid);
+      return `<path class="gp-gl gp-gl-${e.color % GRAPH.colors}" d="${d}"/>`;
+    }).join("");
+    const cls = `gp-gn gp-gl-${row.color % GRAPH.colors}${row.isMerge ? " merge" : ""}`;
+    const node = `<circle class="${cls}" cx="${graphX(row.lane)}" cy="${mid}" r="${row.isMerge ? 3.6 : 4}"/>`;
+    // 全局 svg 规则把图标固定为 15px，这里用内联尺寸覆盖，保证与行高逐像素对齐
+    return `<svg class="gp-graph" width="${width}" height="${GRAPH.rowH}" style="width:${width}px;height:${GRAPH.rowH}px" viewBox="0 0 ${width} ${GRAPH.rowH}" aria-hidden="true">${edges}${node}</svg>`;
+  }
+
   /** 提交推送状态徽章；无远端时主进程不标注 pushed 字段，不显示 */
   function pushStateBadgeHtml(c) {
     if (c.pushed === true) return `<span class="gp-push pushed" data-tip="已提交并推送到远端">已推送</span>`;
@@ -145,26 +197,35 @@ window.GitViews = (() => {
     return "";
   }
 
-  /** 提交历史列表 */
-  function historyHtml(commits, { selectedHash = "" } = {}) {
-    if (!commits.length) {
+  /**
+   * 提交历史列表。graphRows 与 commits 一一对应时绘制提交图（搜索过滤后行不连续，不传）；
+   * hasMore 时末尾放「加载更多」行，滚动到底也会自动加载。
+   */
+  function historyHtml(commits, { selectedHash = "", graphRows = null, hasMore = false, loadingMore = false, filtered = false } = {}) {
+    if (!commits.length && !hasMore) {
       return `<div class="gp-empty">没有符合条件的提交记录</div>`;
     }
-    return commits
+    const rows = commits
       .map(
-        (c) =>
+        (c, i) =>
           `<div class="gp-commit-row ${c.hash === selectedHash ? "sel" : ""}" data-hash="${escapeHtml(c.hash)}" data-tip="${escapeHtml(c.hash)}">` +
-          avatarHtml(c.author) +
+          (graphRows && graphRows[i] ? graphSvg(graphRows[i]) : avatarHtml(c.author)) +
           `<div class="gp-commit-main">` +
           `<div class="gp-commit-subject">${escapeHtml(c.subject)}${refBadgesHtml(c.refs)}</div>` +
           `<div class="gp-commit-meta">` +
           `<span class="mono gp-commit-hash">${escapeHtml(c.short)}</span>` +
           `<span class="gp-commit-author">${escapeHtml(c.author)}</span>` +
-          `<span>${escapeHtml(c.date)}</span>` +
+          `<span data-tip="${escapeHtml(absTime(c.time))}">${escapeHtml(relTime(c.time))}</span>` +
           pushStateBadgeHtml(c) +
           `</div></div></div>`
       )
       .join("");
+    const more = hasMore
+      ? `<div class="gp-hist-more">${loadingMore ? `<span class="spinner"></span> 正在加载…`
+        : `<button class="gp-mini-btn" id="gp-hist-more">加载更多提交</button>`}` +
+        (filtered ? `<span class="gp-hist-more-hint">搜索只覆盖已加载的提交</span>` : "") + `</div>`
+      : "";
+    return (rows || `<div class="gp-empty">已加载的提交中没有匹配项</div>`) + more;
   }
 
   /** 提交详情：完整信息 + 提交人 + 更改的文件（点击文件看该提交的改动） */
@@ -194,7 +255,7 @@ window.GitViews = (() => {
       (d.body ? `<pre class="gp-cd-body">${escapeHtml(d.body)}</pre>` : "") +
       `<div class="gp-cd-meta">` +
       `<div class="gp-cd-row"><span class="gp-cd-k">提交人</span><span class="gp-cd-v">${avatarHtml(d.author)}${escapeHtml(d.author)}${d.email ? ` <span class="gp-cd-dim">&lt;${escapeHtml(d.email)}&gt;</span>` : ""}</span></div>` +
-      `<div class="gp-cd-row"><span class="gp-cd-k">时间</span><span class="gp-cd-v">${escapeHtml(d.date)} <span class="gp-cd-dim">（${escapeHtml(d.rel)}）</span></span></div>` +
+      `<div class="gp-cd-row"><span class="gp-cd-k">时间</span><span class="gp-cd-v">${escapeHtml(d.date)} <span class="gp-cd-dim">（${escapeHtml(relTime(d.time))}）</span></span></div>` +
       `<div class="gp-cd-row"><span class="gp-cd-k">提交</span><span class="gp-cd-v mono gp-cd-hash" data-tip="${escapeHtml(d.full)}">${escapeHtml(d.full)}</span>` +
       `<button class="gp-mini-btn" id="gp-cd-copy" data-tip="复制完整 hash">复制</button></div>` +
       (d.merge ? `<div class="gp-cd-row"><span class="gp-cd-k">类型</span><span class="gp-cd-v">合并提交（相对第一父提交展示改动）</span></div>` : "") +
@@ -427,6 +488,7 @@ window.GitViews = (() => {
           `<path d="M12.4 9.3l-2.1 2.9h1.9l-.4 2.4 2.1-2.9h-1.9l.4-2.4z" stroke-linejoin="round"/></svg>` +
           `一键打标签并推送<span class="gp-ctx-tagname mono">${escapeHtml(data.nextTag)}</span></div>`
         : "") +
+      commitOpsMenuHtml(data) +
       `<div class="gp-ctx-item" data-ctx="tag">` +
       `<svg viewBox="0 0 16 16"><path d="M2.5 2.5h5.2l5.8 5.8a1.5 1.5 0 010 2.1l-3.1 3.1a1.5 1.5 0 01-2.1 0L2.5 7.7V2.5z" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor" stroke="none"/></svg>` +
       `创建标签…</div>` +
@@ -434,6 +496,30 @@ window.GitViews = (() => {
       `<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1.5 1.5 0 00-1.5-1.5H4a1.5 1.5 0 00-1.5 1.5v7A1.5 1.5 0 004 12h1.5" stroke-linecap="round"/></svg>` +
       `复制完整 hash</div>` +
       `</div>`
+    );
+  }
+
+  const COMMIT_CTX_ICONS = {
+    checkout: '<circle cx="8" cy="8" r="2.4"/><path d="M8 1.8v3.8M8 10.4v3.8" stroke-linecap="round"/>',
+    branch: '<circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/>',
+    pick: '<path d="M3.5 8h7M8 5l3 3-3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 3.5v9" stroke-linecap="round"/>',
+    revert: '<path d="M6.5 3.5L3.5 6.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 6.5h5.7a3.5 3.5 0 010 7H7.5" stroke-linecap="round"/>',
+    reset: '<path d="M2.8 8a5.2 5.2 0 109.5-2.9M12.6 2.4v2.8H9.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  };
+
+  /** 提交右键菜单中的历史操作：检出 / 新建分支 / 拣选 / 还原 / 重置 */
+  function commitOpsMenuHtml(data) {
+    const item = (act, icon, label, cls = "") =>
+      `<div class="gp-ctx-item${cls}" data-ctx="${act}"><svg viewBox="0 0 16 16">${icon}</svg>${label}</div>`;
+    const sep = '<div class="gp-ctx-sep"></div>';
+    return (
+      item("checkout-rev", COMMIT_CTX_ICONS.checkout, "检出此提交（游离 HEAD）") +
+      item("branch-here", COMMIT_CTX_ICONS.branch, "从此提交新建分支…") +
+      sep +
+      item("cherry-pick", COMMIT_CTX_ICONS.pick, data.isHead ? "拣选到当前分支（已在当前分支）" : "拣选到当前分支（cherry-pick）", data.isHead ? " disabled" : "") +
+      item("revert", COMMIT_CTX_ICONS.revert, "还原此提交（revert）") +
+      item("reset", COMMIT_CTX_ICONS.reset, "将当前分支重置到这里…", " danger") +
+      sep
     );
   }
 
@@ -566,5 +652,8 @@ window.GitViews = (() => {
     return html.join("");
   }
 
-  return { changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml, statusMeta, latestTags, nextPatchTag };
+  return {
+    changesHtml, historyHtml, historyBarHtml, commitDetailHtml, branchesHtml, branchPopBodyHtml, ctxMenuHtml, diffHtml,
+    statusMeta, latestTags, nextPatchTag, relTime, absTime, graphSvg,
+  };
 })();

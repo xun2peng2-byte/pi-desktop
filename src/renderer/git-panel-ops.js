@@ -20,10 +20,47 @@ window.GitPanelOps = (() => {
     }
   }
 
+  /** 主进程按失败类型归类（errorKind），这里给出可操作的中文说明；原始 Git 输出放进详情 */
+  const ERROR_HINTS = {
+    auth: "认证失败，请检查远端凭据（SSH 密钥、访问令牌或凭据助手）",
+    locked: "仓库正被其他 Git 进程占用（index.lock），请稍后重试；确认没有 Git 进程在运行时可删除 .git/index.lock",
+    notRepository: "当前目录不是 Git 仓库",
+    untrackedOverwrite: "未跟踪的文件会被覆盖，请先移走或提交这些文件",
+    localChanges: "本地改动会被覆盖，请先提交或暂存（stash）这些改动",
+    rejected: "远端拒绝了推送（远端有新提交），请先拉取更新",
+    notMerged: "分支包含尚未合并的提交",
+    nothingToCommit: "没有可提交的改动",
+    hookFailed: "Git 钩子检查未通过，详情见输出",
+    notFound: "提交、分支或路径不存在",
+    noGit: "未找到 git 可执行文件，请确认已安装 Git 并加入 PATH",
+    timeout: "Git 命令超时（网络或钩子长时间无响应）",
+  };
+
   function fail(ctx, prefix, r, actions = []) {
     const error = cleanRecoveryText(r && r.error, 2000) || "未知错误";
-    const detail = cleanRecoveryText(r && r.detail, 120000) || null;
-    ctx.showErrorToast(`${prefix}：${error}`, detail, actions);
+    const hint = r && ERROR_HINTS[r.errorKind];
+    const detail = cleanRecoveryText([hint ? error : "", r && r.detail].filter(Boolean).join("\n\n"), 120000) || null;
+    ctx.showErrorToast(`${prefix}：${hint || error}`, detail, actions);
+  }
+
+  /** 带「撤销」按钮的提示（丢弃文件 / 回滚行都在 stash 或内存里留有备份） */
+  function undoToast(ctx, text, onUndo, ms = 8000) {
+    const toast = document.createElement("div");
+    toast.className = "toast info";
+    toast.textContent = `${text} `;
+    const undo = document.createElement("button");
+    undo.className = "toast-detail-link";
+    undo.textContent = "撤销";
+    undo.addEventListener("click", async () => {
+      undo.disabled = true;
+      try {
+        if (await onUndo()) NotificationCenter.dismiss(toast);
+      } finally {
+        undo.disabled = false;
+      }
+    });
+    toast.appendChild(undo);
+    NotificationCenter.mount(toast, { ms });
   }
 
   function cleanRecoveryText(value, maxLength) {
@@ -345,21 +382,16 @@ window.GitPanelOps = (() => {
     const r = await ctx.api.gitProjDiscard(paths);
     if (!r || !r.ok) return fail(ctx, "丢弃更改失败", r);
     if (r.backup) {
-      const toast = document.createElement("div");
-      toast.className = "toast info";
-      toast.textContent = "已丢弃更改（Git stash 中有备份） ";
-      const undo = document.createElement("button");
-      undo.className = "toast-detail-link";
-      undo.textContent = "撤销";
-      undo.addEventListener("click", async () => {
+      undoToast(ctx, "已丢弃更改（Git stash 中有备份）", async () => {
         const result = await ctx.api.gitProjRestoreDiscard(r.backup);
-        if (!result || !result.ok) return fail(ctx, "恢复更改失败，备份仍保留在 Git stash", result);
-        NotificationCenter.dismiss(toast);
+        if (!result || !result.ok) {
+          fail(ctx, "恢复更改失败，备份仍保留在 Git stash", result);
+          return false;
+        }
         ctx.toast("已恢复更改", "success");
         done({ full: false });
-      });
-      toast.appendChild(undo);
-      NotificationCenter.mount(toast, { ms: 5000 });
+        return true;
+      }, 5000);
     } else ctx.toast("没有需要丢弃的更改", "info", 2500);
     done({ full: false });
   }
@@ -386,6 +418,225 @@ window.GitPanelOps = (() => {
     if (!r || !r.ok) return fail(ctx, "写入 .gitignore 失败", r);
     ctx.toast(r.already ? `.gitignore 已包含 ${path}` : `已将 ${path} 加入 .gitignore`, "info", 3000);
     done({ full: false });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 按块 / 按行：暂存、取消暂存、回滚（作用于当前打开的 diff）
+  // ---------------------------------------------------------------------------
+
+  const LINE_ACTION_LABELS = { stage: "暂存", unstage: "取消暂存", discard: "回滚" };
+
+  async function doApplyLines(ctx, gp, done, { action, lines, hunks }) {
+    if (gp.busy || gp.committing) return;
+    const target = gp.diffTarget;
+    const data = gp.diffData;
+    if (!target || !data || !data.fingerprint || !LINE_ACTION_LABELS[action]) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    const label = LINE_ACTION_LABELS[action];
+    gp.busy = `正在${label}…`;
+    GitPanel._ui.renderHeader();
+    let r;
+    try {
+      r = await ctx.api.gitProjApplyLines({ file: target.file, action, fingerprint: data.fingerprint, lines, hunks }, cwd);
+    } finally {
+      gp.busy = null;
+      GitPanel._ui.renderHeader();
+    }
+    if (!r || !r.ok) {
+      if (r && r.stale) {
+        ctx.toast(r.error, "warning", 4000);
+        GitPanel._ui.reloadDiff();
+        done({ full: false });
+        return;
+      }
+      return fail(ctx, `${label}失败`, r);
+    }
+    gp.diffSel = new Set();
+    if (action === "discard" && r.backup) {
+      undoToast(ctx, "已回滚所选改动", async () => {
+        const restored = await ctx.api.gitProjRestoreLines(r.backup, cwd);
+        if (!restored || !restored.ok) {
+          fail(ctx, "恢复失败", restored);
+          return false;
+        }
+        ctx.toast("已恢复回滚的改动", "success", 2500);
+        GitPanel._ui.reloadDiff();
+        done({ full: false });
+        return true;
+      });
+    }
+    GitPanel._ui.reloadDiff();
+    done({ full: false });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 提交历史上的操作：检出 / 拣选 / 还原 / 重置
+  // ---------------------------------------------------------------------------
+
+  function commitTitle(menu) {
+    const subject = String(menu.subject || "").trim().slice(0, 50);
+    return subject ? `${menu.short}（${subject}）` : menu.short;
+  }
+
+  /** 拣选 / 还原产生冲突时交给冲突编辑器，提示用户处理后点「继续」 */
+  function historyConflict(ctx, r, name) {
+    fail(ctx, `${name}时发生冲突`, r);
+    ctx.toast(`点击冲突文件打开合并编辑器，处理后点击「继续${name}」`, "warning", 10000);
+  }
+
+  async function doCheckoutRevision(ctx, gp, done, menu) {
+    const yes = await ctx.confirmDialog({
+      title: "检出提交",
+      message: `检出 ${commitTitle(menu)} 将进入「游离 HEAD」状态：不在任何分支上，新提交不属于任何分支。\n确定继续吗？`,
+      okText: "检出",
+    });
+    if (!yes) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    await run(ctx, gp, done, `正在检出 ${menu.short}…`, async () => {
+      const r = await ctx.api.gitProjCheckoutRevision({ hash: menu.hash }, cwd);
+      if (r && r.ok) return ctx.toast(`已检出 ${menu.short}（游离 HEAD）`, "info", 3000);
+      if (r && r.dirtyConflict) return checkoutDirtyFlow(ctx, menu.hash);
+      fail(ctx, "检出提交失败", r);
+    });
+  }
+
+  async function doBranchFrom(ctx, gp, done, menu) {
+    const name = await ctx.confirmDialog({
+      title: "从此提交新建分支",
+      message: `基于 ${commitTitle(menu)} 新建分支并切换过去。`,
+      okText: "新建并切换",
+      input: { placeholder: "新分支名称", label: "新分支名称" },
+    });
+    if (!name) return;
+    return doCreateBranch(ctx, gp, done, { name, startPoint: menu.hash });
+  }
+
+  async function doCherryPick(ctx, gp, done, menu) {
+    const branch = (gp.status && gp.status.branch) || "当前 HEAD";
+    const yes = await ctx.confirmDialog({
+      title: "拣选提交",
+      message: `把 ${commitTitle(menu)} 的改动作为新提交应用到「${branch}」。合并提交会相对第一父提交拣选。`,
+      okText: "拣选",
+    });
+    if (!yes) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    await run(ctx, gp, done, `正在拣选 ${menu.short}…`, async () => {
+      const r = await ctx.api.gitProjCherryPick({ hash: menu.hash }, cwd);
+      if (r && r.ok) return ctx.toast(`已拣选 ${menu.short} 到 ${branch}`, "info", 3000);
+      if (r && r.conflict) return historyConflict(ctx, r, "拣选");
+      fail(ctx, "拣选失败", r);
+    });
+  }
+
+  async function doRevert(ctx, gp, done, menu) {
+    const yes = await ctx.confirmDialog({
+      title: "还原提交",
+      message: `生成一个新提交来撤消 ${commitTitle(menu)} 的改动（不改写历史，可安全推送）。`,
+      okText: "还原",
+    });
+    if (!yes) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    await run(ctx, gp, done, `正在还原 ${menu.short}…`, async () => {
+      const r = await ctx.api.gitProjRevert({ hash: menu.hash }, cwd);
+      if (r && r.ok) return ctx.toast(`已还原 ${menu.short}`, "info", 3000);
+      if (r && r.conflict) return historyConflict(ctx, r, "还原");
+      fail(ctx, "还原失败", r);
+    });
+  }
+
+  const RESET_MODES = [
+    { value: "mixed", label: "Mixed：保留工作区改动，取消暂存（默认）" },
+    { value: "soft", label: "Soft：只移动分支，改动保留在暂存区" },
+    { value: "keep", label: "Keep：丢弃这些提交，保留不冲突的本地改动" },
+    { value: "hard", label: "Hard：丢弃这些提交和全部本地改动（不可恢复）" },
+  ];
+
+  /** 重置方式选择框；返回所选方式或 null（取消） */
+  function resetDialog(ctx, gp, menu) {
+    const modal = ctx.els.appModal;
+    const overlay = ctx.els.appModalOverlay;
+    const branch = (gp.status && gp.status.branch) || "HEAD";
+    return new Promise((resolve) => {
+      modal.innerHTML = `<h3>重置当前分支</h3>` +
+        `<div class="modal-message">「${escapeHtml(branch)}」将指向 ${escapeHtml(commitTitle(menu))}。之后的提交不会立刻消失，可通过撤销或 reflog 找回。</div>` +
+        `<div>重置方式${UiSelect.markup({ inputId: "gp-reset-mode", triggerId: "gp-reset-mode-trigger", ariaLabel: "重置方式", value: "mixed", options: RESET_MODES })}</div>` +
+        `<div class="modal-buttons"><button class="btn" id="gp-reset-cancel">取消</button><button class="btn btn-stop" id="gp-reset-ok">重置</button></div>`;
+      const close = (value) => {
+        overlay.classList.add("hidden");
+        overlay.onclick = null;
+        modal.onkeydown = null;
+        resolve(value);
+      };
+      modal.querySelector("#gp-reset-cancel").onclick = () => close(null);
+      modal.querySelector("#gp-reset-ok").onclick = () => close(modal.querySelector("#gp-reset-mode").value);
+      UiSelect.bind(modal);
+      modal.onkeydown = (event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          close(null);
+        }
+      };
+      overlay.onclick = (event) => {
+        if (event.target === overlay) close(null);
+      };
+      overlay.classList.remove("hidden");
+      modal.querySelector("#gp-reset-mode-trigger").focus();
+    });
+  }
+
+  async function doReset(ctx, gp, done, menu) {
+    const mode = await resetDialog(ctx, gp, menu);
+    if (!mode) return;
+    if (mode === "hard") {
+      const sure = await ctx.confirmDialog({
+        title: "确认 Hard 重置",
+        message: "Hard 重置会永久丢弃工作区和暂存区中尚未提交的全部改动（撤销只能找回提交，找不回这些改动）。\n确定继续吗？",
+        okText: "丢弃改动并重置",
+        danger: true,
+      });
+      if (!sure) return;
+    }
+    const cwd = gp.cwd || ctx.state.cwd;
+    await run(ctx, gp, done, `正在重置到 ${menu.short}…`, async () => {
+      const r = await ctx.api.gitProjReset({ hash: menu.hash, mode }, cwd);
+      if (!r || !r.ok) return fail(ctx, "重置失败", r);
+      ctx.toast(`已重置到 ${menu.short}（${mode}）`, "info", 3000);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 撤销上一次操作（会话内，按仓库记录；主进程校验状态未被改动后才执行）
+  // ---------------------------------------------------------------------------
+
+  const UNDO_NOTES = {
+    commit: "提交中的改动会回到暂存区，工作区不变。",
+    amend: "恢复修正前的提交，修正时加入的改动回到暂存区。",
+    merge: "分支回到合并前的提交；本地改动会被覆盖时 Git 会拒绝执行。",
+    pull: "分支回到拉取前的提交；本地改动会被覆盖时 Git 会拒绝执行。",
+    cherryPick: "移除拣选产生的提交；本地改动会被覆盖时 Git 会拒绝执行。",
+    revert: "移除还原产生的提交；本地改动会被覆盖时 Git 会拒绝执行。",
+    reset: "分支回到重置前的提交。hard 重置当时丢弃的未提交改动无法找回。",
+    checkout: "切换回操作前所在的分支或提交。",
+    createBranch: "删除新建的分支（若已切换过去，先切回原分支）。",
+    deleteBranch: "在原提交上重新创建该分支。",
+    renameBranch: "把分支改回原来的名字。",
+  };
+
+  async function doUndo(ctx, gp, done) {
+    const entry = gp.undoEntry;
+    if (!entry || gp.busy || gp.committing) return;
+    const yes = await ctx.confirmDialog({
+      title: "撤销操作",
+      message: `撤销「${entry.label}」？\n${UNDO_NOTES[entry.kind] || ""}`,
+      okText: "撤销",
+    });
+    if (!yes) return;
+    const cwd = gp.cwd || ctx.state.cwd;
+    await run(ctx, gp, done, "正在撤销…", async () => {
+      const r = await ctx.api.gitProjUndo({ expectId: entry.id }, cwd);
+      if (!r || !r.ok) return fail(ctx, "撤销失败", r);
+      ctx.toast(`已撤销：${r.label}`, "success", 3000);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -507,6 +758,13 @@ window.GitPanelOps = (() => {
     doIgnoreFile,
     doCommit,
     doGenerate,
+    doApplyLines,
+    doCheckoutRevision,
+    doBranchFrom,
+    doCherryPick,
+    doRevert,
+    doReset,
+    doUndo,
     _buildCommitRecoveryPrompt: buildCommitRecoveryPrompt,
   };
 })();

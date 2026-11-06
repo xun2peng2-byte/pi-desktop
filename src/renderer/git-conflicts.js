@@ -1,6 +1,6 @@
 "use strict";
 
-/* global escapeHtml, GitPanel, UiSelect */
+/* global escapeHtml, GitPanel, GitModel, UiSelect */
 window.GitConflictUi = (() => {
   const names = { merge: "合并", rebase: "变基", "cherry-pick": "拣选", revert: "还原" };
   const cwdOf = (ctx, gp) => gp.cwd || ctx.state.cwd;
@@ -27,15 +27,88 @@ window.GitConflictUi = (() => {
       `<pre tabindex="0">${escapeHtml(text)}</pre></section>`;
   }
 
+  /** 合并结果里剩余的冲突块：逐块采用 ours / theirs / 两者（ours 在前），或跳到该块编辑 */
+  function blocksHtml(gp) {
+    const data = gp.conflictData;
+    if (!data || !data.editable) return "";
+    const rebase = data.operation === "rebase";
+    const parsed = GitModel.parseConflictMarkers(String(gp.conflictDraft || "").split("\n"));
+    if (!parsed.blocks.length) {
+      return parsed.reliable
+        ? `<div class="gp-cb-done">合并结果中已没有冲突标记，确认内容后点击「保存结果并标记已解决」。</div>`
+        : `<div class="gp-cb-warn">冲突标记不完整或已被手工修改，请直接编辑合并结果。</div>`;
+    }
+    const ours = rebase ? "目标分支" : "当前版本";
+    const theirs = rebase ? "重放的提交" : "传入版本";
+    const rows = parsed.blocks.map((b, i) =>
+      `<div class="gp-cb-row"><button class="gp-cb-goto" data-block-goto="${i}" data-tip="在编辑框中选中这一块">冲突 ${i + 1}` +
+      `<span class="gp-cb-lines">第 ${b.begin + 1}–${b.finish + 1} 行</span></button>` +
+      `<span class="gp-cb-acts">` +
+      `<button class="gp-mini-btn" data-block="${i}" data-block-choice="ours" data-tip="保留${ours}（${escapeHtml(b.oursLabel || "ours")}）的这段内容">采用${ours}</button>` +
+      `<button class="gp-mini-btn" data-block="${i}" data-block-choice="theirs" data-tip="保留${theirs}（${escapeHtml(b.theirsLabel || "theirs")}）的这段内容">采用${theirs}</button>` +
+      `<button class="gp-mini-btn" data-block="${i}" data-block-choice="both" data-tip="两段都保留：${ours}在前，${theirs}在后">两者都要</button>` +
+      `</span></div>`).join("");
+    return `<div class="gp-cb-head">剩余 ${parsed.blocks.length} 处冲突${parsed.reliable ? "" : "（部分标记不完整，建议手工编辑）"}</div>${rows}`;
+  }
+
+  function renderBlocks(gp) {
+    const box = document.getElementById("gp-conflict-blocks");
+    if (box) box.innerHTML = blocksHtml(gp);
+  }
+
+  let blocksTimer = null;
+  function scheduleBlocks(gp) {
+    clearTimeout(blocksTimer);
+    blocksTimer = setTimeout(() => renderBlocks(gp), 150);
+  }
+
+  /** 逐块采用：只改编辑框里的草稿，保存仍走「保存结果并标记已解决」的指纹校验 */
+  function acceptBlock(ctx, gp, index, choice) {
+    let next;
+    try {
+      next = GitModel.resolveConflictBlock(gp.conflictDraft || "", index, choice);
+    } catch (error) {
+      ctx.toast(error.message || String(error), "warning", 4000);
+      renderBlocks(gp);
+      return;
+    }
+    gp.conflictDraft = next;
+    const ta = document.getElementById("gp-conflict-result");
+    if (ta) {
+      const top = ta.scrollTop;
+      ta.value = next;
+      ta.scrollTop = top;
+    }
+    renderBlocks(gp);
+  }
+
+  /** 在编辑框中选中某个冲突块并滚动到可见 */
+  function gotoBlock(gp, index) {
+    const ta = document.getElementById("gp-conflict-result");
+    if (!ta) return;
+    const lines = ta.value.split("\n");
+    const block = GitModel.parseConflictMarkers(lines).blocks[index];
+    if (!block) return renderBlocks(gp);
+    const offset = (line) => lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, 0);
+    const start = offset(block.begin);
+    const end = offset(block.finish + 1) - 1;
+    ta.focus();
+    ta.setSelectionRange(start, Math.max(start, end));
+    const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 19;
+    ta.scrollTop = Math.max(0, block.begin * lineHeight - ta.clientHeight / 3);
+  }
+
   function render(gp) {
     const data = gp.conflictData;
     if (!data) return `<div class="gp-empty">正在读取冲突文件…</div>`;
     const rebase = data.operation === "rebase";
+    // textarea 开头的换行会被 HTML 解析吞掉，因此额外补一个，草稿首行为空行时也不丢
     const editor = data.editable
       ? `<textarea id="gp-conflict-result" aria-label="合并结果" spellcheck="false">\n${escapeHtml(gp.conflictDraft)}</textarea>`
       : `<p>不支持文本编辑。可采用整侧版本，或在外部工具处理后重新打开并标记为已解决。</p>`;
     return `<div class="gp-conflict-editor"><h3>${escapeHtml(data.file)}</h3>` +
       `<p>${rebase ? "变基时 ours 是目标分支及已重放提交，theirs 是当前重放的本地提交。" : "自动合并的非冲突内容已保留在结果中，请编辑冲突部分。"}</p>` +
+      (data.editable ? `<div class="gp-conflict-blocks" id="gp-conflict-blocks">${blocksHtml(gp)}</div>` : "") +
       `<div class="gp-conflict-columns">` + pane(rebase ? "目标分支（ours）" : "当前版本（ours）", data.ours, "ours") +
       `<section class="gp-conflict-pane"><h4>合并结果</h4>${editor}</section>` +
       pane(rebase ? "重放的本地提交（theirs）" : "传入版本（theirs）", data.theirs, "theirs") + `</div>` +
@@ -151,5 +224,5 @@ window.GitConflictUi = (() => {
     });
   }
 
-  return { statusHtml, render, open, resolve, finish, updateOptions };
+  return { statusHtml, render, open, resolve, finish, updateOptions, acceptBlock, gotoBlock, scheduleBlocks };
 })();

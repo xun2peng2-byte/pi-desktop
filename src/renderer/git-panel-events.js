@@ -1,6 +1,6 @@
 "use strict";
 
-/* global GitViews, GitPanelOps, escapeHtml */
+/* global GitViews, GitPanelOps, GitDiffView, GitConflictUi, escapeHtml */
 
 window.GitPanelEvents = {
   create(env) {
@@ -8,8 +8,9 @@ window.GitPanelEvents = {
       gp, panelEl, requestClose, refreshAll, refreshStatus, submitPopForm, renderBranchPopBody,
       toggleAiPop, resetAiPrompt, updateHistorySelection, closeBranchPop, dispatchPopAction,
       renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
-      saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
+      saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, closeAiPop,
       msgEl, openPopForm, renderBranchPop, openFrontendPack, openSitePublish, openSitePublishOptions, initRepo,
+      openDiff, reloadDiff, reloadLog, loadMoreLog, renderHistoryRows, saveDiffPrefs,
     } = env;
   // ---------------------------------------------------------------------------
   // 事件分发（委托，避免每次渲染重绑）
@@ -28,6 +29,13 @@ window.GitPanelEvents = {
     if (conflictFile) return GitConflictUi.open(env.ctx, gp, conflictFile.dataset.conflictFile);
     const conflictChoice = t.closest("[data-conflict-choice]");
     if (conflictChoice) return GitConflictUi.resolve({ ctx: env.ctx, gp, done: afterOp }, conflictChoice.dataset.conflictChoice);
+    const blockChoice = t.closest("[data-block-choice]");
+    if (blockChoice) return GitConflictUi.acceptBlock(env.ctx, gp, Number(blockChoice.dataset.block), blockChoice.dataset.blockChoice);
+    const blockGoto = t.closest("[data-block-goto]");
+    if (blockGoto) return GitConflictUi.gotoBlock(gp, Number(blockGoto.dataset.blockGoto));
+    if (id === "gp-undo") return GitPanelOps.doUndo(env.ctx, gp, afterOp);
+    if (id === "gp-hist-more") return loadMoreLog();
+    if (dispatchDiffClick(t, e)) return;
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-init-repo") return initRepo(btn);
     if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
@@ -76,6 +84,12 @@ window.GitPanelEvents = {
         copyText(menu.hash, `已复制 ${menu.short}`, 1500);
         return;
       }
+      if (!menu) return;
+      if (act === "checkout-rev") return GitPanelOps.doCheckoutRevision(env.ctx, gp, afterOp, menu);
+      if (act === "branch-here") return GitPanelOps.doBranchFrom(env.ctx, gp, afterOp, menu);
+      if (act === "cherry-pick" && !menu.isHead) return GitPanelOps.doCherryPick(env.ctx, gp, afterOp, menu);
+      if (act === "revert") return GitPanelOps.doRevert(env.ctx, gp, afterOp, menu);
+      if (act === "reset") return GitPanelOps.doReset(env.ctx, gp, afterOp, menu);
       return;
     }
 
@@ -145,8 +159,79 @@ window.GitPanelEvents = {
     if (fileRow && !t.classList.contains("gp-file-check")) showDiff(fileRow);
   }
 
+  // ---------------------------------------------------------------------------
+  // 差异视图：布局切换、块按钮、行选择
+  // ---------------------------------------------------------------------------
+
+  function dispatchDiffClick(t, e) {
+    const mode = t.closest("[data-dv-mode]");
+    if (mode) {
+      if (gp.diffMode !== mode.dataset.dvMode) {
+        gp.diffMode = mode.dataset.dvMode;
+        saveDiffPrefs();
+        renderTabContent();
+      }
+      return true;
+    }
+    const hunkAct = t.closest("[data-hunk-act]");
+    if (hunkAct) {
+      GitPanelOps.doApplyLines(env.ctx, gp, afterOp, { action: hunkAct.dataset.hunkAct, hunks: [Number(hunkAct.dataset.hunk)] });
+      return true;
+    }
+    const selAct = t.closest("[data-sel-act]");
+    if (selAct) {
+      if (selAct.dataset.selAct === "clear") {
+        gp.diffSel = new Set();
+        gp.diffAnchor = "";
+        syncDiffSelection();
+      } else {
+        GitPanelOps.doApplyLines(env.ctx, gp, afterOp, { action: selAct.dataset.selAct, lines: [...gp.diffSel] });
+      }
+      return true;
+    }
+    const pick = t.closest("[data-pick]");
+    if (pick) {
+      toggleLine(pick.dataset.pick, !!(e && e.shiftKey));
+      return true;
+    }
+    return false;
+  }
+
+  /** 单击切换一行；Shift 单击把起点到这里的改动行全部设为与起点相同的选中态 */
+  function toggleLine(key, range) {
+    const sel = new Set(gp.diffSel);
+    if (range && gp.diffAnchor) {
+      const keys = GitDiffView.selectableKeys(gp.diffData);
+      const a = keys.indexOf(gp.diffAnchor);
+      const b = keys.indexOf(key);
+      if (a >= 0 && b >= 0) {
+        const on = sel.has(gp.diffAnchor);
+        for (const k of keys.slice(Math.min(a, b), Math.max(a, b) + 1)) {
+          if (on) sel.add(k);
+          else sel.delete(k);
+        }
+      }
+    } else {
+      if (sel.has(key)) sel.delete(key);
+      else sel.add(key);
+      gp.diffAnchor = key;
+    }
+    gp.diffSel = sel;
+    syncDiffSelection();
+  }
+
+  function syncDiffSelection() {
+    GitDiffView.syncSelection(document.getElementById("gp-tab-content"), { target: gp.diffTarget, data: gp.diffData, selection: gp.diffSel });
+  }
+
   function onPanelChange(e) {
     const t = e.target;
+    if (t.id === "gp-dv-ws") {
+      gp.diffIgnoreWs = t.checked;
+      saveDiffPrefs();
+      reloadDiff();
+      return;
+    }
     if (t.id === "gp-amend") {
       gp.amend = t.checked;
       updateCommitControls();
@@ -184,7 +269,11 @@ window.GitPanelEvents = {
   }
 
   function onPanelInput(e) {
-    if (e.target.id === "gp-conflict-result") { gp.conflictDraft = e.target.value; return; }
+    if (e.target.id === "gp-conflict-result") {
+      gp.conflictDraft = e.target.value;
+      GitConflictUi.scheduleBlocks(gp);
+      return;
+    }
     if (e.target.id === "gp-msg") return autoGrowMsg(e.target);
     if (e.target.id === "gp-ai-prompt") return scheduleAiPromptSave(e.target.value);
     if (e.target.id === "gp-pop-q") {
@@ -195,20 +284,8 @@ window.GitPanelEvents = {
     if (e.target.id === "gp-hist-q") {
       gp.histQuery = e.target.value;
       saveHistFilters();
-      const rows = document.getElementById("gp-hist-rows");
-      if (rows && gp.log) rows.innerHTML = GitViews.historyHtml(filteredLog(), { selectedHash: gp.detailHash });
+      renderHistoryRows();
     }
-  }
-
-  /** 按当前过滤条件重载历史（切换分支 / 标签时） */
-  async function reloadLog() {
-    gp.log = null;
-    renderTabContent();
-    const epoch = env.contextEpoch;
-    const r = await env.ctx.api.gitProjLog({ branch: gp.histRef });
-    if (!gp.open || epoch !== env.contextEpoch) return;
-    gp.log = r && r.ok ? r.commits : [];
-    renderTabContent();
   }
 
   function onPanelKeydown(e) {
@@ -263,11 +340,14 @@ window.GitPanelEvents = {
     if (!row) return;
     e.preventDefault();
     const rect = panelEl().getBoundingClientRect();
+    const commit = (gp.log || []).find((c) => c.hash === row.dataset.hash);
     gp.ctxMenu = {
       type: "commit",
       hash: row.dataset.hash,
       short: row.dataset.hash.slice(0, 7),
-      subject: (row.querySelector(".gp-commit-subject") || {}).textContent || "",
+      subject: commit ? commit.subject : (row.querySelector(".gp-commit-subject") || {}).textContent || "",
+      // 当前 HEAD 指向的提交拣选到自己没有意义
+      isHead: !!(commit && /^HEAD(\s*->|$)/.test((commit.refs || "").split(",")[0].trim())),
       // 标签还没加载出来时不显示「一键打标签并推送」，避免把版本号算错
       nextTag: gp.branches ? GitViews.nextPatchTag(gp.branches.tags) : "",
       x: e.clientX - rect.left,
@@ -523,19 +603,9 @@ window.GitPanelEvents = {
     if (q) q.focus();
   }
 
-  async function showDiff(row) {
-    const key = row.dataset.key;
+  function showDiff(row) {
     const kind = row.dataset.kind;
-    const file = stripKind(key);
-    gp.diffTarget = { file, staged: kind === "staged", untracked: kind === "untracked" };
-    gp.tab = "diff";
-    gp.diffLoading = true;
-    renderTabContent();
-    const r = await env.ctx.api.gitProjDiff(gp.diffTarget);
-    gp.diffLoading = false;
-    if (!gp.diffTarget || gp.diffTarget.file !== file) return; // 已切换到其他文件
-    gp.diffData = r && r.ok ? { diff: r.diff, truncated: r.truncated } : null;
-    renderTabContent();
+    return openDiff({ file: stripKind(row.dataset.key), staged: kind === "staged", untracked: kind === "untracked" });
   }
 
   /** 提交信息输入框自适应高度（上限 5 行） */

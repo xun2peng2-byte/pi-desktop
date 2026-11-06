@@ -2,7 +2,7 @@
 // 操作实现（提交、分支、远端、AI）在 git-panel-ops.js；HTML 构建在 git-panel-views.js
 "use strict";
 
-/* global GitViews, GitPanelOps, GitProjectPicker, SitePublishUi, FrontendPackUi, escapeHtml, refreshGitButton */
+/* global GitViews, GitPanelOps, GitProjectPicker, SitePublishUi, FrontendPackUi, GitDiffView, GitModel, escapeHtml, refreshGitButton */
 
 window.GitPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast, showErrorDetail }
@@ -23,8 +23,14 @@ window.GitPanel = (() => {
       detail: null,
       detailLoading: false,
       diffTarget: null, // { file, staged, untracked, commit, commitShort }
-      diffData: null,
+      diffData: null, // { diff, truncated, lineOps, lineOpsReason, fingerprint }
       diffLoading: false,
+      diffSel: new Set(), // 选中的改动行（"块号:行号"），用于按行暂存 / 回滚
+      diffAnchor: "", // Shift 连选的起点
+      logHasMore: false,
+      logLoadingMore: false,
+      graphRows: null, // 与 log 一一对应的提交图行（GitModel.GraphLayout 增量生成）
+      undoEntry: null, // 可撤销的上一次操作 { id, kind, label }
       conflictData: null,
       conflictDraft: "",
       checked: new Set(), // 勾选的提交项 key（"staged:p" / "unstaged:p" / "?? p"）
@@ -46,15 +52,20 @@ window.GitPanel = (() => {
   }
 
   const CTX_KEYS = Object.keys(freshCtxState());
+  const LOG_PAGE = 200;
+  const DIFF_PREF_KEY = "piDesktop.gitDiff";
 
   const gp = Object.assign(
     {
       open: false,
       cwd: null, // 当前上下文绑定的仓库目录（null = 跟随当前项目）
       aiDefaultPrompt: "",
+      diffMode: "unified", // 差异布局偏好（全局）：unified | split
+      diffIgnoreWs: false,
     },
     freshCtxState()
   );
+  const graphLayouts = new WeakMap(); // log 数组 -> 增量分道布局（翻页时继续追加）
 
   const contextStore = new Map(); // cwd -> 上下文快照（切回标签时恢复视图状态）
   let contextEpoch = 0; // 每次切换上下文 +1：作废在途的异步响应，防止 A 仓库数据渲染到 B 标签
@@ -81,6 +92,7 @@ window.GitPanel = (() => {
     gp.committing = false;
     gp.detailLoading = false;
     gp.diffLoading = false;
+    gp.logLoadingMore = false;
     gp.branchPopOpen = false;
     gp.aiPopOpen = false;
     gp.ctxMenu = null;
@@ -117,8 +129,27 @@ window.GitPanel = (() => {
   // 初始化与上下文
   // ---------------------------------------------------------------------------
 
+  function loadDiffPrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DIFF_PREF_KEY)) || {};
+      gp.diffMode = saved.mode === "split" ? "split" : "unified";
+      gp.diffIgnoreWs = !!saved.ignoreWs;
+    } catch {
+      // 偏好读取失败时用默认值
+    }
+  }
+
+  function saveDiffPrefs() {
+    try {
+      localStorage.setItem(DIFF_PREF_KEY, JSON.stringify({ mode: gp.diffMode, ignoreWs: gp.diffIgnoreWs }));
+    } catch {
+      // 存不下偏好不影响使用
+    }
+  }
+
   function init(context) {
     ctx = context;
+    loadDiffPrefs();
     sitePublishUi = typeof SitePublishUi === "undefined" ? null : SitePublishUi.create({ ctx, gp, renderHeader, refreshAll });
     frontendPackUi = FrontendPackUi.create({ ctx, gp, renderHeader, refreshAll });
     projectPicker = GitProjectPicker.create({ ctx, gp, repoCwd, choose: switchProject });
@@ -134,9 +165,16 @@ window.GitPanel = (() => {
     panel.addEventListener("input", onPanelInput);
     panel.addEventListener("keydown", onPanelKeydown);
     panel.addEventListener("contextmenu", onPanelContextMenu);
+    // scroll 不冒泡：捕获阶段监听历史列表滚到底，自动加载下一页
+    panel.addEventListener("scroll", onPanelScroll, true);
     document.addEventListener("click", onDocumentClick);
     projectPicker.bind(panel);
     document.addEventListener("keydown", (e) => {
+      if (isUndoShortcut(e)) {
+        e.preventDefault();
+        GitPanelOps.doUndo(ctx, gp, afterOp);
+        return;
+      }
       if (e.key !== "Escape" || !gp.open) return;
       // 标签页模式：Git 标签不是当前标签时不响应
       if (window.WorkspaceTabs && !WorkspaceTabs.isActive("git")) return;
@@ -152,6 +190,16 @@ window.GitPanel = (() => {
 
   function panelEl() {
     return document.getElementById("git-panel");
+  }
+
+  /** Ctrl/⌘+Z：Git 视图激活、焦点不在输入框、没有弹窗时撤销上一次 Git 操作 */
+  function isUndoShortcut(e) {
+    if (!gp.open || !gp.undoEntry || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return false;
+    if (window.WorkspaceTabs && !WorkspaceTabs.isActive("git")) return false;
+    if (document.querySelector(".modal-overlay:not(.hidden)")) return false;
+    const el = document.activeElement;
+    if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return false;
+    return panelEl().contains(el) || el === document.body || !el;
   }
 
   function repoCwd() {
@@ -300,7 +348,10 @@ window.GitPanel = (() => {
     if (!gp.open) return;
     const epoch = contextEpoch;
     const cwd = gp.cwd || ctx.state.cwd;
-    const st = await ctx.api.gitWorkspaceChanges(cwd);
+    const [st, undoInfo] = await Promise.all([
+      ctx.api.gitWorkspaceChanges(cwd),
+      ctx.api.gitProjUndoPeek ? ctx.api.gitProjUndoPeek(cwd).catch(() => null) : null,
+    ]);
     if (!gp.open || epoch !== contextEpoch || cwd !== (gp.cwd || ctx.state.cwd)) return; // 期间切换了仓库上下文
     if (!st || !st.ok) {
       gp.status = null;
@@ -314,6 +365,7 @@ window.GitPanel = (() => {
     gp.notRepo = false;
     gp.loadError = null;
     gp.status = st;
+    gp.undoEntry = (undoInfo && undoInfo.ok && undoInfo.entry) || null;
     if (recovering) renderShell(); // 从「非仓库 / 加载失败」页恢复（如刚 git init）：先重建主界面骨架
     syncChecked();
     renderHeader();
@@ -339,12 +391,70 @@ window.GitPanel = (() => {
 
   async function loadRightPane() {
     const epoch = contextEpoch;
-    const [logRes, brRes] = await Promise.all([ctx.api.gitProjLog({ branch: gp.histRef }), ctx.api.gitProjBranches()]);
+    const ref = gp.histRef;
+    const [logRes, brRes] = await Promise.all([ctx.api.gitProjLog({ branch: ref, skip: 0, limit: LOG_PAGE }), ctx.api.gitProjBranches()]);
     if (!gp.open || epoch !== contextEpoch) return;
-    gp.log = logRes && logRes.ok ? logRes.commits : [];
+    if (ref === gp.histRef) setLog(logRes);
     gp.branches = brRes && brRes.ok ? brRes : { local: [], remote: [], tags: [] };
     renderTabContent();
     if (gp.branchPopOpen) renderBranchPop();
+  }
+
+  /** 第一页历史：重建提交图 */
+  function setLog(r) {
+    gp.log = r && r.ok ? r.commits : [];
+    gp.logHasMore = !!(r && r.ok && r.hasMore);
+    gp.logLoadingMore = false;
+    const layout = new GitModel.GraphLayout();
+    gp.graphRows = gp.log.map((c) => layout.append(c));
+    graphLayouts.set(gp.log, layout);
+  }
+
+  /** 按当前过滤条件重载历史（切换分支 / 标签时） */
+  async function reloadLog() {
+    gp.log = null;
+    gp.graphRows = null;
+    renderTabContent();
+    const epoch = contextEpoch;
+    const ref = gp.histRef;
+    const r = await ctx.api.gitProjLog({ branch: ref, skip: 0, limit: LOG_PAGE });
+    if (!gp.open || epoch !== contextEpoch || ref !== gp.histRef) return;
+    setLog(r);
+    renderTabContent();
+  }
+
+  /** 下一页历史：沿用同一个分道布局继续追加，页边界的分支线不断开 */
+  async function loadMoreLog() {
+    if (!gp.log || !gp.logHasMore || gp.logLoadingMore) return;
+    const epoch = contextEpoch;
+    const ref = gp.histRef;
+    const log = gp.log;
+    gp.logLoadingMore = true;
+    renderHistoryRows();
+    const r = await ctx.api.gitProjLog({ branch: ref, skip: log.length, limit: LOG_PAGE });
+    if (!gp.open || epoch !== contextEpoch || ref !== gp.histRef || gp.log !== log) return;
+    gp.logLoadingMore = false;
+    if (!r || !r.ok) {
+      ctx.showErrorToast("加载更多提交失败", r && r.error);
+      renderHistoryRows();
+      return;
+    }
+    // 两次读取之间有新提交时偏移会错位，按 hash 去重
+    const seen = new Set(log.map((c) => c.hash));
+    const layout = graphLayouts.get(log);
+    for (const c of r.commits) {
+      if (seen.has(c.hash)) continue;
+      log.push(c);
+      if (layout && gp.graphRows) gp.graphRows.push(layout.append(c));
+    }
+    gp.logHasMore = r.hasMore;
+    renderHistoryRows();
+  }
+
+  function onPanelScroll(e) {
+    const el = e.target;
+    if (!el || el.id !== "gp-hist-rows" || !gp.logHasMore || gp.logLoadingMore) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) loadMoreLog();
   }
 
   /** 历史搜索：本地按 subject / hash / author 过滤 */
@@ -504,6 +614,10 @@ window.GitPanel = (() => {
       `<button class="btn gp-op" id="gp-fetch" ${busy ? "disabled" : ""} data-tip="获取远端更新（git fetch --all --prune）">获取</button>` +
       `<button class="btn gp-op" id="gp-pull" ${busy ? "disabled" : ""} data-tip="拉取远端提交到当前分支（git pull）">拉取</button>` +
       `<button class="btn gp-op" id="gp-push" ${busy ? "disabled" : ""} data-tip="推送当前分支到远端（git push）">推送</button>` +
+      (gp.undoEntry
+        ? `<button class="icon-btn" id="gp-undo" ${busy ? "disabled" : ""} data-tip="撤销：${escapeHtml(gp.undoEntry.label)}（${PiPlatform.shortcut("Ctrl+Z")}）" aria-label="撤销上一次操作">` +
+          `<svg viewBox="0 0 16 16"><path d="M5.5 3.5L2.5 6.5l3 3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.5h6.7a4 4 0 010 8H7" stroke-linecap="round"/></svg></button>`
+        : "") +
       `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
       `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
       `</div>` +
@@ -562,17 +676,38 @@ window.GitPanel = (() => {
     }
   }
 
+  function historyListHtml() {
+    if (!gp.log) return loadingHtml("正在加载提交历史…", { rows: 8 });
+    const filtered = !!gp.histQuery.trim();
+    return GitViews.historyHtml(filteredLog(), {
+      selectedHash: gp.detailHash,
+      // 搜索过滤后的行不再连续，提交图只在未过滤时绘制
+      graphRows: filtered ? null : gp.graphRows,
+      hasMore: gp.logHasMore,
+      loadingMore: gp.logLoadingMore,
+      filtered,
+    });
+  }
+
   function renderHistory() {
     const box = document.getElementById("gp-tab-content");
     if (!box) return;
-    const listHtml = gp.log
-      ? GitViews.historyHtml(filteredLog(), { selectedHash: gp.detailHash })
-      : loadingHtml("正在加载提交历史…", { rows: 8 });
+    const graph = !!gp.log && !gp.histQuery.trim();
     box.innerHTML =
       `<div class="gp-hist-list">` +
       GitViews.historyBarHtml({ branches: gp.branches, refValue: gp.histRef, query: gp.histQuery }) +
-      `<div class="gp-hist-rows" id="gp-hist-rows">${listHtml}</div></div>` +
+      `<div class="gp-hist-rows${graph ? " graph" : ""}" id="gp-hist-rows">${historyListHtml()}</div></div>` +
       `<div class="gp-hist-detail" id="gp-hist-detail"></div>`;
+  }
+
+  /** 只重绘历史行（保留搜索框焦点与滚动位置） */
+  function renderHistoryRows() {
+    const rows = document.getElementById("gp-hist-rows");
+    if (!rows) return;
+    const top = rows.scrollTop;
+    rows.classList.toggle("graph", !!gp.log && !gp.histQuery.trim());
+    rows.innerHTML = historyListHtml();
+    rows.scrollTop = top;
   }
 
   function renderDetailPane() {
@@ -596,7 +731,50 @@ window.GitPanel = (() => {
     }
     if (gp.diffLoading) return loadingHtml("正在加载差异…");
     if (!gp.diffData) return `<div class="gp-empty">加载差异失败</div>`;
-    return GitViews.diffHtml({ ...gp.diffTarget, diff: gp.diffData.diff, truncated: gp.diffData.truncated });
+    return GitDiffView.render({
+      target: gp.diffTarget,
+      data: gp.diffData,
+      mode: gp.diffMode,
+      ignoreWs: gp.diffIgnoreWs,
+      selection: gp.diffSel,
+    });
+  }
+
+  function sameDiffTarget(a, b) {
+    return !!a && !!b && a.file === b.file && !!a.staged === !!b.staged && !!a.untracked === !!b.untracked && (a.commit || "") === (b.commit || "");
+  }
+
+  /** 打开某个文件的差异（更改列表 / 提交详情共用）；切换文件时清空行选择 */
+  async function openDiff(target) {
+    gp.diffTarget = target;
+    gp.diffSel = new Set();
+    gp.diffAnchor = "";
+    gp.tab = "diff";
+    gp.diffLoading = true;
+    renderTabContent();
+    await fetchDiff(target);
+  }
+
+  async function fetchDiff(target) {
+    const epoch = contextEpoch;
+    const r = await ctx.api.gitProjDiff({ ...target, ignoreWhitespace: gp.diffIgnoreWs });
+    if (epoch !== contextEpoch || !sameDiffTarget(gp.diffTarget, target)) return; // 已切换到其他文件
+    gp.diffLoading = false;
+    gp.diffData = r && r.ok ? r : null;
+    if (gp.tab === "diff") renderTabContent();
+  }
+
+  /** 按块 / 按行操作或切换「忽略空白」后重新读取当前 diff，保留滚动位置 */
+  async function reloadDiff() {
+    const target = gp.diffTarget;
+    if (!target || target.conflict) return;
+    const box = document.getElementById("gp-tab-content");
+    const top = box ? box.scrollTop : 0;
+    gp.diffSel = new Set();
+    gp.diffAnchor = "";
+    await fetchDiff(target);
+    const after = document.getElementById("gp-tab-content");
+    if (after && gp.tab === "diff") after.scrollTop = top;
   }
 
   /** 仅更新选中行高亮与详情面板（不重建搜索框，避免丢失输入焦点） */
@@ -630,16 +808,8 @@ window.GitPanel = (() => {
   }
 
   /** 详情中的文件 → 该提交对该文件的 diff */
-  async function showCommitFileDiff(file, hash, short) {
-    gp.diffTarget = { file, commit: hash, commitShort: short };
-    gp.tab = "diff";
-    gp.diffLoading = true;
-    renderTabContent();
-    const r = await ctx.api.gitProjDiff({ file, commit: hash });
-    if (!gp.diffTarget || gp.diffTarget.commit !== hash || gp.diffTarget.file !== file) return;
-    gp.diffLoading = false;
-    gp.diffData = r && r.ok ? { diff: r.diff, truncated: r.truncated } : null;
-    renderTabContent();
+  function showCommitFileDiff(file, hash, short) {
+    return openDiff({ file, commit: hash, commitShort: short });
   }
 
   function loadingHtml(text, { rows = 0 } = {}) {
@@ -863,7 +1033,8 @@ window.GitPanel = (() => {
     toggleAiPop, resetAiPrompt, updateHistorySelection, closeBranchPop, dispatchPopAction,
     renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
     saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
-    msgEl, openPopForm, renderBranchPop, initRepo,
+    msgEl, openPopForm, renderBranchPop, initRepo, openDiff, reloadDiff, reloadLog, loadMoreLog,
+    renderHistoryRows, saveDiffPrefs,
     openFrontendPack: () => frontendPackUi && frontendPackUi.quickStart(),
     openSitePublish: () => sitePublishUi && sitePublishUi.quickStart(),
     openSitePublishOptions: () => sitePublishUi && sitePublishUi.open(),
@@ -885,7 +1056,7 @@ window.GitPanel = (() => {
     refresh: refreshAll, // 标签重新激活时同步最新状态
     // 供 ops 模块使用
     _ui: {
-      renderHeader, renderChanges, renderTabContent, updateCommitControls, checkedPaths, msgEl,
+      renderHeader, renderChanges, renderTabContent, updateCommitControls, checkedPaths, msgEl, reloadDiff,
       aiSettings: loadAiSettings, sessionModelKey,
       frontendPackEvent: (event) => frontendPackUi && frontendPackUi.onEvent(event),
       sitePublishEvent: (event) => sitePublishUi && sitePublishUi.onEvent(event),

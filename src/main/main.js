@@ -260,7 +260,10 @@ const restartRecoveryStore = createRestartRecoveryStore({
 const modelsStore = new ModelsStore(getAgentDir());
 const thinkingEffortMigration = modelsStore.migrateThinkingEffort();
 if (thinkingEffortMigration.error) startup.startupWarnings.push(`模型思考配置迁移失败：${thinkingEffortMigration.error}`);
-const providerAutomation = new ProviderAutomation({ appRoot: APP_ROOT });
+const providerAutomation = new ProviderAutomation({
+  appRoot: APP_ROOT,
+  cacheDir: path.join(app.getPath("userData"), "model-catalog"),
+});
 const codexAccount = createCodexAccountService({
   resolvePiCli,
   getAgentDir,

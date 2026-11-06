@@ -66,6 +66,16 @@ function registerGitIpc({ ipcMain, app, git, operations, packager, publisher, ge
   handle("gitproj:fetch", operations.fetchAll, () => []);
   scoped("gitproj:pull", operations.pull);
   scoped("gitproj:push", operations.push);
+  scoped("gitproj:applyLines", operations.applyLines);
+  ipcMain.handle("gitproj:restoreLines", (event, backup, cwd) =>
+    cwd === undefined ? invoke(event, operations.restoreLines, [backup]) : invokeAtCwd(cwd, operations.restoreLines, [backup]));
+  scoped("gitproj:cherryPick", operations.cherryPick);
+  scoped("gitproj:revert", operations.revert);
+  scoped("gitproj:reset", operations.resetTo);
+  scoped("gitproj:checkoutRevision", operations.checkoutRevision);
+  scoped("gitproj:undo", operations.undo);
+  ipcMain.handle("gitproj:undoPeek", (event, cwd) =>
+    cwd === undefined ? invoke(event, operations.undoPeek) : invokeAtCwd(cwd, operations.undoPeek));
   handle("gitproj:genCommitMsg", operations.generateCommitMessage, (options) => [options || {}]);
   ipcMain.handle("gitproj:aiDefaults", () => ({ ok: true, prompt: operations.COMMIT_MSG_PROMPT }));
 

@@ -8,6 +8,8 @@ const path = require("path");
 const git = require("./git");
 const { resolvePiCli } = require("./pi-path");
 const { runPiOneShot } = require("./pi-oneshot");
+const undo = require("./git-undo");
+const patches = require("./git-patch");
 
 // ---------------------------------------------------------------------------
 // 参数校验
@@ -35,7 +37,7 @@ async function stage(cwd, files) {
   assertFiles(files);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["add", "--", ...files], root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   return { ok: true };
 }
 
@@ -49,7 +51,7 @@ async function unstage(cwd, files) {
       ? ["restore", "--staged", "--", ...files]
       : ["rm", "-r", "--cached", "--", ...files];
   const r = await git.runGit(args, root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   return { ok: true };
 }
 
@@ -58,18 +60,18 @@ async function discard(cwd, files) {
   assertFiles(files);
   const root = await mustRoot(cwd);
   const listed = await git.runGit(["ls-files", "-z", "--", ...files], root);
-  if (listed.code !== 0) return { ok: false, error: git.shortErr(listed) };
+  if (listed.code !== 0) return git.failure(listed);
   const trackedSet = new Set(listed.stdout.split("\0").filter(Boolean));
   const untracked = files.filter((file) => !trackedSet.has(file));
   if (untracked.length) {
     // 未跟踪文件先入索引才能进带 pathspec 的 stash；
     // 不能改用 stash push -u：它内部 git add 被 .gitignore 命中的目录时会失败
     const staged = await git.runGit(["add", "--", ...untracked], root);
-    if (staged.code !== 0) return { ok: false, error: git.shortErr(staged) };
+    if (staged.code !== 0) return git.failure(staged);
   }
   const before = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
   const saved = await git.runGit(["stash", "push", "-m", "PI Desktop 丢弃前备份", "--", ...files], root);
-  if (saved.code !== 0) return { ok: false, error: git.shortErr(saved) };
+  if (saved.code !== 0) return git.failure(saved);
   const after = await git.runGit(["rev-parse", "-q", "--verify", "refs/stash"], root);
   const backup = after.code === 0 && after.stdout.trim() !== before.stdout.trim() ? after.stdout.trim() : null;
   if (!backup) return { ok: true }; // 没有更改可丢弃
@@ -87,7 +89,7 @@ async function restoreDiscard(cwd, backup) {
   if (typeof backup !== "string" || !/^[0-9a-f]{40,64}$/.test(backup)) throw new Error("备份标识不合法");
   const root = await mustRoot(cwd);
   const result = await git.runGit(["stash", "apply", "--index", backup], root);
-  return result.code === 0 ? { ok: true } : { ok: false, error: git.shortErr(result) };
+  return result.code === 0 ? { ok: true } : git.failure(result);
 }
 
 /**
@@ -107,11 +109,11 @@ async function rollback(cwd, files) {
   }
   if (inHead.length) {
     const r = await git.runGit(["restore", "--source=HEAD", "--staged", "--worktree", "--", ...inHead], root);
-    if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+    if (r.code !== 0) return git.failure(r);
   }
   if (notInHead.length) {
     const r = await git.runGit(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ...notInHead], root);
-    if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+    if (r.code !== 0) return git.failure(r);
   }
   return { ok: true };
 }
@@ -180,7 +182,7 @@ async function commit(cwd, { message, files, amend = false }) {
   const untracked = files.filter((f) => f.startsWith("?? ")).map((f) => f.slice(3));
   if (untracked.length) {
     const add = await git.runGit(["add", "--", ...untracked], root);
-    if (add.code !== 0) return { ok: false, error: git.shortErr(add) };
+    if (add.code !== 0) return git.failure(add);
   }
   const paths = files.map((f) => (f.startsWith("?? ") ? f.slice(3) : f));
   const args = ["commit", "-F", "-"];
@@ -189,7 +191,7 @@ async function commit(cwd, { message, files, amend = false }) {
   if (amend && !paths.length) args.push("--only", "--allow-empty");
   args.push("--", ...paths);
   const r = await git.runGit(args, root, { input: message });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: [r.stdout, r.stderr].filter(Boolean).join("\n").trim() || null };
+  if (r.code !== 0) return git.failure(r, { detail: [r.stdout, r.stderr].filter(Boolean).join("\n").trim() || null });
   return { ok: true, output: r.stdout.trim() };
 }
 
@@ -215,7 +217,7 @@ async function checkout(cwd, name) {
   if (r.code !== 0) {
     const text = (r.stderr + r.stdout).toLowerCase();
     const dirtyConflict = text.includes("would be overwritten") || text.includes("local changes");
-    return { ok: false, error: git.shortErr(r), detail: (r.stderr || "").trim() || null, dirtyConflict };
+    return git.failure(r, { detail: (r.stderr || "").trim() || null, dirtyConflict });
   }
   return { ok: true };
 }
@@ -245,13 +247,16 @@ async function checkoutWithStash(cwd, name) {
 
 async function createBranch(cwd, { name, startPoint = "", checkout = true }) {
   assertBranchName(name);
+  if (startPoint && (typeof startPoint !== "string" || startPoint.startsWith("-") || /[\0\n]/.test(startPoint))) {
+    throw new Error("无效起点");
+  }
   const root = await mustRoot(cwd);
   const args = [checkout ? "checkout" : "branch"];
   if (checkout) args.push("-b");
   args.push(name);
   if (startPoint) args.push(startPoint);
   const r = await git.runGit(args, root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   return { ok: true };
 }
 
@@ -260,7 +265,7 @@ async function renameBranch(cwd, { oldName, newName }) {
   assertBranchName(newName);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["branch", "-m", oldName, newName], root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   return { ok: true };
 }
 
@@ -268,14 +273,14 @@ async function deleteBranch(cwd, { name, force = false }) {
   assertBranchName(name);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["branch", force ? "-D" : "-d", name], root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), notFullyMerged: /not fully merged/i.test(r.stderr) };
+  if (r.code !== 0) return git.failure(r, { notFullyMerged: /not fully merged/i.test(r.stderr) });
   return { ok: true };
 }
 
 async function branchRefInfo(root, name) {
   const fmt = "%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(push:remotename)%00%(push:remoteref)";
   const r = await git.runGit(["for-each-ref", `--format=${fmt}`, `refs/heads/${name}`], root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   const [localRef, trackingRef, remote, remoteRef, track, pushRemote, pushRemoteRef] = r.stdout.replace(/\r?\n$/, "").split("\0");
   if (localRef !== `refs/heads/${name}`) return { ok: false, error: `本地分支不存在：${name}` };
   return { ok: true, localRef, trackingRef, remote, remoteRef, pushRemote, pushRemoteRef, gone: track.includes("gone") };
@@ -297,7 +302,7 @@ async function updateBranch(cwd, name) {
   });
   if (r.code !== 0) {
     const detail = (r.stderr || r.stdout || "").trim() || null;
-    return { ok: false, error: git.shortErr(r), detail, nonFastForward: /non-fast-forward|rejected/i.test(detail || "") };
+    return git.failure(r, { detail, nonFastForward: /non-fast-forward|rejected/i.test(detail || "") });
   }
   return { ok: true, output: (r.stderr || r.stdout || "").trim() };
 }
@@ -325,7 +330,7 @@ async function pushBranch(cwd, name, expectedTarget) {
   if (r.code !== 0) {
     const detail = [r.stdout, r.stderr].filter(Boolean).join("\n").trim();
     const nonFastForward = /^!\t.*\[rejected\].*\((fetch first|non-fast-forward)\)/m.test(r.stdout);
-    return { ok: false, error: git.shortErr(r), detail, nonFastForward, target };
+    return git.failure(r, { detail, nonFastForward, target });
   }
   return { ok: true, output: (r.stdout || r.stderr || "").trim(), target };
 }
@@ -338,7 +343,7 @@ async function createTag(cwd, { name, hash = "", push = false }) {
   const args = ["tag", name];
   if (hash) args.push(hash);
   const r = await git.runGit(args, root);
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   if (!push) return { ok: true };
   const pushed = await pushTag(cwd, name);
   return { ok: true, pushed };
@@ -348,7 +353,7 @@ async function pushTag(cwd, name) {
   assertBranchName(name);
   const root = await mustRoot(cwd);
   const r = await git.runGit(["push", "origin", `refs/tags/${name}`], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || "").trim() || null };
+  if (r.code !== 0) return git.failure(r, { detail: (r.stderr || "").trim() || null });
   const upToDate = /Everything up-to-date/i.test(r.stderr + r.stdout);
   return { ok: true, upToDate };
 }
@@ -369,7 +374,7 @@ async function checkoutRemote(cwd, remoteName) {
   const exists = await git.runGit(["show-ref", "--verify", `refs/heads/${localName}`], root);
   if (exists.code === 0) return checkout(cwd, localName);
   const r = await git.runGit(["checkout", "--track", remoteName], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r), detail: (r.stderr || "").trim() || null };
+  if (r.code !== 0) return git.failure(r, { detail: (r.stderr || "").trim() || null });
   return { ok: true };
 }
 
@@ -380,7 +385,7 @@ async function checkoutRemote(cwd, remoteName) {
 async function fetchAll(cwd) {
   const root = await mustRoot(cwd);
   const r = await git.runGit(["fetch", "--all", "--prune"], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
-  if (r.code !== 0) return { ok: false, error: git.shortErr(r) };
+  if (r.code !== 0) return git.failure(r);
   return { ok: true, output: (r.stderr || r.stdout || "").trim() };
 }
 
@@ -390,7 +395,7 @@ async function operationResult(root, r) {
   const detail = [r.stdout, r.stderr].filter(Boolean).join("\n").trim();
   const conflict = st.conflicts.length > 0;
   if (r.code !== 0 || conflict) {
-    return { ok: false, error: conflict ? "存在未解决的文件冲突" : git.shortErr(r), detail, conflict, operation: st.operation };
+    return git.failure(r, { error: conflict ? "存在未解决的文件冲突" : git.shortErr(r), detail, conflict, operation: st.operation });
   }
   return { ok: true, output: detail, operation: st.operation };
 }
@@ -541,8 +546,132 @@ async function generateCommitMessage(cwd, { model = "", prompt = "" } = {}) {
   return result.ok ? { ok: true, message: result.text, hint, truncated } : result;
 }
 
-module.exports = {
-  COMMIT_MSG_PROMPT,
+// ---------------------------------------------------------------------------
+// 历史操作：拣选 / 还原 / 重置 / 检出修订（提交右键菜单）
+// ---------------------------------------------------------------------------
+
+const HASH_RE = /^[0-9a-f]{4,64}$/i;
+const RESET_MODES = new Set(["soft", "mixed", "hard", "keep"]);
+
+/** 校验并解析为完整提交 hash；之后的命令只传完整 hash，不会被当成选项或路径 */
+async function resolveCommit(root, hash) {
+  if (typeof hash !== "string" || !HASH_RE.test(hash)) throw new Error("无效提交 hash");
+  const r = await git.runGit(["rev-parse", "--verify", "-q", `${hash}^{commit}`], root);
+  if (r.code !== 0) throw new Error(`提交不存在：${hash}`);
+  return r.stdout.trim();
+}
+
+async function parentCount(root, full) {
+  const r = await git.runGit(["rev-list", "--parents", "-n", "1", full], root);
+  if (r.code !== 0) throw new Error(git.shortErr(r));
+  return Math.max(r.stdout.trim().split(/\s+/).length - 1, 0);
+}
+
+/** 合并 / 变基等进行中时拒绝新的历史操作，避免叠加出难以收拾的状态 */
+async function blockedByOperation(root) {
+  const st = await git.status(root);
+  if (!st.ok) return st;
+  if (st.operation || st.conflicts.length) {
+    return { ok: false, conflict: !!st.conflicts.length, operation: st.operation, error: "请先完成或中止当前的合并、变基或拣选" };
+  }
+  return null;
+}
+
+/** 把某个提交的改动应用到当前分支；合并提交相对第一父提交拣选 */
+async function cherryPick(cwd, { hash } = {}) {
+  const root = await mustRoot(cwd);
+  const full = await resolveCommit(root, hash);
+  const blocked = await blockedByOperation(root);
+  if (blocked) return blocked;
+  const mainline = (await parentCount(root, full)) > 1 ? ["-m", "1"] : [];
+  const r = await git.runGit(["cherry-pick", ...mainline, full], root, { timeoutMs: git.NETWORK_TIMEOUT_MS, env: { GIT_EDITOR: "true" } });
+  return operationResult(root, r);
+}
+
+/** 生成一个反向提交撤消某个提交；合并提交相对第一父提交还原 */
+async function revert(cwd, { hash } = {}) {
+  const root = await mustRoot(cwd);
+  const full = await resolveCommit(root, hash);
+  const blocked = await blockedByOperation(root);
+  if (blocked) return blocked;
+  const mainline = (await parentCount(root, full)) > 1 ? ["-m", "1"] : [];
+  const r = await git.runGit(["revert", "--no-edit", ...mainline, full], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  return operationResult(root, r);
+}
+
+/** 把当前分支重置到指定提交：soft 保留暂存、mixed 保留工作区、keep 保留不冲突的本地改动、hard 丢弃全部改动 */
+async function resetTo(cwd, { hash, mode = "mixed" } = {}) {
+  if (!RESET_MODES.has(mode)) throw new Error("无效重置方式");
+  const root = await mustRoot(cwd);
+  const full = await resolveCommit(root, hash);
+  const blocked = await blockedByOperation(root);
+  if (blocked) return blocked;
+  const r = await git.runGit(["reset", `--${mode}`, ...(mode === "mixed" ? ["-q"] : []), full], root);
+  if (r.code !== 0) return git.failure(r, { detail: [r.stdout, r.stderr].filter(Boolean).join("\n").trim() || null });
+  return { ok: true };
+}
+
+/** 检出某个提交（游离 HEAD）；本地改动冲突时与切换分支一样返回 dirtyConflict */
+async function checkoutRevision(cwd, { hash } = {}) {
+  const root = await mustRoot(cwd);
+  const full = await resolveCommit(root, hash);
+  const r = await git.runGit(["checkout", "--detach", full], root, { timeoutMs: git.NETWORK_TIMEOUT_MS });
+  if (r.code !== 0) {
+    const text = (r.stderr + r.stdout).toLowerCase();
+    const dirtyConflict = text.includes("would be overwritten") || text.includes("local changes");
+    return git.failure(r, { detail: (r.stderr || "").trim() || null, dirtyConflict });
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// 撤销记录：成功的本地写操作前后各读一次 HEAD，交给 git-undo 记录
+// ---------------------------------------------------------------------------
+
+const shortHash = (hash) => String(hash || "").slice(0, 7);
+
+/**
+ * 包装一个写操作：执行前读 HEAD（以及 capture 需要的引用），成功后读 HEAD，
+ * 由 describe 生成记录（label 等字段，返回 null 表示不记录）。记录失败不影响操作结果。
+ */
+function tracked(kind, fn, { capture, describe }) {
+  return async (cwd, ...args) => {
+    const root = await git.repoRoot(cwd);
+    if (!root) return fn(cwd, ...args);
+    let before = null;
+    let pre = null;
+    try {
+      before = await undo.headState(root);
+      pre = capture ? await capture(root, ...args) : null;
+    } catch {
+      before = null;
+    }
+    const result = await fn(cwd, ...args);
+    if (!before || !result || !result.ok) return result;
+    try {
+      const after = await undo.headState(root);
+      const info = await describe({ root, args, result, before, after, pre });
+      if (info) undo.record(root, { kind, before, after, ...info });
+    } catch {
+      // 读取状态失败只意味着这次不能撤销
+    }
+    return result;
+  };
+}
+
+const trackedCommit = tracked("commit", commit, {
+  capture: (root) => git.operationState(root),
+  describe: ({ args: [payload], pre }) => {
+    const subject = String((payload && payload.message) || "").split("\n")[0].slice(0, 60);
+    if (pre === "merge") return { kind: "merge", label: "完成合并提交" };
+    if (payload && payload.amend) return { kind: "amend", label: `修正提交「${subject}」` };
+    return { label: `提交「${subject}」` };
+  },
+});
+
+const checkoutLabel = (name) => ({ label: `切换到 ${name}` });
+
+const writeOps = {
   stage,
   unstage,
   discard,
@@ -550,21 +679,55 @@ module.exports = {
   rollback,
   deleteFiles,
   addToGitignore,
-  commit,
-  checkout,
-  checkoutWithStash,
-  createBranch,
-  renameBranch,
-  deleteBranch,
+  commit: trackedCommit,
+  checkout: tracked("checkout", checkout, { describe: ({ args: [name] }) => checkoutLabel(name) }),
+  checkoutWithStash: tracked("checkout", checkoutWithStash, { describe: ({ args: [name] }) => checkoutLabel(name) }),
+  checkoutRemote: tracked("checkout", checkoutRemote, { describe: ({ args: [name] }) => ({ label: `检出 ${name}` }) }),
+  checkoutRevision: tracked("checkout", checkoutRevision, {
+    describe: ({ args: [payload] }) => ({ label: `检出提交 ${shortHash(payload && payload.hash)}` }),
+  }),
+  createBranch: tracked("createBranch", createBranch, {
+    describe: async ({ root, args: [payload] }) => {
+      const hash = await undo.branchHash(root, payload.name);
+      return hash ? { name: payload.name, hash, label: `新建分支 ${payload.name}` } : null;
+    },
+  }),
+  renameBranch: tracked("renameBranch", renameBranch, {
+    describe: async ({ root, args: [payload] }) => {
+      const hash = await undo.branchHash(root, payload.newName);
+      return hash ? { name: payload.newName, oldName: payload.oldName, hash, label: `重命名分支 ${payload.oldName} → ${payload.newName}` } : null;
+    },
+  }),
+  deleteBranch: tracked("deleteBranch", deleteBranch, {
+    capture: (root, payload) => undo.branchHash(root, (payload && payload.name) || ""),
+    describe: ({ args: [payload], pre }) => (pre ? { name: payload.name, hash: pre, label: `删除分支 ${payload.name}` } : null),
+  }),
   updateBranch,
   pushBranch,
   createTag,
   pushTag,
-  merge,
-  checkoutRemote,
+  merge: tracked("merge", merge, { describe: ({ args: [name] }) => ({ label: `合并 ${name}` }) }),
   fetchAll,
-  pull,
+  pull: tracked("pull", pull, { describe: () => ({ label: "拉取更新" }) }),
   push,
+  cherryPick: tracked("cherryPick", cherryPick, { describe: ({ args: [p] }) => ({ label: `拣选 ${shortHash(p && p.hash)}` }) }),
+  revert: tracked("revert", revert, { describe: ({ args: [p] }) => ({ label: `还原 ${shortHash(p && p.hash)}` }) }),
+  resetTo: tracked("reset", resetTo, {
+    describe: ({ args: [p] }) => ({ mode: (p && p.mode) || "mixed", label: `重置到 ${shortHash(p && p.hash)}（${(p && p.mode) || "mixed"}）` }),
+  }),
+  applyLines: patches.applyLines,
+  restoreLines: patches.restoreLines,
+  undo: undo.undoLatest,
+};
+
+// 同一仓库的写操作串行：界面连点、AI 代理并发写时不会互相抢 index.lock。
+// 内部互相调用（push → pushBranch 等）用的是未包装的函数，不会自锁。
+const serializedOps = Object.fromEntries(Object.entries(writeOps).map(([name, fn]) => [name, git.serializeWrites(fn)]));
+
+module.exports = {
+  COMMIT_MSG_PROMPT,
+  ...serializedOps,
+  undoPeek: undo.peek,
   operationResult,
   generateCommitMessage,
 };

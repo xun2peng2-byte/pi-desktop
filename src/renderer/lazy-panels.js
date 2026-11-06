@@ -189,6 +189,8 @@ window.LazyPanels = (() => {
 
 window.GitPanel = LazyPanels.create("GitPanel", [
   "styles-git.css",
+  "git-model.js",
+  "git-diff-view.js",
   "git-panel-views.js",
   "site-publish-ui.js",
   "frontend-pack-ui.js",

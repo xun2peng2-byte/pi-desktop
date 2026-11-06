@@ -132,4 +132,4 @@ async function finish(cwd, { operation, abort = false }) {
   return operationResult(st.root, r);
 }
 
-module.exports = { read, resolve, finish };
+module.exports = { read, resolve: git.serializeWrites(resolve), finish: git.serializeWrites(finish) };
