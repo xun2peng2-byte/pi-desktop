@@ -11,12 +11,15 @@
 //            └ fallback    沙箱不可用时的静态 Markdown
 //
 // 产物形如：
-//   function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}
+//   function __dilSafe(evaluate,failureValue,site){try{return evaluate()}catch(error){…DIL.fault(error,site);return failureValue}}
 //   DIL.render(__dil.jsx(()=>{
 //     const __dilConstants=DIL.useConstants();
 //     const [tab,setTab] = DIL.useState("overview",{key:"tab"});
 //     return __dil.jsx("box",{gap:2},__dilConstants["0"], …);
 //   },{"key":"body:0"}));
+//
+// 保护罩吞掉的错误不会静默消失：沙箱按 site 编号记下来（DIL.fault），宿主再用结果里的 sites 表
+// 换成「第几行、哪段代码」，显示给用户，并交给模型修复。
 
 const { parse } = require("./parser");
 const { createGenerator } = require("./codegen");
@@ -26,9 +29,12 @@ const { lowerMarkdown } = require("./markdown");
 const { repairUndeclaredState, findFences } = require("./repair");
 const { lineCol } = require("./scanner");
 const { isStatement, isProgram } = require("./validate");
+const { describeDiagnostic, snippetOf } = require("./messages");
 
 const PROTOCOL_VERSION = 1;
-const SAFE_PRELUDE = "function __dilSafe(evaluate,failureValue){try{return evaluate()}catch{return failureValue}}";
+const SAFE_PRELUDE = "function __dilSafe(evaluate,failureValue,site){try{return evaluate()}catch(error){if(DIL.fault)DIL.fault(error,site);return failureValue}}";
+// sites 表的上限：每个保护罩一项，失控的源码不该把表撑到比程序本身还大。
+const MAX_SITES = 2000;
 // 单个界面的源码上限：提示词要求 8KB 以内，这里给足余量，只防失控输出拖垮编译与 IPC。
 const MAX_SOURCE_CHARS = 200 * 1024;
 
@@ -50,20 +56,24 @@ function compile(input) {
   }
   const { nodes, diagnostics: parseDiagnostics } = parse(source);
   diagnostics.push(...parseDiagnostics);
+  const sites = [];
+  const site = (pos, label, kind) => {
+    if (sites.length >= MAX_SITES) return -1;
+    sites.push({ ...lineCol(source, pos), kind, snippet: snippetOf(label) });
+    return sites.length - 1;
+  };
   const lowered = lowerMarkdown(nodes);
-  const { tree, constants, components, shimSources, invalid } = createGenerator().generate(lowered);
-  const declared = nodes.filter((n) => n.type === "stmt").flatMap((n) => splitStatements(n.code));
-  const implicit = repairUndeclaredState(nodes, declared.filter((c) => isStatement(rewriteStatement(c))));
+  const { tree, constants, components, shimSources, invalid } = createGenerator({ site }).generate(lowered);
+  const declared = nodes.filter((n) => n.type === "stmt").flatMap((n) => splitStatements(n.code).map((code) => ({ code, pos: n.pos })));
+  const implicit = repairUndeclaredState(nodes, declared.map((s) => s.code).filter((c) => isStatement(rewriteStatement(c))));
   // 解析不了的语句直接丢弃（它声明的名字交给隐式状态修复或元素级保护罩），而不是让整个程序失败。
-  const stmtNodes = nodes.filter((n) => n.type === "stmt");
   const dropped = [];
-  const valid = declared.filter((code) => {
+  const valid = declared.filter(({ code, pos }) => {
     if (isStatement(rewriteStatement(code))) return true;
-    const owner = stmtNodes.find((n) => n.code.includes(code.slice(0, 40))) || stmtNodes[0];
-    dropped.push({ code: "invalid_statement", action: "dropped", pos: owner ? owner.pos : 0, snippet: code.slice(0, 80) });
+    dropped.push({ code: "invalid_statement", action: "dropped", pos, snippet: code.slice(0, 80) });
     return false;
   });
-  const statements = [...implicit.statements, ...valid];
+  const statements = [...implicit.statements.map((code) => ({ code, pos: null })), ...valid];
   for (const r of [...implicit.repairs, ...findFences(nodes), ...dropped, ...invalid]) {
     const { pos, ...rest } = r;
     diagnostics.push({ ...rest, ...lineCol(source, pos) });
@@ -71,7 +81,7 @@ function compile(input) {
 
   const body = [
     "const __dilConstants=DIL.useConstants();",
-    ...statements.map((s) => `${rewriteStatement(s)};`),
+    ...statements.map((s) => `${rewriteStatement(s.code, s.pos == null ? undefined : () => site(s.pos, s.code, "statement"))};`),
     `return ${tree};`,
   ].join("\n");
 
@@ -90,10 +100,11 @@ function compile(input) {
     code,
     constants,
     requiredComponents: components,
-    stateKeys: stateKeysOf(statements),
+    stateKeys: stateKeysOf(statements.map((s) => s.code)),
     fallbackMarkdown,
-    diagnostics,
+    diagnostics: diagnostics.map(describeDiagnostic),
     diagnosticSummary: summarize(diagnostics),
+    sites,
     durationMs: Date.now() - started,
   };
 }

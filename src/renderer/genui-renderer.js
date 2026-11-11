@@ -972,5 +972,20 @@ window.GenuiRenderer = (() => {
     return "";
   }
 
-  return { mount, iconSvg, firstTitle, niceTicks, fmtNumber, components: Object.keys(FACTORIES) };
+  /** 元素树里宿主没有实现的标签（按出现顺序去重）：它们只画成占位，要报告给用户与模型。 */
+  function unknownTags(tree) {
+    const out = [];
+    const stack = tree ? [tree] : [];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || typeof node !== "object") continue;
+      const tag = node.t;
+      if (typeof tag === "string" && tag !== "#text" && tag !== "#frag" &&
+        !Object.prototype.hasOwnProperty.call(FACTORIES, tag) && !out.includes(tag)) out.push(tag);
+      if (Array.isArray(node.c)) for (let i = node.c.length - 1; i >= 0; i--) stack.push(node.c[i]);
+    }
+    return out;
+  }
+
+  return { mount, iconSvg, firstTitle, unknownTags, niceTicks, fmtNumber, components: Object.keys(FACTORIES) };
 })();

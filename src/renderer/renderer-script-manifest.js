@@ -13,6 +13,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "artifact-doc.js",
   "artifact-inline.js",
   "genui-segments.js",
+  "genui-problems.js",
   "genui-renderer.js",
   "genui-sandbox.js",
   "genui.js",

@@ -6,12 +6,15 @@
  *   const [tab,setTab] = DIL.useState("overview")
  *     → const [tab,setTab] = DIL.useState("overview",{key:"tab"})
  *   const n = period==="7"?7:12
- *     → const n = __dilSafe(()=>(period==="7"?7:12),undefined)
+ *     → const n = __dilSafe(()=>(period==="7"?7:12),undefined,3)
  *
  * The state variable's name becomes its *semantic key*: the address under which the
  * value is reported to `/dil/view_state` and fed back to the model next turn. Plain
  * declarations get the same per-expression guard as the tree, so one bad derived
- * value degrades to `undefined` instead of killing the render.
+ * value degrades to `undefined` instead of killing the render. The optional `site`
+ * (an index into the compile result's `sites`, or a function returning one, called only
+ * when the statement actually gets a guard) tells the host where a swallowed error came
+ * from; it is omitted when the statement is only being validated.
  */
 const { readBalanced, topLevelIndex } = require('./scanner');
 
@@ -30,7 +33,11 @@ function splitStatements(code) {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-function rewriteStatement(code) {
+function rewriteStatement(code, site) {
+  const at = () => {
+    const index = typeof site === 'function' ? site() : site;
+    return Number.isInteger(index) && index >= 0 ? `,${index}` : '';
+  };
   const src = code.trim().replace(/;\s*$/, '');
 
   const us = USE_STATE_DECL.exec(src);
@@ -47,12 +54,12 @@ function rewriteStatement(code) {
     const rhs = src.slice(pd[0].length).trim();
     if (!rhs || /^DIL\./.test(rhs)) return src; // hooks must run unguarded, in order
     if (topLevelIndex(rhs, ',') >= 0 || topLevelIndex(rhs, ';') >= 0) return src; // multi-declarator
-    return `${pd[1]} ${pd[2]} = __dilSafe(()=>(${rhs}),undefined)`;
+    return `${pd[1]} ${pd[2]} = __dilSafe(()=>(${rhs}),undefined${at()})`;
   }
   // Declarations must stay at function scope; a bare expression statement
   // (`items.sort(...)`, a stray identifier) can throw, so it gets its own guard.
   if (/^(const|let|var|function|async\s+function|class|if|for|while|switch|try|return)\b/.test(src)) return src;
-  return `try{${src}}catch{}`;
+  return `try{${src}}catch(__dilError){DIL.fault&&DIL.fault(__dilError${at() || ',-1'})}`;
 }
 
 /** The `useState` keys a list of statements declares, in order. */

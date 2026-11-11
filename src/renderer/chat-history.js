@@ -412,6 +412,8 @@ function createBlocksFromMessages(messages, options = {}) {
     const message = historyMessages[messageIndex];
     const previousMessage = messageIndex > 0 ? historyMessages[messageIndex - 1] : null;
     if (!message || !message.role) continue;
+    // 同轮自动修正留下的隐藏消息：记下被重写的界面，重建后它们照样折叠，新界面在下方
+    if (message.role === "custom" && message.customType === "pi-desktop-genui-autofix") window.GenUI?.markAutofix(message.details && message.details.hashes);
     if (message.role === "system" || (message.role === "custom" && message.display === false)) continue;
 
     if (message.role === "user") {

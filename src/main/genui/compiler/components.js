@@ -34,7 +34,11 @@ const raw = __dilSafe(()=>(Array.isArray(c.series) ? c.series.filter(s=>s && typ
 const series = __dilSafe(()=>((raw.length ? raw : [{dataKey:"value"}]).map(s=>({type:c.chartType,dataKey:s.dataKey,label:s.label ?? s.dataKey,stack:s.stack,valuePrefix:s.valuePrefix,valueSuffix:s.valueSuffix}))),[]);
 const xKey = __dilSafe(()=>(typeof c.xKey==="string" ? c.xKey : "name"),"name");
 const vertical = __dilSafe(()=>(c.chartType==="bar" && c.layout==="vertical"),false);
-if (!valid) return fallback;
+if (!valid) {
+if (!["bar","line","pie","scatter"].includes(c.chartType) && DIL.fault) DIL.fault({name:"ChartError",message:"<Chart> 的 chartType 只能是 bar、line、pie 或 scatter（收到 "+JSON.stringify(c.chartType ?? null)+"），图表没有显示"});
+else if (!Array.isArray(c.data) && DIL.fault) DIL.fault({name:"ChartError",message:"<Chart> 的 data 必须是对象数组，图表没有显示"});
+return fallback;
+}
 const meta = c.meta || {};
 return __dil.jsx("card",{"gap":3},
 typeof meta.title==="string" ? __dil.jsx("title",{"size":"sm"},meta.title) : null,

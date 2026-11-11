@@ -17,7 +17,33 @@
 .genui-tools button:focus-visible { outline: none; box-shadow: var(--ring); }
 .genui-tools svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .genui-placeholder { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--text-faint); font-size: 13px; }
-.genui-status { margin-top: 6px; color: var(--red); font-size: 12px; line-height: 1.5; }
+.genui-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; color: var(--red); font-size: 12px; line-height: 1.5; }
+.genui-status[hidden], .genui-problems[hidden] { display: none; }
+.genui-status-warning { color: color-mix(in srgb, var(--yellow) 62%, var(--text) 38%); }
+.genui-status-text { min-width: 0; overflow-wrap: anywhere; }
+.genui-status-btn {
+  flex: none; padding: 0 8px; height: 22px; border: 1px solid var(--border); border-radius: 6px;
+  background: transparent; color: var(--text-dim); font: inherit; cursor: pointer;
+}
+.genui-status-btn:hover { color: var(--text); background: var(--bg-hover); border-color: var(--border-strong); }
+.genui-status-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.genui-status-btn:disabled { opacity: .5; cursor: default; }
+.genui-status-fix { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 38%, transparent); }
+.genui-problems {
+  margin: 6px 0 0; padding: 8px 12px 8px 30px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+  color: var(--text-dim); font-size: 12px; line-height: 1.6;
+}
+.genui-problem + .genui-problem { margin-top: 3px; }
+.genui-problem::marker { color: var(--text-faint); }
+.genui-problem-error::marker { color: var(--red); }
+.genui-problem-where { margin-right: 6px; color: var(--text-faint); }
+.genui-superseded:not(.genui-superseded-open) > :not(.genui-superseded-note) { display: none; }
+.genui-superseded-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px;
+  border: 1px dashed var(--border-strong); border-radius: 10px; color: var(--text-dim); font-size: 12.5px; line-height: 1.5;
+}
+.genui-superseded-open .genui-superseded-note { margin-bottom: 8px; }
+.genui-problem-where code { padding: 0 4px; font: 11.5px/1.5 var(--mono); color: var(--text-dim); background: var(--tint); border-radius: 4px; overflow-wrap: anywhere; }
 .genui-source { margin: 6px 0 0; max-height: 420px; overflow: auto; padding: 12px 14px; background: var(--code-bg); border: 1px solid var(--border); border-radius: 12px; }
 .genui-source code { font: 12px/1.6 var(--mono); white-space: pre; color: var(--text-dim); }
 .genui-streaming .genui-view::after {

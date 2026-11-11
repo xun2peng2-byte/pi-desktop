@@ -337,6 +337,18 @@ contextBridge.exposeInMainWorld("piDesktop", {
   genuiCompile: (source) => ipcRenderer.invoke("genui:compile", { source }),
   genuiStateList: (sessionFile) => ipcRenderer.invoke("genui:state:list", { sessionFile }),
   genuiStateSave: (payload) => ipcRenderer.invoke("genui:state:save", payload),
+  genuiProblemsReport: (payload) => ipcRenderer.invoke("genui:problems:report", payload),
+  genuiValidateResult: (payload) => ipcRenderer.invoke("genui:validate:result", payload),
+  onGenuiValidate: (callback) => {
+    const listener = (_event, request) => callback(request);
+    ipcRenderer.on("genui:validate", listener);
+    return () => ipcRenderer.removeListener("genui:validate", listener);
+  },
+  onGenuiAutofix: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("genui:autofix", listener);
+    return () => ipcRenderer.removeListener("genui:autofix", listener);
+  },
   worktreesList: () => ipcRenderer.invoke("worktrees:list"),
   worktreesInspect: (project) => ipcRenderer.invoke("worktrees:inspect", { project }),
   worktreesCreate: (project, name) => ipcRenderer.invoke("worktrees:create", { project, name }),

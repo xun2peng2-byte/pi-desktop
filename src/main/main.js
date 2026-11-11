@@ -86,7 +86,8 @@ const { registerArtifactIpc } = require("./artifacts-ipc");
 const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
 const { SCHEME: PREVIEW_SCHEME, SCHEME_PRIVILEGE: PREVIEW_SCHEME_PRIVILEGE, createFilePreviewService } = require("./file-preview");
 const { GenuiStateStore } = require("./genui/state-store");
-const { registerGenuiIpc } = require("./genui/ipc");
+const { registerGenuiIpc, createCompileCache } = require("./genui/ipc");
+const { validateAnswer, createSandboxRequester } = require("./genui/autofix");
 const { PlanModeStore, registerPlanModeIpc } = require("./plan-modes");
 const { WorktreeStore, createWorktreeService, registerWorktreeIpc } = require("./worktrees");
 const { registerAppIpc } = require("./app-ipc");
@@ -293,10 +294,15 @@ const planModeStore = new PlanModeStore({ file: path.join(app.getPath("userData"
 const broadcastPlanMode = (payload) => sendToRenderer("planMode:changed", payload);
 registerPlanModeIpc({ ipcMain, store: planModeStore, onChange: broadcastPlanMode });
 const genuiStateStore = new GenuiStateStore({ root: path.join(app.getPath("userData"), "genui-state") });
-registerGenuiIpc({ ipcMain, store: genuiStateStore });
+// 同轮自动修正的「试跑」只在主窗口渲染层的 pi-genui 沙箱里执行模型代码
+const genuiSandbox = createSandboxRequester({ getWindow: () => win });
+const genuiValidateCompile = createCompileCache(16);
+registerGenuiIpc({ ipcMain, store: genuiStateStore, sandboxRequester: genuiSandbox });
 const artifactBridge = new ArtifactBridge({
   store: artifactStore,
   genuiStates: genuiStateStore,
+  genuiValidator: (request) => validateAnswer(request, { compile: genuiValidateCompile, runInSandbox: genuiSandbox.request }),
+  onGenuiAutofix: (payload) => sendToRenderer("genui:autofix", payload),
   planModes: planModeStore,
   onPlanChange: broadcastPlanMode,
   mapAgentPath: (value) => agentRuntime.toHostPath(value),

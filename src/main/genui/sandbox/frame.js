@@ -75,7 +75,7 @@
     }
     clearTimer(runner, "watchdog");
     if (msg.kind === "state" && msg.state && typeof msg.state === "object") runner.latest.initialState = msg.state;
-    if (msg.kind === "snapshot") post({ kind: "snapshot", runnerId: runner.id, tree: msg.tree, version: msg.version, reason: msg.reason, error: msg.error });
+    if (msg.kind === "snapshot") post({ kind: "snapshot", runnerId: runner.id, tree: msg.tree, version: msg.version, reason: msg.reason, error: msg.error, faults: Array.isArray(msg.faults) ? msg.faults.slice(0, 40) : [] });
     else if (msg.kind === "state") post({ kind: "state", runnerId: runner.id, state: msg.state, reason: msg.reason });
     else if (msg.kind === "failure") post({ kind: "failure", runnerId: runner.id, stage: msg.stage, error: msg.error });
     else if (msg.kind === "action") post({ kind: "action", runnerId: runner.id, name: msg.name, args: msg.args });

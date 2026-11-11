@@ -11,6 +11,8 @@
   var PROTOCOL_VERSION = 1;
   var MAX_NODES = 4000;
   var MAX_TEXT = 20000;
+  // 一次渲染最多记多少条被保护罩吞掉的错误（同一位置、同一消息只记一条并计数）。
+  var MAX_FAULTS = 40;
 
   // 先拿到私有的发送函数，再收走模型代码能用来联网、派生线程或冒充运行时发消息的全局对象。
   // CSP 已经禁止联网；这里是第二道防线，同时保证 GenUI.* 动作只能经运行时发出。
@@ -68,7 +70,25 @@
     var stateDirty = null;
     var stateReported = false;
     var inEvent = false;
+    // 渲染期间被 __dilSafe 吞掉的错误：键 = site|name|message。渲染之外（事件处理里）不收集。
+    var faults = null;
     var FRAGMENT = { __dilFragment: true };
+
+    function fault(err, site) {
+      if (!faults) return;
+      var e = describeError(err);
+      var at = typeof site === "number" && site >= 0 ? site : -1;
+      var key = at + "|" + e.name + "|" + e.message;
+      var hit = faults.get(key);
+      if (hit) hit.count += 1;
+      else if (faults.size < MAX_FAULTS) faults.set(key, { site: at, name: e.name, message: e.message.slice(0, 300), count: 1 });
+    }
+
+    function takeFaults() {
+      var list = faults ? Array.from(faults.values()) : [];
+      faults = null;
+      return list;
+    }
 
     function markDirty(reason) {
       if (reason === "event" || !stateDirty) stateDirty = reason;
@@ -82,8 +102,8 @@
       send({ __genui: true, kind: "state", state: api.stateSnapshot(), reason: reason });
     }
 
-    function emitSnapshot(tree, reason, error) {
-      send({ __genui: true, kind: "snapshot", tree: tree, version: version, reason: reason, error: error || null });
+    function emitSnapshot(tree, reason, error, faultList) {
+      send({ __genui: true, kind: "snapshot", tree: tree, version: version, reason: reason, error: error || null, faults: faultList || [] });
     }
 
     function rerender(reason) {
@@ -91,9 +111,9 @@
         var tree = renderPass();
         lastGoodTree = tree;
         version += 1;
-        emitSnapshot(tree, reason);
+        emitSnapshot(tree, reason, null, takeFaults());
       } catch (err) {
-        emitSnapshot(lastGoodTree, "error", describeError(err));
+        emitSnapshot(lastGoodTree, "error", describeError(err), takeFaults());
       }
       flushState();
     }
@@ -174,6 +194,8 @@
       useAppData: function (selector) { return typeof selector === "function" ? selector({}) : {}; },
       // 时钟会让流式中的每次重算结果不同，故意固定为 0。
       useNow: function () { return 0; },
+      // 编译产物的保护罩（__dilSafe）把吞掉的错误报到这里，宿主据此告诉用户与模型哪里没显示出来。
+      fault: fault,
     };
     var jsxRuntime = { Fragment: FRAGMENT, jsx: DIL.jsx };
 
@@ -247,6 +269,7 @@
       fnTable = new Map();
       fnSeq = 0;
       nodeCount = 0;
+      faults = new Map();
       // 唯一执行不可信代码的地方：它能拿到的只有这三个对象。
       factory(DIL, jsxRuntime, GenUI);
       var tree = serialize(root, 0);

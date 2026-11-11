@@ -3,7 +3,7 @@
 // pi 扩展里的 artifact 工具经这个本机 HTTP 桥把内容交给主进程落盘：
 // 存储只由主进程管理（WSL 内核下扩展看到的路径与桌面不同），写完立即通知渲染层刷新。
 
-const { changesToContext } = require("./genui/state-store");
+const { changesToContext, problemsToContext } = require("./genui/state-store");
 const { LocalBridge } = require("./local-bridge");
 
 // 内容上限 2MB，JSON 转义后会略大一些。
@@ -12,9 +12,20 @@ const BODY_LIMIT = 4 * 1024 * 1024;
 const READ_LIMIT = 200 * 1024;
 
 class ArtifactBridge {
-  constructor({ store, planModes = null, genuiStates = null, mapAgentPath = (value) => value, onChange = () => {}, onPlanChange = () => {} } = {}) {
+  constructor({
+    store,
+    planModes = null,
+    genuiStates = null,
+    genuiValidator = null,
+    mapAgentPath = (value) => value,
+    onChange = () => {},
+    onPlanChange = () => {},
+    onGenuiAutofix = () => {},
+  } = {}) {
     this.store = store;
     this.genuiStates = genuiStates;
+    this.genuiValidator = genuiValidator;
+    this.onGenuiAutofix = onGenuiAutofix;
     this.planModes = planModes;
     this.onPlanChange = onPlanChange;
     this.mapAgentPath = mapAgentPath;
@@ -26,6 +37,16 @@ class ArtifactBridge {
       envKeys: { url: "PI_DESKTOP_ARTIFACT_BRIDGE", token: "PI_DESKTOP_ARTIFACT_TOKEN" },
       handle: (body) => this.handle(body),
     });
+  }
+
+  async validateGenui(body) {
+    const action = "genui-validate";
+    if (!this.genuiValidator) return { ok: true, action, fix: false, reason: "unavailable" };
+    const texts = Array.isArray(body.texts) ? body.texts.filter((t) => typeof t === "string") : [];
+    const result = await this.genuiValidator({ texts, attempt: body.attempt, previous: body.previous });
+    if (result.fix) this.onGenuiAutofix({ sessionFile: this.mapAgentPath(body.sessionFile || ""), hashes: result.hashes });
+    const { blocks, ...decision } = result;
+    return { ok: true, action, ...decision, problemCount: (blocks || []).reduce((n, b) => n + b.problems.length, 0) };
   }
 
   isPlanSession(sessionFile) {
@@ -56,11 +77,17 @@ class ArtifactBridge {
       this.onPlanChange({ sessionFile, on: plan });
       return { ok: true, action, plan };
     }
-    // 新一轮开始前：用户在本会话的智能界面上改过、模型还没看到的状态（genui_state_snapshots）
+    // 新一轮开始前：用户在本会话的智能界面上改过、模型还没看到的状态（genui_state_snapshots），
+    // 以及桌面端运行这些界面时发现、模型还没看到的问题（genui_diagnostics）
     if (action === "genui-state") {
-      const changes = this.genuiStates && body.sessionFile ? this.genuiStates.takeChanges(this.mapAgentPath(body.sessionFile)) : [];
-      return { ok: true, action, count: changes.length, context: changesToContext(changes) };
+      const sessionFile = this.genuiStates && body.sessionFile ? this.mapAgentPath(body.sessionFile) : "";
+      const changes = sessionFile ? this.genuiStates.takeChanges(sessionFile) : [];
+      const problems = sessionFile && this.genuiStates.takeProblems ? this.genuiStates.takeProblems(sessionFile) : [];
+      const context = [changesToContext(changes), problemsToContext(problems)].filter(Boolean).join("\n\n");
+      return { ok: true, action, count: changes.length + problems.length, context };
     }
+    // 一次回答结束时：校验回答里的智能界面，决定是否让模型在同一次回答里立刻重写（同轮自动修正）
+    if (action === "genui-validate") return this.validateGenui(body);
     // 新一轮开始前：本会话的 Artifact 里有哪些被用户直接改过（提醒模型先读再改）
     if (action === "user-edits") {
       return { ok: true, action, edits: this.store.takeUserEdits(this.mapAgentPath(body.sessionFile || "")) };

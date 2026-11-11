@@ -3,8 +3,9 @@
  * AST → JavaScript, in the shape of the captured artifact:
  *
  *   - every text run goes to a constant pool, referenced as `__dilConstants["n"]`
- *   - every expression is wrapped in `__dilSafe(() => expr, fallback)`, so one bad
- *     expression degrades locally instead of blanking the whole interface
+ *   - every expression is wrapped in `__dilSafe(() => expr, fallback, site)`, so one bad
+ *     expression degrades locally instead of blanking the whole interface; `site` indexes
+ *     the compile result's `sites` table, so the host can say *where* a swallowed error came from
  *   - elements become `__dil.jsx(tag, props, ...children)`
  *
  * Host components (unknown PascalCase tags) are emitted as a *string* tag; the host
@@ -25,7 +26,12 @@ function hoistable(expr) {
   }
 }
 
-function createGenerator() {
+/**
+ * @param {{ site?: (pos: number, label: string, kind: string) => number }} [options]
+ *        `site` registers a guard location (and what a failure there costs: `kind` is
+ *        text | each | if | prop | element) and returns its index (see compiler/index.js)
+ */
+function createGenerator({ site = () => -1 } = {}) {
   const invalid = []; // { code, pos } — fragments replaced because they do not parse
   /** The expression itself, or `fallback` if it is not valid JavaScript. */
   const expr = (code, pos, fallback = 'undefined') => {
@@ -49,7 +55,7 @@ function createGenerator() {
       case 'text':
         return constant(node.value);
       case 'expr':
-        return `__dilSafe(()=>(${expr(node.code, node.pos, 'null')}),null)`;
+        return `__dilSafe(()=>(${expr(node.code, node.pos, 'null')}),null,${site(node.pos, `{${node.code}}`, 'text')})`;
       case 'if':
         return genIf(node);
       case 'each': {
@@ -57,7 +63,8 @@ function createGenerator() {
         const body = genBranch(node.body);
         const list = expr(node.list, node.pos, '[]');
         const item = /^[A-Za-z_$][\w$]*$|^[[{][\s\S]*[\]}]$/.test(node.item.trim()) ? node.item : 'item';
-        return `__dilSafe(()=>((${list}).map((${item})=>__dilSafe(()=>(${body}),null))),null)`;
+        const at = site(node.pos, `{#each ${node.list} as ${node.item}}`, 'each');
+        return `__dilSafe(()=>((${list}).map((${item})=>__dilSafe(()=>(${body}),null,${at}))),null,${at})`;
       }
       case 'element':
         return genElement(node);
@@ -71,7 +78,7 @@ function createGenerator() {
     for (let i = node.branches.length - 1; i >= 0; i--) {
       const b = node.branches[i];
       const body = genBranch(b.body);
-      out = b.cond == null ? body : `(__dilSafe(()=>(${expr(b.cond, node.pos, 'false')}),false))?${body}:${out}`;
+      out = b.cond == null ? body : `(__dilSafe(()=>(${expr(b.cond, node.pos, 'false')}),false,${site(node.pos, `{#if ${b.cond}}`, 'if')}))?${body}:${out}`;
     }
     return out;
   };
@@ -106,7 +113,7 @@ function createGenerator() {
       default: {
         const value = expr(attr.value.trim() || 'undefined', attr.pos);
         // shim props are evaluated eagerly inside the shim, so guard them like the artifact
-        if (kind === 'shim') return `${key}:__dilSafe(()=>(${value}),void 0)`;
+        if (kind === 'shim') return `${key}:__dilSafe(()=>(${value}),void 0,${site(attr.pos, `${attr.name}={${attr.value}}`, 'prop')})`;
         return `${key}:${hoistable(value) ? constant(JSON.parse(value)) : value}`;
       }
     }
@@ -129,7 +136,7 @@ function createGenerator() {
       .map((c) => (guarded && c.type === 'expr' ? `(${expr(c.code, c.pos, 'null')})` : gen(c)))
       .filter(Boolean);
     const call = `__dil.jsx(${[tag, props.length ? `{${props.join(',')}}` : 'null', ...kids].join(',')})`;
-    return guarded ? `__dilSafe(()=>(${call}),null)` : call;
+    return guarded ? `__dilSafe(()=>(${call}),null,${site(node.pos, `<${node.name}>`, 'element')})` : call;
   };
 
   return {
