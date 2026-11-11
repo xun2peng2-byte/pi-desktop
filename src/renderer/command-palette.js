@@ -52,7 +52,7 @@ const CommandPalette = (() => {
       { group: "面板", label: "终端", keys: "terminal shell zhongduan", kbd: "Ctrl+`", run: click("btn-terminal") },
       { group: "面板", label: "通知中心", keys: "notifications tongzhi", run: click("btn-notifications") },
       { group: "面板", label: "SSH 连接", keys: "ssh remote", run: click("btn-ssh") },
-      { group: "设置", label: "常规设置", keys: "settings preferences shezhi", run: () => GeneralSettings.open() },
+      { group: "设置", label: "常规设置", keys: "settings preferences shezhi", run: () => openGeneralSettings() },
       { group: "设置", label: "主题与外观", keys: "theme appearance wallpaper zhuti", run: click("btn-theme") },
       { group: "设置", label: "供应商与模型", keys: "provider model api key gongyingshang", run: click("btn-provider-manager") },
       { group: "设置", label: "扩展与插件", keys: "extensions plugins skills kuozhan", run: click("btn-extensions") },

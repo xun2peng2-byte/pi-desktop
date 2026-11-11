@@ -15,6 +15,7 @@
 const fs = require("fs");
 const path = require("path");
 const { shell } = require("electron");
+const yaml = require("js-yaml");
 
 // 见 rpc-client.js：优先真实 Node 跑 pi 子进程，避免 macOS 上 Electron 二进制
 // 被注册成 GUI 应用（Dock 多出"exec"图标）；找不到则回退 Electron-as-Node。
@@ -135,13 +136,43 @@ function readHead(file, bytes = 4096) {
   }
 }
 
+const BLOCK_SCALAR_RE = /^[|>][+-]?\d*$/;
+
+/** 逐行兜底：真实 SKILL.md 常有未加引号的 `description: Use when: …`，不是合法 YAML。 */
+function parseFrontmatterLines(source) {
+  const lines = source.split(/\r?\n/);
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    let value = kv[2].trim();
+    if (BLOCK_SCALAR_RE.test(value)) {
+      // `description: >` / `|`：值在后面缩进的行里
+      const block = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || !lines[i + 1].trim())) block.push(lines[++i].trim());
+      value = value.startsWith("|") ? block.join("\n").trim() : block.filter(Boolean).join(" ");
+    } else {
+      value = value.replace(/^["']|["']$/g, "");
+    }
+    out[kv[1].toLowerCase()] = value;
+  }
+  return out;
+}
+
 function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!m) return {};
+  let data;
+  try {
+    data = yaml.load(m[1]);
+  } catch {
+    return parseFrontmatterLines(m[1]);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
   const out = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
-    if (kv) out[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, "");
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === "string") out[key.toLowerCase()] = value.trim();
+    else if (typeof value === "number" || typeof value === "boolean") out[key.toLowerCase()] = String(value);
   }
   return out;
 }
@@ -167,7 +198,7 @@ function describeExtension(file) {
 function describeMarkdown(file) {
   const head = readHead(file, 4096);
   const fm = parseFrontmatter(head);
-  if (fm.description) return fm.description.slice(0, 120);
+  if (fm.description) return fm.description.replace(/\s+/g, " ").slice(0, 120);
   if (fm.name) return fm.name;
   const body = head.replace(/^---[\s\S]*?---/, "");
   const line = body.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith("#"));

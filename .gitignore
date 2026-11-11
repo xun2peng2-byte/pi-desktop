@@ -40,6 +40,10 @@ __tests__/
 .pi/browser-artifacts/
 *.pid
 /*.png
+# 调试截图、样本输出与本地工具检出：留在本机，不进版本库
+/artifacts/
+/outputs/
+/.local/
 
 # Electron 运行时 zip 有意提交到仓库（assets/*.zip），供 pnpm start 免安装解压使用
 

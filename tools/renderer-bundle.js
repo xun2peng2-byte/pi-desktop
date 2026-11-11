@@ -60,6 +60,66 @@ function rewriteIndexHtml(html, scriptCount, styleCount) {
   return rewritten;
 }
 
+const REFERENCE_FILE_PATTERN = /\.(?:[cm]?js|ts|html|css)$/;
+
+function listReferenceFiles(dir, output = []) {
+  if (!fs.existsSync(dir)) return output;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const target = path.join(dir, entry.name);
+    if (entry.isDirectory()) listReferenceFiles(target, output);
+    else if (REFERENCE_FILE_PATTERN.test(entry.name)) output.push(target);
+  }
+  return output;
+}
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** 注释里提到文件名（「app.js 注入上下文」）不算运行时引用：去掉整行与行尾的 // 注释、JSDoc 续行与 CSS 块注释。 */
+function stripComments(file, text) {
+  const withoutBlocks = file.endsWith(".css") ? text.replace(/\/\*[\s\S]*?\*\//g, "") : text;
+  return withoutBlocks
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
+    .map((line) => line.replace(/(^|\s)\/\/\s.*$/, ""))
+    .join("\n");
+}
+
+/**
+ * 已并入 bundle 的散文件删掉，生产包里不再存两份。
+ * 运行时仍按路径加载的必须保留：主进程 require("../renderer/x")、其他页面 <script src="x.js">、
+ * 按文件名拼路径读取等。判定从宽：src/ 下任何其他文件提到它的文件名就保留，宁可多留不误删。
+ */
+function removeBundledSources(appDir, rendererDir, files) {
+  const candidates = [...new Set(files.map((file) => path.resolve(rendererDir, file)))]
+    .filter((file) => path.dirname(file) === rendererDir && fs.existsSync(file));
+  const skip = new Set([
+    ...candidates,
+    path.join(rendererDir, SCRIPT_BUNDLE),
+    path.join(rendererDir, STYLE_BUNDLE),
+    path.join(rendererDir, "renderer-script-manifest.js"),
+  ]);
+  const corpus = listReferenceFiles(path.join(appDir, "src"))
+    .filter((file) => !skip.has(file))
+    .map((file) => stripComments(file, fs.readFileSync(file, "utf8")))
+    .join("\n");
+  const kept = [];
+  let removed = 0;
+  let removedBytes = 0;
+  for (const file of candidates) {
+    const name = path.basename(file);
+    const stem = name.replace(/\.[^.]+$/, "");
+    const referenced = new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w-])|renderer/${escapeRegExp(stem)}(?![\\w-])`);
+    if (referenced.test(corpus)) {
+      kept.push(name);
+      continue;
+    }
+    removedBytes += fs.statSync(file).size;
+    fs.rmSync(file);
+    removed += 1;
+  }
+  return { kept, removed, removedBytes };
+}
+
 function bundleRenderer({ appDir }) {
   const rendererDir = path.join(appDir, "src", "renderer");
   const htmlFile = path.join(rendererDir, "index.html");
@@ -69,7 +129,17 @@ function bundleRenderer({ appDir }) {
   fs.writeFileSync(path.join(rendererDir, SCRIPT_BUNDLE), script.source);
   fs.writeFileSync(path.join(rendererDir, STYLE_BUNDLE), style.source);
   fs.writeFileSync(htmlFile, rewriteIndexHtml(html, script.files.length, style.hrefs.length));
-  return { scripts: script.files.length, styles: style.hrefs.length };
+  const cleanup = removeBundledSources(appDir, rendererDir, [...script.files, ...style.hrefs]);
+  return { scripts: script.files.length, styles: style.hrefs.length, ...cleanup };
 }
 
-module.exports = { bundleRenderer, buildScriptBundle, buildStyleBundle, readManifest, rewriteIndexHtml, SCRIPT_BUNDLE, STYLE_BUNDLE };
+module.exports = {
+  bundleRenderer,
+  buildScriptBundle,
+  buildStyleBundle,
+  readManifest,
+  removeBundledSources,
+  rewriteIndexHtml,
+  SCRIPT_BUNDLE,
+  STYLE_BUNDLE,
+};

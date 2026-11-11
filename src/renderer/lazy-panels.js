@@ -249,6 +249,33 @@ LazyPanels.bindLazyAction(els.btnSshRef, () => LazyPanels.loadSequential(SSH_PAN
 LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(REMOTE_CONTROL_PATHS), "远程控制");
 LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");
 
+// 常规设置（含记忆页）与命令面板：首次打开时才加载。两者都在加载时绑好自己的按钮/快捷键，
+// 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
+const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "general-settings.js"];
+const COMMAND_PALETTE_PATHS = ["command-palette.js"];
+
+function openGeneralSettings() {
+  return LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS)
+    .then(() => GeneralSettings.open())
+    .catch((error) => toast(`常规设置加载失败：${(error && error.message) || error}`, "error"));
+}
+
+LazyPanels.bindLazyAction(els.btnGeneralSettings, () => LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS), "常规设置");
+LazyPanels.bindLazyAction(els.btnCommandPalette, () => LazyPanels.loadSequential(COMMAND_PALETTE_PATHS), "命令面板");
+
+document.addEventListener("keydown", (event) => {
+  if (typeof CommandPalette !== "undefined") return; // 已加载：由命令面板自己的监听处理
+  if (!PiPlatform.isModKey(event) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
+  if (event.target.closest && event.target.closest(".xterm")) return; // 终端内保留 ⌘K / Ctrl+K 给 shell
+  event.preventDefault();
+  const dialogOpen = [...document.querySelectorAll(".modal-overlay")]
+    .some((element) => !element.hidden && !element.classList.contains("hidden"));
+  if (dialogOpen) return;
+  LazyPanels.loadSequential(COMMAND_PALETTE_PATHS)
+    .then(() => { if (!CommandPalette.isOpen()) CommandPalette.open(); })
+    .catch((error) => toast(`命令面板加载失败：${(error && error.message) || error}`, "error"));
+});
+
 document.addEventListener("keydown", (event) => {
   if (window.TerminalPanel) return;
   if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== "Backquote") return;

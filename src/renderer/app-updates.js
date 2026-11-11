@@ -238,10 +238,25 @@ let aboutReleaseEntries = [];
 let pendingSeenReleaseVersion = "";
 const RELEASE_NOTES_SEEN_KEY = "pi-desktop.release-notes.seen-version";
 
+// 更新说明目录按需加载：版本没变的常规启动用不到它，只在弹「本次更新」或查看历史时才读。
+const RELEASE_NOTES_SCRIPT = "../../release-notes.js";
+const PLAIN_VERSION_RE = /^v?\d+\.\d+\.\d+$/i;
+
 function releaseNotesCatalog() {
   return window.PI_RELEASE_NOTES && Array.isArray(window.PI_RELEASE_NOTES.releases)
     ? window.PI_RELEASE_NOTES
     : null;
+}
+
+async function loadReleaseNotes() {
+  if (!releaseNotesCatalog()) await LazyPanels.loadScript(RELEASE_NOTES_SCRIPT);
+  return releaseNotesCatalog();
+}
+
+/** 已看过当前版本的说明：等同 unseenSince(last, current) 为空，不必加载目录。 */
+function releaseAlreadySeen(lastSeenVersion, currentVersion) {
+  if (!PLAIN_VERSION_RE.test(lastSeenVersion) || !PLAIN_VERSION_RE.test(currentVersion || "")) return false;
+  return lastSeenVersion.replace(/^v/i, "") === String(currentVersion).replace(/^v/i, "");
 }
 
 function formatReleaseDate(value) {
@@ -269,8 +284,14 @@ function renderReleaseEntries(entries) {
   );
 }
 
-function openReleaseHistory() {
-  const catalog = releaseNotesCatalog();
+async function openReleaseHistory() {
+  let catalog;
+  try {
+    catalog = await loadReleaseNotes();
+  } catch (error) {
+    toast(`更新说明加载失败：${(error && error.message) || error}`, "error");
+    return;
+  }
   if (!catalog) return;
   aboutView = "history";
   aboutReleaseEntries = catalog.releases;
@@ -286,16 +307,23 @@ function rememberCurrentRelease() {
 }
 
 async function maybeOpenReleaseNotes() {
-  const catalog = releaseNotesCatalog();
-  if (!catalog) return;
   try {
     aboutInfo = aboutInfo || await api.versionInfo();
   } catch {}
-  const currentVersion = (aboutInfo && aboutInfo.appVersion) || catalog.currentVersion;
   let lastSeenVersion = "";
   try {
     lastSeenVersion = localStorage.getItem(RELEASE_NOTES_SEEN_KEY) || "";
   } catch {}
+  const appVersion = aboutInfo && aboutInfo.appVersion;
+  if (releaseAlreadySeen(lastSeenVersion, appVersion)) return;
+  let catalog;
+  try {
+    catalog = await loadReleaseNotes();
+  } catch {
+    return; // 启动时的说明弹窗可有可无，加载失败不打扰用户
+  }
+  if (!catalog) return;
+  const currentVersion = appVersion || catalog.currentVersion;
   const unseen = catalog.unseenSince(lastSeenVersion, currentVersion);
   if (unseen.length === 0) return;
   aboutView = "whats-new";

@@ -1,7 +1,6 @@
 "use strict";
 
 globalThis.PiRendererScriptManifest = Object.freeze([
-  "../../release-notes.js",
   "platform.js",
   "ui-tooltip.js",
   "ui-select.js",
@@ -45,8 +44,6 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "project-switcher.js",
   "extension-ui.js",
   "appearance.js",
-  "memory-settings.js",
-  "general-settings.js",
   "session-manager.js",
   "app-updates.js",
   "sidebar-layout.js",
@@ -62,7 +59,6 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "file-preview-dock.js",
   "plan-mode.js",
   "worktrees.js",
-  "command-palette.js",
   "bootstrap.js",
 ]);
 

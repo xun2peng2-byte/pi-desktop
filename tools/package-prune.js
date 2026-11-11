@@ -163,9 +163,48 @@ function verifyNoWorkbench(appDir) {
   return true;
 }
 
+/** 渲染层散文件按引用删除后的兜底：运行时按路径加载的文件必须都还在。 */
+function verifyRendererReferences(appDir, errors) {
+  const rendererDir = path.join(appDir, "src", "renderer");
+  if (!fs.existsSync(rendererDir)) return;
+  const missing = new Set();
+  const expect = (file, label) => {
+    if (!fs.existsSync(file)) missing.add(`${label} → ${path.relative(appDir, file)}`);
+  };
+  // 主进程 require("../renderer/x") 与 path.join(__dirname, "..", "renderer", "x.js")
+  for (const file of listMatchingFiles(path.join(appDir, "src", "main"), (_file, name) => name.endsWith(".js"))) {
+    const text = fs.readFileSync(file, "utf8");
+    const label = path.relative(appDir, file);
+    for (const match of text.matchAll(/require\("(\.\.\/(?:\.\.\/)*renderer\/[^"]+)"\)/g)) {
+      const target = path.resolve(path.dirname(file), match[1]);
+      expect(target.endsWith(".js") ? target : `${target}.js`, label);
+    }
+    for (const match of text.matchAll(/path\.join\(__dirname, "\.\.", "renderer", "([^"]+)"\)/g)) {
+      expect(path.join(rendererDir, match[1]), label);
+    }
+  }
+  // 渲染层页面直接引用的本地脚本与样式表
+  for (const file of listMatchingFiles(rendererDir, (_file, name) => name.endsWith(".html"))) {
+    const html = fs.readFileSync(file, "utf8");
+    for (const match of html.matchAll(/<(?:script[^>]*\ssrc|link[^>]*\shref)="([^":]+\.(?:js|css))"/g)) {
+      expect(path.resolve(path.dirname(file), match[1]), path.relative(appDir, file));
+    }
+  }
+  // bundle 里按文件名懒加载的面板脚本与样式表
+  const bundle = path.join(rendererDir, "renderer.bundle.js");
+  if (fs.existsSync(bundle)) {
+    const text = fs.readFileSync(bundle, "utf8");
+    for (const match of text.matchAll(/["'`]((?:\.\.?\/)*[\w-]+\.(?:js|css))["'`]/g)) {
+      expect(path.resolve(rendererDir, match[1]), "renderer.bundle.js");
+    }
+  }
+  if (missing.size) errors.push(`渲染层缺少运行时引用的文件：${[...missing].join(", ")}`);
+}
+
 function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
   verifyNoWorkbench(appDir);
   const errors = [];
+  verifyRendererReferences(appDir, errors);
   for (const relative of [
     "src/main/site-publisher.js",
     "src/renderer/site-publish-ui.js",
@@ -184,6 +223,8 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   const piRoot = bundledRuntimeDir(appDir, "pi");
   if (!fs.existsSync(path.join(piRoot, "dist", "cli.js"))) errors.push("缺少 Pi 只读恢复种子");
   if (!fs.existsSync(path.join(appDir, "tools", "pi-runtime-worker.js"))) errors.push("缺少 Pi 维护 worker");
+  const buildTools = BUILD_ONLY_TOOLS.filter((name) => fs.existsSync(path.join(appDir, "tools", name)));
+  if (buildTools.length) errors.push(`仍包含构建期脚本：${buildTools.join(", ")}`);
   const sshRuntime = path.join(appDir, "runtime", "ssh", `${platform}-${arch}`);
   for (const executable of platform === "win32" ? ["sshpass.exe", "ssh.exe", "sftp.exe"] : ["sshpass"]) {
     if (!fs.existsSync(path.join(sshRuntime, executable))) errors.push(`缺少 SSH 运行时 ${executable}`);
@@ -258,8 +299,43 @@ function verifyPackagedBundle({ appDir, bundleRoot, platform = process.platform,
   return true;
 }
 
+// tools/ 里只在仓库内跑的构建/发布/探测脚本。运行时用到的（node-runtime、pi-runtime-worker、
+// pi-compatibility、pi-runtime-patches、app-deps 及其依赖）不在此列。用黑名单而不是白名单：
+// 新增的运行时脚本默认随包，最坏是多带几 KB，而不会让包内缺文件。
+const BUILD_ONLY_TOOLS = [
+  "bash-runtime.js",
+  "build-native-usage.js",
+  "build-terminal-specs.js",
+  "ci-release.ps1",
+  "contract-probes",
+  "installer",
+  "macos-package.js",
+  "make-icon.js",
+  "pack.js",
+  "package-prune.js",
+  "perf-smoke.js",
+  "pi-experimental-probe.mjs",
+  "pi-offline-asset.js",
+  "pi-performance-probe.js",
+  "prepare-electron.js",
+  "release.config.example.json",
+  "release.js",
+  "renderer-bundle.js",
+  "ssh-runtime.js",
+  "start.js",
+  "sync-remote-assets.js",
+  "update-signing-key.js",
+];
+
+function pruneBuildTools(appDir) {
+  const report = emptyReport();
+  for (const name of BUILD_ONLY_TOOLS) removeTarget(path.join(appDir, "tools", name), report);
+  return report;
+}
+
 function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, arch = process.arch }) {
   const reports = [
+    pruneBuildTools(appDir),
     pruneRuntimeDependencies(appDir, { platform, arch }),
     prunePiSeed(appDir),
     prunePortableNode(appDir),
@@ -275,9 +351,11 @@ function prunePackagedBundle({ appDir, bundleRoot, platform = process.platform, 
 }
 
 module.exports = {
+  BUILD_ONLY_TOOLS,
   listDirectoriesNamed,
   listMatchingFiles,
   pruneElectronLocales,
+  pruneBuildTools,
   prunePackagedBundle,
   prunePiSeed,
   prunePortableNode,
@@ -285,4 +363,5 @@ module.exports = {
   treeBytes,
   verifyPackagedBundle,
   verifyNoWorkbench,
+  verifyRendererReferences,
 };

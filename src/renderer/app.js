@@ -57,6 +57,8 @@ const els = {
   projectSwitcher: $("project-switcher"),
   composerMetrics: $("composer-metrics"),
   btnTerminal: $("btn-terminal"),
+  btnGeneralSettings: $("btn-general-settings"),
+  btnCommandPalette: $("btn-command-palette"),
   btnRemoteControl: $("btn-remote-control"),
   usagePanel: $("usage-panel"),
   btnSound: $("btn-sound"),

@@ -170,7 +170,7 @@ function copyApplication(appDir) {
   removeDevelopmentPublisher(appDir);
   removeDevelopmentWorkbench(appDir);
   const bundled = bundleRenderer({ appDir });
-  log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表`);
+  log(`渲染层已合并：${bundled.scripts} 个脚本 + ${bundled.styles} 个样式表，删除 ${bundled.removed} 个已合并散文件（${(bundled.removedBytes / 1024).toFixed(0)} KB）`);
 }
 
 function copyRuntimeDependencies(appDir) {

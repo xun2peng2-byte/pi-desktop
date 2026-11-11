@@ -145,21 +145,35 @@ function isRecentUnscopedSession(session) {
   return !session || !session.cwd || isEmptyProjectCwd(session.cwd);
 }
 
-function sessionsForProject(cwd) {
-  const filter = state.sessionFilter.toLowerCase();
-  // 工作树里的会话挂在原项目下面
-  return state.sessions.filter((session) =>
-    (session.cwd === cwd || (window.Worktrees && Worktrees.projectOf(session.cwd) === cwd)) &&
-    !state.pinned.has(session.file) &&
-    sessionMatchesFilter(session, filter)
-  );
+/** 搜索词统一去掉首尾空格：只输入空格时不应把会话全部筛掉。 */
+function sessionFilterText() {
+  return state.sessionFilter.trim().toLowerCase();
 }
 
-function renderProjectSessions(cwd) {
+/** 一次遍历按工作区分组未置顶且命中搜索的会话（工作树里的会话同时挂在原项目下面），渲染时按 cwd 查表。 */
+function groupProjectSessions(filter) {
+  const groups = new Map();
+  const add = (cwd, session) => {
+    const list = groups.get(cwd);
+    if (list) list.push(session);
+    else groups.set(cwd, [session]);
+  };
+  for (const session of state.sessions) {
+    if (state.pinned.has(session.file) || !sessionMatchesFilter(session, filter)) continue;
+    add(session.cwd, session);
+    const owner = window.Worktrees && Worktrees.projectOf(session.cwd);
+    if (owner && owner !== session.cwd) add(owner, session);
+  }
+  return groups;
+}
+
+const NO_SESSIONS = Object.freeze([]);
+
+function renderProjectSessions(cwd, sessionsByProject) {
   const container = document.createElement("div");
   container.className = "project-sessions";
   container.dataset.cwd = cwd;
-  const sessions = sessionsForProject(cwd);
+  const sessions = sessionsByProject.get(cwd) || NO_SESSIONS;
   if (!sessions.length) {
     container.innerHTML = `<div class="project-session-empty">${state.sessionFilter.trim() ? "没有匹配的会话" : "暂无会话"}</div>`;
     return container;
@@ -193,13 +207,13 @@ function renderProjectGroup(cwd, options) {
   group.className = "project-group";
   group.dataset.cwd = cwd;
   group.appendChild(projectItemEl(cwd, options));
-  if (options.expanded) group.appendChild(renderProjectSessions(cwd));
+  if (options.expanded) group.appendChild(renderProjectSessions(cwd, options.sessionsByProject));
   return group;
 }
 
 /** 当前工作区（含它的工作树）默认展开，除非用户亲手收起过 */
-function projectIsExpanded(cwd, filter) {
-  if (filter) return sessionsForProject(cwd).length > 0;
+function projectIsExpanded(cwd, filter, sessionsByProject) {
+  if (filter) return sessionsByProject.has(cwd);
   const current = (window.Worktrees && Worktrees.projectOf(state.cwd)) || state.cwd;
   if (cwd === current && !toggledProjectCwds.has(cwd) && !expandedProjectCwds.has(cwd)) {
     expandedProjectCwds.add(cwd);
@@ -219,10 +233,11 @@ function renderProjects() {
     if (!current || (run.startedAt || 0) > (current.startedAt || 0)) latestRuns.set(owner, run);
   }
   // 一个搜索框同时筛选工作区与会话：工作区名命中或其下有命中的会话都保留
-  const filter = state.sessionFilter.trim().toLowerCase();
+  const filter = sessionFilterText();
+  const sessionsByProject = groupProjectSessions(filter);
   const matches = (cwd) => {
     const value = String(cwd || "").toLowerCase();
-    return !filter || projectName(cwd).toLowerCase().includes(filter) || value.includes(filter) || sessionsForProject(cwd).length > 0;
+    return !filter || projectName(cwd).toLowerCase().includes(filter) || value.includes(filter) || sessionsByProject.has(cwd);
   };
   const phaseForCwd = (cwd) => latestRuns.get(cwd)?.phase;
   els.projectList.innerHTML = "";
@@ -232,7 +247,8 @@ function renderProjects() {
         running: runningCwds.has(p),
         phase: phaseForCwd(p),
         pinned: state.pinnedProjects.has(p),
-        expanded: projectIsExpanded(p, filter),
+        expanded: projectIsExpanded(p, filter, sessionsByProject),
+        sessionsByProject,
       }));
     }
   }
@@ -736,7 +752,7 @@ function renderSessionList() {
   for (const [key, cached] of sessionItemCache) {
     if (!liveFiles.has(cached.file)) sessionItemCache.delete(key);
   }
-  const filter = state.sessionFilter.toLowerCase();
+  const filter = sessionFilterText();
   const unscoped = state.sessions.filter((s) =>
     !state.pinned.has(s.file) && isRecentUnscopedSession(s) && sessionMatchesFilter(s, filter)
   );
