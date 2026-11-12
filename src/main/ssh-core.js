@@ -6,10 +6,14 @@ const os = require("node:os");
 const path = require("node:path");
 const { privateKeyFile } = require("./ssh-import");
 
-const STORE_VERSION = 1;
+// version 2：新增 forwards（端口转发规则）与连接的 jumpHostId（跳板机）。旧版本读取时
+// 只认 connections，字段缺省即为「无跳板机 / 无转发规则」。
+const STORE_VERSION = 2;
 const DEFAULT_SSH_PORT = 22;
 const NAME_MAX_LENGTH = 64;
 const SFTP_DONE_MARKER = "PI_SFTP_DONE:";
+const FORWARD_TYPES = ["local", "remote", "dynamic"];
+const BIND_HOST_PATTERN = /^[A-Za-z0-9._:\-[\]*]+$/;
 
 function text(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -33,15 +37,60 @@ function validateConnection(input) {
   return { name, host, port, username };
 }
 
+function portNumber(value, label, { allowZero = false } = {}) {
+  const port = Number(value);
+  const min = allowZero ? 0 : 1;
+  if (!Number.isInteger(port) || port < min || port > 65535) throw new Error(`${label}必须是 ${min} 到 65535 的整数`);
+  return port;
+}
+
+function hostField(value, label, fallback = "") {
+  const host = text(value) || fallback;
+  if (!host) throw new Error(`请填写${label}`);
+  if (host.length > 255 || !BIND_HOST_PATTERN.test(host)) throw new Error(`${label}格式无效`);
+  return host;
+}
+
+/** 端口转发规则：local / dynamic 在本机监听，remote 在远端监听后连回本机。 */
+function validateForward(input) {
+  const name = text(input && input.name);
+  if (!name) throw new Error("请填写转发名称");
+  if (name.length > NAME_MAX_LENGTH) throw new Error(`转发名称不能超过 ${NAME_MAX_LENGTH} 个字符`);
+  if (/[\r\n]/.test(name)) throw new Error("转发名称不能包含换行");
+  const connectionId = text(input && input.connectionId);
+  if (!connectionId) throw new Error("请选择 SSH 连接");
+  const type = text(input && input.type);
+  if (!FORWARD_TYPES.includes(type)) throw new Error("转发类型必须是 local、remote 或 dynamic");
+  const rule = {
+    name,
+    connectionId,
+    type,
+    bindHost: hostField(input.bindHost, "监听地址", type === "remote" ? "localhost" : "127.0.0.1"),
+    bindPort: portNumber(input.bindPort, "监听端口", { allowZero: type === "remote" }),
+    targetHost: "",
+    targetPort: 0,
+  };
+  if (type !== "dynamic") {
+    rule.targetHost = hostField(input.targetHost, "目标地址");
+    rule.targetPort = portNumber(input.targetPort, "目标端口");
+  }
+  return rule;
+}
+
 function emptyDocument() {
-  return { version: STORE_VERSION, connections: [] };
+  return { version: STORE_VERSION, connections: [], forwards: [] };
 }
 
 function readDocument(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!parsed || !Array.isArray(parsed.connections)) return emptyDocument();
-    return { version: STORE_VERSION, connections: parsed.connections.filter((item) => item && typeof item === "object") };
+    const valid = (item) => item && typeof item === "object";
+    return {
+      version: STORE_VERSION,
+      connections: parsed.connections.filter(valid),
+      forwards: Array.isArray(parsed.forwards) ? parsed.forwards.filter(valid) : [],
+    };
   } catch (error) {
     if (error && error.code === "ENOENT") return emptyDocument();
     if (error instanceof SyntaxError) throw new Error("SSH 连接配置已损坏，无法读取");
@@ -75,9 +124,39 @@ function clientConnection(record) {
     hasPassphrase: !!record.passphraseEncrypted,
     keyPath: authType === "key" ? text(record.keyPath) : "",
     keyName: authType === "key" && record.keyPath ? path.basename(record.keyPath) : "",
+    jumpHostId: text(record.jumpHostId),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+}
+
+function clientForward(record) {
+  return {
+    id: record.id,
+    name: record.name,
+    connectionId: record.connectionId,
+    type: record.type,
+    bindHost: record.bindHost,
+    bindPort: record.bindPort,
+    targetHost: record.targetHost || "",
+    targetPort: record.targetPort || 0,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+/** 从 startId 沿 jumpHostId 往上走，若回到 selfId 即成环。 */
+function jumpChainContains(connections, startId, selfId) {
+  const byId = new Map(connections.map((item) => [item.id, item]));
+  const seen = new Set();
+  let current = startId;
+  while (current) {
+    if (current === selfId) return true;
+    if (seen.has(current)) return false;
+    seen.add(current);
+    current = text(byId.get(current) && byId.get(current).jumpHostId);
+  }
+  return false;
 }
 
 class SshConnectionStore {
@@ -174,6 +253,16 @@ class SshConnectionStore {
       }
     }
 
+    const jumpHostId = input.jumpHostId === undefined && previous ? text(previous.jumpHostId) : text(input.jumpHostId);
+    if (jumpHostId) {
+      if (jumpHostId === record.id) throw new Error("跳板机不能是连接自身");
+      if (!document.connections.some((item) => item.id === jumpHostId)) throw new Error("所选跳板机连接不存在");
+      if (jumpChainContains(document.connections, jumpHostId, record.id)) throw new Error("跳板机设置会形成环路");
+      record.jumpHostId = jumpHostId;
+    } else {
+      delete record.jumpHostId;
+    }
+
     if (index >= 0) document.connections[index] = record;
     else document.connections.push(record);
     writeDocument(this.file, document);
@@ -184,109 +273,60 @@ class SshConnectionStore {
     const document = readDocument(this.file);
     const index = document.connections.findIndex((item) => item.id === id);
     if (index < 0) throw new Error("SSH 连接不存在");
+    const dependents = document.connections.filter((item) => item.jumpHostId === id).map((item) => item.name);
+    if (dependents.length) throw new Error(`该连接是「${dependents.join("」「")}」的跳板机，请先修改这些连接`);
     const [removed] = document.connections.splice(index, 1);
+    const removedForwards = document.forwards.filter((item) => item.connectionId === id).map((item) => item.id);
+    document.forwards = document.forwards.filter((item) => item.connectionId !== id);
     writeDocument(this.file, document);
-    return clientConnection(removed);
+    return { ...clientConnection(removed), removedForwards };
   }
-}
 
-function connectionTarget(connection) {
-  return `${connection.username}@${connection.host}`;
-}
-
-function portablePath(value) {
-  return process.platform === "win32" ? String(value).replace(/\\/g, "/") : String(value);
-}
-
-function buildSshArgs(connection, options = {}) {
-  const knownHostsPath = portablePath(options.knownHostsPath);
-  const authType = connection.authType === "key" ? "key" : "password";
-  const args = [
-    "-p", String(connection.port || DEFAULT_SSH_PORT),
-    "-o", "ServerAliveInterval=30",
-    "-o", "ServerAliveCountMax=3",
-    "-o", "ConnectTimeout=15",
-    "-o", "StrictHostKeyChecking=accept-new",
-    "-o", `UserKnownHostsFile=${knownHostsPath}`,
-  ];
-  if (authType === "key") {
-    args.push(
-      "-o", "PreferredAuthentications=publickey",
-      "-o", "PubkeyAuthentication=yes",
-      "-o", "PasswordAuthentication=no",
-      "-o", "KbdInteractiveAuthentication=no",
-      // ssh 只在 NumberOfPasswordPrompts >= 1 时才提示私钥口令（sshpass 才能应答）；设为 0 会让
-      // 带口令的私钥在签名阶段重新加载失败：Server accepts key 之后直接 Permission denied。
-      "-o", `NumberOfPasswordPrompts=${connection.passphrase ? 1 : 0}`,
-    );
-    if (connection.keyPath) args.push("-o", "IdentitiesOnly=yes", "-i", portablePath(connection.keyPath));
-  } else {
-    args.push(
-      "-o", "PreferredAuthentications=password,keyboard-interactive",
-      "-o", "PubkeyAuthentication=no",
-      "-o", "NumberOfPasswordPrompts=1",
-    );
+  listForwards() {
+    const document = readDocument(this.file);
+    const names = new Map(document.connections.map((item) => [item.id, item.name]));
+    return document.forwards
+      .map((record) => ({ ...clientForward(record), connectionName: names.get(record.connectionId) || "" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
-  args.push("-T", connectionTarget(connection), "sh -s");
-  return args;
-}
 
-function buildSshpassInvocation(runtime, connection, options) {
-  return {
-    command: runtime.sshpassPath,
-    args: ["-e", runtime.sshPath, ...buildSshArgs(connection, options)],
-    env: { SSHPASS: connection.password },
-  };
-}
+  findForward(id) {
+    const record = readDocument(this.file).forwards.find((item) => item.id === text(id));
+    return record ? clientForward(record) : null;
+  }
 
-function buildSshInvocation(runtime, connection, options) {
-  if (connection.authType !== "key") return buildSshpassInvocation(runtime, connection, options);
-  const sshArgs = buildSshArgs(connection, options);
-  if (connection.passphrase) {
-    return {
-      command: runtime.sshpassPath,
-      args: ["-P", "Enter passphrase for key", "-e", runtime.sshPath, ...sshArgs],
-      env: { SSHPASS: connection.passphrase },
+  saveForward(input, previousId) {
+    const normalized = validateForward(input || {});
+    const document = readDocument(this.file);
+    if (!document.connections.some((item) => item.id === normalized.connectionId)) throw new Error("所选 SSH 连接不存在");
+    const requestedId = text(previousId) || text(input && input.id);
+    const index = requestedId ? document.forwards.findIndex((item) => item.id === requestedId) : -1;
+    if (requestedId && index < 0) throw new Error("要编辑的端口转发不存在");
+    const previous = index >= 0 ? document.forwards[index] : null;
+    const duplicate = document.forwards.find((item) =>
+      item.id !== (previous && previous.id) && text(item.name).toLocaleLowerCase() === normalized.name.toLocaleLowerCase());
+    if (duplicate) throw new Error(`转发名称「${normalized.name}」已存在`);
+    const now = Date.now();
+    const record = {
+      ...normalized,
+      id: previous ? previous.id : crypto.randomBytes(8).toString("hex"),
+      createdAt: previous ? previous.createdAt : now,
+      updatedAt: now,
     };
+    if (index >= 0) document.forwards[index] = record;
+    else document.forwards.push(record);
+    writeDocument(this.file, document);
+    return clientForward(record);
   }
-  return { command: runtime.sshPath, args: sshArgs, env: {} };
-}
 
-function buildSftpArgs(connection, options = {}) {
-  const args = buildSshArgs(connection, options).slice(2, -3);
-  if (connection.authType !== "key") args.push("-o", "BatchMode=no");
-  // -b 会让 sftp 内部强制 BatchMode=yes（无法用 -o 覆盖）：靠口令提示认证时一条提示都不会出现，
-  // sshpass 无从应答，连接必然 Permission denied。所以只要需要提示（密码认证、带口令的私钥）就不传 -b；
-  // 去掉 -b 后 sftp 仍从 stdin 读同一份批处理：出错继续执行，但退出码仍为 1。
-  const promptRequired = connection.authType !== "key" || !!connection.passphrase;
-  const batchFlag = promptRequired ? [] : ["-b", "-"];
-  // 不再传 -B：OpenSSH 10 客户端在 -B 超过服务端上限时直接报
-  // "Outbound message too long"，导致 256KB 以上的文件传不上去，用默认缓冲区。
-  return [
-    "-P", String(connection.port || DEFAULT_SSH_PORT),
-    "-R", "128",
-    ...batchFlag,
-    ...args,
-    connectionTarget(connection),
-  ];
-}
-
-function buildSftpInvocation(runtime, connection, options = {}) {
-  const args = buildSftpArgs(connection, options);
-  if (connection.authType === "key" && !connection.passphrase) {
-    return { command: runtime.sftpPath, args, env: {}, marker: null };
+  deleteForward(id) {
+    const document = readDocument(this.file);
+    const index = document.forwards.findIndex((item) => item.id === text(id));
+    if (index < 0) throw new Error("端口转发不存在");
+    const [removed] = document.forwards.splice(index, 1);
+    writeDocument(this.file, document);
+    return clientForward(removed);
   }
-  const passphrase = connection.authType === "key";
-  const sshpassArgs = passphrase ? ["-P", "Enter passphrase for key", "-e"] : ["-e"];
-  const env = passphrase ? { SSHPASS: connection.passphrase } : { SSHPASS: connection.password };
-  // sshpass 只用来回答口令提示；Windows 版在 sftp 退出后不回收，因此包一层完成标记。
-  const launch = launchSftpWithMarker(runtime.sftpPath, args, options.platform);
-  return {
-    command: runtime.sshpassPath,
-    args: [...sshpassArgs, ...launch.args],
-    env,
-    marker: launch.marker,
-  };
 }
 
 function quoteCommandLine(value) {
@@ -311,15 +351,12 @@ function launchSftpWithMarker(sftpPath, args, platform = process.platform) {
 }
 
 module.exports = {
+  FORWARD_TYPES,
   SshConnectionStore,
   SFTP_DONE_MARKER,
-  buildSshArgs,
-  buildSshInvocation,
-  buildSshpassInvocation,
-  buildSftpArgs,
-  buildSftpInvocation,
   clientConnection,
-  connectionTarget,
+  clientForward,
   launchSftpWithMarker,
   validateConnection,
+  validateForward,
 };

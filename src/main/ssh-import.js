@@ -130,7 +130,7 @@ function resolveAlias(parsed, alias) {
       const value = directive.values.join(" ");
       if (directive.key === "identityfile") {
         if (!identities.includes(value)) identities.push(value);
-      } else if (["hostname", "user", "port"].includes(directive.key) && resolved[directive.key] === undefined) {
+      } else if (["hostname", "user", "port", "proxyjump"].includes(directive.key) && resolved[directive.key] === undefined) {
         resolved[directive.key] = value;
       }
     }
@@ -229,6 +229,8 @@ function discoverSshDirectory(directory, options = {}) {
         authType: "key",
         keyPath,
         keyName: keyPath ? path.basename(keyPath) : "SSH Agent",
+        // 只保留单跳且不是 none 的 ProxyJump；导入时按别名落成 jumpHostId。
+        proxyJump: resolved.proxyjump && !/^none$/i.test(resolved.proxyjump) && !/[,\s]/.test(resolved.proxyjump) ? resolved.proxyjump : "",
         source: configPath,
       });
     }

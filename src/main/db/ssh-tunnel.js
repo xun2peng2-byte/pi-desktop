@@ -1,9 +1,8 @@
-// SSH 隧道 —— 经跳板机转发本地端口到目标数据库（ssh2 驱动，按需加载）
+// SSH 隧道 —— 经跳板机转发本地端口到目标数据库（ssh2 随应用内置）
 "use strict";
 
 const net = require("net");
 const fs = require("fs");
-const { requireDriver } = require("./drivers");
 
 const SSH_READY_TIMEOUT_MS = 20000;
 
@@ -13,7 +12,7 @@ const SSH_READY_TIMEOUT_MS = 20000;
  *        targetHost, targetPort }
  */
 function openTunnel(cfg) {
-  const { Client } = requireDriver("ssh");
+  const { Client } = require("ssh2");
   const ssh = new Client();
 
   const connectCfg = {

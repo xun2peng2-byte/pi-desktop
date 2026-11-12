@@ -555,14 +555,31 @@ const sshManager = new SshManager({
     });
     return result.canceled ? null : result.filePaths[0] || null;
   },
+  pickUploadPaths: async () => {
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: "选择要上传的文件",
+      properties: ["openFile", "multiSelections"],
+    });
+    return result.canceled ? [] : result.filePaths;
+  },
+  pickDownloadDirectory: async () => {
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: "选择保存位置",
+      defaultPath: app.getPath("downloads"),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  },
+  hasWindow: () => [...windows].some((target) => target && !target.isDestroyed()),
 });
 sshManager.registerIpc(ipcMain);
+terminalManager.remote = { openShell: (connectionId, options) => sshManager.openShell(connectionId, options) };
 
 const sitePublisher = SitePublisher ? new SitePublisher({
   listConnections: () => sshManager.listConnections(),
   resolveConnection: (reference) => sshManager.resolveConnection(reference),
   knownHostsFile: () => sshManager.knownHostsFile(),
-  sshRuntime: () => sshManager.runtimeInfo(),
+  sshRuntime: () => sshManager.legacyRuntime(),
   loadPublishConfig: () => loadConfig().sitePublish,
   savePublishConfig: (sitePublish) => configStore.update((config) => { config.sitePublish = sitePublish; }),
   sendToRenderer,

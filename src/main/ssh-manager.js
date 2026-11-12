@@ -1,33 +1,42 @@
 "use strict";
 
+// ---------------------------------------------------------------------------
+// SSH 管理（主进程）：连接存储、ssh2 连接池、远程命令 / SFTP 传输（agent 工具）、
+// SFTP 文件浏览、交互式终端、端口转发，以及需要用户参与的认证提示。
+//
+// 引擎为 ssh2（纯 JS），能力与交互设计移植自 rssh（https://github.com/rssh-org/rssh，MIT）。
+// 共享连接：agent 命令、传输与文件浏览复用同一条连接（空闲 10 分钟关闭）；
+// 终端与端口转发各自独占连接，关闭标签 / 停止转发即断开，互不影响。
+// ---------------------------------------------------------------------------
+
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const { LocalBridge } = require("./local-bridge");
-const {
-  SshConnectionStore,
-  buildSftpInvocation,
-  buildSshInvocation,
-} = require("./ssh-core");
+const { SshConnectionStore } = require("./ssh-core");
 const {
   defaultSshDirectory,
   discoverSshDirectory,
   privateKeyFile,
 } = require("./ssh-import");
-const {
-  buildTransferBatch,
-  measureLocalTarget,
-  planTransfer,
-  runSftpBatch,
-} = require("./ssh-transfer");
+const { planTransfer } = require("./ssh-transfer");
+const { openSshClient, resolveHopChain } = require("./ssh-client");
+const { KnownHostsStore } = require("./ssh-known-hosts");
+const sftpOps = require("./ssh-sftp");
+const { ForwardManager } = require("./ssh-forward");
+const { SshPromptBroker } = require("./ssh-prompts");
 const { errorText } = require("./error-text");
 
 // 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 120;
+const MAX_TERMINAL_INPUT = 1024 * 1024;
+const SSH2_VERSION = (() => {
+  try { return require("ssh2/package.json").version; } catch { return ""; }
+})();
 
 function executableNames(name, platform) {
   return platform === "win32" ? [`${name}.exe`, `${name}.com`, name] : [name];
@@ -55,6 +64,10 @@ function firstExisting(candidates, existsSync = fs.existsSync) {
   return null;
 }
 
+/**
+ * OpenSSH + sshpass 运行时。SSH 模块本身已改用 ssh2，这里只为「前端发布」
+ * （site-publisher → tools/publish-site.js 子进程）继续提供可执行文件路径。
+ */
 function resolveSshRuntime(options = {}) {
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
@@ -63,43 +76,23 @@ function resolveSshRuntime(options = {}) {
   const appRoot = options.appRoot || path.join(__dirname, "..", "..");
   const programFiles = env.ProgramFiles || env.PROGRAMFILES || "C:\\Program Files";
   const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
+  const candidates = (name, systemDirs) => [
+    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, `${name}.exe`),
+    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, name),
+    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, `${name}.exe`),
+    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, name),
+    path.join(appRoot, "vendor", "ssh", platform, `${name}.exe`),
+    path.join(appRoot, "vendor", "ssh", platform, name),
+    ...(platform === "win32" ? systemDirs.map((dir) => path.join(dir, `${name}.exe`)) : []),
+    findOnPath(name, { platform, env, existsSync }),
+  ];
   const sshpassPath = firstExisting([
     env.PI_DESKTOP_SSHPASS_PATH,
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sshpass.exe"),
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sshpass"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sshpass.exe"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sshpass"),
-    path.join(appRoot, "vendor", "ssh", platform, "sshpass.exe"),
-    path.join(appRoot, "vendor", "ssh", platform, "sshpass"),
-    platform === "win32" ? path.join(systemRoot, "System32", "OpenSSH", "sshpass.exe") : null,
-    platform === "win32" ? path.join(programFiles, "Git", "usr", "bin", "sshpass.exe") : null,
-    platform === "win32" ? "C:\\msys64\\usr\\bin\\sshpass.exe" : null,
-    findOnPath("sshpass", { platform, env, existsSync }),
+    ...candidates("sshpass", [path.join(systemRoot, "System32", "OpenSSH"), path.join(programFiles, "Git", "usr", "bin"), "C:\\msys64\\usr\\bin"]),
   ], existsSync);
-  const sshPath = firstExisting([
-    env.PI_DESKTOP_SSH_PATH,
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "ssh.exe"),
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "ssh"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "ssh.exe"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "ssh"),
-    path.join(appRoot, "vendor", "ssh", platform, "ssh.exe"),
-    path.join(appRoot, "vendor", "ssh", platform, "ssh"),
-    platform === "win32" ? path.join(programFiles, "Git", "usr", "bin", "ssh.exe") : null,
-    platform === "win32" ? path.join(systemRoot, "System32", "OpenSSH", "ssh.exe") : null,
-    findOnPath("ssh", { platform, env, existsSync }),
-  ], existsSync);
-  const sftpPath = firstExisting([
-    env.PI_DESKTOP_SFTP_PATH,
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sftp.exe"),
-    path.join(appRoot, "runtime", "ssh", `${platform}-${arch}`, "sftp"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sftp.exe"),
-    path.join(appRoot, "vendor", "ssh", `${platform}-${arch}`, "sftp"),
-    path.join(appRoot, "vendor", "ssh", platform, "sftp.exe"),
-    path.join(appRoot, "vendor", "ssh", platform, "sftp"),
-    platform === "win32" ? path.join(programFiles, "Git", "usr", "bin", "sftp.exe") : null,
-    platform === "win32" ? path.join(systemRoot, "System32", "OpenSSH", "sftp.exe") : null,
-    findOnPath("sftp", { platform, env, existsSync }),
-  ], existsSync);
+  const winSshDirs = [path.join(programFiles, "Git", "usr", "bin"), path.join(systemRoot, "System32", "OpenSSH")];
+  const sshPath = firstExisting([env.PI_DESKTOP_SSH_PATH, ...candidates("ssh", winSshDirs)], existsSync);
+  const sftpPath = firstExisting([env.PI_DESKTOP_SFTP_PATH, ...candidates("sftp", winSshDirs)], existsSync);
   return {
     available: !!(sshpassPath && sshPath),
     sshpassPath,
@@ -138,36 +131,54 @@ class TailCapture {
   }
 }
 
+function openSftp(client) {
+  return new Promise((resolve, reject) => {
+    client.sftp((error, sftp) => (error ? reject(new Error(`无法启动 SFTP 子系统：${error.message}`)) : resolve(sftp)));
+  });
+}
+
+/** 连接已失效（复用了一条刚断开的连接）时，重开一次即可恢复的错误。 */
+function staleConnectionError(error) {
+  return /Not connected|No response from server|Channel open failure|socket.*(closed|ended)|write after end/i.test(errorText(error));
+}
+
+function linkSignals(signal, timeoutMs) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onAbort = () => controller.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) controller.abort();
+  const timer = timeoutMs ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : null;
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    dispose() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
 class SshExecutor {
   constructor(options) {
     this.store = options.store;
-    this.appRoot = options.appRoot;
-    this.knownHostsPath = path.join(options.dataDir, "known_hosts");
-    this.spawn = options.spawn || spawn;
-    this.runtimeResolver = options.runtimeResolver || (() => resolveSshRuntime({ appRoot: this.appRoot }));
+    this.knownHosts = options.knownHosts || new KnownHostsStore({
+      file: path.join(options.dataDir, "known_hosts"),
+      readOnlyFiles: options.readOnlyKnownHosts || [],
+    });
+    this.knownHostsPath = this.knownHosts.file;
+    this.prompter = options.prompter || null;
+    this.onHostTrusted = options.onHostTrusted || null;
+    this.onHostKeyChanged = options.onHostKeyChanged || null;
+    this.openClient = options.openClient || openSshClient;
+    this.connectOptions = options.connectOptions || {};
     this.idleMs = Number(options.idleMs) || 10 * 60 * 1000;
-    this.sessions = new Map();
+    this.passphraseCache = new Map();
+    this.shared = new Map();
   }
 
   runtimeStatus() {
-    const runtime = this.runtimeResolver();
-    return {
-      available: runtime.available,
-      sshpassPath: runtime.sshpassPath || null,
-      sshPath: runtime.sshPath || null,
-      sftpPath: runtime.sftpPath || null,
-      sftpAvailable: !!runtime.sftpAvailable,
-      error: runtime.error || null,
-    };
-  }
-
-  childEnvironment(runtime, extra = {}) {
-    const environment = { ...process.env, ...extra };
-    if (Array.isArray(runtime.pathEntries) && runtime.pathEntries.length) {
-      const currentPath = environment.PATH || environment.Path || "";
-      environment.PATH = [...runtime.pathEntries, currentPath].filter(Boolean).join(path.delimiter);
-    }
-    return environment;
+    return { available: true, engine: "ssh2", version: SSH2_VERSION, sftpAvailable: true, error: null };
   }
 
   async executeReference(reference, command, options = {}) {
@@ -184,7 +195,7 @@ class SshExecutor {
     return connection;
   }
 
-  /** 连接自身的凭据前置条件，exec 与 transfer 共用。 */
+  /** 连接自身的凭据前置条件，exec / transfer / 终端 / 转发共用。 */
   assertUsableConnection(connection) {
     if (!connection) throw new Error("SSH 连接不存在");
     if (connection.authType === "key") {
@@ -196,190 +207,135 @@ class SshExecutor {
     }
   }
 
-  handleStdout(record, chunk) {
-    this.handleStdoutText(record, record.decoder.write(chunk));
-  }
-
-  handleStdoutText(record, text) {
-    if (!text) return;
-    const active = record.active;
-    if (!active) {
-      record.preamble.push(text);
-      return;
-    }
-    active.scan += text;
-    const pattern = new RegExp(`\\r?\\n${active.marker}:(\\d+)\\r?\\n`);
-    const match = pattern.exec(active.scan);
-    if (match) {
-      active.capture.push(active.scan.slice(0, match.index));
-      const trailing = active.scan.slice(match.index + match[0].length);
-      if (trailing) record.preamble.push(trailing);
-      this.finishActive(record, Number(match[1]));
-      return;
-    }
-    const keep = active.marker.length + 64;
-    if (active.scan.length > keep) {
-      active.capture.push(active.scan.slice(0, active.scan.length - keep));
-      active.scan = active.scan.slice(-keep);
-    }
-  }
-
-  handleStderr(record, chunk) {
-    if (record.active) record.active.capture.push(chunk);
-    else record.preamble.push(chunk);
-  }
-
-  finishActive(record, exitCode, transport = {}) {
-    const active = record.active;
-    if (!active || active.settled) return;
-    active.settled = true;
-    clearTimeout(active.timer);
-    active.signal?.removeEventListener("abort", active.onAbort);
-    record.active = null;
-    active.resolve({
-      output: active.capture.text(),
-      exitCode: Number.isInteger(exitCode) ? exitCode : null,
-      signal: transport.signal || null,
-      timedOut: active.timedOut,
-      cancelled: active.cancelled,
-      truncated: active.capture.totalBytes > active.capture.bytes,
-      totalBytes: active.capture.totalBytes,
+  /**
+   * 新建一条独占连接（终端、端口转发用）；调用方负责 close()。
+   * options.interactive：用户在界面前主动发起时为 true，未知主机指纹才会弹窗确认。
+   */
+  async connect(connection, options = {}) {
+    this.assertUsableConnection(connection);
+    const hops = resolveHopChain(connection, (id) => this.store.find(id));
+    return this.openClient({
+      ...this.connectOptions,
+      hops,
+      knownHosts: this.knownHosts,
+      prompter: options.prompter === undefined ? this.prompter : options.prompter,
+      interactive: options.interactive === true,
+      onHostTrusted: this.onHostTrusted,
+      onHostKeyChanged: this.onHostKeyChanged,
+      passphraseCache: this.passphraseCache,
+      signal: options.signal,
     });
   }
 
-  terminateSession(record) {
-    if (!record || record.closed) return;
-    try { record.child.kill(); } catch { /* already exited */ }
-  }
-
-  runProtocolCommand(record, command, options = {}) {
-    if (record.closed) return Promise.reject(new Error("SSH 连接已断开"));
-    if (options.signal?.aborted) {
-      return Promise.resolve({
-        output: "", exitCode: null, signal: null, timedOut: false, cancelled: true,
-        truncated: false, totalBytes: 0,
-      });
-    }
-    clearTimeout(record.idleTimer);
-    return new Promise((resolve, reject) => {
-      const token = crypto.randomBytes(16).toString("hex");
-      const marker = `__PI_DESKTOP_SSH_${token}__`;
-      const delimiter = `__PI_DESKTOP_COMMAND_${token}__`;
-      const active = {
-        marker,
-        scan: "",
-        capture: new TailCapture(),
-        resolve,
-        signal: options.signal,
-        settled: false,
-        timedOut: false,
-        cancelled: false,
-        timer: null,
-        onAbort: null,
-      };
-      record.active = active;
-      if (record.preamble.bytes) {
-        active.capture.push(record.preamble.text());
-        record.preamble = new TailCapture(256 * 1024);
-      }
-      active.onAbort = () => {
-        active.cancelled = true;
-        this.terminateSession(record);
-      };
-      options.signal?.addEventListener("abort", active.onAbort, { once: true });
-      const timeoutSeconds = Math.max(1, Math.min(600, Number(options.timeoutSeconds) || DEFAULT_TIMEOUT_SECONDS));
-      active.timer = setTimeout(() => {
-        active.timedOut = true;
-        this.terminateSession(record);
-      }, timeoutSeconds * 1000);
-      const script =
-        `sh <<'${delimiter}' 2>&1\n` +
-        `${command}\n` +
-        `${delimiter}\n` +
-        `__pi_desktop_status=$?\n` +
-        `printf '\\n${marker}:%s\\n' "$__pi_desktop_status"\n`;
-      try {
-        record.child.stdin.write(script, "utf8");
-      } catch (error) {
-        clearTimeout(active.timer);
-        options.signal?.removeEventListener("abort", active.onAbort);
-        record.active = null;
-        reject(error);
-      }
-    });
-  }
-
-  async startSession(connection, runtime) {
-    const existing = this.sessions.get(connection.id);
-    if (existing && !existing.closed) {
-      await existing.readyPromise;
-      return { record: existing, reused: true };
-    }
-
-    fs.mkdirSync(path.dirname(this.knownHostsPath), { recursive: true });
-    const invocation = buildSshInvocation(runtime, connection, { knownHostsPath: this.knownHostsPath });
-    const child = this.spawn(invocation.command, invocation.args, {
-      env: this.childEnvironment(runtime, invocation.env),
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      shell: false,
-    });
-    const record = {
-      child,
-      connection,
-      decoder: new StringDecoder("utf8"),
-      preamble: new TailCapture(256 * 1024),
-      active: null,
-      closed: false,
-      ready: false,
-      readyPromise: null,
-      queue: Promise.resolve(),
-      idleTimer: null,
-    };
-    this.sessions.set(connection.id, record);
-    child.stdout?.on("data", (chunk) => this.handleStdout(record, chunk));
-    child.stderr?.on("data", (chunk) => this.handleStderr(record, chunk));
-    child.once("error", (error) => {
-      record.closed = true;
-      clearTimeout(record.idleTimer);
-      if (this.sessions.get(connection.id) === record) this.sessions.delete(connection.id);
-      if (record.active && !record.active.settled) {
-        if (record.active.scan) record.active.capture.push(record.active.scan);
-        record.active.capture.push(`\nSSH 进程启动失败：${error.message}`);
-        this.finishActive(record, null);
-      }
-    });
-    child.once("close", (code, signal) => {
-      const tail = record.decoder.end();
-      if (tail) this.handleStdoutText(record, tail);
-      record.closed = true;
-      clearTimeout(record.idleTimer);
-      if (this.sessions.get(connection.id) === record) this.sessions.delete(connection.id);
-      if (record.active && !record.active.settled) {
-        if (record.active.scan) record.active.capture.push(record.active.scan);
-        this.finishActive(record, code, { signal });
-      }
-    });
-
-    record.readyPromise = this.runProtocolCommand(record, ":", { timeoutSeconds: 20 })
-      .then((result) => {
-        if (result.exitCode !== 0) throw new Error(result.output.trim() || `SSH 连接失败，退出码 ${result.exitCode}`);
-        record.ready = true;
-        return record;
-      })
-      .catch((error) => {
-        this.terminateSession(record);
-        if (this.sessions.get(connection.id) === record) this.sessions.delete(connection.id);
+  /** 借用共享连接；用完 release()，最后一个借用者归还后开始空闲计时。 */
+  async acquire(connection, options = {}) {
+    let entry = this.shared.get(connection.id);
+    const reused = !!(entry && entry.connection);
+    if (!entry) {
+      entry = { refs: 0, connection: null, idleTimer: null, promise: null };
+      this.shared.set(connection.id, entry);
+      entry.promise = this.connect(connection, { signal: options.signal, interactive: options.interactive }).then((opened) => {
+        entry.connection = opened;
+        opened.client.once("close", () => {
+          if (this.shared.get(connection.id) === entry) this.shared.delete(connection.id);
+          clearTimeout(entry.idleTimer);
+        });
+        return opened;
+      }, (error) => {
+        if (this.shared.get(connection.id) === entry) this.shared.delete(connection.id);
         throw error;
       });
-    await record.readyPromise;
-    return { record, reused: false };
+    }
+    entry.refs += 1;
+    clearTimeout(entry.idleTimer);
+    let opened;
+    try {
+      opened = await entry.promise;
+    } catch (error) {
+      entry.refs -= 1;
+      throw error;
+    }
+    let released = false;
+    return {
+      client: opened.client,
+      reused,
+      release: () => {
+        if (released) return;
+        released = true;
+        entry.refs = Math.max(0, entry.refs - 1);
+        if (entry.refs === 0 && this.shared.get(connection.id) === entry) {
+          clearTimeout(entry.idleTimer);
+          entry.idleTimer = setTimeout(() => this.closeShared(connection.id, entry), this.idleMs);
+          entry.idleTimer.unref?.();
+        }
+      },
+      invalidate: () => this.closeShared(connection.id, entry),
+    };
   }
 
-  scheduleIdleClose(record) {
-    clearTimeout(record.idleTimer);
-    record.idleTimer = setTimeout(() => this.closeConnection(record.connection), this.idleMs);
-    record.idleTimer.unref?.();
+  closeShared(id, expected) {
+    const entry = this.shared.get(id);
+    if (!entry || (expected && entry !== expected)) return false;
+    this.shared.delete(id);
+    clearTimeout(entry.idleTimer);
+    entry.promise?.then((opened) => opened.close(), () => {});
+    return true;
+  }
+
+  runExec(client, command, options = {}) {
+    return new Promise((resolve, reject) => {
+      if (options.signal?.aborted) {
+        resolve({ output: "", exitCode: null, signal: null, timedOut: false, cancelled: true, truncated: false, totalBytes: 0 });
+        return;
+      }
+      // 远端统一交给 sh 执行（与原 `sh -s` 协议一致），不受登录 shell 是 fish / csh 影响；
+      // 命令经 stdin 送达，不受 exec 请求长度限制。
+      client.exec("sh -s", (error, stream) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        const capture = new TailCapture();
+        const decoder = new StringDecoder("utf8");
+        let exitCode = null;
+        let exitSignal = null;
+        let timedOut = false;
+        let cancelled = false;
+        let settled = false;
+        const stop = () => {
+          try { stream.signal("KILL"); } catch { /* 服务端不支持 signal 请求 */ }
+          try { stream.close(); } catch { /* 已关闭 */ }
+        };
+        const timeoutSeconds = Math.max(1, Math.min(600, Number(options.timeoutSeconds) || DEFAULT_TIMEOUT_SECONDS));
+        const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutSeconds * 1000);
+        const onAbort = () => { cancelled = true; stop(); };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        stream.on("data", (chunk) => capture.push(chunk));
+        stream.stderr.on("data", (chunk) => capture.push(chunk));
+        stream.on("exit", (code, signalName) => {
+          exitCode = Number.isInteger(code) ? code : null;
+          exitSignal = signalName || null;
+        });
+        stream.on("error", () => {});
+        stream.once("close", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          options.signal?.removeEventListener("abort", onAbort);
+          decoder.end();
+          resolve({
+            output: capture.text(),
+            exitCode,
+            signal: exitSignal,
+            timedOut,
+            cancelled,
+            truncated: capture.totalBytes > capture.bytes,
+            totalBytes: capture.totalBytes,
+          });
+        });
+        stream.end(`${command}\n`);
+      });
+    });
   }
 
   async executeConnection(connection, command, options = {}) {
@@ -387,113 +343,160 @@ class SshExecutor {
     if (typeof command !== "string" || !command.trim()) throw new Error("远程命令不能为空");
     if (command.includes("\0")) throw new Error("远程命令不能包含 NUL 字符");
     if (Buffer.byteLength(command, "utf8") > 200 * 1024) throw new Error("远程命令过长");
-    const runtime = this.runtimeResolver();
-    if (!runtime.available) throw new Error(runtime.error || "SSH 运行时不可用");
 
     const startedAt = Date.now();
-    const session = await this.startSession(connection, runtime);
-    const run = () => this.runProtocolCommand(session.record, command, options);
-    const pending = session.record.queue.then(run);
-    session.record.queue = pending.catch(() => {});
-    const result = await pending;
-    if (!session.record.closed) this.scheduleIdleClose(session.record);
+    let lease = await this.acquire(connection, options);
+    let result;
+    try {
+      try {
+        result = await this.runExec(lease.client, command, options);
+      } catch (error) {
+        if (!lease.reused || !staleConnectionError(error)) throw error;
+        lease.invalidate();
+        lease.release();
+        lease = await this.acquire(connection, options);
+        result = await this.runExec(lease.client, command, options);
+      }
+    } finally {
+      lease.release();
+    }
     return {
       connection: { id: connection.id, name: connection.name },
       ...result,
-      reused: session.reused,
+      reused: lease.reused,
       durationMs: Date.now() - startedAt,
     };
   }
 
-  /**
-   * 通过 SFTP 搬运文件或目录。持久 shell 会话只跑命令，传输另起一个 sftp 子进程，
-   * 因此不受 executeConnection 的队列影响，也不会打断正在进行的远程命令。
-   */
+  /** 通过 SFTP 搬运文件或目录：每次传输单开一个 sftp 通道，取消时只结束这一个通道。 */
   async transferConnection(connection, options = {}) {
     this.assertUsableConnection(connection);
-    const runtime = this.runtimeResolver();
-    if (!runtime.available) throw new Error(runtime.error || "SSH 运行时不可用");
-    if (!runtime.sftpAvailable || !runtime.sftpPath) throw new Error("内置 SFTP 运行时不可用，无法传输文件");
-
     const plan = planTransfer(options);
-    fs.mkdirSync(path.dirname(this.knownHostsPath), { recursive: true });
-    const invocation = buildSftpInvocation(runtime, connection, { knownHostsPath: this.knownHostsPath });
-    const result = await runSftpBatch({
-      spawn: this.spawn,
-      invocation,
-      environment: this.childEnvironment(runtime, invocation.env),
-      batch: buildTransferBatch(plan),
-      marker: invocation.marker,
-      timeoutSeconds: plan.timeoutSeconds,
-      signal: options.signal,
-      secrets: [connection.password, connection.passphrase],
-    });
-
     const label = plan.direction === "upload" ? "上传" : "下载";
-    if (result.spawnError) throw new Error(`无法启动 SFTP：${result.spawnError}`);
-    if (result.timedOut) throw new Error(`SFTP ${label}超时（${plan.timeoutSeconds} 秒）。${result.output}`.trim());
-    if (result.cancelled) throw new Error(`SFTP ${label}已取消。${result.output}`.trim());
-    if (result.exitCode !== 0) throw new Error(`${result.output}\n[SFTP exit ${result.exitCode}]`.trim());
-
-    const measured = plan.direction === "upload"
-      ? { localPath: plan.localPath, kind: plan.localKind, bytes: plan.localBytes }
-      : measureLocalTarget(plan);
-    return {
-      connection: { id: connection.id, name: connection.name },
-      direction: plan.direction,
-      localPath: measured.localPath,
-      remotePath: plan.remotePath,
-      recursive: plan.recursive,
-      kind: measured.kind,
-      bytes: measured.bytes,
-      output: result.output,
-      durationMs: result.durationMs,
-    };
+    const startedAt = Date.now();
+    const linked = linkSignals(options.signal, plan.timeoutSeconds * 1000);
+    let lease = null;
+    try {
+      lease = await this.acquire(connection, { signal: linked.signal, interactive: options.interactive });
+      let sftp;
+      try {
+        sftp = await openSftp(lease.client);
+      } catch (error) {
+        if (!lease.reused || !staleConnectionError(error)) throw error;
+        lease.invalidate();
+        lease.release();
+        lease = await this.acquire(connection, { signal: linked.signal, interactive: options.interactive });
+        sftp = await openSftp(lease.client);
+      }
+      try {
+        const result = await sftpOps.runTransfer(sftp, plan, { signal: linked.signal, onProgress: options.onProgress });
+        return {
+          connection: { id: connection.id, name: connection.name },
+          direction: plan.direction,
+          localPath: result.localPath,
+          remotePath: result.remotePath,
+          recursive: plan.recursive,
+          kind: result.kind,
+          bytes: result.bytes,
+          files: result.files,
+          output: result.output,
+          durationMs: Date.now() - startedAt,
+        };
+      } finally {
+        try { sftp.end(); } catch { /* 已关闭 */ }
+      }
+    } catch (error) {
+      if (linked.timedOut()) throw new Error(`SFTP ${label}超时（${plan.timeoutSeconds} 秒）`);
+      if (error && error.cancelled) throw new Error(`SFTP ${label}已取消`);
+      if (options.signal?.aborted) throw new Error(`SFTP ${label}已取消`);
+      throw error;
+    } finally {
+      linked.dispose();
+      lease?.release();
+    }
   }
 
   async closeConnection(connection) {
     if (!connection) return false;
-    const record = this.sessions.get(connection.id);
-    if (!record) return false;
-    this.sessions.delete(connection.id);
-    clearTimeout(record.idleTimer);
-    if (record.closed) return true;
-    return new Promise((resolve) => {
-      let settled = false;
-      let timer = null;
-      const finish = (value) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve(value);
-      };
-      record.child.once("close", () => finish(true));
-      try { record.child.stdin.end("exit\n"); }
-      catch { this.terminateSession(record); }
-      timer = setTimeout(() => {
-        this.terminateSession(record);
-        finish(false);
-      }, 3000);
-    });
+    return this.closeShared(connection.id);
   }
 
   async closeAll() {
-    const connections = [...this.sessions.values()].map((record) => record.connection);
-    await Promise.allSettled(connections.map((connection) => this.closeConnection(connection)));
-    this.sessions.clear();
+    for (const id of [...this.shared.keys()]) this.closeShared(id);
   }
+}
+
+/** 把 ssh2 shell 通道包装成 TerminalManager 认识的 pty 形态。 */
+function shellAdapter(connection, stream, opened) {
+  const dataListeners = new Set();
+  const exitListeners = new Set();
+  const stdout = new StringDecoder("utf8");
+  const stderr = new StringDecoder("utf8");
+  let exitCode = null;
+  let exitSignal = null;
+  let exited = false;
+  const emit = (text) => { if (text) for (const listener of dataListeners) listener(text); };
+  stream.on("data", (chunk) => emit(stdout.write(chunk)));
+  stream.stderr.on("data", (chunk) => emit(stderr.write(chunk)));
+  stream.on("exit", (code, signalName) => {
+    exitCode = Number.isInteger(code) ? code : null;
+    exitSignal = signalName || null;
+  });
+  stream.on("error", () => {});
+  const finish = () => {
+    if (exited) return;
+    exited = true;
+    emit(stdout.end());
+    emit(stderr.end());
+    opened.close();
+    for (const listener of exitListeners) listener({ exitCode, signal: exitSignal });
+  };
+  stream.once("close", finish);
+  opened.client.once("close", finish);
+  return {
+    process: "",
+    onData: (listener) => { dataListeners.add(listener); },
+    onExit: (listener) => { exitListeners.add(listener); },
+    write: (data) => {
+      if (!exited) stream.write(data);
+    },
+    resize: (cols, rows) => {
+      if (!exited) {
+        try { stream.setWindow(rows, cols, 0, 0); } catch { /* 通道已关闭 */ }
+      }
+    },
+    kill: () => {
+      try { stream.close(); } catch { /* 已关闭 */ }
+      opened.close();
+    },
+  };
 }
 
 class SshManager {
   constructor(options) {
     this.store = new SshConnectionStore(options.file, options.codec);
+    this.sendToRenderer = options.sendToRenderer || (() => {});
+    this.homeDir = options.homeDir || os.homedir();
+    this.appRoot = options.appRoot;
+    this.prompts = options.prompter || new SshPromptBroker({
+      send: (channel, payload) => this.sendToRenderer(channel, payload),
+      hasWindow: options.hasWindow,
+    });
     this.executor = new SshExecutor({
       store: this.store,
-      appRoot: options.appRoot,
       dataDir: options.dataDir,
-      controlDir: options.controlDir,
-      runtimeResolver: options.runtimeResolver,
-      spawn: options.spawn,
+      readOnlyKnownHosts: options.readOnlyKnownHosts || [path.join(this.homeDir, ".ssh", "known_hosts")],
+      prompter: this.prompts,
+      onHostTrusted: (details) => this.sendToRenderer("ssh:hostKeyNotice", { ...details, status: "trusted" }),
+      onHostKeyChanged: (details) => this.sendToRenderer("ssh:hostKeyNotice", { ...details, status: "changed" }),
+      openClient: options.openClient,
+      connectOptions: options.connectOptions,
+      idleMs: options.idleMs,
+    });
+    this.forwards = new ForwardManager({
+      findRule: (id) => this.store.findForward(id),
+      openConnection: (connectionId, signal) => this.executor.connect(this.executor.requireConnection(connectionId), { signal, interactive: true }),
+      onChange: (state) => this.sendToRenderer("ssh:forwardState", state),
     });
     this.localBridge = new LocalBridge({
       routes: ["/execute", "/transfer"],
@@ -503,16 +506,23 @@ class SshManager {
       envKeys: { url: "PI_DESKTOP_SSH_BRIDGE", token: "PI_DESKTOP_SSH_TOKEN" },
       handle: (body, { route, signal }) => this.handleBridgeRequest(route, body, signal),
     });
-    this.sendToRenderer = options.sendToRenderer || (() => {});
-    this.homeDir = options.homeDir || require("node:os").homedir();
     this.localUsername = options.localUsername || "";
     this.pickImportDirectory = options.pickImportDirectory || null;
     this.pickKeyFile = options.pickKeyFile || null;
+    this.pickUploadPaths = options.pickUploadPaths || null;
+    this.pickDownloadDirectory = options.pickDownloadDirectory || null;
     this.discoveries = new Map();
+    this.browsers = new Map();
+    this.transfers = new Map();
   }
 
   snapshot() {
-    return { connections: this.store.list(), runtime: this.runtimeInfo() };
+    return {
+      connections: this.store.list(),
+      forwards: this.store.listForwards(),
+      forwardStates: this.forwards.states(),
+      runtime: this.runtimeInfo(),
+    };
   }
 
   emitSnapshot() {
@@ -569,12 +579,16 @@ class SshManager {
     const usedNames = new Set(existing.map((connection) => connection.name.toLocaleLowerCase()));
     const imported = [];
     const skipped = [];
+    // OpenSSH 别名 → 保存后的连接 id，用来把 ProxyJump 落成 jumpHostId。
+    const aliasToId = new Map();
+    const pendingJumps = [];
     for (const candidate of selected) {
       const duplicate = existing.concat(imported).find((connection) =>
         connection.host === candidate.host && Number(connection.port) === Number(candidate.port) &&
         connection.username === candidate.username && connection.authType === "key" &&
         String(connection.keyPath || "") === String(candidate.keyPath || ""));
       if (duplicate) {
+        aliasToId.set(candidate.name, duplicate.id);
         skipped.push({ id: candidate.id, name: candidate.name, existingId: duplicate.id });
         continue;
       }
@@ -586,10 +600,210 @@ class SshManager {
         authType: "key",
         keyPath: candidate.keyPath,
       });
+      aliasToId.set(candidate.name, result.connection.id);
       imported.push(result.connection);
+      if (candidate.proxyJump) pendingJumps.push({ id: result.connection.id, alias: candidate.proxyJump });
+    }
+    const jumpWarnings = [];
+    for (const pending of pendingJumps) {
+      const jumpId = aliasToId.get(pending.alias) || (this.store.find(pending.alias) || {}).id;
+      if (!jumpId) {
+        jumpWarnings.push(`跳板机「${pending.alias}」未导入，已忽略`);
+        continue;
+      }
+      try {
+        const saved = this.store.list().find((item) => item.id === pending.id);
+        this.store.save({ name: saved.name, host: saved.host, port: saved.port, username: saved.username, jumpHostId: jumpId }, pending.id);
+      } catch (error) {
+        jumpWarnings.push(errorText(error));
+      }
     }
     this.discoveries.delete(discoveryId);
-    return { imported, skipped, ...this.emitSnapshot() };
+    return { imported: imported.map((item) => this.store.list().find((saved) => saved.id === item.id) || item), skipped, jumpWarnings, ...this.emitSnapshot() };
+  }
+
+  // -------------------------------------------------------------------------
+  // 交互式终端（TerminalManager 的远程后端）
+  // -------------------------------------------------------------------------
+
+  async openShell(connectionId, options = {}) {
+    const connection = this.executor.requireConnection(connectionId);
+    const opened = await this.executor.connect(connection, { signal: options.signal, interactive: true });
+    let stream;
+    try {
+      stream = await new Promise((resolve, reject) => {
+        opened.client.shell({ term: "xterm-256color", cols: options.cols || 100, rows: options.rows || 30 }, {
+          env: { COLORTERM: "truecolor" },
+        }, (error, channel) => (error ? reject(new Error(`无法打开远程 shell：${error.message}`)) : resolve(channel)));
+      });
+    } catch (error) {
+      opened.close();
+      throw error;
+    }
+    return {
+      terminal: shellAdapter(connection, stream, opened),
+      label: connection.name,
+      target: `${connection.username}@${connection.host}${Number(connection.port) === 22 ? "" : `:${connection.port}`}`,
+      connection: { id: connection.id, name: connection.name },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // SFTP 文件浏览
+  // -------------------------------------------------------------------------
+
+  async browserSftp(session) {
+    if (session.sftp && !session.closed) return session.sftp;
+    if (session.lease) session.lease.release();
+    session.lease = await this.executor.acquire(session.connection, { interactive: true });
+    session.sftp = await openSftp(session.lease.client);
+    session.closed = false;
+    session.sftp.once("close", () => { session.closed = true; });
+    return session.sftp;
+  }
+
+  async sftpOpen(ownerId, connectionId) {
+    const connection = this.executor.requireConnection(connectionId);
+    this.executor.assertUsableConnection(connection);
+    const session = { id: crypto.randomBytes(10).toString("hex"), ownerId, connection, lease: null, sftp: null, closed: true };
+    try {
+      const sftp = await this.browserSftp(session);
+      const home = await sftpOps.realpath(sftp, ".");
+      this.browsers.set(session.id, session);
+      return { sessionId: session.id, home, connection: { id: connection.id, name: connection.name } };
+    } catch (error) {
+      try { session.sftp?.end(); } catch { /* 已关闭 */ }
+      session.lease?.release();
+      throw error;
+    }
+  }
+
+  browser(ownerId, sessionId) {
+    const session = this.browsers.get(String(sessionId || ""));
+    if (!session || session.ownerId !== ownerId) throw new Error("文件浏览会话已关闭，请重新打开");
+    return session;
+  }
+
+  /** 会话所用的连接断开时自动重连一次（共享连接空闲回收或网络抖动）。 */
+  async withBrowser(ownerId, sessionId, action) {
+    const session = this.browser(ownerId, sessionId);
+    try {
+      return await action(await this.browserSftp(session), session);
+    } catch (error) {
+      if (!session.closed && !staleConnectionError(error)) throw error;
+      session.closed = true;
+      return action(await this.browserSftp(session), session);
+    }
+  }
+
+  remotePath(value) {
+    const target = String(value == null ? "" : value).trim();
+    if (!target) throw new Error("请填写远端路径");
+    if (target.length > 4096 || /[\0\r\n]/.test(target)) throw new Error("远端路径无效");
+    return target;
+  }
+
+  async sftpUpload(ownerId, sessionId, remoteDir, localPaths) {
+    const directory = this.remotePath(remoteDir);
+    let sources = Array.isArray(localPaths) ? localPaths.filter((item) => typeof item === "string" && path.isAbsolute(item)) : null;
+    if (!sources) {
+      if (!this.pickUploadPaths) throw new Error("当前环境不支持选择文件");
+      sources = await this.pickUploadPaths();
+      if (!sources || !sources.length) return { canceled: true };
+    }
+    if (!sources.length) throw new Error("没有可上传的本地文件");
+    const session = this.browser(ownerId, sessionId);
+    return this.startBrowserTransfer(session, sources.map((source) => ({
+      direction: "upload", localPath: source, remotePath: directory, recursive: true,
+    })), directory);
+  }
+
+  async sftpDownload(ownerId, sessionId, remotePaths, localDir) {
+    const targets = (Array.isArray(remotePaths) ? remotePaths : [remotePaths]).map((item) => this.remotePath(item));
+    if (!targets.length) throw new Error("请选择要下载的文件");
+    let directory = typeof localDir === "string" && path.isAbsolute(localDir) ? localDir : "";
+    if (!directory) {
+      if (!this.pickDownloadDirectory) throw new Error("当前环境不支持选择保存位置");
+      directory = await this.pickDownloadDirectory();
+      if (!directory) return { canceled: true };
+    }
+    const session = this.browser(ownerId, sessionId);
+    return this.startBrowserTransfer(session, targets.map((remote) => ({
+      direction: "download", localPath: directory, remotePath: remote, recursive: true,
+    })), directory);
+  }
+
+  /** 后台执行一组传输，进度经 ssh:sftpTransfer 推送；立即返回 transferId。 */
+  startBrowserTransfer(session, items, destination) {
+    const transferId = crypto.randomBytes(10).toString("hex");
+    const controller = new AbortController();
+    this.transfers.set(transferId, { controller, ownerId: session.ownerId, sessionId: session.id });
+    const direction = items[0].direction;
+    const emit = (patch) => this.sendToRenderer("ssh:sftpTransfer", {
+      transferId, sessionId: session.id, direction, destination, count: items.length, ...patch,
+    });
+    emit({ status: "running", transferred: 0, total: 0, file: "" });
+    (async () => {
+      let files = 0;
+      let bytes = 0;
+      try {
+        for (const item of items) {
+          const result = await this.executor.transferConnection(session.connection, {
+            ...item,
+            interactive: true,
+            timeoutSeconds: 3600,
+            signal: controller.signal,
+            onProgress: (progress) => emit({ status: "running", file: progress.file, transferred: bytes + progress.transferred, total: progress.total }),
+          });
+          files += result.files || 0;
+          bytes += Number(result.bytes) || 0;
+        }
+        emit({ status: "done", files, transferred: bytes });
+      } catch (error) {
+        emit({ status: controller.signal.aborted ? "cancelled" : "error", error: errorText(error), files });
+      } finally {
+        this.transfers.delete(transferId);
+      }
+    })();
+    return { transferId };
+  }
+
+  cancelTransfer(ownerId, transferId) {
+    const transfer = this.transfers.get(String(transferId || ""));
+    if (!transfer || transfer.ownerId !== ownerId) return { cancelled: false };
+    transfer.controller.abort();
+    return { cancelled: true };
+  }
+
+  sftpClose(ownerId, sessionId) {
+    const session = this.browsers.get(String(sessionId || ""));
+    if (!session || session.ownerId !== ownerId) return { closed: false };
+    this.closeBrowser(session);
+    return { closed: true };
+  }
+
+  closeBrowser(session) {
+    this.browsers.delete(session.id);
+    for (const [id, transfer] of this.transfers) {
+      if (transfer.sessionId === session.id) {
+        transfer.controller.abort();
+        this.transfers.delete(id);
+      }
+    }
+    try { session.sftp?.end(); } catch { /* 已关闭 */ }
+    session.lease?.release();
+  }
+
+  closeBrowsersFor(predicate) {
+    for (const session of [...this.browsers.values()]) if (predicate(session)) this.closeBrowser(session);
+  }
+
+  /** 连接被编辑或删除：断开共享连接、文件浏览与转发，下次使用按新配置重连。 */
+  async disconnectConnection(connection) {
+    if (!connection) return;
+    this.closeBrowsersFor((session) => session.connection.id === connection.id);
+    this.forwards.stopForConnection(connection.id);
+    await this.executor.closeConnection(connection);
   }
 
   registerIpc(ipcMain) {
@@ -597,21 +811,39 @@ class SshManager {
       try { return { ok: true, ...(await callback(...args)) }; }
       catch (error) { return { ok: false, error: errorText(error) }; }
     });
+    // 文件浏览会话归属发起的窗口：窗口关闭时一并关闭；回调第一个参数是窗口 id。
+    const handleOwned = (channel, callback) => ipcMain.handle(channel, async (event, ...args) => {
+      try { return { ok: true, ...(await callback(owner(event), ...args)) }; }
+      catch (error) { return { ok: false, error: errorText(error) }; }
+    });
+    const owner = (event) => {
+      const sender = event && event.sender;
+      const id = sender && typeof sender.id === "number" ? sender.id : 0;
+      if (sender && typeof sender.once === "function" && !this.boundSenders?.has(id)) {
+        this.boundSenders = this.boundSenders || new Set();
+        this.boundSenders.add(id);
+        sender.once("destroyed", () => {
+          this.boundSenders.delete(id);
+          this.closeBrowsersFor((session) => session.ownerId === id);
+        });
+      }
+      return id;
+    };
     handle("ssh:list", async () => this.snapshot());
     handle("ssh:save", async (input, previousId) => {
       const previous = previousId ? this.store.find(previousId) : input && input.id ? this.store.find(input.id) : null;
-      if (previous) await this.executor.closeConnection(previous);
+      if (previous) await this.disconnectConnection(previous);
       const result = this.store.save(input || {}, previousId);
       return { connection: result.connection, ...this.emitSnapshot() };
     });
     handle("ssh:delete", async (id) => {
       const connection = this.store.find(id);
-      if (connection) await this.executor.closeConnection(connection);
+      if (connection) await this.disconnectConnection(connection);
       this.store.delete(id);
       return this.emitSnapshot();
     });
     handle("ssh:test", async (id) => {
-      const result = await this.executor.executeReference(id, "printf '__PI_DESKTOP_SSH_OK__\\n'", { timeoutSeconds: 25 });
+      const result = await this.executor.executeReference(id, "printf '__PI_DESKTOP_SSH_OK__\\n'", { timeoutSeconds: 25, interactive: true });
       if (result.timedOut) throw new Error("SSH 连接测试超时");
       if (result.cancelled) throw new Error("SSH 连接测试已取消");
       if (result.exitCode !== 0 || !result.output.includes("__PI_DESKTOP_SSH_OK__")) {
@@ -628,6 +860,45 @@ class SshManager {
       if (!privateKeyFile(file)) throw new Error("所选文件不是可识别的 OpenSSH 私钥");
       return { canceled: false, key: { path: path.resolve(file), name: path.basename(file) } };
     });
+
+    // 注入的 prompter 只需实现 ask()；作答与补发由默认的 SshPromptBroker 提供。
+    handle("ssh:promptRespond", async (id, answer) => ({ accepted: typeof this.prompts.respond === "function" ? this.prompts.respond(id, answer) : false }));
+    handle("ssh:pendingPrompts", async () => ({ prompts: typeof this.prompts.pendingRequests === "function" ? this.prompts.pendingRequests() : [] }));
+
+    handle("ssh:forwardSave", async (input, previousId) => {
+      const previous = previousId ? this.store.findForward(previousId) : null;
+      if (previous) this.forwards.stop(previous.id);
+      const forward = this.store.saveForward(input || {}, previousId);
+      return { forward, ...this.emitSnapshot() };
+    });
+    handle("ssh:forwardDelete", async (id) => {
+      this.forwards.stop(id);
+      this.store.deleteForward(id);
+      return this.emitSnapshot();
+    });
+    handle("ssh:forwardStart", async (id) => ({ state: await this.forwards.start(id) }));
+    handle("ssh:forwardStop", async (id) => ({ state: this.forwards.stop(id) }));
+    handle("ssh:forwardStates", async () => ({ states: this.forwards.states() }));
+
+    handleOwned("ssh:sftpOpen", (ownerId, connectionId) => this.sftpOpen(ownerId, connectionId));
+    handleOwned("ssh:sftpList", (ownerId, sessionId, directory) =>
+      this.withBrowser(ownerId, sessionId, (sftp) => sftpOps.listDirectory(sftp, directory || ".")));
+    handleOwned("ssh:sftpMkdir", (ownerId, sessionId, target) =>
+      this.withBrowser(ownerId, sessionId, async (sftp) => { await sftpOps.makeDirectory(sftp, this.remotePath(target)); return {}; }));
+    handleOwned("ssh:sftpRename", (ownerId, sessionId, from, to) =>
+      this.withBrowser(ownerId, sessionId, async (sftp) => { await sftpOps.renameRemote(sftp, this.remotePath(from), this.remotePath(to)); return {}; }));
+    handleOwned("ssh:sftpRemove", (ownerId, sessionId, targets) =>
+      this.withBrowser(ownerId, sessionId, async (sftp) => {
+        let removed = 0;
+        for (const target of (Array.isArray(targets) ? targets : [targets]).slice(0, 500)) {
+          removed += await sftpOps.removeRemote(sftp, this.remotePath(target), { recursive: true });
+        }
+        return { removed };
+      }));
+    handleOwned("ssh:sftpUpload", (ownerId, sessionId, remoteDir, localPaths) => this.sftpUpload(ownerId, sessionId, remoteDir, localPaths));
+    handleOwned("ssh:sftpDownload", (ownerId, sessionId, remotePaths) => this.sftpDownload(ownerId, sessionId, remotePaths));
+    handleOwned("ssh:sftpCancel", (ownerId, transferId) => this.cancelTransfer(ownerId, transferId));
+    handleOwned("ssh:sftpClose", (ownerId, sessionId) => this.sftpClose(ownerId, sessionId));
   }
 
   listConnections() {
@@ -644,6 +915,11 @@ class SshManager {
 
   runtimeInfo() {
     return { ...this.executor.runtimeStatus(), bridgeReady: !!this.localBridge.url };
+  }
+
+  /** 前端发布子进程仍走 OpenSSH + sshpass。 */
+  legacyRuntime() {
+    return resolveSshRuntime({ appRoot: this.appRoot });
   }
 
   bridgeEnvironment() {
@@ -673,9 +949,12 @@ class SshManager {
   }
 
   async shutdown() {
+    this.prompts.cancelAll?.();
+    this.forwards.stopAll();
+    this.closeBrowsersFor(() => true);
     await this.executor.closeAll();
     await this.localBridge.close();
   }
 }
 
-module.exports = { SshExecutor, SshManager, findOnPath, resolveSshRuntime };
+module.exports = { MAX_TERMINAL_INPUT, SshExecutor, SshManager, TailCapture, findOnPath, resolveSshRuntime, shellAdapter };

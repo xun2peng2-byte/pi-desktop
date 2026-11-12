@@ -245,6 +245,37 @@ function prepareTerminalPanel() {
 }
 
 LazyPanels.bindLazyAction(els.btnSsh, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
+
+// SSH 终端：从 SSH 连接面板打开，复用底部终端面板。
+window.openSshTerminal = (connection) => prepareTerminalPanel()
+  .then((panel) => panel.openSsh(connection))
+  .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
+
+// SSH 认证提示可能由 AI 命令触发（SSH 面板尚未打开过）：收到提示时再加载面板模块代为弹窗。
+// （单测沙箱里没有 preload API，按缺省跳过。）
+const sshEvents = typeof api !== "undefined" && api && typeof api.onSshPrompt === "function" ? api : null;
+function showSshPrompt(request) {
+  LazyPanels.loadSequential(SSH_PANEL_PATHS)
+    .then(() => window.SshPrompts && window.SshPrompts.show(request))
+    .catch(() => sshEvents.sshPromptRespond(request.id, null));
+}
+if (sshEvents) {
+  sshEvents.onSshPrompt(showSshPrompt);
+  sshEvents.onSshPromptDone((payload) => window.SshPrompts && window.SshPrompts.dismiss(payload && payload.id));
+  sshEvents.sshPendingPrompts().then((result) => {
+    for (const request of (result && result.prompts) || []) showSshPrompt(request);
+  }).catch(() => {});
+}
+// 后台调用首次连接新主机时自动信任，只做无打扰提示；密钥变更则提示去 SSH 面板确认一次。
+sshEvents?.onSshHostKeyNotice((notice) => {
+  if (!notice) return;
+  const where = `${notice.connectionName || notice.host}（${notice.host}${Number(notice.port) === 22 ? "" : `:${notice.port}`}）`;
+  if (notice.status === "changed") {
+    showErrorToast(`SSH 主机密钥已变更：${where}`, `新指纹 ${notice.keyType} ${notice.fingerprint}。为防止中间人攻击，后台连接已拒绝。确认是服务器重装等正常变更后，在 SSH 连接里点「测试连接」确认一次即可。`);
+  } else {
+    toast(`已记录 SSH 主机指纹：${where} ${notice.keyType} ${notice.fingerprint}`, "info", 4200);
+  }
+});
 LazyPanels.bindLazyAction(els.btnSshRef, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
 LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(REMOTE_CONTROL_PATHS), "远程控制");
 LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");

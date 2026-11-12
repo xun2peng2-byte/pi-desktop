@@ -82,13 +82,13 @@ window.TerminalPanel = (() => {
     else hide();
   }
 
-  function show() {
+  function show(options = {}) {
     panel().inert = false;
     panel().classList.remove("hidden");
     ctx.els.btnTerminal.classList.add("active");
     ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
     ctx.els.btnTerminal.setAttribute("aria-label", "收起终端");
-    if (!sessions.size && !createPromise) createTerminal();
+    if (!sessions.size && !createPromise && !options.skipCreate) createTerminal();
     else scheduleFit(true);
   }
 
@@ -153,6 +153,40 @@ window.TerminalPanel = (() => {
     }
   }
 
+  /**
+   * 打开已保存连接的 SSH 终端（独占一条 SSH 连接，关闭标签即断开）。
+   * 连接期间的主机指纹 / 口令 / 验证码提示由 SSH 模块弹窗处理。
+   */
+  async function openSsh(connection) {
+    if (!connection || !connection.id) return null;
+    show({ skipCreate: true });
+    restorePanel();
+    const empty = $("terminal-empty");
+    const hasSessions = sessions.size > 0;
+    if (!hasSessions) {
+      empty.textContent = `正在连接 SSH「${connection.name}」…`;
+      empty.hidden = false;
+    } else {
+      ctx.toast(`正在连接 SSH「${connection.name}」…`, "info", 2000);
+    }
+    try {
+      await ensureRuntime();
+      const stage = $("terminal-stage").getBoundingClientRect();
+      const cols = Math.max(40, Math.floor((stage.width - 24) / 8)) || 100;
+      const rows = Math.max(8, Math.floor((stage.height - 16) / 18)) || 30;
+      const result = await ctx.api.terminalCreate({ connectionId: connection.id, cols, rows });
+      if (!result || !result.ok) throw new Error((result && result.error) || "SSH 终端连接失败");
+      return mountSession(result);
+    } catch (error) {
+      if (!sessions.size) {
+        empty.textContent = "SSH 终端连接失败";
+        hide();
+      }
+      ctx.showErrorToast(`SSH「${connection.name}」连接失败`, errorText(error));
+      return null;
+    }
+  }
+
   function mountSession(info) {
     const container = document.createElement("div");
     container.className = "terminal-instance";
@@ -182,11 +216,13 @@ window.TerminalPanel = (() => {
     }) : null;
     terminal.registerLinkProvider({ provideLinks: (line, callback) => callback(terminalLinks(terminal, line)) });
 
-    const baseLabel = `${info.shell} · ${projectName(info.cwd)}`;
+    const remote = !!info.remote;
+    const baseLabel = remote ? `SSH · ${info.shell}` : `${info.shell} · ${projectName(info.cwd)}`;
     const session = {
       id: info.id,
       cwd: info.cwd,
       shell: info.shell,
+      remote,
       label: uniqueLabel(baseLabel),
       container,
       terminal,
@@ -207,6 +243,7 @@ window.TerminalPanel = (() => {
     });
     terminal.attachCustomKeyEventHandler((event) => (!suggest || suggest.handleKey(event)) && handleClipboardShortcut(session, event));
     terminal.onTitleChange((title) => {
+      if (remote) return;
       const clean = String(title || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
       if (!clean) return;
       session.label = uniqueLabel(`${displayTerminalTitle(clean, info.shell)} · ${projectName(info.cwd)}`, session.id);
@@ -268,8 +305,9 @@ window.TerminalPanel = (() => {
 
   async function targetSession() {
     if (createPromise) return createPromise;
+    // 聊天代码块在本机执行：当前标签是 SSH 终端时不往远端送，另开本地终端。
     const current = sessions.get(activeId);
-    if (current && !current.exited && !(await isBusy(current))) return current;
+    if (current && !current.exited && !current.remote && !(await isBusy(current))) return current;
     return createTerminal();
   }
 
@@ -361,7 +399,9 @@ window.TerminalPanel = (() => {
     session.markReady();
     session.suggest?.hide();
     const code = payload.exitCode == null ? "未知" : payload.exitCode;
-    session.terminal.write(`\r\n\x1b[90m[进程已退出，代码 ${code}]\x1b[0m\r\n`);
+    session.terminal.write(session.remote
+      ? `\r\n\x1b[90m[SSH 连接已关闭${payload.exitCode == null ? "" : `，退出码 ${code}`}]\x1b[0m\r\n`
+      : `\r\n\x1b[90m[进程已退出，代码 ${code}]\x1b[0m\r\n`);
     renderTabs();
   }
 
@@ -411,7 +451,7 @@ window.TerminalPanel = (() => {
     root.innerHTML = "";
     for (const session of sessions.values()) {
       const tab = document.createElement("div");
-      tab.className = `terminal-tab${session.id === activeId ? " active" : ""}${session.exited ? " exited" : ""}`;
+      tab.className = `terminal-tab${session.id === activeId ? " active" : ""}${session.exited ? " exited" : ""}${session.remote ? " remote" : ""}`;
       tab.dataset.terminalId = session.id;
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(session.id === activeId));
@@ -642,5 +682,5 @@ window.TerminalPanel = (() => {
     }
   }
 
-  return { init, show, hide, toggle, createTerminal, runCommand };
+  return { init, show, hide, toggle, createTerminal, runCommand, openSsh };
 })();

@@ -19,7 +19,8 @@ const DRIVERS = {
   // SQLite 走 Node 内置 node:sqlite（Node ≥ 22.5）；运行时不支持则标记不可用
   sqlite: { label: "SQLite", builtin: true, probe: () => !!require("node:sqlite") },
   pglite: { label: "内置 PGlite 沙箱", pkgs: { "@electric-sql/pglite": "^0.5.0" }, require: "@electric-sql/pglite" },
-  ssh: { label: "SSH 隧道支持", pkgs: { ssh2: "^1.16.0" }, require: "ssh2" },
+  // ssh2 已随应用内置（SSH 模块的引擎），隧道无需再单独安装驱动。
+  ssh: { label: "SSH 隧道支持", builtin: true, probe: () => !!require("ssh2") },
 };
 
 const NPM_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;

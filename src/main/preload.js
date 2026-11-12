@@ -173,6 +173,50 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("ssh:changed", listener);
     return () => ipcRenderer.removeListener("ssh:changed", listener);
   },
+  // 认证提示（主机指纹 / 私钥口令 / 验证码）与无打扰的指纹通知
+  sshPromptRespond: (id, answer) => ipcRenderer.invoke("ssh:promptRespond", id, answer),
+  sshPendingPrompts: () => ipcRenderer.invoke("ssh:pendingPrompts"),
+  onSshPrompt: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:prompt", listener);
+    return () => ipcRenderer.removeListener("ssh:prompt", listener);
+  },
+  onSshPromptDone: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:promptDone", listener);
+    return () => ipcRenderer.removeListener("ssh:promptDone", listener);
+  },
+  onSshHostKeyNotice: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:hostKeyNotice", listener);
+    return () => ipcRenderer.removeListener("ssh:hostKeyNotice", listener);
+  },
+  // 端口转发
+  sshForwardSave: (forward, previousId) => ipcRenderer.invoke("ssh:forwardSave", forward, previousId),
+  sshForwardDelete: (id) => ipcRenderer.invoke("ssh:forwardDelete", id),
+  sshForwardStart: (id) => ipcRenderer.invoke("ssh:forwardStart", id),
+  sshForwardStop: (id) => ipcRenderer.invoke("ssh:forwardStop", id),
+  sshForwardStates: () => ipcRenderer.invoke("ssh:forwardStates"),
+  onSshForwardState: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:forwardState", listener);
+    return () => ipcRenderer.removeListener("ssh:forwardState", listener);
+  },
+  // SFTP 文件浏览
+  sshSftpOpen: (connectionId) => ipcRenderer.invoke("ssh:sftpOpen", connectionId),
+  sshSftpList: (sessionId, directory) => ipcRenderer.invoke("ssh:sftpList", sessionId, directory),
+  sshSftpMkdir: (sessionId, target) => ipcRenderer.invoke("ssh:sftpMkdir", sessionId, target),
+  sshSftpRename: (sessionId, from, to) => ipcRenderer.invoke("ssh:sftpRename", sessionId, from, to),
+  sshSftpRemove: (sessionId, targets) => ipcRenderer.invoke("ssh:sftpRemove", sessionId, targets),
+  sshSftpUpload: (sessionId, remoteDir, localPaths) => ipcRenderer.invoke("ssh:sftpUpload", sessionId, remoteDir, localPaths || null),
+  sshSftpDownload: (sessionId, remotePaths) => ipcRenderer.invoke("ssh:sftpDownload", sessionId, remotePaths),
+  sshSftpCancel: (transferId) => ipcRenderer.invoke("ssh:sftpCancel", transferId),
+  sshSftpClose: (sessionId) => ipcRenderer.invoke("ssh:sftpClose", sessionId),
+  onSshSftpTransfer: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:sftpTransfer", listener);
+    return () => ipcRenderer.removeListener("ssh:sftpTransfer", listener);
+  },
 
   // 扩展与插件管理（extensions / skills / prompts / themes / packages）
   extScan: () => ipcRenderer.invoke("ext:scan"),
