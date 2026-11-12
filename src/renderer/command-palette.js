@@ -47,6 +47,7 @@ const CommandPalette = (() => {
           .catch((error) => toast(`打开克隆对话框失败：${(error && error.message) || error}`, "error")),
       },
       { group: "面板", label: "数据库", keys: "database db sql shujuku", kbd: "Ctrl+Shift+D", run: () => WorkspaceTabs.showPanel("db") },
+      { group: "面板", label: "SSH 工作区", keys: "ssh sftp terminal remote server yuancheng fuwuqi zhongduan", run: () => WorkspaceTabs.showPanel("ssh") },
       { group: "面板", label: "Token 用量看板", keys: "usage token cost yongliang", run: () => WorkspaceTabs.showPanel("usage") },
       { group: "面板", label: "Artifacts", keys: "artifacts artifact gallery chengpin yemian", run: () => WorkspaceTabs.showPanel("artifacts") },
       { group: "面板", label: "终端", keys: "terminal shell zhongduan", kbd: "Ctrl+`", run: click("btn-terminal") },

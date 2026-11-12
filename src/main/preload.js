@@ -217,6 +217,55 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("ssh:sftpTransfer", listener);
     return () => ipcRenderer.removeListener("ssh:sftpTransfer", listener);
   },
+  // SSH 工作区终端
+  sshShellOpen: (connectionId, size) => ipcRenderer.invoke("ssh:shellOpen", connectionId, size || {}),
+  sshShellWrite: (id, data) => ipcRenderer.send("ssh:shellWrite", id, data),
+  sshShellResize: (id, cols, rows) => ipcRenderer.invoke("ssh:shellResize", id, cols, rows),
+  sshShellClose: (id) => ipcRenderer.invoke("ssh:shellClose", id),
+  sshShellInfo: (id) => ipcRenderer.invoke("ssh:shellInfo", id),
+  onSshShellData: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:shellData", listener);
+    return () => ipcRenderer.removeListener("ssh:shellData", listener);
+  },
+  onSshShellExit: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:shellExit", listener);
+    return () => ipcRenderer.removeListener("ssh:shellExit", listener);
+  },
+  onSshShellCwd: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:shellCwd", listener);
+    return () => ipcRenderer.removeListener("ssh:shellCwd", listener);
+  },
+  onSshShellState: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:shellState", listener);
+    return () => ipcRenderer.removeListener("ssh:shellState", listener);
+  },
+  // 终端 AI 助手（按终端隔离的对话、权限模式与命令审批）
+  sshAiSend: (shellId, text, options) => ipcRenderer.invoke("ssh:aiSend", shellId, text, options || {}),
+  sshAiAbort: (shellId) => ipcRenderer.invoke("ssh:aiAbort", shellId),
+  sshAiReset: (shellId) => ipcRenderer.invoke("ssh:aiReset", shellId),
+  sshAiSetMode: (shellId, mode) => ipcRenderer.invoke("ssh:aiSetMode", shellId, mode),
+  sshAiRemoveRule: (shellId, key) => ipcRenderer.invoke("ssh:aiRemoveRule", shellId, key),
+  sshAiState: (shellId) => ipcRenderer.invoke("ssh:aiState", shellId),
+  sshAiDecide: (shellId, approvalId, decision) => ipcRenderer.invoke("ssh:aiDecide", shellId, approvalId, decision),
+  onSshAiEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:aiEvent", listener);
+    return () => ipcRenderer.removeListener("ssh:aiEvent", listener);
+  },
+  onSshAiApproval: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:aiApproval", listener);
+    return () => ipcRenderer.removeListener("ssh:aiApproval", listener);
+  },
+  onSshAiApprovalDone: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:aiApprovalDone", listener);
+    return () => ipcRenderer.removeListener("ssh:aiApprovalDone", listener);
+  },
 
   // 扩展与插件管理（extensions / skills / prompts / themes / packages）
   extScan: () => ipcRenderer.invoke("ext:scan"),

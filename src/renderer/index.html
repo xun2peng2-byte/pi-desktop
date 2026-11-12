@@ -127,6 +127,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           <span class="sidebar-label">数据库</span>
         </button>
+        <button class="sidebar-nav-item" type="button" data-nav-view="ssh" data-tip="SSH 工作区：文件、终端与 AI 运维助手" aria-label="SSH 工作区">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M2 5.6h12M4.6 8.2l1.8 1.6-1.8 1.6M8.2 11.4h3"/></svg>
+          <span class="sidebar-label">SSH</span>
+        </button>
         <button class="sidebar-nav-item" type="button" data-nav-view="artifacts" data-tip="Artifacts：模型生成的页面、文档与图" aria-label="Artifacts">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
           <span class="sidebar-label">Artifacts</span>
@@ -363,6 +367,9 @@
 
       <!-- 数据库面板（标签页） -->
       <section id="db-panel" class="db-panel hidden"></section>
+
+      <!-- SSH 工作区：SFTP 文件 / 远程终端 / 终端 AI 助手 -->
+      <section id="ssh-panel" class="ssh-workspace hidden"></section>
 
       <!-- Token 使用看板（标签页） -->
       <section id="usage-panel" class="usage-panel hidden"></section>

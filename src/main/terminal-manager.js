@@ -40,10 +40,8 @@ function shellLabel(file) {
 }
 
 class TerminalManager {
-  constructor({ pty, fs, path, platform, env, homeDir, integration = null, completion = null, ai = null, suggestMode = () => "off", remote = null }) {
+  constructor({ pty, fs, path, platform, env, homeDir, integration = null, completion = null, ai = null, suggestMode = () => "off" }) {
     this.pty = pty;
-    // 远程后端（SSH）：{ openShell(connectionId, { cols, rows }) → { terminal, label, target, connection } }
-    this.remote = remote;
     this.fs = fs;
     this.path = path;
     this.platform = platform;
@@ -58,13 +56,7 @@ class TerminalManager {
   }
 
   registerIpc(ipcMain) {
-    ipcMain.handle("terminal:create", async (event, payload) => {
-      try {
-        return { ok: true, ...(await this.create(event.sender, payload)) };
-      } catch (error) {
-        return { ok: false, error: errorText(error) };
-      }
-    });
+    ipcMain.handle("terminal:create", (event, payload) => this.result(() => this.create(event.sender, payload)));
     // 每次按键一条消息：单向发送，不为每个字符往返一次 Promise；会话已结束等失败直接忽略。
     ipcMain.on("terminal:write", (event, id, data) => { this.result(() => this.write(event.sender, id, data)); });
     ipcMain.handle("terminal:resize", (event, id, cols, rows) => this.result(() => this.resize(event.sender, id, cols, rows)));
@@ -98,7 +90,6 @@ class TerminalManager {
 
   create(sender, payload = {}) {
     if (!sender || typeof sender.id !== "number") throw new TypeError("终端窗口无效");
-    if (payload && payload.connectionId) return this.createRemote(sender, payload);
     const cwd = this.resolveCwd(payload.cwd);
     const cols = clampDimension(payload.cols, MIN_COLS, MAX_COLS, 100);
     const rows = clampDimension(payload.rows, MIN_ROWS, MAX_ROWS, 30);
@@ -132,35 +123,6 @@ class TerminalManager {
       this.send(session, "terminal:exit", { id, exitCode, signal });
     });
     return { id, cwd, shell: shell.label, integration: integration.kind, suggest: integration.kind ? this.suggestMode() : "off" };
-  }
-
-  /** SSH 终端：shell 通道包装成 pty 形态后与本地终端共用读写、缩放、关闭与窗口回收逻辑。 */
-  async createRemote(sender, payload) {
-    if (!this.remote || typeof this.remote.openShell !== "function") throw new Error("当前版本不支持 SSH 终端");
-    const connectionId = String(payload.connectionId || "");
-    const cols = clampDimension(payload.cols, MIN_COLS, MAX_COLS, 100);
-    const rows = clampDimension(payload.rows, MIN_ROWS, MAX_ROWS, 30);
-    const opened = await this.remote.openShell(connectionId, { cols, rows });
-    if (typeof sender.isDestroyed === "function" && sender.isDestroyed()) {
-      opened.terminal.kill();
-      throw new Error("终端窗口已关闭");
-    }
-    const id = crypto.randomUUID();
-    const terminal = opened.terminal;
-    const session = {
-      id, ownerId: sender.id, sender, terminal, cwd: opened.target, shell: opened.label, shellFile: "",
-      integration: "", remote: true, closed: false,
-    };
-    this.sessions.set(id, session);
-    this.bindSender(sender);
-    terminal.onData((data) => this.send(session, "terminal:data", { id, data }));
-    terminal.onExit(({ exitCode, signal }) => {
-      if (session.closed) return;
-      session.closed = true;
-      this.sessions.delete(id);
-      this.send(session, "terminal:exit", { id, exitCode, signal });
-    });
-    return { id, cwd: opened.target, shell: opened.label, integration: "", suggest: "off", remote: opened.connection || { id: connectionId } };
   }
 
   resolveCwd(value) {
@@ -212,7 +174,6 @@ class TerminalManager {
   // Windows 的 node-pty 拿不到前台进程，始终视为空闲。
   status(sender, id) {
     const session = this.ownedSession(sender, id);
-    if (session.remote) return { busy: false, remote: true };
     if (this.platform === "win32") return { busy: false };
     let foreground = "";
     try {

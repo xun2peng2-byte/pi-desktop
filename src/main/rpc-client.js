@@ -93,8 +93,10 @@ class PiAdapter extends EventEmitter {
    * @param {string} [opts.nodePath] runtime to execute the CLI (defaults to
    *   the Electron binary with ELECTRON_RUN_AS_NODE=1)
    * @param {object} [opts.env] additional environment variables for built-in extensions
+   * @param {(cliPath: string, mapPath: (value: string) => string) => string[]} [opts.buildArgs]
+   *   专用频道（如 SSH 终端助手）自定义完整参数；mapPath 在 WSL 下把本机路径换成代理侧路径
    */
-  start({ cwd, cliPath, nodePath, env: extraEnv, forkFrom }) {
+  start({ cwd, cliPath, nodePath, env: extraEnv, forkFrom, buildArgs }) {
     // cwd 不存在时 spawn 会把失败归咎于可执行文件（"spawn node.exe ENOENT"），
     // 换机迁移后项目被移走的情况下没人能从中看出真凶，这里直接给出原因。
     if (cwd && !fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
@@ -124,13 +126,14 @@ class PiAdapter extends EventEmitter {
     env.PI_SKIP_VERSION_CHECK = "1";
 
     // 加载桌面端内置扩展，并注入产品行为规则。
-    let args = buildRpcArgs(cliPath);
+    const argsFor = (mapPath) => (typeof buildArgs === "function" ? buildArgs(cliPath, mapPath) : buildRpcArgs(cliPath, mapPath));
+    let args = argsFor((value) => value);
     if (forkFrom) args.push("--fork", forkFrom);
     if (this.runtime && this.runtime.isWsl) {
       const wslEnv = this.runtime.agentEnv({ ...extraEnv,
         PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: getAgentDir(), PI_CODING_AGENT_SESSION_DIR: getSessionsRoot(),
       });
-      const wslArgs = buildRpcArgs(cliPath, (value) => this.runtime.toAgentPath(value));
+      const wslArgs = argsFor((value) => this.runtime.toAgentPath(value));
       if (forkFrom) wslArgs.push("--fork", this.runtime.toAgentPath(forkFrom));
       const launch = this.runtime.launch(this.runtime.resolveExecutable({ id: "pi" }),
         wslArgs, { cwd, env: wslEnv });

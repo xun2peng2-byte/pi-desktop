@@ -5,13 +5,7 @@ const SSH_KEY_ICON = '<svg viewBox="0 0 16 16"><circle cx="5.2" cy="7.2" r="2.5"
 const SSH_IMPORT_ICON = '<svg viewBox="0 0 16 16"><path d="M8 2.5v7M5.4 7.2L8 9.8l2.6-2.6M3 12.8h10" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const SSH_FOLDER_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.3h4l1.2 1.3h5.8v7H2.5z" stroke-linejoin="round"/></svg>';
 const SSH_TERMINAL_ICON = '<svg viewBox="0 0 16 16"><path d="M3 4.5l3 3-3 3M7.5 11.5H13" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const SSH_FILES_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.3h4l1.2 1.3h5.8v7H2.5z" stroke-linejoin="round"/><path d="M5.5 9.2h5" stroke-linecap="round"/></svg>';
 const SSH_FORWARD_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h9M9 3l2.5 2.5L9 8M13.5 10.5h-9M7 8l-2.5 2.5L7 13" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const SSH_UP_ICON = '<svg viewBox="0 0 16 16"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const SSH_REFRESH_ICON = '<svg viewBox="0 0 16 16"><path d="M12.8 7.2A4.9 4.9 0 003.9 4.8M3.2 8.8a4.9 4.9 0 008.9 2.4M3.6 2.6v2.6h2.6M12.4 13.4v-2.6H9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const SSH_NEW_FOLDER_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.3h4l1.2 1.3h5.8v7H2.5z" stroke-linejoin="round"/><path d="M8 7.4v3.6M6.2 9.2h3.6" stroke-linecap="round"/></svg>';
-const SSH_UPLOAD_ICON = '<svg viewBox="0 0 16 16"><path d="M8 10.5v-7M5.4 6.1L8 3.5l2.6 2.6M3 12.8h10" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const SSH_FILE_ICON = '<svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" stroke-linejoin="round"/><path d="M9 2.5v3h3" stroke-linejoin="round"/></svg>';
 const SSH_LINK_ICON = '<svg viewBox="0 0 16 16"><path d="M6.2 9.8l3.6-3.6M5.1 11.9l-1 .1a2.4 2.4 0 01-1.7-4.1l2-2a2.4 2.4 0 013.4 0M10.9 4.1l1-.1a2.4 2.4 0 011.7 4.1l-2 2a2.4 2.4 0 01-3.4 0" stroke-linecap="round"/></svg>';
 const SSH_EDIT_ICON = '<svg viewBox="0 0 16 16"><path d="M10.8 2.8l2.4 2.4-7.6 7.6-3 .6.6-3z" stroke-linejoin="round"/></svg>';
 const SSH_DELETE_ICON = '<svg viewBox="0 0 16 16"><path d="M3.2 4.5h9.6M6.2 2.5h3.6M5 4.5l.6 9h4.8l.6-9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -27,10 +21,8 @@ let sshDiscovery = null;
 let sshFormBaseline = null;
 let sshClosing = false;
 let sshView = "list";
-let sshBrowser = null;
 let sshForwardEditingId = null;
 let sshForwardTimer = 0;
-const sshTransfers = new Map();
 
 function applySshSnapshot(payload) {
   if (!payload) return;
@@ -71,7 +63,6 @@ async function closeSshManager() {
   sshDiscovery = null;
   sshFormBaseline = null;
   sshView = "list";
-  closeSshBrowser();
   stopSshForwardPolling();
   els.input.focus();
 }
@@ -118,7 +109,6 @@ function renderSshList() {
   sshEditingId = null;
   sshDiscovery = null;
   sshView = "list";
-  closeSshBrowser();
   stopSshForwardPolling();
   els.sshModal.classList.remove("ssh-modal-wide");
   const connections = state.sshConnections;
@@ -138,8 +128,7 @@ function renderSshList() {
             </span>
             <span class="ssh-row-auth" data-tip="${connection.authType === "key" ? escapeHtml(connection.keyPath || "SSH Agent / 默认私钥") : "密码认证"}">${connection.authType === "key" ? SSH_KEY_ICON : "密码"}</span>
             <span class="ssh-row-status" data-ssh-status></span>
-            <button class="ssh-icon-button" data-ssh-terminal data-tip="打开终端" aria-label="打开终端">${SSH_TERMINAL_ICON}</button>
-            <button class="ssh-icon-button" data-ssh-files data-tip="浏览文件（SFTP）" aria-label="浏览文件">${SSH_FILES_ICON}</button>
+            <button class="ssh-icon-button" data-ssh-terminal data-tip="在 SSH 工作区打开（文件 + 终端 + AI 助手）" aria-label="在 SSH 工作区打开">${SSH_TERMINAL_ICON}</button>
             <button class="ssh-icon-button" data-ssh-reference data-tip="在对话中引用" aria-label="在对话中引用">${SSH_LINK_ICON}</button>
             <button class="ssh-icon-button" data-ssh-test data-tip="测试连接" aria-label="测试连接">
               <svg viewBox="0 0 16 16"><path d="M3 8.2l3.1 3.1L13 4.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -433,8 +422,7 @@ function bindSshModalButtons() {
     const connection = state.sshConnections.find((item) => item.id === row.dataset.sshId);
     if (!connection) return;
     row.querySelector("[data-ssh-reference]").addEventListener("click", () => insertSshReference(connection));
-    row.querySelector("[data-ssh-terminal]").addEventListener("click", () => openSshTerminalFor(connection));
-    row.querySelector("[data-ssh-files]").addEventListener("click", () => openSshBrowser(connection));
+    row.querySelector("[data-ssh-terminal]").addEventListener("click", () => openSshWorkspaceFor(connection));
     row.querySelector("[data-ssh-test]").addEventListener("click", () => testSshConnection(connection.id, row));
     row.querySelector("[data-ssh-edit]").addEventListener("click", () => renderSshForm(connection));
     row.querySelector("[data-ssh-delete]").addEventListener("click", () => deleteSshConnection(connection));
@@ -442,12 +430,12 @@ function bindSshModalButtons() {
 }
 
 // ---------------------------------------------------------------------------
-// SSH 终端（复用底部终端面板）
+// SSH 工作区（中栏独立视图：文件 / 终端 / AI 助手）
 // ---------------------------------------------------------------------------
 
-function openSshTerminalFor(connection) {
+function openSshWorkspaceFor(connection) {
   closeSshManager();
-  window.openSshTerminal(connection);
+  window.openSshWorkspace(connection.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -565,275 +553,12 @@ function nextSshPrompt() {
   setTimeout(() => focusTarget && focusTarget.focus(), 0);
 }
 
-// ---------------------------------------------------------------------------
-// SFTP 文件浏览器
-// ---------------------------------------------------------------------------
-
 function formatSshBytes(bytes) {
   const value = Number(bytes) || 0;
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
   return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
-function formatSshTime(ms) {
-  if (!ms) return "";
-  const date = new Date(ms);
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function sshJoinPath(directory, name) {
-  return `${String(directory || "/").replace(/\/+$/, "")}/${name}`;
-}
-
-function sshParentPath(directory) {
-  const trimmed = String(directory || "/").replace(/\/+$/, "");
-  const index = trimmed.lastIndexOf("/");
-  return index <= 0 ? "/" : trimmed.slice(0, index);
-}
-
-async function openSshBrowser(connection) {
-  closeSshBrowser();
-  sshView = "browser";
-  els.sshModal.classList.add("ssh-modal-wide");
-  els.sshModal.innerHTML = `<div class="ssh-loading"><span class="spinner"></span><span>正在打开「${escapeHtml(connection.name)}」的文件…</span></div>`;
-  const result = await api.sshSftpOpen(connection.id);
-  if (sshView !== "browser") {
-    if (result && result.ok) api.sshSftpClose(result.sessionId);
-    return;
-  }
-  if (!result || !result.ok) {
-    els.sshModal.innerHTML = `<h3>浏览文件 · ${escapeHtml(connection.name)}</h3><div class="ssh-error">${escapeHtml((result && result.error) || "无法打开 SFTP")}</div>` +
-      `<div class="modal-buttons"><button class="btn" data-ssh-back>返回</button></div>`;
-    bindSshModalButtons();
-    return;
-  }
-  sshBrowser = { sessionId: result.sessionId, connection, path: result.home, home: result.home, entries: [], showHidden: false, loading: false, error: "" };
-  renderSshBrowser();
-  loadSshDirectory(result.home);
-}
-
-function closeSshBrowser() {
-  if (!sshBrowser) return;
-  const sessionId = sshBrowser.sessionId;
-  sshBrowser = null;
-  api.sshSftpClose(sessionId).catch(() => {});
-}
-
-async function loadSshDirectory(directory) {
-  const browser = sshBrowser;
-  if (!browser) return;
-  browser.loading = true;
-  browser.error = "";
-  renderSshBrowserList();
-  const result = await api.sshSftpList(browser.sessionId, directory);
-  if (sshBrowser !== browser) return;
-  browser.loading = false;
-  if (!result || !result.ok) {
-    browser.error = (result && result.error) || "读取目录失败";
-  } else {
-    browser.path = result.path;
-    browser.entries = result.entries || [];
-    browser.truncated = !!result.truncated;
-  }
-  renderSshBrowser();
-}
-
-function renderSshBrowser() {
-  const browser = sshBrowser;
-  if (!browser) return;
-  els.sshModal.innerHTML =
-    `<div class="ssh-head ssh-browser-head"><div class="ssh-browser-title"><button class="ssh-icon-button" data-ssh-back data-tip="返回连接列表" aria-label="返回">` +
-      `<svg viewBox="0 0 16 16"><path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
-      `<div><h3>${escapeHtml(browser.connection.name)}</h3><div class="ssh-count mono">${escapeHtml(sshEndpoint(browser.connection))} · SFTP</div></div></div>` +
-      `<div class="ssh-head-actions"><button class="btn" data-sftp-mkdir>${SSH_NEW_FOLDER_ICON}<span>新建文件夹</span></button>` +
-      `<button class="btn btn-send" data-sftp-upload>${SSH_UPLOAD_ICON}<span>上传</span></button></div></div>` +
-    `<div class="sftp-toolbar">` +
-      `<button class="ssh-icon-button" data-sftp-up data-tip="上级目录" aria-label="上级目录">${SSH_UP_ICON}</button>` +
-      `<button class="ssh-icon-button" data-sftp-home data-tip="主目录" aria-label="主目录"><svg viewBox="0 0 16 16"><path d="M2.8 7.6L8 3.2l5.2 4.4M4.4 6.4v6.4h7.2V6.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
-      `<input class="sftp-path mono" data-sftp-path value="${escapeHtml(browser.path)}" spellcheck="false" aria-label="远端路径">` +
-      `<button class="ssh-icon-button" data-sftp-refresh data-tip="刷新" aria-label="刷新">${SSH_REFRESH_ICON}</button>` +
-      `<label class="sftp-hidden-toggle"><input type="checkbox" data-sftp-hidden ${browser.showHidden ? "checked" : ""}>显示隐藏文件</label>` +
-    `</div>` +
-    `<div class="sftp-list" data-sftp-list></div>` +
-    `<div class="sftp-transfers" data-sftp-transfers></div>` +
-    `<div class="sftp-drop-hint">可直接把本机文件拖到列表中上传</div>`;
-  bindSshModalButtons();
-  bindSshBrowser();
-  renderSshBrowserList();
-  renderSshTransfers();
-}
-
-function renderSshBrowserList() {
-  const list = els.sshModal.querySelector("[data-sftp-list]");
-  const browser = sshBrowser;
-  if (!list || !browser) return;
-  if (browser.loading && !browser.entries.length) {
-    list.innerHTML = '<div class="ssh-loading"><span class="spinner"></span><span>正在读取…</span></div>';
-    return;
-  }
-  if (browser.error) {
-    list.innerHTML = `<div class="ssh-error">${escapeHtml(browser.error)}</div>`;
-    return;
-  }
-  const entries = browser.entries.filter((entry) => browser.showHidden || !entry.hidden);
-  if (!entries.length) {
-    list.innerHTML = '<div class="ssh-empty">空文件夹</div>';
-    return;
-  }
-  list.innerHTML = entries.map((entry) => {
-    const isDir = entry.type === "directory" || entry.linkTarget === "directory";
-    const icon = isDir ? SSH_FOLDER_ICON : SSH_FILE_ICON;
-    return `<div class="sftp-row${isDir ? " directory" : ""}" data-sftp-name="${escapeHtml(entry.name)}" data-sftp-dir="${isDir ? "1" : ""}" tabindex="0">` +
-      `<span class="sftp-icon">${icon}</span>` +
-      `<span class="sftp-name" data-tip="${escapeHtml(entry.path)}">${escapeHtml(entry.name)}${entry.type === "symlink" ? '<span class="sftp-link"> ↗</span>' : ""}</span>` +
-      `<span class="sftp-size">${isDir ? "" : formatSshBytes(entry.size)}</span>` +
-      `<span class="sftp-time">${formatSshTime(entry.mtime)}</span>` +
-      `<span class="sftp-perm mono">${escapeHtml(entry.permissions || "")}</span>` +
-      `<span class="sftp-actions">` +
-        `<button class="ssh-icon-button" data-sftp-download data-tip="下载" aria-label="下载">${SSH_IMPORT_ICON}</button>` +
-        `<button class="ssh-icon-button" data-sftp-rename data-tip="重命名" aria-label="重命名">${SSH_EDIT_ICON}</button>` +
-        `<button class="ssh-icon-button danger" data-sftp-delete data-tip="删除" aria-label="删除">${SSH_DELETE_ICON}</button>` +
-      `</span></div>`;
-  }).join("") + (browser.truncated ? '<div class="ssh-field-hint">条目过多，仅显示前 5000 项</div>' : "");
-}
-
-function bindSshBrowser() {
-  const modal = els.sshModal;
-  const browser = sshBrowser;
-  modal.querySelector("[data-sftp-up]").addEventListener("click", () => loadSshDirectory(sshParentPath(browser.path)));
-  modal.querySelector("[data-sftp-home]").addEventListener("click", () => loadSshDirectory(browser.home));
-  modal.querySelector("[data-sftp-refresh]").addEventListener("click", () => loadSshDirectory(browser.path));
-  modal.querySelector("[data-sftp-hidden]").addEventListener("change", (event) => {
-    browser.showHidden = event.currentTarget.checked;
-    renderSshBrowserList();
-  });
-  modal.querySelector("[data-sftp-path]").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.isComposing) {
-      event.preventDefault();
-      loadSshDirectory(event.currentTarget.value.trim() || browser.home);
-    }
-  });
-  modal.querySelector("[data-sftp-mkdir]").addEventListener("click", async () => {
-    const name = await confirmDialog({ title: "新建文件夹", message: `在 ${browser.path} 下新建：`, okText: "创建", input: { placeholder: "文件夹名称", label: "文件夹名称" } });
-    if (!name) return;
-    if (/[/\0]/.test(name)) { toast("名称不能包含 /", "error"); return; }
-    const result = await api.sshSftpMkdir(browser.sessionId, sshJoinPath(browser.path, name));
-    if (!result || !result.ok) toast((result && result.error) || "新建文件夹失败", "error");
-    else loadSshDirectory(browser.path);
-  });
-  modal.querySelector("[data-sftp-upload]").addEventListener("click", () => uploadToSsh(null));
-  const list = modal.querySelector("[data-sftp-list]");
-  const entryFor = (row) => browser.entries.find((entry) => entry.name === row.dataset.sftpName);
-  list.addEventListener("dblclick", (event) => {
-    const row = event.target.closest("[data-sftp-name]");
-    if (!row || event.target.closest("button")) return;
-    const entry = entryFor(row);
-    if (!entry) return;
-    if (row.dataset.sftpDir) loadSshDirectory(entry.path);
-    else downloadFromSsh([entry.path]);
-  });
-  list.addEventListener("keydown", (event) => {
-    const row = event.target.closest("[data-sftp-name]");
-    if (!row || event.key !== "Enter" || event.target !== row) return;
-    const entry = entryFor(row);
-    if (entry && row.dataset.sftpDir) loadSshDirectory(entry.path);
-  });
-  list.addEventListener("click", async (event) => {
-    const row = event.target.closest("[data-sftp-name]");
-    const entry = row && entryFor(row);
-    if (!entry) return;
-    if (event.target.closest("[data-sftp-download]")) downloadFromSsh([entry.path]);
-    else if (event.target.closest("[data-sftp-rename]")) {
-      const name = await confirmDialog({ title: "重命名", message: entry.path, okText: "重命名", input: { value: entry.name, label: "新名称" } });
-      if (!name || name === entry.name) return;
-      if (/[/\0]/.test(name)) { toast("名称不能包含 /", "error"); return; }
-      const result = await api.sshSftpRename(browser.sessionId, entry.path, sshJoinPath(browser.path, name));
-      if (!result || !result.ok) toast((result && result.error) || "重命名失败", "error");
-      else loadSshDirectory(browser.path);
-    } else if (event.target.closest("[data-sftp-delete]")) {
-      const isDir = !!row.dataset.sftpDir && entry.type === "directory";
-      const confirmed = await confirmDialog({
-        title: isDir ? "删除文件夹" : "删除文件",
-        message: isDir ? `确定删除 ${entry.path} 及其中所有内容吗？此操作无法撤销。` : `确定删除 ${entry.path} 吗？此操作无法撤销。`,
-        okText: "删除",
-        danger: true,
-      });
-      if (!confirmed) return;
-      const result = await api.sshSftpRemove(browser.sessionId, [entry.path]);
-      if (!result || !result.ok) toast((result && result.error) || "删除失败", "error");
-      else loadSshDirectory(browser.path);
-    }
-  });
-  list.addEventListener("dragover", (event) => {
-    if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
-    event.preventDefault();
-    list.classList.add("dragging");
-  });
-  list.addEventListener("dragleave", () => list.classList.remove("dragging"));
-  list.addEventListener("drop", (event) => {
-    event.preventDefault();
-    list.classList.remove("dragging");
-    const paths = [...(event.dataTransfer?.files || [])].map((file) => api.getPathForFile(file)).filter(Boolean);
-    if (paths.length) uploadToSsh(paths);
-  });
-}
-
-async function uploadToSsh(localPaths) {
-  const browser = sshBrowser;
-  if (!browser) return;
-  const result = await api.sshSftpUpload(browser.sessionId, browser.path, localPaths);
-  if (!result || !result.ok) toast((result && result.error) || "上传失败", "error");
-}
-
-async function downloadFromSsh(remotePaths) {
-  const browser = sshBrowser;
-  if (!browser) return;
-  const result = await api.sshSftpDownload(browser.sessionId, remotePaths);
-  if (!result || !result.ok) toast((result && result.error) || "下载失败", "error");
-}
-
-function applySshTransfer(payload) {
-  if (!payload || !payload.transferId) return;
-  const previous = sshTransfers.get(payload.transferId) || {};
-  const transfer = { ...previous, ...payload };
-  sshTransfers.set(payload.transferId, transfer);
-  if (transfer.status !== "running") {
-    if (transfer.status === "done") {
-      toast(`${transfer.direction === "upload" ? "上传" : "下载"}完成：${transfer.files || 0} 个文件，${formatSshBytes(transfer.transferred)}`, "success", 2600);
-      if (sshBrowser && sshBrowser.sessionId === transfer.sessionId && transfer.direction === "upload") loadSshDirectory(sshBrowser.path);
-    } else if (transfer.status === "error") {
-      showErrorToast(`SFTP ${transfer.direction === "upload" ? "上传" : "下载"}失败`, transfer.error || "未知错误");
-    }
-    setTimeout(() => {
-      sshTransfers.delete(payload.transferId);
-      renderSshTransfers();
-    }, transfer.status === "done" ? 1500 : 4000);
-  }
-  renderSshTransfers();
-}
-
-function renderSshTransfers() {
-  const root = els.sshModal.querySelector("[data-sftp-transfers]");
-  if (!root || !sshBrowser) return;
-  const items = [...sshTransfers.values()].filter((item) => item.sessionId === sshBrowser.sessionId);
-  root.innerHTML = items.map((item) => {
-    const percent = item.total ? Math.min(100, Math.round((item.transferred / item.total) * 100)) : null;
-    const label = item.status === "running"
-      ? `${item.direction === "upload" ? "上传" : "下载"} ${escapeHtml(String(item.file || "").split(/[\\/]/).pop() || "…")}`
-      : item.status === "done" ? "已完成" : item.status === "cancelled" ? "已取消" : `失败：${escapeHtml(item.error || "")}`;
-    return `<div class="sftp-transfer ${item.status}" data-sftp-transfer="${escapeHtml(item.transferId)}">` +
-      `<span class="sftp-transfer-label">${label}</span>` +
-      `<span class="sftp-transfer-bar"><span style="width:${percent == null ? (item.status === "done" ? 100 : 30) : percent}%"></span></span>` +
-      `<span class="sftp-transfer-bytes">${formatSshBytes(item.transferred)}${item.total ? ` / ${formatSshBytes(item.total)}` : ""}</span>` +
-      (item.status === "running" ? `<button class="ssh-icon-button" data-sftp-cancel data-tip="取消" aria-label="取消">${SSH_STOP_ICON}</button>` : "") +
-      `</div>`;
-  }).join("");
-  root.querySelectorAll("[data-sftp-cancel]").forEach((button) => button.addEventListener("click", () => {
-    api.sshSftpCancel(button.closest("[data-sftp-transfer]").dataset.sftpTransfer);
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +600,6 @@ function renderSshForwards() {
   sshView = "forwards";
   sshFormBaseline = null;
   sshForwardEditingId = null;
-  closeSshBrowser();
   els.sshModal.classList.add("ssh-modal-wide");
   const forwards = state.sshForwards || [];
   els.sshModal.innerHTML =
@@ -1094,13 +818,18 @@ document.addEventListener("keydown", (event) => {
   if (sshPromptCurrent) return;
   if (els.sshOverlay.classList.contains("hidden")) return;
   if (UiSelect.closeAll(els.sshModal)) return;
-  if (sshView === "browser" || sshView === "forwards") renderSshList();
+  if (sshView === "forwards") renderSshList();
   else closeSshManager();
 });
 api.onSshChanged(applySshSnapshot);
 api.onSshForwardState(applySshForwardState);
-api.onSshSftpTransfer(applySshTransfer);
 UiSelect.bind(els.sshModal);
 
-window.SshManager = { hideReferencePicker: hideSshReferencePicker, open: openSshManager, refresh: refreshSshConnections };
+/** 从 SSH 工作区直接打开端口转发列表。 */
+async function openSshForwards() {
+  await openSshManager();
+  if (!els.sshOverlay.classList.contains("hidden")) renderSshForwards();
+}
+
+window.SshManager = { hideReferencePicker: hideSshReferencePicker, open: openSshManager, openForwards: openSshForwards, refresh: refreshSshConnections };
 window.SshPrompts = { show: showSshPrompt, dismiss: dismissSshPrompt };

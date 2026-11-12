@@ -2,7 +2,7 @@
 
 // ---------------------------------------------------------------------------
 // SSH 管理（主进程）：连接存储、ssh2 连接池、远程命令 / SFTP 传输（agent 工具）、
-// SFTP 文件浏览、交互式终端、端口转发，以及需要用户参与的认证提示。
+// SFTP 文件浏览、SSH 工作区终端与终端 AI 助手、端口转发，以及需要用户参与的认证提示。
 //
 // 引擎为 ssh2（纯 JS），能力与交互设计移植自 rssh（https://github.com/rssh-org/rssh，MIT）。
 // 共享连接：agent 命令、传输与文件浏览复用同一条连接（空闲 10 分钟关闭）；
@@ -27,6 +27,8 @@ const { KnownHostsStore } = require("./ssh-known-hosts");
 const sftpOps = require("./ssh-sftp");
 const { ForwardManager } = require("./ssh-forward");
 const { SshPromptBroker } = require("./ssh-prompts");
+const { ShellSession, PROBE_SCRIPT, parseProbe } = require("./ssh-shell");
+const { SshAssistant } = require("./ssh-assistant");
 const { errorText } = require("./error-text");
 
 // 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
@@ -34,6 +36,7 @@ const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 120;
 const MAX_TERMINAL_INPUT = 1024 * 1024;
+const MAX_SHELLS = 32;
 const SSH2_VERSION = (() => {
   try { return require("ssh2/package.json").version; } catch { return ""; }
 })();
@@ -426,52 +429,6 @@ class SshExecutor {
   }
 }
 
-/** 把 ssh2 shell 通道包装成 TerminalManager 认识的 pty 形态。 */
-function shellAdapter(connection, stream, opened) {
-  const dataListeners = new Set();
-  const exitListeners = new Set();
-  const stdout = new StringDecoder("utf8");
-  const stderr = new StringDecoder("utf8");
-  let exitCode = null;
-  let exitSignal = null;
-  let exited = false;
-  const emit = (text) => { if (text) for (const listener of dataListeners) listener(text); };
-  stream.on("data", (chunk) => emit(stdout.write(chunk)));
-  stream.stderr.on("data", (chunk) => emit(stderr.write(chunk)));
-  stream.on("exit", (code, signalName) => {
-    exitCode = Number.isInteger(code) ? code : null;
-    exitSignal = signalName || null;
-  });
-  stream.on("error", () => {});
-  const finish = () => {
-    if (exited) return;
-    exited = true;
-    emit(stdout.end());
-    emit(stderr.end());
-    opened.close();
-    for (const listener of exitListeners) listener({ exitCode, signal: exitSignal });
-  };
-  stream.once("close", finish);
-  opened.client.once("close", finish);
-  return {
-    process: "",
-    onData: (listener) => { dataListeners.add(listener); },
-    onExit: (listener) => { exitListeners.add(listener); },
-    write: (data) => {
-      if (!exited) stream.write(data);
-    },
-    resize: (cols, rows) => {
-      if (!exited) {
-        try { stream.setWindow(rows, cols, 0, 0); } catch { /* 通道已关闭 */ }
-      }
-    },
-    kill: () => {
-      try { stream.close(); } catch { /* 已关闭 */ }
-      opened.close();
-    },
-  };
-}
-
 class SshManager {
   constructor(options) {
     this.store = new SshConnectionStore(options.file, options.codec);
@@ -514,6 +471,22 @@ class SshManager {
     this.discoveries = new Map();
     this.browsers = new Map();
     this.transfers = new Map();
+    this.shells = new Map();
+    this.senders = new Map(); // 窗口 id → webContents：终端输出与 AI 事件只发给打开它的窗口
+    this.assistant = options.assistant ? new SshAssistant({
+      ...options.assistant,
+      getShell: (id) => this.shells.get(id) || null,
+      send: (ownerId, channel, payload) => this.sendToOwner(ownerId, channel, payload),
+    }) : null;
+  }
+
+  sendToOwner(ownerId, channel, payload) {
+    const sender = this.senders.get(ownerId);
+    if (sender && !(typeof sender.isDestroyed === "function" && sender.isDestroyed())) {
+      try { sender.send(channel, payload); } catch { /* 窗口已关闭 */ }
+      return;
+    }
+    if (!sender) this.sendToRenderer(channel, payload);
   }
 
   snapshot() {
@@ -623,29 +596,61 @@ class SshManager {
   }
 
   // -------------------------------------------------------------------------
-  // 交互式终端（TerminalManager 的远程后端）
+  // SSH 工作区终端：独占连接，打开前经 exec 探测主机信息（shell、系统、用户）
   // -------------------------------------------------------------------------
 
-  async openShell(connectionId, options = {}) {
+  async shellOpen(ownerId, connectionId, size = {}) {
+    if ([...this.shells.values()].filter((shell) => shell.ownerId === ownerId).length >= MAX_SHELLS) {
+      throw new Error(`最多同时打开 ${MAX_SHELLS} 个 SSH 终端`);
+    }
     const connection = this.executor.requireConnection(connectionId);
-    const opened = await this.executor.connect(connection, { signal: options.signal, interactive: true });
+    const cols = Math.max(20, Math.min(500, Math.floor(Number(size.cols) || 100)));
+    const rows = Math.max(5, Math.min(300, Math.floor(Number(size.rows) || 30)));
+    const opened = await this.executor.connect(connection, { interactive: true });
+    let info = {};
+    try {
+      const probe = await this.executor.runExec(opened.client, PROBE_SCRIPT, { timeoutSeconds: 8 });
+      if (probe.exitCode === 0) info = parseProbe(probe.output);
+    } catch { /* 没有 sh 的服务器（Windows OpenSSH 等）：不探测，不注入 */ }
     let stream;
     try {
       stream = await new Promise((resolve, reject) => {
-        opened.client.shell({ term: "xterm-256color", cols: options.cols || 100, rows: options.rows || 30 }, {
-          env: { COLORTERM: "truecolor" },
-        }, (error, channel) => (error ? reject(new Error(`无法打开远程 shell：${error.message}`)) : resolve(channel)));
+        opened.client.shell({ term: "xterm-256color", cols, rows }, { env: { COLORTERM: "truecolor" } },
+          (error, channel) => (error ? reject(new Error(`无法打开远程 shell：${error.message}`)) : resolve(channel)));
       });
     } catch (error) {
       opened.close();
       throw error;
     }
-    return {
-      terminal: shellAdapter(connection, stream, opened),
-      label: connection.name,
-      target: `${connection.username}@${connection.host}${Number(connection.port) === 22 ? "" : `:${connection.port}`}`,
-      connection: { id: connection.id, name: connection.name },
-    };
+    const id = crypto.randomBytes(10).toString("hex");
+    const shell = new ShellSession({
+      id,
+      ownerId,
+      connection: { id: connection.id, name: connection.name, host: connection.host, port: connection.port, username: connection.username },
+      opened,
+      stream,
+      info,
+    });
+    this.shells.set(id, shell);
+    shell.on("data", (data) => this.sendToOwner(ownerId, "ssh:shellData", { id, data }));
+    shell.on("cwd", (cwd) => this.sendToOwner(ownerId, "ssh:shellCwd", { id, cwd }));
+    shell.on("state", (summary) => this.sendToOwner(ownerId, "ssh:shellState", summary));
+    shell.on("exit", (exitInfo) => {
+      this.shells.delete(id);
+      this.assistant?.shellClosed(id);
+      this.sendToOwner(ownerId, "ssh:shellExit", { id, ...exitInfo });
+    });
+    return { shell: shell.summary() };
+  }
+
+  ownedShell(ownerId, id) {
+    const shell = this.shells.get(String(id || ""));
+    if (!shell || shell.ownerId !== ownerId) throw new Error("终端已关闭");
+    return shell;
+  }
+
+  closeShellsFor(predicate) {
+    for (const shell of [...this.shells.values()]) if (predicate(shell)) shell.close();
   }
 
   // -------------------------------------------------------------------------
@@ -819,12 +824,15 @@ class SshManager {
     const owner = (event) => {
       const sender = event && event.sender;
       const id = sender && typeof sender.id === "number" ? sender.id : 0;
+      if (sender && typeof sender.send === "function") this.senders.set(id, sender);
       if (sender && typeof sender.once === "function" && !this.boundSenders?.has(id)) {
         this.boundSenders = this.boundSenders || new Set();
         this.boundSenders.add(id);
         sender.once("destroyed", () => {
           this.boundSenders.delete(id);
+          this.senders.delete(id);
           this.closeBrowsersFor((session) => session.ownerId === id);
+          this.closeShellsFor((shell) => shell.ownerId === id);
         });
       }
       return id;
@@ -899,6 +907,41 @@ class SshManager {
     handleOwned("ssh:sftpDownload", (ownerId, sessionId, remotePaths) => this.sftpDownload(ownerId, sessionId, remotePaths));
     handleOwned("ssh:sftpCancel", (ownerId, transferId) => this.cancelTransfer(ownerId, transferId));
     handleOwned("ssh:sftpClose", (ownerId, sessionId) => this.sftpClose(ownerId, sessionId));
+
+    handleOwned("ssh:shellOpen", (ownerId, connectionId, size) => this.shellOpen(ownerId, connectionId, size || {}));
+    // 键盘输入：单向发送，不为每个字符往返一次 Promise；会话已关闭直接忽略。
+    ipcMain.on("ssh:shellWrite", (event, id, data) => {
+      try {
+        if (typeof data !== "string" || data.length > MAX_TERMINAL_INPUT) return;
+        this.ownedShell(owner(event), id).write(data);
+      } catch { /* 终端已关闭 */ }
+    });
+    handleOwned("ssh:shellResize", (ownerId, id, cols, rows) => {
+      this.ownedShell(ownerId, id).resize(
+        Math.max(20, Math.min(500, Math.floor(Number(cols) || 80))),
+        Math.max(5, Math.min(300, Math.floor(Number(rows) || 24))),
+      );
+      return {};
+    });
+    handleOwned("ssh:shellClose", (ownerId, id) => {
+      const shell = this.shells.get(String(id || ""));
+      if (!shell || shell.ownerId !== ownerId) return { closed: false };
+      shell.close();
+      return { closed: true };
+    });
+    handleOwned("ssh:shellInfo", (ownerId, id) => ({ shell: this.ownedShell(ownerId, id).summary() }));
+
+    const assistant = () => {
+      if (!this.assistant) throw new Error("当前环境不支持终端 AI 助手");
+      return this.assistant;
+    };
+    handleOwned("ssh:aiSend", (ownerId, shellId, text, options) => assistant().sendMessage(ownerId, shellId, text, options || {}));
+    handleOwned("ssh:aiAbort", (ownerId, shellId) => assistant().abort(ownerId, shellId));
+    handleOwned("ssh:aiReset", (ownerId, shellId) => assistant().reset(ownerId, shellId));
+    handleOwned("ssh:aiSetMode", (ownerId, shellId, mode) => assistant().setMode(ownerId, shellId, mode));
+    handleOwned("ssh:aiRemoveRule", (ownerId, shellId, key) => assistant().removeRule(ownerId, shellId, key));
+    handleOwned("ssh:aiState", (ownerId, shellId) => assistant().getState(ownerId, shellId));
+    handleOwned("ssh:aiDecide", (ownerId, shellId, approvalId, decision) => assistant().decideApproval(ownerId, shellId, approvalId, decision || {}));
   }
 
   listConnections() {
@@ -952,9 +995,11 @@ class SshManager {
     this.prompts.cancelAll?.();
     this.forwards.stopAll();
     this.closeBrowsersFor(() => true);
+    this.closeShellsFor(() => true);
+    await this.assistant?.shutdown();
     await this.executor.closeAll();
     await this.localBridge.close();
   }
 }
 
-module.exports = { MAX_TERMINAL_INPUT, SshExecutor, SshManager, TailCapture, findOnPath, resolveSshRuntime, shellAdapter };
+module.exports = { MAX_TERMINAL_INPUT, SshExecutor, SshManager, TailCapture, findOnPath, resolveSshRuntime };

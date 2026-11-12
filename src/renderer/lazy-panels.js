@@ -130,7 +130,7 @@ window.LazyPanels = (() => {
           // 加载期间已切走（例如首次打开数据库后立即切回会话）：无论模块是否提供 clearContext 都要重新隐藏。
           if (!active) {
             if (loaded.clearContext) loaded.clearContext();
-            const panelId = name === "GitPanel" ? "git-panel" : name === "DbPanel" ? "db-panel" : "";
+            const panelId = { GitPanel: "git-panel", DbPanel: "db-panel", SshWorkspace: "ssh-panel" }[name] || "";
             if (panelId) document.getElementById(panelId)?.classList.add("hidden");
           }
           return result;
@@ -214,6 +214,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
+window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "ssh-workspace.js"], "SSH 工作区");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
@@ -246,10 +247,8 @@ function prepareTerminalPanel() {
 
 LazyPanels.bindLazyAction(els.btnSsh, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
 
-// SSH 终端：从 SSH 连接面板打开，复用底部终端面板。
-window.openSshTerminal = (connection) => prepareTerminalPanel()
-  .then((panel) => panel.openSsh(connection))
-  .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
+// SSH 工作区：从 SSH 连接列表的「终端 / 文件」按钮进入并直接打开该连接。
+window.openSshWorkspace = (connectionId) => WorkspaceTabs.openSsh(connectionId);
 
 // SSH 认证提示可能由 AI 命令触发（SSH 面板尚未打开过）：收到提示时再加载面板模块代为弹窗。
 // （单测沙箱里没有 preload API，按缺省跳过。）

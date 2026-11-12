@@ -17,7 +17,7 @@ window.WorkspaceTabs = (() => {
   const IS_POPOUT = POPOUT_NONCE_RE.test(location.hash || ""); // 小窗模式：单视图 + 独立存储，不与主窗口布局互踩
 
   let ctx = null; // { api, state, els, toast, switchToSession, newSession, openGitTabPicker, projectName }
-  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'usage'|'subagent'|'artifacts'|'artifact', file?, cwd?, toolCallId?, artifactId?}]
+  let tabs = []; // [{id, kind: 'session'|'git'|'db'|'ssh'|'usage'|'subagent'|'artifacts'|'artifact', file?, cwd?, toolCallId?, artifactId?}]
   let activeId = null;
   let dbTabSeq = 0; // 数据库视图序号：控制台 / 表页的持久化视图按 ctxId 存档，恢复时保持稳定
   let restored = false; // restore() 完成前禁止 persist：启动时 sync 先于 restore 运行，提前持久化会冲掉保存的布局
@@ -28,6 +28,7 @@ window.WorkspaceTabs = (() => {
   const gitTabId = (cwd) => `git:${cwd || ""}`;
   const ARTIFACTS_GALLERY_ID = "artifacts:gallery";
   const USAGE_ID = "usage:dashboard";
+  const SSH_ID = "ssh:workspace";
   const artifactTabId = (artifactId) => `artifact:${artifactId}`;
   const isArtifactKind = (kind) => kind === "artifact" || kind === "artifacts";
   const byId = (id) => tabs.find((t) => t.id === id);
@@ -89,12 +90,14 @@ window.WorkspaceTabs = (() => {
       window.DbPanel.dismissTransientUi();
     }
     if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
+    if (kind !== "ssh" && window.SshWorkspace) window.SshWorkspace.clearContext();
     if (!isArtifactKind(kind) && window.ArtifactsPanel) window.ArtifactsPanel.clearContext();
     if (kind !== "db" && window.DbPanel && window.DbPanel.clearContext) window.DbPanel.clearContext(); // 懒加载中切走时标记为非活动
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
+    $("ssh-panel").classList.toggle("hidden", kind !== "ssh");
     $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
     $("artifacts-panel").classList.toggle("hidden", !isArtifactKind(kind));
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
@@ -105,6 +108,7 @@ window.WorkspaceTabs = (() => {
       if (window.GitPanel) window.GitPanel.clearContext(); // 离开 Git 视图（含数据库）：路由回当前项目
       if (kind === "db") openDbPanel(tab);
       else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
+      else if (kind === "ssh") openSshPanel(tab);
       else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
       else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
     }
@@ -113,6 +117,14 @@ window.WorkspaceTabs = (() => {
   function openGitPanel(tab) {
     if (!window.GitPanel) return;
     window.GitPanel.openContext(tab ? tab.cwd : null);
+  }
+
+  /** SSH 工作区：带着待打开的连接进入时直接打开它（只用一次，不持久化）。 */
+  function openSshPanel(tab) {
+    if (!window.SshWorkspace) return;
+    const connectionId = tab && tab.connectionId;
+    if (tab) delete tab.connectionId;
+    window.SshWorkspace.openContext(connectionId ? { connectionId } : {});
   }
 
   function openDbPanel(tab) {
@@ -206,6 +218,7 @@ window.WorkspaceTabs = (() => {
     if (tab.kind === "git" && window.GitPanel) window.GitPanel.closeContext(tab.cwd || null);
     if (tab.kind === "db" && window.DbPanel) window.DbPanel.closeContext(tab.id);
     if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
+    if (tab.kind === "ssh" && window.SshWorkspace) window.SshWorkspace.closeContext(tab.id);
     if (tab.kind === "subagent" && window.SubagentPanel) window.SubagentPanel.closeContext(tab.id);
     if (isArtifactKind(tab.kind) && window.ArtifactsPanel) window.ArtifactsPanel.closeContext(tab.id);
   }
@@ -224,6 +237,7 @@ window.WorkspaceTabs = (() => {
     if (kind === "git") return openGitTab(defaultGitCwd());
     if (kind === "db") return newDbTab();
     if (kind === "usage") return newUsageTab();
+    if (kind === "ssh") return openSsh();
     if (kind === "artifacts") return showArtifacts();
   }
 
@@ -279,6 +293,21 @@ window.WorkspaceTabs = (() => {
     const id = `db:${++dbTabSeq}`;
     tabs.push({ id, kind: "db" });
     activate(id);
+  }
+
+  /** SSH 工作区：全局唯一视图；connectionId 给定时进入后直接打开该连接（已打开则切过去）。 */
+  function openSsh(connectionId) {
+    let tab = byId(SSH_ID);
+    if (!tab) {
+      tab = { id: SSH_ID, kind: "ssh" };
+      tabs.push(tab);
+    }
+    if (connectionId) tab.connectionId = String(connectionId);
+    if (activeId === SSH_ID && document.body.dataset.view === "ssh") {
+      openSshPanel(tab);
+      return;
+    }
+    activate(SSH_ID);
   }
 
   function newUsageTab() {
@@ -393,7 +422,7 @@ window.WorkspaceTabs = (() => {
     return activeId === kind || (activeId != null && activeId.startsWith(kind + ":"));
   }
 
-  /** 当前中栏视图的种类：session / git / db / usage / artifacts / artifact / subagent / empty */
+  /** 当前中栏视图的种类：session / git / db / ssh / usage / artifacts / artifact / subagent / empty */
   function activeKind() {
     const tab = activeTab();
     return tab ? tab.kind : document.body.dataset.view || "empty";
@@ -500,6 +529,8 @@ window.WorkspaceTabs = (() => {
         hasDb = true;
       } else if (st.kind === "usage") {
         tab = byId(USAGE_ID) || { id: USAGE_ID, kind: "usage" };
+      } else if (st.kind === "ssh") {
+        tab = byId(SSH_ID) || { id: SSH_ID, kind: "ssh" };
       } else if (st.kind === "subagent") {
         if (!st.id || !st.toolCallId || !st.file || (!known.has(st.file) && st.file !== ctx.state.activeFile)) continue;
         tab = byId(st.id) || { id: st.id, kind: "subagent", file: st.file, toolCallId: st.toolCallId, label: st.label || "子代理" };
@@ -663,8 +694,8 @@ window.WorkspaceTabs = (() => {
       togglePanel("db");
       return;
     }
-    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）
-    if (e.key === "Escape" && !e.defaultPrevented && activeKind() !== "session" && activeKind() !== "empty") {
+    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH 工作区例外：Esc 属于终端里的程序。
+    if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh"].includes(activeKind())) {
       if (document.querySelector(".modal-overlay:not(.hidden), .picker-popover:not(.hidden)")) return;
       if (e.target && e.target.closest && e.target.closest("input, textarea, [contenteditable='true'], .cm-editor")) return;
       activateCurrentSession();
@@ -710,7 +741,7 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, showPanel, closeTab, closeSessionTab,
-    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSubagentTab,
+    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSsh, openSubagentTab,
     showArtifacts, openArtifactTab, setArtifactTabTitle, closeArtifactTab,
     detachTab, detachSession, claimPopout,
   };

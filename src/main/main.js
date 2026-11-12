@@ -571,9 +571,18 @@ const sshManager = new SshManager({
     return result.canceled ? null : result.filePaths[0] || null;
   },
   hasWindow: () => [...windows].some((target) => target && !target.isDestroyed()),
+  // SSH 工作区的终端 AI 助手：每个终端一个专用 pi RPC 进程，模型 / 思考跟随常规设置里的终端 AI。
+  assistant: {
+    createClient: () => new PiRpcClient(),
+    resolveCliPath: resolvePiCli,
+    cwd: app.getPath("userData"),
+    settings: () => {
+      const settings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+      return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
+    },
+  },
 });
 sshManager.registerIpc(ipcMain);
-terminalManager.remote = { openShell: (connectionId, options) => sshManager.openShell(connectionId, options) };
 
 const sitePublisher = SitePublisher ? new SitePublisher({
   listConnections: () => sshManager.listConnections(),
