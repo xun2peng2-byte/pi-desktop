@@ -225,6 +225,7 @@ function planBlockReason(toolName, input) {
   if (BLOCKED_TOOLS.has(toolName)) problem = `${toolName} 会改动文件或运行代码`;
   else if (toolName === "bash") problem = bashProblem(args.command);
   else if (toolName === "browser" && !BROWSER_READ_ACTIONS.has(args.action)) problem = `浏览器 ${args.action || ""} 操作会改动页面或写文件`.replace(/\s+/g, " ");
+  else if (toolName === "database" && args.action === "execute") problem = "数据库 execute 会修改数据";
   if (!problem) return null;
   return `计划模式：这次调用被拦截（${problem}）。计划模式下只调研、不改动——可以读文件、搜索、运行只读命令（cat/ls/rg/git status/log/diff 等）。` +
     "把要做的改动写进方案，用 exit_plan_mode 提交；用户批准后计划模式会关闭，再动手。";

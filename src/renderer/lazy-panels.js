@@ -87,6 +87,7 @@ window.LazyPanels = (() => {
     let generation = 0;
     let requestedOpen = false;
     let active = false;
+    let lastOpen = Promise.resolve(); // reveal 要等最近一次 openContext 完成后再定位
 
     const proxy = {
       init(nextContext) {
@@ -124,7 +125,7 @@ window.LazyPanels = (() => {
         requestedOpen = true;
         active = true;
         const token = ++generation;
-        return proxy.load().then(async (loaded) => {
+        const opening = proxy.load().then(async (loaded) => {
           if (token !== generation || !requestedOpen) return undefined;
           const result = await loaded.openContext(...args);
           // 加载期间已切走（例如首次打开数据库后立即切回会话）：无论模块是否提供 clearContext 都要重新隐藏。
@@ -135,6 +136,15 @@ window.LazyPanels = (() => {
           }
           return result;
         });
+        lastOpen = opening.catch(() => {});
+        return opening;
+      },
+      /** 会话里的 pi:// 链接：面板打开后定位到具体对象（表、提交、文件差异）。 */
+      async reveal(...args) {
+        const loaded = await proxy.load();
+        await lastOpen;
+        if (!active || typeof loaded.reveal !== "function") return false;
+        return loaded.reveal(...args);
       },
       clearContext(...args) {
         active = false;

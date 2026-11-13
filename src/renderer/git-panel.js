@@ -826,6 +826,40 @@ window.GitPanel = (() => {
     renderDetailPane();
   }
 
+  /**
+   * 会话里的 pi://git 链接：commit → 历史页选中该提交；file → 文件差异（带 commit 时看该提交，
+   * 否则按工作区状态选暂存 / 未暂存 / 未跟踪）。只读导航，不做任何 Git 操作。
+   */
+  async function reveal({ commit = "", file = "" } = {}) {
+    if (!gp.open) return false;
+    if (file) {
+      const path = String(file).replace(/\\/g, "/").replace(/^\.\//, "");
+      if (commit) return openDiff({ file: path, commit, commitShort: commit.slice(0, 8) }).then(() => true);
+      await refreshAll();
+      const st = gp.status || {};
+      const has = (list) => Array.isArray(list) && list.some((entry) => (entry && entry.path) === path);
+      const untracked = Array.isArray(st.untracked) && st.untracked.includes(path);
+      const staged = !has(st.unstaged) && has(st.staged);
+      if (!untracked && !staged && !has(st.unstaged)) {
+        ctx.toast(`「${path}」在工作区没有改动`, "info", 2600);
+        return false;
+      }
+      return openDiff({ file: path, staged, untracked }).then(() => true);
+    }
+    if (!commit) return true;
+    gp.tab = "history";
+    gp.detailHash = "";
+    renderShell();
+    await refreshAll();
+    await selectCommit(commit);
+    const full = gp.detail && gp.detail.full;
+    if (full && full !== gp.detailHash) {
+      gp.detailHash = full; // 链接常用短哈希：换成完整哈希，历史列表才能高亮对应行
+      updateHistorySelection();
+    }
+    return true;
+  }
+
   /** 详情中的文件 → 该提交对该文件的 diff */
   function showCommitFileDiff(file, hash, short) {
     return openDiff({ file, commit: hash, commitShort: short });
@@ -1074,6 +1108,7 @@ window.GitPanel = (() => {
     onProjectChanged,
     cloneRepository,
     refresh: refreshAll, // 标签重新激活时同步最新状态
+    reveal,
     // 供 ops 模块使用
     _ui: {
       renderHeader, renderChanges, renderTabContent, updateCommitControls, checkedPaths, msgEl, reloadDiff,

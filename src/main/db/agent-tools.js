@@ -2,6 +2,7 @@
 
 const { LocalBridge } = require("../local-bridge");
 const { errorText } = require("../error-text");
+const { decide, effectiveMode } = require("./agent-permissions");
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_SQL_BYTES = 32 * 1024;
@@ -30,6 +31,27 @@ const FORBIDDEN_TOKENS = new Set([
 ]);
 const REMOTE_FUNCTION_PATTERN = /\b(?:FILE|URL|REMOTE|REMOTE_SECURE|S3|HDFS|MYSQL|POSTGRESQL)\s*\(/i;
 const MSSQL_BATCH_TOKENS = new Set(["DECLARE", "PRINT", "RETURN", "GOTO", "IF", "WHILE", "BREAK", "CONTINUE", "THROW", "RAISERROR"]);
+
+// execute（写操作）的分级规则。写权限放开后也不允许的：事务控制 / 会话状态 / 过程与动态 SQL /
+// 服务器文件、网络、外部数据源与进程控制——这些超出「改表数据或结构」的范围，或无法在弹窗里看清后果。
+const WRITE_DML_START = new Set(["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "UPSERT"]);
+const WRITE_DANGER_START = new Set([
+  "DROP", "TRUNCATE", "ALTER", "CREATE", "RENAME", "GRANT", "REVOKE", "DENY", "COMMENT",
+  "VACUUM", "REINDEX", "OPTIMIZE", "ANALYZE", "CLUSTER", "REFRESH",
+]);
+const WRITE_REJECT_START = new Set([
+  "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "START", "END", "ABORT", "USE", "SET", "RESET",
+  "LOCK", "UNLOCK", "PREPARE", "EXECUTE", "EXEC", "DEALLOCATE", "CALL", "DO", "HANDLER", "KILL",
+  "SHUTDOWN", "LOAD", "COPY", "ATTACH", "DETACH", "INSTALL", "UNINSTALL", "SYSTEM", "BACKUP", "RESTORE",
+  "PRAGMA", "DBCC", "RECONFIGURE", "CHECKPOINT", "WAITFOR", "FLUSH", "PURGE", "LISTEN", "NOTIFY",
+  ...MSSQL_BATCH_TOKENS,
+]);
+const WRITE_REJECT_TOKENS = new Set([
+  "OUTFILE", "DUMPFILE", "LOAD_FILE", "PG_READ_FILE", "PG_READ_BINARY_FILE", "PG_LS_DIR", "LO_IMPORT", "LO_EXPORT",
+  "READFILE", "WRITEFILE", "LOAD_EXTENSION", "DBLINK", "DBLINK_EXEC", "OPENROWSET", "OPENQUERY", "OPENDATASOURCE",
+  "PG_TERMINATE_BACKEND", "PG_CANCEL_BACKEND", "PG_RELOAD_CONF", "PG_ROTATE_LOGFILE", "PG_SWITCH_WAL",
+  "SLEEP", "PG_SLEEP", "BENCHMARK", "GET_LOCK", "PG_ADVISORY_LOCK", "PG_TRY_ADVISORY_LOCK",
+]);
 
 function text(value, maxLength = 240) {
   return String(value == null ? "" : value).replace(/[\r\n\t\0]+/g, " ").trim().slice(0, maxLength);
@@ -195,6 +217,68 @@ function validateReadOnlySql(value, dialect) {
   return sql.replace(/;\s*$/, "").trim();
 }
 
+/** 子查询里的 WHERE 不算：UPDATE t SET a = (SELECT … WHERE …) 仍然作用于整张表。 */
+function hasTopLevelWhere(scannedStatement) {
+  let depth = 0;
+  for (const match of scannedStatement.matchAll(/\bWHERE\b|[()]/gi)) {
+    if (match[0] === "(") depth++;
+    else if (match[0] === ")") depth--;
+    else if (depth === 0) return true;
+  }
+  return false;
+}
+
+function isReadOnlySql(sql, dialect) {
+  try {
+    validateReadOnlySql(sql, dialect);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 写语句分级：返回 { statement, kind, level: "write" | "danger", reasons }；超出范围的语句直接抛错。
+ * 只读查询也抛错，引导模型改用 query（query 走只读事务，execute 不会）。
+ */
+function classifyWriteSql(value, dialect) {
+  const sql = String(value == null ? "" : value).trim();
+  const scanned = scanSql(sql, dialect);
+  const semicolons = [...scanned.matchAll(/;/g)].map((match) => match.index);
+  if (semicolons.length && (semicolons.length > 1 || scanned.slice(semicolons[0] + 1).trim())) {
+    throw new Error("execute 一次只能执行一条 SQL，请拆成多次调用");
+  }
+  const statement = scanned.replace(/;\s*$/, "").trim();
+  const tokens = statement.toUpperCase().match(/[A-Z_][A-Z0-9_$#]*/g) || [];
+  if (!tokens.length) throw new Error("SQL 不能为空");
+  if (isReadOnlySql(sql, dialect)) throw new Error("这是只读查询，请改用 action=query");
+  const kind = tokens[0];
+  if (WRITE_REJECT_START.has(kind)) {
+    throw new Error(`execute 不支持 ${kind} 语句（事务控制、会话设置、过程调用或服务器管理）；切换库或 schema 请使用 scope 参数`);
+  }
+  const blocked = tokens.find((token) => WRITE_REJECT_TOKENS.has(token) || /^(?:XP_|SP_OA|DBMS_|UTL_)/.test(token));
+  if (blocked || REMOTE_FUNCTION_PATTERN.test(statement)) {
+    throw new Error(`execute 不允许访问服务器文件、网络、外部数据源或控制数据库进程${blocked ? `（${blocked}）` : ""}`);
+  }
+
+  const reasons = [];
+  let level = "write";
+  if (WRITE_DANGER_START.has(kind)) {
+    level = "danger";
+    reasons.push(`${kind} 会修改表结构、权限或维护数据库`);
+  } else if (WRITE_DML_START.has(kind) || (kind === "WITH" && tokens.some((token) => WRITE_DML_START.has(token)))) {
+    const verb = kind === "WITH" ? tokens.find((token) => WRITE_DML_START.has(token)) : kind;
+    if ((verb === "UPDATE" || verb === "DELETE") && !hasTopLevelWhere(statement)) {
+      level = "danger";
+      reasons.push(`${verb} 没有 WHERE 条件，会作用于整张表`);
+    }
+  } else {
+    level = "danger";
+    reasons.push(`无法识别的语句类型 ${kind}，按高危处理`);
+  }
+  return { statement: sql.replace(/;\s*$/, "").trim(), kind, level, reasons };
+}
+
 function clampRows(value) {
   const parsed = Number.parseInt(String(value == null ? "" : value), 10);
   if (!Number.isFinite(parsed)) return DEFAULT_QUERY_ROWS;
@@ -325,21 +409,32 @@ function createDatabaseAgentService(options) {
     throw new TypeError("database agent service requires loadSources, describe and query callbacks");
   }
 
+  const loadPermissions = typeof options.loadPermissions === "function" ? options.loadPermissions : () => null;
+  const describeSource = (source, permissions) => {
+    const effective = effectiveMode(permissions, source);
+    return {
+      ...publicSource(source, options.getStatus ? options.getStatus(source.id) : null),
+      permission: effective.mode,
+      permissionOrigin: effective.origin,
+    };
+  };
+
   return {
-    async execute(input) {
+    async execute(input, signal) {
       const request = input && typeof input === "object" ? input : {};
       const action = text(request.action, 20).toLowerCase();
       const sources = options.loadSources() || {};
+      const permissions = loadPermissions();
       if (action === "list") {
         const items = Object.values(sources)
           .filter((source) => source && typeof source === "object")
-          .map((source) => publicSource(source, options.getStatus ? options.getStatus(source.id) : null))
+          .map((source) => describeSource(source, permissions))
           .sort((left, right) => left.name.localeCompare(right.name));
         return { action, sources: items };
       }
 
       const source = resolveSource(sources, request.source);
-      const safeSource = publicSource(source, options.getStatus ? options.getStatus(source.id) : null);
+      const safeSource = describeSource(source, permissions);
       const scope = text(request.scope, 180);
       if (action === "schema") {
         const table = text(request.table, 180);
@@ -371,7 +466,52 @@ function createDatabaseAgentService(options) {
         const rawResult = await options.query(source, { sql, scope, maxRows: maxRows + 1 });
         return { action, source: safeSource, ...capQueryResult(rawResult, maxRows) };
       }
-      throw new Error("未知数据库工具操作；action 必须是 list、schema 或 query");
+
+      if (action === "execute") {
+        if (typeof options.write !== "function") throw new Error("当前版本不支持数据库写操作");
+        const effective = effectiveMode(permissions, source);
+        if (effective.mode === "readonly") {
+          throw new Error(`${decide(effective, "write").reason}，这条 SQL 未执行。需要修改时请用户在数据库面板把该数据源的 AI 权限切换为「修改需确认」或「允许修改」；不要改用其他工具或命令绕过。`);
+        }
+        const classified = classifyWriteSql(request.sql, source.type);
+        const verdict = decide(effective, classified.level);
+        let approvedBy = "policy";
+        if (verdict.action === "ask") {
+          if (typeof options.requestApproval !== "function") throw new Error("无法向用户请求确认，这条 SQL 未执行");
+          const decision = await options.requestApproval({
+            source: { id: safeSource.id, name: safeSource.name, type: safeSource.type },
+            scope: scope || defaultScope(source) || "",
+            sql: classified.statement,
+            kind: classified.kind,
+            level: classified.level,
+            reasons: classified.reasons,
+            mode: effective.mode,
+            origin: effective.origin,
+            reason: verdict.reason,
+            purpose: text(request.purpose, 300),
+          }, signal);
+          if (!decision || decision.approved !== true) {
+            const why = decision && decision.reason === "timeout"
+              ? "确认超时"
+              : decision && decision.reason === "cancelled" ? "确认已取消" : "用户拒绝执行";
+            throw new Error(`${why}，这条 SQL 未执行。不要改写后重试或换用其他方式执行，先询问用户想怎么做。`);
+          }
+          approvedBy = "user";
+        }
+        const maxRows = clampRows(request.maxRows);
+        const rawResult = await options.write(source, { sql: classified.statement, scope, maxRows: maxRows + 1 });
+        return {
+          action,
+          source: safeSource,
+          status: "done",
+          approvedBy,
+          kind: classified.kind,
+          level: classified.level,
+          affectedRows: Number(rawResult && rawResult.affectedRows) || 0,
+          ...capQueryResult(rawResult, maxRows),
+        };
+      }
+      throw new Error("未知数据库工具操作；action 必须是 list、schema、query 或 execute");
     },
   };
 }
@@ -399,7 +539,7 @@ class DatabaseAgentBridge {
       tokenBytes: 32,
       messages: { tooLarge: "数据库工具请求过大", invalid: "数据库工具请求不是有效 JSON" },
       envKeys: { url: "PI_DESKTOP_DATABASE_BRIDGE", token: "PI_DESKTOP_DATABASE_TOKEN" },
-      handle: async (body) => ({ ok: true, ...(await this.execute(body)) }),
+      handle: async (body, { signal } = {}) => ({ ok: true, ...(await this.execute(body, signal)) }),
       errorPayload: (error) => {
         let secrets = [];
         try { secrets = this.getSecrets ? this.getSecrets() : []; } catch { /* use generic redaction */ }
@@ -426,6 +566,7 @@ module.exports = {
   DatabaseAgentBridge,
   MAX_QUERY_ROWS,
   capQueryResult,
+  classifyWriteSql,
   buildAgentScopeCatalog,
   createDatabaseAgentService,
   defaultScope,

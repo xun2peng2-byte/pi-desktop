@@ -251,6 +251,27 @@ window.TerminalPanel = (() => {
    * 聊天代码块的「运行」：送进当前空闲的终端；没有终端、已退出或前台正跑着别的程序时新开一个，
    * 避免把命令敲进 dev server 之类正在运行的进程。走 paste 以便 shell 开启括号粘贴时多行命令整体执行。
    */
+  /** 会话里的 pi://terminal 链接：只把命令填进终端输入行，由用户检查后按回车执行。 */
+  async function prefillCommand(command) {
+    const text = String(command || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    show();
+    restorePanel();
+    const session = await targetSession();
+    if (!session) return false;
+    activate(session.id);
+    await session.ready;
+    if (session.exited || !sessions.has(session.id)) return false;
+    // 没有括号粘贴模式的 shell 会把多行内容里的换行当回车逐行执行，违背「只填入不执行」。
+    if (text.includes("\n") && !(session.terminal.modes && session.terminal.modes.bracketedPasteMode)) {
+      ctx.toast("当前终端不支持安全填入多行命令，请复制后自行粘贴", "warning", 3600);
+      session.terminal.focus();
+      return false;
+    }
+    if (text) session.terminal.paste(text);
+    session.terminal.focus();
+    return true;
+  }
+
   async function runCommand(command) {
     const text = String(command || "").replace(/\r\n?/g, "\n");
     if (!text.trim()) return false;
@@ -642,5 +663,5 @@ window.TerminalPanel = (() => {
     }
   }
 
-  return { init, show, hide, toggle, createTerminal, runCommand };
+  return { init, show, hide, toggle, createTerminal, runCommand, prefillCommand };
 })();

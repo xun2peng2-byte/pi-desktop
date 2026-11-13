@@ -203,7 +203,7 @@ window.SshWorkspace = (() => {
     panel().classList.remove("hidden");
     showActive();
     scheduleFit(true);
-    if (options && options.connectionId) return open(options.connectionId);
+    if (options && options.connectionId) return open(options.connectionId, { path: options.path || "" });
     return refreshConnections().then(() => {
       renderLanding();
       renderTabs();
@@ -328,20 +328,35 @@ window.SshWorkspace = (() => {
   // ---------------------------------------------------------------------------
 
   /** 打开（或切到）连接：先开终端（未知主机只确认一次指纹），再开 SFTP。 */
-  async function open(connectionId) {
+  /** connectionId 也接受连接的准确名称（会话里的 pi://ssh 链接通常写名称）；path 给定时 SFTP 定位到该目录。 */
+  async function open(connectionId, { path = "" } = {}) {
     mount();
     closePicker();
+    const reveal = (conn) => {
+      if (!path) return;
+      if (conn.sftp) loadDirectory(conn, path);
+      else conn.pendingSftpPath = path;
+    };
     if (conns.has(connectionId)) {
       activateConn(connectionId);
+      reveal(conns.get(connectionId));
       return;
     }
     await refreshConnections();
-    const connection = savedConnections().find((item) => item.id === connectionId);
+    const key = String(connectionId || "");
+    const named = savedConnections().filter((item) => String(item.name || "").toLocaleLowerCase() === key.toLocaleLowerCase());
+    const connection = savedConnections().find((item) => item.id === key) || (named.length === 1 ? named[0] : null);
     if (!connection) {
-      ctx.toast("SSH 连接不存在或已删除", "error");
+      ctx.toast(`SSH 连接「${key}」不存在或已删除`, "error");
+      return;
+    }
+    if (conns.has(connection.id)) {
+      activateConn(connection.id);
+      reveal(conns.get(connection.id));
       return;
     }
     const conn = createConn(connection);
+    if (path) conn.pendingSftpPath = path;
     conns.set(connection.id, conn);
     activateConn(connection.id);
     renderLanding();
@@ -668,7 +683,9 @@ window.SshWorkspace = (() => {
     }
     conn.sftp = { sessionId: result.sessionId, home: result.home, path: result.home, entries: [], loading: false, error: "", truncated: false, selected: null };
     const shell = activeShell(conn);
-    loadDirectory(conn, shell && shell.cwd ? shell.cwd : result.home);
+    const pending = conn.pendingSftpPath;
+    conn.pendingSftpPath = "";
+    loadDirectory(conn, pending || (shell && shell.cwd ? shell.cwd : result.home));
   }
 
   async function loadDirectory(conn, directory) {

@@ -123,8 +123,12 @@ window.WorkspaceTabs = (() => {
   function openSshPanel(tab) {
     if (!window.SshWorkspace) return;
     const connectionId = tab && tab.connectionId;
-    if (tab) delete tab.connectionId;
-    window.SshWorkspace.openContext(connectionId ? { connectionId } : {});
+    const path = tab && tab.sshPath;
+    if (tab) {
+      delete tab.connectionId;
+      delete tab.sshPath;
+    }
+    window.SshWorkspace.openContext(connectionId ? { connectionId, path } : {});
   }
 
   function openDbPanel(tab) {
@@ -296,13 +300,14 @@ window.WorkspaceTabs = (() => {
   }
 
   /** SSH 工作区：全局唯一视图；connectionId 给定时进入后直接打开该连接（已打开则切过去）。 */
-  function openSsh(connectionId) {
+  function openSsh(connectionId, options = {}) {
     let tab = byId(SSH_ID);
     if (!tab) {
       tab = { id: SSH_ID, kind: "ssh" };
       tabs.push(tab);
     }
     if (connectionId) tab.connectionId = String(connectionId);
+    if (connectionId && options.path) tab.sshPath = String(options.path);
     if (activeId === SSH_ID && document.body.dataset.view === "ssh") {
       openSshPanel(tab);
       return;

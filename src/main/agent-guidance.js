@@ -47,10 +47,27 @@ const VISION_TOOL_GUIDANCE = `## 识图工具
 
 当需要理解图片内容（用户附带的截图/图片文件、read 工具读到的图片、界面报错截图等）而当前模型不支持图片输入时，自动调用 \`describe_image\` 工具获取图片的文字描述，再基于描述继续任务，不要跳过图片内容。一次调用描述一张图片；同一张图不要重复描述。`;
 
+// 会话 ↔ 模块联动：回复里的 pi:// 链接由 renderer/module-links.js 解析，点击跳到数据库 / Git / SSH / 终端。
+const MODULE_LINKS = `## 会话与模块联动（pi:// 链接）
+
+回复里提到本应用模块中的具体对象时，用 Markdown 链接 \`[可读文字](pi://…)\`，用户点击即跳到对应模块。链接只导航和预填，不会执行任何 SQL 或命令。
+- 数据库表：\`pi://db/table?source=<数据源 id 或名称>&scope=<库或 schema>&table=<表名>\`，可加 \`&where=<过滤条件>\`
+- 数据库控制台：\`pi://db/console?source=…&scope=…&sql=<SQL>\`（只填入不执行，适合把写语句交给用户自己检查执行）
+- 数据源：\`pi://db/source?source=…\`
+- Git 提交：\`pi://git/commit?hash=<提交哈希>\`；文件差异：\`pi://git/diff?file=<仓库内相对路径>\`，看某次提交加 \`&commit=<哈希>\`；仓库不是当前项目时加 \`&repo=<仓库绝对路径>\`
+- SSH：\`pi://ssh/connection?connection=<连接 id 或名称>\`，可加 \`&path=<远端目录>\`
+- 终端：\`pi://terminal?command=<命令>\`（只填入，用户按回车才执行）
+
+规则：
+1. 参数必须是从工具结果或上下文确认过的真实标识（数据源、连接名来自 database / ssh 工具，哈希来自 git 输出），不要猜。
+2. 参数值要做 URL 编码（encodeURIComponent）：空格写 %20、& 写 %26、+ 写 %2B、= 写 %3D、# 写 %23，引号和中文也编码；链接里不能有空格，括号必须成对（count(*) 可以直接写）。
+3. 只在能帮用户接着操作时附链接，同一对象只链一次；普通本地文件仍按原样写路径，不要改成 pi:// 链接。
+4. 智能界面（dil）里用 \`<link href="pi://…">\` 或按钮 \`onClick={()=>GenUI.openModule("pi://…")}\` 打开同样的地址，例如查询结果每行一个「打开表」按钮、提交列表每行一个「查看」按钮。`;
+
 // 智能界面（```dil）：方言说明较长，单独维护在 genui/guidance.js，与编译器、组件实现保持一致。
 const { GENUI_GUIDANCE } = require("./genui/guidance");
 
 /** 依次以多个 --append-system-prompt 传给 pi 的规则文本列表。 */
-const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, CODING_AND_VERIFICATION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE, GENUI_GUIDANCE];
+const AGENT_GUIDANCE = [TASK_PANEL_LIFECYCLE, DIRECT_AGENT_EXECUTION, CODING_AND_VERIFICATION, REPLY_LANGUAGE, VISION_TOOL_GUIDANCE, MODULE_LINKS, GENUI_GUIDANCE];
 
 module.exports = { AGENT_GUIDANCE };

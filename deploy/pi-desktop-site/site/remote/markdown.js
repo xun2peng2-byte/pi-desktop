@@ -40,10 +40,13 @@
     windows: ["powershell", "pwsh", "ps1", "ps", "cmd", "bat", "batch", "console", "terminal"],
   };
   let runnableLanguages = new Set();
+  // pi:// 模块链接只在桌面主窗口可点（module-links.js 负责跳转）；手机远程页与文件预览只显示文字。
+  let moduleLinksEnabled = false;
 
   function configure(options = {}) {
     const family = options.runShell;
     runnableLanguages = new Set(SHELL_LANGUAGES[family] || []);
+    moduleLinksEnabled = options.moduleLinks === true;
     renderCache.clear();
     renderCacheChars = 0;
   }
@@ -141,6 +144,27 @@
     }
   }
 
+  const MODULE_ICONS = {
+    db: '<svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5" ry="1.9"/><path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9s5-.9 5-1.9"/></svg>',
+    git: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="6" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.6c0 2.6-4.5 1.6-6.6 3.6"/></svg>',
+    ssh: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="8.6" rx="1.4"/><path d="M5.5 13.6h5M8 11.2v2.4M4.6 5.6l1.8 1.4-1.8 1.4M8 8.4h2.6"/></svg>',
+    terminal: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M4.6 6l2 1.8-2 1.8M8.4 10h3"/></svg>',
+  };
+
+  /** [文字](pi://…)：桌面端渲染为模块 chip，其余场景退化为纯文字（链接从不在渲染时触发任何动作）。 */
+  function moduleLinkHtml(escapedUrl, labelHtml) {
+    const label = String(labelHtml).replace(/<[^>]*>/g, "");
+    const links = typeof window !== "undefined" ? window.PiModuleLinks : null;
+    if (!moduleLinksEnabled || !links) return label;
+    const url = escapedUrl.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const link = links.parse(url);
+    if (!link) return label;
+    return (
+      `<button type="button" class="module-link module-link--${link.module}" data-module-link="${escapeHtml(url)}" ` +
+      `data-tip="${escapeHtml(links.describe(link))}">${MODULE_ICONS[link.module]}<span class="module-link-label">${label}</span></button>`
+    );
+  }
+
   function externalLinkHtml(url, label, compact) {
     return (
       `<a class="external-link" href="${url}" target="_blank" rel="noreferrer" title="${url}">` +
@@ -172,13 +196,18 @@
     s = s.replace(/(^|[^_\w])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
     // strikethrough
     s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    const restoreStash = (html) => html.replace(/\x00FC(\d+)\x00/g, (_m, i) => stash[Number(i)]);
     // Markdown uses <...> destinations when a local path contains spaces.
     s = s.replace(/\[([^\]]+)\]\(&lt;([^\r\n]+?)&gt;\)/g, (_m, t, u) => {
+      if (/^pi:\/\//i.test(u)) return stashHtml(editable ? _m : moduleLinkHtml(u, restoreStash(t)));
       if (/^https?:/i.test(u)) return link(u, t, t === u);
       if (editable) return stashHtml(_m);
       if (/^(?:mailto:|#)/i.test(u)) return stashHtml(_m);
       return stashHtml(fileCandidateHtml(u, t));
     });
+    // pi:// 模块链接（数据库表、Git 提交、SSH 目录、终端命令）。地址里允许成对括号（如 count(*)），
+    // encodeURIComponent 不编码括号，模型写出的 SQL / 过滤条件常带括号。
+    s = s.replace(/\[([^\]]+)\]\((pi:\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi, (_m, t, u) => stashHtml(editable ? _m : moduleLinkHtml(u, restoreStash(t))));
     // links [text](url)
     s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, t, u) => link(u, t, t === u));
     // Explicit local links are still inert until the target is confirmed to exist.

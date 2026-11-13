@@ -500,6 +500,16 @@ window.GenUI = (() => {
         if (ok) await ctx.api.openExternal(url.href);
         return;
       }
+      if (name === "openModule") {
+        // 只导航 / 预填（见 module-links.js），不需要额外确认；非 pi:// 地址一律拒绝。
+        const url = String(args[0] ?? "");
+        if (!window.PiModuleLinks || !PiModuleLinks.parse(url)) {
+          ctx.toast("智能界面只能打开 pi:// 模块链接", "warning");
+          return;
+        }
+        await PiModuleLinks.open(url);
+        return;
+      }
       if (name === "sendMessage") {
         const text = String(args[0] ?? "").trim();
         if (text) {

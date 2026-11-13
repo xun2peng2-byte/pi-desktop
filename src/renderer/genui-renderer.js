@@ -319,8 +319,22 @@ window.GenuiRenderer = (() => {
       function update(p) {
         applyCommon(node, p);
         // 只放行 http(s)：模型不能写出 javascript: 之类的链接；点击由聊天区统一交给系统浏览器。
-        if (typeof p.href === "string" && /^https?:\/\//i.test(p.href)) node.setAttribute("href", p.href);
-        else node.removeAttribute("href");
+        // pi:// 模块链接不给 href，由 module-links.js 的委托点击跳到数据库 / Git / SSH / 终端。
+        const moduleLink = typeof p.href === "string" && window.PiModuleLinks ? window.PiModuleLinks.parse(p.href) : null;
+        if (moduleLink) {
+          node.removeAttribute("href");
+          node.setAttribute("data-module-link", moduleLink.url);
+          node.setAttribute("data-tip", window.PiModuleLinks.describe(moduleLink));
+          node.setAttribute("role", "link");
+          node.tabIndex = 0;
+        } else {
+          node.removeAttribute("data-module-link");
+          node.removeAttribute("data-tip");
+          node.removeAttribute("role");
+          node.removeAttribute("tabindex");
+          if (typeof p.href === "string" && /^https?:\/\//i.test(p.href)) node.setAttribute("href", p.href);
+          else node.removeAttribute("href");
+        }
       }
       update(props);
       return { node, update };

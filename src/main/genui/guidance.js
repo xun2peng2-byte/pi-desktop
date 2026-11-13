@@ -67,12 +67,13 @@ DIL.useMemo(fn, deps)
 GenUI.copy(text)         // 复制到剪贴板
 GenUI.openUrl(url)       // 经用户确认后用系统浏览器打开 http(s) 链接
 GenUI.sendMessage(text)  // 以用户身份发送一条新消息，例如「按当前配置生成代码」
+GenUI.openModule(url)    // 跳到桌面端模块：pi:// 链接（数据库表 / 控制台、Git 提交 / 差异、SSH 目录、终端），只导航与预填，不执行
 \`\`\`
 GenUI.* 只在用户点击或输入触发的处理函数里生效（如按钮的 onClick），渲染时直接调用会被忽略。
 
 ### 组件
 布局：\`box\`（纵向）、\`row\`（横向；\`justify="between"\`、\`wrap\`）、\`grid\`（\`columns={2}\`）+ \`grid-item\`、\`card\`、\`divider\`、\`spacer\`。
-文本：\`title\`（\`size\` xs–2xl）、\`text\`、\`caption\`、\`bold\`、\`label\`、\`code\`、\`link\`（\`href\`，仅 http/https）。
+文本：\`title\`（\`size\` xs–2xl）、\`text\`、\`caption\`、\`bold\`、\`label\`、\`code\`、\`link\`（\`href\`：http/https，或 pi:// 模块链接，格式见「会话与模块联动」）。
 装饰：\`badge\`（\`color\`）、\`icon\`（\`name\`：lucide 名称，如 wallet、cpu、zap、check-circle、alert-triangle、trending-up）、\`button\`（\`variant\` solid|outline|ghost，\`color\`，\`size\`，\`onClick\`）、\`progress\`（\`value\`、\`max\`、\`label\`、\`showValue\`）。
 控件：
 - \`segmented-control\` / \`select\`：\`options={[{label,value}]}\`、\`value\`、\`onChange\`（收到选项的 value）

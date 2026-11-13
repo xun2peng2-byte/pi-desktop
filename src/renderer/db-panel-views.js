@@ -84,6 +84,7 @@ window.DbViews = (() => {
         <span class="dbp-top-hint">PyCharm Database 的超集 · SQL 控制台 · AI 生成</span>
       </div>
       <div class="dbp-top-right">
+        <button class="db-btn dbp-agent-perm" data-action="agent-permission" data-mode="readonly" data-tip="AI 修改数据库的全局默认权限；可在数据源右键菜单里单独设置">${icon("spark")}<span class="dbp-agent-perm-label">AI 权限：只读</span></button>
         <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
         <button class="db-btn" data-action="new-console" data-tip="为当前选中数据源新建 SQL 控制台">${icon("console")}<span>SQL 控制台</span></button>
         <button class="db-icon-btn" data-action="refresh-sources" data-tip="刷新数据源列表">${icon("refresh")}</button>
@@ -181,7 +182,7 @@ window.DbViews = (() => {
   // 资源树
   // ---------------------------------------------------------------------------
 
-  function treeNode({ kind, depth, label, comment, meta, expanded, loading, attrs, iconName, actions, badge }) {
+  function treeNode({ kind, depth, label, comment, meta, expanded, loading, attrs, iconName, actions, badge, after }) {
     const caret = kind === "column" || kind === "empty"
       ? `<span class="dbt-caret empty"></span>`
       : `<span class="dbt-caret${expanded ? " open" : ""}${loading ? " loading" : ""}" data-action="toggle-node">${loading ? '<span class="db-mini-spinner"></span>' : '<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</span>`;
@@ -190,10 +191,19 @@ window.DbViews = (() => {
       ${caret}
       ${badge || icon(iconName || "table")}
       <span class="dbt-label" data-tip="${e(label)}${comment ? " — " + e(comment) : ""}">${e(label)}</span>
+      ${after || ""}
       ${comment ? `<span class="dbt-comment">${e(comment)}</span>` : ""}
       ${meta != null && meta !== "" ? `<span class="dbt-meta">${e(meta)}</span>` : ""}
       ${actions ? `<span class="dbt-actions">${actions}</span>` : ""}
     </div>`;
+  }
+
+  /** 模型写权限徽标：只读是默认不显示；单独设为只读（全局放开时）才提示。 */
+  function agentBadge(src) {
+    if (src.agentMode === "full") return `<span class="dbt-ai-badge full" data-tip="AI 可直接修改此数据源（高危语句仍需确认）">AI 可写</span>`;
+    if (src.agentMode === "ask") return `<span class="dbt-ai-badge ask" data-tip="AI 修改此数据源前需要你确认">AI 需确认</span>`;
+    if (src.agentMode === "readonly" && src.agentOrigin === "source") return `<span class="dbt-ai-badge" data-tip="此数据源单独设为 AI 只读">AI 只读</span>`;
+    return "";
   }
 
   function sourceNode(src, node, depth) {
@@ -212,6 +222,7 @@ window.DbViews = (() => {
       meta, expanded: node.expanded, loading: node.loading,
       attrs: `data-kind="source" data-source="${e(src.id)}"`,
       badge: `<span class="dbt-src-badge">${typeBadge(src.type)}<span class="db-conn-dot ${dot}"></span></span>`,
+      after: agentBadge(src),
       actions,
     });
   }
@@ -747,7 +758,7 @@ window.DbViews = (() => {
         (it) =>
           it === "-"
             ? `<div class="db-ctx-sep"></div>`
-            : `<button class="db-ctx-item${it.danger ? " danger" : ""}" data-ctx="${it.id}">${it.icon ? icon(it.icon) : ""}<span>${e(it.label)}</span></button>`
+            : `<button class="db-ctx-item${it.danger ? " danger" : ""}" data-ctx="${it.id}">${it.icon ? icon(it.icon) : it.icon === "" ? '<span class="db-ctx-gap"></span>' : ""}<span>${e(it.label)}</span></button>`
       )
       .join("")}</div>`;
   }

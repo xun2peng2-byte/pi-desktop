@@ -7,6 +7,7 @@ window.DbPanelSources = {
     const {
       dp, panelEl, renderTree, refreshSources, sourceById, toggleSourceNode, renderSideFoot,
       findNode, openConsoleTab, reloadSource, reloadGroup, openTableTab, renderTabs, renderContent,
+      applyAgentPermissions, agentModeOf, AGENT_MODE_LABELS,
     } = env;
   // ---------------------------------------------------------------------------
   // 数据源对话框
@@ -310,6 +311,7 @@ window.DbPanelSources = {
         { id: "console", label: "SQL 控制台", icon: "console" },
         { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "refresh", label: "刷新", icon: "refresh" },
+        { id: "agent-permission", label: `AI 权限：${agentPermissionLabel(src)}…`, icon: "spark" },
         "-",
         { id: "edit", label: "编辑数据源", icon: "edit" },
         { id: "delete", label: "删除数据源", icon: "trash", danger: true }
@@ -329,8 +331,59 @@ window.DbPanelSources = {
       );
     }
     if (!items.length) return;
-    dp.ctxMenu = { node, src, items };
+    dp.ctxMenu = { node, src, items, x: e.clientX, y: e.clientY };
     renderCtxMenu(e.clientX, e.clientY);
+  }
+
+  function agentPermissionLabel(src) {
+    const { mode, origin } = agentModeOf(src);
+    if (origin === "protected") return "只读保护";
+    return origin === "default" ? `跟随全局（${AGENT_MODE_LABELS[mode]}）` : AGENT_MODE_LABELS[mode];
+  }
+
+  /** target = "default"（全局默认）或数据源对象；当前项打勾。 */
+  function openAgentPermissionMenu(x, y, target) {
+    closeCtxMenu();
+    const isDefault = target === "default";
+    if (!isDefault && target.readOnly) {
+      env.ctx.toast(`「${target.name}」已开启只读保护，AI 不能修改；如需放开，先在「编辑数据源」里关闭只读保护`, "warning", 4200);
+      return;
+    }
+    const current = isDefault ? dp.agentPermissions.defaultMode || "readonly" : (dp.agentPermissions.sources || {})[target.id] || "inherit";
+    const mark = (mode) => (mode === current ? "check" : "");
+    const items = [];
+    if (!isDefault) items.push({ id: "perm:inherit", label: `跟随全局（${AGENT_MODE_LABELS[dp.agentPermissions.defaultMode || "readonly"]}）`, icon: mark("inherit") }, "-");
+    items.push(
+      { id: "perm:readonly", label: "只读：AI 只能查询", icon: mark("readonly") },
+      { id: "perm:ask", label: "修改需确认：每条修改语句都弹窗确认", icon: mark("ask") },
+      { id: "perm:full", label: "允许修改：直接执行，高危语句仍确认", icon: mark("full"), danger: true },
+    );
+    dp.ctxMenu = { permissionTarget: target, items, x, y };
+    renderCtxMenu(x, y);
+  }
+
+  async function setAgentPermission(target, mode) {
+    const isDefault = target === "default";
+    const name = isDefault ? "全局默认" : `「${target.name}」`;
+    if (mode === "full") {
+      const ok = await env.ctx.confirmDialog({
+        title: "允许 AI 直接修改数据库",
+        message: isDefault
+          ? "所有没有单独设置、也没开只读保护的数据源，都会允许 AI 直接执行 INSERT / UPDATE / DELETE。修改立即提交，无法撤销；DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE 等高危语句仍会逐条询问。\n\n建议只给测试库单独开启，生产库保持只读或开启只读保护。"
+          : `AI 将可以直接修改${name}的数据，修改立即提交，无法撤销；高危语句仍会逐条询问。`,
+        okText: "允许修改",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const res = await env.ctx.api.dbSetAgentPermission(isDefault ? "default" : target.id, mode);
+    if (!res || !res.ok) {
+      env.ctx.toast(`设置 AI 权限失败：${(res && res.error) || "未知错误"}`, "error");
+      return;
+    }
+    applyAgentPermissions(res.settings);
+    const label = mode === "inherit" ? `跟随全局（${AGENT_MODE_LABELS[res.settings.defaultMode]}）` : AGENT_MODE_LABELS[mode];
+    env.ctx.toast(`${name}的 AI 权限已设为：${label}`, "success", 2400);
   }
 
   function renderCtxMenu(x, y) {
@@ -356,9 +409,15 @@ window.DbPanelSources = {
   async function onCtxMenuClick(e) {
     const btn = e.target.closest("[data-ctx]");
     if (!btn) return;
-    const { node, src } = dp.ctxMenu;
     const id = btn.dataset.ctx;
+    if (id.startsWith("perm:")) {
+      const target = dp.ctxMenu.permissionTarget;
+      closeCtxMenu();
+      return setAgentPermission(target, id.slice(5));
+    }
+    const { node, src, x, y } = dp.ctxMenu;
     closeCtxMenu();
+    if (id === "agent-permission") return openAgentPermissionMenu(x, y, src);
     const grpName = node.dataset.grp;
     const tableName = node.dataset.table;
     const grp = grpName ? findNode(src.id, grpName) : null;
@@ -451,7 +510,7 @@ window.DbPanelSources = {
     return {
       openSourceDialog, closeDialog, toggleGroupPicker, filterGroupPicker, saveSourceFromDialog,
       testConnectionInDialog, offerDriverInstall, installDriver, onDriverProgress, onPanelContextMenu,
-      closeCtxMenu, deleteSource, showTableDdl,
+      closeCtxMenu, deleteSource, showTableDdl, openAgentPermissionMenu,
     };
   },
 };

@@ -28,12 +28,15 @@ const {
   defaultScope,
   validateReadOnlySql,
 } = require("./agent-tools");
+const agentPermissions = require("./agent-permissions");
 
 const ADAPTERS = { mysql, postgres, mssql, sqlite, pglite, oracle, clickhouse };
 // 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
 const DB_SCOPED = new Set([mysql, sqlite, clickhouse]);
 const AI_TIMEOUT_MS = 120000;
 const AGENT_QUERY_TIMEOUT_MS = 30000;
+const AGENT_WRITE_TIMEOUT_MS = 120000;
+const AGENT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 const PANEL_QUERY_TIMEOUT_MS = 120000;
 const MAX_ROWS_HARD_LIMIT = 10000;
 
@@ -49,6 +52,7 @@ let consoleTransactions = null;
 let loadConfigRef = null;
 let saveConfigRef = null;
 let secretCodecRef = null;
+let sendToRendererRef = null;
 
 function loadSources() {
   const cfg = loadConfigRef();
@@ -65,6 +69,47 @@ function persistSources(sources) {
   const cfg = loadConfigRef();
   cfg.dbSources = sources;
   saveConfigRef(cfg);
+}
+
+// ---------------------------------------------------------------------------
+// 模型写权限（全局默认 + 按数据源覆盖，见 agent-permissions.js）与写操作审批
+// ---------------------------------------------------------------------------
+
+function loadAgentPermissions() {
+  return agentPermissions.normalizeSettings(loadConfigRef().dbAgentPermissions);
+}
+
+function saveAgentPermissions(settings) {
+  const cfg = loadConfigRef();
+  cfg.dbAgentPermissions = agentPermissions.normalizeSettings(settings);
+  saveConfigRef(cfg);
+  if (sendToRendererRef) sendToRendererRef("db:agentPermissionsChanged", cfg.dbAgentPermissions);
+  return cfg.dbAgentPermissions;
+}
+
+const agentApprovals = new Map(); // id -> { payload, finish }
+
+/** 主进程发起审批：界面弹窗作答；超时、工具调用中止或窗口不在时一律按未批准处理。 */
+function requestAgentApproval(payload, signal) {
+  if (!sendToRendererRef) return Promise.resolve({ approved: false, reason: "cancelled" });
+  if (signal && signal.aborted) return Promise.resolve({ approved: false, reason: "cancelled" });
+  const id = crypto.randomBytes(12).toString("hex");
+  const request = { ...payload, id, requestedAt: Date.now(), timeoutMs: AGENT_APPROVAL_TIMEOUT_MS };
+  return new Promise((resolve) => {
+    const onAbort = () => finish({ approved: false, reason: "cancelled" });
+    const timer = setTimeout(() => finish({ approved: false, reason: "timeout" }), AGENT_APPROVAL_TIMEOUT_MS);
+    timer.unref?.();
+    function finish(decision) {
+      if (!agentApprovals.delete(id)) return;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      sendToRendererRef("db:agentApprovalDone", { id, approved: decision.approved === true });
+      resolve(decision);
+    }
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    agentApprovals.set(id, { payload: request, finish });
+    sendToRendererRef("db:agentApproval", request);
+  });
 }
 
 function newId() {
@@ -464,14 +509,34 @@ async function queryForAgent(source, request) {
   );
 }
 
+/** 模型写操作：独立连接池、自动提交、断线不重放（权限与审批已在 agent-tools 判定）。 */
+async function writeForAgent(source, request) {
+  assertWritable(source);
+  const scope = request.scope || defaultScope(source) || null;
+  const db = DB_SCOPED.has(ADAPTERS[source.type]) ? scope : null;
+  const schema = DB_SCOPED.has(ADAPTERS[source.type]) ? null : scope;
+  return enqueueAgentOperation(source.id, () =>
+    agentPool.withRaw(source.id, "write", async (entry) => {
+      await applySessionScope(entry, db, schema);
+      return entry.adapter.run(entry.raw, request.sql, undefined, {
+        timeoutMs: AGENT_WRITE_TIMEOUT_MS,
+        maxRows: request.maxRows,
+      });
+    })
+  );
+}
+
 const databaseAgentService = createDatabaseAgentService({
   loadSources,
+  loadPermissions: loadAgentPermissions,
   getStatus: connStatus,
   describe: describeForAgent,
   query: queryForAgent,
+  write: writeForAgent,
+  requestApproval: requestAgentApproval,
 });
 const databaseAgentBridge = new DatabaseAgentBridge({
-  execute: (request) => databaseAgentService.execute(request),
+  execute: (request, signal) => databaseAgentService.execute(request, signal),
   getSecrets: () => Object.values(loadSources()).flatMap((source) => [
     effectiveConfig(source).password,
     effectiveConfig(source).ssh && effectiveConfig(source).ssh.password,
@@ -600,6 +665,7 @@ function registerIpc(options) {
   loadConfigRef = loadConfig;
   saveConfigRef = saveConfig;
   secretCodecRef = secretCodec;
+  sendToRendererRef = sendToRenderer || null;
   consoleTransactions = createConsoleTransactions({ adapters, sourceById, effectiveConfig, applySessionScope, enqueueQuery });
 
   const handle = (channel, fn) => {
@@ -616,7 +682,22 @@ function registerIpc(options) {
   handle("db:listSources", () => {
     const sources = loadSources();
     const list = Object.values(sources).map((s) => ({ ...toClient(s), runtime: connectionPool.status(s.id) }));
-    return { sources: list, drivers: drivers.statusAll() };
+    return { sources: list, drivers: drivers.statusAll(), agentPermissions: loadAgentPermissions() };
+  });
+
+  // ---- 模型写权限与审批 ----
+  handle("db:agentPermissions", () => ({ settings: loadAgentPermissions() }));
+  handle("db:setAgentPermission", (target, mode) => {
+    const key = String(target || "");
+    if (key !== "default" && !loadSources()[key]) throw new Error("数据源不存在");
+    return { settings: saveAgentPermissions(agentPermissions.applySetting(loadAgentPermissions(), key, mode)) };
+  });
+  handle("db:agentApprovalsPending", () => ({ approvals: [...agentApprovals.values()].map((item) => item.payload) }));
+  handle("db:agentApprovalRespond", (id, approved) => {
+    const entry = agentApprovals.get(String(id || ""));
+    if (!entry) return { accepted: false };
+    entry.finish({ approved: approved === true, reason: approved === true ? "approved" : "rejected" });
+    return { accepted: true };
   });
 
   handle("db:saveSource", async (source, prevId) => {
@@ -663,6 +744,8 @@ function registerIpc(options) {
     if (dir) fileSystem.rmSync(dir, { recursive: true, force: true });
     delete sources[id];
     persistSources(sources);
+    const permissions = loadAgentPermissions();
+    if (permissions.sources[id]) saveAgentPermissions(agentPermissions.removeSource(permissions, id));
     return {};
   });
 

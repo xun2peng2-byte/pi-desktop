@@ -209,6 +209,7 @@
       copy: function (text) { return action("copy", [String(text == null ? "" : text).slice(0, MAX_TEXT)]); },
       openUrl: function (url) { return action("openUrl", [String(url == null ? "" : url).slice(0, 2048)]); },
       sendMessage: function (text) { return action("sendMessage", [String(text == null ? "" : text).slice(0, MAX_TEXT)]); },
+      openModule: function (url) { return action("openModule", [String(url == null ? "" : url).slice(0, 8192)]); },
     };
     GenUI.issueNewTurn = GenUI.sendMessage;
 

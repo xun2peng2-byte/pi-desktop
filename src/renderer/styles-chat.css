@@ -1627,3 +1627,53 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .plan-card-feedback .plan-card-actions--row { border-top: 0; }
 .plan-card-result { padding: 9px 16px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 12.5px; }
 .plan-card--approve .plan-card-result { color: var(--green, #2ea043); }
+
+/* 会话 ↔ 模块联动：pi:// 链接（module-links.js）。按模块配色，和文件 chip 同一套体量。 */
+.md button.module-link {
+  --module-color: var(--accent);
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid color-mix(in srgb, var(--module-color) 22%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--module-color) 5%, var(--bg-elevated));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.045);
+  color: var(--text-dim);
+  font-family: var(--sans);
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  vertical-align: -4px;
+  transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+.md button.module-link:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--module-color) 10%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--module-color) 46%, var(--border));
+}
+.md button.module-link:focus-visible { outline: none; box-shadow: var(--ring); }
+.md button.module-link svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  padding: 3px;
+  border-radius: 4px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--module-color);
+  background: color-mix(in srgb, var(--module-color) 14%, transparent);
+}
+.md button.module-link .module-link-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md button.module-link--db { --module-color: var(--accent); }
+.md button.module-link--git { --module-color: color-mix(in srgb, var(--red) 60%, var(--yellow)); }
+.md button.module-link--ssh { --module-color: var(--green); }
+.md button.module-link--terminal { --module-color: var(--yellow); }

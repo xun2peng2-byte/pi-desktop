@@ -340,3 +340,6 @@
 @media (prefers-reduced-motion: reduce) {
   .dil-root *, .genui-streaming .genui-view::after { animation: none !important; transition: none !important; }
 }
+
+/* 智能界面里的 pi:// 模块链接（无 href，由 module-links.js 委托处理） */
+.dil-link[data-module-link] { cursor: pointer; }

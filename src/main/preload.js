@@ -509,6 +509,25 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("db:driverProgress", listener);
     return () => ipcRenderer.removeListener("db:driverProgress", listener);
   },
+  dbAgentPermissions: () => ipcRenderer.invoke("db:agentPermissions"),
+  dbSetAgentPermission: (target, mode) => ipcRenderer.invoke("db:setAgentPermission", target, mode),
+  dbAgentApprovalsPending: () => ipcRenderer.invoke("db:agentApprovalsPending"),
+  dbAgentApprovalRespond: (id, approved) => ipcRenderer.invoke("db:agentApprovalRespond", id, approved),
+  onDbAgentApproval: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("db:agentApproval", listener);
+    return () => ipcRenderer.removeListener("db:agentApproval", listener);
+  },
+  onDbAgentApprovalDone: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("db:agentApprovalDone", listener);
+    return () => ipcRenderer.removeListener("db:agentApprovalDone", listener);
+  },
+  onDbAgentPermissionsChanged: (callback) => {
+    const listener = (_event, msg) => callback(msg);
+    ipcRenderer.on("db:agentPermissionsChanged", listener);
+    return () => ipcRenderer.removeListener("db:agentPermissionsChanged", listener);
+  },
 
   // window controls (custom titlebar)
   relaunch: () => ipcRenderer.invoke("app:relaunch"),

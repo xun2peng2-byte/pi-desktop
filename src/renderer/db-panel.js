@@ -25,7 +25,10 @@ window.DbPanel = (() => {
     sideCollapsed: (() => { try { return localStorage.getItem("db.sideCollapsed") === "1"; } catch { return false; } })(),
     ctxId: null, // 当前上下文（= 工作区标签 id）；多数据库标签各自持有视图状态
     pendingRestore: null, // 从 localStorage 恢复的视图（等数据源加载完再重建标签）
+    agentPermissions: { defaultMode: "readonly", sources: {} }, // 模型写权限：全局默认 + 按数据源覆盖（主进程判定）
   };
+
+  const AGENT_MODE_LABELS = { readonly: "只读", ask: "修改需确认", full: "允许修改" };
 
   const DB_SCOPED_TYPES = new Set(["mysql", "sqlite", "clickhouse"]);
 
@@ -154,6 +157,7 @@ window.DbPanel = (() => {
   function init(context) {
     ctx = context;
     ctx.api.onDbDriverProgress(onDriverProgress);
+    if (ctx.api.onDbAgentPermissionsChanged) ctx.api.onDbAgentPermissionsChanged(applyAgentPermissions);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && dp.open && !document.querySelector(".modal-overlay:not(.hidden)")) {
         // 标签页模式：数据库标签不是当前标签时不响应
@@ -229,6 +233,7 @@ window.DbPanel = (() => {
     renderTree();
     renderTabs();
     renderContent();
+    renderAgentPermissionButton();
     refreshSources();
   }
 
@@ -292,6 +297,9 @@ window.DbPanel = (() => {
     if (!res.ok) return ctx.showErrorToast(`加载数据源失败：${res.error}`);
     dp.sources = res.sources;
     dp.drivers = res.drivers;
+    if (res.agentPermissions) dp.agentPermissions = res.agentPermissions;
+    annotateAgentModes();
+    renderAgentPermissionButton();
     for (const s of dp.sources) {
       if (!dp.nodes.has(s.id)) dp.nodes.set(s.id, { expanded: false, loading: false, children: null });
     }
@@ -307,6 +315,103 @@ window.DbPanel = (() => {
 
   function sourceById(id) {
     return dp.sources.find((s) => s.id === id);
+  }
+
+  /** 按 id 或准确名称（不区分大小写、需唯一）找数据源：模型写的链接通常用名称。 */
+  function sourceByReference(reference) {
+    const key = String(reference || "").trim();
+    const byId = sourceById(key);
+    if (byId) return byId;
+    const matches = dp.sources.filter((s) => String(s.name || "").toLocaleLowerCase() === key.toLocaleLowerCase());
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function defaultScopeOf(src) {
+    if (DB_SCOPED_TYPES.has(src.type)) return src.database || "";
+    if (src.type === "postgres" || src.type === "pglite") return "public";
+    if (src.type === "mssql") return "dbo";
+    if (src.type === "oracle") return String(src.user || "").toUpperCase();
+    return "";
+  }
+
+  /**
+   * 会话里的 pi://db 链接：kind = table（打开表，可带过滤）| console（打开控制台并填入 SQL，不执行）| source（定位数据源）。
+   * 先等数据源列表（含启动恢复的视图）就绪，再开新页签，避免恢复逻辑把刚打开的页签冲掉。
+   */
+  async function reveal(spec = {}) {
+    if (!dp.open) return false;
+    await refreshSources();
+    const src = sourceByReference(spec.source);
+    if (!src) {
+      ctx.toast(`未找到数据源「${spec.source || ""}」`, "error");
+      return false;
+    }
+    dp.selectedSourceId = src.id;
+    const scope = String(spec.scope || "").trim() || defaultScopeOf(src);
+    if (spec.kind === "table") {
+      const tab = openTableTab(src, scope, String(spec.table || ""), "table");
+      if (tab && spec.where) {
+        tab.where = String(spec.where);
+        tab.page = 0;
+        // 过滤条件要显示在 WHERE 输入框里，否则用户看到的行数和表不一致却不知道为什么
+        const whereInput = tab.controller.el.querySelector(".dbg-where");
+        const whereClear = tab.controller.el.querySelector(".dbg-where-clear");
+        if (whereInput) whereInput.value = tab.where;
+        if (whereClear) whereClear.hidden = false;
+        tab.controller.refresh();
+        persistSoon();
+      }
+      return !!tab;
+    }
+    if (spec.kind === "console") {
+      const tab = openConsoleTab(src, scope || null);
+      const input = tab && tab.controller.el.querySelector(".dbc-input");
+      if (input && spec.sql) {
+        input.value = String(spec.sql);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+      }
+      return !!tab;
+    }
+    const node = dp.nodes.get(src.id);
+    if (node && !node.expanded) toggleSourceNode(src);
+    else renderTree();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 模型写权限（展示用；真正的判定在主进程 agent-permissions.js）
+  // ---------------------------------------------------------------------------
+
+  function agentModeOf(src) {
+    if (src && src.readOnly) return { mode: "readonly", origin: "protected" };
+    const own = src && dp.agentPermissions.sources && dp.agentPermissions.sources[src.id];
+    return own ? { mode: own, origin: "source" } : { mode: dp.agentPermissions.defaultMode || "readonly", origin: "default" };
+  }
+
+  function annotateAgentModes() {
+    for (const src of dp.sources) {
+      const effective = agentModeOf(src);
+      src.agentMode = effective.mode;
+      src.agentOrigin = effective.origin;
+    }
+  }
+
+  function renderAgentPermissionButton() {
+    const button = panelEl() && panelEl().querySelector("[data-action=\"agent-permission\"]");
+    if (!button) return;
+    const mode = dp.agentPermissions.defaultMode || "readonly";
+    button.dataset.mode = mode;
+    button.querySelector(".dbp-agent-perm-label").textContent = `AI 权限：${AGENT_MODE_LABELS[mode] || mode}`;
+  }
+
+  function applyAgentPermissions(settings) {
+    if (!settings || typeof settings !== "object") return;
+    dp.agentPermissions = { defaultMode: settings.defaultMode || "readonly", sources: settings.sources || {} };
+    annotateAgentModes();
+    if (!dp.open) return;
+    renderTree();
+    renderAgentPermissionButton();
   }
 
   // ---------------------------------------------------------------------------
@@ -761,6 +866,7 @@ window.DbPanel = (() => {
     get api() { return api; },
     dp, panelEl, renderTree, refreshSources, sourceById, toggleSourceNode, renderSideFoot,
     findNode, openConsoleTab, reloadSource, reloadGroup, openTableTab, renderTabs, renderContent,
+    applyAgentPermissions, agentModeOf, AGENT_MODE_LABELS,
   });
   const {
     openSourceDialog, closeDialog, toggleGroupPicker, filterGroupPicker, saveSourceFromDialog,
@@ -806,6 +912,11 @@ window.DbPanel = (() => {
         ctx.toast("先在左侧选中一个数据源", "warning", 2200);
         break;
       case "refresh-sources": refreshSources(); break;
+      case "agent-permission": {
+        const rect = act.getBoundingClientRect();
+        sources.openAgentPermissionMenu(rect.left, rect.bottom + 4, "default");
+        break;
+      }
       case "toggle-side": toggleSide(); break;
       case "close-tab": closeTab(act.dataset.tab); break;
       case "toggle-node": toggleNode(nodeEl); break;
@@ -1030,7 +1141,7 @@ window.DbPanel = (() => {
     init, open, openContext, closeContext, close, isOpen, focusSearch,
     hasPendingTransactions, finishContext,
     dismissTransientUi: closeCtxMenu,
-    updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView,
+    updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView, reveal,
   };
 
   return api;

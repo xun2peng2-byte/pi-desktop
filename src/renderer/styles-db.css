@@ -950,3 +950,14 @@ tr[data-new][hidden] { display: none; }
 .dbc-scope-select .pv-select-caret svg { width: 12px; height: 12px; }
 .dbc-scope-select .pv-select-menu { width: max-content; min-width: 140px; max-width: 320px; }
 .dbc-scope-select .pv-select-option { min-height: 30px; padding: 5px 9px; font-size: 12px; gap: 8px; }
+
+/* ---------- 模型写权限：全局按钮 / 数据源徽标 / 菜单占位 ---------- */
+.db-ctx-gap { width: 14px; height: 14px; flex: none; }
+.dbp-agent-perm[data-mode="ask"] { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 45%, var(--border)); }
+.dbp-agent-perm[data-mode="full"] { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+.dbt-ai-badge {
+  flex: none; margin-left: 6px; padding: 0 5px; border-radius: 5px; font-size: 10.5px; line-height: 16px;
+  color: var(--text-dim); background: var(--bg-hover); white-space: nowrap;
+}
+.dbt-ai-badge.ask { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 14%, transparent); }
+.dbt-ai-badge.full { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
