@@ -118,7 +118,6 @@ const GeneralSettings = (() => {
     const actions = {
       appearance: () => openAppearanceManager(),
       providers: () => window.openProviderManager(),
-      kernel: () => KernelSwitch.openSettings(),
       extensions: () => window.openExtensionManager(),
       remote: async () => { await LazyPanels.loadSequential(REMOTE_CONTROL_PATHS); return window.openRemoteControl(); },
       about: () => openAboutDialog(),
@@ -131,7 +130,7 @@ const GeneralSettings = (() => {
     try {
       await actions[panel]();
       if (!returnToSettings) return;
-      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", kernel: "kernel-settings-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay", sessions: "session-manager-overlay" };
+      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay", sessions: "session-manager-overlay" };
       const child = document.getElementById(panelIds[panel]);
       if (!child || child.classList.contains("hidden")) return;
       UiSelect.closeAll(overlay);

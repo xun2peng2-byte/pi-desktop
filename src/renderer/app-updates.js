@@ -576,7 +576,7 @@ els.winClose.addEventListener("click", () => api.closeWindow());
 if (!PiPlatform.isMac) {
   for (const region of [els.titlebarDrag, document.getElementById("topbar")]) {
     region?.addEventListener("dblclick", (event) => {
-      if (event.target.closest("button, input, .picker-anchor, .kernel-switch")) return;
+      if (event.target.closest("button, input, .picker-anchor")) return;
       api.maximize();
     });
   }

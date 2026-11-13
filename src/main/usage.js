@@ -9,8 +9,6 @@ const path = require("path");
 const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
-const { findCodexSessionFiles, parseCodexSessionFile, timestampMs } = require("./codex-usage");
-const { isKernelId } = require("./agent-kernels");
 const {
   COMPACT,
   addCompactUsage,
@@ -37,8 +35,10 @@ const { markCacheDrops } = require("./usage-records");
 const TIMING_FILE_NAME = ".pi-desktop-usage-timings.ndjson";
 const TIMING_SCHEMA_VERSION = 3;
 
-function normalizeKernelId(value) {
-  return isKernelId(value) ? value : null;
+function timestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Date.parse(value || "");
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function normalizeThinkingLevel(value) {
@@ -177,7 +177,7 @@ function inferThinkingLevel(timeline, at, explicitLevel) {
   return found ? normalizeThinkingLevel(found.level) : null;
 }
 
-function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore, kernel, thinkingLevel }) {
+function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, sourceType, success, status, stopReason, firstTokenMs, totalDurationMs, latencyMs, sessionName, summary, tokensBefore, thinkingLevel }) {
   const u = usageShape(usage);
   const first = optionalDuration(firstTokenMs);
   const total = optionalDuration(totalDurationMs === undefined ? latencyMs : totalDurationMs);
@@ -187,7 +187,6 @@ function buildRecord({ file, cwd, entryId, timestamp, provider, model, usage, so
     file,
     cwd: cwd || null,
     sessionName: sessionName || null,
-    kernel: normalizeKernelId(kernel),
     thinkingLevel: normalizeThinkingLevel(thinkingLevel),
     timestamp,
     provider: provider || "unknown",
@@ -252,61 +251,11 @@ function nativeSessionToParsed(session, file) {
       totalDurationMs,
       summary: raw.summary,
       tokensBefore: raw.tokensBefore,
-      kernel: session.kernel,
       // Native 解析器可能尚无 thinkingLevel（旧二进制兼容）：缺失即 null。
       thinkingLevel: raw.thinkingLevel,
     }));
   }
-  return { file, cwd, sessionName, kernel: normalizeKernelId(session.kernel), records };
-}
-
-// Codex channels use a virtual session key while the Codex CLI persists the
-// same request in ~/.codex/sessions. This identity lets the live event fall
-// away once its persisted token_count record is visible, even though the file
-// names differ.
-function codexUsageFingerprint(record) {
-  const u = usageShape(record.usage);
-  return [
-    record.timestamp || 0,
-    record.sourceType || "",
-    u.input,
-    u.output,
-    u.cacheRead,
-    u.cacheWrite,
-    u.totalTokens,
-  ].join("|");
-}
-
-function codexSessionToParsed(session, file) {
-  if (!session || session.file !== file || session.kernel !== "codex" || !Array.isArray(session.records)) return null;
-  const records = [];
-  for (const raw of session.records) {
-    if (!raw || typeof raw !== "object" ||
-      typeof raw.entryId !== "string" || typeof raw.timestamp !== "number" || !Number.isFinite(raw.timestamp) ||
-      typeof raw.provider !== "string" || typeof raw.model !== "string" || raw.sourceType !== "assistant" ||
-      !raw.usage || typeof raw.usage !== "object" || Array.isArray(raw.usage)) return null;
-    records.push(buildRecord({
-      file,
-      cwd: session.cwd,
-      sessionName: session.sessionName,
-      entryId: raw.entryId,
-      timestamp: raw.timestamp,
-      provider: raw.provider,
-      model: raw.model,
-      usage: raw.usage,
-      sourceType: raw.sourceType,
-      success: raw.success !== false,
-      status: Number.isFinite(raw.status) ? raw.status : 200,
-      stopReason: raw.stopReason || "stop",
-      firstTokenMs: raw.firstTokenMs,
-      totalDurationMs: raw.totalDurationMs,
-      summary: raw.summary,
-      tokensBefore: raw.tokensBefore,
-      kernel: "codex",
-      thinkingLevel: raw.thinkingLevel,
-    }));
-  }
-  return { file, cwd: session.cwd || null, sessionName: session.sessionName || null, kernel: "codex", records };
+  return { file, cwd, sessionName, records };
 }
 
 function createSessionParser(file) {
@@ -314,7 +263,6 @@ function createSessionParser(file) {
     file,
     cwd: null,
     sessionName: null,
-    kernel: null,
     lastEventAt: 0,
     timeline: [],
     thinkingTimeline: [],
@@ -333,7 +281,6 @@ function parseSessionLine(parser, raw) {
   if (!entry || typeof entry !== "object") return;
   if (entry.type === "session") {
     parser.cwd = entry.cwd || parser.cwd;
-    parser.kernel = normalizeKernelId(entry.kernel || entry.agentKernel) || parser.kernel;
     return;
   }
   const entryAt = timestampMs(entry.timestamp);
@@ -360,7 +307,7 @@ function parseSessionLine(parser, raw) {
     const identity = inferProviderModel(parser.timeline, at, entry.provider, entry.model);
     parser.records.push(buildRecord({ file: parser.file, cwd: parser.cwd, sessionName: parser.sessionName,
       entryId: entry.id, timestamp: at, ...identity, usage: entry.usage, sourceType: "usage",
-      summary: entry.kind || "usage", success: true, stopReason: "stop", kernel: parser.kernel }));
+      summary: entry.kind || "usage", success: true, stopReason: "stop" }));
     return;
   }
   if (entry.type === "message") {
@@ -385,7 +332,6 @@ function parseSessionLine(parser, raw) {
           success: message.stopReason !== "error" && message.stopReason !== "aborted",
           stopReason: message.stopReason,
           totalDurationMs: entryAt && entryAt >= at ? entryAt - at : null,
-          kernel: parser.kernel,
           thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, message.thinkingLevel),
         })
       );
@@ -409,7 +355,6 @@ function parseSessionLine(parser, raw) {
           success: !message.isError,
           stopReason: message.isError ? "error" : "stop",
           totalDurationMs: previousEventAt && completedAt >= previousEventAt ? completedAt - previousEventAt : null,
-          kernel: parser.kernel,
           thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, message.thinkingLevel),
         })
       );
@@ -434,7 +379,6 @@ function parseSessionLine(parser, raw) {
         tokensBefore: entry.tokensBefore,
         success: true,
         stopReason: "stop",
-        kernel: parser.kernel,
         thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, entry.thinkingLevel),
       })
     );
@@ -451,7 +395,6 @@ function finishSessionParser(parser) {
     file: parser.file,
     cwd: parser.cwd,
     sessionName: parser.sessionName,
-    kernel: parser.kernel,
     records: parser.records,
   };
 }
@@ -480,14 +423,10 @@ function aggregateRecords(records, filters = {}) {
   const to = filters.to == null ? Number.MAX_SAFE_INTEGER : timestampMs(filters.to) || Number.MAX_SAFE_INTEGER;
   const providerFilter = filters.provider && filters.provider !== "all" ? String(filters.provider) : null;
   const modelFilter = filters.model && filters.model !== "all" ? String(filters.model) : null;
-  const kernelFilter = filters.kernel && filters.kernel !== "all"
-    ? normalizeKernelId(filters.kernel) || "unknown"
-    : null;
   const filtered = records
     .filter((record) => record.timestamp >= from && record.timestamp <= to)
     .filter((record) => !providerFilter || record.provider === providerFilter)
-    .filter((record) => !modelFilter || modelKey(record.provider, record.model) === modelFilter || record.model === modelFilter)
-    .filter((record) => !kernelFilter || (record.kernel || "unknown") === kernelFilter);
+    .filter((record) => !modelFilter || modelKey(record.provider, record.model) === modelFilter || record.model === modelFilter);
 
   const total = emptyTotals();
   const providers = new Map();
@@ -527,13 +466,11 @@ function aggregateRecords(records, filters = {}) {
 }
 
 class UsageStore {
-  constructor({ getRoot, getCodexRoot, getProviderName, getModelPricing, getSessionKernel, getCurrentProviders, nativeParser, nativeMinBytes } = {}) {
+  constructor({ getRoot, getProviderName, getModelPricing, getCurrentProviders, nativeParser, nativeMinBytes } = {}) {
     this.getRoot = getRoot || (() => "");
-    this.getCodexRoot = getCodexRoot || (() => "");
     this.getProviderName = getProviderName || ((provider) => provider);
     this.getCurrentProviders = getCurrentProviders || (() => null);
     this.getModelPricing = getModelPricing || (() => null);
-    this.getSessionKernel = getSessionKernel || (() => null);
     this.nativeParser = nativeParser === undefined ? parseSessionFilesNative : nativeParser;
     this.nativeMinBytes = nativeMinBytes === undefined
       ? (nativeParser === undefined ? DEFAULT_NATIVE_MIN_BYTES : 0)
@@ -656,7 +593,6 @@ class UsageStore {
 
     let record = null;
     const known = this.lastIdentity.get(file) || {};
-    const kernel = normalizeKernelId(event.kernel) || normalizeKernelId(known.kernel) || normalizeKernelId(this.getSessionKernel(file));
     const thinkingLevel = normalizeThinkingLevel(event.thinkingLevel)
       || normalizeThinkingLevel(event.message && event.message.thinkingLevel)
       || normalizeThinkingLevel(known.thinkingLevel);
@@ -664,13 +600,13 @@ class UsageStore {
       const entry = event.entry;
       record = buildRecord({ file, cwd: event.cwd, entryId: entry.id, timestamp: timestampMs(entry.timestamp),
         provider: entry.provider, model: entry.model, usage: entry.usage, sourceType: "usage",
-        summary: entry.kind || "usage", success: true, stopReason: "stop", kernel });
+        summary: entry.kind || "usage", success: true, stopReason: "stop" });
     } else if (event.type === "message_end" && message && message.usage) {
       const at = timestampMs(message.timestamp) || observedAt;
       const mixed = message.role === "toolResult" && message.toolName === "codemode" && message.nestedCalls;
       const provider = mixed ? "nested-models" : message.provider || (message.role === "toolResult" && message.details?.providerId) || known.provider;
       const model = mixed ? "mixed" : message.model || (message.role === "toolResult" && message.details?.modelId) || known.model;
-      if (message.role === "assistant" && (provider || model || kernel)) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", kernel, thinkingLevel });
+      if (message.role === "assistant" && (provider || model)) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", thinkingLevel });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
       const firstTokenMs = matchingPending ? matchingPending.firstResponseAt - at : null;
@@ -688,7 +624,6 @@ class UsageStore {
         stopReason: message.stopReason,
         firstTokenMs,
         totalDurationMs: message.role === "assistant" ? observedAt - at : event.durationMs,
-        kernel,
         thinkingLevel,
       });
     } else if (event.type === "compaction_end" && event.result && event.result.usage) {
@@ -706,7 +641,6 @@ class UsageStore {
         tokensBefore: event.result.tokensBefore,
         success: !event.aborted,
         stopReason: event.aborted ? "aborted" : "stop",
-        kernel,
         thinkingLevel,
       });
     } else if (event.type === "session_tree" && event.summaryEntry && event.summaryEntry.usage) {
@@ -727,7 +661,6 @@ class UsageStore {
         tokensBefore: entry.tokensBefore,
         success: true,
         stopReason: "stop",
-        kernel,
         thinkingLevel,
       });
     }
@@ -741,16 +674,7 @@ class UsageStore {
   async scan() {
     if (this.scanPromise) return this.scanPromise;
     this.scanPromise = (async () => {
-      const root = this.getRoot();
-      const codexRoot = this.getCodexRoot();
-      const [piFiles, codexFiles] = await Promise.all([
-        findSessionFiles(root),
-        codexRoot ? findCodexSessionFiles(codexRoot) : [],
-      ]);
-      const statesByFile = new Map();
-      for (const file of piFiles) statesByFile.set(file, { file, source: "pi" });
-      for (const file of codexFiles) statesByFile.set(file, { file, source: "codex" });
-      const files = [...statesByFile.keys()];
+      const files = await findSessionFiles(this.getRoot());
       const seen = new Set(files);
       for (const file of this.cache.keys()) if (!seen.has(file)) this.cache.delete(file);
       const states = await mapConcurrent(files, async (file) => {
@@ -763,7 +687,6 @@ class UsageStore {
         const hit = this.cache.get(file);
         return {
           file,
-          source: statesByFile.get(file).source,
           stat,
           cached: hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.data : null,
         };
@@ -772,9 +695,7 @@ class UsageStore {
       let nativeSessions = new Map();
       const missBytes = misses.reduce((total, state) => total + state.stat.size, 0);
       // ponytail: one-shot JSON IPC has a fixed serialization cost; use it for 64 MiB+ batches until a persistent/compact worker exists.
-      const nativeMisses = missBytes >= this.nativeMinBytes
-        ? misses.filter((state) => state.source === "pi")
-        : [];
+      const nativeMisses = missBytes >= this.nativeMinBytes ? misses : [];
       if (nativeMisses.length && this.nativeParser && !this.nativeDisabled) {
         try {
           const result = await this.nativeParser(nativeMisses.map((state) => state.file));
@@ -788,20 +709,8 @@ class UsageStore {
 
       const entries = await mapConcurrent(states, async (state) => {
         if (!state) return null;
-        if (state.cached) {
-          const kernel = normalizeKernelId(state.cached.kernel) || normalizeKernelId(this.getSessionKernel(state.file));
-          return kernel && state.cached.kernel !== kernel ? { ...state.cached, kernel } : state.cached;
-        }
-        let data = null;
-        if (state.source === "codex") {
-          try {
-            data = codexSessionToParsed(await parseCodexSessionFile(state.file), state.file);
-          } catch {
-            return null;
-          }
-        } else {
-          data = nativeSessionToParsed(nativeSessions.get(state.file), state.file);
-        }
+        if (state.cached) return state.cached;
+        let data = nativeSessionToParsed(nativeSessions.get(state.file), state.file);
         if (!data) {
           try {
             data = await parseSessionFile(state.file);
@@ -809,8 +718,7 @@ class UsageStore {
             return null;
           }
         }
-        const kernel = normalizeKernelId(data.kernel) || normalizeKernelId(this.getSessionKernel(state.file));
-        const compact = compactSession({ ...data, kernel });
+        const compact = compactSession(data);
         this.cache.set(state.file, { mtimeMs: state.stat.mtimeMs, size: state.stat.size, data: compact });
         return compact;
       });
@@ -865,19 +773,14 @@ class UsageStore {
     const to = filters.to == null ? Number.MAX_SAFE_INTEGER : timestampMs(filters.to) || Number.MAX_SAFE_INTEGER;
     const providerFilter = filters.provider && filters.provider !== "all" ? String(filters.provider) : null;
     const modelFilter = filters.model && filters.model !== "all" ? String(filters.model) : null;
-    const kernelFilter = filters.kernel && filters.kernel !== "all"
-      ? normalizeKernelId(filters.kernel) || "unknown"
-      : null;
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), MAX_REQUESTS);
     const offset = Math.max(Number(filters.offset) || 0, 0);
     const includeRequests = filters.includeRequests !== false;
 
     const scannedKeys = new Set();
     const historicalFingerprints = new Set();
-    const historicalCodexFingerprints = new Set();
     const providers = new Set();
     const models = new Set();
-    const kernels = new Set();
     const total = emptyTotals();
     const providerTotals = new Map();
     const modelTotals = new Map();
@@ -897,10 +800,9 @@ class UsageStore {
       }
       return pricingByModel.get(key);
     };
-    const matches = (timestamp, provider, model, kernel) => timestamp >= from && timestamp <= to
+    const matches = (timestamp, provider, model) => timestamp >= from && timestamp <= to
       && (!providerFilter || provider === providerFilter)
-      && (!modelFilter || modelKey(provider, model) === modelFilter || model === modelFilter)
-      && (!kernelFilter || (kernel || "unknown") === kernelFilter);
+      && (!modelFilter || modelKey(provider, model) === modelFilter || model === modelFilter);
     const totalsFor = (provider, model) => {
       if (!providerTotals.has(provider)) providerTotals.set(provider, { provider, ...emptyTotals() });
       const key = modelKey(provider, model);
@@ -913,14 +815,11 @@ class UsageStore {
         const provider = item[COMPACT.PROVIDER];
         const model = item[COMPACT.MODEL];
         const timestamp = item[COMPACT.TIMESTAMP];
-        const kernel = normalizeKernelId(session.kernel) || "unknown";
         providers.add(provider);
         models.add(modelKey(provider, model));
-        kernels.add(kernel);
         scannedKeys.add(compactRecordId(item, session.file));
         historicalFingerprints.add(compactRecordFingerprint(item, session.file));
-        if (kernel === "codex") historicalCodexFingerprints.add(codexUsageFingerprint(expandCachedRecord(item, session)));
-        if (!matches(timestamp, provider, model, kernel)) continue;
+        if (!matches(timestamp, provider, model)) continue;
         const timing = compactTiming(item, session.file, this.timings);
         const pricing = pricingFor(provider, model);
         const groups = totalsFor(provider, model);
@@ -937,10 +836,7 @@ class UsageStore {
         if (scannedKeys.has(record.id) || historicalFingerprints.has(recordFingerprint(record))) continue;
         providers.add(record.provider);
         models.add(modelKey(record.provider, record.model));
-        const kernel = normalizeKernelId(record.kernel) || normalizeKernelId(this.getSessionKernel(record.file)) || "unknown";
-        kernels.add(kernel);
-        if (kernel === "codex" && historicalCodexFingerprints.has(codexUsageFingerprint(record))) continue;
-        if (!matches(record.timestamp, record.provider, record.model, kernel)) continue;
+        if (!matches(record.timestamp, record.provider, record.model)) continue;
         const priced = { ...record, usage: repriceUsage(record.usage, pricingFor(record.provider, record.model), record.timestamp, record.provider) };
         const groups = totalsFor(priced.provider, priced.model);
         addUsage(total, priced.usage, priced.firstTokenMs, priced.totalDurationMs, priced.success);
@@ -1007,10 +903,6 @@ class UsageStore {
     const providerIds = currentProviders == null ? providers : new Set(currentProviders);
     result.filters = {
       providers: [...providerIds].filter(Boolean).sort().map((id) => ({ id, name: providerName(id) })),
-      kernels: [...kernels].sort().map((id) => ({
-        id,
-        name: id === "pi" ? "内置 Pi" : id === "codex" ? "本机 Codex" : "未知内核",
-      })),
       models: [...models].filter((key) => providerIds.has(key.split("/")[0])).sort().map((key) => {
         const [provider, ...rest] = key.split("/");
         return { id: key, provider, providerName: providerName(provider), model: rest.join("/") };
@@ -1034,7 +926,6 @@ module.exports = {
   recordKey,
   recordFingerprint,
   calculateTokensPerSecond,
-  normalizeKernelId,
   normalizeThinkingLevel,
   TIMING_FILE_NAME,
   TIMING_SCHEMA_VERSION,

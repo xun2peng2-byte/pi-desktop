@@ -197,8 +197,7 @@ function setStatusEntry(key, text) {
 //   排队发送：进入本地队列，当前回复完成后自动依序发出；
 //   插话发送：pi `steer`，不中断当前回复，在当前工具调用结束后作为用户消息送进本轮。
 // Enter 与发送按钮使用常规设置里的「繁忙时的发送行为」，Ctrl+Enter 使用另一种；
-// 输入框为空时 Ctrl+Enter 把排队消息全部插话发送。只有 Pi 内核支持插话，
-// Codex / DSH 内核始终排队，队列项上的「插队」仍是中断当前回复后立即发送。
+// 输入框为空时 Ctrl+Enter 把排队消息全部插话发送；队列项上的「插队」是中断当前回复后立即发送。
 // 队列按会话文件保存，切走再切回仍在；Esc/停止时未送达的插话退回队列并暂停。
 
 let queueSeq = 0;
@@ -225,7 +224,7 @@ const SendMode = (() => {
 })();
 
 function steerAvailable() {
-  return !!state.isStreaming && (state.session?.kernel || "pi") === "pi";
+  return !!state.isStreaming;
 }
 
 /** 本次发送的实际方式：Enter/按钮用偏好，Ctrl+Enter 用另一种；不支持插话时一律排队。 */
@@ -459,9 +458,7 @@ async function sendQueueItem(item) {
   let pendingVisionBlock = null;
   // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
-  // DSH 在适配器内按 ACP 能力处理图片，确保桌面与远程入口一致，并保留原图历史。
-  const needsVision = state.session?.kernel !== "dsh" && images && images.length
-    && !currentModelSupportsImages();
+  const needsVision = images && images.length && !currentModelSupportsImages();
   if (needsVision) {
     pendingVisionBlock = {
       kind: "user",

@@ -23,8 +23,6 @@ window.PlanMode = (() => {
 
   const button = () => document.getElementById("plan-mode-toggle");
   const realFile = (value) => typeof value === "string" && !!value && !value.startsWith("ephemeral");
-  const kernelId = () => (state.session && state.session.kernel) || (state.agentKernel && state.agentKernel.id) || "pi";
-  const available = () => kernelId() === "pi";
 
   // -------------------------------------------------------------------------
   // 开关
@@ -33,10 +31,9 @@ window.PlanMode = (() => {
   function render() {
     const el = button();
     if (!el) return;
-    const show = available();
-    const active = show && on;
-    el.classList.toggle("hidden", !show);
-    el.disabled = !show;
+    const active = on;
+    el.classList.remove("hidden");
+    el.disabled = false;
     el.classList.toggle("active", active);
     el.setAttribute("aria-checked", active ? "true" : "false");
     el.querySelector(".picker-label").textContent = active ? "计划模式" : "计划";
@@ -96,7 +93,6 @@ window.PlanMode = (() => {
   }
 
   async function toggle(force) {
-    if (!available()) return false;
     const value = typeof force === "boolean" ? force : !on;
     if (!realFile(state.activeFile)) {
       pendingFor = value ? state.activeFile || "" : null;
@@ -121,7 +117,7 @@ window.PlanMode = (() => {
   /** 「/plan 要做的事」：进入计划模式并把后面的内容作为消息发出；只有 /plan 时只切换模式。返回剩下要发送的文字。 */
   async function consumeCommand(text) {
     const match = /^\/plan(?:\s+([\s\S]*))?$/i.exec(String(text || "").trim());
-    if (!match || !available()) return null;
+    if (!match) return null;
     await toggle(true);
     return (match[1] || "").trim();
   }
@@ -394,7 +390,6 @@ window.PlanMode = (() => {
     // 输入框里 Shift+Tab 切换（Claude Code 的习惯）
     els.input?.addEventListener("keydown", (event) => {
       if (event.key !== "Tab" || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-      if (!available()) return;
       event.preventDefault();
       event.stopPropagation();
       toggle();
@@ -413,6 +408,6 @@ window.PlanMode = (() => {
 
   return {
     init, sync, toggle, render, consumeCommand, showReview, resolveReview, renderToolBlock, onToolCallPart, settle,
-    available, isOn: () => available() && on, REVIEW_TITLE,
+    isOn: () => on, REVIEW_TITLE,
   };
 })();

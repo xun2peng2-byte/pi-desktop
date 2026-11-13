@@ -57,24 +57,12 @@ const CommandPalette = (() => {
       { group: "设置", label: "主题与外观", keys: "theme appearance wallpaper zhuti", run: click("btn-theme") },
       { group: "设置", label: "供应商与模型", keys: "provider model api key gongyingshang", run: click("btn-provider-manager") },
       { group: "设置", label: "扩展与插件", keys: "extensions plugins skills kuozhan", run: click("btn-extensions") },
-      { group: "设置", label: "Agent 内核设置", keys: "kernel deepseek harness neihe", run: click("kernel-switch-settings") },
       { group: "设置", label: "手机远程控制", keys: "remote mobile phone shouji", run: click("btn-remote-control") },
       { group: "设置", label: "会话存储与备份", keys: "session manager backup zip beifen", run: click("btn-session-manager") },
       { group: "设置", label: "快捷键速查", keys: "shortcuts keyboard kuaijiejian", kbd: "Ctrl+/", run: () => openShortcutsDialog() },
       { group: "设置", label: "关于与更新", keys: "about update version guanyu", run: click("btn-about") },
       { group: "设置", label: "重启应用", keys: "restart relaunch chongqi", run: () => requestAppRelaunch() },
     ];
-    const current = KernelSwitch.currentId();
-    for (const kernel of KernelSwitch.KERNELS) {
-      commands.push({
-        group: "内核",
-        label: `切换到 ${kernel.title}`,
-        keys: `kernel ${kernel.id} ${kernel.label}`,
-        hint: kernel.id === current ? "当前" : "",
-        run: () => KernelSwitch.select(kernel.id),
-        when: () => kernel.id !== current,
-      });
-    }
     const transcriptMode = PiTranscriptView.getMode();
     for (const mode of PiTranscriptView.MODES) {
       commands.push({

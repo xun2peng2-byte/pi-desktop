@@ -55,11 +55,7 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     state.cwd = data.cwd;
     renderSessionList();
   }
-  state.session = data.state
-    ? { ...data.state, kernel: data.kernel || data.state.kernel || null }
-    : data.state;
-  // 主进程可能随会话隐含换内核（例如从列表点开 dsh 会话）：顶栏开关跟随真实内核。
-  KernelSwitch.adopt(data.agentKernel || data.kernel);
+  state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   syncNotificationSeen(state.activeFile);
   const history = data.history || {
@@ -115,7 +111,6 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   applyBackgroundTasks(state.backgroundTasks);
   updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
-  updatePermissionPicker(); // 权限档位只在 Codex / dsh 内核下出现
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   restoreComposerDraft({ adoptPending });
   for (const err of data.errors || []) toast(err, "error", 8000);

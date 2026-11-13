@@ -626,7 +626,6 @@ function handleEvent(raw) {
       handleExtensionUi(event);
       return;
 
-    case "codex_ui_resolved":
     case "extension_ui_resolved":
       resolveExtensionUi(event.id);
       return;

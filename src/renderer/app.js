@@ -48,9 +48,6 @@ const els = {
   modelPickerEffort: $("model-picker-effort"),
   modelPopover: $("model-popover"),
   modelDrawer: $("model-drawer"),
-  permissionPicker: $("permission-picker"),
-  permissionPickerLabel: $("permission-picker-label"),
-  permissionPopover: $("permission-popover"),
   codexFastToggle: $("codex-fast-toggle"),
   sessionProjectLabel: $("session-project-label"),
   sessionProjectPicker: $("session-project-picker"),
@@ -215,7 +212,6 @@ const state = {
   sshConnections: [], // 已保存 SSH 连接（不含密码）
   sshRuntime: null,
   bootReady: false,
-  agentKernel: { id: "pi", path: "" },
   systemProxyEnabled: false,
   systemProxyUrl: null,
 };

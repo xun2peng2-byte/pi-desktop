@@ -34,12 +34,6 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("memory:changed", listener);
     return () => ipcRenderer.removeListener("memory:changed", listener);
   },
-  getAgentKernel: () => ipcRenderer.invoke("agentKernel:get"),
-  setAgentKernel: (config) => ipcRenderer.invoke("agentKernel:set", config || {}),
-  setAgentKernelPermission: (mode) => ipcRenderer.invoke("agentKernel:setPermission", mode),
-  getDshStatus: () => ipcRenderer.invoke("dsh:status"),
-  setDshPath: (value) => ipcRenderer.invoke("dsh:setPath", value || ""),
-  openDshWeb: () => ipcRenderer.invoke("dsh:openWeb"),
   connect: (cwd, forkFrom) => ipcRenderer.invoke("pi:connect", cwd, forkFrom),
   prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   cancelPrepareProject: (cwd) => ipcRenderer.invoke("pi:cancelPrepareProject", cwd),

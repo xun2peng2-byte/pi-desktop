@@ -4,7 +4,7 @@ const { registerNotificationIpc } = require("./notification-ipc");
 const { registerResultHandler } = require("./ipc-result");
 const { errorText } = require("./error-text");
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, getAgentKernel, getAgentKernelStatus, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     // 中断会话恢复完成前也要立即返回：结果带 pending 标记，完成后由 __restart_recovery__ 事件补发。
     const config = loadConfig();
@@ -13,8 +13,6 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
     const startupWarnings = typeof getStartupWarnings === "function" ? getStartupWarnings() : [];
     return {
       piFound: !!cliPath,
-      ...(typeof getAgentKernel === "function" ? { agentKernel: getAgentKernel() } : {}),
-      ...(typeof getAgentKernelStatus === "function" ? { agentKernelStatus: getAgentKernelStatus() } : {}),
       cliPath,
       cwd: resolveStartupCwd(),
       emptyProjectCwd,
@@ -122,29 +120,6 @@ function registerClipboardIpc({ ipcMain, clipboard, nativeImage }) {
   });
 }
 
-function registerKernelIpc({ ipcMain, getAgentKernel, saveAgentKernel, saveAgentPermissionMode, validateAgentKernel, channelManager }) {
-  ipcMain.handle("agentKernel:get", () => getAgentKernel());
-  ipcMain.handle("agentKernel:set", async (_event, config) => {
-    try {
-      const next = typeof validateAgentKernel === "function" ? validateAgentKernel(config) : config;
-      const switched = await channelManager.switchKernel(next, { commit: () => saveAgentKernel(next) });
-      if (switched?.cancelled) return { ok: true, cancelled: true, kernel: getAgentKernel() };
-      return { ok: true, kernel: next, bundle: switched.bundle };
-    } catch (error) {
-      return { ok: false, error: errorText(error), ...(error.stale ? { stale: true } : {}) };
-    }
-  });
-  // 权限档位切换不重启内核：热下发给在跑的适配器并持久化。
-  ipcMain.handle("agentKernel:setPermission", async (_event, value) => {
-    if (typeof saveAgentPermissionMode !== "function") return { ok: false, error: "当前版本不支持权限档位设置" };
-    try {
-      return { ok: true, kernel: saveAgentPermissionMode(value) };
-    } catch (error) {
-      return { ok: false, error: errorText(error) };
-    }
-  });
-}
-
 function registerImageIpc({ ipcMain, clipboard, nativeImage, Menu, BrowserWindow, dialog, fs }) {
   registerResultHandler(ipcMain, "image:copy", (_event, dataUrl) => {
     if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,")) throw new Error("复制图像需要 PNG 数据");
@@ -174,33 +149,6 @@ function registerImageIpc({ ipcMain, clipboard, nativeImage, Menu, BrowserWindow
   }));
 }
 
-function registerDshIpc({ ipcMain, getDshStatus, saveDshPath, openDshWeb }) {
-  ipcMain.handle("dsh:status", async () => {
-    if (typeof getDshStatus !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
-    try {
-      return { ok: true, ...(await getDshStatus()) };
-    } catch (error) {
-      return { ok: false, error: errorText(error) };
-    }
-  });
-  ipcMain.handle("dsh:setPath", (_event, value) => {
-    if (typeof saveDshPath !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
-    try {
-      return { ok: true, ...saveDshPath(value) };
-    } catch (error) {
-      return { ok: false, error: errorText(error) };
-    }
-  });
-  ipcMain.handle("dsh:openWeb", async () => {
-    if (typeof openDshWeb !== "function") return { ok: false, error: "当前版本不支持 DeepSeek Harness" };
-    try {
-      return { ok: true, ...(await openDshWeb()) };
-    } catch (error) {
-      return { ok: false, error: errorText(error) };
-    }
-  });
-}
-
 function registerAppIpc(deps) {
   registerInitIpc(deps);
   registerSystemProxyIpc(deps);
@@ -209,8 +157,6 @@ function registerAppIpc(deps) {
   registerProjectIpc(deps);
   registerClipboardIpc(deps);
   registerImageIpc(deps);
-  registerKernelIpc(deps);
-  registerDshIpc(deps);
   registerNotificationIpc(deps);
 }
 

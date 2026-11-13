@@ -2,7 +2,6 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, Notification, Menu, screen, protocol, net, nativeTheme } = require("electron");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 const { runtimeRootForInstallation } = require("./runtime-root");
@@ -41,15 +40,10 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
 const { PiRpcClient } = require("./rpc-client");
-const { createAgentAdapter } = require("./agent-adapter");
-const { describeImages } = require("./vision-describe");
-const { kernelForVirtualSession } = require("./agent-kernels");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
   configureSessionMetadataCache,
-  configureSessionKernelResolver,
-  configureExternalSessionResolver,
   listSessions,
   searchSessionContents,
   readSessionCwd,
@@ -62,7 +56,6 @@ const {
 const { SessionHistoryStore } = require("./session-history");
 const { buildChatReferenceContext } = require("./chat-references");
 const { UsageStore } = require("./usage");
-const { resolveCodexSessionsRoot } = require("./codex-usage");
 const { TerminalManager } = require("./terminal-manager");
 const { ShellIntegration } = require("./shell-integration");
 const { TerminalCompletion } = require("./terminal-completion");
@@ -100,7 +93,6 @@ const { WorkspaceCheckpoints } = require("./workspace-checkpoints");
 const { httpsUrl, installIpcSenderGuard, protectWindowNavigation } = require("./ipc-security");
 const { createStartupState, startAppLifecycle } = require("./app-lifecycle");
 const { createSystemProxyController } = require("./system-proxy-controller");
-const { createKernelSettings } = require("./kernel-settings");
 const {
   MAX_CONSECUTIVE: AUTO_CONTINUE_MAX,
   detectPrematureEnd,
@@ -208,8 +200,6 @@ require("./sessions").configureSessionPathMapper((value) => agentRuntime.toHostP
 const sessionStorageResult = applyPendingSessionMigration(configStore);
 configureSessionMetadataCache(path.join(app.getPath("userData"), "session-metadata-v1.json"));
 configureSessionStorageRoot(configStore.getSessionStorageDir());
-configureSessionKernelResolver((file) => configStore.getSessionKernel(file));
-configureExternalSessionResolver(() => [...configStore.getCodexSessions(), ...configStore.getDshSessions()]);
 const appearanceStore = new AppearanceStore({
   configStore,
   assetDir: path.join(app.getPath("userData"), "appearance"),
@@ -225,11 +215,14 @@ const resolveStartupCwd = () => {
   return configStore.excludedProjects.has(lastCwd) ? emptyProjectCwd : usableProjectCwd(lastCwd, emptyProjectCwd);
 };
 const saveConfig = (config) => configStore.write(config);
-// sessionKernels 只增不减（失效条目占 94%）会让每次列会话的整份配置读写不断变重：启动后台清理。
+// 旧版 Codex / DeepSeek Harness 内核的会话索引与桌面端历史镜像已无程序读取：启动后台一次性删除。
 setImmediate(() => {
-  configStore.pruneMissingSessionKernels()
-    .then((removed) => { if (removed) smokeLog(`pruned ${removed} stale session kernel entries`); })
-    .catch((error) => console.warn(`[pi-desktop] 清理失效会话记录失败: ${errorText(error)}`));
+  try {
+    if (configStore.pruneLegacyKernelState()) smokeLog("pruned legacy multi-kernel config");
+    fs.rmSync(path.join(app.getPath("userData"), "dsh-history"), { recursive: true, force: true });
+  } catch (error) {
+    console.warn(`[pi-desktop] 清理旧版内核数据失败: ${errorText(error)}`);
+  }
   const reclaimed = pruneCompileCaches({
     userData: app.getPath("userData"),
     currentDir: process.env.NODE_COMPILE_CACHE,
@@ -243,10 +236,6 @@ const systemProxy = createSystemProxyController({
   confirmSwitch: () => confirmRunningSessions("切换系统代理"),
   restartChannels: () => channelManager.restartForProxy(),
 });
-const {
-  getAgentKernel, getKernelConfig, getAgentKernelStatus, validateAgentKernel,
-  saveAgentKernel, saveDshPath, saveAgentPermissionMode, getDshStatus, openDshWeb,
-} = createKernelSettings({ configStore, agentRuntime, resolvePiCli, getChannelManager: () => channelManager, resolveStartupCwd });
 const rememberCwd = (cwd) => configStore.rememberCwd(cwd);
 const getPinned = () => configStore.getPinned();
 const getProjectState = () => configStore.getProjectState();
@@ -606,45 +595,20 @@ const devAgentIntegrations = require("../../devtools/agent-integrations").instal
 const { createChannelManager } = require("./channel-manager");
 
 const channelManager = createChannelManager({
-  agentRuntime,
   fs,
-  os,
   resolvePiCli,
   PiRpcClient,
-  createAgentAdapter,
-  getAgentKernel,
-  getAgentKernelStatus,
-  getKernelConfig,
-  getCodexFastMode,
   AsyncRevisionCache,
   isChannelBusy,
   isChannelIdle,
   readSessionCwd,
-  getSessionsRoot: require("./sessions").getSessionsRoot,
-  getCodexUsageRoot: resolveCodexSessionsRoot,
+  getSessionsRoot,
   SessionHistoryStore,
   UsageStore,
   readModelsConfig,
-  describePromptImages: (text, images, context) => {
-    const config = readModelsConfig();
-    return describeImages(text, images, { ...context, providers: config.providers,
-      visionModel: config.visionModel, fetch: providerAutomation.fetch });
-  },
-  getLastSelectedModel: (kernel) => configStore.getLastSelectedModel(kernel),
-  rememberLastSelectedModel: (provider, modelId, kernel) => configStore.rememberLastSelectedModel(provider, modelId, kernel),
+  getLastSelectedModel: () => configStore.getLastSelectedModel(),
+  rememberLastSelectedModel: (provider, modelId) => configStore.rememberLastSelectedModel(provider, modelId),
   rememberCwd,
-  rememberSessionKernel: (file, kernel) => configStore.setSessionKernel(file, kernel),
-  rememberExternalSession: (session) => configStore.setExternalSession({ ...session, agentEnvironment: agentRuntime.sessionMetadata() }),
-  forgetExternalSession: (file) => configStore.removeExternalSession(file),
-  getExternalSession: (file) => {
-    const kernel = kernelForVirtualSession(file);
-    if (kernel === "codex") return configStore.getCodexSessions().find((session) => session.file === file) || null;
-    if (kernel === "dsh") return configStore.getDshSessions().find((session) => session.file === file) || null;
-    return null;
-  },
-  getSessionKernel: (file) => configStore.getSessionKernel(file)
-    || (kernelForVirtualSession(file) ? null : "pi"),
-  dshHistoryDir: path.join(app.getPath("userData"), "dsh-history"),
   detectPrematureEnd,
   continuePrompt,
   restartContinuePrompt,
@@ -675,7 +639,6 @@ const channelManager = createChannelManager({
   historyCacheDir: path.join(app.getPath("userData"), "session-history-index"),
   emptyProjectCwd,
   workspaceCheckpoints,
-  confirmKernelSwitch: () => confirmRunningSessions("切换 Agent 内核"),
 });
 const {
   killAllChannels,
@@ -784,14 +747,6 @@ registerAppIpc({
   getStartupWarnings: () => startup.startupWarnings,
   loadConfig,
   resolvePiCli,
-  getAgentKernel,
-  getAgentKernelStatus,
-  saveAgentKernel,
-  validateAgentKernel,
-  saveAgentPermissionMode,
-  getDshStatus,
-  saveDshPath,
-  openDshWeb,
   getProjects,
   getProjectState,
   configStore,
@@ -887,7 +842,7 @@ const platformIpc = registerPlatformIpc({
 });
 registerGeneralSettingsIpc({
   ipcMain, configStore, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
-  getAgentKernel, openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
+  openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
 });
 const { checkForUpdatesAndNotify } = platformIpc;
 
@@ -925,7 +880,6 @@ startAppLifecycle({
   devReloader,
   restartRecoveryStore,
   channelManager,
-  configStore,
   resolvePiCli,
   applyPiRuntimePatches,
   reportPatchFailures,

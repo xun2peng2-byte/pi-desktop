@@ -22,7 +22,7 @@ function readGeneralSettings(config, defaultCwd) {
   };
 }
 
-function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, getAgentKernel, openers, dialog, BrowserWindow, getWindow,
+function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSettings, openers, dialog, BrowserWindow, getWindow,
   platform = process.platform, createEnvironment = (options) => new AgentEnvironment(options) }) {
   const current = () => readGeneralSettings(configStore.read(), defaultCwd);
   const parent = (event) => BrowserWindow.fromWebContents(event.sender) || getWindow();
@@ -70,7 +70,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       }
       if (next.agentEnvironment === "wsl" && (previous.agentEnvironment !== "wsl" || next.wslDistribution !== previous.wslDistribution || next.emptyProjectCwd !== previous.emptyProjectCwd)) {
         const runtime = createEnvironment({ environment: "wsl", distribution: next.wslDistribution, platform });
-        await runtime.check(getAgentKernel("wsl"));
+        await runtime.check();
         runtime.toAgentPath(next.emptyProjectCwd);
       }
       // Re-read after async validation so unrelated configuration updates are preserved.

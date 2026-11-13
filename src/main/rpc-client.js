@@ -135,7 +135,7 @@ class PiAdapter extends EventEmitter {
       });
       const wslArgs = argsFor((value) => this.runtime.toAgentPath(value));
       if (forkFrom) wslArgs.push("--fork", this.runtime.toAgentPath(forkFrom));
-      const launch = this.runtime.launch(this.runtime.resolveExecutable({ id: "pi" }),
+      const launch = this.runtime.launch(this.runtime.resolveNode(),
         wslArgs, { cwd, env: wslEnv });
       executable = launch.executable;
       args = launch.args;

@@ -6,8 +6,6 @@ const { errorResult } = require("./ipc-result");
 const { exportSessionArchive, importSessionArchive } = require("./session-archive");
 const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
-const { kernelForVirtualSession } = require("./agent-kernels");
-const { createFileChangeCollector } = require("../renderer/turn-summary");
 const { errorText } = require("./error-text");
 
 function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
@@ -51,7 +49,7 @@ function registerNavigationIpc({ ipcMain, channelManager }) {
 }
 
 async function checkpointMessage(channelManager, sourceFile, selector) {
-  if (sourceFile && selector && selector.entryId && !isExternalSessionFile(sourceFile)) {
+  if (sourceFile && selector && selector.entryId) {
     try {
       return await channelManager.historyStore.readMessage(sourceFile, selector.entryId);
     } catch {
@@ -66,7 +64,6 @@ async function checkpointMessage(channelManager, sourceFile, selector) {
 }
 
 function sameSessionFile(left, right) {
-  if (isExternalSessionFile(left) || isExternalSessionFile(right)) return left === right;
   const canonical = (value) => {
     const resolved = path.resolve(String(value || ""));
     return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -217,24 +214,10 @@ function validSessionFile(file, getSessionsRoot) {
   return target;
 }
 
-// 外部内核（Codex / DeepSeek Harness）的会话用虚拟文件名，历史由适配器提供。
-function isExternalSessionFile(file) {
-  return !!kernelForVirtualSession(file);
-}
-
 function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions }) {
   ipcMain.handle("sessions:fileChanges", async (_event, file) => {
     try {
       const channel = channelManager.pool.get(file);
-      if (isExternalSessionFile(file)) {
-        if (!channel || channel.dead || !channel.client.running) throw new Error("会话尚未就绪");
-        const response = await channel.client.sendCommand({ type: "get_messages" }, { timeoutMs: 30000 });
-        if (channel.sessionFile !== file) throw new Error("会话已切换");
-        if (!response.success) throw new Error(response.error || "读取会话修改记录失败");
-        const collector = createFileChangeCollector();
-        for (const message of response.data.messages || []) collector.accept(message);
-        return { ok: true, records: collector.records() };
-      }
       const target = validSessionFile(file, getSessionsRoot);
       return { ok: true, records: await channelManager.historyStore.readFileChanges(target, { leafId: channel && channel.leafId }) };
     } catch (error) {
@@ -243,7 +226,6 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
-    if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
     try {
       return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
     } catch (error) {
@@ -252,7 +234,6 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:initialHistory", async (_event, file) => {
     try {
-      if (isExternalSessionFile(file)) return { ok: true, page: { messages: [], cursor: 0, hasMore: false, total: 0, remaining: 0 } };
       const target = validSessionFile(file, getSessionsRoot);
       const leafId = channelManager.pool?.get(target)?.leafId;
       return { ok: true, page: await channelManager.historyStore.readInitialPage(target, { leafId }) };
@@ -262,7 +243,6 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
     try {
-      if (isExternalSessionFile(file)) return { ok: true, prepared: true };
       validSessionFile(file, getSessionsRoot);
       return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
     } catch (error) {
@@ -270,7 +250,6 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
     }
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
-    if (isExternalSessionFile(file)) return { ok: false, error: "外部内核会话的历史由内核适配器提供" };
     try {
       return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
     } catch (error) {
@@ -348,7 +327,6 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
   ipcMain.handle("sessions:exportMarkdown", async (event, file) => {
     try {
       const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-      if (isExternalSessionFile(target)) return { ok: false, error: "外部内核会话暂不支持 Markdown 导出" };
       const sessions = await listSessions();
       const meta = sessions.find((s) => s.file === target || path.resolve(s.file) === target);
       const md = await sessionToMarkdown(target, { title: meta && meta.title });
@@ -401,19 +379,14 @@ function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, config
 }
 
 async function requireKnownSession(channelManager, listSessions, getSessionsRoot, file) {
-  const target = isExternalSessionFile(file) ? file : validSessionFile(file, getSessionsRoot);
+  const target = validSessionFile(file, getSessionsRoot);
   const sessions = await listSessions();
   const known = [...sessions.map((session) => session.file), ...channelManager.pool.keys()];
-  if (isExternalSessionFile(target)) {
-    if (!known.includes(target)) throw new Error("外部内核会话不存在");
-    return target;
-  }
   if (!known.some((item) => path.resolve(item) === target)) throw new Error("会话历史不存在");
   return target;
 }
 
 function channelEntry(pool, target) {
-  if (isExternalSessionFile(target)) return { key: target, channel: pool.get(target) || null };
   const key = [...pool.keys()].find((item) => path.resolve(item) === target);
   return key ? { key, channel: pool.get(key) } : { key: target, channel: null };
 }
@@ -423,13 +396,8 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
     const { key, channel } = channelEntry(channelManager.pool, target);
     if (channel) {
-      if (isExternalSessionFile(target)) await channel.client.sendCommand({ type: "delete_session" });
       channelManager.pool.delete(key);
       channel.client.stop();
-    }
-    if (isExternalSessionFile(target)) {
-      if (typeof channelManager.forgetExternalSession === "function") channelManager.forgetExternalSession(target);
-      return { ok: true };
     }
     if (fs.existsSync(target)) await shell.trashItem(target);
     return { ok: true };
@@ -441,18 +409,6 @@ async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSes
 async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file) {
   try {
     const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-    if (isExternalSessionFile(target)) {
-      const entry = (await listSessions()).find((session) => session.file === target);
-      if (!entry || entry.title !== "(empty session)") return { ok: true, deleted: false };
-      const { key, channel } = channelEntry(channelManager.pool, target);
-      if (channel) {
-        await channel.client.sendCommand({ type: "delete_session" });
-        channelManager.pool.delete(key);
-        channel.client.stop();
-      }
-      if (typeof channelManager.forgetExternalSession === "function") channelManager.forgetExternalSession(target);
-      return { ok: true, deleted: true };
-    }
     if (!fs.existsSync(target)) return { ok: true, deleted: false };
     if (await sessionHasMessages(target)) return { ok: true, deleted: false };
     const { key, channel } = channelEntry(channelManager.pool, target);

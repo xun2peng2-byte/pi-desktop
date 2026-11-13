@@ -1,6 +1,5 @@
 "use strict";
 
-const { kernelConfig, resolveKernelExecutable, normalizePermissionMode, isPermissionModeSupported, VIRTUAL_SESSION_PREFIX, kernelForVirtualSession } = require("./agent-kernels");
 const { createChannelSettings } = require("./channel-settings");
 const { createChannelBundleBuilder } = require("./channel-bundle");
 const { errorText } = require("./error-text");
@@ -20,6 +19,10 @@ function withoutCommandSessionFile(command) {
   return wireCommand;
 }
 
+function switchSessionCommand(file) {
+  return { type: "switch_session", sessionPath: file };
+}
+
 function recoveryPrompt(value) {
   const content = value && typeof value === "object" ? value.content : value;
   const text = typeof content === "string"
@@ -35,29 +38,17 @@ function createChannelManager(deps) {
     fs,
     resolvePiCli,
     PiRpcClient,
-    createAgentAdapter,
-    agentRuntime,
-    getAgentKernel,
-    getKernelConfig,
-    getCodexFastMode,
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
     readSessionCwd,
     getSessionsRoot,
-    getCodexUsageRoot,
     SessionHistoryStore,
     UsageStore,
     readModelsConfig,
-    describePromptImages,
     getLastSelectedModel,
     rememberLastSelectedModel,
     rememberCwd,
-    rememberSessionKernel,
-    rememberExternalSession,
-    forgetExternalSession,
-    getExternalSession,
-    getSessionKernel,
     detectPrematureEnd,
     continuePrompt,
     restartContinuePrompt,
@@ -68,8 +59,6 @@ function createChannelManager(deps) {
     getRuntimeReady,
     smokeLog,
     onChannelEvent,
-    confirmKernelSwitch,
-    dshHistoryDir,
     dev,
     historyCacheDir,
     emptyProjectCwd,
@@ -116,9 +105,6 @@ function createChannelManager(deps) {
   const lastByProject = new Map();
   let activeKey = null;
   const runtimeState = { currentCwd: null };
-  let kernelRevision = 0;
-  let activeKernel = kernelConfig(getAgentKernel());
-  let activeKernelId = activeKernel.id;
   let channelSeq = 0;
   let maintenanceActive = false;
   // Settings belong to a session, not to the process that currently hosts it.
@@ -144,8 +130,6 @@ function createChannelManager(deps) {
   const { buildChannelBundle } = createChannelBundleBuilder({ fs, historyStore, readModelsConfig });
   const usageStore = new UsageStore({
     getRoot: getSessionsRoot,
-    getCodexRoot: getCodexUsageRoot,
-    getSessionKernel,
     getCurrentProviders: () => Object.keys(readModelsConfig().providers || {}),
     getProviderName: (provider) => {
       const config = readModelsConfig();
@@ -163,11 +147,6 @@ function createChannelManager(deps) {
     },
   });
 
-  /** 会话文件所属的外部内核会话索引项（codex/dsh）；普通 pi 会话返回 null。 */
-  function externalSession(file) {
-    return getExternalSession(file);
-  }
-
   function activeChannel() {
     return activeKey ? pool.get(activeKey) : null;
   }
@@ -182,8 +161,6 @@ function createChannelManager(deps) {
 
   const sessionSettingsApi = createChannelSettings({
     sessionSettings,
-    rememberSessionKernel,
-    rememberExternalSession,
     getLastSelectedModel,
     smokeLog,
     assertCurrentNavigation,
@@ -192,8 +169,6 @@ function createChannelManager(deps) {
   });
   const {
     cloneSessionSettings,
-    sessionSwitchCommand,
-    rememberChannelSessionKernel,
     replaceSessionSettings,
     rememberChannelSettings,
     syncSessionSettings,
@@ -289,7 +264,7 @@ function createChannelManager(deps) {
     const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
     const wasStreaming = channel.streaming;
     let preparedTurn = null;
-    if (maintenanceActive && channel.kernel === "pi") return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
+    if (maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
     try {
       if (isPrompt && !wasStreaming) {
         resetAutoContinue(channel);
@@ -326,11 +301,9 @@ function createChannelManager(deps) {
         const applied = response.data || { provider: wireCommand.provider, id: wireCommand.modelId };
         // 用户主动切换模型 → 记入磁盘，空会话频道重启后据此恢复
         if (applied && applied.provider && applied.id) {
-          rememberLastSelectedModel(applied.provider, applied.id, channel.kernel);
+          rememberLastSelectedModel(applied.provider, applied.id);
         }
-        rememberChannelSettings(channel, {
-          model: applied,
-        });
+        rememberChannelSettings(channel, { model: applied });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
         rememberChannelSettings(channel, { thinkingLevel: wireCommand.level });
       }
@@ -339,7 +312,7 @@ function createChannelManager(deps) {
         setChannelPhase(channel, channel.pendingUi.size ? "waiting" : channel.streaming ? "thinking" : "idle");
         pushPoolStatus();
         sendToRenderer("pi:event", { __sf: channel.sessionFile, type: "extension_ui_resolved", id: wireCommand.id });
-        forwardExternalEvent(channel, { type: "extension_ui_resolved", id: wireCommand.id });
+        forwardRemoteEvent(channel, { type: "extension_ui_resolved", id: wireCommand.id });
       }
       if (isPrompt && (!response || response.success === false)) {
         finishPrompt(channel);
@@ -426,7 +399,7 @@ function createChannelManager(deps) {
   }
   
   function forwardChannelEvent(channel, msg) {
-    if (!channel || channel.dead || (channel.kernelRevision !== kernelRevision && pool.get(channel.sessionFile) !== channel)) return;
+    if (!channel || channel.dead) return;
     if (msg?.type === "extension_ui_request" && msg.method === "setStatus") {
       if (msg.statusKey === "pi-desktop:test-jobs") {
         try {
@@ -444,17 +417,9 @@ function createChannelManager(deps) {
         channel.bundleCache.invalidate();
       }
     }
-    if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user") {
-      rememberChannelSessionKernel(channel);
-      if (workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
-        workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
-      }
-    }
-    if (msg && msg.type === "codex_ui_resolved" && msg.id) {
-      clearPendingUi(channel, msg.id);
-      sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg });
-      forwardExternalEvent(channel, { ...msg });
-      return;
+    if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user"
+      && workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
+      workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
     }
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
@@ -465,7 +430,7 @@ function createChannelManager(deps) {
       || (msg?.type === "session_tree" && msg.summaryEntry?.usage)
       || (msg?.type === "entry_appended" && msg.entry?.type === "usage");
     if (isAssistantStart || carriesUsage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, kernel: channel.kernel, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
+      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
       if (carriesUsage) sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
     let phaseChanged = false;
@@ -542,7 +507,7 @@ function createChannelManager(deps) {
       }
       releaseSpareIfRedundant(channel.cwd);
       if (!autoRetryPending) {
-        if (channel.proxyStale || channel.kernelRevision !== kernelRevision) setTimeout(() => reapPool(), 0); // 先把最终事件送到界面，再断开过期频道
+        if (channel.proxyStale) setTimeout(() => reapPool(), 0); // 先把最终事件送到界面，再断开过期频道
         else reapPool();
       }
     }
@@ -552,7 +517,7 @@ function createChannelManager(deps) {
     const retryFlag = autoRetryPending || (msg && msg.type === "agent_end" && channel.pendingContinue)
       ? { autoRetryPending: true } : {};
     sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg, ...retryFlag });
-    forwardExternalEvent(channel, { ...msg, ...retryFlag });
+    forwardRemoteEvent(channel, { ...msg, ...retryFlag });
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {
@@ -563,7 +528,7 @@ function createChannelManager(deps) {
     }
   }
 
-  function forwardExternalEvent(channel, event) {
+  function forwardRemoteEvent(channel, event) {
     if (typeof onChannelEvent !== "function") return;
     try {
       const pending = onChannelEvent({ sessionFile: channel.sessionFile, cwd: channel.cwd, event });
@@ -685,38 +650,15 @@ function createChannelManager(deps) {
     throw channelCapacityError();
   }
 
-  async function spawnChannel(cwd, { prewarm = false, reserveSlots = 0, sessionFile = null, forkFrom = null, kernel: requestedKernel = activeKernel } = {}) {
+  async function spawnChannel(cwd, { prewarm = false, reserveSlots = 0, forkFrom = null } = {}) {
     await getRuntimeReady();
     if (maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     // 等待运行时期间其它并发启动可能已占位：在登记前按同样的预留重新核对容量。
     if (!ensureChannelCapacity({ prewarm, reserveSlots })) return null;
-    const spawnRevision = kernelRevision;
-    // Keep the in-memory selection authoritative between IPC persistence and
-    // the next renderer reconnect. This also makes a same-kernel path change
-    // take effect immediately instead of reusing the old executable.
-    const kernel = requestedKernel;
-    const cliPath = kernel.id === "pi" ? resolvePiCli() : null;
-    let executable = null;
-    if (kernel.id !== "pi") {
-      executable = agentRuntime && agentRuntime.isWsl ? agentRuntime.resolveExecutable(kernel) : resolveKernelExecutable(kernel);
-    }
-    if (kernel.id === "pi" && !cliPath) {
-      throw new Error(
-        "内置 Pi 运行时不可用，请检查应用更新或查看启动错误。"
-      );
-    }
+    const cliPath = resolvePiCli();
+    if (!cliPath) throw new Error("内置 Pi 运行时不可用，请检查应用更新或查看启动错误。");
     const agentEnvironment = getRpcEnvironment();
-    const client = createAgentAdapter({
-      kernel,
-      PiRpcClient,
-      executable,
-      runtime: agentRuntime,
-      env: agentEnvironment,
-      permissionMode: kernel.permissionMode,
-      fastMode: kernel.id === "codex" && getCodexFastMode() === true,
-      historyDir: kernel.id === "dsh" ? dshHistoryDir : null,
-      describePromptImages,
-    });
+    const client = new PiRpcClient();
     const channel = {
       client,
       cwd,
@@ -730,9 +672,6 @@ function createChannelManager(deps) {
       identityInvalid: false,
       lastActive: now(),
       id: ++channelSeq,
-      kernel: kernel.id,
-      kernelConfig: { ...kernel },
-      kernelRevision,
       bundleCache: new AsyncRevisionCache({ maxAgeMs: 30000 }),
       pendingUi: new Map(),
       autoContinueCount: 0, // 连续自动续跑次数（健康结束/用户干预时清零）
@@ -743,7 +682,6 @@ function createChannelManager(deps) {
     };
     client.on("event", (msg) => forwardChannelEvent(channel, msg));
     client.on("session_updated", () => {
-      rememberChannelSessionKernel(channel);
       channel.bundleCache.invalidate();
       channel.extrasPromise = null;
     });
@@ -771,45 +709,21 @@ function createChannelManager(deps) {
       pushPoolStatus();
     });
     if (DEV) client.on("stderr", (text) => process.stderr.write(`[pi stderr] ${text}`));
-  
+
     startingChannels.add(channel);
     try {
-      if (kernel.id === "pi") {
-        client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
-      } else {
-        await client.start({ cwd });
-      }
+      client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
       smokeLog(`rpc started cwd=${cwd}`);
-  
-      const initialExternalSession = kernel.id !== "pi"
-        && typeof sessionFile === "string"
-        && sessionFile.startsWith(VIRTUAL_SESSION_PREFIX[kernel.id] || "\u0000")
-        ? sessionFile
-        : null;
-      const initialSessionMetadata = initialExternalSession ? externalSession(initialExternalSession) : null;
-      const stateRes = initialExternalSession
-        ? await client.sendCommand(sessionSwitchCommand(initialExternalSession, initialSessionMetadata), { timeoutMs: 30000 })
-        : await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
+      const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
       if (!stateRes.success) throw new Error(stateRes.error || "pi 启动失败");
-      if (spawnRevision !== kernelRevision) {
-        client.stop();
-        const error = new Error("Agent 内核已切换，旧频道启动已取消");
-        error.stale = true;
-        throw error;
-      }
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
       replaceSessionSettings(channel, stateRes.data);
-      rememberChannelSessionKernel(channel);
       // 新频道初始会话是空会话：补回用户最后一次选择的供应商/模型，
       // 保证供应商保存热重启、空闲回收、崩溃重连后不再退回默认模型。
-      // dsh 的 ACP profile 自带默认模型（deepseek-v4-flash），更需要这一层。
-      if (kernel.id === "pi" || kernel.id === "dsh") {
-        try {
-          await applyRememberedModelIfEmpty(channel);
-        } catch (error) {
-          if (kernel.id === "dsh") throw error;
-          smokeLog(`remembered model apply failed: ${errorText(error)}`);
-        }
+      try {
+        await applyRememberedModelIfEmpty(channel);
+      } catch (error) {
+        smokeLog(`remembered model apply failed: ${errorText(error)}`);
       }
       pool.set(channel.sessionFile, channel);
       return channel;
@@ -819,91 +733,6 @@ function createChannelManager(deps) {
     } finally {
       startingChannels.delete(channel);
     }
-  }
-
-  async function setKernel(nextKernel) {
-    const next = kernelConfig(nextKernel);
-    const current = kernelConfig(activeKernel || { id: activeKernelId, path: "" });
-    const samePermission = next.permissionMode === current.permissionMode;
-    if (next.id === current.id && next.path === current.path && samePermission) return { kernel: next.id };
-    if (!await confirmKernelSwitch()) return { kernel: current.id, cancelled: true };
-    commitKernel(next);
-    return { kernel: next.id };
-  }
-
-  function commitKernel(next, preparedChannel = null) {
-    navigationSeq += 1;
-    kernelRevision += 1;
-    stopStartingChannels();
-    projectStartInflight.clear();
-    projectPrewarmRequests.clear();
-    spareInflight.clear();
-    for (const channel of [...pool.values()]) {
-      if (channel === preparedChannel) continue;
-      if (!isChannelIdle(channel)) continue; // 正在运行/等审批的其他项目留在后台继续
-      pool.delete(channel.sessionFile);
-      channel.client.stop();
-    }
-    lastByProject.clear();
-    activeKey = null;
-    activeKernel = next;
-    activeKernelId = next.id;
-    if (preparedChannel) preparedChannel.kernelRevision = kernelRevision;
-    pushPoolStatus();
-  }
-
-  // 新内核的握手、配置与首屏全部成功后才接管；失败不拆掉用户正在看的会话。
-  async function switchKernel(nextKernel, { commit } = {}) {
-    const next = kernelConfig(nextKernel);
-    if (!await confirmKernelSwitch()) {
-      return { kernel: activeKernelId, cancelled: true };
-    }
-    const requestSeq = ++navigationSeq;
-    const channel = await spawnChannel(runtimeState.currentCwd, { kernel: next });
-    try {
-      const bundle = await channelBundle(channel);
-      assertCurrentNavigation(requestSeq, "内核切换请求已过期");
-      if (commit) commit();
-      commitKernel(next, channel);
-      setActive(channel);
-      reapPool();
-      return { kernel: next.id, bundle };
-    } catch (error) {
-      if (pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
-      channel.client.stop();
-      throw error;
-    }
-  }
-
-  async function setCodexFastMode(enabled) {
-    const fastMode = enabled === true;
-    for (const channel of pool.values()) {
-      if (channel.kernel === "codex" && channel.client && typeof channel.client.setFastMode === "function") {
-        channel.client.setFastMode(fastMode);
-      }
-    }
-    return { fastMode };
-  }
-
-  /**
-   * 运行中切换权限档位：不重启进程池，只改适配器的审批/沙箱策略
-   * （dsh 立即影响后续 request_permission 的应答，codex 在下一轮 turn/start 生效）。
-   * 档位不属于当前内核时显式失败，避免静默降级。
-   */
-  function setPermissionMode(mode) {
-    const next = normalizePermissionMode(mode);
-    if (!isPermissionModeSupported(activeKernel.id, next)) {
-      throw new Error(`内核 ${activeKernel.id} 不支持「${next}」权限档位`);
-    }
-    activeKernel = { ...activeKernel, permissionMode: next };
-    for (const channel of pool.values()) {
-      if (channel.kernel !== activeKernel.id) continue;
-      channel.kernelConfig = { ...channel.kernelConfig, permissionMode: next };
-      if (channel.client && typeof channel.client.setPermissionMode === "function") {
-        channel.client.setPermissionMode(next);
-      }
-    }
-    return next;
   }
 
   // 备用频道只覆盖活动会话运行期间的冷启动窗口；空闲活动频道本身即可新建会话。
@@ -1004,7 +833,7 @@ function createChannelManager(deps) {
   }
 
   function ensurePersistentSpare() {
-    if (!emptyProjectCwd || activeKernelId !== "pi") return;
+    if (!emptyProjectCwd) return;
     const active = activeChannel();
     // 活动频道就在空项目：空闲时 Ctrl+N 原地新建，运行中时 ensureSpare 会补备用频道。
     if (active && active.cwd === emptyProjectCwd) return;
@@ -1047,12 +876,12 @@ function createChannelManager(deps) {
   function reapPool({ reserveSlots = 0, expiredOnly = false } = {}) {
     let staleRemoved = false;
     for (const channel of [...pool.values()]) {
-      if ((channel.kernelRevision === kernelRevision && !channel.proxyStale) || !isChannelIdle(channel)) continue;
+      if (!channel.proxyStale || !isChannelIdle(channel)) continue;
       pool.delete(channel.sessionFile);
       staleRemoved = true;
       if (channel.sessionFile === activeKey) {
         activeKey = null;
-        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, signal: channel.proxyStale ? "proxy-changed" : "kernel-changed" });
+        sendToRenderer("pi:event", { type: "__rpc_exit__", __sf: channel.sessionFile, signal: "proxy-changed" });
       }
       channel.client.stop();
     }
@@ -1140,7 +969,6 @@ function createChannelManager(deps) {
       // renderer reload can restore a confirmation that is still pending in RPC.
       return {
         ...bundle,
-        agentKernel: { ...channel.kernelConfig },
         pendingUi: [...channel.pendingUi.values()],
         backgroundTasks: channel.backgroundTasks || [],
       };
@@ -1150,9 +978,9 @@ function createChannelManager(deps) {
   function findProjectChannel(cwd) {
     const lastFile = lastByProject.get(cwd);
     let channel = lastFile ? pool.get(lastFile) : null;
-    if (channel && (channel.dead || channel.kernelRevision !== kernelRevision || channel.proxyStale)) channel = null;
+    if (channel && (channel.dead || channel.proxyStale)) channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || candidate.kernelRevision !== kernelRevision || candidate.proxyStale) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale) continue;
       if (channel && !channel.spare && candidate.spare) continue;
       if (channel && channel.spare && !candidate.spare) {
         channel = candidate;
@@ -1166,7 +994,7 @@ function createChannelManager(deps) {
   function findIdleProjectChannel(cwd) {
     let channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || candidate.kernelRevision !== kernelRevision || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
     return channel;
@@ -1201,7 +1029,6 @@ function createChannelManager(deps) {
     const settings = sessionSettings.get(sessionFile);
     channel.settings = settings ? cloneSessionSettings(settings) : null;
     channel.settingsSyncToken = (channel.settingsSyncToken || 0) + 1;
-    rememberChannelSessionKernel(channel);
     pool.set(sessionFile, channel);
     if (wasActive) activeKey = sessionFile;
     channel.bundleCache.invalidate();
@@ -1369,11 +1196,7 @@ function createChannelManager(deps) {
       pooled.lastActive = now();
       return channelBundle(pooled);
     }
-    const external = externalSession(sessionFile);
-    if (agentRuntime) agentRuntime.assertSessionEnvironment(external);
-    const sessionCwd = kernelForVirtualSession(sessionFile)
-      ? (external && external.cwd) || null
-      : await readSessionCwd(sessionFile);
+    const sessionCwd = await readSessionCwd(sessionFile);
     const targetCwd = sessionCwd || runtimeState.currentCwd;
     if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
     // 只复用「非活动」的空闲频道，绝不动桌面正在用的那一个。
@@ -1383,12 +1206,12 @@ function createChannelManager(deps) {
       && !candidate.dead
       && candidate.client.running
       && isChannelIdle(candidate));
-    const channel = reusable || await spawnChannel(targetCwd, { sessionFile });
+    const channel = reusable || await spawnChannel(targetCwd);
     if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
     channel.spare = false;
     channel.lastActive = now();
     if (channel.sessionFile === sessionFile) return channelBundle(channel);
-    const switched = await switchChannelSession(channel, sessionFile, sessionSwitchCommand(sessionFile, external), null);
+    const switched = await switchChannelSession(channel, sessionFile, switchSessionCommand(sessionFile), null);
     const response = switched && switched.response;
     if (!response || !response.success || (response.data && response.data.cancelled)) {
       throw new Error((response && response.error) || "远程会话挂载失败");
@@ -1404,7 +1227,7 @@ function createChannelManager(deps) {
 
   async function branchPage(file, cursor = 0) {
     const channel = pool.get(file);
-    if (!channel || channel.kernel !== "pi") throw new Error("当前会话不支持 Pi 分支浏览");
+    if (!channel) throw new Error("会话未连接，无法浏览分支");
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("分支分页游标无效");
     return runChannelOperation(channel, async () => {
       assertChannelSession(channel, file);
@@ -1417,7 +1240,7 @@ function createChannelManager(deps) {
 
   async function navigateBranch(file, entryId) {
     const channel = pool.get(file);
-    if (!channel || channel.kernel !== "pi" || !isChannelIdle(channel)) throw new Error("请先结束当前 Pi 会话的任务");
+    if (!channel || !isChannelIdle(channel)) throw new Error("请先结束当前会话的任务");
     if (typeof entryId !== "string" || !/^[A-Za-z0-9_-]+$/.test(entryId)) throw new Error("分支 ID 无效");
     await runChannelOperation(channel, async () => {
       assertChannelSession(channel, file);
@@ -1479,9 +1302,7 @@ function createChannelManager(deps) {
   async function connectProject(cwd, forkFrom = null) {
     if (forkFrom) {
       const source = activeChannel();
-      if (!source || source.sessionFile !== forkFrom || source.kernel !== "pi") {
-        throw new Error("当前会话已切换，或该内核不支持跨项目延续");
-      }
+      if (!source || source.sessionFile !== forkFrom) throw new Error("当前会话已切换，无法延续到其他项目");
       if (isChannelBusy(source)) throw new Error("当前会话正在运行，请等待完成后切换项目");
       if (!forkFrom.endsWith(".jsonl") || !fs.existsSync(forkFrom)) {
         throw new Error("当前会话尚未保存，无法延续到其他项目");
@@ -1523,21 +1344,6 @@ function createChannelManager(deps) {
    *  2) 目标项目有空闲频道 → 在原进程内 switch_session（与 CLI /resume 同路径，省去冷启动）
    *  3) 否则优先接管运行期间准备的备用频道，再按需启动新进程 */
   async function switchToSession(file) {
-    const kernel = kernelForVirtualSession(file);
-    const external = kernel ? externalSession(file) : null;
-    if (agentRuntime) agentRuntime.assertSessionEnvironment(external);
-    const sessionKernel = getSessionKernel(file) || (external && external.kernel);
-    if (sessionKernel && sessionKernel !== activeKernel.id) {
-      const configured = getKernelConfig(sessionKernel);
-      const switched = await setKernel(sessionKernel === "pi"
-        ? { id: "pi", path: configured.id === "pi" ? configured.path : "" }
-        : {
-            id: sessionKernel,
-            path: configured.id === sessionKernel ? configured.path : "",
-            permissionMode: configured.id === sessionKernel ? configured.permissionMode : "workspace",
-          });
-      if (switched.cancelled) throw new Error("已取消切换内核");
-    }
     const requestSeq = ++navigationSeq;
     const pooled = pool.get(file);
     if (pooled && !pooled.dead) {
@@ -1545,9 +1351,7 @@ function createChannelManager(deps) {
     }
   
     // 用会话自己的 cwd 起进程（跨项目重挂时工具才能在正确目录执行）
-    const sessionCwd = kernel
-      ? (external && external.cwd) || pool.get(file)?.cwd || null
-      : await readSessionCwd(file);
+    const sessionCwd = await readSessionCwd(file);
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const targetCwd = sessionCwd || runtimeState.currentCwd;
   
@@ -1558,7 +1362,7 @@ function createChannelManager(deps) {
       const switched = await switchChannelSession(
         reusable,
         file,
-        sessionSwitchCommand(file, external),
+        switchSessionCommand(file),
         requestSeq
       );
       const res = switched.response;
@@ -1579,23 +1383,9 @@ function createChannelManager(deps) {
       smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
     }
   
-    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd, { sessionFile: file }));
+    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
-    const alreadyResumed = kernel !== null && channel.kernel === kernel && channel.sessionFile === file;
-    const switched = alreadyResumed
-      ? {
-          response: { success: true, data: { sessionFile: file } },
-          syncedSettings: await runChannelOperation(
-            channel,
-            () => syncSessionSettings(channel, { clearOnFailure: true })
-          ),
-        }
-      : await switchChannelSession(
-          channel,
-          file,
-          sessionSwitchCommand(file, external),
-          requestSeq
-        );
+    const switched = await switchChannelSession(channel, file, switchSessionCommand(file), requestSeq);
     const res = switched.response;
     if (!res.success) {
       pool.delete(channel.sessionFile);
@@ -1743,7 +1533,7 @@ function createChannelManager(deps) {
         if (restored && restored.success) {
           const applied = restored.data || sourceModel;
           rememberChannelSettings(channel, { model: applied });
-          try { rememberLastSelectedModel(applied.provider, applied.id, channel.kernel); } catch { /* 持久化失败不阻断 */ }
+          try { rememberLastSelectedModel(applied.provider, applied.id); } catch { /* 持久化失败不阻断 */ }
           if (bundle && bundle.state) bundle.state.model = applied;
           channel.bundleCache.invalidate();
         } else {
@@ -1814,14 +1604,6 @@ function createChannelManager(deps) {
     channelStates,
     pendingUiByFile,
     getCurrentCwd: () => runtimeState.currentCwd,
-    // 当前真正在说话的适配器内核：从列表点开外部内核会话时会隐含切内核，
-    // 它可能和已配置的 agentKernel 暂时不一致。
-    getActiveKernel: () => ({ ...activeKernel }),
-    forgetExternalSession,
-    setKernel,
-    switchKernel,
-    setCodexFastMode,
-    setPermissionMode,
   };
 }
 

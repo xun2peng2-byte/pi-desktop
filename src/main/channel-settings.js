@@ -13,35 +13,7 @@ function cloneSessionSettings(settings) {
   return Object.keys(next).length ? next : null;
 }
 
-function sessionSwitchCommand(file, metadata) {
-  const command = { type: "switch_session", sessionPath: file };
-  // 外部内核（Codex / DeepSeek Harness）的会话参数存在桌面端索引里：内核自己的
-  // 默认模型不一定等于用户上次的选择，切换时必须把模型与推理档位带过去。
-  if (!metadata || !["codex", "dsh"].includes(metadata.kernel)) return command;
-  if (metadata.model && typeof metadata.model.id === "string") command.model = metadata.model;
-  if (typeof metadata.thinkingLevel === "string" && metadata.thinkingLevel) command.thinkingLevel = metadata.thinkingLevel;
-  if (typeof metadata.name === "string" && metadata.name.trim()) {
-    command.name = metadata.name;
-    command.named = true;
-  }
-  return command;
-}
-
-function createChannelSettings({ sessionSettings, rememberSessionKernel, rememberExternalSession, getLastSelectedModel, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
-  function rememberSessionKernelForChannel(channel) {
-    if (!channel || !channel.sessionFile || channel.sessionFile.startsWith("ephemeral-")) return;
-    if (channel.kernel !== "pi") {
-      const metadata = channel.client && typeof channel.client.getSessionMetadata === "function"
-        ? channel.client.getSessionMetadata()
-        : null;
-      if (!metadata || (!metadata.hasMessages && !metadata.named)) return;
-      rememberSessionKernel(channel.sessionFile, channel.kernel);
-      rememberExternalSession(metadata);
-      return;
-    }
-    rememberSessionKernel(channel.sessionFile, channel.kernel);
-  }
-
+function createChannelSettings({ sessionSettings, getLastSelectedModel, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
   function replace(channel, data) {
     const settings = cloneSessionSettings(data);
     if (channel && channel.sessionFile) {
@@ -118,7 +90,7 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
       error.stale = true;
       throw error;
     };
-    const remembered = rememberedModelSelection(channel.kernel);
+    const remembered = rememberedModelSelection();
     const model = remembered || (settings && settings.model);
     if (model && typeof model.id === "string" && model.id) {
       try {
@@ -146,8 +118,8 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
     }
   }
 
-  function rememberedModelSelection(kernel) {
-    const remembered = getLastSelectedModel(kernel);
+  function rememberedModelSelection() {
+    const remembered = getLastSelectedModel();
     if (!remembered || typeof remembered !== "object") return null;
     const provider = typeof remembered.provider === "string" ? remembered.provider : "";
     const modelId = typeof remembered.modelId === "string" ? remembered.modelId : "";
@@ -156,7 +128,7 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
 
   async function applyRememberedModelIfEmpty(channel) {
     if (!channel || channel.dead || !channel.client.running) return false;
-    const remembered = rememberedModelSelection(channel.kernel);
+    const remembered = rememberedModelSelection();
     if (!remembered) return false;
     const settings = channel.settings;
     if (!settings || (typeof settings.messageCount === "number" && settings.messageCount > 0)) return false;
@@ -173,8 +145,6 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
 
   return {
     cloneSessionSettings,
-    sessionSwitchCommand,
-    rememberChannelSessionKernel: rememberSessionKernelForChannel,
     replaceSessionSettings: replace,
     rememberChannelSettings: remember,
     clearChannelSettings: clear,
@@ -185,4 +155,4 @@ function createChannelSettings({ sessionSettings, rememberSessionKernel, remembe
   };
 }
 
-module.exports = { cloneSessionSettings, sessionSwitchCommand, createChannelSettings };
+module.exports = { cloneSessionSettings, createChannelSettings };

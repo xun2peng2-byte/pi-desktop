@@ -52,20 +52,6 @@ class AgentEnvironment {
     return this.detectedDistribution;
   }
 
-  sessionMetadata() {
-    return { environment: this.environment, distribution: this.isWsl ? this.distribution || this.defaultDistribution() : "" };
-  }
-
-  assertSessionEnvironment(session) {
-    if (!session) return;
-    const saved = session.agentEnvironment || { environment: "native", distribution: "" };
-    const current = this.sessionMetadata();
-    if (saved.environment !== current.environment || (saved.environment === "wsl" && saved.distribution && saved.distribution !== current.distribution)) {
-      const label = saved.environment === "wsl" ? `WSL（${saved.distribution || "系统默认发行版"}）` : "本机";
-      throw new Error(`该会话创建于${label}环境，请在常规设置中切换到对应环境并重启后打开`);
-    }
-  }
-
   toHostPath(value) {
     if (this.platform !== "win32" || typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return value;
     const drive = value.match(/^\/mnt\/([a-z])(?:\/(.*))?$/i);
@@ -87,9 +73,9 @@ class AgentEnvironment {
     ]));
   }
 
-  resolveExecutable(kernel) {
-    const configured = kernel.path && kernel.path.startsWith("/") ? kernel.path : "";
-    const command = configured || (kernel.id === "pi" ? "node" : kernel.id);
+  /** WSL 发行版里运行内置 Pi CLI 的 Linux 版 Node.js。 */
+  resolveNode() {
+    const command = "node";
     if (this.executableCache.has(command)) return this.executableCache.get(command);
     let executable;
     try { executable = this.run(["sh", "-lc", `command -v ${quote(command)}`]).split(/\r?\n/).pop(); } catch {
@@ -123,7 +109,7 @@ class AgentEnvironment {
     return env;
   }
 
-  async check(kernel = { id: "pi" }) {
+  async check() {
     if (!this.isWsl) return;
     // Do potentially slow distro startup outside Electron's main event loop.
     await new Promise((resolve, reject) => {
@@ -132,12 +118,9 @@ class AgentEnvironment {
         else resolve();
       });
     });
-    const executable = this.resolveExecutable(kernel);
-    if (kernel.id === "pi") {
-      const version = this.run([executable, "-p", "process.versions.node"]);
-      const [major, minor] = version.split(".").map(Number);
-      if (!major || major < 22 || (major === 22 && minor < 19)) throw new Error("WSL 中运行 Pi 需要 Node.js 22.19 或更新版本");
-    }
+    const version = this.run([this.resolveNode(), "-p", "process.versions.node"]);
+    const [major, minor] = version.split(".").map(Number);
+    if (!major || major < 22 || (major === 22 && minor < 19)) throw new Error("WSL 中运行 Pi 需要 Node.js 22.19 或更新版本");
   }
 
   async distributions() {

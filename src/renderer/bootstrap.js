@@ -128,19 +128,12 @@ async function boot() {
   }
   // 启动阶段发现的降级（例如 Pi 运行时补丁未生效）：主进程只能写日志，用户可见提示在这里补。
   for (const warning of info.startupWarnings || []) toast(warning, "error", 12000);
-  state.agentKernel = info.agentKernel || { id: "pi", path: "" };
-  KernelSwitch.render();
   const appearanceReady = loadStartupAppearance(info.appearance);
-  if (state.agentKernel.id === "pi" && !info.piFound) {
+  if (!info.piFound) {
     await appearanceReady;
     bootError(
       "找不到 pi CLI。\n\n请先全局安装：\n  npm i -g @earendil-works/pi-coding-agent\n\n然后重新打开 PI Desktop。"
     );
-    return;
-  }
-  if (state.agentKernel.id !== "pi" && info.agentKernelStatus && !info.agentKernelStatus.available) {
-    await appearanceReady;
-    bootError(`${info.agentKernelStatus.error || "找不到当前 Agent 内核，请在供应商设置中配置 CLI 绝对路径"}\n\n若刚安装或修改过 CLI，请完全退出并重新启动 PI Desktop 或 IDE；仅重启内置终端标签不会刷新父进程 PATH。`);
     return;
   }
   state.emptyProjectCwd = info.emptyProjectCwd || null;

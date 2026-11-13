@@ -22,11 +22,11 @@ const lastModelByProvider = new Map();
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
-  for (const pop of [els.modelPopover, els.modelDrawer, els.permissionPopover, els.themePopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.modelDrawer, els.themePopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
   setPickerPaneState(null);
-  for (const btn of [els.modelPicker, els.permissionPicker, els.btnTheme, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.btnTheme, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -290,14 +290,12 @@ function handlePickerNavigation(event, scope) {
   rows[next].focus();
 }
 
-for (const scope of [els.modelPopover, els.modelDrawer, els.permissionPopover]) {
+for (const scope of [els.modelPopover, els.modelDrawer]) {
   scope.addEventListener("keydown", (event) => handlePickerNavigation(event, scope));
 }
-for (const trigger of [els.modelPicker, els.permissionPicker]) {
-  trigger.parentElement.addEventListener("focusout", (event) => {
-    if (event.relatedTarget && !trigger.parentElement.contains(event.relatedTarget)) closeAllPopovers();
-  });
-}
+els.modelPicker.parentElement.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !els.modelPicker.parentElement.contains(event.relatedTarget)) closeAllPopovers();
+});
 
 function renderPickerRoot() {
   els.modelPopover.innerHTML = pickerRootHtml();
@@ -572,7 +570,7 @@ document.addEventListener("keydown", (e) => {
 let statsRefreshPromise = null;
 async function openSessionBranches() {
   const file = state.activeFile;
-  if (!file || (state.session?.kernel || "pi") !== "pi") { toast("仅 Pi 会话支持分支浏览", "warning"); return; }
+  if (!file) return;
   const overlay = els.appModalOverlay;
   const modal = els.appModal;
   let cursor = 0;
@@ -748,11 +746,9 @@ function updateCodexFastToggle() {
 
   const connected = state.codexAccountConnected === true;
   const fastMode = state.codexFastMode === true;
-  // Codex 内核与 Pi 内核的官方 OAuth 模型共用 Fast；API Key / 其他内核不显示。
-  const kernelId = (state.session && state.session.kernel) || (state.agentKernel && state.agentKernel.id) || "pi";
+  // 只有 Codex 官方 OAuth 模型支持 Fast；API Key 模型不显示。
   const model = state.session && state.session.model;
-  const available = connected && (kernelId === "codex" ||
-    (kernelId === "pi" && model && model.provider === "openai-codex" && model.api === "openai-codex-responses"));
+  const available = connected && !!model && model.provider === "openai-codex" && model.api === "openai-codex-responses";
 
   toggle.classList.toggle("hidden", !available);
   toggle.disabled = !available;
@@ -796,108 +792,3 @@ els.codexFastToggle.addEventListener("click", async (e) => {
 // 初始加载时检查 Codex 状态
 refreshCodexStatus();
 
-// ---------------------------------------------------------------------------
-// Agent 权限档位选择器（Codex / DeepSeek Harness）
-//
-// 权限是内核级设置，不是会话设置：
-//   - dsh 的 ACP profile 不暴露沙箱切换，沙箱预设由 dsh 自己的 permission-presets 决定，
-//     桌面端只能选「request_permission 转给用户」还是「自动放行」，所以不提供只读档位；
-//   - codex 三档都能映射到 app-server 的 sandbox / approvalPolicy。
-// 切换不重启内核：新档位热下发给在跑的适配器（dsh 立即生效，codex 下一轮生效）。
-// ---------------------------------------------------------------------------
-
-const PERMISSION_MODES = Object.freeze({
-  codex: Object.freeze([
-    Object.freeze({ id: "read-only", label: "只读", desc: "沙箱只读：只能读文件，禁止写入与有副作用的命令" }),
-    Object.freeze({ id: "workspace", label: "工作区", desc: "只能修改当前工作区，越权操作先询问" }),
-    Object.freeze({ id: "full-access", label: "完全访问", desc: "不设沙箱，自动放行所有操作" }),
-  ]),
-  dsh: Object.freeze([
-    Object.freeze({ id: "workspace", label: "工作区", desc: "沿用 dsh 自己的沙箱预设，权限请求转给用户确认" }),
-    Object.freeze({ id: "full-access", label: "完全访问", desc: "自动放行 dsh 的所有权限请求" }),
-  ]),
-});
-
-function permissionKernelId() {
-  return (state.session && state.session.kernel) || (state.agentKernel && state.agentKernel.id) || "pi";
-}
-
-function permissionModes() {
-  return PERMISSION_MODES[permissionKernelId()] || [];
-}
-
-function currentPermissionMode() {
-  const modes = permissionModes();
-  if (!modes.length) return "";
-  const raw = state.agentKernel && state.agentKernel.permissionMode;
-  const normalized = raw === "read-only" || raw === "full-access" ? raw : "workspace";
-  return modes.some((mode) => mode.id === normalized) ? normalized : modes[0].id;
-}
-
-function updatePermissionPicker() {
-  const picker = els.permissionPicker;
-  if (!picker) return;
-  const modes = permissionModes();
-  const available = modes.length > 0;
-  picker.classList.toggle("hidden", !available);
-  if (!available) {
-    if (openPopoverEl === els.permissionPopover) closeAllPopovers();
-    return;
-  }
-  const current = modes.find((mode) => mode.id === currentPermissionMode()) || modes[0];
-  els.permissionPickerLabel.textContent = current.label;
-  PiTooltip.setText(picker, `Agent 权限（当前：${current.label}）`);
-}
-
-function permissionPopoverHtml() {
-  const current = currentPermissionMode();
-  return permissionModes()
-    .map(
-      (mode) =>
-        `<button type="button" class="picker-row ${mode.id === current ? "active" : ""}" data-mode="${mode.id}" role="menuitemradio" aria-checked="${mode.id === current}">` +
-        `<div class="row-main"><div class="row-title">${escapeHtml(mode.label)} <span class="row-meta">${mode.id}</span></div>` +
-        `<div class="row-desc">${escapeHtml(mode.desc)}</div></div>` +
-        `<span class="check">✓</span></button>`
-    )
-    .join("");
-}
-
-function togglePermissionPicker() {
-  const willOpen = els.permissionPopover.classList.contains("hidden");
-  if (willOpen) {
-    els.permissionPopover.innerHTML = permissionPopoverHtml();
-    els.permissionPopover.querySelectorAll(".picker-row").forEach((row) => {
-      row.addEventListener("click", (event) => {
-        event.stopPropagation();
-        choosePermission(row.dataset.mode);
-      });
-    });
-  }
-  togglePopover(els.permissionPopover, els.permissionPicker);
-  if (willOpen) els.permissionPopover.querySelector(".picker-row.active")?.focus();
-}
-
-async function choosePermission(modeId) {
-  closeAllPopovers({ restoreFocus: true });
-  const target = permissionModes().find((mode) => mode.id === modeId);
-  if (!target || modeId === currentPermissionMode()) return;
-  try {
-    const result = await api.setAgentKernelPermission(modeId);
-    if (!result || !result.ok) throw new Error((result && result.error) || "设置权限档位失败");
-    state.agentKernel = result.kernel || { ...(state.agentKernel || {}), permissionMode: modeId };
-    updatePermissionPicker();
-    // 从列表点开的外部内核会话会隐含切内核：档位落在该内核上，顶栏也要跟着对齐。
-    KernelSwitch.render();
-    toast(`Agent 权限已切换为「${target.label}」`, "success", 2500);
-  } catch (error) {
-    showErrorToast("设置 Agent 权限失败", errorText(error));
-  }
-}
-
-if (els.permissionPicker) {
-  els.permissionPicker.addEventListener("click", (event) => {
-    event.stopPropagation();
-    togglePermissionPicker();
-  });
-  updatePermissionPicker();
-}

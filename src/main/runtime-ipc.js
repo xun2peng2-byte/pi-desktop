@@ -87,7 +87,7 @@ function registerRuntimeIpc({
       const result = await piServices.mcpRun(value || {});
       if (result.reconnect) {
         const channel = channelManager.activeChannel();
-        if (!channel || channel.kernel !== "pi") throw new Error("请先打开 Pi 会话");
+        if (!channel) throw new Error("请先打开会话");
         const response = await channelManager.sendCommand({ type: "prompt", message: `/mcp reconnect ${result.reconnect}`, __sessionFile: channel.sessionFile });
         if (!response.success) throw new Error(response.error);
       }
@@ -123,10 +123,7 @@ function registerRuntimeIpc({
     }
     if (typeof setCodexFastMode !== "function") throw new Error("Codex Fast 设置不可用");
     await setCodexFastMode(fastMode);
-    const active = channelManager && typeof channelManager.setCodexFastMode === "function"
-      ? await channelManager.setCodexFastMode(fastMode)
-      : {};
-    return { ...active, fastMode };
+    return { fastMode };
   });
   registerResultHandler(ipcMain, "codexAccount:usage", () => requireCodexAccount().usage());
   registerResultHandler(ipcMain, "codexAccount:login", async () => ({
@@ -136,9 +133,6 @@ function registerRuntimeIpc({
   registerResultHandler(ipcMain, "codexAccount:logout", async () => ({
     ...(await requireCodexAccount().logout()),
     ...(typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {}),
-    ...(channelManager && typeof channelManager.setCodexFastMode === "function"
-      ? await channelManager.setCodexFastMode(false)
-      : {}),
     ...(await resourceReloader.restartIdleChannels()),
   }));
 

@@ -40,7 +40,6 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "composer-drafts.js",
   "composer.js",
   "session-controls.js",
-  "kernel-switch.js",
   "workspace-sidebar.js",
   "project-switcher.js",
   "extension-ui.js",

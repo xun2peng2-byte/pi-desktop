@@ -10,12 +10,6 @@ function sessionManagerBytes(value) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function sessionManagerKernelLabel(kernel) {
-  if (kernel === "codex") return "Codex";
-  if (kernel === "dsh") return "DeepSeek Harness";
-  return "Pi";
-}
-
 function sessionManagerDate(value) {
   const date = new Date(Number(value) || value || 0);
   return Number.isNaN(date.getTime()) ? "未知时间" : date.toLocaleString();
@@ -23,9 +17,8 @@ function sessionManagerDate(value) {
 
 function sessionManagerRow(session) {
   const title = session.title || "未命名会话";
-  const kernel = sessionManagerKernelLabel(session.kernel);
   return `<div class="session-manager-row"><div class="session-manager-row-main"><strong>${escapeHtml(title)}</strong>` +
-    `<span>${escapeHtml(session.cwd || "无项目")}</span><small>${kernel} · ${sessionManagerBytes(session.size)} · ${escapeHtml(sessionManagerDate(session.mtime))}</small></div>` +
+    `<span>${escapeHtml(session.cwd || "无项目")}</span><small>${sessionManagerBytes(session.size)} · ${escapeHtml(sessionManagerDate(session.mtime))}</small></div>` +
     `<div class="session-manager-row-actions"><button class="session-manager-icon" type="button" data-file="${escapeHtml(session.file)}" data-action="reveal" title="在文件管理器中显示" aria-label="显示会话文件">` +
     `<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg></button>` +
     `<button class="session-manager-icon danger" type="button" data-file="${escapeHtml(session.file)}" data-action="delete" title="删除会话" aria-label="删除会话">` +

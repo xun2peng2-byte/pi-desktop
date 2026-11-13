@@ -235,7 +235,7 @@ class PiServices {
     return new Promise((resolve, reject) => {
       const env = { ...runtimeEnv, PI_CODING_AGENT_DIR: this.getAgentDir(), PI_SKIP_VERSION_CHECK: "1" };
       const launch = this.agentRuntime?.isWsl
-        ? this.agentRuntime.launch(this.agentRuntime.resolveExecutable({ id: "pi" }), [this.agentRuntime.toAgentPath(entry), ...args],
+        ? this.agentRuntime.launch(this.agentRuntime.resolveNode(), [this.agentRuntime.toAgentPath(entry), ...args],
           { cwd, env: this.agentRuntime.agentEnv({ PI_CODING_AGENT_DIR: this.getAgentDir(), PI_SKIP_VERSION_CHECK: "1" }) })
         : { executable: nodeExecutable(), args: [entry, ...args] };
       const child = this.spawnFn(launch.executable, launch.args, {

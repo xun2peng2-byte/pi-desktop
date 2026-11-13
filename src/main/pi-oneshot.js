@@ -33,7 +33,7 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
     const runtime = require("./agent-environment").getAgentEnvironment();
     if (runtime && runtime.isWsl) {
       args[0] = runtime.toAgentPath(cliPath);
-      const launch = runtime.launch(runtime.resolveExecutable({ id: "pi" }), args, { cwd,
+      const launch = runtime.launch(runtime.resolveNode(), args, { cwd,
         env: runtime.agentEnv({ PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: require("./sessions").getAgentDir() }),
       });
       executable = launch.executable;

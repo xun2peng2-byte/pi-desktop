@@ -11,7 +11,6 @@ const readline = require("readline");
 const ChatReference = require("../renderer/chat-reference");
 const DatabaseReference = require("../renderer/database-reference");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
-const { kernelForVirtualSession, isKernelId } = require("./agent-kernels");
 const { scanLines } = require("./session-history");
 
 const META_CACHE_VERSION = 2;
@@ -22,8 +21,6 @@ let metaCacheFile = null;
 let metaCacheLoaded = false;
 let metaCacheDirty = false;
 let metaCacheSavePromise = Promise.resolve();
-let sessionKernelResolver = null;
-let externalSessionResolver = null;
 let configuredSessionsRoot = null;
 let sessionPathMapper = (value) => value;
 
@@ -35,27 +32,6 @@ function configureSessionStorageRoot(root) {
 
 function sessionStorageEnvironment() {
   return configuredSessionsRoot ? { PI_CODING_AGENT_SESSION_DIR: configuredSessionsRoot } : {};
-}
-
-function configureSessionKernelResolver(resolver) {
-  sessionKernelResolver = typeof resolver === "function" ? resolver : null;
-}
-
-function configureExternalSessionResolver(resolver) {
-  externalSessionResolver = typeof resolver === "function" ? resolver : null;
-}
-
-function resolveSessionKernel(file) {
-  try {
-    const kernel = sessionKernelResolver ? sessionKernelResolver(file) : null;
-    if (isKernelId(kernel)) return kernel;
-    // 外部内核（codex/dsh）的会话只能用虚拟文件名索引；未登记的虚拟会话返回 null，
-    // 不去猜它属于哪个内核。
-    if (kernelForVirtualSession(file)) return null;
-    return typeof file === "string" ? "pi" : null;
-  } catch {
-    return kernelForVirtualSession(file) ? null : typeof file === "string" ? "pi" : null;
-  }
 }
 
 function getAgentDir() {
@@ -103,7 +79,7 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
       catch (error) { if (!complete) return; throw error; }
       if (!meta && entry.type === "session") {
         meta = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
-          name: null, firstTitle: null, ...(isKernelId(entry.kernel) ? { kernel: entry.kernel } : {}) };
+          name: null, firstTitle: null };
       }
       if (!meta) return;
       if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
@@ -191,7 +167,6 @@ async function sessionListEntry(file) {
     }
   }
   if (!meta) return null;
-  const kernel = meta.kernel || resolveSessionKernel(file);
   return {
     file,
     id: meta.id,
@@ -201,7 +176,6 @@ async function sessionListEntry(file) {
     title: meta.title,
     mtime: stat.mtimeMs,
     size: stat.size,
-    ...(kernel ? { kernel } : {}),
   };
 }
 
@@ -219,28 +193,6 @@ async function listSessions() {
   }
   const entries = await mapConcurrent(files, sessionListEntry);
   const sessions = entries.filter(Boolean);
-  if (externalSessionResolver) {
-    try {
-      const external = await externalSessionResolver();
-      const known = new Set(sessions.map((session) => session.file));
-      for (const session of Array.isArray(external) ? external : []) {
-        if (!session || typeof session.file !== "string" || known.has(session.file)) continue;
-        sessions.push({
-          file: session.file,
-          id: session.id || null,
-          cwd: session.cwd || null,
-          timestamp: session.timestamp || null,
-          name: session.name || null,
-          title: session.title || "(empty session)",
-          mtime: Number.isFinite(session.mtime) ? session.mtime : 0,
-          size: Number.isSafeInteger(session.size) ? session.size : 0,
-          ...(session.kernel ? { kernel: session.kernel } : {}),
-        });
-      }
-    } catch {
-      // External indexes are best-effort; filesystem sessions remain available.
-    }
-  }
   sessions.sort((a, b) => b.mtime - a.mtime);
   await persistMetadataCache();
   return sessions;
@@ -374,7 +326,7 @@ function searchSnippet(text, at, needleLen) {
 async function searchSessionContents(query, { limit = 30 } = {}) {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle) return [];
-  const sessions = await listSessions(); // 复用标题/cwd/mtime 元数据；codex- 虚拟会话 stat 失败自然跳过
+  const sessions = await listSessions(); // 复用标题/cwd/mtime 元数据
   const matches = [];
   await mapConcurrent(sessions, async (session) => {
     if (matches.length >= limit) return; // best-effort 提前退出（并发 worker 下非精确）
@@ -448,8 +400,6 @@ module.exports = {
   configureSessionStorageRoot,
   sessionStorageEnvironment,
   configureSessionMetadataCache,
-  configureSessionKernelResolver,
-  configureExternalSessionResolver,
   listSessions,
   searchSessionContents,
   sessionToMarkdown,

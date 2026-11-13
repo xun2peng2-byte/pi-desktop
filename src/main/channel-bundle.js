@@ -73,7 +73,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
       error.stale = true;
       throw error;
     }
-    const configuredProviders = channel.kernel === "pi" ? readModelsConfig().providers || {} : {};
+    const configuredProviders = readModelsConfig().providers || {};
     const providerNames = {};
     const providerMeta = {};
     for (const [id, config] of Object.entries(configuredProviders)) {
@@ -84,15 +84,8 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
       providerMeta[id] = { family: family || id, keyLabel };
     }
     const models = filterConfiguredModels(extras.models, configuredProviders);
-    // 外部内核（dsh）的供应商分组名来自内核自己，不在 models.json 里。
-    for (const model of models) {
-      if (model && model.providerName && model.provider && !providerNames[model.provider]) {
-        providerNames[model.provider] = model.providerName;
-      }
-    }
     return {
       cwd: channel.cwd,
-      kernel: channel.kernel,
       integration: channel.integration || null,
       state: stateRes && stateRes.success ? stateRes.data : null,
       messages: history.messages,

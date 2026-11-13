@@ -1672,7 +1672,7 @@ function updateSlashPopup() {
   }
   const query = match[1].toLowerCase();
   // 桌面端自己的 /plan（计划模式）排在 pi 的命令前面
-  const desktopCommands = window.PlanMode && PlanMode.available()
+  const desktopCommands = window.PlanMode
     ? [{ name: "plan", description: "进入计划模式：先调研并给出方案，批准后再动手（可接要做的事）" }]
     : [];
   slashItems = [...desktopCommands, ...state.commands.filter((c) => c.name !== "plan")]

@@ -40,9 +40,6 @@ function migratedConfig(config, migration) {
   const next = { ...config, sessionStorageDir: migration.target, sessionStorageMigration: migration };
   delete next.pendingSessionMigration;
   if (Array.isArray(config.pinned)) next.pinned = config.pinned.map((file) => remapSessionPath(file, migration));
-  if (config.sessionKernels) next.sessionKernels = Object.fromEntries(
-    Object.entries(config.sessionKernels).map(([file, kernel]) => [remapSessionPath(file, migration), kernel])
-  );
   return next;
 }
 

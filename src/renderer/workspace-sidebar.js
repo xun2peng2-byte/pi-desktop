@@ -569,20 +569,9 @@ function sessionItemSig(session, { showProject, currentFile, pinned, running, ph
     needsAttention,
     !!showProject,
     session.title || "",
-    session.kernel || "",
     session.mtime || 0,
     session.size || 0,
   ].join("\u0001");
-}
-
-const SESSION_KERNEL_LABELS = Object.freeze({ codex: "Codex", dsh: "DSH" });
-
-/** 外部内核会话的徽标：pi 是默认内核，不加噪声。 */
-function sessionKernelBadge(kernel) {
-  const label = SESSION_KERNEL_LABELS[kernel];
-  return label
-    ? `<span class="session-kernel" data-tip="该会话由 ${label} 内核运行">${label}</span>`
-    : "";
 }
 
 function buildSessionItemEl(session, opts) {
@@ -603,10 +592,9 @@ function buildSessionItemEl(session, opts) {
     showProject && session.cwd
       ? `<span class="session-proj">${escapeHtml(projectName(session.cwd))}</span>`
       : "";
-  const kernelBadge = sessionKernelBadge(session.kernel);
   const worktree = !showProject && window.Worktrees ? Worktrees.forCwd(session.cwd) : null;
   const worktreeBadge = worktree
-    ? `<span class="session-kernel session-worktree" data-tip="${escapeHtml(`在工作树 ${worktree.branch} 中`)}">⎇ ${escapeHtml(worktree.name)}</span>`
+    ? `<span class="session-badge session-worktree" data-tip="${escapeHtml(`在工作树 ${worktree.branch} 中`)}">⎇ ${escapeHtml(worktree.name)}</span>`
     : "";
   // DSH 会话行：一行标题，右侧是状态或相对时间；悬停时时间让位给「⋯」操作，详情放在悬停卡片里
   const status = waiting ? "待你确认" : running ? phase || "运行中" : needsAttention ? "已完成，待查看" : "空闲";
@@ -627,7 +615,7 @@ function buildSessionItemEl(session, opts) {
   el.innerHTML =
     (pinned ? `<span class="session-pin-mark" aria-label="已置顶">${PROJECT_PIN_ICON}</span>` : "") +
     `<span class="session-title">${escapeHtml(session.title)}</span>` +
-    `<span class="session-meta">${kernelBadge}${worktreeBadge}${projHtml}${stateHtml}` +
+    `<span class="session-meta">${worktreeBadge}${projHtml}${stateHtml}` +
     `<span class="session-time" data-mtime="${session.mtime || 0}">${fmtTime(session.mtime)}</span></span>` +
     `<button class="session-more" type="button" aria-label="会话“${escapeHtml(session.title)}”的操作">${SIDEBAR_MORE_ICON}</button>`;
   el.addEventListener("click", () => {
@@ -1404,7 +1392,6 @@ async function switchToSession(file) {
         ...(state.session || {}),
         sessionFile: file,
         sessionName: (listed && listed.name) || null,
-        kernel: (listed && listed.kernel) || null,
         isStreaming: state.runningSessions.has(file),
       };
       resetConversationView(file, {
