@@ -475,6 +475,7 @@ class SshManager {
     this.senders = new Map(); // 窗口 id → webContents：终端输出与 AI 事件只发给打开它的窗口
     this.assistant = options.assistant ? new SshAssistant({
       ...options.assistant,
+      historyDir: path.join(options.dataDir, "assistant-history"),
       getShell: (id) => this.shells.get(id) || null,
       send: (ownerId, channel, payload) => this.sendToOwner(ownerId, channel, payload),
     }) : null;
@@ -612,21 +613,25 @@ class SshManager {
       const probe = await this.executor.runExec(opened.client, PROBE_SCRIPT, { timeoutSeconds: 8 });
       if (probe.exitCode === 0) info = parseProbe(probe.output);
     } catch { /* 没有 sh 的服务器（Windows OpenSSH 等）：不探测，不注入 */ }
+    const id = crypto.randomBytes(10).toString("hex");
+    const scope = { id: connection.id, name: connection.name, host: connection.host, port: connection.port, username: connection.username, jumpHostId: connection.jumpHostId };
     let stream;
+    let aiHistory;
     try {
+      aiHistory = await this.assistant?.openConversation({ id, ownerId, connection: scope }, size);
       stream = await new Promise((resolve, reject) => {
         opened.client.shell({ term: "xterm-256color", cols, rows }, { env: { COLORTERM: "truecolor" } },
           (error, channel) => (error ? reject(new Error(`无法打开远程 shell：${error.message}`)) : resolve(channel)));
       });
     } catch (error) {
+      this.assistant?.shellClosed(id);
       opened.close();
       throw error;
     }
-    const id = crypto.randomBytes(10).toString("hex");
     const shell = new ShellSession({
       id,
       ownerId,
-      connection: { id: connection.id, name: connection.name, host: connection.host, port: connection.port, username: connection.username },
+      connection: scope,
       opened,
       stream,
       info,
@@ -640,7 +645,7 @@ class SshManager {
       this.assistant?.shellClosed(id);
       this.sendToOwner(ownerId, "ssh:shellExit", { id, ...exitInfo });
     });
-    return { shell: shell.summary() };
+    return { shell: shell.summary(), aiHistory };
   }
 
   ownedShell(ownerId, id) {
@@ -941,6 +946,7 @@ class SshManager {
     handleOwned("ssh:aiSetMode", (ownerId, shellId, mode) => assistant().setMode(ownerId, shellId, mode));
     handleOwned("ssh:aiRemoveRule", (ownerId, shellId, key) => assistant().removeRule(ownerId, shellId, key));
     handleOwned("ssh:aiState", (ownerId, shellId) => assistant().getState(ownerId, shellId));
+    handle("ssh:aiHistory", (connectionId) => ({ conversations: assistant().history(this.executor.requireConnection(connectionId)) }));
     handleOwned("ssh:aiDecide", (ownerId, shellId, approvalId, decision) => assistant().decideApproval(ownerId, shellId, approvalId, decision || {}));
   }
 

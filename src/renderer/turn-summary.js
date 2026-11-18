@@ -170,7 +170,7 @@
     const details = tool.details || {};
     const changes = Array.isArray(details.changes) && details.changes.length ? details.changes : args.changes;
     if (Array.isArray(changes) && changes.length) {
-      return changes.flatMap((change) => {
+      const structured = changes.flatMap((change) => {
         if (!change || typeof change !== "object") return [];
         const path = change.path || change.filePath;
         if (!path) return [];
@@ -178,8 +178,27 @@
         const diff = change.diff || change.patch || "";
         return [{ path, status: /add|create/.test(kind) ? "added" : /delete|remove/.test(kind) ? "deleted" : "modified", ...diffStats(diff), diff }];
       });
+      // apply_patch 的 details.changes 只有类型和路径，行数与 diff 需从原补丁按文件补齐。
+      if (!structured.some((change) => !change.diff)) return structured;
+      const parsed = patchFileChanges(details.patch || args.patch, args);
+      if (!parsed.length) return structured;
+      const byPath = new Map();
+      for (const file of parsed) {
+        for (const key of [file.path, file.fromPath]) {
+          const normalized = key && canonicalPath(normalizePath(key));
+          if (normalized && !byPath.has(normalized)) byPath.set(normalized, file);
+        }
+      }
+      return structured.map((change) => {
+        if (change.diff) return change;
+        const file = byPath.get(canonicalPath(normalizePath(change.path)));
+        return file ? { ...change, add: file.add, del: file.del, diff: file.diff } : change;
+      });
     }
-    const patch = details.patch || args.patch;
+    return patchFileChanges(details.patch || args.patch, args);
+  }
+
+  function patchFileChanges(patch, args) {
     if (typeof patch !== "string" || !patch) return [];
     const native = parseApplyPatchFileChanges(patch);
     if (native.length) return native;

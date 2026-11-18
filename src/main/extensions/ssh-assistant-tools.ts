@@ -71,6 +71,22 @@ function clip(text: string): string {
 }
 
 export default function sshAssistantTools(pi: ExtensionAPI) {
+  // 终端快照只用于当轮模型调用。会话文件里保存用户实际输入的文本。
+  let terminalContext = "";
+  pi.on("input", (event) => {
+    if (event.source !== "rpc" || !event.text.startsWith('{"terminalContext":')) return;
+    const boundary = event.text.indexOf("\n");
+    terminalContext = JSON.parse(event.text.slice(0, boundary)).terminalContext;
+    return { action: "transform", text: event.text.slice(boundary + 1) };
+  });
+  pi.on("context", (event) => {
+    const user = event.messages.findLast((message) => message.role === "user");
+    if (!terminalContext || user?.role !== "user") return;
+    const content = typeof user.content === "string" ? [{ type: "text" as const, text: user.content }] : user.content;
+    user.content = [{ type: "text", text: `${terminalContext}\n\n` }, ...content];
+    return { messages: event.messages };
+  });
+
   pi.registerTool({
     name: "terminal_run",
     label: "终端",

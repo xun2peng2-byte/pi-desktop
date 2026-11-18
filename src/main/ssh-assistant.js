@@ -1,14 +1,16 @@
 "use strict";
 
-// SSH 工作区的终端 AI 助手：每个打开的终端一个独立的 pi RPC 进程（不写会话文件、不加载用户
+// SSH 工作区的终端 AI 助手：每个打开的终端一个独立的 pi RPC 进程（会话单独存放，不加载用户
 // 扩展与技能），只开放 terminal_run / terminal_read 两个工具。工具经本机令牌桥回到主进程，
 // 按权限模式决定直接执行、弹出审批卡片还是拒绝，命令在用户眼前的终端里执行。
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const path = require("node:path");
 const { LocalBridge } = require("./local-bridge");
 const { classifyCommand, decide, normalizeMode, DEFAULT_MODE, MODE_LABELS } = require("./ssh-permissions");
 const { errorText } = require("./error-text");
+const { historyDirectory, titleFromFile, listConversations, extractText, toolEndEvent, readConversation, prepareConversation } = require("./ssh-assistant-history");
 
 const EXTENSION_PATH = path.join(__dirname, "extensions", "ssh-assistant-tools.ts");
 const TOOL_NAMES = ["terminal_run", "terminal_read"];
@@ -38,18 +40,6 @@ const SYSTEM_PROMPT = [
   "回答用用户使用的语言（默认中文），简洁，用 Markdown。排查类问题最后给出结论和下一步建议。",
 ].join("\n");
 
-function extractText(message) {
-  if (!message || !Array.isArray(message.content)) return "";
-  return message.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("");
-}
-
-function toolResultText(result) {
-  if (!result) return "";
-  const content = Array.isArray(result.content) ? result.content : [];
-  const text = content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n");
-  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n…` : text;
-}
-
 function parseModelKey(value) {
   const text = typeof value === "string" ? value.trim() : "";
   const index = text.indexOf("/");
@@ -63,6 +53,7 @@ class SshAssistant {
    * @param {() => object} options.createClient 新建 PiRpcClient
    * @param {() => string|null} options.resolveCliPath pi CLI 路径
    * @param {string} options.cwd RPC 进程工作目录（本机辅助目录）
+   * @param {string} options.historyDir 独立的 SSH 会话目录
    * @param {() => {model?:string, thinking?:string}} [options.settings] 常规设置里的终端 AI 模型 / 思考
    * @param {(shellId:string) => object|null} options.getShell 取 ShellSession
    * @param {(ownerId:number, channel:string, payload:object) => void} options.send 推送到所属窗口
@@ -71,12 +62,14 @@ class SshAssistant {
     this.createClient = options.createClient;
     this.resolveCliPath = options.resolveCliPath;
     this.cwd = options.cwd;
+    this.historyDir = options.historyDir;
     this.settings = options.settings || (() => ({}));
     this.getShell = options.getShell;
     this.send = options.send;
     this.extensionPath = options.extensionPath || EXTENSION_PATH;
     this.states = new Map(); // shellId → state
     this.byKey = new Map(); // 进程令牌 → shellId
+    this.stopping = new Map(); // 会话文件 → 上一个写入进程退出
     this.bridge = new LocalBridge({
       routes: ["/run", "/read"],
       limit: 256 * 1024,
@@ -112,6 +105,32 @@ class SshAssistant {
     return state;
   }
 
+  availableConversations(connection) {
+    const directory = historyDirectory(this.historyDir, connection);
+    const activeFiles = new Set(this.stopping.keys());
+    for (const state of this.states.values()) activeFiles.add(state.sessionFile);
+    return listConversations(directory, activeFiles);
+  }
+
+  history(connection) {
+    return this.availableConversations(connection).map(({ id, file, updatedAt }) => ({ id, title: titleFromFile(file), updatedAt }));
+  }
+
+  async openConversation(shell, { restore, historyId }) {
+    const directory = historyDirectory(this.historyDir, shell.connection);
+    let available = [];
+    if (restore === true || historyId !== undefined) {
+      const pending = [...this.stopping].filter(([file]) => path.dirname(file) === directory);
+      await Promise.all(pending.map(([, exit]) => exit));
+      available = this.availableConversations(shell.connection);
+    }
+    const saved = historyId === undefined ? available[0] : available.find((entry) => entry.id === historyId);
+    if (historyId !== undefined && !saved) throw new Error("这条 SSH 对话已打开或已删除");
+    const events = saved ? readConversation(saved.file) : [];
+    this.state(shell.id, shell.ownerId).sessionFile = saved?.file || path.join(directory, `${shell.id}.jsonl`);
+    return events;
+  }
+
   ownedShell(ownerId, shellId) {
     const shell = this.getShell(String(shellId || ""));
     if (!shell || shell.ownerId !== ownerId) throw new Error("终端已关闭");
@@ -141,20 +160,23 @@ class SshAssistant {
     return { model: chosen ? chosen.key : "", thinking };
   }
 
-  buildArgs(cliPath, mapPath, { model, thinking }) {
+  buildArgs(cliPath, mapPath, { model, thinking, sessionFile }) {
     const args = [
-      mapPath(cliPath), "--mode", "rpc", "--no-session",
+      mapPath(cliPath), "--mode", "rpc",
       "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
       "--extension", mapPath(this.extensionPath),
       "--tools", TOOL_NAMES.join(","),
       "--system-prompt", SYSTEM_PROMPT,
       "--thinking", thinking,
     ];
+    if (sessionFile) args.push("--session-dir", mapPath(path.dirname(sessionFile)), "--session", mapPath(sessionFile));
+    else args.push("--no-session");
     if (model) args.push("--model", model);
     return args;
   }
 
   async ensureClient(state, { model, thinking }) {
+    if (state.starting) return state.starting;
     if (state.client && state.client.running) {
       if (model && model !== state.model) {
         const parsed = parseModelKey(model);
@@ -165,11 +187,13 @@ class SshAssistant {
       }
       return state.client;
     }
-    if (state.starting) return state.starting;
     state.starting = (async () => {
       await this.bridge.start();
+      await this.stopping.get(state.sessionFile);
+      if (state.controller.signal.aborted) throw new Error("AI 请求已停止");
       const cliPath = this.resolveCliPath();
       if (!cliPath) throw new Error("找不到 pi CLI，无法启动终端 AI 助手");
+      if (state.sessionFile) prepareConversation(state.sessionFile);
       const client = this.createClient();
       client.on("event", (message) => this.onRpcEvent(state, client, message));
       client.on("exit", (info) => {
@@ -186,18 +210,19 @@ class SshAssistant {
         cwd: this.cwd,
         cliPath,
         env: { ...this.bridge.environment(), PI_SSH_ASSISTANT_SESSION: state.key },
-        buildArgs: (cli, mapPath) => this.buildArgs(cli, mapPath, { model, thinking }),
+        buildArgs: (cli, mapPath) => this.buildArgs(cli, mapPath, { model, thinking, sessionFile: state.sessionFile }),
       });
+      state.client = client;
       try {
         const response = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
         if (!response.success) throw new Error(response.error || "pi 启动失败");
+        if (state.controller.signal.aborted) throw new Error("AI 请求已停止");
         const current = response.data && response.data.model;
         state.modelLabel = current && current.provider && current.id ? `${current.provider}/${current.id}` : model;
       } catch (error) {
-        client.stop();
+        if (state.client === client) this.stopClient(state);
         throw error;
       }
-      state.client = client;
       state.model = model;
       state.thinking = thinking;
       return client;
@@ -241,23 +266,24 @@ class SshAssistant {
     if (!message) throw new Error("请输入内容");
     if (message.length > MAX_MESSAGE_CHARS) throw new Error("消息过长");
     const state = this.state(shell.id, ownerId);
-    if (state.busy) throw new Error("AI 正在处理上一条消息，请稍候或先停止");
+    if (state.busy || state.resetting) throw new Error("AI 正在处理上一条消息，请稍候或先停止");
     state.busy = true;
     state.controller = new AbortController();
     this.emit(state, { type: "busy", busy: true });
     let client;
     try {
       client = await this.ensureClient(state, this.resolveModel(options.model));
+      if (state.controller.signal.aborted) throw new Error("AI 请求已停止");
     } catch (error) {
       state.busy = false;
       this.emit(state, { type: "busy", busy: false });
       throw error;
     }
     state.text = "";
-    const prompt = `${this.contextBlock(state, shell)}\n\n${message}`;
+    const prompt = `${JSON.stringify({ terminalContext: this.contextBlock(state, shell) })}\n${message}`;
     client.sendCommand({ type: "prompt", message: prompt }).then((response) => {
-      if (response && response.success === false) this.failTurn(state, response.error || "AI 请求失败");
-    }, (error) => this.failTurn(state, errorText(error)));
+      if (state.client === client && response?.success === false) this.failTurn(state, response.error || "AI 请求失败");
+    }, (error) => { if (state.client === client) this.failTurn(state, errorText(error)); });
     return { state: this.publicState(state) };
   }
 
@@ -285,14 +311,25 @@ class SshAssistant {
     const shell = this.ownedShell(ownerId, shellId);
     const state = this.states.get(shell.id);
     if (!state) return { reset: true };
-    if (state.busy) await this.abort(ownerId, shellId);
-    if (state.client && state.client.running) {
-      const response = await state.client.sendCommand({ type: "new_session" }, { timeoutMs: 15000 });
-      if (!response.success) throw new Error(response.error || "无法清空对话");
+    if (state.resetting) throw new Error("正在清空对话");
+    state.resetting = true;
+    try {
+      if (state.busy) await this.abort(ownerId, shellId);
+      // 若进程正在启动，等这次启动退出，避免它重新创建已清空的会话。
+      await state.starting?.catch(() => {});
+      const client = state.client;
+      if (client?.running) {
+        const response = await client.sendCommand({ type: "new_session" }, { timeoutMs: 15000 });
+        if (!response.success || response.data?.cancelled) throw new Error(response.error || "无法清空对话");
+        if (state.sessionFile) this.stopClient(state);
+      }
+      if (state.sessionFile) fs.rmSync(state.sessionFile, { force: true });
+      state.rules.clear();
+      state.busy = false;
+      return { reset: true, state: this.publicState(state) };
+    } finally {
+      state.resetting = false;
     }
-    state.rules.clear();
-    state.busy = false;
-    return { reset: true, state: this.publicState(state) };
   }
 
   setMode(ownerId, shellId, mode) {
@@ -360,7 +397,7 @@ class SshAssistant {
   // -------------------------------------------------------------------------
 
   onRpcEvent(state, client, message) {
-    if (state.client && state.client !== client) return;
+    if (state.client !== client) return;
     if (!message || typeof message !== "object") return;
     switch (message.type) {
       case "message_update": {
@@ -385,14 +422,7 @@ class SshAssistant {
         this.emit(state, { type: "tool_start", toolCallId: message.toolCallId, toolName: message.toolName, args: message.args || {} });
         break;
       case "tool_execution_end":
-        this.emit(state, {
-          type: "tool_end",
-          toolCallId: message.toolCallId,
-          toolName: message.toolName,
-          isError: !!message.isError,
-          text: toolResultText(message.result),
-          details: message.result && message.result.details ? message.result.details : null,
-        });
+        this.emit(state, toolEndEvent(message));
         break;
       case "agent_end":
         if (state.busy) {
@@ -503,6 +533,18 @@ class SshAssistant {
   // 生命周期
   // -------------------------------------------------------------------------
 
+  stopClient(state) {
+    const client = state.client;
+    state.client = null;
+    if (!client?.running) return;
+    const file = state.sessionFile;
+    if (file) {
+      const exit = new Promise((resolve) => client.once("exit", resolve)).then(() => this.stopping.delete(file));
+      this.stopping.set(file, exit);
+    }
+    client.stop();
+  }
+
   shellClosed(shellId) {
     const state = this.states.get(shellId);
     if (!state) return;
@@ -510,7 +552,7 @@ class SshAssistant {
     this.cancelApprovals(state);
     this.states.delete(shellId);
     this.byKey.delete(state.key);
-    try { state.client?.stop(); } catch { /* 已退出 */ }
+    this.stopClient(state);
   }
 
   async shutdown() {

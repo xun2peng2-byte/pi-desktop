@@ -244,6 +244,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   sshAiSetMode: (shellId, mode) => ipcRenderer.invoke("ssh:aiSetMode", shellId, mode),
   sshAiRemoveRule: (shellId, key) => ipcRenderer.invoke("ssh:aiRemoveRule", shellId, key),
   sshAiState: (shellId) => ipcRenderer.invoke("ssh:aiState", shellId),
+  sshAiHistory: (connectionId) => ipcRenderer.invoke("ssh:aiHistory", connectionId),
   sshAiDecide: (shellId, approvalId, decision) => ipcRenderer.invoke("ssh:aiDecide", shellId, approvalId, decision),
   onSshAiEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);

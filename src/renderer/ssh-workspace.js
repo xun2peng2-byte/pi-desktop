@@ -44,7 +44,7 @@ window.SshWorkspace = (() => {
     { value: "full", label: "全部权限", hint: "只读与修改直接执行，高危仍需确认" },
   ];
   const LEVEL_LABELS = { read: "只读", write: "修改", danger: "高危" };
-  const STORE = { files: "piDesktop.sshw.filesWidth", ai: "piDesktop.sshw.aiWidth", aiOpen: "piDesktop.sshw.aiOpen", hidden: "piDesktop.sshw.showHidden" };
+  const STORE = { files: "piDesktop.sshw.filesWidth", filesOpen: "piDesktop.sshw.filesOpen", ai: "piDesktop.sshw.aiWidth", aiOpen: "piDesktop.sshw.aiOpen", hidden: "piDesktop.sshw.showHidden" };
   const SUGGESTIONS = [
     "看看这台服务器的整体状况：负载、内存、磁盘和最近的异常",
     "找出最近 1 小时的错误日志并总结原因",
@@ -189,7 +189,7 @@ window.SshWorkspace = (() => {
     UiSelect.bind(root);
     document.addEventListener("click", (event) => {
       if (ctxMenu && !event.target.closest(".sshw-ctx")) closeCtxMenu();
-      if (!event.target.closest("[data-sshw-picker], [data-sshw-open-picker]")) closePicker();
+      if (!event.target.closest("[data-sshw-picker], [data-sshw-open-picker], [data-sshw-history]")) closePicker();
     });
     resizeObserver = new ResizeObserver(() => scheduleFit());
     renderLanding();
@@ -260,22 +260,43 @@ window.SshWorkspace = (() => {
   }
 
   function togglePicker(anchor) {
-    if ($("[data-sshw-picker]")) return closePicker();
+    if ($('[data-sshw-picker="connections"]')) return closePicker();
     const connections = savedConnections();
-    const menu = document.createElement("div");
-    menu.className = "sshw-picker";
-    menu.dataset.sshwPicker = "1";
-    menu.innerHTML = connections.length
+    const rows = connections.length
       ? connections.map((connection) => `<button class="sshw-picker-row" data-sshw-open="${esc(connection.id)}">` +
           `<span class="sshw-picker-icon">${ICONS.ssh}</span><span class="sshw-picker-copy"><span>${esc(connection.name)}</span>` +
           `<span class="mono">${esc(endpoint(connection))}</span></span>${conns.has(connection.id) ? '<span class="sshw-picker-open">已打开</span>' : ""}</button>`).join("")
       : `<div class="sshw-picker-empty">还没有 SSH 连接</div>`;
-    menu.innerHTML += `<div class="sshw-picker-sep"></div><button class="sshw-picker-row" data-sshw-manage>${ICONS.gear}<span>管理连接…</span></button>`;
+    showPicker(anchor, "connections", rows + `<div class="sshw-picker-sep"></div><button class="sshw-picker-row" data-sshw-manage>${ICONS.gear}<span>管理连接…</span></button>`);
+  }
+
+  function showPicker(anchor, kind, rows) {
+    closePicker();
+    const menu = document.createElement("div");
+    menu.className = "sshw-picker";
+    menu.dataset.sshwPicker = kind;
+    menu.innerHTML = rows;
+    panel().appendChild(menu);
     const rect = anchor.getBoundingClientRect();
     const host = panel().getBoundingClientRect();
-    menu.style.left = `${Math.max(8, rect.left - host.left)}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.left - host.left, host.width - menu.offsetWidth - 8))}px`;
     menu.style.top = `${rect.bottom - host.top + 4}px`;
-    panel().appendChild(menu);
+  }
+
+  async function toggleHistory(conn, anchor) {
+    if ($('[data-sshw-picker="history"]')) return closePicker();
+    const result = await api.sshAiHistory(conn.id);
+    if (!visible || activeConnId !== conn.id || !anchor.isConnected) return;
+    if (!result.ok) { ctx.toast(result.error, "error"); return; }
+    const rows = result.conversations.map((item) => {
+      const date = new Date(item.updatedAt).toLocaleString();
+      return `<button class="sshw-picker-row" data-sshw-resume="${esc(item.id)}"><span class="sshw-picker-copy">` +
+        `<span>${esc(item.title || "SSH 对话")}</span><span class="mono">${esc(date)}</span></span></button>`;
+    }).join("");
+    showPicker(anchor, "history", rows || '<div class="sshw-picker-empty">暂无可打开的历史对话</div>');
+    const menu = $('[data-sshw-picker="history"]');
+    menu.dataset.sshwConn = conn.id;
+    menu.querySelector("button")?.focus();
   }
 
   function closePicker() {
@@ -362,7 +383,7 @@ window.SshWorkspace = (() => {
     renderLanding();
     conn.opening = true;
     renderTabs();
-    const shell = await newShell(conn);
+    const shell = await newShell(conn, { restore: true });
     conn.opening = false;
     if (!conns.has(conn.id)) return;
     if (!shell && !conn.shells.size) {
@@ -380,9 +401,12 @@ window.SshWorkspace = (() => {
     el.dataset.sshwConn = connection.id;
     const filesWidth = readNumber(STORE.files, 280, 180, 640);
     const aiWidth = readNumber(STORE.ai, 360, 280, 720);
+    const filesOpen = readFlag(STORE.filesOpen, true);
     const aiOpen = readFlag(STORE.aiOpen, true);
+    const filesId = `sshw-files-${esc(connection.id)}`;
     el.style.setProperty("--sshw-files-w", `${filesWidth}px`);
     el.style.setProperty("--sshw-ai-w", `${aiWidth}px`);
+    el.classList.toggle("files-collapsed", !filesOpen);
     el.classList.toggle("ai-collapsed", !aiOpen);
     el.innerHTML =
       `<div class="sshw-head">` +
@@ -390,12 +414,14 @@ window.SshWorkspace = (() => {
         `<div class="sshw-head-copy"><div class="sshw-head-name">${esc(connection.name)}</div>` +
         `<div class="sshw-head-meta"><span class="mono">${esc(endpoint(connection))}</span><span data-sshw-sysinfo></span></div></div>` +
         `<span class="sshw-bar-spacer"></span>` +
+        `<button class="sshw-bar-btn text" data-sshw-history data-tip="在新终端中打开历史对话">历史对话</button>` +
         `<button class="sshw-bar-btn text" data-sshw-new-shell data-tip="新开一个终端（独立连接与 AI 对话）">${ICONS.plus}<span>新终端</span></button>` +
         `<button class="sshw-bar-btn text${aiOpen ? " active" : ""}" data-sshw-toggle-ai data-tip="显示 / 隐藏 AI 助手">${ICONS.sparkle}<span>AI 助手</span></button>` +
       `</div>` +
       `<div class="sshw-main">` +
-        `<aside class="sshw-files" data-sshw-files>` +
+        `<aside class="sshw-files" data-sshw-files id="${filesId}">` +
           `<div class="sshw-files-bar">` +
+            `<button class="ssh-icon-button" data-sshw-toggle-files="collapse" aria-controls="${filesId}" aria-expanded="true" data-tip="收起文件栏" aria-label="收起文件栏">${ICONS.panel}</button>` +
             `<button class="ssh-icon-button" data-sftp-up data-tip="上级目录" aria-label="上级目录">${ICONS.up}</button>` +
             `<button class="ssh-icon-button" data-sftp-home data-tip="主目录" aria-label="主目录">${ICONS.home}</button>` +
             `<button class="ssh-icon-button" data-sftp-follow data-tip="定位到终端当前目录" aria-label="定位到终端目录">${ICONS.target}</button>` +
@@ -411,7 +437,10 @@ window.SshWorkspace = (() => {
         `</aside>` +
         `<div class="sshw-splitter" data-sshw-split="files" role="separator" aria-orientation="vertical" aria-label="调整文件栏宽度"></div>` +
         `<section class="sshw-term">` +
-          `<div class="sshw-term-tabs" data-sshw-term-tabs role="tablist"></div>` +
+          `<div class="sshw-term-bar">` +
+            `<button class="ssh-icon-button" data-sshw-toggle-files="expand" aria-controls="${filesId}" aria-expanded="false" data-tip="展开文件栏" aria-label="展开文件栏">${ICONS.panel}</button>` +
+            `<div class="sshw-term-tabs" data-sshw-term-tabs role="tablist"></div>` +
+          `</div>` +
           `<div class="sshw-term-stage" data-sshw-stage><div class="sshw-note" data-sshw-stage-note><span class="spinner"></span>正在连接 ${esc(connection.name)}…</div></div>` +
         `</section>` +
         `<div class="sshw-splitter" data-sshw-split="ai" role="separator" aria-orientation="vertical" aria-label="调整 AI 栏宽度"></div>` +
@@ -474,7 +503,7 @@ window.SshWorkspace = (() => {
 
   const activeShell = (conn) => (conn ? conn.shells.get(conn.activeShellId) || null : null);
 
-  async function newShell(conn) {
+  async function newShell(conn, conversation) {
     const stage = $("[data-sshw-stage]", conn.el);
     const note = $("[data-sshw-stage-note]", conn.el);
     try {
@@ -482,14 +511,14 @@ window.SshWorkspace = (() => {
       const rect = stage.getBoundingClientRect();
       const cols = Math.max(40, Math.floor((rect.width - 16) / 7.8)) || 100;
       const rows = Math.max(8, Math.floor((rect.height - 12) / 18)) || 30;
-      const result = await api.sshShellOpen(conn.id, { cols, rows });
+      const result = await api.sshShellOpen(conn.id, { cols, rows, ...conversation });
       if (!result || !result.ok) throw new Error((result && result.error) || "无法打开终端");
-      if (!conns.has(conn.id)) {
+      if (conns.get(conn.id) !== conn) {
         api.sshShellClose(result.shell.id).catch(() => {});
         return null;
       }
       note?.remove();
-      return mountShell(conn, result.shell);
+      return mountShell(conn, result.shell, result.aiHistory);
     } catch (error) {
       if (note) note.innerHTML = `<div class="ssh-error">${esc(errorText(error))}</div><button class="btn" data-sshw-retry>重试</button>`;
       else ctx.showErrorToast(`「${conn.connection.name}」新终端打开失败`, errorText(error));
@@ -497,7 +526,7 @@ window.SshWorkspace = (() => {
     }
   }
 
-  function mountShell(conn, summary) {
+  function mountShell(conn, summary, history = []) {
     const container = document.createElement("div");
     container.className = "sshw-term-instance";
     container.dataset.sshwShell = summary.id;
@@ -530,10 +559,11 @@ window.SshWorkspace = (() => {
       exited: false,
       lastCols: 0,
       lastRows: 0,
-      ai: { messages: [], busy: false, mode: "auto", model: "", rules: [], draft: "", loaded: false },
+      ai: { messages: [], busy: false, mode: "auto", model: "", rules: [], draft: "" },
     };
     shells.set(shell.id, shell);
     conn.shells.set(shell.id, shell);
+    for (const event of history) onAiEvent({ ...event, shellId: shell.id });
     terminal.onData((data) => { if (!shell.exited) api.sshShellWrite(shell.id, data); });
     terminal.attachCustomKeyEventHandler((event) => clipboardShortcut(shell, event));
     const buffered = pendingData.get(shell.id);
@@ -1142,7 +1172,7 @@ window.SshWorkspace = (() => {
   }
 
   function toolMessage(shell, toolCallId) {
-    return shell.ai.messages.find((msg) => msg.role === "tool" && msg.toolCallId === toolCallId) || null;
+    return shell.ai.messages.findLast((msg) => msg.role === "tool" && msg.toolCallId === toolCallId) || null;
   }
 
   let deltaFrame = 0;
@@ -1152,6 +1182,9 @@ window.SshWorkspace = (() => {
     if (!shell) return;
     const ai = shell.ai;
     switch (event.type) {
+      case "user":
+        ai.messages.push({ role: "user", text: event.text });
+        break;
       case "delta": {
         let msg = lastOpenAssistant(shell);
         if (!msg) {
@@ -1193,6 +1226,7 @@ window.SshWorkspace = (() => {
           if (!open.text.trim()) ai.messages.splice(ai.messages.indexOf(open), 1);
         }
         let msg = toolMessage(shell, event.toolCallId);
+        if (msg && !["pending", "approval", "running"].includes(msg.status)) msg = null;
         if (!msg) {
           msg = { role: "tool", toolCallId: event.toolCallId, toolName: event.toolName, status: "pending" };
           ai.messages.push(msg);
@@ -1227,7 +1261,7 @@ window.SshWorkspace = (() => {
           msg.output = "";
         } else {
           msg.status = "done";
-          msg.exitCode = details.exitCode === undefined ? null : details.exitCode;
+          msg.exitCode = Number.isInteger(details.exitCode) ? details.exitCode : null;
           msg.output = msg.toolName === "terminal_read" ? "" : stripFooter(event.text || "");
           if (details.command) msg.command = details.command;
           msg.edited = !!details.edited;
@@ -1367,6 +1401,14 @@ window.SshWorkspace = (() => {
     if (open) setTimeout(() => $("[data-ai-input]", conn.el)?.focus(), 0);
   }
 
+  function toggleFiles(conn) {
+    const open = !conn.el.classList.toggle("files-collapsed");
+    writeStore(STORE.filesOpen, open ? "1" : "0");
+    const nextButton = open ? "collapse" : "expand";
+    $(`[data-sshw-toggle-files="${nextButton}"]`, conn.el).focus({ preventScroll: true });
+    scheduleFit();
+  }
+
   // ---------------------------------------------------------------------------
   // 事件
   // ---------------------------------------------------------------------------
@@ -1393,11 +1435,16 @@ window.SshWorkspace = (() => {
 
     const conn = connFromEvent(event);
     if (!conn) return;
+    const resume = target.closest("[data-sshw-resume]");
+    if (resume) { closePicker(); newShell(conn, { historyId: resume.dataset.sshwResume }).then(() => renderTabs()); return; }
+    const history = target.closest("[data-sshw-history]");
+    if (history) { toggleHistory(conn, history).catch((error) => ctx.toast(errorText(error), "error")); return; }
+    if (target.closest("[data-sshw-toggle-files]")) { toggleFiles(conn); return; }
     if (target.closest("[data-sshw-new-shell]")) { newShell(conn).then(() => renderTabs()); return; }
     if (target.closest("[data-sshw-retry]")) {
       const note = $("[data-sshw-stage-note]", conn.el);
       if (note) note.innerHTML = `<span class="spinner"></span>正在连接 ${esc(conn.connection.name)}…`;
-      newShell(conn).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); if (shell && !conn.sftp) openSftp(conn); });
+      newShell(conn, { restore: !conn.shells.size }).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); if (shell && !conn.sftp) openSftp(conn); });
       return;
     }
     if (target.closest("[data-sshw-toggle-ai]")) { toggleAi(conn); return; }
@@ -1490,6 +1537,12 @@ window.SshWorkspace = (() => {
   function onPanelKeydown(event) {
     if (event.key === "Escape" && ctxMenu) { closeCtxMenu(); event.preventDefault(); return; }
     const conn = connFromEvent(event);
+    if (event.key === "Escape" && event.target.closest('[data-sshw-picker="history"]')) {
+      closePicker();
+      if (conn) $("[data-sshw-history]", conn.el).focus();
+      event.preventDefault();
+      return;
+    }
     if (event.target.matches("[data-sshw-tab]") && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       activateConn(event.target.dataset.sshwTab);
