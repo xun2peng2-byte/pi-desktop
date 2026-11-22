@@ -80,7 +80,7 @@ window.FilePreviewDock = (() => {
     });
     // Ctrl+Alt+B：展开 / 收起预览侧栏（DSH 桌面端的右侧栏快捷键）
     document.addEventListener("keydown", (event) => {
-      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey || event.code !== "KeyB") return;
+      if (!PiPlatform.isModKey(event) || !event.altKey || event.shiftKey || event.code !== "KeyB") return;
       event.preventDefault();
       toggle();
     });
@@ -111,6 +111,7 @@ window.FilePreviewDock = (() => {
     applyWidth(width);
     workspace()?.classList.add("has-file-preview");
     startPolling();
+    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
   }
 
   function close() {
@@ -120,6 +121,11 @@ window.FilePreviewDock = (() => {
     workspace()?.classList.remove("has-file-preview");
     stopPolling();
     remember();
+    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+  }
+
+  function syncLayout() {
+    if (isOpen) applyWidth(width);
   }
 
   function toggle() {
@@ -655,8 +661,10 @@ window.FilePreviewDock = (() => {
     close,
     toggle,
     syncSession,
+    syncLayout,
     isOpen: () => isOpen,
     hasTabs: () => tabs.length > 0,
+    tabCount: () => tabs.length,
   };
 })();
 

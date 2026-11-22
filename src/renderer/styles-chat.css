@@ -490,8 +490,11 @@
 .md li { margin: 3px 0; }
 .md li::marker { color: var(--text-faint); }
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--tint); border: 1px solid var(--border); border-radius: 6px; padding: 1.5px 6px; }
-.md pre { position: relative; background: var(--code-bg); border: 1px solid var(--border); border-radius: 14px; margin: 9px 0 13px; overflow: hidden; }
+.md pre { position: relative; background: var(--code-bg); border: 1px solid var(--border); border-radius: 14px; margin: 9px 0 13px; overflow: clip; }
 .md pre .code-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -500,7 +503,7 @@
   font-size: 11px;
   color: var(--text-faint);
   border-bottom: 1px solid var(--border);
-  background: var(--tint);
+  background: var(--code-bg);
   font-family: var(--mono);
   letter-spacing: 0;
 }
@@ -527,7 +530,7 @@
 .md pre .code-header button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .md pre .code-header button[data-run-code] svg { width: 15px; height: 15px; }
 .md pre .code-header button[data-run-code]:hover { color: var(--green); }
-.md pre code { display: block; background: none; border: none; padding: 14px 16px; overflow-x: auto; font-size: 12.5px; line-height: 1.62; }
+.md pre code { display: block; background: none; border: none; padding: 14px 16px; overflow: auto; max-height: 540px; font-size: 12.5px; line-height: 1.62; }
 .md pre.code-block-plain .code-header {
   position: absolute;
   top: 8px;

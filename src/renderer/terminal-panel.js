@@ -78,7 +78,9 @@ window.TerminalPanel = (() => {
   }
 
   function toggle() {
-    if (panel().classList.contains("hidden")) show();
+    const root = panel();
+    if (root.classList.contains("hidden")) show();
+    else if (root.classList.contains("minimized")) toggleMinimize();
     else hide();
   }
 
@@ -345,8 +347,9 @@ window.TerminalPanel = (() => {
   }
 
   function handleClipboardShortcut(session, event) {
-    const modifier = event.ctrlKey || event.metaKey;
-    if (!modifier || !event.shiftKey) return true;
+    const isMacCopyPaste = PiPlatform.isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const isShiftCopyPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+    if (!isMacCopyPaste && !isShiftCopyPaste) return true;
     if (event.code === "KeyC" && session.terminal.hasSelection()) {
       copyText(session.terminal.getSelection());
       return false;
@@ -534,8 +537,9 @@ window.TerminalPanel = (() => {
       scheduleFit();
     };
     const onUp = () => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
       handle.classList.remove("dragging");
       document.body.classList.remove("terminal-row-resizing");
       persistHeight();
@@ -544,14 +548,16 @@ window.TerminalPanel = (() => {
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
+      if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
       panel().classList.remove("maximized");
       updateMaximizeButton();
       startY = event.clientY;
       startHeight = panel().getBoundingClientRect().height;
       handle.classList.add("dragging");
       document.body.classList.add("terminal-row-resizing");
-      document.addEventListener("pointermove", onMove);
-      document.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
     });
     handle.addEventListener("dblclick", () => {
       panel().classList.remove("maximized");

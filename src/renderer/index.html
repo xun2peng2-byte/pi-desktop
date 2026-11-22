@@ -68,7 +68,7 @@
         </button>
       </div>
       <div class="sidebar-primary">
-        <button id="btn-new-chat" class="sidebar-new-chat" type="button" data-tip="在当前工作区新建会话" aria-label="新会话">
+        <button id="btn-new-chat" class="sidebar-new-chat" type="button" data-tip="在当前工作区新建会话（Ctrl+N）" aria-label="新会话">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 5.6v4.8M5.6 8h4.8"/></svg>
           <span class="sidebar-label">新会话</span>
         </button>
@@ -107,7 +107,7 @@
             <svg class="project-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg>
             <span class="project-name">未分组</span>
             <div class="project-actions">
-              <button id="btn-new-session" class="project-new-session" type="button" data-tip="新建未分组会话（Ctrl+N）" aria-label="新建未分组会话">
+              <button id="btn-new-session" class="project-new-session" type="button" data-tip="新建未分组会话" aria-label="新建未分组会话">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.8 2.6H4.2a1.6 1.6 0 00-1.6 1.6v7.6a1.6 1.6 0 001.6 1.6h7.6a1.6 1.6 0 001.6-1.6V7.2"/><path d="M6.4 9.6l.4-2 5.4-5.4a1.1 1.1 0 011.6 1.6L8.4 9.2z"/></svg>
               </button>
             </div>
@@ -127,8 +127,8 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.6" rx="5.4" ry="2.2"/><path d="M2.6 3.6v8.8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2V3.6"/><path d="M2.6 8c0 1.2 2.4 2.2 5.4 2.2s5.4-1 5.4-2.2"/></svg>
           <span class="sidebar-label">数据库</span>
         </button>
-        <button class="sidebar-nav-item" type="button" data-nav-view="ssh" data-tip="SSH 工作区：文件、终端与 AI 运维助手" aria-label="SSH 工作区">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M2 5.6h12M4.6 8.2l1.8 1.6-1.8 1.6M8.2 11.4h3"/></svg>
+        <button class="sidebar-nav-item" type="button" data-nav-view="ssh" data-tip="SSH 工作区：远程文件、终端与 AI 运维助手" aria-label="SSH 工作区">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="4.4" rx="1.2"/><rect x="2.2" y="9.4" width="11.6" height="4.4" rx="1.2"/><circle cx="4.8" cy="4.4" r=".7" fill="currentColor" stroke="none"/><circle cx="4.8" cy="11.6" r=".7" fill="currentColor" stroke="none"/><path d="M7.6 4.4h3.8M7.6 11.6h3.8" stroke-linecap="round"/></svg>
           <span class="sidebar-label">SSH</span>
         </button>
         <button class="sidebar-nav-item" type="button" data-nav-view="artifacts" data-tip="Artifacts：模型生成的页面、文档与图" aria-label="Artifacts">
@@ -207,7 +207,7 @@
           </div>
         </div>
         <div class="topbar-right">
-          <button id="btn-git" class="topbar-action" type="button" data-tip="Git 管理（Ctrl+G）" aria-label="Git 管理">
+          <button id="btn-git" class="topbar-action" type="button" data-tip="当前项目 Git 分支与变更" aria-label="当前项目 Git 分支与变更">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
           </button>
@@ -218,8 +218,8 @@
             </button>
             <div id="provider-picker-list" class="picker-popover global-provider-list hidden" role="listbox" aria-label="选择供应商"></div>
           </div>
-          <button id="btn-ssh" class="topbar-action icon-only" type="button" data-tip="SSH 连接" aria-label="SSH 连接">
-            <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3"/></svg>
+          <button id="btn-ssh" class="topbar-action icon-only" type="button" data-tip="管理 SSH 连接" aria-label="管理 SSH 连接">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="4.4" rx="1.2"/><rect x="2.2" y="9.4" width="11.6" height="4.4" rx="1.2"/><circle cx="4.8" cy="4.4" r=".7" fill="currentColor" stroke="none"/><circle cx="4.8" cy="11.6" r=".7" fill="currentColor" stroke="none"/><path d="M7.6 4.4h3.8M7.6 11.6h3.8" stroke-linecap="round"/></svg>
           </button>
           <button id="btn-export" class="topbar-action icon-only" type="button" data-tip="导出会话（HTML / Markdown）" aria-label="导出会话">
             <svg viewBox="0 0 16 16"><path d="M8 10V2.5M5 5.5L8 2.5l3 3"/><path d="M3 9.5v3a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5v-3"/></svg>
@@ -287,7 +287,7 @@
             </div>
             <div class="composer-db-anchor composer-ssh-anchor">
               <button id="btn-ssh-ref" class="icon-btn" data-tip="引用已保存的 SSH 连接">
-                <svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.4 10h3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="4.4" rx="1.2"/><rect x="2.2" y="9.4" width="11.6" height="4.4" rx="1.2"/><circle cx="4.8" cy="4.4" r=".7" fill="currentColor" stroke="none"/><circle cx="4.8" cy="11.6" r=".7" fill="currentColor" stroke="none"/><path d="M7.6 4.4h3.8M7.6 11.6h3.8" stroke-linecap="round"/></svg>
               </button>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>

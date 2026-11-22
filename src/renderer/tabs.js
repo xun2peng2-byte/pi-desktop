@@ -263,9 +263,11 @@ window.WorkspaceTabs = (() => {
     activate(tab.id);
   }
 
-  /** 导航 / 快捷键进 Git：沿用上次管理的仓库；没有（或已移出项目列表）时退回当前项目、再退回第一个项目 */
+  /** 导航 / 快捷键进 Git：优先打开当前工作区仓库；无项目时回退到上次管理的仓库或第一个项目 */
   function defaultGitCwd() {
     const { state } = ctx;
+    const isEmpty = isEmptyProjectCwd(state.cwd);
+    if (state.cwd && !isEmpty) return state.cwd;
     const known = (cwd) => !!cwd && (state.projects.includes(cwd) || cwd === state.cwd);
     const entry = tabs.find((t) => t.kind === "git");
     if (entry && known(entry.cwd)) return entry.cwd;
@@ -274,8 +276,6 @@ window.WorkspaceTabs = (() => {
       last = localStorage.getItem(GIT_LAST_KEY);
     } catch (e) {}
     if (known(last)) return last;
-    const isEmpty = isEmptyProjectCwd(state.cwd);
-    if (state.cwd && !isEmpty) return state.cwd;
     return state.projects[0] || state.cwd || null;
   }
 
@@ -694,7 +694,7 @@ window.WorkspaceTabs = (() => {
 
   /** 工作区全局快捷键 */
   function onKeydown(e) {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+    if (PiPlatform.isModKey(e) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
       e.preventDefault();
       togglePanel("db");
       return;

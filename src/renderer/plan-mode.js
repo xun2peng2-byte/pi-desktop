@@ -172,7 +172,17 @@ window.PlanMode = (() => {
     if (block.previewTimer) return;
     block.previewTimer = setTimeout(() => {
       block.previewTimer = null;
-      if (block.el && block.streaming) rerenderBlock(block);
+      if (!block.el || !block.streaming) return;
+      const bodyEl = block.el.querySelector(".plan-card-body");
+      if (bodyEl && block.el.classList.contains("plan-card--writing")) {
+        const prevTop = bodyEl.scrollTop;
+        const nearBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 40;
+        const plan = String((block.args && block.args.plan) || "");
+        bodyEl.innerHTML = plan.trim() ? Markdown.render(plan) : '<p class="plan-card-empty">正在撰写…</p>';
+        bodyEl.scrollTop = nearBottom ? bodyEl.scrollHeight : prevTop;
+      } else {
+        rerenderBlock(block);
+      }
     }, 120);
   }
 
@@ -276,7 +286,27 @@ window.PlanMode = (() => {
     rerenderBlock(block);
   }
 
+  let globalPlanKeyBound = false;
+
+  function ensureGlobalPlanKeyListener() {
+    if (globalPlanKeyBound) return;
+    globalPlanKeyBound = true;
+    document.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || PiPlatform.isImeKey(event)) return;
+      if (!/^[123]$/.test(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.target && event.target.closest && event.target.closest("input, textarea, select, [contenteditable='true'], .xterm, .modal-overlay")) return;
+      const waitingBlock = [...(state.blocks || [])].reverse().find((b) => b && b.name === "exit_plan_mode" && b.review && !decisionOf(b));
+      if (!waitingBlock || !waitingBlock.el) return;
+      const mode = (waitingBlock.planUi || {}).mode || "view";
+      if (mode !== "view") return;
+      if (waitingBlock.review.focusedAt && Date.now() - waitingBlock.review.focusedAt < 500) return;
+      event.preventDefault();
+      act(waitingBlock.el, waitingBlock, ["approve", "edit", "feedback"][Number(event.key) - 1]);
+    });
+  }
+
   function bindCard(el, block) {
+    ensureGlobalPlanKeyListener();
     if (el.__planBound) return;
     el.__planBound = true;
     el.addEventListener("click", (event) => {
@@ -287,7 +317,7 @@ window.PlanMode = (() => {
     });
     el.addEventListener("keydown", (event) => {
       const current = el.__planBlock;
-      if (!current || !current.review || event.isComposing) return;
+      if (!current || !current.review || PiPlatform.isImeKey(event)) return;
       const mode = (current.planUi || {}).mode || "view";
       if (mode === "view" && !event.target.closest("textarea") && /^[123]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
@@ -308,6 +338,7 @@ window.PlanMode = (() => {
         act(el, current, "send-feedback");
       } else if (mode !== "view" && event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         act(el, current, mode === "edit" ? "cancel-edit" : "cancel-feedback");
       }
     });
@@ -345,13 +376,32 @@ window.PlanMode = (() => {
         ui.mode = "edit";
         ui.draft = ui.draft ?? plan;
         return rerender(".plan-card-editor");
-      case "cancel-edit":
+      case "cancel-edit": {
+        const dirty = typeof ui.draft === "string" && ui.draft.trim() !== plan.trim();
+        if (dirty && typeof confirmDialog === "function") {
+          confirmDialog({
+            title: "放弃修改后的方案？",
+            message: "你已修改了方案内容，取消将丢弃这些编辑。",
+            okText: "放弃修改",
+            danger: true,
+          }).then((ok) => {
+            if (!ok) return;
+            ui.mode = "view";
+            ui.draft = undefined;
+            rerender('[data-plan-act="approve"]');
+          });
+          return undefined;
+        }
         ui.mode = "view";
         ui.draft = undefined;
         return rerender('[data-plan-act="approve"]');
+      }
       case "approve-edited": {
         const edited = String(ui.draft ?? plan);
-        if (!edited.trim()) return focus(".plan-card-editor");
+        if (!edited.trim()) {
+          toast("方案内容不能为空", "warning");
+          return focus(".plan-card-editor");
+        }
         const changed = edited.trim() !== plan.trim();
         return respond(block, { decision: "approve", plan: changed ? edited : "" }, changed ? { decision: "approve", edited: true, plan: edited } : { decision: "approve" });
       }
@@ -363,7 +413,10 @@ window.PlanMode = (() => {
         return rerender('[data-plan-act="feedback"]');
       case "send-feedback": {
         const feedback = String(ui.feedback || "").trim();
-        if (!feedback) return focus(".plan-card-feedback-input");
+        if (!feedback) {
+          toast("请先填写修改意见", "warning");
+          return focus(".plan-card-feedback-input");
+        }
         return respond(block, { decision: "revise", feedback }, { decision: "revise", feedback });
       }
       default:

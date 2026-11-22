@@ -487,6 +487,9 @@ function buildBlockEl(block) {
       el.innerHTML =
         '<button type="button" data-assistant-action="copy" data-tip="复制回答" aria-label="复制回答">' +
         ASSISTANT_COPY_ICON +
+        "</button>" +
+        '<button type="button" data-assistant-action="regenerate" data-tip="重新生成本轮回答" aria-label="重新生成本轮回答">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 10-2.64 6.36"/><path d="M21 3v6h-6"/></svg>' +
         "</button>";
       return el;
     }
@@ -752,13 +755,22 @@ function renderAssistantBody(bodyEl, block) {
   }
 
   const meta = [];
+  const isLatestAssistant = (() => {
+    const list = state.blocks || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i] && (list[i].kind === "assistant" || list[i].kind === "user")) return list[i] === block;
+    }
+    return true;
+  })();
   if (block.stopReason === "error") {
     const error = PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message));
+    const hasPartialText = !!messageText(block.message).trim();
+    const actionLabel = error.action === "continue" && !hasPartialText ? "重试" : error.label;
     meta.push(
       '<span class="assistant-error" role="alert">' +
         '<span class="assistant-error-label">出错</span>' +
         `<span class="assistant-error-message">${escapeHtml(error.text)}</span>` +
-        `<button class="notice-action assistant-error-action" type="button">${escapeHtml(error.label)}</button>` +
+        (isLatestAssistant ? `<button class="notice-action assistant-error-action" type="button">${escapeHtml(actionLabel)}</button>` : "") +
       "</span>"
     );
   }
@@ -767,15 +779,32 @@ function renderAssistantBody(bodyEl, block) {
   if (block.metaEl.innerHTML !== metaHtml) {
     block.metaEl.innerHTML = metaHtml;
     const action = block.metaEl.querySelector(".assistant-error-action");
-    if (action) action.addEventListener("click", () => runErrorAction(PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message)).action, action));
+    if (action) {
+      action.addEventListener("click", () => {
+        const explained = PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message));
+        const hasPartialText = !!messageText(block.message).trim();
+        runErrorAction(explained.action === "continue" && !hasPartialText ? "retry" : explained.action, action, block);
+      });
+    }
   }
   block.metaEl.style.display = meta.length ? "" : "none";
 }
 
-async function runErrorAction(kind, button) {
+async function runErrorAction(kind, button, block) {
   if (kind === "settings") return window.openProviderManager();
+  if (kind === "general-settings") return typeof GeneralSettings !== "undefined" && GeneralSettings.open();
+  if (kind === "model") return els.modelPicker?.click();
   if (state.isStreaming || button.disabled) return;
+  if (kind === "retry" && typeof regenerateUserMessage === "function") {
+    const list = state.blocks || [];
+    const idx = block ? list.indexOf(block) : list.length;
+    for (let i = (idx >= 0 ? idx - 1 : list.length - 1); i >= 0; i--) {
+      if (list[i] && list[i].kind === "user") return regenerateUserMessage(list[i]);
+    }
+  }
+  const origLabel = button.textContent;
   button.disabled = true;
+  button.textContent = kind === "compact" ? "正在压缩…" : "正在继续…";
   try {
     const file = state.activeFile;
     if (kind === "compact") {
@@ -788,6 +817,7 @@ async function runErrorAction(kind, button) {
     toast(`继续失败：${error && error.message || error}`, "error");
   } finally {
     button.disabled = false;
+    button.textContent = origLabel;
   }
 }
 

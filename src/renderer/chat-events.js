@@ -516,6 +516,16 @@ function handleEvent(raw) {
         const text = block.output || "执行中…";
         if (outEl.textContent !== text) outEl.textContent = text;
       }
+      // 命令行内如果用户已经原位展开，直接轻量增量更新其输出节点（不触发全块重建）
+      const inlineOutEl = block.el ? block.el.querySelector(".tool-output") : null;
+      if (inlineOutEl) {
+        const text = block.output || "执行中…";
+        if (inlineOutEl.textContent !== text) {
+          const atBottom = inlineOutEl.scrollHeight - inlineOutEl.scrollTop - inlineOutEl.clientHeight < 24;
+          inlineOutEl.textContent = text;
+          if (atBottom) inlineOutEl.scrollTop = inlineOutEl.scrollHeight;
+        }
+      }
       // 命令行内只有命令预览，逐段输出（约每 100ms 一次）不必重建行和整个审阅栏（会连带刷新 git 工作区）；
       // 子任务 / 待办等工具的行内进度来自 details，仍按节流重渲染。
       if (block.name !== "bash") scheduleRender(block);

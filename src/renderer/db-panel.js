@@ -777,6 +777,10 @@ window.DbPanel = (() => {
     if (!tab || !tab.controller) return false;
     tab.where = where || "";
     tab.page = 0;
+    const whereInput = tab.controller.el && tab.controller.el.querySelector(".dbg-where");
+    if (whereInput) whereInput.value = tab.where;
+    const whereClear = tab.controller.el && tab.controller.el.querySelector('[data-gaction="where-clear"]');
+    if (whereClear) whereClear.hidden = !tab.where;
     tab.controller.refresh();
     persistSoon();
     return true;
@@ -909,6 +913,7 @@ window.DbPanel = (() => {
           const s = sourceById(dp.selectedSourceId);
           if (s) return openConsoleTab(s, null);
         }
+        if (dp.sources.length === 1) return openConsoleTab(dp.sources[0], null);
         ctx.toast("先在左侧选中一个数据源", "warning", 2200);
         break;
       case "refresh-sources": refreshSources(); break;

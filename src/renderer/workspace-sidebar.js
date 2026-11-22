@@ -80,16 +80,19 @@ function cancelProjectPrepare(cwd) {
   projectPrepareTarget = null;
 }
 
-function projectItemEl(p, { running = false, phase = null, pinned = false, expanded = false } = {}) {
+function projectItemEl(p, { running = false, phase = null, attention = false, pinned = false, expanded = false } = {}) {
   const el = document.createElement("div");
   el.className =
     "project-item" +
     (pinned ? " pinned" : "") +
     (p === state.cwd || (window.Worktrees && Worktrees.projectOf(state.cwd) === p) ? " active" : "") +
     (running ? " running" : "") +
+    (attention && !running ? " attention" : "") +
     (expanded ? " expanded" : "");
   el.dataset.cwd = p;
   el.dataset.expanded = expanded ? "true" : "false";
+  el.setAttribute("role", "button");
+  el.tabIndex = 0;
   el.setAttribute("aria-expanded", expanded ? "true" : "false");
   el.dataset.pinned = pinned ? "true" : "false";
   el.draggable = true;
@@ -97,7 +100,9 @@ function projectItemEl(p, { running = false, phase = null, pinned = false, expan
     PROJECT_FOLDER_ICON +
     `<span class="project-name" data-tip="${escapeHtml(p)}">${escapeHtml(projectName(p))}</span>` +
     (pinned ? `<span class="project-pinned-mark" data-tip="已固定">${PROJECT_PIN_ICON}</span>` : "") +
-    (running ? `<span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>` : "") +
+    (running
+      ? `<span class="run-spin project-run" data-tip="${escapeHtml(runPhaseLabel(phase))}"></span>`
+      : attention ? `<span class="session-done-dot project-attention-dot" data-tip="有已完成待查看的会话"></span>` : "") +
     `<div class="project-actions">` +
       `<button class="project-more" type="button" data-tip="工作区操作" aria-label="工作区“${escapeHtml(projectName(p))}”的操作">${SIDEBAR_MORE_ICON}</button>` +
       `<button class="project-new-session" type="button" data-tip="在此工作区中新建会话" aria-label="在“${escapeHtml(projectName(p))}”中新建会话">${PROJECT_CHAT_ICON}</button>` +
@@ -106,6 +111,11 @@ function projectItemEl(p, { running = false, phase = null, pinned = false, expan
     toggleProjectExpanded(p);
     renderProjects();
     if (p !== state.cwd || state.projectConnecting) switchProject(p);
+  });
+  el.addEventListener("keydown", (event) => {
+    if (event.target !== el || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    el.click();
   });
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
   el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
@@ -226,6 +236,11 @@ function renderProjects() {
   // 工作树里运行的会话算在原项目头上
   const ownerOf = (cwd) => (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
   const runningCwds = new Set([...state.runningSessions.values()].map(ownerOf));
+  const attentionCwds = new Set(
+    state.sessions
+      .filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file) && s.cwd)
+      .map((s) => ownerOf(s.cwd))
+  );
   const latestRuns = new Map();
   for (const run of state.runDetails.values()) {
     const owner = ownerOf(run.cwd);
@@ -246,6 +261,7 @@ function renderProjects() {
       els.projectList.appendChild(renderProjectGroup(p, {
         running: runningCwds.has(p),
         phase: phaseForCwd(p),
+        attention: attentionCwds.has(p),
         pinned: state.pinnedProjects.has(p),
         expanded: projectIsExpanded(p, filter, sessionsByProject),
         sessionsByProject,
@@ -377,7 +393,11 @@ document.addEventListener("click", (e) => {
   if (projectMenuEl && !e.target.closest(".project-ctx-menu")) closeProjectMenu();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && projectMenuEl) closeProjectMenu();
+  if (e.key === "Escape" && projectMenuEl) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeProjectMenu();
+  }
 });
 window.addEventListener("blur", closeProjectMenu);
 
@@ -657,6 +677,7 @@ function openSessionMenu(session, x, y, row) {
   const saved = session.file && !String(session.file).startsWith("ephemeral-");
   const pinned = state.pinned.has(session.file);
   const items = [
+    { act: "rename", label: "重命名会话…", icon: PROJECT_CHAT_ICON, disabled: !saved },
     { act: "pin", label: pinned ? "取消置顶" : "置顶", icon: PROJECT_PIN_ICON, disabled: !saved },
     { act: "popout", label: "在小窗中打开", icon: TabsView.SVGS.popout, disabled: !saved },
     { act: "reveal", label: "在文件管理器中显示会话文件", icon: PROJ_MENU_SVGS.folder, disabled: !saved },
@@ -677,7 +698,8 @@ function openSessionMenu(session, x, y, row) {
     e.stopPropagation();
     closeSessionMenu();
     const act = btn.dataset.act;
-    if (act === "pin") await togglePin(session);
+    if (act === "rename") await renameSession(session);
+    else if (act === "pin") await togglePin(session);
     else if (act === "popout" && window.WorkspaceTabs) await WorkspaceTabs.detachSession(session.file);
     else if (act === "reveal") api.showItem(session.file);
     else if (act === "copy-path") await copyText(session.file, "已复制会话文件路径");
@@ -685,11 +707,40 @@ function openSessionMenu(session, x, y, row) {
   });
 }
 
+async function renameSession(session) {
+  const next = await confirmDialog({
+    title: "重命名会话",
+    okText: "保存",
+    input: { value: session.title || "", placeholder: "输入会话名称", label: "会话名称" },
+  });
+  if (next === false) return;
+  if (session.file !== state.activeFile) {
+    const switched = await switchToSession(session.file);
+    if (!switched) return;
+  }
+  els.sessionName.value = next;
+  if (!(await ensureProjectReady())) return;
+  const res = await api.command({ type: "set_session_name", name: next, __sessionFile: session.file });
+  if (res && res.success) {
+    session.title = next || session.title;
+    renderSessionList();
+    refreshSessionsDebounced();
+    if (window.WorkspaceTabs) WorkspaceTabs.render();
+    toast("会话名称已更新", "info", 1800);
+  } else if (!res || (!res.cancelled && !res.stale)) {
+    toast((res && res.error) || "重命名失败", "error");
+  }
+}
+
 document.addEventListener("click", (e) => {
   if (sessionMenuEl && !e.target.closest(".session-ctx-menu")) closeSessionMenu();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && sessionMenuEl) closeSessionMenu();
+  if (e.key === "Escape" && sessionMenuEl) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSessionMenu();
+  }
 });
 window.addEventListener("blur", closeSessionMenu);
 
@@ -722,7 +773,10 @@ async function togglePin(session) {
 /** 置顶区：跨项目，固定位于侧边栏顶部（项目之上）。
  *  点击其他项目的置顶会话时，主进程会用会话自己的 cwd 起/重挂进程。 */
 function renderPinnedList() {
-  const pinnedItems = state.sessions.filter((s) => state.pinned.has(s.file));
+  const filter = sessionFilterText();
+  const pinnedItems = state.sessionActiveOnly
+    ? []
+    : state.sessions.filter((s) => state.pinned.has(s.file) && sessionMatchesFilter(s, filter));
   els.pinnedSection.hidden = !pinnedItems.length;
   els.pinnedList.innerHTML = "";
   if (!pinnedItems.length) return;
@@ -757,8 +811,8 @@ function renderSessionList() {
   };
   let visible = [];
   if (state.sessionActiveOnly) {
-    // 只看运行中 / 待查看：跨工作区平铺，工作区树暂时收起
-    const active = state.sessions.filter((s) => !state.pinned.has(s.file) && sessionMatchesFilter(s, filter));
+    // 只看运行中 / 待查看：跨工作区平铺（含置顶会话），工作区树暂时收起
+    const active = state.sessions.filter((s) => sessionMatchesFilter(s, filter));
     const running = active.filter((s) => state.runningSessions.has(s.file));
     const attention = active.filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file));
     appendStatusGroup("运行中", running, "running", { showProject: true, placement: "running" });
@@ -793,7 +847,9 @@ function renderSessionList() {
   if (!visible.length && !contentMatchCount) {
     const label = state.sessionActiveOnly
       ? "暂无运行中或待查看会话"
-      : state.sessionFilter.trim() ? "没有匹配的会话" : "暂无未分组会话";
+      : contentSearchPending
+        ? "正在搜索会话内容…"
+        : state.sessionFilter.trim() ? "没有匹配的会话" : "暂无未分组会话";
     els.sessionList.innerHTML = `<div class="project-session-empty">${label}</div>`;
   }
   const showUnscoped = state.sessionActiveOnly || !unscopedCollapsed || !!state.sessionFilter.trim();
@@ -1117,19 +1173,23 @@ els.sessionFilter.addEventListener("input", () => {
 
 let contentSearchSeq = 0;
 let contentSearchTimer = null;
+let contentSearchPending = false;
 
 function scheduleSessionContentSearch() {
   clearTimeout(contentSearchTimer);
   const query = state.sessionFilter.trim();
   if (query.length < 2) {
     contentSearchSeq++;
+    contentSearchPending = false;
     state.sessionSearchMatches = [];
     return;
   }
+  contentSearchPending = true;
   contentSearchTimer = setTimeout(async () => {
     const seq = ++contentSearchSeq;
     const res = await api.searchSessions(query).catch(() => null);
     if (seq !== contentSearchSeq || query !== state.sessionFilter.trim()) return;
+    contentSearchPending = false;
     state.sessionSearchMatches = res && res.ok ? res.matches || [] : [];
     renderSessionList();
   }, 350);
@@ -1461,7 +1521,7 @@ async function switchToSession(file) {
 const SESSION_TIME_REFRESH_MS = 60 * 1000;
 setInterval(() => {
   if (!document.body) return;
-  const spans = document.querySelectorAll("#session-list [data-mtime], #pinned-list [data-mtime]");
+  const spans = document.querySelectorAll("#session-list [data-mtime], #pinned-list [data-mtime], #project-list [data-mtime]");
   for (const span of spans) {
     const mtime = Number(span.dataset.mtime);
     if (mtime) span.textContent = fmtTime(mtime);

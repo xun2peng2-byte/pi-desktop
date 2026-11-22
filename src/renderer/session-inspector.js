@@ -522,17 +522,29 @@ function renderInspectorActivity(data) {
     `<div class="session-inspector-activity">${rows}</div>`;
 }
 
+const SESSION_INSPECTOR_TAB_KEY = "piDesktop.sessionInspectorTab";
+
+function notifyRightDocksLayout() {
+  if (window.FilePreviewDock && typeof FilePreviewDock.syncLayout === "function") FilePreviewDock.syncLayout();
+  if (window.ArtifactDock && typeof ArtifactDock.syncLayout === "function") ArtifactDock.syncLayout();
+}
+
 function updateInspectorBadge(data) {
   const openTasks = data.tasks.filter((task) => task.status !== "completed").length;
   const value = (data.sessionFiles || data.files).length || openTasks;
   els.inspectorBadge.hidden = !value;
   els.inspectorBadge.textContent = value > 99 ? "99+" : String(value || "");
   const needsAttention = els.btnInspector.classList.contains("needs-attention");
-  const tip = state.inspectorOpen
+  const previewCount = window.FilePreviewDock && typeof FilePreviewDock.tabCount === "function" ? FilePreviewDock.tabCount() : 0;
+  const previewHidden = previewCount > 0 && window.FilePreviewDock && !FilePreviewDock.isOpen();
+  const baseTip = state.inspectorOpen
     ? "关闭会话审阅栏"
     : needsAttention ? "会话已完成，打开审阅栏" : "打开会话审阅栏";
+  const tip = previewHidden
+    ? `${baseTip}（Ctrl+Alt+B 恢复 ${previewCount} 个文件预览）`
+    : `${baseTip}（Ctrl+Alt+B 切换文件预览）`;
   PiTooltip.setText(els.btnInspector, tip);
-  els.btnInspector.setAttribute("aria-label", tip);
+  els.btnInspector.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }
 
 function renderSessionInspector() {
@@ -592,6 +604,7 @@ function setSessionInspectorOpen(open, save = true) {
     inspectorWorkspaceRefreshTimer = null;
   }
   renderSessionInspector();
+  notifyRightDocksLayout();
   if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
 }
 
@@ -599,6 +612,7 @@ function applySessionInspectorWidth(width, save = false) {
   const value = Math.round(Math.min(SESSION_INSPECTOR_MAX_WIDTH, Math.max(SESSION_INSPECTOR_MIN_WIDTH, width)));
   els.sessionWorkspace.style.setProperty("--session-inspector-width", `${value}px`);
   els.sessionInspector.style.setProperty("--session-inspector-width", `${value}px`);
+  notifyRightDocksLayout();
   if (save) {
     try { localStorage.setItem(SESSION_INSPECTOR_WIDTH_KEY, String(value)); } catch { /* ignore */ }
   }
@@ -616,6 +630,9 @@ els.sessionInspectorTabs.addEventListener("click", (event) => {
   const button = event.target.closest("[data-inspector-tab]");
   if (!button) return;
   state.inspectorTab = button.dataset.inspectorTab;
+  try {
+    if (state.inspectorTab !== "tool") localStorage.setItem(SESSION_INSPECTOR_TAB_KEY, state.inspectorTab);
+  } catch { /* ignore */ }
   state.inspectorExpandedFile = null;
   renderSessionInspector();
   scheduleInspectorWorkspaceRefresh(0);
@@ -689,8 +706,11 @@ window.addEventListener("resize", () => {
 (function initSessionInspector() {
   let saved = null;
   let savedWidth = SESSION_INSPECTOR_DEFAULT_WIDTH;
+  let savedTab = null;
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
   try { savedWidth = parseInt(localStorage.getItem(SESSION_INSPECTOR_WIDTH_KEY), 10) || SESSION_INSPECTOR_DEFAULT_WIDTH; } catch { /* ignore */ }
+  try { savedTab = localStorage.getItem(SESSION_INSPECTOR_TAB_KEY); } catch { /* ignore */ }
+  if (savedTab && ["files", "workspace", "todo", "activity"].includes(savedTab)) state.inspectorTab = savedTab;
   applySessionInspectorWidth(savedWidth);
   // 新用户默认关闭：首屏聚焦对话区；有待查看内容时审阅按钮会亮绿点提示
   const open = saved === "1";

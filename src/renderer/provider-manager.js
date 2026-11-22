@@ -93,6 +93,7 @@ async function closeProviderManager() {
   pvDraft = null;
   pvBaseline = null;
   pmBaseline = null;
+  pvProviderQuery = "";
   els.providersOverlay.classList.add("hidden");
   els.input.focus();
 }
@@ -1440,15 +1441,28 @@ function renderModelForm(index) {
     if (pmBaseline !== pmFormSnapshot() && !await confirmDialog({ title: "未保存的模型设置", message: "模型设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true })) return;
     renderProviderFormUI();
   });
+  const focusField = (selector) => {
+    const field = m.querySelector(selector);
+    if (!field) return;
+    let parent = field.parentElement;
+    while (parent && parent !== m) {
+      if (parent.tagName === "DETAILS") parent.open = true;
+      parent = parent.parentElement;
+    }
+    field.focus();
+    field.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
   m.querySelector("#pm-done").addEventListener("click", () => {
     const id = m.querySelector("#pm-id").value.trim();
     if (!id) {
       toast("模型 ID 必填", "warning");
+      focusField("#pm-id");
       return;
     }
     const dup = pvDraft.models.findIndex((x, i) => x.id === id && (x.type || "chat") === (md.type || "chat") && i !== index);
     if (dup >= 0) {
       toast(`模型 ID 与第 ${dup + 1} 个模型重复：${id}`, "warning");
+      focusField("#pm-id");
       return;
     }
     const ctxRaw = m.querySelector("#pm-ctx").value.trim();
@@ -1457,28 +1471,37 @@ function renderModelForm(index) {
     const maxOut = outRaw ? parseSizeInput(outRaw) : null;
     if (ctxRaw && ctx == null) {
       toast("上下文窗口格式错误（支持 258k / 1m 简写）", "warning");
+      focusField("#pm-ctx");
       return;
     }
     if (outRaw && maxOut == null) {
       toast("最大输出格式错误", "warning");
+      focusField("#pm-maxout");
       return;
     }
     const costResult = readModelCostForm(m);
     if (costResult.error) {
       toast(costResult.error, "warning");
+      focusField("#pm-cost-in");
       return;
     }
 
     md.id = id;
     const advanced = {};
+    let badAdvancedKey = "";
     try {
       for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
+        badAdvancedKey = key;
         const value = m.querySelector(`#pm-advanced-${key}`).value.trim();
         if (!value) continue;
         advanced[key] = JSON.parse(value);
         if (!advanced[key] || typeof advanced[key] !== "object" || Array.isArray(advanced[key])) throw new Error(`${key} 需要 JSON 对象`);
       }
-    } catch (error) { toast(`高级配置无效：${error.message}`, "warning"); return; }
+    } catch (error) {
+      toast(`高级配置无效：${error.message}`, "warning");
+      if (badAdvancedKey) focusField(`#pm-advanced-${badAdvancedKey}`);
+      return;
+    }
     for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
       if (advanced[key]) md[key] = advanced[key]; else delete md[key];
     }

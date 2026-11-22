@@ -16,10 +16,15 @@ function composerDraftKey() {
 }
 
 function readDraftStorage(key) {
-  const raw = localStorage.getItem(key);
-  const value = raw ? JSON.parse(raw) : {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("输入草稿格式无效");
-  return value;
+  try {
+    const raw = localStorage.getItem(key);
+    const value = raw ? JSON.parse(raw) : {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return value;
+  } catch {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
+    return {};
+  }
 }
 
 function loadComposerDrafts() {
@@ -68,6 +73,9 @@ function persistComposerOwner(owner) {
   const drafts = loadComposerDrafts();
   const richDrafts = loadComposerRichDrafts();
   if (owner.text) {
+    // delete 后重插保证按最近活跃（LRU）顺序淘汰
+    delete drafts[owner.key];
+    delete richDrafts[owner.key];
     drafts[owner.key] = owner.text;
     richDrafts[owner.key] = owner.html;
   } else {
@@ -117,9 +125,10 @@ function adoptComposerOwner(key) {
   const target = composerContext(key);
   // 项目准备期间的新输入与目标会话的旧草稿都保留，不能用临时草稿覆盖旧草稿。
   if (target !== composerOwner && target.text) {
-    const separator = composerOwner.text ? "\n\n" : "";
+    const hadOwn = !!composerOwner.text;
+    const separator = hadOwn ? "\n\n" : "";
     composerOwner.text = target.text + separator + composerOwner.text;
-    composerOwner.html = "";
+    composerOwner.html = hadOwn ? "" : (target.html || "");
   }
   composerOwner.attachments = [...target.attachments, ...composerOwner.attachments];
   composerOwner.pending += target.pending;

@@ -18,6 +18,8 @@ const ChatFind = (() => {
   let activeIndex = -1;
   let observer = null;
   let rescanTimer = null;
+  let lastScannedQuery = "";
+  let globalEscBound = false;
 
   function ensureBar() {
     if (bar) return bar;
@@ -36,8 +38,9 @@ const ChatFind = (() => {
     document.querySelector(".chat-scroll-region").appendChild(bar);
     input = bar.querySelector("#chat-find-input");
     countEl = bar.querySelector("#chat-find-count");
-    input.addEventListener("input", () => scheduleScan(80));
+    input.addEventListener("input", () => scheduleScan(80, { scrollToFirst: true }));
     input.addEventListener("keydown", (e) => {
+      if (PiPlatform.isImeKey(e)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         navigate(e.shiftKey ? -1 : 1);
@@ -48,6 +51,17 @@ const ChatFind = (() => {
         els.input.focus();
       }
     });
+    if (!globalEscBound) {
+      globalEscBound = true;
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && isOpen() && !e.defaultPrevented) {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+          els.input.focus();
+        }
+      });
+    }
     bar.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-find]");
       if (!btn) return;
@@ -63,6 +77,10 @@ const ChatFind = (() => {
 
   function open(options = {}) {
     ensureBar();
+    // 避让右上角轮次导航浮层，防止物理重叠
+    if (els.chatTurnNav && !els.chatTurnNav.hidden && typeof els.chatTurnNavClose?.click === "function") {
+      els.chatTurnNavClose.click();
+    }
     bar.hidden = false;
     // 显式指定搜索词优先；否则用输入框选中文本
     if (typeof options.query === "string") input.value = options.query;
@@ -72,7 +90,7 @@ const ChatFind = (() => {
     }
     input.focus();
     input.select();
-    scan();
+    scan({ scrollToFirst: true });
     startObserver();
   }
 
@@ -83,12 +101,13 @@ const ChatFind = (() => {
     clearTimeout(rescanTimer);
     ranges = [];
     activeIndex = -1;
+    lastScannedQuery = "";
     paint();
   }
 
   function startObserver() {
     if (observer) return;
-    observer = new MutationObserver(() => scheduleScan(RESCAN_MS));
+    observer = new MutationObserver(() => scheduleScan(RESCAN_MS, { scrollToFirst: false }));
     observer.observe(els.chat, { childList: true, subtree: true, characterData: true });
   }
 
@@ -96,20 +115,34 @@ const ChatFind = (() => {
     if (observer) { observer.disconnect(); observer = null; }
   }
 
-  function scheduleScan(ms) {
+  function scheduleScan(ms, opts = {}) {
     clearTimeout(rescanTimer);
-    rescanTimer = setTimeout(scan, ms);
+    rescanTimer = setTimeout(() => scan(opts), ms);
   }
 
-  /** 收集用户消息与助手正文的文本节点 */
+  /** 收集可见的用户消息与助手正文容器（过滤被折叠隐藏的节点） */
   function* searchRoots() {
-    yield* els.chat.querySelectorAll(".msg-user-line .user-text, .msg-assistant .assistant-body");
+    for (const root of els.chat.querySelectorAll(".msg-user-line .user-text, .msg-assistant .assistant-body")) {
+      if (root.closest("[hidden]") || root.offsetParent === null) continue;
+      yield root;
+    }
   }
 
-  function scan() {
+  function scrollRangeIntoView(range) {
+    if (!range) return;
+    if (typeof cancelBottomSettle === "function") cancelBottomSettle();
+    if (typeof stickToBottom !== "undefined") stickToBottom = false;
+    if (typeof updateChatScrollButton === "function") updateChatScrollButton();
+    const el = range.startContainer.parentElement;
+    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  function scan({ scrollToFirst = false } = {}) {
     if (!isOpen()) return;
     const query = input.value;
-    const previousActiveText = activeIndex >= 0 && ranges[activeIndex] ? ranges[activeIndex].toString() : null;
+    const queryChanged = query !== lastScannedQuery;
+    const prevIndex = activeIndex;
+    lastScannedQuery = query;
     ranges = [];
     if (query) {
       const needle = query.toLowerCase();
@@ -131,18 +164,24 @@ const ChatFind = (() => {
         }
       }
     }
-    // 重扫后尽量停留在原来的匹配上（流式期间 DOM 被重建）
-    activeIndex = ranges.length ? 0 : -1;
-    if (previousActiveText != null) {
-      const again = ranges.findIndex((r) => r.toString() === previousActiveText);
-      if (again !== -1) activeIndex = again;
+    if (!ranges.length) {
+      activeIndex = -1;
+    } else if (queryChanged || prevIndex < 0) {
+      activeIndex = 0;
+    } else {
+      // 流式期间保持原索引位置（越界时夹到末尾），避免每次重扫弹回第 1 条
+      activeIndex = Math.min(prevIndex, ranges.length - 1);
     }
     paint();
+    if (scrollToFirst && activeIndex >= 0 && ranges[activeIndex]) {
+      scrollRangeIntoView(ranges[activeIndex]);
+    }
   }
 
   function paint() {
+    const partialSuffix = state.history && state.history.hasMore ? "（已载入）" : "";
     if (!("highlights" in CSS)) {
-      countEl.textContent = ranges.length ? `${ranges.length} 个结果` : "";
+      countEl.textContent = ranges.length ? `${ranges.length} 个结果${partialSuffix}` : "";
       return;
     }
     CSS.highlights.delete(HIGHLIGHT_ALL);
@@ -152,7 +191,7 @@ const ChatFind = (() => {
       CSS.highlights.set(HIGHLIGHT_ACTIVE, new Highlight(ranges[activeIndex]));
     }
     countEl.textContent = input.value
-      ? ranges.length ? `${activeIndex + 1}/${ranges.length}` : "无结果"
+      ? ranges.length ? `${activeIndex + 1}/${ranges.length}${partialSuffix}` : `无结果${partialSuffix}`
       : "";
   }
 
@@ -160,9 +199,7 @@ const ChatFind = (() => {
     if (!ranges.length) return;
     activeIndex = (activeIndex + delta + ranges.length) % ranges.length;
     paint();
-    const range = ranges[activeIndex];
-    const el = range.startContainer.parentElement;
-    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    scrollRangeIntoView(ranges[activeIndex]);
   }
 
   return { open, close, isOpen };

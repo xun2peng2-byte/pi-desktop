@@ -53,10 +53,20 @@ const GeneralSettings = (() => {
     renderBusyEnter();
     SendMode.subscribe(renderBusyEnter);
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+    document.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || !overlay || overlay.classList.contains("hidden")) return;
+      if (event.key === "Escape") {
+        // 如果顶层有确认弹窗等，不抢消费
+        const topOther = [...document.querySelectorAll(".modal-overlay")].some((el) => el !== overlay && !el.hidden && !el.classList.contains("hidden"));
+        if (topOther) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    });
     overlay.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { event.stopPropagation(); close(); }
       if (event.key === "Tab") {
-        const controls = [...overlay.querySelectorAll("button:not(:disabled):not([tabindex='-1']), input:not([type=hidden]):not(:disabled), textarea:not(:disabled)")].filter((item) => item.getClientRects().length);
+        const controls = [...overlay.querySelectorAll("button:not(:disabled):not([tabindex='-1']), input:not([type=hidden]):not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex='0']")].filter((item) => item.getClientRects().length);
         const first = controls[0];
         const last = controls[controls.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -94,9 +104,10 @@ const GeneralSettings = (() => {
   /** 繁忙时的发送行为（DSH 的 busyEnter）：排队发送 / 插话发送，纯前端偏好。 */
   function renderBusyEnter() {
     const mode = SendMode.get();
-    field("busy-enter-desc").textContent = mode === "steer"
+    const raw = mode === "steer"
       ? "运行中按 Enter 插话：不中断当前回复，在当前步骤结束后送达；Ctrl+Enter 排队发送。插话仅 Pi 内核可用。"
       : "运行中按 Enter 排队：当前回复完成后自动发送；Ctrl+Enter 插话发送。插话仅 Pi 内核可用。";
+    field("busy-enter-desc").textContent = PiPlatform.shortcutText(raw);
     syncPreferenceSelect("busy-enter", mode,
       ["queue", "steer"].map((value) => ({ value, label: SendMode.LABELS[value] })), "繁忙时的发送行为", false, SendMode.set);
   }
@@ -137,16 +148,25 @@ const GeneralSettings = (() => {
       overlay.classList.add("hidden");
       returnObserver?.disconnect();
       // Child dialogs can open another dialog (e.g. About → Update); return only
-      // once that whole flow is closed, preserving the settings form's draft.
-      returnObserver = new MutationObserver(() => {
+      // once that whole flow is closed (debounced to tolerate async transitions), preserving the settings form's draft.
+      let settleTimer = null;
+      const checkReturn = () => {
         const hasDialog = [...document.querySelectorAll(".modal-overlay")].some((element) => element !== overlay && !element.hidden && !element.classList.contains("hidden"));
         if (hasDialog) return;
-        returnObserver.disconnect();
-        returnObserver = null;
-        overlay.classList.remove("hidden");
-        trigger.focus();
-      });
-      returnObserver.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "hidden"], childList: true });
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          const stillHasDialog = [...document.querySelectorAll(".modal-overlay")].some((element) => element !== overlay && !element.hidden && !element.classList.contains("hidden"));
+          if (stillHasDialog) return;
+          returnObserver?.disconnect();
+          returnObserver = null;
+          overlay.classList.remove("hidden");
+          trigger.focus();
+        }, 60);
+      };
+      returnObserver = new MutationObserver(checkReturn);
+      for (const modalEl of document.querySelectorAll(".modal-overlay")) {
+        if (modalEl !== overlay) returnObserver.observe(modalEl, { attributes: true, attributeFilter: ["class", "hidden"] });
+      }
     } catch (error) {
       showErrorToast("打开设置失败", String(error.message || error));
     } finally {
@@ -229,7 +249,7 @@ const GeneralSettings = (() => {
         '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击文件或文件夹时，使用此应用打开。</p></div>' +
           `<div class="general-settings-control">${select("opener", settings.defaultFileOpener, openers, "默认文件打开应用")}</div></div>` +
         `<div id="general-custom-row" class="general-settings-row"><label for="general-custom">自定义打开应用</label><div class="general-settings-control"><input id="general-custom" type="text" spellcheck="false" value="${escapeHtml(settings.customFileOpener)}" placeholder="应用程序的绝对路径"><button class="btn" id="general-pick-application" type="button">选择</button></div></div>` +
-        '<div class="general-settings-row"><div><span>终端命令补全</span><p>在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。</p></div>' +
+        `<div class="general-settings-row"><div><span>终端命令补全</span><p>${escapeHtml(PiPlatform.shortcutText("在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。"))}</p></div>` +
           `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
         '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
           `<div class="general-settings-control">${select("terminal-ai-model", settings.terminalAiModel, aiModels, "终端 AI 模型")}</div></div>` +
@@ -241,7 +261,7 @@ const GeneralSettings = (() => {
       '</div><p class="general-settings-note">更改会自动保存。环境和工作目录在重启后生效，默认打开应用和终端补全立即生效（从关闭切回开启后，新开的终端才有补全）。</p>' +
       '<p id="general-status" class="general-settings-status" role="status"></p><p id="general-error" class="general-settings-error" role="alert" hidden></p>' +
       '<div class="modal-buttons" id="general-actions" hidden><button class="btn btn-send" id="general-restart" type="button">立即重启</button></div>';
-    field("restart").onclick = () => requestAppRelaunch(600);
+    field("restart").onclick = () => requestAppRelaunch(600, { skipConfirm: true });
     field("pick-directory").onclick = () => pick("directory", () => api.pickEmptyProjectDirectory());
     field("pick-application").onclick = () => pick("custom", () => api.pickDefaultApplication());
     field("directory").onchange = () => commit("directory");

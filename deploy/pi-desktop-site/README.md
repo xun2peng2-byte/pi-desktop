@@ -10,12 +10,11 @@
 - `GET /healthz` 容器健康检查
 - `/remote/` 手机端远程控制页面，以及 `/remote-ws` 的无状态 WebSocket 中继
 
-正式发布站有两个，固定清单见 `tools/publish-targets.js`：
+当前下载与自动更新由个人服务器提供，固定目标见 `tools/publish-targets.js`：
 
 | 站点 | 地址 | SSH | 站点根目录 |
 | --- | --- | --- | --- |
-| 体检中心服务器 | `http://175.16.7.116:10987` | `ubuntu@175.16.7.116:1022` | `/opt/1panel/www/sites/175.16.7.116/index`（1panel 静态站点） |
-| 阿里云服务器 | `https://routercode.top/pi-desktop` | `root@47.251.176.197:22` | `/opt/pi-desktop-site/index`（Caddy 网关 + nginx 容器） |
+| 个人服务器 | `https://140.233.175.39/pi-desktop/` | `root@140.233.175.39:22` | `/var/www/pi-desktop`（现有 HTTPS Nginx） |
 
 发布流程见「一键发布」；下面的容器、Nginx 与中继说明只用于自建 Nginx 部署和手机远程控制。
 
@@ -74,28 +73,8 @@ Service Worker 采用缓存优先加后台更新，二次打开约 40ms 就能�
 
 ## 一键发布
 
-一次构建依次上传到每个固定站点。客户端的 `update.json` 同时写入全部站点的清单地址（`manifestUrl` 为体检中心，
-`mirrors` 为其他站点），检查更新时并行请求、取签名有效且版本最高的一份；任一站点不可达都不影响自动更新。
-每个站点的 `latest.json` 按各自地址单独签名，更新包只从与清单同源的站点下载。
-
-体检中心站点建站后用 1panel 终端执行一次授权，之后发布都走 SFTP 免密写入：
-
-```bash
-chown -R ubuntu:ubuntu /opt/1panel/www/sites/<站点目录>/index
-```
-
-阿里云站点由 `/opt/pi-desktop-site` 下的 nginx 容器提供，已有 Caddy 网关按路径转发（配置见
-`compose.download-site.yaml`、`nginx-download.conf`、`caddy-download-routes.caddyfile`）：
-
-```bash
-cd /opt/pi-desktop-site
-PI_DESKTOP_CADDY_NETWORK=sub2api_sub2api-network docker compose -f compose.download-site.yaml up -d
-# 把 caddy-download-routes.caddyfile 两段路由插到 routercode.top 的 HTTP/HTTPS 站点兜底 handle 之前，然后：
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-```
-
-客户端更新器禁止跟随跳转，阿里云站点的更新地址必须直接用 `https://`。站点页面的资源和版本接口都用相对路径，
-挂在 `/pi-desktop/` 前缀下与挂在根目录下行为一致。
+个人服务器的 HTTPS `server` 块包含 `nginx-personal-download.conf`，将 `/pi-desktop/` 映射到 `/var/www/pi-desktop`。
+新安装包内置该站点的 `latest.json` 地址，更新包从同一站点下载。此前发行的安装包仍使用其构建时内置的地址。
 
 在 PI Desktop 源码仓库的 Git 页面中，点击绿色“发布”主按钮会自动读取每个站点的线上版本、把本地 `package.json` 提升到高于所有站点的补丁版本，并立即构建、上传到选中的发布服务器。旁边的下拉箭头打开发布选项：每台服务器前有复选框，可以只发其中一台或两台都发，并显示地址、SSH 目标、线上版本和本次上传方式；也可以修改版本与更新说明。开始发布后，这次的勾选会保存为主按钮的默认选择（初始为全部服务器）。发布进度、脚本输出和最终结果会持续显示在应用内；同一时间全局只允许一个发布任务。
 
@@ -106,14 +85,13 @@ docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 命令行入口需要先在 `package.json` 提升当前平台版本，然后在对应构建机执行：
 
 ```bash
-pnpm publish:site -- --notes="本次更新说明" --update-only   # 与 GUI 相同：全部站点只推更新包，新站点自动整站
-pnpm publish:site -- --notes="本次更新说明"                # 全部站点整站上传（更换安装包）
-pnpm publish:site -- --notes="本次更新说明" --target=aliyun # 只发布某个站点
+pnpm publish:update --notes="本次更新说明" --target=personal # 只推更新包，当前平台首次发布时同时上传安装包
+pnpm publish:site --notes="本次更新说明" --target=personal   # 更换安装包时整站发布
 ```
 
-私钥默认取 `~/.ssh/体检中心服务器.key` 与 `~/.ssh/aliyun_root_ed25519`；`PI_SITE_SSH_AUTH=key` 表示使用已加载密钥的 SSH Agent，`PI_SITE_KNOWN_HOSTS` 指定 known_hosts 文件。
+SSH 私钥默认取 `~/.ssh/个人服务器.key`。`PI_SITE_SSH_AUTH=key` 表示使用已加载密钥的 SSH Agent，`PI_SITE_KNOWN_HOSTS` 指定 known_hosts 文件。
 旧的单站点变量 `PI_SITE_BASE_URL`、`PI_SITE_SSH_HOST`、`PI_SITE_SSH_PORT`、`PI_SITE_SSH_USER`、`PI_SITE_SSH_KEY`、`PI_SITE_REMOTE_ROOT`、`PI_SITE_VERIFY_URL`
-（或对应的 `--base-url`、`--host` 等参数）任一出现时只发布一个站点，未指定的项沿用 `--target`（默认体检中心）的配置。不要把私钥或口令写进 `package.json`、命令参数或 `release.config.json`。
+（或对应的 `--base-url`、`--host` 等参数）任一出现时只发布一个站点，未指定的项沿用 `--target`（默认个人服务器）的配置。不要把私钥或口令写进 `package.json`、命令参数或 `release.config.json`。
 
 更新清单由 Ed25519 私钥签名。生产私钥默认读取
 `~/.pi-desktop/update-signing-private.pem`，可通过 `PI_UPDATE_SIGNING_KEY` 指定安全挂载的同一私钥文件。

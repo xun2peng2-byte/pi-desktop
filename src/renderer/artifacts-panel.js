@@ -24,7 +24,6 @@ window.ArtifactsPanel = (() => {
 
   const root = () => document.getElementById("artifacts-panel");
   const api = () => ctx.api;
-  const errorText = (error) => errorText(error);
   const pathKey = (value) => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
   function init(context) {
@@ -36,7 +35,11 @@ window.ArtifactsPanel = (() => {
       if (menuEl && !event.target.closest(".af-menu")) closeMenu();
     });
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeMenu();
+      if (event.key === "Escape" && menuEl) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu();
+      }
     });
     window.addEventListener("blur", closeMenu);
   }
@@ -180,7 +183,7 @@ window.ArtifactsPanel = (() => {
     const body = root()?.querySelector(".af-gallery-body");
     if (!body) return;
     if (view.loadError) {
-      body.innerHTML = `<div class="af-empty"><strong>读取失败</strong><span>${escapeHtml(view.loadError)}</span></div>`;
+      body.innerHTML = `<div class="af-empty"><strong>读取失败</strong><span>${escapeHtml(view.loadError)}</span><button type="button" class="btn" data-af-retry>重试</button></div>`;
       return;
     }
     if (view.loading && !view.items.length) {
@@ -194,6 +197,7 @@ window.ArtifactsPanel = (() => {
         `<span class="af-empty-icon">${ICONS.grid}</span>` +
         `<strong>${filtered ? "没有符合条件的 Artifact" : "还没有 Artifact"}</strong>` +
         `<span>${filtered ? "换个关键词，或切换到「全部」。" : "让模型做一个网页小工具、数据看板、报告或图示，它会自动生成 Artifact 并出现在这里。"}</span>` +
+        (filtered ? '<button type="button" class="btn" data-af-reset-filter>清除筛选并查看全部</button>' : "") +
         '</div>';
       return;
     }
@@ -297,6 +301,15 @@ window.ArtifactsPanel = (() => {
       if (scope) {
         view.scope = scope.dataset.afScope === "project" ? "project" : "all";
         el.querySelectorAll("[data-af-scope]").forEach((button) => button.setAttribute("aria-pressed", String(button === scope)));
+        return renderGalleryGrid();
+      }
+      if (event.target.closest("[data-af-retry]")) return loadGallery();
+      if (event.target.closest("[data-af-reset-filter]")) {
+        view.scope = "all";
+        view.query = "";
+        const search = el.querySelector(".af-search");
+        if (search) search.value = "";
+        el.querySelectorAll("[data-af-scope]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.afScope === "all")));
         return renderGalleryGrid();
       }
     });

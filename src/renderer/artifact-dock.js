@@ -64,8 +64,9 @@ window.ArtifactDock = (() => {
     return next;
   }
 
-  function show() {
+  function show({ restore = false } = {}) {
     if (!dock) return;
+    if (!restore && window.FilePreviewDock && FilePreviewDock.isOpen()) FilePreviewDock.close();
     if (!isOpen) {
       dock.hidden = false;
       isOpen = true;
@@ -74,15 +75,19 @@ window.ArtifactDock = (() => {
     }
   }
 
+  function syncLayout() {
+    if (isOpen) applyWidth(width);
+  }
+
   function remember() {
     if (sessionFile) sessions.set(sessionFile, { id: viewer.id, open: isOpen });
   }
 
   function open(id, options = {}) {
     if (!viewer || !ID_RE.test(id || "")) return;
-    // 与文件预览侧栏互斥；切回会话恢复时不动对方（各自记着自己的开合）
-    if (!options.restore && window.FilePreviewDock && FilePreviewDock.isOpen()) FilePreviewDock.close();
-    show();
+    // 与文件预览侧栏互斥；切回会话恢复时若文件预览已打开则优先保留文件预览，避免双侧栏并排
+    if (options.restore && window.FilePreviewDock && FilePreviewDock.isOpen()) return;
+    show({ restore: !!options.restore });
     if (viewer.id !== id || options.version || viewer.draft) viewer.open(id, { version: options.version || null });
     remember();
   }
@@ -248,7 +253,7 @@ window.ArtifactDock = (() => {
   }
 
   return {
-    init, open, close, syncSession, onRunStart, onRunEnd, onToolCallPart, onToolStart, onToolEnd, askAgent,
+    init, open, close, syncSession, syncLayout, onRunStart, onRunEnd, onToolCallPart, onToolStart, onToolEnd, askAgent,
     isOpen: () => isOpen,
     currentId: () => (viewer ? viewer.id : null),
   };

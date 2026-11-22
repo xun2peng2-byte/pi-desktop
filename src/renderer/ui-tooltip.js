@@ -58,6 +58,7 @@ const PiTooltip = (() => {
       for (const record of records) {
         for (const node of record.addedNodes) syncAccessibleNames(node);
       }
+      if ((current && !current.isConnected) || (scheduled && !scheduled.isConnected)) hide();
     }).observe(document.body, { childList: true, subtree: true });
   }
 
@@ -134,6 +135,7 @@ const PiTooltip = (() => {
       clearTimers();
       return;
     }
+    if (node === scheduled) return;
     scheduleShow(node);
   }
 
@@ -144,7 +146,13 @@ const PiTooltip = (() => {
 
   function onFocusIn(event) {
     const node = target(event.target);
-    if (node && textOf(node)) scheduleShow(node);
+    if (!node || !textOf(node)) return;
+    if (typeof node.matches === "function" && !node.matches(":focus-visible")) return;
+    scheduleShow(node);
+  }
+
+  function onKeyDown(event) {
+    if (event.key === "Escape" && (current || scheduled)) hide();
   }
 
   function onFocusOut(event) {
@@ -171,6 +179,7 @@ const PiTooltip = (() => {
   document.addEventListener("pointerleave", onLeave);
   document.addEventListener("focusin", onFocusIn);
   document.addEventListener("focusout", onFocusOut);
+  document.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", hide);
   document.addEventListener("scroll", onScroll, true);
 

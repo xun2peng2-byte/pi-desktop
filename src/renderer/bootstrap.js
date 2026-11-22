@@ -18,7 +18,7 @@ const workspaceContext = {
   els,
   toast,
   switchToSession,
-  newSession: () => els.btnNewSession.click(),
+  newSession: () => (els.btnNewChat || els.btnNewSession).click(),
   openGitTabPicker,
   projectName,
   onSessionTabClosed,

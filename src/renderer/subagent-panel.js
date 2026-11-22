@@ -263,9 +263,9 @@ window.SubagentPanel = (() => {
         <div class="sa-header-copy">
           <div class="sa-eyebrow">子代理工作区</div>
           <div class="sa-heading-row"><h1>${escapeHtml(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
-          <div class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span>${elapsed(context) ? `<span>${formatDuration(elapsed(context))}</span>` : ""}</div>
+          <div class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span><span class="sa-elapsed">${elapsed(context) ? formatDuration(elapsed(context)) : ""}</span></div>
         </div>
-        <button class="sa-icon-button sa-parent-link" data-tip="打开所属会话" aria-label="打开所属会话">${ICONS.parent}</button>
+        ${context.parentFile ? `<button class="sa-icon-button sa-parent-link" data-tip="返回所属会话" aria-label="返回所属会话">${ICONS.parent}</button>` : ""}
       </header>
       <div class="sa-body">
         <aside class="sa-agent-list">
@@ -288,13 +288,13 @@ window.SubagentPanel = (() => {
             <div class="sa-section-title"><span>任务</span><button class="sa-inline-icon sa-copy-task" data-tip="复制任务" aria-label="复制任务">${ICONS.copy}</button></div>
             <div class="sa-task">${escapeHtml(result.task || "未记录任务内容")}</div>
           </section>
-          ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${escapeHtml(error)}</span></div>` : ""}
+          ${error ? `<div class="sa-error"><strong>执行失败</strong><span>${escapeHtml(error)}</span><button class="sa-inline-icon sa-copy-error" data-tip="复制错误信息" aria-label="复制错误信息">${ICONS.copy}</button></div>` : ""}
           <section class="sa-section">
             <div class="sa-section-title"><span>执行过程</span><span class="sa-count">${result.recentActivityTotal || (result.messages || []).length || 0}</span></div>
             <div class="sa-timeline">${renderActivity(result)}</div>
           </section>
           <section class="sa-section sa-result-section">
-            <div class="sa-section-title"><span>交付结果</span></div>
+            <div class="sa-section-title"><span>交付结果</span>${output ? `<button class="sa-inline-icon sa-copy-result" data-tip="复制交付结果" aria-label="复制交付结果">${ICONS.copy}</button>` : ""}</div>
             ${output ? `<div class="sa-final md">${window.Markdown.render(output)}</div>` : `<div class="sa-running-empty">${currentStatus === "running" ? '<span class="sa-mini-spin"></span> 子代理正在处理…' : "未产生文本结果"}</div>`}
           </section>
           ${renderUsage(result)}
@@ -320,11 +320,36 @@ window.SubagentPanel = (() => {
       element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>无法打开子代理记录</strong><span>${escapeHtml(context.error)}</span><button class="sa-retry" data-tip="重试" aria-label="重试">${ICONS.retry}</button></div>`;
       return;
     }
+    // 保留详情区滚动位置与已展开的 <details> 索引，避免运行中更新打断阅读
+    const prevDetail = element.querySelector(".sa-detail");
+    const prevScrollTop = prevDetail ? prevDetail.scrollTop : 0;
+    const openDetails = new Set();
+    element.querySelectorAll(".sa-tool-result").forEach((node, idx) => {
+      if (node.open) openDetails.add(idx);
+    });
     try {
       element.innerHTML = renderContext(context);
+      const nextDetail = element.querySelector(".sa-detail");
+      if (nextDetail && prevScrollTop > 0) nextDetail.scrollTop = prevScrollTop;
+      if (openDetails.size) {
+        element.querySelectorAll(".sa-tool-result").forEach((node, idx) => {
+          if (openDetails.has(idx)) node.open = true;
+        });
+      }
     } catch (error) {
       context.error = errorText(error);
       element.innerHTML = `<div class="sa-center sa-load-error"><div>${ICONS.branch}</div><strong>子代理记录渲染失败</strong><span>${escapeHtml(context.error)}</span></div>`;
+    }
+  }
+
+  function updateClockText() {
+    const element = root();
+    const context = activeId && contexts.get(activeId);
+    if (!element || !context) return;
+    const elapsedEl = element.querySelector(".sa-elapsed");
+    if (elapsedEl) {
+      const sec = elapsed(context);
+      elapsedEl.textContent = sec ? formatDuration(sec) : "";
     }
   }
 
@@ -343,7 +368,8 @@ window.SubagentPanel = (() => {
   function syncClock() {
     const context = activeId && contexts.get(activeId);
     const running = context && (context.status === "running" || context.status === "waiting");
-    if (running && !clockTimer) clockTimer = setInterval(scheduleRender, 1000);
+    // 每秒只轻量更新耗时文本，绝不全量重建 DOM 破坏滚动/选区/折叠态
+    if (running && !clockTimer) clockTimer = setInterval(updateClockText, 1000);
     else if (!running && clockTimer) {
       clearInterval(clockTimer);
       clockTimer = null;
@@ -461,7 +487,26 @@ window.SubagentPanel = (() => {
       }
       if (event.target.closest(".sa-copy-task") && context) {
         const selected = selectedItem(context, resultItems(context));
-        if (selected) copyText(selected.result.task || "");
+        if (selected) copyText(selected.result.task || "", "已复制任务");
+        return;
+      }
+      if (event.target.closest(".sa-copy-result") && context) {
+        const items = resultItems(context);
+        const selected = selectedItem(context, items);
+        const output = (selected && finalOutput(selected.result)) || (items.length === 1 ? context.output : "");
+        if (output) copyText(output, "已复制交付结果");
+        return;
+      }
+      if (event.target.closest(".sa-copy-error") && context) {
+        const selected = selectedItem(context, resultItems(context));
+        const err = selected && (selected.result.errorMessage || (resultFailed(selected.result) && selected.result.stderr));
+        if (err) copyText(err, "已复制错误信息");
+        return;
+      }
+      const codeCopy = event.target.closest("[data-copy]");
+      if (codeCopy) {
+        const code = codeCopy.closest("pre")?.querySelector("code");
+        if (code) copyText(code.textContent || "", "已复制代码");
         return;
       }
       if (event.target.closest(".sa-retry") && context) {

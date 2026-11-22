@@ -90,11 +90,13 @@ els.sidebarResizer.addEventListener("dblclick", () => {
 
 const SHORTCUT_GROUPS = [
   {
-    label: "会话",
+    label: "会话与导航",
     items: [
       ["Ctrl+K", "命令面板（搜索命令、项目与会话）"],
-      ["Ctrl+N", "新建会话"],
+      ["Ctrl+N", "在当前工作区新建会话"],
       ["Ctrl+B", "折叠 / 展开侧边栏"],
+      ["Ctrl+Alt+B", "展开 / 收起文件预览侧栏"],
+      ["Ctrl+W", "关闭当前文件预览标签（预览栏聚焦时）"],
       ["Ctrl+F", "会话内查找（空会话时搜索会话）"],
       ["Ctrl+Shift+F", "搜索会话列表"],
       ["Ctrl+G", "Git 管理"],
@@ -105,22 +107,26 @@ const SHORTCUT_GROUPS = [
   {
     label: "输入",
     items: [
-      ["Enter", "发送"],
+      ["Enter", "发送（繁忙时按设置排队或插话）"],
+      ["Ctrl+Enter", "繁忙时切换为另一种发送方式（排队 / 插话）"],
       ["Shift+Enter", "换行"],
       ["↑ / ↓", "召回已发送的消息（光标在开头）"],
       ["/", "斜杠命令（skills / 模板）"],
-      ["@", "引用会话 / 项目 / skill"],
+      ["@", "引用文件 / 会话 / 项目 / skill"],
       ["Ctrl+V", "粘贴截图 / 文件"],
     ],
   },
   {
-    label: "运行",
+    label: "运行与终端",
     items: [
       ["Esc", "中断当前回复 / 关闭弹窗"],
+      ["Ctrl+Shift+Space", "终端内手动呼出命令补全"],
       ["Ctrl+/", "打开本面板"],
     ],
   },
 ];
+
+let shortcutsPreviousFocus = null;
 
 function renderShortcutsDialog() {
   els.shortcutsModal.innerHTML =
@@ -134,12 +140,15 @@ function renderShortcutsDialog() {
 }
 
 function openShortcutsDialog() {
+  shortcutsPreviousFocus = document.activeElement;
   renderShortcutsDialog();
   els.shortcutsOverlay.classList.remove("hidden");
 }
 
 function closeShortcutsDialog() {
   els.shortcutsOverlay.classList.add("hidden");
+  if (shortcutsPreviousFocus && document.contains(shortcutsPreviousFocus)) shortcutsPreviousFocus.focus();
+  shortcutsPreviousFocus = null;
 }
 
 els.shortcutsOverlay.addEventListener("click", (e) => {
@@ -147,21 +156,52 @@ els.shortcutsOverlay.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+  if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key === "/") {
     e.preventDefault();
     if (els.shortcutsOverlay.classList.contains("hidden")) openShortcutsDialog();
     else closeShortcutsDialog();
   }
 });
 
+function closeTopModalOnEscape(e) {
+  if (e.defaultPrevented) return;
+  // 顶层应用确认弹窗 / 扩展弹窗由各自处理，绝不穿透关闭底层窗口
+  if (!els.appModalOverlay.classList.contains("hidden") || !els.modalOverlay.classList.contains("hidden")) return;
+  if (typeof openPopoverEl !== "undefined" && openPopoverEl) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeAllPopovers({ restoreFocus: true });
+    return;
+  }
+  const closers = [
+    [els.shortcutsOverlay, closeShortcutsDialog],
+    [els.updateOverlay, () => typeof closeUpdateDialog === "function" && closeUpdateDialog()],
+    [els.aboutOverlay, () => typeof closeAboutDialog === "function" && closeAboutDialog()],
+    [els.remoteControlOverlay, () => typeof closeRemoteControl === "function" && closeRemoteControl()],
+    [els.appearanceOverlay, () => typeof closeAppearanceManager === "function" && closeAppearanceManager()],
+    [els.sessionManagerOverlay, () => typeof closeSessionManager === "function" && closeSessionManager()],
+    [els.providersOverlay, () => typeof closeProviderManager === "function" && closeProviderManager()],
+    [els.extensionsOverlay, () => typeof closeExtensionManager === "function" && closeExtensionManager()],
+  ];
+  for (const [overlay, close] of closers) {
+    if (overlay && !overlay.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+  }
+  closeAllPopovers();
+}
+
 document.addEventListener("keydown", (e) => {
   if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
-    els.btnNewSession.click();
+    (els.btnNewChat || els.btnNewSession).click();
   } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     setSidebarCollapsed(!state.sidebarCollapsed);
-  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     const dbHandled =
       window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
@@ -169,7 +209,7 @@ document.addEventListener("keydown", (e) => {
     // 有会话内容时优先会话内查找；空会话退回侧边栏会话搜索
     if (window.ChatFind && state.activeMsgCount > 0) window.ChatFind.open();
     else focusSessionSearch();
-  } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+  } else if (PiPlatform.isModKey(e) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
     e.preventDefault();
     focusSessionSearch();
   } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
@@ -177,12 +217,7 @@ document.addEventListener("keydown", (e) => {
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
     else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
   } else if (e.key === "Escape") {
-    closeAllPopovers();
-    if (!els.providersOverlay.classList.contains("hidden")) closeProviderManager();
-    if (!els.extensionsOverlay.classList.contains("hidden")) closeExtensionManager();
-    if (!els.updateOverlay.classList.contains("hidden")) closeUpdateDialog();
-    if (!els.aboutOverlay.classList.contains("hidden")) closeAboutDialog();
-    if (!els.shortcutsOverlay.classList.contains("hidden")) closeShortcutsDialog();
+    closeTopModalOnEscape(e);
   }
 });
 

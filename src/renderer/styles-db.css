@@ -66,6 +66,8 @@
   font-family: inherit;
 }
 .db-input:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-glow); }
+td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.db-approval-queue { margin-left: 8px; font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; }
 
 .db-pill {
   display: inline-flex; align-items: center; gap: 4px;

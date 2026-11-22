@@ -397,7 +397,9 @@ function insertSshReference(connection) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
   hideSshReferencePicker();
   closeSshManager();
+  if (window.WorkspaceTabs) WorkspaceTabs.activateCurrentSession();
   input.focus();
+  toast(`已插入 SSH 引用「${connection.name}」到对话输入框`, "info", 2000);
 }
 
 function bindSshModalButtons() {
@@ -773,6 +775,7 @@ function renderSshReferenceRows(query) {
 }
 
 async function showSshReferencePicker() {
+  if (typeof hideDbRefPopover === "function") hideDbRefPopover();
   els.btnSshRef.classList.add("active");
   els.sshRefPopover.classList.remove("hidden");
   els.sshRefPopover.innerHTML = `
@@ -798,6 +801,30 @@ els.btnSshRef.addEventListener("click", (event) => {
 });
 els.sshRefPopover.addEventListener("input", (event) => {
   if (event.target.classList.contains("db-ref-search")) renderSshReferenceRows(event.target.value);
+});
+els.sshRefPopover.addEventListener("keydown", (event) => {
+  if (typeof PiPlatform !== "undefined" && PiPlatform.isImeKey && PiPlatform.isImeKey(event)) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    hideSshReferencePicker();
+    els.input.focus();
+    return;
+  }
+  const rows = [...els.sshRefPopover.querySelectorAll("[data-ssh-ref-id]")];
+  if (!rows.length) return;
+  const current = rows.findIndex((row) => row.classList.contains("selected") || row === document.activeElement);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = current < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0)
+      : (current + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+    rows.forEach((row, idx) => row.classList.toggle("selected", idx === next));
+    rows[next].scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    const target = rows[current >= 0 ? current : 0];
+    if (target) target.click();
+  }
 });
 els.sshRefPopover.addEventListener("click", (event) => {
   event.stopPropagation();

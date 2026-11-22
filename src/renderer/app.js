@@ -308,7 +308,19 @@ function showErrorDetail(title, detail, actions = []) {
   closeBtn.textContent = "关闭";
   buttons.appendChild(copyBtn);
   buttons.appendChild(closeBtn);
-  const done = () => els.appModalOverlay.classList.add("hidden");
+  const previousFocus = document.activeElement;
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      done();
+    }
+  };
+  const done = () => {
+    document.removeEventListener("keydown", onKeyDown, true);
+    els.appModalOverlay.classList.add("hidden");
+    if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
+  };
   for (const action of actions) {
     if (!action || typeof action.run !== "function" || !action.label) continue;
     buttons.appendChild(createErrorActionButton(action, { onSuccess: done }));
@@ -318,7 +330,9 @@ function showErrorDetail(title, detail, actions = []) {
   els.appModalOverlay.onclick = (e) => {
     if (e.target === els.appModalOverlay) done();
   };
+  document.addEventListener("keydown", onKeyDown, true);
   els.appModalOverlay.classList.remove("hidden");
+  closeBtn.focus();
 }
 
 /** 错误 toast：摘要 + 「查看详情」链接 + 可选恢复操作（带详情时记入通知中心） */
@@ -558,8 +572,31 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
     buttons.appendChild(okBtn);
     m.appendChild(buttons);
 
+    const previousFocus = document.activeElement;
+    let settled = false;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        done(false);
+        return;
+      }
+      if (event.key === "Tab") {
+        const focusables = [...m.querySelectorAll("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
+          .filter((el) => el.getClientRects().length);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
     const done = (value) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKeyDown, true);
       els.appModalOverlay.classList.add("hidden");
+      if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
       resolve(value);
     };
     const confirm = () => done(field ? field.value.trim() : true);
@@ -568,21 +605,19 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
     els.appModalOverlay.onclick = (e) => {
       if (e.target === els.appModalOverlay) done(false);
     };
+    document.addEventListener("keydown", onKeyDown, true);
     els.appModalOverlay.classList.remove("hidden");
     if (field) {
       field.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.isComposing) {
+        if (event.key === "Enter" && !PiPlatform.isImeKey(event)) {
           event.preventDefault();
           confirm();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          done(false);
         }
       });
       field.focus();
       field.select();
     } else {
-      okBtn.focus();
+      (danger ? cancelBtn : okBtn).focus();
     }
   });
 }

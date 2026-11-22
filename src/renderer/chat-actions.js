@@ -274,6 +274,28 @@ function cleanupForkedSourceSession(response) {
   if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
 }
 
+function countFollowingTurns(block) {
+  const list = state.blocks || [];
+  const idx = list.indexOf(block);
+  if (idx < 0) return 0;
+  let count = 0;
+  for (let i = idx + 1; i < list.length; i++) {
+    if (list[i] && list[i].kind === "user") count += 1;
+  }
+  return count;
+}
+
+async function confirmHistoryTruncation(block, verb) {
+  const following = countFollowingTurns(block);
+  if (!following) return true;
+  return confirmDialog({
+    title: `${verb}历史消息？`,
+    message: `此操作将从该轮重新开始，之后的 ${following} 轮对话会从当前会话移除（原会话保留在回收站可恢复）。确定继续？`,
+    okText: `继续${verb}`,
+    danger: true,
+  });
+}
+
 async function submitUserMessageEdit(line) {
   const current = activeUserMessageEditor;
   if (!current || current.line !== line || userMessageActionPending) return;
@@ -288,6 +310,7 @@ async function submitUserMessageEdit(line) {
     current.textarea.focus();
     return;
   }
+  if (!await confirmHistoryTruncation(current.block, "编辑重发")) return;
 
   const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
   userMessageActionPending = true;
@@ -396,6 +419,7 @@ async function regenerateUserMessage(block) {
     toast("当前会话仍在运行，请先停止后再重新生成", "warning");
     return;
   }
+  if (!await confirmHistoryTruncation(block, "重新生成")) return;
   userMessageActionPending = true;
   try {
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
@@ -526,7 +550,20 @@ els.chat.addEventListener("click", (e) => {
   }
   const assistantAction = e.target.closest("[data-assistant-action]");
   if (assistantAction) {
-    if (assistantAction.dataset.assistantAction === "copy") copyAssistantAnswer(assistantAction);
+    const act = assistantAction.dataset.assistantAction;
+    if (act === "copy") copyAssistantAnswer(assistantAction);
+    else if (act === "regenerate") {
+      const host = assistantAction.closest(".assistant-actions");
+      const block = host && host.__chatBlock;
+      const list = state.blocks || [];
+      const idx = block ? list.indexOf(block) : -1;
+      for (let i = (idx >= 0 ? idx - 1 : list.length - 1); i >= 0; i--) {
+        if (list[i] && list[i].kind === "user") {
+          regenerateUserMessage(list[i]);
+          break;
+        }
+      }
+    }
     return;
   }
   const artifactCard = e.target.closest("[data-artifact-open]");
@@ -715,12 +752,6 @@ document.addEventListener("selectionchange", () => {
 });
 document.addEventListener("mousedown", (event) => {
   if (!event.target.closest(".chat-selection-add")) hideChatSelectionButton();
-});
-
-els.chat.addEventListener("dblclick", (event) => {
-  if (event.target.closest("button, a, textarea")) return;
-  const line = event.target.closest(".msg-user-line");
-  if (line) beginUserMessageEdit(line, line.__chatBlock);
 });
 
 els.chat.addEventListener("input", (event) => {

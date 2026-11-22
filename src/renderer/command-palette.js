@@ -19,7 +19,8 @@ const CommandPalette = (() => {
 
   function staticCommands() {
     const commands = [
-      { group: "操作", label: "新建会话", keys: "new session xinjian", kbd: "Ctrl+N", run: () => els.btnNewSession.click() },
+      { group: "操作", label: "新建会话", keys: "new session xinjian", kbd: "Ctrl+N", run: () => (els.btnNewChat || els.btnNewSession).click() },
+      { group: "操作", label: "浏览会话分支", keys: "branch tree history fenzhi lishi", run: () => openSessionBranches(), when: () => !!state.activeFile && typeof openSessionBranches === "function" },
       {
         group: "操作", label: "在新工作树中新建会话", keys: "worktree branch parallel gongzuoshu fenzhi bingxing",
         run: () => Worktrees.createSession(state.cwd), when: () => !!window.Worktrees && !!state.cwd && !isEmptyProjectCwd(state.cwd),

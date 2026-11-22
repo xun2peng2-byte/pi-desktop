@@ -128,9 +128,17 @@ window.GitDiffView = (() => {
       `<button class="gp-mini-btn" data-sel-act="clear">取消选择</button>`;
   }
 
-  function toolbarHtml({ mode, ignoreWs, canIgnoreWs }) {
+  function toolbarHtml({ mode, ignoreWs, canIgnoreWs, hunkCount = 0 }) {
     const seg = (value, label) => `<button class="gp-dv-seg${mode === value ? " on" : ""}" data-dv-mode="${value}">${label}</button>`;
+    const hunkNav = hunkCount > 1
+      ? '<span class="gp-dv-hunk-nav" role="group" aria-label="改动块导航">' +
+        '<button type="button" class="gp-mini-btn" data-dv-hunk-step="-1" data-tip="上一处改动块">↑</button>' +
+        '<button type="button" class="gp-mini-btn" data-dv-hunk-step="1" data-tip="下一处改动块">↓</button></span>'
+      : "";
     return `<span class="gp-dv-tools">` +
+      hunkNav +
+      `<button type="button" class="gp-mini-btn" data-dv-copy-path data-tip="复制文件路径">复制路径</button>` +
+      `<button type="button" class="gp-mini-btn" data-dv-ask-ai data-tip="将此文件差异发送到对话让 AI 审查">AI 审查</button>` +
       `<span class="gp-dv-segs" role="group" aria-label="差异布局">${seg("unified", "统一")}${seg("split", "并排")}</span>` +
       (canIgnoreWs ? `<label class="gp-dv-ws" data-tip="忽略空白差异（git diff -w）；开启后不能按块操作"><input type="checkbox" id="gp-dv-ws" ${ignoreWs ? "checked" : ""}/> 忽略空白</label>` : "") +
       `</span>`;
@@ -152,11 +160,12 @@ window.GitDiffView = (() => {
     const lineOps = !!(source && data.lineOps);
     const stats = diffStats(data.diff || "");
     const parsed = GitModel.parseUnifiedDiff(data.diff || "");
+    const totalHunks = parsed.files.reduce((sum, file) => sum + (file.hunks ? file.hunks.length : 0), 0);
     const head = `<div class="gp-diff-head">` +
       `<span class="gp-diff-path mono" data-tip="${escapeHtml(target.file)}">${escapeHtml(target.file)}</span>` +
       badgeHtml(target) +
       `<span class="diff-badge"><span class="add">+${stats.add}</span><span class="del">−${stats.del}</span></span>` +
-      toolbarHtml({ mode, ignoreWs, canIgnoreWs: !target.conflict }) +
+      toolbarHtml({ mode, ignoreWs, canIgnoreWs: !target.conflict, hunkCount: totalHunks }) +
       `</div>`;
     const notices = (data.truncated ? `<div class="gp-diff-trunc">diff 过大，仅显示前 400KB</div>` : "") +
       (source && !data.lineOps && data.lineOpsReason && (data.diff || "").trim()

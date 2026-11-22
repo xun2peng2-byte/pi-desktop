@@ -174,19 +174,27 @@ function pickerRootHtml() {
 
 function pickerModelPaneHtml() {
   const key = currentModelKey();
-  const models = modelsForProvider(currentProviderId());
-  let html = '<input class="picker-search" type="text" aria-label="搜索模型" placeholder="搜索模型…">';
-  for (const model of models) {
+  const currentProvider = currentProviderId();
+  const currentModels = modelsForProvider(currentProvider);
+  const otherModels = state.models.filter((model) => model.provider !== currentProvider);
+  const renderRow = (model, showProvider) => {
     const k = `${model.provider}/${model.id}`;
     const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
-    const searchName = `${model.name || ""} ${model.id}`.trim().toLowerCase();
-    html +=
-      `<button type="button" class="picker-row ${k === key ? "active" : ""}" aria-pressed="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
-      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div></div>` +
+    const pName = providerSwitchLabel(model.provider);
+    const searchName = `${model.name || ""} ${model.id} ${pName} ${model.provider}`.trim().toLowerCase();
+    return (
+      `<button type="button" class="picker-row ${k === key ? "active" : ""}${showProvider ? " picker-row-cross" : ""}" aria-pressed="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}" data-cross="${showProvider ? "1" : ""}"${showProvider ? ' style="display:none"' : ""}>` +
+      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div>` +
+      (showProvider && pName ? `<div class="row-desc">${escapeHtml(pName)}</div>` : "") +
+      `</div>` +
       (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
-      `<span class="check">✓</span></button>`;
-  }
-  if (!models.length) html += '<div class="picker-empty">当前供应商没有可用模型</div>';
+      `<span class="check">✓</span></button>`
+    );
+  };
+  let html = '<input class="picker-search" type="text" aria-label="搜索模型" placeholder="搜索模型（支持跨供应商）…">';
+  for (const model of currentModels) html += renderRow(model, false);
+  for (const model of otherModels) html += renderRow(model, true);
+  html += `<div class="picker-empty" data-picker-search-empty style="${currentModels.length ? "display:none" : ""}">没有匹配的模型</div>`;
   return html;
 }
 
@@ -245,9 +253,15 @@ function bindPickerRows(scope) {
   if (!search) return;
   search.addEventListener("input", () => {
     const q = search.value.trim().toLowerCase();
+    let visible = 0;
     scope.querySelectorAll(".picker-row").forEach((row) => {
-      row.style.display = !q || row.dataset.name.includes(q) ? "" : "none";
+      const isCross = row.dataset.cross === "1";
+      const match = q ? row.dataset.name.includes(q) : !isCross;
+      row.style.display = match ? "" : "none";
+      if (match) visible += 1;
     });
+    const empty = scope.querySelector("[data-picker-search-empty]");
+    if (empty) empty.style.display = visible ? "none" : "";
   });
 }
 
@@ -479,7 +493,8 @@ els.modelPicker.addEventListener("click", (e) => {
   togglePopover(els.modelPopover, els.modelPicker);
   if (willOpen) {
     rebuildModelPicker();
-    els.modelPopover.querySelector(".picker-cell")?.focus();
+    // 直接滑出模型列表并聚焦搜索框，减少一次点击；左侧仍可一键切换推理等级
+    togglePickerDrawer("model");
   }
 });
 els.btnProvider.addEventListener("click", (event) => {
@@ -488,17 +503,49 @@ els.btnProvider.addEventListener("click", (event) => {
 });
 
 let nameTimer = null;
-els.sessionName.addEventListener("input", () => {
+let sessionNameBeforeEdit = "";
+
+async function commitSessionName(targetFile = state.activeFile) {
   clearTimeout(nameTimer);
-  nameTimer = setTimeout(async () => {
-    const name = els.sessionName.value.trim();
-    if (!(await ensureProjectReady())) return;
-    const res = await api.command({ type: "set_session_name", name });
-    if (res && res.success) {
-      refreshSessionsDebounced();
-      if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题即时更新
-    }
-  }, 700);
+  nameTimer = null;
+  if (targetFile && targetFile !== state.activeFile) return;
+  const name = els.sessionName.value.trim();
+  if (!(await ensureProjectReady())) return;
+  if (targetFile && targetFile !== state.activeFile) return;
+  const res = await api.command({ type: "set_session_name", name, __sessionFile: state.activeFile });
+  if (res && res.success) {
+    const entry = state.sessions.find((s) => s.file === state.activeFile);
+    if (entry && name) entry.title = name;
+    renderSessionList();
+    refreshSessionsDebounced();
+    if (window.WorkspaceTabs) WorkspaceTabs.render(); // 标签标题即时更新
+  }
+}
+
+els.sessionName.addEventListener("focus", () => {
+  sessionNameBeforeEdit = els.sessionName.value;
+});
+els.sessionName.addEventListener("input", () => {
+  const file = state.activeFile;
+  clearTimeout(nameTimer);
+  nameTimer = setTimeout(() => commitSessionName(file), 700);
+});
+els.sessionName.addEventListener("blur", () => {
+  if (nameTimer) commitSessionName(state.activeFile);
+});
+els.sessionName.addEventListener("keydown", (event) => {
+  if (PiPlatform.isImeKey(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    commitSessionName(state.activeFile);
+    els.sessionName.blur();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    clearTimeout(nameTimer);
+    nameTimer = null;
+    els.sessionName.value = sessionNameBeforeEdit;
+    els.sessionName.blur();
+  }
 });
 
 // --- 导出会话：HTML（pi 内置）/ Markdown（主进程序列化） ----------------------
@@ -564,7 +611,11 @@ els.btnExport.addEventListener("click", async () => {
   });
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && exportMenuEl) closeExportMenu();
+  if (e.key === "Escape" && exportMenuEl) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeExportMenu();
+  }
 });
 
 let statsRefreshPromise = null;
@@ -588,21 +639,51 @@ async function openSessionBranches() {
     cursor = page.cursor; entries.push(...page.entries);
     modal.innerHTML = `<h3>会话分支</h3><p class="modal-message">叶子：${escapeHtml(page.leafId || "空")} · ${entries.length}/${page.total} 条目。切换不生成付费摘要、不删除原历史或回退文件。</p><div class="session-branch-list"></div><div class="modal-buttons">${page.hasMore ? '<button class="btn" id="branch-more">加载更多</button>' : ""}<button class="btn" id="branch-close">关闭</button></div>`;
     const list = modal.querySelector(".session-branch-list");
-    for (const entry of entries) {
-      const button = document.createElement("button"); button.className = "btn session-branch-row";
-      button.textContent = `${entry.id === page.leafId ? "●" : entry.active ? "│" : "◇"} ${entry.id} ← ${entry.parentId || "root"} · ${entry.role || entry.type} · ${entry.preview || entry.label || ""}`;
-      button.disabled = state.isStreaming;
-      button.onclick = async () => {
-        if (file !== state.activeFile || busy) return;
-        if (!await confirmDialog({ title: "切换会话分支", message: "从此条目继续对话；旧分支仍保留，工作区文件不会自动回退。", okText: "切换" })) return;
-        busy = true;
-        try { const result = await api.piNavigateBranch(file, entry.id); if (!result.ok) throw new Error(result.error);
-          if (file === state.activeFile) applyConnectData(result.bundle); overlay.classList.add("hidden"); }
-        catch (error) { toast(error.message || "分支切换失败", "error"); }
-        finally { busy = false; }
-      };
-      list.appendChild(button);
-    }
+    let pendingBranchId = null;
+    const renderRows = () => {
+      list.innerHTML = "";
+      for (const entry of entries) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn session-branch-row" + (pendingBranchId === entry.id ? " active" : "");
+        button.textContent = `${entry.id === page.leafId ? "●" : entry.active ? "│" : "◇"} ${entry.role || entry.type} · ${entry.preview || entry.label || entry.id}`;
+        button.title = `${entry.id} ← ${entry.parentId || "root"}`;
+        button.disabled = state.isStreaming || busy;
+        button.onclick = () => {
+          if (file !== state.activeFile || busy) return;
+          pendingBranchId = pendingBranchId === entry.id ? null : entry.id;
+          renderRows();
+        };
+        list.appendChild(button);
+        if (pendingBranchId === entry.id) {
+          const confirmBar = document.createElement("div");
+          confirmBar.className = "modal-buttons";
+          confirmBar.style.margin = "4px 0 8px";
+          confirmBar.innerHTML = '<span style="font-size:12px;color:var(--text-dim);margin-right:auto">从此条目继续对话（旧分支保留，工作区文件不回退）</span>' +
+            '<button type="button" class="btn" data-branch-cancel>取消</button>' +
+            '<button type="button" class="btn btn-send" data-branch-go>确认切换</button>';
+          confirmBar.querySelector("[data-branch-cancel]").onclick = () => { pendingBranchId = null; renderRows(); };
+          confirmBar.querySelector("[data-branch-go]").onclick = async () => {
+            if (file !== state.activeFile || busy) return;
+            busy = true;
+            renderRows();
+            try {
+              const result = await api.piNavigateBranch(file, entry.id);
+              if (!result.ok) throw new Error(result.error);
+              if (file === state.activeFile) applyConnectData(result.bundle);
+              overlay.classList.add("hidden");
+            } catch (error) {
+              toast(error.message || "分支切换失败", "error");
+            } finally {
+              busy = false;
+              if (!overlay.classList.contains("hidden")) renderRows();
+            }
+          };
+          list.appendChild(confirmBar);
+        }
+      }
+    };
+    renderRows();
     modal.querySelector("#branch-more")?.addEventListener("click", load);
     modal.querySelector("#branch-close").onclick = () => overlay.classList.add("hidden");
   };

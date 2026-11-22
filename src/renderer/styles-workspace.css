@@ -195,6 +195,10 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
+.composer-submit { display: inline-flex; align-items: center; gap: 6px; }
+#btn-send[data-busy-mode="steer"] { box-shadow: inset 0 0 0 1.5px var(--yellow); }
+.db-ref-row.selected { background: var(--bg-hover); }
+.project-attention-dot { flex: none; margin-left: auto; margin-right: 4px; }
 .composer-session-controls .picker-btn:focus-visible { outline: none; box-shadow: var(--ring); }
 .composer-session-controls .picker-icon { width: 13px; height: 13px; color: var(--text-faint); }
 :is(.composer-session-controls, .composer-toolbar-left) .picker-caret { width: 12px; height: 12px; color: var(--dsh-caption); }

@@ -22,7 +22,58 @@ window.GitPanelEvents = {
     //（如 gp-ai-gen 里的 span#gp-ai-label），导致点击文字区域静默失效
     const btn = t.closest("button[id]");
     const id = btn ? btn.id : "";
-    if (gp.busy || gp.committing) return;
+    // 忙碌期间仍允许关闭面板、复制、改动块导航、切 Tab、查看 Diff 与提交详情，不锁死只读交互
+    if (id === "gp-close" || id === "gp-close-err") return requestClose();
+    if (id === "gp-cd-close") {
+      gp.detailHash = "";
+      gp.detail = null;
+      updateHistorySelection();
+      return;
+    }
+    if (id === "gp-cd-copy") {
+      if (gp.detail) copyText(gp.detail.full, `已复制 ${gp.detail.short}`, 1500);
+      return;
+    }
+    const hunkStepBtn = t.closest("[data-dv-hunk-step]");
+    if (hunkStepBtn) {
+      const root = typeof panelEl === "function" ? panelEl() : null;
+      const hunks = root ? [...root.querySelectorAll(".gp-dv-hunk")] : [];
+      if (hunks.length) {
+        const step = Number(hunkStepBtn.dataset.dvHunkStep) || 1;
+        gp._hunkNavIndex = ((gp._hunkNavIndex ?? -1) + step + hunks.length) % hunks.length;
+        hunks[gp._hunkNavIndex].scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+      return;
+    }
+    if (t.closest("[data-dv-copy-path]") && gp.diffTarget?.file) {
+      copyText(gp.diffTarget.file, "已复制文件路径", 1500);
+      return;
+    }
+    if (t.closest("[data-dv-ask-ai]") && gp.diffTarget?.file) {
+      const file = gp.diffTarget.file;
+      const snippet = String((gp.diffData && gp.diffData.diff) || "").slice(0, 6000);
+      const prompt = `请审查以下 Git 变更（文件：\`${file}\`），指出潜在问题与改进建议：\n\n\`\`\`diff\n${snippet}\n\`\`\``;
+      if (window.WorkspaceTabs) WorkspaceTabs.activateCurrentSession();
+      const input = document.getElementById("input");
+      if (input) {
+        input.value = prompt;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+      }
+      if (env.ctx && env.ctx.toast) env.ctx.toast("已将文件差异填入对话输入框", "info", 2200);
+      return;
+    }
+    if (gp.busy || gp.committing) {
+      const readOnlyTab = t.closest(".gp-tab");
+      if (readOnlyTab && readOnlyTab.dataset.tab) {
+        gp.tab = readOnlyTab.dataset.tab;
+        renderTabContent();
+        return;
+      }
+      const readOnlyRow = t.closest(".gp-commit-row");
+      if (readOnlyRow && readOnlyRow.dataset.hash) return selectCommit(readOnlyRow.dataset.hash);
+      return;
+    }
     if (id === "gp-continue") return GitConflictUi.finish({ ctx: env.ctx, gp, done: afterOp }, false);
     if (id === "gp-abort") return GitConflictUi.finish({ ctx: env.ctx, gp, done: afterOp }, true);
     const conflictFile = t.closest("[data-conflict-file]");
@@ -36,7 +87,6 @@ window.GitPanelEvents = {
     if (id === "gp-undo") return GitPanelOps.doUndo(env.ctx, gp, afterOp);
     if (id === "gp-hist-more") return loadMoreLog();
     if (dispatchDiffClick(t, e)) return;
-    if (id === "gp-close" || id === "gp-close-err") return requestClose();
     if (id === "gp-init-repo") return initRepo(btn);
     if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
     if (id === "gp-clone-repo") return cloneRepository();
@@ -59,18 +109,6 @@ window.GitPanelEvents = {
     if (id === "gp-ai-reset") return resetAiPrompt();
     if (id === "gp-commit") return GitPanelOps.doCommit(env.ctx, gp, afterOp, { push: false });
     if (id === "gp-commit-push") return GitPanelOps.doCommit(env.ctx, gp, afterOp, { push: true });
-    if (id === "gp-cd-close") {
-      gp.detailHash = "";
-      gp.detail = null;
-      updateHistorySelection();
-      return;
-    }
-    if (id === "gp-cd-copy") {
-      if (gp.detail) {
-        copyText(gp.detail.full, `已复制 ${gp.detail.short}`, 1500);
-      }
-      return;
-    }
 
     const ctxItem = t.closest("[data-ctx]");
     if (ctxItem) {
@@ -79,7 +117,14 @@ window.GitPanelEvents = {
       closeCtxMenu();
       if (act === "tag" && menu) return openTagDialog(menu);
       if (act === "tag-quick" && menu && menu.nextTag) {
-        return GitPanelOps.doCreateTag(env.ctx, gp, afterOp, { name: menu.nextTag, hash: menu.hash, push: true });
+        const confirmTag = env.ctx && typeof env.ctx.confirmDialog === "function"
+          ? env.ctx.confirmDialog({
+            title: `打标签并推送 ${menu.nextTag}？`,
+            message: `将在提交 ${menu.short || menu.hash} 上创建标签 ${menu.nextTag} 并立即推送到远端 origin（可能触发发布流水线）。`,
+            okText: "创建并推送",
+          })
+          : Promise.resolve(true);
+        return confirmTag.then((ok) => ok && GitPanelOps.doCreateTag(env.ctx, gp, afterOp, { name: menu.nextTag, hash: menu.hash, push: true }));
       }
       if (act === "copy" && menu) {
         copyText(menu.hash, `已复制 ${menu.short}`, 1500);

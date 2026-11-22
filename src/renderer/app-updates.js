@@ -547,8 +547,16 @@ async function runPiUpdate() {
 
 let appRelaunchRequested = false;
 
-function requestAppRelaunch(delay = 0) {
+async function requestAppRelaunch(delay = 0, { skipConfirm = false } = {}) {
   if (appRelaunchRequested) return;
+  if (!skipConfirm && typeof confirmDialog === "function") {
+    const runningCount = state.runningSessions ? state.runningSessions.size : 0;
+    const message = runningCount > 0
+      ? `当前有 ${runningCount} 个会话正在运行，重启后会尝试自动恢复。确定立即重启 PI Desktop？`
+      : "确定重新启动 PI Desktop？";
+    const ok = await confirmDialog({ title: "重启应用", message, okText: "立即重启", danger: runningCount > 0 });
+    if (!ok) return;
+  }
   appRelaunchRequested = true;
   els.btnRelaunch.disabled = true;
   els.btnSettingsRelaunch.disabled = true;

@@ -14,17 +14,27 @@ window.DbAgentApproval = (() => {
 
   const esc = (value) => window.Markdown.escapeHtml(String(value == null ? "" : value));
 
+  function updateQueueBadge() {
+    if (!current || !current.overlay) return;
+    const badge = current.overlay.querySelector(".db-approval-queue");
+    if (!badge) return;
+    badge.hidden = !queue.length;
+    badge.textContent = queue.length ? `还有 ${queue.length} 条待审批` : "";
+  }
+
   function enqueue(request) {
     if (!request || !request.id) return;
     if ((current && current.request.id === request.id) || queue.some((item) => item.id === request.id)) return;
     queue.push(request);
     pump();
+    updateQueueBadge();
   }
 
   function dismiss(id) {
     const index = queue.findIndex((item) => item.id === id);
     if (index >= 0) queue.splice(index, 1);
     if (current && current.request.id === id) close();
+    updateQueueBadge();
   }
 
   function pump() {
@@ -44,7 +54,7 @@ window.DbAgentApproval = (() => {
     overlay.className = "modal-overlay db-approval-overlay";
     overlay.innerHTML = `
       <div class="modal db-approval${danger ? " danger" : ""}" role="alertdialog" aria-modal="true" aria-labelledby="db-approval-title">
-        <h3 id="db-approval-title">${danger ? "AI 请求执行高危数据库语句" : "AI 请求修改数据库"}</h3>
+        <h3 id="db-approval-title">${danger ? "AI 请求执行高危数据库语句" : "AI 请求修改数据库"}<span class="db-approval-queue" ${queue.length ? "" : "hidden"}>${queue.length ? `还有 ${queue.length} 条待审批` : ""}</span></h3>
         <dl class="db-approval-meta">
           <dt>数据源</dt><dd>${esc(request.source && request.source.name)}<span class="db-approval-type">${esc(request.source && request.source.type)}</span></dd>
           ${request.scope ? `<dt>库 / Schema</dt><dd>${esc(request.scope)}</dd>` : ""}
@@ -55,11 +65,16 @@ window.DbAgentApproval = (() => {
         <pre class="db-approval-sql"><code>${esc(request.sql)}</code></pre>
         <div class="db-approval-note">执行后立即提交，无法通过 AI 撤销。<span class="db-approval-countdown">${esc(remainingText(request))}</span></div>
         <div class="modal-buttons">
+          <button class="btn" type="button" data-approval-copy style="margin-right:auto">复制 SQL</button>
           <button class="btn" data-approval="reject">拒绝</button>
           <button class="btn ${danger ? "btn-stop" : "btn-send"}" data-approval="approve">执行</button>
         </div>
       </div>`;
     overlay.addEventListener("click", (event) => {
+      if (event.target.closest("[data-approval-copy]")) {
+        if (typeof copyText === "function") copyText(request.sql || "", "已复制 SQL");
+        return;
+      }
       const button = event.target.closest("[data-approval]");
       if (button) respond(request.id, button.dataset.approval === "approve");
     });

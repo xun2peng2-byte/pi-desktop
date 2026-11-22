@@ -116,7 +116,28 @@ function syncEmDiagnosisUi() {
   if (emTab === "extensions" && els.extensionsModal.querySelector("#em-content")) renderEmContent();
 }
 
-function closeExtensionManager() {
+let emClosing = false;
+
+async function closeExtensionManager() {
+  if (emClosing) return;
+  const dirtyEditor = [...els.extensionsModal.querySelectorAll("textarea")].some(
+    (area) => area.defaultValue !== area.value && !area.readOnly && !area.disabled
+  );
+  if (dirtyEditor && typeof confirmDialog === "function") {
+    emClosing = true;
+    try {
+      const ok = await confirmDialog({
+        title: "有未保存的编辑",
+        message: "当前扩展/配置编辑尚未保存，确定关闭并放弃修改？",
+        okText: "放弃修改",
+        danger: true,
+      });
+      if (!ok) return;
+    } finally {
+      emClosing = false;
+    }
+  }
+  if (emPkgOp) toast("扩展包任务将在后台继续执行", "info", 2800);
   emRenderSeq += 1;
   emDiagRequestSeq += 1;
   emDiagPendingSeq = null;

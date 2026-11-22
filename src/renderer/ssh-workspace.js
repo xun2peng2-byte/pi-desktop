@@ -473,9 +473,9 @@ window.SshWorkspace = (() => {
     if (!conn) return;
     const live = [...conn.shells.values()].filter((shell) => !shell.exited).length;
     const busy = [...conn.shells.values()].some((shell) => shell.ai.busy);
-    if ((live > 1 || busy) && !await ctx.confirmDialog({
+    if ((live >= 1 || busy) && !await ctx.confirmDialog({
       title: "关闭 SSH 连接",
-      message: `将断开「${conn.connection.name}」的 ${live} 个终端${busy ? "，并停止正在进行的 AI 任务" : ""}。`,
+      message: `将断开「${conn.connection.name}」的 ${live} 个活动终端${busy ? "，并停止正在进行的 AI 任务" : ""}。`,
       okText: "关闭",
       danger: true,
     })) return;
@@ -522,6 +522,10 @@ window.SshWorkspace = (() => {
     } catch (error) {
       if (note) note.innerHTML = `<div class="ssh-error">${esc(errorText(error))}</div><button class="btn" data-sshw-retry>重试</button>`;
       else ctx.showErrorToast(`「${conn.connection.name}」新终端打开失败`, errorText(error));
+      const sftpList = $("[data-sshw-files]", conn.el);
+      if (sftpList && !conn.sftp) {
+        sftpList.innerHTML = `<div class="sshw-empty">终端连接失败，SFTP 未就绪</div>`;
+      }
       return null;
     }
   }
@@ -1330,11 +1334,16 @@ window.SshWorkspace = (() => {
     if (shell.conn.el.classList.contains("ai-collapsed")) toggleAi(shell.conn, true);
     // 用户不在 SSH 工作区或不在这个终端：提示一下，免得 AI 一直等。
     if (!visible || activeConnId !== shell.conn.id || shell.conn.activeShellId !== shell.id) {
-      ctx.toast(`「${shell.conn.connection.name}」的 AI 请求执行命令，等待你确认`, "warning", 5000);
+      ctx.toast(`「${shell.conn.connection.name}」的 AI 请求执行命令，等待你确认`, "warning", 6000);
+      renderTabs();
+      renderTermTabs(shell.conn);
     } else {
       setTimeout(() => {
-        const card = $(`[data-approval="${CSS.escape(approval.id)}"] [data-approval-act="run"]`, shell.conn.el);
-        if (card && !document.activeElement?.matches?.("textarea, input")) card.focus({ preventScroll: true });
+        // 高危命令默认聚焦「拒绝」，普通命令才聚焦「执行」，避免误按回车/空格造成生产事故
+        const preferred = approval.level === "danger" ? "reject" : "run";
+        const btn = $(`[data-approval="${CSS.escape(approval.id)}"] [data-approval-act="${preferred}"]`, shell.conn.el)
+          || $(`[data-approval="${CSS.escape(approval.id)}"] [data-approval-act="reject"]`, shell.conn.el);
+        if (btn && !document.activeElement?.matches?.("textarea, input")) btn.focus({ preventScroll: true });
         scrollAi(shell.conn, true);
       }, 0);
     }

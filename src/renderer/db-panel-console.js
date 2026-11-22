@@ -260,6 +260,8 @@ window.DbConsole = (() => {
     ta.setRangeText(item.label, start, ta.selectionStart, "end");
     closeCompletion(c);
     refreshHighlight(c);
+    notifyChange(c);
+    if (typeof updateCaretStatus === "function") updateCaretStatus(c);
     ta.focus();
   }
 
@@ -348,9 +350,13 @@ window.DbConsole = (() => {
         host.addEventListener("ui-select:change", (e) => {
           if (kind === "db") tab.db = e.detail.value || null;
           else tab.schema = e.detail.value || null;
+          const scopeLabel = e.detail.value || "";
+          const baseName = tab.sourceName || String(tab.title || "").split(" · ")[0] || "控制台";
+          tab.title = scopeLabel ? `${baseName} · ${scopeLabel} · 控制台` : `${baseName} · 控制台`;
           c.columnsCache.clear();
           loadCompletionTables(c);
           if (typeof tab.onChange === "function") tab.onChange();
+          if (c.panel && typeof c.panel.renderTabs === "function") c.panel.renderTabs();
           c.ctx.toast(`已切换到 ${e.detail.label}`, "info", 1600);
         });
       })
@@ -372,12 +378,13 @@ window.DbConsole = (() => {
     if (!c.findInput) return;
     c.findInput.addEventListener("input", () => {
       c.findIndex = 0;
-      runFind(c, 0);
+      runFind(c, 0, { focusEditor: false });
     });
     c.findInput.addEventListener("keydown", (ev) => {
+      if (typeof PiPlatform !== "undefined" && PiPlatform.isImeKey && PiPlatform.isImeKey(ev)) return;
       if (ev.key === "Enter") {
         ev.preventDefault();
-        runFind(c, ev.shiftKey ? -1 : 1);
+        runFind(c, ev.shiftKey ? -1 : 1, { focusEditor: false });
       } else if (ev.key === "Escape") {
         ev.preventDefault();
         closeFind(c);
@@ -411,7 +418,7 @@ window.DbConsole = (() => {
     return out;
   }
 
-  function runFind(c, delta) {
+  function runFind(c, delta, { focusEditor = true } = {}) {
     if (!c.findInput) return;
     const query = c.findInput.value;
     const matches = findMatches(c.input.value, query);
@@ -423,8 +430,14 @@ window.DbConsole = (() => {
     c.findIndex = (Number(c.findIndex) || 0) % matches.length;
     if (delta) c.findIndex = (c.findIndex + delta + matches.length) % matches.length;
     const start = matches[c.findIndex];
-    c.input.focus();
+    // 增量查找时不从查找框抢走焦点，避免用户输入第二个字符直接打进 SQL 编辑器
+    const wasFindFocused = document.activeElement === c.findInput;
     c.input.setSelectionRange(start, start + query.length);
+    // 滚动编辑器大致到匹配行位置
+    const lineNo = c.input.value.slice(0, start).split("\n").length - 1;
+    const lineHeight = parseFloat(getComputedStyle(c.input).lineHeight) || 20;
+    c.input.scrollTop = Math.max(0, lineNo * lineHeight - c.input.clientHeight / 3);
+    if (focusEditor && !wasFindFocused) c.input.focus();
     if (count) count.textContent = `${c.findIndex + 1}/${matches.length}`;
   }
 
@@ -772,7 +785,7 @@ window.DbConsole = (() => {
     const head = rec.columns.map((col) => escCsv(col.name)).join(",");
     const body = rec.rows.map((r) => rec.columns.map((col) => escCsv(r[col.name])).join(",")).join("\n");
     c.ctx.api.dbSaveExport({
-      content: head + "\n" + body,
+      content: "\uFEFF" + head + "\n" + body,
       defaultName: "result.csv",
       filters: [{ name: "CSV", extensions: ["csv"] }],
     }).then((r) => {

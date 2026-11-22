@@ -241,20 +241,24 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     }
   }
 
+  let unreadSnapshot = new Set();
+
   function renderRow(item) {
     const row = document.createElement("button");
     row.type = "button";
-    row.className = `notif-row ${item.kind} ${item.level || "info"}`;
+    const isUnread = unreadSnapshot.has(item.id);
+    row.className = `notif-row ${item.kind} ${item.level || "info"}${isUnread ? " unread" : ""}`;
     row.dataset.id = item.id;
     const canOpen = !!(item.sessionFile || item.detail);
     row.title = item.detail ? `${item.message}\n\n${item.detail}` : item.message;
+    const openLabel = item.sessionFile ? "跳转" : "查看详情";
     row.innerHTML =
       `<span class="notif-kind">${esc(kindLabel(item))}</span>` +
       '<span class="notif-main">' +
       '<span class="notif-title"></span>' +
       '<span class="notif-sub"></span>' +
       "</span>" +
-      (canOpen ? '<span class="notif-open" aria-hidden="true">跳转</span>' : "");
+      (canOpen ? `<span class="notif-open" aria-hidden="true">${openLabel}</span>` : "");
     row.querySelector(".notif-title").textContent = item.message;
     row.querySelector(".notif-sub").textContent = subtitle(item, Date.now());
     return row;
@@ -263,7 +267,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
   function render() {
     if (!panel || panel.hidden) return;
     const items = store.list();
-    const unread = store.unreadTaskCount();
+    const unread = Math.max(store.unreadTaskCount(), unreadSnapshot.size);
     if (countEl) {
       countEl.hidden = unread <= 0;
       countEl.textContent = unread > 0 ? `${badgeText(unread)} 条未读` : "";
@@ -327,10 +331,13 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     ensurePanel();
     const shouldOpen = open != null ? open : panel.hidden;
     if (!shouldOpen) {
+      unreadSnapshot.clear();
       panel.hidden = true;
       if (ctx.els.btnNotifications) ctx.els.btnNotifications.setAttribute("aria-expanded", "false");
       return;
     }
+    // 保留本次打开期间的未读高亮快照，同时清零角标，避免未读数一闪而逝
+    unreadSnapshot = new Set(store.list().filter((item) => item.kind === "task" && !item.seen).map((item) => item.id));
     position();
     panel.hidden = false;
     render();
@@ -387,7 +394,7 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
 
   function showApproval({ sessionFile, sessionTitle } = {}) {
     const title = `「${sessionTitle || "会话"}」等待你确认`;
-    const el = notify(title, "warning", { sessionFile, sessionTitle, ms: 12000 });
+    const el = notify(title, "warning", { kind: "task", sessionFile, sessionTitle, ms: 12000 });
     if (el && sessionFile) {
       el.classList.add("clickable");
       el.addEventListener("click", (event) => {

@@ -55,6 +55,7 @@
 .terminal-resizer.dragging::after { background: var(--accent-border); }
 body.terminal-row-resizing { cursor: row-resize; user-select: none; }
 body.terminal-row-resizing * { cursor: row-resize !important; }
+body.terminal-row-resizing iframe { pointer-events: none; }
 body.terminal-row-resizing .terminal-panel { transition: none; }
 
 .terminal-panel-head {

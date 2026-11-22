@@ -3,7 +3,7 @@
 // contenteditable 保留粘贴内容的语义格式；value 仍暴露 Markdown，兼容原有发送链路。
 function installRichComposerInput(input) {
   if (!input || input.tagName === "TEXTAREA") return;
-  const droppedTags = new Set(["SCRIPT", "STYLE", "META", "LINK", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
+  const droppedTags = new Set(["SCRIPT", "STYLE", "META", "LINK", "TITLE", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
   const blockTags = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DIV", "FOOTER", "HEADER", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "UL"]);
   // Chromium 编辑兼容：零尺寸、无 src 的原子节点隔开粘贴格式，且原生重做能恢复光标。
   // 不塞空格/零宽字符，不发图片请求；空 alt 图片会被 sanitizeHtml 剔除，序列化也无正文。
@@ -22,19 +22,54 @@ function installRichComposerInput(input) {
     return node.querySelector("code")?.className.match(/(?:^|\s)language-([\w#+.-]+)(?=\s|$)/)?.[1] || "";
   }
 
-  function cleanNode(node) {
+  function hasInlineSibling(node, direction) {
+    for (let cursor = node[direction]; cursor; cursor = cursor[direction]) {
+      if (cursor.nodeType === Node.COMMENT_NODE) continue;
+      if (cursor.nodeType === Node.TEXT_NODE) {
+        if (cursor.data.trim()) return true;
+        continue;
+      }
+      if (cursor.nodeType !== Node.ELEMENT_NODE || droppedTags.has(cursor.tagName)) continue;
+      if (cursor.tagName === "BR" || cursor.tagName === "HR" || blockTags.has(cursor.tagName)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function normalizeClipboardTextNode(node) {
+    const data = node.data;
+    if (!data.trim()) {
+      if (node.parentNode && [...node.parentNode.children].some((child) => blockTags.has(child.tagName))) return null;
+      if (!/[\r\n]/.test(data)) return document.createTextNode(data);
+      return hasInlineSibling(node, "previousSibling") && hasInlineSibling(node, "nextSibling")
+        ? document.createTextNode(" ")
+        : null;
+    }
+    if (!/[\r\n]/.test(data)) return document.createTextNode(data);
+    let normalized = data.replace(/[ \t]*\r?\n[ \t]*/g, " ");
+    if (/^[ \t]*\r?\n/.test(data) && !hasInlineSibling(node, "previousSibling")) normalized = normalized.replace(/^ /, "");
+    if (/\r?\n[ \t]*$/.test(data) && !hasInlineSibling(node, "nextSibling")) normalized = normalized.replace(/ $/, "");
+    return normalized ? document.createTextNode(normalized) : null;
+  }
+
+  function cleanNode(node, options = {}) {
+    const { normalizeWhitespace = false, preserveWhitespace = false } = options;
     if (node.nodeType === Node.TEXT_NODE) {
-      if (!node.data.trim() && node.parentNode && [...node.parentNode.children].some((child) => blockTags.has(child.tagName))) return null;
-      return document.createTextNode(node.data);
+      if (normalizeWhitespace && !preserveWhitespace) return normalizeClipboardTextNode(node);
+      if (!preserveWhitespace && !node.data.trim() && node.parentNode && [...node.parentNode.children].some((child) => blockTags.has(child.tagName))) return null;
+      return document.createTextNode(normalizeWhitespace ? node.data.replace(/\r\n?/g, "\n") : node.data);
     }
     if (node.nodeType !== Node.ELEMENT_NODE || droppedTags.has(node.tagName)) return null;
     if (node.matches(quoteRemoveSelector)) return null;
     if (node.tagName === "IMG") return node.alt ? document.createTextNode(node.alt) : null;
     if (node.tagName === "BR" || node.tagName === "HR") return document.createElement(node.tagName.toLowerCase());
 
+    const style = node.style || {};
+    const keepSpace = preserveWhitespace || node.tagName === "PRE" || node.matches(quoteSelector) || /^pre(?:-wrap|-line)?$/i.test(style.whiteSpace || "");
+    const childOptions = keepSpace === preserveWhitespace ? options : { normalizeWhitespace, preserveWhitespace: keepSpace };
     const children = document.createDocumentFragment();
     for (const child of node.childNodes) {
-      const clean = cleanNode(child);
+      const clean = cleanNode(child, childOptions);
       if (clean) children.appendChild(clean);
     }
 
@@ -56,9 +91,11 @@ function installRichComposerInput(input) {
     if (node.tagName === "PRE") {
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = node.textContent || "";
+      const raw = String(node.textContent || "").replace(/\r\n?/g, "\n");
+      code.textContent = normalizeWhitespace ? raw.replace(/(?:\n[ \t]*)+$/, "") : raw;
       const language = codeLanguage(node);
       if (language) code.className = `language-${language}`;
+      if (normalizeWhitespace && !node.querySelector("code")) pre.dataset.composerPlainPre = "1";
       pre.appendChild(code);
       return pre;
     }
@@ -73,7 +110,6 @@ function installRichComposerInput(input) {
       return element;
     }
 
-    const style = node.style || {};
     const wrappers = [];
     if (/^(bold|bolder|[6-9]00)$/i.test(style.fontWeight || "")) wrappers.push("strong");
     if (/italic|oblique/i.test(style.fontStyle || "")) wrappers.push("em");
@@ -89,18 +125,71 @@ function installRichComposerInput(input) {
     return result;
   }
 
-  function sanitizeHtml(html, unwrapParagraph = false) {
+  function singleInlineInnerHtml(element) {
+    if (![...element.children].some((child) => blockTags.has(child.tagName))) return element.innerHTML;
+    if (element.childNodes.length === 1 && element.firstElementChild?.matches("p, div") &&
+        ![...element.firstElementChild.children].some((child) => blockTags.has(child.tagName))) {
+      return element.firstElementChild.innerHTML;
+    }
+    return null;
+  }
+
+  function unwrapSingleClipboardBlock(holder) {
+    if (holder.childNodes.length !== 1 || !holder.firstElementChild) return null;
+    const only = holder.firstElementChild;
+    if (only.matches("p, div, h1, h2, h3, h4, h5, h6")) return only.innerHTML;
+    if (only.tagName === "PRE") {
+      const text = only.querySelector("code")?.textContent ?? only.textContent ?? "";
+      if (text.includes("\n")) return null;
+      const temp = document.createElement("div");
+      if (only.dataset.composerPlainPre === "1") {
+        temp.textContent = text;
+      } else {
+        const code = document.createElement("code");
+        code.textContent = text;
+        temp.appendChild(code);
+      }
+      return temp.innerHTML;
+    }
+    if (only.matches("ul, ol")) {
+      const items = [...only.children].filter((child) => child.tagName === "LI");
+      return items.length === 1 ? singleInlineInnerHtml(items[0]) : null;
+    }
+    if (only.tagName === "LI") return singleInlineInnerHtml(only);
+    if (only.tagName === "BLOCKQUOTE" && !only.matches(quoteSelector)) return singleInlineInnerHtml(only);
+    if (only.tagName === "TABLE") {
+      const cells = [...only.querySelectorAll("th, td")];
+      return cells.length === 1 ? singleInlineInnerHtml(cells[0]) : null;
+    }
+    return null;
+  }
+
+  function sanitizeHtml(html, options = false) {
+    const opts = typeof options === "boolean"
+      ? { unwrapBlock: options, normalizeWhitespace: options, inlineContext: false }
+      : { unwrapBlock: false, normalizeWhitespace: false, inlineContext: false, ...(options || {}) };
     const template = document.createElement("template");
     template.innerHTML = String(html || "");
     const holder = document.createElement("div");
     for (const child of template.content.childNodes) {
-      const clean = cleanNode(child);
+      const clean = cleanNode(child, { normalizeWhitespace: opts.normalizeWhitespace, preserveWhitespace: false });
       if (clean) holder.appendChild(clean);
     }
-    // 单段落剪贴板只是行内片段的外壳，不能让 Chromium 在前后补换行。
-    if (unwrapParagraph && holder.childNodes.length === 1 && holder.firstElementChild?.matches("p, div")) {
-      return holder.firstElementChild.innerHTML;
+    // 外部复制的单段/单行块外壳（段落、标题、单条列表、单元格、IDE 单行 <pre>）只是行内片段容器，
+    // 拆包后再插入，避免 Chromium 在前后强制补换行。
+    if (opts.unwrapBlock) {
+      const unwrapped = unwrapSingleClipboardBlock(holder);
+      if (unwrapped !== null) return unwrapped;
+      // 句中粘贴多段富文本时，拆开首段 <p>/<div> 外壳，不把当前行强行折断。
+      if (opts.inlineContext && holder.firstChild === holder.firstElementChild && holder.firstElementChild?.matches("p, div") &&
+          holder.firstElementChild.textContent.trim()) {
+        const first = holder.firstElementChild;
+        const fragment = document.createDocumentFragment();
+        while (first.firstChild) fragment.appendChild(first.firstChild);
+        holder.replaceChild(fragment, first);
+      }
     }
+    for (const pre of holder.querySelectorAll("pre[data-composer-plain-pre]")) delete pre.dataset.composerPlainPre;
     return holder.innerHTML;
   }
 
@@ -154,9 +243,12 @@ function installRichComposerInput(input) {
       case "TABLE": return tableMarkdown(node);
       case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":
         return `${"#".repeat(Number(node.tagName[1]))} ${content().trim()}`;
-      case "P": case "DIV":
+      case "P": case "DIV": {
         // Chromium 用 <div><br></div> 表示空行，BR 只是光标占位，不是第二个换行。
-        return node.childNodes.length === 1 && node.firstChild.nodeName === "BR" ? "" : content();
+        const meaningful = [...node.childNodes].filter((child) =>
+          !(child.nodeType === Node.ELEMENT_NODE && child.hasAttribute("data-composer-boundary")));
+        return meaningful.length === 1 && meaningful[0].nodeName === "BR" ? "" : content();
+      }
       default: return content();
     }
   }
@@ -301,11 +393,43 @@ function installRichComposerInput(input) {
     }
   }
 
-  function insertHtml(html, fallbackText = "") {
-    const clean = sanitizeHtml(html, true);
+  function hasInlinePrefixBeforeCaret() {
+    const start = selectionOffsets().start;
+    if (start <= 0) return false;
+    const before = markdownValue().slice(0, start);
+    const lastNewline = before.lastIndexOf("\n");
+    return before.slice(lastNewline + 1).trim().length > 0;
+  }
+
+  function appendTypingBoundary(cleanHtml, markerId = "") {
+    const boundaryHtml = markerId ? typingBoundary.replace("<img ", `<img id="${markerId}" `) : typingBoundary;
+    const template = document.createElement("template");
+    template.innerHTML = cleanHtml;
+    const last = template.content.lastChild;
+    if (last && last.nodeType === Node.ELEMENT_NODE) {
+      let target = null;
+      if (last.matches("p, div, h1, h2, h3, h4, h5, h6, li")) target = last;
+      else if (last.matches("ul, ol") && last.lastElementChild?.tagName === "LI") target = last.lastElementChild;
+      if (target) {
+        const marker = document.createElement("template");
+        marker.innerHTML = boundaryHtml;
+        const boundaryNode = marker.content.firstChild;
+        if (target.childNodes.length === 1 && target.firstChild.nodeName === "BR") target.insertBefore(boundaryNode, target.firstChild);
+        else target.appendChild(boundaryNode);
+        return template.innerHTML;
+      }
+    }
+    return cleanHtml + boundaryHtml;
+  }
+
+  function insertHtml(html, fallbackText = "", options = {}) {
+    const { alreadySanitized = false, normalizeWhitespace = true, inlineContext = hasInlinePrefixBeforeCaret() } = options;
+    const clean = alreadySanitized
+      ? String(html || "")
+      : sanitizeHtml(html, { unwrapBlock: true, normalizeWhitespace, inlineContext });
     if (!clean) return insertText(fallbackText);
     const markerId = `composer-paste-${++pasteSeq}`;
-    const insert = clean + typingBoundary.replace("<img ", `<img id="${markerId}" `);
+    const insert = appendTypingBoundary(clean, markerId);
     const before = input.innerHTML;
     try {
       document.execCommand("insertHTML", false, insert);
@@ -369,43 +493,134 @@ function installRichComposerInput(input) {
     },
   });
 
+  function findDomPositionAtOffset(targetOffset) {
+    let remaining = Math.max(0, Number(targetOffset) || 0);
+    const walker = document.createTreeWalker(input, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let node;
+    let lastText = null;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const len = node.nodeValue ? node.nodeValue.length : 0;
+        if (remaining <= len) return { node, offset: remaining };
+        remaining -= len;
+        lastText = node;
+      } else if (node.tagName === "BR") {
+        if (remaining <= 1) {
+          const parent = node.parentNode || input;
+          const idx = Array.prototype.indexOf.call(parent.childNodes, node);
+          return { node: parent, offset: remaining === 0 ? idx : idx + 1 };
+        }
+        remaining -= 1;
+      }
+    }
+    if (lastText) return { node: lastText, offset: lastText.nodeValue.length };
+    return { node: input, offset: input.childNodes.length };
+  }
+
   input.setSelectionRange = (start, end = start) => {
+    const selection = window.getSelection();
+    if (!selection) return;
     if (start <= 0 && end <= 0) {
       const range = document.createRange();
       range.selectNodeContents(input);
       range.collapse(true);
-      const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
-    } else {
+      return;
+    }
+    const maxLen = markdownValue().length;
+    if (start >= maxLen && end >= maxLen) {
+      placeCaretAtEnd();
+      return;
+    }
+    try {
+      const a = findDomPositionAtOffset(start);
+      const b = end === start ? a : findDomPositionAtOffset(end);
+      const range = document.createRange();
+      range.setStart(a.node, a.offset);
+      range.setEnd(b.node, b.offset);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch {
       placeCaretAtEnd();
     }
   };
   input.setRangeText = (replacement, start, end, selectionMode = "preserve") => {
-    const range = selectionRange();
-    if (range && input.selectionStart === start && input.selectionEnd === end) {
-      range.deleteContents();
-      const inserted = document.createTextNode(String(replacement));
-      range.insertNode(inserted);
-      range.selectNode(inserted);
-      if (selectionMode !== "select") range.collapse(selectionMode === "start");
+    const text = String(replacement);
+    const hasQuote = !!input.querySelector("blockquote[data-composer-quote]");
+    let range = selectionRange();
+    if (!range || input.selectionStart !== start || input.selectionEnd !== end) {
+      if (!hasQuote) {
+        try {
+          const a = findDomPositionAtOffset(start);
+          const b = findDomPositionAtOffset(end);
+          range = document.createRange();
+          range.setStart(a.node, a.offset);
+          range.setEnd(b.node, b.offset);
+        } catch {
+          range = null;
+        }
+      } else {
+        // 含引用块时仅尝试在当前光标所在文本节点局部替换，避免破坏引用块结构
+        const active = selectionRange();
+        if (active && active.collapsed && active.startContainer.nodeType === Node.TEXT_NODE) {
+          const delta = end - start;
+          const localEnd = active.startOffset;
+          const localStart = Math.max(0, localEnd - delta);
+          if (localEnd >= localStart) {
+            range = document.createRange();
+            range.setStart(active.startContainer, localStart);
+            range.setEnd(active.startContainer, localEnd);
+          }
+        }
+      }
+    }
+    if (range) {
       const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
+      if (selection) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      // 优先通过 execCommand 保持原生 Ctrl/Cmd+Z 撤销栈
+      let replaced = false;
+      try {
+        replaced = text
+          ? document.execCommand("insertText", false, text)
+          : document.execCommand("delete", false);
+      } catch {
+        replaced = false;
+      }
+      if (!replaced) {
+        range.deleteContents();
+        if (text) {
+          const inserted = document.createTextNode(text);
+          range.insertNode(inserted);
+          range.selectNode(inserted);
+          if (selectionMode !== "select") range.collapse(selectionMode === "start");
+        } else {
+          range.collapse(true);
+        }
+        if (selection) {
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
       syncEmpty();
       return;
     }
     const value = markdownValue();
-    input.value = value.slice(0, start) + replacement + value.slice(end);
-    input.setSelectionRange(start + String(replacement).length, start + String(replacement).length);
+    input.value = value.slice(0, start) + text + value.slice(end);
+    input.setSelectionRange(start + text.length, start + text.length);
   };
   input.insertClipboardHtml = insertHtml;
   input.insertPlainText = insertText;
+  input.hasInlinePrefixBeforeCaret = hasInlinePrefixBeforeCaret;
+  input.sanitizeClipboardHtml = (html, options = {}) => sanitizeHtml(html, { unwrapBlock: true, normalizeWhitespace: true, ...options });
   input.getRichHtml = () => sanitizeHtml(input.innerHTML);
   input.setRichHtml = (html) => {
     const template = document.createElement("template");
     const clean = sanitizeHtml(html);
-    template.innerHTML = clean ? clean + typingBoundary : "";
+    template.innerHTML = clean ? appendTypingBoundary(clean) : "";
     input.replaceChildren(template.content);
     syncEmpty();
   };
@@ -724,43 +939,91 @@ function clipboardEmbeddedImages(html) {
   return { sources, html: template.innerHTML };
 }
 
-// 外部复制（终端、编辑器、整段网页选择）常在末尾附带换行/空行，粘贴后不应多出一行。
+// 外部复制（终端、编辑器、整段网页选择）常在首尾附带空白换行或空段落，粘贴后不应多出一行。
 function trimPasteBreak(text, html) {
-  const plain = String(text || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+  const plain = String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/(?:\n[ \t]*)+$/, "");
   if (!html) return { text: plain, html };
   const template = document.createElement("template");
   template.innerHTML = html;
-  trimEmptyTail(template.content);
+  trimEmptyEdge(template.content, "firstChild");
+  trimEmptyEdge(template.content, "lastChild");
   return { text: plain, html: template.innerHTML };
 }
 
-function trimEmptyTail(node) {
-  for (let last = node.lastChild; last;) {
-    const emptyBlock = /^(P|DIV)$/.test(last.nodeName) && !last.textContent.trim() &&
-      !last.querySelector("img, hr, table, ul, ol, pre, blockquote");
-    if (last.nodeType === Node.TEXT_NODE && !last.data.trim()) last.remove();
-    else if (last.nodeType === Node.ELEMENT_NODE && (last.nodeName === "BR" || emptyBlock)) last.remove();
-    else if (last.nodeType === Node.ELEMENT_NODE && last.nodeName !== "PRE" && last.querySelector("br, p, div")) {
-      trimEmptyTail(last);
+function isRemovablePasteEdgeNode(node) {
+  if (node.nodeType === Node.COMMENT_NODE) return true;
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (node.data.trim()) return false;
+    if (/[\r\n]/.test(node.data)) return true;
+    return !!(node.parentNode && [...node.parentNode.children].some((child) => /^(P|DIV|BR|BLOCKQUOTE|PRE|UL|OL|TABLE|H[1-6])$/.test(child.nodeName)));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  if (/^(BR|META|STYLE|SCRIPT|LINK|TITLE)$/.test(node.nodeName)) return true;
+  return /^(P|DIV|SPAN)$/.test(node.nodeName) && !node.textContent.trim() &&
+    !node.querySelector("img, hr, table, ul, ol, pre, blockquote");
+}
+
+function trimEmptyEdge(node, edge) {
+  for (let child = node[edge]; child;) {
+    if (isRemovablePasteEdgeNode(child)) {
+      child.remove();
+      child = node[edge];
+      continue;
+    }
+    if (child.nodeType === Node.TEXT_NODE) {
+      const next = edge === "firstChild"
+        ? child.data.replace(/^(?:[ \t]*\r?\n)+/, "")
+        : child.data.replace(/(?:\r?\n[ \t]*)+$/, "");
+      if (next !== child.data) child.data = next;
       return;
-    } else return;
-    last = node.lastChild;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE && child.nodeName !== "PRE" &&
+        !child.matches("img, hr, table, blockquote") && child.childNodes.length) {
+      trimEmptyEdge(child, edge);
+      if (isRemovablePasteEdgeNode(child)) {
+        child.remove();
+        child = node[edge];
+        continue;
+      }
+    }
+    return;
   }
 }
 
+const RICH_PASTE_SELECTOR = "h1, h2, h3, h4, h5, h6, strong, b, em, i, s, del, strike, u, code, pre, a, blockquote, ul, ol, table, hr, sup, sub";
+
 function insertClipboardContent(html, text) {
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  const formatted = "h1, h2, h3, h4, h5, h6, strong, b, em, i, s, del, strike, u, code, pre, a, blockquote, ul, ol, table, hr, sup, sub";
-  // 网页已有语义格式时保留；纯文本及编辑器的无语义 HTML 才解析 Markdown。
-  if (text && !template.content.querySelector(formatted)) {
-    template.innerHTML = Markdown.render(text.replace(/\r\n?/g, "\n"), { editable: true });
-    if (template.content.querySelector(formatted)) {
-      const first = template.content.firstElementChild;
-      html = template.content.childElementCount === 1 && first.tagName === "P" ? first.innerHTML : template.innerHTML;
+  const inlineContext = typeof els.input.hasInlinePrefixBeforeCaret === "function" && els.input.hasInlinePrefixBeforeCaret();
+  let richHtml = "";
+  let alreadySanitized = false;
+  if (html) {
+    const clean = typeof els.input.sanitizeClipboardHtml === "function"
+      ? els.input.sanitizeClipboardHtml(html, { inlineContext })
+      : html;
+    const probe = document.createElement("template");
+    probe.innerHTML = clean;
+    if (probe.content.querySelector(RICH_PASTE_SELECTOR) || !text) {
+      richHtml = clean;
+      alreadySanitized = typeof els.input.sanitizeClipboardHtml === "function";
     }
   }
-  if (html) els.input.insertClipboardHtml(html, text);
+  // 网页/文档已有真实语义格式时保留；纯文本及无语义 HTML（如编辑器纯文本外壳、单行 <pre>）才解析 Markdown，
+  // 否则退回纯文本粘贴，避免 HTML 块外壳或句中块级 Markdown 引入多余换行。
+  if (!richHtml && text) {
+    const template = document.createElement("template");
+    template.innerHTML = Markdown.render(text.replace(/\r\n?/g, "\n"), { editable: true });
+    const first = template.content.firstElementChild;
+    const singleParagraph = template.content.childElementCount === 1 && first && first.tagName === "P";
+    const singleLine = !text.includes("\n");
+    if (template.content.querySelector(RICH_PASTE_SELECTOR)) {
+      if (singleParagraph) richHtml = first.innerHTML;
+      else if (!inlineContext && !singleLine) richHtml = template.innerHTML;
+    }
+  }
+  if (richHtml) els.input.insertClipboardHtml(richHtml, text, { alreadySanitized, inlineContext });
   else if (text) els.input.insertPlainText(text);
   els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
 }
@@ -916,6 +1179,31 @@ els.dbRefPopover.addEventListener("input", (event) => {
   if (event.target.classList.contains("db-ref-search")) renderDbRefSourceRows(event.target.value);
 });
 
+els.dbRefPopover.addEventListener("keydown", (event) => {
+  if (PiPlatform.isImeKey(event)) return;
+  const rows = [...els.dbRefPopover.querySelectorAll("[data-source-id]")];
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    hideDbRefPopover();
+    els.input.focus();
+    return;
+  }
+  if (!rows.length) return;
+  const current = rows.findIndex((row) => row.classList.contains("selected") || row === document.activeElement);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = current < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0)
+      : (current + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+    rows.forEach((row, idx) => row.classList.toggle("selected", idx === next));
+    rows[next].scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    const target = rows[current >= 0 ? current : 0];
+    if (target) target.click();
+  }
+});
+
 els.dbRefPopover.addEventListener("click", (event) => {
   event.stopPropagation();
   const row = event.target.closest("[data-source-id]");
@@ -934,7 +1222,11 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest("#btn-db-ref, #db-ref-popover")) hideDbRefPopover();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !els.dbRefPopover.classList.contains("hidden")) hideDbRefPopover();
+  if (event.key === "Escape" && !els.dbRefPopover.classList.contains("hidden")) {
+    event.preventDefault();
+    event.stopPropagation();
+    hideDbRefPopover();
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1140,21 +1432,28 @@ function renderContextReferencePopup(groups) {
   els.contextRefPopup.querySelector(".context-ref-item.selected")?.scrollIntoView({ block: "nearest" });
 }
 
+let workspaceReferenceTimer = null;
+
 function loadWorkspaceReferenceCandidates(trigger) {
+  clearTimeout(workspaceReferenceTimer);
   const rawQuery = String(trigger.query || "").trim();
   const request = ++workspaceReferenceRequest;
   workspaceReferenceQuery = rawQuery;
   workspaceReferenceCwd = state.cwd;
-  workspaceReferenceItems = [];
   const { scope, needle } = parseContextReferenceQuery(rawQuery);
   // 类型列表阶段（只输入了 @）不需要扫描文件
-  if (!state.cwd || !["all", "file", "directory"].includes(scope) || (scope === "all" && !needle)) return;
-  api.searchWorkspaceEntries(state.cwd, needle, scope === "all" ? "" : scope).then((result) => {
-    const current = findContextReferenceTrigger();
-    if (request !== workspaceReferenceRequest || !current || state.cwd !== trigger.cwd || current.query.trim() !== rawQuery) return;
-    workspaceReferenceItems = result && result.ok && Array.isArray(result.entries) ? result.entries : [];
-    renderContextReferencePopup(contextReferenceCandidates(current.query));
-  }).catch(() => {});
+  if (!state.cwd || !["all", "file", "directory"].includes(scope) || (scope === "all" && !needle)) {
+    workspaceReferenceItems = [];
+    return;
+  }
+  workspaceReferenceTimer = setTimeout(() => {
+    api.searchWorkspaceEntries(state.cwd, needle, scope === "all" ? "" : scope).then((result) => {
+      const current = findContextReferenceTrigger();
+      if (request !== workspaceReferenceRequest || !current || state.cwd !== trigger.cwd || current.query.trim() !== rawQuery) return;
+      workspaceReferenceItems = result && result.ok && Array.isArray(result.entries) ? result.entries : [];
+      renderContextReferencePopup(contextReferenceCandidates(current.query));
+    }).catch(() => {});
+  }, 110);
 }
 
 function updateContextReferencePopup() {
@@ -1494,7 +1793,11 @@ function addComposerQuote(value) {
   escaped.textContent = text;
   input.focus();
   input.setSelectionRange(input.value.length);
-  input.insertClipboardHtml(`<blockquote data-composer-quote="conversation">${escaped.innerHTML}</blockquote><div><br></div>`);
+  input.insertClipboardHtml(
+    `<blockquote data-composer-quote="conversation">${escaped.innerHTML}</blockquote><div><br></div>`,
+    "",
+    { normalizeWhitespace: false }
+  );
   input.dispatchEvent(new Event("input", { bubbles: true }));
   return true;
 }
@@ -1582,32 +1885,48 @@ els.input.addEventListener("keydown", (e) => {
       return;
     }
     if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
       hideSlashPopup();
       return;
     }
   }
-  // 输入历史回溯：光标在开头按 ↑ 逐条召回已发送消息，↓ 回到更新的/草稿
+  // 输入历史回溯：光标在首行按 ↑ 逐条召回已发送消息，末行按 ↓ 回到更新的/草稿
   if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const atStart = els.input.selectionStart === 0 && els.input.selectionEnd === 0;
-    if (e.key === "ArrowUp" && (historyNav || atStart) && inputHistory.length) {
+    const val = els.input.value;
+    const selStart = els.input.selectionStart;
+    const selEnd = els.input.selectionEnd;
+    const collapsed = selStart === selEnd;
+    const onFirstLine = collapsed && !val.slice(0, selStart).includes("\n");
+    const onLastLine = collapsed && !val.slice(selEnd).includes("\n");
+    if (e.key === "ArrowUp" && ((historyNav && onFirstLine) || (selStart === 0 && selEnd === 0)) && inputHistory.length) {
       e.preventDefault();
-      if (!historyNav) historyNav = { index: inputHistory.length, stash: els.input.value };
+      if (!historyNav) {
+        historyNav = {
+          index: inputHistory.length,
+          stash: val,
+          stashHtml: typeof els.input.getRichHtml === "function" ? els.input.getRichHtml() : "",
+        };
+      }
       if (historyNav.index > 0) {
         historyNav.index--;
         els.input.value = inputHistory[historyNav.index];
         autogrow();
         updateSendEnabled();
-        els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+        const nextVal = els.input.value;
+        const pos = nextVal.includes("\n") ? 0 : nextVal.length;
+        els.input.setSelectionRange(pos, pos);
       }
       return;
     }
-    if (e.key === "ArrowDown" && historyNav) {
+    if (e.key === "ArrowDown" && historyNav && onLastLine) {
       e.preventDefault();
       if (historyNav.index < inputHistory.length - 1) {
         historyNav.index++;
         els.input.value = inputHistory[historyNav.index];
       } else {
-        els.input.value = historyNav.stash;
+        if (historyNav.stashHtml && typeof els.input.setRichHtml === "function") els.input.setRichHtml(historyNav.stashHtml);
+        else els.input.value = historyNav.stash;
         historyNav = null;
       }
       autogrow();
@@ -1628,14 +1947,14 @@ els.input.addEventListener("keydown", (e) => {
 });
 
 function updateSendEnabled() {
-  // DSH 式主操作位：运行中空草稿显示停止，有文字或附件时原位切换为发送。
-  // 准备发送期间仍保留停止入口；Esc 在编辑草稿时也能中断当前任务。
+  // 运行中始终保留独立的停止按钮；有草稿时同时显示发送按钮（排队/插话），避免停止入口被顶掉。
   const hasDraft = !!els.input.value.trim() || state.pendingAttachments.length > 0;
-  const showStop = state.isStreaming && (composerSendPending || !hasDraft);
+  const showStop = state.isStreaming;
+  const showSend = !state.isStreaming || (hasDraft && !composerSendPending);
   const previous = document.activeElement;
   const focusedAction = previous === els.btnSend || previous === els.btnStop;
   els.btnStop.classList.toggle("hidden", !showStop);
-  els.btnSend.classList.toggle("hidden", showStop);
+  els.btnSend.classList.toggle("hidden", !showSend);
   els.btnSend.disabled = composerSendPending || !hasDraft;
   if (focusedAction && previous.classList.contains("hidden")) {
     const next = showStop ? els.btnStop : els.btnSend;
@@ -1644,13 +1963,19 @@ function updateSendEnabled() {
   updateSendButtonTip();
 }
 
-els.input.addEventListener("input", () => {
+els.input.addEventListener("input", (event) => {
   historyNav = null; // 手动编辑即退出历史游走
   autogrow();
   updateSendEnabled();
+  if (!event.isComposing) {
+    updateContextReferencePopup();
+    updateSlashPopup();
+  }
+  scheduleComposerDraftSave();
+});
+els.input.addEventListener("compositionend", () => {
   updateContextReferencePopup();
   updateSlashPopup();
-  scheduleComposerDraftSave();
 });
 updateSendEnabled();
 
@@ -1697,12 +2022,20 @@ function renderSlashPopup() {
     .join("");
   els.slashPopup.classList.remove("hidden");
   els.slashPopup.querySelectorAll(".slash-item").forEach((el) => {
+    el.addEventListener("mousemove", () => {
+      const idx = Number(el.dataset.idx);
+      if (idx !== slashIndex) {
+        slashIndex = idx;
+        els.slashPopup.querySelectorAll(".slash-item").forEach((row) => row.classList.toggle("selected", Number(row.dataset.idx) === slashIndex));
+      }
+    });
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
       slashIndex = Number(el.dataset.idx);
       pickSlashSelection();
     });
   });
+  els.slashPopup.querySelector(".slash-item.selected")?.scrollIntoView({ block: "nearest" });
 }
 
 function moveSlashSelection(delta) {
@@ -1715,8 +2048,10 @@ function pickSlashSelection() {
   if (!item) return;
   els.input.value = `/${item.name} `;
   autogrow();
+  updateSendEnabled();
   hideSlashPopup();
   els.input.focus();
+  els.input.setSelectionRange(els.input.value.length, els.input.value.length);
 }
 
 function hideSlashPopup() {

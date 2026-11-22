@@ -33,9 +33,9 @@ async function refreshGitButton(status) {
   const branch = result.branch || "Git";
   const sync = [result.behind > 0 ? `↓${result.behind}` : "", result.ahead > 0 ? `↑${result.ahead}` : ""].filter(Boolean).join(" ");
   label.textContent = branch;
-  const tip = `Git 管理（Ctrl+G）· ${branch}${sync ? " " + sync : ""}`;
+  const tip = `当前项目 Git（${branch}${sync ? " " + sync : ""}）`;
   PiTooltip.setText(els.btnGit, tip);
-  els.btnGit.setAttribute("aria-label", tip);
+  els.btnGit.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }
 
 function applyConnectData(data, { retainConversation = false } = {}) {

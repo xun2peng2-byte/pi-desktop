@@ -378,9 +378,12 @@ window.DbGrid = (() => {
     const { tab } = g;
     const ri = td.dataset.ri !== undefined ? Number(td.dataset.ri) : null;
     const ni = td.dataset.ni !== undefined ? Number(td.dataset.ni) : null;
-    // 只读（OLAP）：存量行禁改，新行（待 INSERT）仍可编辑
+    // 只读保护（OLAP 或数据源只读保护）：存量行禁改，新行（待 INSERT）在允许插入时仍可编辑
     if (tab.readonly && (ni === null || tab.allowInsert === false)) {
-      g.ctx.toast("OLAP 只读：行级修改请用 SQL 控制台执行 ALTER … UPDATE", "warning", 3200);
+      const msg = tab.allowInsert === false
+        ? "当前数据源为只读保护模式，禁止修改数据"
+        : "OLAP 只读：行级修改请用 SQL 控制台执行 ALTER … UPDATE";
+      g.ctx.toast(msg, "warning", 3200);
       return;
     }
     const col = td.dataset.col;
@@ -1030,13 +1033,16 @@ window.DbGrid = (() => {
   // ---------------------------------------------------------------------------
 
   function showCellDetail(g, td) {
-    const span = td.querySelector('[data-json="1"]');
-    if (!span) return;
+    const raw = rawCellValue(g, td);
+    const isJson = !!td.querySelector('[data-json="1"]');
+    if (!isJson && raw.length <= 80) return;
     closePopovers(g);
-    let pretty = span.textContent;
-    try {
-      pretty = JSON.stringify(JSON.parse(rawCellValue(g, td)), null, 2);
-    } catch { /* 保持原文 */ }
+    let pretty = raw;
+    if (isJson) {
+      try {
+        pretty = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch { /* 保持原文 */ }
+    }
     const pop = document.createElement("div");
     pop.className = "db-pop db-cell-pop";
     pop.innerHTML = `
@@ -1052,7 +1058,19 @@ window.DbGrid = (() => {
     pop.querySelector('[data-act="copy"]').addEventListener("click", () => {
       copyText(pretty);
     });
-    setTimeout(() => document.addEventListener("pointerdown", () => closePopovers(g), { once: true }), 0);
+    const onEsc = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePopovers(g);
+        document.removeEventListener("keydown", onEsc, true);
+      }
+    };
+    document.addEventListener("keydown", onEsc, true);
+    setTimeout(() => document.addEventListener("pointerdown", () => {
+      document.removeEventListener("keydown", onEsc, true);
+      closePopovers(g);
+    }, { once: true }), 0);
   }
 
   function rawCellValue(g, td) {
@@ -1133,9 +1151,9 @@ window.DbGrid = (() => {
       g.el.querySelector(".dbg-toolbar").appendChild(pop);
       pop.addEventListener("pointerdown", (ev) => {
         const item = ev.target.closest(".dbw-item");
-        if (!item) return;
+        if (!item || !g.whereCmp) return;
         ev.preventDefault(); // 防输入框失焦
-        cmp.index = Number(item.dataset.i);
+        g.whereCmp.index = Number(item.dataset.i);
         acceptWhereCmp(g);
       });
     }
@@ -1263,7 +1281,11 @@ window.DbGrid = (() => {
     const list = [...g.selectedRows].sort((a, b) => a - b).filter((ri) => g.tab.rows[ri]);
     let text = "";
     let cells = 0;
-    if (list.length) {
+    // 点单单元格时仅复制活动单元格；多行选中或通过行号选中时复制整行 TSV
+    if (g.selectionMode === "cell" && list.length <= 1 && g.activeCell && g.activeCell.ri != null && g.activeCell.col) {
+      text = tsvCell(cellRawText(g.tab, g.activeCell.ri, g.activeCell.col));
+      cells = 1;
+    } else if (list.length) {
       text = list.map((ri) => cols.map((c) => tsvCell(cellRawText(g.tab, ri, c))).join("\t")).join("\r\n");
       cells = list.length * cols.length;
     } else if (g.activeCell && g.activeCell.ri != null && g.activeCell.col) {
@@ -1422,18 +1444,26 @@ window.DbGrid = (() => {
 
   async function exportAll(g, format) {
     const { ctx, tab } = g;
+    if (g.transferBusy) return ctx.toast("正在执行导入/导出，请稍候…", "info", 1800);
     if (typeof ctx.api.dbExportTable !== "function") return ctx.toast("当前版本不支持全表导出", "warning", 2200);
-    const r = await ctx.api.dbExportTable(tab.sourceId, {
-      db: tab.db, schema: tab.schema, table: tab.table,
-      where: tab.where, orderBy: tab.orderBy, format,
-    });
-    if (!r || r.canceled) return;
-    if (!r.ok) return ctx.showErrorToast(`导出失败：${r.error}`);
-    ctx.toast(`已导出 ${r.rows} 行到 ${r.filePath}${r.truncated ? "（超出上限已截断）" : ""}`, "info", 4000);
+    g.transferBusy = true;
+    ctx.toast(`正在导出「${tab.table}」…`, "info", 2200);
+    try {
+      const r = await ctx.api.dbExportTable(tab.sourceId, {
+        db: tab.db, schema: tab.schema, table: tab.table,
+        where: tab.where, orderBy: tab.orderBy, format,
+      });
+      if (!r || r.canceled) return;
+      if (!r.ok) return ctx.showErrorToast(`导出失败：${r.error}`);
+      ctx.toast(`已导出 ${r.rows} 行到 ${r.filePath}${r.truncated ? "（超出上限已截断）" : ""}`, "info", 4000);
+    } finally {
+      g.transferBusy = false;
+    }
   }
 
   async function importFromFile(g) {
     const { ctx, tab } = g;
+    if (g.transferBusy) return ctx.toast("正在执行导入/导出，请稍候…", "info", 1800);
     if (tab.allowInsert === false) return ctx.toast("只读数据源不能导入", "warning", 2200);
     const columns = visibleColumns(tab).map((c) => c.name);
     const ok = await ctx.confirmDialog({
@@ -1442,14 +1472,20 @@ window.DbGrid = (() => {
       okText: "选择文件",
     });
     if (!ok) return;
-    const r = await ctx.api.dbImportFile(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, columns });
-    if (!r || r.canceled) return;
-    if (!r.ok) {
-      if (r.transactional === false) load(g);
-      return ctx.showErrorToast(`导入失败（${r.transactional === false ? "无法确认是否已写入，请刷新核对" : "已回滚"}）：${r.error}`);
+    g.transferBusy = true;
+    ctx.toast(`正在导入到「${tab.table}」…`, "info", 2200);
+    try {
+      const r = await ctx.api.dbImportFile(tab.sourceId, { db: tab.db, schema: tab.schema, table: tab.table, columns });
+      if (!r || r.canceled) return;
+      if (!r.ok) {
+        if (r.transactional === false) load(g);
+        return ctx.showErrorToast(`导入失败（${r.transactional === false ? "无法确认是否已写入，请刷新核对" : "已回滚"}）：${r.error}`);
+      }
+      ctx.toast(`已导入 ${r.imported} 行（${r.headerUsed ? "按表头匹配" : "按列顺序"}）`, "info", 3600);
+      load(g);
+    } finally {
+      g.transferBusy = false;
     }
-    ctx.toast(`已导入 ${r.imported} 行（${r.headerUsed ? "按表头匹配" : "按列顺序"}）`, "info", 3600);
-    load(g);
   }
 
   // ---------------------------------------------------------------------------
@@ -1473,17 +1509,21 @@ window.DbGrid = (() => {
       if (rn) {
         const tr = rn.closest("tr[data-row]");
         if (!tr) return;
+        g.selectionMode = "row";
         selectRow(g, Number(tr.dataset.row), ev);
         return;
       }
       const td = ev.target.closest("td.dbg-cell");
       if (td) {
         const tr = td.closest("tr[data-row]");
+        g.selectionMode = (ev.shiftKey || ev.ctrlKey || ev.metaKey) ? "row" : "cell";
         // 点数据格即选中该行（与点行号同语义：Shift 连选 / Ctrl 点选）；同格拖选文字不碰选区
         if (tr && !ev.target.closest("input, textarea, select, button, a, .dbg-editor") && !wasTextDrag(g, ev)) {
           selectRow(g, Number(tr.dataset.row), ev);
         }
         if (!ev.target.closest(".dbg-editor")) {
+          g.el.querySelectorAll("td.dbg-cell.active-cell").forEach((cell) => cell.classList.remove("active-cell"));
+          td.classList.add("active-cell");
           g.activeCell = {
             ri: td.dataset.ri !== undefined ? Number(td.dataset.ri) : null,
             ni: td.dataset.ni !== undefined ? Number(td.dataset.ni) : null,
