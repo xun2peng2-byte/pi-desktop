@@ -34,6 +34,18 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("memory:changed", listener);
     return () => ipcRenderer.removeListener("memory:changed", listener);
   },
+
+  // 外部终端 MCP 服务（Streamable HTTP）
+  externalMcpStatus: (options) => ipcRenderer.invoke("externalMcp:status", options || {}),
+  externalMcpConfigure: (patch) => ipcRenderer.invoke("externalMcp:configure", patch || {}),
+  externalMcpRotateToken: () => ipcRenderer.invoke("externalMcp:rotateToken"),
+  externalMcpSyncAntigravity: () => ipcRenderer.invoke("externalMcp:syncAntigravity"),
+  externalMcpRemoveAntigravity: () => ipcRenderer.invoke("externalMcp:removeAntigravity"),
+  onExternalMcpStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("externalMcp:status", listener);
+    return () => ipcRenderer.removeListener("externalMcp:status", listener);
+  },
   connect: (cwd, forkFrom) => ipcRenderer.invoke("pi:connect", cwd, forkFrom),
   prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   cancelPrepareProject: (cwd) => ipcRenderer.invoke("pi:cancelPrepareProject", cwd),

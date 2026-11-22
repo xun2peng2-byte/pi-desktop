@@ -75,6 +75,32 @@
 .memory-item p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); line-height: 1.6; font-size: 13px; }
 .memory-item-actions { display: flex; gap: 8px; }
 .memory-storage { overflow-wrap: anywhere; }
+.external-mcp-summary {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 14px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg-soft, transparent);
+}
+.external-mcp-state { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.external-mcp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex: none; }
+.external-mcp-dot.running { background: var(--green, #22c55e); }
+.external-mcp-endpoint { font-family: var(--mono); font-size: 12px; color: var(--text-dim); word-break: break-all; }
+.external-mcp-section-title { font-size: 12px; font-weight: 600; color: var(--text-dim); margin: 16px 0 4px; letter-spacing: 0.02em; }
+.external-mcp-tools-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.external-mcp-tool-tag {
+  font-family: var(--mono); font-size: 11px; line-height: 16px; padding: 0 6px;
+  border-radius: 6px; border: 0.5px solid var(--border-strong); color: var(--text-dim);
+}
+.external-mcp-port-input { width: 108px !important; text-align: right; font-family: var(--mono); }
+.external-mcp-token-box {
+  font-family: var(--mono); font-size: 12px; color: var(--text-dim);
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.external-mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.external-mcp-code {
+  margin: 8px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-all; overflow-x: auto; user-select: text;
+}
 @media (max-width: 720px) {
   .general-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
   .general-settings-nav { flex-direction: row; overflow-x: auto; gap: 2px; margin-bottom: 12px; }

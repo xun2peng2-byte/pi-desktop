@@ -122,6 +122,7 @@ const GeneralSettings = (() => {
       field(tab.dataset.generalPage).hidden = !selected;
     });
     if (page === "memory") MemorySettings.open(field("memory"));
+    if (page === "external-mcp") ExternalMcpSettings.open(field("external-mcp"));
   }
 
   async function openPanel(panel, trigger) {

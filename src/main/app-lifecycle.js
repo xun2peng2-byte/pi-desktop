@@ -125,7 +125,7 @@ async function initializeStartup(options) {
 }
 
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager, remoteControl, channelManager, confirmExit } = options;
+  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager, externalMcp, remoteControl, channelManager, confirmExit } = options;
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
@@ -145,6 +145,7 @@ function registerShutdown(options) {
     if (artifactBridge) artifactBridge.shutdown().catch(() => {});
     if (memoryService) memoryService.shutdown().catch(() => {});
     sshManager.shutdown().catch(() => {});
+    if (externalMcp) externalMcp.shutdown().catch(() => {});
     if (remoteControl) remoteControl.shutdown();
     channelManager.killAllChannels();
   });

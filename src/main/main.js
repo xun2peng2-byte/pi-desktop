@@ -74,6 +74,7 @@ const { errorText } = require("./error-text");
 const { ArtifactStore } = require("./artifact-store");
 const { ArtifactBridge } = require("./artifact-bridge");
 const { MemoryService } = require("./memory-service");
+const { ExternalMcpServer } = require("./external-mcp");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
 const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
@@ -645,6 +646,21 @@ const {
   prepareProject,
   allChannelsIdle,
 } = channelManager;
+const externalMcp = new ExternalMcpServer({
+  configStore,
+  codec: credentialCodec,
+  homeDir: app.getPath("home"),
+  version: app.getVersion(),
+  getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
+  sendToRenderer,
+  dbManager,
+  sshManager,
+  browserManager,
+  memoryService,
+  visionBridge,
+  imageGenerationBridge,
+});
+externalMcp.registerIpc(ipcMain);
 const remoteFileReader = createRemoteFileReader({ fs, path });
 remoteControl = new RemoteControlManager({
   configStore,
@@ -859,6 +875,7 @@ function startAgentBridges() {
     ["image generation", () => imageGenerationBridge.startBridge()],
     ["artifact", () => artifactBridge.startBridge()],
     ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
+    ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
   ];
   // 单个桥接失败只让对应工具不可用，不影响其它桥接与频道启动。
   return Promise.all(bridges.map(([name, start, onError]) => start().catch((error) => {
@@ -910,6 +927,7 @@ startAppLifecycle({
   artifactBridge,
   memoryService,
   sshManager,
+  externalMcp,
   remoteControl,
   confirmExit: () => confirmRunningSessions("退出应用"),
 });

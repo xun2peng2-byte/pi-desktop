@@ -291,7 +291,7 @@ LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");
 
 // 常规设置（含记忆页）与命令面板：首次打开时才加载。两者都在加载时绑好自己的按钮/快捷键，
 // 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
-const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "general-settings.js"];
+const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "external-mcp-settings.js", "general-settings.js"];
 const COMMAND_PALETTE_PATHS = ["command-palette.js"];
 
 function openGeneralSettings() {

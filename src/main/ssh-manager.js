@@ -958,6 +958,14 @@ class SshManager {
     return this.store.find(reference);
   }
 
+  executeReference(reference, command, options = {}) {
+    return this.executor.executeReference(reference, command, options);
+  }
+
+  transferReference(reference, options = {}) {
+    return this.executor.transferReference(reference, options);
+  }
+
   knownHostsFile() {
     return this.executor.knownHostsPath;
   }

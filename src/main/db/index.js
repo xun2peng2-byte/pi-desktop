@@ -26,6 +26,7 @@ const {
   DatabaseAgentBridge,
   createDatabaseAgentService,
   defaultScope,
+  safeError,
   validateReadOnlySql,
 } = require("./agent-tools");
 const agentPermissions = require("./agent-permissions");
@@ -991,4 +992,21 @@ function shutdown() {
   }
 }
 
-module.exports = { agentBridgeEnvironment, registerIpc, shutdown, startAgentBridge };
+function executeAgentTool(request, signal) {
+  return databaseAgentService.execute(request, signal);
+}
+
+function redactAgentError(error) {
+  let secrets = [];
+  try {
+    secrets = Object.values(loadSources()).flatMap((source) => [
+      effectiveConfig(source).password,
+      effectiveConfig(source).ssh && effectiveConfig(source).ssh.password,
+      effectiveConfig(source).ssh && effectiveConfig(source).ssh.passphrase,
+      source && source.ssh && source.ssh.keyPath,
+    ]);
+  } catch { /* use generic redaction */ }
+  return safeError(error, secrets);
+}
+
+module.exports = { agentBridgeEnvironment, executeAgentTool, redactAgentError, registerIpc, shutdown, startAgentBridge };
