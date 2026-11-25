@@ -32,6 +32,16 @@ const ExternalMcpSettings = (() => {
     return "无法定位 Antigravity CLI 配置文件";
   }
 
+  function formatClaudeCodeText(claude) {
+    if (!claude) return "";
+    const cliNote = claude.cliAvailable ? "" : "；未检测到 claude 命令，可复制接入命令手动执行";
+    if (claude.status === "synced") return `已接入 Claude Code 用户级配置（${claude.file}），新开的 claude 会话即可使用`;
+    if (claude.status === "outdated") return `Claude Code 中的配置已过期（端口或令牌已变化），请点击更新${cliNote}`;
+    if (claude.status === "invalid") return claude.error || `Claude Code 配置文件格式异常（${claude.file}）`;
+    if (claude.status === "not_configured") return `尚未接入 Claude Code（将通过 claude mcp add --scope user 写入）${cliNote}`;
+    return "无法定位 Claude Code 配置文件";
+  }
+
   function formatLastCall(timestamp) {
     if (!timestamp) return "尚无调用";
     try {
@@ -100,10 +110,10 @@ const ExternalMcpSettings = (() => {
     if (syncBtn) {
       const status = data.antigravity && data.antigravity.status;
       syncBtn.textContent = status === "synced"
-        ? "重新同步到 Antigravity CLI"
+        ? "重新同步"
         : status === "outdated"
-          ? "更新 Antigravity CLI 配置"
-          : "一键写入 Antigravity CLI";
+          ? "更新配置"
+          : "一键写入";
       syncBtn.disabled = !data.antigravity || data.antigravity.status === "unavailable";
     }
 
@@ -111,6 +121,21 @@ const ExternalMcpSettings = (() => {
     if (removeBtn) {
       const status = data.antigravity && data.antigravity.status;
       removeBtn.hidden = status !== "synced" && status !== "outdated";
+    }
+
+    const claude = data.claudeCode;
+    const claudeStatus = field("claude-status");
+    if (claudeStatus) claudeStatus.textContent = formatClaudeCodeText(claude);
+    const syncClaudeBtn = field("sync-claude");
+    if (syncClaudeBtn) {
+      const status = claude && claude.status;
+      syncClaudeBtn.textContent = status === "synced" ? "重新接入" : status === "outdated" ? "更新配置" : "一键接入";
+      syncClaudeBtn.disabled = !claude || !claude.cliAvailable || status === "unavailable" || status === "invalid";
+    }
+    const removeClaudeBtn = field("remove-claude");
+    if (removeClaudeBtn) {
+      const status = claude && claude.status;
+      removeClaudeBtn.hidden = !claude || !claude.cliAvailable || (status !== "synced" && status !== "outdated");
     }
 
     const code = field("snippet");
@@ -184,7 +209,7 @@ const ExternalMcpSettings = (() => {
         '<code id="external-mcp-endpoint" class="external-mcp-endpoint"></code>' +
       '</div>' +
       '<div class="general-settings-rows">' +
-        '<div class="general-settings-row"><div><span>启用本机 MCP 服务</span><p>以 Streamable HTTP 直接在主进程监听 127.0.0.1，零额外子进程，供终端 Antigravity CLI（agy）等工具共享本机连接池与工具。</p></div>' +
+        '<div class="general-settings-row"><div><span>启用本机 MCP 服务</span><p>以 Streamable HTTP 直接在主进程监听 127.0.0.1，零额外子进程，供终端 Antigravity CLI（agy）、Claude Code 等工具共享本机连接池与工具。</p></div>' +
           '<div class="general-settings-control"><button id="external-mcp-enabled" class="btn general-settings-toggle" type="button" aria-label="启用本机 MCP 服务" aria-pressed="false">已关闭</button></div></div>' +
         '<div class="general-settings-row"><div><label for="external-mcp-port">本机监听端口</label><p>仅绑定 127.0.0.1，修改后立即生效；若端口变更，请同步更新终端配置。</p></div>' +
           '<div class="general-settings-control"><input id="external-mcp-port" class="external-mcp-port-input" type="number" min="1024" max="65535" step="1" value="47621"></div></div>' +
@@ -194,14 +219,24 @@ const ExternalMcpSettings = (() => {
       '<div class="external-mcp-section-title">可暴露的功能模块（实时热生效，未勾选的工具不会出现在终端上下文中）</div>' +
       '<div id="external-mcp-features" class="general-settings-rows"></div>' +
       '<div class="external-mcp-section-title">终端 CLI 快速接入</div>' +
-      '<p id="external-mcp-agy-status" class="general-settings-note"></p>' +
+      '<div class="general-settings-rows">' +
+        '<div class="general-settings-row"><div><span>Antigravity CLI（agy）</span><p id="external-mcp-agy-status"></p></div>' +
+          '<div class="general-settings-control">' +
+            '<button id="external-mcp-sync-agy" class="btn btn-send" type="button">一键写入</button>' +
+            '<button id="external-mcp-remove-agy" class="btn" type="button" hidden>移除</button>' +
+          '</div></div>' +
+        '<div class="general-settings-row"><div><span>Claude Code（claude）</span><p id="external-mcp-claude-status"></p></div>' +
+          '<div class="general-settings-control">' +
+            '<button id="external-mcp-sync-claude" class="btn btn-send" type="button">一键接入</button>' +
+            '<button id="external-mcp-copy-claude" class="btn" type="button">复制接入命令</button>' +
+            '<button id="external-mcp-remove-claude" class="btn" type="button" hidden>移除</button>' +
+          '</div></div>' +
+      '</div>' +
       '<div class="external-mcp-actions">' +
-        '<button id="external-mcp-sync-agy" class="btn btn-send" type="button">一键写入 Antigravity CLI</button>' +
         '<button id="external-mcp-copy-json" class="btn" type="button">复制 MCP JSON</button>' +
-        '<button id="external-mcp-remove-agy" class="btn" type="button" hidden>从 Antigravity 移除</button>' +
       '</div>' +
       '<pre id="external-mcp-snippet" class="external-mcp-code"></pre>' +
-      '<p class="general-settings-note">提示：保持 pi-desktop 运行即可在任意终端使用 agy 调用已开启的能力；数据库写操作仍会触发桌面端确认弹窗。</p>' +
+      '<p class="general-settings-note">提示：保持 pi-desktop 运行即可在任意终端使用 agy 或 claude 调用已开启的能力；重置令牌或修改端口后需重新同步。数据库写操作仍会触发桌面端确认弹窗。</p>' +
       '<p id="external-mcp-status" class="general-settings-status" role="status"></p>' +
       '<p id="external-mcp-error" class="general-settings-error" role="alert" hidden></p>';
 
@@ -254,6 +289,25 @@ const ExternalMcpSettings = (() => {
         danger: true,
       })) return;
       await operate(() => api.externalMcpRemoveAntigravity(), "正在移除配置…");
+    };
+    field("sync-claude").onclick = () => operate(() => api.externalMcpSyncClaudeCode(), "正在通过 claude mcp add 写入 Claude Code 配置…");
+    field("remove-claude").onclick = async () => {
+      if (!await confirmDialog({
+        title: "移除 Claude Code 配置",
+        message: "将执行 claude mcp remove --scope user pi-desktop，仅移除 pi-desktop 条目，不影响其他 MCP 服务。确定继续？",
+        okText: "移除",
+        danger: true,
+      })) return;
+      await operate(() => api.externalMcpRemoveClaudeCode(), "正在移除 Claude Code 配置…");
+    };
+    field("copy-claude").onclick = async () => {
+      try {
+        const result = await api.externalMcpStatus({ revealToken: true });
+        if (!result || !result.ok || !result.claudeCommand) throw new Error(result?.error || "无法生成接入命令");
+        await copyText(result.claudeCommand, "已复制 Claude Code 接入命令");
+      } catch (error) {
+        showError(error);
+      }
     };
     field("copy-json").onclick = async () => {
       try {

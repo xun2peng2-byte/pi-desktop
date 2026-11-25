@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   externalMcpRotateToken: () => ipcRenderer.invoke("externalMcp:rotateToken"),
   externalMcpSyncAntigravity: () => ipcRenderer.invoke("externalMcp:syncAntigravity"),
   externalMcpRemoveAntigravity: () => ipcRenderer.invoke("externalMcp:removeAntigravity"),
+  externalMcpSyncClaudeCode: () => ipcRenderer.invoke("externalMcp:syncClaudeCode"),
+  externalMcpRemoveClaudeCode: () => ipcRenderer.invoke("externalMcp:removeClaudeCode"),
   onExternalMcpStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on("externalMcp:status", listener);

@@ -4,8 +4,10 @@
 // 设计目标：
 // 1. 零中间进程：直接运行在 Electron 主进程内，复用数据库连接池、SSH 长连接与浏览器实例；
 // 2. 凭据不出主进程：工具只暴露操作能力与脱敏元数据，不返回任何明文密码或私钥口令；
-// 3. 按需可配置：默认关闭，在设置页按模块开关（实时热生效），支持一键同步 ~/.gemini/config/mcp_config.json。
+// 3. 按需可配置：默认关闭，在设置页按模块开关（实时热生效），支持一键同步 ~/.gemini/config/mcp_config.json
+//    （Antigravity CLI）以及通过官方 `claude mcp add` 写入 Claude Code 用户级配置。
 
+const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -24,6 +26,10 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const FALLBACK_PROTOCOL = "2025-03-26";
 const VALID_HOST_PATTERN = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i;
+// Claude Code 用户级（所有项目可见）配置，与 Antigravity 的全局 mcp_config.json 对齐
+const CLAUDE_SCOPE = "user";
+const CLAUDE_CLI_TIMEOUT_MS = 30000;
+const MAX_CLI_OUTPUT_CHARS = 64 * 1024;
 
 const FEATURE_SPECS = Object.freeze([
   {
@@ -214,6 +220,98 @@ function writeFileAtomic(filePath, content, { mode = 0o600 } = {}) {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+function pathKeyOf(env) {
+  return Object.keys(env || {}).find((key) => key.toLowerCase() === "path") || "PATH";
+}
+
+// 从 GUI 启动的 Electron 只继承极简 PATH（/usr/bin:/bin…），因此在 PATH 之外补齐 Claude Code 常见安装位置：
+// 原生安装器 ~/.local/bin、旧版本地安装 ~/.claude/local、npm 全局前缀、Homebrew 以及 Windows npm 目录。
+function claudeCliSearchDirs({ platform = process.platform, env = process.env, homeDir = "" } = {}) {
+  const win = platform === "win32";
+  const dirs = String(env[pathKeyOf(env)] || "")
+    .split(win ? ";" : ":")
+    .map((dir) => dir.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  if (homeDir) {
+    for (const parts of [[".local", "bin"], [".claude", "local"], [".npm-global", "bin"], [".bun", "bin"], [".volta", "bin"]]) {
+      dirs.push(path.join(homeDir, ...parts));
+    }
+  }
+  if (win) {
+    if (env.APPDATA) dirs.push(path.join(env.APPDATA, "npm"));
+  } else {
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  }
+  return [...new Set(dirs)];
+}
+
+function findClaudeCli({ platform = process.platform, env = process.env, homeDir = "", fsApi = fs } = {}) {
+  const win = platform === "win32";
+  const names = win ? ["claude.exe", "claude.cmd"] : ["claude"];
+  for (const dir of claudeCliSearchDirs({ platform, env, homeDir })) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      try {
+        if (!fsApi.statSync(candidate).isFile()) continue;
+        if (!win) fsApi.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        /* 不存在或不可执行，继续查找 */
+      }
+    }
+  }
+  return null;
+}
+
+function claudeCliEnv(cliPath, { platform = process.platform, env = process.env } = {}) {
+  const key = pathKeyOf(env);
+  const delimiter = platform === "win32" ? ";" : ":";
+  const extra = platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin"];
+  const next = { ...env, NO_COLOR: "1" };
+  delete next.ELECTRON_RUN_AS_NODE;
+  // 让 npm 安装的 `#!/usr/bin/env node` 启动脚本也能找到同目录或常见位置的 node
+  next[key] = [path.dirname(cliPath), ...extra, env[key]].filter(Boolean).join(delimiter);
+  return next;
+}
+
+function quoteForCmd(value) {
+  const text = String(value);
+  return /^[\w\-.:/\\@=]+$/.test(text) ? text : `"${text.replace(/"/g, '""')}"`;
+}
+
+function runCliCommand(command, args, { env = process.env, platform = process.platform, timeoutMs = CLAUDE_CLI_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    // npm 在 Windows 生成的是 claude.cmd，必须经由 cmd.exe 执行；参数统一加引号，避免空格拆分
+    const useShell = platform === "win32" && /\.(?:cmd|bat)$/i.test(command);
+    const child = useShell
+      ? spawn([command, ...args].map(quoteForCmd).join(" "), { env, shell: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(command, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const append = (current, chunk) => {
+      const next = current + chunk;
+      return next.length > MAX_CLI_OUTPUT_CHARS ? next.slice(-MAX_CLI_OUTPUT_CHARS) : next;
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout = append(stdout, chunk); });
+    child.stderr.on("data", (chunk) => { stderr = append(stderr, chunk); });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+  });
 }
 
 function buildToolDefinitions() {
@@ -417,6 +515,11 @@ class ExternalMcpServer {
     visionBridge = null,
     imageGenerationBridge = null,
     antigravityConfigFile = null,
+    claudeConfigFile = null,
+    claudeCliPath = null,
+    env = process.env,
+    platform = process.platform,
+    runCommand = runCliCommand,
   }) {
     this.configStore = configStore;
     this.codec = codec;
@@ -433,6 +536,13 @@ class ExternalMcpServer {
       image: imageGenerationBridge,
     };
     this.antigravityConfigFile = antigravityConfigFile || (homeDir ? path.join(homeDir, ".gemini", "config", "mcp_config.json") : "");
+    // Claude Code 的用户级 MCP 存在全局配置 ~/.claude.json（设置 CLAUDE_CONFIG_DIR 时位于该目录下）
+    this.claudeConfigFile = claudeConfigFile
+      || (env && env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : homeDir ? path.join(homeDir, ".claude.json") : "");
+    this.claudeCliPath = claudeCliPath;
+    this.env = env || {};
+    this.platform = platform;
+    this.runCommand = runCommand;
     this.server = null;
     this.listeningPort = null;
     this.token = null;
@@ -553,16 +663,109 @@ class ExternalMcpServer {
       ? parsed.mcpServers[SERVER_NAME]
       : null;
     if (!entry || typeof entry !== "object") return { status: "not_configured", file, error: "" };
+    return { status: this.entryMatchesEndpoint(entry) ? "synced" : "outdated", file, error: "" };
+  }
+
+  // 已写入终端 CLI 的条目是否仍指向当前端口并携带当前令牌（重置令牌或改端口后即视为过期）
+  entryMatchesEndpoint(entry) {
     const configuredUrl = entry.url || entry.serverUrl || "";
     const configuredAuth = entry.headers && (entry.headers.Authorization || entry.headers.authorization) || "";
     const settings = this.readSettings();
     const expectedUrl = this.endpointUrl(this.listeningPort || settings.port);
     const currentToken = this.decodeToken(settings) || this.token || "";
     const expectedAuth = currentToken ? `Bearer ${currentToken}` : "";
-    if (configuredUrl === expectedUrl && expectedAuth && configuredAuth === expectedAuth) {
-      return { status: "synced", file, error: "" };
+    return configuredUrl === expectedUrl && !!expectedAuth && configuredAuth === expectedAuth;
+  }
+
+  resolveClaudeCli() {
+    if (this.claudeCliPath) return this.claudeCliPath;
+    return findClaudeCli({ platform: this.platform, env: this.env, homeDir: this.homeDir });
+  }
+
+  claudeAddArgs(token) {
+    const settings = this.readSettings();
+    return [
+      "mcp", "add",
+      "--transport", "http",
+      "--scope", CLAUDE_SCOPE,
+      SERVER_NAME,
+      this.endpointUrl(this.listeningPort || settings.port),
+      "--header", `Authorization: Bearer ${token}`,
+    ];
+  }
+
+  claudeCommand({ revealToken = false } = {}) {
+    const settings = this.readSettings();
+    const token = this.ensureToken({ persist: settings.enabled });
+    const args = this.claudeAddArgs(revealToken ? token : maskToken(token));
+    return ["claude", ...args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))].join(" ");
+  }
+
+  inspectClaudeCodeConfig() {
+    const file = this.claudeConfigFile;
+    const cli = this.resolveClaudeCli() || "";
+    const base = { file, cli, cliAvailable: !!cli, scope: CLAUDE_SCOPE, error: "" };
+    if (!file) return { ...base, status: "unavailable" };
+    if (!fs.existsSync(file)) return { ...base, status: "not_configured" };
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (error) {
+      return { ...base, status: "invalid", error: `Claude Code 配置文件无法解析：${errorText(error)}` };
     }
-    return { status: "outdated", file, error: "" };
+    const entry = parsed && typeof parsed === "object" && parsed.mcpServers && typeof parsed.mcpServers === "object"
+      ? parsed.mcpServers[SERVER_NAME]
+      : null;
+    if (!entry || typeof entry !== "object") return { ...base, status: "not_configured" };
+    const transportOk = !entry.type || entry.type === "http";
+    return { ...base, status: transportOk && this.entryMatchesEndpoint(entry) ? "synced" : "outdated" };
+  }
+
+  async runClaudeCli(cli, args, secret = "") {
+    let result;
+    try {
+      result = await this.runCommand(cli, args, {
+        env: claudeCliEnv(cli, { platform: this.platform, env: this.env }),
+        platform: this.platform,
+        timeoutMs: CLAUDE_CLI_TIMEOUT_MS,
+      });
+    } catch (error) {
+      throw new Error(`无法启动 Claude Code CLI（${cli}）：${errorText(error)}`, { cause: error });
+    }
+    if (result.timedOut) throw new Error(`Claude Code CLI 执行超时（${Math.round(CLAUDE_CLI_TIMEOUT_MS / 1000)} 秒）`);
+    const output = `${result.stderr || ""}\n${result.stdout || ""}`.trim();
+    return { ...result, output: secret ? output.split(secret).join(maskToken(secret)) : output };
+  }
+
+  // 与 Antigravity 不同，~/.claude.json 由运行中的 Claude Code 频繁读写，直接改文件可能与其并发写入冲突，
+  // 因此统一走官方 `claude mcp add/remove` 命令，由 Claude Code 自己负责加锁与合并。
+  async syncClaudeCodeConfig() {
+    const inspected = this.inspectClaudeCodeConfig();
+    if (inspected.status === "invalid") {
+      throw new Error(`${inspected.error}，为避免覆盖损坏配置已取消`);
+    }
+    const cli = this.resolveClaudeCli();
+    if (!cli) {
+      throw new Error("未找到 Claude Code CLI（claude）。请先安装 Claude Code，或点击「复制接入命令」在终端手动执行");
+    }
+    const token = this.ensureToken({ persist: true });
+    // `claude mcp add` 遇到同名条目会直接报错，先移除旧条目（不存在时的失败可忽略）
+    await this.runClaudeCli(cli, ["mcp", "remove", "--scope", CLAUDE_SCOPE, SERVER_NAME], token);
+    const added = await this.runClaudeCli(cli, this.claudeAddArgs(token), token);
+    if (added.code !== 0) {
+      throw new Error(`写入 Claude Code 配置失败：${compactText(added.output || `exit ${added.code}`, 600, "…")}`);
+    }
+    return this.status();
+  }
+
+  async removeClaudeCodeConfig() {
+    const cli = this.resolveClaudeCli();
+    if (!cli) throw new Error("未找到 Claude Code CLI（claude），无法通过官方命令移除配置");
+    const result = await this.runClaudeCli(cli, ["mcp", "remove", "--scope", CLAUDE_SCOPE, SERVER_NAME]);
+    if (result.code !== 0 && !/No MCP server named/i.test(result.output)) {
+      throw new Error(`移除 Claude Code 配置失败：${compactText(result.output || `exit ${result.code}`, 600, "…")}`);
+    }
+    return this.status();
   }
 
   syncAntigravityConfig() {
@@ -642,6 +845,8 @@ class ExternalMcpServer {
       lastRequestAt: this.lastRequestAt,
       lastError: this.lastError,
       antigravity: this.inspectAntigravityConfig(),
+      claudeCode: this.inspectClaudeCodeConfig(),
+      claudeCommand: this.claudeCommand({ revealToken }),
       snippet: JSON.stringify(this.clientSnippet({ revealToken }), null, 2),
       rawSnippet: JSON.stringify(this.clientSnippet({ revealToken: true }), null, 2),
     };
@@ -1135,6 +1340,8 @@ class ExternalMcpServer {
     ipcMain.handle("externalMcp:rotateToken", wrap(() => this.rotateToken()));
     ipcMain.handle("externalMcp:syncAntigravity", wrap(() => this.syncAntigravityConfig()));
     ipcMain.handle("externalMcp:removeAntigravity", wrap(() => this.removeAntigravityConfig()));
+    ipcMain.handle("externalMcp:syncClaudeCode", wrap(() => this.syncClaudeCodeConfig()));
+    ipcMain.handle("externalMcp:removeClaudeCode", wrap(() => this.removeClaudeCodeConfig()));
   }
 }
 
@@ -1146,9 +1353,13 @@ module.exports = {
   FEATURE_SPECS,
   SERVER_NAME,
   SUPPORTED_PROTOCOLS,
+  claudeCliEnv,
+  findClaudeCli,
   formatDatabaseResult,
   maskToken,
   normalizeTools,
   parsePort,
   publicSshConnection,
+  quoteForCmd,
+  runCliCommand,
 };
