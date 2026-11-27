@@ -3,268 +3,181 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="PI Desktop 是面向开发者的 AI 工程工作台，集成代码代理、项目会话、数据库、SSH、Git 与用量分析。">
-  <meta name="theme-color" content="#111317">
-  <title>PI Desktop - AI 工程工作台</title>
+  <meta name="description" content="PI Desktop 下载与更新日志 — 面向开发者的 AI 工程桌面工作台，集成代码代理、数据库工作台、SSH 与 Git。">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+  <title>PI Desktop — 下载与更新日志</title>
   <link rel="icon" href="assets/icon.png" type="image/png">
   <link rel="stylesheet" href="styles.css">
   <script src="release-notes.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="hero" id="top">
-    <div class="hero-media" aria-hidden="true">
-      <img src="assets/workspace.png" alt="">
-      <div class="hero-scrim"></div>
-    </div>
-
-    <nav class="site-nav" aria-label="主导航">
-      <a class="brand" href="#top" aria-label="PI Desktop 首页">
-        <span class="brand-mark">π</span>
-        <span>PI Desktop</span>
+  <header class="topbar" id="top">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="PI Desktop">
+        <span class="brand-mark" aria-hidden="true">π</span>
+        <span class="brand-name">PI Desktop</span>
+        <span class="version-pill" data-version>…</span>
       </a>
-      <div class="nav-links">
-        <a href="#capabilities">能力</a>
-        <a href="#workspace">界面</a>
-        <a href="#release">版本</a>
+      <nav class="nav" aria-label="页面导航">
+        <a href="#download">下载</a>
         <a href="#changelog">更新日志</a>
-      </div>
-      <a class="nav-download" href="#download">
-        <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-        <span>下载</span>
-      </a>
-    </nav>
-
-    <div class="hero-content">
-      <p class="eyebrow">AI ENGINEERING WORKSPACE</p>
-      <h1>PI Desktop</h1>
-      <p class="hero-lead">把 AI 编码代理、项目上下文、数据库与远程运维，放进一个安静而完整的桌面工作台。</p>
-      <div class="hero-actions">
-        <a class="button button-primary" href="#download">
-          <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-          <span data-hero-download-label>下载桌面版</span>
-        </a>
-        <a class="button button-quiet" href="#workspace">
-          <span>查看产品界面</span>
-          <svg aria-hidden="true"><use href="assets/icons.svg#arrow-right"></use></svg>
-        </a>
-      </div>
-      <p class="hero-meta"><span data-version>正在读取</span><span data-platform-label>桌面平台</span><span>完整离线运行时</span></p>
+      </nav>
     </div>
   </header>
 
-  <main>
-    <section class="signal-band" aria-label="产品特点">
-      <div class="signal-grid">
-        <div><strong>零环境依赖</strong><span>Electron、Node 与 Pi 运行时全部内置</span></div>
-        <div><strong>持续上下文</strong><span>项目、会话和工具状态跨任务保留</span></div>
-        <div><strong>自动更新</strong><span>后台检测，确认后增量升级并重启</span></div>
+  <main class="container">
+    <section class="hero" id="download" aria-label="下载 PI Desktop">
+      <div class="hero-head">
+        <div class="hero-badge">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>最新版本 <strong data-version>正在读取</strong></span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span>发布于 <time data-published>…</time></span>
+        </div>
+        <h1>PI Desktop</h1>
+        <p class="hero-sub">面向开发者的 AI 工程桌面工作台，集成代码代理、数据库工作台、SSH 与 Git。开箱即用，自动更新。</p>
       </div>
-    </section>
 
-    <section class="section capabilities" id="capabilities">
-      <div class="section-inner">
-        <div class="section-heading">
-          <p class="section-kicker">ONE WORKSPACE</p>
-          <h2>从理解代码到交付结果</h2>
-          <p>不是聊天窗口的简单封装。PI Desktop 把模型、工具、上下文和工程系统组织成可以持续工作的桌面环境。</p>
+      <div class="download-shell">
+        <div class="download-bar">
+          <div class="platform-tabs" role="tablist" aria-label="选择操作系统">
+            <button type="button" role="tab" data-platform-tab="darwin-arm64" aria-selected="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 12.6c0-2.1 1.7-3.1 1.8-3.2-1-1.5-2.5-1.7-3.1-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.8-2.8-.7-1.4 0-2.8.8-3.5 2.1-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.4-.9-2.4-3.5zM14.4 6.1c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2z" fill="currentColor" stroke="none"/></svg>
+              <span>macOS</span>
+            </button>
+            <button type="button" role="tab" data-platform-tab="win32-x64" aria-selected="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5l7.5-1.1v7.1H3V5.5zm8.7-1.3L21 2.8v8.7h-9.3V4.2zM3 12.7h7.5v7.1L3 18.7v-6zm8.7 0H21v8.7l-9.3-1.4v-7.3z" fill="currentColor" stroke="none"/></svg>
+              <span>Windows</span>
+            </button>
+          </div>
+          <div class="platform-meta">
+            <span data-platform-label>桌面平台</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span data-update-mode>内置离线运行时</span>
+          </div>
         </div>
 
-        <div class="feature-grid">
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#terminal"></use></svg>
-            <h3>直接执行工程任务</h3>
-            <p>读取仓库、编辑文件、运行命令与测试，工具过程紧凑呈现，变更和结果可追踪。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#messages-square"></use></svg>
-            <h3>项目与会话并行</h3>
-            <p>多项目切换、会话恢复、置顶、搜索和后台运行，让长期任务不因窗口切换而中断。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#database"></use></svg>
-            <h3>数据库工作台</h3>
-            <p>连接 MySQL、PostgreSQL、SQLite、Oracle 与 ClickHouse，浏览数据并让 AI 辅助生成 SQL。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#server"></use></svg>
-            <h3>安全远程运维</h3>
-            <p>保存加密 SSH 连接，由桌面代理执行远程检查和命令，凭据不会进入模型上下文。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#git-branch"></use></svg>
-            <h3>Git 视图与上下文</h3>
-            <p>在同一标签工作区查看提交和分支，让代理始终围绕当前仓库与会话继续工作。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#chart"></use></svg>
-            <h3>用量与延迟分析</h3>
-            <p>跨会话聚合 token、成本、首字延迟和总耗时，模型投入一目了然。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#puzzle"></use></svg>
-            <h3>完整 Pi 扩展生态</h3>
-            <p>管理扩展、技能、提示词模板、主题和 Pi 包，修改后实时刷新运行状态。</p>
-          </article>
-          <article class="feature-card">
-            <svg aria-hidden="true"><use href="assets/icons.svg#sliders"></use></svg>
-            <h3>模型与供应商自由</h3>
-            <p>配置 OpenAI、Anthropic、Google 兼容接口，自定义上下文、思考强度与价格。</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section workspace" id="workspace">
-      <div class="section-inner">
-        <div class="showcase-copy">
-          <p class="section-kicker">FOCUSED BY DESIGN</p>
-          <h2>复杂能力，保持清晰</h2>
-          <p>项目、会话、模型、分支、数据库和用量都在固定位置。工具输出默认收起，重要状态实时更新，长任务仍然容易扫描。</p>
-        </div>
-        <figure class="product-shot">
-          <img src="assets/workspace.png" alt="PI Desktop 项目与 AI 会话主界面" loading="lazy">
-          <figcaption>项目会话工作区</figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <section class="section database-band">
-      <div class="section-inner database-layout">
-        <figure class="product-shot">
-          <img src="assets/database.png" alt="PI Desktop 数据库连接工作台" loading="lazy">
-          <figcaption>数据库连接、SQL 控制台与 AI 辅助</figcaption>
-        </figure>
-        <div class="database-copy">
-          <p class="section-kicker">DATA AND INFRASTRUCTURE</p>
-          <h2>让 AI 接近真实系统</h2>
-          <p>数据库和 SSH 不再是聊天外的孤岛。连接由桌面主进程安全托管，代理按需读取真实结构、查询数据或检查服务器。</p>
-          <ul class="check-list">
-            <li><svg aria-hidden="true"><use href="assets/icons.svg#check"></use></svg><span>数据库凭据与 SSH 密码不进入模型参数</span></li>
-            <li><svg aria-hidden="true"><use href="assets/icons.svg#check"></use></svg><span>只读查询边界与远程命令结果清晰可见</span></li>
-            <li><svg aria-hidden="true"><use href="assets/icons.svg#check"></use></svg><span>状态变化实时同步，无需手动刷新</span></li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <section class="section release-section" id="release">
-      <div class="section-inner release-layout">
-        <div>
-          <p class="section-kicker">CURRENT RELEASE</p>
-          <h2>持续交付，不打断工作</h2>
-          <p class="release-notes" data-release-notes>首个公开下载版本，包含完整离线运行时与自动更新能力。</p>
-        </div>
-        <dl class="release-facts">
-          <div><dt>当前版本</dt><dd data-version>正在读取</dd></div>
-          <div><dt>发布时间</dt><dd data-published>正在读取</dd></div>
-          <div><dt>更新方式</dt><dd data-update-mode>按平台自动更新</dd></div>
-          <div><dt>检查频率</dt><dd>启动时及每 10 分钟</dd></div>
-        </dl>
-      </div>
-    </section>
-
-    <section class="section changelog-section" id="changelog">
-      <div class="section-inner changelog-layout">
-        <div class="changelog-heading">
-          <p class="section-kicker">CHANGELOG</p>
-          <h2>版本更新记录</h2>
-          <p>从首个正式版本到当前发布，功能变化、体验改进与重要修复均按版本归档。</p>
-        </div>
-        <div class="changelog-list" data-changelog aria-live="polite">
-          <p class="changelog-loading">正在读取更新日志</p>
-        </div>
-      </div>
-    </section>
-
-    <section class="download-section" id="download">
-      <div class="section-inner">
-        <div class="download-heading">
-          <p class="section-kicker">DOWNLOAD</p>
-          <h2>开始使用 PI Desktop</h2>
-          <p>Windows 与 macOS 安装包均为自包含构建，目标电脑无需预装 Node、npm、Git 或 Pi。</p>
-        </div>
-
-        <div class="platform-tabs" role="tablist" aria-label="选择操作系统">
-          <button type="button" role="tab" data-platform-tab="win32-x64">Windows</button>
-          <button type="button" role="tab" data-platform-tab="darwin-arm64">macOS</button>
-        </div>
-
-        <div class="download-grid download-platform" data-download-platform="win32-x64">
-          <article class="download-card" data-download-kind="installer">
-            <div class="download-card-top">
-              <svg aria-hidden="true"><use href="assets/icons.svg#monitor"></use></svg>
-              <span class="recommended">推荐</span>
+        <div class="download-grid" data-download-platform="darwin-arm64" hidden>
+          <article class="download-card is-primary" data-download-kind="dmg">
+            <div class="card-head">
+              <div>
+                <div class="card-title-row">
+                  <h2>macOS DMG 安装版</h2>
+                  <span class="tag-rec">推荐</span>
+                </div>
+                <p class="card-desc">打开镜像后拖入 Applications 即可使用，支持应用内自动更新。</p>
+              </div>
+              <span class="size-badge" data-size>读取中</span>
             </div>
-            <h3>Windows 一键安装版</h3>
-            <p>带开始菜单入口和卸载支持，适合日常使用。</p>
-            <p class="file-meta"><span data-size>读取中</span><span>Windows x64</span></p>
-            <a class="button button-primary download-link is-loading" href="#" aria-disabled="true">
-              <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-              <span>下载安装包</span>
-            </a>
-            <code class="checksum" data-checksum>SHA-256 正在读取</code>
-          </article>
-
-          <article class="download-card" data-download-kind="portable">
-            <div class="download-card-top">
-              <svg aria-hidden="true"><use href="assets/icons.svg#archive"></use></svg>
+            <div class="card-foot">
+              <a class="btn btn-primary download-link is-loading" href="#" aria-disabled="true">
+                <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
+                <span data-hero-download-label>下载 macOS DMG</span>
+              </a>
+              <button class="checksum-btn" type="button" data-checksum-copy title="点击复制 SHA-256">
+                <code class="checksum" data-checksum>SHA-256 正在读取</code>
+              </button>
             </div>
-            <h3>Windows 绿色版</h3>
-            <p>解压即可运行，适合移动存储和免安装环境。</p>
-            <p class="file-meta"><span data-size>读取中</span><span>Windows x64</span></p>
-            <a class="button button-secondary download-link is-loading" href="#" aria-disabled="true">
-              <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-              <span>下载绿色版</span>
-            </a>
-            <code class="checksum" data-checksum>SHA-256 正在读取</code>
-          </article>
-        </div>
-
-        <div class="download-grid download-platform" data-download-platform="darwin-arm64" hidden>
-          <article class="download-card" data-download-kind="dmg">
-            <div class="download-card-top">
-              <svg aria-hidden="true"><use href="assets/icons.svg#monitor"></use></svg>
-              <span class="recommended">推荐</span>
-            </div>
-            <h3>macOS DMG 安装版</h3>
-            <p>打开后将 PI Desktop 拖入 Applications，适合日常使用。</p>
-            <p class="file-meta"><span data-size>读取中</span><span>Apple Silicon</span></p>
-            <a class="button button-primary download-link is-loading" href="#" aria-disabled="true">
-              <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-              <span>下载 DMG</span>
-            </a>
-            <code class="checksum" data-checksum>SHA-256 正在读取</code>
           </article>
 
           <article class="download-card" data-download-kind="app-zip">
-            <div class="download-card-top">
-              <svg aria-hidden="true"><use href="assets/icons.svg#archive"></use></svg>
+            <div class="card-head">
+              <div>
+                <div class="card-title-row">
+                  <h2>macOS App 压缩包</h2>
+                </div>
+                <p class="card-desc">解压后直接移入 Applications，免挂载 DMG 镜像。</p>
+              </div>
+              <span class="size-badge" data-size>读取中</span>
             </div>
-            <h3>macOS App 压缩包</h3>
-            <p>解压后可直接移动到 Applications，也用于完整应用自动更新。</p>
-            <p class="file-meta"><span data-size>读取中</span><span>Apple Silicon</span></p>
-            <a class="button button-secondary download-link is-loading" href="#" aria-disabled="true">
-              <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
-              <span>下载 App ZIP</span>
-            </a>
-            <code class="checksum" data-checksum>SHA-256 正在读取</code>
+            <div class="card-foot">
+              <a class="btn btn-secondary download-link is-loading" href="#" aria-disabled="true">
+                <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
+                <span>下载 App ZIP</span>
+              </a>
+              <button class="checksum-btn" type="button" data-checksum-copy title="点击复制 SHA-256">
+                <code class="checksum" data-checksum>SHA-256 正在读取</code>
+              </button>
+            </div>
           </article>
         </div>
 
-        <div class="integrity-note">
-          <svg aria-hidden="true"><use href="assets/icons.svg#shield-check"></use></svg>
-          <p><strong>可验证的发布文件</strong><span>每个下载均提供 SHA-256 摘要；自动更新清单不缓存，版本包使用不可变地址。</span></p>
+        <div class="download-grid" data-download-platform="win32-x64" hidden>
+          <article class="download-card is-primary" data-download-kind="installer">
+            <div class="card-head">
+              <div>
+                <div class="card-title-row">
+                  <h2>Windows 安装版</h2>
+                  <span class="tag-rec">推荐</span>
+                </div>
+                <p class="card-desc">带开始菜单入口和标准卸载支持，适合日常使用。</p>
+              </div>
+              <span class="size-badge" data-size>读取中</span>
+            </div>
+            <div class="card-foot">
+              <a class="btn btn-primary download-link is-loading" href="#" aria-disabled="true">
+                <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
+                <span>下载安装包</span>
+              </a>
+              <button class="checksum-btn" type="button" data-checksum-copy title="点击复制 SHA-256">
+                <code class="checksum" data-checksum>SHA-256 正在读取</code>
+              </button>
+            </div>
+          </article>
+
+          <article class="download-card" data-download-kind="portable">
+            <div class="card-head">
+              <div>
+                <div class="card-title-row">
+                  <h2>Windows 免安装版</h2>
+                  <span class="tag-rec" data-portable-rec hidden>推荐</span>
+                </div>
+                <p class="card-desc">自包含绿色压缩包，解压即用，无需预装 Node、Git 或其他依赖。</p>
+              </div>
+              <span class="size-badge" data-size>读取中</span>
+            </div>
+            <div class="card-foot">
+              <a class="btn btn-secondary download-link is-loading" href="#" aria-disabled="true">
+                <svg aria-hidden="true"><use href="assets/icons.svg#download"></use></svg>
+                <span>下载免安装版</span>
+              </a>
+              <button class="checksum-btn" type="button" data-checksum-copy title="点击复制 SHA-256">
+                <code class="checksum" data-checksum>SHA-256 正在读取</code>
+              </button>
+            </div>
+          </article>
         </div>
+
+        <p class="download-error" data-release-error hidden>版本信息加载失败，请刷新页面重试。</p>
+      </div>
+    </section>
+
+    <section class="changelog" id="changelog" aria-labelledby="changelog-title">
+      <div class="section-head">
+        <div>
+          <h2 id="changelog-title">更新日志</h2>
+          <p class="section-sub" data-changelog-summary>按版本记录功能迭代与问题修复</p>
+        </div>
+        <button class="btn-ghost" type="button" data-changelog-toggle>展开全部</button>
+      </div>
+      <div class="changelog-list" data-changelog aria-live="polite">
+        <p class="changelog-loading">正在读取更新日志…</p>
+      </div>
+      <div class="changelog-more-wrap" data-changelog-more-wrap hidden>
+        <button class="btn-ghost" type="button" data-changelog-more>查看全部历史版本</button>
       </div>
     </section>
   </main>
 
-  <footer>
-    <div class="footer-inner">
-      <a class="brand footer-brand" href="#top"><span class="brand-mark">π</span><span>PI Desktop</span></a>
-      <p>为真实工程工作设计的 AI 桌面环境。</p>
-      <a href="api/v1/release">版本 API</a>
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span class="footer-brand"><span class="brand-mark small" aria-hidden="true">π</span>PI Desktop</span>
+      <div class="footer-links">
+        <a href="SHA256SUMS.txt">SHA-256 校验文件</a>
+        <a href="api/v1/release">版本 JSON</a>
+      </div>
     </div>
   </footer>
 </body>

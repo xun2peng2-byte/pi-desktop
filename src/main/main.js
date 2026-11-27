@@ -21,6 +21,7 @@ const { AppConfigStore, usableProjectCwd } = require("./app-config-store");
 const { restoreWindowBounds } = require("./window-bounds");
 const { AgentEnvironment } = require("./agent-environment");
 const { readGeneralSettings, registerGeneralSettingsIpc } = require("./general-settings");
+const { FeedbackService, registerFeedbackIpc } = require("./feedback");
 const { compileCacheKey, piVersionForCli, pruneCompileCaches, resolveCompileCachePath } = require("./compile-cache");
 const { resolvedVersion: resolvedNodeRuntimeVersion } = require("../../tools/node-runtime");
 const { applyPendingSessionMigration, remapSessionPath } = require("./session-storage");
@@ -860,6 +861,14 @@ registerGeneralSettingsIpc({
   ipcMain, configStore, defaultCwd: defaultEmptyProjectCwd, activeSettings: activeGeneralSettings,
   openers: platformIpc.projectOpeners, dialog, BrowserWindow, getWindow: () => win,
 });
+const feedbackService = new FeedbackService({
+  configStore,
+  historyFile: path.join(app.getPath("userData"), "feedback-history.json"),
+  app,
+  resolvePiCli,
+  dialog,
+});
+registerFeedbackIpc({ ipcMain, service: feedbackService, BrowserWindow, getWindow: () => win });
 const { checkForUpdatesAndNotify } = platformIpc;
 
 // ---------------------------------------------------------------------------

@@ -293,6 +293,7 @@ LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");
 // 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
 const GENERAL_SETTINGS_PATHS = ["styles-general-settings.css", "memory-settings.js", "external-mcp-settings.js", "general-settings.js"];
 const COMMAND_PALETTE_PATHS = ["command-palette.js"];
+const FEEDBACK_PANEL_PATHS = ["styles-feedback.css", "feedback-dialog.js"];
 
 function openGeneralSettings() {
   return LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS)
@@ -300,6 +301,13 @@ function openGeneralSettings() {
     .catch((error) => toast(`常规设置加载失败：${(error && error.message) || error}`, "error"));
 }
 
+window.openFeedbackDialog = function openFeedbackDialog(options) {
+  return LazyPanels.loadSequential(FEEDBACK_PANEL_PATHS)
+    .then(() => window.FeedbackDialog.open(options))
+    .catch((error) => toast(`反馈窗口加载失败：${(error && error.message) || error}`, "error"));
+};
+
+if (els.btnFeedback) els.btnFeedback.addEventListener("click", () => window.openFeedbackDialog());
 LazyPanels.bindLazyAction(els.btnGeneralSettings, () => LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS), "常规设置");
 LazyPanels.bindLazyAction(els.btnCommandPalette, () => LazyPanels.loadSequential(COMMAND_PALETTE_PATHS), "命令面板");
 

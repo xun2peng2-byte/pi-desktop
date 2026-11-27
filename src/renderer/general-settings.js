@@ -133,6 +133,7 @@ const GeneralSettings = (() => {
       extensions: () => window.openExtensionManager(),
       remote: async () => { await LazyPanels.loadSequential(REMOTE_CONTROL_PATHS); return window.openRemoteControl(); },
       about: () => openAboutDialog(),
+      feedback: () => window.openFeedbackDialog(),
       sessions: () => openSessionManager(),
     };
     if (!actions[panel]) return;
@@ -142,7 +143,7 @@ const GeneralSettings = (() => {
     try {
       await actions[panel]();
       if (!returnToSettings) return;
-      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay", sessions: "session-manager-overlay" };
+      const panelIds = { appearance: "appearance-overlay", providers: "providers-overlay", extensions: "extensions-overlay", remote: "remote-control-overlay", about: "about-overlay", feedback: "feedback-overlay", sessions: "session-manager-overlay" };
       const child = document.getElementById(panelIds[panel]);
       if (!child || child.classList.contains("hidden")) return;
       UiSelect.closeAll(overlay);

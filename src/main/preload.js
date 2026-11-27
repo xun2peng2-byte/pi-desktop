@@ -298,6 +298,10 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 关于窗口：版本信息 + pi 更新
   versionInfo: () => ipcRenderer.invoke("app:versionInfo"),
+  feedbackContext: () => ipcRenderer.invoke("feedback:context"),
+  feedbackSubmit: (payload) => ipcRenderer.invoke("feedback:submit", payload || {}),
+  feedbackList: () => ipcRenderer.invoke("feedback:list"),
+  feedbackPickImages: (options) => ipcRenderer.invoke("feedback:pickImages", options || {}),
   piCheckUpdate: () => ipcRenderer.invoke("pi:checkUpdate"),
   piUpdate: () => ipcRenderer.invoke("pi:update"),
   piConfigureBuiltin: (value) => ipcRenderer.invoke("pi:configureBuiltin", value),

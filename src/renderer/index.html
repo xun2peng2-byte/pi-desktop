@@ -157,6 +157,9 @@
             <svg viewBox="0 0 16 16" class="update-chip-icon"><path d="M8 11.5v-8M4.8 6.7L8 3.5l3.2 3.2"/><path d="M3 12.8h10"/></svg>
             <span id="update-chip-label">1</span>
           </button>
+          <button id="btn-feedback" class="icon-btn" type="button" data-tip="Bug 反馈与功能建议" aria-label="Bug 反馈与功能建议" aria-haspopup="dialog">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 3.4A1.4 1.4 0 014 2h8a1.4 1.4 0 011.4 1.4v6.2A1.4 1.4 0 0112 11H6.2L3.2 13.6V11H4a1.4 1.4 0 01-1.4-1.4V3.4z"/><path d="M5.6 5.6h4.8M5.6 8h3.2" stroke-linecap="round"/></svg>
+          </button>
           <button id="btn-command-palette" class="icon-btn" type="button" data-tip="命令面板（Ctrl+K）" aria-label="命令面板" aria-haspopup="dialog">
             <svg viewBox="0 0 16 16"><path d="M5.5 3.5a2 2 0 10-2 2h9a2 2 0 10-2-2v9a2 2 0 102-2h-9a2 2 0 102 2z"/></svg>
           </button>
@@ -506,6 +509,7 @@
         <div class="general-settings-rows">
           <div class="general-settings-row"><div><span>会话存储与备份</span><p>查看本地会话记录，迁移存储位置或导出 ZIP 备份。</p></div><div class="general-settings-control"><button id="btn-session-manager" class="btn" type="button" data-general-panel="sessions" aria-label="会话管理">管理会话</button></div></div>
           <div class="general-settings-row"><div><span>关于与更新</span><p>查看应用版本、更新日志，检查应用及运行时更新。</p></div><div class="general-settings-control"><button id="btn-about" class="btn" type="button" data-general-panel="about" aria-label="关于 PI Desktop">查看详情</button></div></div>
+          <div class="general-settings-row"><div><span>Bug 反馈与功能建议</span><p>提交使用中遇到的问题或新功能想法，查看处理进度与回复。</p></div><div class="general-settings-control"><button id="btn-settings-feedback" class="btn" type="button" data-general-panel="feedback" aria-label="Bug 反馈与功能建议">去反馈</button></div></div>
           <div class="general-settings-row"><div><span>重启应用</span><p>重新启动 PI Desktop，应用已保存的环境和目录设置。</p></div><div class="general-settings-control"><button id="settings-relaunch" class="btn" type="button" aria-label="一键重启应用">立即重启</button></div></div>
         </div>
       </section>
@@ -525,6 +529,11 @@
   <!-- 关于 -->
   <div id="about-overlay" class="modal-overlay hidden">
     <div id="about-modal" class="modal about-modal"></div>
+  </div>
+
+  <!-- Bug 反馈与功能建议 -->
+  <div id="feedback-overlay" class="modal-overlay hidden">
+    <div id="feedback-modal" class="modal feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-title"></div>
   </div>
 
   <!-- 快捷键速查 -->

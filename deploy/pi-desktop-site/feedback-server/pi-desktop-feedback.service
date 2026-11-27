@@ -1,0 +1,23 @@
+[Unit]
+Description=PI Desktop Feedback & Feature Request Backend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pi-desktop-feedback
+ExecStart=/usr/bin/python3 /opt/pi-desktop-feedback/server.py
+Environment=FEEDBACK_HOST=127.0.0.1
+Environment=FEEDBACK_PORT=3310
+Environment=FEEDBACK_DATA_DIR=/var/lib/pi-desktop-feedback
+Environment=FEEDBACK_ADMIN_TOKEN_FILE=/etc/pi-desktop-feedback/admin-token
+Environment=FEEDBACK_PUBLIC_PREFIX=/pi-desktop
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pi-desktop-feedback
+ReadOnlyPaths=/opt/pi-desktop-feedback /etc/pi-desktop-feedback
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -62,6 +62,7 @@ const CommandPalette = (() => {
       { group: "设置", label: "会话存储与备份", keys: "session manager backup zip beifen", run: click("btn-session-manager") },
       { group: "设置", label: "快捷键速查", keys: "shortcuts keyboard kuaijiejian", kbd: "Ctrl+/", run: () => openShortcutsDialog() },
       { group: "设置", label: "关于与更新", keys: "about update version guanyu", run: click("btn-about") },
+      { group: "设置", label: "Bug 反馈与功能建议", keys: "feedback bug feature suggestion issue fankui jianyi wenti", run: () => window.openFeedbackDialog() },
       { group: "设置", label: "重启应用", keys: "restart relaunch chongqi", run: () => requestAppRelaunch() },
     ];
     const transcriptMode = PiTranscriptView.getMode();
