@@ -275,6 +275,15 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("ssh:aiApprovalDone", listener);
     return () => ipcRenderer.removeListener("ssh:aiApprovalDone", listener);
   },
+  // 服务器性能监控（CPU / 内存 / 磁盘 / 网络 / Top 进程）
+  sshMonitorStart: (connectionId, options) => ipcRenderer.invoke("ssh:monitorStart", connectionId, options || {}),
+  sshMonitorStop: (connectionId) => ipcRenderer.invoke("ssh:monitorStop", connectionId),
+  sshMonitorSample: (connectionId) => ipcRenderer.invoke("ssh:monitorSample", connectionId),
+  onSshMonitorData: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("ssh:monitorData", listener);
+    return () => ipcRenderer.removeListener("ssh:monitorData", listener);
+  },
 
   // 扩展与插件管理（extensions / skills / prompts / themes / packages）
   extScan: () => ipcRenderer.invoke("ext:scan"),

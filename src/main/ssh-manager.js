@@ -29,6 +29,7 @@ const { ForwardManager } = require("./ssh-forward");
 const { SshPromptBroker } = require("./ssh-prompts");
 const { ShellSession, PROBE_SCRIPT, parseProbe } = require("./ssh-shell");
 const { SshAssistant } = require("./ssh-assistant");
+const { SshMonitor } = require("./ssh-monitor");
 const { errorText } = require("./error-text");
 
 // 本机 agent 代理只开这两条路由：/execute 跑远程命令，/transfer 走 SFTP 搬文件。
@@ -479,6 +480,10 @@ class SshManager {
       getShell: (id) => this.shells.get(id) || null,
       send: (ownerId, channel, payload) => this.sendToOwner(ownerId, channel, payload),
     }) : null;
+    this.monitor = new SshMonitor({
+      executeReference: (ref, cmd, opts) => this.executor.executeReference(ref, cmd, opts),
+      sendToOwner: (ownerId, channel, payload) => this.sendToOwner(ownerId, channel, payload),
+    });
   }
 
   sendToOwner(ownerId, channel, payload) {
@@ -811,6 +816,7 @@ class SshManager {
   /** 连接被编辑或删除：断开共享连接、文件浏览与转发，下次使用按新配置重连。 */
   async disconnectConnection(connection) {
     if (!connection) return;
+    this.monitor.stopForConnection(connection.id);
     this.closeBrowsersFor((session) => session.connection.id === connection.id);
     this.forwards.stopForConnection(connection.id);
     await this.executor.closeConnection(connection);
@@ -836,6 +842,7 @@ class SshManager {
         sender.once("destroyed", () => {
           this.boundSenders.delete(id);
           this.senders.delete(id);
+          this.monitor.stopForOwner(id);
           this.closeBrowsersFor((session) => session.ownerId === id);
           this.closeShellsFor((shell) => shell.ownerId === id);
         });
@@ -948,6 +955,10 @@ class SshManager {
     handleOwned("ssh:aiState", (ownerId, shellId) => assistant().getState(ownerId, shellId));
     handle("ssh:aiHistory", (connectionId) => ({ conversations: assistant().history(this.executor.requireConnection(connectionId)) }));
     handleOwned("ssh:aiDecide", (ownerId, shellId, approvalId, decision) => assistant().decideApproval(ownerId, shellId, approvalId, decision || {}));
+
+    handleOwned("ssh:monitorStart", (ownerId, connectionId, options) => this.monitor.start(ownerId, connectionId, options || {}));
+    handleOwned("ssh:monitorStop", (ownerId, connectionId) => this.monitor.stop(ownerId, connectionId));
+    handleOwned("ssh:monitorSample", (_ownerId, connectionId) => this.monitor.sample(connectionId, { broadcast: true }));
   }
 
   listConnections() {
@@ -1007,6 +1018,7 @@ class SshManager {
 
   async shutdown() {
     this.prompts.cancelAll?.();
+    this.monitor.stopAll();
     this.forwards.stopAll();
     this.closeBrowsersFor(() => true);
     this.closeShellsFor(() => true);

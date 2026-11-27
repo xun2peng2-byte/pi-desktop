@@ -35,6 +35,7 @@ window.SshWorkspace = (() => {
     chevron: '<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>',
     check: '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5"/></svg>',
     shield: '<svg viewBox="0 0 16 16"><path d="M8 2l5 1.8v4c0 3-2.2 5.2-5 6.2-2.8-1-5-3.2-5-6.2v-4z" stroke-linejoin="round"/></svg>',
+    activity: '<svg viewBox="0 0 16 16"><path d="M1.8 8.5h2.6l1.7-4.5 2.4 7.5 1.9-4.5 1.3 1.5h2.5" stroke-linejoin="round"/></svg>',
   };
 
   const MODES = [
@@ -44,7 +45,16 @@ window.SshWorkspace = (() => {
     { value: "full", label: "全部权限", hint: "只读与修改直接执行，高危仍需确认" },
   ];
   const LEVEL_LABELS = { read: "只读", write: "修改", danger: "高危" };
-  const STORE = { files: "piDesktop.sshw.filesWidth", filesOpen: "piDesktop.sshw.filesOpen", ai: "piDesktop.sshw.aiWidth", aiOpen: "piDesktop.sshw.aiOpen", hidden: "piDesktop.sshw.showHidden" };
+  const STORE = {
+    files: "piDesktop.sshw.filesWidth",
+    filesOpen: "piDesktop.sshw.filesOpen",
+    ai: "piDesktop.sshw.aiWidth",
+    aiOpen: "piDesktop.sshw.aiOpen",
+    hidden: "piDesktop.sshw.showHidden",
+    monitorOpen: "piDesktop.sshw.monitorOpen",
+    monitorExpanded: "piDesktop.sshw.monitorExpanded",
+    monitorInterval: "piDesktop.sshw.monitorInterval",
+  };
   const SUGGESTIONS = [
     "看看这台服务器的整体状况：负载、内存、磁盘和最近的异常",
     "找出最近 1 小时的错误日志并总结原因",
@@ -212,6 +222,7 @@ window.SshWorkspace = (() => {
 
   function clearContext() {
     visible = false;
+    syncMonitors();
     closeCtxMenu();
     closePicker();
     panel()?.classList.add("hidden");
@@ -341,6 +352,7 @@ window.SshWorkspace = (() => {
     landing.hidden = !!conn;
     for (const item of conns.values()) item.el.hidden = item !== conn;
     renderTabs();
+    syncMonitors();
     if (conn) scheduleFit(true);
   }
 
@@ -393,6 +405,7 @@ window.SshWorkspace = (() => {
     }
     renderTabs();
     openSftp(conn);
+    syncMonitors();
   }
 
   function createConn(connection) {
@@ -403,6 +416,9 @@ window.SshWorkspace = (() => {
     const aiWidth = readNumber(STORE.ai, 360, 280, 720);
     const filesOpen = readFlag(STORE.filesOpen, true);
     const aiOpen = readFlag(STORE.aiOpen, true);
+    const monitorOpen = readFlag(STORE.monitorOpen, true);
+    const monitorExpanded = readFlag(STORE.monitorExpanded, false);
+    const monitorInterval = readNumber(STORE.monitorInterval, 3000, 1500, 30000);
     const filesId = `sshw-files-${esc(connection.id)}`;
     el.style.setProperty("--sshw-files-w", `${filesWidth}px`);
     el.style.setProperty("--sshw-ai-w", `${aiWidth}px`);
@@ -416,8 +432,10 @@ window.SshWorkspace = (() => {
         `<span class="sshw-bar-spacer"></span>` +
         `<button class="sshw-bar-btn text" data-sshw-history data-tip="在新终端中打开历史对话">历史对话</button>` +
         `<button class="sshw-bar-btn text" data-sshw-new-shell data-tip="新开一个终端（独立连接与 AI 对话）">${ICONS.plus}<span>新终端</span></button>` +
+        `<button class="sshw-bar-btn text${monitorOpen ? " active" : ""}" data-sshw-toggle-monitor data-tip="显示 / 隐藏服务器性能监控">${ICONS.activity}<span>监控</span></button>` +
         `<button class="sshw-bar-btn text${aiOpen ? " active" : ""}" data-sshw-toggle-ai data-tip="显示 / 隐藏 AI 助手">${ICONS.sparkle}<span>AI 助手</span></button>` +
       `</div>` +
+      `<div class="sshw-monitor" data-sshw-monitor${monitorOpen ? "" : " hidden"}></div>` +
       `<div class="sshw-main">` +
         `<aside class="sshw-files" data-sshw-files id="${filesId}">` +
           `<div class="sshw-files-bar">` +
@@ -457,8 +475,18 @@ window.SshWorkspace = (() => {
       opening: false,
       error: false,
       showHidden: readFlag(STORE.hidden, false),
+      monitor: {
+        open: monitorOpen,
+        expanded: monitorExpanded,
+        intervalMs: monitorInterval,
+        active: false,
+        sample: null,
+        history: [],
+        error: "",
+      },
     };
     resizeObserver?.observe($("[data-sshw-stage]", el));
+    renderMonitor(conn);
     renderAi(conn);
     return conn;
   }
@@ -480,6 +508,10 @@ window.SshWorkspace = (() => {
       danger: true,
     })) return;
     for (const shell of [...conn.shells.values()]) disposeShell(shell, true);
+    if (conn.monitor && conn.monitor.active) {
+      conn.monitor.active = false;
+      api.sshMonitorStop?.(conn.id).catch(() => {});
+    }
     if (conn.sftp) api.sshSftpClose(conn.sftp.sessionId).catch(() => {});
     conn.el.remove();
     conns.delete(id);
@@ -1419,6 +1451,100 @@ window.SshWorkspace = (() => {
   }
 
   // ---------------------------------------------------------------------------
+  // 服务器性能监控
+  // ---------------------------------------------------------------------------
+
+  function renderMonitor(conn) {
+    if (!conn || !conn.monitor || !window.SshMonitorView) return;
+    const container = $("[data-sshw-monitor]", conn.el);
+    window.SshMonitorView.render(container, conn.monitor);
+    $(".sshw-head [data-sshw-toggle-monitor]", conn.el)?.classList.toggle("active", !!conn.monitor.open);
+  }
+
+  function applyMonitorPayload(conn, payload) {
+    if (!conn || !conn.monitor || !payload) return;
+    if (payload.sample) conn.monitor.sample = payload.sample;
+    if (Array.isArray(payload.history)) conn.monitor.history = payload.history;
+    conn.monitor.error = payload.error || "";
+    renderMonitor(conn);
+  }
+
+  function onMonitorData(payload) {
+    if (!payload || !payload.connectionId) return;
+    const conn = conns.get(payload.connectionId);
+    if (!conn || !conn.monitor) return;
+    applyMonitorPayload(conn, payload);
+  }
+
+  function syncMonitors() {
+    if (!api || typeof api.sshMonitorStart !== "function") return;
+    for (const conn of conns.values()) {
+      if (!conn.monitor) continue;
+      const shouldPoll = visible && conn.id === activeConnId && conn.monitor.open && conn.shells.size > 0 && !conn.error;
+      if (shouldPoll && !conn.monitor.active) {
+        conn.monitor.active = true;
+        api.sshMonitorStart(conn.id, { intervalMs: conn.monitor.intervalMs }).then((result) => {
+          if (conns.get(conn.id) !== conn) return;
+          if (!result || !result.ok) {
+            applyMonitorPayload(conn, { error: (result && result.error) || "性能采集失败" });
+            return;
+          }
+          applyMonitorPayload(conn, result);
+          scheduleFit();
+        }).catch((error) => {
+          if (conns.get(conn.id) === conn) applyMonitorPayload(conn, { error: errorText(error) });
+        });
+      } else if (!shouldPoll && conn.monitor.active) {
+        conn.monitor.active = false;
+        api.sshMonitorStop?.(conn.id).catch(() => {});
+      }
+    }
+  }
+
+  function toggleMonitor(conn) {
+    if (!conn.monitor) return;
+    conn.monitor.open = !conn.monitor.open;
+    writeStore(STORE.monitorOpen, conn.monitor.open ? "1" : "0");
+    renderMonitor(conn);
+    syncMonitors();
+    scheduleFit();
+  }
+
+  function setMonitorExpanded(conn, expanded) {
+    if (!conn.monitor) return;
+    conn.monitor.expanded = !!expanded;
+    writeStore(STORE.monitorExpanded, conn.monitor.expanded ? "1" : "0");
+    renderMonitor(conn);
+    scheduleFit();
+  }
+
+  function setMonitorInterval(conn, intervalMs) {
+    if (!conn.monitor) return;
+    const value = Number(intervalMs);
+    if (!Number.isFinite(value)) return;
+    conn.monitor.intervalMs = value;
+    writeStore(STORE.monitorInterval, value);
+    renderMonitor(conn);
+    if (conn.monitor.active && api && typeof api.sshMonitorStart === "function") {
+      api.sshMonitorStart(conn.id, { intervalMs: value }).then((result) => {
+        if (conns.get(conn.id) === conn && result && result.ok) applyMonitorPayload(conn, result);
+      }).catch(() => {});
+    }
+  }
+
+  function refreshMonitor(conn) {
+    if (!conn.monitor || !api || typeof api.sshMonitorSample !== "function") return;
+    conn.monitor.error = "";
+    api.sshMonitorSample(conn.id).then((result) => {
+      if (conns.get(conn.id) !== conn) return;
+      if (!result || !result.ok) applyMonitorPayload(conn, { error: (result && result.error) || "刷新失败" });
+      else applyMonitorPayload(conn, result);
+    }).catch((error) => {
+      if (conns.get(conn.id) === conn) applyMonitorPayload(conn, { error: errorText(error) });
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // 事件
   // ---------------------------------------------------------------------------
 
@@ -1453,7 +1579,18 @@ window.SshWorkspace = (() => {
     if (target.closest("[data-sshw-retry]")) {
       const note = $("[data-sshw-stage-note]", conn.el);
       if (note) note.innerHTML = `<span class="spinner"></span>正在连接 ${esc(conn.connection.name)}…`;
-      newShell(conn, { restore: !conn.shells.size }).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); if (shell && !conn.sftp) openSftp(conn); });
+      newShell(conn, { restore: !conn.shells.size }).then((shell) => { conn.error = !shell && !conn.shells.size; renderTabs(); if (shell && !conn.sftp) openSftp(conn); syncMonitors(); });
+      return;
+    }
+    if (target.closest("[data-sshw-toggle-monitor]")) { toggleMonitor(conn); return; }
+    if (target.closest("[data-sshm-expand]")) { setMonitorExpanded(conn, true); return; }
+    if (target.closest("[data-sshm-collapse]")) { setMonitorExpanded(conn, false); return; }
+    if (target.closest("[data-sshm-refresh]")) { refreshMonitor(conn); return; }
+    const intervalBtn = target.closest("[data-sshm-interval]");
+    if (intervalBtn) { setMonitorInterval(conn, intervalBtn.dataset.sshmInterval); return; }
+    if (target.closest("[data-sshm-ai-diagnose]")) {
+      toggleAi(conn, true);
+      if (window.SshMonitorView) sendAi(conn, window.SshMonitorView.buildDiagnosePrompt(conn.monitor && conn.monitor.sample));
       return;
     }
     if (target.closest("[data-sshw-toggle-ai]")) { toggleAi(conn); return; }
@@ -1732,6 +1869,7 @@ window.SshWorkspace = (() => {
     api.onSshAiEvent(onAiEvent);
     api.onSshAiApproval(onAiApproval);
     api.onSshAiApprovalDone(onAiApprovalDone);
+    api.onSshMonitorData?.(onMonitorData);
     if (typeof api.onSshChanged === "function") {
       api.onSshChanged((snapshot) => {
         if (!snapshot || !Array.isArray(snapshot.connections)) return;
