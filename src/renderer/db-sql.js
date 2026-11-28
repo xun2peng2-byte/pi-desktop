@@ -80,8 +80,15 @@ window.DbSql = (() => {
     }
   }
 
-  function highlight(sql, dialect) {
+  /**
+   * highlight(sql, dialect, { knownTables })：knownTables（小写表名 Set）非空时，
+   * FROM / JOIN / UPDATE / INTO 后面不存在的表名加波浪线（PyCharm 的 unresolved table）。
+   */
+  function highlight(sql, dialect, opts) {
     const kws = keywordsFor(dialect);
+    const flagged = opts && opts.knownTables && opts.knownTables.size
+      ? new Set(unknownTableTokens(sql, dialect, opts.knownTables).map((t) => t.index))
+      : null;
     let html = "";
     let last = 0;
     for (const m of tokensFor(sql, dialect)) {
@@ -94,7 +101,8 @@ window.DbSql = (() => {
       else if (g.num != null) html += `<span class="sql-nm">${esc(g.num)}</span>`;
       else if (g.word != null) {
         const up = g.word.toUpperCase();
-        if (kws.has(up)) html += `<span class="sql-kw">${esc(g.word)}</span>`;
+        if (flagged && flagged.has(m.index)) html += `<span class="sql-unknown">${esc(g.word)}</span>`;
+        else if (kws.has(up)) html += `<span class="sql-kw">${esc(g.word)}</span>`;
         else if (sql[m.index + m[0].length] === "(") html += `<span class="sql-fn">${esc(g.word)}</span>`;
         else html += esc(g.word);
       } else if (g.op != null) {
@@ -107,24 +115,27 @@ window.DbSql = (() => {
   }
 
   /** 去掉字符串/注释，便于语句边界识别（保留位置：用空格等长替换） */
-  function mask(sql, dialect) {
-    if (dialect === "mssql") return maskTsql(sql);
+  /** keepIdent：保留双引号 / 方括号标识符（结构解析用；MySQL 的双引号字符串也会被保留，但只影响表名识别） */
+  function mask(sql, dialect, keepIdent) {
+    if (dialect === "mssql") return maskTsql(sql, keepIdent);
     return sql.replace(TOKEN_RE, (m, ...rest) => {
       const g = rest[rest.length - 1] || {};
+      if (keepIdent && g.str != null && m[0] === '"') return m;
       if (g.comment != null || g.str != null || g.dq != null) return " ".repeat(m.length);
       return m;
     });
   }
 
   /** T-SQL has escaped brackets, nested comments, #temp names and no backslash string escape. */
-  function maskTsql(sql) {
+  function maskTsql(sql, keepIdent) {
     let output = "";
     let end = 0;
     for (const token of tokensFor(sql, "mssql")) {
       output += sql.slice(end, token.index);
       const groups = token.groups;
+      const ident = groups.qident != null || (groups.str != null && token[0][0] === '"');
       output += groups.comment != null || groups.str != null || groups.qident != null
-        ? token[0].replace(/[^\r\n]/g, " ") : token[0];
+        ? (keepIdent && ident ? token[0] : token[0].replace(/[^\r\n]/g, " ")) : token[0];
       end = token.index + token[0].length;
     }
     return output + sql.slice(end);
@@ -282,10 +293,131 @@ window.DbSql = (() => {
     const head = masked.slice(0, masked.length - prefix.length).trimEnd();
     const prevWord = /([A-Za-z]+)$/.exec(head);
     const prev = prevWord ? prevWord[1].toUpperCase() : "";
-    if (["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "DESC", "DESCRIBE"].includes(prev)) {
-      return { mode: "table", prefix };
+    if (prev === "JOIN") return { mode: "join", prefix, prev };
+    if (["FROM", "INTO", "UPDATE", "TABLE", "DESC", "DESCRIBE"].includes(prev)) {
+      return { mode: "table", prefix, prev };
     }
-    return { mode: "any", prefix };
+    if (prev === "ON") return { mode: "on", prefix, prev };
+    return { mode: "any", prefix, prev };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 表引用（有序）：补全的 JOIN / ON 推荐、未知表标记、单表结果可编辑判断共用
+  // ---------------------------------------------------------------------------
+
+  const TABLE_LEAD = new Set(["FROM", "JOIN", "UPDATE", "INTO"]);
+
+  /** 去引号：`a` / "a" / [a] → a */
+  function unquote(name) {
+    const s = String(name || "");
+    if (/^`.*`$/.test(s) || /^".*"$/.test(s)) return s.slice(1, -1);
+    if (/^\[.*\]$/.test(s)) return s.slice(1, -1).replace(/]]/g, "]");
+    return s;
+  }
+
+  /** 语句里按出现顺序的表引用：[{ table, alias, qualifier, index }]（只认 FROM/JOIN/UPDATE/INTO 后的名字） */
+  function tableList(sql, dialect) {
+    const masked = mask(sql, dialect);
+    const out = [];
+    const ident = '(?:[A-Za-z_][A-Za-z0-9_$]*|`[^`]+`|"[^"]+"|\\[[^\\]]+\\])';
+    const re = new RegExp(`\\b(?:FROM|JOIN|UPDATE|INTO)\\s+(${ident}(?:\\s*\\.\\s*${ident})?)(?:\\s+(?:AS\\s+)?([A-Za-z_][A-Za-z0-9_$]*))?`, "gi");
+    // mask 会把 "x" 当字符串抹掉：在原文上匹配，用 masked 判断位置是否在注释/字符串里
+    for (const m of sql.matchAll(re)) {
+      if (masked.slice(m.index, m.index + 4).trim() === "") continue;
+      const parts = m[1].split(/\s*\.\s*/).map(unquote);
+      const table = parts.pop();
+      if (!table || CLAUSE_WORDS.has(table.toUpperCase())) continue;
+      const alias = m[2] && !CLAUSE_WORDS.has(m[2].toUpperCase()) && !keywordsFor(dialect).has(m[2].toUpperCase()) ? m[2] : "";
+      out.push({ table, alias, qualifier: parts[0] || "", index: m.index });
+    }
+    return out;
+  }
+
+  /** 由表名生成别名：order_items → oi，customers → c；与已用别名冲突时加数字 */
+  function makeAlias(table, used) {
+    const words = String(table).split(/[_\s]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
+    let base = words.map((w) => w[0]).join("").toLowerCase() || "t";
+    if (!/^[a-z_]/.test(base)) base = "t" + base;
+    const taken = new Set([...(used || [])].map((s) => String(s).toLowerCase()));
+    if (!taken.has(base) && !kwSet.has(base.toUpperCase())) return base;
+    for (let i = 2; i < 100; i++) if (!taken.has(base + i)) return base + i;
+    return base + "_x";
+  }
+
+  const SYSTEM_TABLE_RE = /^(?:dual|sqlite_\w+|pg_\w+|information_schema|sys\w*|all_\w+|user_\w+|dba_\w+|v\$\w+|gv\$\w+)$/i;
+
+  /** FROM / JOIN / UPDATE / INTO 后面、未加限定且不在 known（小写 Set）里的表名 token */
+  function unknownTableTokens(sql, dialect, known) {
+    if (!known || !known.size) return [];
+    const kws = keywordsFor(dialect);
+    const masked = mask(sql, dialect);
+    const ctes = new Set();
+    for (const m of masked.matchAll(/\bWITH\s+(?:RECURSIVE\s+)?([A-Za-z_][A-Za-z0-9_$]*)/gi)) ctes.add(m[1].toLowerCase());
+    for (const m of masked.matchAll(/,\s*([A-Za-z_][A-Za-z0-9_$]*)\s+AS\s*\(/gi)) ctes.add(m[1].toLowerCase());
+    const out = [];
+    let expect = false;
+    for (const m of tokensFor(sql, dialect)) {
+      const g = m.groups || {};
+      if (g.comment != null) continue;
+      if (g.word != null) {
+        const up = g.word.toUpperCase();
+        if (TABLE_LEAD.has(up)) { expect = true; continue; }
+        if (expect) {
+          expect = false;
+          const next = sql[m.index + m[0].length];
+          const lower = g.word.toLowerCase();
+          if (next === "." || next === "(" || kws.has(up) || ctes.has(lower) || known.has(lower) || SYSTEM_TABLE_RE.test(g.word)) continue;
+          if (m.index > 0 && sql[m.index - 1] === ".") continue;
+          out.push({ name: g.word, index: m.index });
+        }
+        continue;
+      }
+      expect = false;
+    }
+    return out;
+  }
+
+  /**
+   * 单表 SELECT（DataGrip 的可编辑结果集）：SELECT 列 FROM 表 [别名] [WHERE …] [ORDER BY …] [LIMIT …]
+   * 列只能是 * 或普通列名（可带别名前缀，不能改名、不能是表达式）；不含 JOIN / GROUP BY / DISTINCT / UNION / 子查询。
+   * 返回 { table, qualifier } 或 null。
+   */
+  function singleTableSelect(sql, dialect) {
+    let text = mask(sql, dialect, true).trim().replace(/;\s*$/, "");
+    if (!/^SELECT\b/i.test(text)) return null;
+    if (/\b(?:JOIN|GROUP\s+BY|HAVING|UNION|INTERSECT|EXCEPT|MINUS|DISTINCT|INTO|FOR\s+UPDATE|CONNECT\s+BY|PIVOT|WINDOW|LATERAL)\b/i.test(text)) return null;
+    if (/\(\s*SELECT\b/i.test(text)) return null;
+    text = text.replace(/^SELECT\s+(?:TOP\s*\(?\s*\d+\s*\)?\s+(?:PERCENT\s+)?)?/i, "");
+    const fromAt = text.search(/\bFROM\b/i);
+    if (fromAt < 0) return null;
+    const cols = text.slice(0, fromAt).trim();
+    const items = cols.split(",").map((s) => s.trim());
+    const simple = /^(?:[A-Za-z_][\w$]*\.)?(?:\*|[A-Za-z_][\w$]*|`[^`]+`|"[^"]+"|\[[^\]]+\])$/;
+    if (!items.length || !items.every((s) => simple.test(s))) return null;
+    const rest = text.slice(fromAt + 4);
+    const ident = '(?:[A-Za-z_][\\w$]*|`[^`]+`|"[^"]+"|\\[[^\\]]+\\])';
+    const m = new RegExp(`^\\s+(${ident}(?:\\.${ident})?)(?:\\s+(?:AS\\s+)?([A-Za-z_][\\w$]*))?\\s*([\\s\\S]*)$`, "i").exec(rest);
+    if (!m) return null;
+    let tail = m[3] || "";
+    if (m[2] && /^(?:WHERE|ORDER|LIMIT|OFFSET|FETCH|SAMPLE|FINAL|PREWHERE|SETTINGS)$/i.test(m[2])) tail = m[2] + " " + tail;
+    if (tail.trim() && !/^(?:WHERE|ORDER\s+BY|LIMIT|OFFSET|FETCH)\b/i.test(tail.trim())) return null; // FROM a, b / 其它子句
+    const parts = m[1].split(/\s*\.\s*/);
+    const quoted = /^[`"[]/.test(parts[parts.length - 1]);
+    const table = unquote(parts.pop());
+    return { table, qualifier: parts.length ? unquote(parts[0]) : "", quoted };
+  }
+
+  /** 只读语句（可以安全地重复执行刷新结果） */
+  function isReadQuery(sql, dialect) {
+    const text = mask(sql, dialect).trim();
+    const first = (/^([A-Za-z]+)/.exec(text) || [])[1];
+    const up = first ? first.toUpperCase() : "";
+    if (up === "SELECT") return !/\bINTO\b/i.test(text) && !/\bFOR\s+UPDATE\b/i.test(text);
+    if (up === "EXPLAIN") return !(/\bANALYZE\b/i.test(text) && /\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(text));
+    if (["SHOW", "DESC", "DESCRIBE", "VALUES", "TABLE"].includes(up)) return true;
+    if (up === "PRAGMA") return !/=/.test(text);
+    if (up === "WITH") return !/\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(text);
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -356,5 +488,8 @@ window.DbSql = (() => {
     return lines.join("\n");
   }
 
-  return { highlight, splitStatements, statementAt, dangerousStatement, completionContext, format, keywordsFor, KEYWORDS_COMMON };
+  return {
+    highlight, splitStatements, statementAt, dangerousStatement, completionContext, format, keywordsFor, KEYWORDS_COMMON,
+    tableList, makeAlias, unknownTableTokens, singleTableSelect, isReadQuery, unquote,
+  };
 })();

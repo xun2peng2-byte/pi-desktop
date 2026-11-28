@@ -1,13 +1,17 @@
 // 表数据网格 —— 浏览 / 过滤 / 排序 / 分页 / 单元格编辑 / 待定更改提交 / 导出 / DDL
+// 两种模式：表页（tab.mode 缺省，服务端分页 / 排序 / WHERE）与查询结果（tab.mode = "result"，
+// 控制台的结果集：本地排序，单表 SELECT 且含主键时可直接编辑，DataGrip 的可编辑结果集）。
 "use strict";
 
-/* global escapeHtml, DbViews */
+/* global escapeHtml, DbViews, DbSql */
 
 window.DbGrid = (() => {
   const CELL_TEXT_LIMIT = 80;
   const TX_KEY = "piDesktop.dbTxMode";
+  const RECORD_KEY = "piDesktop.dbRecordView";
+  const RESULT_MAX_ROWS = 1000;
 
-  function create({ ctx, panel, tab }) {
+  function create({ ctx, panel, tab, result }) {
     const g = {
       ctx, panel, tab,
       el: document.createElement("div"),
@@ -27,6 +31,8 @@ window.DbGrid = (() => {
     g.el.className = "dbg";
     g.el.tabIndex = -1; // 让 Delete / Alt+Insert 等快捷键可冒泡到网格
     g.el.innerHTML = DbViews.gridShell(tab);
+    g.recordOpen = (() => { try { return localStorage.getItem(RECORD_KEY) === "1"; } catch { return false; } })();
+    if (tab.mode === "result") g.pendingResult = result || null;
     bindEvents(g);
     load(g);
     return {
@@ -96,6 +102,7 @@ window.DbGrid = (() => {
   async function load(g, { discard = false, automatic = false } = {}) {
     const { ctx, tab } = g;
     ensureEditState(tab);
+    if (tab.mode === "result") return loadResult(g, { discard });
     if (dirtyCount(tab) && !discard) {
       if (automatic) return scheduleAutoRefresh(g);
       if (!await confirmDiscard(g)) return;
@@ -150,6 +157,125 @@ window.DbGrid = (() => {
     return true;
   }
 
+  // ---------------------------------------------------------------------------
+  // 查询结果模式：首帧用控制台已拿到的结果，刷新 = 重新执行（只对只读查询）
+  // ---------------------------------------------------------------------------
+
+  async function loadResult(g, { discard = false } = {}) {
+    const { ctx, tab } = g;
+    if (dirtyCount(tab) && !discard && !await confirmDiscard(g)) return false;
+    let data = g.pendingResult;
+    g.pendingResult = null;
+    if (!data) {
+      if (tab.noRerun || !DbSql.isReadQuery(tab.sql, tab.dialect)) {
+        ctx.toast("这条语句不是查询，不会重复执行", "info", 2200);
+        return false;
+      }
+      const seq = ++g.seq;
+      setLoading(g, true);
+      let res;
+      try {
+        res = await ctx.api.dbQuery(tab.sourceId, tab.sql, tab.db, tab.schema, RESULT_MAX_ROWS, {
+          timeoutMs: 120000, transactionId: tab.transactionId || undefined,
+        });
+      } catch (error) {
+        res = { ok: false, error: error.message || String(error) };
+      }
+      if (seq !== g.seq) return false;
+      setLoading(g, false);
+      if (!res || !res.ok) {
+        ctx.showErrorToast(`重新执行失败：${(res && res.error) || "未知错误"}`);
+        return false;
+      }
+      data = (res.resultSets || []).find((r) => r.columns && r.columns.length) || res;
+    }
+    tab.columns = (data.columns || []).map((c) => ({ name: c.name, type: c.type || "" }));
+    tab.baseRows = data.rows || [];
+    tab.truncated = !!data.truncated;
+    tab.total = tab.baseRows.length;
+    tab.page = 0;
+    if (!tab.targetResolved) await resolveEditTarget(g);
+    tab.rows = sortedRows(tab);
+    tab.edits.clear();
+    tab.newRows = [];
+    tab.deleted.clear();
+    g.selectedRows.clear();
+    g.anchorRow = -1;
+    renderTable(g);
+    renderStatus(g);
+    renderEditBar(g);
+    if (!tab.readonly) loadForeignKeys(g);
+    return true;
+  }
+
+  /** 单表 SELECT + 结果含全部主键列 + 都是真实列 → 可编辑；否则只读并说明原因 */
+  async function resolveEditTarget(g) {
+    const { ctx, tab } = g;
+    tab.targetResolved = true;
+    const readonly = (hint) => {
+      tab.readonly = true;
+      tab.allowInsert = false;
+      tab.readonlyReason = "只读结果";
+      tab.readonlyHint = hint;
+      tab.pk = [];
+    };
+    if (tab.sourceReadOnly) return readonly("数据源开启了只读保护");
+    if (tab.dialect === "clickhouse") return readonly("ClickHouse 是 OLAP 数据库，结果不可直接编辑");
+    if (tab.transactionId) return readonly("控制台有未提交的手动事务，结果暂不可编辑（提交或回滚后重新运行）");
+    const target = DbSql.singleTableSelect(tab.sql, tab.dialect);
+    if (!target) return readonly("只有单表 SELECT（不含 JOIN、GROUP BY、函数或改名列）的结果可以直接编辑");
+    const names = tab.columns.map((c) => c.name);
+    if (new Set(names).size !== names.length) return readonly("结果里有同名列，无法确定要改哪一列");
+    const dbScoped = ["mysql", "sqlite", "clickhouse"].includes(tab.dialect);
+    const db = target.qualifier && dbScoped ? target.qualifier : tab.db;
+    const schema = target.qualifier && !dbScoped ? target.qualifier : tab.schema;
+    const table = tab.dialect === "oracle" && !target.quoted ? target.table.toUpperCase() : target.table;
+    let meta = null;
+    try {
+      meta = await ctx.api.dbListColumns(tab.sourceId, db, schema, table);
+    } catch { meta = null; }
+    if (!meta || !meta.ok || !meta.columns || !meta.columns.length) return readonly(`读不到表 ${table} 的结构，结果只读`);
+    const tableCols = new Map(meta.columns.map((c) => [String(c.name).toLowerCase(), c]));
+    const pk = meta.columns.filter((c) => c.isPk).map((c) => c.name);
+    if (!pk.length) return readonly(`${table} 没有主键，无法准确定位要改的行`);
+    if (!names.every((n) => tableCols.has(String(n).toLowerCase()))) return readonly("结果里有计算列或别名列");
+    const byLower = new Map(names.map((n) => [String(n).toLowerCase(), n]));
+    if (!pk.every((p) => byLower.has(String(p).toLowerCase()))) return readonly(`结果里缺少主键列（${pk.join(", ")}），无法定位行`);
+    tab.table = table;
+    tab.db = db;
+    tab.schema = schema;
+    tab.pk = pk.map((p) => byLower.get(String(p).toLowerCase()));
+    tab.colMeta = meta.columns;
+    tab.colMetaMap = new Map(meta.columns.map((c) => [byLower.get(String(c.name).toLowerCase()) || c.name, c]));
+    tab.readonly = false;
+    tab.allowInsert = true;
+  }
+
+  /** 结果模式的本地排序（稳定排序；数字按数值、空值排最后） */
+  function sortedRows(tab) {
+    const rows = (tab.baseRows || []).slice();
+    const order = (tab.orderBy || [])[0];
+    if (!order) return rows;
+    const dir = order.dir === "desc" ? -1 : 1;
+    const col = order.column;
+    const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+    return rows
+      .map((row, i) => ({ row, i }))
+      .sort((a, b) => {
+        const x = a.row[col];
+        const y = b.row[col];
+        const xn = x === null || x === undefined;
+        const yn = y === null || y === undefined;
+        if (xn || yn) return xn && yn ? a.i - b.i : xn ? 1 : -1;
+        let cmp;
+        if (typeof x === "number" && typeof y === "number") cmp = x - y;
+        else if (!Number.isNaN(Number(x)) && !Number.isNaN(Number(y)) && String(x).trim() !== "" && String(y).trim() !== "") cmp = Number(x) - Number(y);
+        else cmp = collator.compare(String(typeof x === "object" ? JSON.stringify(x) : x), String(typeof y === "object" ? JSON.stringify(y) : y));
+        return cmp * dir || a.i - b.i;
+      })
+      .map((it) => it.row);
+  }
+
   /** 自动刷新（PyCharm Update Interval）：仅定时重拉当前页，不打断待提交更改 */
   function scheduleAutoRefresh(g) {
     if (g.autoTimer) {
@@ -165,12 +291,22 @@ window.DbGrid = (() => {
   async function loadForeignKeys(g) {
     const { ctx, tab } = g;
     if (tab.readonly || typeof ctx.api.dbForeignKeys !== "function") return;
+    if (tab.mode === "result" && !tab.table) return;
     try {
       const r = await ctx.api.dbForeignKeys(tab.sourceId, tab.db, tab.schema, tab.table);
       g.fks = r && r.ok ? r.data : null;
     } catch {
       g.fks = null;
     }
+    const outCols = new Set(((g.fks && g.fks.out) || []).map((fk) => fk.column));
+    const changed = outCols.size !== (tab.fkCols ? tab.fkCols.size : 0) || [...outCols].some((c) => !tab.fkCols.has(c));
+    tab.fkCols = outCols;
+    if (changed && !g.editor && tab.rows) renderTable(g);
+  }
+
+  /** 外键列的目标（列名 → 第一条出向外键） */
+  function fkTargetOf(g, col) {
+    return ((g.fks && g.fks.out) || []).find((fk) => fk.column === col) || null;
   }
 
   function setLoading(g, on) {
@@ -199,6 +335,13 @@ window.DbGrid = (() => {
     });
     applyRowVisibility(g);
     applySelection(g);
+    if (g.activeCell) {
+      const sel = g.activeCell.ni != null
+        ? `td[data-ni="${g.activeCell.ni}"][data-col="${CSS.escape(g.activeCell.col || "")}"]`
+        : `td[data-ri="${g.activeCell.ri}"][data-col="${CSS.escape(g.activeCell.col || "")}"]`;
+      const td = g.activeCell.col ? table.querySelector(sel) : null;
+      if (td) td.classList.add("active-cell");
+    }
   }
 
   function theadHtml(tab, cols) {
@@ -213,8 +356,9 @@ window.DbGrid = (() => {
           .filter(Boolean)
           .join(" — ");
         const commentChip = meta && meta.comment ? `<span class="dbg-col-comment">${escapeHtml(meta.comment)}</span>` : "";
+        const fk = tab.fkCols && tab.fkCols.has(c.name);
         return `<th data-col="${escapeHtml(c.name)}" class="${dir ? "sorted" : ""}" data-tip="${escapeHtml(title)}">
-          ${pk ? '<span class="dbg-pk" data-tip="主键">' + DbViews.icon("pk") + "</span>" : ""}
+          ${pk ? '<span class="dbg-pk" data-tip="主键">' + DbViews.icon("pk") + "</span>" : ""}${fk ? '<span class="dbg-fk" data-tip="外键：单元格右侧 ↗ 打开关联行">' + DbViews.icon("link") + "</span>" : ""}
           <span class="dbg-col-name">${escapeHtml(c.name)}</span>${commentChip}
           <span class="dbg-sort">${dir === "asc" ? "↑" : dir === "desc" ? "↓" : ""}</span>
         </th>`;
@@ -240,8 +384,10 @@ window.DbGrid = (() => {
         const change = edited[c.name];
         const val = change ? change.value : row[c.name];
         const isNull = change ? change.isNull : val === null;
-        const cls = ["dbg-cell", change ? "edited" : "", deleted ? "deleted" : ""].join(" ");
-        return `<td class="${cls}" data-ri="${ri}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${cellDisplay(val, isNull)}</td>`;
+        const fk = tab.fkCols && tab.fkCols.has(c.name) && !isNull && val !== undefined;
+        const cls = ["dbg-cell", change ? "edited" : "", deleted ? "deleted" : "", fk ? "fk" : ""].join(" ");
+        const jump = fk ? `<button class="dbg-fk-jump" data-gaction="fk-jump" data-tip="打开关联行" aria-label="打开关联行">${DbViews.icon("jump")}</button>` : "";
+        return `<td class="${cls}" data-ri="${ri}" data-col="${escapeHtml(c.name)}">${cellDisplay(val, isNull)}${jump}</td>`;
       })
       .join("");
     return `<tr class="${deleted ? "row-deleted" : ""}" data-row="${ri}"><td class="dbg-rn">${ri + 1 + tab.page * tab.pageSize}</td>${cells}</tr>`;
@@ -253,7 +399,7 @@ window.DbGrid = (() => {
         // 未填的列显示 <默认>：INSERT 时该列不出现，走 DEFAULT（自增列因此能正常工作）
         const unset = !(c.name in nr.values);
         const disp = unset ? '<span class="dbv-null">&lt;默认&gt;</span>' : cellDisplay(nr.values[c.name], nr.values[c.name] === null);
-        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}" data-tip="双击编辑">${disp}</td>`;
+        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}">${disp}</td>`;
       })
       .join("");
     return `<tr class="row-new" data-new="${ni}"><td class="dbg-rn">＋</td>${cells}</tr>`;
@@ -291,12 +437,25 @@ window.DbGrid = (() => {
     const pageInfo = g.el.querySelector(".dbg-page-info");
     if (tab.loadError) {
       status.innerHTML = `<span class="dbg-err">${escapeHtml(tab.loadError)}</span>`;
-      pageInfo.textContent = "";
+      if (pageInfo) pageInfo.textContent = "";
       return;
     }
     const total = tab.total != null ? tab.total : "?";
+    const chips = [];
+    if (tab.readonly) {
+      chips.push(`<span class="dbg-nopk" data-tip="${escapeHtml(tab.readonlyHint || "只读")}">${escapeHtml(tab.readonlyReason || "只读")}</span>`);
+    } else if (tab.mode === "result") {
+      chips.push(`<span class="dbg-editable" data-tip="单表查询结果：可直接编辑，提交后写回 ${escapeHtml(tab.table)}">可编辑 · ${escapeHtml(tab.table)}</span>`);
+    } else if (!(tab.pk && tab.pk.length)) {
+      chips.push('<span class="dbg-nopk" data-tip="无主键：编辑将按整行快照匹配">无声明主键</span>');
+    }
+    if (tab.mode === "result") {
+      status.innerHTML = `<span class="dbg-rows-label">${total} 行${tab.truncated ? `<span class="dbg-trunc" data-tip="控制台最多取前 ${RESULT_MAX_ROWS} 行；需要全部数据请加 WHERE 或用表页导出">（已截断）</span>` : ""}</span>${chips.join("")}`;
+      return;
+    }
     const pages = pageCount(tab);
-    status.innerHTML = `${tab.pk && tab.pk.length ? "" : '<span class="dbg-nopk" data-tip="无主键：编辑将按整行快照匹配">无声明主键</span>'}<span class="dbg-rows-label">${total} 行</span>`;
+    status.innerHTML = `<span class="dbg-rows-label">${total} 行</span>${chips.join("")}`;
+    if (!pageInfo) return;
     pageInfo.textContent = `${tab.page + 1} / ${pages}`;
     g.el.querySelector('[data-gaction="page-prev"]').disabled = tab.page <= 0;
     g.el.querySelector('[data-gaction="page-first"]').disabled = tab.page <= 0;
@@ -308,40 +467,58 @@ window.DbGrid = (() => {
     return Math.max(1, Math.ceil((tab.total || 0) / tab.pageSize));
   }
 
+  /**
+   * 待定更改条：只在有未提交更改时出现（DataGrip 的 Submit/Revert）；
+   * 增删行在工具栏，提交模式在底栏，只读原因在状态栏。
+   */
   function renderEditBar(g) {
     const { tab } = g;
     const bar = g.el.querySelector(".dbg-editbar");
+    const news = tab.newRows ? tab.newRows.length : 0;
+    const edits = tab.edits ? [...tab.edits.values()].reduce((n, row) => n + Object.keys(row).length, 0) : 0;
+    const dels = tab.deleted ? tab.deleted.size : 0;
     const n = dirtyCount(tab);
-    bar.hidden = false;
-    if (tab.readonly) {
-      const news = tab.newRows ? tab.newRows.length : 0;
-      const reason = tab.readonlyReason || "OLAP 只读";
-      bar.querySelector(".dbg-pending-label").innerHTML =
-        `<span class="dbg-nopk" data-tip="${escapeHtml(tab.readonlyHint || "只读视图：仅允许插入新行")}">${escapeHtml(reason)}</span>` +
-        (news ? `<span class="dbg-pending-n">${news} 行待插入</span>` : "");
-      bar.querySelector('[data-gaction="add-row"]').hidden = tab.allowInsert === false;
-      const submitBtn = bar.querySelector('[data-gaction="submit"]');
-      submitBtn.hidden = tab.allowInsert === false;
-      submitBtn.disabled = !news;
-      PiTooltip.setText(submitBtn, "插入选中行（INSERT）");
-      for (const act of ["revert", "delete-row"]) bar.querySelector(`[data-gaction="${act}"]`).hidden = true;
-      g.panel.updateTabDirty(tab, news > 0);
-      return;
-    }
-    const label = bar.querySelector(".dbg-pending-label");
-    label.innerHTML =
-      `<button class="dbg-tx-toggle" data-gaction="tx-toggle" data-tip="点击切换提交模式">${tab.txMode === "auto" ? "自动提交" : "手动提交"}</button>` +
-      (n ? `<span class="dbg-pending-n">${n} 项待定更改</span>` : '<span class="dbg-clean">无更改</span>');
     // 自动提交模式下单元格编辑已即时落库，仅新行仍需显式提交
-    const pendingNews = tab.newRows ? tab.newRows.length : 0;
-    bar.querySelector('[data-gaction="submit"]').disabled = tab.txMode === "auto" ? !pendingNews : !n;
-    bar.querySelector('[data-gaction="revert"]').disabled = tab.txMode === "auto" ? !pendingNews : !n;
-    const delBtn = bar.querySelector('[data-gaction="delete-row"]');
-    const selN = g.selectedRows.size;
-    delBtn.disabled = !selN;
-    delBtn.querySelector(".dbg-del-label").textContent = selN > 1 ? `删除 ${selN} 行` : "删除行";
-    delBtn.setAttribute("data-tip", "删除选中行（Delete；手动提交模式下为标记，再按一次取消）");
-    g.panel.updateTabDirty(tab, n > 0);
+    const pending = tab.readonly || tab.txMode === "auto" ? news : n;
+    bar.hidden = !pending;
+    const label = bar.querySelector(".dbg-pending-label");
+    if (!pending) {
+      label.innerHTML = "";
+    } else {
+      const parts = [];
+      if (edits && !tab.readonly && tab.txMode !== "auto") parts.push(`修改 ${edits} 格`);
+      if (news) parts.push(`新增 ${news} 行`);
+      if (dels && !tab.readonly && tab.txMode !== "auto") parts.push(`删除 ${dels} 行`);
+      label.innerHTML = `<span class="dbg-pending-n">${pending} 项待提交</span><span class="dbg-pending-detail">${parts.join(" · ")}</span>`;
+    }
+    const submitBtn = bar.querySelector('[data-gaction="submit"]');
+    submitBtn.disabled = !pending;
+    bar.querySelector('[data-gaction="revert"]').disabled = !pending;
+    PiTooltip.setText(submitBtn, tab.readonly ? "插入新行（INSERT）" : `提交待定更改（${PiPlatform.shortcut("Ctrl+Enter")}）`);
+
+    const tools = g.el.querySelector(".dbg-row-tools");
+    if (tools) tools.hidden = tab.allowInsert === false && !!tab.readonly;
+    const addBtn = g.el.querySelector('.dbg-toolbar [data-gaction="add-row"]');
+    if (addBtn) addBtn.hidden = tab.allowInsert === false;
+    const delBtn = g.el.querySelector('.dbg-toolbar [data-gaction="delete-row"]');
+    if (delBtn) {
+      const selN = [...g.selectedRows].filter((ri) => tab.rows && tab.rows[ri]).length;
+      delBtn.hidden = !!tab.readonly;
+      delBtn.disabled = !selN;
+      PiTooltip.setText(delBtn, selN > 1
+        ? `删除选中的 ${selN} 行（Delete${tab.txMode === "auto" ? "，立即生效" : "，提交后生效"}）`
+        : `删除选中行（Delete${tab.txMode === "auto" ? "，立即生效" : "，提交后生效"}）`);
+    }
+    const tx = g.el.querySelector(".dbg-tx-toggle");
+    if (tx) {
+      tx.hidden = !!tab.readonly;
+      tx.textContent = tab.txMode === "auto" ? "自动提交" : "手动提交";
+      tx.classList.toggle("auto", tab.txMode === "auto");
+      PiTooltip.setText(tx, tab.txMode === "auto"
+        ? "自动提交：改一格立即写入数据库。点击切换为手动提交"
+        : "手动提交：改动先暂存，点「提交」或 Ctrl+Enter 一次写入。点击切换为自动提交");
+    }
+    g.panel.updateTabDirty(tab, tab.readonly ? news > 0 : n > 0);
   }
 
   // ---------------------------------------------------------------------------
@@ -350,6 +527,18 @@ window.DbGrid = (() => {
 
   function toggleSort(g, col) {
     const { tab } = g;
+    if (tab.mode === "result") {
+      if (dirtyCount(tab)) return g.ctx.toast("先提交或回滚待定更改，再排序", "warning", 2400);
+      const cur = tab.orderBy.find((o) => o.column === col);
+      tab.orderBy = !cur ? [{ column: col, dir: "asc" }] : cur.dir === "asc" ? [{ column: col, dir: "desc" }] : [];
+      tab.rows = sortedRows(tab);
+      g.selectedRows.clear();
+      g.anchorRow = -1;
+      g.activeCell = null;
+      renderTable(g);
+      renderEditBar(g);
+      return;
+    }
     navigate(g, () => {
       const cur = tab.orderBy.find((o) => o.column === col);
       if (!cur) tab.orderBy = [{ column: col, dir: "asc" }];
@@ -451,9 +640,10 @@ window.DbGrid = (() => {
     if (!g.editor) return;
     const { wrap } = g.editor;
     const td = wrap.closest("td");
-    wrap.remove();
-    if (td) td.classList.remove("editing");
+    // 先清状态再移除：移除节点会同步触发输入框 blur，blur 里看到 editor 仍在会再提交一次并重复 remove
     g.editor = null;
+    if (wrap.isConnected) wrap.remove();
+    if (td) td.classList.remove("editing");
   }
 
   async function commitEditor(g) {
@@ -652,6 +842,14 @@ window.DbGrid = (() => {
   async function revert(g) {
     const ok = await g.ctx.confirmDialog({ title: "回滚待定更改", message: "放弃所有未提交的编辑、新增与删除？", okText: "回滚", danger: true });
     if (!ok) return;
+    if (g.tab.mode === "result") {
+      g.tab.edits.clear();
+      g.tab.newRows = [];
+      g.tab.deleted.clear();
+      renderTable(g);
+      renderEditBar(g);
+      return;
+    }
     load(g, { discard: true });
   }
 
@@ -783,6 +981,8 @@ window.DbGrid = (() => {
     g.el.querySelectorAll("tr[data-row]").forEach((tr) => {
       tr.classList.toggle("selected", g.selectedRows.has(Number(tr.dataset.row)));
     });
+    renderAgg(g);
+    renderRecord(g);
   }
 
   // ---------------------------------------------------------------------------
@@ -874,7 +1074,7 @@ window.DbGrid = (() => {
     const cols = tab.columns.filter((c) => !tab.hiddenCols.has(c.name));
     const rows = tab.rows || [];
     let content = "";
-    let name = tab.table;
+    let name = tab.table || "result";
     let filters = [];
     if (format === "csv") {
       content = "\uFEFF" + toCsv(cols, rows);
@@ -915,7 +1115,7 @@ window.DbGrid = (() => {
   function toInsertSql(tab, cols, rows) {
     const q = tab.dialect === "mssql" ? (s) => "[" + String(s).replace(/]/g, "]]") + "]" : tab.dialect === "mysql" ? (s) => "`" + s + "`" : (s) => '"' + s + '"';
     const lit = (v) => (v === null || v === undefined ? "NULL" : typeof v === "number" ? String(v) : quoteForDialect(tab.dialect, v));
-    const table = tab.dialect === "mssql" ? `${q(tab.schema || "dbo")}.${q(tab.table)}` : q(tab.table);
+    const table = tab.dialect === "mssql" ? `${q(tab.schema || "dbo")}.${q(tab.table || "result")}` : q(tab.table || "result");
     return rows
       .map((r) => `INSERT INTO ${table} (${cols.map((c) => q(c.name)).join(", ")}) VALUES (${cols.map((c) => lit(r[c.name])).join(", ")});`)
       .join("\n");
@@ -997,12 +1197,15 @@ window.DbGrid = (() => {
     closePopovers(g);
     const pop = document.createElement("div");
     pop.className = "db-pop";
+    const options = g.tab.mode === "result"
+      ? [["csv", "结果 → CSV"], ["json", "结果 → JSON"], ["insert", "结果 → INSERT 语句"]]
+      : [
+          ["csv", "当前页 → CSV"], ["json", "当前页 → JSON"], ["insert", "当前页 → INSERT 语句"],
+          ["csv-all", "全表 → CSV（后台分页导出）"], ["json-all", "全表 → JSON"], ["insert-all", "全表 → INSERT 语句"],
+        ];
     pop.innerHTML =
       `<div class="db-pop-title">导出</div>` +
-      [
-        ["csv", "当前页 → CSV"], ["json", "当前页 → JSON"], ["insert", "当前页 → INSERT 语句"],
-        ["csv-all", "全表 → CSV（后台分页导出）"], ["json-all", "全表 → JSON"], ["insert-all", "全表 → INSERT 语句"],
-      ].map(([f, label]) => `<button class="db-pop-item" data-fmt="${f}">${label}</button>`).join("");
+      options.map(([f, label]) => `<button class="db-pop-item" data-fmt="${f}">${label}</button>`).join("");
     positionPop(g, pop, g.el.querySelector('[data-gaction="export"]'));
     pop.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-fmt]");
@@ -1465,6 +1668,16 @@ window.DbGrid = (() => {
     const { ctx, tab } = g;
     if (g.transferBusy) return ctx.toast("正在执行导入/导出，请稍候…", "info", 1800);
     if (tab.allowInsert === false) return ctx.toast("只读数据源不能导入", "warning", 2200);
+    if (window.DbImport && ctx.api.dbPickImportFile) {
+      g.transferBusy = true;
+      try {
+        const r = await DbImport.open({ ctx, tab, host: g.el.closest("#db-panel") || document.body });
+        if (r) load(g);
+      } finally {
+        g.transferBusy = false;
+      }
+      return;
+    }
     const columns = visibleColumns(tab).map((c) => c.name);
     const ok = await ctx.confirmDialog({
       title: "导入数据",
@@ -1489,13 +1702,261 @@ window.DbGrid = (() => {
   }
 
   // ---------------------------------------------------------------------------
+  // 选区统计（DataGrip 状态栏的 SUM / AVG / COUNT）：多选行 × 当前列
+  // ---------------------------------------------------------------------------
+
+  const numberFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
+
+  function aggregateOf(tab, rows, col) {
+    const values = rows.map((ri) => cellRawText(tab, ri, col));
+    const filled = values.filter((v) => v !== "");
+    const out = { col, count: rows.length, filled: filled.length };
+    const nums = filled.map((v) => Number(v));
+    if (filled.length && nums.every((n) => Number.isFinite(n))) {
+      const sum = nums.reduce((a, b) => a + b, 0);
+      Object.assign(out, { numeric: true, sum, avg: sum / nums.length, min: Math.min(...nums), max: Math.max(...nums) });
+    } else {
+      out.distinct = new Set(filled).size;
+    }
+    return out;
+  }
+
+  function renderAgg(g) {
+    const el = g.el.querySelector(".dbg-agg");
+    if (!el) return;
+    const col = g.activeCell && g.activeCell.ri != null ? g.activeCell.col : null;
+    const rows = [...g.selectedRows].filter((ri) => g.tab.rows && g.tab.rows[ri]).sort((a, b) => a - b);
+    if (!col || rows.length < 2) {
+      el.innerHTML = "";
+      return;
+    }
+    const a = aggregateOf(g.tab, rows, col);
+    const chip = (label, value) => `<button class="dbg-agg-item" data-agg-copy="${escapeHtml(String(value))}" data-tip="点击复制">${label} <b>${escapeHtml(typeof value === "number" ? numberFmt.format(value) : String(value))}</b></button>`;
+    const items = [`<span class="dbg-agg-col">${escapeHtml(col)}</span>`, chip("计数", a.count)];
+    if (a.numeric) items.push(chip("合计", a.sum), chip("平均", a.avg), chip("最小", a.min), chip("最大", a.max));
+    else items.push(chip("非空", a.filled), chip("去重", a.distinct));
+    el.innerHTML = items.join("");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 记录视图（Navicat 表单视图 / DataGrip 转置）：右侧竖排当前行全部字段，可直接改
+  // ---------------------------------------------------------------------------
+
+  function recordRowRef(g) {
+    const { tab } = g;
+    if (g.activeCell && g.activeCell.ni != null && tab.newRows[g.activeCell.ni]) return { ni: g.activeCell.ni, ri: null };
+    if (g.activeCell && g.activeCell.ri != null && tab.rows && tab.rows[g.activeCell.ri]) return { ri: g.activeCell.ri, ni: null };
+    const first = [...g.selectedRows].sort((a, b) => a - b)[0];
+    if (first != null && tab.rows && tab.rows[first]) return { ri: first, ni: null };
+    return tab.rows && tab.rows.length ? { ri: 0, ni: null } : null;
+  }
+
+  function recordValue(tab, ref, col) {
+    if (ref.ni != null) {
+      const values = tab.newRows[ref.ni].values;
+      return col in values ? { value: values[col], isNull: values[col] === null, unset: false } : { value: null, isNull: false, unset: true };
+    }
+    const change = tab.edits.get(ref.ri) && tab.edits.get(ref.ri)[col];
+    const value = change ? (change.isNull ? null : change.value) : tab.rows[ref.ri][col];
+    return { value, isNull: value === null || value === undefined, unset: false, edited: !!change };
+  }
+
+  function prettyValue(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "object") return JSON.stringify(value, null, 2);
+    const s = String(value);
+    if (looksLikeJson(s)) {
+      try { return JSON.stringify(JSON.parse(s), null, 2); } catch { /* 原样 */ }
+    }
+    return s;
+  }
+
+  function renderRecord(g) {
+    const aside = g.el.querySelector(".dbg-record");
+    const btn = g.el.querySelector(".dbg-record-btn");
+    if (btn) btn.classList.toggle("active", !!g.recordOpen);
+    if (!aside) return;
+    if (!g.recordOpen) {
+      aside.hidden = true;
+      aside.innerHTML = "";
+      return;
+    }
+    aside.hidden = false;
+    const { tab } = g;
+    const ref = recordRowRef(g);
+    if (!ref || !tab.columns) {
+      aside.innerHTML = `<div class="dbg-rec-head"><span class="dbg-rec-title">记录</span><span class="db-flex-spacer"></span><button class="db-icon-btn sm" data-gaction="record" data-tip="关闭记录视图">${DbViews.icon("close")}</button></div><div class="dbg-rec-empty">没有数据</div>`;
+      return;
+    }
+    // 正在编辑的字段不重绘（避免打字时被刷新打断）
+    const focused = aside.contains(document.activeElement) ? document.activeElement.closest("[data-rec-col]") : null;
+    if (focused && g.recordRef && g.recordRef.ri === ref.ri && g.recordRef.ni === ref.ni) return;
+    g.recordRef = ref;
+    const total = (tab.rows || []).length;
+    const pos = ref.ni != null ? `新行 ${ref.ni + 1}` : `第 ${ref.ri + 1 + (tab.mode === "result" ? 0 : tab.page * tab.pageSize)} 行`;
+    const readonlyRow = tab.readonly && ref.ni == null;
+    const fields = visibleColumns(tab).map((c) => {
+      const meta = tab.colMetaMap ? tab.colMetaMap.get(c.name) : null;
+      const v = recordValue(tab, ref, c.name);
+      const text = v.isNull || v.unset ? "" : prettyValue(v.value);
+      const pk = (tab.pk || []).includes(c.name);
+      const fk = fkTargetOf(g, c.name);
+      const type = (meta && meta.type) || c.type || "";
+      const jump = fk && !v.isNull && !v.unset && ref.ni == null
+        ? `<button class="dbg-rec-jump" data-rec-jump="${escapeHtml(c.name)}" data-tip="打开 ${escapeHtml(fk.refTable)} 中的关联行">${DbViews.icon("jump")}<span>${escapeHtml(fk.refTable)}</span></button>`
+        : "";
+      return `<label class="dbg-rec-field${v.edited ? " edited" : ""}" data-rec-col="${escapeHtml(c.name)}">
+        <span class="dbg-rec-label">
+          ${pk ? `<span class="dbg-pk">${DbViews.icon("pk")}</span>` : ""}${fk ? `<span class="dbg-fk">${DbViews.icon("link")}</span>` : ""}
+          <span class="dbg-rec-name">${escapeHtml(c.name)}</span>
+          <span class="dbg-rec-type">${escapeHtml(type)}</span>
+          ${meta && meta.comment ? `<span class="dbg-rec-comment" data-tip="${escapeHtml(meta.comment)}">${escapeHtml(meta.comment)}</span>` : ""}
+          ${jump}
+        </span>
+        <textarea class="dbg-rec-input" rows="1" spellcheck="false" data-rec-input="${escapeHtml(c.name)}"
+          placeholder="${v.unset ? "<默认>" : "<null>"}" ${readonlyRow ? "readonly" : ""}>${escapeHtml(text)}</textarea>
+      </label>`;
+    }).join("");
+    aside.innerHTML = `
+      <div class="dbg-rec-head">
+        <span class="dbg-rec-title">${escapeHtml(pos)}</span>
+        <span class="dbg-rec-total">${ref.ni != null ? "" : `/ ${total}`}</span>
+        <span class="db-flex-spacer"></span>
+        <button class="db-icon-btn sm" data-rec-step="-1" data-tip="上一行" aria-label="上一行" ${ref.ni == null && ref.ri <= 0 ? "disabled" : ""}>${DbViews.icon("prev")}</button>
+        <button class="db-icon-btn sm" data-rec-step="1" data-tip="下一行" aria-label="下一行" ${ref.ni == null && ref.ri >= total - 1 ? "disabled" : ""}>${DbViews.icon("next")}</button>
+        <button class="db-icon-btn sm" data-gaction="record" data-tip="关闭记录视图" aria-label="关闭记录视图">${DbViews.icon("close")}</button>
+      </div>
+      <div class="dbg-rec-hint">${readonlyRow ? escapeHtml(tab.readonlyHint || "只读") : "改完点别处即记入待提交；留空 = NULL"}</div>
+      <div class="dbg-rec-fields">${fields}</div>`;
+    for (const ta of aside.querySelectorAll(".dbg-rec-input")) ta.dataset.initial = ta.value;
+  }
+
+  function toggleRecord(g) {
+    g.recordOpen = !g.recordOpen;
+    try { localStorage.setItem(RECORD_KEY, g.recordOpen ? "1" : "0"); } catch { /* ignore */ }
+    renderRecord(g);
+  }
+
+  /** 记录视图字段失焦：值有变化才记入（JSON 原值是紧凑格式时写回紧凑格式） */
+  async function commitRecordField(g, ta) {
+    const ref = g.recordRef;
+    if (!ref || ta.readOnly || ta.value === ta.dataset.initial) return;
+    const col = ta.dataset.recInput;
+    let value = ta.value;
+    const before = recordValue(g.tab, ref, col);
+    if (value && before.value != null && typeof before.value === "string" && looksLikeJson(before.value) && !before.value.includes("\n")) {
+      try { value = JSON.stringify(JSON.parse(value)); } catch { /* 用户写成非 JSON，原样提交 */ }
+    }
+    ta.dataset.initial = ta.value;
+    if (ref.ni != null && value === "") {
+      delete g.tab.newRows[ref.ni].values[col];
+      renderTable(g);
+      renderEditBar(g);
+      return;
+    }
+    await applyEdit(g, ref.ri, ref.ni, col, value === "" ? null : value, value === "");
+  }
+
+  function stepRecord(g, delta) {
+    const ref = recordRowRef(g);
+    const total = (g.tab.rows || []).length;
+    if (!ref || ref.ni != null || !total) return;
+    const ri = Math.max(0, Math.min(total - 1, ref.ri + delta));
+    focusCell(g, ri, (g.activeCell && g.activeCell.col) || (visibleColumns(g.tab)[0] || {}).name);
+  }
+
+  function bindRecord(g) {
+    const aside = g.el.querySelector(".dbg-record");
+    if (!aside) return;
+    aside.addEventListener("click", (ev) => {
+      const step = ev.target.closest("[data-rec-step]");
+      if (step) return stepRecord(g, Number(step.dataset.recStep));
+      const jump = ev.target.closest("[data-rec-jump]");
+      if (jump && g.recordRef && g.recordRef.ri != null) {
+        ev.preventDefault();
+        jumpToReferenced(g, g.recordRef.ri, jump.dataset.recJump);
+      }
+    });
+    aside.addEventListener("focusout", (ev) => {
+      const ta = ev.target.closest(".dbg-rec-input");
+      if (ta) commitRecordField(g, ta);
+    });
+    aside.addEventListener("keydown", (ev) => {
+      const ta = ev.target.closest(".dbg-rec-input");
+      if (!ta) return;
+      ev.stopPropagation();
+      if (ev.key === "Escape") {
+        ta.value = ta.dataset.initial;
+        ta.blur();
+      } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        ta.blur();
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 键盘移动（↑↓←→ / Enter / F2）与外键跳转
+  // ---------------------------------------------------------------------------
+
+  function focusCell(g, ri, col) {
+    const tab = g.tab;
+    if (!tab.rows || !tab.rows[ri] || !col) return;
+    g.selectionMode = "cell";
+    g.selectedRows.clear();
+    g.selectedRows.add(ri);
+    g.anchorRow = ri;
+    g.activeCell = { ri, ni: null, col };
+    g.el.querySelectorAll("td.dbg-cell.active-cell").forEach((cell) => cell.classList.remove("active-cell"));
+    const td = g.el.querySelector(`td[data-ri="${ri}"][data-col="${CSS.escape(col)}"]`);
+    if (td) {
+      td.classList.add("active-cell");
+      td.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    applySelection(g);
+    renderEditBar(g);
+    g.el.focus({ preventScroll: true });
+  }
+
+  function moveActive(g, dRow, dCol) {
+    const cols = visibleColumns(g.tab).map((c) => c.name);
+    const total = (g.tab.rows || []).length;
+    if (!cols.length || !total) return;
+    const cur = g.activeCell && g.activeCell.ri != null ? g.activeCell : { ri: dRow > 0 ? -1 : total, col: cols[0] };
+    let ri = cur.ri + dRow;
+    // 跳过本地过滤 / 查找隐藏的行
+    while (ri >= 0 && ri < total) {
+      const tr = g.el.querySelector(`tr[data-row="${ri}"]`);
+      if (!tr || !tr.hidden) break;
+      ri += dRow || 1;
+    }
+    ri = Math.max(0, Math.min(total - 1, ri));
+    const ci = Math.max(0, Math.min(cols.length - 1, Math.max(0, cols.indexOf(cur.col)) + dCol));
+    focusCell(g, ri, cols[ci]);
+  }
+
+  function jumpToReferenced(g, ri, col) {
+    const fk = fkTargetOf(g, col);
+    if (!fk) return;
+    const raw = cellRawText(g.tab, ri, col);
+    if (raw === "") return;
+    openRelated(g, fk.refGroup || "", fk.refTable, `${fk.refColumn} = ${quoteForDialect(g.tab.dialect, raw)}`);
+  }
+
+  // ---------------------------------------------------------------------------
   // 事件绑定
   // ---------------------------------------------------------------------------
 
   function bindEvents(g) {
+    bindRecord(g);
     const { el } = g;
 
     el.addEventListener("click", (ev) => {
+      const aggItem = ev.target.closest("[data-agg-copy]");
+      if (aggItem) {
+        copyText(aggItem.dataset.aggCopy, "已复制", 1200);
+        return;
+      }
       const act = ev.target.closest("[data-gaction]");
       if (act) {
         handleAction(g, act.dataset.gaction, act);
@@ -1529,6 +1990,8 @@ window.DbGrid = (() => {
             ni: td.dataset.ni !== undefined ? Number(td.dataset.ni) : null,
             col: td.dataset.col || null,
           };
+          renderAgg(g);
+          renderRecord(g);
         }
         if (ev.target.closest('[data-json="1"]')) showCellDetail(g, td);
         return;
@@ -1609,19 +2072,21 @@ window.DbGrid = (() => {
       });
     }
 
-    const where = el.querySelector(".dbg-where");
-    where.addEventListener("keydown", (ev) => {
-      if (whereCmpKeydown(g, ev)) return;
-      if (ev.key === "Enter") {
-        applyWhere(g, where.value);
-        closeWhereCmp(g);
-      }
-      ev.stopPropagation();
-    });
-    where.addEventListener("input", () => scheduleWhereCmp(g));
-    where.addEventListener("focus", () => scheduleWhereCmp(g));
-    where.addEventListener("blur", () => setTimeout(() => closeWhereCmp(g), 120));
-    where.addEventListener("click", () => scheduleWhereCmp(g));
+    const where = el.querySelector(".dbg-where"); // 结果模式没有 WHERE 框
+    if (where) {
+      where.addEventListener("keydown", (ev) => {
+        if (whereCmpKeydown(g, ev)) return;
+        if (ev.key === "Enter") {
+          applyWhere(g, where.value);
+          closeWhereCmp(g);
+        }
+        ev.stopPropagation();
+      });
+      where.addEventListener("input", () => scheduleWhereCmp(g));
+      where.addEventListener("focus", () => scheduleWhereCmp(g));
+      where.addEventListener("blur", () => setTimeout(() => closeWhereCmp(g), 120));
+      where.addEventListener("click", () => scheduleWhereCmp(g));
+    }
 
     el.addEventListener("change", (ev) => {
       const auto = ev.target.closest(".dbg-autorefresh");
@@ -1676,6 +2141,29 @@ window.DbGrid = (() => {
       } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
         ev.preventDefault();
         submit(g);
+      } else if (!ev.altKey && !ev.ctrlKey && !ev.metaKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(ev.key)) {
+        ev.preventDefault();
+        if (ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown") && g.activeCell && g.activeCell.ri != null) {
+          // Shift+↑↓：扩展行选区（同列合计跟着变）
+          const total = (g.tab.rows || []).length;
+          const ri = Math.max(0, Math.min(total - 1, g.activeCell.ri + (ev.key === "ArrowUp" ? -1 : 1)));
+          g.activeCell = { ...g.activeCell, ri };
+          rangeSelect(g, g.anchorRow >= 0 ? g.anchorRow : ri, ri);
+          const td = g.el.querySelector(`td[data-ri="${ri}"][data-col="${CSS.escape(g.activeCell.col)}"]`);
+          if (td) td.scrollIntoView({ block: "nearest" });
+          renderAgg(g);
+          return;
+        }
+        moveActive(g, ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0, ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : 0);
+      } else if ((ev.key === "Enter" || ev.key === "F2") && g.activeCell && g.activeCell.col) {
+        const ac = g.activeCell;
+        const td = ac.ni != null
+          ? g.el.querySelector(`td[data-ni="${ac.ni}"][data-col="${CSS.escape(ac.col)}"]`)
+          : g.el.querySelector(`td[data-ri="${ac.ri}"][data-col="${CSS.escape(ac.col)}"]`);
+        if (td) {
+          ev.preventDefault();
+          openEditor(g, td);
+        }
       } else if (ev.key === "Delete" || ev.key === "Backspace") {
         if (g.selectedRows.size) {
           ev.preventDefault();
@@ -1731,6 +2219,12 @@ window.DbGrid = (() => {
       case "export": showExportPopover(g); break;
       case "columns": showColumnsPopover(g); break;
       case "ddl": showDdl(g); break;
+      case "record": toggleRecord(g); break;
+      case "fk-jump": {
+        const td = act.closest("td.dbg-cell");
+        if (td && td.dataset.ri !== undefined) jumpToReferenced(g, Number(td.dataset.ri), td.dataset.col);
+        break;
+      }
       case "close-ddl": closeDdl(g); break;
       case "copy-ddl": copyDdl(g); break;
       case "tx-mode": break;

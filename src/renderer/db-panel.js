@@ -2,7 +2,7 @@
 // 视图：db-panel-views.js · 网格：db-panel-grid.js · 控制台：db-panel-console.js · AI：db-panel-ai.js
 "use strict";
 
-/* global escapeHtml, DbViews, DbGrid, DbConsole, DbAi */
+/* global escapeHtml, DbViews, DbGrid, DbConsole, DbAi, DbJump, DbDesign, DbObjects, DbEr, DbCompare */
 
 window.DbPanel = (() => {
   let ctx = null; // app.js 注入：{ api, state, els, toast, confirmDialog, showErrorToast }
@@ -64,8 +64,9 @@ window.DbPanel = (() => {
   }
 
   function serializeView() {
+    const kept = dp.tabs.filter((t) => t.kind === "table" || t.kind === "console");
     return {
-      tabs: dp.tabs.map((t) =>
+      tabs: kept.map((t) =>
         t.kind === "console"
           ? { kind: "console", sourceId: t.sourceId, db: t.db, schema: t.schema, dialect: t.dialect, title: t.title, tooltip: t.tooltip, sql: consoleSqlOf(t) }
           : {
@@ -74,7 +75,7 @@ window.DbPanel = (() => {
               where: t.where || "", orderBy: t.orderBy || [], page: t.page || 0, pageSize: t.pageSize || 500,
             }
       ),
-      activeTabIndex: Math.max(0, dp.tabs.findIndex((t) => t.id === dp.activeTab)),
+      activeTabIndex: Math.max(0, kept.findIndex((t) => t.id === dp.activeTab)),
       selectedSourceId: dp.selectedSourceId,
       selectedTableKey: dp.selectedTableKey,
       filter: dp.filter,
@@ -167,7 +168,19 @@ window.DbPanel = (() => {
         if (window.WorkspaceTabs && !WorkspaceTabs.isActive("db")) return;
         if (dp.ctxMenu) return closeCtxMenu();
         if (dp.dialog) return closeDialog();
-        requestClose();
+        if (closeJump()) return;
+        // Esc 只收起弹层，不关整个数据库标签：编辑器、输入框、表格里按 Esc 是「取消 / 退出」，
+        // 关标签用标签上的 × 或面板右上角的关闭按钮（PyCharm 同样不会因 Esc 关掉编辑器）。
+        if (e.defaultPrevented) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (target && target.matches("#db-panel input")) target.blur();
+        return;
+      }
+      if (dp.open && PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
+        if (window.WorkspaceTabs && !WorkspaceTabs.isActive("db")) return;
+        if (document.querySelector(".modal-overlay:not(.hidden)")) return;
+        e.preventDefault();
+        openJump();
       }
     });
     panelEl().addEventListener("click", onPanelClick);
@@ -223,6 +236,7 @@ window.DbPanel = (() => {
     }
     closeDialog();
     closeCtxMenu();
+    closeJump();
     const memory = dbCtxStore.get(id);
     applyView(memory);
     dp.pendingRestore = memory ? null : loadStoredView(id);
@@ -249,6 +263,7 @@ window.DbPanel = (() => {
     dp.open = false;
     closeDialog();
     closeCtxMenu();
+    closeJump();
     panelEl().classList.add("hidden");
   }
 
@@ -263,6 +278,7 @@ window.DbPanel = (() => {
     dp.open = false;
     closeDialog();
     closeCtxMenu();
+    closeJump();
     panelEl().classList.add("hidden");
     if (!opts || opts.focusInput !== false) ctx.els.input.focus();
   }
@@ -524,10 +540,13 @@ window.DbPanel = (() => {
 
   /** 库 / schema 分组节点（children 为表列表） */
   function groupTreeHtml(src, grp, depth) {
+    const designable = !!(window.DbDdl && DbDdl.caps(src.type)) && !src.readOnly;
     let html = DbViews.treeNode({
       kind: grp.kind, depth, label: grp.name, expanded: grp.expanded, loading: grp.loading,
       iconName: grp.kind === "schema" ? "schema" : "db",
       attrs: `data-kind="${grp.kind}" data-source="${src.id}" data-grp="${escapeHtml(grp.name)}"`,
+      actions: `<button class="dbt-act" data-action="open-objects" data-tip="表清单（双击库名也可打开）">${DbViews.icon("column")}</button>` +
+        (designable ? `<button class="dbt-act" data-action="new-table" data-tip="新建表">${DbViews.icon("plus")}</button>` : ""),
     });
     if (!grp.expanded || !grp.children) return html;
     if (!grp.children.length) return html + DbViews.emptyNode(depth + 1, "（无表）");
@@ -559,9 +578,38 @@ window.DbPanel = (() => {
       ${t.rows != null ? `<span class="dbt-meta">${formatRows(t.rows)}</span>` : ""}
       <span class="dbt-actions">
         <button class="dbt-act" data-action="open-table" data-tip="查看数据">${DbViews.icon("table")}</button>
+        <button class="dbt-act" data-action="design-table" data-tip="${t.kind === "view" || src.readOnly || !(window.DbDdl && DbDdl.caps(src.type)) ? "查看结构" : "设计表"}">${DbViews.icon("edit")}</button>
         <button class="dbt-act" data-action="table-ddl" data-tip="DDL">${DbViews.icon("ddl")}</button>
       </span>
-    </div>${cols}`;
+    </div>${cols}${t.expanded ? structureNodes(t, depth + 1) : ""}`;
+  }
+
+  /** 表展开后列下面的索引 / 外键（主键索引不重复显示） */
+  function structureNodes(t, depth) {
+    const rows = [];
+    for (const idx of t.indexes || []) {
+      if (idx.primary) continue;
+      rows.push(`<div class="dbt-node dbt-column dbt-index" style="--depth:${depth}" data-tip="${escapeHtml(idx.unique ? "唯一索引" : "索引")}：${escapeHtml(idx.columns.join(", "))}">
+        <span class="dbt-caret empty"></span>${DbViews.icon("index")}
+        <span class="dbt-label">${escapeHtml(idx.name)}</span>
+        <span class="dbt-comment">${idx.unique ? "唯一 · " : ""}(${escapeHtml(idx.columns.join(", "))})</span>
+      </div>`);
+    }
+    const fkGroups = new Map();
+    for (const fk of t.fks || []) {
+      const key = fk.constraint || fk.constraintName || fk.column;
+      if (!fkGroups.has(key)) fkGroups.set(key, { name: key, cols: [], refTable: fk.refTable, refCols: [] });
+      fkGroups.get(key).cols.push(fk.column);
+      fkGroups.get(key).refCols.push(fk.refColumn);
+    }
+    for (const fk of fkGroups.values()) {
+      rows.push(`<div class="dbt-node dbt-column dbt-fk" style="--depth:${depth}" data-tip="外键 ${escapeHtml(fk.name)}">
+        <span class="dbt-caret empty"></span>${DbViews.icon("link")}
+        <span class="dbt-label">${escapeHtml(fk.cols.join(", "))}</span>
+        <span class="dbt-comment">→ ${escapeHtml(fk.refTable)}(${escapeHtml(fk.refCols.join(", "))})</span>
+      </div>`);
+    }
+    return rows.join("");
   }
 
   function tableKey(sourceId, grp, table) {
@@ -649,6 +697,9 @@ window.DbPanel = (() => {
         return;
       }
       node.children = buildChildren(src, res.data);
+      // 只有一个库 / schema（SQLite 的 main、单库 MySQL 等）时直接展开，少点一层
+      const only = visibleGroups(src, node);
+      if (only.length === 1 && !only[0].expanded) setTimeout(() => toggleGroupNode(src, only[0]), 0);
     } catch (error) {
       node.error = error.message || String(error);
       ctx.showErrorToast(`加载数据库失败：${node.error}`);
@@ -701,8 +752,14 @@ window.DbPanel = (() => {
     const db = grp.kind === "db" ? grp.name : null;
     const schema = grp.kind === "schema" ? grp.name : null;
     try {
-      const res = await ctx.api.dbListColumns(src.id, db, schema, table.name);
+      const [res, idx, fks] = await Promise.all([
+        ctx.api.dbListColumns(src.id, db, schema, table.name),
+        ctx.api.dbIndexes ? ctx.api.dbIndexes(src.id, db, schema, table.name).catch(() => null) : null,
+        table.kind === "view" ? null : ctx.api.dbForeignKeys(src.id, db, schema, table.name).catch(() => null),
+      ]);
       table.columns = res.ok ? res.columns : [];
+      table.indexes = idx && idx.ok ? idx.indexes : [];
+      table.fks = fks && fks.ok && fks.data ? fks.data.out || [] : [];
       if (!res.ok) ctx.showErrorToast(`加载列失败：${res.error}`);
     } catch (error) {
       ctx.showErrorToast(`加载列失败：${error.message || error}`);
@@ -842,7 +899,7 @@ window.DbPanel = (() => {
     tab.page = 0;
     const whereInput = tab.controller.el && tab.controller.el.querySelector(".dbg-where");
     if (whereInput) whereInput.value = tab.where;
-    const whereClear = tab.controller.el && tab.controller.el.querySelector('[data-gaction="where-clear"]');
+    const whereClear = tab.controller.el && tab.controller.el.querySelector(".dbg-where-clear");
     if (whereClear) whereClear.hidden = !tab.where;
     tab.controller.refresh();
     persistSoon();
@@ -885,6 +942,194 @@ window.DbPanel = (() => {
     renderContent();
     persistSoon();
     return tab;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 表设计器 / 表清单（Navicat 式对象管理）
+  // ---------------------------------------------------------------------------
+
+  function scopeOf(src, grpName) {
+    const grp = grpName ? findNode(src.id, grpName) : null;
+    const grpKind = grp ? grp.kind : DB_SCOPED_TYPES.has(src.type) ? "db" : "schema";
+    return { db: grpKind === "db" ? grpName || null : null, schema: grpKind === "schema" ? grpName || null : null };
+  }
+
+  function openDesignTab(src, grpName, tableName) {
+    const scope = scopeOf(src, grpName);
+    if (tableName) {
+      const dup = dp.tabs.find((t) => t.kind === "design" && t.sourceId === src.id && t.table === tableName && t.db === scope.db && t.schema === scope.schema);
+      if (dup) {
+        activateTab(dup.id);
+        return dup;
+      }
+    }
+    const id = `tab-${++dp.tabSeq}`;
+    const tab = {
+      id, kind: "design", sourceId: src.id, dialect: src.type, ...scope, group: grpName || "",
+      table: tableName || null, create: !tableName, sourceReadOnly: !!src.readOnly,
+      title: tableName ? `设计 ${tableName}` : "新建表",
+      tooltip: `${src.name} · ${grpName || ""}${tableName ? " · " + tableName : " · 新建表"}`,
+    };
+    tab.controller = DbDesign.create({ ctx, panel: controllerPanel, tab });
+    dp.tabs.push(tab);
+    dp.activeTab = id;
+    renderTabs();
+    renderContent();
+    return tab;
+  }
+
+  function openObjectsTab(src, grpName) {
+    const scope = scopeOf(src, grpName);
+    const dup = dp.tabs.find((t) => t.kind === "objects" && t.sourceId === src.id && t.db === scope.db && t.schema === scope.schema);
+    if (dup) {
+      activateTab(dup.id);
+      dup.controller.refresh();
+      return dup;
+    }
+    const id = `tab-${++dp.tabSeq}`;
+    const tab = {
+      id, kind: "objects", sourceId: src.id, dialect: src.type, ...scope, group: grpName || "",
+      sourceReadOnly: !!src.readOnly, title: `${grpName || src.name} · 表清单`, tooltip: `${src.name} · ${grpName || ""} 的所有表和视图`,
+    };
+    tab.controller = DbObjects.create({ ctx, panel: controllerPanel, tab });
+    dp.tabs.push(tab);
+    dp.activeTab = id;
+    renderTabs();
+    renderContent();
+    return tab;
+  }
+
+  function openErTab(src, grpName) {
+    const scope = scopeOf(src, grpName);
+    const dup = dp.tabs.find((t) => t.kind === "er" && t.sourceId === src.id && t.db === scope.db && t.schema === scope.schema);
+    if (dup) {
+      activateTab(dup.id);
+      return dup;
+    }
+    const id = `tab-${++dp.tabSeq}`;
+    const tab = {
+      id, kind: "er", sourceId: src.id, dialect: src.type, ...scope, group: grpName || "",
+      title: `${grpName || src.name} · ER 图`, tooltip: `${src.name} · ${grpName || ""} 的表关系图（按外键）`,
+    };
+    tab.controller = DbEr.create({ ctx, panel: controllerPanel, tab });
+    dp.tabs.push(tab);
+    dp.activeTab = id;
+    renderTabs();
+    renderContent();
+    return tab;
+  }
+
+  function openCompareTab(src, grpName) {
+    const id = `tab-${++dp.tabSeq}`;
+    const tab = {
+      id, kind: "compare", sourceId: src.id, dialect: src.type, ...scopeOf(src, grpName), group: grpName || "",
+      title: "结构对比", tooltip: `以 ${src.name} · ${grpName || ""} 为来源比较表结构`,
+    };
+    tab.controller = DbCompare.create({ ctx, panel: controllerPanel, tab });
+    dp.tabs.push(tab);
+    dp.activeTab = id;
+    renderTabs();
+    renderContent();
+    return tab;
+  }
+
+  /** 某个数据源的库 / schema 列表（未加载时先拉取；遵守「只显示这些库」设置） */
+  async function groupsOfSource(sourceId) {
+    const src = sourceById(sourceId);
+    if (!src) return [];
+    let node = dp.nodes.get(src.id);
+    if (!node) {
+      node = { expanded: false, loading: false, children: null };
+      dp.nodes.set(src.id, node);
+    }
+    if (!node.children) await ensureSourceGroups(src, node);
+    return visibleGroups(src, node).map((g) => ({ name: g.name, kind: g.kind }));
+  }
+
+  /** 结构改动后刷新树里对应的库（已加载过才刷），并清掉补全 / AI 用的结构缓存 */
+  function afterStructureChange(sourceId, group) {
+    dp.schemaCache.clear();
+    const src = sourceById(sourceId);
+    const grp = src && group ? findNode(src.id, group) : null;
+    if (src && grp && grp.children) reloadGroup(src, grp);
+    for (const t of dp.tabs) if (t.kind === "objects" && t.sourceId === sourceId && t.group === group) t.controller.refresh();
+  }
+
+  /** 设计器、表清单用的面板接口（数据源用 id 传递） */
+  const controllerPanel = {
+    updateTabDirty: (tab, dirty) => updateTabDirty(tab, dirty),
+    openTableTab: (sourceId, group, table, kind) => {
+      const src = sourceById(sourceId);
+      return src ? openTableTab(src, group, table, kind || "table") : null;
+    },
+    openDesignTab: (sourceId, group, table) => {
+      const src = sourceById(sourceId);
+      return src ? openDesignTab(src, group, table) : null;
+    },
+    openDesignedTable: (tab) => controllerPanel.openTableTab(tab.sourceId, tab.group, tab.table, "table"),
+    openErTab: (sourceId, group) => {
+      const src = sourceById(sourceId);
+      return src ? openErTab(src, group) : null;
+    },
+    openCompareTab: (sourceId, group) => {
+      const src = sourceById(sourceId);
+      return src ? openCompareTab(src, group) : null;
+    },
+    sources: () => dp.sources.slice(),
+    groupsOf: (sourceId) => groupsOfSource(sourceId),
+    afterStructureChange: (sourceId, group) => afterStructureChange(sourceId, group),
+    openSqlInConsole: (tab, sql) => {
+      const src = sourceById(tab.sourceId);
+      if (!src) return;
+      const consoleTab = openConsoleTab(src, tab.group || null);
+      const input = consoleTab && consoleTab.controller.el.querySelector(".dbc-input");
+      if (input) {
+        input.value = sql;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+      }
+    },
+    dropOrTruncate: async (tab, items, act) => {
+      const ok = await DbObjects.dropOrTruncate(ctx, tab, items, act);
+      if (ok) {
+        if (act === "drop") {
+          const gone = new Set(items.map((r) => r.name));
+          for (const t of [...dp.tabs]) {
+            if ((t.kind === "table" || t.kind === "design") && t.sourceId === tab.sourceId && gone.has(t.table) && t.db === tab.db && t.schema === tab.schema) {
+              t.controller.isDirty = () => false;
+              await closeTab(t.id);
+            }
+          }
+        } else {
+          for (const t of dp.tabs) if (t.kind === "table" && t.sourceId === tab.sourceId && items.some((r) => r.name === t.table)) t.controller.refresh();
+        }
+        afterStructureChange(tab.sourceId, tab.group);
+      }
+      return ok;
+    },
+    onDesignSaved: (tab, { oldTable, newTable, created }) => {
+      tab.title = `设计 ${newTable}`;
+      tab.tooltip = tab.tooltip.replace(/ · [^·]*$/, ` · ${newTable}`);
+      renderTabs();
+      for (const t of dp.tabs) {
+        if (t.kind !== "table" || t.sourceId !== tab.sourceId || t.db !== tab.db || t.schema !== tab.schema) continue;
+        if (!created && t.table === oldTable) {
+          t.table = newTable;
+          t.title = (t.db || t.schema) ? `${t.db || t.schema}.${newTable}` : newTable;
+          t.controller.refresh();
+        }
+      }
+      renderTabs();
+      afterStructureChange(tab.sourceId, tab.group);
+    },
+  };
+
+  /** 资源树右键：清空 / 删除单张表 */
+  function dropOrTruncateFromTree(src, grpName, tableName, act) {
+    const grp = findNode(src.id, grpName);
+    const t = grp && grp.children ? grp.children.find((x) => x.name === tableName) : null;
+    const tab = { sourceId: src.id, dialect: src.type, ...scopeOf(src, grpName), group: grpName };
+    return controllerPanel.dropOrTruncate(tab, [{ name: tableName, kind: t ? t.kind : "table" }], act);
   }
 
   // ---------------------------------------------------------------------------
@@ -934,12 +1179,82 @@ window.DbPanel = (() => {
     dp, panelEl, renderTree, refreshSources, sourceById, toggleSourceNode, renderSideFoot,
     findNode, openConsoleTab, reloadSource, reloadGroup, openTableTab, renderTabs, renderContent,
     applyAgentPermissions, agentModeOf, AGENT_MODE_LABELS,
+    openDesignTab: (...a) => openDesignTab(...a), openObjectsTab: (...a) => openObjectsTab(...a),
+    openErTab: (...a) => openErTab(...a), openCompareTab: (...a) => openCompareTab(...a),
+    dropOrTruncateFromTree: (...a) => dropOrTruncateFromTree(...a),
   });
   const {
     openSourceDialog, closeDialog, toggleGroupPicker, filterGroupPicker, saveSourceFromDialog,
     testConnectionInDialog, offerDriverInstall, installDriver, onDriverProgress, onPanelContextMenu,
     closeCtxMenu, showTableDdl,
   } = sources;
+
+  // ---------------------------------------------------------------------------
+  // ⌘O 跳到表
+  // ---------------------------------------------------------------------------
+
+  /** 已连接数据源：静默补拉库 / schema 列表（不展开节点） */
+  async function ensureSourceGroups(src, node) {
+    if (node.children || node.loading) return;
+    const res = await ctx.api.dbListDatabases(src.id);
+    if (res && res.ok) {
+      node.children = buildChildren(src, res.data);
+      renderTree();
+    }
+  }
+
+  /** 静默补拉某个库 / schema 的表清单（不展开节点；失败留空，下次再试） */
+  async function ensureGroupTables(src, grp) {
+    if (grp.children || grp.loading) return;
+    grp.loading = true;
+    try {
+      const res = await ctx.api.dbListTables(src.id, grp.kind === "db" ? grp.name : null, grp.kind === "schema" ? grp.name : null);
+      if (res && res.ok) grp.children = res.tables;
+    } finally {
+      grp.loading = false;
+    }
+  }
+
+  /** 在树上定位到表：展开数据源和库，选中并滚动到可见 */
+  function revealTable(src, grp, table) {
+    const node = dp.nodes.get(src.id);
+    if (node) node.expanded = true;
+    grp.expanded = true;
+    dp.selectedSourceId = src.id;
+    dp.selectedTableKey = tableKey(src.id, grp.name, table.name);
+    if (dp.filter) {
+      dp.filter = "";
+      const input = panelEl().querySelector(".dbp-tree-filter");
+      if (input) input.value = "";
+    }
+    renderTree();
+    const el = panelEl().querySelector(`.dbt-node[data-kind="table"][data-source="${CSS.escape(src.id)}"][data-grp="${CSS.escape(grp.name)}"][data-table="${CSS.escape(table.name)}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }
+
+  function revealSource(src) {
+    dp.selectedSourceId = src.id;
+    const node = dp.nodes.get(src.id);
+    if (node && !node.expanded) toggleSourceNode(src);
+    else renderTree();
+    const el = panelEl().querySelector(`.dbt-node[data-kind="source"][data-source="${CSS.escape(src.id)}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }
+
+  const jumper = DbJump.create({
+    dp, panelEl, visibleGroups, ensureSourceGroups, ensureGroupTables, revealTable, revealSource,
+    openTableTab, openConsoleTab,
+  });
+
+  function openJump() {
+    if (!dp.open) return;
+    closeCtxMenu();
+    jumper.open();
+  }
+
+  function closeJump() {
+    return jumper.close();
+  }
 
   // ---------------------------------------------------------------------------
   // 面板事件分发
@@ -999,6 +1314,15 @@ window.DbPanel = (() => {
       case "table-ddl":
         if (src && nodeEl) showTableDdl(src, findNode(src.id, nodeEl.dataset.grp), nodeEl.dataset.table);
         break;
+      case "design-table":
+        if (src && nodeEl) openDesignTab(src, nodeEl.dataset.grp, nodeEl.dataset.table);
+        break;
+      case "open-objects":
+        if (src && nodeEl) openObjectsTab(src, nodeEl.dataset.grp);
+        break;
+      case "new-table":
+        if (src && nodeEl) openDesignTab(src, nodeEl.dataset.grp, null);
+        break;
       case "connect-source": if (src) toggleSourceNode(src); break;
       case "pick-groups":
         if (src && nodeEl) toggleGroupPicker(src, nodeEl);
@@ -1041,6 +1365,15 @@ window.DbPanel = (() => {
     } else if (nodeEl.dataset.kind === "db" || nodeEl.dataset.kind === "schema") {
       const grp = findNode(src.id, nodeEl.dataset.grp);
       if (grp) toggleGroupNode(src, grp);
+      // 双击库名打开表清单：单击会重绘树，浏览器的 dblclick 落不到同一节点，这里自己判断连击
+      const key = `${src.id}|${nodeEl.dataset.grp}`;
+      const now = Date.now();
+      if (dp.lastGroupClick && dp.lastGroupClick.key === key && now - dp.lastGroupClick.at < 450) {
+        dp.lastGroupClick = null;
+        openObjectsTab(src, nodeEl.dataset.grp);
+      } else {
+        dp.lastGroupClick = { key, at: now };
+      }
     }
   }
 
@@ -1220,6 +1553,7 @@ window.DbPanel = (() => {
     hasPendingTransactions, finishContext,
     dismissTransientUi: closeCtxMenu,
     updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView, reveal,
+    openJump, sourceReadOnly: (id) => !!(sourceById(id) || {}).readOnly,
   };
 
   return api;

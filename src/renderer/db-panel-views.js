@@ -50,6 +50,15 @@ window.DbViews = (() => {
     last: '<svg viewBox="0 0 16 16"><path d="M5 4.5L9 8l-4 3.5M11.5 3.5v9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     collapse: '<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     expand: '<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    record: '<svg viewBox="0 0 16 16"><rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.8"/><path d="M4.8 5.6h2.4M8.8 5.6h2.4M4.8 8h2.4M8.8 8h2.4M4.8 10.4h2.4M8.8 10.4h2.4" stroke-linecap="round"/></svg>',
+    er: '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.2" width="5" height="4.2" rx="1"/><rect x="9.2" y="9.6" width="5" height="4.2" rx="1"/><path d="M6.8 4.3h2.2a1.4 1.4 0 011.4 1.4v3.9" stroke-linecap="round"/></svg>',
+    compare: '<svg viewBox="0 0 16 16"><path d="M5.5 2.5v11M10.5 2.5v11" stroke-linecap="round"/><path d="M2 5.5h3.5M10.5 10.5H14M7.5 6.5l1.8 1.5-1.8 1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    link: '<svg viewBox="0 0 16 16"><path d="M6.8 9.2l2.4-2.4M7.4 4.8l1-1a2.6 2.6 0 013.7 3.7l-1 1M8.6 11.2l-1 1a2.6 2.6 0 01-3.7-3.7l1-1" stroke-linecap="round"/></svg>',
+    jump: '<svg viewBox="0 0 16 16"><path d="M6 3.5h6.5V10M12.2 3.8L4 12" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    index: '<svg viewBox="0 0 16 16"><path d="M4 3v10M4 13l-2-2M4 13l2-2M8.5 4h5M8.5 8h3.8M8.5 12h2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    help: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.8"/><path d="M6.4 6.4a1.7 1.7 0 113 1.1c-.6.5-1.4.9-1.4 1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    prev: '<svg viewBox="0 0 16 16"><path d="M4.5 10l3.5-3.5 3.5 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 16 16"><path d="M4.5 6l3.5 3.5 3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
 
   function icon(name, cls) {
@@ -87,7 +96,7 @@ window.DbViews = (() => {
         <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
         <span class="ui-panel-sep" aria-hidden="true"></span>
         <button class="db-icon-btn" data-action="refresh-sources" data-tip="刷新数据源列表" aria-label="刷新数据源列表">${icon("refresh")}</button>
-        <button class="db-icon-btn" data-action="close" data-tip="关闭（Esc）" aria-label="关闭">${icon("close")}</button>
+        <button class="db-icon-btn" data-action="close" data-tip="关闭数据库标签" aria-label="关闭">${icon("close")}</button>
       </div>
     </div>
     <div class="dbp-body">
@@ -506,7 +515,7 @@ window.DbViews = (() => {
       .map(
         (t) => `
       <div class="dbp-tab${t.id === activeId ? " active" : ""}" data-tab="${t.id}" data-tip="${e(t.tooltip || t.title)}">
-        ${t.kind === "console" ? icon("console") : t.tableKind === "view" ? icon("view") : icon("table")}
+        ${t.kind === "console" ? icon("console") : t.kind === "design" ? icon("edit") : t.kind === "objects" ? icon("db") : t.kind === "er" ? icon("er") : t.kind === "compare" ? icon("compare") : t.tableKind === "view" ? icon("view") : icon("table")}
         <span class="dbp-tab-label">${e(t.title)}</span>
         ${t.dirty ? '<span class="dbp-tab-dirty" data-tip="有待提交更改"></span>' : ""}
         <button class="dbp-tab-close" data-action="close-tab" data-tab="${t.id}">${icon("close")}</button>
@@ -520,10 +529,17 @@ window.DbViews = (() => {
   // ---------------------------------------------------------------------------
 
   function gridShell(tab) {
-    return `
-    <div class="dbg-wrap">
-      <div class="dbg-toolbar">
-        <div class="dbg-filter">
+    const result = tab.mode === "result";
+    const keys = result
+      ? "点表头排序 · 双击编辑（Enter 提交 · Esc 取消）· ↑↓←→ 移动 · Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · Shift 点选同列可看合计"
+      : "双击或 Enter 编辑（Esc 取消）· ↑↓←→ 移动 · Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · Ctrl+R 刷新 · Ctrl+Enter 提交 · Delete 删除行 · Alt+Insert 添加行 · Shift 点选同列可看合计 · 右键单元格可本地过滤 / 跳转关联行";
+    const left = result
+      ? `<div class="dbg-find wide">
+          ${icon("search")}
+          <input class="dbg-find-input" placeholder="在结果中查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
+          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
+        </div>`
+      : `<div class="dbg-filter">
           ${icon("filter")}
           <input class="dbg-where" placeholder="WHERE 条件，回车应用（如 status = 1 AND type = 'a'）" value="${e(tab.where || "")}" spellcheck="false" />
           <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" data-tip="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
@@ -533,14 +549,14 @@ window.DbViews = (() => {
           ${icon("search")}
           <input class="dbg-find-input" placeholder="页内查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
           <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
-        </div>
-        <span class="dbg-localfilter"></span>
-        <span class="db-flex-spacer"></span>
-        <button class="db-icon-btn" data-gaction="refresh" data-tip="刷新（Ctrl+R）">${icon("refresh")}</button>
+        </div>`;
+    const refresh = result
+      ? `<button class="db-icon-btn" data-gaction="refresh" data-tip="重新执行查询（Ctrl+R）"${tab.noRerun ? " hidden" : ""}>${icon("refresh")}</button>`
+      : `<button class="db-icon-btn" data-gaction="refresh" data-tip="刷新（Ctrl+R）">${icon("refresh")}</button>
         ${dbSelect({
           value: tab.autoRefresh || 0,
           inputClass: "dbg-autorefresh",
-          tip: "自动刷新间隔（PyCharm Update Interval）",
+          tip: "自动刷新间隔",
           ariaLabel: "自动刷新间隔",
           options: [
             { value: 0, label: "不自动刷新" },
@@ -548,30 +564,45 @@ window.DbViews = (() => {
             { value: 15, label: "每 15 秒" },
             { value: 60, label: "每 60 秒" },
           ],
-        })}
-        <button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>
-        <button class="db-icon-btn" data-gaction="columns" data-tip="列显示">${icon("eye")}</button>
-        <button class="db-icon-btn" data-gaction="import" data-tip="从 CSV / TSV 文件导入到本表">${icon("importRow")}</button>
-        <button class="db-btn sm" data-gaction="export" data-tip="导出（当前页或全表）">${icon("export")}<span>导出</span></button>
+        })}`;
+    return `
+    <div class="dbg-wrap${result ? " result" : ""}">
+      <div class="dbg-toolbar">
+        ${left}
+        <span class="dbg-localfilter"></span>
+        <span class="db-flex-spacer"></span>
+        <span class="dbg-row-tools">
+          <button class="db-icon-btn" data-gaction="add-row" data-tip="添加一行（Alt+Insert）：即添即输，Tab 跳下一格；右键可克隆现有行">${icon("plus")}</button>
+          <button class="db-icon-btn danger-hover" data-gaction="delete-row" disabled data-tip="删除选中行（Delete）">${icon("minus")}</button>
+          <span class="dbg-tool-sep" aria-hidden="true"></span>
+        </span>
+        ${refresh}
+        ${result ? "" : `<button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>`}
+        <button class="db-icon-btn dbg-record-btn" data-gaction="record" data-tip="记录视图：竖排查看 / 编辑当前行的所有字段">${icon("record")}</button>
+        <button class="db-icon-btn" data-gaction="columns" data-tip="显示哪些列">${icon("eye")}</button>
+        ${result ? "" : `<button class="db-icon-btn" data-gaction="import" data-tip="从 CSV / TSV 文件导入到本表">${icon("importRow")}</button>`}
+        <button class="db-btn sm" data-gaction="export" data-tip="${result ? "导出结果" : "导出（当前页或全表）"}">${icon("export")}<span>导出</span></button>
       </div>
       <div class="dbg-editbar" hidden>
         <span class="dbg-pending-label"></span>
         <span class="db-flex-spacer"></span>
-        <button class="db-btn sm" data-gaction="add-row" data-tip="添加一行（Alt+Insert）：即添即输，Tab 跳下一格，行尾 Tab 再增一行；右键可克隆现有行">${icon("plus")}<span>添加行</span></button>
-        <button class="db-btn sm danger-hover" data-gaction="delete-row" disabled data-tip="删除选中行（Delete）；拖拽框选 / Ctrl+A 全选本页 / Shift 连选 / Ctrl 多选">${icon("minus")}<span class="dbg-del-label">删除行</span></button>
-        <button class="db-btn sm accent" data-gaction="submit" disabled data-tip="提交待定更改（Ctrl+Enter）">${icon("check")}<span>提交</span></button>
-        <button class="db-btn sm" data-gaction="revert" disabled data-tip="放弃所有待定更改">${icon("revert")}<span>回滚</span></button>
+        <button class="db-btn sm" data-gaction="revert" data-tip="放弃所有待定更改">${icon("revert")}<span>回滚</span></button>
+        <button class="db-btn sm accent" data-gaction="submit" data-tip="提交待定更改（${PiPlatform.shortcut("Ctrl+Enter")}）">${icon("check")}<span>提交</span></button>
       </div>
-      <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
+      <div class="dbg-body">
+        <div class="dbg-scroll"><table class="dbg-table"></table><div class="dbg-empty" hidden></div></div>
+        <aside class="dbg-record" hidden></aside>
+      </div>
       <div class="dbg-footer">
         <span class="dbg-status"></span>
-        <span class="dbg-keys">${PiPlatform.shortcutText("双击编辑（Enter 提交 · Esc 取消）· Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · 右键单元格可本地过滤 / 跳转关联行 · 拖拽框选 / Ctrl+A 全选 / Delete 删除")}</span>
+        <span class="dbg-agg"></span>
         <span class="db-flex-spacer"></span>
-        <div class="dbg-pager">
-          <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+        <button class="dbg-tx-toggle" data-gaction="tx-toggle" hidden></button>
+        ${result ? "" : `<div class="dbg-pager">
           <button class="db-icon-btn sm" data-gaction="page-first" data-tip="第一页" aria-label="第一页">${icon("first")}</button>
+          <button class="db-icon-btn sm" data-gaction="page-prev" data-tip="上一页" aria-label="上一页">${'<svg viewBox="0 0 16 16"><path d="M10 4.5L6 8l4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
           <span class="dbg-page-info"></span>
-          <button class="db-icon-btn sm" data-gaction="page-next" data-tip="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
+          <button class="db-icon-btn sm" data-gaction="page-next" data-tip="下一页" aria-label="下一页">${'<svg viewBox="0 0 16 16"><path d="M6 4.5l4 3.5-4 3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'}</button>
           <button class="db-icon-btn sm" data-gaction="page-last" data-tip="最后一页" aria-label="最后一页">${icon("last")}</button>
           ${dbSelect({
             value: tab.pageSize || 500,
@@ -584,7 +615,8 @@ window.DbViews = (() => {
               { value: 1000, label: "1000 / 页" },
             ],
           })}
-        </div>
+        </div>`}
+        <span class="db-icon-btn sm dbg-keys" tabindex="0" role="note" aria-label="快捷键" data-tip="${e(PiPlatform.shortcutText(keys))}">${icon("help")}</span>
       </div>
     </div>`;
   }
@@ -602,20 +634,22 @@ window.DbViews = (() => {
     return `
     <div class="dbc-wrap">
       <div class="dbc-toolbar">
-        <button class="db-btn sm accent" data-caction="run" data-tip="运行当前语句（Ctrl+Enter，有选中时运行选中）">${icon("play")}<span>运行</span></button>
-        <button class="db-btn sm" data-caction="run-selected" data-tip="运行选中的 SQL（可含多条语句）">${icon("playSel")}<span>选中</span></button>
-        <button class="db-btn sm" data-caction="run-all" data-tip="运行全部语句（Ctrl+Shift+Enter）">${icon("play")}<span>全部</span></button>
+        <button class="db-btn sm accent" data-caction="run" data-tip="运行（${PiPlatform.shortcut("Ctrl+Enter")}）：有选中运行选中，否则运行光标所在语句">${icon("play")}<span>运行</span></button>
+        <button class="db-btn sm" data-caction="run-all" data-tip="运行全部语句（${PiPlatform.shortcut("Ctrl+Shift+Enter")}）">${icon("play")}<span>全部</span></button>
         <button class="db-btn sm danger-hover" data-caction="cancel" data-tip="停止当前查询">${icon("close")}<span>停止</span></button>
-        <button class="db-btn sm" data-caction="tx-begin" data-tip="开始独占连接的手动事务">开始事务</button>
-        <button class="db-btn sm" data-caction="tx-commit" data-tip="提交当前控制台的事务" disabled>提交</button>
-        <button class="db-btn sm danger-hover" data-caction="tx-rollback" data-tip="回滚当前控制台的事务" disabled>回滚</button>
-        <button class="db-btn sm" data-caction="explain" data-tip="EXPLAIN 当前语句">${icon("explain")}<span>计划</span></button>
-        <button class="db-btn sm" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
-        <button class="db-btn sm" data-caction="history" data-tip="历史记录">${icon("history")}</button>
-        <button class="db-btn sm" data-caction="open-file" data-tip="打开 .sql 文件到本控制台">${icon("folder")}<span>打开</span></button>
-        <button class="db-btn sm" data-caction="save-file" data-tip="把控制台内容另存为 .sql 文件">${icon("export")}<span>另存</span></button>
+        <span class="dbg-tool-sep" aria-hidden="true"></span>
+        <button class="db-icon-btn" data-caction="explain" data-tip="执行计划（EXPLAIN 当前语句）">${icon("explain")}</button>
+        <button class="db-icon-btn" data-caction="format" data-tip="格式化 SQL">${icon("format")}</button>
+        <button class="db-icon-btn" data-caction="history" data-tip="历史记录">${icon("history")}</button>
+        <button class="db-icon-btn" data-caction="open-file" data-tip="打开 .sql 文件到本控制台">${icon("folder")}</button>
+        <button class="db-icon-btn" data-caction="save-file" data-tip="另存为 .sql 文件">${icon("export")}</button>
         <span class="dbc-scope"></span>
         <span class="db-flex-spacer"></span>
+        <span class="dbc-tx">
+          <button class="db-btn sm dbc-tx-begin" data-caction="tx-begin" data-tip="开始手动事务：之后的修改只在本控制台可见，提交后才生效">开始事务</button>
+          <button class="db-btn sm accent dbc-tx-end" data-caction="tx-commit" data-tip="提交当前控制台的事务" disabled>${icon("check")}<span>提交</span></button>
+          <button class="db-btn sm danger-hover dbc-tx-end" data-caction="tx-rollback" data-tip="回滚当前控制台的事务" disabled>${icon("revert")}<span>回滚</span></button>
+        </span>
         <button class="db-btn sm ai" data-caction="ai" data-tip="用自然语言生成 SQL">${icon("spark")}<span>AI 写 SQL</span></button>
       </div>
       <div class="dbc-editor">
@@ -632,6 +666,7 @@ window.DbViews = (() => {
         <button class="db-btn sm" data-caction="find-next" data-tip="下一个（Enter）">下一个</button>
         <button class="db-icon-btn sm" data-caction="find-close" data-tip="关闭（Esc）">${icon("close")}</button>
       </div>
+      <div class="dbc-split" data-tip="拖动调整编辑器高度，双击恢复" aria-hidden="true"></div>
       <div class="dbc-results" hidden>
         <div class="dbr-tabs"></div>
         <div class="dbr-panes"></div>
@@ -640,8 +675,9 @@ window.DbViews = (() => {
         <span class="dbc-dialect"></span>
         <span class="dbc-tx-status" role="status"></span>
         <span class="dbc-caret-pos"></span>
+        <span class="dbc-diag" hidden></span>
         <span class="db-flex-spacer"></span>
-        <span class="dbc-hint">${PiPlatform.shortcutText("Ctrl+Enter 运行选中/当前 · Ctrl+Space 补全 · Ctrl+F 查找")}</span>
+        <span class="dbc-hint">${PiPlatform.shortcutText("Ctrl+Enter 运行 · Ctrl+Space 补全 · 写 JOIN 自动按外键补 ON")}</span>
       </div>
     </div>`;
   }
@@ -682,7 +718,6 @@ window.DbViews = (() => {
         <span class="db-flex-spacer"></span>
         <span class="dbr-count">${isRows ? `${res.rows.length} 行${res.truncated ? "（截断）" : ""}` : `影响 ${res.affectedRows} 行`}</span>
         <span class="dbr-time">${res.durationMs} ms</span>
-        ${isRows ? `<button class="db-icon-btn sm" data-caction="export-result" data-card="${idx}" data-tip="导出结果">${icon("export")}</button>` : ""}
       </div>
       <div class="dbr-body"></div>
     </div>`;

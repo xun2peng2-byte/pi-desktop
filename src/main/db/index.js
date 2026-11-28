@@ -20,7 +20,7 @@ const { createConsoleTransactions } = require("./console-transactions");
 const { buildChatContext } = require("./chat-context");
 const { effectiveSource, mergeSourceSecrets, migrateSources, toClientSource } = require("./source-secrets");
 const { pgliteDirectory } = require("./source-storage");
-const { createRowMapper, parseDelimitedStream, toCsv, toInsertSql, quoteIdent } = require("./transfer");
+const { createRowMapper, createExplicitMapper, detectDelimiter, parseDelimited, parseDelimitedStream, toCsv, toInsertSql, quoteIdent } = require("./transfer");
 const {
   buildAgentScopeCatalog,
   DatabaseAgentBridge,
@@ -31,6 +31,7 @@ const {
 } = require("./agent-tools");
 const agentPermissions = require("./agent-permissions");
 const { discoverProjects } = require("./discovery");
+const { listIndexes } = require("./structure");
 
 const ADAPTERS = { mysql, postgres, mssql, sqlite, pglite, oracle, clickhouse };
 // 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
@@ -311,6 +312,10 @@ async function importMappedRows(entry, { req, first, iterator, mapper }) {
     imported += Number.isFinite(Number(result?.affectedRows)) ? Number(result.affectedRows) : 1;
   };
   const apply = async () => {
+    if (req.mode === "replace") {
+      if (!useTx) throw new Error("该数据源不支持事务，不能「先清空再导入」；请改用追加");
+      await adapter.run(raw, `DELETE FROM ${qualifiedTableFor(sourceById(req.sourceId), req)}`);
+    }
     if (!mapper.headerUsed) await insert(first);
     for await (const cells of iterator) await insert(cells);
     if (!useTx && pending) {
@@ -328,27 +333,38 @@ async function importMappedRows(entry, { req, first, iterator, mapper }) {
   }
 }
 
-async function* decodedImportChunks(filePath) {
+const IMPORT_ENCODINGS = new Set(["utf-8", "gbk"]);
+const IMPORT_DELIMITERS = new Set([",", "\t", ";", "|"]);
+const IMPORT_PREVIEW_ROWS = 30;
+
+/** 首 64KB 采样判别 UTF-8/GBK（UTF-8 严格解码失败即视为 GBK） */
+async function sniffImportEncoding(filePath) {
   const file = await fs.promises.open(filePath, "r");
   const sample = Buffer.alloc(64 * 1024);
   let bytesRead;
   try { ({ bytesRead } = await file.read(sample, 0, sample.length, 0)); }
   finally { await file.close(); }
-  // ponytail: 首 64KB 采样判别 UTF-8/GBK；纯 ASCII 开头且后面才出现中文时须提供显式编码选项。
-  let encoding = "utf-8";
-  try { new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, bytesRead), { stream: true }); }
-  catch { encoding = "gbk"; }
-  const decoder = new TextDecoder(encoding);
+  try { new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, bytesRead), { stream: true }); return "utf-8"; }
+  catch { return "gbk"; }
+}
+
+// 纯 ASCII 开头、后面才出现中文的 GBK 文件会被误判：导入向导里可以手动选编码。
+async function* decodedImportChunks(filePath, encoding) {
+  const decoder = new TextDecoder(IMPORT_ENCODINGS.has(encoding) ? encoding : await sniffImportEncoding(filePath));
   for await (const chunk of fs.createReadStream(filePath)) yield decoder.decode(chunk, { stream: true });
   yield decoder.decode();
 }
 
 async function importRows(entry, req, filePath) {
-  const iterator = parseDelimitedStream(decodedImportChunks(filePath))[Symbol.asyncIterator]();
+  const delimiter = IMPORT_DELIMITERS.has(req.delimiter) ? req.delimiter : undefined;
+  const iterator = parseDelimitedStream(decodedImportChunks(filePath, req.encoding), delimiter)[Symbol.asyncIterator]();
   try {
     const first = await iterator.next();
     if (first.done) throw new Error("文件中没有可导入的行");
-    const mapper = createRowMapper(Array.isArray(req.columns) ? req.columns : [], first.value);
+    const columns = Array.isArray(req.columns) ? req.columns : [];
+    const mapper = Array.isArray(req.mapping)
+      ? createExplicitMapper(columns, req.mapping, req.headerRow !== false)
+      : createRowMapper(columns, first.value);
     if (!mapper.mapped.length) throw new Error("没有可导入的列，请确认表头与列名匹配");
     return await importMappedRows(entry, { req, first: first.value, iterator, mapper });
   } finally {
@@ -356,8 +372,32 @@ async function importRows(entry, req, filePath) {
   }
 }
 
-/** CSV / TSV 导入：逐行解析并在同一事务内写入。 */
-async function importTableFromFile(id, req) {
+// 导入向导先选文件预览、确认映射后再导入：文件路径留在主进程，渲染进程只拿到一次性令牌。
+let pendingImportFile = null; // { token, sourceId, filePath, size }
+
+async function previewImportFile(filePath, opts = {}) {
+  const stat = await fs.promises.stat(filePath);
+  const encoding = IMPORT_ENCODINGS.has(opts.encoding) ? opts.encoding : await sniffImportEncoding(filePath);
+  const file = await fs.promises.open(filePath, "r");
+  const buf = Buffer.alloc(Math.min(stat.size, 256 * 1024));
+  let bytesRead = 0;
+  try { ({ bytesRead } = await file.read(buf, 0, buf.length, 0)); }
+  finally { await file.close(); }
+  let text = new TextDecoder(encoding).decode(buf.subarray(0, bytesRead)).replace(/^\uFEFF/, "");
+  const partial = bytesRead < stat.size;
+  if (partial) text = text.slice(0, Math.max(0, text.lastIndexOf("\n")));
+  const delimiter = IMPORT_DELIMITERS.has(opts.delimiter) ? opts.delimiter : detectDelimiter(text);
+  const rows = parseDelimited(text, delimiter).filter((r) => r.length > 1 || (r[0] || "") !== "");
+  // 估算行数：按样本的平均行长外推（只用于提示）
+  const sampleRows = rows.length;
+  const estimate = partial && sampleRows && bytesRead ? Math.round((stat.size / bytesRead) * sampleRows) : sampleRows;
+  return {
+    name: path.basename(filePath), size: stat.size, encoding, delimiter,
+    rows: rows.slice(0, IMPORT_PREVIEW_ROWS + 1), totalRows: estimate, estimated: partial,
+  };
+}
+
+async function pickImportFile(id) {
   assertWritable(sourceById(id));
   const win = require("electron").BrowserWindow.getAllWindows()[0];
   const picked = await dialog.showOpenDialog(win, {
@@ -365,8 +405,38 @@ async function importTableFromFile(id, req) {
     filters: [{ name: "CSV / TSV", extensions: ["csv", "tsv", "txt"] }],
   });
   if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
-  const result = await enqueueQuery(id, () => pool.withRaw(id, "write", (entry) => importRows(entry, req, picked.filePaths[0])));
-  return { filePath: picked.filePaths[0], ...result };
+  const filePath = picked.filePaths[0];
+  const preview = await previewImportFile(filePath);
+  pendingImportFile = { token: crypto.randomUUID(), sourceId: id, filePath };
+  return { token: pendingImportFile.token, ...preview };
+}
+
+function pendingImportPath(id, token) {
+  if (!pendingImportFile || pendingImportFile.token !== token || pendingImportFile.sourceId !== id) {
+    throw new Error("导入文件已失效，请重新选择");
+  }
+  return pendingImportFile.filePath;
+}
+
+/** CSV / TSV 导入：逐行解析并在同一事务内写入。带 token 时用导入向导选好的文件和映射。 */
+async function importTableFromFile(id, req) {
+  const source = sourceById(id);
+  assertWritable(source);
+  let filePath;
+  if (req.token) {
+    filePath = pendingImportPath(id, req.token);
+  } else {
+    const win = require("electron").BrowserWindow.getAllWindows()[0];
+    const picked = await dialog.showOpenDialog(win, {
+      properties: ["openFile"],
+      filters: [{ name: "CSV / TSV", extensions: ["csv", "tsv", "txt"] }],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+    filePath = picked.filePaths[0];
+  }
+  const result = await enqueueQuery(id, () => pool.withRaw(id, "write", (entry) => importRows(entry, { ...req, sourceId: id }, filePath)));
+  if (req.token) pendingImportFile = null;
+  return { filePath, ...result };
 }
 
 // ---- 控制台会话上下文（USE / search_path / current_schema） ----
@@ -838,6 +908,12 @@ function registerIpc(options) {
     return { columns };
   });
 
+  handle("db:indexes", async (id, db, schema, table) => {
+    const source = sourceById(id);
+    const indexes = await pool.withRaw(id, "read", (e) => listIndexes(source.type, e.adapter, e.raw, { db, schema, table }));
+    return { indexes };
+  });
+
   // ---- 对话数据库引用（仅脱敏连接概况 + 结构，不含凭据和数据行） ----
   handle("db:buildChatContext", async (refs) => {
     return buildChatContext({ refs, sources: loadSources(), metadata: metadataReader() });
@@ -961,6 +1037,8 @@ function registerIpc(options) {
 
   handle("db:exportTable", (id, req) => exportTableToFile(id, req || {}));
   handle("db:importFile", (id, req) => importTableFromFile(id, req || {}));
+  handle("db:pickImportFile", (id) => pickImportFile(id));
+  handle("db:previewImportFile", (id, token, opts) => previewImportFile(pendingImportPath(id, token), opts || {}));
 
   handle("db:ddl", async (id, req) => {
     const r = await pool.withRaw(id, "read", (e) => e.adapter.ddl(e.raw, req));

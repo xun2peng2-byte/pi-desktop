@@ -8,6 +8,7 @@ window.DbPanelSources = {
       dp, panelEl, renderTree, refreshSources, sourceById, toggleSourceNode, renderSideFoot,
       findNode, openConsoleTab, reloadSource, reloadGroup, openTableTab, renderTabs, renderContent,
       applyAgentPermissions, agentModeOf, AGENT_MODE_LABELS,
+      openDesignTab, openObjectsTab, openErTab, openCompareTab, dropOrTruncateFromTree,
     } = env;
   // ---------------------------------------------------------------------------
   // 数据源对话框
@@ -317,14 +318,22 @@ window.DbPanelSources = {
         { id: "delete", label: "删除数据源", icon: "trash", danger: true }
       );
     } else if (node.dataset.kind === "table") {
+      const designable = !!(window.DbDdl && DbDdl.caps(src.type)) && !src.readOnly;
       items.push(
         { id: "open", label: "查看数据", icon: "table" },
+        { id: "design", label: designable ? "设计表" : "查看结构", icon: "edit" },
         { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "ddl", label: "查看 DDL", icon: "ddl" },
         { id: "copy-name", label: "复制表名", icon: "copy" }
       );
+      if (!src.readOnly) items.push("-", { id: "truncate", label: "清空数据…", icon: "revert", danger: true }, { id: "drop", label: "删除表…", icon: "trash", danger: true });
     } else if (node.dataset.kind === "db" || node.dataset.kind === "schema") {
+      const designable = !!(window.DbDdl && DbDdl.caps(src.type)) && !src.readOnly;
       items.push(
+        { id: "objects", label: "表清单", icon: "column" },
+        ...(designable ? [{ id: "new-table", label: "新建表…", icon: "plus" }] : []),
+        { id: "er", label: "ER 图", icon: "link" },
+        ...(designable ? [{ id: "compare", label: "结构对比 / 同步…", icon: "compare" }] : []),
         { id: "console", label: "在此打开 SQL 控制台", icon: "console" },
         { id: "reference-chat", label: "在对话中引用", icon: "db" },
         { id: "refresh-grp", label: "刷新表列表", icon: "refresh" }
@@ -461,6 +470,13 @@ window.DbPanelSources = {
       case "delete": deleteSource(src); break;
       case "open": openTableTab(src, grpName, tableName, "table"); break;
       case "ddl": showTableDdl(src, grp, tableName); break;
+      case "design": openDesignTab(src, grpName, tableName); break;
+      case "objects": openObjectsTab(src, grpName); break;
+      case "new-table": openDesignTab(src, grpName, null); break;
+      case "er": openErTab(src, grpName); break;
+      case "compare": openCompareTab(src, grpName); break;
+      case "truncate": dropOrTruncateFromTree(src, grpName, tableName, "truncate"); break;
+      case "drop": dropOrTruncateFromTree(src, grpName, tableName, "drop"); break;
       case "copy-name": copyText(tableName); break;
     }
   }

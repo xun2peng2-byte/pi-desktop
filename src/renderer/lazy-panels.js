@@ -220,6 +220,13 @@ window.DbPanel = LazyPanels.create("DbPanel", [
   "db-panel-console.js",
   "db-panel-ai.js",
   "db-panel-sources.js",
+  "db-ddl.js",
+  "db-import.js",
+  "db-panel-design.js",
+  "db-panel-objects.js",
+  "db-panel-er.js",
+  "db-panel-compare.js",
+  "db-panel-jump.js",
   "db-panel.js",
 ], "数据库面板");
 

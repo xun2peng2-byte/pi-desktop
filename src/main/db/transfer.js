@@ -177,4 +177,31 @@ function createRowMapper(tableColumns, firstRow) {
   };
 }
 
-module.exports = { detectDelimiter, parseDelimited, parseDelimitedStream, toCsv, toInsertSql, createRowMapper, quoteIdent, sqlLiteral };
+/**
+ * 导入向导给出的显式映射：mapping[i] 是文件第 i 列要写入的表列（null = 跳过）。
+ * 只接受表里真实存在的列名；headerRow 为 true 时首行是表头、不导入。
+ */
+function createExplicitMapper(tableColumns, mapping, headerRow) {
+  const allowed = new Set((Array.isArray(tableColumns) ? tableColumns : []).map(String));
+  const header = (Array.isArray(mapping) ? mapping : []).map((name) => (typeof name === "string" && allowed.has(name) ? name : null));
+  const seen = new Set();
+  for (let i = 0; i < header.length; i++) {
+    if (!header[i]) continue;
+    if (seen.has(header[i])) header[i] = null;
+    else seen.add(header[i]);
+  }
+  return {
+    headerUsed: !!headerRow, mapped: header.filter(Boolean),
+    map(cells) {
+      const values = {};
+      header.forEach((column, i) => {
+        if (!column) return;
+        const text = cells[i] === undefined ? "" : String(cells[i]);
+        values[column] = text === "" ? null : text;
+      });
+      return values;
+    },
+  };
+}
+
+module.exports = { detectDelimiter, parseDelimited, parseDelimitedStream, toCsv, toInsertSql, createRowMapper, createExplicitMapper, quoteIdent, sqlLiteral };

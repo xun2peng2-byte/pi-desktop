@@ -1,12 +1,14 @@
 // SQL 控制台 —— 高亮编辑 / 补全 / 多语句执行 / 结果卡片 / 历史 / EXPLAIN / AI
 "use strict";
 
-/* global escapeHtml, DbViews, DbSql, DbAi */
+/* global escapeHtml, DbViews, DbSql, DbAi, DbGrid */
 
 window.DbConsole = (() => {
   const HIST_LIMIT = 100;
   const COMPLETION_LIMIT = 60;
   const QUERY_TIMEOUT_MS = 120000;
+  const EDITOR_H_KEY = "piDesktop.dbConsoleEditorH";
+  const DDL_RE = /^\s*(?:CREATE|DROP|ALTER|RENAME|TRUNCATE)\b/i;
 
   function create({ ctx, panel, tab }) {
     const c = {
@@ -17,7 +19,9 @@ window.DbConsole = (() => {
       running: false,
       completion: null, // { items, index, mode }
       tables: [], // 上下文表（补全用）
+      knownTables: new Set(), // 小写表名：未知表标记用（加载成功后才启用）
       columnsCache: new Map(), // table -> columns
+      fkCache: new Map(), // table -> { out, in }（JOIN / ON 推荐用）
       seq: 0,
     };
     c.el.className = "dbc";
@@ -32,6 +36,7 @@ window.DbConsole = (() => {
     bindEditor(c);
     bindToolbar(c);
     bindFind(c);
+    bindSplit(c);
     refreshHighlight(c);
     loadCompletionTables(c);
     setupScopeSelect(c);
@@ -39,9 +44,10 @@ window.DbConsole = (() => {
     setTimeout(() => c.input.focus(), 50);
     return {
       el: c.el, focus: () => c.input.focus(),
-      isDirty: () => !!tab.transactionId || !!c.txBusy,
+      isDirty: () => !!tab.transactionId || !!c.txBusy || c.results.some((r) => r.grid && r.grid.isDirty()),
       dispose: async () => {
         if (c.txOperation) await c.txOperation;
+        for (const r of c.results) if (r.grid) r.grid.dispose();
         return tab.transactionId ? finishTransaction(c, "rollback", true) : true;
       },
     };
@@ -84,8 +90,50 @@ window.DbConsole = (() => {
     ta.addEventListener("keydown", (ev) => onEditorKeydown(c, ev));
   }
 
+  /** 编辑器 / 结果之间的拖拽分隔条（高度记住）；没有结果时编辑器占满 */
+  function bindSplit(c) {
+    const split = c.el.querySelector(".dbc-split");
+    const editor = c.el.querySelector(".dbc-editor");
+    if (!split || !editor) return;
+    let saved = 0;
+    try { saved = Number(localStorage.getItem(EDITOR_H_KEY)) || 0; } catch { /* ignore */ }
+    if (saved >= 80) editor.style.setProperty("--dbc-editor-h", saved + "px");
+    split.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = editor.getBoundingClientRect().height;
+      const max = Math.max(120, c.el.getBoundingClientRect().height - 160);
+      split.setPointerCapture(ev.pointerId);
+      const move = (e) => {
+        const h = Math.max(80, Math.min(max, startH + e.clientY - startY));
+        editor.style.setProperty("--dbc-editor-h", h + "px");
+      };
+      const up = () => {
+        split.removeEventListener("pointermove", move);
+        split.removeEventListener("pointerup", up);
+        const h = Math.round(editor.getBoundingClientRect().height);
+        try { localStorage.setItem(EDITOR_H_KEY, String(h)); } catch { /* ignore */ }
+      };
+      split.addEventListener("pointermove", move);
+      split.addEventListener("pointerup", up);
+    });
+    split.addEventListener("dblclick", () => {
+      editor.style.removeProperty("--dbc-editor-h");
+      try { localStorage.removeItem(EDITOR_H_KEY); } catch { /* ignore */ }
+    });
+  }
+
   function refreshHighlight(c) {
-    c.hl.innerHTML = DbSql.highlight(c.input.value, c.tab.dialect) + "\n";
+    const sql = c.input.value;
+    c.hl.innerHTML = DbSql.highlight(sql, c.tab.dialect, { knownTables: c.knownTables }) + "\n";
+    const diag = c.el.querySelector(".dbc-diag");
+    if (!diag) return;
+    const unknown = c.knownTables.size ? DbSql.unknownTableTokens(sql, c.tab.dialect, c.knownTables) : [];
+    const names = [...new Set(unknown.map((t) => t.name))];
+    diag.hidden = !names.length;
+    diag.textContent = names.length ? `未找到表：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个` : ""}` : "";
+    diag.dataset.tip = names.length ? `当前库 / schema 里没有：${names.join("、")}。若刚建表，运行后会自动刷新表清单` : "";
   }
 
   function updateCaretStatus(c) {
@@ -136,7 +184,108 @@ window.DbConsole = (() => {
   async function loadCompletionTables(c) {
     const { tab } = c;
     const res = await c.ctx.api.dbListTables(tab.sourceId, tab.db, tab.schema);
-    if (res.ok) c.tables = res.tables.map((t) => t.name);
+    if (res.ok) {
+      c.tables = res.tables.map((t) => t.name);
+      c.knownTables = new Set(c.tables.map((t) => String(t).toLowerCase()));
+      refreshHighlight(c);
+    }
+  }
+
+  async function foreignKeysOf(c, table) {
+    const key = String(table).toLowerCase();
+    if (c.fkCache.has(key)) return c.fkCache.get(key);
+    const real = c.tables.find((t) => String(t).toLowerCase() === key);
+    if (!real || typeof c.ctx.api.dbForeignKeys !== "function") return { out: [], in: [] };
+    let data = { out: [], in: [] };
+    try {
+      const r = await c.ctx.api.dbForeignKeys(c.tab.sourceId, c.tab.db, c.tab.schema, real);
+      if (r && r.ok && r.data) data = r.data;
+    } catch { /* 无外键信息不影响补全 */ }
+    c.fkCache.set(key, data);
+    return data;
+  }
+
+  /** 当前语句里的表引用（含别名），用于 JOIN / ON / 列补全 */
+  function scopeRefs(c) {
+    const stmt = DbSql.statementAt(c.input.value, c.input.selectionStart, c.tab.dialect);
+    if (!stmt) return [];
+    const known = c.knownTables;
+    return DbSql.tableList(stmt.text, c.tab.dialect)
+      .filter((r) => !r.qualifier && (!known.size || known.has(r.table.toLowerCase())))
+      .map((r) => ({ ...r, ref: r.alias || r.table, relIndex: stmt.start + r.index }));
+  }
+
+  /**
+   * JOIN 后：按外键推荐「表 别名 ON 条件」整段（DataGrip 的 JOIN 补全）；
+   * ON 后：推荐刚 JOIN 的表与前面各表之间的外键条件。
+   */
+  async function relationItems(c, mode, prefix) {
+    const pos = c.input.selectionStart;
+    const refs = scopeRefs(c);
+    const items = [];
+    if (mode === "join") {
+      const before = refs.filter((r) => r.relIndex < pos);
+      const used = new Set(refs.map((r) => r.ref));
+      const seen = new Set();
+      for (const ref of before) {
+        const fks = await foreignKeysOf(c, ref.table);
+        const add = (table, cond) => {
+          const alias = DbSql.makeAlias(table, used);
+          const text = `${table} ${alias} ON ${cond(alias)}`;
+          if (seen.has(text)) return;
+          seen.add(text);
+          items.push({ label: text, insert: text, kind: "join", dim: "外键", match: table });
+        };
+        for (const fk of fks.out || []) {
+          if (fk.refGroup && c.tab.schema && fk.refGroup !== c.tab.schema && fk.refGroup !== c.tab.db && fk.refGroup !== "main") continue;
+          add(fk.refTable, (a) => `${a}.${fk.refColumn} = ${ref.ref}.${fk.column}`);
+        }
+        for (const fk of fks.in || []) {
+          if (fk.group && c.tab.schema && fk.group !== c.tab.schema && fk.group !== c.tab.db && fk.group !== "main") continue;
+          add(fk.table, (a) => `${a}.${fk.column} = ${ref.ref}.${fk.refColumn}`);
+        }
+      }
+    } else if (mode === "on") {
+      const before = refs.filter((r) => r.relIndex < pos);
+      const last = before[before.length - 1];
+      if (!last) return items;
+      const others = before.slice(0, -1);
+      const lastFks = await foreignKeysOf(c, last.table);
+      for (const other of others) {
+        for (const fk of lastFks.out || []) {
+          if (fk.refTable.toLowerCase() === other.table.toLowerCase()) {
+            const text = `${last.ref}.${fk.column} = ${other.ref}.${fk.refColumn}`;
+            items.push({ label: text, insert: text, kind: "join", dim: "外键", match: last.ref });
+          }
+        }
+        for (const fk of lastFks.in || []) {
+          if (fk.table.toLowerCase() === other.table.toLowerCase()) {
+            const text = `${other.ref}.${fk.column} = ${last.ref}.${fk.refColumn}`;
+            items.push({ label: text, insert: text, kind: "join", dim: "外键", match: other.ref });
+          }
+        }
+      }
+    }
+    const p = (prefix || "").toLowerCase();
+    return items.filter((it) => !p || String(it.match).toLowerCase().startsWith(p) || it.label.toLowerCase().startsWith(p));
+  }
+
+  /** 不带「别名.」时：语句里各表的列（多表同名列给出 别名.列） */
+  async function scopeColumnItems(c) {
+    const refs = scopeRefs(c);
+    if (!refs.length) return [];
+    const lists = await Promise.all(refs.slice(0, 6).map(async (r) => ({ r, cols: await columnsOf(c, r.table) })));
+    const counts = new Map();
+    for (const { cols } of lists) for (const col of cols) counts.set(col.name.toLowerCase(), (counts.get(col.name.toLowerCase()) || 0) + 1);
+    const items = [];
+    for (const { r, cols } of lists) {
+      for (const col of cols) {
+        const ambiguous = counts.get(col.name.toLowerCase()) > 1;
+        const label = ambiguous ? `${r.ref}.${col.name}` : col.name;
+        items.push({ label, insert: label, kind: "col", dim: col.comment || r.table, match: col.name });
+      }
+    }
+    return items;
   }
 
   async function columnsOf(c, table) {
@@ -167,27 +316,43 @@ window.DbConsole = (() => {
       const cols = await columnsOf(c, ctxx.table);
       for (const col of cols) items.push({ label: col.name, kind: "col", dim: col.comment });
     } else {
-      if (ctxx.mode === "table" || ctxx.mode === "any") {
+      if (ctxx.mode === "join" || ctxx.mode === "on") items.push(...await relationItems(c, ctxx.mode, ctxx.prefix));
+      if (ctxx.mode === "table" || ctxx.mode === "join" || ctxx.mode === "any") {
         for (const t of c.tables) items.push({ label: t, kind: "table" });
       }
-      if (ctxx.mode === "any" || ctxx.mode === "table") {
+      if (ctxx.mode === "any" || ctxx.mode === "on") items.push(...await scopeColumnItems(c));
+      if (ctxx.mode !== "on") {
         for (const kw of kws) items.push({ label: kw, kind: "kw" });
       }
     }
+    // 补全异步期间光标可能已移动：以最新上下文为准
+    const now = DbSql.completionContext(ta.value, ta.selectionStart);
+    if (now.prefix !== ctxx.prefix || now.mode !== ctxx.mode) return;
     const prefix = (ctxx.prefix || "").toLowerCase();
+    const seen = new Set();
     const filtered = items
-      .filter((it) => !prefix || it.label.toLowerCase().startsWith(prefix))
-      .sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label))
+      .filter((it) => {
+        if (it.kind === "join") return true; // 已按表名前缀过滤
+        const hit = !prefix || it.label.toLowerCase().startsWith(prefix) || (it.match && String(it.match).toLowerCase().startsWith(prefix));
+        if (!hit) return false;
+        const key = it.kind + "|" + it.label;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((a, b) => rank(a, ctxx.mode) - rank(b, ctxx.mode) || (a.kind === "join" ? 0 : a.label.localeCompare(b.label)))
       .slice(0, COMPLETION_LIMIT);
     if (!filtered.length || (!explicit && filtered.length === 1 && filtered[0].label.toLowerCase() === prefix)) {
       return closeCompletion(c);
     }
-    c.completion = { items: filtered, index: 0, prefix };
+    c.completion = { items: filtered, index: 0, prefix: ctxx.prefix || "" };
     renderCompletion(c);
   }
 
-  function rank(it) {
-    return it.kind === "table" ? 0 : it.kind === "col" ? 1 : 2;
+  function rank(it, mode) {
+    if (it.kind === "join") return 0;
+    if (mode === "any" || mode === "on") return it.kind === "col" ? 1 : it.kind === "table" ? 2 : 3;
+    return it.kind === "table" ? 1 : it.kind === "col" ? 2 : 3;
   }
 
   function renderCompletion(c) {
@@ -196,7 +361,7 @@ window.DbConsole = (() => {
       .map(
         (it, i) => `
       <div class="dbc-cmp-item${i === index ? " active" : ""}" data-i="${i}">
-        <span class="dbc-cmp-kind ${it.kind}">${it.kind === "table" ? "表" : it.kind === "col" ? "列" : "词"}</span>
+        <span class="dbc-cmp-kind ${it.kind}">${it.kind === "table" ? "表" : it.kind === "col" ? "列" : it.kind === "join" ? "关联" : "词"}</span>
         <span>${escapeHtml(it.label)}</span>
         ${it.dim ? `<span class="dbc-cmp-dim" data-tip="${escapeHtml(it.dim)}">${escapeHtml(it.dim)}</span>` : ""}
       </div>`
@@ -257,7 +422,7 @@ window.DbConsole = (() => {
     const item = cmp.items[cmp.index];
     const ta = c.input;
     const start = ta.selectionStart - cmp.prefix.length;
-    ta.setRangeText(item.label, start, ta.selectionStart, "end");
+    ta.setRangeText(item.insert || item.label, start, ta.selectionStart, "end");
     closeCompletion(c);
     refreshHighlight(c);
     notifyChange(c);
@@ -289,7 +454,7 @@ window.DbConsole = (() => {
       const btn = ev.target.closest("[data-caction]");
       if (!btn) return;
       const action = btn.dataset.caction;
-      if (action === "run") runCurrent(c);
+      if (action === "run") c.input.selectionStart !== c.input.selectionEnd ? runSelected(c) : runCurrent(c);
       else if (action === "run-selected") runSelected(c);
       else if (action === "run-all") runAll(c);
       else if (action === "cancel") cancelQuery(c);
@@ -475,6 +640,8 @@ window.DbConsole = (() => {
       c.el.querySelector(`[data-caction="${action}"]`).disabled = !active || c.running || c.txBusy;
     }
     c.el.querySelector(".dbc-tx-status").textContent = active ? "● 手动事务未提交" : "自动提交";
+    c.el.classList.toggle("tx-active", active);
+    c.el.querySelector(".dbc-tx").hidden = !supported;
     c.el.querySelectorAll(".dbc-scope button, .dbc-scope input").forEach((element) => { element.disabled = active; });
   }
 
@@ -561,6 +728,7 @@ window.DbConsole = (() => {
     c.cancelRequested = false;
     c.activeQueryId = `${Date.now()}-${Math.random()}`;
     c.el.classList.add("running");
+    let schemaChanged = false;
     try {
       for (const sql of sqlList) {
         const started = Date.now();
@@ -578,6 +746,7 @@ window.DbConsole = (() => {
           for (const result of res.resultSets) addResult(c, { ...rec, ...result });
         } else addResult(c, rec);
         recordHistory(c, sql, !res.ok);
+        if (res.ok && DDL_RE.test(sql)) schemaChanged = true;
         if (!res.ok && /事务已结束|事务连接已断开/.test(res.error || "")) c.tab.transactionId = null;
         if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
       }
@@ -589,6 +758,12 @@ window.DbConsole = (() => {
       c.cancelRequested = false;
       c.el.classList.remove("running");
       updateTransactionControls(c);
+      if (schemaChanged) {
+        // 建表 / 改表后刷新补全与未知表判断用的表清单
+        c.columnsCache.clear();
+        c.fkCache.clear();
+        loadCompletionTables(c);
+      }
     }
   }
 
@@ -622,10 +797,36 @@ window.DbConsole = (() => {
     panesEl(c).prepend(pnode);
     const body = pnode.querySelector(".dbr-body");
     if (body && rec.columns && rec.columns.length) {
-      body.innerHTML = miniGrid(rec);
+      if (typeof DbGrid !== "undefined" && DbGrid.create) {
+        const gtab = {
+          mode: "result", sql: rec.sql, sourceId: c.tab.sourceId, db: c.tab.db, schema: c.tab.schema, dialect: c.tab.dialect,
+          title: rec.sql, transactionId: c.tab.transactionId || null, noRerun: !!rec.noRerun,
+          sourceReadOnly: !!(c.panel.sourceReadOnly && c.panel.sourceReadOnly(c.tab.sourceId)),
+        };
+        rec.grid = DbGrid.create({ ctx: c.ctx, panel: resultPanel(c), tab: gtab, result: rec });
+        body.appendChild(rec.grid.el);
+      } else {
+        body.innerHTML = miniGrid(rec);
+      }
     }
+    c.el.querySelector(".dbc-wrap").classList.add("has-results");
     renumberResults(c);
     activateResult(c, 0);
+  }
+
+  /** 结果网格的面板适配：脏标记汇总到控制台标签，外键跳转交给数据库面板 */
+  function resultPanel(c) {
+    return {
+      updateTabDirty: () => {
+        const dirty = c.results.some((r) => r.grid && r.grid.isDirty());
+        if (c.panel.updateTabDirty) c.panel.updateTabDirty(c.tab, dirty || !!c.tab.transactionId);
+        tabsEl(c).querySelectorAll(".dbr-tab").forEach((node) => {
+          const r = c.results[Number(node.dataset.card)];
+          node.classList.toggle("dirty", !!(r && r.grid && r.grid.isDirty()));
+        });
+      },
+      openTableWithFilter: (...args) => (c.panel.openTableWithFilter ? c.panel.openTableWithFilter(...args) : false),
+    };
   }
 
   function activateResult(c, idx) {
@@ -636,20 +837,31 @@ window.DbConsole = (() => {
     scrollTabIntoView(c);
   }
 
-  function closeResult(c, idx) {
+  async function closeResult(c, idx) {
     if (idx < 0 || idx >= c.results.length) return;
+    const rec = c.results[idx];
+    if (rec.grid && rec.grid.isDirty()) {
+      const ok = await c.ctx.confirmDialog({ title: "关闭结果", message: "这个结果里有还没提交的修改，关闭会丢弃它们。确认关闭？", okText: "丢弃并关闭", danger: true });
+      if (!ok) return;
+    }
+    if (rec.grid) rec.grid.dispose();
+    idx = c.results.indexOf(rec);
+    if (idx < 0) return;
     c.results.splice(idx, 1);
     tabsEl(c).querySelectorAll(".dbr-tab").forEach((n) => { if (Number(n.dataset.card) === idx) n.remove(); });
     panesEl(c).querySelectorAll(".dbr-pane").forEach((n) => { if (Number(n.dataset.pane) === idx) n.remove(); });
     if (!c.results.length) {
       c.resultsEl.hidden = true;
       c.activeResult = 0;
+      c.el.querySelector(".dbc-wrap").classList.remove("has-results");
+      resultPanel(c).updateTabDirty();
       return;
     }
     if (c.activeResult > idx) c.activeResult -= 1;
     else if (c.activeResult === idx) c.activeResult = Math.min(idx, c.results.length - 1);
     renumberResults(c);
     activateResult(c, c.activeResult);
+    resultPanel(c).updateTabDirty();
   }
 
   function renumberResults(c) {
@@ -700,7 +912,7 @@ window.DbConsole = (() => {
   async function explainSql(c, sql) {
     const res = await c.ctx.api.dbExplain(c.tab.sourceId, sql, c.tab.db, c.tab.schema);
     const rec = res.ok
-      ? { sql: "EXPLAIN " + sql, columns: res.data.columns, rows: res.data.rows, durationMs: 0 }
+      ? { sql: "EXPLAIN " + sql, columns: res.data.columns, rows: res.data.rows, durationMs: 0, noRerun: true }
       : { sql: "EXPLAIN " + sql, error: res.error, durationMs: 0 };
     addResult(c, rec);
   }

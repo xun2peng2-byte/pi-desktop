@@ -113,6 +113,9 @@ const PiTooltip = (() => {
     scheduled = node;
     showTimer = setTimeout(() => {
       scheduled = null;
+      // 等待期间目标被隐藏（如下拉选完后菜单收起）：尺寸为 0，别把提示画到视口左上角
+      const box = node.getBoundingClientRect();
+      if (!box.width && !box.height) return hide();
       current = node;
       render(node);
     }, delay);
