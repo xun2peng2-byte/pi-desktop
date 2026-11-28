@@ -82,31 +82,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.feedback-close {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-  flex: none;
-}
-
-.feedback-close:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.feedback-close svg {
-  width: 16px;
-  height: 16px;
-}
-
 .feedback-body {
   flex: 1 1 auto;
   min-height: 0;

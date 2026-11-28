@@ -26,6 +26,9 @@ window.DbPanel = (() => {
     ctxId: null, // 当前上下文（= 工作区标签 id）；多数据库标签各自持有视图状态
     pendingRestore: null, // 从 localStorage 恢复的视图（等数据源加载完再重建标签）
     agentPermissions: { defaultMode: "readonly", sources: {} }, // 模型写权限：全局默认 + 按数据源覆盖（主进程判定）
+    discovered: [], // 项目配置里发现、尚未保存的连接（只用于预填表单）
+    discoverAt: 0,
+    discoverRoots: "",
   };
 
   const AGENT_MODE_LABELS = { readonly: "只读", ask: "修改需确认", full: "允许修改" };
@@ -304,6 +307,7 @@ window.DbPanel = (() => {
       if (!dp.nodes.has(s.id)) dp.nodes.set(s.id, { expanded: false, loading: false, children: null });
     }
     renderTree();
+    discoverProjectSources();
     if (dp.pendingRestore) {
       const spec = dp.pendingRestore;
       dp.pendingRestore = null;
@@ -311,6 +315,65 @@ window.DbPanel = (() => {
       return;
     }
     if (!dp.tabs.length) renderContent();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 项目配置自动发现：扫描当前项目与工作区项目的 .env / compose / prisma 等，
+  // 列出还没保存的连接；点一下预填「新建数据源」表单，保存仍由用户确认。
+  // ---------------------------------------------------------------------------
+
+  function discoverRoots() {
+    const empty = (cwd) => typeof isEmptyProjectCwd === "function" && isEmptyProjectCwd(cwd);
+    const roots = [ctx.state.cwd, ...(ctx.state.projects || [])].filter((cwd) => cwd && !empty(cwd));
+    return [...new Set(roots)].slice(0, 6);
+  }
+
+  async function discoverProjectSources(force) {
+    if (!ctx.api.dbDiscover) return;
+    const roots = discoverRoots();
+    const key = roots.join("\n");
+    if (!force && key === dp.discoverRoots && Date.now() - dp.discoverAt < 30000) return;
+    dp.discoverRoots = key;
+    dp.discoverAt = Date.now();
+    if (!roots.length) {
+      dp.discovered = [];
+      return;
+    }
+    const res = await ctx.api.dbDiscover(roots).catch(() => null);
+    if (!res || !res.ok || key !== dp.discoverRoots) return;
+    dp.discovered = res.candidates || [];
+    if (dp.open && !dp.tabs.length && !dp.dialog) renderContent();
+  }
+
+  function sameConnection(candidate, source) {
+    if (candidate.type !== source.type) return false;
+    if (candidate.type === "sqlite") return !!source.filePath && source.filePath === candidate.filePath;
+    const host = (value) => (String(value || "").toLowerCase() === "localhost" ? "127.0.0.1" : String(value || "").toLowerCase());
+    return host(candidate.host) === host(source.host) && Number(candidate.port) === Number(source.port) &&
+      String(candidate.database || "") === String(source.database || "");
+  }
+
+  function unsavedDiscovered() {
+    return (dp.discovered || []).filter((candidate) => !dp.sources.some((source) => sameConnection(candidate, source)));
+  }
+
+  /** 预填表单：密码不放进 dialog.source（避免被当成「已保存」），对话框建好后直接填进密码框 */
+  function useDiscovered(id) {
+    const candidate = (dp.discovered || []).find((item) => item.id === id);
+    if (!candidate) return;
+    const prefill = { type: candidate.type, name: candidate.name };
+    for (const key of ["host", "port", "user", "database", "serviceName", "filePath"]) {
+      if (candidate[key] !== undefined && candidate[key] !== "") prefill[key] = candidate[key];
+    }
+    openSourceDialog(prefill);
+    const password = dp.dialog && dp.dialog.el.querySelector('[data-field="password"]');
+    if (password && candidate.password) password.value = candidate.password;
+    const note = dp.dialog && dp.dialog.el.querySelector(".db-test-result");
+    if (note) {
+      note.hidden = false;
+      note.className = "db-test-result info";
+      note.textContent = `已从 ${(candidate.sources || []).join("、")} 填入，确认无误后测试连接并保存。`;
+    }
   }
 
   function sourceById(id) {
@@ -689,7 +752,7 @@ window.DbPanel = (() => {
     const tab = dp.tabs.find((t) => t.id === dp.activeTab);
     content.innerHTML = "";
     if (!tab) {
-      content.innerHTML = `<div class="dbp-welcome-wrap">${DbViews.welcome(dp.sources, dp.drivers)}</div>`;
+      content.innerHTML = `<div class="dbp-welcome-wrap">${DbViews.welcome(dp.sources, dp.drivers, unsavedDiscovered())}</div>`;
       return;
     }
     content.appendChild(tab.controller.el);
@@ -907,6 +970,7 @@ window.DbPanel = (() => {
       case "new-source-of":
         openSourceDialog({ type: act.dataset.type, port: { mysql: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123 }[act.dataset.type] });
         break;
+      case "use-discovered": useDiscovered(act.dataset.id); break;
       case "new-console":
         if (src) return openConsoleTab(src, nodeEl && nodeEl.dataset.grp);
         if (dp.selectedSourceId) {
@@ -1044,7 +1108,16 @@ window.DbPanel = (() => {
     pop.className = "db-newsrc-pop";
     const driverMap = {};
     for (const d of dp.drivers) driverMap[d.id] = d;
-    pop.innerHTML = `<div class="db-pop-title">新建数据源</div>` + Object.entries(DbViews.TYPE_META)
+    const found = unsavedDiscovered().slice(0, 5);
+    const foundHtml = found.length
+      ? `<div class="db-pop-title">在项目配置里发现</div>` + found.map((c) => `
+        <button class="db-newsrc-item" data-action="use-discovered" data-id="${escapeHtml(c.id)}">
+          ${DbViews.typeBadge(c.type)}
+          <span class="db-newsrc-label">${escapeHtml(c.name)}</span>
+          <span class="db-newsrc-hint">${escapeHtml(DbViews.discoveredSummary(c))}</span>
+        </button>`).join("") + '<div class="db-pop-sep"></div>'
+      : "";
+    pop.innerHTML = foundHtml + `<div class="db-pop-title">新建数据源</div>` + Object.entries(DbViews.TYPE_META)
       .map(([type, m]) => {
         const drv = driverMap[DbViews.driverKeyFor(type)];
         const need = drv && !drv.installed;

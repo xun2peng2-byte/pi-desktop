@@ -212,6 +212,8 @@ window.GitPanel = (() => {
   }
 
   /** 非仓库提示：显示项目名，完整路径放在悬停提示里，避免长路径折成多行 */
+  const GIT_ICON = '<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>';
+
   function notRepoHint() {
     if (inEmptyProject()) return "当前会话没有绑定项目。打开一个项目文件夹后即可使用版本管理。";
     const cwd = repoCwd();
@@ -224,8 +226,21 @@ window.GitPanel = (() => {
     const primary = inEmptyProject()
       ? '<button class="btn btn-send" id="gp-open-project">打开项目文件夹…</button>'
       : '<button class="btn btn-send" id="gp-init-repo">初始化 Git 仓库</button>';
-    return `<div class="gp-error-actions">${primary}<button class="btn" id="gp-clone-repo">克隆仓库…</button>` +
-      `<button class="btn" id="gp-close-err">关闭</button></div>`;
+    return `<div class="ui-empty-state-actions">${primary}<button class="btn" id="gp-clone-repo">克隆仓库…</button></div>` +
+      recentProjectChoices();
+  }
+
+  /** 没绑定项目时：工作区里已有的项目直接列出来，一键切过去 */
+  function recentProjectChoices() {
+    if (!inEmptyProject()) return "";
+    const projects = (ctx.state.projects || []).filter((cwd) => cwd && !isEmptyProjectCwd(cwd)).slice(0, 5);
+    if (!projects.length) return "";
+    return '<div class="ui-empty-state-list"><div class="ui-empty-state-label">工作区里的项目</div>' +
+      projects.map((cwd) =>
+        `<button class="ui-choice" type="button" data-gp-project="${escapeHtml(cwd)}">${GIT_ICON}` +
+        `<span class="ui-choice-text">${escapeHtml(projectName(cwd))}<small>${escapeHtml(cwd)}</small></span>` +
+        '<span class="ui-choice-go">打开 ›</span></button>'
+      ).join("") + "</div>";
   }
 
   /** 克隆仓库：对话框完成克隆后把目录加入工作区，并把 Git 视图切到新仓库 */
@@ -534,18 +549,18 @@ window.GitPanel = (() => {
     if (gp.notRepo || gp.loadError) {
       // 保留头部：非仓库 / 加载失败时也要能直接切到别的项目
       p.innerHTML =
-        `<div class="gp-header" id="gp-header"></div>` +
-        `<div class="gp-error-state">` +
-        `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
-        `<div class="gp-error-title">${gp.notRepo ? (inEmptyProject() ? "未打开项目" : "当前项目不是 git 仓库") : "加载失败"}</div>` +
-        `<div class="gp-error-sub">${gp.notRepo ? notRepoHint() : escapeHtml(gp.loadError || "")}</div>` +
-        (gp.notRepo ? notRepoActions() : '<button class="btn" id="gp-close-err">关闭</button>') +
+        `<div class="gp-header ui-panel-head" id="gp-header"></div>` +
+        `<div class="gp-error-state ui-empty-state">` +
+        `<span class="ui-empty-state-icon">${GIT_ICON}</span>` +
+        `<div class="ui-empty-state-title">${gp.notRepo ? (inEmptyProject() ? "未打开项目" : "当前项目不是 git 仓库") : "加载失败"}</div>` +
+        `<div class="ui-empty-state-desc">${gp.notRepo ? notRepoHint() : escapeHtml(gp.loadError || "")}</div>` +
+        (gp.notRepo ? notRepoActions() : '<div class="ui-empty-state-actions"><button class="btn" id="gp-retry">重试</button></div>') +
         `</div>`;
       renderHeader();
       return;
     }
     p.innerHTML =
-      `<div class="gp-header" id="gp-header"></div>` +
+      `<div class="gp-header ui-panel-head" id="gp-header"></div>` +
       `<div class="gp-body">` +
       `<aside class="gp-left">` +
       `<div class="gp-changes" id="gp-changes"></div>` +
@@ -602,8 +617,8 @@ window.GitPanel = (() => {
     const pickerFocus = projectPicker.focusState(); // 重建头部前取，否则项目搜索框随头部销毁而失焦
     if (gp.notRepo || gp.loadError) {
       h.innerHTML =
-        `<div class="gp-title">${projectPicker.chipHtml()}</div>` +
-        `<div class="gp-actions">` +
+        `<div class="gp-title ui-panel-context"><span class="ui-panel-title">${GIT_ICON}Git</span>${projectPicker.chipHtml()}</div>` +
+        `<div class="gp-actions ui-panel-actions">` +
         `<button class="icon-btn" id="gp-refresh" data-tip="刷新状态"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
         `<button class="icon-btn" id="gp-close" data-tip="关闭（Esc）"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke-linecap="round"/></svg></button>` +
         `</div>` +
@@ -618,7 +633,8 @@ window.GitPanel = (() => {
       : "";
     const busy = !!gp.busy || gp.committing;
     h.innerHTML =
-      `<div class="gp-title">` +
+      `<div class="gp-title ui-panel-context">` +
+      `<span class="ui-panel-title">${GIT_ICON}Git</span>` +
       projectPicker.chipHtml() +
       `<button class="gp-branch-chip" id="gp-branch-btn" data-tip="切换 / 新建分支">` +
       `<svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2" stroke-linecap="round"/></svg>` +
@@ -627,7 +643,7 @@ window.GitPanel = (() => {
       `</button>${sync}` +
       (busy ? `<span class="gp-busy"><span class="spinner"></span>${escapeHtml(gp.busy || "正在提交…")}</span>` : "") +
       `</div>` +
-      `<div class="gp-actions">` +
+      `<div class="gp-actions ui-panel-actions">` +
       (frontendPackUi ? frontendPackUi.buttonHtml() : "") +
       (sitePublishUi ? sitePublishUi.buttonHtml() : "") +
       `<button class="btn gp-op" id="gp-fetch" ${busy ? "disabled" : ""} data-tip="获取远端更新（git fetch --all --prune）">获取</button>` +
@@ -1087,7 +1103,7 @@ window.GitPanel = (() => {
     renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
     saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, filteredLog, closeAiPop,
     msgEl, openPopForm, renderBranchPop, initRepo, openDiff, reloadDiff, reloadLog, loadMoreLog,
-    renderHistoryRows, saveDiffPrefs, cloneRepository,
+    renderHistoryRows, saveDiffPrefs, cloneRepository, switchProject,
     openFrontendPack: () => frontendPackUi && frontendPackUi.quickStart(),
     openSitePublish: () => sitePublishUi && sitePublishUi.quickStart(),
     openSitePublishOptions: () => sitePublishUi && sitePublishUi.open(),

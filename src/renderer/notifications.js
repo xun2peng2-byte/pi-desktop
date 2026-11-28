@@ -7,7 +7,8 @@
 //   - 纯操作反馈（已复制/已保存…）只弹 toast，不进历史；
 //   - 错误与需要处理的警告进历史，点开看详情；
 //   - 「任务完成」是核心通知：进历史、点亮未读计数、点击一键跳到对应会话；
-//     用户已经看到那个会话（正在看 / 打开它 / 切回窗口）时不再算未读，无需点铃铛。
+//     用户已经看到那个会话（正在看 / 打开它 / 切回窗口）时不再算未读，无需点铃铛；
+//     正看着它成功跑完时连 toast 也不弹（结果就在眼前）。
 //
 // 依赖全局：PiNotifications / PiNotificationHistory / PiTooltip（可选）。
 // ---------------------------------------------------------------------------
@@ -149,11 +150,16 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
    * 分级 toast。
    * @param {string} message
    * @param {"info"|"success"|"warning"|"error"} level
-   * @param {{ms?:number, detail?:string, recordMessage?:string, sessionFile?:string, sessionTitle?:string, kind?:"task", hoverPause?:boolean, toast?:HTMLElement}} options
+   * @param {{ms?:number, detail?:string, recordMessage?:string, sessionFile?:string, sessionTitle?:string, kind?:"task", hoverPause?:boolean, toast?:HTMLElement, silent?:boolean}} options
+   *   silent：只进通知中心，不弹 toast（用户已经看着结果时）
    */
   function notify(message, level = "info", options = {}) {
     const text = String(message == null ? "" : message);
     const rule = classify({ kind: options.kind, level, message: text });
+    if (options.silent) {
+      if (rule.kind !== "transient") record(rule, text, options);
+      return null;
+    }
     const el = options.toast || document.createElement("div");
     if (!options.toast) {
       el.className = `toast ${rule.level}`;
@@ -165,18 +171,20 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
       ? options.ms
       : (hasExtra ? Math.max(TOAST_TTL_MS[rule.level] || TOAST_TTL_MS.info, 12000) : TOAST_TTL_MS[rule.level] || TOAST_TTL_MS.info);
     mount(el, { ms, hoverPause: options.hoverPause });
-    if (rule.kind !== "transient") {
-      store.record({
-        kind: rule.kind,
-        level: rule.level,
-        message: options.recordMessage ? String(options.recordMessage) : text,
-        detail: options.detail,
-        sessionFile: options.sessionFile,
-        sessionTitle: options.sessionTitle,
-        seen: rule.kind === "task" && viewingSession(options.sessionFile),
-      });
-    }
+    if (rule.kind !== "transient") record(rule, text, options);
     return el;
+  }
+
+  function record(rule, text, options) {
+    store.record({
+      kind: rule.kind,
+      level: rule.level,
+      message: options.recordMessage ? String(options.recordMessage) : text,
+      detail: options.detail,
+      sessionFile: options.sessionFile,
+      sessionTitle: options.sessionTitle,
+      seen: rule.kind === "task" && viewingSession(options.sessionFile),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -368,7 +376,11 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
   function showTaskDone(input = {}) {
     const sessionTitle = typeof input.sessionTitle === "string" && input.sessionTitle ? input.sessionTitle : "会话";
     const summary = card({ ...input, sessionTitle });
+    // 正在看着这个会话跑完：结果就在眼前，只记进通知中心，不再弹 toast。
+    // 出错 / 中断仍然弹，因为需要用户处理。
+    const quiet = summary.level === "success" && !input.error && !input.aborted && viewingSession(input.sessionFile);
     const el = notify(summary.header, summary.level, {
+      silent: quiet,
       kind: "task",
       // toast 与通知中心用同一句标题，避免「运行失败」在历史里被简化成「失败」。
       recordMessage: summary.header,

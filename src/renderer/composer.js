@@ -1113,6 +1113,15 @@ els.btnAttach.addEventListener("click", async () => {
   if (owner === composerOwner) els.input.focus();
 });
 
+// --- 「+」菜单：附件 / 数据库引用 / SSH 引用合并成一个入口 -------------------------
+
+UiMenu.bind(els.btnComposeAdd, els.composeAddMenu, {
+  onOpen() {
+    hideDbRefPopover();
+    if (window.SshManager) window.SshManager.hideReferencePicker();
+  },
+});
+
 // --- 数据库引用选择器 ----------------------------------------------------------
 
 let dbRefSources = [];
@@ -1655,6 +1664,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
   owner.pending += 1;
   updateSendEnabled();
   els.input.readOnly = true;
+  els.btnComposeAdd.disabled = true;
   els.btnAttach.disabled = true;
   els.btnDbRef.disabled = true;
   if (els.btnSshRef) els.btnSshRef.disabled = true;
@@ -1741,6 +1751,7 @@ async function sendCurrentInput({ complementary = false } = {}) {
     resolvedComposerOwner(owner).pending -= 1;
     composerSendPending = false;
     els.input.readOnly = false;
+    els.btnComposeAdd.disabled = false;
     els.btnAttach.disabled = false;
     els.btnDbRef.disabled = false;
     if (els.btnSshRef) els.btnSshRef.disabled = false;

@@ -258,14 +258,14 @@ window.SubagentPanel = (() => {
     const error = result.errorMessage || (resultFailed(result) && result.stderr) || "";
 
     return `<div class="sa-shell">
-      <header class="sa-header">
-        <div class="sa-header-mark">${ICONS.branch}</div>
-        <div class="sa-header-copy">
-          <div class="sa-eyebrow">子代理工作区</div>
-          <div class="sa-heading-row"><h1>${escapeHtml(titleFromArgs(context.args || {}))}</h1><span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span></div>
-          <div class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span><span class="sa-elapsed">${elapsed(context) ? formatDuration(elapsed(context)) : ""}</span></div>
+      <header class="sa-header ui-panel-head">
+        <span class="ui-panel-title">${ICONS.branch}子代理</span>
+        <div class="ui-panel-context sa-header-copy">
+          <span class="sa-head-title">${escapeHtml(titleFromArgs(context.args || {}))}</span>
+          <span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span>
+          <span class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span><span class="sa-elapsed">${elapsed(context) ? formatDuration(elapsed(context)) : ""}</span></span>
         </div>
-        ${context.parentFile ? `<button class="sa-icon-button sa-parent-link" data-tip="返回所属会话" aria-label="返回所属会话">${ICONS.parent}</button>` : ""}
+        <div class="ui-panel-actions">${context.parentFile ? `<button class="ui-icon-btn sa-parent-link" data-tip="返回所属会话" aria-label="返回所属会话">${ICONS.parent}</button>` : ""}</div>
       </header>
       <div class="sa-body">
         <aside class="sa-agent-list">

@@ -331,8 +331,13 @@ window.UsagePanel = (() => {
     const shell = el.querySelector(".usage-panel-inner[data-usage-shell]");
     if (shell && shell.querySelectorAll("[data-usage-region]").length === 4) return shell;
     renderedRegions.clear();
-    el.innerHTML = `<div class="usage-panel-inner" data-usage-shell>
-      <div class="usage-panel-head"><div><div class="usage-eyebrow">ANALYTICS</div><h1>Token 使用看板</h1><p>统一查看所有会话的请求、缓存与成本。</p></div><div class="usage-live"><span></span>实时同步</div></div>
+    el.innerHTML = `<header class="ui-panel-head usage-head">
+        <span class="ui-panel-title"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>用量</span>
+        <span class="ui-panel-context usage-head-sub">所有会话的请求、缓存与成本</span>
+        <div class="ui-panel-actions"><span class="ui-live" data-tip="新请求完成后自动刷新">实时</span><span class="ui-panel-sep" aria-hidden="true"></span>
+        <button class="ui-icon-btn" type="button" data-usage-close data-tip="回到会话" aria-label="回到会话"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></div>
+      </header>
+      <div class="usage-panel-inner" data-usage-shell>
       <div class="usage-region" data-usage-region="filters"></div>
       <div class="usage-region" data-usage-region="summary"></div>
       <div class="usage-region" data-usage-region="tabs"></div>
@@ -552,6 +557,10 @@ window.UsagePanel = (() => {
   }
 
   function onClick(e) {
+    if (e.target.closest("[data-usage-close]")) {
+      if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("usage");
+      return;
+    }
     const tab = e.target.closest("[data-usage-tab]");
     if (tab) {
       up.tab = tab.dataset.usageTab;

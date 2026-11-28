@@ -29,17 +29,8 @@
 @keyframes gp-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
 /* --- 头部 --- */
-.gp-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
-  position: relative;
-  flex-shrink: 0;
-}
-.gp-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* 外框由 .ui-panel-head 统一（styles-kit.css） */
+.gp-title { flex: 1; }
 .gp-branch-chip {
   display: inline-flex;
   align-items: center;
@@ -587,21 +578,7 @@
 .gp-diff-trunc { font-size: 11.5px; color: var(--yellow); margin-bottom: 8px; }
 
 /* --- 非仓库 / 错误态 --- */
-.gp-error-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 40px;
-}
-.gp-error-state svg { width: 40px; height: 40px; color: var(--text-faint); opacity: 0.6; margin-bottom: 6px; }
-.gp-error-title { font-size: 15px; font-weight: 650; letter-spacing: 0; }
-.gp-error-sub { font-size: 12.5px; color: var(--text-faint); line-height: 1.7; text-align: center; max-width: 380px; }
-.gp-error-state .btn { margin-top: 10px; }
-.gp-error-sub b { color: var(--text-dim); font-weight: 600; }
-.gp-error-actions { display: flex; gap: 8px; }
+/* 非仓库 / 加载失败：用 .ui-empty-state（styles-kit.css） */
 
 /* --- AI 生成设置弹层 --- */
 .gp-commit { position: relative; }

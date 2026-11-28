@@ -176,6 +176,7 @@ async function codexLogin(loadRuntime, openExternal, options) {
   const previousCallbackHost = process.env.PI_OAUTH_CALLBACK_HOST;
   if (!previousCallbackHost) process.env.PI_OAUTH_CALLBACK_HOST = CODEX_CALLBACK_HOST;
   const controller = new AbortController();
+  options.onController?.(controller);
   let getOpenError = () => null;
   try {
     const interactionState = createCodexLoginInteraction(controller, openExternal, {
@@ -192,6 +193,7 @@ async function codexLogin(loadRuntime, openExternal, options) {
     if (openError) throw new Error(`无法打开 Codex 登录页：${openError.message}`);
     throw error;
   } finally {
+    options.onController?.(null);
     if (previousCallbackHost) process.env.PI_OAUTH_CALLBACK_HOST = previousCallbackHost;
     else delete process.env.PI_OAUTH_CALLBACK_HOST;
   }
@@ -247,12 +249,16 @@ function createCodexAccountService(options) {
   // 代理会在启动后或设置切换时替换全局 fetch，不能在创建服务时捕获旧函数。
   const fetchImpl = options.fetch || ((...args) => globalThis.fetch(...args));
   const isBrowserCallbackAvailableImpl = options.isBrowserCallbackAvailable || isBrowserCallbackAvailable;
+  let loginController = null;
   return {
     status: () => codexStatus(loadRuntime),
     login: () => codexLogin(loadRuntime, options.openExternal, {
       isBrowserCallbackAvailable: isBrowserCallbackAvailableImpl,
       onDeviceCode: options.onDeviceCode,
+      onController: (controller) => { loginController = controller; },
     }),
+    /** 取消等待中的浏览器登录；没有进行中的登录时无事可做。 */
+    cancelLogin: () => { loginController?.abort(); return { cancelled: !!loginController }; },
     logout: () => codexLogout(loadRuntime),
     usage: () => codexUsage(loadRuntime, fetchImpl),
   };

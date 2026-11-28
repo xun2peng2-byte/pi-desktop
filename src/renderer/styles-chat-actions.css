@@ -55,6 +55,21 @@
   opacity: 0.65;
 }
 
+/* 本轮耗时 · 成本：平时隐藏，悬停在操作行上才显示 */
+.assistant-actions-meta {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 0.14s var(--ease);
+}
+.assistant-actions:hover .assistant-actions-meta,
+.assistant-actions:focus-within .assistant-actions-meta { opacity: 1; }
+@media (hover: none) {
+  .assistant-actions-meta { opacity: 1; }
+}
+
 .assistant-actions button.copied {
   color: var(--green);
   opacity: 1;

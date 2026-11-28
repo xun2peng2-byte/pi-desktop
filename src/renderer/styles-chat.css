@@ -469,6 +469,7 @@
 
 /* 本轮耗时/成本状态行：挂在该轮用户消息之下，运行中圆点脉动、数字跳动，结束后定格 */
 .run-stats { font-size: 11px; line-height: 1.6; color: var(--text-faint); font-family: var(--mono); font-variant-numeric: tabular-nums; margin: -13px 8px -10px; user-select: none; }
+.run-stats[hidden] { display: none; }
 .run-stats .rs-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--accent); animation: pulse 1.2s infinite ease-in-out; }
 .run-stats .rs-sep { opacity: .45; }
 .run-stats .rs-cost { color: var(--text-dim); }
@@ -1060,19 +1061,13 @@
   transition: box-shadow 0.22s var(--ease);
 }
 
-/* 运行指标 dock：输入框下方居中一排读数（轮/步 · 速度 | tokens · 缓存命中 |
-   上下文占用），与 dsh 的 composer dock 一致。数字由 run-metrics.js 生成；
-   每组读数点开是明细面板；没有任何数据时整行隐藏。 */
+/* 运行指标 chip：输入框工具栏右侧一个读数（上下文占用优先）。数字由 run-metrics.js 生成；
+   悬停或点击展开同一个明细面板；没有任何数据时隐藏。 */
 #composer-metrics {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  max-width: var(--content-w);
-  width: calc(100% - 2 * var(--conversation-gutter));
-  margin: 2px auto 8px;
-  padding: 0 8px;
+  flex: none;
+  min-width: 0;
   color: var(--text-faint);
   font-size: 12px;
   line-height: 20px;
@@ -1086,9 +1081,10 @@
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  padding: 1px 8px;
+  height: 28px;
+  padding: 0 8px;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 8px;
   background: none;
   color: inherit;
   font: inherit;
@@ -1102,18 +1098,16 @@ button.cm-pill[aria-expanded="true"] { background: var(--bg-hover); color: var(-
 button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
 .cm-icon { width: 14px; height: 14px; flex: none; stroke: currentColor; stroke-width: 1.15; fill: none; }
 .cm-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.cm-sep { margin: 0 6px; opacity: 0.55; }
 .cm-context.warn { color: var(--yellow); }
 .cm-context.danger { color: var(--red); }
 .cm-ring-track { fill: none; stroke: color-mix(in srgb, currentColor 30%, transparent); stroke-width: 2; }
 .cm-ring-fill { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
-/* 明细面板：向上弹出，靠近窗口边缘的读数贴边展开 */
+/* 明细面板：向上弹出，右对齐 chip */
 .cm-panel {
   position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: calc(100% + 10px);
+  right: 0;
   z-index: 60;
   box-sizing: border-box;
   width: max-content;
@@ -1131,12 +1125,20 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   cursor: default;
 }
 .cm-panel.hidden { display: none; }
-.cm-anchor:first-child .cm-panel { left: 0; transform: none; }
-.cm-anchor:last-child .cm-panel { left: auto; right: 0; transform: none; }
+/* 悬停即看；点一下固定住（点外面收起）。面板与 chip 之间留一条看不见的桥，鼠标移上去不会断 */
+/* 全局 .hidden 带 !important，这里要同样有 !important 才能盖过 */
+@media (hover: hover) {
+  .cm-anchor:hover > .cm-panel.hidden { display: block !important; }
+}
+.cm-anchor:has(> .cm-pill:focus-visible) > .cm-panel.hidden { display: block !important; }
+.cm-panel::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 12px; }
+.cm-section + .cm-panel-rule { margin: 10px 0; }
+.cm-section .cm-panel-head + * { margin-top: 8px; }
+.cm-section .cm-bar { margin: 8px 0 10px; }
 .cm-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--text); font-weight: 500; }
 .cm-panel-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .cm-panel-value { font-variant-numeric: tabular-nums; }
-.cm-panel-rule { border-top: 1px solid var(--border); margin: 8px 0 10px; }
+.cm-panel-rule { border-top: 1px solid var(--border); margin: 10px 0; }
 .cm-details { display: grid; grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 .cm-details dt, .cm-details dd { margin: 0; min-width: 0; }
 .cm-details dt { color: var(--text-faint); }
@@ -1236,7 +1238,12 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .composer-send-mode { color: var(--text-faint); font-size: 11px; white-space: nowrap; }
 .composer-send-mode[hidden] { display: none; }
 
-#btn-db-ref.active, #btn-ssh-ref.active { background: var(--accent-soft); color: var(--accent); }
+/* 「+」菜单：附件 / 数据库 / SSH 引用；任一子弹层打开时「+」保持高亮 */
+.compose-add-menu { bottom: calc(100% + 8px); left: 0; min-width: 236px; }
+#btn-compose-add svg { stroke: currentColor; stroke-width: 1.6; }
+#btn-compose-add.open,
+.composer-add-anchor:has(> .composer-db-popover:not(.hidden)) #btn-compose-add { background: var(--accent-soft); color: var(--accent); }
+#btn-compose-add:disabled { opacity: 0.5; cursor: default; }
 .composer-db-anchor { position: relative; display: flex; }
 .composer-db-popover {
   position: absolute;

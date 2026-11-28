@@ -1,0 +1,182 @@
+/* ---------------------------------------------------------------------------
+   共享 UI 组件（ui-*）
+   全应用统一的小组件：菜单、分段选择、开关、状态胶囊 / 圆点、图标按钮、空状态。
+   新界面直接用 ui-*；旧面板在后续批次逐步迁移到这里，避免每个模块各写一套。
+   --------------------------------------------------------------------------- */
+
+/* 菜单：浮层容器 + 行（顶栏「更多」、输入框「+」等） */
+.ui-menu {
+  position: absolute;
+  z-index: 70;
+  min-width: 208px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--dsh-menu);
+  box-shadow: var(--shadow-lg);
+  animation: pop 0.16s var(--ease);
+}
+.ui-menu.hidden { display: none; }
+.ui-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-menu-item:hover, .ui-menu-item:focus-visible { outline: none; background: var(--bg-hover); }
+.ui-menu-item:disabled { opacity: 0.45; cursor: default; background: transparent; }
+.ui-menu-item > svg { width: 15px; height: 15px; flex: none; color: var(--text-dim); fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.ui-menu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ui-menu-text small { color: var(--text-faint); font-size: 11px; line-height: 1.35; }
+.ui-menu-hint { flex: none; margin-left: auto; color: var(--text-faint); font-size: 11px; }
+.ui-menu-sep { height: 0.5px; margin: 4px 6px; background: var(--border-strong); }
+.ui-menu-label { padding: 6px 10px 2px; color: var(--dsh-caption); font-size: 11px; font-weight: 500; }
+
+/* 分段选择：少量互斥选项（推理等级等） */
+.ui-seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--tint); }
+.ui-seg button {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+}
+.ui-seg button:hover { color: var(--text); }
+.ui-seg button[aria-pressed="true"] { background: var(--dsh-selector-hover); color: var(--text); font-weight: 500; box-shadow: var(--shadow-sm); }
+.ui-seg button:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+
+/* 状态胶囊：已连接 / 需要处理 / 出错 */
+.ui-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--tint); color: var(--text-faint); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.ui-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.7; }
+.ui-pill.ok { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
+.ui-pill.warn { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 13%, transparent); }
+.ui-pill.bad { color: var(--red); background: var(--diff-del-bg); }
+
+/* 状态圆点：连通检测等 */
+.ui-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--border-strong); }
+.ui-dot.ok { background: var(--green); }
+.ui-dot.auth, .ui-dot.error { background: var(--red); }
+.ui-dot.offline { background: var(--yellow); }
+.ui-dot.checking { background: var(--text-faint); animation: ui-pulse 1s ease-in-out infinite; }
+@keyframes ui-pulse { 50% { opacity: 0.3; } }
+
+/* 行内图标按钮 */
+.ui-icon-btn { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-faint); cursor: pointer; }
+.ui-icon-btn:hover { color: var(--text); background: var(--bg-hover); }
+.ui-icon-btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.ui-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.ui-icon-btn.danger:hover { color: var(--red); }
+.ui-icon-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ui-icon-btn.spinning svg { animation: ui-spin 0.8s linear infinite; }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+
+/* 开关（aria-pressed） */
+.ui-switch { position: relative; width: 36px; height: 20px; flex: none; padding: 0; border: 0; border-radius: 999px; background: var(--dsh-button-dimmed); color: transparent; font-size: 0; cursor: pointer; transition: background 0.18s var(--ease); }
+.ui-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.18s var(--ease); }
+.ui-switch[aria-pressed="true"] { background: var(--accent); }
+.ui-switch[aria-pressed="true"]::after { transform: translateX(16px); }
+.ui-switch:disabled { opacity: 0.5; cursor: default; }
+.ui-switch:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+
+/* 空状态：一句话说明 + 一个主操作 */
+.ui-empty { display: grid; justify-items: center; gap: 10px; padding: 40px 20px; border: 1px dashed var(--border-strong); border-radius: 14px; color: var(--text-faint); font-size: 12.5px; line-height: 1.7; text-align: center; }
+.ui-empty strong { color: var(--text); font-size: 14px; font-weight: 600; }
+
+/* ---------------------------------------------------------------------------
+   全局面板（Git / 数据库 / SSH / 用量 / Artifacts）共用骨架
+   头部：图标 + 名称 · 上下文（项目、分支、筛选）……操作 · 关闭；高度、间距、按钮尺寸统一。
+   --------------------------------------------------------------------------- */
+.ui-panel-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 52px;
+  padding: 0 12px 0 16px;
+  border-bottom: 0.5px solid var(--border-strong);
+  background: var(--bg);
+}
+.ui-panel-title { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.ui-panel-title > svg { width: 16px; height: 16px; flex: none; color: var(--text-dim); fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.ui-panel-context { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ui-panel-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.ui-panel-sep { width: 0.5px; height: 18px; margin: 0 2px; background: var(--border-strong); flex: none; }
+.ui-panel-head .btn { min-height: 28px; height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; }
+.ui-panel-head :is(.ui-icon-btn, .icon-btn) { width: 28px; min-width: 28px; height: 28px; padding: 0; border-radius: 8px; color: var(--text-dim); }
+.ui-panel-head :is(.ui-icon-btn, .icon-btn):hover { color: var(--text); background: var(--bg-hover); }
+.ui-panel-head :is(.ui-icon-btn, .icon-btn) svg { width: 15px; height: 15px; }
+.ui-live { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-size: 12px; white-space: nowrap; }
+.ui-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+/* 空状态（整块面板）：图标 + 一句标题 + 一句说明 + 主操作；可带一组一键选项 */
+.ui-empty-state { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 0; padding: 40px 24px; text-align: center; }
+.ui-empty-state-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 6px; border-radius: 12px; background: var(--tint); color: var(--text-dim); }
+.ui-empty-state-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.ui-empty-state-title { color: var(--text); font-size: 15px; font-weight: 600; }
+.ui-empty-state-desc { max-width: 440px; color: var(--text-faint); font-size: 12.5px; line-height: 1.7; }
+.ui-empty-state-desc b { color: var(--text-dim); font-weight: 600; }
+.ui-empty-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.ui-empty-state-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: min(460px, 100%); margin-top: 16px; text-align: left; }
+.ui-empty-state-label { margin: 4px 2px 0; color: var(--dsh-caption); font-size: 11px; font-weight: 500; }
+
+/* 一键选项行：最近项目、已保存连接等 */
+.ui-choice { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0.5px solid var(--border-strong); border-radius: 10px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: background 0.14s var(--ease); }
+.ui-choice:hover, .ui-choice:focus-visible { outline: none; background: var(--bg-hover); }
+.ui-choice > svg { width: 16px; height: 16px; flex: none; color: var(--text-dim); fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.ui-choice-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; font-size: 13px; }
+.ui-choice-text small { overflow: hidden; color: var(--text-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ui-choice-go { flex: none; color: var(--text-faint); font-size: 12px; }
+
+/* ---------------------------------------------------------------------------
+   弹窗骨架（与「设置」「模型与供应商」同一套）：
+   头部 = 标题（18px）+ 副标题 + 操作 + 右上角 ×；可选左侧导航；底栏只放说明与少量按钮。
+   关闭统一用右上角 ×，不再在底栏放「关闭」。
+   --------------------------------------------------------------------------- */
+.modal.ui-dialog { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.ui-dialog-head { display: flex; align-items: center; gap: 10px; flex: none; padding: 20px 18px 14px 24px; }
+.ui-dialog-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.modal .ui-dialog-title, .ui-dialog-title { margin: 0; color: var(--text); font-size: 18px; font-weight: 500; letter-spacing: 0; }
+.ui-dialog-sub { overflow: hidden; color: var(--text-faint); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.ui-dialog-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.ui-dialog-actions .btn { min-height: 30px; height: 30px; padding: 0 12px; }
+.ui-dialog-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; margin-left: 4px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text); cursor: pointer; }
+/* 没有操作区时 × 自己靠右；有操作区时由操作区的 margin-left:auto 顶到右侧 */
+.ui-dialog-head > .ui-dialog-title + .ui-dialog-close, .ui-dialog-head > .ui-dialog-heading + .ui-dialog-close { margin-left: auto; }
+.ui-dialog-close:hover { background: var(--bg-hover); }
+.ui-dialog-close:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
+.ui-dialog-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.ui-dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 20px; }
+.ui-dialog-foot { display: flex; align-items: center; gap: 8px; flex: none; padding: 12px 24px 16px; border-top: 0.5px solid var(--border-strong); }
+.ui-dialog-hint { min-width: 0; margin-right: auto; overflow: hidden; color: var(--text-faint); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 普通内边距弹窗（.modal 自带 padding）的标题行：标题 + 右上角 × */
+.ui-dialog-row-head { display: flex; align-items: center; gap: 12px; margin: -4px -8px 14px 0; }
+.modal .ui-dialog-row-head h3 { flex: 1; min-width: 0; margin: 0; }
+
+/* 左侧导航 + 右侧内容（设置类弹窗） */
+.ui-dialog-split { display: grid; grid-template-columns: 172px minmax(0, 1fr); column-gap: 24px; flex: 1; min-height: 0; padding: 0 24px; }
+.ui-dialog-nav { display: flex; flex-direction: column; gap: 4px; align-self: start; }
+.ui-dialog-nav > button { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; white-space: nowrap; }
+.ui-dialog-nav > button:hover { background: var(--bg-hover); }
+.ui-dialog-nav > button[aria-selected="true"], .ui-dialog-nav > button.active { background: var(--dsh-nav-active); font-weight: 500; }
+.ui-dialog-nav > button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.ui-nav-count { margin-left: auto; color: var(--text-faint); font-size: 11.5px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.ui-dialog-pane { min-width: 0; min-height: 0; overflow-y: auto; padding: 0 4px 20px 0; }

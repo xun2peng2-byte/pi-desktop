@@ -1,7 +1,7 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// 会话控制：供应商、模型与思考强度选择器
+// 会话控制：模型（按供应商分组）与思考强度选择器、顶栏「更多」菜单
 // ---------------------------------------------------------------------------
 
 const LEVEL_LABELS = { default: "默认", off: "关闭", auto: "自动", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
@@ -17,18 +17,19 @@ const LEVEL_DESCS = {
 
 let openPopoverEl = null;
 let openPopoverTrigger = null;
-let openPickerPane = null; // 已展开的抽屉："model" | "effort" | null
-const lastModelByProvider = new Map();
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
-  for (const pop of [els.modelPopover, els.modelDrawer, els.themePopover, els.providerPickerList, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.themePopover, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  setPickerPaneState(null);
-  for (const btn of [els.modelPicker, els.btnTheme, els.btnProvider, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
+  }
+  if (window.UiMenu) {
+    UiMenu.close(els.topbarMoreMenu);
+    UiMenu.close(els.composeAddMenu);
   }
   openPopoverEl = null;
   openPopoverTrigger = null;
@@ -69,11 +70,6 @@ function providerDisplayName(provider) {
   return state.providerNames[provider] || provider;
 }
 
-function providerFamilyId(provider) {
-  const meta = state.providerMeta && state.providerMeta[provider];
-  return (meta && meta.family) || provider;
-}
-
 function providerKeyLabel(provider) {
   const meta = state.providerMeta && state.providerMeta[provider];
   return (meta && meta.keyLabel) || "";
@@ -109,16 +105,6 @@ function currentModelLabel() {
   return isUnknownIdentity(label) ? "" : label;
 }
 
-function modelsForProvider(provider) {
-  return state.models.filter((model) => model.provider === provider);
-}
-
-function preferredModelForProvider(provider) {
-  const models = modelsForProvider(provider);
-  const rememberedId = lastModelByProvider.get(provider) || lastModelByProvider.get(providerFamilyId(provider));
-  return models.find((model) => model.id === rememberedId) || models[0] || null;
-}
-
 function updateSessionIdentity() {
   if (!els.sessionProjectLabel) return;
   els.sessionProjectLabel.textContent = projectName(state.cwd || "");
@@ -128,150 +114,120 @@ function updateSessionIdentity() {
   els.sessionName.placeholder = entry && entry.title ? entry.title : "未命名会话";
 }
 
-/** 只刷新选择器标签（轻量）；弹层 DOM 在点击时才重建 */
+/** 只刷新选择器标签（轻量）；弹层 DOM 在打开时才重建 */
 function updatePickerLabels() {
   updateSessionIdentity();
-  const key = currentModelKey();
-  const current =
-    state.models.find((m) => `${m.provider}/${m.id}` === key) ||
-    (state.session && state.session.model);
-  if (current && current.provider && current.id) {
-    lastModelByProvider.set(current.provider, current.id);
-    lastModelByProvider.set(providerFamilyId(current.provider), current.id);
-  }
   const modelLabel = currentModelLabel();
   const routed = state.session?.integration?.routedModel;
   els.modelPickerLabel.textContent = routed ? `${modelLabel || "虚拟模型"} → ${routed.id}` : modelLabel || "选择模型";
-  const provider = currentProviderId();
-  const providerName = providerSwitchLabel(provider);
-  els.providerPickerLabel.textContent = providerName || "未选择";
-  PiTooltip.setText(els.btnProvider, provider ? `选择供应商（当前：${providerName}）` : "选择供应商");
+  const providerName = providerSwitchLabel(currentProviderId());
   const level = currentThinkingLevel();
   const levelLabel = supportsThinking() ? LEVEL_LABELS[level] || level : "";
   els.modelPickerEffort.textContent = levelLabel;
-  PiTooltip.setText(
-    els.modelPicker,
-    levelLabel ? `选择模型与推理等级（当前：${modelLabel} · ${levelLabel}）` : `选择模型（当前：${modelLabel}）`
-  );
+  const currentText = [providerName, modelLabel, levelLabel].filter(Boolean).join(" · ");
+  PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}）` : "选择模型");
+  syncEffortSegment();
   updateCodexFastToggle();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
 }
 
-/** 根面板：模型 / 推理等级两行，行尾显示当前值与抽屉入口箭头 */
-function pickerRootHtml() {
-  const cell = (pane, label, value) =>
-    `<button type="button" class="picker-cell${openPickerPane === pane ? " active" : ""}" data-pane="${pane}" aria-expanded="${openPickerPane === pane}">` +
-    `<span class="cell-label">${label}</span>` +
-    `<span class="cell-value">${escapeHtml(value)}</span>` +
-    '<svg class="cell-chevron" viewBox="0 0 16 16"><path d="M6.5 4l4 4-4 4"/></svg></button>';
-  const level = currentThinkingLevel();
+// --- 模型选择器：一个面板 = 搜索 + 按供应商分组的模型 + 推理等级 + 管理入口 ----------
+// 顶栏不再有单独的供应商按钮：切供应商就是选它下面的模型。
+
+const REASONING_MARK =
+  '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>';
+const MANAGE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>';
+
+/** 按供应商分组：当前供应商排最前，其余保持配置顺序 */
+function modelPickerGroups() {
+  const current = currentProviderId();
+  const groups = new Map();
+  for (const model of state.models) {
+    if (!groups.has(model.provider)) groups.set(model.provider, []);
+    groups.get(model.provider).push(model);
+  }
+  return [...groups.entries()].sort((a, b) => (b[0] === current) - (a[0] === current));
+}
+
+function modelRowHtml(model, key) {
+  const k = `${model.provider}/${model.id}`;
+  const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
+  const searchName = `${model.name || ""} ${model.id} ${providerSwitchLabel(model.provider)} ${model.provider}`.trim().toLowerCase();
   return (
-    cell("model", "模型", currentModelLabel() || "选择模型") +
-    (supportsThinking() ? cell("effort", "推理等级", LEVEL_LABELS[level] || level) : "")
+    `<button type="button" class="picker-row${k === key ? " active" : ""}" role="option" aria-selected="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
+    `<span class="row-main"><span class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? REASONING_MARK : ""}</span></span>` +
+    (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
+    '<span class="check" aria-hidden="true">✓</span></button>'
   );
 }
 
-function pickerModelPaneHtml() {
-  const key = currentModelKey();
-  const currentProvider = currentProviderId();
-  const currentModels = modelsForProvider(currentProvider);
-  const otherModels = state.models.filter((model) => model.provider !== currentProvider);
-  const renderRow = (model, showProvider) => {
-    const k = `${model.provider}/${model.id}`;
-    const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
-    const pName = providerSwitchLabel(model.provider);
-    const searchName = `${model.name || ""} ${model.id} ${pName} ${model.provider}`.trim().toLowerCase();
-    return (
-      `<button type="button" class="picker-row ${k === key ? "active" : ""}${showProvider ? " picker-row-cross" : ""}" aria-pressed="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}" data-cross="${showProvider ? "1" : ""}"${showProvider ? ' style="display:none"' : ""}>` +
-      `<div class="row-main"><div class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? '<span class="reasoning-mark" data-tip="支持思考"><svg viewBox="0 0 16 16"><path d="M8 2.2c-2.5 0-4.4 1.8-4.4 4.1 0 1.2.5 2.2 1.3 3 .5.5.8 1.2.9 1.9l.1.8h4.2l.1-.8c.1-.7.4-1.4.9-1.9.8-.8 1.3-1.8 1.3-3 0-2.3-1.9-4.1-4.4-4.1z" stroke-linejoin="round"/><path d="M6.3 13.8h3.4" stroke-linecap="round"/></svg></span>' : ""}</div>` +
-      (showProvider && pName ? `<div class="row-desc">${escapeHtml(pName)}</div>` : "") +
-      `</div>` +
-      (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
-      `<span class="check">✓</span></button>`
-    );
-  };
-  let html = '<input class="picker-search" type="text" aria-label="搜索模型" placeholder="搜索模型（支持跨供应商）…">';
-  for (const model of currentModels) html += renderRow(model, false);
-  for (const model of otherModels) html += renderRow(model, true);
-  html += `<div class="picker-empty" data-picker-search-empty style="${currentModels.length ? "display:none" : ""}">没有匹配的模型</div>`;
-  return html;
-}
-
-function pickerEffortPaneHtml() {
+function effortSegmentHtml() {
+  if (!supportsThinking()) return "";
   const cur = currentThinkingLevel();
-  const autoRow =
-    `<button type="button" class="picker-row ${cur === "auto" ? "active" : ""}" aria-pressed="${cur === "auto"}" data-level="auto">` +
-    `<div class="row-main"><div class="row-title">自动 <span class="row-meta">auto</span></div>` +
-    `<div class="row-desc">按消息复杂度自动选择思考强度</div></div>` +
-    `<span class="check">✓</span></button>`;
+  const levels = ["auto", ...state.thinkingLevels.filter((level) => level !== "auto")];
+  const buttons = levels
+    .map((level) => {
+      const tip = level === "auto" ? "按消息复杂度自动选择思考强度" : LEVEL_DESCS[level] || level;
+      return `<button type="button" data-level="${escapeHtml(level)}" aria-pressed="${level === cur}" data-tip="${escapeHtml(tip)}">${escapeHtml(LEVEL_LABELS[level] || level)}</button>`;
+    })
+    .join("");
+  return `<div class="model-popover-effort"><div class="model-popover-caption">推理等级</div><div class="ui-seg" role="group" aria-label="推理等级">${buttons}</div></div>`;
+}
+
+function modelPopoverHtml() {
+  const key = currentModelKey();
+  let list = "";
+  for (const [provider, models] of modelPickerGroups()) {
+    list +=
+      `<div class="model-group" role="group" aria-label="${escapeHtml(providerSwitchLabel(provider) || provider)}">` +
+      `<div class="model-popover-caption">${escapeHtml(providerSwitchLabel(provider) || provider)}</div>` +
+      models.map((model) => modelRowHtml(model, key)).join("") +
+      "</div>";
+  }
+  const empty = state.models.length ? "没有匹配的模型" : "还没有可用模型，先添加一个账号或 API 供应商";
   return (
-    autoRow +
-    state.thinkingLevels
-      .map(
-        (level) =>
-          `<button type="button" class="picker-row ${level === cur ? "active" : ""}" aria-pressed="${level === cur}" data-level="${level}">` +
-          `<div class="row-main"><div class="row-title">${LEVEL_LABELS[level] || level} <span class="row-meta">${level}</span></div>` +
-          `<div class="row-desc">${LEVEL_DESCS[level] || ""}</div></div>` +
-          `<span class="check">✓</span></button>`
-      )
-      .join("") +
-    (state.thinkingLevels.length ? "" : '<div class="picker-empty">当前模型不支持推理等级</div>')
+    '<input class="picker-search" type="text" aria-label="搜索模型或供应商" placeholder="搜索模型或供应商…" spellcheck="false" autocomplete="off">' +
+    `<div class="model-list" role="listbox" aria-label="模型">${list}` +
+    `<div class="model-popover-empty" data-picker-search-empty${state.models.length ? " hidden" : ""}>${empty}</div></div>` +
+    effortSegmentHtml() +
+    `<button type="button" class="model-popover-manage" data-act="manage">${MANAGE_ICON}<span>管理模型与供应商</span></button>`
   );
 }
 
-/** 列表从两行右侧滑出（两行不动）；右侧放不下翻到左侧；两侧都放不下（小窗）堆到两行上方 */
-function placePickerDrawer() {
-  const drawer = els.modelDrawer;
-  const root = els.modelPopover;
-  const anchor = root.parentElement;
-  const gap = 8;
-  drawer.style.left = "";
-  drawer.style.right = "";
-  drawer.style.bottom = "";
-  const anchorRect = anchor.getBoundingClientRect();
-  if (anchorRect.right + gap + drawer.offsetWidth <= window.innerWidth - gap) {
-    drawer.style.left = `${anchor.offsetWidth + gap}px`;
-    return;
+/** 多个关键词同时命中才显示；组里一个都不剩就把组标题一起藏起来 */
+function filterModelRows(query) {
+  const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let visible = 0;
+  for (const group of els.modelPopover.querySelectorAll(".model-group")) {
+    let shown = 0;
+    for (const row of group.querySelectorAll(".picker-row")) {
+      const match = terms.every((term) => row.dataset.name.includes(term));
+      row.hidden = !match;
+      if (match) shown += 1;
+    }
+    group.hidden = !shown;
+    visible += shown;
   }
-  const leftSlot = root.offsetLeft - gap - drawer.offsetWidth;
-  if (anchorRect.right - root.offsetWidth + leftSlot >= gap) {
-    drawer.style.left = `${leftSlot}px`;
-    return;
-  }
-  drawer.style.left = "0px";
-  drawer.style.bottom = `${anchor.offsetHeight + root.offsetHeight + gap * 2}px`;
+  const empty = els.modelPopover.querySelector("[data-picker-search-empty]");
+  if (empty) empty.hidden = visible > 0;
 }
 
-function bindPickerRows(scope) {
-  scope.querySelectorAll(".picker-row").forEach((row) => {
-    row.addEventListener("click", () =>
-      row.dataset.level ? chooseThinkingLevel(row.dataset.level) : chooseModel(row.dataset.provider, row.dataset.id)
-    );
-  });
-  const search = scope.querySelector(".picker-search");
-  if (!search) return;
-  search.addEventListener("input", () => {
-    const q = search.value.trim().toLowerCase();
-    let visible = 0;
-    scope.querySelectorAll(".picker-row").forEach((row) => {
-      const isCross = row.dataset.cross === "1";
-      const match = q ? row.dataset.name.includes(q) : !isCross;
-      row.style.display = match ? "" : "none";
-      if (match) visible += 1;
-    });
-    const empty = scope.querySelector("[data-picker-search-empty]");
-    if (empty) empty.style.display = visible ? "none" : "";
-  });
+function renderModelPopover() {
+  const query = els.modelPopover.querySelector(".picker-search")?.value || "";
+  els.modelPopover.innerHTML = modelPopoverHtml();
+  if (query) {
+    els.modelPopover.querySelector(".picker-search").value = query;
+    filterModelRows(query);
+  }
 }
 
-function pickerKeyAction(event, scope) {
-  if (event.key === "Escape") return "close";
-  if (scope === els.modelDrawer && event.key === "ArrowLeft") return "close";
-  if (scope === els.modelPopover && event.key === "ArrowRight") return "select";
-  if (event.key === "Enter" && event.target.matches(".picker-search")) return "select";
-  if (event.target.matches("input") && ["Home", "End"].includes(event.key)) return "ignore";
-  return "move";
+function syncEffortSegment() {
+  const cur = currentThinkingLevel();
+  els.modelPopover.querySelectorAll(".ui-seg [data-level]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.level === cur));
+  });
 }
 
 function pickerNavigationIndex(key, index, count) {
@@ -282,163 +238,82 @@ function pickerNavigationIndex(key, index, count) {
   return (index + (key === "ArrowUp" ? -1 : 1) + count) % count;
 }
 
-function handlePickerNavigation(event, scope) {
-  const action = pickerKeyAction(event, scope);
-  if (action === "ignore") return;
-  if (action === "close") {
-    event.preventDefault(); event.stopPropagation();
-    if (scope === els.modelDrawer) togglePickerDrawer(openPickerPane);
-    else closeAllPopovers({ restoreFocus: true });
-    return;
-  }
-  const rows = [...scope.querySelectorAll(".picker-row, .picker-cell")].filter((row) => !row.hidden && row.style.display !== "none");
-  const index = rows.indexOf(document.activeElement);
-  if (action === "select") {
-    event.preventDefault(); event.stopPropagation();
-    (rows[index] || rows[0])?.click();
-    return;
-  }
-  const next = pickerNavigationIndex(event.key, index, rows.length);
-  if (next < 0) return;
-  event.preventDefault(); event.stopPropagation();
-  rows[next].focus();
+function visibleModelRows() {
+  return [...els.modelPopover.querySelectorAll(".picker-row")].filter((row) => !row.hidden && !row.closest(".model-group[hidden]"));
 }
 
-for (const scope of [els.modelPopover, els.modelDrawer]) {
-  scope.addEventListener("keydown", (event) => handlePickerNavigation(event, scope));
-}
+els.modelPopover.addEventListener("input", (event) => {
+  if (event.target.matches(".picker-search")) filterModelRows(event.target.value);
+});
+
+els.modelPopover.addEventListener("click", (event) => {
+  const row = event.target.closest(".picker-row");
+  if (row) return chooseModel(row.dataset.provider, row.dataset.id);
+  const level = event.target.closest("[data-level]");
+  if (level) return chooseThinkingLevel(level.dataset.level, { keepOpen: true });
+  if (event.target.closest('[data-act="manage"]')) {
+    closeAllPopovers();
+    openProviderManager();
+  }
+});
+
+els.modelPopover.addEventListener("keydown", (event) => {
+  if (PiPlatform.isImeKey(event)) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeAllPopovers({ restoreFocus: true });
+    return;
+  }
+  const segment = event.target.closest(".ui-seg");
+  if (segment && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    const buttons = [...segment.querySelectorAll("button")];
+    const next = (buttons.indexOf(event.target) + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[next].focus();
+    return;
+  }
+  const rows = visibleModelRows();
+  const inSearch = event.target.matches(".picker-search");
+  if (event.key === "Enter" && inSearch) {
+    event.preventDefault();
+    const typed = event.target.value.trim();
+    (typed ? rows[0] : rows.find((row) => row.classList.contains("active")) || rows[0])?.click();
+    return;
+  }
+  if (inSearch && (event.key === "Home" || event.key === "End")) return;
+  const next = pickerNavigationIndex(event.key, rows.indexOf(document.activeElement), rows.length);
+  if (next < 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  rows[next].focus();
+  rows[next].scrollIntoView({ block: "nearest" });
+});
+
 els.modelPicker.parentElement.addEventListener("focusout", (event) => {
   if (event.relatedTarget && !els.modelPicker.parentElement.contains(event.relatedTarget)) closeAllPopovers();
 });
 
-function renderPickerRoot() {
-  els.modelPopover.innerHTML = pickerRootHtml();
-  els.modelPopover.querySelectorAll(".picker-cell").forEach((cell) => {
-    cell.addEventListener("click", (event) => {
-      event.stopPropagation();
-      togglePickerDrawer(cell.dataset.pane);
-    });
-  });
-}
-
-/** 抽屉开关状态：openPickerPane + 列表显隐（两行面板本身不动） */
-function setPickerPaneState(pane) {
-  openPickerPane = pane;
-  els.modelDrawer.classList.toggle("hidden", !pane);
-}
-
-/** 模型 / 推理等级列表以抽屉形式出现在两行右侧，再点同一行收起 */
-function togglePickerDrawer(pane) {
-  setPickerPaneState(openPickerPane === pane ? null : pane);
-  if (openPickerPane) {
-    els.modelDrawer.innerHTML = openPickerPane === "model" ? pickerModelPaneHtml() : pickerEffortPaneHtml();
-    bindPickerRows(els.modelDrawer);
-  }
-  renderPickerRoot();
-  if (openPickerPane) {
-    placePickerDrawer(); // 根面板高度已确定后再定位
-    (els.modelDrawer.querySelector(".picker-search, .picker-row.active") || els.modelDrawer.querySelector(".picker-row"))?.focus();
-  } else els.modelPopover.querySelector(`[data-pane="${pane}"]`)?.focus();
-}
-
-/** 重新打开选择器：回到根面板并收起抽屉 */
+/** 模型列表变化（供应商管理保存、登录后）：刷新标签，弹层开着就原地重建 */
 function rebuildModelPicker() {
   updatePickerLabels();
-  setPickerPaneState(null);
-  renderPickerRoot();
+  if (!els.modelPopover.classList.contains("hidden")) renderModelPopover();
 }
 
-function providerOptionHtml(provider, name, count, active, isKey) {
-  return (
-    `<button class="global-provider-option${isKey ? " global-provider-key" : ""}${active ? " active" : ""}" type="button" role="option" aria-selected="${active}" data-provider="${escapeHtml(provider)}">` +
-    `<span class="global-provider-name">${escapeHtml(name)}</span>` +
-    (count != null ? `<span class="global-provider-count">${count} 个模型</span>` : "") +
-    `<span class="global-provider-check">✓</span></button>`
-  );
+/** 面板向上弹出：高度不超过触发器上方到顶栏之间的空间（首页输入框居中时也不被裁掉） */
+function fitModelPopover() {
+  const top = document.getElementById("topbar")?.getBoundingClientRect().bottom || 0;
+  const room = els.modelPicker.getBoundingClientRect().top - top - 16;
+  els.modelPopover.style.maxHeight = `${Math.max(240, Math.min(560, room))}px`;
 }
 
-function rebuildProviderSwitcher() {
+function openModelPicker() {
   updatePickerLabels();
-  const current = currentProviderId();
-  const groups = [];
-  const index = new Map();
-  for (const model of state.models) {
-    const provider = model.provider;
-    const family = providerFamilyId(provider);
-    let group = index.get(family);
-    if (!group) {
-      group = { family, name: providerDisplayName(provider), keys: new Map() };
-      index.set(family, group);
-      groups.push(group);
-    }
-    if (!group.keys.has(provider)) group.keys.set(provider, []);
-    group.keys.get(provider).push(model);
-  }
-  // 内核只在顶栏三段开关（及 Ctrl+Shift+K）切换，供应商列表不再重复列出。
-  let html = "";
-  for (const group of groups) {
-    const keys = [...group.keys.entries()];
-    if (keys.length === 1) {
-      const [provider, models] = keys[0];
-      html += providerOptionHtml(provider, group.name, models.length, provider === current, false);
-      continue;
-    }
-    html += '<div class="global-provider-group">';
-    html +=
-      `<div class="global-provider-group-head">` +
-      `<span class="global-provider-name">${escapeHtml(group.name)}</span>` +
-      `<span class="global-provider-count">${keys[0][1].length} 个模型</span></div>`;
-    for (const [provider] of keys) {
-      html += providerOptionHtml(provider, providerKeyLabel(provider) || provider, null, provider === current, true);
-    }
-    html += "</div>";
-  }
-  if (!groups.length) html += '<div class="global-provider-empty">没有可用供应商</div>';
-  html +=
-    '<button id="provider-picker-manage" class="global-provider-manage" type="button">' +
-    '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>' +
-    '<span>管理供应商与模型…</span></button>';
-  els.providerPickerList.innerHTML = html;
-  els.providerPickerList.querySelectorAll(".global-provider-option").forEach((row) => {
-    row.addEventListener("click", (event) => {
-      event.stopPropagation();
-      chooseProvider(row.dataset.provider);
-    });
-  });
-  els.providerPickerList.querySelector("#provider-picker-manage").addEventListener("click", (event) => {
-    event.stopPropagation();
-    closeAllPopovers();
-    openProviderManager();
-  });
-}
-
-function toggleProviderSwitcher() {
-  const willOpen = els.providerPickerList.classList.contains("hidden");
-  if (willOpen) rebuildProviderSwitcher();
-  togglePopover(els.providerPickerList, els.btnProvider);
-}
-
-async function chooseProvider(provider) {
-  const targetCwd = state.cwd;
-  const targetFile = state.activeFile;
-  if (!(await ensureConversationReady())) return;
-  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
-  if (provider === currentProviderId()) {
-    closeAllPopovers();
-    return;
-  }
-  const model = preferredModelForProvider(provider);
-  const providerName = providerSwitchLabel(provider);
-  if (!model) {
-    toast(`供应商「${providerName}」没有可用模型`, "warning");
-    return;
-  }
-  await chooseModel(provider, model.id, {
-    status: "正在切换供应商…",
-    targetCwd,
-    targetFile,
-    success: (selected) => `已切换供应商：${providerName} · ${selected.name || selected.id}`,
-  });
+  els.modelPopover.innerHTML = "";
+  renderModelPopover();
+  fitModelPopover();
+  togglePopover(els.modelPopover, els.modelPicker);
+  els.modelPopover.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
 }
 
 async function chooseModel(provider, modelId, options = {}) {
@@ -453,20 +328,18 @@ async function chooseModel(provider, modelId, options = {}) {
   if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (res && res.success) {
     state.session = { ...state.session, model: res.data };
-    lastModelByProvider.set(res.data.provider, res.data.id);
     const levels = await api.command({ type: "get_available_thinking_levels", __sessionFile: targetFile });
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     if (levels && levels.success) state.thinkingLevels = levels.data.levels;
     rebuildModelPicker();
     refreshStats();
-    toast(options.success ? options.success(res.data) : `已切换模型：${res.data.name || res.data.id}`, "info", 2500);
   } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "模型切换失败", "error");
   }
 }
 
-async function chooseThinkingLevel(level) {
-  closeAllPopovers({ restoreFocus: true });
+async function chooseThinkingLevel(level, { keepOpen = false } = {}) {
+  if (!keepOpen) closeAllPopovers({ restoreFocus: true });
   const targetCwd = state.cwd;
   const targetFile = state.activeFile;
   if (!(await ensureConversationReady())) return;
@@ -487,19 +360,10 @@ async function chooseThinkingLevel(level) {
   }
 }
 
-els.modelPicker.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const willOpen = els.modelPopover.classList.contains("hidden");
-  togglePopover(els.modelPopover, els.modelPicker);
-  if (willOpen) {
-    rebuildModelPicker();
-    // 直接滑出模型列表并聚焦搜索框，减少一次点击；左侧仍可一键切换推理等级
-    togglePickerDrawer("model");
-  }
-});
-els.btnProvider.addEventListener("click", (event) => {
+els.modelPicker.addEventListener("click", (event) => {
   event.stopPropagation();
-  toggleProviderSwitcher();
+  if (els.modelPopover.classList.contains("hidden")) openModelPicker();
+  else closeAllPopovers();
 });
 
 let nameTimer = null;
@@ -548,24 +412,14 @@ els.sessionName.addEventListener("keydown", (event) => {
   }
 });
 
-// --- 导出会话：HTML（pi 内置）/ Markdown（主进程序列化） ----------------------
+// --- 顶栏「更多」：会话分支 / 导出 HTML·Markdown / SSH 连接 / 模型与供应商 ----------
 
-let exportMenuEl = null;
-
-function closeExportMenu() {
-  if (exportMenuEl) {
-    exportMenuEl.remove();
-    exportMenuEl = null;
-    document.removeEventListener("click", closeExportMenuOnOutside, true);
-  }
-}
-
-function closeExportMenuOnOutside(e) {
-  if (exportMenuEl && !exportMenuEl.contains(e.target) && e.target !== els.btnExport) closeExportMenu();
+function sessionHasHistory() {
+  return !!state.activeFile && !String(state.activeFile).startsWith("ephemeral-");
 }
 
 async function exportSessionMarkdown() {
-  if (!state.activeFile || state.activeFile.startsWith("ephemeral-")) {
+  if (!sessionHasHistory()) {
     toast("会话还没有消息，无法导出", "warning");
     return;
   }
@@ -578,44 +432,31 @@ async function exportSessionMarkdown() {
   }
 }
 
-els.btnExport.addEventListener("click", async () => {
-  if (exportMenuEl) return closeExportMenu();
-  const menu = document.createElement("div");
-  menu.className = "wtab-menu export-menu";
-  menu.innerHTML = TabsView.ctxMenuHtml([
-    { act: "branches", label: "浏览会话分支（不生成摘要）" },
-    { act: "html", label: "导出 HTML（含样式与代码高亮）" },
-    { act: "markdown", label: "导出 Markdown（纯文本，便于归档）" },
-  ]);
-  document.body.appendChild(menu);
-  const rect = els.btnExport.getBoundingClientRect();
-  menu.style.left = Math.max(4, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 4)) + "px";
-  menu.style.top = rect.bottom + 6 + "px";
-  exportMenuEl = menu;
-  document.addEventListener("click", closeExportMenuOnOutside, true);
-  menu.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-act]");
-    if (!btn) return;
-    const act = btn.dataset.act;
-    closeExportMenu();
-    if (act === "branches") return openSessionBranches();
-    if (act === "markdown") return exportSessionMarkdown();
-    if (!(await ensureProjectReady())) return;
-    const res = await api.command({ type: "export_html" });
-    if (res && res.success && res.data && res.data.path) {
-      toast("已导出 HTML 会话文件", "info", 4000);
-      api.showItem(res.data.path);
-    } else if (!res || (!res.cancelled && !res.stale)) {
-      toast((res && res.error) || "导出失败", "error");
-    }
-  });
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && exportMenuEl) {
-    e.preventDefault();
-    e.stopPropagation();
-    closeExportMenu();
+async function exportSessionHtml() {
+  if (!(await ensureProjectReady())) return;
+  const res = await api.command({ type: "export_html" });
+  if (res && res.success && res.data && res.data.path) {
+    toast("已导出 HTML 会话文件", "info", 4000);
+    api.showItem(res.data.path);
+  } else if (!res || (!res.cancelled && !res.stale)) {
+    toast((res && res.error) || "导出失败", "error");
   }
+}
+
+UiMenu.bind(els.btnTopbarMore, els.topbarMoreMenu, {
+  onOpen() {
+    closeAllPopovers();
+    const ready = sessionHasHistory();
+    els.topbarMoreMenu.querySelectorAll('[data-act="branches"], [data-act="html"], [data-act="markdown"]').forEach((item) => {
+      item.disabled = !ready;
+    });
+  },
+  onSelect(act) {
+    if (act === "branches") return openSessionBranches();
+    if (act === "html") return exportSessionHtml();
+    if (act === "markdown") return exportSessionMarkdown();
+    if (act === "providers") return openProviderManager();
+  },
 });
 
 let statsRefreshPromise = null;
@@ -637,7 +478,7 @@ async function openSessionBranches() {
     if (file !== state.activeFile || overlay.classList.contains("hidden")) return;
     if (!page.ok) { modal.textContent = page.error || "读取分支失败"; const close = document.createElement("button"); close.className = "btn"; close.textContent = "关闭"; close.onclick = () => overlay.classList.add("hidden"); modal.appendChild(close); return; }
     cursor = page.cursor; entries.push(...page.entries);
-    modal.innerHTML = `<h3>会话分支</h3><p class="modal-message">叶子：${escapeHtml(page.leafId || "空")} · ${entries.length}/${page.total} 条目。切换不生成付费摘要、不删除原历史或回退文件。</p><div class="session-branch-list"></div><div class="modal-buttons">${page.hasMore ? '<button class="btn" id="branch-more">加载更多</button>' : ""}<button class="btn" id="branch-close">关闭</button></div>`;
+    modal.innerHTML = `<div class="ui-dialog-row-head"><h3>会话分支</h3><button class="ui-dialog-close" type="button" id="branch-close" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><p class="modal-message">叶子：${escapeHtml(page.leafId || "空")} · ${entries.length}/${page.total} 条目。切换不生成付费摘要、不删除原历史或回退文件。</p><div class="session-branch-list"></div>${page.hasMore ? '<div class="modal-buttons"><button class="btn" id="branch-more">加载更多</button></div>' : ""}`;
     const list = modal.querySelector(".session-branch-list");
     let pendingBranchId = null;
     const renderRows = () => {

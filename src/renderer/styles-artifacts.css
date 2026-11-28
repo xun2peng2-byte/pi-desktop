@@ -15,14 +15,8 @@
 
 .af-card-more svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 
-.af-segment { display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--tint); }
-.af-segment button {
-  height: 26px; padding: 0 11px; border: 0; border-radius: 7px;
-  background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; font-weight: 560; cursor: pointer;
-}
-.af-segment button:hover { color: var(--text); }
-.af-segment button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text); box-shadow: var(--shadow-sm); }
-.af-segment button:focus-visible { outline: none; box-shadow: var(--ring); }
+/* 范围切换用 .ui-seg（styles-kit.css），在头部里不拉伸 */
+.af-segment button { flex: none; padding: 0 11px; }
 
 .af-type-badge {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 6px;
@@ -35,27 +29,19 @@
   min-height: 260px; padding: 40px 24px; color: var(--text-dim); font-size: 12.5px; text-align: center;
 }
 .af-empty strong { color: var(--text); font-size: 14px; font-weight: 650; }
-.af-empty > span:not(.spinner):not(.af-empty-icon) { max-width: 420px; line-height: 1.6; }
+.af-empty > span:not(.spinner) { max-width: 420px; line-height: 1.6; }
 .af-empty .btn { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; }
-.af-empty-icon { display: inline-flex; width: 44px; height: 44px; align-items: center; justify-content: center; border-radius: 12px; background: var(--tint); color: var(--text-faint); }
-.af-empty-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.4; }
 
 /* ---------------- 画廊 ---------------- */
 
 .af-gallery { flex: 1; min-height: 0; overflow: auto; }
-.af-gallery-head {
-  display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px;
-  width: min(1480px, 100%); margin: 0 auto; padding: 30px 34px 18px;
-}
-.af-gallery-heading h1 { font-size: 25px; font-weight: 700; }
-.af-gallery-heading p { margin-top: 6px; color: var(--text-dim); font-size: 12px; }
-.af-gallery-tools { display: flex; align-items: center; gap: 10px; }
+/* 头部外框由 .ui-panel-head 统一（styles-kit.css） */
 .af-search {
-  width: 220px; height: 32px; padding: 0 11px;
-  border: 1px solid var(--border); border-radius: 9px; background: var(--bg-panel); color: var(--text); font: inherit; font-size: 12.5px;
+  width: 220px; height: 28px; padding: 0 10px;
+  border: 0.5px solid var(--border-strong); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12.5px;
 }
 .af-search:focus { outline: none; border-color: var(--accent-border); box-shadow: var(--ring); }
-.af-gallery-body { width: min(1480px, 100%); margin: 0 auto; padding: 0 34px 48px; }
+.af-gallery-body { width: min(1480px, 100%); margin: 0 auto; padding: 16px 28px 48px; }
 .af-count { margin: 4px 0 12px; color: var(--text-faint); font-size: 11.5px; }
 .af-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 16px; }
 
@@ -93,6 +79,6 @@
 .af-card-more:focus-visible { outline: none; box-shadow: var(--ring); }
 
 @media (max-width: 900px) {
-  .af-gallery-head, .af-gallery-body { padding-left: 18px; padding-right: 18px; }
+  .af-gallery-body { padding-left: 18px; padding-right: 18px; }
   .af-search { width: 160px; }
 }

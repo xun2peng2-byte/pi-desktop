@@ -79,18 +79,15 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 
 /* ---------- 顶栏 ---------- */
 
-.dbp-top {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 14px 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
-  flex: none;
-}
-.dbp-top-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.dbp-logo { color: var(--accent); width: 17px; height: 17px; }
-.dbp-title { font-size: 13.5px; font-weight: 700; letter-spacing: 0; }
-.dbp-top-hint { font-size: 11px; color: var(--text-faint); margin-left: 4px; }
-.dbp-top-right { display: flex; align-items: center; gap: 7px; }
+/* 外框由 .ui-panel-head 统一（styles-kit.css）；按钮与其它面板头部同尺寸 */
+.dbp-top .db-btn { height: 28px; padding: 0 11px; border: 0.5px solid var(--border-strong); border-radius: 8px; background: var(--dsh-input); font-size: 12.5px; }
+.dbp-top .db-btn:hover { background: var(--dsh-nav-hover); }
+.dbp-top .db-btn.accent { border-color: transparent; background: var(--dsh-primary); color: var(--dsh-primary-fg); }
+.dbp-top .db-btn.accent:hover { background: var(--dsh-primary-hover); filter: none; }
+.dbp-top .db-icon-btn { width: 28px; height: 28px; border-radius: 8px; }
+.ui-panel-title > .db-ic { width: 16px; height: 16px; color: var(--text-dim); }
+.ui-empty-state-icon > .db-ic { width: 22px; height: 22px; }
+.ui-empty-state .btn .db-ic { width: 14px; height: 14px; }
 
 /* ---------- 主体布局 ---------- */
 
@@ -194,46 +191,20 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 /* ---------- 欢迎页 ---------- */
 
 .dbp-welcome-wrap { flex: 1; overflow-y: auto; display: flex; }
-.db-welcome {
-  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 26px; padding: 40px 24px;
-}
-.db-welcome-hero { text-align: center; }
-.db-welcome-mark {
-  width: 62px; height: 62px; margin: 0 auto 16px;
-  border-radius: 18px; display: flex; align-items: center; justify-content: center;
-  font-size: 30px; color: #fff;
-  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #a855f7));
-  box-shadow: var(--shadow-md), 0 0 44px var(--accent-glow);
-}
-.db-welcome-title { font-size: 19px; font-weight: 700; letter-spacing: 0; }
-.db-welcome-sub { font-size: 12.5px; color: var(--text-dim); margin-top: 7px; }
-
-.db-source-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; width: min(680px, 92%); }
+/* 空状态：.ui-empty-state（styles-kit.css）+ 类型卡片 */
+.db-source-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 8px; width: min(640px, 100%); margin-top: 18px; }
 .db-source-card {
-  display: flex; align-items: center; gap: 12px; text-align: left;
-  padding: 14px; border-radius: 13px; cursor: pointer;
-  border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text);
-  transition: transform 0.18s var(--ease), border-color 0.15s, box-shadow 0.2s;
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  min-height: 52px; padding: 9px 12px; border-radius: 10px; cursor: pointer;
+  border: 0.5px solid var(--border-strong); background: transparent; color: var(--text);
+  transition: background 0.14s var(--ease);
 }
-.db-source-card:hover {
-  transform: translateY(-2px); border-color: var(--accent-border);
-  box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-glow);
-}
+.db-source-card:hover { background: var(--bg-hover); }
+.db-source-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
 .db-source-card-body { flex: 1; min-width: 0; }
-.db-source-card-title { font-size: 13px; font-weight: 650; }
-.db-source-card-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
-.db-source-card-body .db-pill { margin-top: 6px; }
-
-.db-welcome-tips { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: min(680px, 92%); }
-.db-tip-card {
-  display: flex; gap: 9px; align-items: flex-start; flex: 1; min-width: 190px;
-  padding: 11px 13px; border-radius: 11px;
-  border: 1px solid var(--border); background: var(--tint);
-}
-.db-tip-card .db-ic { color: var(--accent); margin-top: 1px; }
-.db-tip-title { font-size: 12px; font-weight: 600; }
-.db-tip-sub { font-size: 11px; color: var(--text-dim); margin-top: 2px; line-height: 1.5; }
+.db-source-card-title { font-size: 13px; font-weight: 500; }
+.db-source-card-sub { font-size: 11px; color: var(--text-faint); margin-top: 1px; }
+.db-source-card-body .db-pill { margin-top: 4px; }
 
 /* ---------- 类型徽章 ---------- */
 
@@ -244,7 +215,7 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
   background: linear-gradient(140deg, var(--tbc), color-mix(in srgb, var(--tbc) 60%, #000));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
-.db-type-badge.lg { width: 34px; height: 34px; border-radius: 9px; font-size: 13px; }
+.db-type-badge.lg { width: 30px; height: 30px; border-radius: 8px; font-size: 12px; }
 
 /* ---------- 资源树 ---------- */
 
@@ -362,6 +333,7 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 }
 .db-test-result.ok { color: var(--green); background: color-mix(in srgb, var(--green) 9%, transparent); }
 .db-test-result.err { color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); flex-wrap: wrap; }
+.db-test-result.info { color: var(--text-dim); background: var(--tint); }
 
 /* ---------- 驱动安装进度 ---------- */
 
@@ -408,7 +380,15 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .db-pop-item:hover, .db-newsrc-item:hover { background: var(--bg-hover); }
 .db-pop-item .db-pop-dim { margin-left: auto; }
 .db-newsrc-label { font-weight: 600; }
-.db-newsrc-hint { flex: 1; font-size: 11px; color: var(--text-faint); }
+.db-newsrc-hint { flex: 1; min-width: 0; overflow: hidden; font-size: 11px; color: var(--text-faint); text-overflow: ellipsis; white-space: nowrap; }
+.db-newsrc-label { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-pop-sep { height: 0.5px; margin: 5px 6px; background: var(--border-strong); }
+
+/* 项目配置里发现的连接（欢迎页列表） */
+.db-discover-list { margin: 4px 0 18px; }
+.db-discover-list .ui-choice .db-type-badge { flex: none; }
+.db-discover-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.db-discover-name .db-pill { flex: none; }
 .db-pop-check {
   display: flex; align-items: center; gap: 8px; padding: 5px 9px;
   font-size: 12.5px; border-radius: 7px; cursor: pointer;

@@ -144,19 +144,19 @@ window.ArtifactsPanel = (() => {
   function renderGallery() {
     const el = root();
     el.innerHTML =
-      '<div class="af-gallery">' +
-      '<header class="af-gallery-head">' +
-      '<div class="af-gallery-heading"><h1>Artifacts</h1><p>模型在会话中生成的页面、文档与图，每次修改都会保留版本。</p></div>' +
-      '<div class="af-gallery-tools">' +
-      '<div class="af-segment" role="group" aria-label="范围">' +
+      '<header class="ui-panel-head af-gallery-head">' +
+      `<span class="ui-panel-title">${ICONS.grid}Artifacts</span>` +
+      '<div class="ui-seg af-segment" role="group" aria-label="范围">' +
       `<button type="button" data-af-scope="all" aria-pressed="${view.scope === "all"}">全部</button>` +
       `<button type="button" data-af-scope="project" aria-pressed="${view.scope === "project"}">当前项目</button>` +
       '</div>' +
-      `<input class="af-search" type="search" placeholder="搜索标题" value="${escapeHtml(view.query)}" aria-label="搜索 Artifacts">` +
+      '<div class="ui-panel-actions">' +
+      `<input class="af-search" type="search" placeholder="搜索标题或类型" value="${escapeHtml(view.query)}" aria-label="搜索 Artifacts">` +
+      '<span class="ui-panel-sep" aria-hidden="true"></span>' +
+      '<button type="button" class="ui-icon-btn" data-af-close data-tip="回到会话" aria-label="回到会话"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>' +
       '</div>' +
       '</header>' +
-      '<div class="af-gallery-body"></div>' +
-      '</div>';
+      '<div class="af-gallery"><div class="af-gallery-body"></div></div>';
     renderGalleryGrid();
   }
 
@@ -193,11 +193,11 @@ window.ArtifactsPanel = (() => {
     const items = visibleItems();
     if (!items.length) {
       const filtered = view.items.length > 0;
-      body.innerHTML = '<div class="af-empty">' +
-        `<span class="af-empty-icon">${ICONS.grid}</span>` +
-        `<strong>${filtered ? "没有符合条件的 Artifact" : "还没有 Artifact"}</strong>` +
-        `<span>${filtered ? "换个关键词，或切换到「全部」。" : "让模型做一个网页小工具、数据看板、报告或图示，它会自动生成 Artifact 并出现在这里。"}</span>` +
-        (filtered ? '<button type="button" class="btn" data-af-reset-filter>清除筛选并查看全部</button>' : "") +
+      body.innerHTML = '<div class="af-empty ui-empty-state">' +
+        `<span class="ui-empty-state-icon">${ICONS.grid}</span>` +
+        `<div class="ui-empty-state-title">${filtered ? "没有符合条件的 Artifact" : "还没有 Artifact"}</div>` +
+        `<div class="ui-empty-state-desc">${filtered ? "换个关键词，或切换到「全部」。" : "让模型做一个网页小工具、数据看板、报告或图示，它会自动生成 Artifact 并出现在这里，每次修改都保留版本。"}</div>` +
+        (filtered ? '<div class="ui-empty-state-actions"><button type="button" class="btn" data-af-reset-filter>清除筛选并查看全部</button></div>' : "") +
         '</div>';
       return;
     }
@@ -303,6 +303,7 @@ window.ArtifactsPanel = (() => {
         el.querySelectorAll("[data-af-scope]").forEach((button) => button.setAttribute("aria-pressed", String(button === scope)));
         return renderGalleryGrid();
       }
+      if (event.target.closest("[data-af-close]")) return window.WorkspaceTabs && WorkspaceTabs.togglePanel("artifacts");
       if (event.target.closest("[data-af-retry]")) return loadGallery();
       if (event.target.closest("[data-af-reset-filter]")) {
         view.scope = "all";

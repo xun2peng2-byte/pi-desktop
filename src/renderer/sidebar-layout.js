@@ -130,13 +130,14 @@ let shortcutsPreviousFocus = null;
 
 function renderShortcutsDialog() {
   els.shortcutsModal.innerHTML =
-    "<h3>快捷键</h3>" +
+    '<div class="ui-dialog-row-head"><h3>快捷键</h3><button class="ui-dialog-close" type="button" data-shortcuts-close aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
     SHORTCUT_GROUPS.map((group) =>
       `<div class="shortcuts-group"><div class="shortcuts-group-label">${group.label}</div>` +
       group.items.map(([keys, desc]) =>
         `<div class="shortcuts-row"><span class="shortcuts-desc">${desc}</span><span class="shortcuts-keys">${PiPlatform.shortcutKeys(keys).map((k) => `<kbd>${k}</kbd>`).join(PiPlatform.isMac ? "" : "<i>+</i>")}</span></div>`
       ).join("") + "</div>"
     ).join("");
+  els.shortcutsModal.querySelector("[data-shortcuts-close]").addEventListener("click", closeShortcutsDialog);
 }
 
 function openShortcutsDialog() {

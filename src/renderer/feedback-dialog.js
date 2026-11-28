@@ -448,7 +448,7 @@ window.FeedbackDialog = (() => {
             `<button class="feedback-tab" type="button" role="tab" data-feedback-tab="history" aria-selected="${activeTab === "history"}">我的反馈${countBadge}</button>` +
           `</div>` +
         `</div>` +
-        `<button class="feedback-close" id="feedback-close" type="button" aria-label="关闭反馈窗口"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>` +
+        `<button class="ui-dialog-close" id="feedback-close" type="button" aria-label="关闭反馈窗口"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>` +
       `</div>` +
       `<div class="feedback-body">${activeTab === "submit" ? renderSubmitTab() : renderHistoryTab()}</div>` +
       footerHtml;

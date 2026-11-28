@@ -224,7 +224,7 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
-window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "ssh-monitor.js", "ssh-workspace.js"], "SSH 工作区");
+window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
@@ -235,7 +235,7 @@ els.btnExtensions.addEventListener("click", window.openExtensionManager);
 // 非首屏面板：首次打开时才加载脚本与样式，启动时少解析 66 KB JS + 17 KB CSS。
 // 这些模块在加载时就绑好各自的按钮/弹层监听，所以拦下首次点击、加载完再重放。
 // ---------------------------------------------------------------------------
-const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-manager.js"];
+const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-suggest.js", "ssh-manager.js"];
 const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
 const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
 

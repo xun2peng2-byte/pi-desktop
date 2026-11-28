@@ -77,18 +77,17 @@ window.DbViews = (() => {
 
   function shell() {
     return `
-    <div class="dbp-top">
-      <div class="dbp-top-left">
-        ${icon("db", "dbp-logo")}
-        <span class="dbp-title">数据库</span>
-        <span class="dbp-top-hint">PyCharm Database 的超集 · SQL 控制台 · AI 生成</span>
+    <div class="dbp-top ui-panel-head">
+      <div class="dbp-top-left ui-panel-context">
+        <span class="ui-panel-title">${icon("db", "dbp-logo")}数据库</span>
       </div>
-      <div class="dbp-top-right">
+      <div class="dbp-top-right ui-panel-actions">
         <button class="db-btn dbp-agent-perm" data-action="agent-permission" data-mode="readonly" data-tip="AI 修改数据库的全局默认权限；可在数据源右键菜单里单独设置">${icon("spark")}<span class="dbp-agent-perm-label">AI 权限：只读</span></button>
-        <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
         <button class="db-btn" data-action="new-console" data-tip="为当前选中数据源新建 SQL 控制台">${icon("console")}<span>SQL 控制台</span></button>
-        <button class="db-icon-btn" data-action="refresh-sources" data-tip="刷新数据源列表">${icon("refresh")}</button>
-        <button class="db-icon-btn danger-hover" data-action="close" data-tip="关闭（Esc）">${icon("close")}</button>
+        <button class="db-btn accent" data-action="new-source">${icon("plus")}<span>数据源</span></button>
+        <span class="ui-panel-sep" aria-hidden="true"></span>
+        <button class="db-icon-btn" data-action="refresh-sources" data-tip="刷新数据源列表" aria-label="刷新数据源列表">${icon("refresh")}</button>
+        <button class="db-icon-btn" data-action="close" data-tip="关闭（Esc）" aria-label="关闭">${icon("close")}</button>
       </div>
     </div>
     <div class="dbp-body">
@@ -111,49 +110,58 @@ window.DbViews = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // 空状态（欢迎页）：赏心悦目 + 快速上手
+  // 空状态：一句话 + 选类型直接进新建表单（驱动按需安装）
   // ---------------------------------------------------------------------------
 
-  function welcome(sources, drivers) {
+  function welcome(sources, drivers, discovered) {
+    const found = discoveredList(discovered || []);
     if (sources.length) {
       return `
-      <div class="db-welcome">
-        <div class="db-welcome-hero">
-          <div class="db-welcome-mark">π</div>
-          <div class="db-welcome-title">选择一个数据源开始</div>
-          <div class="db-welcome-sub">双击左侧树中的表查看数据，或为选中的数据源打开一个 SQL 控制台</div>
-        </div>
-        <div class="db-welcome-tips">
-          ${tipCard("console", "SQL 控制台", PiPlatform.shortcutText("Ctrl+Enter 运行当前语句，支持补全、多结果集与执行计划"))}
-          ${tipCard("spark", "AI 写 SQL", "用自然语言描述需求，由 pi 生成可执行的 SQL")}
-          ${tipCard("table", "表编辑器", "双击单元格直接编辑，待定更改手动 / 自动提交")}
-        </div>
+      <div class="db-welcome ui-empty-state">
+        <span class="ui-empty-state-icon">${icon("table")}</span>
+        <div class="ui-empty-state-title">选择一个数据源开始</div>
+        <div class="ui-empty-state-desc">双击左侧的表查看数据；${e(PiPlatform.shortcutText("Ctrl+Enter"))} 在 SQL 控制台运行当前语句，也可以让 pi 用自然语言写 SQL。</div>
+        <div class="ui-empty-state-actions"><button class="btn btn-send" data-action="new-console">${icon("console")}<span>打开 SQL 控制台</span></button></div>
+        ${found}
       </div>`;
     }
     const driverMap = {};
     for (const d of drivers) driverMap[d.id] = d;
     return `
-    <div class="db-welcome">
-      <div class="db-welcome-hero">
-        <div class="db-welcome-mark">π</div>
-        <div class="db-welcome-title">连接你的第一个数据库</div>
-        <div class="db-welcome-sub">支持 MySQL · PostgreSQL · SQL Server · SQLite · 内置沙箱；驱动按需一键安装</div>
-      </div>
+    <div class="db-welcome ui-empty-state">
+      <span class="ui-empty-state-icon">${icon("db")}</span>
+      <div class="ui-empty-state-title">连接一个数据库</div>
+      <div class="ui-empty-state-desc">${found ? "已从项目配置里找到下面的连接，点一下就填好表单；" : "选一个类型直接进入连接表单；"}驱动在第一次连接时自动安装。也可以用内置的 PGlite 沙箱随时试 SQL。</div>
+      ${found}
       <div class="db-source-cards">
         ${Object.entries(TYPE_META)
           .map(([type, m]) => sourceCard(type, m, driverMap[driverKeyFor(type)]))
           .join("")}
       </div>
-      <div class="db-welcome-tips">
-        ${tipCard("spark", "AI 写 SQL", "自然语言 → SQL，报错一键修复")}
-        ${tipCard("plug", "SSH 隧道", "经跳板机安全访问内网数据库")}
-        ${tipCard("db", "PGlite 沙箱", "应用内置 PostgreSQL，随玩随弃")}
-      </div>
     </div>`;
   }
 
-  function tipCard(ic, title, sub) {
-    return `<div class="db-tip-card">${icon(ic)}<div><div class="db-tip-title">${e(title)}</div><div class="db-tip-sub">${e(sub)}</div></div></div>`;
+  /** 项目配置里发现的连接（.env / docker-compose / prisma …）：一键预填「新建数据源」，不会自动保存 */
+  function discoveredSummary(c) {
+    if (c.type === "sqlite") return c.filePath || "";
+    const target = `${c.user ? `${c.user}@` : ""}${c.host}:${c.port}${c.database || c.serviceName ? `/${c.database || c.serviceName}` : ""}`;
+    const from = (c.sources || [])[0] || "";
+    const more = (c.sources || []).length > 1 ? ` 等 ${c.sources.length} 处` : "";
+    return `${target}${from ? ` · ${from}${more}` : ""}`;
+  }
+
+  function discoveredList(candidates) {
+    if (!candidates.length) return "";
+    return `
+      <div class="ui-empty-state-list db-discover-list">
+        <div class="ui-empty-state-label">在项目配置里发现</div>
+        ${candidates.slice(0, 6).map((c) => `
+        <button class="ui-choice" type="button" data-action="use-discovered" data-id="${e(c.id)}" data-tip="${e((c.sources || []).join("\n"))}">
+          ${typeBadge(c.type)}
+          <span class="ui-choice-text"><span class="db-discover-name">${e(c.name)}${c.example ? '<span class="db-pill subtle">示例</span>' : ""}</span><small>${e(discoveredSummary(c))}</small></span>
+          <span class="ui-choice-go">填入表单 ›</span>
+        </button>`).join("")}
+      </div>`;
   }
 
   /** 驱动未装只是「首次使用前要装一下」，不是故障：用中性样式，避免整屏黄色警告 */
@@ -777,7 +785,7 @@ window.DbViews = (() => {
   }
 
   return {
-    icon, typeBadge, TYPE_META, driverKeyFor, driverPill, dbSelect, UiSelect,
+    icon, typeBadge, TYPE_META, driverKeyFor, driverPill, dbSelect, UiSelect, discoveredSummary,
     shell, welcome, treeNode, sourceNode, emptyNode, skeletonNodes, scopeRow, groupPicker,
     sourceDialog, driverProgress, tabStrip,
     gridShell, orderLabel, consoleShell, resultTab, resultPane,

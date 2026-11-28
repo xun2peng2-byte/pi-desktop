@@ -491,6 +491,8 @@ function buildBlockEl(block) {
         '<button type="button" data-assistant-action="regenerate" data-tip="重新生成本轮回答" aria-label="重新生成本轮回答">' +
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 10-2.64 6.36"/><path d="M21 3v6h-6"/></svg>' +
         "</button>";
+      const stats = block.statsBlock && runStatsFolded(block.statsBlock) ? runStatsText(block.statsBlock) : "";
+      if (stats) el.insertAdjacentHTML("beforeend", `<span class="assistant-actions-meta">${escapeHtml(stats)}</span>`);
       return el;
     }
 

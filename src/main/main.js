@@ -529,7 +529,9 @@ const sshManager = new SshManager({
   appRoot: APP_ROOT,
   codec: credentialCodec,
   sendToRenderer,
-  homeDir: app.getPath("home"),
+  // 隔离测试运行（runIsolatedTest）给了临时 HOME；macOS 的 app.getPath("home") 不看 HOME，
+  // 不改的话测试会去读真实的 ~/.ssh/config。
+  homeDir: process.env.PI_DESKTOP_TEST_RUN === "1" && process.env.HOME ? process.env.HOME : app.getPath("home"),
   pickImportDirectory: async (defaultPath) => {
     const result = await dialog.showOpenDialog(win || undefined, {
       title: "选择 SSH 配置文件夹",

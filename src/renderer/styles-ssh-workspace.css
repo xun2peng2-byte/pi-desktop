@@ -17,15 +17,9 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 
 /* ---------- 顶栏：已打开的连接 ---------- */
 
-.sshw-bar {
-  flex: none;
-  height: 42px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--border);
-}
+/* 外框由 .ui-panel-head 统一（styles-kit.css）；标题后面紧跟已打开连接的标签 */
+.sshw-bar { gap: 6px; }
+.sshw-bar .ui-panel-title { margin-right: 6px; }
 .sshw-tabs { min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .sshw-tabs::-webkit-scrollbar { display: none; }
 .sshw-tab {
@@ -136,39 +130,10 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 /* ---------- 未打开连接 ---------- */
 
 .sshw-body { position: relative; flex: 1; min-height: 0; }
-.sshw-landing { position: absolute; inset: 0; overflow-y: auto; display: flex; justify-content: center; padding: 56px 24px 32px; }
+.sshw-landing { position: absolute; inset: 0; overflow-y: auto; display: flex; justify-content: center; padding: 24px; }
 .sshw-landing[hidden] { display: none; }
 .sshw-landing-inner { width: min(620px, 100%); }
-.sshw-landing-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 26px; }
-.sshw-landing-head h2 { margin: 2px 0 6px; font-size: 19px; font-weight: 600; }
-.sshw-landing-head p { margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.65; }
-.sshw-landing-icon { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
-.sshw-landing-icon svg { width: 24px; height: 24px; }
-.sshw-landing-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.sshw-landing-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-.sshw-landing-row:last-child { border-bottom: 0; }
-.sshw-landing-row:hover { background: var(--bg-hover); }
-.sshw-landing-row-icon { width: 30px; height: 30px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--tint); color: var(--text-dim); }
-.sshw-landing-row-icon svg { width: 16px; height: 16px; }
-.sshw-landing-row-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.sshw-landing-row-name { font-size: 13.5px; font-weight: 500; }
-.sshw-landing-row-endpoint { color: var(--text-faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sshw-landing-row-go { display: inline-flex; align-items: center; gap: 2px; color: var(--accent); font-size: 12px; opacity: 0; transition: opacity 0.12s; }
-.sshw-landing-row-go svg { width: 13px; height: 13px; }
-.sshw-landing-row:hover .sshw-landing-row-go, .sshw-landing-row:focus-visible .sshw-landing-row-go { opacity: 1; }
-.sshw-landing-empty { padding: 36px 0; border: 1px dashed var(--border-strong); border-radius: 12px; color: var(--text-faint); font-size: 12.5px; text-align: center; }
-.sshw-landing-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+.sshw-landing .ui-choice small { font-family: var(--mono); }
 
 /* ---------- 连接视图 ---------- */
 

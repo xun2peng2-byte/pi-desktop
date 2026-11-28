@@ -178,12 +178,15 @@ window.SshWorkspace = (() => {
     mounted = true;
     const root = panel();
     root.innerHTML =
-      `<div class="sshw-bar">` +
+      `<div class="sshw-bar ui-panel-head">` +
+        `<span class="ui-panel-title">${ICONS.ssh}SSH</span>` +
         `<div class="sshw-tabs" data-sshw-tabs role="tablist" aria-label="已打开的 SSH 连接"></div>` +
         `<button class="sshw-bar-btn" data-sshw-open-picker data-tip="打开连接" aria-label="打开连接">${ICONS.plus}</button>` +
         `<span class="sshw-bar-spacer"></span>` +
-        `<button class="sshw-bar-btn text" data-sshw-forwards data-tip="端口转发">${ICONS.forward}<span>端口转发</span></button>` +
-        `<button class="sshw-bar-btn text" data-sshw-manage data-tip="添加、编辑、导入 SSH 连接">${ICONS.gear}<span>管理连接</span></button>` +
+        `<button class="btn" data-sshw-forwards data-tip="端口转发">端口转发</button>` +
+        `<button class="btn" data-sshw-manage data-tip="添加、编辑、导入 SSH 连接">管理连接</button>` +
+        `<span class="ui-panel-sep" aria-hidden="true"></span>` +
+        `<button class="ui-icon-btn" data-sshw-close-panel data-tip="回到会话" aria-label="回到会话">${ICONS.close}</button>` +
       `</div>` +
       `<div class="sshw-body" data-sshw-body><div class="sshw-landing" data-sshw-landing></div></div>`;
     root.addEventListener("click", onPanelClick);
@@ -315,8 +318,12 @@ window.SshWorkspace = (() => {
   }
 
   function openManager(view) {
-    LazyPanels.loadSequential(["styles-ssh.css", "ssh-manager.js"])
-      .then(() => (view === "forwards" && window.SshManager.openForwards ? window.SshManager.openForwards() : window.SshManager.open()))
+    LazyPanels.loadSequential(["styles-ssh.css", "ssh-suggest.js", "ssh-manager.js"])
+      .then(() => {
+        if (view === "forwards" && window.SshManager.openForwards) return window.SshManager.openForwards();
+        if (view === "import" && window.SshManager.openImport) return window.SshManager.openImport();
+        return window.SshManager.open();
+      })
       .catch((error) => ctx.toast(`SSH 连接加载失败：${errorText(error)}`, "error"));
   }
 
@@ -329,20 +336,36 @@ window.SshWorkspace = (() => {
     if (!root) return;
     const connections = savedConnections();
     root.innerHTML =
-      `<div class="sshw-landing-inner">` +
-        `<div class="sshw-landing-head"><div class="sshw-landing-icon">${ICONS.ssh}</div><div><h2>SSH 工作区</h2>` +
-        `<p>左侧浏览服务器文件，中间是远程终端，右侧的 AI 助手可以直接在终端里帮你排查与运维（按权限模式确认后执行）。</p></div></div>` +
+      `<div class="sshw-landing-inner ui-empty-state">` +
+        `<span class="ui-empty-state-icon">${ICONS.ssh}</span>` +
+        `<div class="ui-empty-state-title">${connections.length ? "选择一台服务器" : "添加第一台服务器"}</div>` +
+        `<div class="ui-empty-state-desc">远程文件、终端和 AI 运维助手在同一个工作区；AI 要执行的命令按权限模式确认后才运行。</div>` +
+        `<div class="ssh-suggest-slot" data-sshw-suggest-slot></div>` +
         (connections.length
-          ? `<div class="sshw-landing-list">${connections.map((connection) => `
-              <button class="sshw-landing-row" data-sshw-open="${esc(connection.id)}">
-                <span class="sshw-landing-row-icon">${ICONS.ssh}</span>
-                <span class="sshw-landing-row-copy"><span class="sshw-landing-row-name">${esc(connection.name)}</span>
-                <span class="sshw-landing-row-endpoint mono">${esc(endpoint(connection))}</span></span>
-                <span class="sshw-landing-row-go">${conns.has(connection.id) ? "切换" : "连接"}${ICONS.chevron}</span>
+          ? `<div class="ui-empty-state-list">${connections.map((connection) => `
+              <button class="ui-choice" data-sshw-open="${esc(connection.id)}">${ICONS.ssh}
+                <span class="ui-choice-text">${esc(connection.name)}<small class="mono">${esc(endpoint(connection))}</small></span>
+                <span class="ui-choice-go">${conns.has(connection.id) ? "切换" : "连接"} ›</span>
               </button>`).join("")}</div>`
-          : `<div class="sshw-landing-empty">还没有保存的 SSH 连接</div>`) +
-        `<div class="sshw-landing-actions"><button class="btn btn-send" data-sshw-manage>${connections.length ? "管理连接" : "添加 SSH 连接"}</button></div>` +
+          : "") +
+        `<div class="ui-empty-state-actions"><button class="btn${connections.length ? "" : " btn-send"}" data-sshw-manage>${connections.length ? "管理连接" : "添加 SSH 连接"}</button></div>` +
       `</div>`;
+    mountLocalSuggest(root);
+  }
+
+  /** 本机 ~/.ssh/config 里还没导入的主机：首页给一条一键导入提示 */
+  function mountLocalSuggest(root) {
+    if (!window.SshLocalSuggest || root.hidden) return;
+    window.SshLocalSuggest.mount(root.querySelector("[data-sshw-suggest-slot]"), {
+      existing: savedConnections(),
+      toast: ctx.toast,
+      onReview: () => openManager("import"),
+      onImported: async (result) => {
+        if (Array.isArray(result.connections)) ctx.state.sshConnections = result.connections;
+        else await refreshConnections();
+        renderLanding();
+      },
+    });
   }
 
   function showActive() {
@@ -1561,6 +1584,7 @@ window.SshWorkspace = (() => {
     if (openButton) { open(openButton.dataset.sshwOpen); return; }
     if (target.closest("[data-sshw-manage]")) { closePicker(); openManager(); return; }
     if (target.closest("[data-sshw-forwards]")) { openManager("forwards"); return; }
+    if (target.closest("[data-sshw-close-panel]")) { window.WorkspaceTabs?.togglePanel("ssh"); return; }
     const pickerButton = target.closest("[data-sshw-open-picker]");
     if (pickerButton) { refreshConnections().then(() => togglePicker(pickerButton)); return; }
     const closeConnButton = target.closest("[data-sshw-close-conn]");

@@ -73,6 +73,14 @@ els.updateOverlay.addEventListener("click", (e) => {
   if (e.target === els.updateOverlay) closeUpdateDialog();
 });
 
+const DIALOG_CLOSE_ICON = '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+
+/** 弹窗头：标题 + 右上角 ×（统一关闭入口，底栏不再放「关闭」） */
+function dialogHead(title, closeId, extraClass = "") {
+  return `<div class="ui-dialog-row-head${extraClass ? ` ${extraClass}` : ""}"><h3>${title}</h3>` +
+    `<button class="ui-dialog-close" type="button" id="${closeId}" aria-label="关闭">${DIALOG_CLOSE_ICON}</button></div>`;
+}
+
 function renderUpdateDialog() {
   const m = els.updateModal;
   const s = gitStatus;
@@ -101,7 +109,7 @@ function renderUpdateDialog() {
   // ---- 更新失败 ----
   if (updateFailed) {
     m.innerHTML =
-      `<h3>更新失败</h3>` +
+      dialogHead("更新失败", "upd-close") +
       `<div class="modal-message">${escapeHtml(updateFailed.error)}</div>` +
       (updateFailed.steps && updateFailed.steps.length
         ? `<div class="upd-steps">${updateFailed.steps.map((t) => `<div>${escapeHtml(t)}</div>`).join("")}</div>`
@@ -110,7 +118,6 @@ function renderUpdateDialog() {
         ? `<pre class="err-detail-pre" style="max-height:24vh">${escapeHtml(updateFailed.detail)}</pre>`
         : "") +
       `<div class="modal-buttons">` +
-      `<button class="btn" id="upd-close">关闭</button>` +
       `<button class="btn btn-send" id="upd-retry">重试</button>` +
       `</div>`;
     m.querySelector("#upd-close").addEventListener("click", closeUpdateDialog);
@@ -123,10 +130,11 @@ function renderUpdateDialog() {
 
   // ---- 正常状态展示 ----
   if (!s) {
-    m.innerHTML = `<h3>应用更新</h3><div class="pv-loading"><span class="spinner"></span><span>正在检查更新…</span></div>`;
+    m.innerHTML = dialogHead("应用更新", "upd-close") + `<div class="pv-loading"><span class="spinner"></span><span>正在检查更新…</span></div>`;
+    m.querySelector("#upd-close").addEventListener("click", closeUpdateDialog);
     return;
   }
-  let html = `<h3>应用更新</h3>`;
+  let html = dialogHead("应用更新", "upd-close");
   if (s.mode === "http") {
     // 绿色版（打包后）：latest.json 清单 + zip 增量包
     if (s.error) {
@@ -174,7 +182,6 @@ function renderUpdateDialog() {
     !s.error && s.behind > 0 && (s.mode === "http" || s.isRepo);
   html += `<div class="modal-buttons">`;
   html += `<button class="btn" id="upd-refresh">检查更新</button>`;
-  html += `<button class="btn" id="upd-close">关闭</button>`;
   if (canApply) {
     html += `<button class="btn btn-send" id="upd-apply">更新并重启</button>`;
   }
@@ -373,14 +380,14 @@ function renderAboutDialog() {
       : isWhatsNew ? "版本更新内容" : "历史版本更新说明";
     m.innerHTML =
       `<div class="release-notes-head"><h3>${heading}</h3>` +
-      `<span>${isWhatsNew ? "本次更新" : `共 ${aboutReleaseEntries.length} 个正式版本`}</span></div>` +
+      `<span>${isWhatsNew ? "本次更新" : `共 ${aboutReleaseEntries.length} 个正式版本`}</span>` +
+      `<button class="ui-dialog-close" type="button" id="release-notes-x" aria-label="关闭">${DIALOG_CLOSE_ICON}</button></div>` +
       renderReleaseEntries(aboutReleaseEntries) +
       `<div class="modal-buttons release-notes-actions">` +
       (isWhatsNew
         ? `<button class="btn release-notes-history-btn" id="release-notes-history">查看历史版本</button>` +
           `<button class="btn btn-send" id="release-notes-close">知道了</button>`
-        : `<button class="btn" id="release-notes-back">返回版本信息</button>` +
-          `<button class="btn btn-send" id="release-notes-close">关闭</button>`) +
+        : `<button class="btn" id="release-notes-back">返回版本信息</button>`) +
       `</div>`;
     const historyButton = m.querySelector("#release-notes-history");
     if (historyButton) historyButton.addEventListener("click", openReleaseHistory);
@@ -391,12 +398,14 @@ function renderAboutDialog() {
         renderAboutDialog();
       });
     }
-    m.querySelector("#release-notes-close").addEventListener("click", closeAboutDialog);
+    m.querySelector("#release-notes-close")?.addEventListener("click", closeAboutDialog);
+    m.querySelector("#release-notes-x").addEventListener("click", closeAboutDialog);
     return;
   }
 
   const v = aboutInfo;
   let html =
+    `<button class="ui-dialog-close about-close-x" type="button" id="about-close" aria-label="关闭">${DIALOG_CLOSE_ICON}</button>` +
     `<div class="about-head">` +
     `<div class="about-logo">π</div>` +
     `<div class="about-name">PI Desktop</div>` +
@@ -471,7 +480,6 @@ function renderAboutDialog() {
   html +=
     `<div class="modal-buttons">` +
     `<button class="btn about-history-btn" id="about-history">历史版本更新说明</button>` +
-    `<button class="btn" id="about-close">关闭</button>` +
     `<button class="btn btn-send" id="about-check" ${aboutChecking || aboutPiUpdating ? "disabled" : ""}>检查更新</button>` +
     `</div>`;
   m.innerHTML = html;

@@ -489,7 +489,7 @@ function renderAppearanceManager() {
 
   els.appearanceModal.innerHTML =
     `<div class="appearance-head"><div><h3>主题与背景</h3><div class="appearance-current">${escapeHtml((customThemeById(appearanceState.activeTheme) || THEMES.find((theme) => theme.id === appearanceState.activeTheme) || THEMES[0]).name)}</div></div>` +
-      `<button id="appearance-close" class="appearance-icon" type="button" data-tip="关闭" aria-label="关闭">` +
+      `<button id="appearance-close" class="ui-dialog-close" type="button" aria-label="关闭">` +
         '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
     `<div class="appearance-body">` +
       `<section class="appearance-section"><div class="appearance-section-head"><h4>主题文件</h4>` +

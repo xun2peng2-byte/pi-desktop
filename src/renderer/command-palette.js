@@ -28,7 +28,9 @@ const CommandPalette = (() => {
       { group: "操作", label: "添加项目文件夹", keys: "add project folder tianjia", run: () => els.btnAddProject.click() },
       { group: "操作", label: state.sidebarCollapsed ? "展开侧边栏" : "折叠侧边栏", keys: "sidebar cebianlan", kbd: "Ctrl+B", run: () => setSidebarCollapsed(!state.sidebarCollapsed) },
       { group: "操作", label: "搜索会话列表", keys: "search sessions sousuo", kbd: "Ctrl+Shift+F", run: focusSessionSearch },
-      { group: "操作", label: "导出当前会话", keys: "export html markdown daochu", run: click("btn-export"), when: () => !!state.activeFile },
+      { group: "操作", label: "导出会话为 HTML", keys: "export html daochu", run: () => exportSessionHtml(), when: () => typeof sessionHasHistory === "function" && sessionHasHistory() },
+      { group: "操作", label: "导出会话为 Markdown", keys: "export markdown md daochu", run: () => exportSessionMarkdown(), when: () => typeof sessionHasHistory === "function" && sessionHasHistory() },
+      { group: "操作", label: "切换模型 / 推理等级", keys: "model provider thinking moxing gongyingshang tuili", run: () => setTimeout(openModelPicker, 0) }, // 等本次点击冒泡完，免得被「点外面收起」立刻关掉
       { group: "操作", label: "打开会话审阅栏", keys: "inspector review shenyue", run: click("btn-inspector"), when: () => !!state.activeFile },
       {
         group: "操作", label: window.PlanMode && PlanMode.isOn() ? "关闭计划模式" : "开启计划模式（先出方案再动手）", keys: "plan mode jihua fangan",

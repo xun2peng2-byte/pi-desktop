@@ -10,6 +10,16 @@ const { nodeRuntimeEnv } = require("./extensions-runtime");
 
 const BUILTINS = ["mcp", "llama.cpp", "codemode", "tool-search"];
 const EXPOSURES = ["direct", "codemode", "codemode-deferred", "deferred", "hidden"];
+/**
+ * 应用里直接发起的订阅登录。凭据由 Pi 内核自己的登录流程写入 auth.json：
+ * google-ai-plan 用的是 Google 只批给 Pi 的 OAuth client，本应用不内置、不替换任何 client，
+ * 内核没有这个供应商（Pi 1.0.0 就没有）时入口自动隐藏。
+ */
+const OAUTH_LOGINS = {
+  openai: { label: "OpenAI", timeoutMs: 3 * 60 * 1000 },
+  // 与 Pi 的回调等待一致：留出在浏览器里升级套餐、付款的时间。
+  "google-ai-plan": { label: "Google AI Ultra", timeoutMs: 10 * 60 * 1000 },
+};
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); }
@@ -70,6 +80,16 @@ function validateMcp(config, { scope = "global", otherNames = [] } = {}) {
     if (server.toolExposure && (typeof server.toolExposure !== "object" || Object.values(server.toolExposure).some((value) => !EXPOSURES.includes(value)))) throw new Error(`${name} toolExposure 无效`);
   }
   return config;
+}
+
+/** 内核实际提供 OAuth 登录的应用内登录项；Pi 不认识的供应商不出现。 */
+function oauthLogins(runtime) {
+  const result = {};
+  for (const [id, login] of Object.entries(OAUTH_LOGINS)) {
+    const oauth = runtime.getProvider?.(id)?.auth?.oauth;
+    if (oauth) result[id] = { label: login.label, name: oauth.name || login.label, subscription: oauth.isSubscription === true };
+  }
+  return result;
 }
 
 class PiServices {
@@ -259,15 +279,20 @@ class PiServices {
     const runtime = await this.runtime();
     const keys = ["type", "id", "provider", "name", "api", "input", "output", "contextWindow", "maxTokens", "reasoning", "cost", "thinkingLevelMap", "inputLimits", "promptCache", "compat"];
     return { models: runtime.getAllModels().map((model) => Object.fromEntries(keys.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
-      credentials: await runtime.listCredentials() };
+      credentials: await runtime.listCredentials(), oauthLogins: oauthLogins(runtime) };
   }
 
-  async loginOpenai() {
+  /** 走内核自带的 OAuth 登录：浏览器回调完成即结束；设备码、手动粘贴回调地址之类的交互留给 Pi CLI /login。 */
+  async loginOAuth(providerId) {
+    const login = OAUTH_LOGINS[providerId];
+    if (!login) throw new Error(`不支持在应用内登录：${providerId}`);
     if (this.loginController) throw new Error("已有登录操作进行中");
     const controller = new AbortController(); this.loginController = controller;
-    const timer = setTimeout(() => controller.abort(), 180000);
+    const timer = setTimeout(() => controller.abort(), login.timeoutMs);
     try {
-      await (await this.runtime()).login("openai", "oauth", {
+      const runtime = await this.runtime();
+      if (!runtime.getProvider?.(providerId)?.auth?.oauth) throw new Error(`当前 Pi 内核不支持 ${login.label} 登录，请先更新内核`);
+      await runtime.login(providerId, "oauth", {
         signal: controller.signal,
         notify: async (event) => {
           if (event.type === "auth_url") await this.openExternal(event.url);
@@ -284,11 +309,16 @@ class PiServices {
             if (signal.aborted) return reject(new Error("登录已取消"));
             signal.addEventListener("abort", () => reject(new Error("登录已取消")), { once: true });
           });
-          throw new Error(`此登录要求交互 ${prompt.type}，请使用 Pi CLI /login openai 完成后刷新`);
+          throw new Error(`此登录要求交互 ${prompt.type}，请使用 Pi CLI /login 完成后刷新`);
         },
       });
       return { connected: true };
     } finally { clearTimeout(timer); this.loginController = null; }
+  }
+
+  async logoutOAuth(providerId) {
+    if (!OAUTH_LOGINS[providerId]) throw new Error(`不支持在应用内登出：${providerId}`);
+    await (await this.runtime()).logout(providerId);
   }
 
   async experimentalStatus() {
@@ -300,4 +330,4 @@ class PiServices {
   }
 }
 
-module.exports = { BUILTINS, PiServices, readJson, validateMcp, writeJson };
+module.exports = { BUILTINS, OAUTH_LOGINS, PiServices, readJson, validateMcp, writeJson };

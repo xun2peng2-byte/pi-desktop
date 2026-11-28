@@ -29,7 +29,7 @@ function renderSessionManager() {
   const sessions = Array.isArray(sessionManagerData.sessions) ? sessionManagerData.sessions : [];
   els.sessionManagerModal.innerHTML =
     `<div class="session-manager-head"><div><h3>会话管理</h3><div class="modal-message">管理本地历史记录，支持迁移存储位置和 ZIP 备份。</div></div>` +
-    `<button id="session-manager-close" class="session-manager-close" type="button" aria-label="关闭会话管理" title="关闭">` +
+    `<button id="session-manager-close" class="ui-dialog-close" type="button" aria-label="关闭会话管理">` +
     `<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>` +
     `<div class="session-manager-location"><div class="session-manager-location-copy"><span>当前存储位置</span><code>${escapeHtml(sessionManagerData.root || "未知")}</code></div>` +
     `<button id="session-manager-reveal-root" class="btn" type="button">打开目录</button><button id="session-manager-migrate" class="btn" type="button">迁移位置</button></div>` +

@@ -64,6 +64,26 @@ function normalizeBaseUrl(baseUrl) {
   return url.toString().replace(/\/$/, "");
 }
 
+const PROBE_TIMEOUT_MS = 8000;
+
+/** 只填了域名时补协议：本机地址用 http，其余用 https。 */
+function withUrlScheme(value) {
+  const text = String(value || "").trim();
+  if (!text || /^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  return `${LOCAL_HOST.test(text) ? "http" : "https"}://${text}`;
+}
+
+/** 自动识别时的接口类型尝试顺序：地址里有线索的优先，其余按兼容面从广到窄。 */
+function apiCandidates(baseUrl, preferred) {
+  const lower = String(baseUrl || "").toLowerCase();
+  const order = [];
+  if (preferred) order.push(preferred);
+  if (/generativelanguage\.googleapis\.com|\/v1beta(?:\/|$)/.test(lower)) order.push("google-generative-ai");
+  if (/anthropic|claude/.test(lower)) order.push("anthropic-messages");
+  order.push("openai-completions", "anthropic-messages", "google-generative-ai");
+  return [...new Set(order)];
+}
+
 const KNOWN_COMPAT_SUFFIXES = [
   "/api/claudecode", "/api/anthropic", "/apps/anthropic", "/api/coding",
   "/claudecode", "/anthropic", "/step_plan", "/coding", "/claude",
@@ -1002,10 +1022,10 @@ class ProviderAutomation {
     return result;
   }
 
-  async discoverModels(config) {
+  /** 依次请求候选的模型列表地址，返回第一个成功的 JSON；404/405 换下一个地址。 */
+  async fetchModelsPayload(config, timeoutMs = this.timeoutMs) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    let payload;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const urls = discoveryUrls(config.baseUrl, config.api);
       for (let index = 0; index < urls.length; index++) {
@@ -1015,21 +1035,67 @@ class ProviderAutomation {
           signal: controller.signal,
         });
         try {
-          payload = await responseJson(response);
-          break;
+          return await responseJson(response);
         } catch (error) {
           if (index === urls.length - 1 || ![404, 405].includes(error.status)) throw error;
         }
       }
+      throw new Error("没有可用的模型列表地址");
     } catch (error) {
-      if (error && error.name === "AbortError") throw new Error("获取模型超时，请检查 Base URL 或网络连接");
+      if (error && error.name === "AbortError") {
+        const timeout = new Error("获取模型超时，请检查 Base URL 或网络连接");
+        timeout.timeout = true;
+        throw timeout;
+      }
       throw error;
     } finally {
       clearTimeout(timer);
     }
-    const discovered = normalizeDiscoveryPayload(payload);
+  }
+
+  async discoverModels(config) {
+    const discovered = normalizeDiscoveryPayload(await this.fetchModelsPayload(config));
     const enriched = await this.enrichModels(config, discovered);
     return { ...enriched, discoveredCount: discovered.length };
+  }
+
+  /**
+   * 只给地址和 Key 时自动识别接口类型：按地址线索排出候选，逐个获取模型列表，第一个成功的就是答案。
+   * 网络不通时不再换类型重试（每种都会同样超时）；全部失败时优先报告鉴权错误。
+   */
+  async detectProvider(config) {
+    const baseUrl = normalizeBaseUrl(withUrlScheme(config.baseUrl));
+    let authError = null;
+    let lastError = null;
+    for (const api of apiCandidates(baseUrl, config.api)) {
+      try {
+        const result = await this.discoverModels({ ...config, baseUrl, api });
+        return { ...result, api, baseUrl };
+      } catch (error) {
+        if (!error || !error.status) throw error;
+        if ([401, 403].includes(error.status)) authError = authError || error;
+        lastError = error;
+      }
+    }
+    if (authError) throw new Error(`API Key 无效或没有权限（HTTP ${authError.status}）`);
+    throw lastError || new Error("无法识别接口类型");
+  }
+
+  /** 轻量连通性检测：只请求模型列表并计数，不补全元数据。永不抛错。 */
+  async probeProvider(config) {
+    const started = Date.now();
+    try {
+      const models = normalizeDiscoveryPayload(await this.fetchModelsPayload(config, PROBE_TIMEOUT_MS));
+      return { state: "ok", latencyMs: Date.now() - started, modelCount: models.length };
+    } catch (error) {
+      const status = error && error.status;
+      const detail = errorText(error).slice(0, 240);
+      if (status === 401 || status === 403) return { state: "auth", status, error: detail };
+      if (status === 404 || status === 405) return { state: "unknown", status, error: "该接口不提供模型列表，无法自动检测" };
+      if (status) return { state: "error", status, error: detail };
+      if (/环境变量|命令型密钥|Base URL/.test(detail)) return { state: "skipped", error: detail };
+      return { state: "offline", error: error && error.timeout ? "连接超时" : detail };
+    }
   }
 
   scanCcSwitch() {
@@ -1077,6 +1143,7 @@ class ProviderAutomation {
 module.exports = {
   OPENCODE_GO,
   ProviderAutomation,
+  apiCandidates,
   applyCcSwitchPricing,
   checkOpenCodeGoKey,
   convertCcSwitchRows,
@@ -1089,4 +1156,5 @@ module.exports = {
   resolveConfigValue,
   resolvedHeaders,
   thinkingMapFromOptions,
+  withUrlScheme,
 };

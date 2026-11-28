@@ -30,6 +30,7 @@ const {
   validateReadOnlySql,
 } = require("./agent-tools");
 const agentPermissions = require("./agent-permissions");
+const { discoverProjects } = require("./discovery");
 
 const ADAPTERS = { mysql, postgres, mssql, sqlite, pglite, oracle, clickhouse };
 // 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
@@ -684,6 +685,12 @@ function registerIpc(options) {
     const sources = loadSources();
     const list = Object.values(sources).map((s) => ({ ...toClient(s), runtime: connectionPool.status(s.id) }));
     return { sources: list, drivers: drivers.statusAll(), agentPermissions: loadAgentPermissions() };
+  });
+
+  // ---- 项目配置自动发现（只读扫描 .env / compose / prisma 等，结果仅用于预填表单）----
+  handle("db:discover", (roots) => {
+    const list = (Array.isArray(roots) ? roots : [roots]).filter((item) => typeof item === "string" && item);
+    return { candidates: discoverProjects(list) };
   });
 
   // ---- 模型写权限与审批 ----

@@ -23,6 +23,8 @@ let sshClosing = false;
 let sshView = "list";
 let sshForwardEditingId = null;
 let sshForwardTimer = 0;
+let sshDiscovering = false;
+const SSH_CLOSE_BUTTON = '<button class="ui-dialog-close" type="button" data-ssh-close aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>';
 
 function applySshSnapshot(payload) {
   if (!payload) return;
@@ -80,7 +82,7 @@ async function openSshManager() {
   els.sshModal.innerHTML = '<div class="ssh-loading"><span class="spinner"></span><span>正在读取 SSH 连接...</span></div>';
   const result = await refreshSshConnections();
   if (!result.ok) {
-    els.sshModal.innerHTML = `<h3>SSH 连接</h3><div class="ssh-error">${escapeHtml(result.error)}</div><div class="modal-buttons"><button class="btn" data-ssh-close>关闭</button></div>`;
+    els.sshModal.innerHTML = `<div class="ssh-head"><div><h3>SSH 连接</h3></div><div class="ssh-head-actions">${SSH_CLOSE_BUTTON}</div></div><div class="ssh-error">${escapeHtml(result.error)}</div>`;
     bindSshModalButtons();
   }
 }
@@ -113,11 +115,14 @@ function renderSshList() {
   els.sshModal.classList.remove("ssh-modal-wide");
   const connections = state.sshConnections;
   const forwardCount = (state.sshForwards || []).length;
+  const runtime = state.sshRuntime || {};
   els.sshModal.innerHTML =
     `<div class="ssh-head"><div><h3>SSH 连接</h3><div class="ssh-count">${connections.length} 个连接</div></div>` +
       `<div class="ssh-head-actions"><button class="btn" data-ssh-forwards>${SSH_FORWARD_ICON}<span>端口转发${forwardCount ? ` · ${forwardCount}` : ""}</span></button>` +
-      `<button class="btn" data-ssh-import>${SSH_IMPORT_ICON}<span>导入本机 SSH</span></button><button class="btn btn-send" data-ssh-add>添加连接</button></div></div>` +
-    sshRuntimeMarkup() +
+      `<button class="btn" data-ssh-import>${SSH_IMPORT_ICON}<span>导入本机 SSH</span></button><button class="btn btn-send" data-ssh-add>添加连接</button>${SSH_CLOSE_BUTTON}</div></div>` +
+    // 引擎就绪是常态，不占一行；只在出问题时提示
+    (runtime.available && runtime.bridgeReady ? "" : sshRuntimeMarkup()) +
+    '<div class="ssh-suggest-slot" data-ssh-suggest-slot></div>' +
     (connections.length
       ? `<div class="ssh-list">${connections.map((connection) => `
           <div class="ssh-row" data-ssh-id="${escapeHtml(connection.id)}">
@@ -136,9 +141,25 @@ function renderSshList() {
             <button class="ssh-icon-button" data-ssh-edit data-tip="编辑连接" aria-label="编辑连接">${SSH_EDIT_ICON}</button>
             <button class="ssh-icon-button danger" data-ssh-delete data-tip="删除连接" aria-label="删除连接">${SSH_DELETE_ICON}</button>
           </div>`).join("")}</div>`
-      : `<div class="ssh-empty">还没有 SSH 连接</div>`) +
-    `<div class="modal-buttons ssh-footer"><button class="btn" data-ssh-close>关闭</button></div>`;
+      : `<div class="ssh-empty ui-empty-state"><span class="ui-empty-state-icon">${SSH_ICON}</span>` +
+        `<div class="ui-empty-state-title">还没有 SSH 连接</div>` +
+        `<div class="ui-empty-state-desc">添加一台服务器，或者一键导入本机 ~/.ssh/config 里的主机。</div></div>`);
   bindSshModalButtons();
+  mountSshSuggest();
+}
+
+/** 本机 ~/.ssh/config 里还没导入的主机：列表顶部给一条一键导入提示 */
+function mountSshSuggest() {
+  if (!window.SshLocalSuggest) return;
+  window.SshLocalSuggest.mount(els.sshModal.querySelector("[data-ssh-suggest-slot]"), {
+    existing: state.sshConnections,
+    toast,
+    onReview: () => discoverLocalSsh(false),
+    onImported: (result) => {
+      applySshSnapshot(result);
+      if (sshView === "list" && !els.sshOverlay.classList.contains("hidden")) renderSshList();
+    },
+  });
 }
 
 function sshField(label, control) {
@@ -248,7 +269,7 @@ function renderSshImport() {
     : `<span class="ssh-import-source-state error">目录不存在</span>`;
   els.sshModal.innerHTML =
     `<div class="ssh-head"><div><h3>导入本机 SSH</h3><div class="ssh-count">${connections.length} 个连接 · ${keys.length} 个私钥</div></div>` +
-      `<button class="btn" data-ssh-choose-directory>${SSH_FOLDER_ICON}<span>选择文件夹</span></button></div>` +
+      `<div class="ssh-head-actions"><button class="btn" data-ssh-choose-directory>${SSH_FOLDER_ICON}<span>选择文件夹</span></button>${SSH_CLOSE_BUTTON}</div></div>` +
     `<div class="ssh-import-source"><span class="mono" data-tip="${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}">${escapeHtml(discovery.directory || discovery.defaultDirectory || "")}</span>${sourceState}</div>` +
     (connections.length
       ? `<div class="ssh-import-section"><div class="ssh-import-section-head"><span>OpenSSH 连接</span><label><input type="checkbox" data-ssh-import-all checked>全选</label></div>` +
@@ -272,7 +293,8 @@ function renderSshImport() {
 
 async function discoverLocalSsh(chooseDirectory) {
   els.sshModal.innerHTML = '<div class="ssh-loading"><span class="spinner"></span><span>正在扫描本机 SSH...</span></div>';
-  const result = await api.sshDiscover(chooseDirectory);
+  sshDiscovering = true;
+  const result = await api.sshDiscover(chooseDirectory).finally(() => { sshDiscovering = false; });
   if (!result || !result.ok) {
     els.sshModal.innerHTML = `<h3>导入本机 SSH</h3><div class="ssh-error">${escapeHtml((result && result.error) || "扫描本机 SSH 失败")}</div><div class="modal-buttons"><button class="btn" data-ssh-back>返回</button><button class="btn" data-ssh-choose-directory>选择文件夹</button></div>`;
     bindSshModalButtons();
@@ -608,7 +630,7 @@ function renderSshForwards() {
     `<div class="ssh-head ssh-browser-head"><div class="ssh-browser-title"><button class="ssh-icon-button" data-ssh-back data-tip="返回连接列表" aria-label="返回">` +
       `<svg viewBox="0 0 16 16"><path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` +
       `<div><h3>端口转发</h3><div class="ssh-count">${forwards.length} 条规则 · 每条运行中的规则独占一条 SSH 连接</div></div></div>` +
-      `<div class="ssh-head-actions"><button class="btn btn-send" data-forward-add ${(state.sshConnections || []).length ? "" : "disabled"}>添加转发</button></div></div>` +
+      `<div class="ssh-head-actions"><button class="btn btn-send" data-forward-add ${(state.sshConnections || []).length ? "" : "disabled"}>添加转发</button>${SSH_CLOSE_BUTTON}</div></div>` +
     (forwards.length
       ? `<div class="ssh-list">${forwards.map((forward) => `
           <div class="ssh-row forward-row" data-forward-id="${escapeHtml(forward.id)}">
@@ -623,8 +645,9 @@ function renderSshForwards() {
             <button class="ssh-icon-button" data-forward-edit data-tip="编辑" aria-label="编辑">${SSH_EDIT_ICON}</button>
             <button class="ssh-icon-button danger" data-forward-delete data-tip="删除" aria-label="删除">${SSH_DELETE_ICON}</button>
           </div>`).join("")}</div>`
-      : `<div class="ssh-empty">${(state.sshConnections || []).length ? "还没有端口转发规则" : "请先添加 SSH 连接"}</div>`) +
-    `<div class="modal-buttons ssh-footer"><button class="btn" data-ssh-close>关闭</button></div>`;
+      : `<div class="ssh-empty ui-empty-state"><span class="ui-empty-state-icon">${SSH_FORWARD_ICON}</span>` +
+        `<div class="ui-empty-state-title">${(state.sshConnections || []).length ? "还没有端口转发规则" : "请先添加 SSH 连接"}</div>` +
+        `<div class="ui-empty-state-desc">把远端内网服务映射到本机端口，或开一个经 SSH 的 SOCKS5 代理。</div></div>`);
   bindSshModalButtons();
   els.sshModal.querySelector("[data-forward-add]")?.addEventListener("click", () => renderSshForwardForm(null));
   els.sshModal.querySelectorAll("[data-forward-id]").forEach((row) => {
@@ -858,5 +881,19 @@ async function openSshForwards() {
   if (!els.sshOverlay.classList.contains("hidden")) renderSshForwards();
 }
 
-window.SshManager = { hideReferencePicker: hideSshReferencePicker, open: openSshManager, openForwards: openSshForwards, refresh: refreshSshConnections };
+/** 直接打开「导入本机 SSH」（SSH 工作区首页的导入提示「查看」用） */
+async function openSshImport() {
+  await openSshManager();
+  if (!els.sshOverlay.classList.contains("hidden")) discoverLocalSsh(false);
+}
+
+window.SshManager = {
+  hideReferencePicker: hideSshReferencePicker,
+  open: openSshManager,
+  openForwards: openSshForwards,
+  openImport: openSshImport,
+  refresh: refreshSshConnections,
+  // 导入视图持有主进程的单槽位扫描结果：此时别的地方不要再后台扫描
+  isImporting: () => sshDiscovering || !!sshDiscovery,
+};
 window.SshPrompts = { show: showSshPrompt, dismiss: dismissSshPrompt };

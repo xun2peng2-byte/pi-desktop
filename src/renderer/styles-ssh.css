@@ -33,7 +33,22 @@
 .ssh-icon-button:disabled { opacity: 0.42; cursor: default; }
 .ssh-icon-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.35; }
 .ssh-empty { min-height: 150px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); color: var(--text-faint); font-size: 12px; }
+.ssh-empty.ui-empty-state { flex-direction: column; min-height: 200px; padding: 28px 16px; border: 0; }
 .ssh-footer { margin-top: 14px !important; }
+.ssh-head-actions .ui-dialog-close { margin-left: 2px; }
+.ssh-list:last-child { margin-bottom: 4px; }
+
+/* 本机 ~/.ssh/config 导入提示（SSH 连接列表顶部 / SSH 工作区首页） */
+.ssh-suggest-slot:empty { display: none; }
+.ssh-suggest { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px 10px 10px 12px; border: 0.5px solid var(--border-strong); border-radius: 10px; background: var(--tint); text-align: left; }
+.ssh-suggest-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--bg-hover); color: var(--text-dim); }
+.ssh-suggest-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.ssh-suggest-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; color: var(--text); font-size: 12.5px; }
+.ssh-suggest-text small { overflow: hidden; color: var(--text-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-suggest .btn { flex: none; min-height: 28px; height: 28px; padding: 0 11px; font-size: 12px; white-space: nowrap; }
+.ssh-suggest .ui-icon-btn { flex: none; }
+.ui-empty-state .ssh-suggest-slot { width: min(460px, 100%); margin-top: 16px; }
+.ui-empty-state .ssh-suggest { margin-bottom: 0; }
 .ssh-form { margin-top: 16px; }
 .ssh-field { display: flex; flex-direction: column; gap: 6px; color: var(--text-dim); font-size: 11.5px; }
 .ssh-field input { width: 100%; height: 36px; margin: 0 0 13px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 6px; outline: none; background: var(--tint); color: var(--text); font: 13px var(--sans); }
@@ -148,9 +163,6 @@
   .sftp-hidden-toggle { display: none; }
 }
 
-#btn-ssh-ref { color: var(--text-faint); }
-#btn-ssh-ref:hover, #btn-ssh-ref.active { color: var(--text); }
-#btn-ssh-ref.active { background: var(--accent-soft); }
 .ssh-ref-row-icon { color: var(--yellow) !important; background: color-mix(in srgb, var(--yellow) 11%, transparent) !important; }
 
 @media (max-width: 740px) {

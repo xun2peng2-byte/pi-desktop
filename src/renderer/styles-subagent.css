@@ -33,22 +33,11 @@
   animation: gp-in 0.22s var(--ease);
 }
 .sa-shell { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; }
-.sa-header {
-  display: grid; grid-template-columns: 38px minmax(0, 1fr) 34px; gap: 13px; align-items: center;
-  min-height: 92px; padding: 15px 22px;
-  border-bottom: 1px solid var(--border); background: var(--bg);
-}
-.sa-header-mark {
-  display: flex; align-items: center; justify-content: center;
-  width: 38px; height: 38px; border-radius: 8px;
-  color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border);
-}
-.sa-header-mark svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.45; }
-.sa-header-copy { min-width: 0; }
-.sa-eyebrow { color: var(--text-faint); font-size: 10px; font-weight: 650; text-transform: uppercase; }
-.sa-heading-row { display: flex; align-items: center; gap: 10px; min-width: 0; margin-top: 3px; }
-.sa-heading-row h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 19px; font-weight: 700; letter-spacing: 0; }
-.sa-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 0; margin-top: 5px; color: var(--text-faint); font-size: 10.5px; }
+/* 外框由 .ui-panel-head 统一（styles-kit.css）：子代理 · 任务标题 · 状态 · 摘要 */
+.sa-header-copy { flex: 1; }
+.sa-head-title { min-width: 0; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.sa-header .sa-status { flex: none; }
+.sa-summary { display: flex; align-items: center; flex: none; gap: 0; color: var(--text-faint); font-size: 11.5px; white-space: nowrap; }
 .sa-summary span + span::before { content: "·"; margin: 0 7px; color: var(--border-strong); }
 .sa-icon-button, .sa-inline-icon, .sa-retry {
   display: inline-flex; align-items: center; justify-content: center;
@@ -149,9 +138,7 @@
 @media (max-width: 760px) {
   .subagent-launch .subagent-mode { display: none; }
   .subagent-launch .tool-meta { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sa-header { min-height: 82px; padding: 12px 14px; }
-  .sa-heading-row h1 { font-size: 16px; }
-  .sa-summary span:nth-child(2) { display: none; }
+  .sa-summary { display: none; }
   .sa-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .sa-agent-list { display: flex; gap: 5px; padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--border); overflow: auto hidden; }
   .sa-list-title { display: none; }
@@ -166,9 +153,7 @@
 @media (max-width: 480px) {
   .subagent-launch .tool-name, .subagent-launch .tool-keyarg { display: none; }
   .subagent-launch .subagent-mode { display: inline; flex: 1; overflow: hidden; text-overflow: ellipsis; }
-  .sa-header { grid-template-columns: 34px minmax(0, 1fr) 30px; gap: 9px; }
-  .sa-header-mark { width: 34px; height: 34px; }
-  .sa-heading-row .sa-status { display: none; }
+  .sa-header .sa-status { display: none; }
   .sa-detail { padding-left: 12px; padding-right: 12px; }
   .sa-agent-head { grid-template-columns: 38px minmax(0, 1fr) auto; }
   .sa-agent-avatar { width: 38px; height: 38px; }

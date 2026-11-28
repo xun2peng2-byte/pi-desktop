@@ -205,9 +205,15 @@ function renderRemoteControl() {
   const status = remoteControlStatus || {};
   const modal = els.remoteControlModal;
   modal.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "ui-dialog-row-head";
   const title = document.createElement("h3");
   title.textContent = "手机远程控制";
-  modal.append(title, remoteStatusRow(status));
+  const close = remoteButton("", "ui-dialog-close", closeRemoteControl);
+  close.setAttribute("aria-label", "关闭");
+  close.innerHTML = '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  head.append(title, close);
+  modal.append(head, remoteStatusRow(status));
   if (status.lastError) {
     const error = document.createElement("p");
     error.className = "remote-control-error";
@@ -237,7 +243,6 @@ function renderRemoteControl() {
   modal.appendChild(remoteDeviceList(status));
   const buttons = document.createElement("div");
   buttons.className = "modal-buttons";
-  buttons.appendChild(remoteButton("关闭", "btn", closeRemoteControl));
   if (status.active) {
     buttons.appendChild(remoteButton("停止远程控制", "btn btn-stop", stopRemotePairing));
   } else {

@@ -1,12 +1,11 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// 运行指标 dock：输入框下方居中的一排读数（对齐 dsh 的 composer dock）
+// 运行指标 chip：输入框工具栏里的一个读数（上下文占用优先，其次 tokens / 轮数）
 //
-//   ▁▂ 2 轮 28 步 · 295 tok/s      ▤ 1.5M tok · 缓存命中 98%      ◔ 7%
+//   ◔ 7%      悬停或点击 → 一个面板：上下文已用 / Token 用量 / 会话
 //
-// 每组读数都是按钮：点开是 dsh 那样的明细面板（会话统计 / Token 用量 /
-// 上下文构成）。轮/步与 tokens 取 get_session_stats，内核不上报时退回块汇总；
+// 轮/步与 tokens 取 get_session_stats，内核不上报时退回块汇总；
 // 输出速度按本进程实测的每步「首个增量 → 消息落地」窗口累加整段会话，
 // 与 dsh 的整段速度同口径。
 // ---------------------------------------------------------------------------
@@ -29,7 +28,6 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
   const CONTEXT_WARN_PERCENT = 70;
   const CONTEXT_DANGER_PERCENT = 90;
-  const SEP = '<span class="cm-sep" aria-hidden="true">·</span>';
   /** 上下文构成行：数组顺序即分段条颜色顺序 */
   const CONTEXT_ROWS = Object.freeze([
     { key: "systemTokens", label: "系统提示词", cls: "cm-system" },
@@ -180,66 +178,35 @@
       rows.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("") + "</dl>";
   }
 
-  /**
-   * 一组读数：有明细时是开面板的按钮，没有明细时退化为纯文字（dsh 同样处理）。
-   */
-  function statHtml({ stat, icon, label, tip, title, value = "", body = "", tone = "" }) {
-    const pill = `${icon}<span class="cm-label">${label}</span>`;
-    if (!body) {
-      return `<span class="cm-anchor${tone}" data-stat="${stat}"><span class="cm-pill">${pill}</span></span>`;
-    }
-    const tipAttr = esc(tip);
-    return `<span class="cm-anchor${tone}" data-stat="${stat}">` +
-      `<button type="button" class="cm-pill" data-cm-toggle aria-haspopup="dialog" aria-expanded="false" ` +
-      `aria-label="${tipAttr}" data-tip="${tipAttr}">${pill}</button>` +
-      `<div class="cm-panel hidden" role="dialog" aria-label="${esc(title)}">` +
-      `<span class="cm-panel-head"><span class="cm-panel-title">${icon}${esc(title)}</span>` +
-      (value ? `<span class="cm-panel-value">${esc(value)}</span>` : "") + "</span>" +
-      '<div class="cm-panel-rule" aria-hidden="true"></div>' + body + "</div></span>";
+  function sectionHtml(title, value, body) {
+    return '<section class="cm-section">' +
+      `<div class="cm-panel-head"><span class="cm-panel-title">${esc(title)}</span>` +
+      (value ? `<span class="cm-panel-value">${esc(value)}</span>` : "") + "</div>" + body + "</section>";
   }
 
-  function activityHtml(summary) {
+  function activitySection(summary) {
     const steps = Math.max(0, Math.round(finite(summary.steps) || 0));
     if (!steps) return "";
     const turns = Math.max(0, Math.round(finite(summary.turns) || 0));
-    const speedText = summary.speed ? `${formatSpeed(summary.speed.tps)} tok/s` : "";
-    const label = esc(`${turns} 轮 ${steps} 步`) + (speedText ? `${SEP}${esc(speedText)}` : "");
     const t = summary.timing || EMPTY_TIMING;
     const rows = [];
     if (t.llmMs > 0) rows.push(["模型用时", fmtDuration(t.llmMs / 1000)]);
     if (t.ttftSteps > 0) rows.push(["首 token 平均（TTFT）", fmtDuration(t.ttftMs / t.ttftSteps / 1000)]);
     if (summary.speed) rows.push(["输出速度（TPS）", `${formatSpeed(summary.speed.tps)} tok/s`]);
-    return statHtml({
-      stat: "activity",
-      icon: ICON_ACTIVITY,
-      label,
-      tip: `本会话 ${turns} 轮 ${steps} 步${speedText ? `，输出速度 ${speedText}` : ""} · 点击查看会话耗时明细`,
-      title: "会话统计",
-      body: rows.length ? detailsHtml(rows) : "",
-    });
+    return sectionHtml("会话", `${turns} 轮 ${steps} 步`, rows.length ? detailsHtml(rows) : "");
   }
 
-  function usageHtml(summary) {
+  function usageSection(summary) {
     const tokens = summary.tokens || {};
     const total = Math.max(0, Math.round(finite(tokens.total) || 0));
     if (!total) return "";
-    const hit = summary.cacheHit;
-    const label = `${esc(`${formatTokens(total)} tok`)}${hit ? `${SEP}${esc(`缓存命中 ${hit}%`)}` : ""}`;
     const rows = [];
-    if (hit) rows.push(["缓存命中", `${hit}%`]);
+    if (summary.cacheHit) rows.push(["缓存命中", `${summary.cacheHit}%`]);
     rows.push(["未缓存输入", `${formatExactTokens(tokens.input)} tok`]);
     rows.push(["缓存读取", `${formatExactTokens(tokens.cacheRead)} tok`]);
     if (tokens.cacheWrite > 0) rows.push(["缓存写入", `${formatExactTokens(tokens.cacheWrite)} tok`]);
     rows.push(["输出", `${formatExactTokens(tokens.output)} tok`]);
-    return statHtml({
-      stat: "usage",
-      icon: ICON_TOKENS,
-      label,
-      tip: `会话累计 ${formatExactTokens(total)} tokens${hit ? `，缓存命中 ${hit}%` : ""} · 点击查看用量明细`,
-      title: "Token 用量",
-      value: `${formatExactTokens(total)} tok`,
-      body: detailsHtml(rows),
-    });
+    return sectionHtml("Token 用量", `${formatExactTokens(total)} tok`, detailsHtml(rows));
   }
 
   /** 上下文构成行；扩展未上报（如 Codex 通道）时为空数组 */
@@ -268,25 +235,58 @@
     return bar + legend;
   }
 
-  function contextHtml(summary, breakdown) {
+  /** 新会话的 0 / 0 占用（内核还没量过）不显示，避免出现无意义的 0% */
+  function visibleContextPercent(summary) {
     const percent = summary.contextPercent;
-    // 新会话的 0 / 0 占用（内核还没量过）不占位，避免出现无意义的 0%。
-    if (percent == null || (percent <= 0 && !(summary.contextTokens > 0))) return "";
-    const tone = percent >= CONTEXT_DANGER_PERCENT ? " danger"
-      : percent >= CONTEXT_WARN_PERCENT ? " warn" : "";
-    const figures = summary.contextTokens != null && summary.contextWindow
+    if (percent == null || (percent <= 0 && !(summary.contextTokens > 0))) return null;
+    return percent;
+  }
+
+  function contextFigures(summary) {
+    return summary.contextTokens != null && summary.contextWindow
       ? `~${formatTokens(summary.contextTokens)} / ${formatTokens(summary.contextWindow)}`
       : "";
-    return statHtml({
-      stat: "context",
-      icon: contextRingSvg(percent),
-      label: `${Math.round(percent)}%`,
-      tone: ` cm-context${tone}`,
-      tip: `上下文已用 ${Math.round(percent)}%${figures ? `（${figures} tokens）` : ""} · 点击查看构成`,
-      title: "上下文已用",
-      value: figures,
-      body: contextBody(summary, breakdown),
-    });
+  }
+
+  function contextSection(summary, breakdown) {
+    const percent = visibleContextPercent(summary);
+    if (percent == null) return "";
+    const figures = contextFigures(summary);
+    return sectionHtml("上下文已用", `${Math.round(percent)}%${figures ? ` · ${figures}` : ""}`, contextBody(summary, breakdown));
+  }
+
+  /**
+   * 一个读数 chip：优先显示上下文占用，其次 tokens，再次轮数；
+   * 悬停或点击展开同一个明细面板（上下文 / Token 用量 / 会话三段）。
+   */
+  function chipHtml(summary, breakdown) {
+    const sections = [contextSection(summary, breakdown), usageSection(summary), activitySection(summary)].filter(Boolean);
+    if (!sections.length) return "";
+    const percent = visibleContextPercent(summary);
+    const total = Math.max(0, Math.round(finite((summary.tokens || {}).total) || 0));
+    let icon;
+    let label;
+    let tone = "";
+    let aria;
+    if (percent != null) {
+      icon = contextRingSvg(percent);
+      label = `${Math.round(percent)}%`;
+      tone = percent >= CONTEXT_DANGER_PERCENT ? " danger" : percent >= CONTEXT_WARN_PERCENT ? " warn" : "";
+      const figures = contextFigures(summary);
+      aria = `上下文已用 ${Math.round(percent)}%${figures ? `（${figures} tokens）` : ""}，查看运行指标`;
+    } else if (total) {
+      icon = ICON_TOKENS;
+      label = `${formatTokens(total)} tok`;
+      aria = `会话累计 ${formatExactTokens(total)} tokens，查看运行指标`;
+    } else {
+      icon = ICON_ACTIVITY;
+      label = `${Math.max(0, Math.round(finite(summary.turns) || 0))} 轮`;
+      aria = "查看运行指标";
+    }
+    return `<span class="cm-anchor cm-context${tone}" data-stat="summary">` +
+      `<button type="button" class="cm-pill" data-cm-toggle aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(aria)}">` +
+      `${icon}<span class="cm-label">${esc(label)}</span></button>` +
+      `<div class="cm-panel hidden" role="dialog" aria-label="运行指标">${sections.join('<div class="cm-panel-rule" aria-hidden="true"></div>')}</div></span>`;
   }
 
   // --- dock 交互：同一时刻只开一个面板，点外面收起 -------------------------------
@@ -330,14 +330,14 @@
   }
 
   /**
-   * 把汇总渲染进 dock。没有可展示的数字时隐藏整行。
+   * 把汇总渲染成输入框工具栏里的一个读数 chip。没有可展示的数字时隐藏。
    * @returns {boolean} 是否显示了内容
    */
   function renderInto(el, summary, { breakdown = null } = {}) {
     if (!el) return false;
     bindDock(el);
     const s = summary || {};
-    const html = [activityHtml(s), usageHtml(s), contextHtml(s, breakdown)].filter(Boolean).join("");
+    const html = chipHtml(s, breakdown);
     if (el.innerHTML !== html) el.innerHTML = html;
     el.hidden = !html;
     applyOpenState(el);

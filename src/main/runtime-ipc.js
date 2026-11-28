@@ -94,9 +94,9 @@ function registerRuntimeIpc({
       return result;
     });
     registerResultHandler(ipcMain, "pi:modelCatalog", () => piServices.catalog());
-    registerResultHandler(ipcMain, "pi:loginOpenai", async () => ({ ...(await piServices.loginOpenai()), ...(await resourceReloader.restartIdleChannels()) }));
+    registerResultHandler(ipcMain, "pi:loginOAuth", async (_event, providerId) => ({ ...(await piServices.loginOAuth(providerId)), ...(await resourceReloader.restartIdleChannels()) }));
     registerResultHandler(ipcMain, "pi:cancelLogin", () => { piServices.loginController?.abort(); return {}; });
-    registerResultHandler(ipcMain, "pi:logoutOpenai", async () => { await (await piServices.runtime()).logout("openai"); return resourceReloader.restartIdleChannels(); });
+    registerResultHandler(ipcMain, "pi:logoutOAuth", async (_event, providerId) => { await piServices.logoutOAuth(providerId); return resourceReloader.restartIdleChannels(); });
     registerResultHandler(ipcMain, "pi:experimentalStatus", () => piServices.experimentalStatus());
   }
 
@@ -130,6 +130,7 @@ function registerRuntimeIpc({
     ...(await requireCodexAccount().login()),
     ...(await resourceReloader.restartIdleChannels()),
   }));
+  registerResultHandler(ipcMain, "codexAccount:cancelLogin", () => requireCodexAccount().cancelLogin());
   registerResultHandler(ipcMain, "codexAccount:logout", async () => ({
     ...(await requireCodexAccount().logout()),
     ...(typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {}),
@@ -192,6 +193,12 @@ function registerRuntimeIpc({
   );
   registerResultHandler(ipcMain, "modelsConfig:enrich", (_event, config, models, options) =>
     providerAutomation.enrichModels(config || {}, Array.isArray(models) ? models : [], options || {})
+  );
+  registerResultHandler(ipcMain, "modelsConfig:detect", (_event, config) =>
+    providerAutomation.detectProvider(config || {})
+  );
+  registerResultHandler(ipcMain, "modelsConfig:probe", (_event, config) =>
+    providerAutomation.probeProvider(config || {})
   );
   registerResultHandler(ipcMain, "modelsConfig:scanCcSwitch", () => providerAutomation.scanCcSwitch());
   registerResultHandler(ipcMain, "modelsConfig:loginOpenCodeGo", async (_event, apiKey) => {

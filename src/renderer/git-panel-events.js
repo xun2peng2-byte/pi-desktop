@@ -10,7 +10,7 @@ window.GitPanelEvents = {
       renderTabContent, showCommitFileDiff, selectCommit, updateCommitControls, saveAiSettings,
       saveHistFilters, syncGroupChecks, renderChanges, scheduleAiPromptSave, closeAiPop,
       msgEl, openPopForm, renderBranchPop, openFrontendPack, openSitePublish, openSitePublishOptions, initRepo,
-      openDiff, reloadDiff, reloadLog, loadMoreLog, renderHistoryRows, saveDiffPrefs, cloneRepository,
+      openDiff, reloadDiff, reloadLog, loadMoreLog, renderHistoryRows, saveDiffPrefs, cloneRepository, switchProject,
     } = env;
   // ---------------------------------------------------------------------------
   // 事件分发（委托，避免每次渲染重绑）
@@ -24,6 +24,8 @@ window.GitPanelEvents = {
     const id = btn ? btn.id : "";
     // 忙碌期间仍允许关闭面板、复制、改动块导航、切 Tab、查看 Diff 与提交详情，不锁死只读交互
     if (id === "gp-close" || id === "gp-close-err") return requestClose();
+    const projectChoice = t.closest("[data-gp-project]");
+    if (projectChoice) return switchProject(projectChoice.dataset.gpProject);
     if (id === "gp-cd-close") {
       gp.detailHash = "";
       gp.detail = null;
@@ -90,7 +92,7 @@ window.GitPanelEvents = {
     if (id === "gp-init-repo") return initRepo(btn);
     if (id === "gp-open-project") return document.getElementById("btn-add-project")?.click();
     if (id === "gp-clone-repo") return cloneRepository();
-    if (id === "gp-refresh") return refreshAll();
+    if (id === "gp-refresh" || id === "gp-retry") return refreshAll();
     if (id === "gp-frontend-pack") return openFrontendPack();
     if (id === "gp-site-publish") return openSitePublish();
     if (id === "gp-site-publish-options") return openSitePublishOptions();

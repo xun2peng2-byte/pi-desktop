@@ -1,38 +1,89 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// 自定义供应商与模型管理（~/.pi/agent/models.json）
+// 模型与供应商：订阅账号 / API 供应商 / 默认模型 三页，布局与「设置」一致。
+// 自动化优先：添加时只填地址和 Key，接口类型、模型列表、价格与上下文自动识别；
+// 列表打开即检测连通性，CC Switch 里还没导入的供应商自动提示。
+// 子视图（添加、编辑、模型、模型选择、导入）都在右侧面板里切换，底部操作条固定。
+// 配置写入 ~/.pi/agent/models.json，订阅凭据由 Pi 内核写入 auth.json。
 // ---------------------------------------------------------------------------
 
 const PROVIDER_APIS = [
-  { id: "openai-completions", label: "OpenAI Completions（最兼容）" },
-  { id: "openai-responses", label: "OpenAI Responses" },
-  { id: "anthropic-messages", label: "Anthropic Messages" },
-  { id: "google-generative-ai", label: "Google Generative AI" },
+  { id: "openai-completions", label: "OpenAI Completions（最兼容）", short: "OpenAI 兼容" },
+  { id: "openai-responses", label: "OpenAI Responses", short: "OpenAI Responses" },
+  { id: "anthropic-messages", label: "Anthropic Messages", short: "Anthropic" },
+  { id: "google-generative-ai", label: "Google Gemini", short: "Gemini" },
 ];
-
-const CC_SWITCH_AGENTS = {
-  claude: "Claude",
-  codex: "Codex",
-  gemini: "Gemini",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-};
+const CC_SWITCH_AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", opencode: "OpenCode", openclaw: "OpenClaw" };
 const OPENCODE_GO_PROVIDER_ID = "opencode-go";
 const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
+const GOOGLE_PLAN_PROVIDER_ID = "google-ai-plan";
 const CODEX_WEEK_MINUTES = 7 * 24 * 60;
+const PROBE_TTL_MS = 5 * 60 * 1000;
+const PROBE_CONCURRENCY = 4;
+const PICK_ALL_LIMIT = 40;
+const PICK_RENDER_LIMIT = 300;
+const DEFAULT_VISION_LABEL = "默认（opencode / MiMo-V2.5）";
+const DEFAULT_IMAGE_LABEL = "自动（OpenAI / GPT Image）";
+const IMAGE_MODEL_PATTERN = /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i;
+const ACCOUNT_LABELS = { codex: "ChatGPT", openai: "OpenAI 通道", [GOOGLE_PLAN_PROVIDER_ID]: "Google AI Ultra" };
+
+/** 常用接口：点一下填好地址；本地服务不需要 Key，直接识别。 */
+const PROVIDER_PRESETS = [
+  { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
+  { id: "moonshot", name: "Kimi", baseUrl: "https://api.moonshot.cn/v1" },
+  { id: "zhipu", name: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },
+  { id: "bailian", name: "阿里云百炼", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+  { id: "siliconflow", name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1" },
+  { id: "volcengine", name: "火山方舟", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+  { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { id: "ollama", name: "Ollama", baseUrl: "http://localhost:11434/v1", apiKey: "ollama", local: true },
+  { id: "lmstudio", name: "LM Studio", baseUrl: "http://localhost:1234/v1", apiKey: "lm-studio", local: true },
+];
+const TLD_LABELS = new Set(["com", "cn", "net", "org", "io", "ai", "co", "dev", "app", "top", "xyz", "cc", "me", "tech", "cloud", "site", "online", "info", "us", "uk", "jp", "hk", "tw"]);
+const GENERIC_HOST_LABELS = new Set(["api", "www", "open", "gateway", "v1"]);
+const LOCAL_PORT_NAMES = { 11434: "ollama", 1234: "lmstudio", 8000: "vllm" };
+
+const ICONS = {
+  account: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.6" r="2.6"/><path d="M2.8 13.6c.7-2.4 2.7-3.8 5.2-3.8s4.5 1.4 5.2 3.8"/></svg>',
+  plug: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 01-7 0zM8 11v3"/></svg>',
+  star: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l1.7 3.6 3.9.5-2.9 2.7.7 3.9L8 11l-3.4 1.9.7-3.9-2.9-2.7 3.9-.5z"/></svg>',
+  close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  back: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.8v2.8h-2.8"/></svg>',
+  trash: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
+  search: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.3 3.3"/></svg>',
+  check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3L12.5 5"/></svg>',
+  eye: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.9"/></svg>',
+  import: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M5 6.8L8 9.8l3-3M3 11.5v1.8h10v-1.8"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 011.5 1.5v8a1.5 1.5 0 01-1.5 1.5h-7l-4.5 3.5v-3.5H5A1.5 1.5 0 013.5 15V7A1.5 1.5 0 015 5.5z"/><path d="M8 10.5h8M8 13h5"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.6 4.9 4.6 8.9 9.5 9.5-4.9.6-8.9 4.6-9.5 9.5-.6-4.9-4.6-8.9-9.5-9.5 4.9-.6 8.9-4.6 9.5-9.5z"/></svg>',
+};
+
+const PROVIDER_PAGES = [
+  { id: "accounts", label: "订阅账号", icon: ICONS.account },
+  { id: "providers", label: "API 供应商", icon: ICONS.plug },
+  { id: "defaults", label: "默认模型", icon: ICONS.star },
+];
+
+/** 面板状态：当前页、读到的配置、连通性检测缓存、CC Switch 扫描结果、进行中的登录。 */
+const pvState = { page: null, data: null, probes: new Map(), ccs: null, login: null, goFormOpen: false, query: "", add: null };
 let pvCcSwitchImport = null;
-let pvProviderQuery = "";
 let pvBaseline = null;
 let pmBaseline = null;
 let pvClosing = false;
+/** @type {{editingId: string|null, existingById: object, fields: object, keys: object[], models: object[]}|null} */
+let pvDraft = null;
+let pvDiscovery = null;
+
+const esc = (value) => escapeHtml(value == null ? "" : String(value));
 
 function pvDraftSnapshot() {
   return JSON.stringify([pvDraft.fields, pvDraft.keys, pvDraft.models]);
 }
 
 function pmFormSnapshot() {
-  return JSON.stringify([...els.providersModal.querySelectorAll("input, textarea")].map((input) => [input.value, input.checked]));
+  return JSON.stringify([...els.providersModal.querySelectorAll("#prov-panel input, #prov-panel textarea")].map((input) => [input.value, input.checked]));
 }
 
 async function confirmProviderDraft() {
@@ -80,9 +131,106 @@ function pvLoadKeys(providers, familyId, fallbackKey) {
   }));
 }
 
-async function openProviderManager() {
+function apiShort(apiId) {
+  return (PROVIDER_APIS.find((entry) => entry.id === apiId) || PROVIDER_APIS[0]).short;
+}
+
+function hostLabel(baseUrl) {
+  try {
+    const url = new URL(baseUrl);
+    return `${url.host}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return baseUrl || "（未填写接口地址）";
+  }
+}
+
+function sameEndpointHost(left, right) {
+  try { return new URL(left).host === new URL(right).host; } catch { return false; }
+}
+
+// ---------------------------------------------------------------------------
+// 外壳：标题、左侧分类、右侧面板
+// ---------------------------------------------------------------------------
+
+function providerPanel() {
+  return els.providersModal.querySelector("#prov-panel");
+}
+
+function ensureProviderShell() {
+  const m = els.providersModal;
+  if (m.querySelector("#prov-panel")) return;
+  m.className = "modal providers-modal prov-shell";
+  m.setAttribute("role", "dialog");
+  m.setAttribute("aria-modal", "true");
+  m.setAttribute("aria-labelledby", "prov-title");
+  m.innerHTML =
+    `<div class="prov-head"><h3 id="prov-title">模型与供应商</h3>` +
+    `<button class="prov-close" id="pv-close" type="button" aria-label="关闭">${ICONS.close}</button></div>` +
+    `<nav class="prov-nav" role="tablist" aria-label="供应商分类" aria-orientation="vertical">` +
+    PROVIDER_PAGES.map((page) =>
+      `<button type="button" role="tab" id="prov-tab-${page.id}" data-prov-page="${page.id}" aria-controls="prov-panel" aria-selected="false" tabindex="-1">` +
+      `${page.icon}<span>${page.label}</span><span class="prov-nav-count" data-prov-count="${page.id}"></span></button>`
+    ).join("") +
+    `</nav><section class="prov-panel" id="prov-panel" role="tabpanel"></section>`;
+  m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
+  m.querySelectorAll("[data-prov-page]").forEach((tab) => tab.addEventListener("click", () => switchProviderPage(tab.dataset.provPage)));
+  m.querySelector(".prov-nav").addEventListener("keydown", (event) => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const index = PROVIDER_PAGES.findIndex((page) => page.id === pvState.page);
+    const next = PROVIDER_PAGES[(index + (event.key === "ArrowDown" ? 1 : PROVIDER_PAGES.length - 1)) % PROVIDER_PAGES.length];
+    void switchProviderPage(next.id).then(() => m.querySelector(`#prov-tab-${next.id}`)?.focus());
+  });
+  m.addEventListener("ui-select:change", onProviderSelectChange);
+  if (window.UiSelect) window.UiSelect.bind(m);
+}
+
+function setPanel(body, actions = "") {
+  const panel = providerPanel();
+  if (window.UiSelect) window.UiSelect.closeAll(panel);
+  panel.innerHTML = `<div class="prov-scroll">${body}</div>` + (actions ? `<div class="prov-actions">${actions}</div>` : "");
+  panel.onclick = null;
+  return panel;
+}
+
+function pageHead(title, desc, actions = "") {
+  return `<div class="prov-page-head"><div><h4>${esc(title)}</h4>${desc ? `<p>${desc}</p>` : ""}</div>` +
+    (actions ? `<div class="prov-page-actions">${actions}</div>` : "") + `</div>`;
+}
+
+function subHead(backLabel, title, desc, actions = "") {
+  return `<button class="prov-back" type="button" data-act="back">${ICONS.back}${esc(backLabel)}</button>` + pageHead(title, desc, actions);
+}
+
+function pill(kind, text) {
+  return `<span class="ui-pill${kind ? ` ${kind}` : ""}">${esc(text)}</span>`;
+}
+
+function fieldRow(label, control, hint = "") {
+  return `<div class="prov-field"><div class="prov-field-label">${label}${hint ? `<small>${hint}</small>` : ""}</div><div class="prov-field-control">${control}</div></div>`;
+}
+
+function secretToggle(target) {
+  return `<button class="ui-icon-btn" type="button" data-act="toggle-secret" data-target="${target}" aria-label="显示或隐藏 Key" data-tip="显示 / 隐藏">${ICONS.eye}</button>`;
+}
+
+function toggleSecret(button) {
+  const input = button.dataset.target
+    ? providerPanel().querySelector(`#${button.dataset.target}`)
+    : button.parentElement.querySelector(".pv-key-value");
+  if (input) input.type = input.type === "password" ? "text" : "password";
+}
+
+async function openProviderManager(options = {}) {
+  if (typeof LazyPanels !== "undefined") await LazyPanels.loadStyle("styles-providers.css").catch(() => {});
   els.providersOverlay.classList.remove("hidden");
-  await renderProviderList();
+  ensureProviderShell();
+  if (options.page) pvState.page = options.page;
+  pvState.ccs = null;
+  setPanel('<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>');
+  await loadProviderData();
+  if (!pvState.page) pvState.page = defaultProviderPage();
+  renderCurrentPage();
 }
 
 async function closeProviderManager() {
@@ -93,7 +241,12 @@ async function closeProviderManager() {
   pvDraft = null;
   pvBaseline = null;
   pmBaseline = null;
-  pvProviderQuery = "";
+  pvDiscovery = null;
+  pvCcSwitchImport = null;
+  pvState.add = null;
+  pvState.goFormOpen = false;
+  pvState.query = "";
+  if (window.UiSelect) window.UiSelect.closeAll(els.providersModal);
   els.providersOverlay.classList.add("hidden");
   els.input.focus();
 }
@@ -102,16 +255,20 @@ els.providersOverlay.addEventListener("click", (e) => {
   if (e.target === els.providersOverlay) closeProviderManager();
 });
 
-async function renderProviderList() {
-  pvDraft = null;
-  pvBaseline = null;
-  pmBaseline = null;
-  const m = els.providersModal;
-  m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取配置…</span></div>';
-  const [res, codex, nativeCatalog] = await Promise.all([api.readModelsConfig(), api.getCodexAccountStatus(),
-    typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null]);
+function defaultProviderPage() {
+  const data = pvState.data;
+  if (!data || data.error) return "accounts";
+  return data.families.length && !connectedAccountCount() ? "providers" : "accounts";
+}
+
+async function loadProviderData() {
+  const [res, codex, catalog] = await Promise.all([
+    api.readModelsConfig(),
+    api.getCodexAccountStatus().catch(() => null),
+    typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null,
+  ]);
   if (!res || !res.ok) {
-    m.innerHTML = `<h3>自定义供应商与模型</h3><div class="modal-message">读取失败：${escapeHtml((res && res.error) || "未知错误")}</div>`;
+    pvState.data = { error: (res && res.error) || "未知错误" };
     return;
   }
   const providers = res.providers || {};
@@ -130,563 +287,387 @@ async function renderProviderList() {
     if (seen.has(family)) continue;
     seen.add(family);
     const members = ids.filter((memberId) => pvProviderFamily(memberId, providers[memberId]) === family);
-    families.push({
-      family,
-      members,
-      memberConfigs: members.map((memberId) => providers[memberId]),
-      primary: providers[family] || provider,
-    });
+    families.push({ family, members, memberConfigs: members.map((memberId) => providers[memberId]), primary: providers[family] || provider });
   }
   updatePickerLabels();
-
-  let html = `<h3>自定义供应商与模型</h3>`;
-  if (nativeCatalog?.ok) {
-    const connected = nativeCatalog.credentials?.some((entry) => entry.providerId === "openai" && entry.type === "oauth");
-    html += `<div class="em-row"><div class="em-row-main"><b>OpenAI · Sign in with ChatGPT</b><p>${connected ? "已登录" : "使用 ChatGPT 订阅登录"}；保留 Codex legacy 与 API Key 配置。</p></div>` +
-      `<button class="btn" id="pv-openai-login">${connected ? "重新登录" : "登录"}</button><button class="btn" id="pv-openai-cancel">取消登录</button>` +
-      (connected ? '<button class="btn" id="pv-openai-logout">登出</button>' : "") + '</div>';
-  }
-  html += `<div class="modal-message">保存在 <span class="mono">${escapeHtml(res.path)}</span>；保存后 pi 自动热重启，新供应商即刻可用。</div>`;
-  if (res.error) {
-    html += `<div class="pv-error">models.json 存在语法错误；请先修正文件，保存不会覆盖或重建原配置：${escapeHtml(res.error)}</div>`;
-  }
-  const goConnected = Object.keys(providers).some(
-    (id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim()
-  );
-  const codexConnected = !!(codex && codex.ok && codex.connected);
-  if (codexConnected) html += renderCodexCard(codex);
-  if (goConnected) html += renderGoCard(true);
-  // 识图模型卡片：列出所有供应商中支持图片输入的模型，供无视觉模型回退与 agent 识图工具使用
   const visionModels = [];
   const imageModels = [];
-  for (const model of nativeCatalog?.models || []) {
+  for (const model of catalog?.models || []) {
     if (model.type === "image") imageModels.push({ provider: model.provider, id: model.id, name: model.name || model.id });
   }
   for (const id of ids) {
-    const provider = providers[id] || {};
-    const modelList = Array.isArray(provider.models) ? provider.models : [];
-    for (const model of modelList) {
-      if (model && (!model.type || model.type === "chat") && Array.isArray(model.input) && model.input.includes("image")) {
+    for (const model of Array.isArray(providers[id]?.models) ? providers[id].models : []) {
+      if (!model) continue;
+      if ((!model.type || model.type === "chat") && Array.isArray(model.input) && model.input.includes("image")) {
         visionModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
       }
-      if (model && !imageModels.some((entry) => entry.provider === id && entry.id === String(model.id)) && (model.type === "image" || model.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(model.id || "")))) {
+      if (!imageModels.some((entry) => entry.provider === id && entry.id === String(model.id)) &&
+        (model.type === "image" || model.imageGeneration === true || IMAGE_MODEL_PATTERN.test(String(model.id || "")))) {
         imageModels.push({ provider: id, id: String(model.id), name: String(model.name || model.id) });
       }
     }
   }
-  html += renderProviderSearch(families.length);
-  html += renderProviderRows(families);
-  html += `<details class="pv-advanced" id="pv-more-settings"><summary>更多设置 · ${!codexConnected || !goConnected ? "官方登录、" : ""}识图与生图模型</summary>`;
-  if (!codexConnected) html += renderCodexCard(codex);
-  if (!goConnected) html += renderGoCard(false);
-  html += renderVisionModelCard(visionModels, res.visionModel || null);
-  html += renderImageModelCard(imageModels, res.imageModel || null);
-  if (nativeCatalog?.ok) html += `<details class="pv-advanced"><summary>原生模型目录 · chat / image / classifier</summary><p>按 operation 区分同名模型。非聊天自定义协议通过 Pi 扩展注册；models.json 当前只定义聊天模型。</p><input id="pv-native-search" aria-label="搜索原生模型" placeholder="搜索模型或供应商"><div id="pv-native-models"></div></details>`;
-  html += `</details>`;
-  html +=
-    `<div class="modal-buttons pv-footer">` +
-    `<button class="btn" id="pv-close">关闭</button>` +
-    `<div class="pv-footer-actions">` +
-    `<button class="btn" id="pv-import-cc" data-tip="从本机 CC Switch 导入供应商">从 CC Switch 导入</button>` +
-    `<button class="btn btn-send" id="pv-add">添加供应商</button>` +
-    `</div></div>`;
-  m.innerHTML = html;
-  const nativeSearch = m.querySelector("#pv-native-search");
-  if (nativeSearch) {
-    const show = () => {
-      const query = nativeSearch.value.toLowerCase();
-      m.querySelector("#pv-native-models").replaceChildren();
-      for (const model of nativeCatalog.models.filter((entry) => `${entry.provider}/${entry.id} ${entry.type || "chat"}`.toLowerCase().includes(query)).slice(0, 40)) {
-        const row = document.createElement("p"); row.textContent = `${model.type || "chat"} · ${model.provider}/${model.id}`;
-        m.querySelector("#pv-native-models").appendChild(row);
-      }
-    };
-    nativeSearch.oninput = show; show();
-  }
-  for (const [id, action] of [["pv-openai-login", "piLoginOpenai"], ["pv-openai-logout", "piLogoutOpenai"], ["pv-openai-cancel", "piCancelLogin"]]) {
-    const button = m.querySelector(`#${id}`);
-    if (button) button.onclick = async () => {
-      button.disabled = true;
-      try { const result = await api[action](); if (!result?.ok) throw new Error(result?.error || "操作失败");
-        if (result.bundle) applyConnectData(result.bundle); if (action !== "piCancelLogin") await renderProviderList(); }
-      catch (error) { showErrorToast("OpenAI 登录操作失败", String(error.message || error)); }
-      finally { button.disabled = false; }
-    };
-  }
+  const goConnected = ids.some((id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim());
+  pvState.data = { res, providers, families, codex, catalog, goConnected, visionModels, imageModels };
+  updateProviderNavCounts();
+}
 
-  m.querySelector("#pv-close").addEventListener("click", closeProviderManager);
-  m.querySelector("#pv-import-cc").addEventListener("click", importCcSwitchProviders);
-  m.querySelector("#pv-add").addEventListener("click", () => renderProviderForm(null, providers));
-  const providerSearch = m.querySelector("#pv-search");
-  providerSearch.addEventListener("input", () => {
-    pvProviderQuery = providerSearch.value.trim().toLowerCase();
-    m.querySelector("#pv-search-count").textContent = providerSearchCount(families);
-    m.querySelector("#pv-list").outerHTML = renderProviderRows(families);
-    bindProviderRows(m, providers);
+function credentialConnected(providerId) {
+  return !!pvState.data?.catalog?.credentials?.some((entry) => entry.providerId === providerId && entry.type === "oauth");
+}
+
+function connectedAccountCount() {
+  const data = pvState.data;
+  if (!data || data.error) return 0;
+  return [data.codex?.ok && data.codex.connected, credentialConnected("openai"), credentialConnected(GOOGLE_PLAN_PROVIDER_ID), data.goConnected]
+    .filter(Boolean).length;
+}
+
+function updateProviderNavCounts() {
+  const counts = { accounts: connectedAccountCount() || "", providers: pvState.data?.families?.length || "", defaults: "" };
+  for (const [page, count] of Object.entries(counts)) {
+    const node = els.providersModal.querySelector(`[data-prov-count="${page}"]`);
+    if (node) node.textContent = String(count);
+  }
+}
+
+function renderCurrentPage() {
+  pvDraft = null;
+  pvBaseline = null;
+  pmBaseline = null;
+  pvDiscovery = null;
+  pvCcSwitchImport = null;
+  const page = pvState.page || "accounts";
+  els.providersModal.querySelectorAll("[data-prov-page]").forEach((tab) => {
+    const selected = tab.dataset.provPage === page;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
   });
-  bindProviderRows(m, providers);
-  const codexLogin = m.querySelector("#pv-codex-login");
-  if (codexLogin) codexLogin.addEventListener("click", connectCodex);
-  const codexUsage = m.querySelector("#pv-codex-usage");
-  if (codexUsage) {
-    m.querySelector("#pv-codex-refresh").addEventListener("click", () => refreshCodexUsage(codexUsage));
-    void refreshCodexUsage(codexUsage);
-  }
-  const codexLogout = m.querySelector("#pv-codex-logout");
-  if (codexLogout) codexLogout.addEventListener("click", disconnectCodex);
-  const codexFast = m.querySelector("#pv-codex-fast");
-  if (codexFast) codexFast.addEventListener("change", async () => {
-    codexFast.disabled = true;
-    try {
-      const result = await api.setCodexFastMode(codexFast.checked);
-      if (!result || !result.ok) throw new Error((result && result.error) || "Fast 模式设置失败");
-      await refreshCodexStatus();
-    } catch (error) {
-      codexFast.checked = !codexFast.checked;
-      showErrorToast("Fast 模式设置失败", errorText(error));
-    } finally {
-      codexFast.disabled = false;
-    }
-    renderProviderList();
-  });
-  const goOpen = m.querySelector("#pv-go-open");
-  if (goOpen) goOpen.addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
-  const visionBtn = m.querySelector("#pv-vision-btn");
-  const visionPop = m.querySelector("#pv-vision-pop");
-  const visionLabel = m.querySelector("#pv-vision-label");
-  if (visionBtn && visionPop) {
-    const closeVisionPop = () => {
-      visionPop.classList.add("hidden");
-      visionBtn.classList.remove("open");
-      visionBtn.setAttribute("aria-expanded", "false");
-    };
-    visionBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const open = !visionPop.classList.toggle("hidden");
-      visionBtn.classList.toggle("open", open);
-      visionBtn.setAttribute("aria-expanded", String(open));
-    });
-    visionPop.querySelectorAll(".picker-row").forEach((row) => {
-      row.addEventListener("click", async () => {
-        const value = row.dataset.value || "";
-        const parts = value.split("|");
-        const visionModel = value ? { provider: parts[0], model: parts[1] } : null;
-        const res = await api.setVisionModel(visionModel);
-        if (res && res.ok) {
-          const matched = visionModels.find((mv) => `${mv.provider}|${mv.id}` === value);
-          visionLabel.textContent = matched ? `${matched.provider} / ${matched.name}` : "默认（opencode / MiMo-V2.5）";
-          visionPop.querySelectorAll(".picker-row").forEach((r) => r.classList.toggle("active", r === row));
-          toast(visionModel ? `识图模型已设为：${visionModel.provider} / ${visionModel.model}` : "识图模型已恢复默认（opencode / MiMo-V2.5）", "info", 3000);
-        } else {
-          toast(`识图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
-        }
-        closeVisionPop();
-      });
-    });
-    visionBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeVisionPop();
-    });
-    m.addEventListener("click", (e) => {
-      if (!e.target.closest(".pv-vision-picker")) closeVisionPop();
-    });
-  }
-  const imageBtn = m.querySelector("#pv-image-btn");
-  const imagePop = m.querySelector("#pv-image-pop");
-  const imageLabel = m.querySelector("#pv-image-label");
-  if (imageBtn && imagePop) {
-    const closeImagePop = () => {
-      imagePop.classList.add("hidden");
-      imageBtn.classList.remove("open");
-      imageBtn.setAttribute("aria-expanded", "false");
-    };
-    imageBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const open = !imagePop.classList.toggle("hidden");
-      imageBtn.classList.toggle("open", open);
-      imageBtn.setAttribute("aria-expanded", String(open));
-    });
-    imagePop.querySelectorAll(".picker-row").forEach((row) => {
-      row.addEventListener("click", async () => {
-        const value = row.dataset.value || "";
-        const parts = value.split("|");
-        const imageModel = value ? { provider: parts[0], model: parts[1] } : null;
-        const res = await api.setImageModel(imageModel);
-        if (res && res.ok) {
-          const matched = imageModels.find((model) => `${model.provider}|${model.id}` === value);
-          imageLabel.textContent = matched ? `${matched.provider} / ${matched.name}` : "自动（OpenAI / GPT Image）";
-          imagePop.querySelectorAll(".picker-row").forEach((item) => item.classList.toggle("active", item === row));
-          toast(imageModel ? `生图模型已设为：${imageModel.provider} / ${imageModel.model}` : "生图模型已恢复自动选择", "info", 3000);
-        } else {
-          toast(`生图模型保存失败：${(res && res.error) || "未知错误"}`, "error");
-        }
-        closeImagePop();
-      });
-    });
-    imageBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeImagePop();
-    });
-    m.addEventListener("click", (e) => {
-      if (!e.target.closest(".pv-image-generation")) closeImagePop();
-    });
-  }
-  const goLogin = m.querySelector("#pv-go-login");
-  if (goLogin) goLogin.addEventListener("click", renderGoLoginDialog);
-  const goLogout = m.querySelector("#pv-go-logout");
-  if (goLogout) goLogout.addEventListener("click", () => deleteProvider(OPENCODE_GO_PROVIDER_ID));
-}
-
-function renderProviderSearch(total) {
-  return (
-    `<div class="pv-searchbar">` +
-    `<div class="session-filter-wrap">` +
-    `<svg class="filter-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5" stroke-linecap="round"/></svg>` +
-    `<input class="session-filter" type="search" id="pv-search" aria-label="搜索供应商或模型" placeholder="搜索供应商或模型…" value="${escapeHtml(pvProviderQuery)}">` +
-    `</div>` +
-    `<span id="pv-search-count" class="pv-search-count">${providerSearchCountValue(total)}</span>` +
-    `</div>`
-  );
-}
-
-function providerSearchCountValue(total, matched = total) {
-  return pvProviderQuery ? `${matched} 个结果` : `${total} 个供应商`;
-}
-
-function providerSearchCount(families) {
-  return providerSearchCountValue(families.length, providerSearchResults(families).length);
-}
-
-function providerSearchValues(row) {
-  const values = [row.family, ...(row.members || [])];
-  for (const config of [row.primary, ...(row.memberConfigs || [])]) {
-    if (!config) continue;
-    values.push(config.name, config.baseUrl, config.api, config.keyLabel);
-  }
-  return values.map((value) => String(value || "").toLowerCase());
-}
-
-function providerMatchesQuery(row) {
-  if (!pvProviderQuery) return true;
-  return providerSearchValues(row).some((value) => value.includes(pvProviderQuery));
-}
-
-function matchingProviderModels(row) {
-  const models = Array.isArray(row.primary && row.primary.models) ? row.primary.models : [];
-  return models.filter((model) => {
-    const values = [model && model.id, model && model.name];
-    return !pvProviderQuery || values.some((value) => String(value || "").toLowerCase().includes(pvProviderQuery));
-  });
-}
-
-function providerSearchResults(families) {
-  if (!pvProviderQuery) return families.map((row) => ({ type: "provider", row }));
-  return families.flatMap((row) => [
-    ...(providerMatchesQuery(row) ? [{ type: "provider", row }] : []),
-    ...matchingProviderModels(row).map((model) => ({ type: "model", row, model })),
-  ]);
-}
-
-function renderProviderRows(families) {
-  const results = providerSearchResults(families);
-  const body = results.map((result) => {
-    if (result.type === "model") return renderModelSearchRow(result.row, result.model);
-    return renderProviderRow(result.row);
-  }).join("");
-  const empty = families.length
-    ? `<div class="pv-empty">没有匹配的供应商或模型</div>`
-    : `<div class="pv-empty">还没有自定义供应商。<br>可添加 Ollama、vLLM、LM Studio 或任何 OpenAI / Anthropic / Google 兼容端点。</div>`;
-  return `<div class="pv-list" id="pv-list">${body || empty}</div>`;
-}
-
-function renderProviderRow(row) {
-  const p = row.primary || {};
-  const models = Array.isArray(p.models) ? p.models : [];
-  const keyNote = row.members.length > 1 ? `${row.members.length} 个 Key · ` : "";
-  const modelNote = models.length ? `${models.length} 个模型` : "模型来自内置目录";
-  return (
-    `<div class="pv-row">` +
-    `<div class="pv-row-main">` +
-    `<div class="pv-row-title">${escapeHtml(p.name || row.family)}<span class="pv-badge">${escapeHtml(p.api || "openai-completions")}</span></div>` +
-    `<div class="pv-row-sub">${escapeHtml(row.family)} · ${keyNote}${escapeHtml(p.baseUrl || "（无 baseUrl）")} · ${modelNote}</div>` +
-    `</div>` +
-    `<button class="btn pv-edit" data-id="${escapeHtml(row.family)}">编辑</button>` +
-    `<button class="btn pv-del" data-id="${escapeHtml(row.family)}">删除</button>` +
-    `</div>`
-  );
-}
-
-function renderModelSearchRow(row, model) {
-  const providerName = row.primary && row.primary.name ? row.primary.name : row.family;
-  return (
-    `<div class="pv-row pv-model-row">` +
-    `<div class="pv-row-main">` +
-    `<div class="pv-row-title">${escapeHtml(model.name || model.id)}<span class="pv-badge">模型</span></div>` +
-    `<div class="pv-row-sub"><span class="pv-model-provider">供应商：${escapeHtml(providerName)}</span> · ${escapeHtml(model.id || "")}</div>` +
-    `</div>` +
-    `<button class="btn pv-edit" data-id="${escapeHtml(row.family)}">编辑</button>` +
-    `</div>`
-  );
-}
-
-function bindProviderRows(container, providers) {
-  container.querySelectorAll("#pv-list .pv-edit").forEach((btn) =>
-    btn.addEventListener("click", () => renderProviderForm(btn.dataset.id, providers))
-  );
-  container.querySelectorAll("#pv-list .pv-del").forEach((btn) =>
-    btn.addEventListener("click", () => deleteProvider(btn.dataset.id))
-  );
-}
-
-function renderVisionModelCard(visionModels, current) {
-  const currentKey = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
-  const matched = visionModels.find((mv) => `${mv.provider}|${mv.id}` === currentKey);
-  const label = matched
-    ? `${matched.provider} / ${matched.name}`
-    : currentKey
-      ? currentKey.replace("|", " / ")
-      : "默认（opencode / MiMo-V2.5）";
-  const rows =
-    `<div class="picker-row${currentKey ? "" : " active"}" data-value="">` +
-    `<div class="row-main"><div class="row-title">默认（opencode / MiMo-V2.5）</div></div>` +
-    `<span class="check">✓</span></div>` +
-    visionModels
-      .map(
-        (mv) =>
-          `<div class="picker-row${`${mv.provider}|${mv.id}` === currentKey ? " active" : ""}" data-value="${escapeHtml(mv.provider)}|${escapeHtml(mv.id)}">` +
-          `<div class="row-main"><div class="row-title">${escapeHtml(mv.provider)} / ${escapeHtml(mv.name)}</div>` +
-          (mv.id !== mv.name ? `<div class="row-desc">${escapeHtml(mv.id)}</div>` : "") +
-          `</div><span class="check">✓</span></div>`
-      )
-      .join("");
-  return (
-    `<div class="pv-go pv-vision">` +
-    `<div class="pv-go-main">` +
-    `<div class="pv-go-title">` +
-    `<svg class="pv-vision-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
-    `识图模型</div>` +
-    `<div class="pv-go-sub">会话所选模型不支持图片时，自动用该模型识别图片（含 agent 执行中的 describe_image 工具）。未配置时默认 opencode / MiMo-V2.5。</div>` +
-    `</div>` +
-    `<div class="pv-vision-picker">` +
-    `<div class="picker-anchor">` +
-    `<button id="pv-vision-btn" class="picker-btn" type="button" data-tip="选择识图模型" aria-haspopup="listbox" aria-expanded="false">` +
-    `<svg class="picker-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
-    `<span class="picker-label" id="pv-vision-label">${escapeHtml(label)}</span>` +
-    `<svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>` +
-    `</button>` +
-    `<div id="pv-vision-pop" class="picker-popover hidden" role="listbox" aria-label="识图模型">` +
-    (rows || '<div class="picker-empty">没有支持图片输入的模型（先在下方配置供应商模型）</div>') +
-    `</div></div></div></div>`
-  );
-}
-
-function renderImageModelCard(imageModels, current) {
-  const currentKey = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
-  const matched = imageModels.find((model) => `${model.provider}|${model.id}` === currentKey);
-  const label = matched ? `${matched.provider} / ${matched.name}` : currentKey || "自动（OpenAI / GPT Image）";
-  const rows =
-    `<div class="picker-row${currentKey ? "" : " active"}" data-value="">` +
-    `<div class="row-main"><div class="row-title">自动（OpenAI / GPT Image）</div></div>` +
-    `<span class="check">✓</span></div>` +
-    imageModels.map((model) => {
-      const value = `${model.provider}|${model.id}`;
-      return `<div class="picker-row${value === currentKey ? " active" : ""}" data-value="${escapeHtml(value)}">` +
-        `<div class="row-main"><div class="row-title">${escapeHtml(model.provider)} / ${escapeHtml(model.name)}</div>` +
-        (model.id !== model.name ? `<div class="row-desc">${escapeHtml(model.id)}</div>` : "") +
-        `</div><span class="check">✓</span></div>`;
-    }).join("");
-  return (
-    `<div class="pv-go pv-vision pv-image-generation">` +
-    `<div class="pv-go-main"><div class="pv-go-title">生图模型</div>` +
-    `<div class="pv-go-sub">Agent 可生成图片素材并直接写入当前项目。请在模型编辑中勾选「支持生图」，或使用标准 GPT Image / DALL-E 模型。</div></div>` +
-    `<div class="pv-vision-picker"><div class="picker-anchor">` +
-    `<button id="pv-image-btn" class="picker-btn" type="button" data-tip="选择生图模型" aria-haspopup="listbox" aria-expanded="false">` +
-    `<svg class="picker-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2.5"/><circle cx="10.5" cy="7" r="1.4"/><path d="M1.5 11l3.4-3.2a1.2 1.2 0 0 1 1.7.05L11 12"/></svg>` +
-    `<span class="picker-label" id="pv-image-label">${escapeHtml(label)}</span>` +
-    `<svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></button>` +
-    `<div id="pv-image-pop" class="picker-popover hidden" role="listbox" aria-label="生图模型">${rows || '<div class="picker-empty">没有可用的生图模型</div>'}</div>` +
-    `</div></div></div>`
-  );
-}
-
-function renderGoCard(connected) {
-  return (
-    `<div class="pv-go pv-opencode-go${connected ? " connected" : ""}">` +
-    `<div class="pv-go-main">` +
-    `<div class="pv-go-title">OpenCode Go 官方订阅${connected ? '<span class="pv-badge">已连接</span>' : ""}</div>` +
-    `<div class="pv-go-sub">首月 $5 · 之后 $10/月 · 内置精选模型：Grok 4.5 / GPT-5.6 Luna / DeepSeek V4 / Kimi K3 / GLM-5.x / Qwen3.x / MiniMax / MiMo / Hy3 · API Key 保存在本机，重启后保持连接</div>` +
-    `</div>` +
-    `<div class="pv-go-actions">` +
-    `<button class="btn" id="pv-go-open" data-tip="打开 opencode.ai/auth 官方登录页">打开官方登录页</button>` +
-    `<button class="btn btn-send" id="pv-go-login">${connected ? "更新 API Key" : "粘贴 API Key 连接"}</button>` +
-    (connected ? `<button class="btn pv-del" id="pv-go-logout">断开</button>` : "") +
-    `</div></div>`
-  );
-}
-
-function renderCodexCard(status) {
-  const connected = !!(status && status.ok && status.connected);
-  const error = status && !status.ok ? `账户状态读取失败：${status.error || "未知错误"}` : null;
-  const fastMode = connected && status.fastMode === true;
-  return (
-    `<div class="pv-go pv-codex${connected ? " connected" : ""}">` +
-    `<div class="pv-go-main">` +
-    `<div class="pv-go-title">Codex · ChatGPT 订阅${connected ? '<span class="pv-badge">已登录</span>' : ""}</div>` +
-    `<div class="pv-go-sub">${escapeHtml(error || (connected ? "ChatGPT OAuth · 凭据由 Pi 自动刷新" : "使用 ChatGPT Plus / Pro 账户登录"))}</div>` +
-    `</div><div class="pv-go-actions">` +
-    (connected ? `<label class="pv-codex-fast"><input type="checkbox" id="pv-codex-fast"${fastMode ? " checked" : ""}> Fast</label>` : "") +
-    `<button class="btn${connected ? "" : " btn-send"}" id="pv-codex-login">${connected ? "重新登录" : "登录 Codex"}</button>` +
-    (connected ? `<button class="btn pv-del" id="pv-codex-logout">退出</button>` : "") +
-    `</div>` +
-    (connected ? `<section class="pv-codex-quota" aria-label="Codex 官方账户额度">` +
-      `<div class="pv-codex-quota-head"><strong>官方账户额度</strong><button class="btn" id="pv-codex-refresh">刷新</button></div>` +
-      `<div id="pv-codex-usage" aria-live="polite"></div></section>` : "") +
-    `</div>`
-  );
-}
-
-async function connectCodex() {
-  const button = els.providersModal.querySelector("#pv-codex-login");
-  const idleLabel = button.textContent;
-  button.disabled = true;
-  button.textContent = "等待浏览器登录…";
-  const res = await api.loginCodex();
-  if (!res || !res.ok) {
-    button.disabled = false;
-    button.textContent = idleLabel;
-    showErrorToast((res && res.error) || "Codex 登录失败", res && res.detail);
+  providerPanel().setAttribute("aria-labelledby", `prov-tab-${page}`);
+  if (!pvState.data || pvState.data.error) {
+    setPanel(`<div class="prov-error">读取配置失败：${esc(pvState.data?.error || "未知错误")}</div>`);
     return;
   }
-  applyModelsChangeResult(res, "已登录 Codex");
+  if (page === "accounts") renderAccountsPage();
+  else if (page === "defaults") renderDefaultsPage();
+  else if (pvState.add) drawAddView();
+  else renderProvidersPage();
+}
+
+async function switchProviderPage(page) {
+  if (page === pvState.page && !pvDraft && !pvCcSwitchImport && !pvState.add) return;
+  if (!(await confirmProviderDraft())) return;
+  pvState.page = page;
+  pvState.add = null;
+  renderCurrentPage();
+}
+
+async function reloadProviderManager() {
+  if (els.providersOverlay.classList.contains("hidden")) return;
+  await loadProviderData();
+  renderCurrentPage();
+}
+
+/** 保存、登录、删除之后统一处理：应用热重启返回的 bundle、刷新模型选择器，再重读配置。 */
+async function afterModelsChange(res, message) {
+  if (res.bundle) {
+    applyConnectData(res.bundle);
+    toast(`${message}，Pi 已热重启`, "info", 3500);
+  } else {
+    toast(`${message}；运行中的会话结束后生效，新会话立即生效`, "info", 4500);
+  }
+  rebuildModelPicker();
+  refreshCodexStatus();
+  await reloadProviderManager();
+}
+
+// ---------------------------------------------------------------------------
+// 订阅账号
+// ---------------------------------------------------------------------------
+
+function logoTile(kind, inner) {
+  return `<span class="prov-logo ${kind}" aria-hidden="true">${inner}</span>`;
+}
+
+function accountCard(card) {
+  return `<article class="prov-account" data-account="${card.id}" data-state="${card.state}">` +
+    `<div class="prov-account-head">${card.logo}` +
+    `<div class="prov-account-title"><strong>${esc(card.title)}</strong>${card.pill || ""}</div>` +
+    `<div class="prov-account-actions">${card.actions}</div>` +
+    `<p class="prov-account-desc">${card.desc}</p></div>` +
+    (card.body ? `<div class="prov-account-body">${card.body}</div>` : "") +
+    `</article>`;
+}
+
+function accountOption(title, desc, control) {
+  return `<div class="prov-option"><div><span>${esc(title)}</span><p>${desc}</p></div><div class="prov-option-control">${control}</div></div>`;
+}
+
+function waitingActions(kind) {
+  return `<span class="prov-wait"><span class="spinner"></span>等待浏览器授权…</span>` +
+    `<button class="btn prov-small" type="button" data-act="cancel-login" data-kind="${esc(kind)}">取消</button>`;
+}
+
+function openaiChannelOption() {
+  const catalog = pvState.data.catalog;
+  if (!catalog?.ok || (catalog.oauthLogins && !catalog.oauthLogins.openai)) return "";
+  const connected = credentialConnected("openai");
+  const control = pvState.login === "openai" ? waitingActions("openai")
+    : connected ? `${pill("ok", "已登录")}<button class="btn prov-small" type="button" data-act="oauth-logout" data-provider="openai">退出</button>`
+      : `<button class="btn prov-small" type="button" data-act="oauth-login" data-provider="openai"${pvState.login ? " disabled" : ""}>登录</button>`;
+  return accountOption("OpenAI 通道", "Sign in with ChatGPT：Pi 1.0 的新登录方式，模型出现在 openai 供应商下。", control);
+}
+
+function chatgptAccountCard() {
+  const codex = pvState.data.codex;
+  const connected = !!(codex && codex.ok && codex.connected);
+  const failed = !!(codex && !codex.ok);
+  const actions = pvState.login === "codex" ? waitingActions("codex")
+    : connected ? `<button class="btn prov-small" type="button" data-act="codex-logout" id="pv-codex-logout">退出</button>`
+      : `<button class="btn btn-send" type="button" data-act="codex-login" id="pv-codex-login"${pvState.login ? " disabled" : ""}>使用 ChatGPT 登录</button>`;
+  let body = "";
+  if (connected) {
+    body += `<div class="prov-quota"><div class="prov-quota-head"><strong>官方额度</strong><span class="prov-quota-meta" id="prov-codex-meta"></span>` +
+      `<button class="ui-icon-btn" type="button" data-act="codex-usage" id="pv-codex-refresh" aria-label="刷新额度" data-tip="刷新额度">${ICONS.refresh}</button></div>` +
+      `<div id="pv-codex-usage" aria-live="polite"></div></div>`;
+    body += accountOption("Fast 模式", "优先处理请求，额度按 2.5 倍消耗。",
+      `<button class="ui-switch" type="button" data-act="codex-fast" id="pv-codex-fast" aria-label="Fast 模式" aria-pressed="${codex.fastMode === true}">Fast</button>`);
+  }
+  body += openaiChannelOption();
+  const desc = failed ? esc(codex.error || "账户状态读取失败")
+    : connected ? "Plus / Pro 订阅 · Codex 通道，凭据由 Pi 自动刷新"
+      : "用 ChatGPT Plus / Pro 订阅调用 GPT 与 Codex 模型";
+  return accountCard({
+    id: "chatgpt", state: connected ? "connected" : "idle", logo: logoTile("chatgpt", ICONS.chat), title: "ChatGPT",
+    pill: connected ? pill("ok", "已登录") : failed ? pill("bad", "状态读取失败") : "", desc, actions, body,
+  });
+}
+
+function googleAccountCard() {
+  const catalog = pvState.data.catalog;
+  const available = !!catalog?.oauthLogins?.[GOOGLE_PLAN_PROVIDER_ID];
+  const connected = available && credentialConnected(GOOGLE_PLAN_PROVIDER_ID);
+  const models = (catalog?.models || [])
+    .filter((model) => model.provider === GOOGLE_PLAN_PROVIDER_ID && (!model.type || model.type === "chat"))
+    .map((model) => model.name || model.id);
+  const actions = !available ? `<button class="btn" type="button" disabled>暂不可用</button>`
+    : pvState.login === GOOGLE_PLAN_PROVIDER_ID ? waitingActions(GOOGLE_PLAN_PROVIDER_ID)
+      : connected ? `<button class="btn prov-small" type="button" data-act="oauth-logout" data-provider="${GOOGLE_PLAN_PROVIDER_ID}">退出</button>`
+        : `<button class="btn btn-send" type="button" data-act="oauth-login" data-provider="${GOOGLE_PLAN_PROVIDER_ID}"${pvState.login ? " disabled" : ""}>使用 Google 登录</button>`;
+  const desc = !available ? "Google 已向 Pi 开放 AI Ultra 订阅登录；Pi 内核更新到支持的版本后，这里会自动可用。"
+    : connected ? `可用模型：${esc(models.join("、") || "Gemini 4 系列")}`
+      : "用 Google AI Ultra 订阅调用 Gemini 4 Hydrogen / Neon / Carbon，不按 Token 计费";
+  return accountCard({
+    id: "google", state: !available ? "unavailable" : connected ? "connected" : "idle", logo: logoTile("google", ICONS.spark),
+    title: "Google AI Ultra", pill: !available ? pill("", "等待内核支持") : connected ? pill("ok", "已登录") : "", desc, actions,
+  });
+}
+
+function goAccountCard() {
+  const connected = pvState.data.goConnected;
+  const formOpen = pvState.goFormOpen;
+  const actions = connected
+    ? `<button class="btn prov-small" type="button" data-act="go-form" id="pv-go-login">更新 Key</button>` +
+      `<button class="btn prov-small" type="button" data-act="go-logout" id="pv-go-logout">断开</button>`
+    : formOpen ? "" : `<button class="btn btn-send" type="button" data-act="go-form" id="pv-go-login">连接</button>`;
+  const body = formOpen
+    ? `<div class="prov-inline-form"><input type="password" id="go-key" placeholder="粘贴 OpenCode Go API Key（op_…），粘贴后自动连接" autocomplete="off" spellcheck="false">` +
+      `<button class="btn btn-send" type="button" data-act="go-connect" id="go-connect">连接</button>` +
+      `<button class="btn" type="button" data-act="go-cancel">取消</button></div>` +
+      `<div class="prov-inline-note">还没有 Key？<button class="prov-link" type="button" data-act="go-open" id="pv-go-open">去 opencode.ai 订阅并复制 Key ↗</button></div>`
+    : "";
+  return accountCard({
+    id: "opencode-go", state: connected ? "connected" : "idle", logo: logoTile("go", "Go"), title: "OpenCode Go",
+    pill: connected ? pill("ok", "已连接") : "",
+    desc: "首月 $5，之后 $10/月 · Grok、GPT、DeepSeek、Kimi、GLM、Qwen 等精选模型", actions, body,
+  });
+}
+
+function renderAccountsPage() {
+  const body = pageHead("订阅账号", "用已有订阅直接调用模型，不按 Token 计费。登录在浏览器里完成，凭据由 Pi 保存在本机并自动续期。") +
+    `<div class="prov-accounts">${chatgptAccountCard()}${googleAccountCard()}${goAccountCard()}</div>`;
+  const panel = setPanel(body);
+  panel.onclick = onAccountsClick;
+  const goKey = panel.querySelector("#go-key");
+  if (goKey) {
+    goKey.focus();
+    goKey.addEventListener("keydown", (event) => { if (event.key === "Enter") connectOpenCodeGo(); });
+    // 粘贴即连接：Key 形如一整段无空白文本时直接校验，省去再点一次。
+    goKey.addEventListener("paste", () => setTimeout(() => { if (/^\S{16,}$/.test(goKey.value.trim())) connectOpenCodeGo(); }, 0));
+  }
+  const usage = panel.querySelector("#pv-codex-usage");
+  if (usage) void refreshCodexUsage(usage);
+}
+
+function rerenderAccountsIfVisible() {
+  if (pvState.page === "accounts" && !els.providersOverlay.classList.contains("hidden") && pvState.data && !pvState.data.error) renderAccountsPage();
+}
+
+function onAccountsClick(event) {
+  const target = event.target.closest("[data-act]");
+  if (!target || target.disabled) return;
+  const provider = target.dataset.provider;
+  switch (target.dataset.act) {
+    case "codex-login": return runAccountLogin("codex", () => api.loginCodex());
+    case "oauth-login": return runAccountLogin(provider, () => api.piLoginOAuth(provider));
+    case "cancel-login": return cancelAccountLogin(target.dataset.kind);
+    case "codex-logout": return disconnectCodex();
+    case "oauth-logout": return logoutOAuthAccount(provider);
+    case "codex-usage": return refreshCodexUsage(providerPanel().querySelector("#pv-codex-usage"));
+    case "codex-fast": return toggleCodexFast(target);
+    case "go-form":
+      pvState.goFormOpen = true;
+      return renderAccountsPage();
+    case "go-cancel":
+      pvState.goFormOpen = false;
+      return renderAccountsPage();
+    case "go-connect": return connectOpenCodeGo();
+    case "go-open": return api.openExternal(OPENCODE_GO_AUTH_URL);
+    case "go-logout": return deleteProvider(OPENCODE_GO_PROVIDER_ID, { title: "断开 OpenCode Go", message: "确定断开 OpenCode Go 并删除它的 Key 与模型配置吗？", okText: "断开", done: "已断开 OpenCode Go" });
+    default: return undefined;
+  }
+}
+
+/** 浏览器登录：按钮变成「等待浏览器授权 · 取消」，完成后热重启并刷新；取消不提示错误。 */
+async function runAccountLogin(kind, call) {
+  if (pvState.login) return;
+  const label = ACCOUNT_LABELS[kind] || kind;
+  pvState.login = kind;
+  rerenderAccountsIfVisible();
+  let res;
+  try { res = await call(); } catch (error) { res = { ok: false, error: errorText(error) }; }
+  pvState.login = null;
+  if (!res || !res.ok) {
+    const message = (res && res.error) || "登录失败";
+    if (!/取消|cancel|abort/i.test(message)) showErrorToast(`${label} 登录失败`, res && res.detail ? `${message}\n${res.detail}` : message);
+    rerenderAccountsIfVisible();
+    return;
+  }
+  await afterModelsChange(res, `已登录 ${label}`);
+}
+
+async function cancelAccountLogin(kind) {
+  const res = kind === "codex" ? await api.cancelCodexLogin() : await api.piCancelLogin();
+  if (!res || !res.ok) showErrorToast("取消登录失败", (res && res.error) || "未知错误");
 }
 
 async function disconnectCodex() {
-  const confirmed = await confirmDialog({
-    title: "退出 Codex",
-    message: "确定退出当前 ChatGPT 账户吗？",
-    okText: "退出",
-    danger: true,
-  });
+  const confirmed = await confirmDialog({ title: "退出 ChatGPT", message: "确定退出当前 ChatGPT 账户吗？Fast 模式会一并关闭。", okText: "退出", danger: true });
   if (!confirmed) return;
   const res = await api.logoutCodex();
   if (!res || !res.ok) {
-    showErrorToast((res && res.error) || "Codex 退出失败", res && res.detail);
+    showErrorToast((res && res.error) || "退出失败", res && res.detail);
     return;
   }
-  applyModelsChangeResult(res, "已退出 Codex");
+  await afterModelsChange(res, "已退出 ChatGPT");
+}
+
+async function logoutOAuthAccount(providerId) {
+  const label = ACCOUNT_LABELS[providerId] || providerId;
+  const confirmed = await confirmDialog({ title: `退出 ${label}`, message: `确定退出 ${label} 吗？本机保存的登录凭据会被删除。`, okText: "退出", danger: true });
+  if (!confirmed) return;
+  const res = await api.piLogoutOAuth(providerId);
+  if (!res || !res.ok) {
+    showErrorToast(`${label} 退出失败`, (res && res.error) || "未知错误");
+    return;
+  }
+  await afterModelsChange(res, `已退出 ${label}`);
+}
+
+async function toggleCodexFast(button) {
+  const enabled = button.getAttribute("aria-pressed") !== "true";
+  button.disabled = true;
+  try {
+    const result = await api.setCodexFastMode(enabled);
+    if (!result || !result.ok) throw new Error((result && result.error) || "Fast 模式设置失败");
+    button.setAttribute("aria-pressed", String(enabled));
+    if (pvState.data?.codex) pvState.data.codex.fastMode = enabled;
+    await refreshCodexStatus();
+    toast(enabled ? "Fast 模式已开启" : "Fast 模式已关闭", "info", 2500);
+  } catch (error) {
+    showErrorToast("Fast 模式设置失败", errorText(error));
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function refreshCodexUsage(container) {
-  const button = container.parentElement.querySelector("#pv-codex-refresh");
-  if (button.disabled) return;
-  button.disabled = true;
-  button.textContent = "读取中…";
+  if (!container) return;
+  const button = providerPanel().querySelector("#pv-codex-refresh");
+  if (button?.disabled) return;
+  if (button) { button.disabled = true; button.classList.add("spinning"); }
   container.setAttribute("aria-busy", "true");
   if (!container.innerHTML) container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方额度…</div>';
   try {
     const res = await api.getCodexUsage();
-    console.info("[codex-usage]", res && (res.timings || res.detail || res.error));
-    if (!res || !res.ok) throw new Error((res && res.error) || "Codex 额度读取失败");
+    if (!res || !res.ok) throw new Error((res && res.error) || "额度读取失败");
     if (!container.isConnected) return;
     container.innerHTML = renderCodexUsage(res);
+    const meta = providerPanel().querySelector("#prov-codex-meta");
+    if (meta) meta.innerHTML = renderCodexUsageMeta(res);
   } catch (error) {
     if (!container.isConnected) return;
-    container.innerHTML = `<div class="pv-error" role="alert">${escapeHtml(error.message)}；请点击刷新重试。</div>`;
+    container.innerHTML = `<div class="prov-error" role="alert">${esc(error.message)}；点击右上角刷新重试。</div>`;
   } finally {
-    button.disabled = false;
-    button.textContent = "刷新";
+    if (button) { button.disabled = false; button.classList.remove("spinning"); }
     container.setAttribute("aria-busy", "false");
   }
 }
 
 function codexWindowLabel(minutes) {
   if (!Number.isFinite(minutes)) return "额度窗口";
-  if (minutes === CODEX_WEEK_MINUTES) return "周额度（7 天）";
-  if (minutes % 1440 === 0) return `${minutes / 1440} 天窗口`;
-  if (minutes % 60 === 0) return `${minutes / 60} 小时窗口`;
-  return `${minutes} 分钟窗口`;
+  if (minutes === CODEX_WEEK_MINUTES) return "每周";
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
+  return `${minutes} 分钟`;
 }
 
 function codexResetLabel(timestamp) {
   if (!Number.isFinite(timestamp)) return "";
-  const value = new Date(timestamp * 1000).toLocaleString("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `重置于 ${value}`;
+  const value = new Date(timestamp * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${value} 重置`;
 }
 
 function renderCodexWindow(window) {
   if (!window) return "";
-  const used = window.usedPercent;
+  const used = Number(window.usedPercent) || 0;
   const width = Math.max(0, Math.min(100, used));
   const tone = used >= 90 ? " danger" : used >= 75 ? " warn" : "";
-  return (
-    `<div class="codex-window">` +
-    `<div class="codex-window-head"><span>${escapeHtml(codexWindowLabel(window.windowMinutes))}</span>` +
-    `<strong>已用 ${escapeHtml(String(Number(used.toFixed(1))))}%</strong></div>` +
+  const reset = codexResetLabel(window.resetsAt);
+  return `<div class="prov-quota-row"><span>${esc(codexWindowLabel(window.windowMinutes))}</span>` +
     `<div class="usage-bar"><span class="usage-fill${tone}" style="width:${width}%"></span></div>` +
-    `<div class="codex-window-reset">${escapeHtml(codexResetLabel(window.resetsAt))}</div>` +
-    `</div>`
-  );
+    `<strong>${esc(String(Number(used.toFixed(1))))}%</strong>${reset ? `<small>${esc(reset)}</small>` : ""}</div>`;
 }
 
 function renderCodexUsage(usage) {
   const limits = Array.isArray(usage.limits) ? usage.limits : [];
-  const groups = limits.map((limit) => (
-    `<section class="codex-limit">` +
-    `<div class="codex-limit-title"><strong>${escapeHtml(limit.name || limit.id)}</strong>` +
-    (limit.limitReached ? '<span class="pv-badge codex-limit-hit">已达上限</span>' : "") +
-    `</div>${renderCodexWindow(limit.primary)}${renderCodexWindow(limit.secondary)}` +
-    (!limit.primary && !limit.secondary ? '<div class="stats-empty">暂无窗口额度</div>' : "") +
-    `</section>`
-  )).join("");
-  const credits = usage.credits && usage.credits.hasCredits
-    ? `<span>Credits：${escapeHtml(usage.credits.unlimited ? "不限额" : usage.credits.balance || "0")}</span>`
-    : "";
-  return (
-    `<div class="codex-usage-meta"><span>套餐：${escapeHtml(usage.planType || "未知")}</span>${credits}</div>` +
-    `<div class="codex-usage-list">${groups}</div>` +
-    `<div class="codex-window-reset">更新于 ${escapeHtml(new Date().toLocaleTimeString("zh-CN"))} · 以官方返回数据为准</div>`
-  );
+  const groups = limits.map((limit) => {
+    const rows = renderCodexWindow(limit.primary) + renderCodexWindow(limit.secondary);
+    const title = limits.length > 1 || limit.limitReached
+      ? `<div class="prov-quota-group-title">${esc(limit.name || limit.id)}${limit.limitReached ? pill("bad", "已达上限") : ""}</div>` : "";
+    return `<div class="prov-quota-group">${title}${rows || '<div class="prov-hint">暂无窗口额度</div>'}</div>`;
+  }).join("");
+  return groups || '<div class="prov-hint">官方没有返回额度数据</div>';
 }
 
-function renderGoLoginDialog() {
-  const m = els.providersModal;
-  m.innerHTML =
-    `<h3>连接 OpenCode Go</h3>` +
-    `<div class="modal-message">` +
-    `1. 点击「打开官方登录页」，用 GitHub / Google 登录并订阅 Go（首月 $5）；<br>` +
-    `2. 在控制台复制 API Key（形如 <span class="mono">op_...</span>），粘贴到下方；<br>` +
-    `3. 点击「连接」，校验通过后立即生效。` +
-    `</div>` +
-    `<div class="pv-form">` +
-    pvField("OpenCode Go API Key", `<input type="text" id="go-key" placeholder="op_..." autocomplete="off" spellcheck="false">`) +
-    `</div>` +
-    `<div class="modal-buttons">` +
-    `<button class="btn" id="go-cancel">返回</button>` +
-    `<button class="btn btn-send" id="go-open">打开官方登录页</button>` +
-    `<button class="btn btn-send" id="go-connect">连接</button>` +
-    `</div>`;
-  const keyInput = m.querySelector("#go-key");
-  keyInput.focus();
-  m.querySelector("#go-cancel").addEventListener("click", renderProviderList);
-  m.querySelector("#go-open").addEventListener("click", () => api.openExternal(OPENCODE_GO_AUTH_URL));
-  m.querySelector("#go-connect").addEventListener("click", connectOpenCodeGo);
-  keyInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") connectOpenCodeGo();
-  });
+function renderCodexUsageMeta(usage) {
+  const bits = [`套餐 ${esc(usage.planType || "未知")}`];
+  if (usage.credits && usage.credits.hasCredits) bits.push(`Credits ${esc(usage.credits.unlimited ? "不限额" : usage.credits.balance || "0")}`);
+  bits.push(`${esc(new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }))} 更新`);
+  return bits.map((bit) => `<span>${bit}</span>`).join("");
 }
 
 async function connectOpenCodeGo() {
-  const keyInput = els.providersModal.querySelector("#go-key");
-  const key = (keyInput.value || "").trim();
+  const panel = providerPanel();
+  const input = panel.querySelector("#go-key");
+  const button = panel.querySelector("#go-connect");
+  if (!input || !button || button.disabled) return;
+  const key = input.value.trim();
   if (!key) {
     toast("请粘贴 OpenCode Go API Key", "warning");
-    keyInput.focus();
+    input.focus();
     return;
   }
-  const button = els.providersModal.querySelector("#go-connect");
   button.disabled = true;
   button.textContent = "连接中…";
   const res = await api.loginOpenCodeGo(key);
@@ -696,190 +677,563 @@ async function connectOpenCodeGo() {
     showErrorToast((res && res.error) || "连接失败", res && res.detail);
     return;
   }
-  applyModelsChangeResult(res, "已连接 OpenCode Go 官方订阅");
+  pvState.goFormOpen = false;
+  await afterModelsChange(res, "已连接 OpenCode Go");
   if (res.warning) setTimeout(() => toast(res.warning, "warning", 6000), 500);
 }
 
-async function importCcSwitchProviders() {
-  const btn = els.providersModal.querySelector("#pv-import-cc");
-  if (!btn) return;
-  btn.disabled = true;
-  btn.textContent = "正在读取…";
-  const res = await api.scanCcSwitchProviders();
-  if (!res || !res.ok) {
-    btn.disabled = false;
-    btn.textContent = "从 CC Switch 导入";
-    showErrorToast((res && res.error) || "CC Switch 导入失败", res && res.detail);
-    return;
-  }
-  if (!res.found) {
-    btn.disabled = false;
-    btn.textContent = "从 CC Switch 导入";
-    toast("未找到 CC Switch 数据库", "warning");
-    return;
-  }
-  if (!res.candidates.length) {
-    btn.disabled = false;
-    btn.textContent = "从 CC Switch 导入";
-    toast("CC Switch 中没有可转换的供应商配置", "warning");
-    return;
-  }
-  pvCcSwitchImport = {
-    candidates: res.candidates,
-    selected: new Set(res.candidates.map((candidate) => candidate.id)),
-    skipped: res.skipped || 0,
-  };
-  renderCcSwitchImport();
-}
+// ---------------------------------------------------------------------------
+// API 供应商列表：自动检测连通性、自动提示 CC Switch 未导入项
+// ---------------------------------------------------------------------------
 
-function renderCcSwitchImport() {
-  const m = els.providersModal;
-  const groups = new Map();
-  for (const candidate of pvCcSwitchImport.candidates) {
-    if (!groups.has(candidate.agent)) groups.set(candidate.agent, []);
-    groups.get(candidate.agent).push(candidate);
+function renderProvidersPage() {
+  const { families, res } = pvState.data;
+  const actions = families.length
+    ? `<button class="btn" type="button" data-act="probe-all" id="pv-probe-all">${ICONS.refresh}重新检测</button><button class="btn btn-send" type="button" data-act="add" id="pv-add">添加供应商</button>`
+    : "";
+  let body = pageHead("API 供应商", "接入 OpenAI / Anthropic / Gemini 兼容接口：填好地址和 Key，接口类型、模型、价格与上下文自动识别。", actions);
+  body += `<div id="prov-ccs-banner"></div>`;
+  if (res.error) body += `<div class="prov-error">models.json 有语法错误，保存不会覆盖原文件，请先修正：${esc(res.error)}</div>`;
+  if (families.length) {
+    body += `<label class="prov-search">${ICONS.search}<input type="search" id="pv-search" aria-label="搜索供应商或模型" placeholder="搜索供应商或模型" value="${esc(pvState.query)}">` +
+      `<span class="prov-search-count" id="pv-search-count">${providerSearchCount(families)}</span></label>`;
+    body += `<div class="prov-list" id="pv-list">${renderProviderRows(families)}</div>`;
+  } else {
+    body += `<div class="ui-empty"><strong>还没有 API 供应商</strong><span>DeepSeek、Kimi、OpenRouter、本地 Ollama……粘贴地址和 Key 就能接入。</span>` +
+      `<button class="btn btn-send" type="button" data-act="add" id="pv-add">添加供应商</button></div>`;
   }
-  const sections = Object.keys(CC_SWITCH_AGENTS)
-    .filter((agent) => groups.has(agent))
-    .map((agent) => {
-      const candidates = groups.get(agent);
-      return (
-        `<section class="ccs-agent" data-agent="${agent}">` +
-        `<div class="ccs-agent-head"><span class="ccs-agent-mark"></span>` +
-        `<strong>${CC_SWITCH_AGENTS[agent]}</strong><span>${candidates.length} 个供应商</span>` +
-        `<button type="button" class="ccs-agent-toggle btn" data-agent="${agent}"></button></div>` +
-        candidates.map((candidate) => {
-          const index = pvCcSwitchImport.candidates.indexOf(candidate);
-          return (
-            `<label class="ccs-row"><input type="checkbox" data-index="${index}" ${pvCcSwitchImport.selected.has(candidate.id) ? "checked" : ""}>` +
-            `<span class="ccs-row-main"><span class="ccs-row-title">${escapeHtml(candidate.name)}</span>` +
-            `<span class="ccs-row-sub">${escapeHtml(candidate.baseUrl)} · ${candidate.modelCount} 个模型</span>` +
-            `</span></label>`
-          );
-        }).join("") +
-        `</section>`
-      );
-    }).join("");
-  const skipped = pvCcSwitchImport.skipped ? ` · ${pvCcSwitchImport.skipped} 条配置不完整` : "";
-  m.innerHTML =
-    `<h3>从 CC Switch 导入</h3>` +
-    `<div class="modal-message">找到 ${pvCcSwitchImport.candidates.length} 个可导入供应商${skipped}</div>` +
-    `<div class="ccs-toolbar"><span>按 Agent 选择</span><button class="btn" id="ccs-toggle" type="button"></button></div>` +
-    `<div class="ccs-list">${sections}</div>` +
-    `<div class="modal-buttons"><button class="btn" id="ccs-cancel">取消</button>` +
-    `<button class="btn btn-send" id="ccs-import"></button></div>`;
-  m.querySelectorAll('.ccs-row input[type="checkbox"]').forEach((input) => {
-    input.addEventListener("change", () => {
-      const candidate = pvCcSwitchImport.candidates[Number(input.dataset.index)];
-      if (input.checked) pvCcSwitchImport.selected.add(candidate.id);
-      else pvCcSwitchImport.selected.delete(candidate.id);
-      updateCcSwitchImportActions();
+  body += `<p class="prov-foot">配置保存在 <code>${esc(res.path)}</code>，保存后 Pi 自动热重启。` +
+    ` <button class="prov-link" type="button" data-act="ccs-import" id="pv-import-cc">从 CC Switch 导入…</button></p>`;
+  const panel = setPanel(body);
+  panel.onclick = onProvidersClick;
+  const search = panel.querySelector("#pv-search");
+  if (search) {
+    search.addEventListener("input", () => {
+      pvState.query = search.value.trim().toLowerCase();
+      panel.querySelector("#pv-search-count").textContent = providerSearchCount(families);
+      panel.querySelector("#pv-list").innerHTML = renderProviderRows(families);
+      applyProbeStates();
     });
-  });
-  m.querySelectorAll(".ccs-agent-toggle").forEach((button) => {
-    button.addEventListener("click", () => toggleCcSwitchAgent(button.dataset.agent));
-  });
-  m.querySelector("#ccs-toggle").addEventListener("click", toggleAllCcSwitchCandidates);
-  m.querySelector("#ccs-cancel").addEventListener("click", renderProviderList);
-  m.querySelector("#ccs-import").addEventListener("click", applyCcSwitchImport);
-  updateCcSwitchImportActions();
-}
-
-function updateCcSwitchImportActions() {
-  const selected = pvCcSwitchImport.selected;
-  const allSelected = pvCcSwitchImport.candidates.every((candidate) => selected.has(candidate.id));
-  const toggle = els.providersModal.querySelector("#ccs-toggle");
-  const submit = els.providersModal.querySelector("#ccs-import");
-  toggle.textContent = allSelected ? "清空" : "全选";
-  submit.textContent = `导入 ${selected.size} 个供应商`;
-  submit.disabled = selected.size === 0;
-  els.providersModal.querySelectorAll(".ccs-agent-toggle").forEach((button) => {
-    const candidates = pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === button.dataset.agent);
-    button.textContent = candidates.every((candidate) => selected.has(candidate.id)) ? "清空" : "全选";
-  });
-}
-
-function toggleCcSwitchAgent(agent) {
-  const candidates = pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === agent);
-  const shouldSelect = !candidates.every((candidate) => pvCcSwitchImport.selected.has(candidate.id));
-  for (const candidate of candidates) {
-    if (shouldSelect) pvCcSwitchImport.selected.add(candidate.id);
-    else pvCcSwitchImport.selected.delete(candidate.id);
   }
-  renderCcSwitchImport();
+  applyProbeStates();
+  renderCcBanner();
+  void autoProbeProviders();
+  void autoScanCcSwitch();
 }
 
-function toggleAllCcSwitchCandidates() {
-  const shouldSelect = !pvCcSwitchImport.candidates.every((candidate) => pvCcSwitchImport.selected.has(candidate.id));
-  pvCcSwitchImport.selected = shouldSelect
-    ? new Set(pvCcSwitchImport.candidates.map((candidate) => candidate.id))
-    : new Set();
-  renderCcSwitchImport();
+function onProvidersClick(event) {
+  const target = event.target.closest("[data-act]");
+  if (!target || target.disabled) return;
+  const id = target.dataset.id;
+  switch (target.dataset.act) {
+    case "add": return renderAddView();
+    case "edit": return openProviderEditor(id);
+    case "delete": return deleteProvider(id);
+    case "sync": return syncProviderFromList(id, target);
+    case "probe-all": return autoProbeProviders(true);
+    case "ccs-import": return importCcSwitchProviders();
+    default: return undefined;
+  }
 }
 
-async function applyCcSwitchImport() {
-  const button = els.providersModal.querySelector("#ccs-import");
+function providerSearchValues(row) {
+  const values = [row.family, ...(row.members || [])];
+  for (const config of [row.primary, ...(row.memberConfigs || [])]) {
+    if (config) values.push(config.name, config.baseUrl, config.api, config.keyLabel);
+  }
+  return values.map((value) => String(value || "").toLowerCase());
+}
+
+function providerMatchesQuery(row) {
+  return !pvState.query || providerSearchValues(row).some((value) => value.includes(pvState.query));
+}
+
+function matchingProviderModels(row) {
+  const models = Array.isArray(row.primary && row.primary.models) ? row.primary.models : [];
+  return models.filter((model) => [model && model.id, model && model.name].some((value) => String(value || "").toLowerCase().includes(pvState.query)));
+}
+
+function providerSearchResults(families) {
+  if (!pvState.query) return families.map((row) => ({ type: "provider", row }));
+  return families.flatMap((row) => [
+    ...(providerMatchesQuery(row) ? [{ type: "provider", row }] : []),
+    ...matchingProviderModels(row).map((model) => ({ type: "model", row, model })),
+  ]);
+}
+
+function providerSearchCount(families) {
+  return pvState.query ? `${providerSearchResults(families).length} 个结果` : `${families.length} 个供应商`;
+}
+
+function renderProviderRows(families) {
+  const body = providerSearchResults(families).map((result) => (result.type === "model" ? renderModelSearchRow(result.row, result.model) : renderProviderRow(result.row))).join("");
+  return body || `<div class="ui-empty">没有匹配的供应商或模型</div>`;
+}
+
+function renderProviderRow(row) {
+  const p = row.primary || {};
+  const models = Array.isArray(p.models) ? p.models : [];
+  const name = p.name || row.family;
+  const tags = `<span class="prov-tag">${esc(apiShort(p.api))}</span>` +
+    (row.family === OPENCODE_GO_PROVIDER_ID ? `<span class="prov-tag accent">订阅</span>` : "") +
+    (row.members.length > 1 ? `<span class="prov-tag">${row.members.length} 个 Key</span>` : "");
+  return `<div class="prov-row pv-row" data-family="${esc(row.family)}"><span class="ui-dot" data-probe-dot></span>` +
+    `<button class="prov-row-main pv-edit" type="button" data-act="edit" data-id="${esc(row.family)}" aria-label="编辑「${esc(name)}」">` +
+    `<span class="prov-row-title"><span>${esc(name)}</span>${tags}</span>` +
+    `<span class="prov-row-sub">${esc(hostLabel(p.baseUrl))} · ${models.length ? `${models.length} 个模型` : "模型来自内置目录"} · <span data-probe-text>未检测</span></span></button>` +
+    `<div class="prov-row-actions">` +
+    `<button class="ui-icon-btn pv-sync" type="button" data-act="sync" data-id="${esc(row.family)}" aria-label="同步「${esc(name)}」的模型" data-tip="同步模型">${ICONS.refresh}</button>` +
+    `<button class="ui-icon-btn danger pv-del" type="button" data-act="delete" data-id="${esc(row.family)}" aria-label="删除「${esc(name)}」" data-tip="删除">${ICONS.trash}</button>` +
+    `</div></div>`;
+}
+
+function renderModelSearchRow(row, model) {
+  const providerName = row.primary && row.primary.name ? row.primary.name : row.family;
+  return `<div class="prov-row model pv-model-row"><span class="ui-dot" style="visibility:hidden"></span>` +
+    `<button class="prov-row-main pv-edit" type="button" data-act="edit" data-id="${esc(row.family)}">` +
+    `<span class="prov-row-title"><span>${esc(model.name || model.id)}</span><span class="prov-tag accent">模型</span></span>` +
+    `<span class="prov-row-sub">${esc(providerName)} · ${esc(model.id || "")}</span></button></div>`;
+}
+
+function probeKey(row) {
+  const p = row.primary || {};
+  return JSON.stringify([p.baseUrl, p.api, p.apiKey, p.headers]);
+}
+
+function probeView(probe) {
+  if (!probe) return { dot: "", text: "未检测", tone: "" };
+  switch (probe.state) {
+    case "checking": return { dot: "checking", text: "检测中…", tone: "" };
+    case "ok": return { dot: "ok", text: `可用 · ${probe.latencyMs} ms`, tone: "ok", tip: `接口返回 ${probe.modelCount} 个模型` };
+    case "auth": return { dot: "auth", text: "Key 无效或没有权限", tone: "bad", tip: probe.error };
+    case "offline": return { dot: "offline", text: probe.error === "连接超时" ? "连接超时" : "无法连接", tone: "warn", tip: probe.error };
+    case "unknown": return { dot: "", text: "接口不提供模型列表", tone: "", tip: probe.error };
+    case "skipped": return { dot: "", text: "未检测", tone: "", tip: probe.error };
+    default: return { dot: "error", text: probe.status ? `异常 · HTTP ${probe.status}` : "检测失败", tone: "bad", tip: probe.error };
+  }
+}
+
+function applyProbeStates(onlyFamily) {
+  const list = providerPanel()?.querySelector("#pv-list");
+  if (!list) return;
+  for (const rowEl of list.querySelectorAll(".prov-row[data-family]")) {
+    if (onlyFamily && rowEl.dataset.family !== onlyFamily) continue;
+    const view = probeView(pvState.probes.get(rowEl.dataset.family));
+    const dot = rowEl.querySelector("[data-probe-dot]");
+    const text = rowEl.querySelector("[data-probe-text]");
+    if (dot) dot.className = `ui-dot${view.dot ? ` ${view.dot}` : ""}`;
+    if (text) {
+      text.className = view.tone;
+      text.textContent = view.text;
+      if (view.tip) text.dataset.tip = view.tip; else delete text.dataset.tip;
+    }
+  }
+}
+
+/** 打开列表即检测：只请求各接口的模型列表，并发 4 个；5 分钟内的结果直接复用。 */
+async function autoProbeProviders(force = false) {
+  const families = pvState.data?.families || [];
+  const queue = families.filter((row) => {
+    const cached = pvState.probes.get(row.family);
+    return force || !cached || cached.key !== probeKey(row) || (cached.state !== "checking" && Date.now() - cached.at > PROBE_TTL_MS);
+  });
+  if (!queue.length) return;
+  for (const row of queue) pvState.probes.set(row.family, { key: probeKey(row), state: "checking", at: Date.now() });
+  applyProbeStates();
+  const worker = async () => {
+    while (queue.length) {
+      const row = queue.shift();
+      const p = row.primary || {};
+      let result;
+      try {
+        result = await api.probeProvider({ baseUrl: p.baseUrl, api: p.api || "openai-completions", apiKey: p.apiKey || "", headers: p.headers || {} });
+      } catch (error) {
+        result = { ok: false, error: errorText(error) };
+      }
+      pvState.probes.set(row.family, {
+        key: probeKey(row), at: Date.now(), state: result && result.ok ? result.state : "error",
+        latencyMs: result?.latencyMs, modelCount: result?.modelCount, status: result?.status, error: result?.error,
+      });
+      applyProbeStates(row.family);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, queue.length) }, worker));
+}
+
+function freshCcCandidates() {
+  const scan = pvState.ccs;
+  if (!scan || !scan.ok || !scan.found) return [];
+  const providers = pvState.data?.providers || {};
+  return scan.candidates.filter((candidate) => !providers[candidate.id]);
+}
+
+function renderCcBanner() {
+  const host = providerPanel()?.querySelector("#prov-ccs-banner");
+  if (!host) return;
+  const fresh = freshCcCandidates();
+  host.innerHTML = fresh.length
+    ? `<div class="prov-banner">${ICONS.import}<span>CC Switch 里有 ${fresh.length} 个供应商还没导入：${esc(fresh.slice(0, 3).map((item) => item.name).join("、"))}${fresh.length > 3 ? " 等" : ""}</span>` +
+      `<button class="btn prov-small" type="button" data-act="ccs-import">查看并导入</button></div>`
+    : "";
+}
+
+async function autoScanCcSwitch() {
+  if (!pvState.ccs) {
+    try { pvState.ccs = await api.scanCcSwitchProviders(); } catch { pvState.ccs = { ok: false }; }
+  }
+  renderCcBanner();
+}
+
+async function syncProviderFromList(family, button) {
+  if (!family || button.disabled) return;
   button.disabled = true;
-  button.textContent = "正在导入…";
-  const res = await api.importCcSwitchProviders([...pvCcSwitchImport.selected]);
+  button.classList.add("spinning");
+  createProviderDraft(family);
+  const name = pvDraft.fields.name || family;
+  let config;
+  try {
+    config = providerAutomationConfig();
+    if (!config.baseUrl) throw new Error("请先填写接口地址");
+  } catch (error) {
+    pvDraft = null;
+    button.disabled = false;
+    button.classList.remove("spinning");
+    toast(error.message, "warning");
+    return;
+  }
+  const res = await api.discoverProviderModels(config);
+  button.disabled = false;
+  button.classList.remove("spinning");
+  if (!res || !res.ok) {
+    pvDraft = null;
+    showErrorToast(`同步「${name}」失败`, (res && res.error) || "未知错误");
+    return;
+  }
+  const before = JSON.stringify(pvDraft.models);
+  pvDraft.models = mergeDiscoveredMetadata(pvDraft.models, res.models);
+  const fresh = newDiscoveredModels(res.models);
+  if (fresh.length) {
+    renderEditorView();
+    openDiscovery(fresh, res.discoveredCount, { autoSave: true });
+    return;
+  }
+  if (JSON.stringify(pvDraft.models) !== before) {
+    await saveProvider(`已同步「${name}」，补全了模型参数`);
+    return;
+  }
+  pvDraft = null;
+  toast(`「${name}」的模型列表已是最新`, "info");
+}
+
+// ---------------------------------------------------------------------------
+// 添加供应商：地址 + Key → 自动识别接口类型、拉取并补全模型 → 勾选保存
+// ---------------------------------------------------------------------------
+
+/** 从一段粘贴文本里拆出接口地址和 Key（env、JSON、curl 都行）。 */
+function parseConnectionText(text) {
+  const value = String(text || "");
+  const url = ((value.match(/https?:\/\/[^\s"'`<>]+/i) || [])[0] || "").replace(/[,;)\]}]+$/, "");
+  const rest = url ? value.replace(url, " ") : value;
+  const key =
+    (rest.match(/(?:api[_-]?key|key|token|secret|authorization)["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Za-z0-9._-]{12,})/i) || [])[1] ||
+    (rest.match(/Bearer\s+([A-Za-z0-9._-]{12,})/i) || [])[1] ||
+    (rest.match(/\b((?:sk|ak|pk)-[A-Za-z0-9._-]{12,}|op_[A-Za-z0-9._-]{12,})/) || [])[1] || "";
+  return { url, key };
+}
+
+function suggestProviderIdentity(baseUrl, presetId) {
+  const providers = pvState.data?.providers || {};
+  const preset = PROVIDER_PRESETS.find((item) => item.id === presetId) || PROVIDER_PRESETS.find((item) => sameEndpointHost(item.baseUrl, baseUrl));
+  let id = preset ? preset.id : "";
+  let name = preset ? preset.name : "";
+  if (!id) {
+    let url = null;
+    try { url = new URL(baseUrl); } catch { /* 地址无效时用通用 ID */ }
+    if (url) {
+      const host = url.hostname.toLowerCase();
+      if (/^(?:localhost|127\.|0\.0\.0\.0|\[::1\])/.test(host)) {
+        id = LOCAL_PORT_NAMES[url.port] || `local-${url.port || "server"}`;
+      } else {
+        const labels = host.split(".");
+        while (labels.length > 1 && TLD_LABELS.has(labels[labels.length - 1])) labels.pop();
+        const meaningful = labels.filter((label) => !GENERIC_HOST_LABELS.has(label));
+        id = meaningful[meaningful.length - 1] || labels[0] || "";
+      }
+    }
+    id = id.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "custom";
+    name = id.charAt(0).toUpperCase() + id.slice(1);
+  }
+  let unique = id;
+  for (let n = 2; providers[unique]; n++) unique = `${id}-${n}`;
+  return { id: unique, name };
+}
+
+function renderAddView(prefill = {}) {
+  pvState.add = {
+    baseUrl: prefill.baseUrl || "", apiKey: prefill.apiKey || "", preset: prefill.preset || "",
+    result: null, error: "", busy: false, selected: new Set(), query: "", id: "", name: "",
+  };
+  drawAddView();
+  providerPanel().querySelector("#pa-url")?.focus();
+}
+
+function drawAddView() {
+  const a = pvState.add;
+  let body = subHead("API 供应商", "添加供应商", "选一个常用服务或直接粘贴接口地址，连接后自动识别接口类型、拉取模型并补全价格与上下文。");
+  body += `<div class="prov-presets" role="group" aria-label="常用服务">${PROVIDER_PRESETS.map((preset) =>
+    `<button class="prov-chip" type="button" data-act="preset" data-preset="${preset.id}" aria-pressed="${a.preset === preset.id}">${esc(preset.name)}</button>`).join("")}</div>`;
+  body += `<div class="prov-fields prov-section">` +
+    fieldRow("接口地址", `<input type="text" id="pa-url" class="mono" placeholder="https://api.example.com/v1，也可以把地址和 Key 一起粘贴进来" value="${esc(a.baseUrl)}" autocomplete="off" spellcheck="false">`) +
+    fieldRow("API Key", `<input type="password" id="pa-key" class="mono" placeholder="sk-…，支持 $ENV_VAR；本地服务可留空" value="${esc(a.apiKey)}" autocomplete="off" spellcheck="false">${secretToggle("pa-key")}`) +
+    `</div>`;
+  body += `<div id="pa-result">${renderAddResult()}</div>`;
+  const actions = `<div class="prov-actions-left"><button class="btn" type="button" data-act="manual" id="pa-manual">手动配置</button></div>` +
+    (a.result
+      ? `<button class="btn" type="button" data-act="detect">重新识别</button><button class="btn btn-send" type="button" data-act="save-detected" id="pa-save"></button>`
+      : `<button class="btn btn-send" type="button" data-act="detect" id="pa-detect"${a.busy ? " disabled" : ""}>${a.busy ? "正在识别…" : "连接并识别"}</button>`);
+  const panel = setPanel(body, actions);
+  panel.onclick = onAddClick;
+  const urlInput = panel.querySelector("#pa-url");
+  const keyInput = panel.querySelector("#pa-key");
+  urlInput.addEventListener("input", () => {
+    a.baseUrl = urlInput.value;
+    const match = PROVIDER_PRESETS.find((preset) => sameEndpointHost(preset.baseUrl, urlInput.value.trim()));
+    if ((match?.id || "") !== a.preset) {
+      a.preset = match?.id || "";
+      panel.querySelectorAll("[data-preset]").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.preset === a.preset)));
+    }
+  });
+  urlInput.addEventListener("paste", (event) => {
+    const parsed = parseConnectionText(event.clipboardData?.getData("text"));
+    if (!parsed.url || !parsed.key) return;
+    event.preventDefault();
+    urlInput.value = a.baseUrl = parsed.url;
+    keyInput.value = a.apiKey = parsed.key;
+    urlInput.dispatchEvent(new Event("input"));
+    toast("已从粘贴内容拆出接口地址和 Key，正在识别…", "info", 2500);
+    void detectAddProvider();
+  });
+  keyInput.addEventListener("input", () => { a.apiKey = keyInput.value; });
+  for (const input of [urlInput, keyInput]) {
+    input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !a.busy) void detectAddProvider(); });
+  }
+  if (a.result) bindAddResult(panel);
+}
+
+function renderAddResult() {
+  const a = pvState.add;
+  if (a.busy) return '<div class="pv-loading"><span class="spinner"></span><span>正在连接接口并识别模型…</span></div>';
+  if (a.error) {
+    return `<div class="prov-error" role="alert">${esc(a.error)}<div class="prov-error-actions">` +
+      `<button class="btn prov-small" type="button" data-act="detect">重试</button><button class="btn prov-small" type="button" data-act="manual">改为手动配置</button></div></div>`;
+  }
+  if (!a.result) return "";
+  const r = a.result;
+  return `<div class="prov-detected">${ICONS.check}<span>已连接 · <b>${esc(apiShort(r.api))}</b> · 发现 ${r.discoveredCount} 个模型` +
+    `${r.enrichedCount ? ` · 自动补全 ${r.enrichedCount} 项参数` : ""}</span></div>` +
+    `<div class="prov-section"><div class="prov-grid-2">` +
+    `<label class="prov-json">名称<input type="text" id="pa-name" value="${esc(a.name)}" placeholder="显示在模型选择器里"></label>` +
+    `<label class="prov-json">ID<input type="text" id="pa-id" class="mono" value="${esc(a.id)}" placeholder="字母、数字与 . _ -"></label></div></div>` +
+    `<div class="prov-section"><div class="prov-section-head"><div><h5>选择模型</h5><p>${r.models.length > PICK_ALL_LIMIT ? "模型较多，请勾选需要的；之后可随时在列表里同步添加。" : "默认全部添加，可取消不需要的。"}</p></div></div>` +
+    pickToolbar("pa") + `<div class="prov-pick-list" id="pa-list"></div></div>`;
+}
+
+function bindAddResult(panel) {
+  const a = pvState.add;
+  panel.querySelector("#pa-name").addEventListener("input", (event) => { a.name = event.target.value; });
+  panel.querySelector("#pa-id").addEventListener("input", (event) => { a.id = event.target.value; });
+  bindPicker(panel, "pa", {
+    models: () => a.result.models, selected: a.selected, query: () => a.query, setQuery: (value) => { a.query = value; },
+    onChange: () => {
+      const save = panel.querySelector("#pa-save");
+      save.textContent = `保存（${a.selected.size} 个模型）`;
+      save.disabled = a.selected.size === 0;
+    },
+  });
+}
+
+function onAddClick(event) {
+  const target = event.target.closest("[data-act]");
+  if (!target || target.disabled) return;
+  const a = pvState.add;
+  switch (target.dataset.act) {
+    case "back":
+      pvState.add = null;
+      return renderCurrentPage();
+    case "toggle-secret": return toggleSecret(target);
+    case "preset": {
+      const preset = PROVIDER_PRESETS.find((item) => item.id === target.dataset.preset);
+      if (!preset) return undefined;
+      Object.assign(a, { preset: preset.id, baseUrl: preset.baseUrl, result: null, error: "" });
+      if (preset.apiKey && !a.apiKey) a.apiKey = preset.apiKey;
+      drawAddView();
+      // 本地服务不需要 Key：点了就直接识别；云服务把光标放到 Key 上。
+      if (preset.local) return detectAddProvider();
+      providerPanel().querySelector("#pa-key")?.focus();
+      return undefined;
+    }
+    case "detect": return detectAddProvider();
+    case "save-detected": return saveDetectedProvider(target);
+    case "manual": {
+      const preset = PROVIDER_PRESETS.find((item) => item.id === a.preset);
+      const identity = suggestProviderIdentity(a.result?.baseUrl || a.baseUrl.trim(), a.preset);
+      const prefill = { baseUrl: a.result?.baseUrl || a.baseUrl.trim(), apiKey: a.apiKey.trim(), api: a.result?.api,
+        id: a.id || (a.baseUrl.trim() ? identity.id : ""), name: a.name || (preset ? preset.name : "") };
+      if (a.result) prefill.models = a.result.models.filter((model) => a.selected.has(model.id));
+      pvState.add = null;
+      return openProviderEditor(null, prefill);
+    }
+    default: return undefined;
+  }
+}
+
+async function detectAddProvider() {
+  const a = pvState.add;
+  if (!a || a.busy) return;
+  a.baseUrl = a.baseUrl.trim();
+  a.apiKey = a.apiKey.trim();
+  if (!a.baseUrl) {
+    toast("请先填写接口地址", "warning");
+    providerPanel().querySelector("#pa-url")?.focus();
+    return;
+  }
+  Object.assign(a, { busy: true, error: "", result: null });
+  drawAddView();
+  const res = await api.detectProvider({ baseUrl: a.baseUrl, apiKey: a.apiKey });
+  if (pvState.add !== a) return;
+  a.busy = false;
+  if (!res || !res.ok) {
+    a.error = `${(res && res.error) || "识别失败"}。请检查地址和 Key；接口不提供模型列表时可以改为手动配置。`;
+    drawAddView();
+    return;
+  }
+  const identity = suggestProviderIdentity(res.baseUrl, a.preset);
+  Object.assign(a, { result: res, baseUrl: res.baseUrl, id: identity.id, name: identity.name, query: "" });
+  a.selected = new Set(res.models.length <= PICK_ALL_LIMIT ? res.models.map((model) => model.id) : []);
+  drawAddView();
+}
+
+async function saveDetectedProvider(button) {
+  const a = pvState.add;
+  const id = a.id.trim();
+  if (!id || !/^[a-z0-9][a-z0-9._-]*$/i.test(id)) {
+    toast("ID 只能包含字母、数字与 . _ -", "warning");
+    providerPanel().querySelector("#pa-id")?.focus();
+    return;
+  }
+  if (pvState.data.providers[id]) {
+    toast(`ID「${id}」已存在，请换一个`, "warning");
+    providerPanel().querySelector("#pa-id")?.focus();
+    return;
+  }
+  const models = a.result.models.filter((model) => a.selected.has(model.id));
+  if (!models.length) {
+    toast("至少选择一个模型", "warning");
+    return;
+  }
+  const config = { baseUrl: a.result.baseUrl, api: a.result.api, models };
+  if (a.name.trim()) config.name = a.name.trim();
+  if (a.apiKey) config.apiKey = a.apiKey;
+  button.disabled = true;
+  const res = await api.saveProviderFamily(id, { [id]: config });
   if (!res || !res.ok) {
     button.disabled = false;
-    updateCcSwitchImportActions();
-    showErrorToast((res && res.error) || "CC Switch 导入失败", res && res.detail);
+    showErrorToast((res && res.error) || "保存失败", res && res.detail);
     return;
   }
-  const skipped = res.skipped ? `，跳过 ${res.skipped} 条不完整配置` : "";
-  pvCcSwitchImport = null;
-  applyModelsChangeResult(res, `已从 CC Switch 导入 ${res.imported} 个供应商${skipped}`);
+  pvState.add = null;
+  pvState.page = "providers";
+  await afterModelsChange(res, `已添加「${config.name || id}」`);
 }
 
-function pvField(label, controlHtml) {
-  return `<label class="pv-field"><span class="pv-label">${label}</span>${controlHtml}</label>`;
+// ---------------------------------------------------------------------------
+// 可勾选的模型列表（添加时选择 / 同步发现的新模型）
+// ---------------------------------------------------------------------------
+
+function pickToolbar(prefix) {
+  return `<div class="prov-pick-toolbar"><label class="prov-search">${ICONS.search}` +
+    `<input type="search" id="${prefix}-search" aria-label="搜索模型" placeholder="搜索模型 ID 或名称"></label>` +
+    `<button class="btn prov-small" type="button" id="${prefix}-toggle">全选</button></div>`;
 }
 
-function renderPvApiField(value) {
-  const selected = PROVIDER_APIS.find((apiType) => apiType.id === value) || PROVIDER_APIS[0];
-  return (
-    `<div class="pv-field">` +
-    `<span class="pv-label" id="pv-api-label">API 类型</span>` +
-    UiSelect.markup({
-      triggerId: "pv-api",
-      valueId: "pv-api-value",
-      menuId: "pv-api-menu",
-      labelledBy: "pv-api-label pv-api-value",
-      name: "pv-api",
-      value: selected.id,
-      valueTip: true,
-      options: PROVIDER_APIS.map((apiType) => ({
-        value: apiType.id,
-        label: apiType.label,
-        attrs: { "data-pv-api": apiType.id },
-      })),
-    }) +
-    `</div>`
-  );
-}
-
-/** 统一绑定：UiSelect 接管 API 下拉的开关/选中/键盘，这里只同步表单草稿 */
-function bindPvApiSelect() {
-  const modal = els.providersModal;
-  if (!modal || typeof window === "undefined" || !window.UiSelect) return;
-  window.UiSelect.bind(modal);
-  if (modal.dataset.pvSelectWired === "1") return;
-  modal.dataset.pvSelectWired = "1";
-  modal.addEventListener("ui-select:change", (e) => {
-    if (e.detail && e.detail.name === "pv-api" && pvDraft) pvDraft.fields.api = e.detail.value;
+function bindPicker(panel, prefix, source) {
+  const list = panel.querySelector(`#${prefix}-list`);
+  const search = panel.querySelector(`#${prefix}-search`);
+  const toggle = panel.querySelector(`#${prefix}-toggle`);
+  const visible = () => {
+    const query = source.query();
+    return source.models().filter((model) => !query || model.id.toLowerCase().includes(query) || String(model.name || "").toLowerCase().includes(query));
+  };
+  const sync = () => {
+    const shown = visible();
+    toggle.textContent = shown.length && shown.every((model) => source.selected.has(model.id)) ? "清空" : "全选";
+    source.onChange();
+  };
+  const draw = () => {
+    const matches = visible();
+    const shown = matches.slice(0, PICK_RENDER_LIMIT);
+    list.innerHTML = shown.length
+      ? shown.map((model) => {
+        const meta = modelMetaSummary(model);
+        return `<label class="prov-pick"><input type="checkbox" data-model="${esc(model.id)}"${source.selected.has(model.id) ? " checked" : ""}>` +
+          `<span class="prov-pick-main"><span class="prov-pick-title"><span>${esc(model.name || model.id)}</span>${modelBadges(model)}</span>` +
+          `<span class="prov-pick-sub">${esc(model.id)}${meta.length ? ` · ${esc(meta.join(" · "))}` : ""}</span></span></label>`;
+      }).join("") + (matches.length > shown.length ? `<div class="prov-pick-limit">只显示前 ${shown.length} 个结果，请缩小搜索范围</div>` : "")
+      : '<div class="prov-model-empty">没有匹配的模型</div>';
+    sync();
+  };
+  list.addEventListener("change", (event) => {
+    const input = event.target.closest("input[data-model]");
+    if (!input) return;
+    if (input.checked) source.selected.add(input.dataset.model);
+    else source.selected.delete(input.dataset.model);
+    sync();
   });
+  search.value = source.query();
+  search.addEventListener("input", () => { source.setQuery(search.value.trim().toLowerCase()); draw(); });
+  toggle.addEventListener("click", () => {
+    const shown = visible();
+    const select = !shown.length || !shown.every((model) => source.selected.has(model.id));
+    for (const model of shown) {
+      if (select) source.selected.add(model.id);
+      else source.selected.delete(model.id);
+    }
+    draw();
+  });
+  draw();
 }
 
 // ---------------------------------------------------------------------------
-// 供应商表单草稿：表单字段与模型列表（含未暴露字段）全量保真编辑
-// 模型用可视化子表单编辑（思考 / 图片 / 上下文 / 思考强度映射 / 价格）
+// 编辑供应商（含手动添加）
 // ---------------------------------------------------------------------------
 
-/** @type {{editingId: string|null, existing: object|null, fields: object, models: object[]}|null} */
-let pvDraft = null;
-let pvDiscovery = null;
+function createProviderDraft(familyId, prefill = {}) {
+  const all = pvState.data?.providers || {};
+  const members = familyId ? Object.entries(all).filter(([id, config]) => pvProviderFamily(id, config) === familyId) : [];
+  const primary = (familyId && all[familyId]) || (members[0] && members[0][1]) || {};
+  pvDraft = {
+    editingId: familyId || null,
+    existingById: Object.fromEntries(members), // 保存时合并，保留 oauth / modelOverrides 等未暴露字段
+    fields: {
+      id: familyId || prefill.id || "",
+      name: primary.name || prefill.name || "",
+      baseUrl: primary.baseUrl || prefill.baseUrl || "",
+      api: primary.api || prefill.api || "openai-completions",
+      headersText: primary.headers && typeof primary.headers === "object"
+        ? Object.entries(primary.headers).map(([k, v]) => `${k}: ${v}`).join("\n") : "",
+      compatOff: !!(primary.compat && primary.compat.supportsDeveloperRole === false),
+    },
+    keys: pvLoadKeys(all, familyId || "", primary.apiKey || prefill.apiKey || ""),
+    models: Array.isArray(primary.models) ? JSON.parse(JSON.stringify(primary.models)) : JSON.parse(JSON.stringify(prefill.models || [])),
+  };
+  pvBaseline = pvDraftSnapshot();
+  return pvDraft;
+}
+
+function openProviderEditor(familyId, prefill) {
+  createProviderDraft(familyId, prefill);
+  renderEditorView();
+}
 
 function providerHeadersFromDraft() {
   const headers = {};
@@ -896,24 +1250,294 @@ function providerHeadersFromDraft() {
 function providerAutomationConfig() {
   const fields = pvDraft.fields;
   const firstKey = (pvDraft.keys || []).find((key) => String(key.apiKey || "").trim()) || {};
-  return {
-    baseUrl: fields.baseUrl.trim(),
-    api: fields.api,
-    apiKey: String(firstKey.apiKey || "").trim(),
-    headers: providerHeadersFromDraft(),
-  };
+  return { baseUrl: fields.baseUrl.trim(), api: fields.api, apiKey: String(firstKey.apiKey || "").trim(), headers: providerHeadersFromDraft() };
 }
 
+function modelNeedsMetadata(model) {
+  return !model.contextWindow || !model.maxTokens;
+}
+
+function mergeDiscoveredMetadata(models, discovered) {
+  const byId = new Map(discovered.map((model) => [model.id, model]));
+  return models.map((model) => ({ ...(byId.get(model.id) || {}), ...model }));
+}
+
+function newDiscoveredModels(discovered) {
+  const existing = new Set(pvDraft.models.map((model) => model.id));
+  return discovered.filter((model) => !existing.has(model.id));
+}
+
+function renderApiSelect(value) {
+  const selected = PROVIDER_APIS.find((apiType) => apiType.id === value) || PROVIDER_APIS[0];
+  return UiSelect.markup({
+    triggerId: "pv-api", valueId: "pv-api-value", menuId: "pv-api-menu", ariaLabel: "API 类型", name: "pv-api",
+    value: selected.id, valueTip: true,
+    options: PROVIDER_APIS.map((apiType) => ({ value: apiType.id, label: apiType.label, attrs: { "data-pv-api": apiType.id } })),
+  });
+}
+
+function keysHtml() {
+  const keys = pvDraft.keys;
+  const multi = keys.length > 1;
+  return `<div class="prov-key-list" id="pv-keys">` + keys.map((key, index) =>
+    `<div class="prov-key-row">` +
+    (multi ? `<input type="text" class="pv-key-label" data-i="${index}" placeholder="${index === 0 ? "默认" : "备注"}" value="${esc(key.label || "")}" aria-label="Key 备注">` : "") +
+    `<input type="password" class="pv-key-value" data-i="${index}" placeholder="sk-… 或 $ENV_VAR" value="${esc(key.apiKey || "")}" autocomplete="off" spellcheck="false" aria-label="API Key">` +
+    `<button class="ui-icon-btn" type="button" data-act="toggle-secret" aria-label="显示或隐藏 Key" data-tip="显示 / 隐藏">${ICONS.eye}</button>` +
+    (multi ? `<button class="ui-icon-btn danger pv-key-del" type="button" data-act="del-key" data-i="${index}" aria-label="删除这个 Key" data-tip="删除">${ICONS.trash}</button>` : "") +
+    `</div>`).join("") +
+    `<div><button class="prov-link" type="button" data-act="add-key" id="pv-key-add">+ 添加备用 Key</button></div></div>`;
+}
+
+function modelBadges(model) {
+  const badges = [];
+  if (model.reasoning) badges.push('<span class="prov-tag accent">思考</span>');
+  if (Array.isArray(model.input) && model.input.includes("image")) badges.push('<span class="prov-tag accent">图片</span>');
+  if (model.imageGeneration === true || IMAGE_MODEL_PATTERN.test(String(model.id || ""))) badges.push('<span class="prov-tag accent">生图</span>');
+  const mapKeys = model.thinkingLevelMap
+    ? Object.entries(model.thinkingLevelMap).filter(([, value]) => value !== null && value !== undefined).map(([key]) => key) : [];
+  if (mapKeys.length) badges.push(`<span class="prov-tag" data-tip="思考强度映射">映射 ${esc(mapKeys.join("/"))}</span>`);
+  return badges.join("");
+}
+
+function modelRowsHtml() {
+  if (!pvDraft.models.length) return '<div class="prov-model-empty">还没有模型：点「同步模型」从接口拉取，或手动添加。</div>';
+  return pvDraft.models.map((model, index) => {
+    const meta = modelMetaSummary(model);
+    const label = model.name || model.id || "（未命名）";
+    return `<div class="prov-model pm-row"><button class="prov-model-main pm-edit" type="button" data-act="edit-model" data-i="${index}">` +
+      `<span class="prov-model-title"><span>${esc(label)}</span>${modelBadges(model)}</span>` +
+      `<span class="prov-model-sub">${esc(model.id || "")}${meta.length ? ` · ${esc(meta.join(" · "))}` : ""}</span></button>` +
+      `<button class="ui-icon-btn danger pm-del" type="button" data-act="del-model" data-i="${index}" aria-label="删除模型「${esc(label)}」" data-tip="删除">${ICONS.trash}</button></div>`;
+  }).join("");
+}
+
+function renderEditorView() {
+  pmBaseline = null;
+  const d = pvDraft;
+  const f = d.fields;
+  const isEdit = !!d.editingId;
+  const displayName = f.name || d.editingId || "";
+  let body = subHead("API 供应商", isEdit ? `编辑「${displayName}」` : "手动添加供应商",
+    isEdit ? `ID：${esc(d.editingId)}` : "完整配置接口、Key 与模型。想更快接入，可以返回用「添加供应商」自动识别。");
+  body += `<div class="prov-section"><div class="prov-section-head"><h5>连接</h5></div><div class="prov-fields">` +
+    (isEdit ? "" : fieldRow("供应商 ID", `<input type="text" id="pv-id" class="mono" placeholder="如 ollama / my-proxy" value="${esc(f.id)}">`)) +
+    fieldRow("名称", `<input type="text" id="pv-name" placeholder="显示在模型选择器里，如 本地 Ollama" value="${esc(f.name)}">`) +
+    fieldRow("接口地址", `<input type="text" id="pv-baseurl" class="mono" placeholder="如 http://localhost:11434/v1" value="${esc(f.baseUrl)}">`) +
+    fieldRow("API 类型", `${renderApiSelect(f.api)}<button class="btn prov-small" type="button" data-act="redetect" id="pv-redetect" data-tip="按地址和 Key 自动判断接口类型">自动识别</button>`) +
+    fieldRow(`API Key${d.keys.length > 1 ? `（${d.keys.length}）` : ""}`, keysHtml(), d.keys.length > 1 ? "请求失败时按顺序切换" : "") +
+    `</div></div>`;
+  body += `<div class="prov-section"><div class="prov-section-head"><h5>模型（${d.models.length}）</h5><div class="prov-section-actions">` +
+    (d.models.some(modelNeedsMetadata) ? `<button class="btn prov-small" type="button" data-act="enrich" id="pm-enrich" data-tip="补全价格、上下文、输出上限与思考配置">补全参数</button>` : "") +
+    `<button class="btn prov-small" type="button" data-act="discover" id="pm-discover" data-tip="从接口拉取模型列表，补全已有模型并添加新模型">同步模型</button>` +
+    `<button class="btn prov-small" type="button" data-act="add-model" id="pm-add">添加模型</button></div></div>` +
+    `<div class="prov-models" id="pm-list">${modelRowsHtml()}</div></div>`;
+  body += `<details class="prov-details"${f.headersText || f.compatOff ? " open" : ""}><summary>高级</summary><div class="prov-details-body">` +
+    `<label class="prov-check"><input type="checkbox" id="pv-compat"${f.compatOff ? " checked" : ""}> 兼容模式：不发送 developer 角色（已配置的思考强度映射仍然生效）</label>` +
+    `<label class="prov-json">自定义请求头：每行一个 Key: Value，值可用 $ENV_VAR<textarea id="pv-headers" rows="3" placeholder="x-secret: $MY_SECRET">${esc(f.headersText)}</textarea></label>` +
+    `</div></details>`;
+  const actions = (isEdit ? `<div class="prov-actions-left"><button class="btn prov-danger" type="button" data-act="delete-provider" id="pv-delete">删除供应商</button></div>` : "") +
+    `<button class="btn" type="button" data-act="back" id="pv-back">取消</button>` +
+    `<button class="btn btn-send" type="button" data-act="save" id="pv-save">${isEdit ? "保存" : "添加"}</button>`;
+  const panel = setPanel(body, actions);
+  panel.onclick = onEditorClick;
+  const bind = (selector, key, isCheck) => {
+    const el = panel.querySelector(selector);
+    if (el) el.addEventListener(isCheck ? "change" : "input", () => { f[key] = isCheck ? el.checked : el.value; });
+  };
+  bind("#pv-id", "id");
+  bind("#pv-name", "name");
+  bind("#pv-baseurl", "baseUrl");
+  bind("#pv-headers", "headersText");
+  bind("#pv-compat", "compatOff", true);
+  panel.querySelectorAll(".pv-key-value").forEach((input) => input.addEventListener("input", () => { pvDraft.keys[Number(input.dataset.i)].apiKey = input.value; }));
+  panel.querySelectorAll(".pv-key-label").forEach((input) => input.addEventListener("input", () => { pvDraft.keys[Number(input.dataset.i)].label = input.value; }));
+}
+
+async function onEditorClick(event) {
+  const target = event.target.closest("[data-act]");
+  if (!target || target.disabled) return;
+  const index = Number(target.dataset.i);
+  switch (target.dataset.act) {
+    case "back":
+      if (!(await confirmProviderDraft())) return;
+      pvState.page = "providers";
+      renderCurrentPage();
+      return;
+    case "save": await saveProvider(); return;
+    case "delete-provider": await deleteProvider(pvDraft.editingId, { skipDraftCheck: true }); return;
+    case "redetect": await redetectApi(target); return;
+    case "discover": await discoverProviderModels(target); return;
+    case "enrich": await enrichDraftModels(target); return;
+    case "add-model": renderModelForm(null); return;
+    case "edit-model": renderModelForm(index); return;
+    case "del-model": {
+      const model = pvDraft.models[index];
+      const ok = await confirmDialog({ title: "删除模型", message: `确定从该供应商删除模型「${model.name || model.id}」吗？`, okText: "删除", danger: true });
+      if (!ok) return;
+      pvDraft.models.splice(index, 1);
+      renderEditorView();
+      return;
+    }
+    case "toggle-secret": toggleSecret(target); return;
+    case "add-key":
+      pvDraft.keys.push({ id: "", label: "", apiKey: "" });
+      renderEditorView();
+      [...providerPanel().querySelectorAll(".pv-key-value")].pop()?.focus();
+      return;
+    case "del-key":
+      if (pvDraft.keys.length <= 1) return;
+      pvDraft.keys.splice(index, 1);
+      renderEditorView();
+      return;
+    default:
+  }
+}
+
+async function redetectApi(button) {
+  let config;
+  try {
+    config = providerAutomationConfig();
+    if (!config.baseUrl) throw new Error("请先填写接口地址");
+  } catch (error) {
+    toast(error.message, "warning");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "识别中…";
+  const res = await api.detectProvider({ baseUrl: config.baseUrl, apiKey: config.apiKey, headers: config.headers });
+  if (!pvDraft) return;
+  button.disabled = false;
+  button.textContent = "自动识别";
+  if (!res || !res.ok) {
+    showErrorToast("自动识别失败", (res && res.error) || "未知错误");
+    return;
+  }
+  pvDraft.fields.api = res.api;
+  pvDraft.fields.baseUrl = res.baseUrl;
+  const fresh = newDiscoveredModels(res.models).length;
+  renderEditorView();
+  toast(`识别为 ${apiShort(res.api)}${fresh ? `；接口还有 ${fresh} 个模型未添加，可点「同步模型」` : ""}`, "info", 4000);
+}
+
+async function enrichDraftModels(button) {
+  if (!pvDraft.models.length) return;
+  let config;
+  try {
+    config = providerAutomationConfig();
+  } catch (error) {
+    toast(error.message, "warning");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "补全中…";
+  const res = await api.enrichProviderModels(config, pvDraft.models, { overwrite: false });
+  if (!pvDraft) return;
+  if (!res || !res.ok) {
+    button.disabled = false;
+    button.textContent = "补全参数";
+    showErrorToast((res && res.error) || "模型参数补全失败", res && res.detail);
+    return;
+  }
+  pvDraft.models = res.models;
+  renderEditorView();
+  if (!res.enrichedCount && res.catalogWarning) toast(`没有补全任何参数（${res.catalogWarning}）`, "warning");
+  else toast(res.enrichedCount ? `已补全 ${res.enrichedCount} 项模型参数` : "模型参数已经完整", "info");
+}
+
+async function discoverProviderModels(button) {
+  let config;
+  try {
+    config = providerAutomationConfig();
+    if (!config.baseUrl) throw new Error("请先填写接口地址");
+  } catch (error) {
+    toast(error.message, "warning");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "同步中…";
+  const res = await api.discoverProviderModels(config);
+  if (!pvDraft) return;
+  if (!res || !res.ok) {
+    button.disabled = false;
+    button.textContent = "同步模型";
+    showErrorToast((res && res.error) || "同步模型失败", res && res.detail);
+    return;
+  }
+  pvDraft.models = mergeDiscoveredMetadata(pvDraft.models, res.models);
+  const fresh = newDiscoveredModels(res.models);
+  if (!fresh.length) {
+    renderEditorView();
+    toast(`已同步 ${res.discoveredCount} 个模型，列表已是最新`, "info");
+    return;
+  }
+  openDiscovery(fresh, res.discoveredCount);
+}
+
+function openDiscovery(models, discoveredCount, options = {}) {
+  pvDiscovery = {
+    models, discoveredCount, query: "", autoSave: !!options.autoSave,
+    selected: new Set(models.length <= PICK_ALL_LIMIT ? models.map((model) => model.id) : []),
+  };
+  renderModelDiscovery();
+}
+
+function renderModelDiscovery() {
+  const d = pvDiscovery;
+  const providerName = pvDraft.fields.name || pvDraft.editingId || "供应商";
+  const body = subHead(providerName, "选择要添加的模型",
+    `接口共 ${d.discoveredCount} 个模型，其中 ${d.models.length} 个还没添加；价格与上下文已自动补全。`) +
+    pickToolbar("pmd") + `<div class="prov-pick-list" id="pmd-list"></div>`;
+  const actions = `<button class="btn" type="button" data-act="back" id="pmd-cancel">${d.autoSave ? "跳过" : "取消"}</button>` +
+    `<button class="btn btn-send" type="button" data-act="apply" id="pmd-apply"></button>`;
+  const panel = setPanel(body, actions);
+  panel.onclick = (event) => {
+    const target = event.target.closest("[data-act]");
+    if (!target || target.disabled) return;
+    if (target.dataset.act === "back") {
+      pvDiscovery = null;
+      renderEditorView();
+    } else if (target.dataset.act === "apply") {
+      void applyDiscoveredModels();
+    }
+  };
+  bindPicker(panel, "pmd", {
+    models: () => d.models, selected: d.selected, query: () => d.query, setQuery: (value) => { d.query = value; },
+    onChange: () => {
+      const apply = panel.querySelector("#pmd-apply");
+      apply.textContent = d.autoSave ? `添加 ${d.selected.size} 个模型并保存` : `添加 ${d.selected.size} 个模型`;
+      apply.disabled = d.selected.size === 0;
+    },
+  });
+  panel.querySelector("#pmd-search").focus();
+}
+
+async function applyDiscoveredModels() {
+  const d = pvDiscovery;
+  const selected = d.models.filter((model) => d.selected.has(model.id));
+  pvDraft.models.push(...selected);
+  pvDiscovery = null;
+  if (d.autoSave) {
+    await saveProvider(`已同步「${pvDraft.fields.name || pvDraft.editingId}」，新增 ${selected.length} 个模型`);
+    return;
+  }
+  renderEditorView();
+  toast(`已添加 ${selected.length} 个模型（参数已自动补全），记得保存`, "info");
+}
+
+// ---------------------------------------------------------------------------
+// 模型表单
+// ---------------------------------------------------------------------------
+
 const PV_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const PV_LEVEL_LABEL = {
-  off: "off（关闭）",
-  minimal: "minimal",
-  low: "low",
-  medium: "medium",
-  high: "high",
-  xhigh: "xhigh",
-  max: "max",
-};
+const MODEL_COST_FIELDS = [
+  ["input", "input"],
+  ["output", "output"],
+  ["cacheread", "cacheRead"],
+  ["cachewrite", "cacheWrite"],
+];
+const MODEL_COST_LABELS = { input: "输入", output: "输出", cacheread: "缓存读取", cachewrite: "缓存写入" };
+const MODEL_ADVANCED_KEYS = ["inputLimits", "promptCache", "samplingParams", "compat"];
 
 /** 大小简写解析：258k / 1m / 1.5m / 131072 → 数字；无效返回 null */
 function parseSizeInput(s) {
@@ -945,13 +1569,6 @@ function isValidTimeZone(name) {
   }
 }
 
-const MODEL_COST_FIELDS = [
-  ["input", "input"],
-  ["output", "output"],
-  ["cacheread", "cacheRead"],
-  ["cachewrite", "cacheWrite"],
-];
-
 /**
  * 读取模型表单价格（含峰谷）。返回 { cost }（undefined = 未配置）或 { error }。
  * 峰谷仅在开关开启时生效：低谷价与高峰时段需同时配置，高峰时段外按低谷价计费；
@@ -959,20 +1576,14 @@ const MODEL_COST_FIELDS = [
  */
 function readModelCostForm(m) {
   const enabled = m.querySelector("#pm-cost-peak-enabled").checked;
-  const read = (prefix) =>
-    MODEL_COST_FIELDS.map(([idSuffix]) => parseCostInput(m.querySelector(`#pm-cost-${prefix}${idSuffix}`).value));
+  const read = (prefix) => MODEL_COST_FIELDS.map(([idSuffix]) => parseCostInput(m.querySelector(`#pm-cost-${prefix}${idSuffix}`).value));
   const primary = read("");
   const offPeak = enabled ? read("offpeak-") : [];
   if (primary.some((value) => value === undefined) || offPeak.some((value) => value === undefined)) {
     return { error: "价格需为非负数字（可留空）" };
   }
   const hasPrimary = primary.some((value) => value != null);
-  const base = {
-    input: primary[0] ?? 0,
-    output: primary[1] ?? 0,
-    cacheRead: primary[2] ?? 0,
-    cacheWrite: primary[3] ?? 0,
-  };
+  const base = { input: primary[0] ?? 0, output: primary[1] ?? 0, cacheRead: primary[2] ?? 0, cacheWrite: primary[3] ?? 0 };
   if (!enabled) return { cost: hasPrimary ? base : undefined };
   const peakHours = m.querySelector("#pm-cost-peakhours").value.trim();
   const tz = m.querySelector("#pm-cost-tz").value.trim();
@@ -980,18 +1591,11 @@ function readModelCostForm(m) {
   if (!hasPrimary) return { error: "启用分时定价前请先填写价格" };
   if (!hasOffPeak && !peakHours) return { error: "已开启分时定价，请填写低谷价与高峰时段（或关闭开关）" };
   if (hasOffPeak !== !!peakHours) return { error: "低谷价与高峰时段需同时配置（高峰时段外按低谷价计费）" };
-  if (!PiProviderCost.parsePeakHours(peakHours)) {
-    return { error: "高峰时段格式无效，示例：Mon-Fri 9:00-12:00,14:00-18:00" };
-  }
+  if (!PiProviderCost.parsePeakHours(peakHours)) return { error: "高峰时段格式无效，示例：Mon-Fri 9:00-12:00,14:00-18:00" };
   if (tz && !isValidTimeZone(tz)) return { error: "时区无效，请填写 IANA 名称（如 Asia/Shanghai）" };
   const cost = {
     ...base,
-    offPeak: {
-      input: offPeak[0] ?? 0,
-      output: offPeak[1] ?? 0,
-      cacheRead: offPeak[2] ?? 0,
-      cacheWrite: offPeak[3] ?? 0,
-    },
+    offPeak: { input: offPeak[0] ?? 0, output: offPeak[1] ?? 0, cacheRead: offPeak[2] ?? 0, cacheWrite: offPeak[3] ?? 0 },
     peakHours,
   };
   if (tz) cost.tz = tz;
@@ -1004,354 +1608,29 @@ function fmtCost(n) {
   return "$" + String(Number(n.toFixed(6)));
 }
 
-/** 模型 meta 摘要：思考/图片徽标 + ctx/输出 + 价格 + 思考映射 */
+/** 模型参数摘要：上下文 / 输出 + 价格 */
 function modelMetaSummary(md) {
   const bits = [];
   if (md.contextWindow) bits.push(`上下文 ${fmtTokens(md.contextWindow)}`);
   if (md.maxTokens) bits.push(`输出 ${fmtTokens(md.maxTokens)}`);
   if (md.cost) {
     const c = md.cost;
-    bits.push(`价格 ${fmtCost(c.input)}/M 入 · ${fmtCost(c.output)}/M 出`);
+    bits.push(`${fmtCost(c.input)} / ${fmtCost(c.output)} 每百万`);
     if (c.cacheRead || c.cacheWrite) bits.push(`缓存 ${fmtCost(c.cacheRead || 0)}/${fmtCost(c.cacheWrite || 0)}`);
-    if (c.offPeak) bits.push(`低谷 ${fmtCost(c.offPeak.input)}/M 入 · ${fmtCost(c.offPeak.output)}/M 出`);
+    if (c.offPeak) bits.push(`低谷 ${fmtCost(c.offPeak.input)} / ${fmtCost(c.offPeak.output)}`);
     if (c.peakHours) bits.push(`高峰 ${c.peakHours}`);
   }
   return bits;
 }
 
-function modelBadges(md) {
-  const badges = [];
-  if (md.reasoning) badges.push('<span class="pv-badge">思考</span>');
-  if (Array.isArray(md.input) && md.input.includes("image")) badges.push('<span class="pv-badge">图片</span>');
-  if (md.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(md.id || ""))) badges.push('<span class="pv-badge">生图</span>');
-  const mapKeys = md.thinkingLevelMap
-    ? Object.entries(md.thinkingLevelMap).filter(([, value]) => value !== null && value !== undefined).map(([key]) => key)
-    : [];
-  if (mapKeys.length) {
-    badges.push(`<span class="pv-badge" data-tip="思考强度映射">映射 ${escapeHtml(mapKeys.join("/"))}</span>`);
-  }
-  return badges.join("");
+function costInputs(prefix, values, labelPrefix = "") {
+  return `<div class="prov-cost-grid">` + MODEL_COST_FIELDS.map(([idSuffix, key]) =>
+    `<label>${labelPrefix}${MODEL_COST_LABELS[idSuffix]}<input type="text" id="pm-cost-${prefix}${idSuffix}" placeholder="0" value="${esc(values[key] ?? "")}"></label>`
+  ).join("") + `</div>`;
 }
 
-function renderProviderForm(editingId, providers) {
-  const all = providers || {};
-  const familyId = editingId || "";
-  const members = familyId
-    ? Object.entries(all).filter(([id, config]) => pvProviderFamily(id, config) === familyId)
-    : [];
-  const primary = (familyId && all[familyId]) || (members[0] && members[0][1]) || {};
-  pvDraft = {
-    editingId: familyId || null,
-    existingById: Object.fromEntries(members), // 保存时合并，保留 oauth / modelOverrides 等未暴露字段
-    fields: {
-      id: familyId,
-      name: primary.name || "",
-      baseUrl: primary.baseUrl || "",
-      api: primary.api || "openai-completions",
-      headersText:
-        primary.headers && typeof primary.headers === "object"
-          ? Object.entries(primary.headers).map(([k, v]) => `${k}: ${v}`).join("\n")
-          : "",
-      compatOff: !!(primary.compat && primary.compat.supportsDeveloperRole === false),
-    },
-    keys: pvLoadKeys(all, familyId, primary.apiKey || ""),
-    models: Array.isArray(primary.models) ? JSON.parse(JSON.stringify(primary.models)) : [], // 深拷贝保真
-  };
-  pvBaseline = pvDraftSnapshot();
-  renderProviderFormUI();
-}
-
-function renderProviderFormUI() {
-  pmBaseline = null;
-  const m = els.providersModal;
-  const d = pvDraft;
-  const f = d.fields;
-  const isEdit = !!d.editingId;
-
-  m.innerHTML =
-    `<h3>${isEdit ? "编辑供应商" : "添加供应商"}</h3>` +
-    `<div class="pv-form">` +
-    `<div class="pv-grid-2">` +
-    pvField("供应商 ID", `<input type="text" id="pv-id" placeholder="如 ollama / my-proxy" value="${escapeHtml(f.id)}" ${isEdit ? "disabled" : ""}>`) +
-    pvField("显示名称（可选）", `<input type="text" id="pv-name" placeholder="如 本地 Ollama" value="${escapeHtml(f.name)}">`) +
-    `</div>` +
-    `<div class="pv-grid-2">` +
-    pvField("Base URL", `<input type="text" id="pv-baseurl" placeholder="如 http://localhost:11434/v1" value="${escapeHtml(f.baseUrl)}">`) +
-    renderPvApiField(f.api) +
-    `</div>` +
-    `<div class="pv-field"><div class="pm-head"><span class="pv-label">API Key${d.keys.length > 1 ? `（${d.keys.length}）` : ""}</span></div>` +
-    `<div class="pv-keys" id="pv-keys"></div></div>` +
-    `<div class="pm-head"><span class="pv-label">模型（${d.models.length}）</span>` +
-    `<div class="pm-head-actions">` +
-    `<button class="btn" id="pm-enrich" data-tip="补全价格、上下文、输出上限与思考配置" ${d.models.length ? "" : "disabled"}>智能补全</button>` +
-    `<button class="btn" id="pm-discover" data-tip="从供应商接口获取可用模型">获取模型</button>` +
-    `<button class="btn" id="pm-add">+ 添加模型</button>` +
-    `</div></div>` +
-    `<div class="pm-list" id="pm-list"></div>` +
-    `<label class="pv-check"><input type="checkbox" id="pv-compat" ${f.compatOff ? "checked" : ""}> 兼容模式：不使用 developer 角色（不屏蔽已配置的思考强度映射）</label>` +
-    `<details class="pv-advanced"${f.headersText ? " open" : ""}>` +
-    `<summary>自定义请求头（可选）</summary>` +
-    `<textarea id="pv-headers" rows="2" placeholder="每行一个 Key: Value，例如 x-secret: $MY_SECRET">${escapeHtml(f.headersText)}</textarea>` +
-    `</details>` +
-    `</div>` +
-    `<div class="modal-buttons">` +
-    `<button class="btn" id="pv-back">返回</button>` +
-    `<button class="btn btn-send" id="pv-save">${isEdit ? "保存" : "添加"}</button>` +
-    `</div>`;
-
-  // 字段双向绑定到 draft（切换模型子表单不丢输入）
-  const bind = (id, key, isCheck) => {
-    const el = m.querySelector(id);
-    el.addEventListener(isCheck ? "change" : "input", () => {
-      f[key] = isCheck ? el.checked : el.value;
-    });
-  };
-  bind("#pv-id", "id");
-  bind("#pv-name", "name");
-  bind("#pv-baseurl", "baseUrl");
-  bind("#pv-headers", "headersText");
-  bind("#pv-compat", "compatOff", true);
-  bindPvApiSelect();
-
-  renderPvKeys();
-  renderPmList();
-  m.querySelector("#pm-enrich").addEventListener("click", enrichDraftModels);
-  m.querySelector("#pm-discover").addEventListener("click", discoverProviderModels);
-  m.querySelector("#pm-add").addEventListener("click", () => renderModelForm(null));
-  m.querySelector("#pv-back").addEventListener("click", async () => { if (await confirmProviderDraft()) renderProviderList(); });
-  m.querySelector("#pv-save").addEventListener("click", () => saveProvider());
-}
-
-function renderPvKeys() {
-  const list = els.providersModal.querySelector("#pv-keys");
-  if (!list) return;
-  const keys = pvDraft.keys;
-  list.innerHTML = keys
-    .map((key, index) => (
-      `<div class="pv-key-row">` +
-      `<input type="text" class="pv-key-value" data-i="${index}" placeholder="sk-... 或 $ENV_VAR" value="${escapeHtml(key.apiKey || "")}">` +
-      (keys.length > 1 ? `<button class="btn pv-key-del" type="button" data-i="${index}">删除</button>` : "") +
-      `</div>`
-    ))
-    .join("");
-  list.querySelectorAll(".pv-key-value").forEach((input) => {
-    input.addEventListener("input", () => {
-      pvDraft.keys[Number(input.dataset.i)].apiKey = input.value;
-    });
-  });
-  list.querySelectorAll(".pv-key-del").forEach((button) => {
-    button.addEventListener("click", () => {
-      if (pvDraft.keys.length <= 1) return;
-      pvDraft.keys.splice(Number(button.dataset.i), 1);
-      renderProviderFormUI();
-    });
-  });
-}
-
-/** 模型列表（供应商表单内） */
-function renderPmList() {
-  const list = els.providersModal.querySelector("#pm-list");
-  if (!list) return;
-  const models = pvDraft.models;
-  if (!models.length) {
-    list.innerHTML = '<div class="pm-empty">还没有模型，点击「+ 添加模型」。</div>';
-    return;
-  }
-  list.innerHTML = models
-    .map((md, i) => {
-      const meta = modelMetaSummary(md);
-      return (
-        `<div class="pm-row">` +
-        `<div class="pm-row-main">` +
-        `<div class="pm-row-title">${escapeHtml(md.name || md.id || "（未命名）")}${modelBadges(md)}</div>` +
-        `<div class="pm-row-sub">${escapeHtml(md.id || "")}${meta.length ? " · " + escapeHtml(meta.join(" · ")) : ""}</div>` +
-        `</div>` +
-        `<button class="btn pm-edit" data-i="${i}">编辑</button>` +
-        `<button class="btn pm-del" data-i="${i}">删除</button>` +
-        `</div>`
-      );
-    })
-    .join("");
-  list.querySelectorAll(".pm-edit").forEach((btn) =>
-    btn.addEventListener("click", () => renderModelForm(Number(btn.dataset.i)))
-  );
-  list.querySelectorAll(".pm-del").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const md = pvDraft.models[Number(btn.dataset.i)];
-      const ok = await confirmDialog({
-        title: "删除模型",
-        message: `确定从该供应商删除模型「${md.name || md.id}」吗？`,
-        okText: "删除",
-        danger: true,
-      });
-      if (!ok) return;
-      pvDraft.models.splice(Number(btn.dataset.i), 1);
-      renderProviderFormUI();
-    })
-  );
-}
-
-async function enrichDraftModels() {
-  const button = els.providersModal.querySelector("#pm-enrich");
-  if (!button || !pvDraft.models.length) return;
-  let config;
-  try {
-    config = providerAutomationConfig();
-  } catch (error) {
-    toast(error.message, "warning");
-    return;
-  }
-  button.disabled = true;
-  button.textContent = "补全中…";
-  const res = await api.enrichProviderModels(config, pvDraft.models, { overwrite: false });
-  if (!res || !res.ok) {
-    button.disabled = false;
-    button.textContent = "智能补全";
-    showErrorToast((res && res.error) || "模型配置补全失败", res && res.detail);
-    return;
-  }
-  pvDraft.models = res.models;
-  renderProviderFormUI();
-  if (!res.enrichedCount && res.catalogWarning) toast(`未补全任何配置（${res.catalogWarning}）`, "warning");
-  else toast(res.enrichedCount ? `已自动补全 ${res.enrichedCount} 项模型配置` : "现有模型配置已完整", "info");
-}
-
-async function discoverProviderModels() {
-  const button = els.providersModal.querySelector("#pm-discover");
-  let config;
-  try {
-    config = providerAutomationConfig();
-    if (!config.baseUrl) throw new Error("请先填写 Base URL");
-  } catch (error) {
-    toast(error.message, "warning");
-    return;
-  }
-  button.disabled = true;
-  button.textContent = "获取中…";
-  const res = await api.discoverProviderModels(config);
-  if (!res || !res.ok) {
-    button.disabled = false;
-    button.textContent = "获取模型";
-    showErrorToast((res && res.error) || "获取模型失败", res && res.detail);
-    return;
-  }
-  const discoveredById = new Map(res.models.map((model) => [model.id, model]));
-  pvDraft.models = pvDraft.models.map((model) => ({ ...(discoveredById.get(model.id) || {}), ...model }));
-  const existingIds = new Set(pvDraft.models.map((model) => model.id));
-  const newModels = res.models.filter((model) => !existingIds.has(model.id));
-  if (!newModels.length) {
-    renderProviderFormUI();
-    toast(`已同步 ${res.discoveredCount} 个模型，当前列表已是最新`, "info");
-    return;
-  }
-  pvDiscovery = {
-    models: newModels,
-    selected: new Set(newModels.map((model) => model.id)),
-    discoveredCount: res.discoveredCount,
-    query: "",
-  };
-  renderModelDiscovery();
-}
-
-function renderModelDiscovery() {
-  const m = els.providersModal;
-  const discovery = pvDiscovery;
-  m.innerHTML =
-    `<h3>选择模型</h3>` +
-    `<div class="modal-message">发现 ${discovery.discoveredCount} 个模型 · ${discovery.models.length} 个尚未添加</div>` +
-    `<div class="pmd-toolbar">` +
-    `<input type="text" id="pmd-search" placeholder="搜索模型 ID 或名称">` +
-    `<button class="btn" id="pmd-toggle">清空</button>` +
-    `</div>` +
-    `<div class="pmd-list" id="pmd-list"></div>` +
-    `<div class="modal-buttons">` +
-    `<button class="btn" id="pmd-cancel">取消</button>` +
-    `<button class="btn btn-send" id="pmd-apply"></button>` +
-    `</div>`;
-  const search = m.querySelector("#pmd-search");
-  search.addEventListener("input", () => {
-    discovery.query = search.value.trim().toLowerCase();
-    renderModelDiscoveryRows();
-  });
-  m.querySelector("#pmd-toggle").addEventListener("click", toggleVisibleDiscoveryModels);
-  m.querySelector("#pmd-cancel").addEventListener("click", renderProviderFormUI);
-  m.querySelector("#pmd-apply").addEventListener("click", applyDiscoveredModels);
-  renderModelDiscoveryRows();
-  search.focus();
-}
-
-function visibleDiscoveryModels() {
-  const query = pvDiscovery.query;
-  return pvDiscovery.models.filter((model) => {
-    if (!query) return true;
-    return model.id.toLowerCase().includes(query) || String(model.name || "").toLowerCase().includes(query);
-  });
-}
-
-function renderModelDiscoveryRows() {
-  const list = els.providersModal.querySelector("#pmd-list");
-  if (!list) return;
-  const matches = visibleDiscoveryModels();
-  const visible = matches.slice(0, 300);
-  list.innerHTML = visible.length
-    ? visible.map((model) => {
-      const index = pvDiscovery.models.indexOf(model);
-      const meta = modelMetaSummary(model);
-      return (
-        `<label class="pmd-row">` +
-        `<input type="checkbox" data-i="${index}" ${pvDiscovery.selected.has(model.id) ? "checked" : ""}>` +
-        `<span class="pmd-row-main">` +
-        `<span class="pmd-row-title">${escapeHtml(model.name || model.id)}${modelBadges(model)}</span>` +
-        `<span class="pmd-row-sub">${escapeHtml(model.id)}${meta.length ? " · " + escapeHtml(meta.join(" · ")) : ""}</span>` +
-        `</span></label>`
-      );
-    }).join("") +
-      (matches.length > visible.length ? `<div class="pmd-limit">仅显示前 ${visible.length} 个结果，请缩小搜索范围</div>` : "")
-    : `<div class="pm-empty">没有匹配的模型</div>`;
-  list.querySelectorAll('input[type="checkbox"]').forEach((input) => {
-    input.addEventListener("change", () => {
-      const model = pvDiscovery.models[Number(input.dataset.i)];
-      if (input.checked) pvDiscovery.selected.add(model.id);
-      else pvDiscovery.selected.delete(model.id);
-      updateDiscoveryActions();
-    });
-  });
-  updateDiscoveryActions();
-}
-
-function updateDiscoveryActions() {
-  const visible = visibleDiscoveryModels();
-  const allVisible = visible.length > 0 && visible.every((model) => pvDiscovery.selected.has(model.id));
-  const toggle = els.providersModal.querySelector("#pmd-toggle");
-  const apply = els.providersModal.querySelector("#pmd-apply");
-  if (toggle) toggle.textContent = allVisible ? "清空" : "全选";
-  if (apply) {
-    apply.textContent = `添加 ${pvDiscovery.selected.size} 个模型`;
-    apply.disabled = pvDiscovery.selected.size === 0;
-  }
-}
-
-function toggleVisibleDiscoveryModels() {
-  const visible = visibleDiscoveryModels();
-  const shouldSelect = !visible.length || !visible.every((model) => pvDiscovery.selected.has(model.id));
-  for (const model of visible) {
-    if (shouldSelect) pvDiscovery.selected.add(model.id);
-    else pvDiscovery.selected.delete(model.id);
-  }
-  renderModelDiscoveryRows();
-}
-
-function applyDiscoveredModels() {
-  const selected = pvDiscovery.models.filter((model) => pvDiscovery.selected.has(model.id));
-  pvDraft.models.push(...selected);
-  pvDiscovery = null;
-  renderProviderFormUI();
-  toast(`已添加 ${selected.length} 个模型并自动补全配置`, "info");
-}
-
-/** 模型编辑子表单：思考 / 图片 / 上下文 / 思考强度映射 / 价格，全部图形化 */
+/** 模型子表单：ID 填好后自动补全价格、上下文与能力；高级项默认收起。 */
 function renderModelForm(index) {
-  const m = els.providersModal;
   const isEdit = index != null;
   // 以原模型为底（保留 api/baseUrl/headers/compat 等未暴露字段），编辑字段在提交时覆盖
   const md = isEdit ? JSON.parse(JSON.stringify(pvDraft.models[index])) : { id: "" };
@@ -1360,99 +1639,75 @@ function renderModelForm(index) {
   const offPeakCost = cost.offPeak && typeof cost.offPeak === "object" ? cost.offPeak : {};
   const hasPeakPricing = !!(cost.offPeak || cost.peakHours || cost.tz);
   const hasImage = Array.isArray(md.input) && md.input.includes("image");
-  const hasImageGeneration = md.imageGeneration === true || /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i.test(String(md.id || ""));
-
-  m.innerHTML =
-    `<div class="pm-form-head">` +
-    `<h3>${isEdit ? "编辑模型" : "添加模型"}</h3>` +
-    `<button class="btn" id="pm-autofill" data-tip="自动填写价格、上下文、图片与思考配置">自动填写</button>` +
-    `</div>` +
-    `<div class="pv-form">` +
-    `<div class="pv-grid-2">` +
-    pvField("模型 ID", `<input type="text" id="pm-id" placeholder="如 gpt-5.6-sol / llama3.1:8b" value="${escapeHtml(md.id || "")}">`) +
-    pvField("显示名称（可选）", `<input type="text" id="pm-name" placeholder="默认与 ID 相同" value="${escapeHtml(md.name || "")}">`) +
-    `</div>` +
-    `<div class="pm-checks">` +
-    `<label class="pv-check"><input type="checkbox" id="pm-reasoning" ${md.reasoning ? "checked" : ""}> 支持思考（reasoning）</label>` +
-    `<label class="pv-check"><input type="checkbox" id="pm-image" ${hasImage ? "checked" : ""}> 支持图片输入</label>` +
-    `<label class="pv-check"><input type="checkbox" id="pm-image-generation" ${hasImageGeneration ? "checked" : ""}> 支持生图</label>` +
-    `</div>` +
-    `<div class="pv-grid-2">` +
-    pvField("上下文窗口（tokens，支持 258k / 1m 简写）", `<input type="text" id="pm-ctx" placeholder="如 258000 或 258k" value="${md.contextWindow || ""}">`) +
-    pvField("最大输出（tokens）", `<input type="text" id="pm-maxout" placeholder="如 8192 或 100k" value="${md.maxTokens || ""}">`) +
-    `</div>` +
-    `<div class="pm-section">` +
-    `<div class="pm-section-title">价格（USD / 百万 tokens）</div>` +
-    `<div class="pm-section-hint">用于会话成本统计；全部留空则不记录价格。开启分时定价后，上方为高峰价，其余时段按低谷价计费。</div>` +
-    `<div class="pm-cost-grid">` +
-    `<label class="pm-cost-field"><span>输入</span><input type="text" id="pm-cost-input" placeholder="0" value="${cost.input ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>输出</span><input type="text" id="pm-cost-output" placeholder="0" value="${cost.output ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>缓存读取</span><input type="text" id="pm-cost-cacheread" placeholder="0" value="${cost.cacheRead ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>缓存写入</span><input type="text" id="pm-cost-cachewrite" placeholder="0" value="${cost.cacheWrite ?? ""}"></label>` +
-    `</div>` +
-    `<label class="pv-check" style="margin-top:8px"><input type="checkbox" id="pm-cost-peak-enabled" ${hasPeakPricing ? "checked" : ""}> 高峰/低谷分时定价</label>` +
-    `<div id="pm-cost-peak-fields" ${hasPeakPricing ? "" : "style=\"display:none\""}>` +
-    `<div class="pm-cost-grid">` +
-    `<label class="pm-cost-field"><span>低谷输入</span><input type="text" id="pm-cost-offpeak-input" placeholder="0" value="${offPeakCost.input ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>低谷输出</span><input type="text" id="pm-cost-offpeak-output" placeholder="0" value="${offPeakCost.output ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>低谷缓存读取</span><input type="text" id="pm-cost-offpeak-cacheread" placeholder="0" value="${offPeakCost.cacheRead ?? ""}"></label>` +
-    `<label class="pm-cost-field"><span>低谷缓存写入</span><input type="text" id="pm-cost-offpeak-cachewrite" placeholder="0" value="${offPeakCost.cacheWrite ?? ""}"></label>` +
-    `</div>` +
-    `<div class="pv-grid-2" style="margin-top:8px">` +
-    pvField("高峰时段", `<input type="text" id="pm-cost-peakhours" placeholder="如 Mon-Fri 9:00-12:00,14:00-18:00" value="${escapeHtml(cost.peakHours || "")}">`) +
-    pvField("时段时区", `<input type="text" id="pm-cost-tz" placeholder="IANA 名，如 Asia/Shanghai（默认本机）" value="${escapeHtml(cost.tz || "")}">`) +
-    `</div>` +
-    `</div>` +
-    `</div>` +
-    `<div class="pm-section" id="pm-tlm-section" ${md.reasoning ? "" : "style=\"opacity:0.45;pointer-events:none\""}>` +
-    `<div class="pm-section-title">思考强度映射（thinkingLevelMap）</div>` +
-    `<div class="pm-section-hint">把 pi 的思考级别映射为发送给该供应商的实际值（如供应商只认 <span class="mono">max</span>，就给 max 级填 <span class="mono">max</span>）。显式映射优先于禁用 reasoning_effort 的兼容设置。留空 = 不映射；填 <span class="mono">null</span> = 显式关闭该级别。</div>` +
-    `<div class="pm-tlm-grid">` +
-    PV_THINKING_LEVELS.map(
-      (lv) =>
-        `<label class="pm-tlm-field"><span>${PV_LEVEL_LABEL[lv]}</span>` +
-        `<input type="text" class="pm-tlm-input" data-level="${lv}" placeholder="默认" value="${tlm[lv] === null ? "null" : escapeHtml(tlm[lv] ?? "")}"></label>`
-    ).join("") +
-    `</div></div>` +
-    '<details class="pm-section"><summary>高级配置 · 图片限制、缓存生命周期、采样与兼容</summary>' +
-    ["inputLimits", "promptCache", "samplingParams", "compat"].map((key) => `<label class="pv-field">${key}（JSON 对象）<textarea id="pm-advanced-${key}" spellcheck="false">${escapeHtml(md[key] ? JSON.stringify(md[key], null, 2) : "")}</textarea></label>`).join("") + '</details>' +
-    `</div>` +
-    `<div class="modal-buttons">` +
-    `<button class="btn" id="pm-cancel">取消</button>` +
-    `<button class="btn btn-send" id="pm-done">${isEdit ? "保存模型" : "添加模型"}</button>` +
-    `</div>`;
-
-  m.querySelector("#pm-autofill").addEventListener("click", autofillModelForm);
-
-  // 分时定价开关：关闭时隐藏低谷价与时段字段（保存时删除对应配置）
-  m.querySelector("#pm-cost-peak-enabled").addEventListener("change", (e) => {
-    m.querySelector("#pm-cost-peak-fields").style.display = e.target.checked ? "" : "none";
+  const hasImageGeneration = md.imageGeneration === true || IMAGE_MODEL_PATTERN.test(String(md.id || ""));
+  const providerName = pvDraft.fields.name || pvDraft.editingId || "供应商";
+  let body = subHead(providerName, isEdit ? "编辑模型" : "添加模型",
+    isEdit ? esc(md.id) : "填好模型 ID 后自动补全价格、上下文与能力。",
+    `<button class="btn prov-small" type="button" data-act="autofill" id="pm-autofill" data-tip="按模型 ID 从内置模型库和 models.dev 填写">自动填写</button>`);
+  body += `<div class="prov-section"><div class="prov-fields">` +
+    fieldRow("模型 ID", `<input type="text" id="pm-id" class="mono" placeholder="如 gpt-5.6-sol / llama3.1:8b" value="${esc(md.id || "")}">`) +
+    fieldRow("显示名称", `<input type="text" id="pm-name" placeholder="默认与 ID 相同" value="${esc(md.name || "")}">`) +
+    fieldRow("能力", `<div class="prov-caps">` +
+      `<label class="prov-cap"><input type="checkbox" id="pm-reasoning"${md.reasoning ? " checked" : ""}>思考</label>` +
+      `<label class="prov-cap"><input type="checkbox" id="pm-image"${hasImage ? " checked" : ""}>图片输入</label>` +
+      `<label class="prov-cap"><input type="checkbox" id="pm-image-generation"${hasImageGeneration ? " checked" : ""}>生图</label></div>`) +
+    fieldRow("上下文窗口", `<input type="text" id="pm-ctx" placeholder="如 258000 或 258k" value="${esc(md.contextWindow || "")}">`, "tokens，支持 k / m") +
+    fieldRow("最大输出", `<input type="text" id="pm-maxout" placeholder="如 8192 或 100k" value="${esc(md.maxTokens || "")}">`, "tokens") +
+    `</div></div>`;
+  body += `<div class="prov-section"><div class="prov-section-head"><div><h5>价格（美元 / 百万 tokens）</h5><p>用于会话成本统计，全部留空则不记录。</p></div></div>` +
+    costInputs("", cost) +
+    `<label class="prov-check" style="margin-top:10px"><input type="checkbox" id="pm-cost-peak-enabled"${hasPeakPricing ? " checked" : ""}> 高峰 / 低谷分时定价（上方为高峰价，其余时段按低谷价）</label>` +
+    `<div id="pm-cost-peak-fields" style="margin-top:10px${hasPeakPricing ? "" : ";display:none"}">${costInputs("offpeak-", offPeakCost, "低谷")}` +
+    `<div class="prov-grid-2" style="margin-top:8px">` +
+    `<label class="prov-json">高峰时段<input type="text" id="pm-cost-peakhours" placeholder="Mon-Fri 9:00-12:00,14:00-18:00" value="${esc(cost.peakHours || "")}"></label>` +
+    `<label class="prov-json">时区<input type="text" id="pm-cost-tz" placeholder="Asia/Shanghai（默认本机）" value="${esc(cost.tz || "")}"></label>` +
+    `</div></div></div>`;
+  body += `<details class="prov-details" id="pm-tlm-section"${Object.keys(tlm).length ? " open" : ""}${md.reasoning ? "" : ' style="opacity:0.45;pointer-events:none"'}>` +
+    `<summary>思考强度映射</summary><div class="prov-details-body"><p class="prov-hint">把 Pi 的思考级别映射为发给该接口的实际值。留空表示不映射；填 <code>null</code> 表示显式关闭该级别。</p>` +
+    `<div class="prov-tlm-grid">` + PV_THINKING_LEVELS.map((level) =>
+      `<label><span>${level}</span><input type="text" class="pm-tlm-input" data-level="${level}" placeholder="默认" value="${tlm[level] === null ? "null" : esc(tlm[level] ?? "")}"></label>`).join("") +
+    `</div></div></details>`;
+  body += `<details class="prov-details"${MODEL_ADVANCED_KEYS.some((key) => md[key]) ? " open" : ""}><summary>高级 · 图片限制、缓存、采样与兼容（JSON）</summary><div class="prov-details-body">` +
+    MODEL_ADVANCED_KEYS.map((key) => `<label class="prov-json">${key}<textarea id="pm-advanced-${key}" spellcheck="false">${esc(md[key] ? JSON.stringify(md[key], null, 2) : "")}</textarea></label>`).join("") +
+    `</div></details>`;
+  const actions = `<button class="btn" type="button" data-act="back" id="pm-cancel">取消</button>` +
+    `<button class="btn btn-send" type="button" data-act="done" id="pm-done">${isEdit ? "保存模型" : "添加模型"}</button>`;
+  const panel = setPanel(body, actions);
+  const m = panel;
+  m.querySelector("#pm-cost-peak-enabled").addEventListener("change", (event) => {
+    m.querySelector("#pm-cost-peak-fields").style.display = event.target.checked ? "" : "none";
   });
-
-  // 勾选「支持思考」时才可编辑思考强度映射
-  m.querySelector("#pm-reasoning").addEventListener("change", (e) => {
-    const sec = m.querySelector("#pm-tlm-section");
-    sec.style.opacity = e.target.checked ? "" : "0.45";
-    sec.style.pointerEvents = e.target.checked ? "" : "none";
+  m.querySelector("#pm-reasoning").addEventListener("change", (event) => {
+    const section = m.querySelector("#pm-tlm-section");
+    section.style.opacity = event.target.checked ? "" : "0.45";
+    section.style.pointerEvents = event.target.checked ? "" : "none";
   });
-
+  // 新模型：ID 填完离开输入框且还没填参数时，自动查一次模型库。
+  if (!isEdit) {
+    m.querySelector("#pm-id").addEventListener("change", () => {
+      if (m.querySelector("#pm-id").value.trim() && !m.querySelector("#pm-ctx").value.trim()) void autofillModelForm({ quiet: true });
+    });
+  }
   pmBaseline = pmFormSnapshot();
-  m.querySelector("#pm-cancel").addEventListener("click", async () => {
-    if (pmBaseline !== pmFormSnapshot() && !await confirmDialog({ title: "未保存的模型设置", message: "模型设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true })) return;
-    renderProviderFormUI();
-  });
   const focusField = (selector) => {
     const field = m.querySelector(selector);
     if (!field) return;
-    let parent = field.parentElement;
-    while (parent && parent !== m) {
+    for (let parent = field.parentElement; parent && parent !== m; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
-      parent = parent.parentElement;
     }
     field.focus();
     field.scrollIntoView({ block: "center", behavior: "smooth" });
   };
-  m.querySelector("#pm-done").addEventListener("click", () => {
+  m.onclick = async (event) => {
+    const target = event.target.closest("[data-act]");
+    if (!target || target.disabled) return;
+    if (target.dataset.act === "autofill") return void autofillModelForm();
+    if (target.dataset.act === "back") {
+      if (pmBaseline !== pmFormSnapshot() && !await confirmDialog({ title: "未保存的模型设置", message: "模型设置尚未保存，确定放弃修改？", okText: "放弃修改", danger: true })) return;
+      renderEditorView();
+      return;
+    }
+    if (target.dataset.act !== "done") return;
     const id = m.querySelector("#pm-id").value.trim();
     if (!id) {
       toast("模型 ID 必填", "warning");
@@ -1482,15 +1737,14 @@ function renderModelForm(index) {
     const costResult = readModelCostForm(m);
     if (costResult.error) {
       toast(costResult.error, "warning");
-      focusField("#pm-cost-in");
+      focusField("#pm-cost-input");
       return;
     }
-
     md.id = id;
     const advanced = {};
     let badAdvancedKey = "";
     try {
-      for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
+      for (const key of MODEL_ADVANCED_KEYS) {
         badAdvancedKey = key;
         const value = m.querySelector(`#pm-advanced-${key}`).value.trim();
         if (!value) continue;
@@ -1502,7 +1756,7 @@ function renderModelForm(index) {
       if (badAdvancedKey) focusField(`#pm-advanced-${badAdvancedKey}`);
       return;
     }
-    for (const key of ["inputLimits", "promptCache", "samplingParams", "compat"]) {
+    for (const key of MODEL_ADVANCED_KEYS) {
       if (advanced[key]) md[key] = advanced[key]; else delete md[key];
     }
     const name = m.querySelector("#pm-name").value.trim();
@@ -1518,53 +1772,49 @@ function renderModelForm(index) {
     else delete md.contextWindow;
     if (maxOut) md.maxTokens = maxOut;
     else delete md.maxTokens;
-
-    // 价格：任一非空 → 写 cost（缺省 0）；全空 → 删除
     if (costResult.cost) md.cost = costResult.cost;
     else delete md.cost;
-
     // 思考强度映射：仅保留有值级别；"null" → null（显式关闭）
     if (md.reasoning) {
       const map = {};
       m.querySelectorAll(".pm-tlm-input").forEach((input) => {
         const v = input.value.trim();
-        if (!v) return;
-        map[input.dataset.level] = /^null$/i.test(v) ? null : v;
+        if (v) map[input.dataset.level] = /^null$/i.test(v) ? null : v;
       });
       if (Object.keys(map).length) md.thinkingLevelMap = map;
       else delete md.thinkingLevelMap;
     } else {
       delete md.thinkingLevelMap;
     }
-
     if (isEdit) pvDraft.models[index] = md;
     else pvDraft.models.push(md);
-    renderProviderFormUI();
-  });
+    renderEditorView();
+  };
 }
 
-async function autofillModelForm() {
-  const m = els.providersModal;
+async function autofillModelForm({ quiet = false } = {}) {
+  const m = providerPanel();
   const id = m.querySelector("#pm-id").value.trim();
   if (!id) {
-    toast("请先填写模型 ID", "warning");
+    if (!quiet) toast("请先填写模型 ID", "warning");
     return;
   }
   let config;
   try {
     config = providerAutomationConfig();
   } catch (error) {
-    toast(error.message, "warning");
+    if (!quiet) toast(error.message, "warning");
     return;
   }
   const button = m.querySelector("#pm-autofill");
   button.disabled = true;
   button.textContent = "填写中…";
   const res = await api.enrichProviderModels(config, [{ id }], { overwrite: true });
+  if (!button.isConnected) return;
+  button.disabled = false;
+  button.textContent = "自动填写";
   if (!res || !res.ok) {
-    button.disabled = false;
-    button.textContent = "自动填写";
-    showErrorToast((res && res.error) || "自动填写失败", res && res.detail);
+    if (!quiet) showErrorToast((res && res.error) || "自动填写失败", res && res.detail);
     return;
   }
   const model = res.models[0] || { id };
@@ -1593,34 +1843,38 @@ async function autofillModelForm() {
     input.value = value === undefined ? "" : value === null ? "null" : value;
   });
   m.querySelector("#pm-reasoning").dispatchEvent(new Event("change"));
-  button.disabled = false;
-  button.textContent = "自动填写";
   const match = Array.isArray(res.matches) ? res.matches[0] : null;
   if (!res.enrichedCount) {
-    toast(res.catalogWarning ? `未找到该模型的元数据（${res.catalogWarning}）` : "未找到该模型的元数据", "warning");
+    if (!quiet) toast(res.catalogWarning ? `没有找到该模型的参数（${res.catalogWarning}）` : "没有找到该模型的参数", "warning");
     return;
   }
   const origin = match
     ? `（来源：${match.source === "models.dev" ? "models.dev" : "内置模型库"} · ${match.provider}${match.id !== id ? ` / ${match.id}` : ""}）`
     : "";
-  toast(`已自动填写 ${res.enrichedCount} 项配置${origin}`, "info");
+  toast(`已自动填写 ${res.enrichedCount} 项参数${origin}`, "info");
 }
 
-async function saveProvider() {
-  const m = els.providersModal;
+// ---------------------------------------------------------------------------
+// 保存 / 删除
+// ---------------------------------------------------------------------------
+
+async function saveProvider(successMessage) {
   const d = pvDraft;
   const f = d.fields;
   const id = (d.editingId || f.id).trim();
   const baseUrl = f.baseUrl.trim();
   const name = f.name.trim();
   const models = d.models;
-
   if (!id || !/^[a-z0-9][a-z0-9._-]*$/i.test(id)) {
     toast("供应商 ID 只能包含字母、数字与 . _ -", "warning");
     return;
   }
+  if (!d.editingId && pvState.data.providers[id]) {
+    toast(`供应商 ID「${id}」已存在，请换一个`, "warning");
+    return;
+  }
   if (!baseUrl) {
-    toast("请填写 Base URL", "warning");
+    toast("请填写接口地址", "warning");
     return;
   }
   if (!models.length) {
@@ -1628,22 +1882,13 @@ async function saveProvider() {
     return;
   }
   const keys = pvNormalizeKeys(id, d.keys);
-  if (!keys.length) {
-    toast("至少保留一个 API Key", "warning");
+  let headers;
+  try {
+    headers = providerHeadersFromDraft();
+  } catch (error) {
+    toast(error.message, "warning");
     return;
   }
-  const headers = {};
-  for (const raw of f.headersText.split("\n")) {
-    const line = raw.trim();
-    if (!line) continue;
-    const i = line.indexOf(":");
-    if (i <= 0) {
-      toast(`请求头格式错误：${line}`, "warning");
-      return;
-    }
-    headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-  }
-
   const primaryBase = d.existingById[id] || Object.values(d.existingById)[0] || {};
   const multi = keys.length > 1;
   const members = {};
@@ -1666,23 +1911,24 @@ async function saveProvider() {
     else delete cfg.keyLabel;
     members[key.id] = cfg;
   }
-
-  m.querySelector("#pv-save").disabled = true;
+  const button = providerPanel().querySelector("#pv-save");
+  if (button) button.disabled = true;
   const res = await api.saveProviderFamily(id, members);
   if (!res || !res.ok) {
-    m.querySelector("#pv-save").disabled = false;
+    if (button) button.disabled = false;
     showErrorToast((res && res.error) || "保存失败", res && res.detail);
     return;
   }
   pvDraft = null;
-  applyModelsChangeResult(res, `已保存供应商「${name || id}」`);
+  pvState.page = "providers";
+  await afterModelsChange(res, successMessage || `已保存「${name || id}」`);
 }
 
-async function deleteProvider(id) {
+async function deleteProvider(id, options = {}) {
   const ok = await confirmDialog({
-    title: "删除供应商",
-    message: `确定从 models.json 删除「${id}」及其全部 Key 与模型吗？`,
-    okText: "删除",
+    title: options.title || "删除供应商",
+    message: options.message || `确定从 models.json 删除「${id}」及其全部 Key 与模型吗？`,
+    okText: options.okText || "删除",
     danger: true,
   });
   if (!ok) return;
@@ -1691,20 +1937,189 @@ async function deleteProvider(id) {
     toast((res && res.error) || "删除失败", "error");
     return;
   }
-  applyModelsChangeResult(res, `已删除供应商「${id}」`);
+  pvState.probes.delete(id);
+  if (options.skipDraftCheck) pvDraft = null;
+  await afterModelsChange(res, options.done || `已删除「${id}」`);
 }
 
-/** 保存/删除后统一处理：热重启返回的 bundle 直接应用 + 刷新模型选择器 */
-function applyModelsChangeResult(res, msg) {
-  if (res.bundle) {
-    applyConnectData(res.bundle);
-    toast(`${msg}，pi 已热重启`, "info", 3500);
-  } else {
-    toast(`${msg}；运行中的会话结束后生效，新会话立即生效`, "info", 4500);
+// ---------------------------------------------------------------------------
+// 从 CC Switch 导入
+// ---------------------------------------------------------------------------
+
+async function importCcSwitchProviders() {
+  const res = await api.scanCcSwitchProviders();
+  pvState.ccs = res;
+  if (!res || !res.ok) {
+    showErrorToast((res && res.error) || "读取 CC Switch 失败", res && res.detail);
+    return;
   }
-  rebuildModelPicker();
-  refreshCodexStatus();
-  renderProviderList();
+  if (!res.found) {
+    toast("没有找到 CC Switch 数据库", "warning");
+    return;
+  }
+  if (!res.candidates.length) {
+    toast("CC Switch 里没有可转换的供应商配置", "warning");
+    return;
+  }
+  const providers = pvState.data.providers;
+  const fresh = res.candidates.filter((candidate) => !providers[candidate.id]);
+  pvCcSwitchImport = { candidates: res.candidates, selected: new Set(fresh.map((candidate) => candidate.id)), skipped: res.skipped || 0 };
+  renderCcSwitchImport();
+}
+
+function renderCcSwitchImport() {
+  const providers = pvState.data.providers;
+  const groups = new Map();
+  for (const candidate of pvCcSwitchImport.candidates) {
+    if (!groups.has(candidate.agent)) groups.set(candidate.agent, []);
+    groups.get(candidate.agent).push(candidate);
+  }
+  const sections = Object.keys(CC_SWITCH_AGENTS).filter((agent) => groups.has(agent)).map((agent) =>
+    `<div class="prov-pick-group" data-agent="${agent}"><span>${CC_SWITCH_AGENTS[agent]} · ${groups.get(agent).length} 个</span>` +
+    `<button class="prov-link" type="button" data-act="toggle-agent" data-agent="${agent}"></button></div>` +
+    groups.get(agent).map((candidate) => {
+      const index = pvCcSwitchImport.candidates.indexOf(candidate);
+      return `<label class="prov-pick"><input type="checkbox" data-index="${index}"${pvCcSwitchImport.selected.has(candidate.id) ? " checked" : ""}>` +
+        `<span class="prov-pick-main"><span class="prov-pick-title"><span>${esc(candidate.name)}</span>${providers[candidate.id] ? '<span class="prov-tag">已导入</span>' : ""}</span>` +
+        `<span class="prov-pick-sub">${esc(candidate.baseUrl)} · ${candidate.modelCount} 个模型</span></span></label>`;
+    }).join("")
+  ).join("");
+  const skipped = pvCcSwitchImport.skipped ? `，另有 ${pvCcSwitchImport.skipped} 条配置不完整` : "";
+  const body = subHead("API 供应商", "从 CC Switch 导入",
+    `找到 ${pvCcSwitchImport.candidates.length} 个可导入的供应商${skipped}。已导入过的默认不勾选，再次导入会用 CC Switch 的配置覆盖；模型参数自动补全。`,
+    `<button class="btn prov-small" type="button" data-act="toggle-all" id="ccs-toggle"></button>`) +
+    `<div class="prov-pick-list">${sections}</div>`;
+  const actions = `<button class="btn" type="button" data-act="back" id="ccs-cancel">取消</button><button class="btn btn-send" type="button" data-act="import" id="ccs-import"></button>`;
+  const panel = setPanel(body, actions);
+  panel.addEventListener("change", (event) => {
+    const input = event.target.closest("input[data-index]");
+    if (!input) return;
+    const candidate = pvCcSwitchImport.candidates[Number(input.dataset.index)];
+    if (input.checked) pvCcSwitchImport.selected.add(candidate.id);
+    else pvCcSwitchImport.selected.delete(candidate.id);
+    updateCcSwitchImportActions();
+  });
+  panel.onclick = (event) => {
+    const target = event.target.closest("[data-act]");
+    if (!target || target.disabled) return;
+    if (target.dataset.act === "back") {
+      pvCcSwitchImport = null;
+      renderCurrentPage();
+    } else if (target.dataset.act === "toggle-all") {
+      toggleCcSwitchCandidates(pvCcSwitchImport.candidates);
+    } else if (target.dataset.act === "toggle-agent") {
+      toggleCcSwitchCandidates(pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === target.dataset.agent));
+    } else if (target.dataset.act === "import") {
+      void applyCcSwitchImport(target);
+    }
+  };
+  updateCcSwitchImportActions();
+}
+
+function updateCcSwitchImportActions() {
+  const panel = providerPanel();
+  const selected = pvCcSwitchImport.selected;
+  const allSelected = pvCcSwitchImport.candidates.every((candidate) => selected.has(candidate.id));
+  panel.querySelector("#ccs-toggle").textContent = allSelected ? "清空" : "全选";
+  const submit = panel.querySelector("#ccs-import");
+  submit.textContent = `导入 ${selected.size} 个供应商`;
+  submit.disabled = selected.size === 0;
+  panel.querySelectorAll("[data-act='toggle-agent']").forEach((button) => {
+    const candidates = pvCcSwitchImport.candidates.filter((candidate) => candidate.agent === button.dataset.agent);
+    button.textContent = candidates.every((candidate) => selected.has(candidate.id)) ? "清空" : "全选";
+  });
+}
+
+function toggleCcSwitchCandidates(candidates) {
+  const select = !candidates.every((candidate) => pvCcSwitchImport.selected.has(candidate.id));
+  for (const candidate of candidates) {
+    if (select) pvCcSwitchImport.selected.add(candidate.id);
+    else pvCcSwitchImport.selected.delete(candidate.id);
+  }
+  renderCcSwitchImport();
+}
+
+async function applyCcSwitchImport(button) {
+  button.disabled = true;
+  button.textContent = "正在导入…";
+  const res = await api.importCcSwitchProviders([...pvCcSwitchImport.selected]);
+  if (!res || !res.ok) {
+    button.disabled = false;
+    updateCcSwitchImportActions();
+    showErrorToast((res && res.error) || "CC Switch 导入失败", res && res.detail);
+    return;
+  }
+  const skipped = res.skipped ? `，跳过 ${res.skipped} 条不完整配置` : "";
+  pvCcSwitchImport = null;
+  pvState.page = "providers";
+  await afterModelsChange(res, `已从 CC Switch 导入 ${res.imported} 个供应商${skipped}`);
+}
+
+// ---------------------------------------------------------------------------
+// 默认模型：识图 / 生图回退，与内核模型目录
+// ---------------------------------------------------------------------------
+
+function modelSelectMarkup(name, models, current, defaultLabel, ariaLabel) {
+  const value = current && current.provider && current.model ? `${current.provider}|${current.model}` : "";
+  const options = [{ value: "", label: defaultLabel }];
+  if (value && !models.some((model) => `${model.provider}|${model.id}` === value)) options.push({ value, label: value.replace("|", " / ") });
+  for (const model of models) {
+    options.push({ value: `${model.provider}|${model.id}`, label: `${model.name} · ${state.providerNames?.[model.provider] || model.provider}` });
+  }
+  return UiSelect.markup({
+    name, value, options, ariaLabel, valueTip: true, triggerId: `${name}-btn`,
+    searchPlaceholder: models.length > 8 ? "搜索模型" : undefined,
+  });
+}
+
+function renderDefaultsPage() {
+  const { visionModels, imageModels, res, catalog } = pvState.data;
+  let body = pageHead("默认模型", "当前会话的模型做不到识图或生图时，Agent 自动改用这里的模型。");
+  body += `<div class="prov-setting"><div><span>识图模型</span><p>会话模型不支持图片时用它识别图片，也供 describe_image 工具使用。在模型编辑里勾选「图片输入」即可出现在这里。</p></div>` +
+    `<div>${modelSelectMarkup("pv-vision", visionModels, res.visionModel, DEFAULT_VISION_LABEL, "识图模型")}</div></div>`;
+  body += `<div class="prov-setting"><div><span>生图模型</span><p>Agent 生成图片素材并写入项目时使用。在模型编辑里勾选「生图」，或使用 GPT Image / DALL·E 等标准模型。</p></div>` +
+    `<div>${modelSelectMarkup("pv-image", imageModels, res.imageModel, DEFAULT_IMAGE_LABEL, "生图模型")}</div></div>`;
+  if (catalog?.ok) {
+    body += `<details class="prov-details" style="margin-top:8px"><summary>内核模型目录 · ${catalog.models.length} 个</summary><div class="prov-details-body">` +
+      `<p class="prov-hint">Pi 内核内置的全部模型（聊天 / 生图 / 分类），登录或配置对应供应商后即可使用。</p>` +
+      `<label class="prov-search">${ICONS.search}<input type="search" id="pv-native-search" aria-label="搜索内核模型" placeholder="搜索模型或供应商"></label>` +
+      `<div class="prov-catalog-list" id="pv-native-models"></div></div></details>`;
+  }
+  const panel = setPanel(body);
+  const search = panel.querySelector("#pv-native-search");
+  if (search) {
+    const show = () => {
+      const query = search.value.toLowerCase();
+      const list = panel.querySelector("#pv-native-models");
+      list.replaceChildren();
+      for (const model of catalog.models.filter((entry) => `${entry.provider}/${entry.id} ${entry.type || "chat"}`.toLowerCase().includes(query)).slice(0, 60)) {
+        const row = document.createElement("p");
+        row.textContent = `${model.type || "chat"} · ${model.provider}/${model.id}`;
+        list.appendChild(row);
+      }
+    };
+    search.oninput = show;
+    show();
+  }
+}
+
+async function onProviderSelectChange(event) {
+  const { name, value } = event.detail || {};
+  if (name === "pv-api") {
+    if (pvDraft) pvDraft.fields.api = value;
+    return;
+  }
+  if (name !== "pv-vision" && name !== "pv-image") return;
+  const label = name === "pv-vision" ? "识图模型" : "生图模型";
+  const split = value ? value.indexOf("|") : -1;
+  const selection = split > 0 ? { provider: value.slice(0, split), model: value.slice(split + 1) } : null;
+  const res = name === "pv-vision" ? await api.setVisionModel(selection) : await api.setImageModel(selection);
+  if (!res || !res.ok) {
+    toast(`${label}保存失败：${(res && res.error) || "未知错误"}`, "error");
+    return;
+  }
+  if (pvState.data?.res) pvState.data.res[name === "pv-vision" ? "visionModel" : "imageModel"] = selection;
+  toast(selection ? `${label}已设为 ${selection.provider} / ${selection.model}` : `${label}已恢复${name === "pv-vision" ? "默认" : "自动选择"}`, "info", 3000);
 }
 
 // 懒加载入口显式注册，避免代理函数在不同 Chromium 全局环境下无法被替换。

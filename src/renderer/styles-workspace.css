@@ -110,7 +110,6 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 /* 右侧栏开关（DSH 头部最右的面板图标）：角标是审阅待看数 */
 .rightbar-toggle { position: relative; }
 .rightbar-toggle .topbar-action-badge { position: absolute; top: -3px; right: -5px; }
-.topbar-action:not(.icon-only) #provider-picker-label { min-width: 34px; max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #btn-inspector.needs-attention:not(.active) {
   color: var(--green);
   border-color: color-mix(in srgb, var(--green) 28%, transparent);
@@ -134,42 +133,8 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 }
 .topbar-action-badge[hidden] { display: none; }
 
-.global-provider-list {
-  width: 250px;
-  max-height: min(72vh, 420px);
-}
-.global-provider-option, .global-provider-manage {
-  width: 100%;
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 7px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-dim);
-  text-align: left;
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.global-provider-option:hover, .global-provider-option:focus-visible,
-.global-provider-manage:hover, .global-provider-manage:focus-visible { outline: none; color: var(--text); background: var(--bg-hover); }
-.global-provider-option.active { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
-.global-provider-group { display: flex; flex-direction: column; gap: 1px; padding: 2px 0 4px; }
-.global-provider-group-head {
-  display: flex; align-items: center; gap: 8px; padding: 5px 7px 3px;
-  color: var(--text); font-size: 11.5px; font-weight: 600;
-}
-.global-provider-key { min-height: 28px; padding-left: 18px; }
-.global-provider-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.global-provider-count { flex: none; color: var(--text-faint); font: 9.5px var(--mono); }
-.global-provider-check { width: 13px; flex: none; color: var(--accent); text-align: center; visibility: hidden; }
-.global-provider-option.active .global-provider-check { visibility: visible; }
-.global-provider-manage { margin-top: 3px; border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; color: var(--text-faint); }
-.global-provider-manage svg { width: 12px; height: 12px; flex: none; color: var(--accent); }
-.global-provider-empty { padding: 9px 7px 7px; color: var(--text-faint); font-size: 11px; }
+/* 顶栏「更多」菜单：导出 / 会话分支 / SSH 连接 / 模型与供应商 */
+.topbar-more-menu { top: calc(100% + 8px); right: 0; min-width: 232px; }
 .global-theme-popover { position: fixed; z-index: 130; }
 
 /* 输入卡片里的选择器（DSH 的 select / PermissionSelect）：无边框文字按钮，13px 中等字重 */
@@ -220,8 +185,7 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
   .composer-toolbar-right { flex-basis: 100%; }
 }
 
-/* 模型/推理等级：两行面板留在触发器正上方，二级列表更小并从右侧滑出 */
-.composer-picker-anchor { --picker-drawer-w: 260px; }
+/* 模型选择器：一个面板，搜索 + 按供应商分组的模型 + 推理等级 + 管理入口 */
 .composer-picker-anchor .picker-popover {
   top: auto;
   left: auto;
@@ -230,20 +194,46 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
   padding: 4px;
   border-radius: 12px;
 }
-.composer-picker-anchor .picker-popover.picker-root { width: 248px; }
 .composer-toolbar-left .composer-picker-anchor .picker-popover { left: 0; right: auto; }
-.composer-picker-anchor .picker-popover.picker-drawer {
-  right: auto;
-  left: calc(100% + 8px);
-  width: var(--picker-drawer-w);
-  max-height: min(360px, 56vh);
-  animation: drawer-in 0.18s var(--ease);
+.model-popover {
+  width: min(340px, calc(100vw - 32px));
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
-.composer-picker-anchor .picker-cell .cell-chevron { width: 12px; height: 12px; }
-.composer-picker-anchor .picker-search { padding: 6px 10px; font-size: 13px; margin-bottom: 4px; }
-.composer-picker-anchor .picker-row .row-desc { font-size: 12px; }
-.composer-picker-anchor .picker-row .row-meta { font-size: 11px; }
-@keyframes drawer-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+.model-popover.hidden { display: none; }
+.model-popover [hidden] { display: none !important; }
+.model-popover .picker-search { flex: none; margin: 4px 4px 6px; width: calc(100% - 8px); padding: 6px 10px; font-size: 13px; }
+/* 列表是唯一可伸缩的部分：面板 max-height 由 fitModelPopover 按可用空间设定 */
+.model-list { flex: 0 1 auto; min-height: 72px; max-height: 360px; overflow-y: auto; padding: 0 2px; }
+.model-group + .model-group { margin-top: 4px; }
+.model-popover-caption { padding: 6px 8px 3px; color: var(--dsh-caption); font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-popover .picker-row { min-height: 34px; padding: 5px 8px; }
+.model-popover .picker-row .row-title { font-size: 13px; }
+.model-popover .picker-row.active { background: var(--bg-hover); }
+.model-popover-empty { padding: 18px 10px; color: var(--text-faint); font-size: 12px; text-align: center; }
+.model-popover-effort { flex: none; margin-top: 4px; padding: 4px 4px 2px; border-top: 0.5px solid var(--border-strong); }
+.model-popover-effort .model-popover-caption { padding: 4px 4px 6px; }
+.model-popover-manage {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 0.5px solid var(--border-strong);
+  border-radius: 0 0 8px 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.model-popover-manage:hover, .model-popover-manage:focus-visible { outline: none; color: var(--text); background: var(--bg-hover); }
+.model-popover-manage svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 
 @media (max-width: 1100px) {
   #topbar { gap: 6px; padding-left: 14px; padding-right: calc(8px + var(--window-controls-w)); }

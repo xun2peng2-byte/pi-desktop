@@ -180,12 +180,18 @@ async function renderExtensionManager() {
   const seq = ++emRenderSeq;
   const m = els.extensionsModal;
   if (typeof window !== "undefined" && window.UiSelect) window.UiSelect.bind(m);
-  m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
+  m.classList.add("ui-dialog");
+  // 重扫时保留已有骨架，只在内容区显示进度，避免整窗闪一下
+  const pane = m.querySelector("#em-content");
+  if (pane) pane.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div>';
+  else {
+    m.innerHTML = emHeadHtml() + '<div class="ui-dialog-body"><div class="pv-loading"><span class="spinner"></span><span>正在扫描扩展资源…</span></div></div>';
+    m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
+  }
   const res = await emApiCall(() => api.extScan(), "扩展扫描失败");
   if (!isCurrentEmRender(seq)) return null;
   if (!res || !res.ok) {
-    m.innerHTML = `<h3>扩展与插件</h3><div class="modal-message">扫描失败：${escapeHtml((res && res.error) || "未知错误")}</div>` +
-      `<div class="modal-buttons"><button class="btn" id="em-close">关闭</button></div>`;
+    m.innerHTML = emHeadHtml() + `<div class="ui-dialog-body"><div class="modal-message">扫描失败：${escapeHtml((res && res.error) || "未知错误")}</div></div>`;
     m.querySelector("#em-close").addEventListener("click", closeExtensionManager);
     return seq;
   }
@@ -202,21 +208,17 @@ async function renderExtensionManager() {
           : ((res.resources && res.resources[t.id]) || []).length;
   }
 
-  let html = `<h3>扩展与插件</h3>`;
-  html += `<div class="modal-message">管理 Pi 内置与附加资源（<span class="mono">${escapeHtml(res.agentDir)}</span> 与 <span class="mono">settings.json</span>）。空闲频道热重启，运行中的会话不打断。</div>`;
-  html += `<div class="em-body"><div class="em-tabs" role="tablist" aria-label="扩展资源分类">`;
+  let html = emHeadHtml(true);
+  html += `<div class="em-body ui-dialog-split"><div class="em-tabs ui-dialog-nav" role="tablist" aria-label="扩展资源分类" aria-orientation="vertical">`;
   for (const t of EM_TABS) {
     const errDot =
       t.id === "extensions" && emDiagErrors.length ? '<span class="em-dot-err" data-tip="有扩展加载失败"></span>' : "";
-    html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" id="em-tab-${t.id}" data-tab="${t.id}" role="tab" aria-controls="em-content" aria-selected="${t.id === emTab}">${t.label}${errDot}<span class="em-count">${counts[t.id]}</span></button>`;
+    html += `<button class="em-tab ${t.id === emTab ? "active" : ""}" id="em-tab-${t.id}" data-tab="${t.id}" role="tab" aria-controls="em-content" aria-selected="${t.id === emTab}">${t.label}${errDot}<span class="em-count ui-nav-count">${counts[t.id]}</span></button>`;
   }
-  html += `</div><div class="em-content" id="em-content" role="tabpanel" aria-labelledby="em-tab-${emTab}"></div></div>`;
+  html += `</div><div class="em-content ui-dialog-pane" id="em-content" role="tabpanel" aria-labelledby="em-tab-${emTab}"></div></div>`;
   html +=
-    `<div class="modal-buttons em-footer">` +
-    `<button class="btn" id="em-refresh">刷新</button>` +
-    `<button class="btn" id="em-open-dir">打开配置目录</button>` +
-    renderEmTabAction() +
-    `<button class="btn btn-send" id="em-close">关闭</button>` +
+    `<div class="ui-dialog-foot em-footer">` +
+    `<span class="ui-dialog-hint" data-tip="${escapeHtml(res.agentDir)}">配置目录 <span class="mono">${escapeHtml(res.agentDir)}</span> · 空闲会话热重启，运行中的不打断</span>` +
     `</div>`;
   m.innerHTML = html;
 
@@ -237,6 +239,20 @@ async function renderExtensionManager() {
 
   renderEmContent();
   return seq;
+}
+
+/** 头部：标题 + 当前分类的新建按钮 + 刷新 / 打开目录 + × */
+function emHeadHtml(withActions = false) {
+  const tool = (id, tip, svg) =>
+    `<button class="ui-icon-btn" type="button" id="${id}" data-tip="${tip}" aria-label="${tip}">${svg}</button>`;
+  const actions = withActions
+    ? `<div class="ui-dialog-actions">${renderEmTabAction()}` +
+      tool("em-refresh", "重新扫描", '<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 11-1.6-3.9M13.5 2.5v2.6h-2.6"/></svg>') +
+      tool("em-open-dir", "打开配置目录", '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1h2.6l1.4 1.5h5a1 1 0 011 1v5.5a1 1 0 01-1 1h-9a1 1 0 01-1-1z"/></svg>') +
+      "</div>"
+    : "";
+  return `<div class="ui-dialog-head"><h3 class="ui-dialog-title">扩展与插件</h3>${actions}` +
+    `<button class="ui-dialog-close" type="button" id="em-close" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>`;
 }
 
 function renderEmTabAction() {
@@ -264,8 +280,8 @@ function selectEmTab(nextTab) {
   const content = m.querySelector("#em-content");
   if (content) content.setAttribute("aria-labelledby", `em-tab-${emTab}`);
   m.querySelectorAll(".em-tab-action").forEach((button) => button.remove());
-  const closeBtn = m.querySelector("#em-close");
-  if (closeBtn) closeBtn.insertAdjacentHTML("beforebegin", renderEmTabAction());
+  const actions = m.querySelector(".ui-dialog-actions");
+  if (actions) actions.insertAdjacentHTML("afterbegin", renderEmTabAction());
   bindEmTabAction();
   renderEmContent();
 }
@@ -305,7 +321,8 @@ function renderEmBuiltin(container) {
     '<label class="pv-field">桌面工具暴露策略（JSON：direct / model-only / codemode / deferred / hidden）<textarea id="em-tool-exposure" spellcheck="false"></textarea></label>' +
     '<button class="btn" id="em-tool-policy-save">保存工具策略</button><button class="btn" id="em-experimental">查看实验协议状态</button>';
   UiSelect.bind(container);
-  container.querySelector("#em-tool-exposure").value = JSON.stringify(data.toolExposure || {}, null, 2);
+  const exposure = container.querySelector("#em-tool-exposure");
+  exposure.defaultValue = exposure.value = JSON.stringify(data.toolExposure || {}, null, 2);
   container.querySelector("#em-tool-policy-save").onclick = async () => {
     try { await emIntegrationAction(() => api.piConfigureBuiltin({ toolExposure: JSON.parse(container.querySelector("#em-tool-exposure").value) }), "工具策略已保存"); }
     catch (error) { showErrorToast("工具策略不是有效 JSON", String(error.message || error)); }
@@ -349,7 +366,8 @@ async function renderEmMcp(container) {
     '<div class="modal-buttons"><button class="btn" id="em-mcp-preview">预览导入</button><button class="btn" id="em-mcp-save">备份并保存</button><button class="btn" id="em-mcp-list">检测连接与工具</button></div>' +
     '<div id="em-mcp-servers"></div><pre id="em-mcp-log" class="err-detail-pre" role="status"></pre>';
   UiSelect.bind(container);
-  container.querySelector("#em-mcp-json").value = JSON.stringify(config, null, 2);
+  const mcpJson = container.querySelector("#em-mcp-json");
+  mcpJson.defaultValue = mcpJson.value = JSON.stringify(config, null, 2);
   container.querySelector("#em-mcp-scope").onchange = (event) => { emMcpScope = event.target.value; void renderEmMcp(container); };
   const log = (text) => { if (container.isConnected && seq === emRenderSeq && emTab === "mcp") container.querySelector("#em-mcp-log").textContent = text; };
   const save = async (apply) => {
@@ -359,6 +377,7 @@ async function renderEmMcp(container) {
     const response = await emApiCall(() => api.piMcpSave({ scope, text, apply, expectedFile: result.file }), "MCP 保存失败");
     if (!response.ok) return log(response.error);
     if (response.bundle) applyConnectData(response.bundle);
+    if (apply) mcpJson.defaultValue = text;
     log(`${apply ? "已备份并保存" : "仅预览，未保存或启动"}：${response.servers.join("、")}`);
   };
   container.querySelector("#em-mcp-preview").onclick = () => save(false);
@@ -691,6 +710,7 @@ function contextTemplate(name) {
 /** 上下文文件编辑器（新建 / 编辑共用） */
 function renderContextEditor(name, content, isNew) {
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   m.innerHTML =
     `<h3>${isNew ? "新建" : "编辑"} ${escapeHtml(name)}</h3>` +
     `<div class="modal-message">路径：<span class="mono">${escapeHtml(emData.agentDir)}/${escapeHtml(name)}</span>。保存后 pi 热重启，新会话自动注入本文件。</div>` +
@@ -703,7 +723,7 @@ function renderContextEditor(name, content, isNew) {
     `<button class="btn btn-send" id="em-save-ctx">保存</button>` +
     `</div>`;
   const ta = m.querySelector("#em-context-content");
-  ta.value = typeof content === "string" ? content : "";
+  ta.defaultValue = ta.value = typeof content === "string" ? content : "";
   ta.focus();
   m.querySelector("#em-back").addEventListener("click", renderExtensionManager);
   m.querySelector("#em-save-ctx").addEventListener("click", async () => {
@@ -724,6 +744,7 @@ function renderContextEditor(name, content, isNew) {
 
 function renderCreateExtensionForm() {
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   m.innerHTML =
     `<h3>新建扩展</h3>` +
     `<div class="modal-message">在 <span class="mono">${escapeHtml(emData.agentDir)}/extensions/</span> 下生成一个可运行的 .ts 扩展模板（注册示例命令，会话启动时提示）。</div>` +
@@ -767,6 +788,7 @@ function renderCreateExtensionForm() {
 
 function renderCreatePromptForm() {
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   m.innerHTML =
     `<h3>新建提示词</h3>` +
     `<div class="modal-message">在 <span class="mono">${escapeHtml(emData.agentDir)}/prompts/</span> 下生成 .md 提示词模板，会话中输入 <span class="mono">/名称</span> 即可展开调用。内容支持 <span class="mono">$1</span>、<span class="mono">$@</span> 等参数占位。</div>` +
@@ -929,6 +951,7 @@ async function renderPackageConfig(id) {
   if (els.extensionsOverlay.classList.contains("hidden")) return;
   const seq = ++emRenderSeq;
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   m.innerHTML = '<div class="pv-loading"><span class="spinner"></span><span>正在读取包配置…</span></div>';
   const res = await emApiCall(() => api.pkgConfig(id), "读取包配置失败");
   if (!isCurrentEmRender(seq)) return;
@@ -948,6 +971,7 @@ async function renderPackageConfig(id) {
 
 function renderMagicContextConfig(config) {
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   const current = String(config.historianModel || "");
   const models = [...state.models].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));
   if (current && !models.some((model) => `${model.provider}/${model.id}` === current)) {
@@ -1033,6 +1057,7 @@ function advisorEffortFieldHtml(models, modelKey, preferred) {
 
 function renderAdvisorConfig(config) {
   const m = els.extensionsModal;
+  m.classList.remove("ui-dialog");
   const current = String(config.modelKey || "");
   const enabled = config.enabled ?? Boolean(current);
   const models = [...state.models].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));

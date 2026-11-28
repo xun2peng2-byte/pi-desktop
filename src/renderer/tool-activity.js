@@ -46,8 +46,39 @@ function tickRunUi() {
 
 document.addEventListener("visibilitychange", () => syncRunUiTimer(true));
 
+/** 一轮的「耗时 · 成本」短文本（回答操作行里用）。 */
+function runStatsText(block) {
+  if (!block) return "";
+  const secs = ((block.endedAt || Date.now()) - block.startedAt) / 1000;
+  return block.cost ? `${fmtDuration(secs)} · $${block.cost.toFixed(4)}` : fmtDuration(secs);
+}
+
+/** 正常结束的轮次：耗时/成本已并进回答下方的操作行，正文上方不再单独占一行。 */
+function runStatsFolded(block) {
+  return !!block.foldedIntoActions && block.finalized && !block.aborted && !block.error;
+}
+
+/** 操作行先于统计定格挂载时（少见的重连路径），定格后补上耗时 · 成本。 */
+function syncActionsRunStats(block) {
+  const actions = state.blocks.find((item) => item.kind === "turnActions" && item.statsBlock === block);
+  if (!actions || !actions.el) return;
+  const text = runStatsFolded(block) ? runStatsText(block) : "";
+  let meta = actions.el.querySelector(".assistant-actions-meta");
+  if (!text) {
+    if (meta) meta.remove();
+    return;
+  }
+  if (!meta) {
+    meta = document.createElement("span");
+    meta.className = "assistant-actions-meta";
+    actions.el.appendChild(meta);
+  }
+  meta.textContent = text;
+}
+
 /** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
 function renderRunStatsEl(el, block) {
+  el.hidden = runStatsFolded(block);
   const end = block.endedAt || Date.now();
   const secs = (end - block.startedAt) / 1000;
   const parts = [`<span class="rs-time">${fmtDuration(secs)}</span>`];
@@ -105,6 +136,7 @@ function finalizeRunStats({ aborted = false, error = false } = {}) {
     block.error = error;
     block.endedAt = Date.now();
     if (block.el) renderRunStatsEl(block.el, block);
+    if (block.foldedIntoActions) syncActionsRunStats(block);
   }
   runSummary = null;
   syncRunUiTimer();
@@ -141,6 +173,7 @@ function adoptLiveRunStats() {
   for (let i = state.blocks.length - 1; i >= 0; i--) {
     const b = state.blocks[i];
     if (b.kind === "runStats") {
+      b.foldedIntoActions = false;
       b.finalized = false;
       b.aborted = false;
       b.error = false;
@@ -593,9 +626,14 @@ function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
       }
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(artifactsBlock || finalBlock) + 1, 0, filesBlock);
+  const statsBlock = turnBlocks.find((block) => block.kind === "runStats") || null;
   const actionsBlock = PiThinkingFilter.visibleMessageText(finalBlock.message).trim()
-    ? { id: nextBlockId(), kind: "turnActions", answerBlock: finalBlock }
+    ? { id: nextBlockId(), kind: "turnActions", answerBlock: finalBlock, statsBlock }
     : null;
+  if (actionsBlock && statsBlock) {
+    statsBlock.foldedIntoActions = true;
+    if (statsBlock.el) renderRunStatsEl(statsBlock.el, statsBlock);
+  }
   if (actionsBlock) blocks.splice(blocks.indexOf(filesBlock || artifactsBlock || finalBlock) + 1, 0, actionsBlock);
   return { processBlock, finalBlock, artifactsBlock, filesBlock, actionsBlock };
 }
