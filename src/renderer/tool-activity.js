@@ -267,7 +267,9 @@ function transcriptPolicy() {
 
 /** 完全展开模式不收起整轮过程：标题仍作为分隔保留，但不再提供折叠。 */
 function turnProcessExpanded(block) {
-  return !transcriptPolicy().foldCompletedTurns || block?.foldable === false || !!(block && block.expanded);
+  const policy = transcriptPolicy();
+  if (!policy.foldCompletedTurns || block?.foldable === false) return true;
+  return !!block?.expanded && !(policy.mode === "compact" && block.deferredCollapse);
 }
 
 /** 完全展开模式不分批：执行记录没有标题行，操作直接平铺在对话里。 */
@@ -283,37 +285,44 @@ function activityGroupExpanded(group) {
 function turnProcessMetrics(block) {
   let notes = 0;
   let operations = 0;
+  let failed = 0;
   for (const item of block.items || []) {
     if (item.kind === "assistant") notes++;
     if (item.kind === "activity") {
-      operations += (item.items || []).length;
+      const metrics = activityGroupMetrics(item);
+      operations += metrics.count;
+      failed += metrics.failed;
     }
   }
-  return { notes, operations };
+  return { notes, operations, failed };
 }
 
-function turnProcessLabel(block) {
-  const metrics = turnProcessMetrics(block);
+function turnProcessLabel(metrics, compact) {
+  if (compact) return metrics.operations ? `工作步骤 · ${metrics.operations} 项操作` : "工作步骤";
   const parts = [];
   if (metrics.notes) parts.push(`${metrics.notes} 条说明`);
   if (metrics.operations) parts.push(`${metrics.operations} 项操作`);
   return parts.length ? `分析与执行过程 · ${parts.join(" · ")}` : "分析与执行过程";
 }
 
-function syncTurnProcessItems(block) {
-  const expanded = turnProcessExpanded(block);
-  for (const item of block.items || []) {
-    if (!item.el) continue;
-    item.el.classList.add("turn-process-item");
-    item.el.hidden = !expanded;
-  }
+function syncTurnProcessItem(item, el, expanded) {
+  const compactProse = transcriptPolicy().mode === "compact" && item.kind === "assistant"
+    && !el.classList.contains("assistant-without-prose");
+  el.classList.add("turn-process-item");
+  el.toggleAttribute("data-process-expanded", expanded);
+  el.hidden = !expanded && !compactProse;
 }
 
 function refreshTurnProcess(block) {
   const el = block && block.el;
   if (!el) return;
-  if (!turnProcessExpanded(block) && !block.manualChoice && (block.items || []).some((item) => item.el?.contains(document.activeElement))) block.expanded = true;
-  const foldable = transcriptPolicy().foldCompletedTurns && block.foldable !== false;
+  if (!turnProcessExpanded(block) && !block.manualChoice && (block.items || []).some((item) => item.el?.contains(document.activeElement))) {
+    block.expanded = true;
+    if (transcriptPolicy().mode === "compact") block.deferredCollapse = false;
+  }
+  const policy = transcriptPolicy();
+  const compact = policy.mode === "compact";
+  const foldable = policy.foldCompletedTurns && block.foldable !== false;
   const expanded = turnProcessExpanded(block);
   el.className = `turn-process${expanded ? " expanded" : ""}${foldable ? "" : " static"}`;
   const header = el.querySelector(".turn-process-header");
@@ -323,9 +332,14 @@ function refreshTurnProcess(block) {
     else header.removeAttribute("aria-expanded");
     PiTooltip.setText(header, foldable ? (expanded ? "收起分析与执行过程" : "展开分析与执行过程") : "");
   }
-  const label = el.querySelector(".turn-process-label");
-  if (label) label.textContent = turnProcessLabel(block);
-  syncTurnProcessItems(block);
+  const metrics = turnProcessMetrics(block);
+  el.querySelector(".turn-process-label").textContent = turnProcessLabel(metrics, compact);
+  const failure = el.querySelector(".turn-process-failure");
+  failure.hidden = !compact || !metrics.failed;
+  failure.textContent = failure.hidden ? "" : `${metrics.failed} 项失败`;
+  for (const item of block.items) {
+    if (item.el) syncTurnProcessItem(item, item.el, expanded);
+  }
 }
 
 function renderTurnProcess(el, block) {
@@ -334,6 +348,7 @@ function renderTurnProcess(el, block) {
     `<button type="button" class="turn-process-header" aria-expanded="${block.expanded ? "true" : "false"}">` +
     `<span class="turn-process-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
     '<span class="turn-process-label"></span>' +
+    '<span class="activity-failure turn-process-failure" hidden></span>' +
     '</button>';
   if (!el.dataset.bound) {
     el.dataset.bound = "1";
@@ -341,8 +356,8 @@ function renderTurnProcess(el, block) {
       if (!event.target.closest(".turn-process-header") || !transcriptPolicy().foldCompletedTurns || block.foldable === false) return;
       preserveChatScroll(el, () => {
         // 用户亲手开合后，不再由「下次有新消息时」替它收起。
+        block.expanded = !turnProcessExpanded(block);
         block.deferredCollapse = false;
-        block.expanded = !block.expanded;
         block.manualChoice = true;
         if (!block.expanded) el.querySelector(".turn-process-header").focus({ preventScroll: true });
         refreshTurnProcess(block);
@@ -853,6 +868,7 @@ function refreshActivityGroup(group) {
   const activity = activityGroupActivity(group);
   // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
   el.className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}`;
+  el.toggleAttribute("data-presentation-live", group.presentationLive === true);
   const summary = el.querySelector(".activity-summary");
   if (summary) summary.textContent = activityGroupSummary(group, metrics, activity);
   const leadingIcon = el.querySelector(".activity-leading-icon");
@@ -1039,7 +1055,7 @@ function collapseDeferredTurnProcesses() {
 function transcriptViewAnchor() {
   const top = els.chat.getBoundingClientRect().top;
   for (const child of chatInner().children) {
-    if (child.hidden || child.classList.contains("turn-process-item") || child.classList.contains("activity-group")) continue;
+    if (child.hidden || child.classList.contains("assistant-without-prose") || child.classList.contains("turn-process-item") || child.classList.contains("activity-group")) continue;
     if (child.getBoundingClientRect().bottom > top) return child;
   }
   return null;

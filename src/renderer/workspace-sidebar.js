@@ -179,6 +179,10 @@ function groupProjectSessions(filter) {
 
 const NO_SESSIONS = Object.freeze([]);
 
+function projectOwner(cwd) {
+  return (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
+}
+
 function renderProjectSessions(cwd, sessionsByProject) {
   const container = document.createElement("div");
   container.className = "project-sessions";
@@ -232,21 +236,24 @@ function projectIsExpanded(cwd, filter, sessionsByProject) {
   return expandedProjectCwds.has(cwd);
 }
 
-function renderProjects() {
-  // 工作树里运行的会话算在原项目头上
-  const ownerOf = (cwd) => (window.Worktrees && Worktrees.projectOf(cwd)) || cwd;
-  const runningCwds = new Set([...state.runningSessions.values()].map(ownerOf));
-  const attentionCwds = new Set(
-    state.sessions
-      .filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file) && s.cwd)
-      .map((s) => ownerOf(s.cwd))
-  );
+function latestProjectRuns() {
   const latestRuns = new Map();
   for (const run of state.runDetails.values()) {
-    const owner = ownerOf(run.cwd);
+    const owner = projectOwner(run.cwd);
     const current = latestRuns.get(owner);
     if (!current || (run.startedAt || 0) > (current.startedAt || 0)) latestRuns.set(owner, run);
   }
+  return latestRuns;
+}
+
+function renderProjects() {
+  // 工作树里运行的会话算在原项目头上
+  const latestRuns = latestProjectRuns();
+  const attentionCwds = new Set(
+    state.sessions
+      .filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file) && s.cwd)
+      .map((s) => projectOwner(s.cwd))
+  );
   // 一个搜索框同时筛选工作区与会话：工作区名命中或其下有命中的会话都保留
   const filter = sessionFilterText();
   const sessionsByProject = groupProjectSessions(filter);
@@ -259,7 +266,7 @@ function renderProjects() {
   if (!state.sessionActiveOnly) {
     for (const p of state.projects.filter(matches)) {
       els.projectList.appendChild(renderProjectGroup(p, {
-        running: runningCwds.has(p),
+        running: latestRuns.has(p),
         phase: phaseForCwd(p),
         attention: attentionCwds.has(p),
         pinned: state.pinnedProjects.has(p),
@@ -577,15 +584,14 @@ function sessionNeedsAttention(file) {
   return !!(window.WorkspaceTabs && WorkspaceTabs.isDone && WorkspaceTabs.isDone(file));
 }
 
-// --- Keyed 复用：签名不变的会话直接复用 DOM，避免 __pool_status__ 每次阶段变化全量重建 ---
+// --- 复用内容未变化的会话行 ---
 const sessionItemCache = new Map(); // placement + file -> { file, el, sig }
 
-function sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention }) {
+function sessionItemSig(session, { showProject, currentFile, pinned, running, needsAttention }) {
   return [
     session.file === currentFile,
     pinned,
     running,
-    phase || null,
     needsAttention,
     !!showProject,
     session.title || "",
@@ -744,20 +750,21 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("blur", closeSessionMenu);
 
-/** keyed 入口：签名（选中/置顶/运行阶段/标题等）未变时复用旧元素，监听器随之保留 */
+/** 选中、置顶、运行状态和标题等未变时复用会话行。 */
 function sessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
   const placement = (opts && opts.placement) || (showProject ? "pinned" : "recent");
   const currentFile = state.session && state.session.sessionFile;
   const pinned = state.pinned.has(session.file);
   const running = state.runningSessions.has(session.file);
-  const run = state.runDetails.get(session.file);
-  const phase = run && runPhaseLabel(run.phase);
   const needsAttention = !running && sessionNeedsAttention(session.file);
-  const sig = sessionItemSig(session, { showProject, currentFile, pinned, running, phase, needsAttention });
+  const sig = sessionItemSig(session, { showProject, currentFile, pinned, running, needsAttention });
   const cacheKey = `${placement}\u0000${session.file}`;
   const cached = sessionItemCache.get(cacheKey);
-  if (cached && cached.sig === sig) return cached.el;
+  if (cached && cached.sig === sig) {
+    if (running) updateSessionRunPhase(cached.el, state.runDetails.get(session.file)?.phase);
+    return cached.el;
+  }
   const el = buildSessionItemEl(session, opts);
   sessionItemCache.set(cacheKey, { file: session.file, el, sig });
   return el;
@@ -863,7 +870,35 @@ function renderSessionList() {
   if (window.WorkspaceTabs) WorkspaceTabs.render();
 }
 
-function applyRunningSessions(running) {
+function updateSessionRunPhase(row, phase) {
+  const waiting = phase === "waiting";
+  if (row.classList.contains("waiting") !== waiting) {
+    row.classList.toggle("waiting", waiting);
+    row.classList.toggle("running", !waiting);
+    const marker = row.querySelector(".session-run, .session-attention.waiting");
+    marker.className = waiting ? "session-attention waiting" : "run-spin session-run";
+    marker.setAttribute("aria-label", waiting ? "等待你确认" : "正在运行");
+  }
+  const previousTip = row.dataset.tip;
+  const statusLine = `● ${waiting ? "待你确认" : runPhaseLabel(phase)}`;
+  const tip = previousTip.slice(0, previousTip.lastIndexOf("\n") + 1) + statusLine;
+  if (tip !== previousTip) PiTooltip.setText(row, tip);
+}
+
+function updateSidebarRunPhases() {
+  const rows = document.querySelectorAll(".session-item.running[data-file], .session-item.waiting[data-file]");
+  for (const row of rows) {
+    updateSessionRunPhase(row, state.runDetails.get(row.dataset.file)?.phase);
+  }
+  const latestRuns = latestProjectRuns();
+  for (const row of els.projectList.querySelectorAll(".project-item.running")) {
+    const marker = row.querySelector(".project-run");
+    const tip = runPhaseLabel(latestRuns.get(row.dataset.cwd)?.phase);
+    if (tip !== marker.dataset.tip) PiTooltip.setText(marker, tip);
+  }
+}
+
+function applyRunningSessions(running, render = true) {
   const items = running
     .filter((item) => item && item.file)
     .map((item) => ({
@@ -874,18 +909,13 @@ function applyRunningSessions(running) {
     }));
   const next = new Map(items.map((item) => [item.file, item.cwd]));
   const details = new Map(items.map((item) => [item.file, item]));
-  if (next.size === state.runningSessions.size && details.size === state.runDetails.size) {
-    let unchanged = true;
-    for (const [file, cwd] of next) {
-      const old = state.runDetails.get(file);
-      const current = details.get(file);
-      if (state.runningSessions.get(file) !== cwd || !old || old.phase !== current.phase || old.startedAt !== current.startedAt) {
-        unchanged = false;
-        break;
-      }
-    }
-    if (unchanged) return false;
-  }
+  const membershipChanged = next.size !== state.runningSessions.size ||
+    items.some(({ file, cwd }) => state.runningSessions.get(file) !== cwd);
+  const detailsChanged = details.size !== state.runDetails.size || items.some(({ file, phase, startedAt }) => {
+    const old = state.runDetails.get(file);
+    return !old || old.phase !== phase || old.startedAt !== startedAt;
+  });
+  if (!membershipChanged && !detailsChanged) return;
   state.runningSessions = next;
   state.runDetails = details;
   for (const file of state.runStarts.keys()) {
@@ -897,17 +927,15 @@ function applyRunningSessions(running) {
   const activeRun = state.activeFile && details.get(state.activeFile);
   if (activeRun) setRunPhase(activeRun.phase, { startedAt: activeRun.startedAt });
   else if (state.activeFile && !next.has(state.activeFile)) setRunPhase(null);
-  return true;
+  if (render && membershipChanged) renderSessionList();
+  else if (render) updateSidebarRunPhases();
 }
 
 /** 启动/切换项目后拉取一次运行状态（之后由主进程推送增量更新） */
 async function refreshPoolStatus(render = true) {
   const running = await api.poolStatus();
   if (!Array.isArray(running)) return;
-  const changed = applyRunningSessions(running);
-  if (render && changed) {
-    renderSessionList();
-  }
+  applyRunningSessions(running, render);
 }
 
 function pickSessionAfterDelete(sessions, deletedFile, cwd) {

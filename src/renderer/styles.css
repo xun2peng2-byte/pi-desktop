@@ -583,9 +583,7 @@ body.col-resizing * { cursor: col-resize !important; }
   cursor: pointer;
   user-select: none;
   color: var(--text);
-  animation: session-row-in 0.15s var(--ease);
 }
-@keyframes session-row-in { from { opacity: 0; } }
 .session-item:hover, .session-item.menu-open { background: var(--bg-hover); }
 .session-item.active { background: var(--dsh-nav-active); }
 .session-title {

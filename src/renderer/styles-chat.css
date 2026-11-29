@@ -802,9 +802,11 @@
 /* 运行中让最新一行留在可视区（与 DSH 的 data-follow-end 一致）。 */
 .reasoning-summary[data-follow-end] { display: flex; justify-content: flex-end; }
 .reasoning-summary[data-follow-end] .reasoning-summary-text { flex: none; width: max-content; min-width: 100%; overflow: visible; text-overflow: clip; }
-/* 简洁模式：思考结束后只留标题，不再预览首行（运行中仍跟随最新一行）。 */
-:root[data-transcript-view="compact"] .reasoning-row:not(.st-running):not(.expanded) > .reasoning-header > .tool-sep,
-:root[data-transcript-view="compact"] .reasoning-row:not(.st-running):not(.expanded) .reasoning-summary { display: none; }
+/* 简洁模式用底部运行状态提示进度，保留正文及可展开的活动摘要。 */
+:root[data-transcript-view="compact"] .msg-assistant:not([data-process-expanded]) > .assistant-body > .reasoning-row:not(:focus-within),
+:root[data-transcript-view="compact"] .assistant-without-prose:not([data-process-expanded]):not(:focus-within),
+:root[data-transcript-view="compact"] .streaming-thought,
+:root[data-transcript-view="compact"] .activity-group[data-presentation-live].closed:not(.turn-process-item, .expanded, .st-error, :focus-within, :has(.activity-failure:not([hidden]))) { display: none; }
 .reasoning-row.st-running > .reasoning-header { position: relative; overflow: hidden; }
 .reasoning-row.st-running > .reasoning-header::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;

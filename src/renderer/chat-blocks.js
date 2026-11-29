@@ -303,8 +303,7 @@ function renderDiff(patch) {
 
 function finalizeBlockEl(block, el) {
   if (!block || !block.processOwner) return el;
-  el.classList.add("turn-process-item");
-  el.hidden = !turnProcessExpanded(block.processOwner);
+  syncTurnProcessItem(block, el, turnProcessExpanded(block.processOwner));
   return el;
 }
 
@@ -656,6 +655,7 @@ function renderAssistantBody(bodyEl, block) {
   const visible = content.filter((p) => p.type === "text" || (p.type === "thinking" && !p.redacted && String(p.thinking || "").trim()));
   const visibleTexts = assistantPartTexts(visible);
   const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
+  bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !["error", "aborted"].includes(block.stopReason));
   if (!block.streaming && isCompletionReview(fileContext)) {
     for (const rec of block.partEls || []) {
       if (rec.el && rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);

@@ -91,15 +91,17 @@ const GeneralSettings = (() => {
   function renderTranscriptView() {
     const view = PiTranscriptView;
     const mode = view.getMode();
-    const verbose = mode === "verbose";
     field("transcript-desc").textContent = `${view.MODE_DESCRIPTIONS[mode]}。最终答复始终可见。`;
-    field("collapse-desc").textContent = verbose
-      ? "完全展开模式不收起过程，此项暂不生效。"
-      : "回答结束后：只保留最终答复。下次有新消息时：最近一轮继续显示说明和每批操作摘要，新提问后再收起。";
+    const fixedTiming = {
+      compact: "简洁模式在回答结束后自动折叠工作步骤。",
+      verbose: "完全展开模式始终显示工作步骤。",
+    }[mode];
+    field("collapse-desc").textContent = fixedTiming
+      || "回答结束后：只保留最终答复。下次有新消息时：最近一轮继续显示说明和每批操作摘要，新提问后再收起。";
     syncPreferenceSelect("transcript", mode,
       view.MODES.map((value) => ({ value, label: view.MODE_LABELS[value] })), "工作步骤展示", false, view.setMode);
     syncPreferenceSelect("collapse", view.getCollapseTiming(),
-      view.COLLAPSE_TIMINGS.map((value) => ({ value, label: view.TIMING_LABELS[value] })), "工作步骤收起时机", verbose, view.setCollapseTiming);
+      view.COLLAPSE_TIMINGS.map((value) => ({ value, label: view.TIMING_LABELS[value] })), "工作步骤收起时机", !!fixedTiming, view.setCollapseTiming);
   }
 
   /** 繁忙时的发送行为（DSH 的 busyEnter）：排队发送 / 插话发送，纯前端偏好。 */

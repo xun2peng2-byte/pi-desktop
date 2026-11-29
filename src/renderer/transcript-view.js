@@ -2,11 +2,11 @@
 
 // 工作步骤展示：借鉴 DSH 的 Work details（dsh-client-ui-chat 的 presentation-policy）。
 // 偏好只改变呈现，不改会话数据；任何一档都不会隐藏最终答复。
-//   compact  简洁     只看结果：运行中的执行批次收起且不显示当前操作，思考行不留摘要
+//   compact  简洁     运行时保留当前批次，完成后收起工作步骤，正文保持可见
 //   standard 标准     重要步骤与结果：运行中批次收起，标题实时显示正在执行的操作
 //   detailed 详细     本轮运行期间直接平铺步骤，历史批次保留摘要入口
 //   verbose  完全展开 不收起整轮过程，也不分批，所有步骤直接平铺
-// 收起时机与档位独立：回答结束后立即收起，或保留到下一条消息发出时再收起。
+// 标准和详细档可选择回答结束后收起，或保留到下一条消息发出时。
 (function initTranscriptView(root, factory) {
   const api = factory(root);
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -21,7 +21,7 @@
 
   const MODE_LABELS = { compact: "简洁", standard: "标准", detailed: "详细", verbose: "完全展开" };
   const MODE_DESCRIPTIONS = {
-    compact: "每批步骤只显示操作类型摘要，点击查看工具记录",
+    compact: "保留对话正文，运行时只显示当前步骤和失败提示，完成后折叠工作记录",
     standard: "说明与操作摘要交替展示，运行中显示当前任务，点击展开一批步骤",
     detailed: "本轮运行时直接平铺步骤，历史步骤按批次收起；工具输出仍按需展开",
     verbose: "运行和历史步骤始终平铺，保留全部说明；工具输出仍按需展开",
