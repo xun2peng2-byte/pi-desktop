@@ -14,6 +14,7 @@ const GeneralSettings = (() => {
     directory: { emptyProjectCwd: "directory" },
     opener: { defaultFileOpener: "opener", customFileOpener: "custom" },
     terminal: { terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking" },
+    genui: { intelligentUi: "intelligent-ui" },
     environment: { agentEnvironment: "environment", wslDistribution: "distribution" },
   };
   const field = (id) => overlay.querySelector(`#general-${id}`);
@@ -251,6 +252,8 @@ const GeneralSettings = (() => {
         '<div class="general-settings-row"><div><span id="general-opener-label">默认文件打开位置</span><p>点击文件或文件夹时，使用此应用打开。</p></div>' +
           `<div class="general-settings-control">${select("opener", settings.defaultFileOpener, openers, "默认文件打开应用")}</div></div>` +
         `<div id="general-custom-row" class="general-settings-row"><label for="general-custom">自定义打开应用</label><div class="general-settings-control"><input id="general-custom" type="text" spellcheck="false" value="${escapeHtml(settings.customFileOpener)}" placeholder="应用程序的绝对路径"><button class="btn" id="general-pick-application" type="button">选择</button></div></div>` +
+        '<div class="general-settings-row"><div><span>智能界面</span><p>回答里按需生成可操作的界面：可调参数的图表与计算器、方案配置器、交互示意图、行程地图、小游戏与模拟。下一条消息起生效。</p></div>' +
+          `<div class="general-settings-control">${select("intelligent-ui", settings.intelligentUi || "rich", [{ value: "rich", label: "丰富（自动判断）" }, { value: "simple", label: "简洁（仅在明确要求时）" }, { value: "off", label: "关闭" }], "智能界面")}</div></div>` +
         `<div class="general-settings-row"><div><span>终端命令补全</span><p>${escapeHtml(PiPlatform.shortcutText("在内置终端输入命令时列出子命令、选项、分支、文件和历史命令。Tab 采纳，Esc 关闭，→ 采纳灰色的历史预测，Ctrl+Shift+Space 手动呼出。"))}</p></div>` +
           `<div class="general-settings-control">${select("terminal-suggest", settings.terminalSuggest, [{ value: "auto", label: "输入时自动弹出" }, { value: "manual", label: "仅手动呼出" }, { value: "off", label: "关闭" }], "终端命令补全")}</div></div>` +
         '<div class="general-settings-row"><div><span>终端 AI 生成命令</span><p>在终端以 # 开头写下想做的事，回车由 AI 生成一条命令填回输入行，确认后再执行。选速度快的模型体验更好。</p></div>' +
@@ -269,6 +272,7 @@ const GeneralSettings = (() => {
     field("directory").onchange = () => commit("directory");
     field("custom").onchange = () => commit("opener");
     field("opener").onchange = () => { updateVisibility(); commit("opener"); };
+    field("intelligent-ui").onchange = () => commit("genui");
     field("terminal-suggest").onchange = () => commit("terminal");
     field("terminal-ai-model").onchange = () => commit("terminal");
     field("terminal-ai-thinking").onchange = () => commit("terminal");

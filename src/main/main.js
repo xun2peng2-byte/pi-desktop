@@ -293,6 +293,7 @@ const artifactBridge = new ArtifactBridge({
   store: artifactStore,
   genuiStates: genuiStateStore,
   genuiValidator: (request) => validateAnswer(request, { compile: genuiValidateCompile, runInSandbox: genuiSandbox.request }),
+  genuiMode: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd).intelligentUi,
   onGenuiAutofix: (payload) => sendToRenderer("genui:autofix", payload),
   planModes: planModeStore,
   onPlanChange: broadcastPlanMode,

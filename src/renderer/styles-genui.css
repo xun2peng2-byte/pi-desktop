@@ -7,6 +7,23 @@
 .md-flow { min-width: 0; }
 .md-flow > .md + .md, .md-flow > * + .genui-block, .md-flow > .genui-block + * { margin-top: 10px; }
 .genui-block { position: relative; min-width: 0; }
+/* 界面是回答里的一块「小应用」：有自己的容器，和正文分开（对标 ChatGPT Intelligent UI 的卡片式嵌入） */
+.genui-block > .genui-view {
+  padding: 16px 18px; border: 1px solid var(--border); border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
+}
+.genui-block > .genui-view:has(> .genui-placeholder:only-child) { padding: 10px 14px; }
+.genui-block > .genui-view:has(> .genui-fallback) { background: transparent; }
+/* 放大查看：铺满窗口（消息容器的 content-visibility 会裁掉 fixed 子元素，放大时解除） */
+.chat-inner > *:has(.genui-expanded) { content-visibility: visible; contain: none; animation: none; }
+.genui-block.genui-expanded {
+  position: fixed; z-index: 80; inset: 44px max(24px, calc((100vw - 1180px) / 2)) 24px; display: flex; flex-direction: column;
+  padding: 14px 16px 10px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 18px;
+  box-shadow: var(--shadow-lg), 0 0 0 100vmax rgba(0, 0, 0, 0.45); overflow: auto;
+}
+.genui-block.genui-expanded > .genui-view { flex: 1 0 auto; }
+.genui-block.genui-expanded .genui-tools { order: -1; opacity: 1; margin: -4px 0 8px; }
+.genui-block.genui-expanded .dil-map-stage { height: max(420px, calc(100vh - 260px)) !important; }
 .genui-tools { display: flex; justify-content: flex-end; gap: 2px; min-height: 26px; margin-top: 4px; opacity: 0; transition: opacity .12s ease; }
 .genui-block:hover .genui-tools, .genui-block:focus-within .genui-tools, .genui-source-open .genui-tools { opacity: 1; }
 .genui-tools button {
@@ -80,6 +97,7 @@
   --dil-chart-3: #f2a93b;
   --dil-chart-4: var(--red);
   --dil-chart-5: #a78bfa;
+  --dil-chart-6: #2dd4bf;
   --dil-shadow: var(--shadow-sm);
   --dil-focus: var(--ring);
   color: var(--dil-text);
@@ -302,27 +320,217 @@
 
 /* -- charts ---------------------------------------------------------------- */
 
-.dil-chart { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.dil-chart { position: relative; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.dil-chart-plot { position: relative; min-width: 0; touch-action: pan-y; }
 /* 应用的全局 svg 规则（描边图标）会给图表加描边、去填充：图表内恢复按属性绘制 */
 .dil-chart-svg, .dil-pie-svg { display: block; max-width: 100%; overflow: visible; stroke: none; stroke-width: 0; fill: none; }
-.dil-chart-grid { stroke: var(--dil-border-soft); stroke-width: 1; stroke-dasharray: 3 3; }
+.dil-chart-grid { stroke: var(--dil-border-soft); stroke-width: 1; stroke-dasharray: 3 4; }
+.dil-chart-grid-x { stroke-dasharray: 2 5; opacity: .7; }
 .dil-chart-zero { stroke-dasharray: none; stroke: var(--dil-border); }
 .dil-chart-axis { font-size: 11px; fill: var(--dil-text-tertiary); font-variant-numeric: tabular-nums; }
+.dil-chart-cat { font-size: 12px; fill: var(--dil-text-secondary); }
+.dil-chart-title { font-size: 11px; fill: var(--dil-text-secondary); font-weight: 550; }
 .dil-chart-line { stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
+.dil-chart-dashed { stroke-dasharray: 6 5; }
+.dil-chart-area { fill-opacity: .16; stroke: none; }
 .dil-chart-dot { stroke: var(--dil-bg); stroke-width: 1.5; }
-.dil-chart-bar { transform-box: fill-box; transform-origin: bottom; animation: dil-grow .48s cubic-bezier(.22,1,.36,1) both; }
-.dil-chart-bar:hover, .dil-chart-slice:hover { opacity: 0.8; }
+.dil-chart-scatter { fill-opacity: .85; }
+.dil-chart-bar { transition: opacity .12s ease, x .3s ease, y .3s ease, width .3s ease, height .3s ease; }
+.dil-chart-plot:hover .dil-chart-bar:not(.dil-active) { opacity: .55; }
+.dil-chart-ref { stroke-width: 1.25; stroke-dasharray: 5 4; }
+.dil-chart-ref-label { font-size: 11px; font-weight: 550; }
+.dil-chart-guide { stroke: var(--dil-text-tertiary); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.dil-chart-hover-dot { stroke: var(--dil-bg); stroke-width: 2; pointer-events: none; }
+.dil-chart-enter .dil-chart-bar { transform-box: fill-box; transform-origin: bottom; animation: dil-grow .5s cubic-bezier(.22,1,.36,1) both; }
+.dil-chart-enter .dil-chart-hbar { transform-origin: left; animation-name: dil-grow-x; }
+.dil-chart-enter .dil-chart-line, .dil-chart-enter .dil-chart-area, .dil-chart-enter .dil-chart-dot { animation: dil-fade .5s ease both; }
 @keyframes dil-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
-.dil-chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--dil-text-secondary); }
-.dil-chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.dil-chart-legend i, .dil-pie-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: 0 0 auto; }
+@keyframes dil-grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes dil-fade { from { opacity: 0; } to { opacity: 1; } }
+.dil-chart-tip {
+  position: absolute; left: 0; top: 0; z-index: 3; min-width: 120px; max-width: 260px; padding: 8px 10px; pointer-events: none;
+  background: var(--bg-elevated); border: 1px solid var(--dil-border); border-radius: 10px; box-shadow: var(--shadow-md);
+  font-size: 12px; line-height: 1.5; color: var(--dil-text);
+}
+.dil-chart-tip[hidden] { display: none; }
+.dil-chart-tip-title { font-weight: 600; margin-bottom: 4px; color: var(--dil-text); }
+.dil-chart-tip-row { display: flex; align-items: center; gap: 7px; }
+.dil-chart-tip-row i { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto; }
+.dil-chart-tip-row span { flex: 1 1 auto; color: var(--dil-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dil-chart-tip-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.dil-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: 12px; color: var(--dil-text-secondary); }
+.dil-chart-legend[hidden] { display: none; }
+.dil-chart-legend-item, .dil-pie-item {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 6px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; transition: opacity .12s ease, background .12s ease;
+}
+.dil-chart-legend-item:hover, .dil-pie-item:hover { background: var(--dil-hover); }
+.dil-chart-legend-item:focus-visible, .dil-pie-item:focus-visible { outline: none; box-shadow: var(--dil-focus); }
+.dil-chart-legend-item.dil-off, .dil-pie-item.dil-off { opacity: .4; }
+.dil-chart-legend-item.dil-off i { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--c); }
+.dil-chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--c); flex: 0 0 auto; }
+.dil-chart-legend i.dil-legend-line { height: 3px; width: 14px; border-radius: 2px; }
+.dil-chart-legend i.dil-legend-line.dil-legend-dashed { background: repeating-linear-gradient(90deg, var(--c) 0 4px, transparent 4px 7px); }
+.dil-chart-legend i.dil-legend-scatter { border-radius: 50%; width: 9px; height: 9px; }
 .dil-pie { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; justify-content: center; }
 .dil-pie svg { flex: 0 0 auto; }
-.dil-pie-legend { display: flex; flex-direction: column; gap: 7px; min-width: 160px; flex: 1 1 160px; max-width: 320px; }
-.dil-pie-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dil-chart-slice { transition: opacity .12s ease; }
+.dil-pie-svg:hover .dil-chart-slice:not(.dil-active), .dil-pie:has(.dil-pie-item.dil-active) .dil-chart-slice:not(.dil-active) { opacity: .45; }
+.dil-pie-center-value { font-size: 18px; font-weight: 650; fill: var(--dil-text); font-variant-numeric: tabular-nums; }
+.dil-pie-center-label { font-size: 11.5px; fill: var(--dil-text-tertiary); }
+.dil-pie-legend { display: flex; flex-direction: column; gap: 2px; min-width: 180px; flex: 1 1 180px; max-width: 340px; }
+.dil-pie-item { display: flex; width: 100%; font-size: 13px; text-align: left; padding: 4px 8px; }
+.dil-pie-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: 0 0 auto; }
 .dil-pie-item span { color: var(--dil-text-secondary); flex: 1 1 auto; }
 .dil-pie-item b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .dil-pie-item em { font-style: normal; color: var(--dil-text-tertiary); font-variant-numeric: tabular-nums; width: 3.2em; text-align: right; }
+.dil-pie-item.dil-active { background: var(--dil-hover); }
+
+/* -- stat / callout / collapsible ------------------------------------------ */
+
+.dil-stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 14px; background: var(--dil-sunken); border: 1px solid var(--dil-border-soft); border-radius: 12px; }
+.dil-stat-plain { padding: 0; background: transparent; border: 0; }
+.dil-stat-label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dil-text-secondary); }
+.dil-stat-value { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dil-stat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
+.dil-stat-delta { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dil-stat-good { color: var(--dil-success); }
+.dil-stat-bad { color: var(--dil-danger); }
+.dil-stat-neutral { color: var(--dil-text-secondary); }
+.dil-stat-caption { color: var(--dil-text-tertiary); }
+.dil-callout { display: flex; gap: 10px; padding: 10px 14px; border-radius: 12px; border: 1px solid transparent; font-size: 13.5px; line-height: 1.6; }
+.dil-callout-icon { flex: 0 0 auto; display: inline-flex; margin-top: 2px; }
+.dil-callout-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dil-callout-title { font-weight: 600; }
+.dil-callout-title[hidden] { display: none; }
+.dil-callout-content { display: flex; flex-direction: column; gap: 6px; color: var(--dil-text-secondary); }
+.dil-callout-info { background: color-mix(in srgb, var(--dil-info) 9%, transparent); border-color: color-mix(in srgb, var(--dil-info) 22%, transparent); }
+.dil-callout-info .dil-callout-icon { color: var(--dil-info); }
+.dil-callout-tip { background: color-mix(in srgb, #eab308 9%, transparent); border-color: color-mix(in srgb, #eab308 24%, transparent); }
+.dil-callout-tip .dil-callout-icon { color: color-mix(in srgb, #eab308 80%, var(--dil-text)); }
+.dil-callout-success { background: color-mix(in srgb, var(--dil-success) 9%, transparent); border-color: color-mix(in srgb, var(--dil-success) 22%, transparent); }
+.dil-callout-success .dil-callout-icon { color: var(--dil-success); }
+.dil-callout-warning { background: color-mix(in srgb, var(--dil-warning) 10%, transparent); border-color: color-mix(in srgb, var(--dil-warning) 26%, transparent); }
+.dil-callout-warning .dil-callout-icon { color: var(--dil-warning); }
+.dil-callout-danger { background: color-mix(in srgb, var(--dil-danger) 9%, transparent); border-color: color-mix(in srgb, var(--dil-danger) 24%, transparent); }
+.dil-callout-danger .dil-callout-icon { color: var(--dil-danger); }
+.dil-collapsible { border: 1px solid var(--dil-border-soft); border-radius: 12px; overflow: hidden; }
+.dil-collapsible-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border: 0; background: transparent;
+  color: var(--dil-text); font: inherit; font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer;
+}
+.dil-collapsible-head:hover { background: var(--dil-hover); }
+.dil-collapsible-head:focus-visible { outline: none; box-shadow: inset var(--dil-focus); }
+.dil-collapsible-chevron { display: inline-flex; color: var(--dil-text-tertiary); transition: transform .16s ease; }
+.dil-collapsible.dil-open .dil-collapsible-chevron { transform: rotate(90deg); }
+.dil-collapsible-body { display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 12px 34px; font-size: 13.5px; color: var(--dil-text-secondary); }
+.dil-collapsible-body[hidden] { display: none; }
+
+/* -- toggle-group / stepper ------------------------------------------------- */
+
+.dil-toggle-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.dil-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 12px; border: 1px solid var(--dil-border); border-radius: 999px;
+  background: var(--dil-surface); color: var(--dil-text-secondary); font: inherit; font-size: 13px; font-weight: 550; cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.dil-chip:hover:not(:disabled) { color: var(--dil-text); background: var(--dil-hover); }
+.dil-chip:focus-visible { outline: none; box-shadow: var(--dil-focus); }
+.dil-chip:disabled { opacity: .45; cursor: not-allowed; }
+.dil-chip-check { display: none; }
+.dil-chip.dil-active { color: var(--dil-accent); border-color: color-mix(in srgb, var(--dil-accent) 55%, transparent); background: color-mix(in srgb, var(--dil-accent) 12%, transparent); }
+.dil-chip.dil-active .dil-chip-check { display: inline-flex; }
+.dil-toggle-group.dil-size-sm .dil-chip { min-height: 26px; padding: 0 10px; font-size: 12px; }
+.dil-stepper { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.dil-stepper-label { font-size: 13px; color: var(--dil-text-secondary); }
+.dil-stepper-label[hidden] { display: none; }
+.dil-stepper-box { display: inline-flex; align-items: center; border: 1px solid var(--dil-border); border-radius: 10px; background: var(--dil-surface); overflow: hidden; }
+.dil-stepper-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; background: transparent; color: var(--dil-text-secondary); cursor: pointer; }
+.dil-stepper-btn:hover:not(:disabled) { background: var(--dil-hover); color: var(--dil-text); }
+.dil-stepper-btn:disabled { opacity: .35; cursor: not-allowed; }
+.dil-stepper-btn:focus-visible { outline: none; box-shadow: inset var(--dil-focus); }
+.dil-stepper-value { min-width: 56px; padding: 0 6px; text-align: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; outline: none; }
+.dil-stepper-value:focus-visible { box-shadow: var(--dil-focus); border-radius: 6px; }
+
+/* -- diagram ---------------------------------------------------------------- */
+
+.dil-diagram { position: relative; width: 100%; min-width: 0; display: flex; justify-content: center; }
+.dil-diagram-host { width: 100%; display: flex; justify-content: center; }
+.dil-diagram-svg { display: block; width: 100%; height: auto; overflow: visible; border-radius: 12px; stroke: none; fill: none; }
+.dil-diagram-bg-surface { background: var(--dil-sunken); }
+.dil-diagram-bg-sunken { background: color-mix(in srgb, var(--dil-text) 6%, transparent); }
+.dil-diagram-grid { stroke: var(--dil-border-soft); stroke-width: 1; }
+.dil-diagram-axis { stroke: var(--dil-text-tertiary); stroke-width: 1.2; }
+.dil-diagram-tick { font-size: 10.5px; fill: var(--dil-text-tertiary); font-variant-numeric: tabular-nums; }
+.dil-diagram-axis-label { font-style: italic; fill: var(--dil-text-secondary); }
+.dil-shape { transition: opacity .15s ease, filter .15s ease, stroke-width .12s ease; }
+.dil-shape-label { pointer-events: none; font-weight: 550; paint-order: stroke; stroke: color-mix(in srgb, var(--dil-bg) 70%, transparent); stroke-width: 3px; stroke-linejoin: round; }
+.dil-diagram-selectable .dil-shape-hit { cursor: pointer; }
+.dil-shape-hit:hover { filter: brightness(1.18) drop-shadow(0 0 4px color-mix(in srgb, var(--dil-accent) 45%, transparent)); }
+.dil-shape:focus, .dil-map-marker:focus { outline: none; }
+.dil-shape-hit:focus-visible { filter: drop-shadow(0 0 3px var(--dil-accent)); }
+.dil-shape-selected { stroke: var(--dil-accent) !important; stroke-width: 3px !important; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--dil-accent) 55%, transparent)); }
+.dil-shape-dim { opacity: .28; }
+.dil-shape-dim-soft { opacity: .55; }
+.dil-diagram-tip, .dil-map-hint {
+  position: absolute; left: 0; top: 0; z-index: 3; max-width: 280px; padding: 7px 10px; pointer-events: none;
+  background: var(--bg-elevated); border: 1px solid var(--dil-border); border-radius: 9px; box-shadow: var(--shadow-md);
+  font-size: 12.5px; line-height: 1.5; color: var(--dil-text);
+}
+.dil-diagram-tip[hidden], .dil-map-hint[hidden] { display: none; }
+
+/* -- map -------------------------------------------------------------------- */
+
+.dil-map { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; }
+.dil-map-stage {
+  position: relative; height: 340px; overflow: hidden; border-radius: 14px; border: 1px solid var(--dil-border-soft); cursor: grab; outline: none;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--dil-accent) 4%, transparent), transparent 60%), var(--dil-sunken);
+  touch-action: none; user-select: none;
+}
+.dil-map-stage:focus-visible { box-shadow: var(--dil-focus); }
+.dil-map-stage.dil-dragging { cursor: grabbing; }
+.dil-map-svg, .dil-map-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; stroke: none; fill: none; }
+.dil-map-grat { stroke: var(--dil-border-soft); stroke-width: 1; stroke-dasharray: 2 6; }
+.dil-map-route { fill: none; stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round; opacity: .85; }
+.dil-map-dashed { stroke-dasharray: 7 6; }
+.dil-map-arrow { opacity: .95; }
+.dil-map-dist { font-size: 10.5px; font-weight: 600; fill: var(--dil-text-secondary); paint-order: stroke; stroke: var(--dil-bg); stroke-width: 3px; stroke-linejoin: round; }
+.dil-map-marker { cursor: pointer; outline: none; }
+.dil-map-marker circle { stroke: var(--dil-bg); stroke-width: 2.5; transition: r .12s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+.dil-map-marker:hover circle, .dil-map-marker:focus-visible circle { stroke: var(--dil-text); }
+.dil-map-marker.dil-selected circle { stroke: var(--dil-text); stroke-width: 3; }
+.dil-map-marker-label { font-size: 11px; font-weight: 700; fill: #fff; pointer-events: none; }
+.dil-map-name { font-size: 12px; font-weight: 600; fill: var(--dil-text); paint-order: stroke; stroke: var(--dil-bg); stroke-width: 3.5px; stroke-linejoin: round; pointer-events: none; }
+.dil-map-controls { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; border: 1px solid var(--dil-border); border-radius: 10px; overflow: hidden; background: var(--bg-elevated); box-shadow: var(--shadow-sm); }
+.dil-map-controls button { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; background: transparent; color: var(--dil-text-secondary); cursor: pointer; }
+.dil-map-controls button + button { border-top: 1px solid var(--dil-border-soft); }
+.dil-map-controls button:hover { background: var(--dil-hover); color: var(--dil-text); }
+.dil-map-note { position: absolute; right: 10px; bottom: 8px; font-size: 10.5px; color: var(--dil-text-tertiary); pointer-events: none; }
+.dil-map-scale { position: absolute; left: 12px; bottom: 10px; font-size: 10.5px; color: var(--dil-text-secondary); pointer-events: none; padding-bottom: 3px; }
+.dil-map-scale::after { content: ""; display: block; width: var(--w, 60px); height: 5px; margin-top: 2px; border: 1.5px solid var(--dil-text-secondary); border-top: 0; }
+.dil-map-hint { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.dil-map-pop {
+  position: absolute; left: 0; top: 0; z-index: 4; width: max-content; max-width: min(250px, calc(100% - 12px)); padding: 9px 12px;
+  background: var(--bg-elevated); border: 1px solid var(--dil-border); border-radius: 12px; box-shadow: var(--shadow-md);
+  font-size: 12.5px; line-height: 1.55; cursor: auto; user-select: text;
+}
+.dil-map-pop[hidden] { display: none; }
+.dil-map-pop-head { display: flex; align-items: flex-start; gap: 10px; justify-content: space-between; font-size: 13.5px; }
+.dil-map-pop-close { display: inline-flex; padding: 3px; margin: -2px -4px 0 0; border: 0; border-radius: 6px; background: transparent; color: var(--dil-text-tertiary); cursor: pointer; }
+.dil-map-pop-close:hover { background: var(--dil-hover); color: var(--dil-text); }
+.dil-map-pop-group { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 11.5px; color: var(--dil-text-secondary); }
+.dil-map-pop-group::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.dil-map-pop-desc { margin-top: 4px; color: var(--dil-text-secondary); white-space: pre-line; }
+.dil-map-pop-link { display: inline-block; margin-top: 6px; font-size: 12px; }
+.dil-map-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.dil-map-legend[hidden] { display: none; }
+.dil-map-legend-item {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border: 1px solid var(--dil-border-soft); border-radius: 999px;
+  background: transparent; color: var(--dil-text-secondary); font: inherit; font-size: 12px; cursor: pointer;
+}
+.dil-map-legend-item i { width: 9px; height: 9px; border-radius: 50%; }
+.dil-map-legend-item:hover { background: var(--dil-hover); color: var(--dil-text); }
+.dil-map-legend-item.dil-off { opacity: .45; }
 
 /* -- misc ------------------------------------------------------------------ */
 

@@ -295,10 +295,11 @@
         constants = nextConstants || {};
         rerender(reason);
       },
-      invoke: function (fnId, args) {
+      invoke: function (fnId, args, tick) {
         var fn = fnTable.get(fnId);
         if (!fn) return;
-        inEvent = true;
+        // <timer> 的节拍不是用户操作：处理函数照常改状态，但 GenUI.* 宿主能力不放行
+        inEvent = !tick;
         try {
           fn.apply(null, Array.isArray(args) ? args : []);
         } catch (err) {
@@ -331,7 +332,7 @@
       } else if (msg.kind === "update" && runtime) {
         runtime.setProgram(String(msg.program || ""), msg.constants, "source");
       } else if (msg.kind === "trigger" && runtime) {
-        runtime.invoke(String(msg.fnId || ""), msg.args);
+        runtime.invoke(String(msg.fnId || ""), msg.args, msg.tick === true);
       }
     } catch (err) {
       send({ __genui: true, kind: "failure", stage: msg.kind, error: describeError(err) });

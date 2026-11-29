@@ -138,8 +138,8 @@
       armWatchdog(runner, "update");
     } else if (msg.kind === "trigger") {
       if (!runner.worker) return;
-      runner.worker.postMessage({ __genui: true, kind: "trigger", fnId: String(msg.fnId || ""), args: Array.isArray(msg.args) ? msg.args : [] });
-      armWatchdog(runner, "event");
+      runner.worker.postMessage({ __genui: true, kind: "trigger", fnId: String(msg.fnId || ""), args: Array.isArray(msg.args) ? msg.args : [], tick: msg.tick === true });
+      armWatchdog(runner, msg.tick === true ? "tick" : "event");
     } else if (msg.kind === "dispose") {
       runner.disposed = true;
       stop(runner);

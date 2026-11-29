@@ -4,6 +4,7 @@
 // 存储只由主进程管理（WSL 内核下扩展看到的路径与桌面不同），写完立即通知渲染层刷新。
 
 const { changesToContext, problemsToContext } = require("./genui/state-store");
+const { GENUI_GUIDANCE, genuiGuidanceFor } = require("./genui/guidance");
 const { LocalBridge } = require("./local-bridge");
 
 // 内容上限 2MB，JSON 转义后会略大一些。
@@ -17,6 +18,7 @@ class ArtifactBridge {
     planModes = null,
     genuiStates = null,
     genuiValidator = null,
+    genuiMode = () => "rich",
     mapAgentPath = (value) => value,
     onChange = () => {},
     onPlanChange = () => {},
@@ -25,6 +27,7 @@ class ArtifactBridge {
     this.store = store;
     this.genuiStates = genuiStates;
     this.genuiValidator = genuiValidator;
+    this.genuiMode = genuiMode;
     this.onGenuiAutofix = onGenuiAutofix;
     this.planModes = planModes;
     this.onPlanChange = onPlanChange;
@@ -84,7 +87,15 @@ class ArtifactBridge {
       const changes = sessionFile ? this.genuiStates.takeChanges(sessionFile) : [];
       const problems = sessionFile && this.genuiStates.takeProblems ? this.genuiStates.takeProblems(sessionFile) : [];
       const context = [changesToContext(changes), problemsToContext(problems)].filter(Boolean).join("\n\n");
-      return { ok: true, action, count: changes.length + problems.length, context };
+      // 「智能界面」档位不是 rich 时，把系统提示词里的整段说明换成该档位的版本（下一轮即生效，不用重启会话）
+      let mode = "rich";
+      try {
+        mode = this.genuiMode() || "rich";
+      } catch {
+        mode = "rich";
+      }
+      const swap = mode === "rich" ? null : { find: GENUI_GUIDANCE, replace: genuiGuidanceFor(mode) };
+      return { ok: true, action, count: changes.length + problems.length, context, mode, swap };
     }
     // 一次回答结束时：校验回答里的智能界面，决定是否让模型在同一次回答里立刻重写（同轮自动修正）
     if (action === "genui-validate") return this.validateGenui(body);

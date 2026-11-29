@@ -95,6 +95,12 @@ window.GenuiSandbox = (() => {
         runner.gesture = { at: performance.now(), used: false };
         send({ kind: "trigger", runnerId: id, fnId, args });
       },
+      /** <timer> 的节拍：不是用户操作，不放行 GenUI.* 宿主能力。 */
+      tick(fnId, args) {
+        if (!runner.started || runner.disposed) return false;
+        send({ kind: "trigger", runnerId: id, fnId, args, tick: true });
+        return true;
+      },
       dispose() {
         if (runner.disposed) return;
         runner.disposed = true;

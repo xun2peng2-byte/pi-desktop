@@ -38,7 +38,7 @@ function titleOf(source) {
 
 /**
  * 校验一组界面源码。runInSandbox({ code, constants }) 返回首轮渲染的素材
- * （{ error, stage, faults, unknown, label } / { timeout } / { unavailable }），不可用时只做编译检查。
+ * （{ error, stage, faults, unknown, lint, label } / { timeout } / { unavailable }），不可用时只做编译检查。
  */
 async function validateBlocks(sources, { compile, runInSandbox = null }) {
   // 各界面各占一个 Worker，并行试跑：死循环的界面要等满看门狗，不该拖住其他界面
@@ -60,6 +60,7 @@ async function validateBlocks(sources, { compile, runInSandbox = null }) {
       sites: compiled.sites,
       faults: usable ? run.faults : [],
       unknown: usable ? run.unknown : [],
+      lint: usable && Array.isArray(run.lint) ? run.lint : [],
     });
     return { hash: sourceHash(source), label: (usable && run.label) || titleOf(source), problems, ran: usable };
   }));

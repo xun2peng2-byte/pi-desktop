@@ -18,6 +18,8 @@ type BridgeResult = {
   fix?: boolean;
   signature?: string;
   hashes?: string[];
+  mode?: string;
+  swap?: { find?: string; replace?: string } | null;
 };
 
 const AUTOFIX_TYPE = "pi-desktop-genui-autofix";
@@ -57,19 +59,27 @@ export default function genuiStateExtension(pi: ExtensionAPI) {
     previous = "";
   });
 
-  pi.on("before_agent_start", async (_event, ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     let result: BridgeResult;
     try {
-      const sessionFile = ctx.sessionManager.getSessionFile();
-      if (!sessionFile || !process.env.PI_DESKTOP_ARTIFACT_BRIDGE) return;
+      if (!process.env.PI_DESKTOP_ARTIFACT_BRIDGE) return;
+      const sessionFile = ctx.sessionManager.getSessionFile() || "";
       result = await callBridge({ action: "genui-state", sessionFile });
     } catch {
       return;
     }
-    if (!result.count || !result.context) return;
-    return {
-      message: { customType: "pi-desktop-genui-state", content: result.context, display: false },
-    };
+    const out: { message?: { customType: string; content: string; display: boolean }; systemPrompt?: string } = {};
+    if (result.count && result.context) {
+      out.message = { customType: "pi-desktop-genui-state", content: result.context, display: false };
+    }
+    // 常规设置「智能界面」为简洁 / 关闭：把系统提示词里的整段说明换成对应档位的版本。
+    // 同一档位下每轮替换结果相同，提示词缓存不受影响；只在切换档位的那一轮变化。
+    const swap = result.swap;
+    const prompt = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
+    if (swap && typeof swap.find === "string" && typeof swap.replace === "string" && swap.find && prompt.includes(swap.find)) {
+      out.systemPrompt = prompt.replace(swap.find, () => swap.replace);
+    }
+    return out.message || out.systemPrompt ? out : undefined;
   });
 
   pi.on("turn_end", async (event, ctx) => {

@@ -49,10 +49,11 @@
    *   sites        编译结果的 sites（保护罩位置表）
    *   faults       沙箱快照里的 faults（保护罩吞掉的错误）
    *   unknown      宿主没有实现的标签名
+   *   lint         宿主组件的属性检查（[{ tag, message }]）：数据画不出来，比如地图点没有经纬度
    * 每条问题：{ severity, line?, snippet?, message, origin, minor? }；minor = 编译器猜着修复了结构，
    * 界面多半照常可用，单独出现时不值得让模型重写一遍。
    */
-  function collectProblems({ errors = [], eventErrors = [], diagnostics = [], sites = [], faults = [], unknown = [] } = {}) {
+  function collectProblems({ errors = [], eventErrors = [], diagnostics = [], sites = [], faults = [], unknown = [], lint = [] } = {}) {
     const out = [];
     const seen = new Set();
     const add = (p) => {
@@ -80,6 +81,9 @@
       add({ severity: "warning", line: site && site.line, snippet: site && site.snippet, message: effect ? `${error}（${effect}）` : error, origin: "render" });
     }
     for (const tag of unknown || []) add({ severity: "warning", snippet: `<${tag}>`, message: "桌面端没有这个组件，只显示了占位", origin: "render" });
+    for (const item of lint || []) {
+      if (item && item.message) add({ severity: "warning", snippet: item.tag ? `<${item.tag}>` : "", message: String(item.message), origin: "render" });
+    }
     return out;
   }
 

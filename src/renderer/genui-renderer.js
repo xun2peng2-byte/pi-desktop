@@ -65,6 +65,96 @@ window.GenuiRenderer = (() => {
     }
   }
 
+  // 颜色：主题 token（随应用主题变化）、常用颜色名（固定色值，示意图需要「红色的动脉」）与十六进制 / rgb / hsl。
+  // 其他写法一律不认，模型写不出任意 CSS。
+  const COLOR_TOKENS = {
+    accent: "var(--dil-accent)", primary: "var(--dil-accent)", info: "var(--dil-info)",
+    success: "var(--dil-success)", warning: "var(--dil-warning)", danger: "var(--dil-danger)", error: "var(--dil-danger)",
+    text: "var(--dil-text)", default: "var(--dil-text)", secondary: "var(--dil-text-secondary)",
+    tertiary: "var(--dil-text-tertiary)", muted: "var(--dil-text-tertiary)",
+    surface: "var(--dil-surface)", sunken: "var(--dil-sunken)", background: "var(--dil-bg)", bg: "var(--dil-bg)",
+    border: "var(--dil-border)",
+    "chart-1": "var(--dil-chart-1)", "chart-2": "var(--dil-chart-2)", "chart-3": "var(--dil-chart-3)",
+    "chart-4": "var(--dil-chart-4)", "chart-5": "var(--dil-chart-5)", "chart-6": "var(--dil-chart-6)",
+    red: "#ef4444", orange: "#f59e0b", amber: "#f59e0b", yellow: "#eab308", lime: "#84cc16", green: "#22c55e",
+    teal: "#14b8a6", cyan: "#06b6d4", blue: "#3b82f6", indigo: "#6366f1", purple: "#a855f7", violet: "#8b5cf6",
+    pink: "#ec4899", rose: "#f43f5e", brown: "#a16207", gray: "#9ca3af", grey: "#9ca3af", slate: "#64748b",
+    white: "#ffffff", black: "#111111",
+    none: "none", transparent: "transparent",
+  };
+
+  function cssColor(v) {
+    if (typeof v !== "string") return "";
+    const s = v.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(COLOR_TOKENS, s)) return COLOR_TOKENS[s];
+    if (/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(s)) return s;
+    if (/^(rgb|hsl)a?\([\d\s.,%/+-]{3,60}\)$/.test(s)) return s;
+    return "";
+  }
+
+  /**
+   * 把一段（宿主自己拼出、属性已转义的）标记原地合并进 target：同位置同标签的节点只同步属性与文字。
+   * 图表、示意图、地图每次状态变化都要重画；整段替换会让动画重播、悬停与焦点丢失。
+   */
+  function morph(target, html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    morphChildren(target, tpl.content);
+  }
+
+  function morphChildren(a, b) {
+    const olds = Array.from(a.childNodes);
+    const news = Array.from(b.childNodes);
+    news.forEach((y, i) => {
+      const x = olds[i];
+      if (!x) a.appendChild(y);
+      else if (x.nodeType !== y.nodeType || x.nodeName !== y.nodeName) a.replaceChild(y, x);
+      else if (x.nodeType === 3 || x.nodeType === 8) {
+        if (x.nodeValue !== y.nodeValue) x.nodeValue = y.nodeValue;
+      } else {
+        for (const attr of Array.from(x.attributes)) if (!y.hasAttribute(attr.name)) x.removeAttribute(attr.name);
+        for (const attr of Array.from(y.attributes)) if (x.getAttribute(attr.name) !== attr.value) x.setAttribute(attr.name, attr.value);
+        morphChildren(x, y);
+      }
+    });
+    for (let j = news.length; j < olds.length; j++) olds[j].remove();
+  }
+
+  /** 紧凑数值：中文界面用 万 / 亿；latin=true（$、€ 等前缀）用 K / M / B。 */
+  function fmtNumber(v, latin = false) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return String(v ?? "");
+    const abs = Math.abs(n);
+    const short = (x, unit) => `${(n / x).toFixed(1).replace(/\.0$/, "")}${unit}`;
+    if (latin) {
+      if (abs >= 1e9) return short(1e9, "B");
+      if (abs >= 1e6) return short(1e6, "M");
+      if (abs >= 1e4) return short(1e3, "K");
+    } else {
+      if (abs >= 1e8) return short(1e8, "亿");
+      if (abs >= 1e4) return short(1e4, "万");
+    }
+    return n.toLocaleString("en-US", { maximumFractionDigits: abs >= 100 ? 0 : abs >= 1 ? 2 : 4 });
+  }
+
+  /** 「好看」的坐标刻度：4–6 段，步长取 1/2/2.5/5 × 10^k。 */
+  function niceTicks(lo, hi, target = 4) {
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
+    if (lo === hi) {
+      const d = Math.abs(lo) * 0.1 || 1;
+      lo -= d;
+      hi += d;
+    }
+    const raw = (hi - lo) / target;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw) || raw;
+    const start = Math.floor(lo / step + 1e-9) * step;
+    const ticks = [];
+    for (let t = start; t <= hi + step * 1e-9 && ticks.length < 14; t += step) ticks.push(+t.toFixed(10));
+    if (ticks[ticks.length - 1] < hi - step * 1e-9) ticks.push(+(ticks[ticks.length - 1] + step).toFixed(10));
+    return ticks;
+  }
+
   function normalizeOptions(options) {
     if (!Array.isArray(options)) return [];
     return options.map((o) =>
@@ -685,166 +775,6 @@ window.GenuiRenderer = (() => {
     },
   };
 
-  // ---------------------------------------------------------------------------
-  // Charts：无依赖的 SVG，按容器实际宽度布局，文字与线条不会被拉伸。
-  // ---------------------------------------------------------------------------
-
-  const PALETTE = ["var(--dil-chart-1)", "var(--dil-chart-2)", "var(--dil-chart-3)", "var(--dil-chart-4)", "var(--dil-chart-5)"];
-
-  function fmtNumber(v) {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return String(v ?? "");
-    const abs = Math.abs(n);
-    if (abs >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, "")}亿`;
-    if (abs >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, "")}万`;
-    return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  }
-
-  const fmtValue = (v, s) => `${s?.valuePrefix || ""}${fmtNumber(v)}${s?.valueSuffix || ""}`;
-
-  /** 「好看」的坐标刻度：4–6 段，步长取 1/2/2.5/5 × 10^k。 */
-  function niceTicks(lo, hi) {
-    if (lo === hi) hi = lo + 1;
-    const raw = (hi - lo) / 4;
-    const mag = 10 ** Math.floor(Math.log10(raw));
-    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) || raw;
-    const start = Math.floor(lo / step) * step;
-    const ticks = [];
-    for (let t = start; t <= hi + step * 1e-9 && ticks.length < 12; t += step) ticks.push(+t.toFixed(10));
-    if (ticks[ticks.length - 1] < hi) ticks.push(ticks[ticks.length - 1] + step);
-    return ticks;
-  }
-
-  function chartModel(p) {
-    const rows = Array.isArray(p.data) ? p.data.filter((r) => r && typeof r === "object").slice(0, 500) : [];
-    const series = Array.isArray(p.series) && p.series.length ? p.series.filter((s) => s && typeof s.dataKey === "string").slice(0, 8) : [{ dataKey: "value", type: p.type || "bar" }];
-    let xKey = p.xAxis && typeof p.xAxis === "object" ? p.xAxis.dataKey : typeof p.xAxis === "string" ? p.xAxis : null;
-    if (!xKey) xKey = rows[0] && rows[0].label != null ? "label" : "name";
-    return { rows, series: series.length ? series : [{ dataKey: "value", type: "bar" }], xKey };
-  }
-
-  function legend(series) {
-    if (series.length < 2 && !series[0]?.label) return "";
-    return `<div class="dil-chart-legend">${series
-      .map((s, i) => `<span><i style="background:${PALETTE[i % PALETTE.length]}"></i>${esc(s.label || s.dataKey)}</span>`)
-      .join("")}</div>`;
-  }
-
-  function cartesian(p, width) {
-    const { rows, series, xKey } = chartModel(p);
-    const H = typeof p.height === "number" ? Math.max(120, Math.min(600, p.height)) : 220;
-    const W = Math.max(240, width);
-    const pad = { l: 48, r: 12, t: 12, b: 28 };
-    const plotW = W - pad.l - pad.r;
-    const plotH = H - pad.t - pad.b;
-    const values = rows.flatMap((r) => series.map((s) => Number(r[s.dataKey]))).filter(Number.isFinite);
-    const ticks = niceTicks(Math.min(0, ...values), Math.max(0, ...values, 1));
-    const lo = ticks[0];
-    const hi = ticks[ticks.length - 1];
-    const y = (v) => pad.t + plotH - ((v - lo) / (hi - lo || 1)) * plotH;
-    const band = plotW / Math.max(1, rows.length);
-    const x = (i) => pad.l + band * i + band / 2;
-    const out = [];
-    for (const t of ticks) {
-      const yy = y(t).toFixed(1);
-      out.push(`<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}" class="dil-chart-grid${t === 0 ? " dil-chart-zero" : ""}"/>`);
-      out.push(`<text x="${pad.l - 8}" y="${yy}" class="dil-chart-axis" text-anchor="end" dominant-baseline="middle">${esc(fmtNumber(t))}</text>`);
-    }
-    const stride = Math.max(1, Math.ceil((rows.length * 64) / plotW));
-    rows.forEach((r, i) => {
-      if (i % stride) return;
-      out.push(`<text x="${x(i).toFixed(1)}" y="${H - 8}" class="dil-chart-axis" text-anchor="middle">${esc(r[xKey])}</text>`);
-    });
-    const bars = series.filter((s) => (s.type || "bar") === "bar");
-    const barW = Math.max(4, Math.min(40, (band * 0.64) / Math.max(1, bars.length)));
-    series.forEach((s, si) => {
-      const tone = PALETTE[si % PALETTE.length];
-      const tip = (r, v) => `<title>${esc(r[xKey])} · ${esc(s.label || s.dataKey)}：${esc(fmtValue(v, s))}</title>`;
-      if ((s.type || "bar") === "line" || s.type === "scatter") {
-        const pts = rows.map((r, i) => [x(i), y(Number(r[s.dataKey]) || 0)]);
-        if (s.type !== "scatter") {
-          const d = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join("");
-          out.push(`<path d="${d}" fill="none" stroke="${tone}" class="dil-chart-line"/>`);
-        }
-        if (p.showDots !== false || s.type === "scatter") {
-          rows.forEach((r, i) => out.push(`<circle cx="${pts[i][0].toFixed(1)}" cy="${pts[i][1].toFixed(1)}" r="3.5" fill="${tone}" class="dil-chart-dot">${tip(r, r[s.dataKey])}</circle>`));
-        }
-        return;
-      }
-      const bi = bars.indexOf(s);
-      rows.forEach((r, i) => {
-        const v = Number(r[s.dataKey]) || 0;
-        const bx = x(i) - (barW * bars.length) / 2 + bi * barW + 1;
-        const top = y(Math.max(v, 0));
-        const h = Math.max(1, y(Math.min(v, 0)) - top);
-        out.push(`<rect x="${bx.toFixed(1)}" y="${top.toFixed(1)}" width="${(barW - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${tone}" class="dil-chart-bar">${tip(r, v)}</rect>`);
-      });
-    });
-    return `${legend(series)}<svg class="dil-chart-svg" width="${W}" height="${H}" style="width:${W}px;height:${H}px" viewBox="0 0 ${W} ${H}" role="img">${out.join("")}</svg>`;
-  }
-
-  function pie(p) {
-    const rows = Array.isArray(p.data) ? p.data.filter((r) => r && typeof r === "object").slice(0, 24) : [];
-    const vKey = (Array.isArray(p.series) && p.series[0]?.dataKey) || "value";
-    const nKey = typeof p.xAxis === "string" ? p.xAxis : rows[0] && rows[0].label != null ? "label" : "name";
-    const items = rows.map((r) => ({ label: r[nKey] ?? r.label, value: Math.max(0, Number(r[vKey]) || 0) }));
-    const total = items.reduce((a, d) => a + d.value, 0) || 1;
-    const R = 70;
-    const r0 = 44;
-    let angle = -Math.PI / 2;
-    const arcs = items.map((d, i) => {
-      const sweep = (d.value / total) * Math.PI * 2;
-      const a0 = angle;
-      const a1 = angle + Math.max(sweep - 0.012, 0.001);
-      angle += sweep;
-      const pt = (rad, a) => `${(80 + rad * Math.cos(a)).toFixed(2)} ${(80 + rad * Math.sin(a)).toFixed(2)}`;
-      const large = a1 - a0 > Math.PI ? 1 : 0;
-      const path = sweep >= Math.PI * 2 - 1e-6
-        ? `M${pt(R, 0)}A${R} ${R} 0 1 1 ${pt(R, Math.PI)}A${R} ${R} 0 1 1 ${pt(R, 0)}M${pt(r0, 0)}A${r0} ${r0} 0 1 0 ${pt(r0, Math.PI)}A${r0} ${r0} 0 1 0 ${pt(r0, 0)}Z`
-        : `M${pt(R, a0)}A${R} ${R} 0 ${large} 1 ${pt(R, a1)}L${pt(r0, a1)}A${r0} ${r0} 0 ${large} 0 ${pt(r0, a0)}Z`;
-      return `<path d="${path}" fill="${PALETTE[i % PALETTE.length]}" fill-rule="evenodd" class="dil-chart-slice"><title>${esc(d.label)}：${esc(fmtNumber(d.value))}</title></path>`;
-    });
-    const legendRows = items
-      .map((d, i) => `<div class="dil-pie-item"><i style="background:${PALETTE[i % PALETTE.length]}"></i><span>${esc(d.label)}</span><b>${esc(fmtNumber(d.value))}</b><em>${Math.round((d.value / total) * 100)}%</em></div>`)
-      .join("");
-    return `<div class="dil-pie"><svg class="dil-pie-svg" viewBox="0 0 160 160" width="160" height="160" style="width:160px;height:160px" role="img">${arcs.join("")}</svg><div class="dil-pie-legend">${legendRows}</div></div>`;
-  }
-
-  function chartFactory(draw) {
-    return (props) => {
-      const node = el("div", "dil-chart");
-      let sig = null;
-      let latest = props;
-      let width = 0;
-      const redraw = () => {
-        const next = JSON.stringify([latest.data, latest.series, latest.xAxis, latest.height, latest.type, latest.showDots, width]);
-        if (next === sig) return;
-        sig = next;
-        node.innerHTML = draw(latest, width);
-      };
-      function update(p) {
-        applyCommon(node, p);
-        latest = p;
-        width = node.clientWidth || width || 560;
-        redraw();
-      }
-      const observer = typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(([entry]) => {
-          const w = Math.round(entry.contentRect.width);
-          if (w && Math.abs(w - width) > 2) {
-            width = w;
-            redraw();
-          }
-        })
-        : null;
-      observer?.observe(node);
-      update(props);
-      return { node, update, destroy: () => observer?.disconnect() };
-    };
-  }
-
-  const charts = { chart: chartFactory(cartesian), "pie-chart": chartFactory(pie) };
-
   /** 宿主没有的组件（模型编出来的 PascalCase 名字）只显示占位，不会映射到任何真实组件。 */
   function unknownComponent(tag) {
     const node = el("div", "dil-widget");
@@ -853,13 +783,23 @@ window.GenuiRenderer = (() => {
     return { node, update() {} };
   }
 
-  const FACTORIES = { ...layout, ...text, ...controls, ...data, ...charts };
+  // 图表（genui-charts.js）与扩展组件（genui-widgets.js）在本文件之后加载，经 register() 并入。
+  const FACTORIES = { ...layout, ...text, ...controls, ...data };
+  // 宿主侧的属性检查：组件收到无法画出的数据时给出说明，进入问题清单与同轮自动修正（见 lintTree）。
+  const LINTS = {};
+
+  /** 加入组件：factories = { 标签: (props, env) => handle }，lints = { 标签: (props) => [说明…] }。 */
+  function register(factories, lints) {
+    Object.assign(FACTORIES, factories || {});
+    Object.assign(LINTS, lints || {});
+  }
 
   // ---------------------------------------------------------------------------
   // Patch engine
   // ---------------------------------------------------------------------------
 
   const EVENTS = { onClick: "click", onChange: "input", onInput: "input", onBlur: "blur", onFocus: "focus", onKeyDown: "keydown", onKeyUp: "keyup", onSubmit: "submit" };
+  const EVENT_PROPS = Object.keys(EVENTS);
   const isText = (n) => n && n.t === "#text";
   const isFrag = (n) => n && n.t === "#frag";
 
@@ -879,11 +819,38 @@ window.GenuiRenderer = (() => {
 
     function createHandle(tag, props) {
       const known = Object.prototype.hasOwnProperty.call(FACTORIES, tag);
-      const handle = known ? FACTORIES[tag]({ ...props, __tag: tag }) : unknownComponent(tag);
+      // env：组件需要宿主配合时用——emit 以用户操作调用某个 on* 处理函数（拖动结束、键盘等非原生事件），
+      // timer 由界面统一调度（只在可见、生成结束后运行），isActive 告诉组件现在能不能动。
+      let handle = null;
+      const env = {
+        emit(prop, args) {
+          const fn = handle && handle.props && handle.props[prop];
+          if (fn && typeof fn === "object" && typeof fn.__dilFn === "string") onEvent(fn.__dilFn, Array.isArray(args) ? args : [], { type: "custom" });
+        },
+        tick: options.onTimer || (() => {}),
+        isActive: options.isActive || (() => true),
+      };
+      handle = known ? FACTORIES[tag]({ ...props, __tag: tag }, env) : unknownComponent(tag);
+      handle.props = props;
       handle.node.setAttribute("data-d-component", tag);
       handle.tag = tag;
       if (handle.destroy) destroyers.add(handle.destroy);
       return handle;
+    }
+
+    /** 被替换或移除的节点连同子孙一起释放：计时器停下，观察器断开。 */
+    function dispose(rec) {
+      if (!rec) return;
+      const destroy = rec.handle && rec.handle.destroy;
+      if (destroy) {
+        destroyers.delete(destroy);
+        try {
+          destroy();
+        } catch {
+          // 单个组件释放失败不影响其余
+        }
+      }
+      for (const child of rec.children || []) dispose(child);
     }
 
     /** on* 属性绑定到 DOM 事件；fnId 不变的监听器原样保留。只转发用户真实触发的事件。 */
@@ -891,7 +858,7 @@ window.GenuiRenderer = (() => {
       const bound = handle.bound || (handle.bound = {});
       const override = {};
       for (const [domType, prop] of Object.entries(handle.events || {})) override[prop] = domType;
-      for (const prop of Object.keys(EVENTS)) {
+      for (const prop of new Set([...EVENT_PROPS, ...Object.keys(override)])) {
         const fnId = props[prop] && typeof props[prop] === "object" ? props[prop].__dilFn : null;
         const type = override[prop] || EVENTS[prop];
         const prev = bound[prop];
@@ -903,7 +870,8 @@ window.GenuiRenderer = (() => {
           if (!ev.isTrusted) return;
           // 处理函数在沙箱里，值随事件一起过去：setChannel 需要以 setChannel(newValue) 的形式调用
           const value = handle.readValue ? handle.readValue(ev) : ev.target && "value" in ev.target ? ev.target.value : undefined;
-          if (handle.readValue && value === undefined && type === "click" && prop === "onChange") return;
+          // 组件自己声明的事件读不到值（点在分段控件的缝隙、示意图的空白处）就不算一次操作
+          if (handle.readValue && value === undefined && override[prop]) return;
           onEvent(fnId, value === undefined ? [] : [value], { type: ev.type });
         };
         handle.node.addEventListener(type, listener);
@@ -924,6 +892,7 @@ window.GenuiRenderer = (() => {
         return;
       }
       const props = entry.p && typeof entry.p === "object" ? entry.p : {};
+      rec.handle.props = props;
       rec.handle.update({ ...props, __tag: rec.handle.tag });
       bindEvents(rec.handle, props);
       patchChildren(rec.handle.childHost || rec.node, rec.children, flatten(entry.c));
@@ -947,12 +916,17 @@ window.GenuiRenderer = (() => {
           return;
         }
         const made = create(entry);
-        if (old) host.replaceChild(made.node, old.node);
-        else host.appendChild(made.node);
+        if (old) {
+          host.replaceChild(made.node, old.node);
+          dispose(old);
+        } else host.appendChild(made.node);
         update(made, entry);
         next.push(made);
       });
-      for (let j = entries.length; j < recs.length; j++) recs[j].node.remove();
+      for (let j = entries.length; j < recs.length; j++) {
+        recs[j].node.remove();
+        dispose(recs[j]);
+      }
       recs.length = 0;
       recs.push(...next);
     }
@@ -1001,5 +975,41 @@ window.GenuiRenderer = (() => {
     return out;
   }
 
-  return { mount, iconSvg, firstTitle, unknownTags, niceTicks, fmtNumber, components: Object.keys(FACTORIES) };
+  /**
+   * 宿主侧的属性检查：组件拿到画不出来的数据（地图点没有经纬度、示意图有不支持的图形）时的说明，
+   * 每条 { tag, message }，按出现顺序去重，进入问题清单与同轮自动修正。
+   */
+  function lintTree(tree) {
+    const out = [];
+    const seen = new Set();
+    const stack = tree ? [tree] : [];
+    while (stack.length && out.length < 20) {
+      const node = stack.pop();
+      if (!node || typeof node !== "object") continue;
+      const lint = typeof node.t === "string" && Object.prototype.hasOwnProperty.call(LINTS, node.t) ? LINTS[node.t] : null;
+      if (lint) {
+        let messages = [];
+        try {
+          messages = lint(node.p && typeof node.p === "object" ? node.p : {}) || [];
+        } catch {
+          messages = [];
+        }
+        for (const message of messages) {
+          const key = `${node.t}|${message}`;
+          if (!message || seen.has(key)) continue;
+          seen.add(key);
+          out.push({ tag: node.t, message: String(message).slice(0, 300) });
+        }
+      }
+      if (Array.isArray(node.c)) for (let i = node.c.length - 1; i >= 0; i--) stack.push(node.c[i]);
+    }
+    return out;
+  }
+
+  const kit = { el, esc, space, length, token, cls, applyCommon, activeElement, normalizeOptions, iconSvg, cssColor, morph, niceTicks, fmtNumber };
+
+  return {
+    mount, iconSvg, firstTitle, unknownTags, lintTree, register, kit, niceTicks, fmtNumber,
+    get components() { return Object.keys(FACTORIES); },
+  };
 })();

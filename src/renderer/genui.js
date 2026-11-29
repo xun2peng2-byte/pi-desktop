@@ -84,6 +84,7 @@ window.GenUI = (() => {
           error: msg.error || null,
           faults: Array.isArray(msg.faults) ? msg.faults : [],
           unknown: msg.tree ? GenuiRenderer.unknownTags(msg.tree) : [],
+          lint: msg.tree && GenuiRenderer.lintTree ? GenuiRenderer.lintTree(msg.tree) : [],
           label: msg.tree ? GenuiRenderer.firstTitle(msg.tree) : "",
         }),
         onFailure: (error, stage) => finish({ error: { name: (error && error.name) || "SandboxError", message: (error && error.message) || "沙箱出错" }, stage }),
@@ -130,7 +131,12 @@ window.GenUI = (() => {
       this.eventErrors = [];
       this.faults = [];
       this.unknown = [];
+      this.lint = [];
       this.problemsOpen = false;
+      // <timer> 节拍：上一拍的快照回来之前不发下一拍（慢的界面自然降帧，不会排队）
+      this.tickInFlight = false;
+      this.visible = true;
+      this.expanded = false;
       this.isSuperseded = false;
       this.reportTimer = null;
       this.reportedSig = "[]";
@@ -152,6 +158,8 @@ window.GenUI = (() => {
         '<ol class="genui-problems" hidden></ol>' +
         '<pre class="genui-source" hidden><code></code></pre>' +
         '<div class="genui-tools" role="toolbar" aria-label="智能界面操作">' +
+          '<button type="button" data-genui-action="expand" data-tip="放大查看" aria-label="放大查看" aria-pressed="false">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>' +
           '<button type="button" data-genui-action="source" data-tip="查看界面源码" aria-label="查看界面源码">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>' +
           '<button type="button" data-genui-action="reset" data-tip="恢复初始状态" aria-label="恢复初始状态">' +
@@ -168,6 +176,21 @@ window.GenUI = (() => {
       this.fixBtn.addEventListener("click", () => this.fixWithModel());
       this.el.querySelector('[data-genui-action="source"]').addEventListener("click", () => this.toggleSource());
       this.el.querySelector('[data-genui-action="reset"]').addEventListener("click", () => this.reset());
+      this.expandBtn = this.el.querySelector('[data-genui-action="expand"]');
+      this.expandBtn.addEventListener("click", () => this.toggleExpanded());
+      this.onKeydown = (ev) => {
+        if (ev.key === "Escape" && this.expanded) {
+          ev.stopPropagation();
+          this.toggleExpanded(false);
+        }
+      };
+      // 离开视口的界面暂停 <timer>：动画与模拟只在看得见时跑
+      this.visibility = typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+          for (const entry of entries) this.visible = entry.isIntersecting;
+        })
+        : null;
+      this.visibility?.observe(this.el);
       views.add(this);
     }
 
@@ -292,6 +315,7 @@ window.GenUI = (() => {
     }
 
     onSnapshot(msg) {
+      this.tickInFlight = false;
       this.faults = Array.isArray(msg.faults) ? msg.faults : [];
       if (msg.error) {
         this.renderError = `界面计算出错：${errorText(msg.error)}`;
@@ -306,18 +330,24 @@ window.GenUI = (() => {
       }
       if (!this.renderer) {
         this.root.textContent = "";
-        this.renderer = GenuiRenderer.mount(this.root, { onEvent: (fnId, args) => this.runner?.trigger(fnId, args) });
+        this.renderer = GenuiRenderer.mount(this.root, {
+          onEvent: (fnId, args) => this.runner?.trigger(fnId, args),
+          onTimer: (fnId, args) => this.tick(fnId, args),
+          isActive: () => this.isActive(),
+        });
       }
       this.renderer.update(msg.tree);
       this.hasTree = true;
       this.renderError = "";
       this.unknown = GenuiRenderer.unknownTags ? GenuiRenderer.unknownTags(msg.tree) : [];
+      this.lint = GenuiRenderer.lintTree ? GenuiRenderer.lintTree(msg.tree) : [];
       this.label = GenuiRenderer.firstTitle(msg.tree) || this.label;
       this.el.setAttribute("aria-label", this.label ? `智能界面：${this.label}` : "智能界面");
       this.renderStatus();
     }
 
     onFailure(error, stage) {
+      this.tickInFlight = false;
       const message = (error && (error.message || error.name)) || "未知错误";
       if (stage === "event") {
         // 事件报错要一直留着：同样的操作再做一次还会报错，这是要修的 bug
@@ -354,7 +384,33 @@ window.GenUI = (() => {
         sites: latest.sites,
         faults: this.faults,
         unknown: this.unknown,
+        lint: this.lint,
       });
+    }
+
+    /** <timer> 能不能走：生成结束、在视口里、窗口在前台、没有被同轮修正替换。 */
+    isActive() {
+      return !this.destroyed && this.closed && !this.streaming && !this.isSuperseded &&
+        (this.visible || this.expanded) && !document.hidden && this.el.isConnected;
+    }
+
+    tick(fnId, args) {
+      if (this.tickInFlight || !this.runner || !this.isActive()) return;
+      if (this.runner.tick(fnId, args)) this.tickInFlight = true;
+    }
+
+    /** 放大查看：界面铺满聊天区域，Esc 或再点一次还原。图表、地图按新尺寸重新布局。 */
+    toggleExpanded(force) {
+      const next = typeof force === "boolean" ? force : !this.expanded;
+      if (next === this.expanded) return;
+      this.expanded = next;
+      this.el.classList.toggle("genui-expanded", next);
+      this.expandBtn.setAttribute("aria-pressed", next ? "true" : "false");
+      this.expandBtn.setAttribute("data-tip", next ? "还原" : "放大查看");
+      this.expandBtn.setAttribute("aria-label", next ? "还原" : "放大查看");
+      if (next) document.addEventListener("keydown", this.onKeydown, true);
+      else document.removeEventListener("keydown", this.onKeydown, true);
+      if (!next) this.el.scrollIntoView({ block: "nearest" });
     }
 
     renderStatus() {
@@ -535,6 +591,7 @@ window.GenUI = (() => {
       this.renderError = "";
       this.eventErrors = [];
       this.faults = [];
+      this.tickInFlight = false;
       this.startRunner(null);
       this.renderStatus();
     }
@@ -544,6 +601,8 @@ window.GenUI = (() => {
       this.flushState();
       if (this.reportTimer) this.flushReport();
       this.destroyed = true;
+      this.toggleExpanded(false);
+      this.visibility?.disconnect();
       clearTimeout(this.compileTimer);
       this.runner?.dispose();
       this.runner = null;

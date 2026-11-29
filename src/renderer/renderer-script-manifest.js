@@ -17,6 +17,8 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "genui-segments.js",
   "genui-problems.js",
   "genui-renderer.js",
+  "genui-charts.js",
+  "genui-widgets.js",
   "genui-sandbox.js",
   "genui.js",
   "memory-cache.js",
