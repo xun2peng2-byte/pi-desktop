@@ -187,6 +187,8 @@ function renderProjectSessions(cwd, sessionsByProject) {
   const container = document.createElement("div");
   container.className = "project-sessions";
   container.dataset.cwd = cwd;
+  container.setAttribute("role", "listbox");
+  container.setAttribute("aria-label", `${projectName(cwd)} 的会话`);
   const sessions = sessionsByProject.get(cwd) || NO_SESSIONS;
   if (!sessions.length) {
     container.innerHTML = `<div class="project-session-empty">${state.sessionFilter.trim() ? "没有匹配的会话" : "暂无会话"}</div>`;
@@ -284,6 +286,7 @@ function renderProjects() {
       '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加工作区</button></div>';
   }
   refreshContextReferencePopup();
+  ensureSessionRowTabstop();
 }
 
 // --- 项目右键菜单：新建会话 / Git / IDE / 终端 / 文件管理器 / 复制路径 / 移除 ---
@@ -613,6 +616,9 @@ function buildSessionItemEl(session, opts) {
   el.className = "session-item" + (session.file === currentFile ? " active" : "") + (pinned ? " pinned" : "") +
     (needsAttention ? " needs-attention" : "");
   el.dataset.file = session.file;
+  el.setAttribute("role", "option");
+  el.setAttribute("aria-selected", session.file === currentFile ? "true" : "false");
+  el.tabIndex = session.file === currentFile ? 0 : -1; // roving tabindex：列表整体只占一个 Tab 站位
   if (running) el.classList.add(waiting ? "waiting" : "running");
   const projHtml =
     showProject && session.cwd
@@ -750,6 +756,59 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("blur", closeSessionMenu);
 
+// --- 会话行键盘导航：↑/↓/Home/End 移动焦点，Enter/空格打开，Shift+F10 / 菜单键打开行菜单 ---
+let pendingSessionRowFocus = null; // { file, at }：打开会话后列表重建，把焦点还给同一行
+
+function visibleSessionRows() {
+  return [...document.querySelectorAll("#sidebar-scroll .session-item")].filter((row) => row.getClientRects().length);
+}
+
+function focusSessionRow(row) {
+  for (const other of visibleSessionRows()) other.tabIndex = other === row ? 0 : -1;
+  row.focus();
+}
+
+/** 每次重渲染后调用：保证列表里有一个 Tab 站位；刚用键盘打开过会话就把焦点还回去。 */
+function ensureSessionRowTabstop() {
+  const rows = visibleSessionRows();
+  if (!rows.length) return;
+  const pending = pendingSessionRowFocus;
+  pendingSessionRowFocus = null;
+  const target = pending && Date.now() - pending.at < 1500
+    ? rows.find((row) => row.dataset.file === pending.file)
+    : null;
+  if (target) focusSessionRow(target);
+  else if (!rows.some((row) => row.tabIndex === 0)) rows[0].tabIndex = 0;
+}
+
+document.getElementById("sidebar-scroll").addEventListener("keydown", (event) => {
+  const row = event.target.closest(".session-item");
+  if (!row || event.target !== row) return; // 行内的「⋯」按钮走自己的焦点顺序
+  const rows = visibleSessionRows();
+  const index = rows.indexOf(row);
+  const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
+  if (move !== undefined) {
+    const next = rows[Math.max(0, Math.min(rows.length - 1, move))];
+    if (next) {
+      event.preventDefault();
+      focusSessionRow(next);
+    }
+    return;
+  }
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    pendingSessionRowFocus = { file: row.dataset.file, at: Date.now() };
+    row.click();
+    return;
+  }
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+  const session = state.sessions.find((item) => item.file === row.dataset.file);
+  if (!session || !row.querySelector(".session-more")) return;
+  event.preventDefault();
+  const rect = row.getBoundingClientRect();
+  openSessionMenu(session, rect.left + 8, rect.bottom, row);
+});
+
 /** 选中、置顶、运行状态和标题等未变时复用会话行。 */
 function sessionItemEl(session, opts) {
   const showProject = !!(opts && opts.showProject);
@@ -867,6 +926,7 @@ function renderSessionList() {
   els.unscopedHead.classList.toggle("active", !!state.cwd && isEmptyProjectCwd(state.cwd));
   els.sessionList.hidden = !showUnscoped;
   renderProjects();
+  ensureSessionRowTabstop();
   if (window.WorkspaceTabs) WorkspaceTabs.render();
 }
 
@@ -1242,6 +1302,9 @@ function renderContentMatchGroup(frag, excludeFiles) {
   for (const match of matches) {
     const el = document.createElement("div");
     el.className = "session-item session-search-hit";
+    el.dataset.file = match.file;
+    el.setAttribute("role", "option");
+    el.tabIndex = -1;
     const absTime = match.mtime ? new Date(match.mtime).toLocaleString("zh-CN", { hour12: false }) : "";
     el.innerHTML =
       `<div class="session-main">` +

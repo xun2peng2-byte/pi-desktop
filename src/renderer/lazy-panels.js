@@ -318,24 +318,35 @@ if (els.btnFeedback) els.btnFeedback.addEventListener("click", () => window.open
 LazyPanels.bindLazyAction(els.btnGeneralSettings, () => LazyPanels.loadSequential(GENERAL_SETTINGS_PATHS), "常规设置");
 LazyPanels.bindLazyAction(els.btnCommandPalette, () => LazyPanels.loadSequential(COMMAND_PALETTE_PATHS), "命令面板");
 
-document.addEventListener("keydown", (event) => {
-  if (typeof CommandPalette !== "undefined") return; // 已加载：由命令面板自己的监听处理
-  if (!PiPlatform.isModKey(event) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
-  if (event.target.closest && event.target.closest(".xterm")) return; // 终端内保留 ⌘K / Ctrl+K 给 shell
-  event.preventDefault();
-  const dialogOpen = [...document.querySelectorAll(".modal-overlay")]
-    .some((element) => !element.hidden && !element.classList.contains("hidden"));
-  if (dialogOpen) return;
-  LazyPanels.loadSequential(COMMAND_PALETTE_PATHS)
-    .then(() => { if (!CommandPalette.isOpen()) CommandPalette.open(); })
-    .catch((error) => toast(`命令面板加载失败：${(error && error.message) || error}`, "error"));
+Shortcuts.register({
+  keys: "Ctrl+K",
+  group: "会话与导航",
+  desc: "命令面板（搜索命令、项目与会话）",
+  when: (event) => !(event.target.closest && event.target.closest(".xterm")), // 终端内保留 ⌘K / Ctrl+K 给 shell
+  run: () => {
+    if (typeof CommandPalette !== "undefined") {
+      if (CommandPalette.isOpen()) CommandPalette.close();
+      else if (!Shortcuts.dialogOpen()) CommandPalette.open();
+      return;
+    }
+    if (Shortcuts.dialogOpen()) return;
+    LazyPanels.loadSequential(COMMAND_PALETTE_PATHS)
+      .then(() => { if (!CommandPalette.isOpen()) CommandPalette.open(); })
+      .catch((error) => toast(`命令面板加载失败：${(error && error.message) || error}`, "error"));
+  },
 });
 
-document.addEventListener("keydown", (event) => {
-  if (window.TerminalPanel) return;
-  if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== "Backquote") return;
-  event.preventDefault();
-  prepareTerminalPanel()
-    .then(() => window.TerminalPanel.show())
-    .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
-}, true);
+Shortcuts.register({
+  keys: "Ctrl+`",
+  group: "会话与导航",
+  desc: "终端面板",
+  run: () => {
+    if (window.TerminalPanel) {
+      window.TerminalPanel.toggle();
+      return;
+    }
+    prepareTerminalPanel()
+      .then(() => window.TerminalPanel.show())
+      .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
+  },
+});

@@ -74,14 +74,14 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #f5f5f5;
-  color: #252729;
+  background: var(--bg-elevated);
+  color: var(--text);
   cursor: pointer;
   transition: background 0.15s var(--ease);
 }
-.image-preview-overlay button:hover { background: #dedfe0; }
+.image-preview-overlay button:hover { background: var(--bg-hover); }
 .image-preview-overlay button:disabled { opacity: 0.45; cursor: default; }
-.image-preview-overlay :focus-visible { outline: 2px solid #8bb5ff; outline-offset: 3px; }
+.image-preview-overlay :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .image-preview-overlay svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .image-preview-zoom {
   position: absolute;
@@ -93,11 +93,11 @@
   gap: 8px;
   padding: 5px;
   border-radius: 999px;
-  background: #f5f5f5;
-  color: #252729;
-  box-shadow: 0 4px 20px rgb(0 0 0 / 0.12);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
 }
-.image-preview-zoom button { width: 46px; height: 46px; background: #e2e3e4; }
+.image-preview-zoom button { width: 46px; height: 46px; background: var(--tint); }
 .image-preview-scale { display: flex; align-items: center; justify-content: center; min-width: 82px; font-size: 17px; font-variant-numeric: tabular-nums; }
 .image-preview-scale input { width: 4ch; padding: 4px 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: right; appearance: textfield; }
 .image-preview-scale input::-webkit-inner-spin-button, .image-preview-scale input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }

@@ -660,6 +660,9 @@
 
 /* 每段助手说明后的相邻工具批次形成一条执行记录；工具详情按需挂载。 */
 .activity-group { max-width: var(--content-w); margin: 0 auto; width: 100%; }
+/* 过程行成段：相邻批次贴紧（抵消对话区的 20px 间距），与正文之间只留一半呼吸。 */
+.chat-inner > .activity-group,
+.chat-inner > .msg-assistant.assistant-without-prose { margin-block: -7px; }
 .activity-header {
   display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; min-height: 28px;
   padding: 3px 4px; border: 0; border-radius: 6px;
@@ -673,13 +676,15 @@
 .activity-icon svg { display: block; width: 16px; height: 16px; }
 .activity-leading-icon { display: inline-flex; transition: opacity 0.12s ease; }
 .activity-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 有目标可显示时动作名不被挤掉，省略交给目标。 */
+.activity-header:has(.activity-current:not([hidden])) .activity-summary { flex: none; }
 /* 折叠态下的实时进度：正在执行的那一项操作，DSH turn process 的处理方式。 */
 .activity-current {
   display: inline-flex; align-items: center; gap: 5px; min-width: 0;
   color: inherit; font-size: inherit;
 }
 .activity-current:not([hidden])::before { content: "· "; color: var(--text-faint); }
-.activity-current-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-current-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
 .activity-todo-meta { color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
 .activity-todo-meta::before { content: "· "; }
 .activity-chevron { position: absolute; inset: 0; margin: auto; display: inline-flex; width: 14px; height: 14px; color: inherit; opacity: 0; transform: rotate(90deg); transition: opacity 0.12s ease, transform 0.16s var(--ease); }
@@ -803,10 +808,11 @@
 .reasoning-summary[data-follow-end] { display: flex; justify-content: flex-end; }
 .reasoning-summary[data-follow-end] .reasoning-summary-text { flex: none; width: max-content; min-width: 100%; overflow: visible; text-overflow: clip; }
 /* 简洁模式用底部运行状态提示进度，保留正文及可展开的活动摘要。 */
+/* 已完成的批次一律收起：整轮折叠（turn-process-item）里的由折叠标题控制，其余直接隐藏。 */
 :root[data-transcript-view="compact"] .msg-assistant:not([data-process-expanded]) > .assistant-body > .reasoning-row:not(:focus-within),
 :root[data-transcript-view="compact"] .assistant-without-prose:not([data-process-expanded]):not(:focus-within),
 :root[data-transcript-view="compact"] .streaming-thought,
-:root[data-transcript-view="compact"] .activity-group[data-presentation-live].closed:not(.turn-process-item, .expanded, .st-error, :focus-within, :has(.activity-failure:not([hidden]))) { display: none; }
+:root[data-transcript-view="compact"] .activity-group.closed:not(.turn-process-item, .expanded, .st-error, :focus-within, :has(.activity-failure:not([hidden]))) { display: none; }
 .reasoning-row.st-running > .reasoning-header { position: relative; overflow: hidden; }
 .reasoning-row.st-running > .reasoning-header::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300px; pointer-events: none;
@@ -1378,7 +1384,7 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 8.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0;
   color: rgba(255, 255, 255, 0.95);

@@ -582,17 +582,8 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
         event.preventDefault();
         event.stopPropagation();
         done(false);
-        return;
       }
-      if (event.key === "Tab") {
-        const focusables = [...m.querySelectorAll("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
-          .filter((el) => el.getClientRects().length);
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      }
+      // Tab 焦点陷阱由 PiFocusTrap 统一处理（所有 .modal-overlay 共用）
     };
     const done = (value) => {
       if (settled) return;

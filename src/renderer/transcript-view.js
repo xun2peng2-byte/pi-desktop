@@ -2,7 +2,7 @@
 
 // 工作步骤展示：借鉴 DSH 的 Work details（dsh-client-ui-chat 的 presentation-policy）。
 // 偏好只改变呈现，不改会话数据；任何一档都不会隐藏最终答复。
-//   compact  简洁     运行时保留当前批次，完成后收起工作步骤，正文保持可见
+//   compact  简洁     运行时只留当前批次一行（含正在执行的操作），完成后收起工作步骤，正文保持可见
 //   standard 标准     重要步骤与结果：运行中批次收起，标题实时显示正在执行的操作
 //   detailed 详细     本轮运行期间直接平铺步骤，历史批次保留摘要入口
 //   verbose  完全展开 不收起整轮过程，也不分批，所有步骤直接平铺
@@ -30,10 +30,10 @@
 
   // stepGrouping：collapsed = 执行批次始终收成一行；history = 运行中展开、历史收起；none = 不分批平铺。
   const POLICIES = {
-    compact: { mode: "compact", foldCompletedTurns: true, stepGrouping: "collapsed", liveProcessDetail: false, settledReasoningPreview: false },
-    standard: { mode: "standard", foldCompletedTurns: true, stepGrouping: "collapsed", liveProcessDetail: true, settledReasoningPreview: true },
-    detailed: { mode: "detailed", foldCompletedTurns: true, stepGrouping: "history", liveProcessDetail: true, settledReasoningPreview: true },
-    verbose: { mode: "verbose", foldCompletedTurns: false, stepGrouping: "none", liveProcessDetail: false, settledReasoningPreview: true },
+    compact: { mode: "compact", foldCompletedTurns: true, stepGrouping: "collapsed" },
+    standard: { mode: "standard", foldCompletedTurns: true, stepGrouping: "collapsed" },
+    detailed: { mode: "detailed", foldCompletedTurns: true, stepGrouping: "history" },
+    verbose: { mode: "verbose", foldCompletedTurns: false, stepGrouping: "none" },
   };
   // 同一组选择返回同一个冻结对象，调用方可以直接比较引用。
   const TIMING_POLICIES = Object.fromEntries(COLLAPSE_TIMINGS.map((collapseTiming) => [

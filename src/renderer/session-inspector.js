@@ -693,6 +693,14 @@ els.sessionInspectorResizer.addEventListener("dblclick", () => {
   applySessionInspectorWidth(SESSION_INSPECTOR_DEFAULT_WIDTH, true);
 });
 
+PiResizer.bind(els.sessionInspectorResizer, {
+  axis: "x",
+  label: "调整审阅栏宽度",
+  value: () => els.sessionInspector.getBoundingClientRect().width,
+  onStep: (delta) => applySessionInspectorWidth(els.sessionInspector.getBoundingClientRect().width + delta, true),
+  onReset: () => applySessionInspectorWidth(SESSION_INSPECTOR_DEFAULT_WIDTH, true),
+});
+
 let inspectorResizeTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(inspectorResizeTimer);

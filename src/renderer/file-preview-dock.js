@@ -1,7 +1,9 @@
 // 文件预览侧栏：借鉴 DSH 的文档预览面板（dsh-client-ui-sidebar-documentpreview）。
-// 点击聊天里的文件引用、工具行或会话审阅中的文件，就在聊天右侧打开预览；多个文件以标签并排，
-// 同一路径只开一个标签。代码带行号与轻量高亮，Markdown / CSV / HTML 可在预览与源码间切换，
-// 图片、PDF、音视频与 HTML 经主进程的 pi-preview:// 只读加载。文件在磁盘上变化时自动刷新。
+// 左侧是「改动」（相对 git HEAD 的工作区变更，PyCharm 的 Local Changes）和「文件」（当前会话目录树），
+// 点一条就在右侧开标签；右侧源码用 CodeMirror 6（vendor/pi-editor.js 按需加载），有 git 基线时
+// 默认并排对比（左边上次提交只读、右边工作区可编辑），可切到统一视图，Ctrl+S 保存；
+// Markdown / CSV / HTML 可在预览与源码间切换，图片、PDF、音视频与 HTML 经 pi-preview:// 只读加载。
+// 文件在磁盘上变化时自动刷新（有未保存修改时暂停）。
 // 每个会话记住自己打开的标签；与 Artifact 侧栏互斥，打开一个就收起另一个。
 "use strict";
 
@@ -12,15 +14,28 @@ window.FilePreviewDock = (() => {
   const MIN_WIDTH = 320;
   const MIN_CHAT_WIDTH = 380;
   const POLL_MS = 1500;
-  const LINE_LIMIT = 20000;
-  const HIGHLIGHT_LIMIT = 600 * 1024;
   const CSV_ROW_LIMIT = 2000;
+  const EDITOR_RUNTIME = "vendor/pi-editor.js";
+  const PANE_KEY = "piDesktop.filePreviewPane";
+  const LAYOUT_KEY = "piDesktop.filePreviewDiffLayout";
+  const OPEN_KEY = "piDesktop.filePreviewOpen";
+  const TREE_ENTRY_LIMIT = 1000;
+  const CHANGES_POLL_MS = 5000;
+  const CHANGE_STATUS = {
+    modified: { glyph: "M", label: "修改" },
+    added: { glyph: "A", label: "新增" },
+    deleted: { glyph: "D", label: "删除" },
+    renamed: { glyph: "R", label: "重命名" },
+    untracked: { glyph: "?", label: "未跟踪" },
+    conflict: { glyph: "U", label: "冲突" },
+  };
 
   let ctx = null;
   let dock = null;
   let tabsEl = null;
   let headEl = null;
   let bodyEl = null;
+  let paneEl = null;
   let isOpen = false;
   let width = 0;
   let sessionFile = null;
@@ -29,6 +44,15 @@ window.FilePreviewDock = (() => {
   let pollTimer = null;
   let pollBusy = false;
   const sessions = new Map(); // 会话文件 → { tabs, activeToken, open }
+  let paneVisible = true;
+  let paneMode = "changes"; // "changes" 改动列表 | "files" 目录树
+  let diffLayout = "split"; // "split" 并排 | "unified" 统一
+  let dockPrefOpen = true; // 用户没有明确收起过就默认打开：改动列表随时可见
+  let topbarEl = null;
+  let topbarLabel = null;
+  const changes = { cwd: "", root: "", branch: "", files: [], key: "", loading: false, error: "", notRepo: false };
+  let treeRoot = null;
+  const treeDirs = new Map(); // 目录绝对路径 → { entries, loading, error, expanded }
 
   const workspace = () => document.getElementById("session-workspace");
   const activeTab = () => tabs.find((tab) => tab.token === activeToken) || null;
@@ -44,12 +68,23 @@ window.FilePreviewDock = (() => {
     tabsEl = dock.querySelector(".fp-tabs");
     headEl = dock.querySelector(".fp-head");
     bodyEl = dock.querySelector(".fp-body");
+    paneEl = dock.querySelector(".fp-pane");
     try {
       width = Number(localStorage.getItem(WIDTH_KEY)) || 0;
+      const pane = JSON.parse(localStorage.getItem(PANE_KEY) || "{}");
+      paneVisible = pane.visible !== false;
+      paneMode = pane.mode === "files" ? "files" : "changes";
+      diffLayout = localStorage.getItem(LAYOUT_KEY) === "unified" ? "unified" : "split";
+      dockPrefOpen = localStorage.getItem(OPEN_KEY) !== "0";
     } catch {
       width = 0;
     }
     bindResizer();
+    topbarEl = document.getElementById("btn-changes");
+    topbarLabel = document.getElementById("btn-changes-label");
+    if (topbarEl) topbarEl.addEventListener("click", toggle);
+    // 改动数量常驻顶栏，侧栏收起时也要刷新
+    setInterval(pollChanges, CHANGES_POLL_MS);
     tabsEl.addEventListener("click", onTabsClick);
     tabsEl.addEventListener("auxclick", (event) => {
       const tab = event.target.closest("[data-fp-tab]");
@@ -58,6 +93,7 @@ window.FilePreviewDock = (() => {
     headEl.addEventListener("click", onHeadClick);
     bodyEl.addEventListener("click", onBodyClick);
     bodyEl.addEventListener("wheel", onBodyWheel, { passive: false });
+    paneEl.addEventListener("click", onPaneClick);
     dock.addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "w" && activeToken) {
         event.preventDefault();
@@ -79,14 +115,20 @@ window.FilePreviewDock = (() => {
       });
     });
     // Ctrl+Alt+B：展开 / 收起预览侧栏（DSH 桌面端的右侧栏快捷键）
-    document.addEventListener("keydown", (event) => {
-      if (!PiPlatform.isModKey(event) || !event.altKey || event.shiftKey || event.code !== "KeyB") return;
-      event.preventDefault();
-      toggle();
+    Shortcuts.register({
+      keys: "Ctrl+Alt+B",
+      group: "会话与导航",
+      desc: "展开 / 收起文件预览侧栏",
+      run: () => toggle(),
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && isOpen) pollActive();
     });
+    // 主题切换后编辑器要换一套高亮配色
+    new MutationObserver(() => {
+      const tab = activeTab();
+      if (tab && tab.view) applyTheme(tab);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   }
 
   function maxWidth() {
@@ -129,11 +171,45 @@ window.FilePreviewDock = (() => {
   }
 
   function toggle() {
-    if (isOpen) close();
-    else if (tabs.length) {
+    setOpen(!isOpen);
+  }
+
+  /** 用户明确打开 / 收起侧栏：记住选择，下次进会话照办。 */
+  function setOpen(open) {
+    dockPrefOpen = open;
+    if (open) {
       show();
       render();
-    } else toast("还没有打开的文件预览：点击聊天里的文件即可预览", "info", 3000);
+    } else {
+      close();
+      renderTopbar();
+    }
+    try {
+      localStorage.setItem(OPEN_KEY, open ? "1" : "0");
+    } catch {
+      // 隐私模式等场景忽略
+    }
+  }
+
+  /** 会话真正有项目目录才列改动：空项目占位目录不算。 */
+  function projectCwd() {
+    const cwd = state.cwd || "";
+    return cwd && !isEmptyProjectCwd(cwd) ? cwd : "";
+  }
+
+  function renderTopbar() {
+    if (!topbarEl) return;
+    topbarEl.hidden = !projectCwd();
+    topbarEl.classList.toggle("active", isOpen);
+    topbarEl.setAttribute("aria-pressed", String(isOpen));
+    const count = changes.files.length;
+    topbarLabel.textContent = changes.cwd && count ? `改动 ${count}` : "改动";
+  }
+
+  /** 没打开文件时只留左侧列表（窄条），打开文件才展开成完整的查看区。 */
+  function syncDockMode() {
+    dock.classList.toggle("list-only", paneVisible && !tabs.length);
+    if (isOpen) applyWidth(width);
   }
 
   function bindResizer() {
@@ -171,6 +247,27 @@ window.FilePreviewDock = (() => {
         // ignore
       }
     });
+    PiResizer.bind(handle, {
+      axis: "x",
+      label: "调整文件预览栏宽度",
+      value: () => dock.getBoundingClientRect().width,
+      onStep: (delta) => {
+        width = applyWidth(dock.getBoundingClientRect().width + delta);
+        try {
+          localStorage.setItem(WIDTH_KEY, String(width));
+        } catch {
+          // 隐私模式等场景忽略
+        }
+      },
+      onReset: () => {
+        width = applyWidth(0);
+        try {
+          localStorage.removeItem(WIDTH_KEY);
+        } catch {
+          // ignore
+        }
+      },
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -181,7 +278,7 @@ window.FilePreviewDock = (() => {
    * 预览一个文件。target 可以是已解析的绝对路径（resolved），也可以是聊天里的原始路径 + 会话目录 + 上下文。
    * 返回 false 表示没有在侧栏打开（目录、不存在等），调用方可以退回系统打开。
    */
-  async function open({ path, cwd = "", context = "", line = null } = {}) {
+  async function open({ path, cwd = "", context = "", line = null, base } = {}) {
     if (!dock || !path) return false;
     const result = await ctx.api.previewFile(path, cwd, context);
     if (!result || !result.ok) {
@@ -195,7 +292,15 @@ window.FilePreviewDock = (() => {
     }
     const existing = tabs.find((tab) => tab.token === result.token);
     const tab = existing || { token: result.token, mode: null, wrap: true, scripts: false, version: 0 };
-    Object.assign(tab, fromResult(result));
+    // 有未保存的修改时保留编辑器里的内容和读取时的 mtime：否则保存时的冲突检查会失效，覆盖掉磁盘上的新改动
+    if (!tab.dirty) {
+      Object.assign(tab, fromResult(result));
+      syncEditorDoc(tab);
+      // 改动列表里的新文件（未跟踪 / 刚 add）没有 HEAD 版本：左边留空，整份都算新增
+      tab.baseFixed = base !== undefined;
+      tab.base = tab.baseFixed ? base : null;
+      tab.basePromise = loadBase(tab);
+    }
     tab.line = line || result.line || null;
     tab.jumpPending = !!tab.line;
     if (!existing) {
@@ -218,6 +323,8 @@ window.FilePreviewDock = (() => {
       kind: result.kind,
       ext: result.ext,
       text: typeof result.text === "string" ? result.text : null,
+      // CodeMirror 文档统一用 \n：保存时按文件原来的换行符写回（混合换行的文件会统一成其中一种）
+      eol: typeof result.text === "string" && result.text.includes("\r\n") ? "\r\n" : "\n",
       truncated: !!result.truncated,
       url: result.url,
       size: result.size,
@@ -231,7 +338,13 @@ window.FilePreviewDock = (() => {
   function closeTab(token) {
     const index = tabs.findIndex((tab) => tab.token === token);
     if (index < 0) return;
+    if (tabs[index].dirty && !tabs[index].confirmClose) {
+      tabs[index].confirmClose = true;
+      toast("有未保存的修改，再点一次关闭将丢弃它们", "warning");
+      return;
+    }
     const [removed] = tabs.splice(index, 1);
+    destroyEditor(removed);
     // 其他会话也可能开着同一文件：只有都不用了才释放令牌
     const usedElsewhere = [...sessions.entries()].some(([file, saved]) =>
       file !== sessionFile && saved.tabs.some((tab) => tab.token === removed.token));
@@ -240,7 +353,7 @@ window.FilePreviewDock = (() => {
       const next = tabs[Math.min(index, tabs.length - 1)];
       activeToken = next ? next.token : null;
     }
-    if (!tabs.length) close();
+    if (!tabs.length && !paneVisible) close();
     else render();
     remember();
   }
@@ -258,6 +371,9 @@ window.FilePreviewDock = (() => {
     } else {
       Object.assign(tab, fromResult(result));
       tab.version += 1;
+      syncEditorDoc(tab);
+      tab.dirty = false;
+      tab.basePromise = loadBase(tab);
     }
     if (tab.token === activeToken) render({ keepScroll: true });
   }
@@ -276,9 +392,14 @@ window.FilePreviewDock = (() => {
     pollTimer = null;
   }
 
+  function pollChanges() {
+    if (projectCwd() && !document.hidden) refreshChanges();
+  }
+
   async function pollActive() {
     const tab = activeTab();
-    if (!isOpen || !tab || pollBusy || document.hidden || tab.loading) return;
+    // 有未保存的修改时不自动刷新：磁盘上的新内容会把正在编辑的内容冲掉
+    if (!isOpen || !tab || pollBusy || document.hidden || tab.loading || tab.dirty) return;
     pollBusy = true;
     try {
       const info = await ctx.api.previewStat(tab.token);
@@ -302,7 +423,7 @@ window.FilePreviewDock = (() => {
   // -------------------------------------------------------------------------
 
   function remember() {
-    if (sessionFile) sessions.set(sessionFile, { tabs: tabs.slice(), activeToken, open: isOpen });
+    if (sessionFile) sessions.set(sessionFile, { tabs: tabs.slice(), activeToken });
   }
 
   function syncSession(file) {
@@ -312,7 +433,7 @@ window.FilePreviewDock = (() => {
     const saved = sessionFile ? sessions.get(sessionFile) : null;
     tabs = saved ? saved.tabs.slice() : [];
     activeToken = saved ? saved.activeToken : null;
-    if (saved && saved.open && tabs.length) {
+    if (dockPrefOpen && projectCwd()) {
       show();
       render();
       const tab = activeTab();
@@ -323,6 +444,8 @@ window.FilePreviewDock = (() => {
       workspace()?.classList.remove("has-file-preview");
       stopPolling();
     }
+    renderTopbar();
+    refreshChanges();
   }
 
   // -------------------------------------------------------------------------
@@ -337,10 +460,20 @@ window.FilePreviewDock = (() => {
     copy: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2"/></svg>',
     wrap: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h9a2 2 0 010 4H8.5"/><path d="M10 10.5L8.5 12 10 13.5M2.5 12h3"/></svg>',
     collapse: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+    save: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>',
+    chevronUp: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10L8 5.5 12.5 10"/></svg>',
+    panel: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M6.5 3v10"/></svg>',
+    chevronRight: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+    chevronDown: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg>',
+    folder: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg>',
+    file: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8a1 1 0 01-1 1H4a1 1 0 01-1-1v-10a1 1 0 011-1z"/><path d="M9 2.5v3h3"/></svg>',
   };
 
   function render({ keepScroll = false } = {}) {
     if (!dock) return;
+    syncDockMode();
+    renderTopbar();
+    renderPane();
     renderTabs();
     renderHead();
     const scroller = bodyEl.querySelector(".fp-scroll");
@@ -354,10 +487,11 @@ window.FilePreviewDock = (() => {
 
   function renderTabs() {
     tabsEl.innerHTML =
+      `<button type="button" class="fp-icon${paneVisible ? " on" : ""}" data-fp-act="pane" aria-pressed="${paneVisible}" aria-label="改动与文件列表" data-tip="${paneVisible ? "隐藏左侧列表" : "显示左侧列表"}">${ICONS.panel}</button>` +
       '<div class="fp-tab-list" role="tablist" aria-label="预览中的文件">' +
       tabs.map((tab) => {
         const active = tab.token === activeToken;
-        return `<div class="fp-tab${active ? " active" : ""}${tab.missing ? " missing" : ""}" data-fp-tab="${tab.token}" role="tab" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-tip="${escapeHtml(tab.resolved)}">` +
+        return `<div class="fp-tab${active ? " active" : ""}${tab.missing ? " missing" : ""}${tab.dirty ? " dirty" : ""}" data-fp-tab="${tab.token}" role="tab" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-tip="${escapeHtml(tab.resolved)}">` +
           `<span class="fp-tab-name">${escapeHtml(tab.name)}</span>` +
           `<button type="button" class="fp-tab-close" data-fp-close="${tab.token}" aria-label="关闭 ${escapeHtml(tab.name)}" data-tip="关闭（Ctrl+W）">${ICONS.close}</button></div>`;
       }).join("") +
@@ -397,12 +531,22 @@ window.FilePreviewDock = (() => {
     const wrap = showsSource
       ? `<button type="button" class="fp-icon${tab.wrap ? " on" : ""}" data-fp-act="wrap" aria-pressed="${tab.wrap}" aria-label="自动换行" data-tip="${tab.wrap ? "取消换行" : "自动换行"}">${ICONS.wrap}</button>`
       : "";
+    const diffNav = showsSource && tab.base != null
+      ? `<button type="button" class="fp-icon" data-fp-act="prev-change" aria-label="上一个改动" data-tip="上一个改动">${ICONS.chevronUp}</button>` +
+        `<button type="button" class="fp-icon" data-fp-act="next-change" aria-label="下一个改动" data-tip="下一个改动">${ICONS.chevronDown}</button>` +
+        `<div class="fp-seg" role="group" aria-label="差异布局">` +
+        `<button type="button" class="${diffLayout === "split" ? "active" : ""}" data-fp-layout="split" aria-pressed="${diffLayout === "split"}">并排</button>` +
+        `<button type="button" class="${diffLayout === "unified" ? "active" : ""}" data-fp-layout="unified" aria-pressed="${diffLayout === "unified"}">统一</button></div>`
+      : "";
+    const saveBtn = tab.dirty
+      ? `<button type="button" class="fp-btn" data-fp-act="save" data-tip="保存（Ctrl+S）">${ICONS.save}<span>保存</span></button>`
+      : "";
     const scripts = tab.kind === "html" && mode === "preview"
       ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-fp-act="scripts" aria-pressed="${tab.scripts}" data-tip="${tab.scripts ? "关闭页面脚本" : "允许页面运行脚本（仍在沙箱中，不能联网或访问应用）"}">脚本</button>`
       : "";
     headEl.innerHTML =
       `<div class="fp-path" data-tip="${escapeHtml(tab.resolved)}"><span>${escapeHtml(tab.resolved)}</span></div>` +
-      segmented + scripts + wrap +
+      segmented + scripts + diffNav + wrap + saveBtn +
       `<button type="button" class="fp-icon" data-fp-act="reload" aria-label="重新读取文件" data-tip="重新读取文件">${ICONS.reload}</button>` +
       `<button type="button" class="fp-icon" data-fp-act="copy" aria-label="复制绝对路径" data-tip="复制绝对路径">${ICONS.copy}</button>` +
       `<button type="button" class="fp-icon" data-fp-act="reveal" aria-label="显示文件位置" data-tip="显示文件位置">${ICONS.reveal}</button>` +
@@ -412,7 +556,7 @@ window.FilePreviewDock = (() => {
   function renderBody() {
     const tab = activeTab();
     if (!tab) {
-      bodyEl.innerHTML = "";
+      bodyEl.innerHTML = paneVisible ? '<div class="fp-empty">在左侧选一个文件开始查看</div>' : "";
       return;
     }
     if (tab.loading && tab.text == null && !tab.url) {
@@ -463,22 +607,19 @@ window.FilePreviewDock = (() => {
       return;
     }
     if (tab.kind === "markdown" && mode === "preview") {
-      bodyEl.innerHTML = notice + `<div class="fp-scroll"><article class="md fp-markdown">${Markdown.render(tab.text)}</article></div>`;
+      bodyEl.innerHTML = notice + `<div class="fp-scroll"><article class="md fp-markdown">${Markdown.render(currentText(tab))}</article></div>`;
       return;
     }
     if (tab.kind === "csv" && mode === "preview") {
-      bodyEl.innerHTML = notice + `<div class="fp-scroll">${csvTableHtml(tab.text, tab.ext === "tsv" ? "\t" : ",")}</div>`;
+      bodyEl.innerHTML = notice + `<div class="fp-scroll">${csvTableHtml(currentText(tab), tab.ext === "tsv" ? "\t" : ",")}</div>`;
       return;
     }
-    bodyEl.innerHTML = notice + `<div class="fp-scroll">${codeHtml(tab)}</div>`;
-    if (tab.jumpPending && tab.line) {
-      tab.jumpPending = false;
-      const lineEl = bodyEl.querySelector(`[data-line="${tab.line}"]`);
-      if (lineEl) {
-        lineEl.classList.add("target");
-        lineEl.scrollIntoView({ block: "center" });
-      }
-    }
+    const caption = tab.base == null ? ""
+      : diffLayout === "split"
+        ? '<div class="fp-diff-head"><span>上次提交（HEAD）</span><span>工作区 · 可编辑</span></div>'
+        : '<div class="fp-diff-head single"><span>对比上次提交（HEAD）</span></div>';
+    bodyEl.innerHTML = notice + caption + '<div class="fp-editor"></div>';
+    mountEditor(tab, bodyEl.querySelector(".fp-editor"));
   }
 
   function formatSize(bytes) {
@@ -488,22 +629,212 @@ window.FilePreviewDock = (() => {
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   }
 
-  function codeHtml(tab) {
-    const text = tab.text || "";
-    const lines = PreviewHighlight.lines(text, text.length <= HIGHLIGHT_LIMIT ? languageOf(tab) : null);
-    const shown = tab.showAll ? lines : lines.slice(0, LINE_LIMIT);
-    const rows = shown.map((html, index) =>
-      `<div class="fp-line" data-line="${index + 1}"><span class="fp-ln">${index + 1}</span><span class="fp-lc">${html || " "}</span></div>`).join("");
-    const more = lines.length > shown.length
-      ? `<div class="fp-notice">已显示前 ${LINE_LIMIT} 行，共 ${lines.length} 行。<button type="button" class="fp-link" data-fp-act="show-all">加载全部</button></div>`
-      : "";
-    return `<div class="fp-code${tab.wrap ? " wrap" : ""}" style="--fp-gutter:${String(lines.length).length + 1}ch">${rows}</div>${more}`;
+  // -------------------------------------------------------------------------
+  // 编辑器：CodeMirror 6 运行时按需加载，每个标签保留自己的视图（撤销历史、光标、未保存修改）
+  // -------------------------------------------------------------------------
+
+  let editorPromise = null;
+
+  function ensureEditor() {
+    if (window.PiEditor) return Promise.resolve(window.PiEditor);
+    if (!editorPromise) {
+      editorPromise = window.LazyPanels.loadSequential([EDITOR_RUNTIME])
+        .then(() => {
+          if (!window.PiEditor) throw new Error("编辑器运行时未注册");
+          return window.PiEditor;
+        })
+        .catch((error) => {
+          editorPromise = null;
+          throw error;
+        });
+    }
+    return editorPromise;
   }
 
-  function languageOf(tab) {
-    if (tab.kind === "markdown") return "markdown";
-    if (tab.kind === "html") return "html";
-    return tab.ext || (/^(dockerfile|makefile)$/i.test(tab.name) ? tab.name.toLowerCase() : "");
+  function themeExtension() {
+    return activeThemeBase() === "dark" ? [window.PiEditor.oneDark] : [];
+  }
+
+  function applyTheme(tab) {
+    tab.view.dispatch({ effects: tab.compartments.theme.reconfigure(themeExtension()) });
+    if (tab.merge) tab.merge.a.dispatch({ effects: tab.compartments.themeA.reconfigure(themeExtension()) });
+  }
+
+  function setDiffLayout(layout) {
+    diffLayout = layout === "unified" ? "unified" : "split";
+    try {
+      localStorage.setItem(LAYOUT_KEY, diffLayout);
+    } catch {
+      // 隐私模式等场景忽略
+    }
+    const tab = activeTab();
+    if (tab && tab.view && tab.base != null) remountEditor(tab);
+    renderHead();
+  }
+
+  function editorLanguage(E, tab) {
+    const ext = tab.ext;
+    if (["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].includes(ext)) {
+      return E.languages.javascript({ jsx: ext.endsWith("x"), typescript: ext.startsWith("ts") || ext === "mts" || ext === "cts" });
+    }
+    if (ext === "py") return E.languages.python();
+    if (["md", "markdown", "mdx"].includes(ext)) return E.languages.markdown();
+    if (["json", "jsonc", "json5"].includes(ext)) return E.languages.json();
+    if (["css", "scss", "less"].includes(ext)) return E.languages.css();
+    if (["html", "htm", "xhtml", "vue", "svelte"].includes(ext)) return E.languages.html();
+    return [];
+  }
+
+  /** 基线是 git HEAD 的文本（换行符可能与工作区不同），统一成 \n 再和文档比较。 */
+  function diffExtension(E, tab) {
+    if (tab.base == null) return [];
+    return [E.unifiedMergeView({ original: tab.base.replace(/\r\n?/g, "\n"), mergeControls: false })];
+  }
+
+  /** 统一视图：只换基线文本。 */
+  function applyDiff(tab) {
+    if (!tab.view || tab.merge) return;
+    tab.view.dispatch({ effects: tab.compartments.diff.reconfigure(diffExtension(window.PiEditor, tab)) });
+  }
+
+  /** 可编辑一侧（工作区）的扩展；并排视图里左右两边各有一套状态。 */
+  function editableExtensions(E, tab) {
+    const saveKey = E.Prec.highest(E.keymap.of([{ key: "Mod-s", run: () => { save(tab); return true; } }]));
+    const readOnly = tab.truncated ? [E.EditorState.readOnly.of(true), E.EditorView.editable.of(false)] : [];
+    return [
+      tab.compartments.theme.of(themeExtension()),
+      tab.compartments.wrap.of(tab.wrap ? E.EditorView.lineWrapping : []),
+      E.lineNumbers(),
+      E.highlightActiveLineGutter(),
+      E.highlightActiveLine(),
+      E.history(),
+      E.drawSelection(),
+      E.indentOnInput(),
+      E.bracketMatching(),
+      E.highlightSelectionMatches(),
+      E.syntaxHighlighting(E.defaultHighlightStyle, { fallback: true }),
+      editorLanguage(E, tab),
+      saveKey,
+      E.keymap.of([...E.defaultKeymap, ...E.historyKeymap, ...E.searchKeymap, E.indentWithTab]),
+      readOnly,
+      E.EditorView.updateListener.of((update) => {
+        if (!update.docChanged) return;
+        tab.dirty = true;
+        renderTabs();
+        renderHead();
+      }),
+    ];
+  }
+
+  /** 没有基线：普通编辑器；统一视图：单栏 + 内联差异；并排视图：左边上次提交（只读），右边工作区。 */
+  function createEditor(E, tab, host, doc) {
+    tab.compartments = { theme: new E.Compartment(), themeA: new E.Compartment(), wrap: new E.Compartment(), diff: new E.Compartment() };
+    if (tab.base == null || diffLayout === "unified") {
+      const diff = tab.base == null ? [] : [tab.compartments.diff.of(diffExtension(E, tab))];
+      tab.view = new E.EditorView({ state: E.EditorState.create({ doc, extensions: [...diff, ...editableExtensions(E, tab)] }), parent: host });
+      return;
+    }
+    tab.merge = new E.MergeView({
+      a: {
+        doc: tab.base.replace(/\r\n?/g, "\n"),
+        extensions: [tab.compartments.themeA.of(themeExtension()), E.lineNumbers(), E.EditorState.readOnly.of(true), E.EditorView.editable.of(false)],
+      },
+      b: { doc, extensions: editableExtensions(E, tab) },
+      parent: host,
+    });
+    tab.view = tab.merge.b;
+  }
+
+  function destroyEditor(tab) {
+    if (tab.merge) tab.merge.destroy();
+    else if (tab.view) tab.view.destroy();
+    tab.view = null;
+    tab.merge = null;
+  }
+
+  /** 基线或布局变了、又还没有未保存修改时重建视图；有修改时保留当前文档内容。 */
+  function remountEditor(tab) {
+    const host = bodyEl.querySelector(".fp-editor");
+    if (!host || !tab.view) return;
+    const doc = tab.view.state.doc.toString();
+    destroyEditor(tab);
+    createEditor(window.PiEditor, tab, host, doc);
+  }
+
+  function mountEditor(tab, host) {
+    if (tab.view) {
+      host.appendChild(tab.merge ? tab.merge.dom : tab.view.dom);
+      if (tab.jumpPending && tab.line) jumpToLine(tab);
+      return;
+    }
+    Promise.all([ensureEditor(), tab.basePromise]).then(([E]) => {
+      if (!host.isConnected || activeTab() !== tab || tab.view) return;
+      createEditor(E, tab, host, (tab.text || "").replace(/\r\n?/g, "\n"));
+      if (tab.jumpPending && tab.line) jumpToLine(tab);
+    }).catch((error) => {
+      if (!host.isConnected) return;
+      host.className = "fp-empty";
+      host.innerHTML = `<div>编辑器加载失败：${escapeHtml((error && error.message) || error)}</div>` +
+        `<button type="button" class="fp-btn" data-fp-act="reload">${ICONS.reload}<span>重试</span></button>`;
+    });
+  }
+
+  function jumpToLine(tab) {
+    tab.jumpPending = false;
+    const { state } = tab.view;
+    const position = state.doc.line(Math.min(Math.max(1, tab.line), state.doc.lines)).from;
+    tab.view.dispatch({
+      selection: { anchor: position },
+      effects: window.PiEditor.EditorView.scrollIntoView(position, { y: "center" }),
+    });
+  }
+
+  /** 磁盘内容变了（自动刷新 / 手动重读）：作为一次编辑替换进文档，保留撤销历史与滚动位置。 */
+  function syncEditorDoc(tab) {
+    if (!tab.view) return;
+    const current = tab.view.state.doc.toString();
+    const next = (tab.text || "").replace(/\r\n?/g, "\n");
+    if (current !== next) tab.view.dispatch({ changes: { from: 0, to: current.length, insert: next } });
+  }
+
+  /** 预览类视图（Markdown、表格）用编辑器里的最新内容，而不是上次读盘的内容。 */
+  function currentText(tab) {
+    return tab.view ? tab.view.state.doc.toString() : tab.text || "";
+  }
+
+  async function loadBase(tab) {
+    if (tab.baseFixed || tab.text == null || tab.truncated) return;
+    const previous = tab.base;
+    const result = await ctx.api.previewBase(tab.token);
+    if (!tabs.includes(tab) || !result || !result.ok) return;
+    tab.base = typeof result.base === "string" ? result.base : null;
+    if (tab.token !== activeToken || tab.dirty) return;
+    if (tab.view && tab.base !== previous) {
+      // 并排视图、以及「有没有基线」的变化没法靠重配扩展切换：直接重建（此时没有未保存修改）
+      if (tab.merge || (previous == null) !== (tab.base == null)) remountEditor(tab);
+      else applyDiff(tab);
+    }
+    render(); // 标题栏的差异导航与正文上方的「上次提交 | 工作区」说明依赖基线
+  }
+
+  async function save(tab) {
+    if (!tab.view || !tab.dirty) return;
+    const text = tab.eol === "\r\n" ? tab.view.state.doc.toString().replace(/\n/g, "\r\n") : tab.view.state.doc.toString();
+    const result = await ctx.api.previewWrite(tab.token, text, tab.mtimeMs);
+    if (!result || !result.ok) {
+      toast((result && result.error) || "保存失败", "error");
+      return;
+    }
+    tab.dirty = false;
+    tab.confirmDiscard = false;
+    tab.confirmClose = false;
+    tab.text = text;
+    tab.mtimeMs = result.mtimeMs;
+    tab.size = result.size;
+    renderTabs();
+    renderHead();
+    refreshChanges();
+    toast("已保存");
   }
 
   function parseDelimited(text, delimiter) {
@@ -547,10 +878,208 @@ window.FilePreviewDock = (() => {
   }
 
   // -------------------------------------------------------------------------
+  // 左侧列表：「改动」（git 工作区 vs HEAD）与「文件」（当前会话目录树，按需展开）
+  // -------------------------------------------------------------------------
+
+  function savePanePrefs() {
+    try {
+      localStorage.setItem(PANE_KEY, JSON.stringify({ visible: paneVisible, mode: paneMode }));
+    } catch {
+      // 隐私模式等场景忽略
+    }
+  }
+
+  function togglePane() {
+    paneVisible = !paneVisible;
+    savePanePrefs();
+    render();
+  }
+
+  async function refreshChanges() {
+    const cwd = projectCwd();
+    if (!cwd) {
+      // 没有项目目录：cwd 记成空串，和 projectCwd() 一致，renderPane 不会再回头调用这里
+      Object.assign(changes, { cwd: "", root: "", branch: "", files: [], key: "", loading: false, error: "", notRepo: false });
+      renderTopbar();
+      renderPane();
+      return;
+    }
+    if (changes.cwd !== cwd) Object.assign(changes, { cwd, root: "", branch: "", files: [], key: "", loading: true, error: "", notRepo: false });
+    let result;
+    try {
+      result = await ctx.api.gitWorkspaceChanges(cwd);
+    } catch (error) {
+      result = { ok: false, error: String((error && error.message) || error) };
+    }
+    if (changes.cwd !== cwd) return;
+    const files = result && result.ok && Array.isArray(result.files) ? result.files : [];
+    const error = result && !result.ok ? result.error || "无法读取改动" : "";
+    const notRepo = !!(result && result.notRepo);
+    const key = JSON.stringify([files.map((file) => [file.path, file.status, !!file.untracked, file.add || 0, file.del || 0]), error, notRepo]);
+    const changed = key !== changes.key || changes.loading;
+    Object.assign(changes, { root: (result && result.root) || "", branch: (result && result.branch) || "", files, key, loading: false, error, notRepo });
+    if (changed) {
+      renderTopbar();
+      renderPane();
+    }
+  }
+
+  function changesHtml() {
+    if (changes.loading && !changes.files.length) return '<div class="fp-pane-note">正在读取改动…</div>';
+    if (changes.notRepo) return '<div class="fp-pane-note">当前项目不是 Git 仓库。<br>切到「文件」可以浏览目录。</div>';
+    if (changes.error && !changes.files.length) return `<div class="fp-pane-error">${escapeHtml(changes.error)}</div>`;
+    if (!changes.files.length) return '<div class="fp-pane-note">工作区与上次提交一致，没有改动。</div>';
+    const totals = changes.files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
+    const active = (activeTab()?.resolved || "").replace(/\\/g, "/").toLowerCase();
+    const rows = changes.files.map((file) => {
+      const status = file.status || "modified";
+      const relative = String(file.path || "").replace(/\\/g, "/");
+      const absolute = changes.root ? `${changes.root.replace(/[\\/]+$/, "")}/${relative}` : relative;
+      const parts = relative.replace(/\/$/, "").split("/");
+      const name = parts.pop();
+      const openable = status !== "deleted" && !/[\\/]$/.test(String(file.path || ""));
+      const stats = file.statsKnown
+        ? `<span class="fp-change-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>`
+        : "";
+      return `<button type="button" class="fp-change-row${openable && absolute.toLowerCase() === active ? " active" : ""}${openable ? "" : " off"}" data-fp-change="${escapeHtml(absolute)}" data-status="${escapeHtml(status)}" data-openable="${openable}" data-tip="${escapeHtml(`${CHANGE_STATUS[status] ? CHANGE_STATUS[status].label : "改动"} · ${absolute}`)}">` +
+        `<span class="fp-change-status ${escapeHtml(status)}">${CHANGE_STATUS[status] ? CHANGE_STATUS[status].glyph : "M"}</span>` +
+        `<span class="fp-change-text"><span class="fp-change-name">${escapeHtml(name)}</span><span class="fp-change-dir">${escapeHtml(parts.join("/"))}</span></span>${stats}</button>`;
+    }).join("");
+    return `<div class="fp-pane-summary"><span>${changes.files.length} 个文件</span><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
+      (changes.branch ? `<span class="fp-pane-branch" data-tip="当前分支">⎇ ${escapeHtml(changes.branch)}</span>` : "") + "</div>" + rows;
+  }
+
+  async function loadTreeDir(dir) {
+    const node = treeDirs.get(dir) || { entries: [], error: "", expanded: true };
+    treeDirs.set(dir, node);
+    node.loading = true;
+    node.error = "";
+    renderPane();
+    const result = await ctx.api.listDir(dir);
+    if (treeDirs.get(dir) !== node) return; // 期间换了会话目录
+    node.loading = false;
+    node.entries = result && result.ok && Array.isArray(result.entries) ? result.entries : [];
+    node.error = result && result.ok ? "" : (result && result.error) || "读取目录失败";
+    renderPane();
+  }
+
+  function toggleTreeDir(dir) {
+    const node = treeDirs.get(dir);
+    if (!node) {
+      loadTreeDir(dir);
+      return;
+    }
+    node.expanded = !node.expanded;
+    renderPane();
+  }
+
+  /** 重新读取所有展开过的目录（文件树不会跟着磁盘变化自动刷新）。 */
+  function reloadTree() {
+    const expanded = [...treeDirs].filter(([, node]) => node.expanded).map(([dir]) => dir);
+    treeDirs.clear();
+    for (const dir of expanded) loadTreeDir(dir);
+  }
+
+  function onPaneClick(event) {
+    const mode = event.target.closest("[data-fp-pane]");
+    if (mode) {
+      paneMode = mode.dataset.fpPane === "files" ? "files" : "changes";
+      savePanePrefs();
+      renderPane();
+      return;
+    }
+    if (event.target.closest("[data-fp-pane-refresh]")) {
+      if (paneMode === "changes") refreshChanges();
+      else reloadTree();
+      return;
+    }
+    const change = event.target.closest("[data-fp-change]");
+    if (change) {
+      if (change.dataset.openable === "false") {
+        toast(change.dataset.status === "deleted" ? "这个文件已被删除，没有可编辑的内容" : "这是一个未跟踪的目录，在「文件」里查看", "info");
+        return;
+      }
+      const status = change.dataset.status;
+      open({ path: change.dataset.fpChange, base: status === "untracked" || status === "added" ? "" : undefined });
+      return;
+    }
+    const row = event.target.closest("[data-fp-tree]");
+    if (!row) return;
+    const target = row.dataset.fpTree;
+    if (row.dataset.kind === "dir") toggleTreeDir(target);
+    else open({ path: target }).then((opened) => { if (opened === false) ctx.api.openPath(target, "", ""); });
+  }
+
+  function treeRows(dir, depth, rows) {
+    const node = treeDirs.get(dir);
+    if (!node) return;
+    if (node.error) {
+      rows.push(`<div class="fp-pane-error" style="--fp-depth:${depth}">${escapeHtml(node.error)}</div>`);
+      return;
+    }
+    if (node.loading && !node.entries.length) {
+      rows.push(`<div class="fp-pane-note" style="--fp-depth:${depth}">读取中…</div>`);
+      return;
+    }
+    const active = (activeTab()?.resolved || "").toLowerCase();
+    const shown = node.entries.slice(0, TREE_ENTRY_LIMIT);
+    for (const entry of shown) {
+      const isDir = entry.kind === "dir";
+      const expanded = isDir && !!(treeDirs.get(entry.path) || {}).expanded;
+      rows.push(
+        `<button type="button" class="fp-tree-row${entry.path.toLowerCase() === active ? " active" : ""}" data-fp-tree="${escapeHtml(entry.path)}" data-kind="${entry.kind}" style="--fp-depth:${depth}" data-tip="${escapeHtml(entry.path)}"${isDir ? ` aria-expanded="${expanded}"` : ""}>` +
+        `<span class="fp-tree-twisty">${isDir ? (expanded ? ICONS.chevronDown : ICONS.chevronRight) : ""}</span>` +
+        `<span class="fp-tree-icon">${isDir ? ICONS.folder : ICONS.file}</span>` +
+        `<span class="fp-tree-name">${escapeHtml(entry.name)}</span></button>`);
+      if (expanded) treeRows(entry.path, depth + 1, rows);
+    }
+    if (node.entries.length > shown.length) {
+      rows.push(`<div class="fp-pane-note" style="--fp-depth:${depth}">只显示前 ${TREE_ENTRY_LIMIT} 项，共 ${node.entries.length} 项</div>`);
+    }
+  }
+
+  function treeHtml() {
+    const root = projectCwd();
+    if (root !== treeRoot) {
+      treeRoot = root;
+      treeDirs.clear();
+    }
+    const rows = [];
+    if (root) treeRows(root, 0, rows);
+    else rows.push('<div class="fp-pane-note">当前会话没有工作目录</div>');
+    const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+    return `<div class="fp-pane-root" data-tip="${escapeHtml(root)}">${escapeHtml(name || root || "文件")}</div>` + rows.join("");
+  }
+
+  function renderPane() {
+    if (!paneEl) return;
+    paneEl.hidden = !paneVisible;
+    if (!paneVisible) return;
+    const scrollTop = paneEl.scrollTop;
+    paneEl.innerHTML =
+      `<div class="fp-pane-head"><div class="fp-seg" role="group" aria-label="左侧列表">` +
+      `<button type="button" class="${paneMode === "changes" ? "active" : ""}" data-fp-pane="changes" aria-pressed="${paneMode === "changes"}">改动</button>` +
+      `<button type="button" class="${paneMode === "files" ? "active" : ""}" data-fp-pane="files" aria-pressed="${paneMode === "files"}">文件</button></div>` +
+      `<button type="button" class="fp-icon" data-fp-pane-refresh aria-label="刷新列表" data-tip="刷新">${ICONS.reload}</button></div>` +
+      (paneMode === "changes" ? changesHtml() : treeHtml());
+    paneEl.scrollTop = scrollTop;
+    if (paneMode === "changes") {
+      if (changes.cwd !== projectCwd()) refreshChanges();
+    } else {
+      const root = projectCwd();
+      if (root && !treeDirs.has(root)) loadTreeDir(root);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // 交互
   // -------------------------------------------------------------------------
 
   function onTabsClick(event) {
+    if (event.target.closest('[data-fp-act="pane"]')) {
+      togglePane();
+      return;
+    }
     const closeBtn = event.target.closest("[data-fp-close]");
     if (closeBtn) {
       event.stopPropagation();
@@ -558,7 +1087,7 @@ window.FilePreviewDock = (() => {
       return;
     }
     if (event.target.closest('[data-fp-act="collapse"]')) {
-      close();
+      setOpen(false);
       return;
     }
     const tabEl = event.target.closest("[data-fp-tab]");
@@ -572,6 +1101,11 @@ window.FilePreviewDock = (() => {
   async function onHeadClick(event) {
     const tab = activeTab();
     if (!tab) return;
+    const layoutBtn = event.target.closest("[data-fp-layout]");
+    if (layoutBtn) {
+      setDiffLayout(layoutBtn.dataset.fpLayout);
+      return;
+    }
     const modeBtn = event.target.closest("[data-fp-mode]");
     if (modeBtn) {
       tab.mode = modeBtn.dataset.fpMode;
@@ -622,18 +1156,30 @@ window.FilePreviewDock = (() => {
 
   async function runAction(act, tab) {
     try {
-      if (act === "reload") return reload(tab);
+      if (act === "reload") {
+        if (tab.dirty && !tab.confirmDiscard) {
+          tab.confirmDiscard = true;
+          toast("有未保存的修改，再点一次重新读取将丢弃它们", "warning");
+          return;
+        }
+        tab.confirmDiscard = false;
+        return reload(tab);
+      }
+      if (act === "save") return save(tab);
+      if (act === "next-change" || act === "prev-change") {
+        if (!tab.view) return;
+        const command = act === "next-change" ? window.PiEditor.goToNextChunk : window.PiEditor.goToPreviousChunk;
+        if (!command({ state: tab.view.state, dispatch: (transaction) => tab.view.dispatch(transaction) })) toast("没有更多改动", "info", 1500);
+        return;
+      }
       if (act === "wrap") {
         tab.wrap = !tab.wrap;
-        return render({ keepScroll: true });
+        if (tab.view) tab.view.dispatch({ effects: tab.compartments.wrap.reconfigure(tab.wrap ? window.PiEditor.EditorView.lineWrapping : []) });
+        return renderHead();
       }
       if (act === "scripts") {
         tab.scripts = !tab.scripts;
         return render();
-      }
-      if (act === "show-all") {
-        tab.showAll = true;
-        return render({ keepScroll: true });
       }
       if (act === "copy") {
         const result = await ctx.api.copyPath(tab.resolved);
@@ -666,158 +1212,4 @@ window.FilePreviewDock = (() => {
     hasTabs: () => tabs.length > 0,
     tabCount: () => tabs.length,
   };
-})();
-
-// ---------------------------------------------------------------------------
-// 轻量语法高亮：按语言族给注释、字符串、数字、关键字着色，逐行输出 HTML。
-// 不追求完整语法，只为侧栏阅读；没有识别出的语言按纯文本显示。
-// ---------------------------------------------------------------------------
-
-const PreviewHighlight = (() => {
-  const words = (text) => new Set(text.split(/\s+/).filter(Boolean));
-  const C_LIKE = words("if else for while do switch case default break continue return function class extends new delete typeof instanceof in of " +
-    "try catch finally throw const let var import export from as async await yield this super null undefined true false void static public private protected " +
-    "interface implements enum type namespace module declare readonly abstract struct union typedef sizeof goto int long short char float double bool boolean " +
-    "unsigned signed auto register extern volatile inline package fn impl trait mut pub use crate mod match loop where self Self dyn ref move unsafe " +
-    "func go defer chan map range select fallthrough nil val fun object when is override open data sealed lateinit companion init get set");
-  const PY = words("def class if elif else for while try except finally raise return yield import from as with pass break continue lambda global nonlocal " +
-    "assert del in is not and or None True False async await match case self");
-  const SH = words("if then else elif fi for while until do done case esac function in return local export readonly declare unset shift exit " +
-    "echo cd source alias set trap true false");
-  const PS = words("if else elseif foreach for while do switch function param return begin process end try catch finally throw " +
-    "true false null");
-  const SQL = words("select from where and or not insert into values update set delete create table view index drop alter add column primary key foreign " +
-    "references join left right inner outer full on group by order having limit offset as distinct union all case when then else end null is in like between exists " +
-    "with returning default constraint unique check desc asc begin commit rollback transaction");
-  const RUBY = words("def class module if elsif else unless case when while until for in do end begin rescue ensure raise return yield self nil true false and or not require");
-  const FAMILIES = {
-    c: { keywords: C_LIKE, line: ["//"], block: [["/*", "*/"]], strings: ['"', "'", "`"] },
-    py: { keywords: PY, line: ["#"], block: [], strings: ['"""', "'''", '"', "'"] },
-    sh: { keywords: SH, line: ["#"], block: [], strings: ['"', "'"] },
-    ps: { keywords: PS, line: ["#"], block: [["<#", "#>"]], strings: ['"', "'"], caseless: true },
-    sql: { keywords: SQL, line: ["--"], block: [["/*", "*/"]], strings: ["'", '"'], caseless: true },
-    ruby: { keywords: RUBY, line: ["#"], block: [], strings: ['"', "'"] },
-    css: { keywords: words("important media import supports keyframes font-face from to"), line: [], block: [["/*", "*/"]], strings: ['"', "'"] },
-    conf: { keywords: words("true false null yes no on off"), line: ["#", ";"], block: [], strings: ['"', "'"] },
-    json: { keywords: words("true false null"), line: [], block: [], strings: ['"'], keys: true },
-    markup: { keywords: new Set(), line: [], block: [["<!--", "-->"]], strings: [], markup: true },
-  };
-  const BY_EXT = {
-    js: "c", mjs: "c", cjs: "c", jsx: "c", ts: "c", tsx: "c", mts: "c", cts: "c", java: "c", kt: "c", kts: "c", scala: "c", groovy: "c", gradle: "c",
-    c: "c", h: "c", cc: "c", cpp: "c", cxx: "c", hpp: "c", hh: "c", cs: "c", go: "c", rs: "c", swift: "c", dart: "c", php: "c", m: "c", mm: "c", vue: "c", svelte: "c",
-    py: "py", pyw: "py", pyi: "py", sh: "sh", bash: "sh", zsh: "sh", fish: "sh", dockerfile: "sh", makefile: "sh", mk: "sh",
-    ps1: "ps", psm1: "ps", psd1: "ps", sql: "sql", rb: "ruby", rake: "ruby",
-    css: "css", scss: "css", less: "css", sass: "css",
-    toml: "conf", ini: "conf", cfg: "conf", conf: "conf", properties: "conf", env: "conf", yaml: "conf", yml: "conf",
-    json: "json", jsonc: "json", json5: "json", jsonl: "json", ndjson: "json", lock: "json",
-    html: "markup", htm: "markup", xml: "markup", svg: "markup", xhtml: "markup", plist: "markup", csproj: "markup",
-  };
-
-  const esc = (text) => text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
-
-  function tokenize(text, family) {
-    const tokens = [];
-    const push = (cls, value) => {
-      if (!value) return;
-      const last = tokens[tokens.length - 1];
-      if (last && last.cls === cls) last.text += value;
-      else tokens.push({ cls, text: value });
-    };
-    let i = 0;
-    const n = text.length;
-    while (i < n) {
-      const ch = text[i];
-      // 块注释
-      const block = family.block.find(([open]) => text.startsWith(open, i));
-      if (block) {
-        const end = text.indexOf(block[1], i + block[0].length);
-        const stop = end < 0 ? n : end + block[1].length;
-        push("c", text.slice(i, stop));
-        i = stop;
-        continue;
-      }
-      // 行注释（# 只在行首或空白后算注释，避免把 a#b 之类误伤）
-      const line = family.line.find((open) => text.startsWith(open, i) && (open !== "#" || i === 0 || /\s/.test(text[i - 1])));
-      if (line) {
-        const end = text.indexOf("\n", i);
-        const stop = end < 0 ? n : end;
-        push("c", text.slice(i, stop));
-        i = stop;
-        continue;
-      }
-      if (family.markup && ch === "<") {
-        const end = text.indexOf(">", i);
-        const stop = end < 0 ? n : end + 1;
-        const tag = text.slice(i, stop);
-        const match = tag.match(/^(<\/?)([\w:.-]*)/);
-        push("p", match ? match[1] : "<");
-        if (match && match[2]) push("k", match[2]);
-        const rest = tag.slice(match ? match[0].length : 1);
-        const attr = /("[^"]*"|'[^']*')|([\w:.-]+)|([^"'\w:.-]+)/g;
-        let part;
-        while ((part = attr.exec(rest))) {
-          if (part[1]) push("s", part[1]);
-          else if (part[2]) push("a", part[2]);
-          else push("p", part[3]);
-        }
-        i = stop;
-        continue;
-      }
-      const quote = family.strings.find((open) => text.startsWith(open, i));
-      if (quote) {
-        let j = i + quote.length;
-        while (j < n) {
-          if (text[j] === "\\" && quote.length === 1) { j += 2; continue; }
-          if (text.startsWith(quote, j)) { j += quote.length; break; }
-          if (text[j] === "\n" && quote.length === 1 && quote !== "`") break;
-          j++;
-        }
-        const value = text.slice(i, Math.min(j, n));
-        // JSON 的键：引号字符串后紧跟冒号
-        const isKey = family.keys && /^\s*:/.test(text.slice(j, j + 20));
-        push(isKey ? "a" : "s", value);
-        i = Math.min(j, n);
-        continue;
-      }
-      if (/[0-9]/.test(ch) && (i === 0 || !/[\w$]/.test(text[i - 1]))) {
-        const match = text.slice(i, i + 40).match(/^(0x[\da-f_]+|0b[01_]+|\d[\d_]*(\.\d[\d_]*)?(e[+-]?\d+)?)[a-z]*/i);
-        if (match) {
-          push("n", match[0]);
-          i += match[0].length;
-          continue;
-        }
-      }
-      if (/[A-Za-z_$@]/.test(ch)) {
-        const match = text.slice(i, i + 80).match(/^[@$]?[A-Za-z_$][\w$]*/);
-        const word = match[0];
-        const key = family.caseless ? word.toLowerCase() : word;
-        if (family.keywords.has(key)) push("k", word);
-        else if (text[i + word.length] === "(") push("f", word);
-        else push("", word);
-        i += word.length;
-        continue;
-      }
-      push("", ch);
-      i++;
-    }
-    return tokens;
-  }
-
-  /** 返回每一行的 HTML；跨行的注释、字符串在每行重新包一层 span。 */
-  function lines(text, language) {
-    const familyName = BY_EXT[String(language || "").toLowerCase()];
-    if (language === "markdown" || !familyName) return text.split(/\r?\n/).map(esc);
-    const out = [""];
-    for (const token of tokenize(text.replace(/\r\n/g, "\n"), FAMILIES[familyName])) {
-      const parts = token.text.split("\n");
-      parts.forEach((part, index) => {
-        if (index > 0) out.push("");
-        if (!part) return;
-        out[out.length - 1] += token.cls ? `<span class="tk-${token.cls}">${esc(part)}</span>` : esc(part);
-      });
-    }
-    return out;
-  }
-
-  return { lines };
 })();

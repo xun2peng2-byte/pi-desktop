@@ -438,6 +438,9 @@ contextBridge.exposeInMainWorld("piDesktop", {
   previewRead: (token) => ipcRenderer.invoke("files:previewRead", token),
   previewStat: (token) => ipcRenderer.invoke("files:previewStat", token),
   previewRelease: (token) => ipcRenderer.invoke("files:previewRelease", token),
+  previewWrite: (token, text, mtimeMs) => ipcRenderer.invoke("files:previewWrite", { token, text, mtimeMs }),
+  previewBase: (token) => ipcRenderer.invoke("files:previewBase", token),
+  listDir: (dir) => ipcRenderer.invoke("files:listDir", dir),
   resolvePaths: (paths, cwd) => ipcRenderer.invoke("files:resolvePaths", { paths, cwd }),
   searchWorkspaceEntries: (cwd, query, kind) => ipcRenderer.invoke("files:searchWorkspace", { cwd, query, kind }),
 
@@ -575,6 +578,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
     return () => ipcRenderer.removeListener("window:fullscreen", listener);
   },
   flashFrame: () => ipcRenderer.invoke("window:flash"),
+  zoomUi: (action) => ipcRenderer.invoke("window:zoom", action),
   // 标签页拆分到小窗：payload { nonce, x?, y? }，标签快照见 tabs.js，经 localStorage 传递
   detachTab: (payload) => ipcRenderer.invoke("window:detachTab", payload || {}),
 });

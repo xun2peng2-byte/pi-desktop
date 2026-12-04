@@ -79,7 +79,7 @@
       <!-- 置顶会话：跨工作区，位于工作区之上 -->
       <div class="side-section pinned-section" id="pinned-section" hidden>
         <div class="side-section-head"><span>置顶</span></div>
-        <div id="pinned-list" class="pinned-list"></div>
+        <div id="pinned-list" class="pinned-list" role="listbox" aria-label="置顶会话"></div>
       </div>
 
       <div class="side-section projects-section" id="projects-section">
@@ -113,7 +113,7 @@
               </button>
             </div>
           </div>
-          <div id="session-list" class="session-list project-sessions"></div>
+          <div id="session-list" class="session-list project-sessions" role="listbox" aria-label="未分组会话"></div>
         </div>
       </div>
       </div>
@@ -214,6 +214,10 @@
           <button id="btn-git" class="topbar-action" type="button" data-tip="当前项目 Git 分支与变更" aria-label="当前项目 Git 分支与变更">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
+          </button>
+          <button id="btn-changes" class="topbar-action" type="button" data-tip="查看当前项目的改动（相对上次提交）" aria-label="查看改动" aria-pressed="false" hidden>
+            <svg viewBox="0 0 16 16"><path d="M4 3.5h8M4 8h8M4 12.5h5"/></svg>
+            <span id="btn-changes-label">改动</span>
           </button>
           <div class="picker-anchor topbar-more-anchor">
             <button id="btn-topbar-more" class="topbar-action icon-only" type="button" data-tip="更多：导出、会话分支、SSH 连接" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-more-menu">
@@ -362,8 +366,13 @@
       <aside id="file-preview-dock" class="file-preview-dock" aria-label="文件预览" hidden>
         <div class="fp-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="fp-tabs"></div>
-        <div class="fp-head"></div>
-        <div class="fp-body"></div>
+        <div class="fp-work">
+          <nav class="fp-pane" aria-label="改动与文件"></nav>
+          <div class="fp-main">
+            <div class="fp-head"></div>
+            <div class="fp-body"></div>
+          </div>
+        </div>
       </aside>
       <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
         <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
@@ -602,7 +611,7 @@
     </div>
   </div>
 
-  <div id="toasts" class="toasts"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
   <div id="boot-screen" class="boot-screen">
     <div class="boot-card">

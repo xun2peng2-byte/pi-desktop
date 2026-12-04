@@ -65,15 +65,7 @@ const GeneralSettings = (() => {
         close();
       }
     });
-    overlay.addEventListener("keydown", (event) => {
-      if (event.key === "Tab") {
-        const controls = [...overlay.querySelectorAll("button:not(:disabled):not([tabindex='-1']), input:not([type=hidden]):not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex='0']")].filter((item) => item.getClientRects().length);
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-      }
-    });
+    // Tab 焦点陷阱由 PiFocusTrap 统一处理（所有 .modal-overlay 共用）
   }
 
   /** 下拉已经显示目标值时不重建，避免刚选完就把带焦点的触发器换掉。 */

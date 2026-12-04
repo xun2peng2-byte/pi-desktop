@@ -690,15 +690,16 @@ window.WorkspaceTabs = (() => {
       togglePanel(item.dataset.navView);
     });
     document.addEventListener("keydown", onKeydown);
+    Shortcuts.register({
+      keys: "Ctrl+Shift+D",
+      group: "会话与导航",
+      desc: "数据库面板",
+      run: () => togglePanel("db"),
+    });
   }
 
-  /** 工作区全局快捷键 */
+  /** 工作区全局按键：Esc 从全局面板回到会话 */
   function onKeydown(e) {
-    if (PiPlatform.isModKey(e) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
-      e.preventDefault();
-      togglePanel("db");
-      return;
-    }
     // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH 工作区例外：Esc 属于终端里的程序。
     if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh"].includes(activeKind())) {
       if (document.querySelector(".modal-overlay:not(.hidden), .picker-popover:not(.hidden)")) return;

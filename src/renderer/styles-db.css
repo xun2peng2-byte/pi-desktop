@@ -673,7 +673,7 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
 }
 .dbc-cmp-item.active { background: var(--accent-soft); }
 .dbc-cmp-kind {
-  font-size: 9.5px; padding: 1px 5px; border-radius: 4px; flex: none;
+  font-size: 10.5px; padding: 1px 5px; border-radius: 4px; flex: none;
   font-family: -apple-system, sans-serif;
 }
 .dbc-cmp-kind.table { color: var(--accent); background: var(--accent-soft); }
@@ -827,7 +827,7 @@ tr.row-new td { background: color-mix(in srgb, var(--green) 5%, transparent); }
 }
 .dbw-item.active { background: var(--accent-soft); }
 .dbw-kind {
-  font-size: 9.5px; padding: 1px 5px; border-radius: 4px; flex: none;
+  font-size: 10.5px; padding: 1px 5px; border-radius: 4px; flex: none;
 }
 .dbw-kind.col { color: #56b6c2; background: color-mix(in srgb, #56b6c2 14%, transparent); }
 .dbw-kind.op { color: var(--accent); background: var(--accent-soft); }

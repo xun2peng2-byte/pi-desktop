@@ -5,6 +5,9 @@
 //   files:previewRead    按令牌重新读取（自动刷新 / 手动重新读取）
 //   files:previewStat    按令牌查询修改时间，渲染层轮询判断文件是否变化
 //   files:previewRelease 标签关闭后释放令牌
+//   files:previewWrite   保存侧栏编辑器里的内容（磁盘上已被改过时拒绝，避免静默覆盖）
+//   files:previewBase    读取 git HEAD 里的版本，作为编辑器里「改了什么」的对照基线
+//   files:listDir        列出一层目录内容，文件树按需展开用
 // 图片、PDF、音视频和 HTML 经 pi-preview://<令牌>/<文件名> 只读提供：令牌只覆盖该文件所在目录，
 // 方便 HTML 引用同目录的样式与图片；HTML 默认带禁止脚本的 CSP，需要时才放开内联/同目录脚本。
 
@@ -17,6 +20,7 @@ const SCHEME_PRIVILEGE = { scheme: SCHEME, privileges: { standard: true, secure:
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const MEDIA_LIMIT = 512 * 1024 * 1024;
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 const KINDS = {
   image: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif"],
@@ -41,7 +45,7 @@ function looksBinary(buffer) {
   return sample.includes(0);
 }
 
-function createFilePreviewService({ fs, path, platform = process.platform }) {
+function createFilePreviewService({ fs, path, platform = process.platform, git = null }) {
   const byToken = new Map(); // token → { file, dir }
   const byFile = new Map(); // 规范化路径 → token
 
@@ -126,6 +130,75 @@ function createFilePreviewService({ fs, path, platform = process.platform }) {
     }
   }
 
+  /** 文件开头是不是 UTF-8 BOM：describe 读文本时去掉了它，保存时要原样写回。 */
+  async function hasBom(file) {
+    const handle = await fs.promises.open(file, "r");
+    try {
+      const head = Buffer.alloc(BOM.length);
+      const { bytesRead } = await handle.read(head, 0, BOM.length, 0);
+      return bytesRead === BOM.length && head.equals(BOM);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /**
+   * 保存编辑器内容：只覆盖令牌对应的那一个文件。
+   * expectedMtimeMs 是渲染层读到的那一版；磁盘上已经变了（agent 或别的编辑器改过）就拒绝，不静默覆盖。
+   */
+  async function write(token, text, expectedMtimeMs) {
+    const entry = byToken.get(token);
+    if (!entry) return { ok: false, error: "预览已失效，请重新打开" };
+    if (typeof text !== "string") return { ok: false, error: "没有可保存的内容" };
+    if (Buffer.byteLength(text, "utf8") > TEXT_LIMIT) return { ok: false, error: "内容超过 2 MiB，无法在侧栏保存" };
+    const before = await fs.promises.stat(entry.file);
+    if (!before.isFile()) return { ok: false, error: "该路径不是普通文件，没有可保存的内容" };
+    if (Number.isFinite(expectedMtimeMs) && before.mtimeMs !== expectedMtimeMs) {
+      return { ok: false, conflict: true, mtimeMs: before.mtimeMs, error: "文件已在磁盘上被修改，重新读取后再保存" };
+    }
+    const content = (await hasBom(entry.file) ? BOM : Buffer.alloc(0));
+    const temporary = `${entry.file}.pi-preview-${process.pid}-${Date.now()}.tmp`;
+    let replaced = false;
+    try {
+      await fs.promises.writeFile(temporary, Buffer.concat([content, Buffer.from(text, "utf8")]));
+      await fs.promises.chmod(temporary, before.mode);
+      await fs.promises.rename(temporary, entry.file);
+      replaced = true;
+    } finally {
+      if (!replaced) await fs.promises.rm(temporary, { force: true });
+    }
+    const after = await fs.promises.stat(entry.file);
+    return { ok: true, mtimeMs: after.mtimeMs, size: after.size };
+  }
+
+  /** 对照基线：git HEAD 里的版本；不在仓库、文件未跟踪或仓库还没有提交时没有基线。 */
+  async function base(token) {
+    const entry = byToken.get(token);
+    if (!entry) return { ok: false, error: "预览已失效，请重新打开" };
+    if (!git) throw new Error("文件预览服务没有配置 git，读取对照基线失败");
+    const root = await git.repoRoot(entry.dir);
+    if (!root) return { ok: true, base: null };
+    const relative = path.relative(root, entry.file).split(path.sep).join("/");
+    if (!relative || relative.startsWith("..")) return { ok: true, base: null };
+    const result = await git.runGit(["show", `HEAD:${relative}`], root);
+    if (result.code !== 0 || result.truncated || result.stdout.length > TEXT_LIMIT) return { ok: true, base: null };
+    return { ok: true, base: result.stdout };
+  }
+
+  /** 文件树用：只列一层，目录在前，同类按名称不区分大小写排序；目录不存在等错误直接抛出。 */
+  async function list(directory) {
+    if (!directory) return { ok: false, error: "没有可列出的目录" };
+    const target = path.resolve(directory);
+    const entries = await fs.promises.readdir(target, { withFileTypes: true });
+    const items = entries.map((entry) => ({
+      name: entry.name,
+      kind: entry.isDirectory() ? "dir" : "file",
+      path: path.join(target, entry.name),
+    }));
+    items.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) : a.kind === "dir" ? -1 : 1));
+    return { ok: true, dir: target, entries: items };
+  }
+
   /** pi-preview://<令牌>/<相对路径>：只读，限定在令牌对应文件的目录内。 */
   function createProtocolHandler(net) {
     return async (request) => {
@@ -174,7 +247,7 @@ function createFilePreviewService({ fs, path, platform = process.platform }) {
     };
   }
 
-  return { register, release, describe, stat, createProtocolHandler };
+  return { register, release, describe, stat, write, base, list, createProtocolHandler };
 }
 
 function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
@@ -203,6 +276,27 @@ function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
   ipcMain.handle("files:previewRelease", (_event, token) => {
     service.release(String(token || ""));
     return { ok: true };
+  });
+  ipcMain.handle("files:previewWrite", async (_event, payload) => {
+    try {
+      return await service.write(String((payload && payload.token) || ""), payload && payload.text, payload && payload.mtimeMs);
+    } catch (error) {
+      return failure(error);
+    }
+  });
+  ipcMain.handle("files:previewBase", async (_event, token) => {
+    try {
+      return await service.base(String(token || ""));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+  ipcMain.handle("files:listDir", async (_event, directory) => {
+    try {
+      return await service.list(String(directory || ""));
+    } catch (error) {
+      return failure(error);
+    }
   });
 }
 

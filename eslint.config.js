@@ -76,8 +76,11 @@ const correctnessRules = {
 };
 
 module.exports = [
+  // 只含 ignores 的对象才是全局忽略；带上 linterOptions 就不再是，vendor / release 等目录实际并没有被忽略。
   {
-    ignores: ["node_modules/**", "vendor/**", "release/**", "assets/**", "deploy/**"],
+    ignores: ["node_modules/**", "vendor/**", "release/**", "assets/**", "deploy/**", "src/renderer/vendor/**"],
+  },
+  {
     linterOptions: { reportUnusedDisableDirectives: false },
   },
   {

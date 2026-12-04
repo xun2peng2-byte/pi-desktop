@@ -309,7 +309,7 @@ const memoryService = new MemoryService({
 });
 memoryService.registerIpc(ipcMain);
 // 侧栏文件预览：pi-preview:// 只读提供聊天里点开的文件（见 file-preview.js）
-const filePreview = createFilePreviewService({ fs, path });
+const filePreview = createFilePreviewService({ fs, path, git });
 app.whenReady().then(() => {
   protocol.handle(ARTIFACT_SCHEME, createArtifactProtocolHandler({ store: artifactStore, thumbnails: artifactThumbnails }));
   protocol.handle(GENUI_SCHEME, createRunnerProtocolHandler());
@@ -323,6 +323,27 @@ registerArtifactIpc({
 // ---------------------------------------------------------------------------
 // Window
 // ---------------------------------------------------------------------------
+
+// 界面缩放：Electron 没有默认菜单就没有 Ctrl +/-/0，由渲染层快捷键调 window:zoom，
+// 倍率随配置持久化（主窗口与小窗共用）。
+const UI_ZOOM_MIN = -3;
+const UI_ZOOM_MAX = 4;
+const UI_ZOOM_STEP = 0.5;
+
+function readUiZoom() {
+  const value = Number(configStore.read().uiZoom);
+  return Number.isFinite(value) ? Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, value)) : 0;
+}
+
+/** action: "in" / "out" / "reset"，返回生效后的倍率。 */
+function applyUiZoom(webContents, action) {
+  const current = webContents.getZoomLevel();
+  const target = action === "reset" ? 0 : action === "out" ? current - UI_ZOOM_STEP : current + UI_ZOOM_STEP;
+  const next = Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, Math.round(target / UI_ZOOM_STEP) * UI_ZOOM_STEP));
+  webContents.setZoomLevel(next);
+  configStore.update((config) => { config.uiZoom = next; });
+  return next;
+}
 
 // opts: { hash, mini, width, height, x, y }；mini 为标签页拆分出去的小窗（小尺寸 + 默认置顶）。
 function createWindow(opts = {}) {
@@ -367,6 +388,7 @@ function createWindow(opts = {}) {
   if (!mini) win = target;
   else target.setTitle("PI Desktop · 小窗"); // 小窗标题区分，品牌字面量保留给主窗口
   windows.add(target);
+  target.webContents.setZoomLevel(readUiZoom());
 
   protectWindowNavigation(target.webContents, {
     rendererFile,
@@ -778,6 +800,7 @@ registerAppIpc({
   getSystemProxyEnabled: systemProxy.isEnabled,
   getSystemProxyUrl: systemProxy.url,
   setSystemProxy: systemProxy.set,
+  applyUiZoom,
 });
 registerAgentIpc({
   ipcMain,

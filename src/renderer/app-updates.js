@@ -587,6 +587,12 @@ els.btnSettingsRelaunch.addEventListener("click", () => requestAppRelaunch());
 els.winMin.addEventListener("click", () => api.minimize());
 els.winMax.addEventListener("click", () => api.maximize());
 els.winClose.addEventListener("click", () => api.closeWindow());
+
+// 界面缩放：主进程改 webContents 缩放并写进配置，主窗口与小窗共用同一倍率。
+Shortcuts.register({ keys: "Ctrl+=", group: "界面", desc: "放大界面", run: () => api.zoomUi("in") });
+Shortcuts.register({ keys: "Ctrl+Shift+=", run: () => api.zoomUi("in") }); // 不进速查面板：部分键盘要按 Shift 才出「+」
+Shortcuts.register({ keys: "Ctrl+-", group: "界面", desc: "缩小界面", run: () => api.zoomUi("out") });
+Shortcuts.register({ keys: "Ctrl+0", group: "界面", desc: "重置界面缩放", run: () => api.zoomUi("reset") });
 // macOS 由系统按「双击窗口标题栏」偏好处理拖拽区双击，渲染层不再重复切换。
 // 拖动区是左栏品牌行与中栏头部：只有双击空白处才最大化，双击标题输入框、按钮不受影响。
 if (!PiPlatform.isMac) {

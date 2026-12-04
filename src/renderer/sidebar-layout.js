@@ -86,23 +86,24 @@ els.sidebarResizer.addEventListener("dblclick", () => {
   applySidebarWidth(SIDEBAR_DEFAULT_W, true);
 });
 
+PiResizer.bind(els.sidebarResizer, {
+  axis: "x",
+  label: "调整侧边栏宽度",
+  value: () => els.sidebar.getBoundingClientRect().width,
+  onStep: (delta) => applySidebarWidth(els.sidebar.getBoundingClientRect().width + delta, true),
+  onReset: () => {
+    setSidebarCollapsed(false);
+    applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+  },
+});
+
 // --- 快捷键速查面板（Ctrl+/） --------------------------------------------------
 
-const SHORTCUT_GROUPS = [
+// 输入框、终端、预览栏里的按键没有统一的全局处理器，说明仍写在这里；全局快捷键来自 Shortcuts 注册表。
+const LOCAL_SHORTCUT_GROUPS = [
   {
     label: "会话与导航",
-    items: [
-      ["Ctrl+K", "命令面板（搜索命令、项目与会话）"],
-      ["Ctrl+N", "在当前工作区新建会话"],
-      ["Ctrl+B", "折叠 / 展开侧边栏"],
-      ["Ctrl+Alt+B", "展开 / 收起文件预览侧栏"],
-      ["Ctrl+W", "关闭当前文件预览标签（预览栏聚焦时）"],
-      ["Ctrl+F", "会话内查找（空会话时搜索会话）"],
-      ["Ctrl+Shift+F", "搜索会话列表"],
-      ["Ctrl+G", "Git 管理"],
-      ["Ctrl+Shift+D", "数据库面板"],
-      ["Ctrl+`", "终端面板"],
-    ],
+    items: [["Ctrl+W", "关闭当前文件预览标签（预览栏聚焦时）"]],
   },
   {
     label: "输入",
@@ -121,17 +122,28 @@ const SHORTCUT_GROUPS = [
     items: [
       ["Esc", "中断当前回复 / 关闭弹窗"],
       ["Ctrl+Shift+Space", "终端内手动呼出命令补全"],
-      ["Ctrl+/", "打开本面板"],
     ],
   },
 ];
+const SHORTCUT_GROUP_ORDER = ["会话与导航", "输入", "运行与终端", "界面"];
+
+/** 全局快捷键（注册表） + 局部按键说明，按固定组序合并。 */
+function shortcutGroups() {
+  const merged = Shortcuts.groups().map((group) => ({ label: group.label, items: [...group.items] }));
+  for (const group of LOCAL_SHORTCUT_GROUPS) {
+    const target = merged.find((item) => item.label === group.label);
+    if (target) target.items.push(...group.items);
+    else merged.push({ label: group.label, items: [...group.items] });
+  }
+  return merged.sort((a, b) => SHORTCUT_GROUP_ORDER.indexOf(a.label) - SHORTCUT_GROUP_ORDER.indexOf(b.label));
+}
 
 let shortcutsPreviousFocus = null;
 
 function renderShortcutsDialog() {
   els.shortcutsModal.innerHTML =
     '<div class="ui-dialog-row-head"><h3>快捷键</h3><button class="ui-dialog-close" type="button" data-shortcuts-close aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
-    SHORTCUT_GROUPS.map((group) =>
+    shortcutGroups().map((group) =>
       `<div class="shortcuts-group"><div class="shortcuts-group-label">${group.label}</div>` +
       group.items.map(([keys, desc]) =>
         `<div class="shortcuts-row"><span class="shortcuts-desc">${desc}</span><span class="shortcuts-keys">${PiPlatform.shortcutKeys(keys).map((k) => `<kbd>${k}</kbd>`).join(PiPlatform.isMac ? "" : "<i>+</i>")}</span></div>`
@@ -156,12 +168,14 @@ els.shortcutsOverlay.addEventListener("click", (e) => {
   if (e.target === els.shortcutsOverlay) closeShortcutsDialog();
 });
 
-document.addEventListener("keydown", (e) => {
-  if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key === "/") {
-    e.preventDefault();
+Shortcuts.register({
+  keys: "Ctrl+/",
+  group: "运行与终端",
+  desc: "打开本面板",
+  run: () => {
     if (els.shortcutsOverlay.classList.contains("hidden")) openShortcutsDialog();
     else closeShortcutsDialog();
-  }
+  },
 });
 
 function closeTopModalOnEscape(e) {
@@ -195,31 +209,53 @@ function closeTopModalOnEscape(e) {
   closeAllPopovers();
 }
 
-document.addEventListener("keydown", (e) => {
-  if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
-    e.preventDefault();
-    (els.btnNewChat || els.btnNewSession).click();
-  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
-    e.preventDefault();
-    setSidebarCollapsed(!state.sidebarCollapsed);
-  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
-    e.preventDefault();
+Shortcuts.register({
+  keys: "Ctrl+N",
+  group: "会话与导航",
+  desc: "在当前工作区新建会话",
+  run: () => (els.btnNewChat || els.btnNewSession).click(),
+});
+
+Shortcuts.register({
+  keys: "Ctrl+B",
+  group: "会话与导航",
+  desc: "折叠 / 展开侧边栏",
+  run: () => setSidebarCollapsed(!state.sidebarCollapsed),
+});
+
+Shortcuts.register({
+  keys: "Ctrl+F",
+  group: "会话与导航",
+  desc: "会话内查找（空会话时搜索会话）",
+  run: () => {
     const dbHandled =
       window.DbPanel && typeof window.DbPanel.focusSearch === "function" && window.DbPanel.focusSearch();
     if (dbHandled) return;
     // 有会话内容时优先会话内查找；空会话退回侧边栏会话搜索
     if (window.ChatFind && state.activeMsgCount > 0) window.ChatFind.open();
     else focusSessionSearch();
-  } else if (PiPlatform.isModKey(e) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
-    e.preventDefault();
-    focusSessionSearch();
-  } else if (PiPlatform.isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
-    e.preventDefault();
+  },
+});
+
+Shortcuts.register({
+  keys: "Ctrl+Shift+F",
+  group: "会话与导航",
+  desc: "搜索会话列表",
+  run: () => focusSessionSearch(),
+});
+
+Shortcuts.register({
+  keys: "Ctrl+G",
+  group: "会话与导航",
+  desc: "Git 管理",
+  run: () => {
     if (window.WorkspaceTabs) WorkspaceTabs.togglePanel("git");
     else if (window.GitPanel) window.GitPanel.isOpen() ? window.GitPanel.close() : window.GitPanel.open();
-  } else if (e.key === "Escape") {
-    closeTopModalOnEscape(e);
-  }
+  },
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeTopModalOnEscape(e);
 });
 
 // ---------------------------------------------------------------------------

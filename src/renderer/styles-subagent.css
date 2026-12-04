@@ -126,10 +126,10 @@
 .sa-metric { min-width: 0; padding: 11px 12px; }
 .sa-metric + .sa-metric { border-left: 1px solid var(--border); }
 .sa-metric span, .sa-metric strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sa-metric span { color: var(--text-faint); font-size: 9.5px; }
+.sa-metric span { color: var(--text-faint); font-size: 10.5px; }
 .sa-metric strong { margin-top: 4px; color: var(--text); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .sa-metric:last-child strong { color: var(--green); }
-.sa-runtime-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 8px 2px; color: var(--text-faint); font: 9.5px var(--mono); }
+.sa-runtime-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 8px 2px; color: var(--text-faint); font: 10.5px var(--mono); }
 .sa-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 100%; padding: 24px; color: var(--text-faint); font-size: 12px; text-align: center; }
 .sa-center > svg, .sa-center > div svg { width: 28px; height: 28px; fill: none; stroke: currentColor; }
 .sa-load-error strong { color: var(--text); font-size: 14px; }

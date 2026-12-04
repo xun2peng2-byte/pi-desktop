@@ -55,7 +55,7 @@ function registerFolderIpc({ ipcMain, BrowserWindow, dialog, getWindow, app, cha
   });
 }
 
-function registerWindowIpc({ ipcMain, BrowserWindow, getWindow }) {
+function registerWindowIpc({ ipcMain, BrowserWindow, getWindow, applyUiZoom }) {
   // 多窗口：窗口控制作用于发起调用的窗口（小窗的最小化/关闭不再误操作主窗口）。
   const senderWindow = (event) => {
     try {
@@ -77,6 +77,12 @@ function registerWindowIpc({ ipcMain, BrowserWindow, getWindow }) {
   ipcMain.handle("window:flash", (event) => {
     const window = senderWindow(event);
     if (window && !window.isDestroyed() && !window.isFocused()) window.flashFrame(true);
+  });
+  // 界面缩放：渲染层快捷键发 "in" / "out" / "reset"，倍率由主进程算好并持久化。
+  ipcMain.handle("window:zoom", (event, action) => {
+    const window = senderWindow(event);
+    if (!window || typeof applyUiZoom !== "function") return null;
+    return applyUiZoom(window.webContents, action === "reset" || action === "out" ? action : "in");
   });
 }
 

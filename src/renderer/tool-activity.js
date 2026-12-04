@@ -251,16 +251,7 @@ function joinPreview(parts) {
     .join(" · ");
 }
 
-const DETAILED_TRANSCRIPT_POLICY = Object.freeze({
-  mode: "detailed",
-  foldCompletedTurns: true,
-  stepGrouping: "history",
-  liveProcessDetail: true,
-  settledReasoningPreview: true,
-  collapseTiming: "completion",
-});
-
-/** 当前「工作步骤展示」策略；单独加载本文件（如测试）时按原有的详细模式呈现。 */
+/** 当前「工作步骤展示」策略。 */
 function transcriptPolicy() {
   return PiTranscriptView.policy();
 }
@@ -315,7 +306,14 @@ function syncTurnProcessItem(item, el, expanded) {
 
 function refreshTurnProcess(block) {
   const el = block && block.el;
-  if (!el) return;
+  if (!el) {
+    // 折叠标题还在懒加载窗口外：过程项已经挂载，仍要按当前档位同步显隐。
+    const expanded = turnProcessExpanded(block);
+    for (const item of block.items || []) {
+      if (item.el) syncTurnProcessItem(item, item.el, expanded);
+    }
+    return;
+  }
   if (!turnProcessExpanded(block) && !block.manualChoice && (block.items || []).some((item) => item.el?.contains(document.activeElement))) {
     block.expanded = true;
     if (transcriptPolicy().mode === "compact") block.deferredCollapse = false;
@@ -845,7 +843,7 @@ function activityGroupActivity(group) {
   return { categories, live: group.closed ? null : live };
 }
 
-function activityGroupSummary(group, metrics, activity = activityGroupActivity(group)) {
+function activityGroupSummary(group, activity = activityGroupActivity(group)) {
   if (!group.closed) {
     if (activity.live) return ACTIVITY_CATEGORIES[activityCategory(activity.live)].live;
     return "正在分析";
@@ -857,29 +855,47 @@ function activityGroupSummary(group, metrics, activity = activityGroupActivity(g
   return labels.join("，") + (activity.categories.length > 3 ? "等" : "");
 }
 
+/**
+ * 批次标题行的三段内容：图标、动作、目标。
+ * 只有一项操作时直接展示这一项（与展开后的工具行一致），多项才用类别摘要。
+ */
+function activityGroupHeading(group, activity = activityGroupActivity(group)) {
+  const items = group.items || [];
+  if (items.length === 1) {
+    const [item] = items;
+    return {
+      icon: toolIconName(item.name),
+      title: toolRowLabel(item.name),
+      detail: activityDetail(item) || toolKeyArg(item.args, item.name),
+    };
+  }
+  const category = activity.live ? activityCategory(activity.live) : group.closed ? activity.categories[0] : null;
+  return {
+    icon: category ? ACTIVITY_CATEGORIES[category].icon : "think",
+    title: activityGroupSummary(group, activity),
+    detail: activity.live ? activityDetail(activity.live) : "",
+  };
+}
+
 function refreshActivityGroup(group) {
   scheduleSessionInspectorRender();
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupMetrics(group);
-  const policy = transcriptPolicy();
   const flat = activityGroupFlat(group);
   const expanded = flat || !!group.expanded;
-  const activity = activityGroupActivity(group);
+  const heading = activityGroupHeading(group);
   // 整轮过程收起后批次是过程项：重绘时保留 turn-process-item，hidden 才不会被样式盖掉。
   el.className = `activity-group st-${metrics.status}${group.closed ? " closed" : ""}${expanded ? " expanded" : ""}${flat ? " flat" : ""}${group.processOwner ? " turn-process-item" : ""}`;
-  el.toggleAttribute("data-presentation-live", group.presentationLive === true);
   const summary = el.querySelector(".activity-summary");
-  if (summary) summary.textContent = activityGroupSummary(group, metrics, activity);
+  if (summary) summary.textContent = heading.title;
   const leadingIcon = el.querySelector(".activity-leading-icon");
-  const category = activity.live ? activityCategory(activity.live) : group.closed ? activity.categories[0] : null;
-  if (leadingIcon) leadingIcon.innerHTML = toolIconSvg(category ? ACTIVITY_CATEGORIES[category].icon : "think");
-  // 折叠态下仍然让用户看见"当前在做什么"，否则只有数字会显得像卡住了；简洁模式只留批次计数。
+  if (leadingIcon) leadingIcon.innerHTML = toolIconSvg(heading.icon);
+  // 折叠态下让用户看见"当前在做什么"：单项给目标，多项给正在执行的那一项；展开后行内已有完整信息。
   const current = el.querySelector(".activity-current");
   if (current) {
-    const item = !group.closed && !expanded && policy.liveProcessDetail ? activity.live : null;
+    const detail = expanded ? "" : heading.detail;
     const label = current.querySelector(".activity-current-text");
-    const detail = item ? activityDetail(item) : "";
     current.hidden = !detail;
     if (label) label.textContent = detail;
   }
@@ -1085,7 +1101,7 @@ function applyTranscriptViewToChat(policy = transcriptPolicy()) {
     }
     // 过程项要在批次重绘之后同步显隐。
     for (const block of state.blocks) {
-      if (block.kind === "turnProcess" && block.el) refreshTurnProcess(block);
+      if (block.kind === "turnProcess") refreshTurnProcess(block);
     }
   };
   const anchor = stickToBottom ? null : transcriptViewAnchor();

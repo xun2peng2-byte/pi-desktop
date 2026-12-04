@@ -134,6 +134,8 @@ globalThis.NotificationCenter = (function createNotificationCenterModule() {
     if (!box) return el;
     el.__piToastMs = Number.isFinite(opts.ms) ? opts.ms : TOAST_TTL_MS.info;
     el.__piToastHoverPause = opts.hoverPause !== false;
+    // 容器是 polite 播报区；错误要打断用户，单独升级为 alert。
+    if (el.classList.contains("error")) el.setAttribute("role", "alert");
     decorate(el);
     if (el.__piToastHoverPause) {
       // 鼠标停在 toast 上说明正在读：暂停倒计时，移开再重新计时。

@@ -137,6 +137,27 @@ window.ArtifactDock = (() => {
         // ignore
       }
     });
+    PiResizer.bind(handle, {
+      axis: "x",
+      label: "调整 Artifact 栏宽度",
+      value: () => dock.getBoundingClientRect().width,
+      onStep: (delta) => {
+        width = applyWidth(dock.getBoundingClientRect().width + delta);
+        try {
+          localStorage.setItem(WIDTH_KEY, String(width));
+        } catch {
+          // 隐私模式等场景忽略
+        }
+      },
+      onReset: () => {
+        width = applyWidth(0);
+        try {
+          localStorage.removeItem(WIDTH_KEY);
+        } catch {
+          // ignore
+        }
+      },
+    });
   }
 
   // -------------------------------------------------------------------------

@@ -67,11 +67,6 @@ window.TerminalPanel = (() => {
       event.preventDefault();
       activate(tab.dataset.terminalId);
     });
-    document.addEventListener("keydown", (event) => {
-      if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== "Backquote") return;
-      event.preventDefault();
-      toggle();
-    });
     window.addEventListener("resize", scheduleFit);
     bindResizer();
     syncPanelButtons();
@@ -564,6 +559,24 @@ window.TerminalPanel = (() => {
       setHeight(DEFAULT_HEIGHT);
       updateMaximizeButton();
       scheduleFit(true);
+    });
+    PiResizer.bind(handle, {
+      axis: "y",
+      label: "调整终端面板高度",
+      value: () => panel().getBoundingClientRect().height,
+      onStep: (delta) => {
+        const max = Math.max(180, $("main").clientHeight - 160);
+        panel().classList.remove("maximized");
+        updateMaximizeButton();
+        setHeight(Math.max(150, Math.min(max, panel().getBoundingClientRect().height + delta)));
+        scheduleFit(true);
+      },
+      onReset: () => {
+        panel().classList.remove("maximized");
+        setHeight(DEFAULT_HEIGHT);
+        updateMaximizeButton();
+        scheduleFit(true);
+      },
     });
   }
 

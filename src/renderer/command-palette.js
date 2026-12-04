@@ -257,18 +257,6 @@ const CommandPalette = (() => {
     previousFocus = null;
   }
 
-  function otherDialogOpen() {
-    return [...document.querySelectorAll(".modal-overlay")]
-      .some((element) => element !== overlay && !element.hidden && !element.classList.contains("hidden"));
-  }
-
-  document.addEventListener("keydown", (event) => {
-    if (!PiPlatform.isModKey(event) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "k") return;
-    if (event.target.closest && event.target.closest(".xterm")) return; // 终端内保留 ⌘K / Ctrl+K 给 shell
-    event.preventDefault();
-    if (isOpen()) close();
-    else if (!otherDialogOpen()) open();
-  });
   document.getElementById("btn-command-palette")?.addEventListener("click", open);
 
   return { open, close, isOpen, score };

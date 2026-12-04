@@ -264,7 +264,7 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 .sshw-term-tab-icon { display: inline-flex; color: var(--green); }
 .sshw-term-tab.exited .sshw-term-tab-icon { color: var(--text-faint); }
 .sshw-term-tab-icon svg { width: 13px; height: 13px; }
-.sshw-term-ai { padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 9.5px; font-weight: 600; line-height: 15px; animation: sshw-pulse 1.4s ease-in-out infinite; }
+.sshw-term-ai { padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 10.5px; font-weight: 600; line-height: 15px; animation: sshw-pulse 1.4s ease-in-out infinite; }
 .sshw-term-add { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-faint); cursor: pointer; }
 .sshw-term-add:hover { color: var(--text); background: var(--bg-hover); }
 .sshw-term-add svg { width: 13px; height: 13px; }

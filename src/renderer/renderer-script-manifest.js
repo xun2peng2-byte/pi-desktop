@@ -2,6 +2,8 @@
 
 globalThis.PiRendererScriptManifest = Object.freeze([
   "platform.js",
+  "shortcuts.js",
+  "ui-a11y.js",
   "ui-tooltip.js",
   "ui-select.js",
   "ui-menu.js",
