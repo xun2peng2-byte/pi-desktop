@@ -258,7 +258,9 @@ window.WorkspaceTabs = (() => {
     if (cwd) {
       try {
         localStorage.setItem(GIT_LAST_KEY, cwd);
-      } catch (e) {}
+      } catch {
+        // 本地存储不可用时忽略
+      }
     }
     activate(tab.id);
   }
@@ -274,7 +276,9 @@ window.WorkspaceTabs = (() => {
     let last = null;
     try {
       last = localStorage.getItem(GIT_LAST_KEY);
-    } catch (e) {}
+    } catch {
+      // 本地存储不可用时回退到默认项目
+    }
     if (known(last)) return last;
     return state.projects[0] || state.cwd || null;
   }
@@ -602,7 +606,9 @@ window.WorkspaceTabs = (() => {
     if (!res || res.ok === false) {
       try {
         localStorage.removeItem(POPOUT_REQ_KEY);
-      } catch (e) {}
+      } catch {
+        // 本地存储不可用时忽略清理
+      }
       ctx.toast((res && res.error) || "拆分小窗失败", "error");
       return false;
     }
@@ -647,7 +653,9 @@ window.WorkspaceTabs = (() => {
         snapshot = raw.tab;
         localStorage.removeItem(POPOUT_REQ_KEY);
       }
-    } catch (e) {}
+    } catch {
+      // 快照缺失或格式无效时退化为空小窗
+    }
     document.body.classList.add("popout");
     restored = true;
     if (snapshot) openPopoutTab(snapshot);

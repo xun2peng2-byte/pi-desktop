@@ -22,7 +22,7 @@
     "publish:site": "node tools/publish-site.js",
     "publish:update": "node tools/publish-site.js --update-only",
     "test": "pnpm run lint && pnpm run test:coverage",
-    "lint": "eslint \"src/**/*.js\" \"tools/**/*.js\" \"devtools/**/*.js\" \"test/*.test.js\" eslint.config.js",
+    "lint": "eslint --no-error-on-unmatched-pattern \"src/**/*.js\" \"tools/**/*.js\" \"devtools/**/*.js\" \"test/*.test.js\" eslint.config.js && node tools/check-extensions.js",
     "test:devtools": "node --test test/dev-workbench.test.js",
     "test:unit": "node --test test/*.test.js",
     "test:coverage": "node --experimental-test-coverage --test --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=75 --test-coverage-branches=60 --test-coverage-functions=70 test/*.test.js",

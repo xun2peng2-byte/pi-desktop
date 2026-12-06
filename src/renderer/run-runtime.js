@@ -67,8 +67,6 @@ els.btnSound.addEventListener("click", () => {
 
 // --- 运行计时（pi CLI 的 Working... + 秒数） ---
 
-const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
 const RUN_PHASE_LABELS = Object.freeze({
   starting: "准备中",
   thinking: "模型处理中",
@@ -145,11 +143,14 @@ function updateRunIndicator() {
   const silent = lastActivityAt && now - lastActivityAt >= 10000 && state.runPhase !== "waiting";
   const note = silent ? `${fmtDuration((now - lastActivityAt) / 1000)} 暂无新输出，仍在等待结果`
     : background.length ? `${background.length} 项后台测试尚未结束，等待结果` : "";
-  const frame = BRAILLE[Math.floor(Date.now() / 120) % BRAILLE.length];
-  const html = `<span class="braille" aria-hidden="true">${frame}</span><div class="run-activity-body">` +
+  const canAbort = !!state.isStreaming;
+  const spinner = '<span class="run-spinner" aria-hidden="true"><svg viewBox="0 0 18 18"><circle class="run-spinner-track" cx="9" cy="9" r="6.5"/><path class="run-spinner-arc" d="M9 2.5A6.5 6.5 0 0 1 15.5 9"/></svg></span>';
+  const escHint = canAbort ? '<span class="run-activity-hint" aria-hidden="true"><kbd>Esc</kbd><span>中断</span></span>' : "";
+  const html = `${spinner}<div class="run-activity-body">` +
     `<div class="run-activity-title"><span>${escapeHtml(label)}</span><span class="run-activity-time">${escapeHtml(elapsed)}</span></div>` +
     (target ? `<div class="run-activity-target" title="${escapeHtml(target)}">${escapeHtml(target)}</div>` : "") +
-    (note ? `<div class="run-activity-note">${escapeHtml(note)}</div>` : "") + '</div>';
+    (note ? `<div class="run-activity-note">${escapeHtml(note)}</div>` : "") +
+    `</div>${escHint}`;
   if (els.streamingIndicator.innerHTML !== html) els.streamingIndicator.innerHTML = html;
 }
 
@@ -164,6 +165,8 @@ function setComposerPreparing(on) {
 function setStreaming(on) {
   state.isStreaming = on;
   if (on) state.sendPreparing = false;
+  const composerEl = document.getElementById("composer");
+  if (composerEl) composerEl.classList.toggle("is-streaming", !!on);
   updateSendEnabled();
   if (on) {
     runHadActivity = true; // 重挂到正在运行的会话，完成时同样提醒
@@ -172,6 +175,7 @@ function setStreaming(on) {
     stopRunTimer();
     updateRunIndicator();
   }
+  if (typeof updateChatScrollButton === "function") updateChatScrollButton();
   renderQueueChips(); // 队列按钮文案随运行状态切换（插话/插队/发送）
   updateSendButtonTip();
 }

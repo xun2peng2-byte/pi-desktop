@@ -46,6 +46,7 @@ const correctnessRules = {
   "no-dupe-else-if": "error",
   "no-dupe-keys": "error",
   "no-duplicate-case": "error",
+  "no-empty": ["error", { allowEmptyCatch: false }],
   "no-empty-character-class": "error",
   "no-ex-assign": "error",
   "no-extra-boolean-cast": "error",

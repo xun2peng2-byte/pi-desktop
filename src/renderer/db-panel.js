@@ -1519,7 +1519,11 @@ window.DbPanel = (() => {
 
   function toggleSide() {
     dp.sideCollapsed = !dp.sideCollapsed;
-    try { localStorage.setItem("db.sideCollapsed", dp.sideCollapsed ? "1" : "0"); } catch {}
+    try {
+      localStorage.setItem("db.sideCollapsed", dp.sideCollapsed ? "1" : "0");
+    } catch {
+      // 本地存储不可用时不影响本次折叠状态
+    }
     applySideCollapsed();
   }
 

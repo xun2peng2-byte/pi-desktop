@@ -224,7 +224,9 @@ function readCachedToken() {
   try {
     const data = JSON.parse(fs.readFileSync(TOKEN_CACHE, "utf8"));
     if (data.token && data.expiresAt && Date.now() < data.expiresAt - 60000) return data.token;
-  } catch {}
+  } catch {
+    // 令牌缓存不存在或损坏时重新申请
+  }
   return null;
 }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact: pi-preview:; media-src 'self' pi-preview:; frame-src pi-artifact: pi-genui: pi-preview:;" />
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact: pi-preview:; media-src 'self' pi-preview:; frame-src pi-artifact: pi-genui: pi-preview:;" />
   <title>PI Desktop</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="styles-kit.css" />
@@ -18,44 +18,7 @@
   <link rel="stylesheet" href="styles-wallpaper.css" />
   <link rel="stylesheet" href="styles-appearance.css" />
   <link rel="stylesheet" href="styles-subagent.css" />
-  <script>
-    // 首帧前应用上次主题，完整背景在 app:init 返回后、启动遮罩移除前恢复。
-    (function () {
-      try {
-        var root = document.documentElement;
-        var saved = JSON.parse(localStorage.getItem("piDesktop.appearance") || "null");
-        var legacyTheme = localStorage.getItem("piDesktop.theme") || "system";
-        var activeId = saved && saved.activeTheme || legacyTheme;
-        var custom = saved && Array.isArray(saved.customThemes)
-          ? saved.customThemes.find(function (item) { return item && item.id === activeId; })
-          : null;
-        if (activeId === "system") activeId = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-        root.dataset.theme = custom && custom.base === "light" ? "light" : custom ? "dark" : activeId;
-        if (custom) root.dataset.customTheme = "true";
-        if (custom && custom.colors) {
-          Object.keys(custom.colors).forEach(function (name) {
-            var color = custom.colors[name];
-            if (/^--[a-z-]+$/.test(name) && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color)) {
-              root.style.setProperty(name, color);
-            }
-          });
-        }
-        var accent = saved && saved.accent || JSON.parse(localStorage.getItem("piDesktop.accent") || "null");
-        if (accent && /^#[0-9a-f]{6}$/i.test(accent.color || "")) {
-          var hex = accent.color.slice(1);
-          var r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
-          root.style.setProperty("--accent", accent.color);
-          root.style.setProperty("--accent-soft", "rgba(" + r + "," + g + "," + b + ",0.14)");
-          root.style.setProperty("--accent-border", "rgba(" + r + "," + g + "," + b + ",0.35)");
-          root.style.setProperty("--accent-glow", "rgba(" + r + "," + g + "," + b + ",0.12)");
-        }
-        var background = saved && saved.background;
-        if (background && background.enabled && background.immersive && background.image) {
-          root.dataset.immersive = "true";
-        }
-      } catch (e) { /* ignore */ }
-    })();
-  </script>
+  <script src="boot-theme.js"></script>
 </head>
 <body>
   <div id="app">
@@ -271,7 +234,9 @@
           </button>
         </aside>
         <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" data-tip="滚动到最新消息" aria-label="滚动到最新消息">
-          <svg viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chat-scroll-live-dot" aria-hidden="true"></span>
+          <span class="chat-scroll-live-label">新回复</span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
 
@@ -662,12 +627,6 @@
 
   <!-- 只有桌面宿主提供 preload 接口时才启动渲染进程。 -->
   <template id="renderer-entry"><script src="renderer-script-manifest.js"></script></template>
-  <script>
-    if (window.piDesktop) {
-      document.getElementById("boot-message").textContent = "正在启动 pi…";
-      document.querySelector("#boot-screen .boot-bar").hidden = false;
-      document.write(document.getElementById("renderer-entry").innerHTML);
-    }
-  </script>
+  <script src="boot-entry.js"></script>
 </body>
 </html>

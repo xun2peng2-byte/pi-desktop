@@ -246,7 +246,7 @@
     return s;
   }
 
-  const PLACEHOLDER = " CODE";
+  const PLACEHOLDER = "\x00CODE";
 
   function extractCode(src, stash) {
     // fenced code blocks
@@ -254,7 +254,7 @@
       const idx = stash.length;
       // 未闭合的围栏多半还在流式输出，命令不完整，不给运行入口。
       stash.push({ lang: (lang || "").trim(), code: code.replace(/\n$/, ""), closed: !!close });
-      return `${PLACEHOLDER}${idx} `;
+      return `${PLACEHOLDER}${idx}\x00`;
     });
     return out;
   }
@@ -288,7 +288,7 @@
       const trimmed = line.trim();
 
       // code placeholder line
-      const phMatch = trimmed.match(/^ CODE(\d+) $/);
+      const phMatch = trimmed.match(/^\x00CODE(\d+)\x00$/);
       if (phMatch) {
         flushPara();
         const item = stash[Number(phMatch[1])];

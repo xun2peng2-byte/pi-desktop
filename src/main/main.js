@@ -378,6 +378,7 @@ function createWindow(opts = {}) {
       // DEV_WORKBENCH_END
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       spellcheck: false,
       // 只用于 Chromium 内置 PDF 查看器（侧栏文件预览的 PDF 走 pi-preview:// iframe）
       plugins: true,

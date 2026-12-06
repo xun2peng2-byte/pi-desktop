@@ -9,14 +9,20 @@ const { resolvePiCli } = require("./pi-path");
 const MAX_MODEL_CHARS = 200;
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
+/** 命令行参数（argv）不允许包含 NUL 字节，转为可读转义以保留 diff/文本语义并避免 spawn 抛错。 */
+function sanitizeArg(value) {
+  return String(value == null ? "" : value).replaceAll("\0", "\\x00");
+}
+
 /**
  * 返回 { ok: true, text } 或 { ok: false, error, detail }。onSpawn 拿到子进程，调用方可以中途 kill 取消。
  * thinking 默认 off：否则会继承 settings.json 的 defaultThinkingLevel（如 max），同样的提交信息实测 13.4s → 6.4s。
  */
 function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, onSpawn, spawnProcess = spawn, cliPath = resolvePiCli() }) {
   if (!cliPath) return Promise.resolve({ ok: false, error: "找不到 pi CLI，无法使用 AI 生成（请先安装 @earendil-works/pi-coding-agent）" });
-  const modelArg = typeof model === "string" ? model.trim().slice(0, MAX_MODEL_CHARS) : "";
+  const modelArg = typeof model === "string" ? sanitizeArg(model.trim().slice(0, MAX_MODEL_CHARS)) : "";
   const level = THINKING_LEVELS.has(thinking) ? thinking : "off";
+  const promptArg = sanitizeArg(prompt);
 
   const env = { ...process.env, PI_SKIP_VERSION_CHECK: "1" };
   const { resolveNodeForSpawn } = require("../../tools/node-runtime");
@@ -29,7 +35,7 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
   return new Promise((resolve) => {
     let args = [cliPath, "-p", "--no-session", "--no-tools", "--thinking", level, "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes"];
     if (modelArg) args.push("--model", modelArg);
-    args.push(prompt);
+    args.push(promptArg);
     const runtime = require("./agent-environment").getAgentEnvironment();
     if (runtime && runtime.isWsl) {
       args[0] = runtime.toAgentPath(cliPath);
@@ -42,12 +48,18 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
     }
     // stdin 必须 ignore —— pi 检测到非 TTY stdin 会等待读取管道输入直到 EOF，
     // 默认 pipe 永不关闭会让进程一直挂起（已实测复现）
-    const proc = spawnProcess(executable, args, {
-      cwd,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let proc;
+    try {
+      proc = spawnProcess(executable, args, {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolve({ ok: false, error: String((error && error.message) || error), detail: null });
+      return;
+    }
     if (typeof onSpawn === "function") onSpawn(proc);
     let stdout = "";
     let stderr = "";

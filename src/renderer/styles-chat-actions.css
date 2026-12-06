@@ -18,9 +18,19 @@
 .assistant-actions {
   display: flex;
   align-items: center;
+  gap: 2px;
   min-height: 28px;
-  margin-top: -9px;
+  margin-top: -8px;
   color: var(--text-faint);
+  opacity: 0.52;
+  transition: opacity 0.18s var(--ease);
+}
+.assistant-actions:hover,
+.assistant-actions:focus-within,
+.msg-assistant:hover + .assistant-actions,
+.chat-inner > .assistant-actions:last-child { opacity: 1; }
+@media (hover: none) {
+  .assistant-actions { opacity: 1; }
 }
 
 .assistant-actions button {
@@ -31,12 +41,13 @@
   height: 28px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease);
+  transition: color 0.14s var(--ease), background 0.14s var(--ease), border-color 0.14s var(--ease), transform 0.12s var(--ease);
 }
+.assistant-actions button:active:not(:disabled) { transform: scale(0.92); }
 
 .assistant-actions button:hover {
   color: var(--text);
@@ -73,6 +84,12 @@
 .assistant-actions button.copied {
   color: var(--green);
   opacity: 1;
+  animation: copied-pop 0.24s var(--ease-spring);
+}
+@keyframes copied-pop {
+  0% { transform: scale(0.84); }
+  60% { transform: scale(1.1); }
+  100% { transform: scale(1); }
 }
 
 .assistant-actions svg {

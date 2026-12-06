@@ -69,6 +69,13 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "bootstrap.js",
 ]);
 
-if (typeof document !== "undefined") {
-  document.write(globalThis.PiRendererScriptManifest.map((src) => `<script src="${src}"><\/script>`).join(""));
+if (typeof document !== "undefined" && document.body) {
+  const fragment = document.createDocumentFragment();
+  for (const src of globalThis.PiRendererScriptManifest) {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = false;
+    fragment.appendChild(script);
+  }
+  document.body.appendChild(fragment);
 }

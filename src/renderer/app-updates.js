@@ -309,18 +309,24 @@ function rememberCurrentRelease() {
   if (!pendingSeenReleaseVersion) return;
   try {
     localStorage.setItem(RELEASE_NOTES_SEEN_KEY, pendingSeenReleaseVersion);
-  } catch {}
+  } catch {
+    // 本地存储不可用时跳过持久化
+  }
   pendingSeenReleaseVersion = "";
 }
 
 async function maybeOpenReleaseNotes() {
   try {
     aboutInfo = aboutInfo || await api.versionInfo();
-  } catch {}
+  } catch {
+    // 版本信息获取失败时回落到更新说明里的版本号
+  }
   let lastSeenVersion = "";
   try {
     lastSeenVersion = localStorage.getItem(RELEASE_NOTES_SEEN_KEY) || "";
-  } catch {}
+  } catch {
+    // 本地存储不可用时视作尚未记录已读版本
+  }
   const appVersion = aboutInfo && aboutInfo.appVersion;
   if (releaseAlreadySeen(lastSeenVersion, appVersion)) return;
   let catalog;

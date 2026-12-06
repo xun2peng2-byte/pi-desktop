@@ -1,8 +1,7 @@
 "use strict";
 
-// contenteditable 保留粘贴内容的语义格式；value 仍暴露 Markdown，兼容原有发送链路。
-function installRichComposerInput(input) {
-  if (!input || input.tagName === "TEXTAREA") return;
+// 富文本输入器的纯 HTML 清洗与 Markdown 序列化工具（不依赖具体 input 实例）。
+const ComposerRichCodec = (() => {
   const droppedTags = new Set(["SCRIPT", "STYLE", "META", "LINK", "TITLE", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
   const blockTags = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DIV", "FOOTER", "HEADER", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "UL"]);
   // Chromium 编辑兼容：零尺寸、无 src 的原子节点隔开粘贴格式，且原生重做能恢复光标。
@@ -10,13 +9,6 @@ function installRichComposerInput(input) {
   const typingBoundary = '<img data-composer-boundary width="0" height="0" alt="" draggable="false" aria-hidden="true">';
   const quoteSelector = 'blockquote[data-composer-quote="conversation"]';
   const quoteRemoveSelector = 'button[data-composer-quote-remove]';
-  let pasteSeq = 0;
-  let readOnly = false;
-  let cachedMarkdown;
-  let caretCache = null;
-  const invalidateInputCache = () => { cachedMarkdown = undefined; caretCache = null; };
-  const inputObserver = new MutationObserver(invalidateInputCache);
-  inputObserver.observe(input, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href", "data-composer-quote"] });
 
   function codeLanguage(node) {
     return node.querySelector("code")?.className.match(/(?:^|\s)language-([\w#+.-]+)(?=\s|$)/)?.[1] || "";
@@ -175,12 +167,9 @@ function installRichComposerInput(input) {
       const clean = cleanNode(child, { normalizeWhitespace: opts.normalizeWhitespace, preserveWhitespace: false });
       if (clean) holder.appendChild(clean);
     }
-    // 外部复制的单段/单行块外壳（段落、标题、单条列表、单元格、IDE 单行 <pre>）只是行内片段容器，
-    // 拆包后再插入，避免 Chromium 在前后强制补换行。
     if (opts.unwrapBlock) {
       const unwrapped = unwrapSingleClipboardBlock(holder);
       if (unwrapped !== null) return unwrapped;
-      // 句中粘贴多段富文本时，拆开首段 <p>/<div> 外壳，不把当前行强行折断。
       if (opts.inlineContext && holder.firstChild === holder.firstElementChild && holder.firstElementChild?.matches("p, div") &&
           holder.firstElementChild.textContent.trim()) {
         const first = holder.firstElementChild;
@@ -244,7 +233,6 @@ function installRichComposerInput(input) {
       case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":
         return `${"#".repeat(Number(node.tagName[1]))} ${content().trim()}`;
       case "P": case "DIV": {
-        // Chromium 用 <div><br></div> 表示空行，BR 只是光标占位，不是第二个换行。
         const meaningful = [...node.childNodes].filter((child) =>
           !(child.nodeType === Node.ELEMENT_NODE && child.hasAttribute("data-composer-boundary")));
         return meaningful.length === 1 && meaningful[0].nodeName === "BR" ? "" : content();
@@ -259,13 +247,28 @@ function installRichComposerInput(input) {
     for (const child of node.childNodes) {
       const text = serializeNode(child);
       const separator = child.nodeName === "DIV" ? "\n" : blockTags.has(child.nodeName) || child.nodeName === "HR" ? "\n\n" : "";
-      if (!text && !separator) continue; // 忽略光标边界等无正文节点，但保留空行。
+      if (!text && !separator) continue;
       if (previousSeparator !== null) value += separator.length > previousSeparator.length ? separator : previousSeparator;
       value += text;
       previousSeparator = separator;
     }
     return value;
   }
+
+  return { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren };
+})();
+
+// contenteditable 保留粘贴内容的语义格式；value 仍暴露 Markdown，兼容原有发送链路。
+function installRichComposerInput(input) {
+  if (!input || input.tagName === "TEXTAREA") return;
+  const { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren } = ComposerRichCodec;
+  let pasteSeq = 0;
+  let readOnly = false;
+  let cachedMarkdown;
+  let caretCache = null;
+  const invalidateInputCache = () => { cachedMarkdown = undefined; caretCache = null; };
+  const inputObserver = new MutationObserver(invalidateInputCache);
+  inputObserver.observe(input, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href", "data-composer-quote"] });
 
   function markdownValue(root = input) {
     if (root !== input) return serializeChildren(root).replace(/\r/g, "");

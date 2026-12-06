@@ -195,7 +195,11 @@ function killTree(child, force = false) {
     });
     return;
   }
-  try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); } catch {}
+  try {
+    process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM");
+  } catch {
+    // 进程组已退出
+  }
 }
 async function stopLogged(capture) {
   if (!capture) return;

@@ -383,7 +383,9 @@ function chatBottomDistance() {
 
 function updateChatScrollButton() {
   const hasOverflow = els.chat.scrollHeight > els.chat.clientHeight + 1;
-  els.chatScrollBottom.classList.toggle("hidden", !hasOverflow || stickToBottom);
+  const visible = hasOverflow && !stickToBottom;
+  els.chatScrollBottom.classList.toggle("hidden", !visible);
+  els.chatScrollBottom.classList.toggle("has-live", visible && !!state.isStreaming);
 }
 
 els.chat.addEventListener("scroll", () => {
@@ -403,7 +405,13 @@ els.chat.addEventListener("load", (event) => {
 }, true);
 
 els.chatScrollBottom.addEventListener("click", () => {
-  scrollToBottom(true);
+  stickToBottom = true;
+  updateChatScrollButton();
+  if (typeof els.chat.scrollTo === "function") {
+    els.chat.scrollTo({ top: els.chat.scrollHeight, behavior: "smooth" });
+  } else {
+    scrollToBottom(true);
+  }
 });
 
 function cancelBottomSettle() {
