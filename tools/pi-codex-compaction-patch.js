@@ -100,12 +100,16 @@ const SESSION_OLD = `export function buildContextEntries(entries, leafId, byId) 
     return contextEntries;
 }`;
 
+const SESSION_PROVIDER_MATCH = "    return model?.provider === details.provider;";
+const SESSION_MODEL_MATCH = `    return model?.provider === details.provider &&
+        (details.api !== "openai-responses" || model.modelId === details.model);`;
+
 const SESSION_NEW = `function compactionAppliesToModel(entry, model) {
     const details = entry.details;
     if (details?.kind !== "pi-desktop.codex-remote-compaction") {
         return true;
     }
-    return model?.provider === details.provider;
+${SESSION_MODEL_MATCH}
 }
 function filterInapplicableCompactions(entries, model) {
     return entries.filter((entry) => entry.type !== "compaction" || compactionAppliesToModel(entry, model));
@@ -176,11 +180,12 @@ const AGENT_METHOD_PATCHED = AGENT_METHOD_LEGACY.replace(
   "this.refreshContext();",
 );
 
-// 三个切换模型的入口都要在写 model_change 之后重建上下文。锚点只取 appendModelChange
-// 这一行：它后面接什么随 pi 版本变化（0.85 起 setDefaultModelAndProvider 被挪进
-// if (options.persist) 分支），锚点越短越不容易随版本失效。
+// _recordSelection 也写入同样的 model_change，直接切换时用前一行定位 setModel。
 const AGENT_CALL_ANCHORS = [
-  "        this.sessionManager.appendModelChange(model.provider, model.id);",
+  [
+    "        this.agent.state.model = model;",
+    "        this.sessionManager.appendModelChange(model.provider, model.id);",
+  ].join("\n"),
   "        this.sessionManager.appendModelChange(next.model.provider, next.model.id);",
   "        this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);",
 ];
@@ -214,6 +219,10 @@ function replaceSessionLogic(source) {
   if (source.includes(SESSION_NEW) || source.includes(SESSION_V2_NEW)) return source;
   if (source.includes(SESSION_OLD)) return source.replace(SESSION_OLD, SESSION_NEW);
   if (source.includes(SESSION_V2_OLD)) return source.replace(SESSION_V2_OLD, SESSION_V2_NEW);
+  for (const patched of [SESSION_NEW, SESSION_V2_NEW]) {
+    const previous = patched.replace(SESSION_MODEL_MATCH, SESSION_PROVIDER_MATCH);
+    if (source.includes(previous)) return source.replace(previous, patched);
+  }
   throw new Error("unexpected-format");
 }
 

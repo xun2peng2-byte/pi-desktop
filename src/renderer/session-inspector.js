@@ -1,10 +1,10 @@
 "use strict";
 
-// 会话修改与项目工作区分别展示；会话记录不混入共享目录里的其他改动。
+// 右侧栏承载工作区改动、会话审阅、项目文件和预览。
 
 const SESSION_INSPECTOR_STORAGE_KEY = "piDesktop.sessionInspectorOpen";
 const SESSION_INSPECTOR_WIDTH_KEY = "piDesktop.sessionInspectorWidth";
-const SESSION_INSPECTOR_DEFAULT_WIDTH = 316;
+const SESSION_INSPECTOR_DEFAULT_WIDTH = 360;
 const SESSION_INSPECTOR_MIN_WIDTH = 260;
 const SESSION_INSPECTOR_MAX_WIDTH = 900;
 const SESSION_INSPECTOR_POLL_MS = 5000;
@@ -21,6 +21,11 @@ const inspectorWorkspace = {
 };
 const inspectorSessionChanges = { file: null, cwd: null, records: [], loading: false, error: "", revision: 0 };
 let sessionFileChangesTimer = null;
+let inspectorChangesTab = "workspace";
+let inspectorPreviousTab = "workspace";
+const inspectorNavigation = document.getElementById("session-inspector-navigation");
+const inspectorScope = document.getElementById("session-inspector-scope");
+const inspectorTitle = els.sessionInspector.querySelector(".session-inspector-title");
 
 function resetSessionFileChanges() {
   clearTimeout(sessionFileChangesTimer);
@@ -59,14 +64,14 @@ async function refreshSessionFileChanges() {
 }
 
 function renderSessionChanges(files) {
-  if (!els.sessionChangesBar || !els.sessionChanges) return;
-  els.sessionChangesBar.hidden = !files.length;
+  els.sessionChanges.hidden = !files.length;
   const totals = files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
-  const label = `${files.length} 个文件已更改`;
+  const label = `${files.length} 个文件`;
   els.sessionChanges.innerHTML = `<span>${label}</span><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>`;
-  els.sessionChanges.setAttribute("aria-label", `${label}，增加 ${totals.add} 行，删除 ${totals.del} 行，查看本会话修改明细`);
+  const summary = `${label}已更改，增加 ${totals.add} 行，删除 ${totals.del} 行`;
+  els.sessionChanges.setAttribute("aria-label", `${summary}，查看本会话修改明细`);
   els.sessionChanges.setAttribute("aria-expanded", String(state.inspectorOpen && state.inspectorTab === "files"));
-  PiTooltip.setText(els.sessionChanges, "本会话已记录的文件修改，行数按修改操作累计。点击查看明细");
+  PiTooltip.setText(els.sessionChanges, `${summary}（按本会话修改操作累计）。点击查看明细`);
 }
 
 function inspectorPathKey(value) {
@@ -129,8 +134,13 @@ function inspectorActivityItems() {
   return items;
 }
 
+function inspectorWorkspaceCwd() {
+  return state.cwd && !isEmptyProjectCwd(state.cwd) ? state.cwd : null;
+}
+
 function inspectorData() {
-  const current = inspectorWorkspace.cwd === state.cwd;
+  const cwd = inspectorWorkspaceCwd();
+  const current = inspectorWorkspace.cwd === cwd;
   const workspace = state.inspectorTab === "workspace";
   const sessionFiles = inspectorSessionFiles();
   const sessionCurrent = inspectorSessionChanges.file === state.activeFile && inspectorSessionChanges.cwd === state.cwd;
@@ -138,9 +148,10 @@ function inspectorData() {
     files: workspace ? current ? inspectorWorkspace.files : [] : sessionFiles,
     sessionFiles,
     sessionScope: !workspace,
-    filesLoading: workspace ? !!state.cwd && (!current || inspectorWorkspace.loading) : sessionCurrent && inspectorSessionChanges.loading,
+    filesLoading: workspace ? !!cwd && (!current || inspectorWorkspace.loading) : sessionCurrent && inspectorSessionChanges.loading,
     filesError: workspace ? current ? inspectorWorkspace.error : "" : sessionCurrent ? inspectorSessionChanges.error : "",
     notRepo: workspace && current && inspectorWorkspace.notRepo,
+    noProject: workspace && !cwd,
     tasks: inspectorTasks(),
     activity: inspectorActivityItems(),
   };
@@ -251,10 +262,9 @@ async function refreshInspectorWorkspace() {
     inspectorWorkspacePending = true;
     return;
   }
-  const cwd = state.cwd;
+  const cwd = inspectorWorkspaceCwd();
   if (!cwd) {
     Object.assign(inspectorWorkspace, { cwd: null, files: [], loading: false, error: "", notRepo: false });
-    renderSessionInspector();
     return;
   }
   inspectorWorkspaceInFlight = true;
@@ -274,29 +284,19 @@ async function refreshInspectorWorkspace() {
         return { cwd: project, result: { ok: false, error: errorText(error) } };
       }
     }));
-    if (cwd !== state.cwd) return;
+    if (cwd !== inspectorWorkspaceCwd()) return;
     const currentResult = workspaceResults.find((entry) => entry.cwd === cwd)?.result;
     const files = combineInspectorFiles([], workspaceResults);
     const workspaceChanged = inspectorWorkspaceKey(files) !== inspectorWorkspaceKey(inspectorWorkspace.files);
-    const currentError = currentResult && !currentResult.ok ? currentResult.error || "无法读取工作区变更" : "";
-    const shouldRender = workspaceChanged || inspectorWorkspace.loading || !!inspectorWorkspace.error || inspectorWorkspace.notRepo;
-    if (!currentResult || !currentResult.ok) {
-      Object.assign(inspectorWorkspace, {
-        cwd,
-        files: mergeInspectorWorkspaceFiles(files),
-        loading: false,
-        error: currentError,
-        notRepo: !!(currentResult && currentResult.notRepo),
-      });
-    } else {
-      Object.assign(inspectorWorkspace, {
-        cwd,
-        files: workspaceChanged ? mergeInspectorWorkspaceFiles(files) : inspectorWorkspace.files,
-        loading: false,
-        error: "",
-        notRepo: false,
-      });
-    }
+    const error = currentResult && currentResult.ok ? "" : currentResult?.error || "无法读取工作区改动";
+    const notRepo = !!currentResult?.notRepo;
+    const shouldRender = workspaceChanged || inspectorWorkspace.loading || error !== inspectorWorkspace.error || notRepo !== inspectorWorkspace.notRepo;
+    Object.assign(inspectorWorkspace, {
+      files: workspaceChanged ? mergeInspectorWorkspaceFiles(files) : inspectorWorkspace.files,
+      loading: false,
+      error,
+      notRepo,
+    });
     if (shouldRender) renderSessionInspector();
     if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
   } catch (error) {
@@ -358,20 +358,26 @@ async function refreshInspectorFileDiff(filePath) {
   }
 }
 
-function inspectorTabHtml(id, label, count) {
-  const selected = state.inspectorTab === id;
-  return `<button type="button" class="session-inspector-tab${selected ? " active" : ""}" ` +
-    `data-inspector-tab="${id}" role="tab" aria-selected="${selected ? "true" : "false"}">` +
-    `<span>${label}</span>${count ? `<span class="session-inspector-tab-count">${count}</span>` : ""}</button>`;
-}
-
 function renderInspectorTabs(data) {
-  els.sessionInspectorTabs.innerHTML =
-    inspectorTabHtml("files", "会话", data.sessionFiles.length) +
-    inspectorTabHtml("workspace", "工作区", 0) +
-    inspectorTabHtml("todo", "任务", data.tasks.length) +
-    inspectorTabHtml("activity", "活动", data.activity.length) +
-    inspectorTabHtml("tool", "操作", 0);
+  const tab = state.inspectorTab;
+  const changes = tab === "workspace" || tab === "files";
+  const view = changes ? "changes" : tab === "tool" ? "activity" : tab;
+  const workspaceCount = inspectorWorkspace.cwd === inspectorWorkspaceCwd() ? inspectorWorkspace.files.length : 0;
+  const counts = { changes: inspectorChangesTab === "workspace" ? workspaceCount : data.sessionFiles.length, todo: data.tasks.length };
+  for (const button of els.sessionInspectorTabs.querySelectorAll("[data-inspector-view]")) {
+    const id = button.dataset.inspectorView;
+    button.setAttribute("aria-pressed", String(view === id));
+    if (id === "preview") button.hidden = !window.FilePreviewDock?.hasTabs();
+    const badge = button.querySelector(".session-inspector-tab-count");
+    if (badge) {
+      badge.hidden = !counts[id];
+      badge.textContent = counts[id] > 99 ? "99+" : String(counts[id]);
+    }
+  }
+  inspectorScope.hidden = !changes;
+  for (const button of inspectorScope.querySelectorAll("[data-inspector-tab]")) {
+    button.setAttribute("aria-pressed", String(tab === button.dataset.inspectorTab));
+  }
 }
 
 /** 右侧审阅栏当前展示的操作块；聊天行与「活动」列表都只写入 toolCallId。 */
@@ -396,6 +402,7 @@ function inspectorToolHeadHtml(block) {
   const keyArg = isTodoTool(block.name) ? todoKeyArg(block.args) : toolKeyArg(block.args, block.name);
   const meta = [keyArg ? clipRowText(keyArg, 72) : "", toolRowMeta(block.name, block)].filter(Boolean);
   return `<div class="session-inspector-tool">` +
+    '<button type="button" class="session-inspector-activity-back" data-inspector-action="activity">‹ 返回活动</button>' +
     `<div class="session-inspector-tool-head">` +
     `<span class="session-inspector-tool-icon" aria-hidden="true">${toolIconSvg(toolIconName(block.name))}</span>` +
     `<span class="session-inspector-tool-copy">` +
@@ -427,12 +434,11 @@ function hydrateInspectorTool() {
   }, () => {});
 }
 
-/** 聊天行 / 「活动」列表选中一项操作：打开审阅栏并切到操作标签。 */
+/** 聊天行 / 「活动」列表选中一项操作：打开右侧栏显示详情。 */
 function openSessionInspectorTool(block) {
   if (!block || !block.toolCallId) return;
   state.inspectorToolId = block.toolCallId;
-  state.inspectorTab = "tool";
-  setSessionInspectorOpen(true);
+  selectInspectorTab("tool");
 }
 
 function inspectorEmptyHtml(title, detail) {
@@ -441,45 +447,57 @@ function inspectorEmptyHtml(title, detail) {
     `<div class="session-inspector-empty-detail">${escapeHtml(detail)}</div></div>`;
 }
 
+function inspectorFileRowHtml(file, index) {
+  const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
+  const path = (file.displayPath || file.path).replace(/\\/g, "/").replace(/\/$/, "");
+  const slash = path.lastIndexOf("/");
+  const expanded = state.inspectorExpandedFile === inspectorFileKey(file) || state.inspectorExpandedFile === file.path;
+  const canPreview = window.FilePreviewDock && file.status !== "deleted" && !/[\\/]$/.test(file.path);
+  const opensPreview = canPreview && file.workspaceChanged;
+  const expand = `data-inspector-file="${index}" aria-expanded="${expanded}"`;
+  const preview = `data-inspector-preview="${index}"`;
+  const chevron = `<span class="session-inspector-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>`;
+  const stats = file.statsKnown
+    ? `<span class="session-inspector-file-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>`
+    : "";
+  const action = opensPreview
+    ? `<button type="button" class="fp-icon" ${expand} aria-label="${expanded ? "收起" : "展开"} ${escapeHtml(path)} 的差异" data-tip="${expanded ? "收起差异" : "展开差异"}">${chevron}</button>`
+    : canPreview ? `<button type="button" class="fp-icon" ${preview} aria-label="预览 ${escapeHtml(path)}" data-tip="在侧栏预览">${FILE_PREVIEW_ICON}</button>` : "";
+  return `<div class="session-inspector-file${expanded ? " expanded" : ""}"><div class="session-inspector-file-line">` +
+    `<button type="button" class="session-inspector-file-row" ${opensPreview ? preview : expand} data-tip="${escapeHtml(file.titlePath || file.path)}">` +
+    `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
+    `<span class="session-inspector-file-path"><span>${escapeHtml(path.slice(slash + 1))}</span>` +
+    (slash > 0 ? `<small>${escapeHtml(path.slice(0, slash))}</small>` : "") +
+    `</span>${stats}${opensPreview ? "" : chevron}</button>${action}</div>` +
+    (expanded ? `<div class="session-inspector-file-detail">${inspectorFileDetailHtml(file)}</div>` : "") + "</div>";
+}
+
+function inspectorFileDetailHtml(file) {
+  if (file.diffLoading) return '<div class="turn-file-detail-empty">正在读取差异…</div>';
+  if (file.diffError) return `<div class="turn-file-detail-empty">${escapeHtml(file.diffError)}</div>`;
+  if (file.workspaceChanged && !file.diffs.length) return '<div class="turn-file-detail-empty">没有可显示的文本差异</div>';
+  return turnFileDetailHtml(file);
+}
+
 function renderInspectorFiles(data) {
   const files = data.files;
-  if (data.filesLoading && !files.length) return inspectorEmptyHtml("正在读取变更", "");
+  if (data.filesLoading && !files.length) return inspectorEmptyHtml("正在读取改动", "");
+  if (data.noProject) return inspectorEmptyHtml("当前会话没有项目目录", "");
   if (data.notRepo && !files.length) return inspectorEmptyHtml("当前项目不是 Git 仓库", "");
-  if (data.filesError && !files.length) return inspectorEmptyHtml(data.sessionScope ? "无法读取会话变更" : "无法读取工作区变更", data.filesError);
-  if (!files.length) {
-    return inspectorEmptyHtml(data.sessionScope ? "本会话还没有文件修改" : "当前没有文件变更", "");
-  }
+  if (data.filesError && !files.length) return inspectorEmptyHtml(data.sessionScope ? "无法读取会话改动" : "无法读取工作区改动", data.filesError);
+  if (!files.length) return inspectorEmptyHtml(data.sessionScope ? "本会话还没有文件改动" : "工作区没有未提交的改动", "");
   const totals = files.reduce((sum, file) => ({
     add: sum.add + (file.add || 0),
     del: sum.del + (file.del || 0),
   }), { add: 0, del: 0 });
   const hasStats = files.some((file) => file.statsKnown);
-  const rows = files.map((file, index) => {
-    const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
-    const fileKey = inspectorFileKey(file);
-    const expanded = state.inspectorExpandedFile === fileKey || state.inspectorExpandedFile === file.path;
-    const detailHtml = file.diffLoading && !file.diffs.length
-      ? '<div class="turn-file-detail-empty">正在读取差异…</div>'
-      : file.diffError
-        ? `<div class="turn-file-detail-empty">${escapeHtml(file.diffError)}</div>`
-        : turnFileDetailHtml(file);
-    const detail = expanded ? `<div class="session-inspector-file-detail">${detailHtml}</div>` : "";
-    const stats = file.statsKnown
-      ? `<span class="session-inspector-file-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>`
-      : "";
-    return `<div class="session-inspector-file${expanded ? " expanded" : ""}">` +
-      `<button type="button" class="session-inspector-file-row" data-inspector-file="${index}" aria-expanded="${expanded ? "true" : "false"}">` +
-      `<span class="session-inspector-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
-      `<span class="session-inspector-file-path" data-tip="${escapeHtml(file.titlePath || file.path)}">${escapeHtml(file.displayPath || file.path)}</span>` +
-      stats +
-      `<span class="session-inspector-file-chevron">${TOOL_DISCLOSURE_ICON}</span></button>` +
-      detail + "</div>";
-  }).join("");
+  const projects = [...new Set(files.map((file) => file.cwd).filter(Boolean))];
+  const rows = files.map(inspectorFileRowHtml).join("");
   return `<div class="session-inspector-summary">` +
-    `<span>${data.sessionScope ? "本会话 · " : "工作区 · "}${files.length} 个文件</span>` +
+    `<span>${files.length} 个文件</span>` +
     (hasStats ? `<span class="session-inspector-summary-stats"><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span></span>` : "") +
-    `<span class="session-inspector-git-actions">${[...new Set(files.map((file) => file.cwd).filter(Boolean))].map((cwd) =>
-      `<button type="button" class="session-inspector-git" data-inspector-action="git" data-inspector-git-cwd="${escapeHtml(cwd)}">在 Git 中审阅 ${escapeHtml(projectName(cwd))}</button>`
+    `<span class="session-inspector-git-actions">${projects.map((cwd) =>
+      `<button type="button" class="session-inspector-git" data-inspector-action="git" data-inspector-git-cwd="${escapeHtml(cwd)}" data-tip="${escapeHtml(cwd)}">${projects.length === 1 ? "在 Git 中查看" : `Git · ${escapeHtml(projectName(cwd))}`}</button>`
     ).join("")}</span></div>` +
     (data.sessionScope ? '<div class="session-inspector-scope-note">仅本会话已记录的修改，行数按修改操作累计。</div>' : "") +
     (data.filesError ? `<div class="session-inspector-scope-note">完整历史暂未加载：${escapeHtml(data.filesError)}</div>` : "") +
@@ -524,45 +542,39 @@ function renderInspectorActivity(data) {
 
 const SESSION_INSPECTOR_TAB_KEY = "piDesktop.sessionInspectorTab";
 
-function notifyRightDocksLayout() {
-  if (window.FilePreviewDock && typeof FilePreviewDock.syncLayout === "function") FilePreviewDock.syncLayout();
-  if (window.ArtifactDock && typeof ArtifactDock.syncLayout === "function") ArtifactDock.syncLayout();
-}
-
 function updateInspectorBadge(data) {
   const openTasks = data.tasks.filter((task) => task.status !== "completed").length;
-  const value = (data.sessionFiles || data.files).length || openTasks;
+  const value = data.sessionFiles.length || openTasks;
   els.inspectorBadge.hidden = !value;
   els.inspectorBadge.textContent = value > 99 ? "99+" : String(value || "");
   const needsAttention = els.btnInspector.classList.contains("needs-attention");
-  const previewCount = window.FilePreviewDock && typeof FilePreviewDock.tabCount === "function" ? FilePreviewDock.tabCount() : 0;
-  const previewHidden = previewCount > 0 && window.FilePreviewDock && !FilePreviewDock.isOpen();
   const baseTip = state.inspectorOpen
-    ? "关闭会话审阅栏"
-    : needsAttention ? "会话已完成，打开审阅栏" : "打开会话审阅栏";
-  const tip = previewHidden
-    ? `${baseTip}（Ctrl+Alt+B 恢复 ${previewCount} 个文件预览）`
-    : `${baseTip}（Ctrl+Alt+B 切换文件预览）`;
-  PiTooltip.setText(els.btnInspector, tip);
-  els.btnInspector.setAttribute("aria-label", PiPlatform.shortcutText(tip));
+    ? "收起右侧栏"
+    : needsAttention ? "会话已完成，打开右侧栏" : "打开右侧栏";
+  PiTooltip.setText(els.btnInspector, `${baseTip}（Ctrl+Alt+B）`);
+  els.btnInspector.setAttribute("aria-label", baseTip);
 }
 
 function renderSessionInspector() {
   if (!els.sessionInspector) return;
+  if (state.inspectorTab === "preview" && !window.FilePreviewDock?.hasTabs()) state.inspectorTab = inspectorPreviousTab;
   const data = inspectorData();
   renderSessionChanges(data.sessionFiles);
-  if (!state.inspectorOpen) {
-    updateInspectorBadge(data);
-    return;
-  }
+  updateInspectorBadge(data);
+  window.FilePreviewDock?.syncSidebar();
+  if (!state.inspectorOpen) return;
+  const cwd = inspectorWorkspaceCwd();
+  inspectorTitle.textContent = cwd ? projectName(cwd) : "右侧栏";
+  PiTooltip.setText(inspectorTitle, cwd || "");
   renderInspectorTabs(data);
+  els.sessionInspectorBody.hidden = state.inspectorTab === "tree" || state.inspectorTab === "preview";
+  if (els.sessionInspectorBody.hidden) return;
   if (state.inspectorTab === "todo") els.sessionInspectorBody.innerHTML = renderInspectorTodo(data);
   else if (state.inspectorTab === "activity") els.sessionInspectorBody.innerHTML = renderInspectorActivity(data);
   else if (state.inspectorTab === "tool") {
     els.sessionInspectorBody.innerHTML = renderInspectorTool();
     hydrateInspectorTool();
   } else els.sessionInspectorBody.innerHTML = renderInspectorFiles(data);
-  updateInspectorBadge(data);
 }
 
 function scheduleSessionInspectorRender() {
@@ -576,15 +588,13 @@ function scheduleSessionInspectorRender() {
 }
 
 function setSessionInspectorSummary() {
-  // 审阅栏关闭时回到默认摘要；用户打开了某项操作详情（且正看着）时不抢焦点。
-  if (state.inspectorTab !== "tool" || !state.inspectorOpen) state.inspectorTab = "files";
-  state.inspectorExpandedFile = null;
   if (!state.inspectorOpen) els.btnInspector.classList.add("needs-attention");
   renderSessionInspector();
   scheduleSessionFileChangesRefresh();
 }
 
 function setSessionInspectorOpen(open, save = true) {
+  const restoreFocus = !open && els.sessionInspector.contains(document.activeElement);
   state.inspectorOpen = !!open;
   els.sessionInspector.hidden = !state.inspectorOpen;
   els.sessionWorkspace.classList.toggle("inspector-open", state.inspectorOpen);
@@ -593,9 +603,10 @@ function setSessionInspectorOpen(open, save = true) {
   els.btnInspector.setAttribute("aria-expanded", state.inspectorOpen ? "true" : "false");
   document.documentElement.dataset.inspectorOpen = state.inspectorOpen ? "true" : "false";
   // 本函数在脚本加载期就会被初始化调用，此时后加载的 sidebar-layout.js 还没定义 setSidebarCollapsed。
-  if (state.inspectorOpen && window.innerWidth <= 1050 && typeof setSidebarCollapsed === "function") {
+  if (state.inspectorOpen && !state.sidebarCollapsed && window.innerWidth <= 1050 && typeof setSidebarCollapsed === "function") {
     setSidebarCollapsed(true, false);
   }
+  if (state.inspectorOpen && state.inspectorTab === "preview" && window.ArtifactDock?.isOpen()) ArtifactDock.close();
   if (save) {
     try { localStorage.setItem(SESSION_INSPECTOR_STORAGE_KEY, state.inspectorOpen ? "1" : "0"); } catch { /* ignore */ }
   }
@@ -604,38 +615,57 @@ function setSessionInspectorOpen(open, save = true) {
     inspectorWorkspaceRefreshTimer = null;
   }
   renderSessionInspector();
-  notifyRightDocksLayout();
+  window.ArtifactDock?.syncLayout();
   if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
+  if (restoreFocus) els.btnInspector.focus();
+}
+
+function selectInspectorTab(tab, save = true) {
+  if (tab === "preview" && state.inspectorTab !== "preview") inspectorPreviousTab = state.inspectorTab;
+  if (tab === "workspace" || tab === "files") inspectorChangesTab = tab;
+  if (state.inspectorTab !== tab) state.inspectorExpandedFile = null;
+  state.inspectorTab = tab;
+  if (save && tab !== "tool" && tab !== "preview") {
+    try { localStorage.setItem(SESSION_INSPECTOR_TAB_KEY, tab); } catch { /* ignore */ }
+  }
+  setSessionInspectorOpen(true, !state.inspectorOpen && tab !== "preview");
 }
 
 function applySessionInspectorWidth(width, save = false) {
   const value = Math.round(Math.min(SESSION_INSPECTOR_MAX_WIDTH, Math.max(SESSION_INSPECTOR_MIN_WIDTH, width)));
   els.sessionWorkspace.style.setProperty("--session-inspector-width", `${value}px`);
-  els.sessionInspector.style.setProperty("--session-inspector-width", `${value}px`);
-  notifyRightDocksLayout();
+  window.ArtifactDock?.syncLayout();
   if (save) {
     try { localStorage.setItem(SESSION_INSPECTOR_WIDTH_KEY, String(value)); } catch { /* ignore */ }
   }
 }
 
-els.btnInspector.addEventListener("click", () => setSessionInspectorOpen(!state.inspectorOpen));
+function toggleSessionInspector() {
+  setSessionInspectorOpen(!state.inspectorOpen);
+}
+
+els.btnInspector.addEventListener("click", toggleSessionInspector);
+Shortcuts.register({
+  keys: "Ctrl+Alt+B",
+  group: "会话与导航",
+  desc: "打开 / 收起右侧栏",
+  run: toggleSessionInspector,
+});
 els.sessionChanges.addEventListener("click", () => {
-  state.inspectorTab = "files";
-  state.inspectorExpandedFile = null;
-  setSessionInspectorOpen(true);
+  selectInspectorTab("files", false);
   scheduleSessionFileChangesRefresh(0);
 });
 els.sessionInspectorClose.addEventListener("click", () => setSessionInspectorOpen(false));
-els.sessionInspectorTabs.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-inspector-tab]");
+inspectorNavigation.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
   if (!button) return;
-  state.inspectorTab = button.dataset.inspectorTab;
-  try {
-    if (state.inspectorTab !== "tool") localStorage.setItem(SESSION_INSPECTOR_TAB_KEY, state.inspectorTab);
-  } catch { /* ignore */ }
-  state.inspectorExpandedFile = null;
-  renderSessionInspector();
-  scheduleInspectorWorkspaceRefresh(0);
+  const view = button.dataset.inspectorView;
+  const tab = view === "changes" ? inspectorChangesTab : view || button.dataset.inspectorTab;
+  if (tab) selectInspectorTab(tab);
+  else if (button.hasAttribute("data-inspector-refresh")) {
+    if (state.inspectorTab === "workspace") scheduleInspectorWorkspaceRefresh(0);
+    else scheduleSessionFileChangesRefresh(0);
+  }
 });
 els.sessionInspectorBody.addEventListener("click", async (event) => {
   const gitButton = event.target.closest('[data-inspector-action="git"]');
@@ -646,8 +676,13 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
   const toolRow = event.target.closest("[data-inspector-tool]");
   if (toolRow) {
     state.inspectorToolId = toolRow.dataset.inspectorTool;
-    state.inspectorTab = "tool";
-    renderSessionInspector();
+    selectInspectorTab("tool");
+    els.sessionInspectorBody.querySelector('[data-inspector-action="activity"]')?.focus();
+    return;
+  }
+  if (event.target.closest('[data-inspector-action="activity"]')) {
+    selectInspectorTab("activity");
+    els.sessionInspectorTabs.querySelector('[data-inspector-view="activity"]').focus();
     return;
   }
   if (event.target.closest("[data-inspector-tool-copy]")) {
@@ -655,11 +690,19 @@ els.sessionInspectorBody.addEventListener("click", async (event) => {
     if (body) await copyText(body.textContent || "", "详情已复制");
     return;
   }
-  const fileButton = event.target.closest("[data-inspector-file]");
+  const fileButton = event.target.closest("[data-inspector-file], [data-inspector-preview]");
   if (!fileButton) return;
-  const index = Number(fileButton.dataset.inspectorFile);
+  const preview = fileButton.hasAttribute("data-inspector-preview");
+  const index = Number(preview ? fileButton.dataset.inspectorPreview : fileButton.dataset.inspectorFile);
   const file = inspectorData().files[index];
   if (!file) return;
+  if (preview) {
+    const base = file.workspaceChanged && (file.untracked || file.status === "added") ? "" : undefined;
+    const path = file.absolutePath || file.path;
+    const opened = await FilePreviewDock.open({ path, cwd: file.cwd || "", base, displayPath: file.displayPath, source: true });
+    if (opened === false) await api.openPath(path, file.cwd || "", "");
+    return;
+  }
   const fileKey = inspectorFileKey(file);
   state.inspectorExpandedFile = state.inspectorExpandedFile === fileKey ? null : fileKey;
   renderSessionInspector();
@@ -695,7 +738,7 @@ els.sessionInspectorResizer.addEventListener("dblclick", () => {
 
 PiResizer.bind(els.sessionInspectorResizer, {
   axis: "x",
-  label: "调整审阅栏宽度",
+  label: "调整右侧栏宽度",
   value: () => els.sessionInspector.getBoundingClientRect().width,
   onStep: (delta) => applySessionInspectorWidth(els.sessionInspector.getBoundingClientRect().width + delta, true),
   onReset: () => applySessionInspectorWidth(SESSION_INSPECTOR_DEFAULT_WIDTH, true),
@@ -718,7 +761,8 @@ window.addEventListener("resize", () => {
   try { saved = localStorage.getItem(SESSION_INSPECTOR_STORAGE_KEY); } catch { /* ignore */ }
   try { savedWidth = parseInt(localStorage.getItem(SESSION_INSPECTOR_WIDTH_KEY), 10) || SESSION_INSPECTOR_DEFAULT_WIDTH; } catch { /* ignore */ }
   try { savedTab = localStorage.getItem(SESSION_INSPECTOR_TAB_KEY); } catch { /* ignore */ }
-  if (savedTab && ["files", "workspace", "todo", "activity"].includes(savedTab)) state.inspectorTab = savedTab;
+  if (["files", "workspace", "tree", "todo", "activity"].includes(savedTab)) state.inspectorTab = savedTab;
+  if (savedTab === "files") inspectorChangesTab = savedTab;
   applySessionInspectorWidth(savedWidth);
   // 新用户默认关闭：首屏聚焦对话区；有待查看内容时审阅按钮会亮绿点提示
   const open = saved === "1";

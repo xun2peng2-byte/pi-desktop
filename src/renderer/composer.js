@@ -1642,9 +1642,10 @@ async function sendCurrentInput({ complementary = false } = {}) {
     }
   }
   const text = els.input.value.trim();
+  const compact = text.match(/^\/compact(?:\s+([\s\S]+))?$/i);
   const richHtml = typeof els.input.getRichHtml === "function" ? els.input.getRichHtml() : "";
-  const atts = state.pendingAttachments.slice();
-  const waitsForBackend = state.projectConnecting || state.sessionPreparing;
+  const atts = compact ? [] : state.pendingAttachments.slice();
+  const waitsForBackend = !compact && (state.projectConnecting || state.sessionPreparing);
   let staged = false;
 
   const clearSubmittedComposer = () => {
@@ -1686,6 +1687,23 @@ async function sendCurrentInput({ complementary = false } = {}) {
     }
     if (!text && !atts.length) return false;
     const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+    if (compact) {
+      if (state.isStreaming || state.runPhase === "compacting") {
+        toast("请等当前会话运行结束后再压缩", "warning");
+        return false;
+      }
+      clearSubmittedComposer();
+      hideSlashPopup();
+      try {
+        const result = await api.command({ type: "compact", customInstructions: compact[1], __sessionFile: target.file });
+        if (!result?.success) throw new Error(result?.error || "压缩失败");
+        return true;
+      } catch (error) {
+        restoreSubmittedComposer();
+        toast(`上下文压缩失败：${errorText(error)}`, "error");
+        return false;
+      }
+    }
     const databases = atts.filter((att) => att.kind === "database");
     const chatReferences = atts.filter((att) => att.kind === "context-reference");
 
@@ -2007,11 +2025,11 @@ function updateSlashPopup() {
     return;
   }
   const query = match[1].toLowerCase();
-  // 桌面端自己的 /plan（计划模式）排在 pi 的命令前面
-  const desktopCommands = window.PlanMode
-    ? [{ name: "plan", description: "进入计划模式：先调研并给出方案，批准后再动手（可接要做的事）" }]
-    : [];
-  slashItems = [...desktopCommands, ...state.commands.filter((c) => c.name !== "plan")]
+  const desktopCommands = [{ name: "compact", description: "压缩当前会话上下文（可接压缩说明）" }];
+  if (window.PlanMode) {
+    desktopCommands.push({ name: "plan", description: "进入计划模式：先调研并给出方案，批准后再动手（可接要做的事）" });
+  }
+  slashItems = [...desktopCommands, ...state.commands.filter((c) => c.name !== "plan" && c.name !== "compact")]
     .filter((c) => c.name && c.name.toLowerCase().includes(query))
     .slice(0, 12);
   slashIndex = 0;

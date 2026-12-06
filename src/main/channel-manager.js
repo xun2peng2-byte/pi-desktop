@@ -265,6 +265,9 @@ function createChannelManager(deps) {
     const wasStreaming = channel.streaming;
     let preparedTurn = null;
     if (maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
+    if (wireCommand?.type === "compact" && (wasStreaming || channel.promptPending || channel.runPhase === "compacting")) {
+      return { type: "response", success: false, error: "请等当前会话运行结束后再压缩" };
+    }
     try {
       if (isPrompt && !wasStreaming) {
         resetAutoContinue(channel);

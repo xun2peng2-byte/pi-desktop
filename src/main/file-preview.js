@@ -176,11 +176,8 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
     const entry = byToken.get(token);
     if (!entry) return { ok: false, error: "预览已失效，请重新打开" };
     if (!git) throw new Error("文件预览服务没有配置 git，读取对照基线失败");
-    const root = await git.repoRoot(entry.dir);
-    if (!root) return { ok: true, base: null };
-    const relative = path.relative(root, entry.file).split(path.sep).join("/");
-    if (!relative || relative.startsWith("..")) return { ok: true, base: null };
-    const result = await git.runGit(["show", `HEAD:${relative}`], root);
+    // Git 自己解析文件目录相对仓库的位置，避免 Windows 长短路径混用导致找不到基线。
+    const result = await git.runGit(["show", `HEAD:./${path.basename(entry.file)}`], entry.dir);
     if (result.code !== 0 || result.truncated || result.stdout.length > TEXT_LIMIT) return { ok: true, base: null };
     return { ok: true, base: result.stdout };
   }

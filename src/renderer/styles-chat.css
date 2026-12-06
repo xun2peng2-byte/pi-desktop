@@ -990,37 +990,6 @@
 
 .queue-chips { max-width: var(--content-w); margin: 6px auto 0; width: calc(100% - 2 * var(--conversation-gutter)); display: flex; flex-direction: column; gap: 4px; }
 .queue-chips:empty { display: none; }
-.session-changes-bar {
-  flex-shrink: 0;
-  width: calc(100% - 2 * var(--conversation-gutter));
-  max-width: var(--content-w);
-  margin: 6px auto 0;
-  display: flex;
-  justify-content: flex-end;
-}
-.session-changes-bar[hidden] { display: none; }
-.session-changes {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  min-height: 34px;
-  max-width: 100%;
-  padding: 6px 13px;
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  background: var(--bg);
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background .15s, border-color .15s;
-}
-.session-changes:hover { background: var(--bg-hover); border-color: var(--text-faint); }
-.session-changes:focus-visible { outline: none; box-shadow: var(--ring); }
-.session-changes .add { color: var(--green); }
-.session-changes .del { color: var(--red); }
 .queue-chip { font-size: 12px; color: var(--text-dim); background: var(--tint); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .queue-chip .tag { color: var(--yellow); font-family: var(--mono); font-size: 11px; flex: none; }
 .queue-chip .tag.paused { color: var(--red); }
@@ -1237,12 +1206,35 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .composer-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 2px 8px 6px; }
 .composer-toolbar-left { display: flex; align-items: center; gap: 8px; flex: none; }
 .composer-toolbar-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1; min-width: 0; }
-.composer-submit { display: grid; flex: none; width: 34px; height: 34px; transform: translateY(-2px); }
+.composer-submit { display: inline-flex; flex: none; align-items: center; gap: 6px; transform: translateY(-2px); }
 /* 左侧圆形工具按钮（DSH 的 add / 附件）：浅灰底 28px 圆 */
 .composer-toolbar-left .icon-btn { width: 28px; min-width: 28px; height: 28px; padding: 0; border-radius: 50%; background: var(--dsh-selector); color: var(--text); }
 .composer-toolbar-left .icon-btn:hover { background: var(--dsh-selector-hover); color: var(--text); }
 .composer-toolbar-left .icon-btn svg { width: 15px; height: 15px; }
-.composer-submit > button { grid-area: 1 / 1; }
+.session-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-changes[hidden] { display: none; }
+.session-changes:hover, .session-changes[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.session-changes:focus-visible { outline: none; box-shadow: var(--ring); }
+.session-changes .add { color: var(--green); }
+.session-changes .del { color: var(--red); }
+@container conversation (max-width: 660px) {
+  .session-changes :is(.add, .del) { display: none; }
+}
 .composer-send-mode { color: var(--text-faint); font-size: 11px; white-space: nowrap; }
 .composer-send-mode[hidden] { display: none; }
 
@@ -1315,8 +1307,9 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .btn-stop { background: var(--diff-del-bg); border-color: transparent; color: var(--red); font-weight: 550; }
 .btn-stop:hover { border-color: var(--red); }
 
-/* 发送与停止共用一个固定操作位，切换状态不推动模型选择器。 */
+/* 运行中可以同时显示发送和停止，每个按钮都保持圆形。 */
 #btn-send, #btn-stop {
+  flex: none;
   width: 34px;
   height: 34px;
   padding: 0;

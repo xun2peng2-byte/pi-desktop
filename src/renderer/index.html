@@ -190,7 +190,7 @@
 
       <div id="session-workspace" class="session-workspace">
       <div class="chat-surface">
-      <!-- 会话头部在中栏内：右侧停靠栏（文件预览 / Artifact / 审阅）与它并列，占满窗口高度 -->
+      <!-- 会话头部与右侧栏并列 -->
       <header id="topbar">
         <div class="topbar-left">
           <input id="session-name" class="session-name" type="text" placeholder="新会话" spellcheck="false" aria-label="会话名称" />
@@ -214,10 +214,6 @@
           <button id="btn-git" class="topbar-action" type="button" data-tip="当前项目 Git 分支与变更" aria-label="当前项目 Git 分支与变更">
             <svg viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.8"/><circle cx="4.5" cy="12" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.8v4.4M11.5 7.8c0 2.4-2.4 3-4.6 2.2"/></svg>
             <span id="btn-git-label">Git</span>
-          </button>
-          <button id="btn-changes" class="topbar-action" type="button" data-tip="查看当前项目的改动（相对上次提交）" aria-label="查看改动" aria-pressed="false" hidden>
-            <svg viewBox="0 0 16 16"><path d="M4 3.5h8M4 8h8M4 12.5h5"/></svg>
-            <span id="btn-changes-label">改动</span>
           </button>
           <div class="picker-anchor topbar-more-anchor">
             <button id="btn-topbar-more" class="topbar-action icon-only" type="button" data-tip="更多：导出、会话分支、SSH 连接" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-more-menu">
@@ -247,7 +243,7 @@
               </button>
             </div>
           </div>
-          <button id="btn-inspector" class="topbar-action icon-only rightbar-toggle" type="button" data-tip="打开右侧栏：会话审阅（Ctrl+Alt+B 切换文件预览）" aria-label="打开右侧栏" aria-expanded="false">
+          <button id="btn-inspector" class="topbar-action icon-only rightbar-toggle" type="button" data-tip="打开右侧栏（Ctrl+Alt+B）" aria-label="打开右侧栏" aria-controls="session-inspector" aria-expanded="false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.4"/><path d="M9.9 2.8v10.4"/></svg>
             <span id="inspector-badge" class="topbar-action-badge" hidden></span>
           </button>
@@ -288,9 +284,6 @@
       <div id="todo-panel" class="todo-panel hidden"></div>
 
       <div id="streaming-indicator" class="streaming-indicator hidden" role="status" aria-live="off"></div>
-      <div id="session-changes-bar" class="session-changes-bar" hidden>
-        <button id="session-changes" class="session-changes" type="button" aria-controls="session-inspector" aria-expanded="false"></button>
-      </div>
       <div id="composer">
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
@@ -322,6 +315,7 @@
               <div id="db-ref-popover" class="composer-db-popover hidden"></div>
               <div id="ssh-ref-popover" class="composer-db-popover hidden"></div>
             </div>
+            <button id="session-changes" class="session-changes" type="button" aria-controls="session-inspector" aria-expanded="false" hidden></button>
           </div>
           <div class="composer-toolbar-right">
             <div id="composer-metrics" class="composer-metrics" aria-label="运行指标" hidden></div>
@@ -363,27 +357,55 @@
         <div class="artifact-dock-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
         <div class="artifact-dock-body"></div>
       </aside>
-      <aside id="file-preview-dock" class="file-preview-dock" aria-label="文件预览" hidden>
-        <div class="fp-resizer" data-tip="拖拽调整宽度 · 双击恢复默认" aria-hidden="true"></div>
-        <div class="fp-tabs"></div>
-        <div class="fp-work">
-          <nav class="fp-pane" aria-label="改动与文件"></nav>
-          <div class="fp-main">
-            <div class="fp-head"></div>
-            <div class="fp-body"></div>
-          </div>
-        </div>
-      </aside>
-      <aside id="session-inspector" class="session-inspector" aria-label="会话审阅" hidden>
-        <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整审阅栏宽度 · 双击恢复默认" aria-hidden="true"></div>
+      <aside id="session-inspector" class="session-inspector" aria-label="右侧栏" hidden>
+        <div id="session-inspector-resizer" class="session-inspector-resizer" data-tip="拖拽调整右侧栏宽度 · 双击恢复默认"></div>
         <div class="session-inspector-head">
-          <div class="session-inspector-title">会话审阅</div>
-          <button id="session-inspector-close" class="session-inspector-close" type="button" data-tip="关闭审阅栏" aria-label="关闭审阅栏">
+          <div class="session-inspector-title">右侧栏</div>
+          <button id="session-inspector-close" class="session-inspector-close" type="button" data-tip="收起右侧栏" aria-label="收起右侧栏">
             <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
-        <div id="session-inspector-tabs" class="session-inspector-tabs" role="tablist" aria-label="审阅内容"></div>
+        <div id="session-inspector-navigation">
+          <div id="session-inspector-tabs" class="session-inspector-tabs" role="group" aria-label="右侧栏视图">
+            <button type="button" class="session-inspector-tab" data-inspector-view="changes" aria-pressed="true">改动<span class="session-inspector-tab-count" hidden></span></button>
+            <button type="button" class="session-inspector-tab" data-inspector-view="tree" aria-pressed="false">文件</button>
+            <button type="button" class="session-inspector-tab" data-inspector-view="todo" aria-pressed="false">任务<span class="session-inspector-tab-count" hidden></span></button>
+            <button type="button" class="session-inspector-tab" data-inspector-view="activity" aria-pressed="false">活动</button>
+            <button type="button" class="session-inspector-tab" data-inspector-view="preview" aria-pressed="false" hidden>预览</button>
+          </div>
+          <div id="session-inspector-scope" class="session-inspector-scope" hidden>
+            <div class="fp-seg" role="group" aria-label="改动范围">
+              <button type="button" data-inspector-tab="workspace" aria-pressed="true">工作区</button>
+              <button type="button" data-inspector-tab="files" aria-pressed="false">本会话</button>
+            </div>
+            <button type="button" class="fp-icon" data-inspector-refresh data-tip="刷新改动" aria-label="刷新改动">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.6-3.7M13 2.5v3h-3"/></svg>
+            </button>
+          </div>
+        </div>
         <div id="session-inspector-body" class="session-inspector-body"></div>
+        <div id="inspector-file-tree" class="fp-pane" aria-label="项目文件" hidden></div>
+        <div id="file-preview-dock" class="file-preview-dock" aria-label="文件预览" hidden>
+          <div class="fp-tabs"></div>
+          <div class="fp-head">
+            <div class="fp-path"></div>
+            <div class="fp-head-tools">
+              <div class="fp-head-actions"></div>
+              <div class="picker-anchor">
+                <button id="fp-file-actions" class="fp-icon" type="button" data-tip="文件操作" aria-label="文件操作" aria-haspopup="menu" aria-expanded="false" aria-controls="fp-file-menu">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.4"/></svg>
+                </button>
+                <div id="fp-file-menu" class="ui-menu fp-file-menu hidden" role="menu" aria-label="文件操作">
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="reload">重新读取文件</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="copy">复制绝对路径</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="reveal">显示文件位置</button>
+                  <button class="ui-menu-item" type="button" role="menuitem" data-act="open">用默认应用打开</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="fp-body"></div>
+        </div>
       </aside>
       </div>
       </section>
@@ -616,8 +638,8 @@
   <div id="boot-screen" class="boot-screen">
     <div class="boot-card">
       <div class="boot-logo">π</div>
-      <div id="boot-message">正在启动 pi…</div>
-      <div class="boot-bar"><span></span></div>
+      <div id="boot-message">这是 PI Desktop 的应用入口。完整界面需要在桌面端运行。</div>
+      <div class="boot-bar" hidden><span></span></div>
     </div>
   </div>
 
@@ -638,7 +660,14 @@
     </button>
   </div>
 
-  <!-- 经典脚本仍共享 renderer 状态，但加载顺序集中在一个可测试的清单中。 -->
-  <script src="renderer-script-manifest.js"></script>
+  <!-- 只有桌面宿主提供 preload 接口时才启动渲染进程。 -->
+  <template id="renderer-entry"><script src="renderer-script-manifest.js"></script></template>
+  <script>
+    if (window.piDesktop) {
+      document.getElementById("boot-message").textContent = "正在启动 pi…";
+      document.querySelector("#boot-screen .boot-bar").hidden = false;
+      document.write(document.getElementById("renderer-entry").innerHTML);
+    }
+  </script>
 </body>
 </html>

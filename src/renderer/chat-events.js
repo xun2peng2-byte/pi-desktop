@@ -91,13 +91,12 @@ function handleEvent(raw) {
       : event.type === "tool_execution_start" ? "tool"
         : event.type === "tool_execution_end" ? "thinking"
           : event.type === "compaction_start" ? "compacting"
-            : event.type === "compaction_end" ? "thinking"
-              : event.type === "auto_retry_start" ? "retrying"
-                : event.type === "auto_retry_end" ? "thinking"
-                  : event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method) ? "waiting"
-                    : event.type === "agent_end" ? (event.willRetry || event.autoRetryPending ? "retrying" : "finishing")
-                      : event.type === "agent_settled" ? (event.autoRetryPending ? "retrying" : null)
-                        : null;
+            : event.type === "auto_retry_start" ? "retrying"
+              : event.type === "auto_retry_end" ? "thinking"
+                : event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method) ? "waiting"
+                  : event.type === "agent_end" ? (event.willRetry || event.autoRetryPending ? "retrying" : "finishing")
+                    : event.type === "agent_settled" ? (event.autoRetryPending ? "retrying" : null)
+                      : null;
   if (eventPhase && (!__sf || __sf === state.activeFile)) setRunPhase(eventPhase);
   if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile)) setRunPhase(null);
   const eventFile = __sf || state.activeFile;
@@ -583,7 +582,7 @@ function handleEvent(raw) {
 
     case "compaction_end": {
       compactionCachePending = false;
-      if (state.isStreaming) setRunPhase("thinking");
+      setRunPhase(state.isStreaming ? "thinking" : null);
       setStatusEntry("compaction", null);
       if (event.result) {
         appendBlock({

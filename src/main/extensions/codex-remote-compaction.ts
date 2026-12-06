@@ -23,6 +23,8 @@ export const REMOTE_COMPACTION_SUMMARY = "[PI Desktop: OpenAI Codex remote compa
 
 const CODEX_PROVIDER = "openai-codex";
 const CODEX_API = "openai-codex-responses";
+const RESPONSES_API = "openai-responses";
+const RESPONSES_COMPACTION_SUMMARY = "[PI Desktop: OpenAI Responses remote compaction]";
 const DEFAULT_BASE_URL = "https://chatgpt.com/backend-api";
 const ALLOWED_TOOL_CALL_PROVIDERS = new Set(["openai", CODEX_PROVIDER, "opencode"]);
 
@@ -31,7 +33,8 @@ type JsonObject = Record<string, any>;
 export interface RemoteCompactionDetails {
   kind: typeof REMOTE_COMPACTION_KIND;
   version: 1;
-  provider: typeof CODEX_PROVIDER;
+  provider: string;
+  api?: typeof CODEX_API | typeof RESPONSES_API;
   model: string;
   output: JsonObject[];
   readFiles: string[];
@@ -57,8 +60,22 @@ function applyCodexFastMode(payload: JsonObject): JsonObject {
 
 export function isRemoteCompactionDetails(value: unknown): value is RemoteCompactionDetails {
   if (!isObject(value) || value.kind !== REMOTE_COMPACTION_KIND || value.version !== 1) return false;
-  if (value.provider !== CODEX_PROVIDER || typeof value.model !== "string" || !Array.isArray(value.output)) return false;
+  if (typeof value.provider !== "string" || typeof value.model !== "string" || !Array.isArray(value.output)) return false;
+  if (value.api !== RESPONSES_API && (value.provider !== CODEX_PROVIDER || (value.api !== undefined && value.api !== CODEX_API))) return false;
   return value.output.every(isObject) && value.output.some((item) => item.type === "compaction");
+}
+
+function isCodexModel(model: ExtensionContext["model"]) {
+  return model?.provider === CODEX_PROVIDER && model.api === CODEX_API;
+}
+
+function isResponsesGpt(model: ExtensionContext["model"]) {
+  return model?.api === RESPONSES_API && /(?:^|\/)gpt-/i.test(model.id);
+}
+
+function checkpointMatches(details: unknown, model: JsonObject): details is RemoteCompactionDetails {
+  return isRemoteCompactionDetails(details) && details.provider === model.provider
+    && (details.api === RESPONSES_API ? model.api === RESPONSES_API && details.model === model.id : model.api === CODEX_API);
 }
 
 function resolveResponsesUrl(baseUrl?: string): string {
@@ -77,28 +94,25 @@ function extractAccountId(token: string): string {
   return accountId;
 }
 
-function previousCompaction(event: SessionBeforeCompactEvent): JsonObject | undefined {
-  for (let index = event.branchEntries.length - 1; index >= 0; index -= 1) {
-    const entry = event.branchEntries[index] as JsonObject;
-    if (entry.type === "compaction") return entry;
-  }
-  return undefined;
+function activeCompaction(ctx: ExtensionContext) {
+  const first = ctx.sessionManager.buildContextEntries()[0];
+  return first?.type === "compaction" ? first : undefined;
 }
 
-function previousInput(event: SessionBeforeCompactEvent): JsonObject[] {
-  const entry = previousCompaction(event);
-  if (isRemoteCompactionDetails(entry?.details)) return entry.details.output;
-  if (!event.preparation.previousSummary) return [];
+function previousInput(summary: string | undefined, model: JsonObject, entry?: JsonObject): JsonObject[] {
+  if (!summary) return [];
+  const details = entry?.details;
+  if (checkpointMatches(details, model)) return details.output;
   return [{
     role: "user",
     content: [{
       type: "input_text",
-      text: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${event.preparation.previousSummary}\n</summary>`,
+      text: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${summary}\n</summary>`,
     }],
   }];
 }
 
-function buildInput(event: SessionBeforeCompactEvent, model: JsonObject): JsonObject[] {
+function buildInput(event: SessionBeforeCompactEvent, model: JsonObject, previous?: JsonObject): JsonObject[] {
   const messages = convertToLlm([
     ...event.preparation.messagesToSummarize,
     ...event.preparation.turnPrefixMessages,
@@ -109,7 +123,7 @@ function buildInput(event: SessionBeforeCompactEvent, model: JsonObject): JsonOb
     ALLOWED_TOOL_CALL_PROVIDERS,
     { includeSystemPrompt: false },
   ) as JsonObject[];
-  return [...previousInput(event), ...converted];
+  return [...previousInput(event.preparation.previousSummary, model, previous), ...converted];
 }
 
 function buildTools(pi: ExtensionAPI, model: JsonObject): JsonObject[] {
@@ -204,49 +218,41 @@ function fileDetails(event: SessionBeforeCompactEvent) {
   };
 }
 
-function findMagicCompaction(ctx: ExtensionContext): JsonObject | undefined {
-  if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return undefined;
-  const branch = ctx.sessionManager.getBranch();
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (entry.type !== "compaction") continue;
-    return entry.fromHook === true && (entry.details as JsonObject | undefined)?.source === "magic-context"
-      ? entry as JsonObject
-      : undefined;
-  }
-  return undefined;
-}
-
-function messagesBeforeMagicCompaction(ctx: ExtensionContext, compaction: JsonObject) {
+function entriesBeforeMagicCompaction(ctx: ExtensionContext, compaction: JsonObject) {
   const entries = ctx.sessionManager.getBranch();
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const parentEntries = buildContextEntries(entries, compaction.parentId, byId);
-  const firstKeptIndex = parentEntries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
-  if (firstKeptIndex < 0) throw new Error("Codex remote compaction boundary is missing from the session branch");
-  return parentEntries.slice(0, firstKeptIndex).flatMap(sessionEntryToContextMessages);
+  const firstKeptIndex = compaction.firstKeptEntryId === compaction.id
+    ? parentEntries.length
+    : parentEntries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+  if (firstKeptIndex < 0) throw new Error("Remote compaction boundary is missing from the session branch");
+  return parentEntries.slice(0, firstKeptIndex);
 }
 
 async function replaceMagicCompaction(pi: ExtensionAPI, ctx: ExtensionContext, payload: JsonObject) {
-  const compaction = findMagicCompaction(ctx);
-  if (!compaction) return undefined;
+  const compaction = activeCompaction(ctx);
+  if (!compaction?.fromHook || (compaction.details as JsonObject | undefined)?.source !== "magic-context") return undefined;
+  const summarized = entriesBeforeMagicCompaction(ctx, compaction);
+  const first = summarized[0];
+  const previous = first?.type === "compaction" ? first : undefined;
   const event = {
     preparation: {
       firstKeptEntryId: compaction.firstKeptEntryId,
-      messagesToSummarize: messagesBeforeMagicCompaction(ctx, compaction),
+      messagesToSummarize: (previous ? summarized.slice(1) : summarized).flatMap(sessionEntryToContextMessages),
       turnPrefixMessages: [],
       isSplitTurn: false,
       tokensBefore: compaction.tokensBefore,
-      previousSummary: undefined,
+      previousSummary: previous?.summary,
       fileOps: { read: new Set<string>(), edited: new Set<string>() },
     },
     branchEntries: ctx.sessionManager.getBranch(),
     signal: ctx.signal,
   } as unknown as SessionBeforeCompactEvent;
-  const result = await compactWithCodex(pi, event, ctx);
+  const result = await compactRemotely(pi, event, ctx, previous);
   if (!result) return undefined;
   const input = payload.input as JsonObject[];
   const markerIndex = input.findIndex((item) => JSON.stringify(item).includes(compaction.summary));
-  if (markerIndex < 0) throw new Error("Codex Magic Context compaction marker is missing from provider input");
+  if (markerIndex < 0) throw new Error("Magic Context compaction marker is missing from provider input");
   const nextPayload = {
     ...payload,
     input: input.flatMap((item, index) => index === markerIndex ? result.details.output : [item]),
@@ -266,6 +272,7 @@ export async function compactWithCodex(
   pi: ExtensionAPI,
   event: SessionBeforeCompactEvent,
   ctx: ExtensionContext,
+  previous?: JsonObject,
 ) {
   const model = ctx.model as JsonObject | undefined;
   if (!model || model.provider !== CODEX_PROVIDER || model.api !== CODEX_API) return undefined;
@@ -277,8 +284,8 @@ export async function compactWithCodex(
     model: model.id,
     store: false,
     stream: true,
-    instructions: ctx.getSystemPrompt(),
-    input: [...buildInput(event, model), { type: "compaction_trigger" }],
+    instructions: compactionInstructions(event, ctx),
+    input: [...buildInput(event, model, previous), { type: "compaction_trigger" }],
     tools: buildTools(pi, model),
     tool_choice: "auto",
     parallel_tool_calls: true,
@@ -294,34 +301,69 @@ export async function compactWithCodex(
     signal: event.signal,
   });
   const result = await parseCompactionResponse(response);
+  return createCompaction(event, model, result, body.service_tier);
+}
+
+function compactionInstructions(event: SessionBeforeCompactEvent, ctx: ExtensionContext) {
+  return [ctx.getSystemPrompt(), event.customInstructions].filter(Boolean).join("\n\n");
+}
+
+async function compactWithResponses(event: SessionBeforeCompactEvent, ctx: ExtensionContext, previous?: JsonObject) {
+  const model = ctx.model!;
+  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+  if (!auth.ok) throw new Error(auth.error);
+  const url = new URL(auth.baseUrl || model.baseUrl);
+  const path = url.pathname.replace(/\/+$/, "");
+  url.pathname = `${path.endsWith("/responses") ? path : `${path}/responses`}/compact`;
+  const headers = new Headers({ ...model.headers, ...auth.headers });
+  if (auth.apiKey && !headers.has("authorization")) headers.set("Authorization", `Bearer ${auth.apiKey}`);
+  headers.set("content-type", "application/json");
+  headers.set("accept", "application/json");
+  const response = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ model: model.id, instructions: compactionInstructions(event, ctx), input: buildInput(event, model, previous) }),
+    signal: event.signal,
+  });
+  if (!response.ok) throw new Error(`OpenAI Responses compaction failed (${response.status}): ${await response.text()}`);
+  const result = await response.json() as JsonObject;
+  if (!Array.isArray(result?.output) || !result.output.every(isObject) || !result.output.some((item: JsonObject) =>
+    item.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0)) {
+    throw new Error("OpenAI Responses compaction returned no encrypted compaction item");
+  }
+  return createCompaction(event, model, { output: result.output, usage: result.usage, serviceTier: result.service_tier });
+}
+
+function compactRemotely(pi: ExtensionAPI, event: SessionBeforeCompactEvent, ctx: ExtensionContext, previous?: JsonObject) {
+  return isResponsesGpt(ctx.model) ? compactWithResponses(event, ctx, previous) : compactWithCodex(pi, event, ctx, previous);
+}
+
+function createCompaction(event: SessionBeforeCompactEvent, model: JsonObject, result: JsonObject, requestTier?: string) {
   const details: RemoteCompactionDetails = {
     kind: REMOTE_COMPACTION_KIND,
     version: 1,
-    provider: CODEX_PROVIDER,
+    provider: model.provider,
+    api: model.api,
     model: model.id,
     output: result.output,
     ...fileDetails(event),
   };
   return {
-    summary: REMOTE_COMPACTION_SUMMARY,
+    summary: model.api === RESPONSES_API ? RESPONSES_COMPACTION_SUMMARY : REMOTE_COMPACTION_SUMMARY,
     firstKeptEntryId: event.preparation.firstKeptEntryId,
     tokensBefore: event.preparation.tokensBefore,
-    usage: repriceUsage({ ...toUsage(result.usage), serviceTier: resolveServiceTier(result.serviceTier, body.service_tier || "default") }, model.cost, Date.now(), CODEX_PROVIDER),
+    usage: repriceUsage({ ...toUsage(result.usage), serviceTier: resolveServiceTier(result.serviceTier, requestTier || "default") }, model.cost, Date.now(), model.provider),
     details,
   };
 }
 
-function firstRemoteCompaction(ctx: ExtensionContext): RemoteCompactionDetails | undefined {
-  const first = ctx.sessionManager.buildContextEntries()[0] as JsonObject | undefined;
-  return first?.type === "compaction" && isRemoteCompactionDetails(first.details) ? first.details : undefined;
-}
-
 export function replayRemoteCompaction(payload: unknown, ctx: ExtensionContext): unknown {
-  if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API || !isObject(payload) || !Array.isArray(payload.input)) return payload;
-  const details = firstRemoteCompaction(ctx);
-  if (!details) return payload;
-  const markerIndex = payload.input.findIndex((item) => JSON.stringify(item).includes(REMOTE_COMPACTION_SUMMARY));
-  if (markerIndex < 0) throw new Error("Codex compaction marker is missing from provider input");
+  if (!ctx.model || !isObject(payload) || !Array.isArray(payload.input)) return payload;
+  const entry = activeCompaction(ctx);
+  const details = entry?.details;
+  if (!entry || !checkpointMatches(details, ctx.model)) return payload;
+  const markerIndex = payload.input.findIndex((item) => JSON.stringify(item).includes(entry.summary));
+  if (markerIndex < 0) throw new Error("Remote compaction marker is missing from provider input");
   return {
     ...payload,
     input: payload.input.flatMap((item, index) => index === markerIndex ? details.output : [item]),
@@ -366,9 +408,9 @@ export default function codexRemoteCompactionExtension(pi: ExtensionAPI) {
     streamSimple: (model, context, options) => streamCodexSubscription(model as any, context, options),
   });
   pi.on("session_before_compact", async (event, ctx) => {
-    if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return undefined;
+    if (!isCodexModel(ctx.model) && !isResponsesGpt(ctx.model)) return undefined;
     try {
-      const compaction = await compactWithCodex(pi, event, ctx);
+      const compaction = await compactRemotely(pi, event, ctx, activeCompaction(ctx));
       return compaction ? { compaction } : undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -377,11 +419,13 @@ export default function codexRemoteCompactionExtension(pi: ExtensionAPI) {
     }
   });
   pi.on("before_provider_request", async (event, ctx) => {
-    if (ctx.model?.provider !== CODEX_PROVIDER || ctx.model.api !== CODEX_API) return event.payload;
+    const codex = isCodexModel(ctx.model);
+    if (!codex && !isResponsesGpt(ctx.model)) return event.payload;
     if (!isObject(event.payload) || !Array.isArray(event.payload.input)) return event.payload;
     try {
       const replaced = await replaceMagicCompaction(pi, ctx, event.payload);
-      return applyCodexFastMode((replaced || replayRemoteCompaction(event.payload, ctx)) as JsonObject);
+      const payload = replaced || replayRemoteCompaction(event.payload, ctx);
+      return codex ? applyCodexFastMode(payload as JsonObject) : payload;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(message, "error");

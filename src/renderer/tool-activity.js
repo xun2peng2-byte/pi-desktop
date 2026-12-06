@@ -370,6 +370,7 @@ const TURN_FILE_STATUS = {
   deleted: { glyph: "D", label: "删除" },
   renamed: { glyph: "R", label: "重命名" },
   untracked: { glyph: "?", label: "未跟踪" },
+  conflict: { glyph: "U", label: "冲突" },
   modified: { glyph: "M", label: "修改" },
 };
 const TURN_FILES_PREVIEW_LIMIT = 3;
@@ -430,7 +431,7 @@ function renderTurnFiles(el, block) {
       `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
       (file.status !== "deleted" && window.FilePreviewDock
-        ? `<button type="button" class="turn-file-preview" data-fp-open="${escapeHtml(file.path)}" data-fp-cwd="${escapeHtml(file.cwd || block.cwd || state.cwd || "")}" ` +
+        ? `<button type="button" class="turn-file-preview" data-fp-open="${escapeHtml(file.path)}" data-fp-cwd="${escapeHtml(file.cwd || block.cwd || state.cwd || "")}" data-fp-source ` +
           `data-tip="在侧栏预览 ${escapeHtml(file.path)}" aria-label="在侧栏预览 ${escapeHtml(file.path)}">${FILE_PREVIEW_ICON}</button>`
         : "") +
       '</div>' +
@@ -1440,7 +1441,7 @@ function toolFilePreviewButton(block) {
   const args = block.args || {};
   const target = [args.path, args.file_path, args.filePath].find((value) => typeof value === "string" && value.trim());
   if (!target) return "";
-  return `<button type="button" class="tool-file-preview" data-fp-open="${escapeHtml(target)}" ` +
+  return `<button type="button" class="tool-file-preview" data-fp-open="${escapeHtml(target)}" ${block.name === "read" ? "" : "data-fp-source "}` +
     `data-tip="在侧栏预览 ${escapeHtml(target)}" aria-label="在侧栏预览 ${escapeHtml(target)}">${FILE_PREVIEW_ICON}</button>`;
 }
 

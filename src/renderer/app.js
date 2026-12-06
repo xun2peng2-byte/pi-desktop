@@ -39,7 +39,6 @@ const els = {
   btnSend: $("btn-send"),
   btnStop: $("btn-stop"),
   streamingIndicator: $("streaming-indicator"),
-  sessionChangesBar: $("session-changes-bar"),
   sessionChanges: $("session-changes"),
   slashPopup: $("slash-popup"),
   contextRefPopup: $("context-ref-popup"),
@@ -206,7 +205,7 @@ const state = {
   todo: null, // todo/todo_batch 最新任务快照 { tasks: [...], nextId }
   todoCollapsed: true, // 每次进入会话默认折叠；当前会话内保留用户手动展开状态
   inspectorOpen: false,
-  inspectorTab: "files",
+  inspectorTab: "workspace",
   inspectorExpandedFile: null,
   inspectorToolId: null, // 右侧审阅栏当前展示的操作（聊天行或「活动」列表选中）
   stats: null,

@@ -17,6 +17,7 @@ const { buildCommandBatch, createNonce, createSentinelScanner } = require("./per
 const DEFAULT_POOL_SIZE = 2;
 const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 const STDERR_TAIL_LIMIT = 2000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function killTree(pid) {
   if (!pid) return;
@@ -108,47 +109,27 @@ class PersistentShell {
     if (this.onExit) this.onExit(this);
   }
 
-  run(command, cwd, { onData, signal, timeout }) {
+  run(command, cwd, { onData, signal }) {
     if (this.dead) return Promise.reject(new Error("持久 shell 已退出"));
     if (this.current) return Promise.reject(new Error("持久 shell 正忙"));
+    if (signal.aborted) return Promise.reject(new Error("aborted"));
     const seq = this.seq + 1;
     this.seq = seq;
 
     return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        if (timer) clearTimeout(timer);
-        if (signal) signal.removeEventListener("abort", onAbort);
-      };
       const finish = (error, exitCode) => {
         if (this.current && this.current.seq === seq) this.current = null;
-        cleanup();
+        signal.removeEventListener("abort", onAbort);
         if (error) reject(error);
         else resolve({ exitCode });
       };
-      const abort = () => {
+      const onAbort = () => {
+        this.scanner.flush();
         finish(new Error("aborted"));
+        // MSYS2 下难以单独终止当前命令的进程组，回收整个 shell。
         this.destroy();
       };
-      const timer = timeout ? setTimeout(() => {
-        // 先 settle 再销毁：销毁会以「已被回收」拒绝 pending，会把上报层的
-        // "timeout:<秒>" 文案覆盖掉。
-        // ponytail: 超时/取消直接杀掉整个 shell 再重建（~30ms），不做「只中断当前命令」。
-        // MSYS2 里精确定位当前命令的进程组不可靠；若超时成为高频路径，再改成
-        // 给每条命令起独立进程组后只杀该组。
-        finish(new Error(`timeout:${timeout}`));
-        this.destroy();
-      }, timeout * 1000) : null;
-      const onAbort = () => abort();
-
-      if (signal) {
-        if (signal.aborted) {
-          // 先登记 current 再走同一套清理，避免清理函数引用未定义的 timer
-          this.current = { seq, onData, finish };
-          abort();
-          return;
-        }
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
+      signal.addEventListener("abort", onAbort, { once: true });
       this.current = { seq, onData, finish };
       this.child.stdin.write(buildCommandBatch({ nonce: this.nonce, seq, command, cwd }), (error) => {
         if (error) this._fail(error);
@@ -167,14 +148,30 @@ class PersistentShell {
 function createShellPool({ shellPath, size = DEFAULT_POOL_SIZE, idleMs = DEFAULT_IDLE_MS }) {
   const idle = [];
   const busy = new Set();
-  const waiting = [];
+  const waiting = new Set();
   let disposed = false;
 
   const total = () => idle.length + busy.size;
   const wake = () => {
-    const next = waiting.shift();
+    const next = waiting.values().next().value;
     if (next) next();
   };
+
+  function waitForSlot(signal) {
+    return new Promise((resolve, reject) => {
+      const resume = () => {
+        waiting.delete(resume);
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        waiting.delete(resume);
+        reject(new Error("aborted"));
+      };
+      waiting.add(resume);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
 
   function discard(entry) {
     clearTimeout(entry.shell.idleTimer);
@@ -196,9 +193,10 @@ function createShellPool({ shellPath, size = DEFAULT_POOL_SIZE, idleMs = DEFAULT
     return null;
   }
 
-  async function acquire(cwd, env) {
+  async function acquire(cwd, env, signal) {
     const envKey = envKeyOf(env);
     while (!disposed) {
+      if (signal.aborted) throw new Error("aborted");
       const reuse = takeIdle(envKey);
       if (reuse) {
         busy.add(reuse);
@@ -218,7 +216,8 @@ function createShellPool({ shellPath, size = DEFAULT_POOL_SIZE, idleMs = DEFAULT
         busy.add(shell);
         return shell;
       }
-      await new Promise((resolve) => waiting.push(resolve));
+      await waitForSlot(signal);
+      if (signal.aborted) wake();
     }
     throw new Error("持久 shell 池已关闭");
   }
@@ -244,11 +243,21 @@ function createShellPool({ shellPath, size = DEFAULT_POOL_SIZE, idleMs = DEFAULT
     for (const entry of idle.splice(0)) discard(entry);
     for (const shell of busy) shell.destroy();
     busy.clear();
-    // 每个排队者都要唤醒：只唤醒一个的话，剩下的会永远挂在 acquire 上（exec 没有超时罩着 acquire）。
-    while (waiting.length) wake();
+    for (const resume of waiting) resume();
   }
 
   return { acquire, release, dispose };
+}
+
+function resolveTimeoutMs(timeout) {
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    throw new Error("Invalid timeout: must be a finite number of seconds");
+  }
+  const timeoutMs = timeout * 1000;
+  if (timeoutMs > MAX_TIMEOUT_MS) {
+    throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
+  }
+  return timeoutMs;
 }
 
 /**
@@ -260,11 +269,21 @@ function createPersistentShell({ shellPath, size, idleMs } = {}) {
   return {
     operations: {
       async exec(command, cwd, { onData, signal, timeout, env }) {
-        const shell = await pool.acquire(cwd, env || process.env);
+        const deadline = new AbortController();
+        const executionSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+        const timer = timeout === undefined ? undefined : setTimeout(() => deadline.abort(), resolveTimeoutMs(timeout));
+        let shell;
         try {
-          return await shell.run(command, cwd, { onData, signal, timeout });
+          shell = await pool.acquire(cwd, env || process.env, executionSignal);
+          return await shell.run(command, cwd, { onData, signal: executionSignal });
+        } catch (error) {
+          if (deadline.signal.aborted && executionSignal.reason === deadline.signal.reason && error.message === "aborted") {
+            throw new Error(`timeout:${timeout}`);
+          }
+          throw error;
         } finally {
-          pool.release(shell);
+          clearTimeout(timer);
+          if (shell) pool.release(shell);
         }
       },
     },

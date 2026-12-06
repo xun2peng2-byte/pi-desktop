@@ -1,64 +1,43 @@
-// 文件预览侧栏：借鉴 DSH 的文档预览面板（dsh-client-ui-sidebar-documentpreview）。
-// 左侧是「改动」（相对 git HEAD 的工作区变更，PyCharm 的 Local Changes）和「文件」（当前会话目录树），
-// 点一条就在右侧开标签；右侧源码用 CodeMirror 6（vendor/pi-editor.js 按需加载），有 git 基线时
+// 右侧栏的文件树与预览。选中文件后在同一栏打开标签。
+// 源码用按需加载的 CodeMirror 6，有 git 基线时
 // 默认并排对比（左边上次提交只读、右边工作区可编辑），可切到统一视图，Ctrl+S 保存；
 // Markdown / CSV / HTML 可在预览与源码间切换，图片、PDF、音视频与 HTML 经 pi-preview:// 只读加载。
 // 文件在磁盘上变化时自动刷新（有未保存修改时暂停）。
 // 每个会话记住自己打开的标签；与 Artifact 侧栏互斥，打开一个就收起另一个。
 "use strict";
 
-/* global PiTooltip, Markdown, escapeHtml, toast, state */
+/* global Markdown, escapeHtml, toast, state */
 
 window.FilePreviewDock = (() => {
-  const WIDTH_KEY = "piDesktop.filePreviewWidth";
-  const MIN_WIDTH = 320;
-  const MIN_CHAT_WIDTH = 380;
   const POLL_MS = 1500;
   const CSV_ROW_LIMIT = 2000;
-  const EDITOR_RUNTIME = "vendor/pi-editor.js";
-  const PANE_KEY = "piDesktop.filePreviewPane";
+  const EDITOR_RUNTIME = "../../assets/editor/pi-editor.js";
   const LAYOUT_KEY = "piDesktop.filePreviewDiffLayout";
-  const OPEN_KEY = "piDesktop.filePreviewOpen";
   const TREE_ENTRY_LIMIT = 1000;
-  const CHANGES_POLL_MS = 5000;
-  const CHANGE_STATUS = {
-    modified: { glyph: "M", label: "修改" },
-    added: { glyph: "A", label: "新增" },
-    deleted: { glyph: "D", label: "删除" },
-    renamed: { glyph: "R", label: "重命名" },
-    untracked: { glyph: "?", label: "未跟踪" },
-    conflict: { glyph: "U", label: "冲突" },
-  };
 
   let ctx = null;
   let dock = null;
   let tabsEl = null;
   let headEl = null;
+  let pathEl = null;
+  let fileMenu = null;
   let bodyEl = null;
   let paneEl = null;
   let isOpen = false;
-  let width = 0;
   let sessionFile = null;
   let tabs = []; // { token, name, resolved, kind, ext, text, truncated, url, size, mtimeMs, mode, wrap, scripts, line, error, loading, version }
   let activeToken = null;
   let pollTimer = null;
   let pollBusy = false;
-  const sessions = new Map(); // 会话文件 → { tabs, activeToken, open }
-  let paneVisible = true;
-  let paneMode = "changes"; // "changes" 改动列表 | "files" 目录树
+  const sessions = new Map(); // 会话文件 → { tabs, activeToken }
   let diffLayout = "split"; // "split" 并排 | "unified" 统一
-  let dockPrefOpen = true; // 用户没有明确收起过就默认打开：改动列表随时可见
-  let topbarEl = null;
-  let topbarLabel = null;
-  const changes = { cwd: "", root: "", branch: "", files: [], key: "", loading: false, error: "", notRepo: false };
   let treeRoot = null;
   const treeDirs = new Map(); // 目录绝对路径 → { entries, loading, error, expanded }
 
-  const workspace = () => document.getElementById("session-workspace");
   const activeTab = () => tabs.find((tab) => tab.token === activeToken) || null;
 
   // -------------------------------------------------------------------------
-  // 初始化 / 打开 / 关闭 / 宽度
+  // 初始化 / 视图切换
   // -------------------------------------------------------------------------
 
   function init(context) {
@@ -66,29 +45,26 @@ window.FilePreviewDock = (() => {
     dock = document.getElementById("file-preview-dock");
     if (!dock) return;
     tabsEl = dock.querySelector(".fp-tabs");
-    headEl = dock.querySelector(".fp-head");
+    headEl = dock.querySelector(".fp-head-actions");
+    pathEl = dock.querySelector(".fp-path");
+    const fileActions = dock.querySelector("#fp-file-actions");
+    fileMenu = dock.querySelector("#fp-file-menu");
     bodyEl = dock.querySelector(".fp-body");
-    paneEl = dock.querySelector(".fp-pane");
+    paneEl = document.getElementById("inspector-file-tree");
     try {
-      width = Number(localStorage.getItem(WIDTH_KEY)) || 0;
-      const pane = JSON.parse(localStorage.getItem(PANE_KEY) || "{}");
-      paneVisible = pane.visible !== false;
-      paneMode = pane.mode === "files" ? "files" : "changes";
       diffLayout = localStorage.getItem(LAYOUT_KEY) === "unified" ? "unified" : "split";
-      dockPrefOpen = localStorage.getItem(OPEN_KEY) !== "0";
-    } catch {
-      width = 0;
-    }
-    bindResizer();
-    topbarEl = document.getElementById("btn-changes");
-    topbarLabel = document.getElementById("btn-changes-label");
-    if (topbarEl) topbarEl.addEventListener("click", toggle);
-    // 改动数量常驻顶栏，侧栏收起时也要刷新
-    setInterval(pollChanges, CHANGES_POLL_MS);
+    } catch { /* ignore */ }
     tabsEl.addEventListener("click", onTabsClick);
     tabsEl.addEventListener("auxclick", (event) => {
       const tab = event.target.closest("[data-fp-tab]");
       if (event.button === 1 && tab) closeTab(tab.dataset.fpTab);
+    });
+    UiMenu.bind(fileActions, fileMenu, {
+      onSelect(act) {
+        fileActions.focus();
+        const tab = activeTab();
+        if (tab) runAction(act, tab);
+      },
     });
     headEl.addEventListener("click", onHeadClick);
     bodyEl.addEventListener("click", onBodyClick);
@@ -100,26 +76,20 @@ window.FilePreviewDock = (() => {
         closeTab(activeToken);
       }
     });
-    window.addEventListener("resize", () => {
-      if (isOpen) applyWidth(width);
-    });
     // 工具行、本轮改动等处的「在侧栏预览」按钮：data-fp-open=路径，data-fp-cwd=相对路径的基准目录
     document.addEventListener("click", (event) => {
       const trigger = event.target.closest("[data-fp-open]");
       if (!trigger) return;
       event.preventDefault();
       event.stopPropagation();
-      const target = { path: trigger.dataset.fpOpen, cwd: trigger.dataset.fpCwd || state.cwd || "" };
+      const target = {
+        path: trigger.dataset.fpOpen,
+        cwd: trigger.dataset.fpCwd || state.cwd || "",
+        source: trigger.hasAttribute("data-fp-source"),
+      };
       open(target).then((opened) => {
         if (opened === false) ctx.api.openPath(target.path, target.cwd, "");
       });
-    });
-    // Ctrl+Alt+B：展开 / 收起预览侧栏（DSH 桌面端的右侧栏快捷键）
-    Shortcuts.register({
-      keys: "Ctrl+Alt+B",
-      group: "会话与导航",
-      desc: "展开 / 收起文件预览侧栏",
-      run: () => toggle(),
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && isOpen) pollActive();
@@ -129,145 +99,32 @@ window.FilePreviewDock = (() => {
       const tab = activeTab();
       if (tab && tab.view) applyTheme(tab);
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    syncSidebar();
   }
 
-  function maxWidth() {
-    const host = workspace();
-    const inspector = document.getElementById("session-inspector");
-    const inspectorWidth = inspector && !inspector.hidden ? inspector.getBoundingClientRect().width : 0;
-    return Math.max(MIN_WIDTH, (host ? host.getBoundingClientRect().width : window.innerWidth) - inspectorWidth - MIN_CHAT_WIDTH);
-  }
+  function syncSidebar() {
+    if (!dock) return;
+    const showTree = state.inspectorOpen && state.inspectorTab === "tree";
+    const refreshTree = showTree && (paneEl.hidden || inspectorWorkspaceCwd() !== treeRoot);
+    paneEl.hidden = !showTree;
+    if (refreshTree) renderPane();
 
-  function applyWidth(value) {
-    const host = workspace();
-    const fallback = Math.round((host ? host.getBoundingClientRect().width : window.innerWidth) * 0.45);
-    const next = Math.round(Math.min(maxWidth(), Math.max(MIN_WIDTH, value || fallback)));
-    dock.style.setProperty("--file-preview-width", `${next}px`);
-    return next;
-  }
-
-  function show() {
-    if (!dock || isOpen) return;
-    dock.hidden = false;
-    isOpen = true;
-    applyWidth(width);
-    workspace()?.classList.add("has-file-preview");
-    startPolling();
-    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
+    const showPreview = state.inspectorOpen && state.inspectorTab === "preview";
+    if (showPreview === isOpen) return;
+    isOpen = showPreview;
+    dock.hidden = !showPreview;
+    if (showPreview) {
+      render();
+      startPolling();
+      pollActive();
+    } else {
+      UiMenu.close(fileMenu);
+      stopPolling();
+    }
   }
 
   function close() {
-    if (!dock || !isOpen) return;
-    dock.hidden = true;
-    isOpen = false;
-    workspace()?.classList.remove("has-file-preview");
-    stopPolling();
-    remember();
-    if (typeof scheduleSessionInspectorRender === "function") scheduleSessionInspectorRender();
-  }
-
-  function syncLayout() {
-    if (isOpen) applyWidth(width);
-  }
-
-  function toggle() {
-    setOpen(!isOpen);
-  }
-
-  /** 用户明确打开 / 收起侧栏：记住选择，下次进会话照办。 */
-  function setOpen(open) {
-    dockPrefOpen = open;
-    if (open) {
-      show();
-      render();
-    } else {
-      close();
-      renderTopbar();
-    }
-    try {
-      localStorage.setItem(OPEN_KEY, open ? "1" : "0");
-    } catch {
-      // 隐私模式等场景忽略
-    }
-  }
-
-  /** 会话真正有项目目录才列改动：空项目占位目录不算。 */
-  function projectCwd() {
-    const cwd = state.cwd || "";
-    return cwd && !isEmptyProjectCwd(cwd) ? cwd : "";
-  }
-
-  function renderTopbar() {
-    if (!topbarEl) return;
-    topbarEl.hidden = !projectCwd();
-    topbarEl.classList.toggle("active", isOpen);
-    topbarEl.setAttribute("aria-pressed", String(isOpen));
-    const count = changes.files.length;
-    topbarLabel.textContent = changes.cwd && count ? `改动 ${count}` : "改动";
-  }
-
-  /** 没打开文件时只留左侧列表（窄条），打开文件才展开成完整的查看区。 */
-  function syncDockMode() {
-    dock.classList.toggle("list-only", paneVisible && !tabs.length);
-    if (isOpen) applyWidth(width);
-  }
-
-  function bindResizer() {
-    const handle = dock.querySelector(".fp-resizer");
-    handle.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      handle.setPointerCapture(event.pointerId);
-      const right = dock.getBoundingClientRect().right;
-      document.body.classList.add("col-resizing-dock");
-      handle.classList.add("dragging");
-      const move = (moveEvent) => {
-        width = applyWidth(right - moveEvent.clientX);
-      };
-      const up = () => {
-        handle.removeEventListener("pointermove", move);
-        handle.removeEventListener("pointerup", up);
-        handle.removeEventListener("pointercancel", up);
-        document.body.classList.remove("col-resizing-dock");
-        handle.classList.remove("dragging");
-        try {
-          localStorage.setItem(WIDTH_KEY, String(width));
-        } catch {
-          // 隐私模式等场景忽略
-        }
-      };
-      handle.addEventListener("pointermove", move);
-      handle.addEventListener("pointerup", up);
-      handle.addEventListener("pointercancel", up);
-    });
-    handle.addEventListener("dblclick", () => {
-      width = applyWidth(0);
-      try {
-        localStorage.removeItem(WIDTH_KEY);
-      } catch {
-        // ignore
-      }
-    });
-    PiResizer.bind(handle, {
-      axis: "x",
-      label: "调整文件预览栏宽度",
-      value: () => dock.getBoundingClientRect().width,
-      onStep: (delta) => {
-        width = applyWidth(dock.getBoundingClientRect().width + delta);
-        try {
-          localStorage.setItem(WIDTH_KEY, String(width));
-        } catch {
-          // 隐私模式等场景忽略
-        }
-      },
-      onReset: () => {
-        width = applyWidth(0);
-        try {
-          localStorage.removeItem(WIDTH_KEY);
-        } catch {
-          // ignore
-        }
-      },
-    });
+    if (isOpen) setSessionInspectorOpen(false, false);
   }
 
   // -------------------------------------------------------------------------
@@ -278,9 +135,11 @@ window.FilePreviewDock = (() => {
    * 预览一个文件。target 可以是已解析的绝对路径（resolved），也可以是聊天里的原始路径 + 会话目录 + 上下文。
    * 返回 false 表示没有在侧栏打开（目录、不存在等），调用方可以退回系统打开。
    */
-  async function open({ path, cwd = "", context = "", line = null, base } = {}) {
+  async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false } = {}) {
     if (!dock || !path) return false;
+    const currentSession = sessionFile;
     const result = await ctx.api.previewFile(path, cwd, context);
+    if (currentSession !== sessionFile) return null;
     if (!result || !result.ok) {
       if (result && result.isDir) return false;
       if (result && result.exists === false) {
@@ -291,27 +150,30 @@ window.FilePreviewDock = (() => {
       return null;
     }
     const existing = tabs.find((tab) => tab.token === result.token);
-    const tab = existing || { token: result.token, mode: null, wrap: true, scripts: false, version: 0 };
+    const tab = existing || { token: result.token, mode: null, base: null, wrap: true, scripts: false, version: 0 };
     // 有未保存的修改时保留编辑器里的内容和读取时的 mtime：否则保存时的冲突检查会失效，覆盖掉磁盘上的新改动
     if (!tab.dirty) {
       Object.assign(tab, fromResult(result));
       syncEditorDoc(tab);
       // 改动列表里的新文件（未跟踪 / 刚 add）没有 HEAD 版本：左边留空，整份都算新增
       tab.baseFixed = base !== undefined;
-      tab.base = tab.baseFixed ? base : null;
-      tab.basePromise = loadBase(tab);
+      if (tab.baseFixed) setBase(tab, base);
+      tab.basePromise = null;
     }
+    tab.displayPath = displayPath || inspectorRelativePath(result.resolved, inspectorWorkspaceCwd());
     tab.line = line || result.line || null;
     tab.jumpPending = !!tab.line;
+    if (source || tab.line) tab.mode = "source";
     if (!existing) {
       const index = tabs.findIndex((item) => item.token === activeToken);
       tabs.splice(index < 0 ? tabs.length : index + 1, 0, tab);
     }
     activeToken = tab.token;
-    // 与 Artifact 侧栏互斥：用户打开预览时收起 Artifact
-    if (window.ArtifactDock && ArtifactDock.isOpen()) ArtifactDock.close();
-    show();
-    render();
+    const wasOpen = isOpen;
+    const focusPreview = els.sessionInspector.contains(document.activeElement);
+    selectInspectorTab("preview");
+    if (wasOpen) render();
+    if (focusPreview) tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
     remember();
     return true;
   }
@@ -353,8 +215,14 @@ window.FilePreviewDock = (() => {
       const next = tabs[Math.min(index, tabs.length - 1)];
       activeToken = next ? next.token : null;
     }
-    if (!tabs.length && !paneVisible) close();
-    else render();
+    render();
+    if (!tabs.length) {
+      renderSessionInspector();
+      els.sessionInspectorTabs.querySelector('[aria-pressed="true"]')?.focus();
+      scheduleInspectorWorkspaceRefresh(0);
+    } else {
+      tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
+    }
     remember();
   }
 
@@ -373,7 +241,7 @@ window.FilePreviewDock = (() => {
       tab.version += 1;
       syncEditorDoc(tab);
       tab.dirty = false;
-      tab.basePromise = loadBase(tab);
+      tab.basePromise = null;
     }
     if (tab.token === activeToken) render({ keepScroll: true });
   }
@@ -390,10 +258,6 @@ window.FilePreviewDock = (() => {
   function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
-  }
-
-  function pollChanges() {
-    if (projectCwd() && !document.hidden) refreshChanges();
   }
 
   async function pollActive() {
@@ -433,19 +297,11 @@ window.FilePreviewDock = (() => {
     const saved = sessionFile ? sessions.get(sessionFile) : null;
     tabs = saved ? saved.tabs.slice() : [];
     activeToken = saved ? saved.activeToken : null;
-    if (dockPrefOpen && projectCwd()) {
-      show();
+    renderSessionInspector();
+    if (isOpen) {
       render();
-      const tab = activeTab();
-      if (tab) reload(tab, { silent: true });
-    } else {
-      dock.hidden = true;
-      isOpen = false;
-      workspace()?.classList.remove("has-file-preview");
-      stopPolling();
+      pollActive();
     }
-    renderTopbar();
-    refreshChanges();
   }
 
   // -------------------------------------------------------------------------
@@ -456,13 +312,9 @@ window.FilePreviewDock = (() => {
     close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
     reload: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.6-3.7"/><path d="M13 2.5v3h-3"/></svg>',
     open: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2.5h4.5V7M13.3 2.7L7.5 8.5"/><path d="M11.5 9.5v3a1 1 0 01-1 1h-7a1 1 0 01-1-1v-7a1 1 0 011-1h3"/></svg>',
-    reveal: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1V12a1 1 0 01-1 1H3a1 1 0 01-1-1z"/></svg>',
-    copy: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2"/></svg>',
     wrap: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h9a2 2 0 010 4H8.5"/><path d="M10 10.5L8.5 12 10 13.5M2.5 12h3"/></svg>',
-    collapse: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
     save: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>',
     chevronUp: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10L8 5.5 12.5 10"/></svg>',
-    panel: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M6.5 3v10"/></svg>',
     chevronRight: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
     chevronDown: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg>',
     folder: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5a1 1 0 011-1h2.6a1 1 0 01.8.4l.7 1a1 1 0 00.8.4h5.1a1 1 0 011 1v5.3a1 1 0 01-1 1h-10a1 1 0 01-1-1V4.5z"/></svg>',
@@ -471,9 +323,6 @@ window.FilePreviewDock = (() => {
 
   function render({ keepScroll = false } = {}) {
     if (!dock) return;
-    syncDockMode();
-    renderTopbar();
-    renderPane();
     renderTabs();
     renderHead();
     const scroller = bodyEl.querySelector(".fp-scroll");
@@ -487,16 +336,13 @@ window.FilePreviewDock = (() => {
 
   function renderTabs() {
     tabsEl.innerHTML =
-      `<button type="button" class="fp-icon${paneVisible ? " on" : ""}" data-fp-act="pane" aria-pressed="${paneVisible}" aria-label="改动与文件列表" data-tip="${paneVisible ? "隐藏左侧列表" : "显示左侧列表"}">${ICONS.panel}</button>` +
-      '<div class="fp-tab-list" role="tablist" aria-label="预览中的文件">' +
+      '<div class="fp-tab-list" role="group" aria-label="预览中的文件">' +
       tabs.map((tab) => {
         const active = tab.token === activeToken;
-        return `<div class="fp-tab${active ? " active" : ""}${tab.missing ? " missing" : ""}${tab.dirty ? " dirty" : ""}" data-fp-tab="${tab.token}" role="tab" aria-selected="${active}" tabindex="${active ? 0 : -1}" data-tip="${escapeHtml(tab.resolved)}">` +
-          `<span class="fp-tab-name">${escapeHtml(tab.name)}</span>` +
+        return `<div class="fp-tab${active ? " active" : ""}${tab.missing ? " missing" : ""}${tab.dirty ? " dirty" : ""}" data-fp-tab="${tab.token}">` +
+          `<button type="button" class="fp-tab-select" aria-pressed="${active}" data-tip="${escapeHtml(tab.resolved)}"><span class="fp-tab-name">${escapeHtml(tab.name)}</span></button>` +
           `<button type="button" class="fp-tab-close" data-fp-close="${tab.token}" aria-label="关闭 ${escapeHtml(tab.name)}" data-tip="关闭（Ctrl+W）">${ICONS.close}</button></div>`;
-      }).join("") +
-      "</div>" +
-      `<button type="button" class="fp-icon" data-fp-act="collapse" aria-label="收起预览侧栏" data-tip="收起预览侧栏（Ctrl+Alt+B）">${ICONS.collapse}</button>`;
+      }).join("") + "</div>";
     const active = tabsEl.querySelector(".fp-tab.active");
     if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
@@ -505,7 +351,7 @@ window.FilePreviewDock = (() => {
     if (tab.text == null) return [];
     if (tab.kind === "markdown") return [["preview", "预览"], ["source", "源码"]];
     if (tab.kind === "csv") return [["preview", "表格"], ["source", "源码"]];
-    if (tab.kind === "html") return [["preview", "预览"], ["source", "源码"]];
+    if (tab.kind === "html") return [["preview", "网页"], ["source", "源码"]];
     return [];
   }
 
@@ -518,9 +364,12 @@ window.FilePreviewDock = (() => {
   function renderHead() {
     const tab = activeTab();
     if (!tab) {
+      pathEl.textContent = "";
       headEl.innerHTML = "";
       return;
     }
+    pathEl.textContent = tab.displayPath;
+    PiTooltip.setText(pathEl, tab.resolved);
     const mode = currentMode(tab);
     const options = modeOptions(tab);
     const segmented = options.length
@@ -542,21 +391,15 @@ window.FilePreviewDock = (() => {
       ? `<button type="button" class="fp-btn" data-fp-act="save" data-tip="保存（Ctrl+S）">${ICONS.save}<span>保存</span></button>`
       : "";
     const scripts = tab.kind === "html" && mode === "preview"
-      ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-fp-act="scripts" aria-pressed="${tab.scripts}" data-tip="${tab.scripts ? "关闭页面脚本" : "允许页面运行脚本（仍在沙箱中，不能联网或访问应用）"}">脚本</button>`
+      ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-fp-act="scripts" aria-label="运行网页脚本" aria-pressed="${tab.scripts}" data-tip="${tab.scripts ? "关闭网页脚本" : "在预览沙箱内开启网页脚本"}">${tab.scripts ? "脚本开启" : "脚本关闭"}</button>`
       : "";
-    headEl.innerHTML =
-      `<div class="fp-path" data-tip="${escapeHtml(tab.resolved)}"><span>${escapeHtml(tab.resolved)}</span></div>` +
-      segmented + scripts + diffNav + wrap + saveBtn +
-      `<button type="button" class="fp-icon" data-fp-act="reload" aria-label="重新读取文件" data-tip="重新读取文件">${ICONS.reload}</button>` +
-      `<button type="button" class="fp-icon" data-fp-act="copy" aria-label="复制绝对路径" data-tip="复制绝对路径">${ICONS.copy}</button>` +
-      `<button type="button" class="fp-icon" data-fp-act="reveal" aria-label="显示文件位置" data-tip="显示文件位置">${ICONS.reveal}</button>` +
-      `<button type="button" class="fp-btn" data-fp-act="open" data-tip="用默认应用打开">${ICONS.open}<span>打开</span></button>`;
+    headEl.innerHTML = segmented + scripts + diffNav + wrap + saveBtn;
   }
 
   function renderBody() {
     const tab = activeTab();
     if (!tab) {
-      bodyEl.innerHTML = paneVisible ? '<div class="fp-empty">在左侧选一个文件开始查看</div>' : "";
+      bodyEl.innerHTML = "";
       return;
     }
     if (tab.loading && tab.text == null && !tab.url) {
@@ -618,7 +461,8 @@ window.FilePreviewDock = (() => {
       : diffLayout === "split"
         ? '<div class="fp-diff-head"><span>上次提交（HEAD）</span><span>工作区 · 可编辑</span></div>'
         : '<div class="fp-diff-head single"><span>对比上次提交（HEAD）</span></div>';
-    bodyEl.innerHTML = notice + caption + '<div class="fp-editor"></div>';
+    const loading = tab.view ? "" : '<div class="fp-notice" role="status">正在读取源码…</div>';
+    bodyEl.innerHTML = notice + caption + `<div class="fp-editor">${loading}</div>`;
     mountEditor(tab, bodyEl.querySelector(".fp-editor"));
   }
 
@@ -754,14 +598,15 @@ window.FilePreviewDock = (() => {
 
   /** 基线或布局变了、又还没有未保存修改时重建视图；有修改时保留当前文档内容。 */
   function remountEditor(tab) {
-    const host = bodyEl.querySelector(".fp-editor");
-    if (!host || !tab.view) return;
+    const host = (tab.merge?.dom || tab.view?.dom)?.parentElement;
+    if (!host) return;
     const doc = tab.view.state.doc.toString();
     destroyEditor(tab);
     createEditor(window.PiEditor, tab, host, doc);
   }
 
   function mountEditor(tab, host) {
+    tab.basePromise ??= loadBase(tab);
     if (tab.view) {
       host.appendChild(tab.merge ? tab.merge.dom : tab.view.dom);
       if (tab.jumpPending && tab.line) jumpToLine(tab);
@@ -769,6 +614,7 @@ window.FilePreviewDock = (() => {
     }
     Promise.all([ensureEditor(), tab.basePromise]).then(([E]) => {
       if (!host.isConnected || activeTab() !== tab || tab.view) return;
+      host.replaceChildren();
       createEditor(E, tab, host, (tab.text || "").replace(/\r\n?/g, "\n"));
       if (tab.jumpPending && tab.line) jumpToLine(tab);
     }).catch((error) => {
@@ -802,19 +648,24 @@ window.FilePreviewDock = (() => {
     return tab.view ? tab.view.state.doc.toString() : tab.text || "";
   }
 
-  async function loadBase(tab) {
-    if (tab.baseFixed || tab.text == null || tab.truncated) return;
+  function setBase(tab, base) {
     const previous = tab.base;
-    const result = await ctx.api.previewBase(tab.token);
-    if (!tabs.includes(tab) || !result || !result.ok) return;
-    tab.base = typeof result.base === "string" ? result.base : null;
-    if (tab.token !== activeToken || tab.dirty) return;
-    if (tab.view && tab.base !== previous) {
-      // 并排视图、以及「有没有基线」的变化没法靠重配扩展切换：直接重建（此时没有未保存修改）
-      if (tab.merge || (previous == null) !== (tab.base == null)) remountEditor(tab);
-      else applyDiff(tab);
-    }
-    render(); // 标题栏的差异导航与正文上方的「上次提交 | 工作区」说明依赖基线
+    tab.base = base;
+    if (!tab.view || tab.dirty || base === previous) return;
+    if (tab.merge || (previous == null) !== (base == null)) remountEditor(tab);
+    else applyDiff(tab);
+  }
+
+  function loadBase(tab) {
+    if (tab.baseFixed || tab.text == null || tab.truncated) return Promise.resolve();
+    const request = ctx.api.previewBase(tab.token).then((result) => {
+      if (tab.basePromise !== request || !result?.ok) return;
+      const base = typeof result.base === "string" ? result.base : null;
+      if (base === tab.base) return;
+      setBase(tab, base);
+      if (isOpen && activeTab() === tab && !tab.dirty && currentMode(tab) === "source") render();
+    });
+    return request;
   }
 
   async function save(tab) {
@@ -833,7 +684,6 @@ window.FilePreviewDock = (() => {
     tab.size = result.size;
     renderTabs();
     renderHead();
-    refreshChanges();
     toast("已保存");
   }
 
@@ -878,76 +728,8 @@ window.FilePreviewDock = (() => {
   }
 
   // -------------------------------------------------------------------------
-  // 左侧列表：「改动」（git 工作区 vs HEAD）与「文件」（当前会话目录树，按需展开）
+  // 项目文件树（按需展开）
   // -------------------------------------------------------------------------
-
-  function savePanePrefs() {
-    try {
-      localStorage.setItem(PANE_KEY, JSON.stringify({ visible: paneVisible, mode: paneMode }));
-    } catch {
-      // 隐私模式等场景忽略
-    }
-  }
-
-  function togglePane() {
-    paneVisible = !paneVisible;
-    savePanePrefs();
-    render();
-  }
-
-  async function refreshChanges() {
-    const cwd = projectCwd();
-    if (!cwd) {
-      // 没有项目目录：cwd 记成空串，和 projectCwd() 一致，renderPane 不会再回头调用这里
-      Object.assign(changes, { cwd: "", root: "", branch: "", files: [], key: "", loading: false, error: "", notRepo: false });
-      renderTopbar();
-      renderPane();
-      return;
-    }
-    if (changes.cwd !== cwd) Object.assign(changes, { cwd, root: "", branch: "", files: [], key: "", loading: true, error: "", notRepo: false });
-    let result;
-    try {
-      result = await ctx.api.gitWorkspaceChanges(cwd);
-    } catch (error) {
-      result = { ok: false, error: String((error && error.message) || error) };
-    }
-    if (changes.cwd !== cwd) return;
-    const files = result && result.ok && Array.isArray(result.files) ? result.files : [];
-    const error = result && !result.ok ? result.error || "无法读取改动" : "";
-    const notRepo = !!(result && result.notRepo);
-    const key = JSON.stringify([files.map((file) => [file.path, file.status, !!file.untracked, file.add || 0, file.del || 0]), error, notRepo]);
-    const changed = key !== changes.key || changes.loading;
-    Object.assign(changes, { root: (result && result.root) || "", branch: (result && result.branch) || "", files, key, loading: false, error, notRepo });
-    if (changed) {
-      renderTopbar();
-      renderPane();
-    }
-  }
-
-  function changesHtml() {
-    if (changes.loading && !changes.files.length) return '<div class="fp-pane-note">正在读取改动…</div>';
-    if (changes.notRepo) return '<div class="fp-pane-note">当前项目不是 Git 仓库。<br>切到「文件」可以浏览目录。</div>';
-    if (changes.error && !changes.files.length) return `<div class="fp-pane-error">${escapeHtml(changes.error)}</div>`;
-    if (!changes.files.length) return '<div class="fp-pane-note">工作区与上次提交一致，没有改动。</div>';
-    const totals = changes.files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
-    const active = (activeTab()?.resolved || "").replace(/\\/g, "/").toLowerCase();
-    const rows = changes.files.map((file) => {
-      const status = file.status || "modified";
-      const relative = String(file.path || "").replace(/\\/g, "/");
-      const absolute = changes.root ? `${changes.root.replace(/[\\/]+$/, "")}/${relative}` : relative;
-      const parts = relative.replace(/\/$/, "").split("/");
-      const name = parts.pop();
-      const openable = status !== "deleted" && !/[\\/]$/.test(String(file.path || ""));
-      const stats = file.statsKnown
-        ? `<span class="fp-change-stats"><span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span></span>`
-        : "";
-      return `<button type="button" class="fp-change-row${openable && absolute.toLowerCase() === active ? " active" : ""}${openable ? "" : " off"}" data-fp-change="${escapeHtml(absolute)}" data-status="${escapeHtml(status)}" data-openable="${openable}" data-tip="${escapeHtml(`${CHANGE_STATUS[status] ? CHANGE_STATUS[status].label : "改动"} · ${absolute}`)}">` +
-        `<span class="fp-change-status ${escapeHtml(status)}">${CHANGE_STATUS[status] ? CHANGE_STATUS[status].glyph : "M"}</span>` +
-        `<span class="fp-change-text"><span class="fp-change-name">${escapeHtml(name)}</span><span class="fp-change-dir">${escapeHtml(parts.join("/"))}</span></span>${stats}</button>`;
-    }).join("");
-    return `<div class="fp-pane-summary"><span>${changes.files.length} 个文件</span><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
-      (changes.branch ? `<span class="fp-pane-branch" data-tip="当前分支">⎇ ${escapeHtml(changes.branch)}</span>` : "") + "</div>" + rows;
-  }
 
   async function loadTreeDir(dir) {
     const node = treeDirs.get(dir) || { entries: [], error: "", expanded: true };
@@ -981,33 +763,17 @@ window.FilePreviewDock = (() => {
   }
 
   function onPaneClick(event) {
-    const mode = event.target.closest("[data-fp-pane]");
-    if (mode) {
-      paneMode = mode.dataset.fpPane === "files" ? "files" : "changes";
-      savePanePrefs();
-      renderPane();
-      return;
-    }
     if (event.target.closest("[data-fp-pane-refresh]")) {
-      if (paneMode === "changes") refreshChanges();
-      else reloadTree();
-      return;
-    }
-    const change = event.target.closest("[data-fp-change]");
-    if (change) {
-      if (change.dataset.openable === "false") {
-        toast(change.dataset.status === "deleted" ? "这个文件已被删除，没有可编辑的内容" : "这是一个未跟踪的目录，在「文件」里查看", "info");
-        return;
-      }
-      const status = change.dataset.status;
-      open({ path: change.dataset.fpChange, base: status === "untracked" || status === "added" ? "" : undefined });
+      reloadTree();
       return;
     }
     const row = event.target.closest("[data-fp-tree]");
     if (!row) return;
-    const target = row.dataset.fpTree;
-    if (row.dataset.kind === "dir") toggleTreeDir(target);
-    else open({ path: target }).then((opened) => { if (opened === false) ctx.api.openPath(target, "", ""); });
+    const path = row.dataset.fpTree;
+    if (row.dataset.kind === "dir") toggleTreeDir(path);
+    else open({ path, displayPath: inspectorRelativePath(path, treeRoot) }).then((opened) => {
+      if (opened === false) ctx.api.openPath(path, "", "");
+    });
   }
 
   function treeRows(dir, depth, rows) {
@@ -1039,36 +805,30 @@ window.FilePreviewDock = (() => {
   }
 
   function treeHtml() {
-    const root = projectCwd();
+    const root = inspectorWorkspaceCwd();
     if (root !== treeRoot) {
-      treeRoot = root;
       treeDirs.clear();
+      treeRoot = root;
     }
+    if (!root) return '<div class="fp-pane-note">当前会话没有项目目录</div>';
     const rows = [];
-    if (root) treeRows(root, 0, rows);
-    else rows.push('<div class="fp-pane-note">当前会话没有工作目录</div>');
-    const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-    return `<div class="fp-pane-root" data-tip="${escapeHtml(root)}">${escapeHtml(name || root || "文件")}</div>` + rows.join("");
+    treeRows(root, 0, rows);
+    return `<div class="fp-pane-head"><span class="fp-pane-root" data-tip="${escapeHtml(root)}">${escapeHtml(root)}</span>` +
+      `<button type="button" class="fp-icon" data-fp-pane-refresh aria-label="刷新项目文件" data-tip="刷新项目文件">${ICONS.reload}</button></div>` +
+      `<div class="fp-tree-list">${rows.join("") || '<div class="fp-pane-note">此目录为空</div>'}</div>`;
   }
 
   function renderPane() {
-    if (!paneEl) return;
-    paneEl.hidden = !paneVisible;
-    if (!paneVisible) return;
+    if (paneEl.hidden) return;
+    const focused = paneEl.contains(document.activeElement) ? document.activeElement : null;
     const scrollTop = paneEl.scrollTop;
-    paneEl.innerHTML =
-      `<div class="fp-pane-head"><div class="fp-seg" role="group" aria-label="左侧列表">` +
-      `<button type="button" class="${paneMode === "changes" ? "active" : ""}" data-fp-pane="changes" aria-pressed="${paneMode === "changes"}">改动</button>` +
-      `<button type="button" class="${paneMode === "files" ? "active" : ""}" data-fp-pane="files" aria-pressed="${paneMode === "files"}">文件</button></div>` +
-      `<button type="button" class="fp-icon" data-fp-pane-refresh aria-label="刷新列表" data-tip="刷新">${ICONS.reload}</button></div>` +
-      (paneMode === "changes" ? changesHtml() : treeHtml());
+    paneEl.innerHTML = treeHtml();
     paneEl.scrollTop = scrollTop;
-    if (paneMode === "changes") {
-      if (changes.cwd !== projectCwd()) refreshChanges();
-    } else {
-      const root = projectCwd();
-      if (root && !treeDirs.has(root)) loadTreeDir(root);
+    if (focused) {
+      const selector = focused.dataset.fpTree ? `[data-fp-tree="${CSS.escape(focused.dataset.fpTree)}"]` : "[data-fp-pane-refresh]";
+      paneEl.querySelector(selector)?.focus({ preventScroll: true });
     }
+    if (treeRoot && !treeDirs.has(treeRoot)) loadTreeDir(treeRoot);
   }
 
   // -------------------------------------------------------------------------
@@ -1076,24 +836,17 @@ window.FilePreviewDock = (() => {
   // -------------------------------------------------------------------------
 
   function onTabsClick(event) {
-    if (event.target.closest('[data-fp-act="pane"]')) {
-      togglePane();
-      return;
-    }
     const closeBtn = event.target.closest("[data-fp-close]");
     if (closeBtn) {
       event.stopPropagation();
       closeTab(closeBtn.dataset.fpClose);
       return;
     }
-    if (event.target.closest('[data-fp-act="collapse"]')) {
-      setOpen(false);
-      return;
-    }
     const tabEl = event.target.closest("[data-fp-tab]");
     if (!tabEl || tabEl.dataset.fpTab === activeToken) return;
     activeToken = tabEl.dataset.fpTab;
     render();
+    tabsEl.querySelector(".fp-tab.active .fp-tab-select")?.focus();
     remember();
     pollActive();
   }
@@ -1108,8 +861,10 @@ window.FilePreviewDock = (() => {
     }
     const modeBtn = event.target.closest("[data-fp-mode]");
     if (modeBtn) {
-      tab.mode = modeBtn.dataset.fpMode;
-      render();
+      if (modeBtn.dataset.fpMode !== currentMode(tab)) {
+        tab.mode = modeBtn.dataset.fpMode;
+        render();
+      }
       return;
     }
     const act = event.target.closest("[data-fp-act]")?.dataset.fpAct;
@@ -1205,11 +960,9 @@ window.FilePreviewDock = (() => {
     init,
     open,
     close,
-    toggle,
     syncSession,
-    syncLayout,
+    syncSidebar,
     isOpen: () => isOpen,
     hasTabs: () => tabs.length > 0,
-    tabCount: () => tabs.length,
   };
 })();

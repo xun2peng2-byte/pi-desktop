@@ -16,6 +16,7 @@ const MISSING_GIT_BASH_MESSAGE =
 const PROBE_COMMAND = "printf pi-persistent-shell";
 const PROBE_OUTPUT = "pi-persistent-shell";
 const PROBE_TIMEOUT_SECONDS = 15;
+const DEFAULT_COMMAND_TIMEOUT_SECONDS = 120;
 
 /** 排查用：设 1 则回到每条命令启动一个 shell 的旧行为。 */
 function persistentShellDisabled() {
@@ -96,6 +97,12 @@ export default function desktopToolsExtension(pi: ExtensionAPI) {
 
     if (process.platform === "win32" && !bashPath) {
       ctx.ui.notify(MISSING_GIT_BASH_MESSAGE, "error");
+    }
+  });
+
+  pi.on("tool_call", (event) => {
+    if (event.toolName === "bash" || event.toolName === "powershell") {
+      event.input.timeout ??= DEFAULT_COMMAND_TIMEOUT_SECONDS;
     }
   });
 

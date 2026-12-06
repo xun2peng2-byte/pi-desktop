@@ -160,7 +160,6 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
-.composer-submit { display: inline-flex; align-items: center; gap: 6px; }
 #btn-send[data-busy-mode="steer"] { box-shadow: inset 0 0 0 1.5px var(--yellow); }
 .db-ref-row.selected { background: var(--bg-hover); }
 .project-attention-dot { flex: none; margin-left: auto; margin-right: 4px; }
@@ -283,16 +282,13 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .session-meta .session-worktree { color: var(--accent); border-color: var(--accent-border); }
 
 /* ---------------------------------------------------------------------------
-   右侧停靠栏（DSH 的 rightbar）：文件预览 / Artifact / 审阅贴在窗口右缘、占满高度，
+   右侧停靠栏（DSH 的 rightbar）：右侧栏与 Artifact 贴在窗口右缘、占满高度，
    与中栏头部并列；头部同为 56px、0.5px 分隔线。最右边那一栏给 Windows 窗口按钮让位。
    --------------------------------------------------------------------------- */
-:is(.file-preview-dock, .artifact-dock, .session-inspector) { border-left: 0.5px solid var(--border-strong); background: var(--bg); }
-.session-inspector-head, .fp-tabs, .artifact-dock .av-bar { min-height: 56px; border-bottom: 0.5px solid var(--border); }
-.session-inspector-head { padding-left: 16px; }
-.session-inspector-title { font-size: 14px; font-weight: 500; }
-.session-workspace:is(.has-file-preview, .has-artifact-dock, .inspector-open) #topbar { padding-right: 12px; }
+:is(.artifact-dock, .session-inspector) { border-left: 0.5px solid var(--border-strong); background: var(--bg); }
+.session-inspector-head, .artifact-dock .av-bar { min-height: 56px; border-bottom: 0.5px solid var(--border); }
+.session-workspace:is(.has-artifact-dock, .inspector-open) #topbar { padding-right: 12px; }
 .session-inspector-head { padding-right: calc(8px + var(--window-controls-w)); }
-.session-workspace:not(.inspector-open) .fp-tabs { padding-right: calc(6px + var(--window-controls-w)); }
 .session-workspace:not(.inspector-open) .artifact-dock .av-bar { padding-right: calc(10px + var(--window-controls-w)); }
 
 /* 全局面板（Git / 数据库 / 用量 / Artifacts / 子代理）占满中栏；Windows / Linux 顶部留出窗口按钮条 */

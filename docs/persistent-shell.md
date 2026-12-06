@@ -231,15 +231,9 @@ const pattern = new RegExp(`^(.*?)${nonce}:(\\d+):(\\d+)$`);
 
 ### 4.6 超时与取消
 
-超时 / abort 的处理顺序是 **先 settle 再销毁**：
-
-```js
-finish(new Error(`timeout:${timeout}`));
-this.destroy();
-```
-
-顺序反了会被 destroy 的「已被回收」错误覆盖掉，违反 4.2 的契约。
-销毁采用 `taskkill /F /T /PID`（非 Windows 用进程组 SIGKILL）。
+助手调用 `bash` 时默认限时 120 秒，可通过 `timeout` 指定秒数。计时从提交命令开始，覆盖排队和执行。
+排队时超时或取消会移除该请求。执行中超时或取消会先交回已收到的输出，再结束调用并回收该 shell。
+超时仍按 4.2 上报 `timeout:<秒>`。销毁采用 `taskkill /F /T /PID`（非 Windows 用进程组 SIGKILL）。
 
 不做「只杀当前命令、保住 shell」：MSYS2 里精确定位当前命令的进程组不可靠，
 而超时/取消是罕见路径，重建一个 30 ms 的 shell 最省且不会出错。
