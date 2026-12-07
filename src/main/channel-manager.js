@@ -5,6 +5,7 @@ const { createChannelBundleBuilder } = require("./channel-bundle");
 const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
 const { createChannelNavigation } = require("./channel-navigation");
+const { resolveAntigravityModelPricing } = require("./antigravity-acp-client");
 const { errorText } = require("./error-text");
 
 const DEFAULT_MAX_IDLE_CHANNELS = 2;
@@ -21,9 +22,12 @@ function createChannelManager(deps) {
     fs,
     resolvePiCli,
     PiRpcClient,
+    AntigravityAcpClient = null,
+    antigravityAcp = null,
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
+    readSessionHeader = null,
     readSessionCwd,
     getSessionsRoot,
     SessionHistoryStore,
@@ -31,6 +35,11 @@ function createChannelManager(deps) {
     readModelsConfig,
     getLastSelectedModel,
     rememberLastSelectedModel,
+    getLastSelectedThinkingLevel = null,
+    rememberLastSelectedThinkingLevel = null,
+    loadPiModelsCache = null,
+    savePiModelsCache = null,
+    saveLastThinkingLevels = null,
     rememberCwd,
     detectPrematureEnd,
     continuePrompt,
@@ -84,11 +93,91 @@ function createChannelManager(deps) {
   if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
 
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
-  const { buildChannelBundle } = createChannelBundleBuilder({ fs, historyStore, readModelsConfig });
+  let cachedPiModels = typeof loadPiModelsCache === "function" ? (loadPiModelsCache() || []) : [];
+
+  function fallbackConfiguredPiModels() {
+    const configured = readModelsConfig().providers || {};
+    const out = [];
+    for (const [provider, cfg] of Object.entries(configured)) {
+      if (!cfg || !Array.isArray(cfg.models)) continue;
+      for (const item of cfg.models) {
+        if (!item || !item.id) continue;
+        out.push({
+          provider,
+          id: String(item.id),
+          name: String(item.name || item.id),
+          reasoning: item.reasoning === true,
+          contextWindow: item.contextWindow,
+        });
+      }
+    }
+    return out;
+  }
+
+  function getExtraModels(channel, channelModels) {
+    const backend = (channel && channel.backend) || "pi";
+    const acpModels = antigravityAcp && typeof antigravityAcp.cachedModels === "function"
+      ? antigravityAcp.cachedModels()
+      : [];
+    const acpProviderNames = { "antigravity-acp": "Google Antigravity (ACP)" };
+    const acpProviderMeta = { "antigravity-acp": { family: "antigravity-acp", keyLabel: "官方 ACP" } };
+    if (backend === "antigravity-acp") {
+      const piModels = cachedPiModels.length ? cachedPiModels : fallbackConfiguredPiModels();
+      return {
+        models: piModels,
+        providerNames: acpProviderNames,
+        providerMeta: acpProviderMeta,
+      };
+    }
+    if (Array.isArray(channelModels) && channelModels.length) {
+      cachedPiModels = channelModels.filter((model) => model && model.provider !== "antigravity-acp");
+      if (typeof savePiModelsCache === "function") {
+        try { savePiModelsCache(cachedPiModels); } catch { /* 缓存持久化失败不阻断 */ }
+      }
+    }
+    if (!acpModels.length) return null;
+    return {
+      models: acpModels,
+      providerNames: acpProviderNames,
+      providerMeta: acpProviderMeta,
+    };
+  }
+
+  function canUseAntigravityAcp() {
+    if (!AntigravityAcpClient || !antigravityAcp) return false;
+    if (typeof antigravityAcp.canBootstrap === "function") return antigravityAcp.canBootstrap();
+    return typeof antigravityAcp.isAvailable === "function" && antigravityAcp.isAvailable();
+  }
+
+  function getPreferredBackend() {
+    if (!canUseAntigravityAcp()) return "pi";
+    const remembered = getLastSelectedModel();
+    return remembered && remembered.provider === "antigravity-acp" ? "antigravity-acp" : "pi";
+  }
+
+  const { buildChannelBundle } = createChannelBundleBuilder({
+    fs,
+    historyStore,
+    readModelsConfig,
+    getExtraModels,
+    onThinkingLevels: (channel, levels) => {
+      if (typeof saveLastThinkingLevels !== "function") return;
+      if (channel && channel.sessionFile === state.activeKey) saveLastThinkingLevels(levels);
+    },
+  });
+  const ANTIGRAVITY_PROVIDER_ID = (antigravityAcp && antigravityAcp.providerId) || "antigravity-acp";
+  const ANTIGRAVITY_PROVIDER_NAME = (antigravityAcp && antigravityAcp.providerName) || "Google Antigravity (ACP)";
   const usageStore = new UsageStore({
     getRoot: getSessionsRoot,
-    getCurrentProviders: () => Object.keys(readModelsConfig().providers || {}),
+    getCurrentProviders: () => {
+      const providers = new Set(Object.keys(readModelsConfig().providers || {}));
+      const acpAvailable = !!(antigravityAcp && typeof antigravityAcp.isAvailable === "function" && antigravityAcp.isAvailable());
+      const hasAcpChannel = [...pool.values()].some((ch) => ch && ch.backend === ANTIGRAVITY_PROVIDER_ID);
+      if (acpAvailable || hasAcpChannel) providers.add(ANTIGRAVITY_PROVIDER_ID);
+      return [...providers];
+    },
     getProviderName: (provider) => {
+      if (provider === ANTIGRAVITY_PROVIDER_ID) return ANTIGRAVITY_PROVIDER_NAME;
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];
       if (!entry) return provider;
@@ -100,7 +189,11 @@ function createChannelManager(deps) {
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];
       const match = entry && Array.isArray(entry.models) && entry.models.find((item) => item && item.id === model);
-      return match && match.cost;
+      if (match && match.cost) return match.cost;
+      const override = entry && entry.modelOverrides && entry.modelOverrides[model];
+      if (override && override.cost) return override.cost;
+      if (provider === ANTIGRAVITY_PROVIDER_ID) return resolveAntigravityModelPricing(model);
+      return null;
     },
   });
 
@@ -148,6 +241,7 @@ function createChannelManager(deps) {
   const sessionSettingsApi = createChannelSettings({
     sessionSettings,
     getLastSelectedModel,
+    getLastSelectedThinkingLevel,
     smokeLog,
     assertCurrentNavigation,
     rekeyChannel,
@@ -161,6 +255,7 @@ function createChannelManager(deps) {
     isChannelBusy,
     isChannelIdle,
     rememberLastSelectedModel,
+    rememberLastSelectedThinkingLevel,
     rememberChannelSettings: sessionSettingsApi.rememberChannelSettings,
     detectPrematureEnd,
     continuePrompt,
@@ -176,10 +271,12 @@ function createChannelManager(deps) {
     clearPendingUi,
     getReapPool: () => reapPool,
     getEnsureSpare: () => spares.ensureSpare,
+    getEnsurePersistentSpare: () => spares.ensurePersistentSpare,
     getReleaseSpareIfRedundant: () => spares.releaseSpareIfRedundant,
     getChannelBundle: () => channelBundle,
     getSpawnChannel: () => spawnChannel,
     getSwitchChannelSession: () => navigation.switchChannelSession,
+    getSwitchChannelBackend: () => switchChannelBackend,
   });
 
   function rekeyChannel(channel, sessionFile) {
@@ -241,16 +338,38 @@ function createChannelManager(deps) {
     throw channelCapacityError();
   }
 
-  async function spawnChannel(cwd, { prewarm = false, reserveSlots = 0, forkFrom = null } = {}) {
+  async function spawnChannel(cwd, {
+    prewarm = false,
+    reserveSlots = 0,
+    forkFrom = null,
+    backend = null,
+    initialModelId = null,
+    resumeSessionFile = null,
+  } = {}) {
     await getRuntimeReady();
     if (state.maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
     if (!ensureChannelCapacity({ prewarm, reserveSlots })) return null;
-    const cliPath = resolvePiCli();
-    if (!cliPath) throw new Error("内置 Pi 运行时不可用，请检查应用更新或查看启动错误。");
+    const targetBackend = backend || (!forkFrom ? getPreferredBackend() : "pi");
+    const isAcp = targetBackend === "antigravity-acp";
+    const cliPath = isAcp ? null : resolvePiCli();
+    if (!isAcp && !cliPath) throw new Error("内置 Pi 运行时不可用，请检查应用更新或查看启动错误。");
+    if (isAcp && !AntigravityAcpClient) throw new Error("Antigravity ACP 客户端未启用");
     const agentEnvironment = getRpcEnvironment();
-    const client = new PiRpcClient();
+    const remembered = !initialModelId && isAcp && !resumeSessionFile ? getLastSelectedModel() : null;
+    const resolvedInitialModelId = initialModelId || (remembered && remembered.provider === "antigravity-acp" ? remembered.modelId : null);
+    const resolvedInitialThinkingLevel = isAcp && !resumeSessionFile && typeof getLastSelectedThinkingLevel === "function"
+      ? getLastSelectedThinkingLevel()
+      : null;
+    const client = isAcp
+      ? new AntigravityAcpClient({
+        sessionsRoot: typeof getSessionsRoot === "function" ? getSessionsRoot() : null,
+        binaryPath: antigravityAcp && typeof antigravityAcp.resolveBinary === "function" ? antigravityAcp.resolveBinary() : null,
+        permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
+      })
+      : new PiRpcClient();
     const channel = {
       client,
+      backend: targetBackend,
       cwd,
       sessionFile: null,
       streaming: false,
@@ -273,7 +392,9 @@ function createChannelManager(deps) {
     client.on("event", (msg) => runtime.forwardChannelEvent(channel, msg));
     client.on("session_updated", () => {
       channel.bundleCache.invalidate();
+      channel.thinkingLevelsPromise = null;
       channel.extrasPromise = null;
+      if (isAcp) channel.staticExtrasPromise = null;
     });
     client.on("exit", (info) => {
       startingChannels.delete(channel);
@@ -300,15 +421,46 @@ function createChannelManager(deps) {
     if (dev) client.on("stderr", (text) => process.stderr.write(`[pi stderr] ${text}`));
 
     startingChannels.add(channel);
+    let startupError = null;
     try {
-      client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
-      smokeLog(`rpc started cwd=${cwd}`);
+      if (isAcp) {
+        client.start({
+          cwd,
+          env: agentEnvironment,
+          initialModelId: resolvedInitialModelId,
+          initialThinkingLevel: resolvedInitialThinkingLevel,
+          resumeSessionFile,
+        });
+        smokeLog(`antigravity acp started cwd=${cwd}`);
+      } else {
+        client.start({ cwd, cliPath, env: agentEnvironment, forkFrom });
+        smokeLog(`rpc started cwd=${cwd}`);
+      }
       const stateRes = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
-      if (!stateRes.success) throw new Error(stateRes.error || "pi 启动失败");
+      if (!stateRes.success) throw new Error(stateRes.error || (isAcp ? "Antigravity ACP 启动失败" : "pi 启动失败"));
+      if (isAcp && antigravityAcp && typeof antigravityAcp.recordRuntimeSnapshot === "function") {
+        const modelsRes = await client.sendCommand({ type: "get_available_models" }, { timeoutMs: 5000 }).catch(() => null);
+        antigravityAcp.recordRuntimeSnapshot({
+          version: stateRes.data && stateRes.data.agentVersion ? stateRes.data.agentVersion : null,
+          models: modelsRes && modelsRes.success && Array.isArray(modelsRes.data?.models) ? modelsRes.data.models : null,
+          modes: Array.isArray(stateRes.data?.acpModes) ? stateRes.data.acpModes : null,
+        });
+      }
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
+      channel.freshEmpty = !forkFrom && !resumeSessionFile && !(stateRes.data && stateRes.data.messageCount > 0);
+      channel.initialStateResponse = stateRes;
       sessionSettingsApi.replaceSessionSettings(channel, stateRes.data);
       try {
-        await sessionSettingsApi.applyRememberedModelIfEmpty(channel);
+        if (await sessionSettingsApi.applyRememberedModelIfEmpty(channel)) {
+          channel.initialStateResponse = {
+            ...stateRes,
+            data: {
+              ...stateRes.data,
+              ...(channel.settings && channel.settings.model ? { model: channel.settings.model } : {}),
+              ...(channel.settings && channel.settings.thinkingLevel ? { thinkingLevel: channel.settings.thinkingLevel } : {}),
+            },
+          };
+        }
       } catch (error) {
         smokeLog(`remembered model apply failed: ${errorText(error)}`);
       }
@@ -316,10 +468,15 @@ function createChannelManager(deps) {
       return channel;
     } catch (err) {
       client.stop();
-      throw err;
+      startupError = err;
     } finally {
       startingChannels.delete(channel);
     }
+    if (!backend && isAcp && !resumeSessionFile && resolvePiCli()) {
+      smokeLog(`antigravity acp preferred startup failed, falling back to pi: ${errorText(startupError)}`);
+      return spawnChannel(cwd, { prewarm, reserveSlots, forkFrom, backend: "pi" });
+    }
+    throw startupError;
   }
 
   function setActive(channel) {
@@ -441,7 +598,118 @@ function createChannelManager(deps) {
     reapPool,
     smokeLog,
     getFindIdleProjectChannel: () => navigation.findIdleProjectChannel,
+    getPreferredBackend,
+    channelBundle,
   });
+
+  async function switchChannelBackend(channel, { backend, provider, modelId }) {
+    if (!channel || channel.dead) {
+      return { type: "response", command: "set_model", success: false, error: "当前会话已失效" };
+    }
+    if (isChannelBusy(channel)) {
+      return { type: "response", command: "set_model", success: false, error: "当前会话正在运行，请等待完成后再切换模型后端" };
+    }
+    if (backend === "antigravity-acp" && !canUseAntigravityAcp()) {
+      return {
+        type: "response",
+        command: "set_model",
+        success: false,
+        error: "请先在「模型与供应商 → 订阅账号」中连接 Google Antigravity (ACP)",
+      };
+    }
+
+    const requestSeq = ++state.navigationSeq;
+    const hasKnownCount = !!(channel.settings && typeof channel.settings.messageCount === "number");
+    const hadMessages = hasKnownCount
+      ? channel.settings.messageCount > 0
+      : !!(channel.sessionFile && channel.sessionFile.endsWith(".jsonl") && fs.existsSync(channel.sessionFile));
+    rememberLastSelectedModel(provider, modelId);
+
+    const reusable = navigation.findIdleProjectChannel(channel.cwd, backend);
+    let nextChannel = null;
+    if (reusable && reusable !== channel && (!reusable.settings || !reusable.settings.messageCount)) {
+      reusable.spare = false;
+      nextChannel = reusable;
+    } else if (backend === "pi") {
+      nextChannel = (await spares.takeSpare(channel.cwd, "pi")) || (await spawnChannel(channel.cwd, { backend: "pi" }));
+    } else {
+      nextChannel = (await spares.takeSpare(channel.cwd, "antigravity-acp"))
+        || (await spawnChannel(channel.cwd, { backend: "antigravity-acp", initialModelId: modelId }));
+    }
+
+    try {
+      assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
+      const currentModel = nextChannel.settings && nextChannel.settings.model;
+      let setRes = null;
+      if (currentModel && currentModel.provider === provider && currentModel.id === modelId) {
+        setRes = { type: "response", command: "set_model", success: true, data: currentModel };
+      } else {
+        setRes = await runChannelOperation(nextChannel, () =>
+          nextChannel.client.sendCommand({ type: "set_model", provider, modelId }, { timeoutMs: 30000 }));
+      }
+      if (!setRes || !setRes.success) {
+        return {
+          type: "response",
+          command: "set_model",
+          success: false,
+          error: (setRes && setRes.error) || "切换模型失败",
+        };
+      }
+      const appliedModel = setRes.data || { provider, id: modelId };
+      if (appliedModel && appliedModel.provider && appliedModel.id) {
+        rememberLastSelectedModel(appliedModel.provider, appliedModel.id);
+      }
+      const synced = await runChannelOperation(nextChannel, () =>
+        sessionSettingsApi.syncSessionSettings(nextChannel, { clearOnFailure: false }));
+      if (!synced.ok) throw new Error("切换后会话状态同步失败");
+      assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
+      setActive(nextChannel);
+      if (!hadMessages && channel !== nextChannel) {
+        if (channel.sessionFile && pool.get(channel.sessionFile) === channel) pool.delete(channel.sessionFile);
+        if (lastByProject.get(channel.cwd) === channel.sessionFile) lastByProject.delete(channel.cwd);
+        channel.spare = false;
+        channel.client.stop();
+        smokeLog(`backend switched channel ${channel.sessionFile || channel.id}`);
+      }
+      reapPool();
+      const bundle = await channelBundle(nextChannel, { stateResponse: synced.stateResponse });
+      assertCurrentNavigation(requestSeq, "模型后端切换请求已过期");
+      return {
+        type: "response",
+        command: "set_model",
+        success: true,
+        data: setRes.data || (nextChannel.settings && nextChannel.settings.model) || { provider, id: modelId },
+        switchedBackend: true,
+        openedNewSession: !!hadMessages,
+        backend,
+        bundle,
+      };
+    } catch (error) {
+      return {
+        type: "response",
+        command: "set_model",
+        success: false,
+        error: errorText(error),
+        ...(error && error.stale ? { stale: true } : {}),
+      };
+    }
+  }
+
+  function invalidateAllBundles() {
+    for (const channel of pool.values()) {
+      if (!channel || channel.dead) continue;
+      channel.bundleCache.invalidate();
+    }
+  }
+
+  async function applyAntigravityMode(mode) {
+    for (const channel of pool.values()) {
+      if (!channel || channel.dead || channel.backend !== "antigravity-acp" || !channel.client.running) continue;
+      if (!isChannelIdle(channel)) continue;
+      await channel.client.sendCommand({ type: "set_acp_mode", mode }, { timeoutMs: 10000 }).catch(() => { /* ignore */ });
+      channel.bundleCache.invalidate();
+    }
+  }
 
   const navigation = createChannelNavigation({
     fs,
@@ -455,9 +723,11 @@ function createChannelManager(deps) {
     historyStore,
     isChannelBusy,
     isChannelIdle,
+    readSessionHeader,
     readSessionCwd,
     rememberCwd,
     rememberLastSelectedModel,
+    getPreferredBackend,
     smokeLog,
     now,
     activeChannel,
@@ -528,6 +798,8 @@ function createChannelManager(deps) {
     killAllChannels,
     restartForProxy,
     allChannelsIdle,
+    invalidateAllBundles,
+    applyAntigravityMode,
     setMaintenanceActive: (enabled) => { state.maintenanceActive = enabled === true; },
     prepareProject: navigation.prepareProject,
     cancelPrepareProject: navigation.cancelPrepareProject,

@@ -319,20 +319,71 @@ function openModelPicker() {
 async function chooseModel(provider, modelId, options = {}) {
   closeAllPopovers({ restoreFocus: true });
   const targetCwd = options.targetCwd !== undefined ? options.targetCwd : state.cwd;
-  const targetFile = options.targetFile !== undefined ? options.targetFile : state.activeFile;
+  let targetFile = options.targetFile !== undefined ? options.targetFile : state.activeFile;
+  const pendingTarget = !targetFile || String(targetFile).startsWith("ephemeral-ui-new-");
+  const startPrepareSeq = typeof sessionPrepareSeq === "number" ? sessionPrepareSeq : null;
+  const startConnectSeq = typeof projectConnectSeq === "number" ? projectConnectSeq : null;
+  const matchedModel = Array.isArray(state.models)
+    ? state.models.find((item) => item && item.provider === provider && item.id === modelId)
+    : null;
+  const optimisticModel = matchedModel ? { ...matchedModel } : { provider, id: modelId, name: modelId };
+  state.preferredModel = optimisticModel;
+  if (pendingTarget) {
+    state.session = { ...(state.session || {}), model: optimisticModel };
+    if (typeof updatePickerLabels === "function") updatePickerLabels();
+  }
   if (!(await ensureConversationReady())) return;
-  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
+  const sameNavigation = pendingTarget
+    ? targetCwd === state.cwd
+      && !!state.activeFile
+      && !String(state.activeFile).startsWith("ephemeral-ui-new-")
+      && (startPrepareSeq === null || sessionPrepareSeq === startPrepareSeq)
+      && (startConnectSeq === null || projectConnectSeq === startConnectSeq)
+    : targetCwd === state.cwd && targetFile === state.activeFile;
+  if (!sameNavigation) return;
+  targetFile = state.activeFile;
+  if (
+    pendingTarget
+    && state.session?.model?.provider === provider
+    && state.session?.model?.id === modelId
+  ) {
+    rebuildModelPicker();
+    return;
+  }
   setStatusEntry("model", options.status || "正在切换模型…");
   const res = await api.command({ type: "set_model", provider, modelId, __sessionFile: targetFile });
   setStatusEntry("model", null);
   if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
   if (res && res.success) {
+    if (res.switchedBackend && res.bundle) {
+      const stayInPlace = !res.openedNewSession && !state.blocks.length;
+      if (res.data && res.data.id) state.preferredModel = res.data;
+      applyConnectData(res.bundle, { retainConversation: stayInPlace, adoptDraft: true });
+      rebuildModelPicker();
+      if (res.openedNewSession) {
+        toast(
+          res.backend === "antigravity-acp"
+            ? "已切换到 Google Antigravity（官方 ACP）新会话"
+            : "已切回 Pi 新会话",
+          "info",
+          3500,
+        );
+      }
+      return;
+    }
+    if (res.data && res.data.id) state.preferredModel = res.data;
     state.session = { ...state.session, model: res.data };
     const levels = await api.command({ type: "get_available_thinking_levels", __sessionFile: targetFile });
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
-    if (levels && levels.success) state.thinkingLevels = levels.data.levels;
+    if (levels && levels.success && levels.data) {
+      if (Array.isArray(levels.data.levels)) state.thinkingLevels = levels.data.levels;
+      if (typeof levels.data.currentLevel === "string" && levels.data.currentLevel) {
+        state.session = { ...state.session, thinkingLevel: levels.data.currentLevel };
+        state.preferredThinkingLevel = levels.data.currentLevel;
+      }
+    }
     rebuildModelPicker();
-    refreshStats();
+    if (typeof refreshStats === "function") refreshStats();
   } else if (!res || (!res.cancelled && !res.stale)) {
     toast((res && res.error) || "模型切换失败", "error");
   }
@@ -341,11 +392,36 @@ async function chooseModel(provider, modelId, options = {}) {
 async function chooseThinkingLevel(level, { keepOpen = false } = {}) {
   if (!keepOpen) closeAllPopovers({ restoreFocus: true });
   const targetCwd = state.cwd;
-  const targetFile = state.activeFile;
+  let targetFile = state.activeFile;
+  const pendingTarget = !targetFile || String(targetFile).startsWith("ephemeral-ui-new-");
+  const startPrepareSeq = typeof sessionPrepareSeq === "number" ? sessionPrepareSeq : null;
+  const startConnectSeq = typeof projectConnectSeq === "number" ? projectConnectSeq : null;
+  if (level !== "auto") state.preferredThinkingLevel = level;
+  if (pendingTarget) {
+    if (level === "auto") state.autoThinking = true;
+    else {
+      state.autoThinking = false;
+      state.session = { ...(state.session || {}), thinkingLevel: level };
+    }
+    if (typeof updatePickerLabels === "function") updatePickerLabels();
+  }
   if (!(await ensureConversationReady())) return;
-  if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
+  const sameNavigation = pendingTarget
+    ? targetCwd === state.cwd
+      && !!state.activeFile
+      && !String(state.activeFile).startsWith("ephemeral-ui-new-")
+      && (startPrepareSeq === null || sessionPrepareSeq === startPrepareSeq)
+      && (startConnectSeq === null || projectConnectSeq === startConnectSeq)
+    : targetCwd === state.cwd && targetFile === state.activeFile;
+  if (!sameNavigation) return;
+  targetFile = state.activeFile;
   if (level === "auto") {
     state.autoThinking = true;
+    updatePickerLabels();
+    return;
+  }
+  if (pendingTarget && state.session?.thinkingLevel === level) {
+    state.autoThinking = false;
     updatePickerLabels();
     return;
   }
@@ -353,6 +429,7 @@ async function chooseThinkingLevel(level, { keepOpen = false } = {}) {
   if (res && res.success) {
     if (targetCwd !== state.cwd || targetFile !== state.activeFile) return;
     state.autoThinking = false;
+    state.preferredThinkingLevel = level;
     state.session = { ...state.session, thinkingLevel: level };
     updatePickerLabels();
   } else if (!res || (!res.cancelled && !res.stale)) {

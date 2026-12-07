@@ -1214,3 +1214,26 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
 }
 .notif-row:hover .notif-open,
 .notif-row:focus-visible .notif-open { opacity: 1; }
+
+/* 仅对屏幕阅读器可见的状态区域（ARIA23 实时播报） */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 375px 级窄屏视口：默认折叠左侧栏释放阅读宽度，防止顶栏或对话区横向溢出 */
+@media (max-width: 560px) {
+  #sidebar:not(.mobile-open),
+  #sidebar-resizer { display: none; }
+  #main { min-width: 0; width: 100%; }
+  #topbar { padding: 0 10px; gap: 6px; }
+  .session-name { max-width: 44vw; font-size: 13px; }
+  .picker-label { max-width: 108px; }
+}

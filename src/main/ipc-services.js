@@ -80,6 +80,7 @@ function registerRuntime(deps) {
     sendToRenderer: deps.sendToRenderer,
     channelManager: deps.channelManager,
     codexAccount: deps.codexAccount,
+    antigravityAcp: deps.antigravityAcp,
     piServices: deps.piServices,
     getCodexFastMode: deps.getCodexFastMode,
     setCodexFastMode: deps.setCodexFastMode,

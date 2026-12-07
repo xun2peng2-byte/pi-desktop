@@ -33,6 +33,7 @@ function registerRuntimeIpc({
   sendToRenderer,
   channelManager,
   codexAccount,
+  antigravityAcp,
   getCodexFastMode,
   setCodexFastMode,
   piServices,
@@ -136,6 +137,51 @@ function registerRuntimeIpc({
     ...(typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {}),
     ...(await resourceReloader.restartIdleChannels()),
   }));
+
+  const requireAntigravityAcp = () => {
+    if (!antigravityAcp) throw new Error("Antigravity ACP 服务不可用");
+    return antigravityAcp;
+  };
+  const refreshActiveBundle = async () => {
+    if (channelManager && typeof channelManager.invalidateAllBundles === "function") {
+      channelManager.invalidateAllBundles();
+    }
+    try {
+      const bundle = channelManager && typeof channelManager.getActiveBundle === "function"
+        ? await channelManager.getActiveBundle()
+        : null;
+      return bundle ? { bundle } : {};
+    } catch {
+      return {};
+    }
+  };
+  registerResultHandler(ipcMain, "antigravityAcp:status", async (_event, options) => {
+    const status = await requireAntigravityAcp().status({ refresh: !!(options && options.refresh) });
+    if (options && options.refresh) {
+      sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
+      return { ...status, ...(await refreshActiveBundle()) };
+    }
+    return status;
+  });
+  registerResultHandler(ipcMain, "antigravityAcp:usage", () => requireAntigravityAcp().usage());
+  registerResultHandler(ipcMain, "antigravityAcp:login", async () => {
+    const status = await requireAntigravityAcp().login();
+    sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
+    return { ...status, ...(await refreshActiveBundle()) };
+  });
+  registerResultHandler(ipcMain, "antigravityAcp:cancelLogin", () => requireAntigravityAcp().cancelLogin());
+  registerResultHandler(ipcMain, "antigravityAcp:logout", async () => {
+    const status = await requireAntigravityAcp().logout();
+    sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
+    return { ...status, ...(await refreshActiveBundle()) };
+  });
+  registerResultHandler(ipcMain, "antigravityAcp:setMode", async (_event, mode) => {
+    const result = requireAntigravityAcp().setPermissionMode(mode);
+    if (channelManager && typeof channelManager.applyAntigravityMode === "function") {
+      await channelManager.applyAntigravityMode(result.permissionMode);
+    }
+    return result;
+  });
 
   // 识图回退：所选模型无视觉能力时，用配置的识图模型描述图片（见 vision-describe.js）
   registerResultHandler(ipcMain, "vision:describe", (_event, { text, images, file, sessionId } = {}) => {

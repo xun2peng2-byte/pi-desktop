@@ -17,7 +17,21 @@ const PROVIDER_APIS = [
 const CC_SWITCH_AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", opencode: "OpenCode", openclaw: "OpenClaw" };
 const OPENCODE_GO_PROVIDER_ID = "opencode-go";
 const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
-const GOOGLE_PLAN_PROVIDER_ID = "google-ai-plan";
+const GOOGLE_PLAN_PROVIDER_ID = "google-ai-ultra";
+const ANTIGRAVITY_ACP_PROVIDER_ID = "antigravity-acp";
+const ANTIGRAVITY_DOCS_URL = "https://antigravity.google";
+const ANTIGRAVITY_ACP_MODES = [
+  { id: "inherit", label: "跟随默认", tip: "不覆盖模式，直接继承本机 Antigravity（settings.json）默认权限配置" },
+  { id: "accept-edits", label: "自动编辑", tip: "自动批准工作区文件编辑，命令按权限规则处理" },
+  { id: "auto", label: "自动安全", tip: "自动批准安全操作，不可逆操作前确认" },
+  { id: "plan", label: "仅规划", tip: "先规划方案，不直接改动文件" },
+];
+const ANTIGRAVITY_TOOL_PERMISSION_LABELS = {
+  "always-proceed": "自动放行",
+  "request-review": "执行前询问",
+  strict: "严格确认",
+  "proceed-in-sandbox": "沙箱内自动放行",
+};
 const CODEX_WEEK_MINUTES = 7 * 24 * 60;
 const PROBE_TTL_MS = 5 * 60 * 1000;
 const PROBE_CONCURRENCY = 4;
@@ -26,7 +40,12 @@ const PICK_RENDER_LIMIT = 300;
 const DEFAULT_VISION_LABEL = "默认（opencode / MiMo-V2.5）";
 const DEFAULT_IMAGE_LABEL = "自动（OpenAI / GPT Image）";
 const IMAGE_MODEL_PATTERN = /(?:gpt-image|dall-e|imagen|stable-diffusion|flux)/i;
-const ACCOUNT_LABELS = { codex: "ChatGPT", openai: "OpenAI 通道", [GOOGLE_PLAN_PROVIDER_ID]: "Google AI Ultra" };
+const ACCOUNT_LABELS = {
+  codex: "ChatGPT",
+  openai: "OpenAI 通道",
+  [GOOGLE_PLAN_PROVIDER_ID]: "Google AI Ultra",
+  [ANTIGRAVITY_ACP_PROVIDER_ID]: "Google Antigravity (ACP)",
+};
 
 /** 常用接口：点一下填好地址；本地服务不需要 Key，直接识别。 */
 const PROVIDER_PRESETS = [
@@ -262,10 +281,11 @@ function defaultProviderPage() {
 }
 
 async function loadProviderData() {
-  const [res, codex, catalog] = await Promise.all([
+  const [res, codex, catalog, antigravityAcp] = await Promise.all([
     api.readModelsConfig(),
     api.getCodexAccountStatus().catch(() => null),
     typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null,
+    typeof api.getAntigravityAcpStatus === "function" ? api.getAntigravityAcpStatus().catch(() => null) : null,
   ]);
   if (!res || !res.ok) {
     pvState.data = { error: (res && res.error) || "未知错误" };
@@ -308,7 +328,7 @@ async function loadProviderData() {
     }
   }
   const goConnected = ids.some((id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim());
-  pvState.data = { res, providers, families, codex, catalog, goConnected, visionModels, imageModels };
+  pvState.data = { res, providers, families, codex, catalog, antigravityAcp, goConnected, visionModels, imageModels };
   updateProviderNavCounts();
 }
 
@@ -319,7 +339,13 @@ function credentialConnected(providerId) {
 function connectedAccountCount() {
   const data = pvState.data;
   if (!data || data.error) return 0;
-  return [data.codex?.ok && data.codex.connected, credentialConnected("openai"), credentialConnected(GOOGLE_PLAN_PROVIDER_ID), data.goConnected]
+  return [
+    data.codex?.ok && data.codex.connected,
+    credentialConnected("openai"),
+    credentialConnected(GOOGLE_PLAN_PROVIDER_ID),
+    data.antigravityAcp?.ok && data.antigravityAcp.connected,
+    data.goConnected,
+  ]
     .filter(Boolean).length;
 }
 
@@ -369,12 +395,12 @@ async function reloadProviderManager() {
 }
 
 /** 保存、登录、删除之后统一处理：应用热重启返回的 bundle、刷新模型选择器，再重读配置。 */
-async function afterModelsChange(res, message) {
+async function afterModelsChange(res, message, { hotRestart = true } = {}) {
   if (res.bundle) {
     applyConnectData(res.bundle);
-    toast(`${message}，Pi 已热重启`, "info", 3500);
+    toast(hotRestart ? `${message}，Pi 已热重启` : `${message}，模型列表已更新`, "info", 3500);
   } else {
-    toast(`${message}；运行中的会话结束后生效，新会话立即生效`, "info", 4500);
+    toast(hotRestart ? `${message}；运行中的会话结束后生效，新会话立即生效` : message, "info", 4500);
   }
   rebuildModelPicker();
   refreshCodexStatus();
@@ -443,23 +469,108 @@ function chatgptAccountCard() {
   });
 }
 
+function normalizeAntigravityUiMode(mode) {
+  if (!mode || mode === "default") return "inherit";
+  return ANTIGRAVITY_ACP_MODES.some((item) => item.id === mode) ? mode : "inherit";
+}
+
+function formatAntigravityModeDesc(mode, defaultPermissions) {
+  const uiMode = normalizeAntigravityUiMode(mode);
+  if (uiMode !== "inherit") {
+    const item = ANTIGRAVITY_ACP_MODES.find((entry) => entry.id === uiMode);
+    return esc(`由官方 Antigravity 运行时执行：${item ? item.tip : "控制编辑文件与运行命令前的审批策略"}。`);
+  }
+  const parts = [];
+  if (defaultPermissions && defaultPermissions.exists) {
+    if (defaultPermissions.toolPermission) {
+      const label = ANTIGRAVITY_TOOL_PERMISSION_LABELS[defaultPermissions.toolPermission];
+      parts.push(label ? `${label}（${defaultPermissions.toolPermission}）` : defaultPermissions.toolPermission);
+    }
+    if (defaultPermissions.allowNonWorkspaceAccess === true || defaultPermissions.allowNonWorkspaceAccess === "allow") {
+      parts.push("允许工作区外访问");
+    } else if (defaultPermissions.allowNonWorkspaceAccess === false || defaultPermissions.allowNonWorkspaceAccess === "deny") {
+      parts.push("禁止工作区外访问");
+    }
+    if (defaultPermissions.sandbox === true) parts.push("启用终端沙箱");
+    if (defaultPermissions.allowCount > 0) parts.push(`${defaultPermissions.allowCount} 条允许规则`);
+    if (defaultPermissions.denyCount > 0) parts.push(`${defaultPermissions.denyCount} 条拒绝规则`);
+  }
+  if (parts.length) {
+    return esc(`继承本机 Antigravity 默认配置（settings.json）：${parts.join(" · ")}。`);
+  }
+  return esc("继承本机 Antigravity 默认权限配置（~/.gemini/antigravity-cli/settings.json），不覆写会话模式。");
+}
+
+function antigravityModeControl(currentMode) {
+  const uiMode = normalizeAntigravityUiMode(currentMode);
+  const buttons = ANTIGRAVITY_ACP_MODES.map((item) =>
+    `<button type="button" data-act="agy-mode" data-mode="${esc(item.id)}" aria-pressed="${item.id === uiMode}" data-tip="${esc(item.tip)}">${esc(item.label)}</button>`
+  ).join("");
+  return `<div class="ui-seg" role="group" aria-label="Antigravity 权限模式">${buttons}</div>`;
+}
+
 function googleAccountCard() {
-  const catalog = pvState.data.catalog;
-  const available = !!catalog?.oauthLogins?.[GOOGLE_PLAN_PROVIDER_ID];
-  const connected = available && credentialConnected(GOOGLE_PLAN_PROVIDER_ID);
-  const models = (catalog?.models || [])
-    .filter((model) => model.provider === GOOGLE_PLAN_PROVIDER_ID && (!model.type || model.type === "chat"))
-    .map((model) => model.name || model.id);
-  const actions = !available ? `<button class="btn" type="button" disabled>暂不可用</button>`
-    : pvState.login === GOOGLE_PLAN_PROVIDER_ID ? waitingActions(GOOGLE_PLAN_PROVIDER_ID)
-      : connected ? `<button class="btn prov-small" type="button" data-act="oauth-logout" data-provider="${GOOGLE_PLAN_PROVIDER_ID}">退出</button>`
-        : `<button class="btn btn-send" type="button" data-act="oauth-login" data-provider="${GOOGLE_PLAN_PROVIDER_ID}"${pvState.login ? " disabled" : ""}>使用 Google 登录</button>`;
-  const desc = !available ? "Google 已向 Pi 开放 AI Ultra 订阅登录；Pi 内核更新到支持的版本后，这里会自动可用。"
-    : connected ? `可用模型：${esc(models.join("、") || "Gemini 4 系列")}`
-      : "用 Google AI Ultra 订阅调用 Gemini 4 Hydrogen / Neon / Carbon，不按 Token 计费";
+  const acp = pvState.data.antigravityAcp;
+  const installed = !!(acp && acp.ok && acp.installed);
+  const connected = !!(installed && acp.connected);
+  const failed = !!(acp && (!acp.ok || acp.error));
+  const versionText = acp?.version ? `agy v${acp.version}` : "官方 ACP";
+  const models = Array.isArray(acp?.models) ? acp.models.map((item) => item.name || item.id).filter(Boolean) : [];
+  const currentMode = normalizeAntigravityUiMode(acp?.permissionMode);
+
+  let actions;
+  if (pvState.login === ANTIGRAVITY_ACP_PROVIDER_ID) {
+    actions = waitingActions(ANTIGRAVITY_ACP_PROVIDER_ID);
+  } else if (!installed) {
+    actions = `<button class="btn prov-small" type="button" data-act="agy-refresh" id="pv-agy-refresh">重新检测</button>` +
+      `<button class="btn btn-send" type="button" data-act="agy-open" id="pv-agy-install">安装官方 CLI ↗</button>`;
+  } else if (connected) {
+    actions = `<button class="ui-icon-btn" type="button" data-act="agy-refresh" id="pv-agy-refresh" aria-label="刷新模型" data-tip="刷新模型列表">${ICONS.refresh}</button>` +
+      `<button class="btn prov-small" type="button" data-act="agy-logout" id="pv-agy-logout">退出</button>`;
+  } else {
+    actions = `<button class="btn btn-send" type="button" data-act="agy-login" id="pv-agy-login"${pvState.login ? " disabled" : ""}>使用 Google 登录</button>`;
+  }
+
+  let body = "";
+  if (connected) {
+    body += `<div class="prov-quota"><div class="prov-quota-head"><strong>官方配额</strong><span class="prov-quota-meta" id="prov-agy-meta"></span>` +
+      `<button class="ui-icon-btn" type="button" data-act="agy-usage" id="pv-agy-usage-refresh" aria-label="刷新配额" data-tip="刷新配额">${ICONS.refresh}</button></div>` +
+      `<div id="pv-agy-usage" aria-live="polite"></div></div>`;
+    body += accountOption(
+      "权限确认模式",
+      formatAntigravityModeDesc(currentMode, acp?.defaultPermissions),
+      antigravityModeControl(currentMode),
+    );
+  }
+
+  const modelSummary = models.length
+    ? `可用模型：${esc(models.slice(0, 6).join("、"))}${models.length > 6 ? ` 等 ${models.length} 个` : ""}`
+    : "已连接官方 Antigravity ACP 运行时";
+  const desc = !installed
+    ? "通过 Google 官方 Antigravity CLI（agy acp）接入，支持 Google AI Pro / Ultra 订阅额度。请先安装官方 CLI，再回到此处登录。"
+    : failed && !connected
+      ? esc(acp.error || "Antigravity ACP 状态探测失败")
+      : connected
+        ? `${esc(versionText)} · ${modelSummary}`
+        : `已检测到 ${esc(versionText)} · 通过官方 ACP 登录使用 Google AI Pro / Ultra 订阅，凭据完全由官方客户端托管`;
+
+  const cardPill = !installed
+    ? pill("", "未安装 agy")
+    : connected
+      ? pill("ok", "已连接 · 官方 ACP")
+      : failed
+        ? pill("bad", "状态异常")
+        : pill("", versionText);
+
   return accountCard({
-    id: "google", state: !available ? "unavailable" : connected ? "connected" : "idle", logo: logoTile("google", ICONS.spark),
-    title: "Google AI Ultra", pill: !available ? pill("", "等待内核支持") : connected ? pill("ok", "已登录") : "", desc, actions,
+    id: "google",
+    state: !installed ? "unavailable" : connected ? "connected" : "idle",
+    logo: logoTile("google", ICONS.spark),
+    title: "Google Antigravity (ACP)",
+    pill: cardPill,
+    desc,
+    actions,
+    body,
   });
 }
 
@@ -497,6 +608,8 @@ function renderAccountsPage() {
   }
   const usage = panel.querySelector("#pv-codex-usage");
   if (usage) void refreshCodexUsage(usage);
+  const agyUsage = panel.querySelector("#pv-agy-usage");
+  if (agyUsage) void refreshAntigravityAcpUsage(agyUsage);
 }
 
 function rerenderAccountsIfVisible() {
@@ -510,6 +623,12 @@ function onAccountsClick(event) {
   switch (target.dataset.act) {
     case "codex-login": return runAccountLogin("codex", () => api.loginCodex());
     case "oauth-login": return runAccountLogin(provider, () => api.piLoginOAuth(provider));
+    case "agy-login": return runAccountLogin(ANTIGRAVITY_ACP_PROVIDER_ID, () => api.loginAntigravityAcp(), { hotRestart: false });
+    case "agy-logout": return disconnectAntigravityAcp();
+    case "agy-refresh": return refreshAntigravityAcp(target);
+    case "agy-usage": return refreshAntigravityAcpUsage(providerPanel().querySelector("#pv-agy-usage"));
+    case "agy-mode": return changeAntigravityAcpMode(target);
+    case "agy-open": return api.openExternal(ANTIGRAVITY_DOCS_URL);
     case "cancel-login": return cancelAccountLogin(target.dataset.kind);
     case "codex-logout": return disconnectCodex();
     case "oauth-logout": return logoutOAuthAccount(provider);
@@ -529,7 +648,7 @@ function onAccountsClick(event) {
 }
 
 /** 浏览器登录：按钮变成「等待浏览器授权 · 取消」，完成后热重启并刷新；取消不提示错误。 */
-async function runAccountLogin(kind, call) {
+async function runAccountLogin(kind, call, options = {}) {
   if (pvState.login) return;
   const label = ACCOUNT_LABELS[kind] || kind;
   pvState.login = kind;
@@ -543,12 +662,84 @@ async function runAccountLogin(kind, call) {
     rerenderAccountsIfVisible();
     return;
   }
-  await afterModelsChange(res, `已登录 ${label}`);
+  await afterModelsChange(res, `已登录 ${label}`, options);
 }
 
 async function cancelAccountLogin(kind) {
-  const res = kind === "codex" ? await api.cancelCodexLogin() : await api.piCancelLogin();
+  const res = kind === "codex"
+    ? await api.cancelCodexLogin()
+    : kind === ANTIGRAVITY_ACP_PROVIDER_ID
+      ? await api.cancelAntigravityAcpLogin()
+      : await api.piCancelLogin();
   if (!res || !res.ok) showErrorToast("取消登录失败", (res && res.error) || "未知错误");
+}
+
+async function disconnectAntigravityAcp() {
+  const confirmed = await confirmDialog({
+    title: "退出 Google Antigravity (ACP)",
+    message: "确定通过官方 ACP 退出当前 Google Antigravity 登录状态吗？",
+    okText: "退出",
+    danger: true,
+  });
+  if (!confirmed) return;
+  const res = await api.logoutAntigravityAcp();
+  if (!res || !res.ok) {
+    showErrorToast("Google Antigravity 退出失败", (res && res.error) || "未知错误");
+    return;
+  }
+  await afterModelsChange(res, "已退出 Google Antigravity (ACP)", { hotRestart: false });
+}
+
+async function refreshAntigravityAcp(button) {
+  if (button) {
+    button.disabled = true;
+    button.classList.add("spinning");
+  }
+  try {
+    const res = await api.getAntigravityAcpStatus({ refresh: true });
+    if (!res || !res.ok) {
+      showErrorToast("探测 Antigravity ACP 失败", (res && res.error) || "未知错误");
+      return;
+    }
+    if (res.bundle) {
+      applyConnectData(res.bundle);
+      rebuildModelPicker();
+    }
+    await reloadProviderManager();
+    toast(res.connected ? "Antigravity ACP 模型列表已刷新" : res.installed ? "已检测到 agy CLI，尚未登录" : "未检测到 agy CLI", "info", 2500);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("spinning");
+    }
+  }
+}
+
+async function changeAntigravityAcpMode(button) {
+  const mode = button?.dataset?.mode;
+  if (!mode || button.getAttribute("aria-pressed") === "true") return;
+  const group = button.closest(".ui-seg");
+  const buttons = group ? [...group.querySelectorAll("button")] : [button];
+  buttons.forEach((btn) => { btn.disabled = true; });
+  try {
+    const res = await api.setAntigravityAcpMode(mode);
+    if (!res || !res.ok) throw new Error((res && res.error) || "权限模式保存失败");
+    buttons.forEach((btn) => btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode)));
+    if (pvState.data?.antigravityAcp) {
+      pvState.data.antigravityAcp.permissionMode = mode;
+      if (res.defaultPermissions) pvState.data.antigravityAcp.defaultPermissions = res.defaultPermissions;
+    }
+    const descEl = group?.closest(".prov-option")?.querySelector("p");
+    if (descEl) {
+      descEl.innerHTML = formatAntigravityModeDesc(mode, res.defaultPermissions || pvState.data?.antigravityAcp?.defaultPermissions);
+    }
+    const label = (ANTIGRAVITY_ACP_MODES.find((item) => item.id === mode) || {}).label || mode;
+    toast(`Antigravity 权限模式已切换为「${label}」`, "info", 2500);
+  } catch (error) {
+    showErrorToast("权限模式设置失败", errorText(error));
+  } finally {
+    buttons.forEach((btn) => { btn.disabled = false; });
+  }
 }
 
 async function disconnectCodex() {
@@ -655,6 +846,82 @@ function renderCodexUsageMeta(usage) {
   if (usage.credits && usage.credits.hasCredits) bits.push(`Credits ${esc(usage.credits.unlimited ? "不限额" : usage.credits.balance || "0")}`);
   bits.push(`${esc(new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }))} 更新`);
   return bits.map((bit) => `<span>${bit}</span>`).join("");
+}
+
+async function refreshAntigravityAcpUsage(container) {
+  if (!container || typeof api.getAntigravityAcpUsage !== "function") return;
+  const button = providerPanel().querySelector("#pv-agy-usage-refresh");
+  if (button?.disabled) return;
+  if (button) { button.disabled = true; button.classList.add("spinning"); }
+  container.setAttribute("aria-busy", "true");
+  if (!container.innerHTML) container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方配额…</div>';
+  try {
+    const res = await api.getAntigravityAcpUsage();
+    if (!res || !res.ok) throw new Error((res && res.error) || "配额读取失败");
+    if (!container.isConnected) return;
+    container.innerHTML = renderAntigravityUsage(res);
+    const meta = providerPanel().querySelector("#prov-agy-meta");
+    if (meta) meta.innerHTML = renderAntigravityUsageMeta(res);
+  } catch (error) {
+    if (!container.isConnected) return;
+    container.innerHTML = `<div class="prov-error" role="alert">${esc(error.message)}；点击右上角刷新重试。</div>`;
+  } finally {
+    if (button) { button.disabled = false; button.classList.remove("spinning"); }
+    container.setAttribute("aria-busy", "false");
+  }
+}
+
+function antigravityWindowLabel(bucket) {
+  if (!bucket) return "配额窗口";
+  if (bucket.window === "5h" || bucket.windowMinutes === 5 * 60) return "5 小时已用";
+  if (bucket.window === "weekly" || bucket.windowMinutes === CODEX_WEEK_MINUTES) return "周限制已用";
+  if (Number.isFinite(bucket.windowMinutes)) return `${codexWindowLabel(bucket.windowMinutes)}已用`;
+  return bucket.name || "配额窗口";
+}
+
+function formatAntigravityGroupModels(description) {
+  if (typeof description !== "string" || !description.trim()) return "";
+  return description.replace(/^Models within this group:\s*/i, "").trim();
+}
+
+function renderAntigravityBucket(bucket) {
+  if (!bucket) return "";
+  const rawUsed = Number(bucket.usedPercent);
+  const clamped = Number.isFinite(rawUsed) ? Math.max(0, Math.min(100, rawUsed)) : 0;
+  const usedDisplay = Number(clamped.toFixed(1));
+  const remainingDisplay = Math.max(0, Math.min(100, Number((100 - usedDisplay).toFixed(1))));
+  const tone = clamped >= 90 ? " danger" : clamped >= 75 ? " warn" : "";
+  const parts = [`剩余 ${remainingDisplay}%`];
+  const reset = codexResetLabel(bucket.resetsAt);
+  if (reset) parts.push(reset);
+  else if (usedDisplay <= 0) parts.push("暂未消耗");
+  const subtitle = parts.join(" · ");
+  return `<div class="prov-quota-row"><span>${esc(antigravityWindowLabel(bucket))}</span>` +
+    `<div class="usage-bar"><span class="usage-fill${tone}" style="width:${clamped}%"></span></div>` +
+    `<strong>${esc(String(usedDisplay))}%</strong>${subtitle ? `<small>${esc(subtitle)}</small>` : ""}</div>`;
+}
+
+function renderAntigravityUsage(usage) {
+  const groups = Array.isArray(usage?.groups) ? usage.groups : [];
+  const blocks = groups.map((group) => {
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    const rows = buckets.map((bucket) => renderAntigravityBucket(bucket)).join("");
+    const modelsDesc = formatAntigravityGroupModels(group?.description);
+    const title = group?.name || group?.limitReached || groups.length > 1
+      ? `<div class="prov-quota-group-title"${modelsDesc ? ` title="${esc(modelsDesc)}"` : ""}>` +
+        `<span>${esc(group?.name || "默认模型组")}</span>` +
+        (modelsDesc ? `<span class="prov-quota-group-models">${esc(modelsDesc)}</span>` : "") +
+        `${group?.limitReached ? pill("bad", "已达上限") : ""}</div>`
+      : "";
+    return `<div class="prov-quota-group">${title}${rows || '<div class="prov-hint">暂无窗口配额</div>'}</div>`;
+  }).join("");
+  return blocks || '<div class="prov-hint">官方没有返回配额数据</div>';
+}
+
+function renderAntigravityUsageMeta(usage) {
+  const ts = Number.isFinite(usage?.fetchedAt) ? new Date(usage.fetchedAt) : new Date();
+  const updated = ts.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return `<span>${esc(updated)} 更新</span>`;
 }
 
 async function connectOpenCodeGo() {

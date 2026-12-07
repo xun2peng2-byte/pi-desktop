@@ -86,6 +86,9 @@ window.WorkspaceTabs = (() => {
   // ---------------------------------------------------------------------------
 
   function showView(kind, tab) {
+    if (kind === "session" && document.body.dataset.view === "session" && !$("session-view")?.classList.contains("hidden")) {
+      return;
+    }
     if (kind !== "db" && window.DbPanel && window.DbPanel.dismissTransientUi) {
       window.DbPanel.dismissTransientUi();
     }

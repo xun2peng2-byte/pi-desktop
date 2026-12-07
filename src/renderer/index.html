@@ -2,6 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: pi-artifact: pi-preview:; media-src 'self' pi-preview:; frame-src pi-artifact: pi-genui: pi-preview:;" />
   <title>PI Desktop</title>
@@ -214,7 +215,8 @@
       </header>
       <div id="worktree-bar" class="worktree-bar" role="region" aria-label="工作树" hidden></div>
       <div class="chat-scroll-region">
-        <div id="chat" class="chat"></div>
+        <div id="chat" class="chat" role="log" aria-label="对话消息" aria-live="off" aria-relevant="additions"></div>
+        <div id="chat-sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
         <button id="chat-turn-nav-toggle" class="chat-turn-nav-toggle" type="button" data-tip="打开对话记录" aria-label="打开对话记录" aria-expanded="false" hidden>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 4h8M5.2 8h8M5.2 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>
           <span id="chat-turn-nav-badge" class="chat-turn-nav-badge"></span>
@@ -233,9 +235,9 @@
             <span>载入更早记录</span>
           </button>
         </aside>
-        <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" data-tip="滚动到最新消息" aria-label="滚动到最新消息">
+        <button id="chat-scroll-bottom" class="chat-scroll-bottom hidden" type="button" data-tip="回到最新" aria-label="回到最新">
           <span class="chat-scroll-live-dot" aria-hidden="true"></span>
-          <span class="chat-scroll-live-label">新回复</span>
+          <span class="chat-scroll-live-label">回到最新</span>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
@@ -253,7 +255,7 @@
         <div id="slash-popup" class="slash-popup hidden"></div>
         <div id="context-ref-popup" class="context-ref-popup hidden" role="listbox" aria-label="引用对话、项目或 Skill"></div>
         <div id="attach-tray" class="attach-tray hidden"></div>
-        <div id="input" contenteditable="true" role="textbox" aria-multiline="true" aria-placeholder="给 pi 发消息… 可粘贴或拖入图片、文件" spellcheck="true"
+        <div id="input" contenteditable="true" role="textbox" aria-multiline="true" aria-label="消息输入框" aria-placeholder="给 pi 发消息… 可粘贴或拖入图片、文件" spellcheck="true"
              data-placeholder="给 pi 发消息… 可粘贴或拖入图片、文件" data-empty="true"></div>
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">

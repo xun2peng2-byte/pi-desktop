@@ -27,7 +27,20 @@ function filterConfiguredModels(models, configuredProviders) {
   });
 }
 
-function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
+function mergeExtraModels(baseModels, extraModels) {
+  const merged = [];
+  const seen = new Set();
+  for (const model of [...(Array.isArray(baseModels) ? baseModels : []), ...(Array.isArray(extraModels) ? extraModels : [])]) {
+    if (!model || !model.provider || !model.id) continue;
+    const key = `${model.provider}/${model.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(model);
+  }
+  return merged;
+}
+
+function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExtraModels = null, onThinkingLevels = null }) {
   async function initialChannelHistory(channel) {
     const file = channel.sessionFile;
     if (file && file.endsWith(".jsonl") && fs.existsSync(file)) {
@@ -43,23 +56,37 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
   async function buildChannelBundle(channel, stateResponse) {
     const c = channel.client;
     const bundleSessionFile = channel.sessionFile;
-    // 模型列表 / 思考级别 / 斜杠命令对同一进程是常量，按频道缓存：
-    // 重挂会话时省掉 3 条 RPC 往返（切换明显更快）
-    if (!channel.extrasPromise) {
-      channel.extrasPromise = Promise.all([
+    // 模型列表与斜杠命令在同一进程内稳定，按频道独立缓存；
+    // 切换模型只需重读思考级别（thinkingLevelsPromise），避免重复拉取模型目录和命令。
+    if (!channel.staticExtrasPromise) {
+      channel.staticExtrasPromise = Promise.all([
         c.sendCommand({ type: "get_available_models" }, { timeoutMs: 30000 }),
-        c.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 }),
         c.sendCommand({ type: "get_commands" }, { timeoutMs: 30000 }),
       ])
-        .then(([modelsRes, levelsRes, commandsRes]) => ({
+        .then(([modelsRes, commandsRes]) => ({
           models: modelsRes.success ? modelsRes.data.models : [],
-          thinkingLevels: levelsRes.success ? levelsRes.data.levels : ["off"],
           commands: commandsRes.success ? commandsRes.data.commands : [],
         }))
         .catch(() => {
-          channel.extrasPromise = null; // 失败下次重试
-          return { models: [], thinkingLevels: ["off"], commands: [] };
+          channel.staticExtrasPromise = null; // 失败下次重试
+          return { models: [], commands: [] };
         });
+    }
+    if (!channel.thinkingLevelsPromise) {
+      channel.thinkingLevelsPromise = c.sendCommand({ type: "get_available_thinking_levels" }, { timeoutMs: 30000 })
+        .then((levelsRes) => (levelsRes.success && Array.isArray(levelsRes.data?.levels) ? levelsRes.data.levels : ["off"]))
+        .catch(() => {
+          channel.thinkingLevelsPromise = null;
+          return ["off"];
+        });
+    }
+    if (!channel.extrasPromise) {
+      channel.extrasPromise = Promise.all([channel.staticExtrasPromise, channel.thinkingLevelsPromise])
+        .then(([staticExtras, thinkingLevels]) => ({
+          models: staticExtras.models,
+          commands: staticExtras.commands,
+          thinkingLevels,
+        }));
     }
     const [stateRes, history, statsRes, extras] = await Promise.all([
       Promise.resolve(stateResponse),
@@ -67,6 +94,9 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
       c.sendCommand({ type: "get_session_stats" }, { timeoutMs: 30000 }),
       channel.extrasPromise,
     ]);
+    if (typeof onThinkingLevels === "function" && Array.isArray(extras.thinkingLevels) && extras.thinkingLevels.length) {
+      try { onThinkingLevels(channel, extras.thinkingLevels); } catch { /* 持久化失败不阻断 */ }
+    }
     const stateFile = stateRes && stateRes.success && stateRes.data && stateRes.data.sessionFile;
     if (channel.sessionFile !== bundleSessionFile || (stateFile && stateFile !== bundleSessionFile)) {
       const error = new Error("会话状态在加载期间发生变化");
@@ -84,6 +114,16 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
       providerMeta[id] = { family: family || id, keyLabel };
     }
     const models = filterConfiguredModels(extras.models, configuredProviders);
+    const extra = typeof getExtraModels === "function" ? getExtraModels(channel, models) : null;
+    if (extra && extra.providerNames && typeof extra.providerNames === "object") {
+      Object.assign(providerNames, extra.providerNames);
+    }
+    if (extra && extra.providerMeta && typeof extra.providerMeta === "object") {
+      Object.assign(providerMeta, extra.providerMeta);
+    }
+    const combinedModels = extra && Array.isArray(extra.models) && extra.models.length
+      ? mergeExtraModels(models, filterConfiguredModels(extra.models, configuredProviders))
+      : models;
     return {
       cwd: channel.cwd,
       integration: channel.integration || null,
@@ -97,7 +137,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig }) {
         partialStart: history.partialStart,
         partialEnd: history.partialEnd,
       },
-      models,
+      models: combinedModels,
       providerNames,
       providerMeta,
       thinkingLevels: extras.thinkingLevels,

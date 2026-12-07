@@ -79,6 +79,7 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
       catch (error) { if (!complete) return; throw error; }
       if (!meta && entry.type === "session") {
         meta = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
+          backend: entry.acp && typeof entry.acp.backend === "string" ? entry.acp.backend : "pi",
           name: null, firstTitle: null };
       }
       if (!meta) return;
@@ -172,6 +173,7 @@ async function sessionListEntry(file) {
     id: meta.id,
     cwd: sessionPathMapper(meta.cwd),
     timestamp: meta.timestamp,
+    backend: meta.backend || "pi",
     name: meta.name,
     title: meta.title,
     mtime: stat.mtimeMs,
@@ -227,8 +229,8 @@ async function sessionHasMessages(file) {
   }
 }
 
-/** 只读文件头取会话的 cwd（跨项目重挂时用于起正确目录的进程） */
-async function readSessionCwd(file) {
+/** 只读文件头取会话的 cwd 与后端信息（跨项目/跨后端重挂时用于拉起对应引擎） */
+async function readSessionHeader(file) {
   const stream = fs.createReadStream(file, { encoding: "utf8", start: 0, end: 4096 });
   let first = "";
   try {
@@ -237,16 +239,28 @@ async function readSessionCwd(file) {
       if (first.includes("\n")) break;
     }
   } catch {
-    return null;
+    return { cwd: null, backend: "pi", acpSessionId: null };
   } finally {
     stream.destroy();
   }
   try {
     const header = JSON.parse(first.split("\n")[0]);
-    return header && header.cwd ? sessionPathMapper(header.cwd) : null;
+    const backend = header && header.acp && typeof header.acp.backend === "string" ? header.acp.backend : "pi";
+    const acpSessionId = header && header.acp && typeof header.acp.sessionId === "string" ? header.acp.sessionId : null;
+    return {
+      cwd: header && header.cwd ? sessionPathMapper(header.cwd) : null,
+      backend,
+      acpSessionId,
+    };
   } catch {
-    return null;
+    return { cwd: null, backend: "pi", acpSessionId: null };
   }
+}
+
+/** 只读文件头取会话的 cwd（跨项目重挂时用于起正确目录的进程） */
+async function readSessionCwd(file) {
+  const header = await readSessionHeader(file);
+  return header.cwd;
 }
 
 /** 扫描全部会话文件，返回没有任何消息（user/assistant）条目的文件。
@@ -403,6 +417,7 @@ module.exports = {
   listSessions,
   searchSessionContents,
   sessionToMarkdown,
+  readSessionHeader,
   readSessionCwd,
   sessionHasMessages,
   listMessagelessSessions,

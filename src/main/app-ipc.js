@@ -2,15 +2,115 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 const { registerResultHandler } = require("./ipc-result");
+const { filterConfiguredModels } = require("./channel-bundle");
 const { errorText } = require("./error-text");
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, emptyProjectCwd, resolveStartupCwd, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function mergeUniqueModels(lists) {
+  const merged = [];
+  const seen = new Set();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const model of list) {
+      if (!model || typeof model !== "object" || !model.provider || !model.id) continue;
+      const key = `${model.provider}/${model.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(model);
+    }
+  }
+  return merged;
+}
+
+function resolveInitialCapabilities(config, modelsStore, antigravityAcp) {
+  const providers = modelsStore && typeof modelsStore.read === "function"
+    ? (modelsStore.read().providers || {})
+    : {};
+  const providerNames = {};
+  const providerMeta = {};
+  const configuredModels = [];
+  for (const [id, entry] of Object.entries(providers)) {
+    const name = entry && typeof entry.name === "string" ? entry.name.trim() : "";
+    const keyLabel = entry && typeof entry.keyLabel === "string" ? entry.keyLabel.trim() : "";
+    const family = entry && typeof entry.family === "string" ? entry.family.trim() : "";
+    if (name) providerNames[id] = name;
+    providerMeta[id] = { family: family || id, keyLabel };
+    if (entry && Array.isArray(entry.models)) {
+      for (const item of entry.models) {
+        if (!item || !item.id) continue;
+        configuredModels.push({
+          provider: id,
+          id: String(item.id),
+          name: String(item.name || item.id),
+          ...(typeof (item.api || entry.api) === "string" && (item.api || entry.api) ? { api: item.api || entry.api } : {}),
+          reasoning: item.reasoning === true,
+          ...(Number.isFinite(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+          ...(Array.isArray(item.input) ? { input: item.input.filter((part) => typeof part === "string") } : {}),
+        });
+      }
+    }
+  }
+
+  const cachedPiRaw = config && config.piModelsCache && Array.isArray(config.piModelsCache.models)
+    ? config.piModelsCache.models
+    : [];
+  const cachedPiModels = filterConfiguredModels(cachedPiRaw, providers);
+  const acpModels = antigravityAcp && typeof antigravityAcp.cachedModels === "function"
+    ? antigravityAcp.cachedModels()
+    : [];
+  if (acpModels.length) {
+    providerNames["antigravity-acp"] = (antigravityAcp && antigravityAcp.providerName) || "Google Antigravity (ACP)";
+    providerMeta["antigravity-acp"] = { family: "antigravity-acp", keyLabel: "官方 ACP" };
+  }
+
+  const initialModels = mergeUniqueModels([cachedPiModels, configuredModels, acpModels]);
+  const remembered = config && config.lastSelectedModel;
+  let initialModel = null;
+  if (remembered && typeof remembered === "object") {
+    const provider = typeof remembered.provider === "string" ? remembered.provider : "";
+    const modelId = typeof remembered.modelId === "string" ? remembered.modelId : "";
+    if (provider && modelId) {
+      const match = initialModels.find((item) => item.provider === provider && item.id === modelId);
+      initialModel = match ? { ...match } : { provider, id: modelId, name: modelId };
+    }
+  }
+  const rememberedThinking = config && typeof config.lastSelectedThinkingLevel === "string" && config.lastSelectedThinkingLevel.trim()
+    ? config.lastSelectedThinkingLevel.trim()
+    : null;
+  const initialThinkingLevel = initialModel && initialModel.reasoning
+    ? (rememberedThinking || null)
+    : null;
+  const rawThinkingLevels = config && Array.isArray(config.lastThinkingLevels)
+    ? config.lastThinkingLevels.filter((level) => typeof level === "string" && level.trim())
+    : [];
+  const initialThinkingLevels = initialModel && initialModel.reasoning
+    ? (rawThinkingLevels.length ? rawThinkingLevels : (initialThinkingLevel ? ["off", initialThinkingLevel] : []))
+    : [];
+
+  return {
+    initialModel,
+    initialThinkingLevel,
+    initialThinkingLevels,
+    initialModels,
+    providerNames,
+    providerMeta,
+  };
+}
+
+function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, modelsStore, antigravityAcp, emptyProjectCwd, resolveStartupCwd, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     // 中断会话恢复完成前也要立即返回：结果带 pending 标记，完成后由 __restart_recovery__ 事件补发。
     const config = loadConfig();
     const cliPath = resolvePiCli();
     const projectState = getProjectState();
     const startupWarnings = typeof getStartupWarnings === "function" ? getStartupWarnings() : [];
+    const {
+      initialModel,
+      initialThinkingLevel,
+      initialThinkingLevels,
+      initialModels,
+      providerNames,
+      providerMeta,
+    } = resolveInitialCapabilities(config, modelsStore, antigravityAcp);
     return {
       piFound: !!cliPath,
       cliPath,
@@ -25,6 +125,12 @@ function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWar
       restartRecovery: getStartupRecoveryResult(),
       systemProxyEnabled: typeof getSystemProxyEnabled === "function" && getSystemProxyEnabled(),
       systemProxyUrl: typeof getSystemProxyUrl === "function" ? getSystemProxyUrl() : null,
+      ...(initialModel ? { initialModel } : {}),
+      ...(initialThinkingLevel ? { initialThinkingLevel } : {}),
+      ...(initialThinkingLevels.length ? { initialThinkingLevels } : {}),
+      ...(initialModels.length ? { initialModels } : {}),
+      ...(Object.keys(providerNames).length ? { initialProviderNames: providerNames } : {}),
+      ...(Object.keys(providerMeta).length ? { initialProviderMeta: providerMeta } : {}),
       ...(config.sessionStorageMigration ? { sessionStorageMigration: config.sessionStorageMigration } : {}),
       ...(sessionStorageResult ? { sessionStorageResult } : {}),
       ...(startupWarnings.length ? { startupWarnings: [...startupWarnings] } : {}),

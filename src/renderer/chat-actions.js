@@ -574,6 +574,14 @@ els.chat.addEventListener("click", (e) => {
     else if (window.WorkspaceTabs) WorkspaceTabs.openArtifactTab(artifactCard.dataset.artifactOpen, options);
     return;
   }
+  const sourceTrigger = e.target.closest(".citation-pill[data-source-id], .source-chip[data-source-id]");
+  if (sourceTrigger && window.PiChatSources) {
+    e.preventDefault();
+    PiChatSources.showPopover(sourceTrigger, sourceTrigger.dataset.sourceId, {
+      index: sourceTrigger.dataset.sourceIndex || null,
+    });
+    return;
+  }
   const runBtn = e.target.closest("[data-run-code]");
   if (runBtn) {
     runCodeBlock(runBtn);
@@ -589,13 +597,34 @@ els.chat.addEventListener("click", (e) => {
     copyBtn.setAttribute("aria-busy", "true");
     copyText(code ? code.textContent : quote.innerText.trim(), "")
       .then((ok) => {
-        if (!ok || !copyBtn.isConnected) return;
+        if (!copyBtn.isConnected) return;
         clearTimeout(copyBtn.__copyResetTimer);
         copyBtn.__copyIdleHtml ||= copyBtn.innerHTML;
+        if (!ok) {
+          copyBtn.classList.add("copy-failed");
+          const labelSpan = copyBtn.querySelector(".code-copy-label");
+          if (labelSpan) labelSpan.textContent = "复制失败";
+          PiTooltip.setText(copyBtn, `复制${label}失败`);
+          copyBtn.setAttribute("aria-label", `复制${label}失败`);
+          if (typeof announceChatStatus === "function") announceChatStatus(`复制${label}失败`);
+          copyBtn.__copyResetTimer = setTimeout(() => {
+            if (!copyBtn.isConnected) return;
+            copyBtn.classList.remove("copy-failed");
+            copyBtn.innerHTML = copyBtn.__copyIdleHtml;
+            PiTooltip.setText(copyBtn, `复制${label}`);
+            copyBtn.setAttribute("aria-label", `复制${label}`);
+          }, 1800);
+          return;
+        }
+        copyBtn.classList.remove("copy-failed");
         copyBtn.classList.add("copied");
-        copyBtn.innerHTML = ASSISTANT_COPY_DONE_ICON;
+        const hasTextLabel = !!copyBtn.querySelector(".code-copy-label");
+        copyBtn.innerHTML = hasTextLabel
+          ? `${ASSISTANT_COPY_DONE_ICON}<span class="code-copy-label" aria-hidden="true">已复制</span>`
+          : ASSISTANT_COPY_DONE_ICON;
         PiTooltip.setText(copyBtn, `${label}已复制`);
         copyBtn.setAttribute("aria-label", `${label}已复制`);
+        if (typeof announceChatStatus === "function") announceChatStatus(`${label}已复制`);
         copyBtn.__copyResetTimer = setTimeout(() => {
           if (!copyBtn.isConnected) return;
           copyBtn.classList.remove("copied");

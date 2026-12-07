@@ -414,20 +414,24 @@ function renderTurnFiles(el, block) {
     add: sum.add + (file.add || 0),
     del: sum.del + (file.del || 0),
   }), { add: 0, del: 0 });
+  const hasStats = files.some((file) => file.statsKnown !== false);
   const rows = visibleFiles.map((file, index) => {
     const status = TURN_FILE_STATUS[file.status] || TURN_FILE_STATUS.modified;
     const move = file.fromPath
       ? `<span class="turn-file-from" data-tip="${escapeHtml(file.fromPath)}">${escapeHtml(file.fromPath)} →</span>`
       : "";
     const expanded = !!(block.expandedFiles && block.expandedFiles.has(index));
+    const statsHtml = file.statsKnown === false
+      ? ""
+      : '<span class="turn-file-stats" aria-label="行数变更">' +
+        `<span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span>` +
+        '</span>';
     return `<li class="turn-file${expanded ? " expanded" : ""}">` +
       '<div class="turn-file-row">' +
       `<button type="button" class="turn-file-header" data-turn-file-index="${index}" aria-expanded="${expanded ? "true" : "false"}" data-tip="${expanded ? "收起" : "展开"}${escapeHtml(file.path)} 的更改详情">` +
       `<span class="turn-file-status ${escapeHtml(file.status || "modified")}" data-tip="${status.label}">${status.glyph}</span>` +
       `<span class="turn-file-path">${move}<code data-tip="${escapeHtml(file.path)}">${escapeHtml(file.path)}</code></span>` +
-      '<span class="turn-file-stats" aria-label="行数变更">' +
-      `<span class="add">+${file.add || 0}</span><span class="del">-${file.del || 0}</span>` +
-      '</span>' +
+      statsHtml +
       `<span class="turn-file-chevron" aria-hidden="true">${TOOL_DISCLOSURE_ICON}</span>` +
       '</button>' +
       (file.status !== "deleted" && window.FilePreviewDock
@@ -466,7 +470,7 @@ function renderTurnFiles(el, block) {
     `<span class="turn-files-icon">${TURN_FILES_ICON}</span>` +
     '<span class="turn-files-title">文件变更</span>' +
     `<span class="turn-files-count">${files.length ? `${files.length} 个文件` : "未修改文件"}</span>` +
-    (files.length
+    (files.length && hasStats
       ? '<span class="turn-files-stats" aria-label="总行数变更">' +
         `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` +
         '</span>'

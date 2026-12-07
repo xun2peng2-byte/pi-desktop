@@ -1573,6 +1573,13 @@ function autogrow() {
 }
 
 let composerSendPending = false;
+let lastSubmissionGuard = { key: "", at: 0 };
+const DUPLICATE_SEND_WINDOW_MS = 600;
+
+function nextClientMessageId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `cm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function databaseDisplayRef(att) {
   return {
@@ -1754,7 +1761,22 @@ async function sendCurrentInput({ complementary = false } = {}) {
     message = ChatReference.invokeSkill(message, validChatReferences);
     if (!message && images.length) message = "[图片]";
 
-    const item = { id: ++queueSeq, rawText: text, rawHtml: richHtml, atts, message, images };
+    const submitKey = `${state.activeFile || ""}|${message}|${images.length}`;
+    const nowTs = Date.now();
+    if (lastSubmissionGuard.key === submitKey && nowTs - lastSubmissionGuard.at < DUPLICATE_SEND_WINDOW_MS) {
+      return false;
+    }
+    lastSubmissionGuard = { key: submitKey, at: nowTs };
+
+    const item = {
+      id: ++queueSeq,
+      clientMessageId: nextClientMessageId(),
+      rawText: text,
+      rawHtml: richHtml,
+      atts,
+      message,
+      images,
+    };
 
     // 运行中：按「繁忙时的发送行为」插话（steer，不中断当前回复）或进入本地队列等待
     if (state.isStreaming) {
@@ -1840,16 +1862,23 @@ els.btnStop.addEventListener("click", () => {
 });
 
 // --- 输入法（IME）组合保护 --------------------------------------------------
-// 中文输入法里按 Enter 是「上屏候选」而不是「发送」：组合期间的按键要放给输入法。
+// 中文输入法里按 Enter 是「上屏候选」而不是「发送」：组合期间以及刚结束的极短窗口内的 Enter 都放给输入法。
 let imeActive = false; // 组合进行中或刚结束（覆盖 compositionend 先于 Enter 的时序）
+let lastCompositionEndAt = 0;
+const IME_CONFIRM_GUARD_MS = 45;
 document.addEventListener("compositionstart", () => { imeActive = true; });
 document.addEventListener("compositionend", () => {
-  // 个别输入法 compositionend 先于 Enter 的 keydown 触发：延迟一个宏任务再解除，
-  // 挡住紧随其后的那个 Enter
+  lastCompositionEndAt = performance.now();
+  // 个别输入法（特别是 macOS Electron）compositionend 先于 Enter keydown 触发：
+  // 同时用宏任务延迟和短时间窗挡住紧随其后的确认回车。
   setTimeout(() => { imeActive = false; }, 0);
 });
 function isImeKey(e) {
-  return e.isComposing || e.keyCode === 229 || imeActive;
+  if (e.isComposing || e.keyCode === 229 || e.which === 229 || imeActive) return true;
+  if (e.key === "Enter" && lastCompositionEndAt > 0 && performance.now() - lastCompositionEndAt < IME_CONFIRM_GUARD_MS) {
+    return true;
+  }
+  return false;
 }
 
 // --- 输入历史（↑ 召回）+ 草稿持久化 --------------------------------------------
@@ -1973,19 +2002,22 @@ els.input.addEventListener("keydown", (e) => {
     // 空输入框 Ctrl+Enter：把排队消息全部插话发送
     if (complementary && !els.input.value.trim() && !state.pendingAttachments.length && steerAllQueued()) return;
     sendCurrentInput({ complementary });
-  } else if (e.key === "Escape" && state.isStreaming) {
+  } else if (e.key === "Escape" && (state.isStreaming || state.request?.status === "sending")) {
     abortCurrentRun();
   }
 });
 
 function updateSendEnabled() {
-  // 运行中始终保留独立的停止按钮；有草稿时同时显示发送按钮（排队/插话），避免停止入口被顶掉。
+  // 由统一请求状态驱动：发送中 / 生成中（含等待工具）始终显示停止按钮；有草稿时允许并行编辑与排队/插话。
+  const reqStatus = state.request?.status || (state.isStreaming ? "streaming" : "idle");
+  const isBusy = state.isStreaming || reqStatus === "sending" || reqStatus === "streaming";
   const hasDraft = !!els.input.value.trim() || state.pendingAttachments.length > 0;
-  const showStop = state.isStreaming;
-  const showSend = !state.isStreaming || (hasDraft && !composerSendPending);
+  const showStop = isBusy;
+  const showSend = !isBusy || (hasDraft && !composerSendPending);
   const previous = document.activeElement;
   const focusedAction = previous === els.btnSend || previous === els.btnStop;
   els.btnStop.classList.toggle("hidden", !showStop);
+  els.btnStop.disabled = false;
   els.btnSend.classList.toggle("hidden", !showSend);
   els.btnSend.disabled = composerSendPending || !hasDraft;
   if (focusedAction && previous.classList.contains("hidden")) {

@@ -17,7 +17,17 @@ function createChannelSpares(ctx) {
     reapPool,
     smokeLog,
     getFindIdleProjectChannel,
+    getPreferredBackend = null,
+    channelBundle = null,
   } = ctx;
+
+  function preferredBackend() {
+    return (typeof getPreferredBackend === "function" && getPreferredBackend()) || "pi";
+  }
+
+  function spareKey(cwd, backend) {
+    return `${backend || "pi"}\0${cwd}`;
+  }
 
   // 备用频道只覆盖活动会话运行期间的冷启动窗口；空闲活动频道本身即可新建会话。
   function projectNeedsSpare(cwd) {
@@ -25,9 +35,10 @@ function createChannelSpares(ctx) {
     return !!(active && active.cwd === cwd && isChannelBusy(active));
   }
 
-  function findSpare(cwd) {
+  function findSpare(cwd, backend = null) {
+    const targetBackend = backend || preferredBackend();
     for (const channel of pool.values()) {
-      if (channel.spare && channel.cwd === cwd && isChannelIdle(channel) && channel.client.running) {
+      if (channel.spare && (channel.backend || "pi") === targetBackend && channel.cwd === cwd && isChannelIdle(channel) && channel.client.running) {
         return channel;
       }
     }
@@ -46,22 +57,38 @@ function createChannelSpares(ctx) {
     }
   }
 
+  async function prewarmSpareBundle(channel) {
+    if (typeof channelBundle !== "function" || !channel || channel.dead || !channel.client.running) return;
+    try {
+      await channelBundle(channel, channel.initialStateResponse ? { stateResponse: channel.initialStateResponse } : {});
+    } catch {
+      /* 预热模型与命令失败不影响备用频道继续使用 */
+    }
+  }
+
   function ensureSpare(cwd) {
-    if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd) || spareInflight.has(cwd)) return;
+    const targetBackend = preferredBackend();
+    const key = spareKey(cwd, targetBackend);
+    if (!cwd || !projectNeedsSpare(cwd) || findSpare(cwd, targetBackend) || spareInflight.has(key)) return;
     // 已有空闲频道时不必再热一个：newSession 直接接管它（例如空项目的常驻备胎）。
-    if (getFindIdleProjectChannel()(cwd)) return;
+    if (getFindIdleProjectChannel()(cwd, targetBackend)) return;
     if (!ensureChannelCapacity({ prewarm: true })) return;
 
-    const launch = { claimed: false, promise: null };
-    launch.promise = spawnChannel(cwd, { prewarm: true })
-      .then((channel) => {
+    const launch = { claimed: false, backend: targetBackend, promise: null };
+    launch.promise = spawnChannel(cwd, { prewarm: true, backend: targetBackend })
+      .then(async (channel) => {
         if (!channel) return null;
         channel.spare = true;
         if (!launch.claimed && !projectNeedsSpare(cwd)) {
           disposeSpare(channel, "no longer needed");
           return null;
         }
-        smokeLog(`standby channel ready cwd=${cwd}`);
+        await prewarmSpareBundle(channel);
+        if (!launch.claimed && !projectNeedsSpare(cwd)) {
+          disposeSpare(channel, "no longer needed");
+          return null;
+        }
+        smokeLog(`standby channel ready cwd=${cwd} backend=${targetBackend}`);
         reapPool();
         return channel;
       })
@@ -70,18 +97,19 @@ function createChannelSpares(ctx) {
         return null;
       })
       .finally(() => {
-        if (spareInflight.get(cwd) === launch) spareInflight.delete(cwd);
+        if (spareInflight.get(key) === launch) spareInflight.delete(key);
       });
-    spareInflight.set(cwd, launch);
+    spareInflight.set(key, launch);
   }
 
-  async function takeSpare(cwd) {
-    const ready = findSpare(cwd);
+  async function takeSpare(cwd, backend = null) {
+    const targetBackend = backend || preferredBackend();
+    const ready = findSpare(cwd, targetBackend);
     if (ready) {
       ready.spare = false;
       return ready;
     }
-    const launch = spareInflight.get(cwd);
+    const launch = spareInflight.get(spareKey(cwd, targetBackend));
     if (!launch) return null;
     launch.claimed = true;
     const channel = await launch.promise;
@@ -91,13 +119,14 @@ function createChannelSpares(ctx) {
   }
 
   // 常驻空项目备用频道：Ctrl+N 会先切到空项目，始终养着一个停在空项目的空闲进程。
-  let persistentSparePending = false;
+  let persistentSparePending = null;
 
-  function parkedEmptyProjectChannel() {
+  function parkedEmptyProjectChannel(backend = null) {
     if (!emptyProjectCwd) return null;
     for (const channel of pool.values()) {
       if (channel.dead || !channel.client.running) continue;
       if (channel.cwd !== emptyProjectCwd || channel.sessionFile === state.activeKey) continue;
+      if (backend && (channel.backend || "pi") !== backend) continue;
       if (!isChannelIdle(channel)) continue;
       return channel;
     }
@@ -113,27 +142,36 @@ function createChannelSpares(ctx) {
 
   function ensurePersistentSpare() {
     if (!emptyProjectCwd) return;
+    const targetBackend = preferredBackend();
     const active = activeChannel();
-    if (active && active.cwd === emptyProjectCwd) return;
-    const parked = parkedEmptyProjectChannel();
+    if (active && active.cwd === emptyProjectCwd && (active.backend || "pi") === targetBackend) return;
+    // 若先前常驻的备胎属于另一个后端，先释放以免占槽位。
+    for (const channel of [...pool.values()]) {
+      if (channel.persistent && (channel.backend || "pi") !== targetBackend && channel.sessionFile !== state.activeKey && isChannelIdle(channel)) {
+        channel.persistent = false;
+        disposeChannel(channel, "persistent spare backend switched");
+      }
+    }
+    const parked = parkedEmptyProjectChannel(targetBackend);
     if (parked) {
       parked.persistent = true;
       return;
     }
-    if (persistentSparePending) return;
-    persistentSparePending = true;
-    spawnChannel(emptyProjectCwd, { prewarm: true })
-      .then((channel) => {
+    if (persistentSparePending === targetBackend) return;
+    persistentSparePending = targetBackend;
+    spawnChannel(emptyProjectCwd, { prewarm: true, backend: targetBackend })
+      .then(async (channel) => {
         if (!channel) return;
         channel.persistent = true;
-        smokeLog(`empty-project spare ready cwd=${channel.cwd}`);
+        await prewarmSpareBundle(channel);
+        smokeLog(`empty-project spare ready cwd=${channel.cwd} backend=${targetBackend}`);
         reapPool();
       })
       .catch((error) => {
         smokeLog(`empty-project spare failed: ${errorText(error)}`);
       })
       .finally(() => {
-        persistentSparePending = false;
+        if (persistentSparePending === targetBackend) persistentSparePending = null;
       });
   }
 

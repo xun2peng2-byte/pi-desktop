@@ -27,20 +27,38 @@ const inspectorNavigation = document.getElementById("session-inspector-navigatio
 const inspectorScope = document.getElementById("session-inspector-scope");
 const inspectorTitle = els.sessionInspector.querySelector(".session-inspector-title");
 
+function isEphemeralSessionFile(file) {
+  return typeof file === "string" && file.startsWith("ephemeral-");
+}
+
 function resetSessionFileChanges() {
   clearTimeout(sessionFileChangesTimer);
+  const queryable = !!state.activeFile && !isEphemeralSessionFile(state.activeFile);
   Object.assign(inspectorSessionChanges, {
-    file: state.activeFile, cwd: state.cwd, records: [], loading: !!state.activeFile, error: "",
+    file: state.activeFile, cwd: state.cwd, records: [], loading: queryable, error: "",
     revision: inspectorSessionChanges.revision + 1,
   });
   state.inspectorExpandedFile = null;
   renderSessionInspector();
-  scheduleSessionFileChangesRefresh(0);
+  if (queryable) scheduleSessionFileChangesRefresh(0);
+}
+
+/** 乐观空会话落盘后原地绑定真实 sessionFile，不触发右侧栏加载闪烁。 */
+function rebindSessionFileChanges(file) {
+  if (!file || isEphemeralSessionFile(file)) return;
+  if (inspectorSessionChanges.file === file) return;
+  const hadEphemeral = isEphemeralSessionFile(inspectorSessionChanges.file) || inspectorSessionChanges.file === null;
+  inspectorSessionChanges.file = file;
+  inspectorSessionChanges.cwd = state.cwd;
+  if (hadEphemeral) {
+    inspectorSessionChanges.loading = false;
+    inspectorSessionChanges.error = "";
+  }
 }
 
 function scheduleSessionFileChangesRefresh(delay = 120) {
   clearTimeout(sessionFileChangesTimer);
-  if (!state.activeFile || !api.sessionFileChanges) return;
+  if (!state.activeFile || isEphemeralSessionFile(state.activeFile) || !api.sessionFileChanges) return;
   sessionFileChangesTimer = setTimeout(refreshSessionFileChanges, delay);
 }
 
@@ -49,7 +67,7 @@ async function refreshSessionFileChanges() {
   const cwd = state.cwd;
   const revision = ++inspectorSessionChanges.revision;
   const current = () => file === state.activeFile && cwd === state.cwd && revision === inspectorSessionChanges.revision;
-  if (!file || !api.sessionFileChanges) return;
+  if (!file || isEphemeralSessionFile(file) || !api.sessionFileChanges) return;
   try {
     const result = await api.sessionFileChanges(file);
     if (!current()) return;
@@ -66,12 +84,16 @@ async function refreshSessionFileChanges() {
 function renderSessionChanges(files) {
   els.sessionChanges.hidden = !files.length;
   const totals = files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
+  const hasStats = files.some((file) => file.statsKnown !== false);
   const label = `${files.length} 个文件`;
-  els.sessionChanges.innerHTML = `<span>${label}</span><span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>`;
-  const summary = `${label}已更改，增加 ${totals.add} 行，删除 ${totals.del} 行`;
+  els.sessionChanges.innerHTML = `<span>${label}</span>` +
+    (hasStats ? `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` : "");
+  const summary = hasStats
+    ? `${label}已更改，增加 ${totals.add} 行，删除 ${totals.del} 行`
+    : `${label}已更改`;
   els.sessionChanges.setAttribute("aria-label", `${summary}，查看本会话修改明细`);
   els.sessionChanges.setAttribute("aria-expanded", String(state.inspectorOpen && state.inspectorTab === "files"));
-  PiTooltip.setText(els.sessionChanges, `${summary}（按本会话修改操作累计）。点击查看明细`);
+  PiTooltip.setText(els.sessionChanges, `${summary}${hasStats ? "（按本会话修改操作累计）" : ""}。点击查看明细`);
 }
 
 function inspectorPathKey(value) {
@@ -198,7 +220,7 @@ function inspectorSessionFiles() {
       diffs: file.diffs || [],
       diffLoading: false,
       sessionChanged: true,
-      statsKnown: true,
+      statsKnown: file.statsKnown !== false,
     };
   });
 }

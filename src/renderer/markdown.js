@@ -211,9 +211,10 @@
     s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_m, t, u) => link(u, t, t === u));
     // Explicit local links are still inert until the target is confirmed to exist.
     s = s.replace(/\[([^\]]+)\]\((?!https?:|mailto:|#)([^)\s]+)\)/g, (_m, t, u) => stashHtml(editable ? _m : fileCandidateHtml(u, t)));
-    // bare urls
-    s = s.replace(new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g"), (_m, pre, raw) => {
-      if (editable) return _m;
+    // bare urls（跳过尚未闭合的 Markdown 链接 `[文字](https://...` 中的 URL，防止流式闪烁）
+    s = s.replace(new RegExp(`(^|[\\s(（:：])(https?://${URL_CHAR}+)`, "g"), (m, pre, raw, offset, full) => {
+      if (editable) return m;
+      if (pre === "(" && offset > 0 && full[offset - 1] === "]") return m;
       const match = raw.match(/^(.*?)([.,!?;:，。！？；：、]*)$/);
       const url = match[1];
       return pre + externalLinkHtml(url, url, true) + match[2];
@@ -248,25 +249,65 @@
   const PLACEHOLDER = "\x00CODE";
 
   function extractCode(src, stash) {
-    // fenced code blocks
-    let out = src.replace(/```([^\n`]*)\n?([\s\S]*?)(```|$)/g, (_m, lang, code, close) => {
-      const idx = stash.length;
-      // 未闭合的围栏多半还在流式输出，命令不完整，不给运行入口。
-      stash.push({ lang: (lang || "").trim(), code: code.replace(/\n$/, ""), closed: !!close });
-      return `${PLACEHOLDER}${idx}\x00`;
-    });
-    return out;
+    // 按行扫描围栏代码块（支持 ``` / ~~~ 以及 3 个以上反引号，避免被行内 ``` 误切断）
+    const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const open = lines[i].match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n`]*)$/);
+      if (open) {
+        const fenceChar = open[1][0];
+        const fenceLen = open[1].length;
+        const lang = (open[2] || "").trim();
+        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+        const codeLines = [];
+        let closed = false;
+        i += 1;
+        while (i < lines.length) {
+          if (closeRe.test(lines[i])) {
+            closed = true;
+            i += 1;
+            break;
+          }
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        const idx = stash.length;
+        stash.push({ lang, code: codeLines.join("\n"), closed });
+        out.push(`${PLACEHOLDER}${idx}\x00`);
+        continue;
+      }
+      out.push(lines[i]);
+      i += 1;
+    }
+    return out.join("\n");
   }
 
   function isTableSeparator(line) {
-    return /^\|?[\s:|-]+\|[\s:|-]*/.test(line) && line.includes("-");
+    return /^\|?[\s:|-]+\|[\s:|-]*$/.test(line) && line.includes("-");
   }
 
   function splitRow(line) {
     let l = line.trim();
     if (l.startsWith("|")) l = l.slice(1);
-    if (l.endsWith("|")) l = l.slice(0, -1);
-    return l.split("|").map((c) => c.trim());
+    if (l.endsWith("|") && !l.endsWith("\\|")) l = l.slice(0, -1);
+    const cells = [];
+    let current = "";
+    for (let i = 0; i < l.length; i++) {
+      if (l[i] === "\\" && l[i + 1] === "|") {
+        current += "|";
+        i += 1;
+        continue;
+      }
+      if (l[i] === "|") {
+        cells.push(current.trim());
+        current = "";
+        continue;
+      }
+      current += l[i];
+    }
+    cells.push(current.trim());
+    return cells;
   }
 
   function renderBlocks(text, stash, editable = false) {
@@ -308,7 +349,7 @@
           `<pre class="code-block${item.lang ? "" : " code-block-plain"}${filePath ? " code-block-file" : ""}">` +
             `<div class="code-header">${language}<div class="code-actions" role="toolbar" aria-label="代码块操作">` +
             run +
-            `<button type="button" data-copy data-tip="复制内容" aria-label="复制内容">${COPY_ICON}</button>` +
+            `<button type="button" data-copy data-tip="复制内容" aria-label="复制内容">${COPY_ICON}<span class="code-copy-label" aria-hidden="true">复制</span></button>` +
             `</div></div><code>${body}</code></pre>`
         );
         i++;
@@ -361,11 +402,11 @@
           rows.push(splitRow(lines[i]));
           i++;
         }
-        let t = "<table><thead><tr>" + header.map((c) => `<th>${inline(escapeHtml(c))}</th>`).join("") + "</tr></thead><tbody>";
+        let t = '<div class="md-table-wrap" tabindex="0" role="region" aria-label="数据表格"><table><thead><tr>' + header.map((c) => `<th>${inline(escapeHtml(c))}</th>`).join("") + "</tr></thead><tbody>";
         for (const row of rows) {
           t += "<tr>" + row.map((c) => `<td>${inline(escapeHtml(c))}</td>`).join("") + "</tr>";
         }
-        t += "</tbody></table>";
+        t += "</tbody></table></div>";
         html.push(t);
         continue;
       }

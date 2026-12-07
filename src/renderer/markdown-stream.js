@@ -1,16 +1,33 @@
 "use strict";
 
 // 当前 Markdown 语法不含跨段引用；围栏外完整空行之前的块不会受后续文本影响。
+// 流式渲染时只增量追加已稳定的块，末尾活动块独立更新；对切在围栏、表格分隔行或链接中的分片保持容错。
 {
   const streams = new WeakMap();
+
+  function parseFenceStart(line) {
+    const match = String(line || "").match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n`]*)$/);
+    return match ? { char: match[1][0], length: match[1].length } : null;
+  }
+
+  function isFenceClose(line, fence) {
+    if (!fence) return false;
+    const trimmed = String(line || "").replace(/^[ \t]{0,3}/, "").replace(/[ \t]+$/, "");
+    return trimmed.length >= fence.length && trimmed === fence.char.repeat(trimmed.length);
+  }
 
   function stableBoundary(record, text) {
     let boundary = record.offset;
     let end;
     while ((end = text.indexOf("\n", record.scanned)) !== -1) {
-      const line = text.slice(record.scanned, end);
-      if ((line.match(/```/g) || []).length % 2) record.fenced = !record.fenced;
-      if (!record.fenced && !line.trim()) boundary = end + 1;
+      const line = text.slice(record.scanned, end).replace(/\r$/, "");
+      if (!record.fence) {
+        const opened = parseFenceStart(line);
+        if (opened) record.fence = opened;
+      } else if (isFenceClose(line, record.fence)) {
+        record.fence = null;
+      }
+      if (!record.fence && !line.trim()) boundary = end + 1;
       record.scanned = end + 1;
     }
     return boundary;
@@ -27,8 +44,13 @@
   }
 
   function openCodeHeader(tail) {
-    const header = tail.match(/^```([^\n`]*)\n/);
-    return header && !tail.includes("```", header[0].length) ? header[0] : null;
+    const header = tail.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n`]*)\n/);
+    if (!header) return null;
+    const fenceChar = header[1][0];
+    const fenceLen = header[1].length;
+    const rest = tail.slice(header[0].length);
+    const closeRe = new RegExp(`(?:^|\\n)[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*(?:\\n|$)`);
+    return closeRe.test(rest) ? null : header[0];
   }
 
   function updateTail(el, record, tail, decorate) {
@@ -41,9 +63,12 @@
     record.openCode = null;
     record.tail = appendHtml(el, Markdown.render(header || tail), decorate);
     if (header) {
-      const code = record.tail.find((node) => node.nodeName === "PRE").querySelector(":scope > code");
-      code.textContent = tail.slice(header.length).replace(/\n$/, "");
-      record.openCode = { header, code };
+      const pre = record.tail.find((node) => node.nodeName === "PRE");
+      const code = pre && pre.querySelector(":scope > code");
+      if (code) {
+        code.textContent = tail.slice(header.length).replace(/\n$/, "");
+        record.openCode = { header, code };
+      }
     }
   }
 
@@ -51,7 +76,7 @@
     let record = streams.get(el);
     if (!record || !text.startsWith(record.source) || record.lastNode !== el.lastChild) {
       el.replaceChildren();
-      record = { source: "", offset: 0, scanned: 0, fenced: false, tail: [], openCode: null };
+      record = { source: "", offset: 0, scanned: 0, fence: null, tail: [], openCode: null };
       streams.set(el, record);
     }
     const boundary = stableBoundary(record, text);

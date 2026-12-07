@@ -11,7 +11,7 @@ const { NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX } = require("
 const DEFAULT_PAGE_SIZE = 40;
 const HISTORY_CACHE_LIMIT = 8;
 const DISK_CACHE_LIMIT = 64;
-const DISK_CACHE_VERSION = 3;
+const DISK_CACHE_VERSION = 4;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
@@ -52,6 +52,7 @@ class SessionHistoryStore {
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
     const page = await readPage(snapshot, end, end - start, options);
+    if (snapshot.sessionMeta) page.sessionMeta = snapshot.sessionMeta;
     if (changed) this.queuePersist(snapshot);
     return page;
   }
@@ -254,6 +255,27 @@ function validateCursor(cursor) {
   }
 }
 
+function extractBranchSessionMeta(branch) {
+  let provider = null;
+  let modelId = null;
+  let thinkingLevel = null;
+  for (const entry of branch) {
+    if (!entry) continue;
+    if (entry.modelProvider && entry.modelId) {
+      provider = entry.modelProvider;
+      modelId = entry.modelId;
+    } else if (entry.modelId && !entry.modelProvider) {
+      modelId = entry.modelId;
+    }
+    if (entry.thinkingLevel) thinkingLevel = entry.thinkingLevel;
+  }
+  if (!modelId && !thinkingLevel) return null;
+  return {
+    ...(modelId ? { model: { ...(provider ? { provider } : {}), id: modelId } } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
 function snapshotForBranch(snapshot, leafId) {
   if (leafId === snapshot.leafId) return snapshot;
   if (!snapshot.entryById.has(leafId)) throw new Error("会话历史分支不存在，请重新加载会话");
@@ -262,6 +284,7 @@ function snapshotForBranch(snapshot, leafId) {
     ...snapshot, leafId,
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+    sessionMeta: extractBranchSessionMeta(branch),
   };
 }
 
@@ -306,6 +329,7 @@ function snapshotFromDescriptors(file, stat, all) {
     allEntries: all,
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
+    sessionMeta: extractBranchSessionMeta(branch),
     entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
   };
 }
@@ -344,6 +368,19 @@ function describeEntry(entry, offset, length) {
     ? message.content.filter((part) => part && part.type === "toolCall" && typeof part.id === "string")
     : [];
   const userText = message && message.role === "user" ? messageText(message).trim() : "";
+  const modelProvider = entry.type === "model_change"
+    ? (typeof entry.provider === "string" && entry.provider ? entry.provider : null)
+    : message && message.role === "assistant" && typeof message.provider === "string" && message.provider
+      ? message.provider
+      : null;
+  const modelId = entry.type === "model_change"
+    ? (typeof (entry.modelId || entry.model) === "string" && (entry.modelId || entry.model) ? (entry.modelId || entry.model) : null)
+    : message && message.role === "assistant" && typeof message.model === "string" && message.model
+      ? message.model
+      : null;
+  const thinkingLevel = entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string" && entry.thinkingLevel
+    ? entry.thinkingLevel
+    : null;
   return {
     id: entry.id || null,
     parentId: entry.parentId || null,
@@ -356,6 +393,9 @@ function describeEntry(entry, offset, length) {
     hasNestedCalls: !!(message && message.role === "toolResult" && message.nestedCalls && Array.isArray(message.nestedCalls.calls)),
     outputLineCount: message && ["toolResult", "bashExecution"].includes(message.role) ? messageLineCount(message) : 0,
     firstKeptEntryId: entry.firstKeptEntryId || null,
+    ...(modelProvider ? { modelProvider } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
     offset,
     length,
   };

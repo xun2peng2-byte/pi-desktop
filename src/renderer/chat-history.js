@@ -4,12 +4,28 @@
 function clearChat() {
   if (window.IntelligentUI) IntelligentUI.reset();
   if (window.GenUI) GenUI.reset();
+  if (window.PiChatSources) {
+    PiChatSources.closePopover();
+    PiChatSources.sessionRegistry.clear();
+  }
   if (window.FilePreviewDock) FilePreviewDock.syncSession(null);
   if (window.ArtifactDock) ArtifactDock.syncSession(null);
   liveToolCalls.clear();
+  pendingRenders.clear();
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  if (renderRaf) {
+    cancelAnimationFrame(renderRaf);
+    renderRaf = 0;
+  }
+  renderScheduled = false;
   state.turnPresentationRevision += 1;
   state.blocks = [];
   state.toolBlocks.clear();
+  state.turnSources = [];
+  state.pendingUserBlocks = [];
   state.currentActivityGroup = null;
   state.currentAssistant = null;
   state.retryArtifact = null;
@@ -285,19 +301,48 @@ function rerenderUserBlock(block) {
   scrollToBottom();
 }
 
-// 流式块的节流重渲染
+// 流式块的低延迟合帧渲染：首段可读文字到达后下一帧立即上屏，高频小分片按 ~32ms 合帧以减少重绘。
 const pendingRenders = new Set();
 let renderScheduled = false;
-function scheduleRender(block) {
+let renderTimer = null;
+let renderRaf = 0;
+const STREAM_COALESCE_MS = 32;
+
+function flushPendingRenderBatch() {
+  renderScheduled = false;
+  renderTimer = null;
+  renderRaf = 0;
+  const batch = [...pendingRenders];
+  pendingRenders.clear();
+  for (const b of batch) rerenderBlock(b);
+  scrollToBottom();
+}
+
+function scheduleRender(block, { immediate = false } = {}) {
   pendingRenders.add(block);
+  if (immediate) {
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+    if (!renderRaf) {
+      renderScheduled = true;
+      renderRaf = typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(flushPendingRenderBatch)
+        : setTimeout(flushPendingRenderBatch, 0);
+    }
+    return;
+  }
   if (renderScheduled) return;
   renderScheduled = true;
-  setTimeout(() => {
-    renderScheduled = false;
-    for (const b of pendingRenders) rerenderBlock(b);
-    pendingRenders.clear();
-    scrollToBottom();
-  }, 120);
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    if (typeof requestAnimationFrame === "function") {
+      renderRaf = requestAnimationFrame(flushPendingRenderBatch);
+    } else {
+      flushPendingRenderBatch();
+    }
+  }, STREAM_COALESCE_MS);
 }
 
 function flushScheduledRender(block) {
@@ -311,13 +356,13 @@ function rebuildChat() {
   if (window.GenUI) GenUI.reset();
   if (window.FilePreviewDock) FilePreviewDock.syncSession(state.activeFile);
   if (window.ArtifactDock) ArtifactDock.syncSession(state.activeFile);
-  els.chat.innerHTML = "";
   state.currentAssistant = null;
   if (!state.blocks.length) {
     renderEmptyState();
     scheduleSessionInspectorRender();
     return;
   }
+  els.chat.innerHTML = "";
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
   state.renderStart = Math.max(0, state.blocks.length - INITIAL_RENDER);
   const inner = chatInner();
@@ -357,8 +402,11 @@ function messageHasThinking(message) {
 }
 
 function assistantMessageVisible(message) {
+  const parts = Array.isArray(message && message.content) ? message.content : [];
+  const hasStructured = parts.some((p) => p && (p.type === "widget" || p.type === "source"));
   return !!PiThinkingFilter.visibleMessageText(message).trim()
     || messageHasThinking(message)
+    || hasStructured
     || ["error", "aborted"].includes(message && message.stopReason);
 }
 
@@ -391,9 +439,16 @@ function createBlocksFromMessages(messages, options = {}) {
     if (turn && !turn.anchorBlock) turn.anchorBlock = activityGroup;
     return activityGroup;
   };
-  const flushTurn = (decorate = true, deferCollapse = false) => {
+    const flushTurn = (decorate = true, deferCollapse = false) => {
     if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
     if (options.partialStart && !sawUser) return;
+    // 历史回放时把该轮工具提取出的已登记来源挂到本轮最终可见助手块上（只读还原，不触发任何工具或请求）。
+    if (turn.sources && turn.sources.length && turn.lastProseAssistant && window.PiChatSources) {
+      turn.lastProseAssistant.sources = PiChatSources.mergeSourceList([
+        ...(turn.lastProseAssistant.sources || []),
+        ...turn.sources,
+      ]);
+    }
     const statsBlock = {
       id: nextBlockId(),
       kind: "runStats",
@@ -438,7 +493,7 @@ function createBlocksFromMessages(messages, options = {}) {
         ts: message.timestamp || null,
       };
       blocks.push(userBlock);
-      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, userBlock, lastStopReason: null };
+      turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: userBlock, userBlock, lastStopReason: null, sources: [], lastProseAssistant: null };
       continue;
     }
 
@@ -467,8 +522,11 @@ function createBlocksFromMessages(messages, options = {}) {
         : null;
       if (block) blocks.push(block);
       // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
-      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, userBlock: null, lastStopReason: null };
+      if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, userBlock: null, lastStopReason: null, sources: [], lastProseAssistant: null };
       if (!turn.anchorBlock && block) turn.anchorBlock = block;
+      if (block && (typeof PiThinkingFilter === "undefined" || PiThinkingFilter.visibleMessageText(message).trim())) {
+        turn.lastProseAssistant = block;
+      }
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;
       if (message.__historyEndedAt != null || message.timestamp) turn.lastTs = message.__historyEndedAt ?? message.timestamp;
@@ -514,6 +572,13 @@ function createBlocksFromMessages(messages, options = {}) {
       toolBlock.outputLineCount = message.__outputLineCount || 0;
       toolBlock.lazyEntryId = message.__historyEntryId || null;
       if (window.IntelligentUI) IntelligentUI.replay(blocks, toolBlock);
+      if (window.PiChatSources && turn) {
+        const extracted = PiChatSources.extractFromToolBlock(toolBlock);
+        if (extracted.length) {
+          PiChatSources.sessionRegistry.register(extracted);
+          turn.sources.push(...extracted);
+        }
+      }
       restoreNestedCalls(toolBlock, message.nestedCalls);
       if (turn) turn.cost += message.usage?.cost?.total || 0;
       const endedAt = timestampMs(message.timestamp);

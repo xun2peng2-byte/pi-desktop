@@ -177,6 +177,86 @@ class AppConfigStore {
     });
   }
 
+  getLastSelectedThinkingLevel() {
+    const value = this.load().lastSelectedThinkingLevel;
+    return typeof value === "string" && value.trim() ? value.trim() : null;
+  }
+
+  rememberLastSelectedThinkingLevel(level) {
+    const normalized = typeof level === "string" ? level.trim() : "";
+    if (!normalized) return false;
+    return this.update((config) => {
+      if (config.lastSelectedThinkingLevel === normalized) return false;
+      config.lastSelectedThinkingLevel = normalized;
+      return true;
+    }, { strict: false });
+  }
+
+  getLastThinkingLevels() {
+    const raw = this.load().lastThinkingLevels;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim());
+  }
+
+  setLastThinkingLevels(levels) {
+    if (!Array.isArray(levels)) return [];
+    const normalized = [...new Set(levels.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()))];
+    if (!normalized.length) return [];
+    const previous = this.getLastThinkingLevels();
+    if (JSON.stringify(previous) === JSON.stringify(normalized)) return normalized;
+    this.update((config) => {
+      config.lastThinkingLevels = normalized;
+      return normalized;
+    }, { strict: false });
+    return normalized;
+  }
+
+  getPiModelsCache() {
+    const raw = this.load().piModelsCache;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const models = Array.isArray(raw.models)
+      ? raw.models.filter((item) => item && typeof item === "object" && typeof item.provider === "string" && item.provider && typeof item.id === "string" && item.id)
+      : [];
+    return models.map((item) => ({
+      provider: String(item.provider),
+      id: String(item.id),
+      name: String(item.name || item.id),
+      ...(typeof item.api === "string" && item.api ? { api: item.api } : {}),
+      reasoning: item.reasoning === true,
+      ...(Number.isFinite(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+      ...(Array.isArray(item.input) ? { input: item.input.filter((part) => typeof part === "string") } : {}),
+    }));
+  }
+
+  setPiModelsCache(models) {
+    if (!Array.isArray(models)) return [];
+    const normalized = [];
+    const seen = new Set();
+    for (const item of models) {
+      if (!item || typeof item !== "object" || !item.provider || !item.id) continue;
+      if (item.provider === "antigravity-acp") continue;
+      const key = `${item.provider}/${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalized.push({
+        provider: String(item.provider),
+        id: String(item.id),
+        name: String(item.name || item.id),
+        ...(typeof item.api === "string" && item.api ? { api: item.api } : {}),
+        reasoning: item.reasoning === true,
+        ...(Number.isFinite(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+        ...(Array.isArray(item.input) ? { input: item.input.filter((part) => typeof part === "string") } : {}),
+      });
+    }
+    const previous = this.getPiModelsCache();
+    if (JSON.stringify(previous) === JSON.stringify(normalized)) return normalized;
+    this.update((config) => {
+      config.piModelsCache = { models: normalized, updatedAt: Date.now() };
+      return normalized;
+    }, { strict: false });
+    return normalized;
+  }
+
   getCodexFastMode() {
     return this.load().codexFastMode === true;
   }
@@ -186,6 +266,52 @@ class AppConfigStore {
       config.codexFastMode = enabled === true;
       return config.codexFastMode;
     });
+  }
+
+  getAntigravityAcpMode() {
+    const mode = this.load().antigravityAcpMode;
+    return ["inherit", "default", "accept-edits", "auto", "plan"].includes(mode) ? mode : "inherit";
+  }
+
+  setAntigravityAcpMode(mode) {
+    const normalized = ["inherit", "default", "accept-edits", "auto", "plan"].includes(mode) ? mode : "inherit";
+    return this.update((config) => {
+      config.antigravityAcpMode = normalized;
+      return config.antigravityAcpMode;
+    });
+  }
+
+  getAntigravityAcpCache() {
+    const raw = this.load().antigravityAcpCache;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const models = Array.isArray(raw.models)
+      ? raw.models.filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      : [];
+    const modes = Array.isArray(raw.modes)
+      ? raw.modes.filter((item) => item && typeof item === "object" && typeof item.id === "string" && item.id)
+      : [];
+    return {
+      connected: raw.connected === true,
+      version: typeof raw.version === "string" && raw.version ? raw.version : null,
+      models,
+      modes,
+      updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+    };
+  }
+
+  setAntigravityAcpCache(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return null;
+    const next = {
+      connected: snapshot.connected === true,
+      version: typeof snapshot.version === "string" && snapshot.version ? snapshot.version : null,
+      models: Array.isArray(snapshot.models) ? snapshot.models : [],
+      modes: Array.isArray(snapshot.modes) ? snapshot.modes : [],
+      updatedAt: Date.now(),
+    };
+    return this.update((config) => {
+      config.antigravityAcpCache = next;
+      return next;
+    }, { strict: false });
   }
 
   getSessionStorageDir() {

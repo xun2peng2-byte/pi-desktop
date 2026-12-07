@@ -89,30 +89,58 @@ els.emptyStarters.addEventListener("click", (event) => {
 });
 
 function renderEmptyState() {
-  // 新会话已在前端建立时按正常空会话展示；项目后端仍可继续在后台初始化。
-  const pending = state.projectConnecting && !state.sessionPreparing;
-  const unavailable = !pending && !state.connected;
+  // 后台连接或新建会话期间保持正常空会话展示（无感加载），仅真实连接失败时才展示错误态。
+  const unavailable = !state.projectConnecting && !state.sessionPreparing && !state.connected;
   const emptyProject = isEmptyProjectCwd(state.cwd);
+  const cwd = state.cwd || "";
   // 只显示项目名，完整路径放进悬停提示，避免长路径折成多行
   const location = emptyProject
-    ? `<b>${escapeHtml(projectLocationLabel(state.cwd))}</b>`
-    : `<b data-tip="${escapeHtml(state.cwd || "")}">${escapeHtml(projectName(state.cwd || ""))}</b>`;
-  // DSH 式首屏：标题与状态居中，输入卡片紧随其后，起步建议放在输入卡片下方（#empty-starters）
-  const statusKind = pending ? "pending" : unavailable ? "error" : "ready";
-  els.chat.innerHTML = `
-    <div class="chat-empty">
-      <h2><span class="empty-logo" aria-hidden="true">π</span><span>${pending || unavailable ? escapeHtml(projectName(state.cwd || "")) : "开始新的对话"}</span></h2>
-      <p class="empty-status empty-status--${statusKind}"><span class="empty-status-dot" aria-hidden="true"></span><span>${pending
-        ? emptyProject
-          ? `正在准备<b>空项目</b>对话…`
-          : `正在准备 ${location} 的项目环境…`
-        : unavailable
-          ? `暂时无法连接 ${location}。`
-          : emptyProject
-            ? `已就绪 · 不绑定项目目录`
-            : `已在 ${location} 就绪`}</span></p>
-    </div>`;
-  els.emptyStarters.innerHTML = pending || unavailable ? "" : emptyStartersHtml(emptyProject);
+    ? `<b>${escapeHtml(projectLocationLabel(cwd))}</b>`
+    : `<b data-tip="${escapeHtml(cwd)}">${escapeHtml(projectName(cwd))}</b>`;
+  // DSH 式首屏：标题居中，输入卡片紧随其后，起步建议放在输入卡片下方（#empty-starters）
+  const statusKind = unavailable ? "error" : "ready";
+  const headingText = unavailable ? projectName(cwd) : "开始新的对话";
+  const statusHtml = unavailable ? `暂时无法连接 ${location}。` : "";
+  const starterSet = unavailable ? "" : (emptyProject ? "empty" : "project");
+  const existing = els.chat.children && els.chat.children.length === 1 ? els.chat.firstElementChild : null;
+  const reuseEmpty = !!(existing && existing.classList && existing.classList.contains("chat-empty"));
+  if (reuseEmpty) {
+    const sameState = existing.dataset.emptyCwd === cwd
+      && existing.dataset.emptyKind === statusKind
+      && existing.dataset.emptyProject === String(emptyProject);
+    if (!sameState) {
+      existing.dataset.emptyCwd = cwd;
+      existing.dataset.emptyKind = statusKind;
+      existing.dataset.emptyProject = String(emptyProject);
+      const titleSpan = existing.querySelector("h2 > span:last-child");
+      if (titleSpan) titleSpan.textContent = headingText;
+      let statusEl = existing.querySelector(".empty-status");
+      if (statusHtml) {
+        if (!statusEl) {
+          statusEl = document.createElement("p");
+          statusEl.innerHTML = '<span class="empty-status-dot" aria-hidden="true"></span><span></span>';
+          existing.appendChild(statusEl);
+        }
+        statusEl.className = `empty-status empty-status--${statusKind}`;
+        const statusTextSpan = statusEl.querySelector("span:last-child");
+        if (statusTextSpan) statusTextSpan.innerHTML = statusHtml;
+      } else if (statusEl) {
+        statusEl.remove?.();
+      }
+    }
+  } else {
+    const statusMarkup = statusHtml
+      ? `\n        <p class="empty-status empty-status--${statusKind}"><span class="empty-status-dot" aria-hidden="true"></span><span>${statusHtml}</span></p>`
+      : "";
+    els.chat.innerHTML = `
+      <div class="chat-empty" data-empty-cwd="${escapeHtml(cwd)}" data-empty-kind="${statusKind}" data-empty-project="${emptyProject}">
+        <h2><span class="empty-logo" aria-hidden="true">π</span><span>${escapeHtml(headingText)}</span></h2>${statusMarkup}
+      </div>`;
+  }
+  const currentStarterSet = els.emptyStarters.querySelector?.("[data-starter-set]")?.dataset.starterSet || "";
+  if (currentStarterSet !== starterSet) {
+    els.emptyStarters.innerHTML = starterSet ? emptyStartersHtml(emptyProject) : "";
+  }
   stickToBottom = true;
   updateChatScrollButton();
 }
@@ -335,7 +363,7 @@ function buildBlockEl(block) {
     case "user": {
       // 用户消息保持轻量气泡，避免和工具、文件结果混成同一种卡片。
       const el = document.createElement("div");
-      el.className = "msg-user-line";
+      el.className = `msg-user-line${block.__optimistic ? " is-optimistic" : ""}`;
       el.__chatBlock = block;
       const imgs = (block.images || [])
         .map((img) => {
@@ -378,8 +406,8 @@ function buildBlockEl(block) {
       const visionPending = block.visionPending
         ? `<div class="vision-pending"><span class="spinner"></span>正在用 opencode/MiMo-V2.5 识别图片${visionText}…</div>`
         : "";
-      // 本地预渲染的过渡块（识图回退）不提供编辑/撤回：它不是历史消息
-      const actions = block.__local
+      // 本地预渲染的过渡块（识图回退 / 乐观发送中）不提供编辑/撤回：尚未落盘为历史条目
+      const actions = block.__local || block.__optimistic
         ? ""
         : '<div class="user-message-actions" aria-label="消息操作">' +
           (block.text || block.images?.length
@@ -630,7 +658,11 @@ function createReasoningRow(rec) {
 function assistantPartTexts(parts) {
   const stripped = stripThinkParts(parts.filter((part) => part.type === "text").map((part) => part.text));
   let textIndex = 0;
-  return parts.map((part) => (part.type === "thinking" ? String(part.thinking || "") : stripped[textIndex++]));
+  return parts.map((part) => {
+    if (part.type === "thinking") return String(part.thinking || "");
+    if (part.type === "text") return stripped[textIndex++];
+    return "";
+  });
 }
 
 function isCompletionReview(text) {
@@ -675,10 +707,33 @@ function renderAssistantBody(bodyEl, block) {
     : typeof rawContent === "string"
       ? [{ type: "text", text: rawContent }]
       : [];
-  const visible = content.filter((p) => p.type === "text" || (p.type === "thinking" && !p.redacted && String(p.thinking || "").trim()));
+
+  // 收集本消息自带的结构化 source part 与轮次登记来源（仅已登记来源允许渲染引用徽标）
+  const messageSources = [];
+  for (const part of content) {
+    if (part && part.type === "source") messageSources.push(part);
+  }
+  if (Array.isArray(block.message?.sources)) messageSources.push(...block.message.sources);
+  if (Array.isArray(block.sources)) messageSources.push(...block.sources);
+  const effectiveSources = window.PiChatSources
+    ? PiChatSources.mergeSourceList(messageSources)
+    : messageSources;
+  if (window.PiChatSources && effectiveSources.length) {
+    PiChatSources.sessionRegistry.register(effectiveSources);
+  }
+  const sourceSig = effectiveSources.map((s) => s.sourceId).join(",");
+
+  const visible = content.filter((p) =>
+    p && (
+      p.type === "text" ||
+      p.type === "widget" ||
+      (p.type === "thinking" && !p.redacted && String(p.thinking || "").trim())
+    )
+  );
   const visibleTexts = assistantPartTexts(visible);
   const fileContext = visibleTexts.filter((_, i) => visible[i].type === "text").join("\n");
-  bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !["error", "aborted"].includes(block.stopReason));
+  const hasWidgetPart = visible.some((p) => p.type === "widget");
+  bodyEl.parentElement.classList.toggle("assistant-without-prose", !fileContext.trim() && !hasWidgetPart && !["error", "aborted"].includes(block.stopReason));
   bodyEl.parentElement.classList.toggle("is-streaming", !!block.streaming);
   if (!block.streaming && isCompletionReview(fileContext)) {
     for (const rec of block.partEls || []) {
@@ -691,7 +746,14 @@ function renderAssistantBody(bodyEl, block) {
   bodyEl.classList.remove("completion-review");
   if (!block.partEls) block.partEls = [];
 
-  // meta 元素始终在最后（bodyEl 重建后需重新挂载）
+  // sources 容器与 meta 元素始终在最后（bodyEl 重建后需重新挂载）
+  if (!block.sourcesEl) {
+    block.sourcesEl = document.createElement("div");
+    block.sourcesEl.className = "assistant-sources-host";
+    block.sourcesEl.style.display = "none";
+  }
+  if (block.sourcesEl.parentNode !== bodyEl) bodyEl.appendChild(block.sourcesEl);
+
   if (!block.metaEl) {
     block.metaEl = document.createElement("div");
     block.metaEl.className = "assistant-meta";
@@ -721,9 +783,13 @@ function renderAssistantBody(bodyEl, block) {
     }
     if (!rec.el || rec.el.parentNode !== bodyEl) {
       // 元素不存在或挂在旧 bodyEl 上（rebuildChat 后），重新创建
-      rec.el = part.type === "thinking" ? createReasoningRow(rec) : createTextEl();
+      rec.el = part.type === "thinking"
+        ? createReasoningRow(rec)
+        : part.type === "widget"
+          ? document.createElement("div")
+          : createTextEl();
       rec.rendered = undefined;
-      bodyEl.insertBefore(rec.el, block.metaEl);
+      bodyEl.insertBefore(rec.el, block.sourcesEl);
       // 重建后恢复用户之前的展开状态
       if (part.type === "thinking" && rec.expanded) applyReasoningExpanded(rec.el, rec);
     }
@@ -739,21 +805,48 @@ function renderAssistantBody(bodyEl, block) {
       }
       continue;
     }
-    // 文本：仅可见内容变化时重渲染；内联 reasoning 段已在上面统一过滤。
-    // 含 ```dil 智能界面的 part 由 GenUI 拆成 Markdown 与界面片段分别更新；流式结束时也要通知界面。
+    // 结构化 widget 内容块：严格注册表校验，异常时自动回退为可读文本，不影响其余正文。
+    if (part.type === "widget") {
+      const sig = JSON.stringify({ widgetType: part.widgetType || part.typeName, params: part.params, partId: part.partId });
+      rec.empty = false;
+      if (rec.rendered !== sig && window.PiChatWidgets) {
+        const renderedEl = PiChatWidgets.renderWidgetPayload(
+          { type: part.widgetType || part.typeName, params: part.params },
+          { streaming: !!block.streaming, closed: true }
+        );
+        rec.el.replaceChildren(renderedEl);
+        rec.rendered = sig;
+      }
+      continue;
+    }
+    // 文本：仅可见内容、流式态或来源集合变化时重渲染；内联 reasoning 段已在上面统一过滤。
+    // 支持 ```dil 智能界面、```widget 注册组件与普通 Markdown；组件失败不影响其余文字。
     const text = visibleTexts[i];
     const streaming = !!block.streaming;
     const changed = rec.rendered !== text;
-    if (changed || rec.renderedStreaming !== streaming) {
+    const sourcesChanged = rec.sourceSig !== sourceSig;
+    if (changed || rec.renderedStreaming !== streaming || sourcesChanged) {
       rec.empty = !text.trim();
-      const live = window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateMarkdown });
-      if (!live) {
-        Markdown.renderInto(rec.el, text, { streaming, decorate: decorateMarkdown });
+      const decorateWithSources = (container) => {
+        decorateMarkdown(container);
+        if (window.PiChatSources && effectiveSources.length) {
+          PiChatSources.decorateCitations(container, effectiveSources);
+        }
+      };
+      const liveGenui = window.GenUI && GenUI.renderPart(rec, text, { streaming, message: block.message, partIndex: i, decorate: decorateWithSources });
+      const liveWidget = !liveGenui && window.PiChatWidgets && PiChatWidgets.renderPart(rec, text, { streaming, decorate: decorateWithSources });
+      if (!liveGenui && !liveWidget) {
+        Markdown.renderInto(rec.el, text, { streaming, decorate: decorateWithSources });
       }
       rec.el.style.display = rec.empty ? "none" : "";
       rec.rendered = text;
       rec.renderedStreaming = streaming;
+      rec.sourceSig = sourceSig;
       rec.chipsResolved = false;
+      if (!rec.empty && !block.firstVisibleRendered) {
+        block.firstVisibleRendered = true;
+        if (window.__piChatPerf) window.__piChatPerf.markBrowserFirstVisible();
+      }
     }
     // 流式期间正文每次节流渲染都会重建 DOM，解析结果随即作废：回复结束后只解析一次。
     if (!block.streaming && !rec.chipsResolved) {
@@ -766,6 +859,25 @@ function renderAssistantBody(bodyEl, block) {
     }
   }
 
+  // 底部来源条：只要有已登记来源且包含可见文字就渲染，绝不因来源等待而扣住正文。
+  if (effectiveSources.length && fileContext.trim() && window.PiChatSources) {
+    if (block.renderedSourcesSig !== sourceSig) {
+      const bar = PiChatSources.buildSourcesBar(effectiveSources);
+      block.sourcesEl.replaceChildren();
+      if (bar) {
+        block.sourcesEl.appendChild(bar);
+        block.sourcesEl.style.display = "";
+      } else {
+        block.sourcesEl.style.display = "none";
+      }
+      block.renderedSourcesSig = sourceSig;
+    }
+  } else if (block.renderedSourcesSig) {
+    block.sourcesEl.replaceChildren();
+    block.sourcesEl.style.display = "none";
+    block.renderedSourcesSig = "";
+  }
+
   // 流式占位符：还没有可见内容（文本或思考行）时显示当前运行阶段
   const anyContent = visible.some((p, i) => block.partEls[i] && block.partEls[i].empty === false);
   if (!anyContent && block.streaming) {
@@ -775,7 +887,7 @@ function renderAssistantBody(bodyEl, block) {
       block.phEl.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="streaming-thought-label"></span>';
     }
     block.phEl.querySelector(".streaming-thought-label").textContent = streamingThoughtLabel();
-    if (!block.phEl.parentNode) bodyEl.insertBefore(block.phEl, block.metaEl);
+    if (!block.phEl.parentNode) bodyEl.insertBefore(block.phEl, block.sourcesEl);
   } else if (block.phEl && block.phEl.parentNode) {
     block.phEl.parentNode.removeChild(block.phEl);
   }
@@ -794,13 +906,15 @@ function renderAssistantBody(bodyEl, block) {
     const actionLabel = error.action === "continue" && !hasPartialText ? "重试" : error.label;
     meta.push(
       '<span class="assistant-error" role="alert">' +
-        '<span class="assistant-error-label">出错</span>' +
+        '<span class="assistant-error-label">请求失败</span>' +
         `<span class="assistant-error-message">${escapeHtml(error.text)}</span>` +
         (isLatestAssistant ? `<button class="notice-action assistant-error-action" type="button">${escapeHtml(actionLabel)}</button>` : "") +
       "</span>"
     );
   }
-  if (block.stopReason === "aborted") meta.push("已中断");
+  if (block.stopReason === "aborted") {
+    meta.push('<span class="assistant-stopped-badge">已停止生成</span>');
+  }
   const metaHtml = meta.join(" · ");
   if (block.metaEl.innerHTML !== metaHtml) {
     block.metaEl.innerHTML = metaHtml;

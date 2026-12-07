@@ -18,20 +18,40 @@ const path = require("path");
 
 const OPENAI_COMPLETIONS_REL = path.join("node_modules", "@earendil-works", "pi-ai", "dist", "api", "openai-completions.js");
 
-const LOOP_ANCHOR = [
-  "    let lastRole = null;",
-  "    for (let i = 0; i < transformedMessages.length; i++) {",
-  "        const msg = transformedMessages[i];",
-].join("\n");
-
-const LOOP_PATCHED = [
-  "    let lastRole = null;",
-  "    let seenUserTurn = false;",
-  '    const stripReasoning = model.provider === "deepseek" || model.compat?.thinkingFormat === "deepseek";',
-  '    const lastUserIndex = transformedMessages.findLastIndex((message) => message.role === "user");',
-  "    for (let i = 0; i < transformedMessages.length; i++) {",
-  "        const msg = transformedMessages[i];",
-].join("\n");
+const LOOP_FORMS = [
+  {
+    from: [
+      "    let lastRole = null;",
+      "    let systemIndex = 0;",
+      "    for (let i = 0; i < transformedMessages.length; i++) {",
+      "        const msg = transformedMessages[i];",
+    ].join("\n"),
+    to: [
+      "    let lastRole = null;",
+      "    let systemIndex = 0;",
+      "    let seenUserTurn = false;",
+      '    const stripReasoning = model.provider === "deepseek" || model.compat?.thinkingFormat === "deepseek";',
+      '    const lastUserIndex = transformedMessages.findLastIndex((message) => message.role === "user");',
+      "    for (let i = 0; i < transformedMessages.length; i++) {",
+      "        const msg = transformedMessages[i];",
+    ].join("\n"),
+  },
+  {
+    from: [
+      "    let lastRole = null;",
+      "    for (let i = 0; i < transformedMessages.length; i++) {",
+      "        const msg = transformedMessages[i];",
+    ].join("\n"),
+    to: [
+      "    let lastRole = null;",
+      "    let seenUserTurn = false;",
+      '    const stripReasoning = model.provider === "deepseek" || model.compat?.thinkingFormat === "deepseek";',
+      '    const lastUserIndex = transformedMessages.findLastIndex((message) => message.role === "user");',
+      "    for (let i = 0; i < transformedMessages.length; i++) {",
+      "        const msg = transformedMessages[i];",
+    ].join("\n"),
+  },
+];
 
 const USER_ANCHORS = [
   '        if (msg.role === "user") {',
@@ -60,6 +80,16 @@ function patchedUserBlock(anchor) {
 // pi-ai 0.85 起 thinkingSignature 多了一层 isOpenAICompletionsReasoningField 判定，
 // 旧版是裸的 signature.length > 0；两个版本各自一组（原文, 打完）字串，逐字替换。
 const SIGNATURE_FORMS = [
+  {
+    from: [
+      "                        if (field) {",
+      '                            assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\\n");',
+    ].join("\n"),
+    to: [
+      "                        if (field && (!stripReasoning || i > lastUserIndex)) {",
+      '                            assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\\n");',
+    ].join("\n"),
+  },
   {
     from: "                    if (signature && isOpenAICompletionsReasoningField(signature)) {",
     to: "                    if (signature && isOpenAICompletionsReasoningField(signature) && (!stripReasoning || i > lastUserIndex)) {",
@@ -100,14 +130,15 @@ function applyReasoningPatch(piDir) {
   if (hasFlag || hasStrip || hasGate) {
     return hasFlag && hasStrip && hasGate ? { ok: true, applied: false } : { ok: false, reason: "partial-format" };
   }
+  const loopForm = LOOP_FORMS.find((form) => source.includes(form.from));
   const userAnchor = USER_ANCHORS.find((anchor) => source.includes(anchor));
-  if (!source.includes(LOOP_ANCHOR) || !userAnchor) {
+  if (!loopForm || !userAnchor) {
     return { ok: false, reason: "unexpected-format" };
   }
   const gated = patchSignatureGate(source);
   if (!gated) return { ok: false, reason: "unexpected-format" };
   const patched = gated
-    .replace(LOOP_ANCHOR, LOOP_PATCHED)
+    .replace(loopForm.from, loopForm.to)
     .replace(userAnchor, patchedUserBlock(userAnchor));
   if (patched === source) return { ok: false, reason: "replace-noop" };
   try {

@@ -139,6 +139,33 @@ async function boot() {
   state.emptyProjectCwd = info.emptyProjectCwd || null;
   state.projects = info.projects || [];
   state.pinnedProjects = new Set(info.pinnedProjects || []);
+  if (Array.isArray(info.initialModels) && info.initialModels.length) {
+    state.models = info.initialModels;
+  }
+  if (info.initialProviderNames && typeof info.initialProviderNames === "object") {
+    state.providerNames = { ...info.initialProviderNames };
+  }
+  if (info.initialProviderMeta && typeof info.initialProviderMeta === "object") {
+    state.providerMeta = { ...info.initialProviderMeta };
+  }
+  if (Array.isArray(info.initialThinkingLevels) && info.initialThinkingLevels.length) {
+    state.thinkingLevels = info.initialThinkingLevels;
+  }
+  if (info.initialModel) {
+    state.preferredModel = info.initialModel;
+  }
+  if (typeof info.initialThinkingLevel === "string" && info.initialThinkingLevel) {
+    state.preferredThinkingLevel = info.initialThinkingLevel;
+  }
+  if (info.initialModel && !state.session) {
+    state.session = {
+      sessionFile: null,
+      sessionName: null,
+      model: info.initialModel,
+      thinkingLevel: state.preferredThinkingLevel || "off",
+      isStreaming: false,
+    };
+  }
   // 频道、会话目录和背景大图继续并行加载；工作台本身无需等待它们。
   const startupConnectSeq = projectConnectSeq + 1;
   const sessionsReady = refreshSessions(false);

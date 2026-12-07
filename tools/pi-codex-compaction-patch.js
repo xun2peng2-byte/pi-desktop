@@ -153,6 +153,13 @@ const SESSION_V2_NEW = SESSION_NEW.replace(
   "        if (foundFirstKept) {",
   '        if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {',
 );
+const SESSION_TAIL_LOOP = [
+  "    for (let i = compactionIdx + 1; i < path.length; i++) {",
+  "        contextEntries.push(path[i]);",
+  "    }",
+].join("\n");
+const SESSION_V3_OLD = SESSION_V2_OLD.replace("    contextEntries.push(...path.slice(compactionIdx + 1));", SESSION_TAIL_LOOP);
+const SESSION_V3_NEW = SESSION_V2_NEW.replace("    contextEntries.push(...path.slice(compactionIdx + 1));", SESSION_TAIL_LOOP);
 
 const AGENT_METHOD_ANCHOR = [
   "    async _emitModelSelect(nextModel, previousModel, source) {",
@@ -216,10 +223,11 @@ function replaceRunnerReturn(source) {
 }
 
 function replaceSessionLogic(source) {
-  if (source.includes(SESSION_NEW) || source.includes(SESSION_V2_NEW)) return source;
+  if (source.includes(SESSION_NEW) || source.includes(SESSION_V2_NEW) || source.includes(SESSION_V3_NEW)) return source;
   if (source.includes(SESSION_OLD)) return source.replace(SESSION_OLD, SESSION_NEW);
   if (source.includes(SESSION_V2_OLD)) return source.replace(SESSION_V2_OLD, SESSION_V2_NEW);
-  for (const patched of [SESSION_NEW, SESSION_V2_NEW]) {
+  if (source.includes(SESSION_V3_OLD)) return source.replace(SESSION_V3_OLD, SESSION_V3_NEW);
+  for (const patched of [SESSION_NEW, SESSION_V2_NEW, SESSION_V3_NEW]) {
     const previous = patched.replace(SESSION_MODEL_MATCH, SESSION_PROVIDER_MATCH);
     if (source.includes(previous)) return source.replace(previous, patched);
   }

@@ -10,6 +10,7 @@ const readline = require("readline");
 const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { parseSessionFilesNative } = require("./usage-native");
 const {
+  ACP_TIMING_VERSION,
   COMPACT,
   addCompactUsage,
   calculateTokensPerSecond,
@@ -19,6 +20,7 @@ const {
   compactTiming,
   expandCachedRecord,
   finiteNumber,
+  isUsablePersistedTiming,
   normalizePricing,
   optionalDuration,
   repriceUsage,
@@ -263,6 +265,8 @@ function createSessionParser(file) {
     file,
     cwd: null,
     sessionName: null,
+    isAcp: false,
+    acpTurnStartedAt: 0,
     lastEventAt: 0,
     timeline: [],
     thinkingTimeline: [],
@@ -281,6 +285,7 @@ function parseSessionLine(parser, raw) {
   if (!entry || typeof entry !== "object") return;
   if (entry.type === "session") {
     parser.cwd = entry.cwd || parser.cwd;
+    if (entry.acp && entry.acp.backend === "antigravity-acp") parser.isAcp = true;
     return;
   }
   const entryAt = timestampMs(entry.timestamp);
@@ -305,9 +310,14 @@ function parseSessionLine(parser, raw) {
   if (entry.type === "usage" && entry.usage) {
     const at = entryAt || parser.lastEventAt;
     const identity = inferProviderModel(parser.timeline, at, entry.provider, entry.model);
+    const stopReason = typeof entry.stopReason === "string" && entry.stopReason.trim() ? entry.stopReason.trim() : "stop";
+    const success = stopReason !== "error" && stopReason !== "aborted";
     parser.records.push(buildRecord({ file: parser.file, cwd: parser.cwd, sessionName: parser.sessionName,
       entryId: entry.id, timestamp: at, ...identity, usage: entry.usage, sourceType: "usage",
-      summary: entry.kind || "usage", success: true, stopReason: "stop" }));
+      summary: entry.kind || "usage", success, stopReason,
+      firstTokenMs: optionalDuration(entry.firstTokenMs),
+      totalDurationMs: optionalDuration(entry.totalDurationMs),
+      thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, entry.thinkingLevel) }));
     return;
   }
   if (entry.type === "message") {
@@ -315,9 +325,23 @@ function parseSessionLine(parser, raw) {
     const at = timestampMs(message.timestamp) || entryAt || parser.lastEventAt;
     const completedAt = entryAt || at;
     parser.lastEventAt = Math.max(parser.lastEventAt, at, completedAt);
-    if (message.role === "user") return;
+    if (message.role === "user") {
+      if (at > 0) parser.acpTurnStartedAt = at;
+      return;
+    }
     if (message.role === "assistant" && message.usage) {
       const identity = inferProviderModel(parser.timeline, at, message.provider, message.model);
+      const acpTiming = message.acpTiming && typeof message.acpTiming === "object" ? message.acpTiming : null;
+      const isAcpRecord = parser.isAcp || identity.provider === "antigravity-acp";
+      const firstTokenMs = optionalDuration(acpTiming && acpTiming.firstTokenMs);
+      let totalDurationMs = optionalDuration(acpTiming && acpTiming.totalDurationMs);
+      if (totalDurationMs == null) {
+        if (isAcpRecord && parser.acpTurnStartedAt > 0 && entryAt && entryAt >= parser.acpTurnStartedAt) {
+          totalDurationMs = entryAt - parser.acpTurnStartedAt;
+        } else if (entryAt && entryAt >= at) {
+          totalDurationMs = entryAt - at;
+        }
+      }
       parser.records.push(
         buildRecord({
           file: parser.file,
@@ -331,7 +355,8 @@ function parseSessionLine(parser, raw) {
           sourceType: "assistant",
           success: message.stopReason !== "error" && message.stopReason !== "aborted",
           stopReason: message.stopReason,
-          totalDurationMs: entryAt && entryAt >= at ? entryAt - at : null,
+          firstTokenMs,
+          totalDurationMs,
           thinkingLevel: inferThinkingLevel(parser.thinkingTimeline, at, message.thinkingLevel),
         })
       );
@@ -503,6 +528,7 @@ class UsageStore {
       key,
       firstTokenMs: optionalDuration(record.firstTokenMs),
       totalDurationMs: optionalDuration(record.totalDurationMs),
+      ...(record.provider === "antigravity-acp" ? { acpTiming: ACP_TIMING_VERSION } : {}),
       recordedAt: Date.now(),
     };
     if (timing.firstTokenMs == null && timing.totalDurationMs == null) return;
@@ -565,10 +591,10 @@ class UsageStore {
   }
 
   withPersistedTiming(record) {
-    const timing = this.timings.get(recordFingerprint(record));
-    if (!timing) return record;
-    const firstTokenMs = optionalDuration(record.firstTokenMs) ?? optionalDuration(timing.firstTokenMs);
-    const totalDurationMs = optionalDuration(record.totalDurationMs) ?? optionalDuration(timing.totalDurationMs);
+    const rawTiming = this.timings.get(recordFingerprint(record));
+    if (!isUsablePersistedTiming(record.provider, rawTiming)) return record;
+    const firstTokenMs = optionalDuration(record.firstTokenMs) ?? optionalDuration(rawTiming.firstTokenMs);
+    const totalDurationMs = optionalDuration(record.totalDurationMs) ?? optionalDuration(rawTiming.totalDurationMs);
     return {
       ...record,
       firstTokenMs,
@@ -582,6 +608,20 @@ class UsageStore {
     if (!file || !event) return;
     const observedAt = optionalDuration(event.observedAt) ?? Date.now();
     const message = event.message;
+    const clearProvisional = (turnId) => {
+      if (!turnId) return;
+      const map = this.live.get(file);
+      if (!map) return;
+      map.delete(`${file}:acp-live:${turnId}`);
+      if (!map.size) this.live.delete(file);
+    };
+    if (event.type === "acp_usage_clear") {
+      clearProvisional(event.turnId);
+      return;
+    }
+    if (event.replacesTurnId) {
+      clearProvisional(event.replacesTurnId);
+    }
     if (event.type === "message_start" && message && message.role === "assistant") {
       this.pendingAssistant.set(file, {
         startedAt: timestampMs(message.timestamp) || observedAt,
@@ -595,12 +635,42 @@ class UsageStore {
     const known = this.lastIdentity.get(file) || {};
     const thinkingLevel = normalizeThinkingLevel(event.thinkingLevel)
       || normalizeThinkingLevel(event.message && event.message.thinkingLevel)
+      || normalizeThinkingLevel(event.entry && event.entry.thinkingLevel)
       || normalizeThinkingLevel(known.thinkingLevel);
+    if (event.type === "acp_usage_progress" && event.turnId && event.usage) {
+      const at = timestampMs(event.timestamp) || observedAt;
+      const provider = event.provider || known.provider || "antigravity-acp";
+      const model = event.model || known.model || "unknown";
+      this.lastIdentity.set(file, { provider, model, thinkingLevel });
+      const provisional = buildRecord({
+        file,
+        cwd: event.cwd,
+        entryId: `acp-live:${event.turnId}`,
+        timestamp: at,
+        provider,
+        model,
+        usage: event.usage,
+        sourceType: "assistant",
+        success: true,
+        stopReason: "streaming",
+        firstTokenMs: optionalDuration(event.firstTokenMs),
+        totalDurationMs: optionalDuration(event.totalDurationMs) ?? Math.max(0, observedAt - at),
+        thinkingLevel,
+      });
+      if (!this.live.has(file)) this.live.set(file, new Map());
+      this.live.get(file).set(provisional.id, provisional);
+      return;
+    }
     if (event.type === "entry_appended" && event.entry?.type === "usage" && event.entry.usage) {
       const entry = event.entry;
-      record = buildRecord({ file, cwd: event.cwd, entryId: entry.id, timestamp: timestampMs(entry.timestamp),
-        provider: entry.provider, model: entry.model, usage: entry.usage, sourceType: "usage",
-        summary: entry.kind || "usage", success: true, stopReason: "stop" });
+      const stopReason = typeof entry.stopReason === "string" && entry.stopReason.trim() ? entry.stopReason.trim() : "stop";
+      const success = stopReason !== "error" && stopReason !== "aborted";
+      record = buildRecord({ file, cwd: event.cwd, entryId: entry.id, timestamp: timestampMs(entry.timestamp) || observedAt,
+        provider: entry.provider || known.provider, model: entry.model || known.model, usage: entry.usage, sourceType: "usage",
+        summary: entry.kind || "usage", success, stopReason,
+        firstTokenMs: optionalDuration(event.firstTokenMs ?? entry.firstTokenMs),
+        totalDurationMs: optionalDuration(event.totalDurationMs ?? entry.totalDurationMs),
+        thinkingLevel });
     } else if (event.type === "message_end" && message && message.usage) {
       const at = timestampMs(message.timestamp) || observedAt;
       const mixed = message.role === "toolResult" && message.toolName === "codemode" && message.nestedCalls;
@@ -609,7 +679,9 @@ class UsageStore {
       if (message.role === "assistant" && (provider || model)) this.lastIdentity.set(file, { provider: provider || "unknown", model: model || "unknown", thinkingLevel });
       const pending = message.role === "assistant" ? this.pendingAssistant.get(file) : null;
       const matchingPending = pending && pending.startedAt === at ? pending : null;
-      const firstTokenMs = matchingPending ? matchingPending.firstResponseAt - at : null;
+      const explicitFirstTokenMs = optionalDuration(event.firstTokenMs ?? (message.acpTiming && message.acpTiming.firstTokenMs));
+      const explicitTotalDurationMs = optionalDuration(event.totalDurationMs ?? (message.acpTiming && message.acpTiming.totalDurationMs));
+      const firstTokenMs = explicitFirstTokenMs ?? (matchingPending ? matchingPending.firstResponseAt - at : null);
       if (message.role === "assistant") this.pendingAssistant.delete(file);
       record = buildRecord({
         file,
@@ -623,7 +695,7 @@ class UsageStore {
         success: message.role === "toolResult" ? !message.isError : message.stopReason !== "error" && message.stopReason !== "aborted",
         stopReason: message.stopReason,
         firstTokenMs,
-        totalDurationMs: message.role === "assistant" ? observedAt - at : event.durationMs,
+        totalDurationMs: explicitTotalDurationMs ?? (message.role === "assistant" ? observedAt - at : event.durationMs),
         thinkingLevel,
       });
     } else if (event.type === "compaction_end" && event.result && event.result.usage) {
@@ -668,7 +740,9 @@ class UsageStore {
     this.invalidate(file);
     if (!this.live.has(file)) this.live.set(file, new Map());
     this.live.get(file).set(record.id, record);
-    if (record.sourceType === "assistant") this.rememberTiming(record);
+    if (record.sourceType === "assistant" || (record.sourceType === "usage" && (record.firstTokenMs != null || record.totalDurationMs != null))) {
+      this.rememberTiming(record);
+    }
   }
 
   async scan() {

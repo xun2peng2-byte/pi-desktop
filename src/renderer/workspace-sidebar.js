@@ -120,12 +120,17 @@ function projectItemEl(p, { running = false, phase = null, attention = false, pi
   el.addEventListener("pointerenter", () => scheduleProjectPrepare(p));
   el.addEventListener("pointerleave", () => cancelProjectPrepare(p));
   el.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.target.closest(".project-actions")) {
+    // 只有「更多」菜单操作才取消预热；点击工作区本身或「新建会话」按钮时立即保留/触发预热，让新会话秒接管。
+    if (event.button !== 0 || event.target.closest(".project-more")) {
       cancelProjectPrepare(p);
       return;
     }
-    cancelProjectPrepare(p);
-    api.prepareProject(p).catch(() => {});
+    if (projectPrepareTimer) {
+      clearTimeout(projectPrepareTimer);
+      projectPrepareTimer = null;
+    }
+    projectPrepareTarget = p;
+    api.prepareProject(p).catch(() => { /* ignore prewarm error */ });
   });
   el.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -533,8 +538,7 @@ async function switchProject(p) {
 }
 
 async function createProjectSession(p) {
-  if (!(await switchProject(p))) return false;
-  return beginNewSession();
+  return beginNewSession(p);
 }
 
 async function removeProject(p) {
@@ -1351,26 +1355,45 @@ function invalidatePendingNewSession() {
   return prev;
 }
 
-function beginNewSession() {
-  if (sessionPreparePromise) {
+function beginNewSession(targetCwd = null) {
+  const cwd = (typeof targetCwd === "string" && targetCwd) || state.cwd;
+  if (!cwd) return Promise.resolve(false);
+  const switchingProject = cwd !== state.cwd;
+  if (!switchingProject && sessionPreparePromise && pendingNewSessionFile) {
     els.input.focus();
     return sessionPreparePromise;
   }
+  // 当前已是同一工作区的空闲空会话且没有未发草稿/附件时，直接留在原会话即可，无需重建或刷新。
+  if (
+    !switchingProject
+    && state.connected
+    && !state.projectConnecting
+    && !state.sessionPreparing
+    && !state.isStreaming
+    && !state.blocks.length
+    && (state.activeMsgCount || 0) === 0
+    && state.activeFile
+    && !String(state.activeFile).startsWith("ephemeral-")
+    && !composerHasPendingContent()
+  ) {
+    if (window.WorkspaceTabs && WorkspaceTabs.activeKind() !== "session") WorkspaceTabs.activateCurrentSession();
+    els.input.focus();
+    return Promise.resolve(true);
+  }
   const operation = (async () => {
-    // 断连残留态（某次连接失败后 connected=false）下点击新建不得静默吞掉：
-    // 先重连当前项目再建乐观态（connectTo 会作废旧乐观态，所以重连必须在 seq 分配之前）。
-    if (!(await ensureProjectReady())) {
-      if (state.projectConnecting) return false;
-      const target = state.cwd;
-      if (!target || !(await connectTo(target))) return false; // connectTo 失败已 toast
-    }
+    // 直接接管当前视图并取消任何进行中的项目连接，避免先加载旧会话再闪回空白。
+    invalidatePendingNewSession();
+    cancelPendingProjectConnect();
+    hideChatLoading();
+
     const seq = ++sessionPrepareSeq;
-    const cwd = state.cwd;
     const file = `ephemeral-ui-new-${seq}`;
     const prev = snapshotActiveSession();
     pendingNewSessionFile = file;
     pendingNewSessionPrev = prev;
+    if (switchingProject) state.cwd = cwd;
     renderPendingNewSession(file);
+    renderSessionList();
 
     const failPending = (message) => {
       if (seq === sessionPrepareSeq && pendingNewSessionFile === file) {
@@ -1385,7 +1408,7 @@ function beginNewSession() {
     if (seq !== sessionPrepareSeq || cwd !== state.cwd) return failPending();
     let res;
     try {
-      res = await api.newSession();
+      res = await api.newSession(cwd);
     } catch (error) {
       res = { ok: false, error: errorText(error) };
     }
@@ -1399,14 +1422,24 @@ function beginNewSession() {
     try {
       pendingNewSessionFile = null;
       pendingNewSessionPrev = null;
-      applyConnectData(res.bundle);
+      const keepEmptyView = state.activeFile === file
+        && !state.blocks.length
+        && !(res.bundle && Array.isArray(res.bundle.messages) && res.bundle.messages.length);
+      applyConnectData(res.bundle, { retainConversation: keepEmptyView, adoptDraft: true });
+      setConnDot("connected");
     } catch (error) {
       failPending(errorText(error));
       connectTo(cwd);
       return false;
     }
+    const prevListed = prev && prev.empty && prev.file && state.sessions.some((s) => s.file === prev.file);
     cleanupEmptySession(prev); // 被替换掉的空会话自动删除
-    refreshSessions();
+    if (prevListed) refreshSessions();
+    if (switchingProject && !isEmptyProjectCwd(cwd) && !state.projects.includes(cwd)) {
+      reloadProjects(false).then(() => {
+        if (cwd === state.cwd) renderProjects();
+      }).catch(() => {});
+    }
     return true;
   })();
   sessionPreparePromise = operation;
@@ -1422,10 +1455,7 @@ async function startAgentTask({ cwd, prompt } = {}) {
   const task = String(prompt || "").trim();
   if (!targetCwd) throw new Error("AI 任务缺少项目目录");
   if (!task) throw new Error("AI 任务内容为空");
-  if (targetCwd !== state.cwd && !(await switchProject(targetCwd))) {
-    throw new Error(`无法切换到项目：${targetCwd}`);
-  }
-  if (!(await beginNewSession())) throw new Error("无法创建 AI 处理会话");
+  if (!(await beginNewSession(targetCwd))) throw new Error("无法创建 AI 处理会话");
   els.input.value = task;
   els.input.dispatchEvent(new Event("input", { bubbles: true }));
   const sent = await sendCurrentInput();
@@ -1435,8 +1465,7 @@ async function startAgentTask({ cwd, prompt } = {}) {
 
 function createUnscopedSession() {
   if (!state.emptyProjectCwd) return Promise.resolve(false);
-  if (state.cwd === state.emptyProjectCwd && !state.projectConnecting) return beginNewSession();
-  return createProjectSession(state.emptyProjectCwd);
+  return beginNewSession(state.emptyProjectCwd);
 }
 
 els.btnNewSession.addEventListener("click", (event) => {
@@ -1447,7 +1476,6 @@ els.btnNewSession.addEventListener("click", (event) => {
 
 // 左栏顶部「新会话」：在当前工作区新建（DSH 的主按钮）；中栏停在面板上时一并回到会话
 els.btnNewChat.addEventListener("click", () => {
-  if (window.WorkspaceTabs && WorkspaceTabs.activeKind() !== "session") WorkspaceTabs.activateCurrentSession();
   beginNewSession().catch((error) => toast(errorText(error), "error"));
 });
 
@@ -1518,6 +1546,13 @@ async function switchToSession(file) {
   let completed = false;
   let renderedHistoryPage = null;
   let latestHistoryPage = null; // 本次切换收到的最新索引首屏（可能晚于 bundle 到达）
+  let loadingTimer = null;
+  const clearLoadingTimer = () => {
+    if (loadingTimer && typeof clearTimeout === "function") {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+    }
+  };
   try {
     const interruptedPrev = invalidatePendingNewSession();
     if (!(await ensureProjectReady())) return false;
@@ -1527,7 +1562,15 @@ async function switchToSession(file) {
     const prev = interruptedPrev || snapshotActiveSession(closeForced ? { ignorePending: true } : {});
     // 索引首屏先显示；Pi 频道继续在后台恢复，发送动作由 sessionPreparing 等待就绪。
     state.sessionPreparing = true;
-    showChatLoading("正在加载会话…");
+    // 仅在索引读取确实较慢时才展示加载遮罩，避免本地秒开会话时一闪而过的「正在加载会话…」。
+    if (typeof setTimeout === "function") {
+      loadingTimer = setTimeout(() => {
+        loadingTimer = null;
+        if (!completed && !renderedHistoryPage && sessionPreparePromise === operation) {
+          showChatLoading("正在加载会话…");
+        }
+      }, 220);
+    }
     const listed = state.sessions.find((session) => session.file === file);
     api.loadInitialHistory(file).then((response) => {
       if (!response || !response.ok) return;
@@ -1539,10 +1582,22 @@ async function switchToSession(file) {
         return;
       }
       if (sessionPreparePromise !== operation) return;
+      clearLoadingTimer();
+      if (listed && listed.cwd && listed.cwd !== state.cwd) {
+        state.cwd = listed.cwd;
+      }
+      const pageMeta = response.page && response.page.sessionMeta;
+      const metaModel = pageMeta && pageMeta.model && pageMeta.model.id
+        ? (typeof resolveOptimisticModel === "function" ? resolveOptimisticModel(pageMeta.model) : pageMeta.model)
+        : null;
       const optimisticSession = {
         ...(state.session || {}),
         sessionFile: file,
         sessionName: (listed && listed.name) || null,
+        ...(metaModel ? { model: metaModel } : {}),
+        ...(pageMeta && typeof pageMeta.thinkingLevel === "string" && pageMeta.thinkingLevel
+          ? { thinkingLevel: pageMeta.thinkingLevel }
+          : {}),
         isStreaming: state.runningSessions.has(file),
       };
       resetConversationView(file, {
@@ -1551,6 +1606,7 @@ async function switchToSession(file) {
         historyPage: response.page,
       });
       renderedHistoryPage = response.page;
+      renderSessionList();
       hideChatLoading();
     }).catch(() => {});
 
@@ -1562,6 +1618,7 @@ async function switchToSession(file) {
         res = { ok: false, error: errorText(error) };
       }
       completed = true;
+      clearLoadingTimer();
       if (res && res.ok) {
         const freshPage = latestHistoryPage;
         const bundleTotal = res.data && res.data.history ? res.data.history.total : NaN;
@@ -1571,21 +1628,24 @@ async function switchToSession(file) {
         // 仅在仍停留在本会话时接管，防止覆盖更新的导航流程。
         const bundleOlder = state.activeFile === file
           && Number.isFinite(bundleTotal) && Number.isFinite(pageTotal) && pageTotal > bundleTotal;
+        const alreadyHighlighted = state.activeFile === file && !!renderedHistoryPage;
+        let retainConversation = false;
         if (bundleOlder) {
+          retainConversation = true;
           applyConnectData(
             { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage) },
             { retainConversation: true }
           );
         } else {
-          const retainConversation =
+          retainConversation =
             state.activeFile === file &&
             !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
             historyPageMatchesBundle(renderedHistoryPage, res.data);
           applyConnectData(res.data, { retainConversation });
         }
-        if (state.activeFile === file) scrollToBottom(true);
+        if (state.activeFile === file) scrollToBottom(!retainConversation);
         cleanupEmptySession(prev); // 离开的空会话自动删除
-        renderSessionList();
+        if (!alreadyHighlighted) renderSessionList();
         return true;
       }
       if (!res || (!res.cancelled && !res.stale)) toast((res && res.error) || "会话加载失败", "error");
@@ -1595,6 +1655,7 @@ async function switchToSession(file) {
     return await operation;
   } finally {
     completed = true;
+    clearLoadingTimer();
     if (sessionPreparePromise === operation) {
       sessionPreparePromise = null;
       state.sessionPreparing = false;

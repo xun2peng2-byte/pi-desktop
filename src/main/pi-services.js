@@ -12,13 +12,13 @@ const BUILTINS = ["mcp", "llama.cpp", "codemode", "tool-search"];
 const EXPOSURES = ["direct", "codemode", "codemode-deferred", "deferred", "hidden"];
 /**
  * 应用里直接发起的订阅登录。凭据由 Pi 内核自己的登录流程写入 auth.json：
- * google-ai-plan 用的是 Google 只批给 Pi 的 OAuth client，本应用不内置、不替换任何 client，
- * 内核没有这个供应商（Pi 1.0.0 就没有）时入口自动隐藏。
+ * google-ai-ultra 用的是 Google 只批给 Pi 的 OAuth client，本应用不内置、不替换任何 client，
+ * 内核没有这个供应商时入口自动隐藏。
  */
 const OAUTH_LOGINS = {
   openai: { label: "OpenAI", timeoutMs: 3 * 60 * 1000 },
   // 与 Pi 的回调等待一致：留出在浏览器里升级套餐、付款的时间。
-  "google-ai-plan": { label: "Google AI Ultra", timeoutMs: 10 * 60 * 1000 },
+  "google-ai-ultra": { label: "Google AI Ultra", timeoutMs: 10 * 60 * 1000 },
 };
 
 function readJson(file) {

@@ -70,34 +70,47 @@ const PARAMS_PATCHED = [
   '                params.reasoning.summary = options?.reasoningSummary || "auto";',
 ].join("\n");
 
-const CALL_ANCHOR = [
-  "            const { data: openaiStream, response } = await retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {",
-  "                maxRetries: options?.maxRetries,",
-  "                maxRetryDelayMs: options?.maxRetryDelayMs,",
-  "                signal: options?.signal,",
-  "            });",
-].join("\n");
+function makeCallPatch(retryOptionsLines) {
+  return {
+    from: [
+      "            const { data: openaiStream, response } = await retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {",
+      ...retryOptionsLines,
+      "            });",
+    ].join("\n"),
+    to: [
+      "            const createResponsesStream = () => retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {",
+      ...retryOptionsLines,
+      "            });",
+      "            let created;",
+      "            try {",
+      "                created = await createResponsesStream();",
+      "            }",
+      "            catch (error) {",
+      "                // 网关不收 reasoning.summary：记住这个端点，去掉该字段重发一次。",
+      "                if (params?.reasoning?.summary === undefined || !rejectsReasoningSummary(error))",
+      "                    throw error;",
+      "                REASONING_SUMMARY_UNSUPPORTED.add(reasoningSummaryKey(model));",
+      "                params = withoutReasoningSummary(params);",
+      "                created = await createResponsesStream();",
+      "            }",
+      "            const { data: openaiStream, response } = created;",
+    ].join("\n"),
+  };
+}
 
-const CALL_PATCHED = [
-  "            const createResponsesStream = () => retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {",
-  "                maxRetries: options?.maxRetries,",
-  "                maxRetryDelayMs: options?.maxRetryDelayMs,",
-  "                signal: options?.signal,",
-  "            });",
-  "            let created;",
-  "            try {",
-  "                created = await createResponsesStream();",
-  "            }",
-  "            catch (error) {",
-  "                // 网关不收 reasoning.summary：记住这个端点，去掉该字段重发一次。",
-  "                if (params?.reasoning?.summary === undefined || !rejectsReasoningSummary(error))",
-  "                    throw error;",
-  "                REASONING_SUMMARY_UNSUPPORTED.add(reasoningSummaryKey(model));",
-  "                params = withoutReasoningSummary(params);",
-  "                created = await createResponsesStream();",
-  "            }",
-  "            const { data: openaiStream, response } = created;",
-].join("\n");
+const CALL_FORMS = [
+  makeCallPatch([
+    "                maxRetries: options?.maxRetries,",
+    "                maxRetryDelayMs: options?.maxRetryDelayMs,",
+    "                signal: options?.signal,",
+    "                onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),",
+  ]),
+  makeCallPatch([
+    "                maxRetries: options?.maxRetries,",
+    "                maxRetryDelayMs: options?.maxRetryDelayMs,",
+    "                signal: options?.signal,",
+  ]),
+];
 
 const MARKERS = [
   "function sendsReasoningSummary(model) {",
@@ -119,13 +132,14 @@ function applyResponsesSummaryPatch(piDir) {
   if (present > 0) {
     return present === MARKERS.length ? { ok: true, applied: false } : { ok: false, reason: "partial-format" };
   }
-  if (!source.includes(HELPER_ANCHOR) || !source.includes(PARAMS_ANCHOR) || !source.includes(CALL_ANCHOR)) {
+  const callForm = CALL_FORMS.find((form) => source.includes(form.from));
+  if (!source.includes(HELPER_ANCHOR) || !source.includes(PARAMS_ANCHOR) || !callForm) {
     return { ok: false, reason: "unexpected-format" };
   }
   const patched = source
     .replace(HELPER_ANCHOR, HELPER_PATCHED)
     .replace(PARAMS_ANCHOR, PARAMS_PATCHED)
-    .replace(CALL_ANCHOR, CALL_PATCHED);
+    .replace(callForm.from, callForm.to);
   if (patched === source) return { ok: false, reason: "replace-noop" };
   try {
     fs.writeFileSync(file, patched);

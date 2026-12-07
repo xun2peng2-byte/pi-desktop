@@ -1,8 +1,11 @@
 "use strict";
 
 const { errorText } = require("./error-text");
+const { extractSourcesFromTool } = require("./chat-sources");
 
 const PROMPT_START_GRACE_MS = 10000;
+const ABORT_SETTLE_TIMEOUT_MS = 1800;
+const MAX_CLIENT_MESSAGE_IDS = 64;
 const BUNDLE_MUTATING_COMMANDS = new Set([
   "prompt",
   "steer",
@@ -24,9 +27,26 @@ function commandSessionFile(command) {
     : null;
 }
 
-function withoutCommandSessionFile(command) {
-  if (!command || !Object.prototype.hasOwnProperty.call(command, "__sessionFile")) return command;
-  const { __sessionFile: _sessionFile, ...wireCommand } = command;
+function commandClientMessageId(command) {
+  return command && typeof command.__clientMessageId === "string" && command.__clientMessageId.trim()
+    ? command.__clientMessageId.trim()
+    : null;
+}
+
+function commandRunId(command) {
+  return command && typeof command.__runId === "string" && command.__runId.trim()
+    ? command.__runId.trim()
+    : null;
+}
+
+function stripInternalCommandFields(command) {
+  if (!command || typeof command !== "object") return command;
+  const {
+    __sessionFile: _sessionFile,
+    __clientMessageId: _clientMessageId,
+    __runId: _runId,
+    ...wireCommand
+  } = command;
   return wireCommand;
 }
 
@@ -48,6 +68,7 @@ function createChannelRuntime(ctx) {
     isChannelBusy,
     isChannelIdle,
     rememberLastSelectedModel,
+    rememberLastSelectedThinkingLevel = null,
     rememberChannelSettings,
     detectPrematureEnd,
     continuePrompt,
@@ -63,10 +84,12 @@ function createChannelRuntime(ctx) {
     clearPendingUi,
     getReapPool,
     getEnsureSpare,
+    getEnsurePersistentSpare = null,
     getReleaseSpareIfRedundant,
     getChannelBundle,
     getSpawnChannel,
     getSwitchChannelSession,
+    getSwitchChannelBackend,
   } = ctx;
 
   function clearPromptPending(channel) {
@@ -155,7 +178,48 @@ function createChannelRuntime(ctx) {
     }
   }
 
-  async function executeChannelCommand(channel, wireCommand, targetFile) {
+  let runSeq = 0;
+
+  function nextRunId() {
+    runSeq += 1;
+    return `run_${now()}_${runSeq}`;
+  }
+
+  function nextEventSeq(channel) {
+    channel.eventSeq = (channel.eventSeq || 0) + 1;
+    return channel.eventSeq;
+  }
+
+  function resolveAbortSettling(channel) {
+    if (!channel || !channel.abortSettling) return;
+    const settling = channel.abortSettling;
+    channel.abortSettling = null;
+    if (settling.timer) clearTimeout(settling.timer);
+    settling.resolve();
+  }
+
+  function beginAbortSettling(channel) {
+    resolveAbortSettling(channel);
+    let resolve;
+    const promise = new Promise((res) => { resolve = res; });
+    const timer = setTimeout(() => resolveAbortSettling(channel), ABORT_SETTLE_TIMEOUT_MS);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    channel.abortSettling = { promise, resolve, timer };
+    return promise;
+  }
+
+  function rememberClientMessage(channel, clientMessageId, entry) {
+    if (!clientMessageId) return;
+    if (!channel.seenClientMessages) channel.seenClientMessages = new Map();
+    channel.seenClientMessages.set(clientMessageId, entry);
+    while (channel.seenClientMessages.size > MAX_CLIENT_MESSAGE_IDS) {
+      channel.seenClientMessages.delete(channel.seenClientMessages.keys().next().value);
+    }
+  }
+
+  async function executeChannelCommand(channel, wireCommand, targetFile, meta = {}) {
+    const clientMessageId = meta.clientMessageId || null;
+    const requestedRunId = meta.runId || null;
     if (targetFile && (!channel || channel.sessionFile !== targetFile)) {
       return { type: "response", success: false, stale: true, error: "会话已切换，请求已失效" };
     }
@@ -163,15 +227,82 @@ function createChannelRuntime(ctx) {
       return { type: "response", success: false, error: "pi 进程未运行" };
     }
     const isPrompt = !!(wireCommand && wireCommand.type === "prompt");
+    const isAbort = !!(wireCommand && wireCommand.type === "abort");
     const isRecoveryPrompt = isPrompt && recoveryPrompt(wireCommand.message);
+    if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
+
+    // 用户主动停止：立即冻结服务端运行态、阻止自动续跑/重启复活，并建立落盘等待栅栏。
+    if (isAbort) {
+      const wasBusy = !!(channel.streaming || channel.promptPending);
+      const targetRunId = requestedRunId || channel.activeRunId || channel.pendingRunId || "__abort__";
+      channel.abortedRunId = targetRunId;
+      resetAutoContinue(channel);
+      channel.streaming = false;
+      clearPromptPending(channel);
+      channel.activeToolCalls?.clear();
+      if (wasBusy) beginAbortSettling(channel);
+      pushPoolStatus();
+      try {
+        return await channel.client.sendCommand(wireCommand);
+      } catch (error) {
+        return {
+          type: "response",
+          success: false,
+          error: errorText(error),
+          ...(error && error.cancelled ? { cancelled: true } : {}),
+          ...(error && error.stale ? { stale: true } : {}),
+        };
+      }
+    }
+
+    // 同一 clientMessageId 幂等防重：双击发送、重复回调、网络重放不会产生第二条用户消息。
+    if (isPrompt && clientMessageId && channel.seenClientMessages?.has(clientMessageId)) {
+      return {
+        type: "response",
+        success: true,
+        deduplicated: true,
+        data: { disposition: "deduplicated", clientMessageId },
+      };
+    }
+
+    // 停止后立即追问：等旧 run 完成中止与落盘，再发送新 prompt，避免串流或丢失已显示的部分回答。
+    if (isPrompt && channel.abortSettling) {
+      await channel.abortSettling.promise;
+      if (targetFile && (!channel || channel.sessionFile !== targetFile)) {
+        return { type: "response", success: false, stale: true, error: "会话已切换，请求已失效" };
+      }
+      if (!channel || channel.dead || channel.identityInvalid || !channel.client.running) {
+        return { type: "response", success: false, error: "pi 进程未运行" };
+      }
+    }
+
     const wasStreaming = channel.streaming;
     let preparedTurn = null;
-    if (state.maintenanceActive) return { type: "response", success: false, error: "Pi 正在更新，请稍后重试" };
     if (wireCommand?.type === "compact" && (wasStreaming || channel.promptPending || channel.runPhase === "compacting")) {
       return { type: "response", success: false, error: "请等当前会话运行结束后再压缩" };
     }
+    if (wireCommand && wireCommand.type === "set_model" && typeof wireCommand.provider === "string" && wireCommand.provider) {
+      const desiredBackend = wireCommand.provider === "antigravity-acp" ? "antigravity-acp" : "pi";
+      const currentBackend = channel.backend || "pi";
+      const switchBackend = typeof getSwitchChannelBackend === "function" ? getSwitchChannelBackend() : null;
+      if (desiredBackend !== currentBackend && typeof switchBackend === "function") {
+        return switchBackend(channel, {
+          backend: desiredBackend,
+          provider: wireCommand.provider,
+          modelId: wireCommand.modelId,
+        });
+      }
+    }
     try {
+      if (["prompt", "steer", "bash"].includes(wireCommand && wireCommand.type)) {
+        channel.freshEmpty = false;
+        channel.initialStateResponse = null;
+      }
       if (isPrompt && !wasStreaming) {
+        channel.abortedRunId = null;
+        channel.pendingRunId = requestedRunId || nextRunId();
+        channel.pendingClientMessageId = clientMessageId;
+        if (clientMessageId) rememberClientMessage(channel, clientMessageId, { at: now(), status: "pending" });
         resetAutoContinue(channel);
         if (workspaceCheckpoints && !isRecoveryPrompt) {
           try {
@@ -200,16 +331,24 @@ function createChannelRuntime(ctx) {
       }
       if (response && response.success && BUNDLE_MUTATING_COMMANDS.has(wireCommand && wireCommand.type)) {
         channel.bundleCache.invalidate();
-        if (wireCommand.type === "set_model" || wireCommand.type === "cycle_model") channel.extrasPromise = null;
+        channel.initialStateResponse = null;
+        if (wireCommand.type === "set_model" || wireCommand.type === "cycle_model") {
+          channel.thinkingLevelsPromise = null;
+          channel.extrasPromise = null;
+        }
       }
       if (response && response.success && wireCommand && wireCommand.type === "set_model") {
         const applied = response.data || { provider: wireCommand.provider, id: wireCommand.modelId };
         // 用户主动切换模型 → 记入磁盘，空会话频道重启后据此恢复
         if (applied && applied.provider && applied.id) {
           rememberLastSelectedModel(applied.provider, applied.id);
+          if (typeof getEnsurePersistentSpare === "function") getEnsurePersistentSpare()();
         }
         rememberChannelSettings(channel, { model: applied });
       } else if (response && response.success && wireCommand && wireCommand.type === "set_thinking_level") {
+        if (typeof rememberLastSelectedThinkingLevel === "function") {
+          try { rememberLastSelectedThinkingLevel(wireCommand.level); } catch { /* 持久化失败不阻断 */ }
+        }
         rememberChannelSettings(channel, { thinkingLevel: wireCommand.level });
       }
       if (response && response.success && wireCommand && wireCommand.type === "extension_ui_response") {
@@ -220,6 +359,9 @@ function createChannelRuntime(ctx) {
         forwardRemoteEvent(channel, { type: "extension_ui_resolved", id: wireCommand.id });
       }
       if (isPrompt && (!response || response.success === false)) {
+        if (clientMessageId) channel.seenClientMessages?.delete(clientMessageId);
+        channel.pendingRunId = null;
+        channel.pendingClientMessageId = null;
         finishPrompt(channel);
         if (channel.workspaceTurn && workspaceCheckpoints) await workspaceCheckpoints.cancelTurn(channel.workspaceTurn);
         channel.workspaceTurn = null;
@@ -227,6 +369,9 @@ function createChannelRuntime(ctx) {
       return response;
     } catch (error) {
       if (isPrompt) {
+        if (clientMessageId) channel.seenClientMessages?.delete(clientMessageId);
+        channel.pendingRunId = null;
+        channel.pendingClientMessageId = null;
         finishPrompt(channel);
         if (channel.workspaceTurn && workspaceCheckpoints) {
           await workspaceCheckpoints.cancelTurn(channel.workspaceTurn).catch(() => { /* ignore cleanup error */ });
@@ -245,8 +390,12 @@ function createChannelRuntime(ctx) {
 
   function sendChannelCommand(channel, command) {
     const targetFile = commandSessionFile(command);
-    const wireCommand = withoutCommandSessionFile(command);
-    const execute = () => executeChannelCommand(channel, wireCommand, targetFile);
+    const clientMessageId = commandClientMessageId(command);
+    const runId = commandRunId(command);
+    const wireCommand = stripInternalCommandFields(command);
+    const execute = () => executeChannelCommand(channel, wireCommand, targetFile, { clientMessageId, runId });
+    // abort 立即发出，不排队等待慢操作，保证等待工具时也能即时中止。
+    if (wireCommand && wireCommand.type === "abort") return execute();
     return channel && (targetFile || SESSION_SETTING_COMMANDS.has(wireCommand && wireCommand.type))
       ? runChannelOperation(channel, execute)
       : execute();
@@ -315,13 +464,20 @@ function createChannelRuntime(ctx) {
 
   function observeUsageEvent(channel, msg) {
     const isAssistantStart = msg?.type === "message_start" && msg.message?.role === "assistant";
-    const carriesUsage = (msg?.type === "message_end" && msg.message?.usage)
+    const isAcpProgress = msg?.type === "acp_usage_progress" && !!msg.usage;
+    const isAcpClear = msg?.type === "acp_usage_clear" || !!msg?.replacesTurnId;
+    const carriesUsage = isAcpProgress
+      || (msg?.type === "message_end" && msg.message?.usage)
       || (msg?.type === "compaction_end" && msg.result?.usage)
       || (msg?.type === "session_tree" && msg.summaryEntry?.usage)
       || (msg?.type === "entry_appended" && msg.entry?.type === "usage");
-    if (isAssistantStart || carriesUsage) {
-      usageStore.observeEvent(channel.sessionFile, { ...msg, cwd: channel.cwd, thinkingLevel: channel.settings && channel.settings.thinkingLevel });
-      if (carriesUsage) sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
+    if (isAssistantStart || carriesUsage || isAcpClear) {
+      usageStore.observeEvent(channel.sessionFile, {
+        ...msg,
+        cwd: channel.cwd,
+        thinkingLevel: msg.thinkingLevel || (channel.settings && channel.settings.thinkingLevel),
+      });
+      if (carriesUsage || isAcpClear) sendToRenderer("pi:event", { type: "__usage_updated__", __sf: channel.sessionFile });
     }
   }
 
@@ -380,6 +536,26 @@ function createChannelRuntime(ctx) {
     if (msg?.type === "extension_ui_request" && msg.method === "setStatus" && handleExtensionStatusMessage(channel, msg)) {
       return;
     }
+    if (msg && msg.type === "agent_start") {
+      channel.activeRunId = channel.pendingRunId || nextRunId();
+      channel.pendingRunId = null;
+      channel.activeClientMessageId = channel.pendingClientMessageId || null;
+      channel.pendingClientMessageId = null;
+      channel.abortedRunId = null;
+      channel.toolArgsByCallId = new Map();
+    }
+    const isAbortedRunEvent = !!(
+      channel.abortedRunId &&
+      msg &&
+      msg.type !== "agent_start" &&
+      (channel.abortedRunId === "__abort__" || channel.activeRunId === channel.abortedRunId)
+    );
+    if (msg && msg.type === "tool_execution_start" && msg.toolCallId) {
+      (channel.toolArgsByCallId ||= new Map()).set(msg.toolCallId, {
+        toolName: msg.toolName || "",
+        args: msg.args || {},
+      });
+    }
     if (msg && msg.type === "message_start" && msg.message && msg.message.role === "user"
       && workspaceCheckpoints && channel.workspaceTurn && !recoveryPrompt(msg.message)) {
       workspaceCheckpoints.noteUserMessage(channel.workspaceTurn, msg.message);
@@ -387,49 +563,90 @@ function createChannelRuntime(ctx) {
     // 增量只供流式 UI 使用；message_end/agent_settled 会使首屏缓存失效。
     if (!msg || msg.type !== "message_update") channel.bundleCache.invalidate();
     observeUsageEvent(channel, msg);
-    let phaseChanged = updatePhaseForEvent(channel, msg);
+    let phaseChanged = isAbortedRunEvent ? false : updatePhaseForEvent(channel, msg);
     if (msg && msg.type === "agent_end") {
-      phaseChanged = setChannelPhase(channel, msg.willRetry ? "retrying" : "finishing") || phaseChanged;
-      if (msg.willRetry) {
-        channel.pendingContinue = null; // pi 自己会重试，不插手
+      if (isAbortedRunEvent) {
+        channel.pendingContinue = null;
       } else {
-        const verdict = detectPrematureEnd(msg.messages);
-        const hasRecoveryBudget = canScheduleRecovery(verdict, channel.autoContinueCount, autoContinueMax);
-        channel.pendingContinue = hasRecoveryBudget ? verdict : null;
-        if (!verdict.trigger) channel.autoContinueCount = 0; // 健康结束 → 连续计数清零
-        else if (!hasRecoveryBudget) {
-          smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
+        phaseChanged = setChannelPhase(channel, msg.willRetry ? "retrying" : "finishing") || phaseChanged;
+        if (msg.willRetry) {
+          channel.pendingContinue = null; // pi 自己会重试，不插手
+        } else {
+          const verdict = detectPrematureEnd(msg.messages);
+          const hasRecoveryBudget = canScheduleRecovery(verdict, channel.autoContinueCount, autoContinueMax);
+          channel.pendingContinue = hasRecoveryBudget ? verdict : null;
+          if (!verdict.trigger) channel.autoContinueCount = 0; // 健康结束 → 连续计数清零
+          else if (!hasRecoveryBudget) {
+            smokeLog(`auto-continue give up after ${channel.autoContinueCount} attempts sf=${channel.sessionFile}`);
+          }
         }
       }
     }
     let autoRetryPending = false;
+    const eventRunId = channel.activeRunId || null;
     if (msg && msg.type === "agent_settled") {
       channel.activeToolCalls?.clear();
+      channel.toolArgsByCallId?.clear();
       clearPromptPending(channel);
       channel.lastActive = now();
-      autoRetryPending = scheduleAutoContinue(channel);
+      autoRetryPending = isAbortedRunEvent ? false : scheduleAutoContinue(channel);
       channel.streaming = autoRetryPending;
       phaseChanged = setChannelPhase(channel, autoRetryPending ? "retrying" : "idle") || phaseChanged;
-      if (!autoRetryPending) channel.runStartedAt = null;
+      if (!autoRetryPending) {
+        channel.runStartedAt = null;
+        channel.activeRunId = null;
+        channel.activeClientMessageId = null;
+        if (isAbortedRunEvent) channel.abortedRunId = null;
+      }
       if (!autoRetryPending && workspaceCheckpoints && channel.workspaceTurn) {
         const turn = channel.workspaceTurn;
         channel.workspaceTurn = null;
         workspaceCheckpoints.finishTurn(turn, () => channel.sessionFile)
           .catch((error) => smokeLog(`workspace checkpoint finish failed: ${errorText(error)}`));
       }
+      resolveAbortSettling(channel);
       getReleaseSpareIfRedundant()(channel.cwd);
       if (!autoRetryPending) {
         if (channel.proxyStale) setTimeout(() => getReapPool()(), 0); // 先把最终事件送到界面，再断开过期频道
         else getReapPool()();
       }
     }
+    if (isAbortedRunEvent) {
+      // 用户主动停止后，迟到的增量/工具/结束事件不再改写前端已冻结的回答。
+      if (msg && msg.type === "agent_settled") pushPoolStatus();
+      return;
+    }
     if (channel.pendingUi.size && phaseChanged) setChannelPhase(channel, "waiting");
     if (phaseChanged || (msg && ["agent_start", "agent_settled"].includes(msg.type))) pushPoolStatus();
-    // 打上会话标记转发给渲染进程（渲染进程据此区分前台/后台事件）
+    // 工具执行完成时由主进程登记真实来源（稳定 sourceId），随事件下发给前端。
+    let extraSources = null;
+    if (msg && msg.type === "tool_execution_end") {
+      const tracked = channel.toolArgsByCallId?.get(msg.toolCallId);
+      channel.toolArgsByCallId?.delete(msg.toolCallId);
+      const sources = extractSourcesFromTool({
+        toolName: msg.toolName || tracked?.toolName || "",
+        toolCallId: msg.toolCallId || "",
+        args: tracked?.args || {},
+        result: msg.result || null,
+      });
+      if (sources.length) extraSources = sources;
+    }
+    // 打上会话、运行代次与事件序号标记转发给渲染进程（渲染进程据此隔离会话、拦截迟到事件与去重）
     const retryFlag = autoRetryPending || (msg && msg.type === "agent_end" && channel.pendingContinue)
       ? { autoRetryPending: true } : {};
-    sendToRenderer("pi:event", { __sf: channel.sessionFile, ...msg, ...retryFlag });
-    forwardRemoteEvent(channel, { ...msg, ...retryFlag });
+    const envelope = {
+      __sf: channel.sessionFile,
+      ...(eventRunId ? { __runId: eventRunId } : {}),
+      __eventSeq: nextEventSeq(channel),
+      ...(msg?.type === "message_start" && msg.message?.role === "user" && channel.activeClientMessageId
+        ? { __clientMessageId: channel.activeClientMessageId }
+        : {}),
+      ...(extraSources ? { __sources: extraSources } : {}),
+      ...msg,
+      ...retryFlag,
+    };
+    sendToRenderer("pi:event", envelope);
+    forwardRemoteEvent(channel, { ...msg, ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });
     // 运行结束后在后台重建首屏缓存，用户稍后切回来时不再等待历史与 RPC 聚合。
     if (msg && msg.type === "agent_settled" && !autoRetryPending) {
       setTimeout(() => {

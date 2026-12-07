@@ -31,7 +31,7 @@ function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }
   }));
 }
 
-function registerNavigationIpc({ ipcMain, channelManager }) {
+function registerNavigationIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
   ipcMain.handle("pi:switchSession", async (_event, file) => {
     try {
       return { ok: true, data: await channelManager.switchToSession(file) };
@@ -39,9 +39,11 @@ function registerNavigationIpc({ ipcMain, channelManager }) {
       return errorResult(error);
     }
   });
-  ipcMain.handle("pi:newSession", async () => {
+  ipcMain.handle("pi:newSession", async (_event, cwd = null) => {
     try {
-      return { ok: true, ...(await channelManager.newSession()) };
+      const targetCwd = typeof cwd === "string" && cwd.trim() ? cwd.trim() : null;
+      if (targetCwd && typeof getAgentBridgesReady === "function") await getAgentBridgesReady();
+      return { ok: true, ...(await channelManager.newSession(targetCwd)) };
     } catch (error) {
       return errorResult(error);
     }

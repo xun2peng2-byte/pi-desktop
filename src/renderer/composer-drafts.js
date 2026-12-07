@@ -123,36 +123,47 @@ function displayComposerOwner() {
 
 function adoptComposerOwner(key) {
   const target = composerContext(key);
+  let mergedTarget = false;
   // 项目准备期间的新输入与目标会话的旧草稿都保留，不能用临时草稿覆盖旧草稿。
   if (target !== composerOwner && target.text) {
     const hadOwn = !!composerOwner.text;
     const separator = hadOwn ? "\n\n" : "";
     composerOwner.text = target.text + separator + composerOwner.text;
     composerOwner.html = hadOwn ? "" : (target.html || "");
+    mergedTarget = true;
   }
-  composerOwner.attachments = [...target.attachments, ...composerOwner.attachments];
-  composerOwner.pending += target.pending;
-  target.adoptedBy = composerOwner;
+  if (target !== composerOwner && target.attachments.length) {
+    composerOwner.attachments = [...target.attachments, ...composerOwner.attachments];
+    mergedTarget = true;
+  }
+  if (target !== composerOwner) {
+    composerOwner.pending += target.pending;
+    target.adoptedBy = composerOwner;
+  }
   delete loadComposerDrafts()[composerOwner.key];
   delete loadComposerRichDrafts()[composerOwner.key];
   composerContexts.delete(composerOwner.key);
   composerOwner.key = key;
   composerContexts.set(key, composerOwner);
   persistComposerOwner(composerOwner);
+  return mergedTarget;
 }
 
 function restoreComposerDraft({ adoptPending = false } = {}) {
   const key = composerDraftKey();
   if (composerOwner?.key === key) return;
+  let shouldDisplay = true;
   if (composerOwner) {
     saveComposerDraft();
-    if (adoptPending) adoptComposerOwner(key);
-    else {
+    if (adoptPending) {
+      shouldDisplay = adoptComposerOwner(key);
+    } else {
       if (!composerOwner.text && !composerOwner.attachments.length && !composerOwner.pending) composerContexts.delete(composerOwner.key);
       composerOwner = composerContext(key);
     }
   } else composerOwner = composerContext(key);
-  displayComposerOwner();
+  // 后台新会话落盘时目标会话没有旧草稿：保留输入区原样，避免打断正在输入的内容、光标与输入法组合。
+  if (shouldDisplay) displayComposerOwner();
 }
 
 function appendComposerAttachment(owner, attachment) {

@@ -2,6 +2,16 @@
 
 const { errorText } = require("./error-text");
 
+const ANTIGRAVITY_PROVIDER_ID = "antigravity-acp";
+
+function providerBackend(provider) {
+  return provider === ANTIGRAVITY_PROVIDER_ID ? ANTIGRAVITY_PROVIDER_ID : "pi";
+}
+
+function channelBackend(channel) {
+  return (channel && channel.backend) || "pi";
+}
+
 function cloneSessionSettings(settings) {
   if (!settings || typeof settings !== "object") return null;
   const next = {};
@@ -13,7 +23,7 @@ function cloneSessionSettings(settings) {
   return Object.keys(next).length ? next : null;
 }
 
-function createChannelSettings({ sessionSettings, getLastSelectedModel, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
+function createChannelSettings({ sessionSettings, getLastSelectedModel, getLastSelectedThinkingLevel = null, smokeLog, assertCurrentNavigation, rekeyChannel, stopUnusableChannel }) {
   function replace(channel, data) {
     const settings = cloneSessionSettings(data);
     if (channel && channel.sessionFile) {
@@ -81,7 +91,7 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, smokeLog
   }
 
   async function restore(channel, settings, { requestSeq, sessionFile } = {}) {
-    if (!channel) return;
+    if (!channel) return { changed: false };
     const expectedFile = sessionFile || channel.sessionFile;
     const assertTarget = () => {
       if (requestSeq != null) assertCurrentNavigation(requestSeq, "新会话恢复请求已过期");
@@ -91,31 +101,67 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, smokeLog
       throw error;
     };
     const remembered = rememberedModelSelection();
-    const model = remembered || (settings && settings.model);
-    if (model && typeof model.id === "string" && model.id) {
+    const backend = channelBackend(channel);
+    const compatibleRemembered = remembered && providerBackend(remembered.provider) === backend ? remembered : null;
+    const settingsModel = settings && settings.model && providerBackend(settings.model.provider) === backend ? settings.model : null;
+    const model = compatibleRemembered || settingsModel;
+    let changed = false;
+    const currentModel = channel.settings && channel.settings.model;
+    const modelAlreadyMatches = !!(
+      model && currentModel && currentModel.id === model.id
+      && (!model.provider || currentModel.provider === model.provider)
+    );
+    if (model && typeof model.id === "string" && model.id && !modelAlreadyMatches) {
       try {
         assertTarget();
         const response = await channel.client.sendCommand({ type: "set_model", ...(typeof model.provider === "string" && model.provider ? { provider: model.provider } : {}), modelId: model.id });
         assertTarget();
-        if (response && response.success) remember(channel, { model: response.data || model });
-        else smokeLog(`new_session model restore failed: ${(response && response.error) || "unknown error"}`);
+        if (response && response.success) {
+          remember(channel, { model: response.data || model });
+          channel.thinkingLevelsPromise = null;
+          channel.extrasPromise = null;
+          changed = true;
+        } else {
+          smokeLog(`new_session model restore failed: ${(response && response.error) || "unknown error"}`);
+        }
       } catch (error) {
         if (error && error.stale) throw error;
         smokeLog(`new_session model restore failed: ${errorText(error)}`);
       }
     }
-    if (settings && typeof settings.thinkingLevel === "string" && settings.thinkingLevel) {
+    const rememberedThinking = typeof getLastSelectedThinkingLevel === "function" ? getLastSelectedThinkingLevel() : null;
+    const previousThinking = settings && typeof settings.thinkingLevel === "string" && settings.thinkingLevel
+      ? settings.thinkingLevel
+      : null;
+    const sameModelAsPrevious = !!(
+      model && settings && settings.model
+      && settings.model.id === model.id
+      && (!model.provider || settings.model.provider === model.provider)
+    );
+    const desiredThinking = sameModelAsPrevious
+      ? (previousThinking || (typeof rememberedThinking === "string" && rememberedThinking ? rememberedThinking : null))
+      : ((typeof rememberedThinking === "string" && rememberedThinking ? rememberedThinking : null) || previousThinking);
+    const currentThinking = channel.settings && typeof channel.settings.thinkingLevel === "string"
+      ? channel.settings.thinkingLevel
+      : null;
+    if (desiredThinking && desiredThinking !== currentThinking) {
       try {
         assertTarget();
-        const response = await channel.client.sendCommand({ type: "set_thinking_level", level: settings.thinkingLevel });
+        const response = await channel.client.sendCommand({ type: "set_thinking_level", level: desiredThinking });
         assertTarget();
-        if (response && response.success) remember(channel, { thinkingLevel: settings.thinkingLevel });
-        else smokeLog(`new_session thinking restore failed: ${(response && response.error) || "unknown error"}`);
+        if (response && response.success) {
+          remember(channel, { thinkingLevel: desiredThinking });
+          changed = true;
+        } else {
+          smokeLog(`new_session thinking restore failed: ${(response && response.error) || "unknown error"}`);
+        }
       } catch (error) {
         if (error && error.stale) throw error;
         smokeLog(`new_session thinking restore failed: ${errorText(error)}`);
       }
     }
+    if (changed) channel.bundleCache.invalidate();
+    return { changed };
   }
 
   function rememberedModelSelection() {
@@ -129,18 +175,34 @@ function createChannelSettings({ sessionSettings, getLastSelectedModel, smokeLog
   async function applyRememberedModelIfEmpty(channel) {
     if (!channel || channel.dead || !channel.client.running) return false;
     const remembered = rememberedModelSelection();
-    if (!remembered) return false;
+    if (!remembered || providerBackend(remembered.provider) !== channelBackend(channel)) return false;
     const settings = channel.settings;
     if (!settings || (typeof settings.messageCount === "number" && settings.messageCount > 0)) return false;
-    if (settings.model && settings.model.provider === remembered.provider && settings.model.id === remembered.id) return false;
-    const response = await channel.client.sendCommand({ type: "set_model", provider: remembered.provider, modelId: remembered.id });
-    if (!response || !response.success) {
-      smokeLog(`remembered model apply failed: ${(response && response.error) || "unknown error"}`);
-      return false;
+    let changed = false;
+    if (!settings.model || settings.model.provider !== remembered.provider || settings.model.id !== remembered.id) {
+      const response = await channel.client.sendCommand({ type: "set_model", provider: remembered.provider, modelId: remembered.id });
+      if (!response || !response.success) {
+        smokeLog(`remembered model apply failed: ${(response && response.error) || "unknown error"}`);
+        return false;
+      }
+      remember(channel, { model: response.data || remembered });
+      channel.thinkingLevelsPromise = null;
+      channel.extrasPromise = null;
+      changed = true;
     }
-    remember(channel, { model: response.data || remembered });
-    channel.bundleCache.invalidate();
-    return true;
+    const rememberedThinking = typeof getLastSelectedThinkingLevel === "function" ? getLastSelectedThinkingLevel() : null;
+    const currentThinking = channel.settings && typeof channel.settings.thinkingLevel === "string"
+      ? channel.settings.thinkingLevel
+      : null;
+    if (rememberedThinking && rememberedThinking !== currentThinking) {
+      const thinkingRes = await channel.client.sendCommand({ type: "set_thinking_level", level: rememberedThinking }).catch(() => null);
+      if (thinkingRes && thinkingRes.success) {
+        remember(channel, { thinkingLevel: rememberedThinking });
+        changed = true;
+      }
+    }
+    if (changed) channel.bundleCache.invalidate();
+    return changed;
   }
 
   return {

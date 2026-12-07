@@ -231,8 +231,17 @@ function compactRecordFingerprint(item, file) {
   ].join("|");
 }
 
+const ACP_TIMING_VERSION = 2;
+
+function isUsablePersistedTiming(provider, timing) {
+  if (!timing) return false;
+  if (provider === "antigravity-acp" && timing.acpTiming !== ACP_TIMING_VERSION) return false;
+  return true;
+}
+
 function compactTiming(item, file, timings) {
-  const timing = timings.get(compactRecordFingerprint(item, file));
+  const rawTiming = timings.get(compactRecordFingerprint(item, file));
+  const timing = isUsablePersistedTiming(item[COMPACT.PROVIDER], rawTiming) ? rawTiming : null;
   return {
     firstTokenMs: item[COMPACT.FIRST_TOKEN_MS] ?? optionalDuration(timing && timing.firstTokenMs),
     totalDurationMs: item[COMPACT.TOTAL_DURATION_MS] ?? optionalDuration(timing && timing.totalDurationMs),
@@ -310,6 +319,7 @@ function markCacheDrops(requests) {
 }
 
 module.exports = {
+  ACP_TIMING_VERSION,
   COMPACT,
   CACHE_DROP_PREV_FLOOR,
   CACHE_DROP_RATIO,
@@ -322,6 +332,7 @@ module.exports = {
   costMultiplier,
   expandCachedRecord,
   finiteNumber,
+  isUsablePersistedTiming,
   markCacheDrops,
   normalizePricing,
   normalizeServiceTier,

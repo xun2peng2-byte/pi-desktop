@@ -11,6 +11,8 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "markdown.js",
   "module-links.js",
   "markdown-stream.js",
+  "chat-sources.js",
+  "chat-widgets.js",
   "tool-icons.js",
   "thinking-filter.js",
   "assistant-stream.js",

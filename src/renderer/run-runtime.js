@@ -68,9 +68,10 @@ els.btnSound.addEventListener("click", () => {
 // --- 运行计时（pi CLI 的 Working... + 秒数） ---
 
 const RUN_PHASE_LABELS = Object.freeze({
+  sending: "正在发送",
   starting: "准备中",
-  thinking: "模型处理中",
-  responding: "模型回复中",
+  thinking: "等待首段回复",
+  responding: "正在生成回答",
   tool: "执行工具",
   waiting: "等待操作",
   compacting: "压缩上下文",
@@ -78,6 +79,28 @@ const RUN_PHASE_LABELS = Object.freeze({
   finishing: "收尾中",
   background: "后台测试运行中",
 });
+
+function setRequestStatus(status, patch = {}) {
+  const prev = state.request || { status: "idle", runId: null, clientMessageId: null, error: null, updatedAt: 0 };
+  const next = {
+    ...prev,
+    ...patch,
+    status: status || "idle",
+    updatedAt: Date.now(),
+  };
+  if (next.status === "idle" || next.status === "completed") next.error = null;
+  state.request = next;
+  const composerEl = document.getElementById("composer");
+  if (composerEl) {
+    composerEl.dataset.requestStatus = next.status;
+    composerEl.classList.toggle("is-sending", next.status === "sending");
+    composerEl.classList.toggle("is-streaming", next.status === "streaming" || !!state.isStreaming);
+  }
+  if (typeof updateSendEnabled === "function") updateSendEnabled();
+  if (typeof updateRunIndicator === "function") updateRunIndicator();
+  if (typeof updateSendButtonTip === "function") updateSendButtonTip();
+  return next;
+}
 
 function runPhaseLabel(phase) {
   return RUN_PHASE_LABELS[phase] || "运行中";
@@ -116,23 +139,29 @@ function applyBackgroundTasks(tasks) {
 
 function updateRunIndicator() {
   const background = state.backgroundTasks || [];
-  const visible = state.sendPreparing || state.isStreaming || background.length > 0;
+  const reqStatus = state.request?.status || "idle";
+  const isSending = reqStatus === "sending";
+  const visible = state.sendPreparing || isSending || state.isStreaming || background.length > 0;
   els.streamingIndicator.classList.toggle("hidden", !visible);
   if (!visible) return;
   const now = Date.now();
   const tools = state.isStreaming ? [...(state.toolBlocks?.values() || [])].filter((block) =>
     !block.parentTool && (block.status === "running" || (block.status === "waiting" && block.group === state.currentActivityGroup))) : [];
   const tool = tools[0];
-  let label = state.sendPreparing && !state.isStreaming ? "正在准备回答…" : runPhaseLabel(state.runPhase);
+  let label = state.sendPreparing && !state.isStreaming
+    ? "正在准备会话…"
+    : isSending && !state.isStreaming
+      ? "已发送，等待首段内容…"
+      : runPhaseLabel(state.runPhase);
   let target = "";
-  let startedAt = state.isStreaming ? state.runStartedAt : null;
+  let startedAt = state.isStreaming ? state.runStartedAt : isSending ? state.request?.updatedAt : null;
   let lastActivityAt = state.isStreaming ? state.runLastActivityAt || startedAt : null;
   if (tool && state.runPhase !== "waiting") {
     label = `等待工具结果 · ${toolRowLabel(tool.name)}${tools.length > 1 ? `（${tools.length} 项操作运行中）` : ""}`;
     target = toolKeyArg(tool.args, tool.name);
     startedAt = tool.startedAt || tool.group?.startedAt || startedAt;
     lastActivityAt = tool.lastActivityAt || state.runLastActivityAt || startedAt;
-  } else if (!state.isStreaming && !state.sendPreparing && background.length) {
+  } else if (!state.isStreaming && !state.sendPreparing && !isSending && background.length) {
     label = background[0].status === "cancelling" ? "后台测试取消中" : "后台测试运行中";
     if (background.length > 1) label += `（${background.length} 项）`;
     target = background[0].command || "";
@@ -143,9 +172,9 @@ function updateRunIndicator() {
   const silent = lastActivityAt && now - lastActivityAt >= 10000 && state.runPhase !== "waiting";
   const note = silent ? `${fmtDuration((now - lastActivityAt) / 1000)} 暂无新输出，仍在等待结果`
     : background.length ? `${background.length} 项后台测试尚未结束，等待结果` : "";
-  const canAbort = !!state.isStreaming;
+  const canAbort = !!(state.isStreaming || isSending);
   const spinner = '<span class="run-spinner" aria-hidden="true"><svg viewBox="0 0 18 18"><circle class="run-spinner-track" cx="9" cy="9" r="6.5"/><path class="run-spinner-arc" d="M9 2.5A6.5 6.5 0 0 1 15.5 9"/></svg></span>';
-  const escHint = canAbort ? '<span class="run-activity-hint" aria-hidden="true"><kbd>Esc</kbd><span>中断</span></span>' : "";
+  const escHint = canAbort ? '<span class="run-activity-hint" aria-hidden="true"><kbd>Esc</kbd><span>停止</span></span>' : "";
   const html = `${spinner}<div class="run-activity-body">` +
     `<div class="run-activity-title"><span>${escapeHtml(label)}</span><span class="run-activity-time">${escapeHtml(elapsed)}</span></div>` +
     (target ? `<div class="run-activity-target" title="${escapeHtml(target)}">${escapeHtml(target)}</div>` : "") +
@@ -157,14 +186,20 @@ function updateRunIndicator() {
 function setComposerPreparing(on) {
   state.sendPreparing = !!on;
   if (state.isStreaming) return;
-  els.btnStop.classList.add("hidden");
+  if (on) setRequestStatus("sending");
+  else if (state.request?.status === "sending" && !state.pendingUserBlocks?.length) setRequestStatus("idle");
   updateRunIndicator();
   syncRunUiTimer(true);
 }
 
 function setStreaming(on) {
   state.isStreaming = on;
-  if (on) state.sendPreparing = false;
+  if (on) {
+    state.sendPreparing = false;
+    setRequestStatus("streaming");
+  } else if (state.request?.status === "streaming") {
+    setRequestStatus("completed");
+  }
   const composerEl = document.getElementById("composer");
   if (composerEl) composerEl.classList.toggle("is-streaming", !!on);
   updateSendEnabled();
@@ -461,9 +496,16 @@ function restorePendingVisionBlocks() {
 
 async function sendQueueItem(item) {
   const sendFile = state.activeFile;
+  const clientMessageId = item.clientMessageId || (typeof nextClientMessageId === "function" ? nextClientMessageId() : `cm_${Date.now()}_${++queueSeq}`);
+  item.clientMessageId = clientMessageId;
   let message = item.message;
   let images = item.images;
   let pendingVisionBlock = null;
+  let optimisticUserBlock = null;
+  const isSlash = typeof message === "string" && message.trim().startsWith("/");
+
+  if (window.__piChatPerf) window.__piChatPerf.begin(clientMessageId);
+
   // 所选模型无识图能力：先把用户消息（含图片）本地渲染出来，识图在后台进行，
   // 完成后把描述拼进消息再发给会话所选模型——像真识图模型一样无感（会话模型不变）
   const needsVision = images && images.length && !currentModelSupportsImages();
@@ -473,10 +515,13 @@ async function sendQueueItem(item) {
       text: message,
       images: images.map((img) => ({ mimeType: img.mimeType, data: img.data })),
       visionPending: true,
+      clientMessageId,
+      status: "sending",
       __local: true,
       __file: sendFile, // 切换会话后按此归属恢复本地块
     };
     appendBlock(pendingVisionBlock);
+    if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
     state.pendingVisionBlocks = state.pendingVisionBlocks || [];
     state.pendingVisionBlocks.push(pendingVisionBlock);
     const described = await visionDescribeStream(message, images, sendFile, pendingVisionBlock);
@@ -500,7 +545,33 @@ async function sendQueueItem(item) {
       toast("会话已切换，消息仍保留在队列中", "warning", 3000);
       return false;
     }
+  } else if (!isSlash && sendFile === state.activeFile) {
+    // 乐观展示用户消息：发送瞬间即在聊天流中可见，不等待 RPC 回环；后续由 message_start(user) 原位接管不重复。
+    const parsed = parseUserMessage(String(message || "").trim());
+    optimisticUserBlock = {
+      kind: "user",
+      text: parsed.text || item.rawText || "",
+      rawText: String(message || "").trim(),
+      images: (images || []).map((img) => ({ mimeType: img.mimeType, data: img.data })),
+      databaseRefs: parsed.databaseReferences,
+      contextRefs: parsed.contextReferences,
+      entryId: null,
+      ts: Date.now(),
+      clientMessageId,
+      status: "sending",
+      __optimistic: true,
+      __file: sendFile,
+    };
+    closeCurrentActivityGroup();
+    collapseDeferredTurnProcesses();
+    appendBlock(optimisticUserBlock);
+    state.pendingUserBlocks = state.pendingUserBlocks || [];
+    state.pendingUserBlocks.push(optimisticUserBlock);
+    setRequestStatus("sending", { clientMessageId, runId: null, error: null });
+    setRunPhase("sending");
+    if (window.__piChatPerf) window.__piChatPerf.markUiFeedback();
   }
+
   // 思考档位「自动」：本次请求前按消息复杂度临时决定（auto 是 pi-desktop 本地档位，
   // pi 侧只认具体级别，故发送前把计算出的级别同步过去）。
   if (state.autoThinking && state.session && state.session.model && state.session.model.reasoning) {
@@ -510,7 +581,7 @@ async function sendQueueItem(item) {
       __sessionFile: sendFile,
     });
   }
-  const cmd = { type: "prompt", message, __sessionFile: sendFile };
+  const cmd = { type: "prompt", message, __sessionFile: sendFile, __clientMessageId: clientMessageId };
   if (images && images.length) cmd.images = images;
   const res = await api.command(cmd);
   if (!res || res.success === false) {
@@ -523,6 +594,19 @@ async function sendQueueItem(item) {
         if (pendingVisionBlock.el) pendingVisionBlock.el.remove();
       }
     }
+    if (optimisticUserBlock) {
+      state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
+      const index = state.blocks.indexOf(optimisticUserBlock);
+      if (index >= 0) {
+        state.blocks.splice(index, 1);
+        if (optimisticUserBlock.el) optimisticUserBlock.el.remove();
+      }
+    }
+    if (sendFile === state.activeFile && !state.isStreaming) {
+      setRunPhase(null);
+      setRequestStatus("error", { error: (res && res.error) || "消息发送失败" });
+      if (typeof announceChatStatus === "function") announceChatStatus(`发送失败：${(res && res.error) || "请重试"}`);
+    }
     queueStateForFile(sendFile).items.unshift(item);
     renderQueueChips();
     if (!res || (!res.cancelled && !res.stale)) {
@@ -530,9 +614,26 @@ async function sendQueueItem(item) {
     }
     return false;
   }
+  if (res.deduplicated || res.data?.disposition === "deduplicated") {
+    if (optimisticUserBlock) {
+      state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
+      const index = state.blocks.indexOf(optimisticUserBlock);
+      if (index >= 0) {
+        state.blocks.splice(index, 1);
+        if (optimisticUserBlock.el) optimisticUserBlock.el.remove();
+      }
+    }
+    return true;
+  }
   if (res.data?.disposition === "handled") {
+    if (optimisticUserBlock) {
+      optimisticUserBlock.__optimistic = false;
+      optimisticUserBlock.status = "completed";
+      state.pendingUserBlocks = (state.pendingUserBlocks || []).filter((b) => b !== optimisticUserBlock);
+    }
     if (sendFile === state.activeFile && !state.isStreaming) {
       setRunPhase(null);
+      setRequestStatus("completed");
       finalizeRunStats({});
     }
     setTimeout(() => maybeDrainQueue(), 0);
@@ -728,22 +829,69 @@ function restoreSteeringToQueue(file, extraTexts = []) {
 }
 
 /**
- * 用户主动中断：pi 的 abort 会继续处理仍在队列里的插话，
- * 所以先 clear_queue 把它们拿回本地队列（暂停），再中断。
+ * 用户主动停止：
+ * 1. 立即冻结当前回答、保留已显示内容、标记运行中工具为已取消并恢复发送能力；
+ * 2. 登记被停止的 runId，拦截一切迟到事件，防止改写当前回答或串入下一轮；
+ * 3. 先 clear_queue 拿回未送达插话，再把定向 abort 传给主进程与底层模型/工具。
  */
 async function abortCurrentRun() {
   abortRequested = true; // 主动中断不播放完成提示音
   const file = state.activeFile;
+  const abortedRunId = state.request?.runId || null;
+  if (abortedRunId && state.suppressedRunIds) {
+    state.suppressedRunIds.add(abortedRunId);
+    if (state.suppressedRunIds.size > 64) {
+      state.suppressedRunIds.delete(state.suppressedRunIds.values().next().value);
+    }
+  }
+
+  // 立即冻结正在流式输出的助手消息，保留屏幕上已看到的所有文字。
+  if (state.currentAssistant) {
+    const frozen = state.currentAssistant;
+    frozen.streaming = false;
+    frozen.stopReason = "aborted";
+    frozen.status = "aborted";
+    frozen.frozen = true;
+    if (state.turnSources?.length && !frozen.sources?.length) {
+      frozen.sources = state.turnSources.slice();
+    }
+    flushScheduledRender(frozen);
+    state.currentAssistant = null;
+  }
+
+  // 正在执行的工具在 UI 上立即定格为已取消，不再持续转圈。
+  for (const tool of state.toolBlocks?.values() || []) {
+    if (tool && (tool.status === "running" || tool.status === "waiting")) {
+      tool.status = "done";
+      tool.cancelled = true;
+      rerenderBlock(tool);
+    }
+  }
+  liveToolCalls.clear();
+  if (window.ArtifactDock) ArtifactDock.onRunEnd();
+  if (window.IntelligentUI) IntelligentUI.finishPending();
+
+  // 立刻恢复发送能力与统一状态，允许用户马上输入并发送下一条追问。
+  finalizeRunStats({ aborted: true, error: false });
+  setRequestStatus("aborted", { runId: null, error: null });
+  setStreaming(false);
+  setRunPhase(null);
+  if (typeof announceChatStatus === "function") announceChatStatus("已停止生成，可继续提问");
+
   const qs = queueStateForFile(file);
+  if (qs.items.length) {
+    qs.paused = true;
+    renderQueueChips();
+  }
   if (qs.steering.length || state.queue.steering.length || state.queue.followUp.length) {
     const cleared = await api.command({ type: "clear_queue", __sessionFile: file }).catch(() => null);
     const data = cleared && cleared.success !== false ? cleared.data || {} : {};
     const steering = Array.isArray(data.steering) ? data.steering : [];
     const extra = steering.slice(qs.steering.length).concat(Array.isArray(data.followUp) ? data.followUp : []);
     const restored = restoreSteeringToQueue(file, extra);
-    if (restored) toast(`已中断，${restored} 条未送达的插话已放回队列`, "info", 3200);
+    if (restored) toast(`已停止，${restored} 条未送达的插话已放回队列`, "info", 3200);
   }
-  return api.command({ type: "abort" });
+  return api.command({ type: "abort", __sessionFile: file, ...(abortedRunId ? { __runId: abortedRunId } : {}) });
 }
 
 /** 事件簿记（含后台会话）：插话送达时出列；本轮结束或进程退出时退回未送达的插话。 */

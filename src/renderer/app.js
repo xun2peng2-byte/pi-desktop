@@ -25,6 +25,7 @@ const els = {
   winClose: $("win-close"),
   btnImmersive: $("btn-immersive"),
   chat: $("chat"),
+  chatSrStatus: $("chat-sr-status"),
   chatScrollBottom: $("chat-scroll-bottom"),
   chatTurnNavToggle: $("chat-turn-nav-toggle"),
   chatTurnNavBadge: $("chat-turn-nav-badge"),
@@ -173,6 +174,8 @@ const state = {
   providerNames: {},
   providerMeta: {},
   thinkingLevels: ["off"],
+  preferredModel: null, // 新会话与项目冷启动的乐观默认模型（与主进程 lastSelectedModel 对齐）
+  preferredThinkingLevel: null, // 新会话的乐观思考档位（与主进程 lastSelectedThinkingLevel 对齐）
   autoThinking: false, // 思考档位「自动」：发送时按消息复杂度临时决定档位
   commands: [],
   sessions: [],
@@ -198,6 +201,11 @@ const state = {
   retryArtifact: null, // 已隐藏但在恢复 prompt 失败时需要重新显示的助手块
   retryArtifactHandled: false, // 已在 agent_end 移除中间失败，避免隐藏重试消息时重复删块
   isStreaming: false,
+  request: { status: "idle", runId: null, clientMessageId: null, error: null, updatedAt: 0 }, // 统一请求状态：idle | sending | streaming | completed | aborted | error
+  suppressedRunIds: new Set(), // 用户主动停止后的 runId 集合，拦截迟到事件
+  lastEventSeqByFile: new Map(), // 按会话记录已处理的事件序号，防重放乱序
+  turnSources: [], // 当前轮次工具产出的已登记来源（稳定 sourceId）
+  pendingUserBlocks: [], // 乐观展示的本地用户消息块，等待 message_start(user) 对齐
   queue: { steering: [], followUp: [] },
   sendQueues: new Map(), // sessionFile -> { items: [], paused }（本地发送队列，运行中发送的消息默认排队）
   statusEntries: new Map(),
@@ -369,12 +377,75 @@ function escapeHtml(s) {
   return Markdown.escapeHtml(s == null ? "" : String(s));
 }
 
-const CHAT_BOTTOM_THRESHOLD = 80;
+// 轻量性能埋点：记录发送到界面反馈、服务端首段到达、浏览器首段可见三个时刻，供验收与瓶颈定位。
+window.__piChatPerf = {
+  last: null,
+  history: [],
+  begin(clientMessageId) {
+    const entry = {
+      clientMessageId: clientMessageId || "",
+      sendAt: performance.now(),
+      uiFeedbackMs: null,
+      serverFirstChunkMs: null,
+      browserFirstVisibleMs: null,
+    };
+    this.last = entry;
+    this.history.push(entry);
+    if (this.history.length > 30) this.history.shift();
+    return entry;
+  },
+  markUiFeedback() {
+    if (this.last && this.last.uiFeedbackMs == null) {
+      this.last.uiFeedbackMs = Math.round((performance.now() - this.last.sendAt) * 10) / 10;
+    }
+  },
+  markServerFirstChunk() {
+    if (this.last && this.last.serverFirstChunkMs == null) {
+      this.last.serverFirstChunkMs = Math.round((performance.now() - this.last.sendAt) * 10) / 10;
+    }
+  },
+  markBrowserFirstVisible() {
+    if (this.last && this.last.browserFirstVisibleMs == null) {
+      this.last.browserFirstVisibleMs = Math.round((performance.now() - this.last.sendAt) * 10) / 10;
+    }
+  },
+};
+
+/** 屏幕阅读器状态播报（只用于完成/停止/错误/复制等离散事件，不逐 token 播报）。 */
+function announceChatStatus(message) {
+  const el = els.chatSrStatus;
+  if (!el || !message) return;
+  const text = String(message).trim();
+  if (!text) return;
+  el.textContent = "";
+  setTimeout(() => {
+    if (el.isConnected) el.textContent = text;
+  }, 20);
+}
+
+const CHAT_BOTTOM_THRESHOLD = 36;
 // 贴底重试窗口：覆盖 content-visibility 把屏幕外内容渲染出来所需的若干帧。
 const CHAT_BOTTOM_SETTLE_MS = 1500;
 let stickToBottom = true;
 let bottomSettleRaf = 0;
 let bottomSettleUntil = 0;
+let lastChatScrollTop = 0;
+let programmaticScrollUntil = 0;
+
+function hasChatTextSelection() {
+  const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+  try {
+    const range = selection.getRangeAt(0);
+    return els.chat.contains(range.startContainer) || els.chat.contains(range.endContainer);
+  } catch {
+    return false;
+  }
+}
+
+function prefersReducedMotion() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 function chatBottomDistance() {
   const el = els.chat;
@@ -386,20 +457,38 @@ function updateChatScrollButton() {
   const visible = hasOverflow && !stickToBottom;
   els.chatScrollBottom.classList.toggle("hidden", !visible);
   els.chatScrollBottom.classList.toggle("has-live", visible && !!state.isStreaming);
+  const labelEl = els.chatScrollBottom.querySelector(".chat-scroll-live-label");
+  if (labelEl) labelEl.textContent = state.isStreaming ? "回到最新 · 生成中" : "回到最新";
+}
+
+function releaseBottomStick() {
+  cancelBottomSettle();
+  if (stickToBottom) {
+    stickToBottom = false;
+    updateChatScrollButton();
+  }
 }
 
 els.chat.addEventListener("scroll", () => {
-  // 贴底补偿期间的 scroll 事件几乎都不是用户意图：重建聊天清空 DOM 会把 scrollTop
-  // 复位，补偿自己写入的 scrollTop 也会触发 scroll。这些事件如果参与判定，
-  // 会在内容真正撑开之前把 stickToBottom 判成 false，贴底就再也执行不了。
-  // 真正的用户滚动一定先经过 wheel / 触摸 / 按键 / 拖拽滚动条，那里已经取消了补偿。
-  if (!bottomSettleRaf) stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
+  const currentTop = els.chat.scrollTop;
+  const isProgrammatic = !!bottomSettleRaf || performance.now() < programmaticScrollUntil;
+  if (!isProgrammatic && currentTop < lastChatScrollTop - 2) {
+    // 用户主动向上滚动：立即解除贴底跟随，保留当前阅读位置。
+    stickToBottom = false;
+  } else if (!bottomSettleRaf) stickToBottom = chatBottomDistance() < CHAT_BOTTOM_THRESHOLD;
+  lastChatScrollTop = currentTop;
   updateChatScrollButton();
 });
 // 用户一有主动滚动的动作就交还控制权，别把人硬拽回底部。
 for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
   els.chat.addEventListener(type, cancelBottomSettle, { passive: true });
 }
+els.chat.addEventListener("wheel", (event) => {
+  if (event.deltaY < 0) releaseBottomStick();
+}, { passive: true });
+els.chat.addEventListener("keydown", (event) => {
+  if (["ArrowUp", "PageUp", "Home"].includes(event.key)) releaseBottomStick();
+}, { passive: true });
 els.chat.addEventListener("load", (event) => {
   if (event.target instanceof HTMLImageElement) scrollToBottom();
 }, true);
@@ -407,7 +496,8 @@ els.chat.addEventListener("load", (event) => {
 els.chatScrollBottom.addEventListener("click", () => {
   stickToBottom = true;
   updateChatScrollButton();
-  if (typeof els.chat.scrollTo === "function") {
+  programmaticScrollUntil = performance.now() + 500;
+  if (typeof els.chat.scrollTo === "function" && !prefersReducedMotion()) {
     els.chat.scrollTo({ top: els.chat.scrollHeight, behavior: "smooth" });
   } else {
     scrollToBottom(true);
@@ -426,6 +516,7 @@ function preserveChatScroll(anchor, update) {
   stickToBottom = false;
   update();
   els.chat.scrollTop += anchor.getBoundingClientRect().top - top;
+  lastChatScrollTop = els.chat.scrollTop;
   updateChatScrollButton();
 }
 
@@ -435,7 +526,7 @@ function preserveChatScroll(anchor, update) {
  * scrollHeight 还是占位高度，一次性赋值只会贴到「占位版」的底部，等真实高度撑开后
  * 就停在半路——回答越长偏得越远，表现就是切回会话只看到开头、看不见模型输出。
  * 这里在随后的一小段时间里跟着变化的高度持续贴底；用户一动手就由
- * cancelBottomSettle 交还控制权。
+ * cancelBottomSettle / releaseBottomStick 交还控制权。
  */
 function settleScrollToBottom() {
   bottomSettleUntil = performance.now() + CHAT_BOTTOM_SETTLE_MS;
@@ -444,10 +535,13 @@ function settleScrollToBottom() {
   const step = () => {
     bottomSettleRaf = 0;
     if (!stickToBottom) return; // 已经不该贴底了（如跳转到某一轮）
+    if (hasChatTextSelection()) return; // 用户正在选中正文，不拉回底部
     const height = els.chat.scrollHeight;
     if (height !== lastHeight) {
       lastHeight = height;
+      programmaticScrollUntil = performance.now() + 80;
       els.chat.scrollTop = height;
+      lastChatScrollTop = els.chat.scrollTop;
       updateChatScrollButton();
     }
     if (performance.now() < bottomSettleUntil) bottomSettleRaf = requestAnimationFrame(step);
@@ -457,9 +551,15 @@ function settleScrollToBottom() {
 
 function scrollToBottom(force) {
   if (force) stickToBottom = true;
+  if (!force && (!stickToBottom || hasChatTextSelection())) {
+    updateChatScrollButton();
+    return;
+  }
   if (force || stickToBottom) {
+    programmaticScrollUntil = performance.now() + 80;
     els.chat.scrollTop = els.chat.scrollHeight;
     settleScrollToBottom();
+    lastChatScrollTop = els.chat.scrollTop;
   }
   updateChatScrollButton();
 }

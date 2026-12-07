@@ -41,12 +41,15 @@ const { resolvePiCli } = require("./pi-path");
 const { applyPiRuntimePatches, reportPatchFailures } = require("../../tools/pi-runtime-patches");
 const { prepareMcpAuthForPi } = require("./mcp-auth-compat");
 const { PiRpcClient } = require("./rpc-client");
+const { AntigravityAcpAdapter } = require("./antigravity-acp-client");
+const { createAntigravityAcpService } = require("./antigravity-acp-service");
 const { AsyncRevisionCache } = require("./async-revision-cache");
 const { isChannelBusy, isChannelIdle } = require("./channel-state");
 const {
   configureSessionMetadataCache,
   listSessions,
   searchSessionContents,
+  readSessionHeader,
   readSessionCwd,
   sessionHasMessages,
   listMessagelessSessions,
@@ -272,6 +275,15 @@ const codexAccount = createCodexAccountService({
 });
 const getCodexFastMode = () => configStore.getCodexFastMode();
 const setCodexFastMode = async (enabled) => configStore.setCodexFastMode(enabled);
+const antigravityAcp = createAntigravityAcpService({
+  getPermissionMode: () => configStore.getAntigravityAcpMode(),
+  setPermissionMode: (mode) => configStore.setAntigravityAcpMode(mode),
+  loadCache: () => configStore.getAntigravityAcpCache(),
+  saveCache: (snapshot) => configStore.setAntigravityAcpCache(snapshot),
+  getProbeCwd: () => emptyProjectCwd,
+  getEnv: () => systemProxy.environment(),
+  clientVersion: app.getVersion(),
+});
 const readModelsConfig = () => modelsStore.read();
 const visionBridge = new VisionBridge({ readModelsConfig });
 const browserManager = new BrowserManager();
@@ -626,9 +638,12 @@ const channelManager = createChannelManager({
   fs,
   resolvePiCli,
   PiRpcClient,
+  AntigravityAcpClient: AntigravityAcpAdapter,
+  antigravityAcp,
   AsyncRevisionCache,
   isChannelBusy,
   isChannelIdle,
+  readSessionHeader,
   readSessionCwd,
   getSessionsRoot,
   SessionHistoryStore,
@@ -636,6 +651,11 @@ const channelManager = createChannelManager({
   readModelsConfig,
   getLastSelectedModel: () => configStore.getLastSelectedModel(),
   rememberLastSelectedModel: (provider, modelId) => configStore.rememberLastSelectedModel(provider, modelId),
+  getLastSelectedThinkingLevel: () => configStore.getLastSelectedThinkingLevel(),
+  rememberLastSelectedThinkingLevel: (level) => configStore.rememberLastSelectedThinkingLevel(level),
+  loadPiModelsCache: () => configStore.getPiModelsCache(),
+  savePiModelsCache: (models) => configStore.setPiModelsCache(models),
+  saveLastThinkingLevels: (levels) => configStore.setLastThinkingLevels(levels),
   rememberCwd,
   detectPrematureEnd,
   continuePrompt,
@@ -698,7 +718,7 @@ remoteControl = new RemoteControlManager({
   sendCommand: (command) => sendAgentCommand(channelManager, command),
   switchProject: (cwd) => channelManager.connectProject(cwd),
   switchSession: (file) => channelManager.switchToSession(file),
-  newSession: () => channelManager.newSession(),
+  newSession: (cwd) => channelManager.newSession(cwd),
     readProjectFile: ({ cwd, path: target }) => remoteFileReader.read({ cwd, target }),
     readProjectFileChunk: ({ cwd, path: target, offset, expectedSize, expectedMtime }) =>
       remoteFileReader.readChunk({ cwd, target, offset, expectedSize, expectedMtime }),
@@ -794,6 +814,8 @@ registerAppIpc({
   getProjectState,
   configStore,
   appearanceStore,
+  modelsStore,
+  antigravityAcp,
   emptyProjectCwd,
   resolveStartupCwd,
   channelManager,
@@ -880,6 +902,7 @@ const platformIpc = registerPlatformIpc({
   piMaintenance,
   resolveNode: () => require(path.join(__dirname, "..", "..", "tools", "node-runtime.js")).resolveNodeForSpawn(),
   codexAccount,
+  antigravityAcp,
   getCodexFastMode,
   setCodexFastMode,
   fileAccess,
@@ -913,6 +936,35 @@ function startAgentBridges() {
     ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
     ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
   ];
+  // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。
+  // 若首选后端已是 ACP 且有磁盘缓存，稍作错峰让首屏 ACP 频道直接回写快照，避免同时起两个 agy acp 进程。
+  const runAntigravityWarmup = () => {
+    const beforeSig = JSON.stringify(antigravityAcp.cachedModels());
+    antigravityAcp.warmStatus().then((snapshot) => {
+      const nextModels = antigravityAcp.cachedModels();
+      const changed = JSON.stringify(nextModels) !== beforeSig;
+      if (changed) channelManager.invalidateAllBundles();
+      sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
+      if (snapshot && changed) {
+        sendToRenderer("pi:event", {
+          type: "__models_updated__",
+          providerId: antigravityAcp.providerId,
+          models: nextModels,
+          providerNames: { [antigravityAcp.providerId]: antigravityAcp.providerName },
+          providerMeta: { [antigravityAcp.providerId]: { family: antigravityAcp.providerId, keyLabel: "官方 ACP" } },
+        });
+      }
+    }).catch((error) => {
+      smokeLog(`antigravity acp warmup failed: ${error && error.message}`);
+    });
+  };
+  const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
+  if (preferAcp) {
+    const timer = setTimeout(runAntigravityWarmup, 2500);
+    if (typeof timer.unref === "function") timer.unref();
+  } else {
+    runAntigravityWarmup();
+  }
   // 单个桥接失败只让对应工具不可用，不影响其它桥接与频道启动。
   return Promise.all(bridges.map(([name, start, onError]) => start().catch((error) => {
     smokeLog(`${name} bridge failed: ${error && error.message}`);

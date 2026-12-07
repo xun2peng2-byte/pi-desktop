@@ -38,8 +38,9 @@ async function refreshGitButton(status) {
   els.btnGit.setAttribute("aria-label", PiPlatform.shortcutText(tip));
 }
 
-function applyConnectData(data, { retainConversation = false } = {}) {
-  const adoptPending = (state.projectConnecting && !state.activeFile)
+function applyConnectData(data, { retainConversation = false, adoptDraft = false } = {}) {
+  const adoptPending = adoptDraft
+    || (state.projectConnecting && !state.activeFile)
     || (state.sessionPreparing && !!state.activeFile?.startsWith("ephemeral-ui-new-"));
   if (data.state && data.integration) data.state.integration = data.integration;
   state.connected = true;
@@ -58,6 +59,14 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   state.session = data.state;
   state.activeFile = (data.state && data.state.sessionFile) || null;
   syncNotificationSeen(state.activeFile);
+  if (data.state && data.state.model && data.state.model.id) {
+    const emptySession = !((data.messages && data.messages.length) || (data.history && data.history.total));
+    if (!state.preferredModel || emptySession) state.preferredModel = data.state.model;
+  }
+  if (data.state && typeof data.state.thinkingLevel === "string" && data.state.thinkingLevel) {
+    const emptySession = !((data.messages && data.messages.length) || (data.history && data.history.total));
+    if (!state.preferredThinkingLevel || emptySession) state.preferredThinkingLevel = data.state.thinkingLevel;
+  }
   const history = data.history || {
     cursor: 0,
     hasMore: false,
@@ -79,6 +88,10 @@ function applyConnectData(data, { retainConversation = false } = {}) {
   const connectedStreaming = !!(data.state && data.state.isStreaming);
   state.backgroundTasks = data.backgroundTasks || [];
   state.runLastActivityAt = Date.now();
+  const preservePreparingSend = !connectedStreaming && (state.sendPreparing || state.request?.status === "sending");
+  if (!preservePreparingSend) {
+    setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: null, clientMessageId: null, error: null });
+  }
   setStreaming(connectedStreaming);
   setRunPhase(connectedStreaming ? "thinking" : null);
   setStatusEntry("compaction", null);
@@ -101,16 +114,20 @@ function applyConnectData(data, { retainConversation = false } = {}) {
     buildBlocksFromMessages(data.messages || [], { ...history, isStreaming: connectedStreaming });
     rebuildChat();
     refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
+    resetSessionFileChanges();
+    if (!connectedStreaming) {
+      finalizeSettledTurnPresentation();
+    }
+    // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
+    restorePendingVisionBlocks();
+  } else if (typeof rebindSessionFileChanges === "function") {
+    rebindSessionFileChanges(state.activeFile);
   }
-  resetSessionFileChanges();
-  if (!connectedStreaming) {
-    finalizeSettledTurnPresentation();
-  }
-  // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
-  restorePendingVisionBlocks();
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
   applyBackgroundTasks(state.backgroundTasks);
-  updatePickerLabels(); // 弹层点击时才重建，避免每次切换都构建整棵模型树
+  if (typeof rebuildModelPicker === "function") rebuildModelPicker(); // 仅在弹层打开时原地更新，避免每次切换构建整棵模型树
+  else updatePickerLabels();
+  if (typeof setConnDot === "function") setConnDot("connected");
   els.sessionName.value = (data.state && data.state.sessionName) || "";
   restoreComposerDraft({ adoptPending });
   for (const err of data.errors || []) toast(err, "error", 8000);
@@ -168,6 +185,7 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   const streaming = !!(session && session.isStreaming);
   state.backgroundTasks = [];
   state.runLastActivityAt = Date.now();
+  setRequestStatus(streaming ? "streaming" : "idle", { runId: null, clientMessageId: null, error: null });
   setStreaming(streaming);
   setRunPhase(streaming ? "thinking" : null);
   setStatusEntry("compaction", null);
@@ -176,6 +194,9 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
   resetSessionFileChanges();
+  if (!streaming && messages.length) {
+    finalizeSettledTurnPresentation();
+  }
   refreshRunMetrics();
   restorePendingVisionBlocks();
   renderQueueChips();
@@ -183,22 +204,52 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   restoreComposerDraft();
 }
 
+function resolveOptimisticModel(preferred) {
+  const source = (preferred && preferred.id ? preferred : null)
+    || (state.preferredModel && state.preferredModel.id ? state.preferredModel : null)
+    || (state.session && state.session.model && state.session.model.id ? state.session.model : null);
+  if (!source) return null;
+  const matched = Array.isArray(state.models)
+    ? state.models.find((item) => item && item.id === source.id && (!source.provider || item.provider === source.provider))
+    : null;
+  return matched ? { ...matched } : { ...source };
+}
+
+function buildOptimisticNewSession(file) {
+  const model = resolveOptimisticModel();
+  if (!model && !file) return null;
+  const thinkingLevel = model && model.reasoning
+    ? (state.preferredThinkingLevel || (state.session && state.session.thinkingLevel) || "off")
+    : "off";
+  return {
+    sessionFile: file,
+    sessionName: null,
+    ...(model ? { model } : {}),
+    thinkingLevel,
+    isStreaming: false,
+  };
+}
+
 function renderProjectPending(cwd, seq) {
   if (seq !== projectConnectSeq || cwd !== state.cwd || !state.projectConnecting) return;
   state.sessionPreparing = false;
-  resetConversationView(null);
+  resetConversationView(null, { retainCapabilities: true, session: buildOptimisticNewSession(null) });
 }
 
-/** 新会话点击后的乐观首屏：保留模型能力数据，聊天和标签先在本地立即切换。 */
+/** 新会话点击后的乐观首屏：保留模型能力数据与首选模型，聊天和标签先在本地立即切换。 */
 function renderPendingNewSession(file) {
-  const previous = state.session;
-  const optimisticSession = previous
-    ? { ...previous, sessionFile: file, sessionName: null, isStreaming: false }
-    : { sessionFile: file, sessionName: null, isStreaming: false };
   state.sessionPreparing = true;
-  resetConversationView(file, { retainCapabilities: true, session: optimisticSession });
+  resetConversationView(file, { retainCapabilities: true, session: buildOptimisticNewSession(file) });
   if (window.WorkspaceTabs) WorkspaceTabs.openPendingSession(file);
   els.input.focus();
+}
+
+/** 取消进行中的项目连接（例如直接新建会话接管当前视图），防止旧连接晚到覆写新视图。 */
+function cancelPendingProjectConnect() {
+  projectConnectSeq += 1;
+  state.projectConnecting = false;
+  projectConnectPromise = null;
+  setStatusEntry("boot", null);
 }
 
 /** 等待当前项目连接完成；输入内容保留，失败时不会误发给上一个项目。 */
@@ -219,20 +270,36 @@ async function connectTo(cwd, startupSessions = null) {
   const prev = interruptedPrev || visiblePrev;
   const seq = ++projectConnectSeq;
   const isProjectSwitch = els.boot.classList.contains("hidden");
+  const wasConnected = state.connected;
   const sessionsReady = startupSessions || (isProjectSwitch ? null : refreshSessions(false));
   hideChatLoading();
   state.cwd = cwd;
   state.connected = false;
   state.projectConnecting = true;
   renderSessionList();
-  setConnDot("connecting");
-  setStatusEntry("boot", isProjectSwitch ? "正在准备项目…" : "正在启动 pi…");
+  let connDotTimer = null;
+  if (!isProjectSwitch || !wasConnected) {
+    setConnDot("connecting");
+  } else if (typeof setTimeout === "function") {
+    connDotTimer = setTimeout(() => {
+      connDotTimer = null;
+      if (seq === projectConnectSeq && state.projectConnecting) setConnDot("connecting");
+    }, 350);
+  }
+  const clearConnDotTimer = () => {
+    if (connDotTimer && typeof clearTimeout === "function") {
+      clearTimeout(connDotTimer);
+      connDotTimer = null;
+    }
+  };
+  setStatusEntry("boot", null);
 
   // 可见状态在当前帧完成，冷启动与首屏聚合全部留在后台。
   renderProjectPending(cwd, seq);
 
   const operation = (async () => {
     const res = await api.connect(cwd);
+    clearConnDotTimer();
     if (seq !== projectConnectSeq || cwd !== state.cwd) return false;
     setStatusEntry("boot", null);
     if (!res || !res.ok) {
@@ -249,10 +316,17 @@ async function connectTo(cwd, startupSessions = null) {
     setConnDot("connected");
     // 用户在冷项目准备期间点了新会话：保持已经显示的前端空会话，
     // 仅把项目频道标为就绪；紧接着的 new_session 会提交最终 bundle。
-    if (!state.sessionPreparing) applyConnectData(res.data);
+    if (!state.sessionPreparing) {
+      const alreadyEmpty = !state.blocks.length
+        && !(res.data && Array.isArray(res.data.messages) && res.data.messages.length);
+      applyConnectData(res.data, { retainConversation: alreadyEmpty, adoptDraft: alreadyEmpty });
+    }
     state.connected = true;
     state.projectConnecting = false;
     cleanupEmptySession(prev); // 切换项目后，原项目的空会话自动删除
+    const prevSessionsSig = isProjectSwitch
+      ? `${state.projects.join("\0")}\n${state.sessions.map((s) => `${s.file}:${s.mtime || 0}:${s.title || ""}`).join("\0")}`
+      : "";
     const chromeRefresh = Promise.all([
       sessionsReady || refreshSessions(false),
       reloadProjects(false),
@@ -260,9 +334,12 @@ async function connectTo(cwd, startupSessions = null) {
     ])
       .then(() => {
         if (seq !== projectConnectSeq || cwd !== state.cwd) return;
-        renderSessionList();
+        const nextSessionsSig = isProjectSwitch
+          ? `${state.projects.join("\0")}\n${state.sessions.map((s) => `${s.file}:${s.mtime || 0}:${s.title || ""}`).join("\0")}`
+          : "";
+        if (!isProjectSwitch || nextSessionsSig !== prevSessionsSig) renderSessionList();
       })
-      .catch(() => {});
+      .catch(() => { /* ignore background sidebar refresh failure */ });
     // 启动恢复标签依赖会话列表；普通项目切换不应被这些附属 IPC 阻塞。
     if (!isProjectSwitch) await chromeRefresh;
     return true;

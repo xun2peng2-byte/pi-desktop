@@ -222,8 +222,8 @@
       lines.push(line);
     }
     flush();
-    if (!files.length && (args.path || args.file_path || args.filePath)) {
-      files.push({ path: args.path || args.file_path || args.filePath, status: "modified", ...diffStats(patch), diff: patch });
+    if (!files.length && (args.path || args.file_path || args.filePath || args.Path)) {
+      files.push({ path: args.path || args.file_path || args.filePath || args.Path, status: "modified", ...diffStats(patch), diff: patch });
     }
     return files;
   }
@@ -265,6 +265,7 @@
       const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(path);
       const key = canonicalPath(cwd && !absolute ? `${cwd}/${path}` : path);
       const previous = files.get(key);
+      const statsKnown = (previous ? previous.statsKnown !== false : false) || change.statsKnown !== false;
       files.set(key, {
         path,
         status: mergeStatus(previous && previous.status, change.status || "modified"),
@@ -275,6 +276,7 @@
           ...(Array.isArray(change.diffs) ? change.diffs : []),
           ...(change.diff ? [change.diff] : []),
         ],
+        ...(statsKnown ? {} : { statsKnown: false }),
         ...(change.fromPath ? { fromPath: normalizePath(change.fromPath) } : previous && previous.fromPath ? { fromPath: previous.fromPath } : {}),
       });
     }
@@ -294,33 +296,56 @@
       } else if (tool.name === "apply_patch") {
         continue;
       } else if (tool.name === "edit") {
-        const path = args.path || args.file_path || args.filePath;
+        const path = args.path || args.file_path || args.filePath || args.Path;
         const exactPatch = tool.details && typeof tool.details.patch === "string" ? tool.details.patch : args.patch || "";
         if (exactPatch) {
           add({ path, status: "modified", ...diffStats(exactPatch), diff: exactPatch });
           continue;
         }
-        const edits = Array.isArray(args.edits) ? args.edits
-          : typeof args.oldText === "string" || typeof args.old_string === "string"
-            ? [{ oldText: args.oldText ?? args.old_string, newText: args.newText ?? args.new_string }] : [];
+        const rawEdits = Array.isArray(args.edits) ? args.edits
+          : Array.isArray(args.Edits) ? args.Edits
+            : typeof args.oldText === "string" || typeof args.old_string === "string" || typeof args.Target === "string"
+              ? [{
+                oldText: args.oldText ?? args.old_string ?? args.Target,
+                newText: args.newText ?? args.new_string ?? args.Replacement,
+              }] : [];
+        const edits = rawEdits
+          .filter((edit) => edit && typeof edit === "object")
+          .map((edit) => {
+            const hasBefore = typeof edit.oldText === "string" || typeof edit.old_string === "string" || typeof edit.Target === "string";
+            const hasAfter = typeof edit.newText === "string" || typeof edit.new_string === "string" || typeof edit.Replacement === "string";
+            if (!hasBefore && !hasAfter) return null;
+            return {
+              before: typeof edit.oldText === "string" ? edit.oldText
+                : typeof edit.old_string === "string" ? edit.old_string
+                  : typeof edit.Target === "string" ? edit.Target : "",
+              after: typeof edit.newText === "string" ? edit.newText
+                : typeof edit.new_string === "string" ? edit.new_string
+                  : typeof edit.Replacement === "string" ? edit.Replacement : "",
+            };
+          })
+          .filter(Boolean);
         if (!edits.length) {
-          add({ path, status: "modified", add: 0, del: 0 });
+          add({ path, status: "modified", add: 0, del: 0, statsKnown: false });
           continue;
         }
         edits.forEach((edit, index) => {
-          const before = typeof edit.oldText === "string" ? edit.oldText : "";
-          const after = typeof edit.newText === "string" ? edit.newText : "";
           add({
             path,
             status: "modified",
-            add: textLineCount(after),
-            del: textLineCount(before),
-            diff: makeDiff(path, before, after, `edit ${index + 1}`),
+            add: textLineCount(edit.after),
+            del: textLineCount(edit.before),
+            diff: makeDiff(path, edit.before, edit.after, `edit ${index + 1}`),
           });
         });
       } else if (tool.name === "write") {
-        const path = args.path || args.file_path || args.filePath;
-        const content = typeof args.content === "string" ? args.content : "";
+        const path = args.path || args.file_path || args.filePath || args.Path;
+        const hasContent = typeof args.content === "string" || typeof args.Content === "string";
+        if (!hasContent) {
+          add({ path, status: "modified", add: 0, del: 0, statsKnown: false });
+          continue;
+        }
+        const content = typeof args.content === "string" ? args.content : args.Content;
         add({
           path,
           status: "modified",

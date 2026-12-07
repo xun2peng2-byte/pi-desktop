@@ -27,9 +27,11 @@ function createChannelNavigation(ctx) {
     historyStore,
     isChannelBusy,
     isChannelIdle,
+    readSessionHeader,
     readSessionCwd,
     rememberCwd,
     rememberLastSelectedModel,
+    getPreferredBackend,
     smokeLog,
     now,
     activeChannel,
@@ -58,12 +60,23 @@ function createChannelNavigation(ctx) {
     applyRememberedModelIfEmpty,
   } = sessionSettingsApi;
 
-  function findProjectChannel(cwd) {
+  function isEmptyIdleChannel(channel) {
+    if (!channel || !isChannelIdle(channel)) return false;
+    const count = channel.settings && typeof channel.settings.messageCount === "number"
+      ? channel.settings.messageCount
+      : 0;
+    return count === 0;
+  }
+
+  function findProjectChannel(cwd, preferredBackend = null) {
+    const matchesBackend = (candidate) => !preferredBackend
+      || !isEmptyIdleChannel(candidate)
+      || (candidate.backend || "pi") === preferredBackend;
     const lastFile = lastByProject.get(cwd);
     let channel = lastFile ? pool.get(lastFile) : null;
-    if (channel && (channel.dead || channel.proxyStale)) channel = null;
+    if (channel && (channel.dead || channel.proxyStale || !matchesBackend(channel))) channel = null;
     for (const candidate of pool.values()) {
-      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale) continue;
+      if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale || !matchesBackend(candidate)) continue;
       if (channel && !channel.spare && candidate.spare) continue;
       if (channel && channel.spare && !candidate.spare) {
         channel = candidate;
@@ -74,10 +87,22 @@ function createChannelNavigation(ctx) {
     return channel;
   }
 
-  function findIdleProjectChannel(cwd) {
+  async function resolveSessionMeta(file) {
+    if (typeof readSessionHeader === "function") {
+      const header = await readSessionHeader(file);
+      return {
+        cwd: header && header.cwd ? header.cwd : null,
+        backend: (header && header.backend) || "pi",
+      };
+    }
+    return { cwd: await readSessionCwd(file), backend: "pi" };
+  }
+
+  function findIdleProjectChannel(cwd, backend = null) {
     let channel = null;
     for (const candidate of pool.values()) {
       if (candidate.cwd !== cwd || candidate.dead || candidate.proxyStale || !candidate.client.running || !isChannelIdle(candidate)) continue;
+      if (backend && (candidate.backend || "pi") !== backend) continue;
       if (!channel || candidate.lastActive > channel.lastActive) channel = candidate;
     }
     return channel;
@@ -85,15 +110,16 @@ function createChannelNavigation(ctx) {
 
   /** 同一项目的 hover 预备与正式切换共享冷启动，避免重复起两个大进程。 */
   function getOrStartProjectChannel(cwd, { prewarm = false } = {}) {
-    const existing = findProjectChannel(cwd);
+    const preferredBackend = typeof getPreferredBackend === "function" ? getPreferredBackend() : "pi";
+    const existing = findProjectChannel(cwd, preferredBackend);
     if (existing) return Promise.resolve(existing);
     const inflight = projectStartInflight.get(cwd);
-    if (inflight) {
+    if (inflight && inflight.backend === preferredBackend) {
       if (!prewarm) inflight.claimed = true;
       return inflight.promise;
     }
     if (prewarm && !ensureChannelCapacity({ prewarm: true, reserveSlots: 1 })) return Promise.resolve(null);
-    const launch = { claimed: !prewarm, promise: null };
+    const launch = { claimed: !prewarm, backend: preferredBackend, promise: null };
     launch.promise = spawnChannel(cwd, { prewarm, reserveSlots: prewarm ? 1 : 0 }).finally(() => {
       if (projectStartInflight.get(cwd) === launch) projectStartInflight.delete(cwd);
     });
@@ -130,6 +156,8 @@ function createChannelNavigation(ctx) {
         throw error;
       }
       if (!response.success || (response.data && response.data.cancelled)) return { response, syncedSettings: null };
+      channel.freshEmpty = false;
+      channel.initialStateResponse = null;
       const syncedSettings = await syncSessionSettings(channel, {
         clearOnFailure: true,
         expectedSessionFile: file,
@@ -156,21 +184,37 @@ function createChannelNavigation(ctx) {
     });
   }
 
-  async function restoreNewSessionSettings(channel, previousSettings, requestSeq) {
-    try {
-      await applyRememberedModelIfEmpty(channel);
-    } catch (error) {
-      smokeLog(`remembered model apply failed: ${errorText(error)}`);
+  async function restoreNewSessionSettings(channel, previousSettings, requestSeq, { alreadySynced = false } = {}) {
+    assertCurrentNavigation(requestSeq, "新建会话请求已过期");
+    let synced = null;
+    if (alreadySynced && channel.settings && channel.initialStateResponse) {
+      synced = {
+        ok: true,
+        settings: channel.settings,
+        stateResponse: channel.initialStateResponse,
+        sessionFile: channel.sessionFile,
+      };
+    } else {
+      try {
+        await applyRememberedModelIfEmpty(channel);
+      } catch (error) {
+        smokeLog(`remembered model apply failed: ${errorText(error)}`);
+      }
+      synced = requireSyncedSettings(
+        await syncSessionSettings(channel, { clearOnFailure: true, expectedSessionFile: null }),
+        "新会话状态读取失败",
+      );
     }
-    requireSyncedSettings(
-      await syncSessionSettings(channel, { clearOnFailure: true, expectedSessionFile: null }),
-      "新会话状态读取失败",
-    );
-    await restoreChannelSettings(channel, previousSettings, { requestSeq, sessionFile: channel.sessionFile });
-    return requireSyncedSettings(
+    const restored = await restoreChannelSettings(channel, previousSettings, { requestSeq, sessionFile: channel.sessionFile });
+    if (!restored || !restored.changed) {
+      return synced;
+    }
+    const finalSync = requireSyncedSettings(
       await syncSessionSettings(channel, { clearOnFailure: true }),
       "新会话设置同步失败",
     );
+    channel.initialStateResponse = finalSync.stateResponse;
+    return finalSync;
   }
 
   async function prepareReusedNewSession(channel, previousSettings, requestSeq) {
@@ -179,6 +223,8 @@ function createChannelNavigation(ctx) {
         assertCurrentNavigation(requestSeq, "新建会话请求已过期");
         const originalSettings = cloneSessionSettings(sessionSettings.get(channel.sessionFile));
         channel.settings = null;
+        channel.initialStateResponse = null;
+        channel.freshEmpty = false;
         channel.settingsSyncToken = (channel.settingsSyncToken || 0) + 1;
         const response = await channel.client.sendCommand({ type: "new_session" });
         if (!response.success || (response.data && response.data.cancelled)) {
@@ -201,16 +247,21 @@ function createChannelNavigation(ctx) {
       pooled.lastActive = now();
       return channelBundle(pooled);
     }
-    const sessionCwd = await readSessionCwd(sessionFile);
-    const targetCwd = sessionCwd || state.currentCwd;
+    const meta = await resolveSessionMeta(sessionFile);
+    const targetCwd = meta.cwd || state.currentCwd;
+    const targetBackend = meta.backend || "pi";
     if (!targetCwd) throw new Error("找不到该会话所属的项目目录");
     const reusable = [...pool.values()].find((candidate) => candidate
       && candidate.cwd === targetCwd
+      && (candidate.backend || "pi") === targetBackend
       && candidate.sessionFile !== state.activeKey
       && !candidate.dead
       && candidate.client.running
       && isChannelIdle(candidate));
-    const channel = reusable || await spawnChannel(targetCwd);
+    const channel = reusable || await spawnChannel(targetCwd, {
+      backend: targetBackend,
+      ...(targetBackend === "antigravity-acp" ? { resumeSessionFile: sessionFile } : {}),
+    });
     if (!channel) throw new Error("远程会话无法启动频道（已达并发上限）");
     channel.spare = false;
     channel.lastActive = now();
@@ -354,11 +405,12 @@ function createChannelNavigation(ctx) {
       return activateSessionChannel(pooled, requestSeq, "会话切换请求已过期");
     }
 
-    const sessionCwd = await readSessionCwd(file);
+    const meta = await resolveSessionMeta(file);
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
-    const targetCwd = sessionCwd || state.currentCwd;
+    const targetCwd = meta.cwd || state.currentCwd;
+    const targetBackend = meta.backend || "pi";
 
-    const reusable = findIdleProjectChannel(targetCwd);
+    const reusable = findIdleProjectChannel(targetCwd, targetBackend);
     if (reusable) {
       reusable.spare = false;
       const switched = await switchChannelSession(reusable, file, switchSessionCommand(file), requestSeq);
@@ -374,7 +426,13 @@ function createChannelNavigation(ctx) {
       smokeLog(`in-place switch_session failed: ${res.error || "unknown"}`);
     }
 
-    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+    if (targetBackend === "antigravity-acp") {
+      const channel = await spawnChannel(targetCwd, { backend: targetBackend, resumeSessionFile: file });
+      assertCurrentNavigation(requestSeq, "会话切换请求已过期");
+      return activateSessionChannel(channel, requestSeq, "会话切换请求已过期");
+    }
+
+    const channel = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd, { backend: targetBackend }));
     assertCurrentNavigation(requestSeq, "会话切换请求已过期");
     const switched = await switchChannelSession(channel, file, switchSessionCommand(file), requestSeq);
     const res = switched.response;
@@ -393,17 +451,51 @@ function createChannelNavigation(ctx) {
     return activateSessionChannel(channel, requestSeq, "会话切换请求已过期", switched.syncedSettings);
   }
 
-  async function newSession() {
+  async function newSession(requestedCwd = null) {
     const requestSeq = ++state.navigationSeq;
-    const targetCwd = state.currentCwd;
+    const targetCwd = typeof requestedCwd === "string" && requestedCwd.trim()
+      ? requestedCwd.trim()
+      : state.currentCwd;
+    if (!targetCwd) throw new Error("未指定项目目录");
+    if (targetCwd !== state.currentCwd) {
+      state.currentCwd = targetCwd;
+      rememberCwd(targetCwd);
+    }
+    const prewarm = projectPrewarmRequests.get(targetCwd);
+    if (prewarm) prewarm.claimed = true;
     const active = activeChannel();
     const previousSettings = active && active.cwd === targetCwd
       ? await runChannelOperation(active, () => readChannelSettings(active))
-      : null;
+      : active && active.settings
+        ? cloneSessionSettings(active.settings)
+        : null;
     assertCurrentNavigation(requestSeq, "新建会话请求已过期");
-    const channel = isChannelIdle(active) && active.cwd === targetCwd ? active : findIdleProjectChannel(targetCwd);
+    const preferredBackend = typeof getPreferredBackend === "function" ? getPreferredBackend() : null;
+    const targetBackend = preferredBackend
+      || (active && active.cwd === targetCwd && active.backend)
+      || "pi";
+    const channel = isChannelIdle(active) && active.cwd === targetCwd && (active.backend || "pi") === targetBackend
+      ? active
+      : findIdleProjectChannel(targetCwd, targetBackend);
     if (channel) {
       channel.spare = false;
+      channel.persistent = false;
+      // 未被使用过的预热/备用空频道本身就是全新的空会话：直接复用并按需对齐设置，省去 new_session 往返。
+      if (channel !== active && channel.freshEmpty && isEmptyIdleChannel(channel)) {
+        let syncedSettings;
+        try {
+          syncedSettings = await runChannelOperation(
+            channel,
+            () => restoreNewSessionSettings(channel, previousSettings, requestSeq, { alreadySynced: !!channel.initialStateResponse }),
+          );
+        } catch (error) {
+          if (!error || !error.stale) stopUnusableChannel(channel);
+          throw error;
+        }
+        return {
+          bundle: await activateSessionChannel(channel, requestSeq, "新建会话请求已过期", syncedSettings),
+        };
+      }
       const prepared = await prepareReusedNewSession(channel, previousSettings, requestSeq);
       if (!prepared.response.success) throw new Error(prepared.response.error || "new_session 失败");
       if (prepared.response.data && prepared.response.data.cancelled) return { cancelled: true };
@@ -411,12 +503,35 @@ function createChannelNavigation(ctx) {
         bundle: await activateSessionChannel(channel, requestSeq, "新建会话请求已过期", prepared.syncedSettings),
       };
     }
-    const fresh = (await takeSpare(targetCwd)) || (await spawnChannel(targetCwd));
+    let fresh = null;
+    const inflight = projectStartInflight.get(targetCwd);
+    if (inflight && inflight.backend === targetBackend) {
+      inflight.claimed = true;
+      const started = await inflight.promise;
+      if (started && !started.dead && started.client.running && isChannelIdle(started)) {
+        fresh = started;
+      }
+    }
+    if (!fresh) {
+      fresh = (await takeSpare(targetCwd, targetBackend))
+        || (await spawnChannel(targetCwd, { backend: targetBackend }));
+    }
+    assertCurrentNavigation(requestSeq, "新建会话请求已过期");
+    fresh.spare = false;
+    fresh.persistent = false;
+    if (!fresh.freshEmpty && !isEmptyIdleChannel(fresh)) {
+      const prepared = await prepareReusedNewSession(fresh, previousSettings, requestSeq);
+      if (!prepared.response.success) throw new Error(prepared.response.error || "new_session 失败");
+      if (prepared.response.data && prepared.response.data.cancelled) return { cancelled: true };
+      return {
+        bundle: await activateSessionChannel(fresh, requestSeq, "新建会话请求已过期", prepared.syncedSettings),
+      };
+    }
     let syncedSettings;
     try {
       syncedSettings = await runChannelOperation(
         fresh,
-        () => restoreNewSessionSettings(fresh, previousSettings, requestSeq),
+        () => restoreNewSessionSettings(fresh, previousSettings, requestSeq, { alreadySynced: !!fresh.initialStateResponse }),
       );
     } catch (error) {
       if (!error || !error.stale) stopUnusableChannel(fresh);
@@ -458,6 +573,8 @@ function createChannelNavigation(ctx) {
         error.cancelled = true;
         throw error;
       }
+      channel.freshEmpty = false;
+      channel.initialStateResponse = null;
       const settings = requireSyncedSettings(
         await syncSessionSettings(channel, { clearOnFailure: true, expectedSessionFile: null }),
         "消息分支状态读取失败",
@@ -528,6 +645,7 @@ function createChannelNavigation(ctx) {
       if (error && error.code === "PI_SESSION_STATE_SYNC_FAILED") stopUnusableChannel(channel);
       throw error;
     }
+    channel.thinkingLevelsPromise = null;
     channel.extrasPromise = null;
     const bundle = await activateSessionChannel(channel, requestSeq, "消息分支请求已过期", forked.settings);
     await restoreForkSettings(channel, bundle, sourceModel, sourceThinking);

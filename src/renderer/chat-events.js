@@ -133,11 +133,37 @@ function handleRpcExitEvent(event) {
   resetExtensionUi();
   applyBackgroundTasks([]);
   if (!state.connected) return;
+  const wasStreaming = state.isStreaming || state.request?.status === "sending";
+  // 区分「连接意外中断」与「用户主动停止」：保留已显示的半截回答并给出可重试/继续提示。
+  if (state.currentAssistant) {
+    const partial = state.currentAssistant;
+    partial.streaming = false;
+    partial.stopReason = "error";
+    partial.status = "error";
+    partial.message = {
+      ...partial.message,
+      stopReason: "error",
+      errorMessage: "连接意外中断，已保留已生成内容，可点击继续或重试。",
+    };
+    flushScheduledRender(partial);
+    state.currentAssistant = null;
+  } else if (wasStreaming) {
+    appendBlock({
+      kind: "notice",
+      level: "error",
+      text: "连接意外中断，尚未收到首段回复，请重连后重试。",
+      action: { label: "重试", kind: "retry" },
+    });
+  }
   state.connected = false;
   setConnDot("disconnected");
+  setRequestStatus("error", { runId: null, error: "连接意外中断" });
   setStreaming(false);
   setRunPhase(null);
   finalizeRunStats({ error: true }); // 进程死了，本轮定格为出错
+  if (wasStreaming && typeof announceChatStatus === "function") {
+    announceChatStatus("连接意外中断，已保留当前内容");
+  }
   if (jumpPending) {
     // 进程死在插队中断途中 → 消息放回队列，不丢
     queueState().items.unshift(jumpPending);
@@ -148,7 +174,7 @@ function handleRpcExitEvent(event) {
   if (SMOKE) console.log(`[smoke] rpc exit event ${code}`);
   // 主动改配置引起的重启（*‑changed）不是意外退出，不要用红色错误吓人。
   const planned = typeof event.signal === "string" && event.signal.endsWith("-changed");
-  toast(planned ? "智能体连接已按新配置重启，正在重连…" : `pi 进程意外退出（${code}），正在自动重连…`, planned ? "info" : "error", 8000);
+  toast(planned ? "智能体连接已按新配置重启，正在重连…" : `连接意外中断（${code}），正在自动重连…`, planned ? "info" : "error", 8000);
   setTimeout(() => {
     if (!state.connected && state.cwd) connectTo(state.cwd);
   }, 1500);
@@ -182,16 +208,23 @@ function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
   if (state.settlingTurnRevision != null && state.settlingTurnRevision !== state.turnPresentationRevision) return;
   if (window.ArtifactDock) ArtifactDock.onRunEnd();
   state.settlingTurnRevision = null;
-  setStreaming(false);
-  setRunPhase(null);
   const aborted = abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted");
   const failed = !!(agentErrors.get(eventFile) || event.error || (runSummary && runSummary.lastStopReason === "error"));
+  setRequestStatus(failed ? "error" : aborted ? "aborted" : "completed", {
+    runId: null,
+    error: failed ? (agentErrors.get(eventFile) || event.error || "请求失败") : null,
+  });
+  setStreaming(false);
+  setRunPhase(null);
   finalizeRunStats({ aborted, error: failed });
   const hadActivity = runHadActivity;
   finalizeSettledTurnPresentation();
   runHadActivity = false;
   const wasAborted = abortRequested;
   abortRequested = false;
+  if (hadActivity && typeof announceChatStatus === "function") {
+    announceChatStatus(failed ? "请求失败，可查看详情或重试" : aborted ? "回答已停止" : "回答已完成");
+  }
   // 任务完成是唯一的「完成通知」入口：提示音 + 通知中心 + 系统通知。
   if (hadActivity && !aborted) notifyDone();
   if (hadActivity) {
@@ -234,7 +267,22 @@ function handleAutoRetryFailedEvent() {
   refreshSessionsDebounced();
 }
 
-function handleMessageStartEvent(event) {
+function matchOptimisticUserBlock(rawText, clientMessageId) {
+  const list = state.pendingUserBlocks;
+  if (!Array.isArray(list) || !list.length) return null;
+  let idx = -1;
+  if (clientMessageId) {
+    idx = list.findIndex((b) => b && b.clientMessageId === clientMessageId);
+  }
+  if (idx < 0) {
+    idx = list.findIndex((b) => b && (!b.__file || b.__file === state.activeFile) && b.rawText === rawText);
+  }
+  if (idx < 0) return null;
+  const [matched] = list.splice(idx, 1);
+  return matched;
+}
+
+function handleMessageStartEvent(event, meta = {}) {
   const message = event.message;
   if (!message) return;
   if (message.role === "user") {
@@ -265,13 +313,31 @@ function handleMessageStartEvent(event) {
     const images = messageImages(message);
     if (text || images.length || parsed.databaseReferences.length || parsed.contextReferences.length) {
       collapseDeferredTurnProcesses();
-      const userBlock = {
-        kind: "user", text, rawText, images,
-        databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
-        entryId: message.__historyEntryId || null,
-        ts: message.timestamp || null,
-      };
-      appendBlock(userBlock);
+      // 若已有乐观预渲染的用户消息块，原位对齐为服务端确认版本，绝不生成两条相同用户消息。
+      const optimistic = matchOptimisticUserBlock(rawText, meta.clientMessageId);
+      let userBlock;
+      if (optimistic && state.blocks.includes(optimistic)) {
+        optimistic.text = text;
+        optimistic.rawText = rawText;
+        optimistic.images = images;
+        optimistic.databaseRefs = parsed.databaseReferences;
+        optimistic.contextRefs = parsed.contextReferences;
+        optimistic.entryId = message.__historyEntryId || optimistic.entryId || null;
+        optimistic.ts = message.timestamp || optimistic.ts || null;
+        optimistic.status = "completed";
+        optimistic.__optimistic = false;
+        rerenderUserBlock(optimistic);
+        userBlock = optimistic;
+      } else {
+        userBlock = {
+          kind: "user", text, rawText, images,
+          databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
+          entryId: message.__historyEntryId || null,
+          ts: message.timestamp || null,
+          status: "completed",
+        };
+        appendBlock(userBlock);
+      }
       // steer 插队提问：上一段统计先定格，再为本问题另起一段
       if (runSummary && runSummary.statsBlock && !runSummary.statsBlock.finalized) finalizeRunStats({});
       newRunStatsBlock(userBlock);
@@ -286,15 +352,18 @@ function handleMessageStartEvent(event) {
     if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
     noteRunStepStart(); // 一步一个助手消息：tok/s 的计时起点
     const block = newAssistantBlock(message, true);
+    block.runId = meta.runId || state.request?.runId || null;
+    block.status = "streaming";
     state.currentAssistant = block;
     appendBlock(block);
     refreshRunMetrics(); // 步数 +1
   }
 }
 
-function handleMessageUpdateEvent(event) {
+function handleMessageUpdateEvent(event, meta = {}) {
   noteRunStepDelta(); // 首个增量决定 tok/s 的计时窗口
   let block = state.currentAssistant;
+  if (block && block.frozen) return;
   let message = event.message;
   if (!message && block) message = AssistantStream.apply(block.message, event.assistantMessageEvent);
   if (!message && !block && event.assistantMessageEvent) {
@@ -306,17 +375,23 @@ function handleMessageUpdateEvent(event) {
   if (!message || message.role !== "assistant") return;
   if (!block) {
     block = newAssistantBlock(message, true);
+    block.runId = meta.runId || state.request?.runId || null;
+    block.status = "streaming";
     state.currentAssistant = block;
     appendBlock(block);
   } else {
     block.message = message;
   }
+  const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+  if (hasVisibleProse && window.__piChatPerf) window.__piChatPerf.markServerFirstChunk();
   if (!block.activityBoundaryApplied && assistantMessageVisible(message)) {
     closeCurrentActivityGroup();
     block.activityBoundaryApplied = true;
   }
   forwardArtifactToolCall(message, event.assistantMessageEvent);
-  scheduleRender(block);
+  // 首段可读文字到达立即触发渲染（零人为延迟），后续高频分片合并到下一帧渲染。
+  const immediate = hasVisibleProse && !block.firstVisibleRendered;
+  scheduleRender(block, { immediate });
 }
 
 function handleMessageEndEvent(event) {
@@ -324,6 +399,7 @@ function handleMessageEndEvent(event) {
   if (!message) return;
   if (message.role === "assistant") {
     let block = state.currentAssistant;
+    if (block && block.frozen) return;
     trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
     if (!block && assistantMessageVisible(message)) {
       // 漏掉了 message_start（如中途切入流式会话）：用完整消息建块，否则输出永久丢失。
@@ -336,7 +412,13 @@ function handleMessageEndEvent(event) {
       block.message = message;
       block.streaming = false;
       block.stopReason = message.stopReason;
+      block.status = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "aborted" : "completed";
       block.usage = message.usage;
+      if (state.turnSources && state.turnSources.length && PiThinkingFilter.visibleMessageText(message).trim()) {
+        block.sources = window.PiChatSources
+          ? PiChatSources.mergeSourceList([...(block.sources || []), ...state.turnSources])
+          : state.turnSources.slice();
+      }
       if (assistantMessageVisible(message)) {
         flushScheduledRender(block);
       } else {
@@ -447,7 +529,7 @@ function handleToolExecutionUpdateEvent(event) {
   updateRunIndicator();
 }
 
-function handleToolExecutionEndEvent(event) {
+function handleToolExecutionEndEvent(event, meta = {}) {
   const block = state.toolBlocks.get(event.toolCallId);
   if (!block) return;
   const endedAt = Date.now();
@@ -459,6 +541,16 @@ function handleToolExecutionEndEvent(event) {
   block.cancelled = !!(event.result && event.result.cancelled);
   const logicalError = !!event.isError || !!(block.details && block.details.error);
   block.status = logicalError ? "error" : "done";
+  // 登记真实工具来源（优先使用主进程随事件下发的稳定 sourceId，缺失时由工具块提取）
+  if (!logicalError && window.PiChatSources) {
+    const incoming = Array.isArray(meta.sources) && meta.sources.length
+      ? meta.sources
+      : PiChatSources.extractFromToolBlock(block);
+    if (incoming.length) {
+      const registered = PiChatSources.sessionRegistry.register(incoming);
+      state.turnSources = PiChatSources.mergeSourceList([...(state.turnSources || []), ...registered]);
+    }
+  }
   if (block.group && (block.group.endedAt == null || endedAt > block.group.endedAt)) block.group.endedAt = endedAt;
   if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
   if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
@@ -504,7 +596,35 @@ function handleCompactionEndEvent(event) {
 
 function handleEvent(raw) {
   if (!raw || typeof raw !== "object") return;
-  const { __sf, ...event } = raw;
+  const {
+    __sf,
+    __runId,
+    __eventSeq,
+    __clientMessageId,
+    __sources,
+    ...event
+  } = raw;
+  const eventFile = __sf || state.activeFile;
+
+  // 事件序号去重：重连或重复回放时丢弃已消费过的旧事件。
+  if (Number.isInteger(__eventSeq) && eventFile && state.lastEventSeqByFile) {
+    const prevSeq = state.lastEventSeqByFile.get(eventFile) || 0;
+    if (__eventSeq <= prevSeq) return;
+    state.lastEventSeqByFile.set(eventFile, __eventSeq);
+  }
+
+  // 用户主动停止后的迟到事件防线：既按 __runId 拦截，也拦截停止后未开启新 agent_start 的旧流式事件。
+  if (event.type !== "agent_start" && !String(event.type || "").startsWith("__")) {
+    if (__runId && state.suppressedRunIds && state.suppressedRunIds.has(__runId)) return;
+    if (
+      (!__sf || __sf === state.activeFile) &&
+      state.request?.status === "aborted" &&
+      ["message_start", "message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "agent_end", "agent_settled"].includes(event.type)
+    ) {
+      return;
+    }
+  }
+
   // 计时用的开始时间在这里就要取出来：下面的清账会把 runStarts 里的记录删掉。
   const runStartedAt = __sf && event.type === "agent_settled" ? state.runStarts.get(__sf) : undefined;
 
@@ -520,7 +640,6 @@ function handleEvent(raw) {
   const eventPhase = resolveEventPhase(event);
   if (eventPhase && (!__sf || __sf === state.activeFile)) setRunPhase(eventPhase);
   if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile)) setRunPhase(null);
-  const eventFile = __sf || state.activeFile;
   if (event.type === "agent_start") agentErrors.delete(eventFile);
   if (event.type === "agent_end" && event.error && !event.willRetry && !event.autoRetryPending) {
     agentErrors.set(eventFile, typeof event.error === "string" ? event.error : event.error.message || String(event.error));
@@ -533,6 +652,34 @@ function handleEvent(raw) {
   // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
   if (event.type === "__usage_updated__") {
     if (window.UsagePanel) window.UsagePanel.onUsageUpdated(event);
+    return;
+  }
+
+  // 后台探测刷新了外部模型目录（如 Antigravity ACP）：仅在内容确有变化时原地合并，避免无谓重绘模型选择器。
+  if (event.type === "__models_updated__") {
+    const incoming = Array.isArray(event.models) ? event.models : [];
+    const providerId = typeof event.providerId === "string" ? event.providerId : "";
+    const beforeSig = JSON.stringify([state.models, state.providerNames, state.providerMeta]);
+    if (event.providerNames && typeof event.providerNames === "object") {
+      state.providerNames = { ...state.providerNames, ...event.providerNames };
+    }
+    if (event.providerMeta && typeof event.providerMeta === "object") {
+      state.providerMeta = { ...state.providerMeta, ...event.providerMeta };
+    }
+    const retained = providerId
+      ? state.models.filter((model) => model && model.provider !== providerId)
+      : [...state.models];
+    const seen = new Set(retained.map((model) => `${model.provider}/${model.id}`));
+    for (const model of incoming) {
+      if (!model || !model.provider || !model.id) continue;
+      const key = `${model.provider}/${model.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      retained.push(model);
+    }
+    state.models = retained;
+    const afterSig = JSON.stringify([state.models, state.providerNames, state.providerMeta]);
+    if (afterSig !== beforeSig && typeof rebuildModelPicker === "function") rebuildModelPicker();
     return;
   }
 
@@ -561,6 +708,8 @@ function handleEvent(raw) {
   }
   if (["agent_start", "agent_settled", "__rpc_exit__"].includes(event.type)) liveToolCalls.clear();
 
+  const meta = { runId: __runId || null, clientMessageId: __clientMessageId || null, sources: __sources || null };
+
   switch (event.type) {
     case "__codex_device_code__":
     case "__openai_device_code__":
@@ -572,9 +721,11 @@ function handleEvent(raw) {
     case "agent_start":
       if (window.ArtifactDock) ArtifactDock.onRunStart();
       state.turnPresentationRevision += 1;
+      state.turnSources = [];
+      abortRequested = false;
+      setRequestStatus("streaming", { runId: __runId || `run_${Date.now()}`, error: null });
       setStreaming(true);
       setRunPhase("thinking");
-      abortRequested = false;
       ensureRunSummary();
       return;
     case "agent_end":
@@ -589,12 +740,12 @@ function handleEvent(raw) {
       handleAgentSettledEvent(__sf, eventFile, event, runStartedAt);
       return;
     case "auto_retry_failed": handleAutoRetryFailedEvent(); return;
-    case "message_start": handleMessageStartEvent(event); return;
-    case "message_update": handleMessageUpdateEvent(event); return;
+    case "message_start": handleMessageStartEvent(event, meta); return;
+    case "message_update": handleMessageUpdateEvent(event, meta); return;
     case "message_end": handleMessageEndEvent(event); return;
     case "tool_execution_start": handleToolExecutionStartEvent(event); return;
     case "tool_execution_update": handleToolExecutionUpdateEvent(event); return;
-    case "tool_execution_end": handleToolExecutionEndEvent(event); return;
+    case "tool_execution_end": handleToolExecutionEndEvent(event, meta); return;
     case "queue_update":
       state.queue = { steering: event.steering || [], followUp: event.followUp || [] };
       renderQueueChips();
@@ -626,6 +777,11 @@ function handleEvent(raw) {
       return;
     case "entry_appended":
       if (event.entry?.type === "usage") refreshStats();
+      return;
+    case "acp_usage_progress":
+      refreshStats();
+      return;
+    case "acp_usage_clear":
       return;
     case "extension_error":
       toast(`扩展出错：${event.error || "未知错误"}`, "error", 8000);
