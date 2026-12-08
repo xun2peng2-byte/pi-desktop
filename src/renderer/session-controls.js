@@ -20,12 +20,15 @@ let openPopoverTrigger = null;
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
-  for (const pop of [els.modelPopover, document.getElementById("acp-orchestrator-popover"), els.themePopover, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, els.themePopover, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, document.getElementById("acp-orchestrator-picker"), els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
+  }
+  if (window.AcpOrchestrator && typeof AcpOrchestrator.closeSubview === "function") {
+    AcpOrchestrator.closeSubview();
   }
   if (window.UiMenu) {
     UiMenu.close(els.topbarMoreMenu);
@@ -119,16 +122,42 @@ function updatePickerLabels() {
   updateSessionIdentity();
   const modelLabel = currentModelLabel();
   const routed = state.session?.integration?.routedModel;
-  els.modelPickerLabel.textContent = routed ? `${modelLabel || "虚拟模型"} → ${routed.id}` : modelLabel || "选择模型";
+  const collab = window.AcpOrchestrator && typeof AcpOrchestrator.getToolbarState === "function"
+    ? AcpOrchestrator.getToolbarState()
+    : null;
+  const collabOn = !!(collab && collab.enabled);
+  const collabTarget = collabOn ? (collab.modelName || "协作中") : "";
+
+  if (routed) {
+    els.modelPickerLabel.textContent = `${modelLabel || "虚拟模型"} → ${routed.id}`;
+  } else if (collabOn) {
+    els.modelPickerLabel.innerHTML =
+      `${escapeHtml(modelLabel || "选择模型")}` +
+      '<span class="picker-collab-sep" aria-hidden="true"> → </span>' +
+      `<span class="picker-collab-model">${escapeHtml(collabTarget)}</span>`;
+  } else {
+    els.modelPickerLabel.textContent = modelLabel || "选择模型";
+  }
+
+  els.modelPicker.classList.toggle("has-collab", collabOn);
+  const running = collabOn ? (collab.running || 0) : 0;
+  const collabBadge = document.getElementById("model-picker-collab-badge");
+  if (collabBadge) {
+    collabBadge.classList.toggle("hidden", running === 0);
+    collabBadge.textContent = running > 0 ? String(running) : "";
+  }
+
   const providerName = providerSwitchLabel(currentProviderId());
   const level = currentThinkingLevel();
   const levelLabel = supportsThinking() ? LEVEL_LABELS[level] || level : "";
   els.modelPickerEffort.textContent = levelLabel;
   const currentText = [providerName, modelLabel, levelLabel].filter(Boolean).join(" · ");
-  PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}）` : "选择模型");
+  const collabTip = collabOn
+    ? ` · 协作执行：${collab.modelName || "未选择"}${running ? `（${running} 个任务运行中）` : ""}`
+    : "";
+  PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}${collabTip}）` : "选择模型");
   syncEffortSegment();
   updateCodexFastToggle();
-  if (window.AcpOrchestrator) AcpOrchestrator.sync();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
 }
@@ -188,11 +217,15 @@ function modelPopoverHtml() {
       "</div>";
   }
   const empty = state.models.length ? "没有匹配的模型" : "还没有可用模型，先添加一个账号或 API 供应商";
+  const collabSection = window.AcpOrchestrator && typeof AcpOrchestrator.renderModelPopoverSectionHtml === "function"
+    ? AcpOrchestrator.renderModelPopoverSectionHtml()
+    : "";
   return (
     '<input class="picker-search" type="text" aria-label="搜索模型或供应商" placeholder="搜索模型或供应商…" spellcheck="false" autocomplete="off">' +
     `<div class="model-list" role="listbox" aria-label="模型">${list}` +
     `<div class="model-popover-empty" data-picker-search-empty${state.models.length ? " hidden" : ""}>${empty}</div></div>` +
     effortSegmentHtml() +
+    collabSection +
     `<button type="button" class="model-popover-manage" data-act="manage">${MANAGE_ICON}<span>管理模型与供应商</span></button>`
   );
 }
@@ -216,12 +249,40 @@ function filterModelRows(query) {
 }
 
 function renderModelPopover() {
-  const query = els.modelPopover.querySelector(".picker-search")?.value || "";
-  els.modelPopover.innerHTML = modelPopoverHtml();
-  if (query) {
-    els.modelPopover.querySelector(".picker-search").value = query;
+  const prevView = els.modelPopover.dataset.view || "models";
+  const inCollab = !!(window.AcpOrchestrator && AcpOrchestrator.isSubviewOpen());
+  const nextView = inCollab ? "collab" : "models";
+  const sameView = prevView === nextView;
+  const prevSearch = sameView ? els.modelPopover.querySelector(".picker-search") : null;
+  const query = prevSearch ? prevSearch.value : "";
+  const searchFocused = !!prevSearch && document.activeElement === prevSearch;
+  const selStart = searchFocused ? prevSearch.selectionStart : null;
+  const selEnd = searchFocused ? prevSearch.selectionEnd : null;
+  const listScroll = sameView ? (els.modelPopover.querySelector(".model-list")?.scrollTop || 0) : 0;
+  const workersScroll = sameView ? (els.modelPopover.querySelector(".acp-orch-workers")?.scrollTop || 0) : 0;
+
+  els.modelPopover.dataset.view = nextView;
+  els.modelPopover.setAttribute("aria-label", inCollab ? "协作模式" : "选择模型");
+  els.modelPopover.innerHTML = inCollab ? AcpOrchestrator.renderSubviewHtml() : modelPopoverHtml();
+
+  const nextSearch = els.modelPopover.querySelector(".picker-search");
+  if (nextSearch && query) {
+    nextSearch.value = query;
     filterModelRows(query);
   }
+  if (sameView) {
+    const nextList = els.modelPopover.querySelector(".model-list");
+    if (nextList && listScroll) nextList.scrollTop = listScroll;
+    const nextWorkers = els.modelPopover.querySelector(".acp-orch-workers");
+    if (nextWorkers && workersScroll) nextWorkers.scrollTop = workersScroll;
+    if (nextSearch && searchFocused) {
+      nextSearch.focus({ preventScroll: true });
+      if (selStart != null && selEnd != null) {
+        try { nextSearch.setSelectionRange(selStart, selEnd); } catch { /* ignore unsupported selection */ }
+      }
+    }
+  }
+  if (!els.modelPopover.classList.contains("hidden")) fitModelPopover();
 }
 
 function syncEffortSegment() {
@@ -248,7 +309,9 @@ els.modelPopover.addEventListener("input", (event) => {
 });
 
 els.modelPopover.addEventListener("click", (event) => {
-  const row = event.target.closest(".picker-row");
+  event.stopPropagation();
+  if (window.AcpOrchestrator && AcpOrchestrator.handlePopoverClick(event)) return;
+  const row = event.target.closest(".picker-row[data-provider][data-id]");
   if (row) return chooseModel(row.dataset.provider, row.dataset.id);
   const level = event.target.closest("[data-level]");
   if (level) return chooseThinkingLevel(level.dataset.level, { keepOpen: true });
@@ -263,6 +326,7 @@ els.modelPopover.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
+    if (window.AcpOrchestrator && AcpOrchestrator.returnToModels()) return;
     closeAllPopovers({ restoreFocus: true });
     return;
   }
@@ -309,12 +373,18 @@ function fitModelPopover() {
 }
 
 function openModelPicker() {
+  if (window.AcpOrchestrator && typeof AcpOrchestrator.closeSubview === "function") {
+    AcpOrchestrator.closeSubview();
+  }
   updatePickerLabels();
   els.modelPopover.innerHTML = "";
   renderModelPopover();
   fitModelPopover();
   togglePopover(els.modelPopover, els.modelPicker);
   els.modelPopover.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
+  if (window.AcpOrchestrator && AcpOrchestrator.getToolbarState().visible) {
+    AcpOrchestrator.refresh();
+  }
 }
 
 async function chooseModel(provider, modelId, options = {}) {

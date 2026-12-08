@@ -634,6 +634,7 @@ window.SshWorkspace = (() => {
       exited: false,
       lastCols: 0,
       lastRows: 0,
+      suppressCtrlCRepeat: false,
       ai: { messages: [], busy: false, mode: "auto", model: "", rules: [], draft: "" },
     };
     shells.set(shell.id, shell);
@@ -656,15 +657,107 @@ window.SshWorkspace = (() => {
     return shell;
   }
 
+  async function writeShellClipboardText(text) {
+    const value = String(text == null ? "" : text);
+    try {
+      if (api && typeof api.writeClipboardText === "function") {
+        const res = await api.writeClipboardText(value);
+        if (res && res.ok) return true;
+      }
+    } catch {
+      // 回退浏览器剪贴板 API
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // 忽略剪贴板写入错误
+    }
+    return false;
+  }
+
+  async function readShellClipboardText() {
+    try {
+      if (api && typeof api.readClipboardText === "function") {
+        const res = await api.readClipboardText();
+        if (res && res.ok && typeof res.text === "string") return res.text;
+      }
+    } catch {
+      // 回退浏览器剪贴板 API
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        return (await navigator.clipboard.readText()) || "";
+      }
+    } catch {
+      // 忽略剪贴板读取错误
+    }
+    return "";
+  }
+
+  async function pasteIntoShell(shell, { allowCtrlVFallback = false } = {}) {
+    if (!shell || shell.exited || !shell.terminal) return false;
+    const text = await readShellClipboardText();
+    if (shell.exited) return false;
+    if (text) {
+      shell.terminal.paste(text);
+      return true;
+    }
+    if (allowCtrlVFallback) {
+      api.sshShellWrite(shell.id, "\x16");
+    }
+    return false;
+  }
+
   function clipboardShortcut(shell, event) {
-    const modifier = event.ctrlKey || event.metaKey;
-    if (event.type !== "keydown" || !modifier || !event.shiftKey) return true;
-    if (event.code === "KeyC" && shell.terminal.hasSelection()) {
-      navigator.clipboard.writeText(shell.terminal.getSelection()).catch(() => {});
+    const low = String(event.key || "").toLowerCase();
+    const isKeyC = event.code === "KeyC" || low === "c";
+    const isKeyV = event.code === "KeyV" || low === "v";
+    const isInsert = event.code === "Insert" || event.key === "Insert";
+
+    if (event.type === "keyup") {
+      if (isKeyC || event.key === "Control") shell.suppressCtrlCRepeat = false;
+      return true;
+    }
+    if (event.type !== "keydown") return true;
+
+    const isMac = typeof PiPlatform !== "undefined" ? !!PiPlatform.isMac : /Macintosh|Mac OS X/i.test(navigator.userAgent || "");
+    const isMacCopyPaste = isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const isShiftCopyPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+    const isWinCtrlOnly = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const isCtrlInsert = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && isInsert;
+    const isShiftInsert = !isMac && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && isInsert;
+
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyC) || isCtrlInsert) {
+      event.preventDefault();
+      if (shell.terminal.hasSelection()) writeShellClipboardText(shell.terminal.getSelection());
       return false;
     }
-    if (event.code === "KeyV") {
-      navigator.clipboard.readText().then((text) => { if (text && !shell.exited) shell.terminal.paste(text); }).catch(() => {});
+    if (isWinCtrlOnly && isKeyC) {
+      if (shell.terminal.hasSelection()) {
+        event.preventDefault();
+        shell.suppressCtrlCRepeat = true;
+        writeShellClipboardText(shell.terminal.getSelection());
+        shell.terminal.clearSelection();
+        return false;
+      }
+      if (event.repeat && shell.suppressCtrlCRepeat) {
+        event.preventDefault();
+        return false;
+      }
+      shell.suppressCtrlCRepeat = false;
+      return true;
+    }
+    if (isWinCtrlOnly && isKeyV) {
+      event.preventDefault();
+      pasteIntoShell(shell, { allowCtrlVFallback: true });
+      return false;
+    }
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyV) || isShiftInsert) {
+      event.preventDefault();
+      pasteIntoShell(shell, { allowCtrlVFallback: false });
       return false;
     }
     return true;

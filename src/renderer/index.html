@@ -108,10 +108,6 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M4.5 6.2L6.8 8.2 4.5 10.2M8.2 10.2h3.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 5.4h12" opacity=".45"/></svg>
           <span class="sidebar-label">终端模式</span>
         </button>
-        <button id="btn-terminal" class="sidebar-nav-item" type="button" data-tip="快捷终端抽屉（Ctrl+`）" aria-label="打开终端" aria-expanded="false" aria-controls="terminal-panel">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/></svg>
-          <span class="sidebar-label">终端</span>
-        </button>
       </nav>
 
       <div class="sidebar-bottom">
@@ -298,18 +294,10 @@
                   <svg class="picker-icon" viewBox="0 0 16 16"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6l-1.5-3.9-3.9-1.5 3.9-1.5L8 1.8z"/><path d="M12.6 10.9l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z"/></svg>
                   <span class="picker-label" id="model-picker-label">…</span>
                   <span class="picker-effort" id="model-picker-effort"></span>
+                  <span class="model-picker-collab-badge hidden" id="model-picker-collab-badge" aria-hidden="true"></span>
                   <svg class="picker-caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
                 </button>
                 <div id="model-popover" class="picker-popover model-popover hidden" role="dialog" aria-label="选择模型"></div>
-              </div>
-              <div id="acp-orchestrator-anchor" class="picker-anchor composer-picker-anchor acp-orchestrator-anchor hidden">
-                <button id="acp-orchestrator-picker" class="picker-btn acp-orchestrator-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" data-tip="协作指挥模式（可选，默认关闭）：按需开启后可让当前 Antigravity 模型调度 Pi 模型干活">
-                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg>
-                  <span class="picker-label" id="acp-orchestrator-label">协作</span>
-                  <span class="acp-orchestrator-badge hidden" id="acp-orchestrator-badge"></span>
-                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
-                </button>
-                <div id="acp-orchestrator-popover" class="picker-popover model-popover acp-orchestrator-popover hidden" role="dialog" aria-label="协作执行模型"></div>
               </div>
               <button id="plan-mode-toggle" class="picker-btn plan-mode-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="计划模式" data-tip="计划模式：先调研并写出方案，确认后再动手">
                 <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.6h6.2a1.2 1.2 0 011.2 1.2v9.4a1.2 1.2 0 01-1.2 1.2H4.8a1.2 1.2 0 01-1.2-1.2V4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.2 6.2h4M6.2 8.7h4M6.2 11.2h2.4" stroke-linecap="round"/><path d="M2.6 2.2l1 1 1.8-1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>

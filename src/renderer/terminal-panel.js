@@ -74,7 +74,6 @@ window.TerminalPanel = (() => {
   }
 
   function bindEvents() {
-    ctx.els.btnTerminal.addEventListener("click", toggle);
     $("terminal-new").addEventListener("click", () => createTerminal());
     $("terminal-hide").addEventListener("click", hide);
     $("terminal-maximize").addEventListener("click", toggleMaximize);
@@ -116,21 +115,17 @@ window.TerminalPanel = (() => {
   function show() {
     panel().inert = false;
     panel().classList.remove("hidden");
-    ctx.els.btnTerminal.classList.add("active");
-    ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
-    ctx.els.btnTerminal.setAttribute("aria-label", "收起终端");
     if (!sessions.size && !createPromise) createTerminal();
     else scheduleFit(true, { immediate: true });
   }
 
   function hide() {
-    if (panel().contains(document.activeElement)) ctx.els.btnTerminal.focus({ preventScroll: true });
+    if (panel().contains(document.activeElement) && typeof document.activeElement?.blur === "function") {
+      document.activeElement.blur();
+    }
     panel().inert = true;
     focusPending = false;
     panel().classList.add("hidden");
-    ctx.els.btnTerminal.classList.remove("active");
-    ctx.els.btnTerminal.setAttribute("aria-expanded", "false");
-    ctx.els.btnTerminal.setAttribute("aria-label", "打开终端");
   }
 
   function requestedCwd() {
@@ -235,6 +230,7 @@ window.TerminalPanel = (() => {
       ackTimer: 0,
       lastCols: 0,
       lastRows: 0,
+      suppressCtrlCRepeat: false,
     };
     trackShellReady(session);
     sessions.set(info.id, session);
@@ -388,18 +384,86 @@ window.TerminalPanel = (() => {
     return links.length ? links : undefined;
   }
 
+  async function readClipboardText() {
+    try {
+      if (ctx?.api && typeof ctx.api.readClipboardText === "function") {
+        const res = await ctx.api.readClipboardText();
+        if (res && res.ok && typeof res.text === "string") return res.text;
+      }
+    } catch {
+      // 回退浏览器剪贴板 API
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        return (await navigator.clipboard.readText()) || "";
+      }
+    } catch {
+      // 剪贴板读取不可用时返回空串
+    }
+    return "";
+  }
+
+  async function pasteIntoSession(session, { allowCtrlVFallback = false } = {}) {
+    if (!session || session.exited || !session.terminal) return false;
+    const text = await readClipboardText();
+    if (session.exited) return false;
+    if (text) {
+      session.terminal.paste(text);
+      return true;
+    }
+    if (allowCtrlVFallback) {
+      ctx.api.terminalWrite(session.id, "\x16");
+    }
+    return false;
+  }
+
   function handleClipboardShortcut(session, event) {
-    const isMacCopyPaste = PiPlatform.isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const low = String(event.key || "").toLowerCase();
+    const isKeyC = event.code === "KeyC" || low === "c";
+    const isKeyV = event.code === "KeyV" || low === "v";
+    const isInsert = event.code === "Insert" || event.key === "Insert";
+
+    if (event.type === "keyup") {
+      if (isKeyC || event.key === "Control") session.suppressCtrlCRepeat = false;
+      return true;
+    }
+    if (event.type !== "keydown") return true;
+
+    const isMac = typeof PiPlatform !== "undefined" ? !!PiPlatform.isMac : /Macintosh|Mac OS X/i.test(navigator.userAgent || "");
+    const isMacCopyPaste = isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
     const isShiftCopyPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
-    if (!isMacCopyPaste && !isShiftCopyPaste) return true;
-    if (event.code === "KeyC" && session.terminal.hasSelection()) {
-      copyText(session.terminal.getSelection());
+    const isWinCtrlOnly = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const isCtrlInsert = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && isInsert;
+    const isShiftInsert = !isMac && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && isInsert;
+
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyC) || isCtrlInsert) {
+      event.preventDefault();
+      if (session.terminal.hasSelection()) copyText(session.terminal.getSelection());
       return false;
     }
-    if (event.code === "KeyV") {
-      navigator.clipboard.readText().then((text) => {
-        if (text && !session.exited) session.terminal.paste(text);
-      });
+    if (isWinCtrlOnly && isKeyC) {
+      if (session.terminal.hasSelection()) {
+        event.preventDefault();
+        session.suppressCtrlCRepeat = true;
+        copyText(session.terminal.getSelection());
+        session.terminal.clearSelection();
+        return false;
+      }
+      if (event.repeat && session.suppressCtrlCRepeat) {
+        event.preventDefault();
+        return false;
+      }
+      session.suppressCtrlCRepeat = false;
+      return true;
+    }
+    if (isWinCtrlOnly && isKeyV) {
+      event.preventDefault();
+      pasteIntoSession(session, { allowCtrlVFallback: true });
+      return false;
+    }
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyV) || isShiftInsert) {
+      event.preventDefault();
+      pasteIntoSession(session, { allowCtrlVFallback: false });
       return false;
     }
     return true;

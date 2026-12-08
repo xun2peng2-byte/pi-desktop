@@ -185,8 +185,6 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
   font: 13px var(--sans);
 }
 
-#btn-terminal.active { color: var(--text); background: var(--bg-hover); }
-
 /* 命令补全浮层：贴在光标下方（放不下时翻到上方），不抢终端焦点。 */
 .terminal-suggest {
   position: absolute;

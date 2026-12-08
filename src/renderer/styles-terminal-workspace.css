@@ -1766,6 +1766,8 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   cursor: pointer;
 }
 .tw-ctx-item:hover { background: var(--tw-hover); }
+.tw-ctx-item:disabled { opacity: 0.42; cursor: default; }
+.tw-ctx-item:disabled:hover { background: transparent; }
 .tw-ctx-item.danger { color: var(--tw-red); }
 .tw-ctx-item svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; flex: none; opacity: 0.85; }
 .tw-ctx-item kbd { margin-left: auto; font-family: var(--mono, monospace); font-size: 10px; color: var(--tw-text-faint); }

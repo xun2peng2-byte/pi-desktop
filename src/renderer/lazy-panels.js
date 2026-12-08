@@ -296,7 +296,6 @@ sshEvents?.onSshHostKeyNotice((notice) => {
 });
 LazyPanels.bindLazyAction(els.btnSshRef, () => LazyPanels.loadSequential(SSH_PANEL_PATHS), "SSH 连接");
 LazyPanels.bindLazyAction(els.btnRemoteControl, () => LazyPanels.loadSequential(REMOTE_CONTROL_PATHS), "远程控制");
-LazyPanels.bindLazyAction(els.btnTerminal, prepareTerminalPanel, "终端");
 
 // 常规设置（含记忆页）与命令面板：首次打开时才加载。两者都在加载时绑好自己的按钮/快捷键，
 // 所以按钮拦下首次点击后重放，快捷键在模块就绪前由这里代为打开。
@@ -338,19 +337,21 @@ Shortcuts.register({
   },
 });
 
+function toggleTerminalPanel() {
+  if (window.TerminalPanel) {
+    window.TerminalPanel.toggle();
+    return;
+  }
+  prepareTerminalPanel()
+    .then(() => window.TerminalPanel.show())
+    .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
+}
+
 Shortcuts.register({
   keys: "Ctrl+`",
   group: "会话与导航",
   desc: "快捷终端抽屉",
-  run: () => {
-    if (window.TerminalPanel) {
-      window.TerminalPanel.toggle();
-      return;
-    }
-    prepareTerminalPanel()
-      .then(() => window.TerminalPanel.show())
-      .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
-  },
+  run: toggleTerminalPanel,
 });
 
 Shortcuts.register({

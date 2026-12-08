@@ -201,8 +201,20 @@ window.TerminalWorkspace = (() => {
   let paletteFileItems = [];
   let paletteFileSeq = 0;
 
-  // 块右键/更多操作菜单
-  let contextMenuState = null; // { paneId, blockId }
+  // 块与终端右键/更多操作菜单
+  let contextMenuState = null; // { kind: "block" | "xterm", paneId, blockId?, selectedText? }
+
+  function isMacPlatform() {
+    return typeof PiPlatform !== "undefined"
+      ? !!PiPlatform.isMac
+      : /Macintosh|Mac OS X/i.test(navigator.userAgent || "");
+  }
+
+  function formatShortcutHint(combo) {
+    return typeof PiPlatform !== "undefined" && typeof PiPlatform.shortcut === "function"
+      ? PiPlatform.shortcut(combo)
+      : combo;
+  }
 
   const panel = () => document.getElementById("terminal-workspace-panel");
   const esc = (v) => escapeHtml(v == null ? "" : String(v));
@@ -664,13 +676,24 @@ window.TerminalWorkspace = (() => {
       }
     });
 
-    root.querySelector("#tw-ctx-menu").addEventListener("click", (event) => {
+    const ctxMenu = root.querySelector("#tw-ctx-menu");
+    ctxMenu.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    ctxMenu.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-ctx-act]");
-      if (!btn || !contextMenuState) return;
-      const { paneId, blockId } = contextMenuState;
+      if (!btn || btn.disabled || !contextMenuState) return;
+      const menuState = contextMenuState;
       closeContextMenu();
-      const pane = panes.get(paneId);
-      if (pane) handleBlockAction(pane, blockId, btn.dataset.ctxAct);
+      const pane = panes.get(menuState.paneId);
+      if (!pane) return;
+      if (menuState.kind === "xterm") {
+        handleXtermContextAction(pane, btn.dataset.ctxAct, menuState.selectedText);
+      } else if (btn.dataset.ctxAct === "copy-selection") {
+        if (menuState.selectedText) copyToClipboard(menuState.selectedText, "已复制");
+      } else {
+        handleBlockAction(pane, menuState.blockId, btn.dataset.ctxAct);
+      }
     });
 
     document.addEventListener("click", (event) => {
@@ -683,6 +706,11 @@ window.TerminalWorkspace = (() => {
 
     root.addEventListener("keydown", (event) => {
       if (!visible) return;
+      if (contextMenuState && event.key === "Escape") {
+        event.preventDefault();
+        closeContextMenu();
+        return;
+      }
       if (paletteOpen) return;
       if (event.target?.closest?.(".tw-tab-rename")) return;
       const mod = event.ctrlKey || event.metaKey;
@@ -1604,6 +1632,7 @@ window.TerminalWorkspace = (() => {
       scrollback: 6000,
       allowTransparency: true,
       allowProposedApi: true,
+      macOptionClickForcesSelection: true,
       ...(windowsPty ? { windowsPty } : {}),
       theme: xtermTheme(),
       linkHandler: { activate: (_event, uri) => openExternalUrl(uri) },
@@ -1667,6 +1696,7 @@ window.TerminalWorkspace = (() => {
       lastCols: initDims.cols,
       lastRows: initDims.rows,
       stickToBottom: true,
+      suppressCtrlCRepeat: false,
     };
 
     terminal.registerLinkProvider({ provideLinks: (line, cb) => cb(findTerminalLinks(terminal, line, pane)) });
@@ -1686,29 +1716,7 @@ window.TerminalWorkspace = (() => {
       if (pane.exited) return;
       sendPtyInput(pane, data);
     });
-    terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type !== "keydown") return true;
-      const mod = event.ctrlKey || event.metaKey;
-      if (mod && !event.shiftKey && !event.altKey && event.code === "KeyG") {
-        toggleRichInput(pane);
-        return false;
-      }
-      if (mod && event.shiftKey && !event.altKey && event.code === "KeyP") {
-        openCommandPalette();
-        return false;
-      }
-      if (mod && event.shiftKey && !event.altKey && event.code === "KeyC" && terminal.hasSelection()) {
-        copyToClipboard(terminal.getSelection(), "已复制");
-        return false;
-      }
-      if (mod && event.shiftKey && !event.altKey && event.code === "KeyV") {
-        navigator.clipboard?.readText?.().then((txt) => {
-          if (txt && !pane.exited) terminal.paste(txt);
-        }).catch(() => {});
-        return false;
-      }
-      return true;
-    });
+    terminal.attachCustomKeyEventHandler((event) => handleXtermKeyEvent(pane, event));
 
     pane.editor = TerminalWarpEditor.createEditor({
       host: el.querySelector("[data-pane-editor-host]"),
@@ -1761,6 +1769,24 @@ window.TerminalWorkspace = (() => {
       if (event.target.closest("input, textarea, .cm-editor")) return;
       // 若命令运行中且用户未选择历史块，按键直接转发至运行中进程
       if (pane.stream.activeBlock?.status === "running" && !pane.selectedBlockIds.size) {
+        const modOnly = isMacPlatform()
+          ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+          : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+        const low = String(event.key || "").toLowerCase();
+        const domSel = window.getSelection?.();
+        const hasDomSelection = !!(domSel && !domSel.isCollapsed && blocksView.contains(domSel.anchorNode));
+        if (modOnly && (event.code === "KeyC" || low === "c") && hasDomSelection) {
+          event.preventDefault();
+          copyToClipboard(domSel.toString(), "已复制");
+          return;
+        }
+        if (modOnly && (event.code === "KeyV" || low === "v")) {
+          event.preventDefault();
+          readClipboardText().then((txt) => {
+            if (txt && !pane.exited) sendPtyInput(pane, txt);
+          });
+          return;
+        }
         const seq = keyEventToPtySequence(event, pane.stream.activeBlock.grid?.appCursorMode);
         if (seq !== null) {
           event.preventDefault();
@@ -1781,6 +1807,17 @@ window.TerminalWorkspace = (() => {
         syncRunningDock(pane);
         pane.editor?.focus();
         return;
+      }
+      const modOnly = isMacPlatform()
+        ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+        : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+      const low = String(event.key || "").toLowerCase();
+      if (modOnly && (event.code === "KeyV" || low === "v")) return;
+      if (modOnly && (event.code === "KeyC" || low === "c")) {
+        const domSel = window.getSelection?.();
+        const hasInputSel = liveStdin.selectionStart !== liveStdin.selectionEnd;
+        const hasDomSel = !!(domSel && !domSel.isCollapsed && pane.el.contains(domSel.anchorNode));
+        if (hasInputSel || hasDomSel) return;
       }
       const seq = keyEventToPtySequence(event, pane.stream.activeBlock?.grid?.appCursorMode);
       if (seq !== null) {
@@ -1811,16 +1848,23 @@ window.TerminalWorkspace = (() => {
       }
     });
 
-    // 右键菜单（Warp Block Context Menu）
+    // 右键菜单（xterm 实时终端画布 & Warp 命令块）
     el.addEventListener("contextmenu", (event) => {
+      const xtermHost = event.target.closest("[data-pane-xterm-host]");
+      if (xtermHost) {
+        event.preventDefault();
+        setActivePane(pane.id);
+        openXtermContextMenu(pane, event.clientX, event.clientY);
+        return;
+      }
       const card = event.target.closest("[data-block-card]");
       if (!card) return;
       const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && card.contains(sel.anchorNode)) return; // 选中文字时保留原生复制菜单
+      const selectedText = sel && !sel.isCollapsed && card.contains(sel.anchorNode) ? sel.toString() : "";
       event.preventDefault();
       const blockId = card.dataset.blockCard;
-      selectSingleBlock(pane, blockId, false);
-      openContextMenu(pane, blockId, event.clientX, event.clientY);
+      if (!selectedText) selectSingleBlock(pane, blockId, false);
+      openContextMenu(pane, blockId, event.clientX, event.clientY, { selectedText });
     });
 
     el.addEventListener("click", (event) => {
@@ -3515,13 +3559,72 @@ window.TerminalWorkspace = (() => {
     }
   }
 
-  function openContextMenu(pane, blockId, clientX, clientY) {
+  function positionContextMenu(menu, clientX, clientY) {
+    menu.classList.remove("hidden");
+    const rootRect = panel().getBoundingClientRect();
+    const mw = menu.offsetWidth || 210;
+    const mh = menu.offsetHeight || 220;
+    const left = Math.max(8, Math.min(clientX - rootRect.left, rootRect.width - mw - 8));
+    const top = Math.max(8, Math.min(clientY - rootRect.top, rootRect.height - mh - 8));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  function openXtermContextMenu(pane, clientX, clientY) {
+    const menu = panel()?.querySelector("#tw-ctx-menu");
+    if (!menu || !pane || !pane.terminal) return;
+    const selectedText = pane.terminal.hasSelection() ? pane.terminal.getSelection() : "";
+    contextMenuState = { kind: "xterm", paneId: pane.id, selectedText };
+    const copyKbd = esc(formatShortcutHint("Ctrl+C"));
+    const pasteKbd = esc(formatShortcutHint("Ctrl+V"));
+    menu.innerHTML =
+      `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-copy"${selectedText ? "" : " disabled"}>${ICONS.copy}<span>复制</span><kbd>${copyKbd}</kbd></button>` +
+      `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-paste"${pane.exited ? " disabled" : ""}>${ICONS.clip}<span>粘贴</span><kbd>${pasteKbd}</kbd></button>` +
+      `<div class="tw-menu-divider"></div>` +
+      `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-select-all">${ICONS.terminal}<span>全选</span></button>` +
+      `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-copy-all">${ICONS.download}<span>复制当前终端输出</span></button>` +
+      `<div class="tw-menu-divider"></div>` +
+      `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-clear">${ICONS.broom}<span>清屏</span></button>`;
+    positionContextMenu(menu, clientX, clientY);
+  }
+
+  async function handleXtermContextAction(pane, action, capturedSelection = "") {
+    if (!pane || !pane.terminal) return;
+    if (action === "xterm-copy") {
+      const text = capturedSelection || (pane.terminal.hasSelection() ? pane.terminal.getSelection() : "");
+      if (text) {
+        await copyToClipboard(text, "已复制");
+        pane.terminal.clearSelection();
+      }
+      pane.terminal.focus();
+    } else if (action === "xterm-paste") {
+      pane.terminal.focus();
+      await pasteIntoTerminal(pane, { allowCtrlVFallback: false });
+    } else if (action === "xterm-select-all") {
+      pane.terminal.selectAll();
+      pane.terminal.focus();
+    } else if (action === "xterm-copy-all") {
+      const snap = captureXtermBufferText(pane) || pane.stream.activeBlock?.plainOutput || "";
+      if (snap) await copyToClipboard(snap, "已复制当前终端输出");
+      pane.terminal.focus();
+    } else if (action === "xterm-clear") {
+      clearPaneOutput(pane);
+      pane.terminal.focus();
+    }
+  }
+
+  function openContextMenu(pane, blockId, clientX, clientY, options = {}) {
     const menu = panel()?.querySelector("#tw-ctx-menu");
     const block = pane.stream.blocks.find((b) => b.id === blockId);
     if (!menu || !block) return;
-    contextMenuState = { paneId: pane.id, blockId };
+    const selectedText = String(options.selectedText || "");
+    contextMenuState = { kind: "block", paneId: pane.id, blockId, selectedText };
+    const selectionItem = selectedText
+      ? `<button type="button" class="tw-ctx-item" data-ctx-act="copy-selection">${ICONS.copy}<span>复制选中文字</span><kbd>${esc(formatShortcutHint("Ctrl+C"))}</kbd></button><div class="tw-menu-divider"></div>`
+      : "";
 
     menu.innerHTML =
+      selectionItem +
       `<button type="button" class="tw-ctx-item" data-ctx-act="copy-cmd">${ICONS.copy}<span>复制命令</span></button>` +
       `<button type="button" class="tw-ctx-item" data-ctx-act="copy-out">${ICONS.copy}<span>复制输出</span><kbd>Ctrl+Shift+C</kbd></button>` +
       `<button type="button" class="tw-ctx-item" data-ctx-act="copy-both">${ICONS.copy}<span>复制命令与输出</span></button>` +
@@ -3539,14 +3642,7 @@ window.TerminalWorkspace = (() => {
         ? `<div class="tw-menu-divider"></div><button type="button" class="tw-ctx-item danger" data-ctx-act="delete">${ICONS.trash}<span>删除此命令块</span></button>`
         : "");
 
-    menu.classList.remove("hidden");
-    const rootRect = panel().getBoundingClientRect();
-    const mw = menu.offsetWidth || 210;
-    const mh = menu.offsetHeight || 320;
-    const left = Math.max(8, Math.min(clientX - rootRect.left, rootRect.width - mw - 8));
-    const top = Math.max(8, Math.min(clientY - rootRect.top, rootRect.height - mh - 8));
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(top)}px`;
+    positionContextMenu(menu, clientX, clientY);
   }
 
   function closeContextMenu() {
@@ -3663,13 +3759,122 @@ window.TerminalWorkspace = (() => {
     updateBlockElement(pane, block, { full: true });
   }
 
+  function handleXtermKeyEvent(pane, event) {
+    const terminal = pane?.terminal;
+    if (!terminal) return true;
+    const low = String(event.key || "").toLowerCase();
+    const isKeyC = event.code === "KeyC" || low === "c";
+    const isKeyV = event.code === "KeyV" || low === "v";
+    const isInsert = event.code === "Insert" || event.key === "Insert";
+
+    if (event.type === "keyup") {
+      if (isKeyC || event.key === "Control") pane.suppressCtrlCRepeat = false;
+      return true;
+    }
+    if (event.type !== "keydown") return true;
+
+    const isMac = isMacPlatform();
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.shiftKey && !event.altKey && (event.code === "KeyG" || low === "g")) {
+      toggleRichInput(pane);
+      return false;
+    }
+    if (mod && event.shiftKey && !event.altKey && (event.code === "KeyP" || low === "p")) {
+      openCommandPalette();
+      return false;
+    }
+
+    const isMacCopyPaste = isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const isShiftCopyPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey;
+    const isWinCtrlOnly = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const isCtrlInsert = !isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && isInsert;
+    const isShiftInsert = !isMac && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && isInsert;
+
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyC) || isCtrlInsert) {
+      event.preventDefault();
+      if (terminal.hasSelection()) copyToClipboard(terminal.getSelection(), "已复制");
+      return false;
+    }
+    if (isWinCtrlOnly && isKeyC) {
+      if (terminal.hasSelection()) {
+        event.preventDefault();
+        pane.suppressCtrlCRepeat = true;
+        copyToClipboard(terminal.getSelection(), "已复制");
+        terminal.clearSelection();
+        return false;
+      }
+      if (event.repeat && pane.suppressCtrlCRepeat) {
+        event.preventDefault();
+        return false;
+      }
+      pane.suppressCtrlCRepeat = false;
+      return true;
+    }
+
+    if (isWinCtrlOnly && isKeyV) {
+      event.preventDefault();
+      pasteIntoTerminal(pane, { allowCtrlVFallback: true });
+      return false;
+    }
+    if (((isMacCopyPaste || isShiftCopyPaste) && isKeyV) || isShiftInsert) {
+      event.preventDefault();
+      pasteIntoTerminal(pane, { allowCtrlVFallback: false });
+      return false;
+    }
+    return true;
+  }
+
   async function copyToClipboard(text, message) {
+    const value = String(text == null ? "" : text);
     try {
-      await navigator.clipboard.writeText(String(text || ""));
-      toast(message || "已复制", "info", 1500);
+      if (api && typeof api.writeClipboardText === "function") {
+        const res = await api.writeClipboardText(value);
+        if (!res || !res.ok) throw new Error("剪贴板写入失败");
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(value);
+      } else {
+        throw new Error("剪贴板不可用");
+      }
+      if (message !== "") toast(message || "已复制", "info", 1500);
+      return true;
     } catch {
       toast("复制失败", "error", 2000);
+      return false;
     }
+  }
+
+  async function readClipboardText() {
+    try {
+      if (api && typeof api.readClipboardText === "function") {
+        const res = await api.readClipboardText();
+        if (res && res.ok && typeof res.text === "string") return res.text;
+      }
+    } catch {
+      // 回退浏览器剪贴板 API
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        return (await navigator.clipboard.readText()) || "";
+      }
+    } catch {
+      // 剪贴板读取不可用时返回空串
+    }
+    return "";
+  }
+
+  async function pasteIntoTerminal(pane, { allowCtrlVFallback = false } = {}) {
+    if (!pane || pane.exited || !pane.terminal) return false;
+    const text = await readClipboardText();
+    if (pane.exited) return false;
+    if (text) {
+      pane.terminal.paste(text);
+      return true;
+    }
+    if (allowCtrlVFallback) {
+      // 剪贴板无纯文本（如截图或图片/视频文件）时透传原始 Ctrl+V (\x16)，保留 agy / claude 原生图片粘贴能力。
+      sendPtyInput(pane, "\x16");
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------------------

@@ -52,7 +52,6 @@ const els = {
   sessionProjectPicker: $("session-project-picker"),
   projectSwitcher: $("project-switcher"),
   composerMetrics: $("composer-metrics"),
-  btnTerminal: $("btn-terminal"),
   btnGeneralSettings: $("btn-general-settings"),
   btnCommandPalette: $("btn-command-palette"),
   btnRemoteControl: $("btn-remote-control"),

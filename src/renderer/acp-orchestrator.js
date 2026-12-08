@@ -1,9 +1,9 @@
-// ACP 协作指挥控制器：在 Antigravity ACP 会话的底部工具栏提供「协作」选择弹层，
-// 一键开启并指定 Pi 执行模型（如 GPT-6.2-Sol）、推理等级与 Worktree 隔离，
-// 同时维护实时 Worker 状态缓存，驱动聊天卡片与子代理面板实时刷新。
+// ACP 协作指挥控制器：整合在 Antigravity ACP 会话的模型选择弹层中，
+// 未开启时保持工具栏单模型展示；开启后在主模型按钮中合并显示「主模型 → 执行模型」，
+// 并支持在模型弹层的协作子视图里指定 Pi 执行模型、推理等级、Worktree 隔离与实时任务控制。
 "use strict";
 
-/* global api, state, escapeHtml, toast, showErrorToast, PiTooltip, closeAllPopovers, togglePopover, providerSwitchLabel, fmtTokens */
+/* global api, state, els, escapeHtml, toast, showErrorToast, closeAllPopovers, updatePickerLabels, renderModelPopover, providerSwitchLabel, fmtTokens, refreshLivePiWorkerCards, Worktrees, scheduleInspectorWorkspaceRefresh, scheduleSessionFileChangesRefresh */
 
 window.AcpOrchestrator = (() => {
   const WORKER_THINKING_OPTIONS = [
@@ -14,21 +14,31 @@ window.AcpOrchestrator = (() => {
     ["xhigh", "极高"],
   ];
 
+  const COLLAB_ICON =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg>';
+  const BACK_ICON =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 4L5.8 8l4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
   let status = null;
   let piModels = [];
   let busy = false;
+  let subviewOpen = false;
+  let lastRunningCount = 0;
   const workersById = new Map();
   const workerListeners = new Set();
-
-  const anchorEl = () => document.getElementById("acp-orchestrator-anchor");
-  const pickerEl = () => document.getElementById("acp-orchestrator-picker");
-  const labelEl = () => document.getElementById("acp-orchestrator-label");
-  const badgeEl = () => document.getElementById("acp-orchestrator-badge");
-  const popoverEl = () => document.getElementById("acp-orchestrator-popover");
 
   function isAcpSession() {
     const model = state.session && state.session.model;
     return !!(model && model.provider === "antigravity-acp");
+  }
+
+  function isSubviewOpen() {
+    if (!isAcpSession()) subviewOpen = false;
+    return subviewOpen;
+  }
+
+  function closeSubview() {
+    subviewOpen = false;
   }
 
   function currentPiModels() {
@@ -78,40 +88,57 @@ window.AcpOrchestrator = (() => {
       .slice(0, 6);
   }
 
-  function updatePill() {
-    const anchor = anchorEl();
-    const btn = pickerEl();
-    const label = labelEl();
-    const badge = badgeEl();
-    if (!anchor || !btn || !label) return;
-
+  function getToolbarState() {
     const visible = isAcpSession();
-    anchor.classList.toggle("hidden", !visible);
-    if (!visible) return;
+    const enabled = visible && !!(status && status.enabled);
+    return {
+      visible,
+      enabled,
+      modelName: enabled ? activeModelDisplay() : "",
+      running: enabled ? runningWorkers().length : 0,
+    };
+  }
 
+  function isModelPopoverOpen() {
+    return !!(typeof els !== "undefined" && els && els.modelPopover && !els.modelPopover.classList.contains("hidden"));
+  }
+
+  function syncHostUi({ rerenderPopover = true } = {}) {
+    if (typeof updatePickerLabels === "function") updatePickerLabels();
+    if (rerenderPopover && isModelPopoverOpen() && typeof renderModelPopover === "function") {
+      renderModelPopover();
+    }
+  }
+
+  /** 主模型弹层底部的紧凑协作入口行（仅 Antigravity ACP 会话显示） */
+  function renderModelPopoverSectionHtml() {
+    if (!isAcpSession()) return "";
     const enabled = !!(status && status.enabled);
     const modelName = activeModelDisplay();
     const running = runningWorkers().length;
-
-    btn.classList.toggle("active", enabled);
-    btn.classList.toggle("has-running", running > 0);
-    label.textContent = enabled && modelName ? `→ ${modelName}` : enabled ? "协作中" : "协作";
-
-    if (badge) {
-      badge.classList.toggle("hidden", running === 0);
-      badge.textContent = running > 0 ? String(running) : "";
-    }
-
-    const tip = enabled
-      ? `协作指挥已开启 · 默认执行模型：${modelName || "未选择"}${running ? ` · ${running} 个任务运行中` : ""}`
-      : "协作指挥模式（可选，默认关闭）：按需开启后可让当前 Antigravity 模型调度 Pi 模型干活";
-    PiTooltip.setText(btn, tip);
+    const meta = enabled
+      ? (modelName ? `→ ${modelName}` : "已开启 · 选择执行模型")
+      : "调度 Pi 模型执行";
+    return (
+      `<div class="model-popover-collab${enabled ? " active" : ""}">` +
+      `<button type="button" class="model-popover-collab-main" data-orch-open>` +
+      `<span class="model-popover-collab-icon" aria-hidden="true">${COLLAB_ICON}</span>` +
+      `<span class="model-popover-collab-copy">` +
+      `<span class="model-popover-collab-title">协作模式</span>` +
+      `<span class="model-popover-collab-meta">${escapeHtml(meta)}</span>` +
+      `</span>` +
+      (running > 0 ? `<span class="model-picker-collab-badge" aria-label="${running} 个协作任务运行中">${running}</span>` : "") +
+      `<span class="model-popover-collab-chevron" aria-hidden="true">›</span>` +
+      `</button>` +
+      `<button type="button" class="model-popover-collab-switch${enabled ? " active" : ""}" data-orch-toggle role="switch" aria-checked="${enabled}" aria-label="${enabled ? "关闭协作模式" : "开启协作模式"}"${busy ? " disabled" : ""}>` +
+      `<span class="model-popover-collab-knob" aria-hidden="true"></span>` +
+      `</button>` +
+      `</div>`
+    );
   }
 
-  function renderPopover() {
-    const pop = popoverEl();
-    if (!pop) return;
-    const prevQuery = pop.querySelector(".picker-search")?.value || "";
+  /** 模型弹层内的协作配置子视图 */
+  function renderSubviewHtml() {
     const enabled = !!(status && status.enabled);
     const selectedKey = status && status.resolvedModel
       ? `${status.resolvedModel.provider}/${status.resolvedModel.id}`
@@ -169,73 +196,55 @@ window.AcpOrchestrator = (() => {
       .map(([level, text]) => `<button type="button" data-worker-thinking="${escapeHtml(level)}" aria-pressed="${thinking === level}">${escapeHtml(text)}</button>`)
       .join("");
 
-    pop.innerHTML =
-      `<div class="acp-orch-head">` +
-      `<div class="acp-orch-head-copy"><strong>协作指挥模式（可选）</strong><span>默认关闭；按需开启后让当前 ACP 模型调度 Pi 模型执行编码与测试</span></div>` +
-      `<button type="button" class="btn acp-orch-switch${enabled ? " active" : ""}" data-orch-toggle aria-pressed="${enabled}"${busy ? " disabled" : ""}>${enabled ? "已开启" : "已关闭"}</button>` +
+    return (
+      `<div class="acp-orch-subhead">` +
+      `<button type="button" class="acp-orch-back" data-orch-back aria-label="返回模型列表">${BACK_ICON}<span>返回</span></button>` +
+      `<span class="acp-orch-subhead-title">协作模式</span>` +
+      `<button type="button" class="model-popover-collab-switch${enabled ? " active" : ""}" data-orch-toggle role="switch" aria-checked="${enabled}" aria-label="${enabled ? "关闭协作模式" : "开启协作模式"}"${busy ? " disabled" : ""}>` +
+      `<span class="model-popover-collab-knob" aria-hidden="true"></span>` +
+      `</button>` +
       `</div>` +
+      `<div class="acp-orch-subdesc">开启后让当前 ACP 模型调度所选 Pi 模型执行编码与测试</div>` +
       `<input class="picker-search" type="text" aria-label="搜索 Pi 执行模型" placeholder="搜索执行模型（如 GPT-6.2-Sol）…" spellcheck="false" autocomplete="off">` +
       `<div class="model-list" role="listbox" aria-label="Pi 执行模型">${listHtml}` +
       `<div class="model-popover-empty" data-picker-search-empty${groups.length ? " hidden" : ""}>${groups.length ? "没有匹配的 Pi 模型" : "暂未检测到 Pi 模型，请先在「模型与供应商」中配置"}</div></div>` +
       `<div class="model-popover-effort"><div class="model-popover-caption">执行模型推理等级</div><div class="ui-seg" role="group" aria-label="执行模型推理等级">${thinkingButtons}</div></div>` +
       `<div class="acp-orch-option-row">` +
       `<span>并行默认 Git Worktree 隔离</span>` +
-      `<button type="button" class="btn acp-orch-mini-toggle${worktreeDefault ? " active" : ""}" data-orch-worktree aria-pressed="${worktreeDefault}"${busy ? " disabled" : ""}>${worktreeDefault ? "已开启" : "已关闭"}</button>` +
+      `<button type="button" class="model-popover-collab-switch${worktreeDefault ? " active" : ""}" data-orch-worktree role="switch" aria-checked="${worktreeDefault}" aria-label="${worktreeDefault ? "关闭默认 Git Worktree 隔离" : "开启默认 Git Worktree 隔离"}"${busy ? " disabled" : ""}>` +
+      `<span class="model-popover-collab-knob" aria-hidden="true"></span>` +
+      `</button>` +
       `</div>` +
-      workersHtml;
-
-    if (prevQuery) {
-      const search = pop.querySelector(".picker-search");
-      if (search) {
-        search.value = prevQuery;
-        filterRows(prevQuery);
-      }
-    }
+      workersHtml
+    );
   }
 
-  function filterRows(query) {
-    const pop = popoverEl();
-    if (!pop) return;
-    const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    let visible = 0;
-    for (const group of pop.querySelectorAll(".model-group")) {
-      let shown = 0;
-      for (const row of group.querySelectorAll(".picker-row")) {
-        const match = terms.every((term) => row.dataset.name.includes(term));
-        row.hidden = !match;
-        if (match) shown += 1;
-      }
-      group.hidden = !shown;
-      visible += shown;
-    }
-    const empty = pop.querySelector("[data-picker-search-empty]");
-    if (empty) empty.hidden = visible > 0;
+  function focusModelPopoverAfterSwitch() {
+    if (!isModelPopoverOpen()) return;
+    els.modelPopover.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
+    els.modelPopover.querySelector(".picker-search")?.focus();
   }
 
-  function fitPopover() {
-    const pop = popoverEl();
-    const btn = pickerEl();
-    if (!pop || !btn) return;
-    const top = document.getElementById("topbar")?.getBoundingClientRect().bottom || 0;
-    const room = btn.getBoundingClientRect().top - top - 16;
-    pop.style.maxHeight = `${Math.max(260, Math.min(580, room))}px`;
-  }
-
-  function openPopover() {
-    const pop = popoverEl();
-    const btn = pickerEl();
-    if (!pop || !btn) return;
-    renderPopover();
-    fitPopover();
-    togglePopover(pop, btn);
-    pop.querySelector(".picker-row.active")?.scrollIntoView({ block: "center" });
+  function openSubview() {
+    if (!isAcpSession()) return;
+    subviewOpen = true;
+    if (typeof renderModelPopover === "function") renderModelPopover();
+    focusModelPopoverAfterSwitch();
     refresh();
+  }
+
+  function returnToModels() {
+    if (!subviewOpen) return false;
+    subviewOpen = false;
+    if (typeof renderModelPopover === "function") renderModelPopover();
+    focusModelPopoverAfterSwitch();
+    return true;
   }
 
   async function applyPatch(patch, successMessage = "") {
     if (busy || !api || typeof api.piWorkerConfigure !== "function") return;
     busy = true;
-    renderPopover();
+    syncHostUi();
     try {
       const result = await api.piWorkerConfigure(patch);
       if (!result || !result.ok) throw new Error((result && result.error) || "保存协作配置失败");
@@ -245,8 +254,7 @@ window.AcpOrchestrator = (() => {
       showErrorToast("协作模式设置失败", error.message || String(error));
     } finally {
       busy = false;
-      updatePill();
-      if (popoverEl() && !popoverEl().classList.contains("hidden")) renderPopover();
+      syncHostUi();
     }
   }
 
@@ -258,8 +266,8 @@ window.AcpOrchestrator = (() => {
         if (w && w.id) workersById.set(w.id, w);
       }
     }
-    updatePill();
-    if (popoverEl() && !popoverEl().classList.contains("hidden")) renderPopover();
+    lastRunningCount = runningWorkers().length;
+    syncHostUi();
   }
 
   async function refresh() {
@@ -312,8 +320,13 @@ window.AcpOrchestrator = (() => {
     const worker = payload.worker;
     if (payload.type === "removed") workersById.delete(worker.id);
     else workersById.set(worker.id, worker);
-    updatePill();
-    if (popoverEl() && !popoverEl().classList.contains("hidden")) renderPopover();
+
+    const nextRunningCount = runningWorkers().length;
+    const runningChanged = nextRunningCount !== lastRunningCount;
+    lastRunningCount = nextRunningCount;
+
+    syncHostUi({ rerenderPopover: subviewOpen || runningChanged });
+
     if (typeof refreshLivePiWorkerCards === "function") refreshLivePiWorkerCards();
     if (payload.type === "completed") {
       if (window.Worktrees && typeof Worktrees.refresh === "function") Worktrees.refresh(300);
@@ -325,86 +338,78 @@ window.AcpOrchestrator = (() => {
     }
   }
 
-  function bindEvents() {
-    const btn = pickerEl();
-    const pop = popoverEl();
-    if (!btn || !pop) return;
+  /** 处理模型选择弹层内与协作模式相关的点击，命中时返回 true。 */
+  function handlePopoverClick(event) {
+    const openBtn = event.target.closest("[data-orch-open]");
+    if (openBtn) {
+      openSubview();
+      return true;
+    }
 
-    btn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (pop.classList.contains("hidden")) openPopover();
-      else closeAllPopovers();
-    });
+    const backBtn = event.target.closest("[data-orch-back]");
+    if (backBtn) {
+      returnToModels();
+      return true;
+    }
 
-    pop.addEventListener("input", (event) => {
-      if (event.target.matches(".picker-search")) filterRows(event.target.value);
-    });
+    const toggleBtn = event.target.closest("[data-orch-toggle]");
+    if (toggleBtn) {
+      const nextEnabled = !(status && status.enabled);
+      const fallback = !status?.modelId ? (status?.resolvedModel || currentPiModels()[0]) : null;
+      const patch = {
+        enabled: nextEnabled,
+        ...(nextEnabled && fallback && !status?.modelId ? { provider: fallback.provider, modelId: fallback.id } : {}),
+      };
+      void applyPatch(patch, nextEnabled ? "已开启协作模式" : "已关闭协作模式");
+      return true;
+    }
 
-    pop.addEventListener("click", async (event) => {
-      const toggleBtn = event.target.closest("[data-orch-toggle]");
-      if (toggleBtn) {
-        const nextEnabled = !(status && status.enabled);
-        const fallback = !status?.modelId ? (status?.resolvedModel || currentPiModels()[0]) : null;
-        const patch = {
-          enabled: nextEnabled,
-          ...(nextEnabled && fallback && !status?.modelId ? { provider: fallback.provider, modelId: fallback.id } : {}),
-        };
-        await applyPatch(patch, nextEnabled ? "已开启协作指挥模式" : "已关闭协作指挥模式");
-        return;
-      }
+    const modelRow = event.target.closest("[data-worker-provider][data-worker-id]");
+    if (modelRow) {
+      const provider = modelRow.dataset.workerProvider;
+      const modelId = modelRow.dataset.workerId;
+      const model = currentPiModels().find((m) => m.provider === provider && m.id === modelId);
+      const label = (model && model.name) || modelId;
+      const wasEnabled = !!(status && status.enabled);
+      void applyPatch(
+        { enabled: true, provider, modelId },
+        wasEnabled ? `协作执行模型已设为 ${label}` : `已开启协作模式，执行模型：${label}`,
+      );
+      return true;
+    }
 
-      const modelRow = event.target.closest("[data-worker-provider][data-worker-id]");
-      if (modelRow) {
-        const provider = modelRow.dataset.workerProvider;
-        const modelId = modelRow.dataset.workerId;
-        const model = currentPiModels().find((m) => m.provider === provider && m.id === modelId);
-        const label = (model && model.name) || modelId;
-        const wasEnabled = !!(status && status.enabled);
-        await applyPatch(
-          { enabled: true, provider, modelId },
-          wasEnabled ? `协作执行模型已设为 ${label}` : `已开启协作指挥模式，执行模型：${label}`,
-        );
-        return;
-      }
+    const thinkBtn = event.target.closest("[data-worker-thinking]");
+    if (thinkBtn) {
+      void applyPatch({ thinkingLevel: thinkBtn.dataset.workerThinking });
+      return true;
+    }
 
-      const thinkBtn = event.target.closest("[data-worker-thinking]");
-      if (thinkBtn) {
-        await applyPatch({ thinkingLevel: thinkBtn.dataset.workerThinking });
-        return;
-      }
+    const wtBtn = event.target.closest("[data-orch-worktree]");
+    if (wtBtn) {
+      const nextWt = !(status && status.worktreeDefault);
+      void applyPatch({ worktreeDefault: nextWt });
+      return true;
+    }
 
-      const wtBtn = event.target.closest("[data-orch-worktree]");
-      if (wtBtn) {
-        const nextWt = !(status && status.worktreeDefault);
-        await applyPatch({ worktreeDefault: nextWt });
-        return;
-      }
-
-      const abortBtn = event.target.closest("[data-abort-worker]");
-      if (abortBtn) {
-        event.stopPropagation();
-        const workerId = abortBtn.dataset.abortWorker;
-        if (workerId && api && typeof api.piWorkerAbort === "function") {
-          const res = await api.piWorkerAbort(workerId);
+    const abortBtn = event.target.closest("[data-abort-worker]");
+    if (abortBtn) {
+      const workerId = abortBtn.dataset.abortWorker;
+      if (workerId && api && typeof api.piWorkerAbort === "function") {
+        void api.piWorkerAbort(workerId).then((res) => {
           if (res && res.ok) toast("已停止协作任务", "info", 2000);
           else showErrorToast("停止失败", (res && res.error) || "未知错误");
-        }
-        return;
+        });
       }
+      return true;
+    }
 
-      const openBtn = event.target.closest("[data-open-worker]");
-      if (openBtn) {
-        openWorkerTab(openBtn.dataset.openWorker);
-      }
-    });
+    const workerOpenBtn = event.target.closest("[data-open-worker]");
+    if (workerOpenBtn) {
+      openWorkerTab(workerOpenBtn.dataset.openWorker);
+      return true;
+    }
 
-    pop.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeAllPopovers({ restoreFocus: true });
-      }
-    });
+    return false;
   }
 
   if (typeof api !== "undefined" && api) {
@@ -412,12 +417,19 @@ window.AcpOrchestrator = (() => {
     if (typeof api.onPiWorkerStatus === "function") api.onPiWorkerStatus(applyStatus);
   }
 
-  bindEvents();
   refresh();
 
   return {
-    sync: updatePill,
+    sync: () => syncHostUi({ rerenderPopover: false }),
     refresh,
+    getToolbarState,
+    isSubviewOpen,
+    openSubview,
+    closeSubview,
+    returnToModels,
+    renderModelPopoverSectionHtml,
+    renderSubviewHtml,
+    handlePopoverClick,
     getWorker,
     findLatestWorkerForBlock,
     openWorkerTab,
