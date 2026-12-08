@@ -28,6 +28,7 @@ const workspaceContext = {
 GitPanel.init(panelContext);
 DbPanel.init(panelContext);
 SshWorkspace.init(panelContext);
+TerminalWorkspace.init(panelContext);
 UsagePanel.init({ api, state, els, toast, confirmDialog, showErrorToast });
 const artifactContext = {
   api, state, toast, confirmDialog, showErrorToast, projectName, openSession: openSessionFromNotification,

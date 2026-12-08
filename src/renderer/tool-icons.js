@@ -98,6 +98,13 @@ const TOOL_EXTRA_LABELS = {
   think: "思考",
   reasoning: "思考",
   apply_patch: "应用补丁",
+  pi_worker_list_models: "查询执行模型",
+  pi_worker_run: "Pi 协作执行",
+  pi_worker_start: "启动协作任务",
+  pi_worker_wait: "等待协作任务",
+  pi_worker_status: "查看协作状态",
+  pi_worker_message: "追问协作代理",
+  pi_worker_abort: "停止协作任务",
 };
 
 /** 工具行标题：优先沿用会话里已有的中文动作名（读取/编辑/写入…）。 */

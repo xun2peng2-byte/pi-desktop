@@ -24,6 +24,8 @@ function createChannelManager(deps) {
     PiRpcClient,
     AntigravityAcpClient = null,
     antigravityAcp = null,
+    getAcpSessionConfig = null,
+    onAcpChannelActive = null,
     AsyncRevisionCache,
     isChannelBusy,
     isChannelIdle,
@@ -201,6 +203,34 @@ function createChannelManager(deps) {
     return state.activeKey ? pool.get(state.activeKey) : null;
   }
 
+  function extractLiveAntigravityChannelSnapshot(channel) {
+    if (!channel || channel.dead || channel.backend !== ANTIGRAVITY_PROVIDER_ID) return null;
+    const client = channel.client;
+    if (!client || !client.running || !client.sessionId) return null;
+    return {
+      version: client.agentInfo?.version || null,
+      models: Array.isArray(client.acpState?.models) && client.acpState.models.length ? client.acpState.models : null,
+      modes: Array.isArray(client.acpState?.modes) && client.acpState.modes.length ? client.acpState.modes : null,
+    };
+  }
+
+  function getLiveAntigravitySnapshot() {
+    const activeSnap = extractLiveAntigravityChannelSnapshot(activeChannel());
+    if (activeSnap) return activeSnap;
+    for (const channel of pool.values()) {
+      const snap = extractLiveAntigravityChannelSnapshot(channel);
+      if (snap) return snap;
+    }
+    return null;
+  }
+
+  function hasStartingAntigravityChannel() {
+    for (const channel of startingChannels) {
+      if (channel && !channel.dead && channel.backend === ANTIGRAVITY_PROVIDER_ID) return true;
+    }
+    return false;
+  }
+
   function clearPendingUi(channel, id) {
     if (channel && channel.pendingUi) channel.pendingUi.delete(id);
   }
@@ -265,6 +295,16 @@ function createChannelManager(deps) {
     sendToRenderer,
     smokeLog,
     onChannelEvent,
+    onTurnSettled: (channel) => {
+      if (!channel || channel.backend !== ANTIGRAVITY_PROVIDER_ID || !antigravityAcp) return;
+      const liveSnap = extractLiveAntigravityChannelSnapshot(channel);
+      if (liveSnap && typeof antigravityAcp.recordRuntimeSnapshot === "function") {
+        antigravityAcp.recordRuntimeSnapshot(liveSnap);
+      }
+      if (typeof antigravityAcp.scheduleUsageRefresh === "function") {
+        antigravityAcp.scheduleUsageRefresh();
+      }
+    },
     workspaceCheckpoints,
     now,
     runChannelOperation,
@@ -365,6 +405,7 @@ function createChannelManager(deps) {
         sessionsRoot: typeof getSessionsRoot === "function" ? getSessionsRoot() : null,
         binaryPath: antigravityAcp && typeof antigravityAcp.resolveBinary === "function" ? antigravityAcp.resolveBinary() : null,
         permissionMode: antigravityAcp && typeof antigravityAcp.getPermissionMode === "function" ? antigravityAcp.getPermissionMode() : "inherit",
+        getSessionConfig: getAcpSessionConfig,
       })
       : new PiRpcClient();
     const channel = {
@@ -445,6 +486,9 @@ function createChannelManager(deps) {
           models: modelsRes && modelsRes.success && Array.isArray(modelsRes.data?.models) ? modelsRes.data.models : null,
           modes: Array.isArray(stateRes.data?.acpModes) ? stateRes.data.acpModes : null,
         });
+        if (typeof antigravityAcp.warmUsage === "function") {
+          antigravityAcp.warmUsage().catch(() => null);
+        }
       }
       channel.sessionFile = stateRes.data.sessionFile || `ephemeral-${channel.id}`;
       channel.freshEmpty = !forkFrom && !resumeSessionFile && !(stateRes.data && stateRes.data.messageCount > 0);
@@ -490,6 +534,9 @@ function createChannelManager(deps) {
     if (previous && previous !== channel) spares.releaseSpareIfRedundant(previous.cwd);
     spares.releaseSpareIfRedundant(channel.cwd);
     spares.ensurePersistentSpare();
+    if (channel.backend === "antigravity-acp" && typeof onAcpChannelActive === "function") {
+      try { onAcpChannelActive(channel.cwd); } catch { /* ignore prewarm hook error */ }
+    }
   }
 
   function reapPool({ reserveSlots = 0, expiredOnly = false } = {}) {
@@ -711,6 +758,25 @@ function createChannelManager(deps) {
     }
   }
 
+  async function syncAntigravityOrchestration() {
+    for (const channel of [...pool.values()]) {
+      if (!channel || channel.dead || channel.backend !== "antigravity-acp" || !channel.client.running) continue;
+      if (!isChannelIdle(channel)) continue;
+      const res = await runChannelOperation(channel, () =>
+        channel.client.sendCommand({ type: "sync_acp_orchestration" }, { timeoutMs: 30000 }).catch(() => null));
+      if (res && res.success && res.data && res.data.sessionFile && res.data.sessionFile !== channel.sessionFile) {
+        rekeyChannel(channel, res.data.sessionFile);
+      } else {
+        channel.bundleCache.invalidate();
+      }
+    }
+  }
+
+  function listPiModels() {
+    if (cachedPiModels.length) return cachedPiModels.map((item) => ({ ...item }));
+    return fallbackConfiguredPiModels();
+  }
+
   const navigation = createChannelNavigation({
     fs,
     pool,
@@ -800,6 +866,10 @@ function createChannelManager(deps) {
     allChannelsIdle,
     invalidateAllBundles,
     applyAntigravityMode,
+    syncAntigravityOrchestration,
+    getLiveAntigravitySnapshot,
+    hasStartingAntigravityChannel,
+    listPiModels,
     setMaintenanceActive: (enabled) => { state.maintenanceActive = enabled === true; },
     prepareProject: navigation.prepareProject,
     cancelPrepareProject: navigation.cancelPrepareProject,

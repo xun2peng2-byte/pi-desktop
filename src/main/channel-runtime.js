@@ -78,6 +78,7 @@ function createChannelRuntime(ctx) {
     sendToRenderer,
     smokeLog,
     onChannelEvent,
+    onTurnSettled = null,
     workspaceCheckpoints,
     now,
     runChannelOperation,
@@ -607,6 +608,13 @@ function createChannelRuntime(ctx) {
       resolveAbortSettling(channel);
       getReleaseSpareIfRedundant()(channel.cwd);
       if (!autoRetryPending) {
+        if (typeof onTurnSettled === "function") {
+          try {
+            onTurnSettled(channel, { aborted: isAbortedRunEvent });
+          } catch (error) {
+            smokeLog(`turn settled callback failed: ${errorText(error)}`);
+          }
+        }
         if (channel.proxyStale) setTimeout(() => getReapPool()(), 0); // 先把最终事件送到界面，再断开过期频道
         else getReapPool()();
       }

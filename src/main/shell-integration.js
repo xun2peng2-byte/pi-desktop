@@ -7,11 +7,16 @@
 const nodePath = require("node:path");
 
 const SOURCE_DIR = nodePath.join(__dirname, "shell-integration");
-const SCRIPTS = { zsh: [".zshenv", ".zshrc", "integration.zsh"], bash: ["integration.bash"] };
+const SCRIPTS = {
+  zsh: [".zshenv", ".zshrc", "integration.zsh"],
+  bash: ["integration.bash"],
+  powershell: ["integration.ps1"],
+};
 const NONE = Object.freeze({ kind: "", args: [], env: {} });
 
 function integrationKind(file) {
   const base = String(file || "").replace(/\\/g, "/").split("/").pop().replace(/\.exe$/i, "").toLowerCase();
+  if (base === "pwsh" || base === "powershell") return "powershell";
   return Object.hasOwn(SCRIPTS, base) ? base : "";
 }
 
@@ -22,12 +27,13 @@ class ShellIntegration {
     this.targetDir = targetDir;
     this.sourceDir = sourceDir;
     this.enabled = enabled;
+    this.preparedDirs = new Map();
   }
 
   /** 要追加的启动参数与环境变量；不支持的 shell、用户自定义的 shell 或脚本准备失败时照常启动普通终端。 */
-  launch(shell, env) {
+  launch(shell, env, { force = false } = {}) {
     const kind = shell.custom ? "" : integrationKind(shell.file);
-    if (!kind || !this.enabled()) return NONE;
+    if (!kind || (!force && !this.enabled())) return NONE;
     let dir;
     try {
       dir = this.prepare(kind);
@@ -35,10 +41,31 @@ class ShellIntegration {
       return NONE;
     }
     if (kind === "zsh") return { kind, args: [], env: { ZDOTDIR: dir, PI_ZSH_USER_ZDOTDIR: env.ZDOTDIR || "" } };
+    if (kind === "powershell") {
+      return {
+        kind,
+        args: [
+          "-NoExit",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "if (Test-Path -LiteralPath $env:PI_PS_INTEGRATION_SCRIPT) { . $env:PI_PS_INTEGRATION_SCRIPT }",
+        ],
+        env: { PI_PS_INTEGRATION_SCRIPT: this.path.join(dir, "integration.ps1") },
+      };
+    }
     return { kind, args: ["--init-file", this.path.join(dir, "integration.bash")], env: {} };
   }
 
   prepare(kind) {
+    const cached = this.preparedDirs.get(kind);
+    if (cached) {
+      const checkFile = this.path.join(cached, SCRIPTS[kind][0]);
+      if (typeof this.fs.existsSync === "function" && this.fs.existsSync(checkFile)) {
+        return cached;
+      }
+      this.preparedDirs.delete(kind);
+    }
     const dir = this.path.join(this.targetDir, kind);
     this.fs.mkdirSync(dir, { recursive: true });
     for (const name of SCRIPTS[kind]) {
@@ -52,6 +79,7 @@ class ShellIntegration {
       }
       if (current !== content) this.fs.writeFileSync(target, content);
     }
+    this.preparedDirs.set(kind, dir);
     return dir;
   }
 }

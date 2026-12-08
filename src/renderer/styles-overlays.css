@@ -15,6 +15,7 @@
   align-items: center;
   justify-content: center;
   z-index: 100;
+  -webkit-app-region: no-drag;
   animation: fade 0.18s var(--ease);
 }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }

@@ -219,7 +219,13 @@ function toolRowMeta(name, block) {
 }
 
 // 常见内建工具：动作名已经说清楚了，行里不再重复原始工具名（DSH 同样只给动作名）。
-const TOOL_COMMON_NAMES = new Set(["read", "read_image", "edit", "write", "apply_patch", "bash", "run_code", "todo", "todo_batch", "grep", "glob", "web_search", "artifact", "enter_plan_mode", "exit_plan_mode"]);
+const TOOL_COMMON_NAMES = new Set([
+  "read", "read_image", "edit", "write", "apply_patch", "bash", "run_code",
+  "todo", "todo_batch", "grep", "glob", "web_search", "artifact",
+  "enter_plan_mode", "exit_plan_mode",
+  "pi_worker_list_models", "pi_worker_run", "pi_worker_start",
+  "pi_worker_wait", "pi_worker_status", "pi_worker_message", "pi_worker_abort",
+]);
 
 /** 展示用工具名：只有标签不足以区分的工具才补上原始名称，避免行内噪音。 */
 function toolRowKey(name) {
@@ -809,7 +815,7 @@ function activityCategory(item) {
   if (["code", "run_code"].includes(name)) return "code";
   if (name === "web_search") return "webSearch";
   if (["web_fetch", "fetch", "browser"].includes(name)) return "webFetch";
-  if (name === "subagent" || name.startsWith("subagent_")) return "subagents";
+  if (name === "subagent" || name.startsWith("subagent_") || name.startsWith("pi_worker_")) return "subagents";
   if (["todo", "todo_batch", "todo_write", "checklist", "create_goal", "get_goal", "update_goal"].includes(name)) return "plan";
   if (["ask_user_question", "request_user_input"].includes(name)) return "questions";
   return "tools";
@@ -1249,6 +1255,96 @@ function renderTurnArtifacts(el, block) {
   }
 }
 
+function isPiWorkerCardTool(name) {
+  return name === "pi_worker_run" || name === "pi_worker_start" || name === "pi_worker_message";
+}
+
+function renderPiWorkerCard(el, block) {
+  const args = block.args || {};
+  const liveWorker = window.AcpOrchestrator
+    ? AcpOrchestrator.findLatestWorkerForBlock(block)
+    : null;
+  if (liveWorker && liveWorker.id) {
+    block.details = { ...(block.details || {}), workerId: liveWorker.id };
+  }
+  const configuredModel = window.AcpOrchestrator && AcpOrchestrator.getStatus?.()?.resolvedModel;
+  const modelLabel = (liveWorker && (liveWorker.modelName || liveWorker.modelId))
+    || args.model
+    || (configuredModel && (configuredModel.name || configuredModel.id))
+    || "Pi Worker";
+  const actionLabel = block.name === "pi_worker_message"
+    ? "追问返工"
+    : block.name === "pi_worker_start"
+      ? "后台派活"
+      : "委派执行";
+  const titleText = (liveWorker && liveWorker.title)
+    || args.title
+    || (typeof args.task === "string" ? args.task : "")
+    || (typeof args.message === "string" ? args.message : "")
+    || actionLabel;
+
+  let status = block.status || "waiting";
+  if (liveWorker) {
+    if (liveWorker.status === "starting" || liveWorker.status === "running") status = "running";
+    else if (liveWorker.status === "failed" || liveWorker.status === "aborted") status = "error";
+    else if (liveWorker.status === "completed") status = "done";
+  }
+
+  const stateHtml = status === "running"
+    ? '<span class="tool-status running"><span class="spinner"></span></span>'
+    : status === "error"
+      ? '<span class="tool-status error">✗</span>'
+      : status === "done"
+        ? '<span class="tool-status done">✓</span>'
+        : '<span class="tool-status">…</span>';
+
+  const metaParts = [];
+  if (liveWorker && status === "running" && liveWorker.currentActivity) {
+    metaParts.push(clipRowText(liveWorker.currentActivity, 36));
+  } else {
+    metaParts.push(status === "running" ? "运行中" : status === "error" ? "失败" : status === "done" ? "已完成" : "等待中");
+  }
+  if (liveWorker && liveWorker.turnCount > 0) metaParts.push(`${liveWorker.turnCount} 轮`);
+  if (liveWorker && liveWorker.worktree && liveWorker.worktree.branch) metaParts.push(liveWorker.worktree.branch);
+  const secs = liveWorker && liveWorker.durationSec > 0 ? liveWorker.durationSec : block.duration;
+  if (secs != null && secs > 0) metaParts.push(fmtDuration(secs));
+
+  el.className = `tool-card subagent-launch pi-worker-launch st-${status}`;
+  el.removeAttribute("role");
+  el.removeAttribute("tabindex");
+  el.removeAttribute("aria-label");
+  el.innerHTML = `<button type="button" class="tool-header subagent-open" aria-label="打开 Pi 协作详情：${escapeHtml(modelLabel)}">
+    ${stateHtml}
+    <span class="subagent-tool-icon"><svg viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg></span>
+    <span class="tool-name">Pi 协作</span>
+    <span class="subagent-mode">${escapeHtml(modelLabel)}</span>
+    <span class="tool-keyarg">${escapeHtml(clipRowText(titleText, 64))}</span>
+    <span class="tool-meta">${escapeHtml(metaParts.join(" · "))}</span>
+    <span class="subagent-open-icon"><svg viewBox="0 0 16 16"><path d="M5 3.5h7.5V11M12.3 3.7L4 12" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+  </button>`;
+}
+
+function openPiWorkerBlock(block) {
+  if (!block || !window.SubagentPanel) return;
+  const workerId = block.details?.workerId
+    || block.args?.workerId
+    || (window.AcpOrchestrator && AcpOrchestrator.findLatestWorkerForBlock(block)?.id);
+  if (workerId && typeof window.SubagentPanel.openWorker === "function") {
+    const worker = window.AcpOrchestrator ? AcpOrchestrator.getWorker(workerId) : null;
+    window.SubagentPanel.openWorker(workerId, worker);
+    return;
+  }
+  openSubagentBlock(block);
+}
+
+function refreshLivePiWorkerCards() {
+  if (!state || !state.toolBlocks) return;
+  for (const block of state.toolBlocks.values()) {
+    if (!block || !block.el || !isPiWorkerCardTool(block.name)) continue;
+    renderPiWorkerCard(block.el, block);
+  }
+}
+
 function openSubagentBlock(block) {
   if (!window.WorkspaceTabs || !window.SubagentPanel || !block || !block.toolCallId) return;
   window.WorkspaceTabs.openSubagentTab(block.parentFile || state.activeFile, block);
@@ -1340,6 +1436,10 @@ function renderToolCard(el, block) {
   else delete el.dataset.toolCallId;
   if (block.name === "subagent") {
     renderSubagentCard(el, block);
+    return;
+  }
+  if (isPiWorkerCardTool(block.name)) {
+    renderPiWorkerCard(el, block);
     return;
   }
   // 计划模式提交的方案：聊天里的方案卡片，等待用户批准

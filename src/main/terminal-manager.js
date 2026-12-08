@@ -1,13 +1,47 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const os = require("node:os");
+const { execFile } = require("node:child_process");
 const { errorText } = require("./error-text");
+const { discoverProfiles, resolveProfile } = require("./terminal-profiles");
+const { OutputCoalescer } = require("./terminal-output-coalescer");
 
 const MIN_COLS = 10;
 const MAX_COLS = 500;
 const MIN_ROWS = 2;
 const MAX_ROWS = 200;
 const MAX_INPUT_LENGTH = 1024 * 1024;
+const PATH_INDEX_TTL_MS = 60000;
+const WIN_REG_PATH_TTL_MS = 60000;
+const PROFILES_CACHE_TTL_MS = 30000;
+const REG_QUERY_TIMEOUT_MS = 1500;
+const REG_COLD_WAIT_MS = 350;
+const CONPTY_MODERN_BUILD = 22621;
+const CONPTY_DA1_WINDOW_MS = 2000;
+const CONPTY_DA1_MAX_BYTES = 256;
+const CONPTY_DA1_CARRY_TIMEOUT_MS = 60;
+const CONPTY_WORKER_CLEANUP_CLOSE_MS = 80;
+const CONPTY_WORKER_CLEANUP_EXIT_MS = 200;
+const FLOW_HIGH_WATERMARK = 256 * 1024;
+const FLOW_LOW_WATERMARK = 64 * 1024;
+const FLOW_FAILSAFE_RESUME_MS = 1500;
+const WIN_PATHEXT = [".com", ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msc"];
+const SHELL_BUILTINS = new Set([
+  ".", ":", "[", "[[", "alias", "bg", "bind", "break", "builtin", "call", "case", "cat", "cd", "chdir",
+  "clear", "cls", "command", "compgen", "complete", "continue", "copy", "cp", "date", "declare", "del",
+  "diff", "dir", "dirs", "disown", "do", "done", "echo", "elif", "else", "enable", "env", "erase",
+  "esac", "eval", "exec", "exit", "export", "false", "fc", "fg", "fi", "for", "foreach", "ft", "fl",
+  "function", "gal", "gc", "gci", "gcm", "gi", "gl", "gm", "gp", "gv", "h", "hash", "help", "history",
+  "iex", "if", "in", "irm", "iwr", "jobs", "kill", "la", "let", "ll", "local", "logout", "ls", "man",
+  "md", "measure", "mi", "mkdir", "mklink", "more", "move", "mv", "ni", "nohup", "ogv", "oh", "path",
+  "pause", "popd", "printf", "ps", "pushd", "pwd", "r", "rd", "read", "readonly", "rem", "ren", "rename",
+  "return", "ri", "rm", "rmdir", "rni", "rv", "sc", "select", "set", "setlocal", "shift", "shopt", "sl",
+  "sls", "sort", "source", "start", "sudo", "suspend", "sv", "tee", "test", "then", "time", "times",
+  "title", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "until", "ver",
+  "wait", "where", "which", "while", "xargs",
+]);
+const PS_CMDLET_RE = /^(?:get|set|new|remove|add|clear|copy|move|rename|test|select|where|foreach|sort|group|measure|format|out|write|read|start|stop|restart|invoke|import|export|convertto|convertfrom|join|split|resolve|push|pop|enter|exit|enable|disable|install|uninstall|update|find|register|unregister|show|use|wait|watch|reset|open|close|save|send|receive|connect|disconnect|compare|trace|debug|checkpoint)-[a-z][a-z0-9]*$/i;
 
 function clampDimension(value, min, max, fallback) {
   const number = Number(value);
@@ -39,8 +73,270 @@ function shellLabel(file) {
   return base || "Terminal";
 }
 
+function expandWindowsEnvVars(value, env) {
+  const lookup = new Map();
+  for (const [k, v] of Object.entries(env || {})) {
+    if (typeof v === "string") lookup.set(k.toLowerCase(), v);
+  }
+  return String(value || "").replace(/%([^%]+)%/g, (match, name) => {
+    const found = lookup.get(String(name).toLowerCase());
+    return found !== undefined ? found : match;
+  });
+}
+
+function queryWindowsRegistryPathValueAsync(key) {
+  return new Promise((resolve) => {
+    try {
+      execFile("reg.exe", ["query", key, "/v", "Path"], {
+        encoding: "utf8",
+        timeout: REG_QUERY_TIMEOUT_MS,
+        windowsHide: true,
+      }, (error, stdout) => {
+        if (error || !stdout) {
+          resolve("");
+          return;
+        }
+        const match = String(stdout).match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.+)$/im);
+        resolve(match ? match[1].trim() : "");
+      });
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+/**
+ * 合并 Windows 注册表最新 Machine + User PATH 与当前进程 PATH：
+ * 解决父进程（如 IDE / 旧资源管理器）启动早于 CLI 工具（如 agy / uv / cargo）安装导致终端找不到命令的问题。
+ */
+function mergeWindowsPathEntries(processPath, machinePath, userPath, env) {
+  const combined = [
+    ...String(processPath || "").split(";"),
+    ...expandWindowsEnvVars(machinePath, env).split(";"),
+    ...expandWindowsEnvVars(userPath, env).split(";"),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const raw of combined) {
+    const clean = raw.trim().replace(/^"|"$/g, "");
+    if (!clean) continue;
+    const norm = clean.replace(/[\\/]+$/, "").toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(clean);
+  }
+  return out.join(";");
+}
+
+function findEnvPathKey(env) {
+  for (const key of Object.keys(env || {})) {
+    if (key.toLowerCase() === "path") return key;
+  }
+  return "PATH";
+}
+
+// 剥离从外部宿主终端（Warp / Windows Terminal / iTerm2 / PyCharm / Kitty / WezTerm / Ghostty 等）
+// 继承来的终端身份与私有协议环境变量，避免内嵌 xterm.js 里的 CLI（如 agy / claude）误判终端能力。
+const FOREIGN_TERMINAL_ENV_EXACT = new Set([
+  "term_program",
+  "term_program_version",
+  "term_session_id",
+  "wt_session",
+  "wt_profile_id",
+  "lc_terminal",
+  "lc_terminal_version",
+  "terminal_emulator",
+  "vscode_shell_integration",
+]);
+const FOREIGN_TERMINAL_ENV_PREFIXES = [
+  "warp_",
+  "iterm_",
+  "kitty_",
+  "wezterm_",
+  "ghostty_",
+  "alacritty_",
+  "konsole_",
+];
+
+function stripForeignTerminalEnv(env) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(env || {})) {
+    const low = key.toLowerCase();
+    if (FOREIGN_TERMINAL_ENV_EXACT.has(low)) continue;
+    if (FOREIGN_TERMINAL_ENV_PREFIXES.some((prefix) => low.startsWith(prefix))) continue;
+    cleaned[key] = value;
+  }
+  return cleaned;
+}
+
+function parseWindowsBuildNumber(release = os.release()) {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(String(release || ""));
+  return match ? parseInt(match[3], 10) : 0;
+}
+
+function detectWindowsPtyMeta(release = os.release(), { useConptyDll = false } = {}) {
+  const buildNumber = parseWindowsBuildNumber(release);
+  if (useConptyDll) {
+    return {
+      backend: "conpty",
+      buildNumber: Math.max(buildNumber || 0, CONPTY_MODERN_BUILD),
+    };
+  }
+  if (!(buildNumber > 0)) return { backend: "conpty" };
+  return {
+    backend: buildNumber >= 18309 ? "conpty" : "winpty",
+    buildNumber,
+  };
+}
+
+/** 检测 node-pty 是否随包内置现代 OpenConsole（conpty.dll + OpenConsole.exe）。 */
+function hasBundledConptyDll({ fsModule, pathModule, platform = process.platform, arch = process.arch } = {}) {
+  if (platform !== "win32" || !fsModule || !pathModule || typeof fsModule.existsSync !== "function") return false;
+  try {
+    const pkgPath = require.resolve("node-pty/package.json");
+    const conptyDir = pathModule.join(pathModule.dirname(pkgPath), "prebuilds", `${platform}-${arch}`, "conpty");
+    return fsModule.existsSync(pathModule.join(conptyDir, "conpty.dll"))
+      && fsModule.existsSync(pathModule.join(conptyDir, "OpenConsole.exe"));
+  } catch {
+    return false;
+  }
+}
+
+function isPriorityControlInput(data) {
+  return typeof data === "string" && (data.includes("\x03") || data.includes("\x04") || data.includes("\x1c"));
+}
+
+/**
+ * 现代 OpenConsole（conpty.dll）启动后会立刻发一次 DA1 探测（ESC[c）并等待最多 3 秒。
+ * 块视图模式下 xterm 尚未挂载到 DOM，若不即时应答会导致新建终端卡顿 3 秒；
+ * 同时若后端应答后仍把这条初始 ESC[c 透传给已挂载的 xterm，会触发二次应答打印垃圾字符 `1;2c`。
+ * 本拦截器仅在启动窗口内截获并应答首次 ConPTY DA1，之后彻底透传不影响任何 TUI 探测。
+ */
+function createConptyDa1Interceptor({ writeReply, now = () => Date.now() }) {
+  let pending = true;
+  let seenBytes = 0;
+  let carry = "";
+  const createdAt = now();
+
+  const finish = () => {
+    pending = false;
+    const tail = carry;
+    carry = "";
+    return tail;
+  };
+
+  return {
+    isPending: () => pending,
+    hasCarry: () => carry.length > 0,
+    flushCarry() {
+      return finish();
+    },
+    process(chunk) {
+      if (!pending || typeof chunk !== "string" || !chunk) return chunk;
+      const text = carry + chunk;
+      carry = "";
+
+      if ((now() - createdAt) > CONPTY_DA1_WINDOW_MS || seenBytes > CONPTY_DA1_MAX_BYTES || text.includes("\x1b]133;")) {
+        pending = false;
+        return text;
+      }
+
+      const match = /\x1b\[0?c/.exec(text);
+      if (match) {
+        pending = false;
+        try {
+          writeReply("\x1b[?1;2c");
+        } catch {
+          // PTY 可能在启动瞬间已关闭
+        }
+        return text.slice(0, match.index) + text.slice(match.index + match[0].length);
+      }
+
+      seenBytes += text.length;
+      if (text.endsWith("\x1b[0")) {
+        carry = "\x1b[0";
+        return text.slice(0, -3);
+      }
+      if (text.endsWith("\x1b[")) {
+        carry = "\x1b[";
+        return text.slice(0, -2);
+      }
+      if (text.endsWith("\x1b")) {
+        carry = "\x1b";
+        return text.slice(0, -1);
+      }
+      return text;
+    },
+  };
+}
+
+function attachSafeSocketErrorGuard(socket) {
+  if (!socket || typeof socket.on !== "function" || socket.__piErrorGuarded) return;
+  socket.__piErrorGuarded = true;
+  socket.on("error", () => {});
+}
+
+/**
+ * 规避 node-pty@1.1.0 在 useConptyDll: true 下的两个已知缺陷：
+ * 1) 空闲会话 kill() 时仅在收到下一次 outSocket 'data' 才 dispose worker，导致 conoutSocketWorker 线程永久泄漏；
+ * 2) 若在 _isReady 之前关闭会话，WindowsTerminal.kill() 仅压入 _deferreds 队列，不会立即终止进程。
+ */
+function scheduleConptyWorkerCleanup(terminal, delayMs) {
+  const agent = terminal && terminal._agent;
+  if (!agent || !agent._useConptyDll) return;
+  const worker = agent._conoutSocketWorker;
+  const outSocket = agent._outSocket;
+  const inSocket = agent._inSocket;
+  const timer = setTimeout(() => {
+    attachSafeSocketErrorGuard(outSocket);
+    attachSafeSocketErrorGuard(inSocket);
+    try { inSocket?.destroy?.(); } catch { /* 已关闭 */ }
+    try { outSocket?.destroy?.(); } catch { /* 已关闭 */ }
+    try { worker?.dispose?.(); } catch { /* 已释放 */ }
+    try { worker?._worker?.terminate?.()?.catch?.(() => {}); } catch { /* 已退出 */ }
+  }, delayMs);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+function addEntriesToBinarySet(entries, set, isWin) {
+  for (const name of entries) {
+    if (!name || typeof name !== "string") continue;
+    if (isWin) {
+      const lower = name.toLowerCase();
+      set.add(lower);
+      for (const ext of WIN_PATHEXT) {
+        if (lower.endsWith(ext) && lower.length > ext.length) {
+          set.add(lower.slice(0, -ext.length));
+          break;
+        }
+      }
+    } else {
+      set.add(name);
+    }
+  }
+}
+
 class TerminalManager {
-  constructor({ pty, fs, path, platform, env, homeDir, integration = null, completion = null, ai = null, suggestMode = () => "off" }) {
+  constructor({
+    pty,
+    fs,
+    path,
+    platform,
+    env,
+    homeDir,
+    integration = null,
+    completion = null,
+    ai = null,
+    workflows = null,
+    bundledBashPath = "",
+    suggestMode = () => "off",
+    osRelease = undefined,
+    useConptyDll = undefined,
+    outputCoalesceMs = undefined,
+    outputMaxBatchBytes = undefined,
+    flowHighWatermark = FLOW_HIGH_WATERMARK,
+    flowLowWatermark = FLOW_LOW_WATERMARK,
+  }) {
     this.pty = pty;
     this.fs = fs;
     this.path = path;
@@ -50,23 +346,156 @@ class TerminalManager {
     this.integration = integration;
     this.completion = completion;
     this.ai = ai;
+    this.workflows = workflows;
+    this.bundledBashPath = bundledBashPath;
     this.suggestMode = suggestMode;
+    this.osRelease = osRelease;
+    this.outputCoalesceMs = outputCoalesceMs;
+    this.outputMaxBatchBytes = outputMaxBatchBytes;
+    this.flowHighWatermark = Math.max(8192, Number(flowHighWatermark) || FLOW_HIGH_WATERMARK);
+    this.flowLowWatermark = Math.max(2048, Math.min(this.flowHighWatermark - 1024, Number(flowLowWatermark) || FLOW_LOW_WATERMARK));
+
+    if (typeof useConptyDll === "boolean") {
+      this.useConptyDll = useConptyDll;
+    } else {
+      const envPref = String((env && env.PI_DESKTOP_CONPTY_DLL) || "").trim().toLowerCase();
+      const disabledByEnv = envPref === "0" || envPref === "false" || envPref === "off";
+      const build = parseWindowsBuildNumber(osRelease);
+      const supportsConpty = build === 0 || build >= 18309;
+      const isRealPty = !!(pty && typeof pty.fork === "function");
+      this.useConptyDll = platform === "win32"
+        && !disabledByEnv
+        && supportsConpty
+        && isRealPty
+        && hasBundledConptyDll({ fsModule: fs, pathModule: path, platform, arch: process.arch });
+    }
+
     this.sessions = new Map();
     this.destroyBound = new Set();
+    this.pathIndexCache = new Map();
+    this.pathIndexInflight = new Map();
+    this.winRegPathCache = null;
+    this.winRegPathPromise = null;
+    this.profilesCache = null;
+  }
+
+  refreshWindowsRegistryPathsAsync() {
+    if (this.platform !== "win32" || this.env !== process.env) return Promise.resolve(null);
+    const now = Date.now();
+    if (this.winRegPathCache && now - this.winRegPathCache.time < WIN_REG_PATH_TTL_MS) {
+      return Promise.resolve(this.winRegPathCache);
+    }
+    if (this.winRegPathPromise) return this.winRegPathPromise;
+    this.winRegPathPromise = Promise.all([
+      queryWindowsRegistryPathValueAsync("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),
+      queryWindowsRegistryPathValueAsync("HKCU\\Environment"),
+    ])
+      .then(([machine, user]) => {
+        this.winRegPathCache = { time: Date.now(), machine, user };
+        return this.winRegPathCache;
+      })
+      .catch(() => this.winRegPathCache)
+      .finally(() => {
+        this.winRegPathPromise = null;
+      });
+    return this.winRegPathPromise;
+  }
+
+  async ensureWindowsRegistryPathsAsync(waitMs = REG_COLD_WAIT_MS) {
+    if (this.platform !== "win32" || this.env !== process.env) return null;
+    const now = Date.now();
+    if (this.winRegPathCache) {
+      if (now - this.winRegPathCache.time >= WIN_REG_PATH_TTL_MS) {
+        this.refreshWindowsRegistryPathsAsync().catch(() => {});
+      }
+      return this.winRegPathCache;
+    }
+    const refresh = this.refreshWindowsRegistryPathsAsync();
+    let timer;
+    return Promise.race([
+      refresh.finally(() => clearTimeout(timer)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(this.winRegPathCache), waitMs);
+        if (typeof timer.unref === "function") timer.unref();
+      }),
+    ]);
+  }
+
+  getCachedWindowsRegistryPaths() {
+    if (this.platform !== "win32" || this.env !== process.env) return null;
+    const now = Date.now();
+    if (!this.winRegPathCache || now - this.winRegPathCache.time >= WIN_REG_PATH_TTL_MS) {
+      this.refreshWindowsRegistryPathsAsync().catch(() => {});
+    }
+    return this.winRegPathCache;
+  }
+
+  buildSpawnEnv(extra = {}) {
+    const merged = stripForeignTerminalEnv(this.env);
+    let winPathMerged = false;
+    if (this.platform === "win32") {
+      const reg = this.getCachedWindowsRegistryPaths();
+      if (reg && (reg.machine || reg.user)) {
+        const pathKey = findEnvPathKey(merged);
+        const mergedPath = mergeWindowsPathEntries(merged[pathKey] || merged.PATH || merged.Path || "", reg.machine, reg.user, merged);
+        // 清理大小写冲突的 Path / PATH 键，只保留单一标准键
+        for (const k of Object.keys(merged)) {
+          if (k.toLowerCase() === "path" && k !== pathKey) delete merged[k];
+        }
+        merged[pathKey] = mergedPath;
+        winPathMerged = true;
+      }
+    }
+    return {
+      ...merged,
+      ...extra,
+      ...(winPathMerged ? { PI_WIN_PATH_MERGED: "1" } : {}),
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      TERM_PROGRAM: "pi-desktop",
+    };
   }
 
   registerIpc(ipcMain) {
-    ipcMain.handle("terminal:create", (event, payload) => this.result(() => this.create(event.sender, payload)));
+    // 异步预热 Windows 注册表 PATH 缓存，避免首次新建终端或键入校验时主线程阻塞
+    if (this.platform === "win32" && this.env === process.env) {
+      this.refreshWindowsRegistryPathsAsync().catch(() => {});
+    }
+    ipcMain.handle("terminal:create", async (event, payload) => {
+      try {
+        await this.ensureWindowsRegistryPathsAsync();
+        return { ok: true, ...this.create(event.sender, payload) };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
+    ipcMain.handle("terminal:profiles", () => this.result(() => this.listProfiles()));
     // 每次按键一条消息：单向发送，不为每个字符往返一次 Promise；会话已结束等失败直接忽略。
     ipcMain.on("terminal:write", (event, id, data) => { this.result(() => this.write(event.sender, id, data)); });
+    // 渲染层消费终端数据后的轻量背压回执，用于高吞吐流控（pause/resume）
+    ipcMain.on("terminal:ack", (event, id, bytes) => { this.ack(event.sender, id, bytes); });
     ipcMain.handle("terminal:resize", (event, id, cols, rows) => this.result(() => this.resize(event.sender, id, cols, rows)));
     ipcMain.handle("terminal:kill", (event, id) => this.result(() => this.kill(event.sender, id)));
     ipcMain.handle("terminal:status", (event, id) => this.result(() => this.status(event.sender, id)));
     ipcMain.handle("terminal:remember", (event, id, command) => this.result(() => this.remember(event.sender, id, command)));
+    ipcMain.handle("terminal:history", async (event, id, options) => {
+      try {
+        return { ok: true, ...(await this.getHistory(event.sender, id, options)) };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
     ipcMain.handle("terminal:aiCancel", (event, id) => this.result(() => this.cancelAi(event.sender, id)));
     ipcMain.handle("terminal:ai", async (event, id, request) => {
       try {
         return await this.generateCommand(event.sender, id, request);
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
+    ipcMain.handle("terminal:aiDiagnose", async (event, id, request) => {
+      try {
+        return await this.diagnoseBlock(event.sender, id, request);
       } catch (error) {
         return { ok: false, error: errorText(error) };
       }
@@ -78,6 +507,43 @@ class TerminalManager {
         return { ok: false, error: errorText(error) };
       }
     });
+    ipcMain.handle("terminal:validate", async (event, id, request) => {
+      try {
+        return { ok: true, ...(await this.validateInputAsync(event.sender, id, request)) };
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
+    ipcMain.handle("terminal:workflowsList", (_event, cwd) => this.result(() => ({
+      workflows: this.workflows ? this.workflows.list(typeof cwd === "string" ? cwd : "") : [],
+    })));
+    ipcMain.handle("terminal:workflowsSave", (_event, workflow) => this.result(() => {
+      if (!this.workflows) throw new Error("工作流服务不可用");
+      return { workflow: this.workflows.save(workflow) };
+    }));
+    ipcMain.handle("terminal:workflowsDelete", (_event, id) => this.result(() => {
+      if (!this.workflows) throw new Error("工作流服务不可用");
+      return this.workflows.remove(id);
+    }));
+    ipcMain.handle("terminal:workflowsImportYaml", (_event, yamlText) => this.result(() => {
+      if (!this.workflows) throw new Error("工作流服务不可用");
+      return this.workflows.importYaml(yamlText);
+    }));
+  }
+
+  listProfiles({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && this.profilesCache && this.profilesCache.env === this.env && (now - this.profilesCache.time) < PROFILES_CACHE_TTL_MS) {
+      return this.profilesCache.value;
+    }
+    const value = discoverProfiles({
+      platform: this.platform,
+      env: this.env,
+      existsSync: (file) => this.fs.existsSync(file),
+      bundledBashPath: this.bundledBashPath,
+    });
+    this.profilesCache = { env: this.env, time: now, value };
+    return value;
   }
 
   result(action) {
@@ -88,41 +554,236 @@ class TerminalManager {
     }
   }
 
+  detectRuntimeLabel(cwd) {
+    if (!cwd || !this.fs || !this.path) return "";
+    let cur = cwd;
+    for (let depth = 0; depth < 5 && cur; depth += 1) {
+      try {
+        if (this.fs.existsSync(this.path.join(cur, "package.json"))) {
+          return process.versions && process.versions.node ? `v${process.versions.node}` : "";
+        }
+      } catch {
+        break;
+      }
+      const parent = this.path.dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+    return "";
+  }
+
   create(sender, payload = {}) {
     if (!sender || typeof sender.id !== "number") throw new TypeError("终端窗口无效");
     const cwd = this.resolveCwd(payload.cwd);
     const cols = clampDimension(payload.cols, MIN_COLS, MAX_COLS, 100);
     const rows = clampDimension(payload.rows, MIN_ROWS, MAX_ROWS, 30);
-    const shell = selectShell({
-      platform: this.platform,
-      env: this.env,
-      existsSync: (file) => this.fs.existsSync(file),
-    });
-    const integration = this.integration ? this.integration.launch(shell, this.env) : { kind: "", args: [], env: {} };
+    let shell;
+    let profileId = "";
+    if (typeof payload.profileId === "string" && payload.profileId.trim()) {
+      const { profiles } = this.listProfiles();
+      const chosen = resolveProfile(profiles, payload.profileId);
+      if (chosen) {
+        shell = { file: chosen.file, args: [...chosen.args], label: chosen.label, custom: !!chosen.custom };
+        profileId = chosen.id;
+      }
+    }
+    if (!shell) {
+      shell = selectShell({
+        platform: this.platform,
+        env: this.env,
+        existsSync: (file) => this.fs.existsSync(file),
+      });
+    }
+    const forceIntegration = payload.shellIntegration === true;
+    const integration = this.integration
+      ? this.integration.launch(shell, this.env, { force: forceIntegration })
+      : { kind: "", args: [], env: {} };
     const id = crypto.randomUUID();
-    const terminal = this.pty.spawn(shell.file, [...shell.args, ...integration.args], {
+    const spawnEnv = this.buildSpawnEnv(integration.env);
+    let usedConptyDll = this.useConptyDll;
+    const spawnArgs = [...shell.args, ...integration.args];
+    const baseSpawnOptions = {
       name: "xterm-256color",
       cols,
       rows,
       cwd,
-      env: {
-        ...this.env,
-        ...integration.env,
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
+      env: spawnEnv,
+    };
+    let terminal;
+    try {
+      terminal = this.pty.spawn(shell.file, spawnArgs, usedConptyDll ? { ...baseSpawnOptions, useConptyDll: true } : baseSpawnOptions);
+    } catch (error) {
+      if (!usedConptyDll) throw error;
+      // 某些受限策略环境可能拦截内置 OpenConsole.exe / conpty.dll；回退系统默认 ConPTY 保证终端仍可启动
+      usedConptyDll = false;
+      terminal = this.pty.spawn(shell.file, spawnArgs, baseSpawnOptions);
+    }
+    if (terminal && terminal._agent) {
+      attachSafeSocketErrorGuard(terminal._agent._inSocket);
+    }
+
+    const session = {
+      id,
+      ownerId: sender.id,
+      sender,
+      terminal,
+      cwd,
+      cols,
+      rows,
+      shell: shell.label,
+      shellFile: shell.file,
+      profileId,
+      integration: integration.kind,
+      useConptyDll: usedConptyDll,
+      closed: false,
+      flowControlEnabled: payload.flowControl === true,
+      unackedBytes: 0,
+      paused: false,
+      flowResumeTimer: null,
+      da1CarryTimer: null,
+      da1Interceptor: null,
+      coalescer: null,
+    };
+
+    if (usedConptyDll) {
+      session.da1Interceptor = createConptyDa1Interceptor({
+        writeReply: (reply) => {
+          if (!session.closed) session.terminal.write(reply);
+        },
+      });
+    }
+
+    session.coalescer = new OutputCoalescer({
+      intervalMs: this.outputCoalesceMs,
+      maxBytes: this.outputMaxBatchBytes,
+      onFlush: (chunk) => {
+        if (session.closed || !chunk) return;
+        this.send(session, "terminal:data", { id, data: chunk });
+        if (session.flowControlEnabled) {
+          session.unackedBytes += chunk.length;
+          if (!session.paused && session.unackedBytes >= this.flowHighWatermark) {
+            this.pauseSession(session);
+          }
+        }
       },
     });
-    const session = { id, ownerId: sender.id, sender, terminal, cwd, shell: shell.label, shellFile: shell.file, integration: integration.kind, closed: false };
+
     this.sessions.set(id, session);
     this.bindSender(sender);
-    terminal.onData((data) => this.send(session, "terminal:data", { id, data }));
+
+    terminal.onData((data) => {
+      if (session.closed || typeof data !== "string" || !data) return;
+      let out = data;
+      if (session.da1Interceptor && session.da1Interceptor.isPending()) {
+        if (session.da1CarryTimer) {
+          clearTimeout(session.da1CarryTimer);
+          session.da1CarryTimer = null;
+        }
+        out = session.da1Interceptor.process(out);
+        if (session.da1Interceptor.hasCarry()) {
+          session.da1CarryTimer = setTimeout(() => {
+            session.da1CarryTimer = null;
+            if (session.closed || !session.da1Interceptor) return;
+            const tail = session.da1Interceptor.flushCarry();
+            if (tail) session.coalescer?.push(tail);
+          }, CONPTY_DA1_CARRY_TIMEOUT_MS);
+          if (typeof session.da1CarryTimer.unref === "function") session.da1CarryTimer.unref();
+        }
+      }
+      if (out) session.coalescer.push(out);
+    });
+
     terminal.onExit(({ exitCode, signal }) => {
       if (session.closed) return;
+      if (session.da1CarryTimer) {
+        clearTimeout(session.da1CarryTimer);
+        session.da1CarryTimer = null;
+      }
+      if (session.da1Interceptor && session.da1Interceptor.hasCarry()) {
+        const tail = session.da1Interceptor.flushCarry();
+        if (tail) session.coalescer?.push(tail);
+      }
+      // 退出前先把缓冲区末尾数据（如 OSC 133;D 与最后几行输出）同步刷出，确保顺序不乱、不丢尾部输出
+      session.coalescer?.flush();
       session.closed = true;
+      this.clearSessionTimers(session);
+      session.coalescer?.dispose();
       this.sessions.delete(id);
+      if (session.useConptyDll) scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_EXIT_MS);
       this.send(session, "terminal:exit", { id, exitCode, signal });
     });
-    return { id, cwd, shell: shell.label, integration: integration.kind, suggest: integration.kind ? this.suggestMode() : "off" };
+
+    return {
+      id,
+      cwd,
+      shell: shell.label,
+      profileId,
+      integration: integration.kind,
+      suggest: integration.kind ? this.suggestMode() : "off",
+      runtimeLabel: this.detectRuntimeLabel(cwd),
+      windowsPty: this.platform === "win32"
+        ? detectWindowsPtyMeta(this.osRelease, { useConptyDll: usedConptyDll })
+        : null,
+    };
+  }
+
+  pauseSession(session) {
+    if (!session || session.closed || session.paused) return;
+    if (typeof session.terminal.pause !== "function") return;
+    try {
+      session.terminal.pause();
+      session.paused = true;
+      if (session.flowResumeTimer) clearTimeout(session.flowResumeTimer);
+      session.flowResumeTimer = setTimeout(() => {
+        session.flowResumeTimer = null;
+        if (!session.closed && session.paused) {
+          session.unackedBytes = 0;
+          this.resumeSession(session);
+        }
+      }, FLOW_FAILSAFE_RESUME_MS);
+      if (typeof session.flowResumeTimer.unref === "function") session.flowResumeTimer.unref();
+    } catch {
+      session.paused = false;
+    }
+  }
+
+  resumeSession(session) {
+    if (!session || !session.paused) return;
+    if (session.flowResumeTimer) {
+      clearTimeout(session.flowResumeTimer);
+      session.flowResumeTimer = null;
+    }
+    session.paused = false;
+    if (session.closed || typeof session.terminal.resume !== "function") return;
+    try {
+      session.terminal.resume();
+    } catch {
+      // PTY 可能已结束
+    }
+  }
+
+  clearSessionTimers(session) {
+    if (session.flowResumeTimer) {
+      clearTimeout(session.flowResumeTimer);
+      session.flowResumeTimer = null;
+    }
+    if (session.da1CarryTimer) {
+      clearTimeout(session.da1CarryTimer);
+      session.da1CarryTimer = null;
+    }
+  }
+
+  ack(sender, id, bytes) {
+    if (!sender || typeof sender.id !== "number" || typeof id !== "string" || !id) return;
+    const session = this.sessions.get(id);
+    if (!session || session.ownerId !== sender.id || session.closed) return;
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return;
+    session.flowControlEnabled = true;
+    session.unackedBytes = Math.max(0, session.unackedBytes - Math.floor(n));
+    if (session.paused && session.unackedBytes <= this.flowLowWatermark) {
+      this.resumeSession(session);
+    }
   }
 
   resolveCwd(value) {
@@ -157,16 +818,25 @@ class TerminalManager {
   write(sender, id, data) {
     if (typeof data !== "string") throw new TypeError("终端输入无效");
     if (data.length > MAX_INPUT_LENGTH) throw new Error("终端输入过长");
-    this.ownedSession(sender, id).terminal.write(data);
+    const session = this.ownedSession(sender, id);
+    if (isPriorityControlInput(data)) {
+      // Ctrl+C / Ctrl+D / Ctrl+\ 高优放行：立即解除流控暂停并取消下帧合并延迟，避免被输出管道反压拖慢
+      session.unackedBytes = 0;
+      this.resumeSession(session);
+      session.coalescer?.prioritizeNext();
+    }
+    session.terminal.write(data);
     return {};
   }
 
   resize(sender, id, cols, rows) {
     const session = this.ownedSession(sender, id);
-    session.terminal.resize(
-      clampDimension(cols, MIN_COLS, MAX_COLS, 100),
-      clampDimension(rows, MIN_ROWS, MAX_ROWS, 30)
-    );
+    const nextCols = clampDimension(cols, MIN_COLS, MAX_COLS, 100);
+    const nextRows = clampDimension(rows, MIN_ROWS, MAX_ROWS, 30);
+    if (session.cols === nextCols && session.rows === nextRows) return {};
+    session.cols = nextCols;
+    session.rows = nextRows;
+    session.terminal.resize(nextCols, nextRows);
     return {};
   }
 
@@ -213,7 +883,305 @@ class TerminalManager {
         // Keep the directory the terminal started in.
       }
     }
-    return this.ai.generate(id, { request: payload.request, cwd, shell: session.shell, sessionModel: payload.sessionModel });
+    return this.ai.generate(id, {
+      request: payload.request,
+      cwd,
+      shell: session.shell,
+      sessionModel: payload.sessionModel,
+      contextBlocks: Array.isArray(payload.contextBlocks) ? payload.contextBlocks : [],
+    });
+  }
+
+  /** 异步非阻塞校验输入行中的命令与路径（IPC 热路径，彻底消除主进程同步 I/O 卡顿）。 */
+  async validateInputAsync(sender, id, request = {}) {
+    const session = id && this.sessions.has(id) ? this.ownedSession(sender, id) : null;
+    const payload = request && typeof request === "object" ? request : {};
+    const cwd = await this.resolveExistingDirAsync(payload.cwd, (session && session.cwd) || this.homeDir);
+    let rawPath = typeof payload.path === "string" && payload.path ? payload.path : (this.env.PATH || this.env.Path || "");
+    if (this.platform === "win32") {
+      const reg = this.getCachedWindowsRegistryPaths();
+      if (reg && (reg.machine || reg.user)) {
+        rawPath = mergeWindowsPathEntries(rawPath, reg.machine, reg.user, this.env);
+      }
+    }
+    const binIndex = await this.getPathBinaryIndexAsync(rawPath);
+    const isWin = this.platform === "win32";
+    const isPs = session && session.integration === "powershell";
+
+    const commandsOut = {};
+    const reqCmds = Array.isArray(payload.commands) ? payload.commands.slice(0, 12) : [];
+    await Promise.all(reqCmds.map(async (raw) => {
+      const cmd = typeof raw === "string" ? raw.trim() : "";
+      if (!cmd || cmd.length > 260) return;
+      commandsOut[cmd] = await this.commandExistsAsync(cmd, { cwd, binIndex, isWin, isPs });
+    }));
+
+    const pathsOut = {};
+    const reqPaths = Array.isArray(payload.paths) ? payload.paths.slice(0, 16) : [];
+    await Promise.all(reqPaths.map(async (raw) => {
+      const token = typeof raw === "string" ? raw.trim() : "";
+      if (!token || token.length > 512) return;
+      pathsOut[token] = await this.pathTokenExistsAsync(token, cwd);
+    }));
+
+    return { commands: commandsOut, paths: pathsOut };
+  }
+
+  /** 校验输入行中的命令是否可执行、路径是否存在（同步兼容入口，供直接单测调用）。 */
+  validateInput(sender, id, request = {}) {
+    const session = id && this.sessions.has(id) ? this.ownedSession(sender, id) : null;
+    const payload = request && typeof request === "object" ? request : {};
+    const cwd = this.resolveExistingDir(payload.cwd, (session && session.cwd) || this.homeDir);
+    let rawPath = typeof payload.path === "string" && payload.path ? payload.path : (this.env.PATH || this.env.Path || "");
+    if (this.platform === "win32") {
+      const reg = this.getCachedWindowsRegistryPaths();
+      if (reg && (reg.machine || reg.user)) {
+        rawPath = mergeWindowsPathEntries(rawPath, reg.machine, reg.user, this.env);
+      }
+    }
+    const binIndex = this.getPathBinaryIndex(rawPath);
+    const isWin = this.platform === "win32";
+    const isPs = session && session.integration === "powershell";
+
+    const commandsOut = {};
+    const reqCmds = Array.isArray(payload.commands) ? payload.commands.slice(0, 12) : [];
+    for (const raw of reqCmds) {
+      const cmd = typeof raw === "string" ? raw.trim() : "";
+      if (!cmd || cmd.length > 260) continue;
+      commandsOut[cmd] = this.commandExists(cmd, { cwd, binIndex, isWin, isPs });
+    }
+
+    const pathsOut = {};
+    const reqPaths = Array.isArray(payload.paths) ? payload.paths.slice(0, 16) : [];
+    for (const raw of reqPaths) {
+      const token = typeof raw === "string" ? raw.trim() : "";
+      if (!token || token.length > 512) continue;
+      pathsOut[token] = this.pathTokenExists(token, cwd);
+    }
+
+    return { commands: commandsOut, paths: pathsOut };
+  }
+
+  resolveExistingDir(candidate, fallback) {
+    if (typeof candidate === "string" && candidate.trim() && this.path.isAbsolute(candidate)) {
+      try {
+        if (this.fs.statSync(candidate).isDirectory()) return candidate;
+      } catch {
+        // 回退默认目录
+      }
+    }
+    return fallback;
+  }
+
+  async resolveExistingDirAsync(candidate, fallback) {
+    if (typeof candidate === "string" && candidate.trim() && this.path.isAbsolute(candidate)) {
+      const statAsync = this.fs && this.fs.promises && typeof this.fs.promises.stat === "function"
+        ? this.fs.promises.stat
+        : null;
+      if (!statAsync) return this.resolveExistingDir(candidate, fallback);
+      try {
+        if ((await statAsync(candidate)).isDirectory()) return candidate;
+      } catch {
+        // 回退默认目录
+      }
+    }
+    return fallback;
+  }
+
+  _uniquePathDirs(rawPath) {
+    const isWin = this.platform === "win32";
+    const sep = isWin ? ";" : ":";
+    const dirs = String(rawPath || "").split(sep).map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
+    const seenDirs = new Set();
+    const out = [];
+    for (const dir of dirs) {
+      const dirKey = isWin ? dir.toLowerCase() : dir;
+      if (seenDirs.has(dirKey)) continue;
+      seenDirs.add(dirKey);
+      out.push(dir);
+    }
+    return out;
+  }
+
+  getPathBinaryIndex(rawPath) {
+    const key = String(rawPath || "");
+    const now = Date.now();
+    const cached = this.pathIndexCache.get(key);
+    if (cached && now - cached.time < PATH_INDEX_TTL_MS) return cached.set;
+    const set = new Set();
+    const isWin = this.platform === "win32";
+    for (const dir of this._uniquePathDirs(key)) {
+      let entries;
+      try {
+        entries = typeof this.fs.readdirSync === "function" ? this.fs.readdirSync(dir) : [];
+      } catch {
+        continue;
+      }
+      addEntriesToBinarySet(entries, set, isWin);
+    }
+    this.pathIndexCache.set(key, { time: now, set });
+    if (this.pathIndexCache.size > 16) this.pathIndexCache.delete(this.pathIndexCache.keys().next().value);
+    return set;
+  }
+
+  async getPathBinaryIndexAsync(rawPath) {
+    const key = String(rawPath || "");
+    const now = Date.now();
+    const cached = this.pathIndexCache.get(key);
+    if (cached && now - cached.time < PATH_INDEX_TTL_MS) return cached.set;
+
+    const readdirAsync = this.fs && this.fs.promises && typeof this.fs.promises.readdir === "function"
+      ? this.fs.promises.readdir
+      : null;
+    if (!readdirAsync) return this.getPathBinaryIndex(key);
+
+    if (this.pathIndexInflight.has(key)) {
+      return cached ? cached.set : this.pathIndexInflight.get(key);
+    }
+
+    const isWin = this.platform === "win32";
+    const dirs = this._uniquePathDirs(key);
+    const task = Promise.all(dirs.map((dir) => readdirAsync(dir).catch(() => [])))
+      .then((results) => {
+        const set = new Set();
+        for (const entries of results) addEntriesToBinarySet(entries, set, isWin);
+        this.pathIndexCache.set(key, { time: Date.now(), set });
+        if (this.pathIndexCache.size > 16) this.pathIndexCache.delete(this.pathIndexCache.keys().next().value);
+        return set;
+      })
+      .finally(() => {
+        this.pathIndexInflight.delete(key);
+      });
+
+    this.pathIndexInflight.set(key, task);
+    // 若有过期缓存：stale-while-revalidate 立即返回旧集合，后台异步刷新，绝不阻塞输入着色
+    if (cached) return cached.set;
+    return task;
+  }
+
+  commandExists(cmd, { cwd, binIndex, isWin, isPs }) {
+    const clean = cmd.replace(/^["']|["']$/g, "");
+    if (!clean) return true;
+    const lower = clean.toLowerCase();
+    if (SHELL_BUILTINS.has(lower)) return true;
+    if ((isPs || isWin) && PS_CMDLET_RE.test(clean)) return true;
+    // 显式路径（./foo、../foo、/usr/bin/foo、C:\foo.exe）按文件存在检查
+    if (clean.includes("/") || clean.includes("\\") || clean.startsWith("~")) {
+      return this.pathTokenExists(clean, cwd, isWin);
+    }
+    if (isWin) return binIndex.has(lower);
+    return binIndex.has(clean);
+  }
+
+  async commandExistsAsync(cmd, { cwd, binIndex, isWin, isPs }) {
+    const clean = cmd.replace(/^["']|["']$/g, "");
+    if (!clean) return true;
+    const lower = clean.toLowerCase();
+    if (SHELL_BUILTINS.has(lower)) return true;
+    if ((isPs || isWin) && PS_CMDLET_RE.test(clean)) return true;
+    if (clean.includes("/") || clean.includes("\\") || clean.startsWith("~")) {
+      return this.pathTokenExistsAsync(clean, cwd, isWin);
+    }
+    if (isWin) return binIndex.has(lower);
+    return binIndex.has(clean);
+  }
+
+  pathTokenExists(token, cwd, checkWinExts = false) {
+    let clean = String(token || "").replace(/^["']|["']$/g, "");
+    if (!clean) return false;
+    if (clean === "~" || clean.startsWith("~/") || clean.startsWith("~\\")) {
+      clean = this.path.join(this.homeDir, clean.slice(2));
+    }
+    const resolved = this.path.resolve(cwd, clean);
+    try {
+      if (this.fs.existsSync(resolved)) return true;
+      if (checkWinExts) {
+        for (const ext of WIN_PATHEXT) {
+          if (this.fs.existsSync(`${resolved}${ext}`)) return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async pathTokenExistsAsync(token, cwd, checkWinExts = false) {
+    const accessAsync = this.fs && this.fs.promises && typeof this.fs.promises.access === "function"
+      ? this.fs.promises.access
+      : null;
+    if (!accessAsync) return this.pathTokenExists(token, cwd, checkWinExts);
+    let clean = String(token || "").replace(/^["']|["']$/g, "");
+    if (!clean) return false;
+    if (clean === "~" || clean.startsWith("~/") || clean.startsWith("~\\")) {
+      clean = this.path.join(this.homeDir, clean.slice(2));
+    }
+    const resolved = this.path.resolve(cwd, clean);
+    try {
+      await accessAsync(resolved);
+      return true;
+    } catch {
+      if (!checkWinExts) return false;
+    }
+    for (const ext of WIN_PATHEXT) {
+      try {
+        await accessAsync(`${resolved}${ext}`);
+        return true;
+      } catch {
+        // 尝试下一个扩展名
+      }
+    }
+    return false;
+  }
+
+  /** 对单个命令块的输出与退出码进行 AI 排障与修复建议。 */
+  async diagnoseBlock(sender, id, request) {
+    const payload = request && typeof request === "object" ? request : {};
+    let session = null;
+    if (typeof id === "string" && id && this.sessions.has(id)) {
+      try {
+        session = this.ownedSession(sender, id);
+      } catch {
+        session = null;
+      }
+    }
+    if (!this.ai || typeof this.ai.diagnose !== "function") {
+      return { ok: false, error: "当前版本不支持 AI 终端诊断" };
+    }
+    let cwd = (session && session.cwd) || this.homeDir;
+    if (typeof payload.cwd === "string" && this.path.isAbsolute(payload.cwd)) {
+      try {
+        if (this.fs.statSync(payload.cwd).isDirectory()) cwd = payload.cwd;
+      } catch {
+        // 回退会话目录
+      }
+    }
+    return this.ai.diagnose(id || `adhoc:${sender.id}`, {
+      command: payload.command,
+      exitCode: payload.exitCode,
+      output: payload.output,
+      cwd,
+      shell: payload.shell || (session && session.shell) || "",
+      sessionModel: payload.sessionModel,
+    });
+  }
+
+  /** 返回当前终端可检索的历史命令列表（供 Ctrl+R 历史面板使用）。 */
+  async getHistory(sender, id, options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    let session = null;
+    if (typeof id === "string" && id && this.sessions.has(id)) {
+      session = this.ownedSession(sender, id);
+    }
+    const history = this.completion && this.completion.history;
+    if (!history || typeof history.load !== "function") return { items: [] };
+    const { entries } = await history.load(opts.histfile || "", (session && session.integration) || "");
+    const query = typeof opts.query === "string" ? opts.query.trim().toLowerCase() : "";
+    const limit = clampDimension(opts.limit, 1, 200, 80);
+    const filtered = query
+      ? entries.filter((item) => item.command.toLowerCase().includes(query))
+      : entries;
+    return { items: filtered.slice(0, limit).map((item) => ({ command: item.command, count: item.count })) };
   }
 
   cancelAi(sender, id) {
@@ -238,12 +1206,30 @@ class TerminalManager {
   closeSession(session) {
     if (!session || session.closed) return;
     session.closed = true;
+    this.clearSessionTimers(session);
+    session.coalescer?.dispose();
     if (this.ai) this.ai.cancel(session.id);
     this.sessions.delete(session.id);
+
+    const terminal = session.terminal;
+    const agent = terminal && terminal._agent;
+    if (agent) {
+      attachSafeSocketErrorGuard(agent._outSocket);
+      attachSafeSocketErrorGuard(agent._inSocket);
+    }
     try {
-      session.terminal.kill();
+      terminal.kill();
     } catch {
       // The process may have exited between the UI action and this call.
+    }
+    if (agent && session.useConptyDll) {
+      // 若在 _isReady 之前就关闭会话，WindowsTerminal.kill() 仅排队不会立即终止，此处主动兜底强杀
+      if (terminal._isReady === false) {
+        try { terminal._deferreds = []; } catch { /* 忽略 */ }
+        try { terminal._close?.(); } catch { /* 忽略 */ }
+        try { agent.kill(); } catch { /* 忽略 */ }
+      }
+      scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_CLOSE_MS);
     }
   }
 
@@ -268,4 +1254,17 @@ class TerminalManager {
   }
 }
 
-module.exports = { TerminalManager, selectShell, shellLabel, clampDimension };
+module.exports = {
+  TerminalManager,
+  selectShell,
+  shellLabel,
+  clampDimension,
+  expandWindowsEnvVars,
+  mergeWindowsPathEntries,
+  stripForeignTerminalEnv,
+  detectWindowsPtyMeta,
+  hasBundledConptyDll,
+  createConptyDa1Interceptor,
+  isPriorityControlInput,
+  CONPTY_MODERN_BUILD,
+};

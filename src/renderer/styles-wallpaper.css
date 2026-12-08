@@ -57,9 +57,11 @@ html[data-has-background="true"] :is(.chat-surface, .workspace-empty) {
   -webkit-backdrop-filter: none;
 }
 html[data-has-background="true"] :is(
+  #window-drag-bar,
   .chat-loading,
   .git-panel,
   .db-panel,
+  .terminal-workspace-panel,
   .usage-panel,
   .subagent-panel,
   .terminal-panel,
@@ -103,9 +105,21 @@ html[data-immersive="true"] #btn-immersive {
   top: 8px;
   right: calc(8px + var(--window-controls-w));
   z-index: 80;
+  -webkit-app-region: no-drag;
   background: color-mix(in srgb, var(--bg-panel) 60%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+html:not([data-platform="mac"])[data-immersive="true"] #window-drag-bar {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: calc(58px + var(--window-controls-w));
+  z-index: 60;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 html[data-immersive="true"] .chat-surface {
   margin: 0;

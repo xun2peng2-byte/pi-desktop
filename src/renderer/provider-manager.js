@@ -94,6 +94,35 @@ let pvClosing = false;
 /** @type {{editingId: string|null, existingById: object, fields: object, keys: object[], models: object[]}|null} */
 let pvDraft = null;
 let pvDiscovery = null;
+let pvAgyStatusRevalidating = false;
+let pvAgyUsageCache = null;
+let pvAgyUsageInflight = false;
+
+function pickFresherAntigravityUsage(left, right) {
+  if (!left || !Array.isArray(left.groups)) return (right && Array.isArray(right.groups)) ? right : null;
+  if (!right || !Array.isArray(right.groups)) return left;
+  const leftTs = Number.isFinite(left.fetchedAt) ? left.fetchedAt : 0;
+  const rightTs = Number.isFinite(right.fetchedAt) ? right.fetchedAt : 0;
+  return rightTs >= leftTs ? right : left;
+}
+
+function rememberAntigravityUsage(usage) {
+  if (!usage || !Array.isArray(usage.groups)) return null;
+  pvAgyUsageCache = usage;
+  state.lastAntigravityUsage = usage;
+  if (pvState.data?.antigravityAcp) {
+    pvState.data.antigravityAcp.cachedUsage = usage;
+  }
+  return usage;
+}
+
+function clearRememberedAntigravityUsage() {
+  pvAgyUsageCache = null;
+  state.lastAntigravityUsage = null;
+  if (pvState.data?.antigravityAcp) {
+    pvState.data.antigravityAcp.cachedUsage = null;
+  }
+}
 
 const esc = (value) => escapeHtml(value == null ? "" : String(value));
 
@@ -285,7 +314,9 @@ async function loadProviderData() {
     api.readModelsConfig(),
     api.getCodexAccountStatus().catch(() => null),
     typeof api.piModelCatalog === "function" ? api.piModelCatalog().catch(() => null) : null,
-    typeof api.getAntigravityAcpStatus === "function" ? api.getAntigravityAcpStatus().catch(() => null) : null,
+    typeof api.getAntigravityAcpStatus === "function"
+      ? api.getAntigravityAcpStatus({ allowStale: true }).catch(() => null)
+      : null,
   ]);
   if (!res || !res.ok) {
     pvState.data = { error: (res && res.error) || "未知错误" };
@@ -328,8 +359,59 @@ async function loadProviderData() {
     }
   }
   const goConnected = ids.some((id) => pvProviderFamily(id, providers[id]) === OPENCODE_GO_PROVIDER_ID && String(providers[id]?.apiKey || "").trim());
+  if (antigravityAcp && antigravityAcp.ok && antigravityAcp.connected) {
+    const mergedUsage = pickFresherAntigravityUsage(
+      pickFresherAntigravityUsage(pvAgyUsageCache, state.lastAntigravityUsage),
+      antigravityAcp.cachedUsage,
+    );
+    if (mergedUsage) {
+      pvAgyUsageCache = mergedUsage;
+      antigravityAcp.cachedUsage = mergedUsage;
+    }
+  } else if (antigravityAcp && antigravityAcp.ok && !antigravityAcp.connected) {
+    pvAgyUsageCache = null;
+    state.lastAntigravityUsage = null;
+  }
   pvState.data = { res, providers, families, codex, catalog, antigravityAcp, goConnected, visionModels, imageModels };
   updateProviderNavCounts();
+  if (antigravityAcp && antigravityAcp.ok && antigravityAcp.stale) {
+    void revalidateAntigravityAcpStatus(antigravityAcp);
+  }
+}
+
+function antigravityAcpSignature(snapshot) {
+  if (!snapshot) return "";
+  const models = Array.isArray(snapshot.models)
+    ? snapshot.models.map((item) => `${item?.id || ""}:${item?.name || ""}`)
+    : [];
+  return JSON.stringify([
+    !!snapshot.ok,
+    !!snapshot.installed,
+    !!snapshot.connected,
+    snapshot.version || null,
+    snapshot.error || null,
+    snapshot.permissionMode || null,
+    models,
+  ]);
+}
+
+async function revalidateAntigravityAcpStatus(previous) {
+  if (pvAgyStatusRevalidating || typeof api.getAntigravityAcpStatus !== "function") return;
+  pvAgyStatusRevalidating = true;
+  try {
+    const fresh = await api.getAntigravityAcpStatus({ refresh: false });
+    if (!fresh || !fresh.ok || !pvState.data || pvState.data.error) return;
+    const prevSig = antigravityAcpSignature(pvState.data.antigravityAcp || previous);
+    pvState.data.antigravityAcp = fresh;
+    updateProviderNavCounts();
+    if (antigravityAcpSignature(fresh) !== prevSig && !pvState.goFormOpen) {
+      rerenderAccountsIfVisible();
+    }
+  } catch {
+    /* 后台静默核验失败时保留当前已渲染的缓存快照 */
+  } finally {
+    pvAgyStatusRevalidating = false;
+  }
 }
 
 function credentialConnected(providerId) {
@@ -533,9 +615,18 @@ function googleAccountCard() {
 
   let body = "";
   if (connected) {
-    body += `<div class="prov-quota"><div class="prov-quota-head"><strong>官方配额</strong><span class="prov-quota-meta" id="prov-agy-meta"></span>` +
+    const initialUsage = pickFresherAntigravityUsage(
+      pickFresherAntigravityUsage(pvAgyUsageCache, state.lastAntigravityUsage),
+      acp?.cachedUsage,
+    );
+    if (initialUsage) pvAgyUsageCache = initialUsage;
+    const initialMeta = initialUsage
+      ? renderAntigravityUsageMeta(initialUsage, { refreshing: initialUsage.stale === true || pvAgyUsageInflight })
+      : "";
+    const initialUsageHtml = initialUsage ? renderAntigravityUsage(initialUsage) : "";
+    body += `<div class="prov-quota"><div class="prov-quota-head"><strong>官方配额</strong><span class="prov-quota-meta" id="prov-agy-meta">${initialMeta}</span>` +
       `<button class="ui-icon-btn" type="button" data-act="agy-usage" id="pv-agy-usage-refresh" aria-label="刷新配额" data-tip="刷新配额">${ICONS.refresh}</button></div>` +
-      `<div id="pv-agy-usage" aria-live="polite"></div></div>`;
+      `<div id="pv-agy-usage" aria-live="polite">${initialUsageHtml}</div></div>`;
     body += accountOption(
       "权限确认模式",
       formatAntigravityModeDesc(currentMode, acp?.defaultPermissions),
@@ -609,7 +700,9 @@ function renderAccountsPage() {
   const usage = panel.querySelector("#pv-codex-usage");
   if (usage) void refreshCodexUsage(usage);
   const agyUsage = panel.querySelector("#pv-agy-usage");
-  if (agyUsage) void refreshAntigravityAcpUsage(agyUsage);
+  if (agyUsage && (!pvAgyUsageCache || pvAgyUsageCache.stale === true)) {
+    void refreshAntigravityAcpUsage(agyUsage, { refresh: false });
+  }
 }
 
 function rerenderAccountsIfVisible() {
@@ -626,7 +719,7 @@ function onAccountsClick(event) {
     case "agy-login": return runAccountLogin(ANTIGRAVITY_ACP_PROVIDER_ID, () => api.loginAntigravityAcp(), { hotRestart: false });
     case "agy-logout": return disconnectAntigravityAcp();
     case "agy-refresh": return refreshAntigravityAcp(target);
-    case "agy-usage": return refreshAntigravityAcpUsage(providerPanel().querySelector("#pv-agy-usage"));
+    case "agy-usage": return refreshAntigravityAcpUsage(providerPanel().querySelector("#pv-agy-usage"), { refresh: true });
     case "agy-mode": return changeAntigravityAcpMode(target);
     case "agy-open": return api.openExternal(ANTIGRAVITY_DOCS_URL);
     case "cancel-login": return cancelAccountLogin(target.dataset.kind);
@@ -687,6 +780,7 @@ async function disconnectAntigravityAcp() {
     showErrorToast("Google Antigravity 退出失败", (res && res.error) || "未知错误");
     return;
   }
+  clearRememberedAntigravityUsage();
   await afterModelsChange(res, "已退出 Google Antigravity (ACP)", { hotRestart: false });
 }
 
@@ -848,27 +942,89 @@ function renderCodexUsageMeta(usage) {
   return bits.map((bit) => `<span>${bit}</span>`).join("");
 }
 
-async function refreshAntigravityAcpUsage(container) {
+async function refreshAntigravityAcpUsage(container, { refresh = false } = {}) {
   if (!container || typeof api.getAntigravityAcpUsage !== "function") return;
-  const button = providerPanel().querySelector("#pv-agy-usage-refresh");
-  if (button?.disabled) return;
-  if (button) { button.disabled = true; button.classList.add("spinning"); }
+  const button = providerPanel()?.querySelector("#pv-agy-usage-refresh");
+  if (refresh && button?.disabled) return;
+  if (!refresh && pvAgyUsageInflight) return;
+  if (refresh && button) { button.disabled = true; button.classList.add("spinning"); }
+  pvAgyUsageInflight = true;
   container.setAttribute("aria-busy", "true");
-  if (!container.innerHTML) container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方配额…</div>';
-  try {
-    const res = await api.getAntigravityAcpUsage();
-    if (!res || !res.ok) throw new Error((res && res.error) || "配额读取失败");
-    if (!container.isConnected) return;
-    container.innerHTML = renderAntigravityUsage(res);
-    const meta = providerPanel().querySelector("#prov-agy-meta");
-    if (meta) meta.innerHTML = renderAntigravityUsageMeta(res);
-  } catch (error) {
-    if (!container.isConnected) return;
-    container.innerHTML = `<div class="prov-error" role="alert">${esc(error.message)}；点击右上角刷新重试。</div>`;
-  } finally {
-    if (button) { button.disabled = false; button.classList.remove("spinning"); }
-    container.setAttribute("aria-busy", "false");
+  let lastRendered = pvAgyUsageCache;
+  let renderedCached = !!lastRendered && !!container.innerHTML;
+  if (!container.innerHTML) {
+    container.innerHTML = '<div class="pv-loading"><span class="spinner"></span>正在读取官方配额…</div>';
+  } else if (lastRendered) {
+    const meta = providerPanel()?.querySelector("#prov-agy-meta");
+    if (meta) meta.innerHTML = renderAntigravityUsageMeta(lastRendered, { refreshing: true });
   }
+  try {
+    let needsFreshFetch = refresh;
+    if (!refresh) {
+      if (renderedCached && lastRendered?.stale === true) {
+        needsFreshFetch = true;
+      } else {
+        const res = await api.getAntigravityAcpUsage({ allowStale: true });
+        if (!res || !res.ok) throw new Error((res && res.error) || "配额读取失败");
+        lastRendered = rememberAntigravityUsage(res);
+        renderedCached = true;
+        if (container.isConnected) {
+          container.innerHTML = renderAntigravityUsage(res);
+          const meta = providerPanel()?.querySelector("#prov-agy-meta");
+          if (meta) meta.innerHTML = renderAntigravityUsageMeta(res, { refreshing: res.stale === true });
+        }
+        needsFreshFetch = res.stale === true;
+      }
+    }
+
+    if (needsFreshFetch) {
+      const fresh = await api.getAntigravityAcpUsage({ refresh });
+      if (!fresh || !fresh.ok) {
+        if (refresh) throw new Error((fresh && fresh.error) || "配额读取失败");
+        if (lastRendered && pvState.page === "accounts" && !els.providersOverlay.classList.contains("hidden")) {
+          const meta = providerPanel()?.querySelector("#prov-agy-meta");
+          if (meta) meta.innerHTML = renderAntigravityUsageMeta(lastRendered);
+        }
+        return;
+      }
+      const normalized = rememberAntigravityUsage({ ...fresh, stale: false });
+      lastRendered = normalized;
+      renderedCached = true;
+      if (pvState.page !== "accounts" || els.providersOverlay.classList.contains("hidden")) return;
+      const liveContainer = container.isConnected ? container : providerPanel()?.querySelector("#pv-agy-usage");
+      if (liveContainer) liveContainer.innerHTML = renderAntigravityUsage(normalized);
+      const freshMeta = providerPanel()?.querySelector("#prov-agy-meta");
+      if (freshMeta) freshMeta.innerHTML = renderAntigravityUsageMeta(normalized);
+    }
+  } catch (error) {
+    if (pvState.page !== "accounts" || els.providersOverlay.classList.contains("hidden")) return;
+    const liveContainer = container.isConnected ? container : providerPanel()?.querySelector("#pv-agy-usage");
+    if (renderedCached && lastRendered) {
+      const meta = providerPanel()?.querySelector("#prov-agy-meta");
+      if (meta) meta.innerHTML = renderAntigravityUsageMeta(lastRendered);
+      if (refresh) showErrorToast("刷新官方配额失败", errorText(error));
+    } else if (liveContainer) {
+      liveContainer.innerHTML = `<div class="prov-error" role="alert">${esc(error.message)}；点击右上角刷新重试。</div>`;
+    }
+  } finally {
+    pvAgyUsageInflight = false;
+    const liveButton = (button && button.isConnected) ? button : providerPanel()?.querySelector("#pv-agy-usage-refresh");
+    if (refresh && liveButton) { liveButton.disabled = false; liveButton.classList.remove("spinning"); }
+    const liveContainer = container.isConnected ? container : providerPanel()?.querySelector("#pv-agy-usage");
+    if (liveContainer) liveContainer.setAttribute("aria-busy", "false");
+  }
+}
+
+function applyPushedAntigravityUsage(usage) {
+  if (!usage || !Array.isArray(usage.groups)) return;
+  const normalized = rememberAntigravityUsage({ ...usage, stale: false });
+  if (!normalized || els.providersOverlay.classList.contains("hidden") || pvState.page !== "accounts") return;
+  const panel = providerPanel();
+  if (!panel) return;
+  const container = panel.querySelector("#pv-agy-usage");
+  if (container) container.innerHTML = renderAntigravityUsage(normalized);
+  const meta = panel.querySelector("#prov-agy-meta");
+  if (meta) meta.innerHTML = renderAntigravityUsageMeta(normalized, { refreshing: false });
 }
 
 function antigravityWindowLabel(bucket) {
@@ -918,10 +1074,12 @@ function renderAntigravityUsage(usage) {
   return blocks || '<div class="prov-hint">官方没有返回配额数据</div>';
 }
 
-function renderAntigravityUsageMeta(usage) {
+function renderAntigravityUsageMeta(usage, { refreshing = false } = {}) {
   const ts = Number.isFinite(usage?.fetchedAt) ? new Date(usage.fetchedAt) : new Date();
   const updated = ts.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  return `<span>${esc(updated)} 更新</span>`;
+  return refreshing
+    ? `<span>${esc(updated)} 更新 · 刷新中…</span>`
+    : `<span>${esc(updated)} 更新</span>`;
 }
 
 async function connectOpenCodeGo() {
@@ -2391,3 +2549,4 @@ async function onProviderSelectChange(event) {
 
 // 懒加载入口显式注册，避免代理函数在不同 Chromium 全局环境下无法被替换。
 window.openProviderManager = openProviderManager;
+window.onAntigravityUsageUpdated = applyPushedAntigravityUsage;

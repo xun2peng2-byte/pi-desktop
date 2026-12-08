@@ -104,7 +104,11 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5V8.8M6.3 12.5V5.6M9.7 12.5V3.5M13 12.5v-6"/><path d="M2 13.5h12"/></svg>
           <span class="sidebar-label">用量</span>
         </button>
-        <button id="btn-terminal" class="sidebar-nav-item" type="button" data-tip="终端（Ctrl+`）" aria-label="打开终端" aria-expanded="false" aria-controls="terminal-panel">
+        <button class="sidebar-nav-item" type="button" data-nav-view="terminal" data-tip="终端模式（Warp 风格 · Ctrl+Shift+`）" aria-label="终端模式">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M4.5 6.2L6.8 8.2 4.5 10.2M8.2 10.2h3.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 5.4h12" opacity=".45"/></svg>
+          <span class="sidebar-label">终端模式</span>
+        </button>
+        <button id="btn-terminal" class="sidebar-nav-item" type="button" data-tip="快捷终端抽屉（Ctrl+`）" aria-label="打开终端" aria-expanded="false" aria-controls="terminal-panel">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10h3"/></svg>
           <span class="sidebar-label">终端</span>
         </button>
@@ -148,6 +152,8 @@
 
     <!-- 主区域 -->
     <main id="main">
+      <!-- Windows / Linux 全局面板与沉浸模式共用的顶部窗口拖动条，留在 #titlebar 之前以免遮挡右上角窗口按钮 -->
+      <div id="window-drag-bar" class="window-drag-bar" aria-hidden="true"></div>
       <!-- 视图栈：会话视图 / Git / 数据库 / 用量看板互斥显示，标题栏中的标签栏始终可见 -->
       <div id="view-stack">
       <section id="session-view">
@@ -296,6 +302,15 @@
                 </button>
                 <div id="model-popover" class="picker-popover model-popover hidden" role="dialog" aria-label="选择模型"></div>
               </div>
+              <div id="acp-orchestrator-anchor" class="picker-anchor composer-picker-anchor acp-orchestrator-anchor hidden">
+                <button id="acp-orchestrator-picker" class="picker-btn acp-orchestrator-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" data-tip="协作指挥模式（可选，默认关闭）：按需开启后可让当前 Antigravity 模型调度 Pi 模型干活">
+                  <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="6.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M5.5 10.7c3.3 0 5-1.2 5-2.7" stroke-linecap="round"/></svg>
+                  <span class="picker-label" id="acp-orchestrator-label">协作</span>
+                  <span class="acp-orchestrator-badge hidden" id="acp-orchestrator-badge"></span>
+                  <svg class="picker-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+                </button>
+                <div id="acp-orchestrator-popover" class="picker-popover model-popover acp-orchestrator-popover hidden" role="dialog" aria-label="协作执行模型"></div>
+              </div>
               <button id="plan-mode-toggle" class="picker-btn plan-mode-toggle hidden" type="button" role="switch" aria-checked="false" aria-label="计划模式" data-tip="计划模式：先调研并写出方案，确认后再动手">
                 <svg class="picker-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.6h6.2a1.2 1.2 0 011.2 1.2v9.4a1.2 1.2 0 01-1.2 1.2H4.8a1.2 1.2 0 01-1.2-1.2V4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.2 6.2h4M6.2 8.7h4M6.2 11.2h2.4" stroke-linecap="round"/><path d="M2.6 2.2l1 1 1.8-1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="picker-label">计划</span>
@@ -386,6 +401,9 @@
       <!-- SSH 工作区：SFTP 文件 / 远程终端 / 终端 AI 助手 -->
       <section id="ssh-panel" class="ssh-workspace hidden"></section>
 
+      <!-- Warp 风格全屏终端管理器（多标签 / 分屏 / 命令块 / CodeMirror 输入区 / 工作流） -->
+      <section id="terminal-workspace-panel" class="terminal-workspace-panel hidden"></section>
+
       <!-- Token 使用看板（标签页） -->
       <section id="usage-panel" class="usage-panel hidden"></section>
       <section id="artifacts-panel" class="artifacts-panel hidden"></section>
@@ -412,6 +430,9 @@
             <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>
           </button>
           <div class="terminal-head-spacer"></div>
+          <button id="terminal-open-workspace" class="terminal-tool-btn" type="button" data-tip="在全屏终端模式（Warp 风格）中打开" aria-label="打开终端模式">
+            <svg viewBox="0 0 16 16"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M4.5 6.2L6.8 8.2 4.5 10.2M8.2 10.2h3.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
           <button id="terminal-minimize" class="terminal-tool-btn" type="button" data-tip="最小化终端面板" aria-label="最小化终端面板" aria-pressed="false">
             <svg class="terminal-minimize-icon" viewBox="0 0 16 16"><path d="M3.5 8.5h9"/></svg>
             <svg class="terminal-unminimize-icon" viewBox="0 0 16 16"><path d="M4 10l4-4 4 4"/></svg>

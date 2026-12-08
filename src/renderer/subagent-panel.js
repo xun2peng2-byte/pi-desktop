@@ -232,7 +232,9 @@ window.SubagentPanel = (() => {
       ["成本", usage.cost ? `$${Number(usage.cost).toFixed(4)}` : "$0"],
     ];
     return `<div class="sa-usage">${metrics.map(([label, value]) => `<div class="sa-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</div>` +
-      (model || result.thinkingLevel ? `<div class="sa-runtime-meta">${model ? `<span>${escapeHtml(model)}</span>` : ""}${result.thinkingLevel ? `<span>思考强度 ${escapeHtml(result.thinkingLevel)}</span>` : ""}</div>` : "");
+      (model || result.thinkingLevel || (result.worktree && result.worktree.branch)
+        ? `<div class="sa-runtime-meta">${model ? `<span>${escapeHtml(model)}</span>` : ""}${result.thinkingLevel ? `<span>思考强度 ${escapeHtml(result.thinkingLevel)}</span>` : ""}${result.worktree && result.worktree.branch ? `<span>Worktree ${escapeHtml(result.worktree.branch)}</span>` : ""}</div>`
+        : "");
   }
 
   function selectedItem(context, items) {
@@ -265,7 +267,7 @@ window.SubagentPanel = (() => {
           <span class="sa-status ${overall}">${overall === "running" ? '<span class="sa-mini-spin"></span>' : statusGlyph(overall)} ${statusLabel(overall)}</span>
           <span class="sa-summary"><span>${escapeHtml(modeLabel(mode))}</span><span>${escapeHtml(scope)} 范围</span><span>${done}/${items.length} 完成</span><span class="sa-elapsed">${elapsed(context) ? formatDuration(elapsed(context)) : ""}</span></span>
         </div>
-        <div class="ui-panel-actions">${context.parentFile ? `<button class="ui-icon-btn sa-parent-link" data-tip="返回所属会话" aria-label="返回所属会话">${ICONS.parent}</button>` : ""}</div>
+        <div class="ui-panel-actions">${context.workerId && overall === "running" ? `<button class="btn sa-worker-abort" type="button" data-abort-worker="${escapeHtml(context.workerId)}">停止任务</button>` : ""}${context.parentFile ? `<button class="ui-icon-btn sa-parent-link" data-tip="返回所属会话" aria-label="返回所属会话">${ICONS.parent}</button>` : ""}</div>
       </header>
       <div class="sa-body">
         <aside class="sa-agent-list">
@@ -412,6 +414,10 @@ window.SubagentPanel = (() => {
   }
 
   async function loadContext(tab) {
+    if (tab && typeof tab.toolCallId === "string" && tab.toolCallId.startsWith("worker:")) {
+      const workerId = tab.toolCallId.slice("worker:".length);
+      return loadWorkerContext(tab, workerId);
+    }
     const context = contexts.get(tab.id) || { id: tab.id, toolCallId: tab.toolCallId, parentFile: tab.file, args: {}, status: "waiting" };
     context.loading = true;
     context.error = null;
@@ -443,6 +449,103 @@ window.SubagentPanel = (() => {
       details: result && result.details,
     });
     render();
+  }
+
+  function workerStatusToBlockStatus(workerStatus) {
+    if (workerStatus === "starting" || workerStatus === "running") return "running";
+    if (workerStatus === "completed") return "done";
+    if (workerStatus === "failed" || workerStatus === "aborted") return "error";
+    return "waiting";
+  }
+
+  function workerToBlock(workerId, worker, subagentDetails) {
+    const label = (worker && (worker.modelName || worker.modelId)) || "Pi Worker";
+    const task = (worker && (worker.task || worker.title)) || "";
+    return {
+      toolCallId: `worker:${workerId}`,
+      args: { agent: label, task },
+      status: worker ? workerStatusToBlockStatus(worker.status) : "running",
+      output: (worker && worker.finalOutput) || "",
+      details: subagentDetails || (worker ? {
+        mode: "single",
+        agentScope: "pi-worker",
+        workerId,
+        results: [{
+          agent: label,
+          task,
+          exitCode: worker.status === "completed" ? 0 : (worker.status === "failed" || worker.status === "aborted" ? 1 : -1),
+          stopReason: worker.status === "aborted" ? "aborted" : worker.status === "failed" ? "error" : worker.status === "completed" ? "stop" : null,
+          errorMessage: worker.error || "",
+          actualProvider: worker.provider,
+          actualModel: worker.modelId,
+          model: label,
+          thinkingLevel: worker.thinkingLevel !== "default" ? worker.thinkingLevel : "",
+          finalOutput: worker.finalOutput || "",
+          recentActivityTotal: worker.recentActivityTotal || 0,
+          recentActivity: worker.recentActivity || [],
+          messages: worker.messages || [],
+          usage: {
+            turns: worker.turnCount || 0,
+            input: worker.usage?.input || 0,
+            output: worker.usage?.output || 0,
+            cacheRead: worker.usage?.cacheRead || 0,
+            cost: worker.usage?.cost || 0,
+          },
+        }],
+      } : null),
+      startedAt: (worker && worker.startedAt) || Date.now(),
+      duration: worker && worker.status !== "running" && worker.status !== "starting" ? worker.durationSec : null,
+    };
+  }
+
+  async function loadWorkerContext(tab, workerId) {
+    const context = contexts.get(tab.id) || { id: tab.id, toolCallId: tab.toolCallId, workerId, parentFile: tab.file, args: {}, status: "waiting" };
+    context.workerId = workerId;
+    context.loading = true;
+    context.error = null;
+    contexts.set(tab.id, context);
+    render();
+    try {
+      const response = await api.piWorkerGet(workerId);
+      if (!response || !response.ok || !response.worker) {
+        throw new Error((response && response.error) || "读取 Pi 协作任务失败");
+      }
+      const block = workerToBlock(workerId, response.worker, response.subagent);
+      const updated = copyBlock(response.worker.parentSessionFile || tab.file, block);
+      updated.workerId = workerId;
+      render();
+    } catch (error) {
+      context.loading = false;
+      context.error = errorText(error);
+      render();
+    }
+  }
+
+  function openWorker(workerId, initialWorker = null) {
+    if (!workerId || !window.WorkspaceTabs) return;
+    const parentFile = (initialWorker && initialWorker.parentSessionFile) || (typeof state !== "undefined" ? state.activeFile : null);
+    const block = workerToBlock(workerId, initialWorker, null);
+    const ctx = copyBlock(parentFile, block);
+    ctx.workerId = workerId;
+    window.WorkspaceTabs.openSubagentTab(parentFile, block);
+    loadWorkerContext({ id: tabId(block.toolCallId), toolCallId: block.toolCallId, file: parentFile }, workerId);
+  }
+
+  function updateFromWorkerEvent(payload) {
+    if (!payload || !payload.worker || !payload.worker.id) return false;
+    const worker = payload.worker;
+    const id = tabId(`worker:${worker.id}`);
+    const existing = contexts.get(id);
+    if (!existing) return false;
+    const previousStatus = existing.status;
+    const block = workerToBlock(worker.id, worker, payload.subagent || null);
+    const updated = copyBlock(worker.parentSessionFile || existing.parentFile, block);
+    updated.workerId = worker.id;
+    if (activeId === id) render();
+    else scheduleRender();
+    syncClock();
+    if (previousStatus !== updated.status && window.WorkspaceTabs) window.WorkspaceTabs.render();
+    return true;
   }
 
   function openContext(tab) {
@@ -509,6 +612,13 @@ window.SubagentPanel = (() => {
         if (code) copyText(code.textContent || "", "已复制代码");
         return;
       }
+      if (event.target.closest(".sa-worker-abort")) {
+        const abortId = event.target.closest(".sa-worker-abort").dataset.abortWorker;
+        if (abortId && api && typeof api.piWorkerAbort === "function") {
+          api.piWorkerAbort(abortId).catch(() => {});
+        }
+        return;
+      }
       if (event.target.closest(".sa-retry") && context) {
         loadContext({ id: context.id, file: context.parentFile, toolCallId: context.toolCallId });
       }
@@ -517,5 +627,9 @@ window.SubagentPanel = (() => {
 
   bindEvents();
 
-  return { registerBlock, updateFromEvent, openContext, closeContext, isRunning, titleFromArgs, tabId };
+  if (typeof api !== "undefined" && api && typeof api.onPiWorkerEvent === "function") {
+    api.onPiWorkerEvent((payload) => updateFromWorkerEvent(payload));
+  }
+
+  return { registerBlock, updateFromEvent, updateFromWorkerEvent, openWorker, openContext, closeContext, isRunning, titleFromArgs, tabId };
 })();

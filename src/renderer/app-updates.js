@@ -600,11 +600,21 @@ Shortcuts.register({ keys: "Ctrl+Shift+=", run: () => api.zoomUi("in") }); // �
 Shortcuts.register({ keys: "Ctrl+-", group: "界面", desc: "缩小界面", run: () => api.zoomUi("out") });
 Shortcuts.register({ keys: "Ctrl+0", group: "界面", desc: "重置界面缩放", run: () => api.zoomUi("reset") });
 // macOS 由系统按「双击窗口标题栏」偏好处理拖拽区双击，渲染层不再重复切换。
-// 拖动区是左栏品牌行与中栏头部：只有双击空白处才最大化，双击标题输入框、按钮不受影响。
+// 拖动区包括左栏品牌行、全局顶部拖动条、会话头部与右侧停靠栏头部：
+// 只有双击空白处才最大化，双击标题输入框、按钮不受影响。
 if (!PiPlatform.isMac) {
-  for (const region of [els.titlebarDrag, document.getElementById("topbar")]) {
-    region?.addEventListener("dblclick", (event) => {
-      if (event.target.closest("button, input, .picker-anchor")) return;
+  const dragRegions = [
+    { el: els.titlebarDrag },
+    { el: document.getElementById("window-drag-bar") },
+    { el: document.getElementById("topbar") },
+    { el: document.querySelector(".session-inspector-head") },
+    { el: document.getElementById("artifact-dock"), scope: ".av-bar" },
+    { el: document.getElementById("terminal-workspace-panel"), scope: ".tw-topbar" },
+  ];
+  for (const { el, scope } of dragRegions) {
+    el?.addEventListener("dblclick", (event) => {
+      if (scope && !event.target.closest(scope)) return;
+      if (event.target.closest("button, input, a, .picker-anchor, .av-actions, .tw-profile-menu")) return;
       api.maximize();
     });
   }

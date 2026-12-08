@@ -48,6 +48,24 @@ contextBridge.exposeInMainWorld("piDesktop", {
     ipcRenderer.on("externalMcp:status", listener);
     return () => ipcRenderer.removeListener("externalMcp:status", listener);
   },
+
+  // ACP → Pi Worker 协作指挥模式
+  piWorkerStatus: () => ipcRenderer.invoke("piWorker:status"),
+  piWorkerModels: () => ipcRenderer.invoke("piWorker:models"),
+  piWorkerConfigure: (patch) => ipcRenderer.invoke("piWorker:configure", patch || {}),
+  piWorkerList: () => ipcRenderer.invoke("piWorker:list"),
+  piWorkerGet: (workerId) => ipcRenderer.invoke("piWorker:get", { workerId }),
+  piWorkerAbort: (workerId, remove = false) => ipcRenderer.invoke("piWorker:abort", { workerId, remove: remove === true }),
+  onPiWorkerEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("pi-worker:event", listener);
+    return () => ipcRenderer.removeListener("pi-worker:event", listener);
+  },
+  onPiWorkerStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on("pi-worker:status", listener);
+    return () => ipcRenderer.removeListener("pi-worker:status", listener);
+  },
   connect: (cwd, forkFrom) => ipcRenderer.invoke("pi:connect", cwd, forkFrom),
   prepareProject: (cwd) => ipcRenderer.invoke("pi:prepareProject", cwd),
   cancelPrepareProject: (cwd) => ipcRenderer.invoke("pi:cancelPrepareProject", cwd),
@@ -80,14 +98,23 @@ contextBridge.exposeInMainWorld("piDesktop", {
 
   // 内嵌终端（PTY）
   terminalCreate: (options) => ipcRenderer.invoke("terminal:create", options || {}),
+  terminalProfiles: () => ipcRenderer.invoke("terminal:profiles"),
   terminalWrite: (id, data) => ipcRenderer.send("terminal:write", id, data),
+  terminalAck: (id, bytes) => ipcRenderer.send("terminal:ack", id, bytes),
   terminalResize: (id, cols, rows) => ipcRenderer.invoke("terminal:resize", id, cols, rows),
   terminalKill: (id) => ipcRenderer.invoke("terminal:kill", id),
   terminalStatus: (id) => ipcRenderer.invoke("terminal:status", id),
   terminalComplete: (id, request) => ipcRenderer.invoke("terminal:complete", id, request || {}),
+  terminalValidate: (id, request) => ipcRenderer.invoke("terminal:validate", id, request || {}),
   terminalRemember: (id, command) => ipcRenderer.invoke("terminal:remember", id, command),
+  terminalHistory: (id, options) => ipcRenderer.invoke("terminal:history", id, options || {}),
   terminalAiCommand: (id, request) => ipcRenderer.invoke("terminal:ai", id, request || {}),
+  terminalAiDiagnose: (id, request) => ipcRenderer.invoke("terminal:aiDiagnose", id, request || {}),
   terminalAiCancel: (id) => ipcRenderer.invoke("terminal:aiCancel", id),
+  terminalWorkflowsList: (cwd) => ipcRenderer.invoke("terminal:workflowsList", cwd || ""),
+  terminalWorkflowsSave: (workflow) => ipcRenderer.invoke("terminal:workflowsSave", workflow || {}),
+  terminalWorkflowsDelete: (id) => ipcRenderer.invoke("terminal:workflowsDelete", id),
+  terminalWorkflowsImportYaml: (yamlText) => ipcRenderer.invoke("terminal:workflowsImportYaml", yamlText || ""),
   onTerminalData: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("terminal:data", listener);
@@ -157,7 +184,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   cancelCodexLogin: () => ipcRenderer.invoke("codexAccount:cancelLogin"),
   setCodexFastMode: (enabled) => ipcRenderer.invoke("codexAccount:setFastMode", enabled === true),
   getAntigravityAcpStatus: (options) => ipcRenderer.invoke("antigravityAcp:status", options || {}),
-  getAntigravityAcpUsage: () => ipcRenderer.invoke("antigravityAcp:usage"),
+  getAntigravityAcpUsage: (options) => ipcRenderer.invoke("antigravityAcp:usage", options || {}),
   loginAntigravityAcp: () => ipcRenderer.invoke("antigravityAcp:login"),
   cancelAntigravityAcpLogin: () => ipcRenderer.invoke("antigravityAcp:cancelLogin"),
   logoutAntigravityAcp: () => ipcRenderer.invoke("antigravityAcp:logout"),

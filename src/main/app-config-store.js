@@ -167,12 +167,24 @@ class AppConfigStore {
     return provider && modelId ? { provider, modelId } : null;
   }
 
+  getLastPiSelectedModel() {
+    const value = this.load().lastPiSelectedModel;
+    if (!value || typeof value !== "object") return null;
+    const provider = typeof value.provider === "string" ? value.provider : "";
+    const modelId = typeof value.modelId === "string" ? value.modelId : "";
+    return provider && provider !== "antigravity-acp" && modelId ? { provider, modelId } : null;
+  }
+
   rememberLastSelectedModel(provider, modelId) {
     if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) {
       return false;
     }
     return this.update((config) => {
-      config.lastSelectedModel = { provider, modelId, timestamp: Date.now() };
+      const now = Date.now();
+      config.lastSelectedModel = { provider, modelId, timestamp: now };
+      if (provider !== "antigravity-acp") {
+        config.lastPiSelectedModel = { provider, modelId, timestamp: now };
+      }
       return true;
     });
   }
@@ -310,6 +322,35 @@ class AppConfigStore {
     };
     return this.update((config) => {
       config.antigravityAcpCache = next;
+      return next;
+    }, { strict: false });
+  }
+
+  getAntigravityAcpUsageCache() {
+    const raw = this.load().antigravityAcpUsageCache;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (!Array.isArray(raw.groups)) return null;
+    return {
+      description: typeof raw.description === "string" && raw.description.trim() ? raw.description.trim() : null,
+      groups: raw.groups,
+      fetchedAt: Number.isFinite(raw.fetchedAt) ? raw.fetchedAt : 0,
+    };
+  }
+
+  setAntigravityAcpUsageCache(usage) {
+    if (!usage || typeof usage !== "object" || Array.isArray(usage) || !Array.isArray(usage.groups)) {
+      return this.update((config) => {
+        delete config.antigravityAcpUsageCache;
+        return null;
+      }, { strict: false });
+    }
+    const next = {
+      description: typeof usage.description === "string" && usage.description.trim() ? usage.description.trim() : null,
+      groups: usage.groups,
+      fetchedAt: Number.isFinite(usage.fetchedAt) ? usage.fetchedAt : Date.now(),
+    };
+    return this.update((config) => {
+      config.antigravityAcpUsageCache = next;
       return next;
     }, { strict: false });
   }

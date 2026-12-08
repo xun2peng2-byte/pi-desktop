@@ -354,6 +354,13 @@ html[data-platform="mac"] #titlebar { display: none; }
   transition: width 0.3s var(--ease);
 }
 #sidebar.no-anim { transition: none !important; }
+/* 终端视图（终端模式 / SSH 工作区 / 底部快捷终端）可见时禁用左栏宽度过渡，
+   避免 300ms 逐帧动画反复触发 xterm.js 重排与多次 ConPTY resize 导致画面变形和 TUI 内容重复。 */
+body[data-view="terminal"] #sidebar,
+body[data-view="ssh"] #sidebar,
+#app:has(#terminal-panel:not(.hidden):not(.minimized)) #sidebar {
+  transition: none;
+}
 
 /* 品牌行与中栏头部同高（56px），macOS 红黄绿按钮、品牌、头部标题落在同一条中线上（y = 28） */
 .sidebar-brand {
@@ -745,10 +752,10 @@ body.col-resizing * { cursor: col-resize !important; }
 .sidebar-bottom-tools .restart:active svg { transform: rotate(45deg); }
 .sidebar-bottom-tools .restart:disabled { opacity: 0.55; cursor: wait; }
 
-/* 收起：56px 图标轨。只留品牌、新会话、工具入口与设置的图标 */
-#sidebar.collapsed { width: 56px !important; padding: 18px 10px 6px; }
-#sidebar.collapsed .sidebar-brand { height: 36px; margin-bottom: 12px; padding: 0; justify-content: center; }
-html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .sidebar-brand { margin-top: 30px; padding: 0; }
+/* 收起：56px 图标轨。只留品牌、新会话、工具入口与设置的图标；顶部与左右留白归入 .sidebar-brand 保持可拖动 */
+#sidebar.collapsed { width: 56px !important; padding: 0 10px 6px; }
+#sidebar.collapsed .sidebar-brand { height: 54px; margin: 0 -10px 12px; padding: 18px 10px 0; align-items: flex-end; justify-content: center; }
+html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .sidebar-brand { height: 84px; margin-top: 0; padding: 48px 10px 0; }
 #sidebar.collapsed :is(.brand-name, .sidebar-label, #sidebar-scroll, .sidebar-bottom-tools > :not(#btn-notifications)) { display: none; }
 #sidebar.collapsed .brand-mark { display: none; }
 #sidebar.collapsed .sidebar-toggle { margin: 0; width: 36px; height: 36px; color: var(--text); }

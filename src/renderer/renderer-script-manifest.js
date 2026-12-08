@@ -68,6 +68,7 @@ globalThis.PiRendererScriptManifest = Object.freeze([
   "file-preview-dock.js",
   "plan-mode.js",
   "worktrees.js",
+  "acp-orchestrator.js",
   "bootstrap.js",
 ]);
 

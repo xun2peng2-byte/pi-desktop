@@ -29,6 +29,7 @@ window.WorkspaceTabs = (() => {
   const ARTIFACTS_GALLERY_ID = "artifacts:gallery";
   const USAGE_ID = "usage:dashboard";
   const SSH_ID = "ssh:workspace";
+  const TERMINAL_ID = "terminal:workspace";
   const artifactTabId = (artifactId) => `artifact:${artifactId}`;
   const isArtifactKind = (kind) => kind === "artifact" || kind === "artifacts";
   const byId = (id) => tabs.find((t) => t.id === id);
@@ -94,6 +95,7 @@ window.WorkspaceTabs = (() => {
     }
     if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
     if (kind !== "ssh" && window.SshWorkspace) window.SshWorkspace.clearContext();
+    if (kind !== "terminal" && window.TerminalWorkspace) window.TerminalWorkspace.clearContext();
     if (!isArtifactKind(kind) && window.ArtifactsPanel) window.ArtifactsPanel.clearContext();
     if (kind !== "db" && window.DbPanel && window.DbPanel.clearContext) window.DbPanel.clearContext(); // 懒加载中切走时标记为非活动
     $("session-view").classList.toggle("hidden", kind !== "session");
@@ -101,6 +103,7 @@ window.WorkspaceTabs = (() => {
     $("db-panel").classList.toggle("hidden", kind !== "db");
     $("usage-panel").classList.toggle("hidden", kind !== "usage");
     $("ssh-panel").classList.toggle("hidden", kind !== "ssh");
+    $("terminal-workspace-panel")?.classList.toggle("hidden", kind !== "terminal");
     $("subagent-panel").classList.toggle("hidden", kind !== "subagent");
     $("artifacts-panel").classList.toggle("hidden", !isArtifactKind(kind));
     $("workspace-empty").classList.toggle("hidden", kind !== "empty");
@@ -112,6 +115,7 @@ window.WorkspaceTabs = (() => {
       if (kind === "db") openDbPanel(tab);
       else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
       else if (kind === "ssh") openSshPanel(tab);
+      else if (kind === "terminal") openTerminalPanel(tab);
       else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
       else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
     }
@@ -132,6 +136,13 @@ window.WorkspaceTabs = (() => {
       delete tab.sshPath;
     }
     window.SshWorkspace.openContext(connectionId ? { connectionId, path } : {});
+  }
+
+  function openTerminalPanel(tab) {
+    if (!window.TerminalWorkspace) return;
+    const opts = tab && tab.terminalOptions ? tab.terminalOptions : {};
+    if (tab) delete tab.terminalOptions;
+    window.TerminalWorkspace.openContext(opts);
   }
 
   function openDbPanel(tab) {
@@ -226,6 +237,7 @@ window.WorkspaceTabs = (() => {
     if (tab.kind === "db" && window.DbPanel) window.DbPanel.closeContext(tab.id);
     if (tab.kind === "usage" && window.UsagePanel) window.UsagePanel.closeContext(tab.id);
     if (tab.kind === "ssh" && window.SshWorkspace) window.SshWorkspace.closeContext(tab.id);
+    if (tab.kind === "terminal" && window.TerminalWorkspace) window.TerminalWorkspace.closeContext(tab.id);
     if (tab.kind === "subagent" && window.SubagentPanel) window.SubagentPanel.closeContext(tab.id);
     if (isArtifactKind(tab.kind) && window.ArtifactsPanel) window.ArtifactsPanel.closeContext(tab.id);
   }
@@ -245,6 +257,7 @@ window.WorkspaceTabs = (() => {
     if (kind === "db") return newDbTab();
     if (kind === "usage") return newUsageTab();
     if (kind === "ssh") return openSsh();
+    if (kind === "terminal") return openTerminal();
     if (kind === "artifacts") return showArtifacts();
   }
 
@@ -320,6 +333,23 @@ window.WorkspaceTabs = (() => {
       return;
     }
     activate(SSH_ID);
+  }
+
+  /** Warp 风格终端模式：全局唯一视图；支持携带 cwd / profileId / sshConnectionId / prefillCommand 打开。 */
+  function openTerminal(options = {}) {
+    let tab = byId(TERMINAL_ID);
+    if (!tab) {
+      tab = { id: TERMINAL_ID, kind: "terminal" };
+      tabs.push(tab);
+    }
+    if (options && typeof options === "object" && Object.keys(options).length) {
+      tab.terminalOptions = { ...options };
+    }
+    if (activeId === TERMINAL_ID && document.body.dataset.view === "terminal") {
+      openTerminalPanel(tab);
+      return;
+    }
+    activate(TERMINAL_ID);
   }
 
   function newUsageTab() {
@@ -543,6 +573,8 @@ window.WorkspaceTabs = (() => {
         tab = byId(USAGE_ID) || { id: USAGE_ID, kind: "usage" };
       } else if (st.kind === "ssh") {
         tab = byId(SSH_ID) || { id: SSH_ID, kind: "ssh" };
+      } else if (st.kind === "terminal") {
+        tab = byId(TERMINAL_ID) || { id: TERMINAL_ID, kind: "terminal" };
       } else if (st.kind === "subagent") {
         if (!st.id || !st.toolCallId || !st.file || (!known.has(st.file) && st.file !== ctx.state.activeFile)) continue;
         tab = byId(st.id) || { id: st.id, kind: "subagent", file: st.file, toolCallId: st.toolCallId, label: st.label || "子代理" };
@@ -673,6 +705,7 @@ window.WorkspaceTabs = (() => {
       const cwd = snap.cwd || ctx.state.cwd || null;
       tab = { id: gitTabId(cwd), kind: "git", cwd };
     } else if (snap.kind === "db") tab = { id: `db:${++dbTabSeq}`, kind: "db" };
+    else if (snap.kind === "terminal") tab = { id: TERMINAL_ID, kind: "terminal" };
     else if (snap.kind === "usage") tab = { id: USAGE_ID, kind: "usage" };
     else if (snap.kind === "artifacts") tab = { id: ARTIFACTS_GALLERY_ID, kind: "artifacts" };
     else if (snap.kind === "artifact" && snap.artifactId) {
@@ -711,8 +744,8 @@ window.WorkspaceTabs = (() => {
 
   /** 工作区全局按键：Esc 从全局面板回到会话 */
   function onKeydown(e) {
-    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH 工作区例外：Esc 属于终端里的程序。
-    if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh"].includes(activeKind())) {
+    // Esc 从全局面板回到会话（面板内的弹层、编辑器先消费 Esc）。SSH 与终端工作区例外：Esc 属于终端里的程序。
+    if (e.key === "Escape" && !e.defaultPrevented && !["session", "empty", "ssh", "terminal"].includes(activeKind())) {
       if (document.querySelector(".modal-overlay:not(.hidden), .picker-popover:not(.hidden)")) return;
       if (e.target && e.target.closest && e.target.closest("input, textarea, [contenteditable='true'], .cm-editor")) return;
       activateCurrentSession();
@@ -758,7 +791,7 @@ window.WorkspaceTabs = (() => {
 
   return {
     init, openSession, openPendingSession, cancelPendingSession, activateCurrentSession, togglePanel, showPanel, closeTab, closeSessionTab,
-    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSsh, openSubagentTab,
+    isActive, activeKind, isDone, sync, render, markDone, restore, openGitTab, newDbTab, newUsageTab, openSsh, openTerminal, openSubagentTab,
     showArtifacts, openArtifactTab, setArtifactTabTitle, closeArtifactTab,
     detachTab, detachSession, claimPopout,
   };

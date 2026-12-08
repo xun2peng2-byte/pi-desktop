@@ -2,7 +2,35 @@
 # 终端据此找到用户正在输入的命令。只往终端写不可见的控制序列，不改变 shell 的行为。
 [[ -o interactive ]] || builtin return 0
 (( ${+__pi_si_loaded} )) && builtin return 0
-typeset -g __pi_si_loaded=1 __pi_si_running=0 __pi_si_reported=0 __pi_si_path= __pi_si_histfile=
+typeset -g __pi_si_loaded=1 __pi_si_running=0 __pi_si_reported=0 __pi_si_path= __pi_si_histfile= __pi_si_branch=__unset__
+
+__pi_si_git_branch() {
+  local dir="$PWD" depth=0 head_file="" line="" gitdir=""
+  while [[ -n "$dir" && $depth -lt 14 ]]; do
+    if [[ -f "$dir/.git/HEAD" ]]; then
+      head_file="$dir/.git/HEAD"
+      break
+    elif [[ -f "$dir/.git" ]]; then
+      IFS= read -r line < "$dir/.git" 2>/dev/null || line=""
+      if [[ "$line" == "gitdir: "* ]]; then
+        gitdir="${line#gitdir: }"
+        [[ "$gitdir" == /* ]] && head_file="$gitdir/HEAD" || head_file="$dir/$gitdir/HEAD"
+      fi
+      break
+    fi
+    [[ "$dir" == "/" ]] && break
+    dir="${dir:h}"
+    depth=$((depth + 1))
+  done
+  if [[ -n "$head_file" && -r "$head_file" ]]; then
+    IFS= read -r line < "$head_file" 2>/dev/null || line=""
+    if [[ "$line" == "ref: refs/heads/"* ]]; then
+      builtin printf '%s' "${line#ref: refs/heads/}"
+    else
+      builtin printf '%s' "${line[1,7]}"
+    fi
+  fi
+}
 
 __pi_si_precmd() {
   local code=$?
@@ -18,6 +46,11 @@ __pi_si_precmd() {
     builtin printf '\033]6973;Plugins;%s\007' "${(j:,:)plugins}"
   fi
   [[ $PWD == *[[:cntrl:]]* ]] || builtin printf '\033]6973;Cwd;%s\007' "$PWD"
+  local branch="$(__pi_si_git_branch)"
+  if [[ "$branch" != "$__pi_si_branch" && "$branch" != *[[:cntrl:]]* ]]; then
+    __pi_si_branch="$branch"
+    builtin printf '\033]6973;GitBranch;%s\007' "$branch"
+  fi
   # 补全的生成器（列 git 分支等）要用 shell 里的 PATH；conda activate 之类会改它，变了才重报。
   if [[ $PATH != "$__pi_si_path" && $PATH != *[[:cntrl:]]* ]]; then
     __pi_si_path=$PATH

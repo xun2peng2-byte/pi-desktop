@@ -8,11 +8,67 @@ const SIDEBAR_DEFAULT_W = 280;
 const SIDEBAR_MIN_W = 200;
 const SIDEBAR_MAX_W = 480;
 const SIDEBAR_SNAP_COLLAPSE = 140; // 拖到该宽度以下松手 → 自动折叠
+const SIDEBAR_COLLAPSED_W = 56;
+const SIDEBAR_DRAG_THRESHOLD = 3;
+
+let sidebarTransitionCleanup = null;
+
+function notifyLayoutResizeCommit(source) {
+  window.dispatchEvent(new CustomEvent("pi:layout-resize-commit", { detail: { source } }));
+}
+
+function parseMaxDurationMs(raw) {
+  let maxMs = 0;
+  for (const part of String(raw || "").split(",")) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token.endsWith("ms")) maxMs = Math.max(maxMs, parseFloat(token) || 0);
+    else if (token.endsWith("s")) maxMs = Math.max(maxMs, (parseFloat(token) || 0) * 1000);
+  }
+  return maxMs;
+}
+
+function trackSidebarWidthTransition(source) {
+  if (sidebarTransitionCleanup) {
+    sidebarTransitionCleanup();
+    sidebarTransitionCleanup = null;
+  }
+  const durationMs = els.sidebar.classList.contains("no-anim")
+    ? 0
+    : parseMaxDurationMs(getComputedStyle(els.sidebar).transitionDuration);
+  if (durationMs <= 16) {
+    notifyLayoutResizeCommit(source);
+    return;
+  }
+  els.sidebar.classList.add("sidebar-transitioning");
+  let timer = 0;
+  const cleanup = () => {
+    els.sidebar.removeEventListener("transitionend", onEnd);
+    els.sidebar.removeEventListener("transitioncancel", onEnd);
+    clearTimeout(timer);
+    timer = 0;
+    els.sidebar.classList.remove("sidebar-transitioning");
+  };
+  const onEnd = (ev) => {
+    if (ev && (ev.target !== els.sidebar || ev.propertyName !== "width")) return;
+    cleanup();
+    if (sidebarTransitionCleanup === cleanup) sidebarTransitionCleanup = null;
+    notifyLayoutResizeCommit(source);
+  };
+  sidebarTransitionCleanup = cleanup;
+  els.sidebar.addEventListener("transitionend", onEnd);
+  els.sidebar.addEventListener("transitioncancel", onEnd);
+  timer = setTimeout(() => onEnd(null), Math.ceil(durationMs) + 60);
+}
 
 function applySidebarWidth(w, save) {
   const width = Math.round(Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, w)));
-  els.sidebar.style.width = width + "px";
-  document.documentElement.style.setProperty("--sidebar-w", width + "px"); // 标题栏品牌区与侧栏对齐
+  const px = width + "px";
+  if (els.sidebar.style.width !== px) els.sidebar.style.width = px;
+  // 标题栏品牌区与侧栏对齐；仅值真正变化时写入，避免无意义触发 documentElement[style] MutationObserver
+  if (document.documentElement.style.getPropertyValue("--sidebar-w") !== px) {
+    document.documentElement.style.setProperty("--sidebar-w", px);
+  }
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarWidth", String(width)); } catch (e) { /* ignore */ }
   }
@@ -22,6 +78,7 @@ function setSidebarCollapsed(collapsed, save = true) {
   if (!collapsed && window.innerWidth <= 1050 && state.inspectorOpen) {
     setSessionInspectorOpen(false);
   }
+  const changed = els.sidebar.classList.contains("collapsed") !== collapsed;
   state.sidebarCollapsed = collapsed;
   els.sidebar.classList.toggle("collapsed", collapsed);
   els.btnSidebar.classList.toggle("active", collapsed);
@@ -30,6 +87,9 @@ function setSidebarCollapsed(collapsed, save = true) {
   PiTooltip.setText(els.btnSidebar, collapsed ? "展开侧边栏（Ctrl+B）" : "收起侧边栏（Ctrl+B）");
   if (save) {
     try { localStorage.setItem("piDesktop.sidebarCollapsed", collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
+  }
+  if (changed && !document.body.classList.contains("col-resizing")) {
+    trackSidebarWidthTransition("sidebar-toggle");
   }
 }
 
@@ -50,30 +110,49 @@ function setSidebarCollapsed(collapsed, save = true) {
 
 els.btnSidebar.addEventListener("click", () => setSidebarCollapsed(!state.sidebarCollapsed));
 
-// 拖拽手柄：pointer capture 保证拖出窗口也不丢事件
+// 拖拽手柄：pointer capture 保证拖出窗口也不丢事件；仅超过拖拽阈值才改宽，单击边框不触发无意义重排
 els.sidebarResizer.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   e.preventDefault();
   const startX = e.clientX;
   const resizer = els.sidebarResizer;
-  els.sidebar.classList.add("no-anim"); // 先禁用过渡，保证下面量到真实宽度
-  if (state.sidebarCollapsed) setSidebarCollapsed(false); // 折叠态拖开
-  const startW = els.sidebar.getBoundingClientRect().width;
+  const wasCollapsed = !!state.sidebarCollapsed;
+  const startW = wasCollapsed ? SIDEBAR_COLLAPSED_W : els.sidebar.getBoundingClientRect().width;
+  let moved = false;
+  let expandedDuringDrag = false;
+  els.sidebar.classList.add("no-anim"); // 先禁用过渡，避免拖拽中产生 CSS 宽度补间
   resizer.setPointerCapture(e.pointerId);
   resizer.classList.add("dragging");
   document.body.classList.add("col-resizing");
 
-  const onMove = (ev) => applySidebarWidth(startW + ev.clientX - startX, false);
+  const onMove = (ev) => {
+    const dx = ev.clientX - startX;
+    if (!moved && Math.abs(dx) < SIDEBAR_DRAG_THRESHOLD) return;
+    if (wasCollapsed && !expandedDuringDrag && dx <= 0) return;
+    moved = true;
+    if (wasCollapsed && !expandedDuringDrag) {
+      expandedDuringDrag = true;
+      setSidebarCollapsed(false, false);
+    }
+    applySidebarWidth(startW + dx, false);
+  };
   const onUp = (ev) => {
     resizer.removeEventListener("pointermove", onMove);
     resizer.removeEventListener("pointerup", onUp);
     resizer.removeEventListener("pointercancel", onUp);
     resizer.classList.remove("dragging");
+    if (moved) {
+      const w = startW + ev.clientX - startX;
+      if (w < SIDEBAR_SNAP_COLLAPSE) setSidebarCollapsed(true);
+      else {
+        if (state.sidebarCollapsed) setSidebarCollapsed(false);
+        applySidebarWidth(w, true);
+      }
+    }
     document.body.classList.remove("col-resizing");
-    els.sidebar.classList.remove("no-anim");
-    const w = startW + ev.clientX - startX;
-    if (w < SIDEBAR_SNAP_COLLAPSE) setSidebarCollapsed(true);
-    else applySidebarWidth(w, true);
+    // 下一帧再恢复过渡类，避免松手吸附折叠瞬间触发 300ms 动画
+    requestAnimationFrame(() => els.sidebar.classList.remove("no-anim"));
+    if (moved) notifyLayoutResizeCommit("sidebar-resizer");
   };
   resizer.addEventListener("pointermove", onMove);
   resizer.addEventListener("pointerup", onUp);
@@ -84,16 +163,21 @@ els.sidebarResizer.addEventListener("pointerdown", (e) => {
 els.sidebarResizer.addEventListener("dblclick", () => {
   setSidebarCollapsed(false);
   applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+  notifyLayoutResizeCommit("sidebar-resizer");
 });
 
 PiResizer.bind(els.sidebarResizer, {
   axis: "x",
   label: "调整侧边栏宽度",
   value: () => els.sidebar.getBoundingClientRect().width,
-  onStep: (delta) => applySidebarWidth(els.sidebar.getBoundingClientRect().width + delta, true),
+  onStep: (delta) => {
+    applySidebarWidth(els.sidebar.getBoundingClientRect().width + delta, true);
+    notifyLayoutResizeCommit("sidebar-resizer");
+  },
   onReset: () => {
     setSidebarCollapsed(false);
     applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+    notifyLayoutResizeCommit("sidebar-resizer");
   },
 });
 

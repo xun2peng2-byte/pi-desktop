@@ -131,7 +131,7 @@ window.LazyPanels = (() => {
           // 加载期间已切走（例如首次打开数据库后立即切回会话）：无论模块是否提供 clearContext 都要重新隐藏。
           if (!active) {
             if (loaded.clearContext) loaded.clearContext();
-            const panelId = { GitPanel: "git-panel", DbPanel: "db-panel", SshWorkspace: "ssh-panel" }[name] || "";
+            const panelId = { GitPanel: "git-panel", DbPanel: "db-panel", SshWorkspace: "ssh-panel", TerminalWorkspace: "terminal-workspace-panel" }[name] || "";
             if (panelId) document.getElementById(panelId)?.classList.add("hidden");
           }
           return result;
@@ -231,7 +231,8 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
-window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
+window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
+window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-terminal-workspace.css", "terminal-unicode.js", "terminal-blocks.js", "terminal-editor.js", "terminal-workspace.js"], "终端模式");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
@@ -244,7 +245,7 @@ els.btnExtensions.addEventListener("click", window.openExtensionManager);
 // ---------------------------------------------------------------------------
 const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-suggest.js", "ssh-manager.js"];
 const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
-const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
+const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-unicode.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
 
 let terminalPanelReady = null;
 function prepareTerminalPanel() {
@@ -266,6 +267,7 @@ LazyPanels.bindLazyAction(els.btnSsh, () => LazyPanels.loadSequential(SSH_PANEL_
 
 // SSH 工作区：从 SSH 连接列表的「终端 / 文件」按钮进入并直接打开该连接。
 window.openSshWorkspace = (connectionId) => WorkspaceTabs.openSsh(connectionId);
+window.openTerminalWorkspace = (options) => WorkspaceTabs.openTerminal(options);
 
 // SSH 认证提示可能由 AI 命令触发（SSH 面板尚未打开过）：收到提示时再加载面板模块代为弹窗。
 // （单测沙箱里没有 preload API，按缺省跳过。）
@@ -339,7 +341,7 @@ Shortcuts.register({
 Shortcuts.register({
   keys: "Ctrl+`",
   group: "会话与导航",
-  desc: "终端面板",
+  desc: "快捷终端抽屉",
   run: () => {
     if (window.TerminalPanel) {
       window.TerminalPanel.toggle();
@@ -349,4 +351,11 @@ Shortcuts.register({
       .then(() => window.TerminalPanel.show())
       .catch((error) => toast(`终端加载失败：${(error && error.message) || error}`, "error"));
   },
+});
+
+Shortcuts.register({
+  keys: "Ctrl+Shift+`",
+  group: "会话与导航",
+  desc: "终端模式（Warp 风格）",
+  run: () => WorkspaceTabs.togglePanel("terminal"),
 });

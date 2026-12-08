@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { BridgeRequestError, readJsonBody, tokenMatches } = require("./local-bridge");
+const { WORKER_TOOLS, executeWorkerTool } = require("./pi-worker-bridge");
 const { errorText } = require("./error-text");
 
 const SERVER_NAME = "pi-desktop";
@@ -72,6 +73,13 @@ const FEATURE_SPECS = Object.freeze([
     label: "生成图片",
     description: "调用 pi-desktop 中已配置的生图模型生成图片并保存到本地目录。",
     tools: ["generate_image"],
+    defaultEnabled: false,
+  },
+  {
+    id: "worker",
+    label: "Pi 协作代理（多模型委派）",
+    description: "允许外部终端代理（如 Antigravity CLI 的 Neon）将编码与测试任务委派给 pi-desktop 中配置的 Pi 模型（如 GPT-6.2-Sol）执行。",
+    tools: WORKER_TOOLS.map((tool) => tool.name),
     defaultEnabled: false,
   },
 ]);
@@ -494,6 +502,7 @@ function buildToolDefinitions() {
         },
       },
     },
+    ...WORKER_TOOLS.map((definition) => ({ feature: "worker", definition })),
   ];
 }
 
@@ -514,6 +523,7 @@ class ExternalMcpServer {
     memoryService = null,
     visionBridge = null,
     imageGenerationBridge = null,
+    piWorkerManager = null,
     antigravityConfigFile = null,
     claudeConfigFile = null,
     claudeCliPath = null,
@@ -534,6 +544,7 @@ class ExternalMcpServer {
       memory: memoryService,
       vision: visionBridge,
       image: imageGenerationBridge,
+      worker: piWorkerManager,
     };
     this.antigravityConfigFile = antigravityConfigFile || (homeDir ? path.join(homeDir, ".gemini", "config", "mcp_config.json") : "");
     // Claude Code 的用户级 MCP 存在全局配置 ~/.claude.json（设置 CLAUDE_CONFIG_DIR 时位于该目录下）
@@ -1205,6 +1216,7 @@ class ExternalMcpServer {
       if (name === "memory") return this.callMemory(args);
       if (name === "describe_image") return await this.callVision(args);
       if (name === "generate_image") return await this.callImage(args);
+      if (name.startsWith("pi_worker_")) return await executeWorkerTool(this.services.worker, name, args, { signal: context.signal });
       return { content: [{ type: "text", text: `不支持的工具：${name}` }], isError: true };
     } catch (error) {
       const message = name === "database" && typeof this.services.database.redactAgentError === "function"

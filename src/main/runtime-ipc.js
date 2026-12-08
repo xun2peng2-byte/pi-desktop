@@ -156,14 +156,20 @@ function registerRuntimeIpc({
     }
   };
   registerResultHandler(ipcMain, "antigravityAcp:status", async (_event, options) => {
-    const status = await requireAntigravityAcp().status({ refresh: !!(options && options.refresh) });
+    const status = await requireAntigravityAcp().status({
+      refresh: !!(options && options.refresh),
+      allowStale: !!(options && options.allowStale),
+    });
     if (options && options.refresh) {
       sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });
       return { ...status, ...(await refreshActiveBundle()) };
     }
     return status;
   });
-  registerResultHandler(ipcMain, "antigravityAcp:usage", () => requireAntigravityAcp().usage());
+  registerResultHandler(ipcMain, "antigravityAcp:usage", (_event, options) => requireAntigravityAcp().usage({
+    refresh: !!(options && options.refresh),
+    allowStale: !!(options && options.allowStale),
+  }));
   registerResultHandler(ipcMain, "antigravityAcp:login", async () => {
     const status = await requireAntigravityAcp().login();
     sendToRenderer("pi:event", { type: "__usage_updated__", reason: "antigravity_acp_status" });

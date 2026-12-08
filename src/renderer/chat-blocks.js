@@ -477,6 +477,10 @@ function buildBlockEl(block) {
         el.addEventListener("click", (e) => {
           if (e.target.closest(".tool-header")) openSubagentBlock(block);
         });
+      } else if (typeof isPiWorkerCardTool === "function" && isPiWorkerCardTool(block.name)) {
+        el.addEventListener("click", (e) => {
+          if (e.target.closest(".tool-header")) openPiWorkerBlock(block);
+        });
       }
       return finalizeBlockEl(block, el);
     }

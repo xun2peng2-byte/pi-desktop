@@ -160,6 +160,112 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 #model-picker .picker-label { color: var(--text); }
 #model-picker .picker-effort { color: var(--text-faint); font-weight: 400; }
 .composer-session-controls .codex-fast-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.composer-session-controls .acp-orchestrator-toggle.active { color: var(--accent); background: var(--accent-soft); }
+.composer-session-controls .acp-orchestrator-toggle.active .picker-icon { color: var(--accent); }
+.composer-session-controls .acp-orchestrator-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+.acp-orchestrator-popover { width: 320px; }
+.acp-orch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.acp-orch-head-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acp-orch-head-copy strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.acp-orch-head-copy span { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+.acp-orch-switch, .acp-orch-mini-toggle {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.acp-orch-switch.active, .acp-orch-mini-toggle.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+.acp-orch-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.acp-orch-workers {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.acp-orch-worker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  padding: 4px 6px;
+}
+.acp-orch-worker-row:hover { background: var(--bg-hover); }
+.acp-orch-worker-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+.acp-orch-worker-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.acp-orch-worker-copy strong { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acp-orch-worker-copy span { font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acp-orch-worker-stop {
+  flex: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--red, #e5534b);
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.acp-orch-worker-stop:hover { background: rgba(229, 83, 75, 0.12); }
+.acp-orch-spin {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+}
+.acp-orch-ok { color: var(--green, #3fb950); font-weight: 700; font-size: 12px; flex: none; }
+.acp-orch-err { color: var(--red, #e5534b); font-weight: 700; font-size: 12px; flex: none; }
 .composer-session-controls .plan-mode-toggle.active { color: var(--accent); background: var(--accent-soft); }
 .composer-session-controls .plan-mode-toggle.active .picker-icon { color: var(--accent); }
 #btn-send[data-busy-mode="steer"] { box-shadow: inset 0 0 0 1.5px var(--yellow); }
@@ -288,12 +394,29 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
    与中栏头部并列；头部同为 56px、0.5px 分隔线。最右边那一栏给 Windows 窗口按钮让位。
    --------------------------------------------------------------------------- */
 :is(.artifact-dock, .session-inspector) { border-left: 0.5px solid var(--border-strong); background: var(--bg); }
-.session-inspector-head, .artifact-dock .av-bar { min-height: 56px; border-bottom: 0.5px solid var(--border); }
+.session-inspector-head, .artifact-dock .av-bar {
+  min-height: 56px;
+  border-bottom: 0.5px solid var(--border);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.session-inspector-head :is(button, input, a),
+.artifact-dock .av-bar :is(button, input, a, .av-actions) { -webkit-app-region: no-drag; }
 .session-workspace:is(.has-artifact-dock, .inspector-open) #topbar { padding-right: 12px; }
 .session-inspector-head { padding-right: calc(8px + var(--window-controls-w)); }
 .session-workspace:not(.inspector-open) .artifact-dock .av-bar { padding-right: calc(10px + var(--window-controls-w)); }
 
-/* 全局面板（Git / 数据库 / 用量 / Artifacts / 子代理）占满中栏；Windows / Linux 顶部留出窗口按钮条 */
-html:not([data-platform="mac"]) #view-stack > :is(#git-panel, #db-panel, #usage-panel, #artifacts-panel, #subagent-panel, #workspace-empty) {
-  padding-top: var(--window-controls-h);
+/* Windows / Linux 全局面板顶部窗口拖动条：与右上角 #titlebar 同高，
+   在所有非会话视图（Git / 数据库 / SSH / 终端模式 / 用量 / Artifacts / 子代理 / 空工作区）
+   为中栏顶部提供整条可拖动区，#view-stack 自动从其下方排布，避免被窗口按钮遮挡。 */
+.window-drag-bar {
+  display: none;
+  flex: none;
+  height: var(--window-controls-h);
+  background: var(--bg);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+html:not([data-platform="mac"]) body[data-view]:not([data-view="session"]) #window-drag-bar {
+  display: block;
 }

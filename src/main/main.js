@@ -65,6 +65,7 @@ const { ShellIntegration } = require("./shell-integration");
 const { TerminalCompletion } = require("./terminal-completion");
 const { TerminalHistory } = require("./terminal-history");
 const { TerminalAi } = require("./terminal-ai");
+const { TerminalWorkflows } = require("./terminal-workflows");
 const extManager = require("./extensions");
 const packageConfigs = require("./package-configs");
 const updater = require("./updater");
@@ -79,6 +80,8 @@ const { ArtifactStore } = require("./artifact-store");
 const { ArtifactBridge } = require("./artifact-bridge");
 const { MemoryService } = require("./memory-service");
 const { ExternalMcpServer } = require("./external-mcp");
+const { PiWorkerManager } = require("./pi-worker-manager");
+const { PiWorkerBridge } = require("./pi-worker-bridge");
 const { ArtifactThumbnails, SCHEME: ARTIFACT_SCHEME, createArtifactProtocolHandler, registerArtifactScheme } = require("./artifact-protocol");
 const { registerArtifactIpc } = require("./artifacts-ipc");
 const { RUNNER_SCHEME_PRIVILEGE, SCHEME: GENUI_SCHEME, createRunnerProtocolHandler } = require("./genui/runner");
@@ -280,6 +283,16 @@ const antigravityAcp = createAntigravityAcpService({
   setPermissionMode: (mode) => configStore.setAntigravityAcpMode(mode),
   loadCache: () => configStore.getAntigravityAcpCache(),
   saveCache: (snapshot) => configStore.setAntigravityAcpCache(snapshot),
+  loadUsageCache: () => configStore.getAntigravityAcpUsageCache(),
+  saveUsageCache: (usage) => configStore.setAntigravityAcpUsageCache(usage),
+  getLiveRuntime: () => (channelManager && typeof channelManager.getLiveAntigravitySnapshot === "function"
+    ? channelManager.getLiveAntigravitySnapshot()
+    : null),
+  onUsageUpdated: (usage) => sendToRenderer("pi:event", {
+    type: "__usage_updated__",
+    reason: "antigravity_acp_usage",
+    antigravityUsage: usage,
+  }),
   getProbeCwd: () => emptyProjectCwd,
   getEnv: () => systemProxy.environment(),
   clientVersion: app.getVersion(),
@@ -517,6 +530,9 @@ ipcMain.handle("window:detachTab", (event, payload) => {
 });
 
 const terminalSuggestMode = () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd).terminalSuggest;
+const terminalWorkflows = new TerminalWorkflows({
+  file: path.join(app.getPath("userData"), "terminal-workflows.json"),
+});
 const terminalManager = new TerminalManager({
   pty: require("node-pty"),
   fs,
@@ -538,6 +554,8 @@ const terminalManager = new TerminalManager({
       return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
     },
   }),
+  workflows: terminalWorkflows,
+  bundledBashPath: typeof bashRuntime.resolveBundledBash === "function" ? bashRuntime.resolveBundledBash({ appRoot: APP_ROOT }) : "",
   suggestMode: terminalSuggestMode,
 });
 terminalManager.registerIpc(ipcMain);
@@ -634,12 +652,34 @@ const devAgentIntegrations = require("../../devtools/agent-integrations").instal
 
 const { createChannelManager } = require("./channel-manager");
 
+const getRpcEnvironment = () => ({
+  PI_DESKTOP_CODEX_CONFIG_PATH: configStore.file,
+  ...systemProxy.environment(),
+  ...bashRuntime.environment({ appRoot: APP_ROOT }),
+  ...sshManager.bridgeEnvironment(),
+  ...dbManager.agentBridgeEnvironment(),
+  ...visionBridge.environment(),
+  ...browserManager.environment(),
+  ...imageGenerationBridge.environment(),
+  ...artifactBridge.environment(),
+  ...memoryService.environment(),
+  // DEV_WORKBENCH_BEGIN
+  ...devAgentIntegrations.environment(),
+  // DEV_WORKBENCH_END
+});
+
+let piWorkerBridge = null;
+let piWorkerManager = null;
 const channelManager = createChannelManager({
   fs,
   resolvePiCli,
   PiRpcClient,
   AntigravityAcpClient: AntigravityAcpAdapter,
   antigravityAcp,
+  getAcpSessionConfig: () => (piWorkerBridge ? piWorkerBridge.acpSessionConfig() : { mcpServers: [], systemPromptAppend: "" }),
+  onAcpChannelActive: (cwd) => {
+    if (piWorkerManager) piWorkerManager.prewarm(cwd).catch(() => {});
+  },
   AsyncRevisionCache,
   isChannelBusy,
   isChannelIdle,
@@ -663,21 +703,7 @@ const channelManager = createChannelManager({
   canScheduleRecovery,
   autoContinueMax: AUTO_CONTINUE_MAX,
   sendToRenderer,
-  getRpcEnvironment: () => ({
-    PI_DESKTOP_CODEX_CONFIG_PATH: configStore.file,
-    ...systemProxy.environment(),
-    ...bashRuntime.environment({ appRoot: APP_ROOT }),
-    ...sshManager.bridgeEnvironment(),
-    ...dbManager.agentBridgeEnvironment(),
-    ...visionBridge.environment(),
-    ...browserManager.environment(),
-    ...imageGenerationBridge.environment(),
-    ...artifactBridge.environment(),
-    ...memoryService.environment(),
-    // DEV_WORKBENCH_BEGIN
-    ...devAgentIntegrations.environment(),
-    // DEV_WORKBENCH_END
-  }),
+  getRpcEnvironment,
   getRuntimeReady: () => startup.agentBridgesReady,
   onChannelEvent: (payload) => {
     if (remoteControl) remoteControl.forwardChannelEvent(payload);
@@ -693,6 +719,72 @@ const {
   prepareProject,
   allChannelsIdle,
 } = channelManager;
+let worktreeServiceRef = null;
+piWorkerManager = new PiWorkerManager({
+  configStore,
+  resolvePiCli,
+  createClient: () => new PiRpcClient(),
+  getRpcEnvironment,
+  getDefaultCwd: () => channelManager.getCurrentCwd() || emptyProjectCwd,
+  getPiModels: () => channelManager.listPiModels(),
+  worktreeService: {
+    create: (opts) => {
+      if (!worktreeServiceRef) throw new Error("Git Worktree 服务尚未初始化");
+      return worktreeServiceRef.create(opts);
+    },
+  },
+  sendToRenderer,
+});
+piWorkerBridge = new PiWorkerBridge({
+  manager: piWorkerManager,
+  version: app.getVersion(),
+  getActiveSessionFile: () => {
+    const active = channelManager.activeChannel();
+    return active ? active.sessionFile : null;
+  },
+});
+const wrapPiWorkerIpc = (fn) => async (_event, payload) => {
+  try {
+    return await fn(payload || {});
+  } catch (error) {
+    return { ok: false, error: errorText(error) };
+  }
+};
+ipcMain.handle("piWorker:status", wrapPiWorkerIpc(() => piWorkerManager.getStatus()));
+ipcMain.handle("piWorker:models", wrapPiWorkerIpc(() => ({ ok: true, models: piWorkerManager.listAvailableModels() })));
+ipcMain.handle("piWorker:configure", wrapPiWorkerIpc(async (patch) => {
+  const before = piWorkerManager.readSettings();
+  const status = piWorkerManager.configure(patch);
+  const changedAttach = before.enabled !== status.enabled
+    || (status.enabled && (before.provider !== status.provider || before.modelId !== status.modelId || before.thinkingLevel !== status.thinkingLevel || before.worktreeDefault !== status.worktreeDefault));
+  if (changedAttach) {
+    if (status.enabled) {
+      await piWorkerBridge.start().catch(() => null);
+    }
+    await channelManager.syncAntigravityOrchestration().catch((err) => {
+      smokeLog(`sync antigravity orchestration failed: ${errorText(err)}`);
+    });
+    if (status.enabled) {
+      const active = channelManager.activeChannel();
+      if (active && active.backend === "antigravity-acp") {
+        piWorkerManager.prewarm(active.cwd).catch(() => {});
+      }
+    } else {
+      await piWorkerBridge.shutdown().catch(() => null);
+    }
+  }
+  return status;
+}));
+ipcMain.handle("piWorker:list", wrapPiWorkerIpc(() => ({ ok: true, workers: piWorkerManager.listWorkers() })));
+ipcMain.handle("piWorker:get", wrapPiWorkerIpc(({ workerId }) => {
+  const found = piWorkerManager.getWorker(workerId, { includeMessages: true });
+  if (!found) return { ok: false, error: `未找到 Worker：${workerId}` };
+  return { ok: true, ...found };
+}));
+ipcMain.handle("piWorker:abort", wrapPiWorkerIpc(async ({ workerId, remove }) => {
+  const worker = await piWorkerManager.abortWorker(workerId, { remove: remove === true });
+  return { ok: true, worker };
+}));
 const externalMcp = new ExternalMcpServer({
   configStore,
   codec: credentialCodec,
@@ -706,6 +798,7 @@ const externalMcp = new ExternalMcpServer({
   memoryService,
   visionBridge,
   imageGenerationBridge,
+  piWorkerManager,
 });
 externalMcp.registerIpc(ipcMain);
 const remoteFileReader = createRemoteFileReader({ fs, path });
@@ -862,6 +955,7 @@ const worktreeService = createWorktreeService({
     sendToRenderer("worktrees:changed", change);
   },
 });
+worktreeServiceRef = worktreeService;
 registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore });
 const platformIpc = registerPlatformIpc({
   piServices,
@@ -934,6 +1028,7 @@ function startAgentBridges() {
     ["image generation", () => imageGenerationBridge.startBridge()],
     ["artifact", () => artifactBridge.startBridge()],
     ["memory", () => memoryService.startBridge(), (error) => startup.startupWarnings.push(`跨会话记忆服务启动失败：${error.message}`)],
+    ["pi worker bridge", () => piWorkerBridge.startIfEnabled()],
     ["external mcp", () => externalMcp.startIfEnabled(), (error) => startup.startupWarnings.push(`终端 MCP 服务启动失败：${error.message}`)],
   ];
   // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。
@@ -954,14 +1049,27 @@ function startAgentBridges() {
           providerMeta: { [antigravityAcp.providerId]: { family: antigravityAcp.providerId, keyLabel: "官方 ACP" } },
         });
       }
+      if (snapshot && snapshot.connected) {
+        antigravityAcp.warmUsage().catch(() => null);
+      }
     }).catch((error) => {
       smokeLog(`antigravity acp warmup failed: ${error && error.message}`);
     });
   };
   const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
   if (preferAcp) {
-    const timer = setTimeout(runAntigravityWarmup, 2500);
-    if (typeof timer.unref === "function") timer.unref();
+    const scheduleDeferredWarmup = (delayMs, retriesLeft) => {
+      const timer = setTimeout(() => {
+        if (retriesLeft > 0 && channelManager && typeof channelManager.hasStartingAntigravityChannel === "function"
+          && channelManager.hasStartingAntigravityChannel()) {
+          scheduleDeferredWarmup(2000, retriesLeft - 1);
+          return;
+        }
+        runAntigravityWarmup();
+      }, delayMs);
+      if (typeof timer.unref === "function") timer.unref();
+    };
+    scheduleDeferredWarmup(5000, 3);
   } else {
     runAntigravityWarmup();
   }
@@ -1016,6 +1124,8 @@ startAppLifecycle({
   memoryService,
   sshManager,
   externalMcp,
+  piWorkerBridge,
+  piWorkerManager,
   remoteControl,
   confirmExit: () => confirmRunningSessions("退出应用"),
 });

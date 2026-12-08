@@ -4,17 +4,62 @@ if [ -r ~/.bashrc ]; then . ~/.bashrc; fi
 if [ -n "${__pi_si_loaded-}" ]; then return 0; fi
 __pi_si_loaded=1
 __pi_si_status=0
+__pi_si_has_prompted=0
 __pi_si_path=
 __pi_si_histfile=
+__pi_si_branch=__unset__
+
+__pi_si_git_branch() {
+  local dir="$PWD" depth=0 head_file="" line="" gitdir=""
+  while [ -n "$dir" ] && [ "$depth" -lt 14 ]; do
+    if [ -f "$dir/.git/HEAD" ]; then
+      head_file="$dir/.git/HEAD"
+      break
+    elif [ -f "$dir/.git" ]; then
+      IFS= read -r line < "$dir/.git" 2>/dev/null || line=""
+      case "$line" in
+        "gitdir: "*)
+          gitdir="${line#gitdir: }"
+          case "$gitdir" in
+            /*) head_file="$gitdir/HEAD" ;;
+            *) head_file="$dir/$gitdir/HEAD" ;;
+          esac
+          ;;
+      esac
+      break
+    fi
+    [ "$dir" = "/" ] && break
+    dir="${dir%/*}"
+    [ -z "$dir" ] && dir="/"
+    depth=$((depth + 1))
+  done
+  if [ -n "$head_file" ] && [ -r "$head_file" ]; then
+    IFS= read -r line < "$head_file" 2>/dev/null || line=""
+    case "$line" in
+      "ref: refs/heads/"*) printf '%s' "${line#ref: refs/heads/}" ;;
+      *) printf '%s' "${line:0:7}" ;;
+    esac
+  fi
+}
 
 __pi_si_prompt_start() {
   __pi_si_status=$?
+  if [ "$__pi_si_has_prompted" = "1" ]; then
+    builtin printf '\033]133;D;%s\007' "$__pi_si_status"
+  fi
+  __pi_si_has_prompted=1
   return $__pi_si_status
 }
 
 # 排在用户 PROMPT_COMMAND 之后：主题在里面重建 PS1 时标记会丢，这里重新包上。
 __pi_si_prompt_end() {
   case "$PWD" in *[[:cntrl:]]*) ;; *) builtin printf '\033]6973;Cwd;%s\007' "$PWD" ;; esac
+  local branch
+  branch=$(__pi_si_git_branch)
+  if [[ "$branch" != "$__pi_si_branch" && "$branch" != *[[:cntrl:]]* ]]; then
+    __pi_si_branch="$branch"
+    builtin printf '\033]6973;GitBranch;%s\007' "$branch"
+  fi
   if [[ $PATH != "$__pi_si_path" && $PATH != *[[:cntrl:]]* ]]; then
     __pi_si_path=$PATH
     builtin printf '\033]6973;Path;%s\007' "$PATH"

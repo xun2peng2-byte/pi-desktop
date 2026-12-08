@@ -651,6 +651,12 @@ function handleEvent(raw) {
 
   // 用量是全局看板数据，后台会话的 usage 更新也必须穿透当前会话过滤。
   if (event.type === "__usage_updated__") {
+    if (event.reason === "antigravity_acp_usage" && event.antigravityUsage) {
+      state.lastAntigravityUsage = event.antigravityUsage;
+      if (typeof window.onAntigravityUsageUpdated === "function") {
+        window.onAntigravityUsageUpdated(event.antigravityUsage);
+      }
+    }
     if (window.UsagePanel) window.UsagePanel.onUsageUpdated(event);
     return;
   }

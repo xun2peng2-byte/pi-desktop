@@ -20,10 +20,10 @@ let openPopoverTrigger = null;
 
 function closeAllPopovers({ restoreFocus = false } = {}) {
   const trigger = openPopoverTrigger;
-  for (const pop of [els.modelPopover, els.themePopover, els.projectSwitcher].filter(Boolean)) {
+  for (const pop of [els.modelPopover, document.getElementById("acp-orchestrator-popover"), els.themePopover, els.projectSwitcher].filter(Boolean)) {
     pop.classList.add("hidden");
   }
-  for (const btn of [els.modelPicker, els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
+  for (const btn of [els.modelPicker, document.getElementById("acp-orchestrator-picker"), els.btnTheme, els.sessionProjectPicker].filter(Boolean)) {
     btn.classList.remove("open");
     if (btn.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
   }
@@ -128,6 +128,7 @@ function updatePickerLabels() {
   PiTooltip.setText(els.modelPicker, currentText ? `模型与推理等级（当前：${currentText}）` : "选择模型");
   syncEffortSegment();
   updateCodexFastToggle();
+  if (window.AcpOrchestrator) AcpOrchestrator.sync();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
 }

@@ -28,6 +28,7 @@ const sftpOps = require("./ssh-sftp");
 const { ForwardManager } = require("./ssh-forward");
 const { SshPromptBroker } = require("./ssh-prompts");
 const { ShellSession, PROBE_SCRIPT, parseProbe } = require("./ssh-shell");
+const { OutputCoalescer } = require("./terminal-output-coalescer");
 const { SshAssistant } = require("./ssh-assistant");
 const { SshMonitor } = require("./ssh-monitor");
 const { errorText } = require("./error-text");
@@ -641,11 +642,17 @@ class SshManager {
       stream,
       info,
     });
+    const coalescer = new OutputCoalescer({
+      onFlush: (chunk) => this.sendToOwner(ownerId, "ssh:shellData", { id, data: chunk }),
+    });
+    shell._outputCoalescer = coalescer;
     this.shells.set(id, shell);
-    shell.on("data", (data) => this.sendToOwner(ownerId, "ssh:shellData", { id, data }));
+    shell.on("data", (data) => coalescer.push(data));
     shell.on("cwd", (cwd) => this.sendToOwner(ownerId, "ssh:shellCwd", { id, cwd }));
     shell.on("state", (summary) => this.sendToOwner(ownerId, "ssh:shellState", summary));
     shell.on("exit", (exitInfo) => {
+      coalescer.flush();
+      coalescer.dispose();
       this.shells.delete(id);
       this.assistant?.shellClosed(id);
       this.sendToOwner(ownerId, "ssh:shellExit", { id, ...exitInfo });
@@ -925,7 +932,11 @@ class SshManager {
     ipcMain.on("ssh:shellWrite", (event, id, data) => {
       try {
         if (typeof data !== "string" || data.length > MAX_TERMINAL_INPUT) return;
-        this.ownedShell(owner(event), id).write(data);
+        const shell = this.ownedShell(owner(event), id);
+        if (data.includes("\x03") || data.includes("\x04") || data.includes("\x1c")) {
+          shell._outputCoalescer?.prioritizeNext();
+        }
+        shell.write(data);
       } catch { /* 终端已关闭 */ }
     });
     handleOwned("ssh:shellResize", (ownerId, id, cols, rows) => {

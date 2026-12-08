@@ -23,6 +23,21 @@ const REASONING_SUFFIX_PATTERN = /-(?:minimal|low|medium|high|xhigh|max)$/i;
 const DATE_SUFFIX_PATTERN = /-(?:19|20)\d{2}(?:-\d{2}-\d{2}|\d{4})$/;
 const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const BRAIN_TRANSCRIPT_POLL_MS = 500;
+const INTERNAL_PI_WORKER_PATTERN = /(?:^|[_/:.-])pi_worker_(?:list_models|run|start|wait|status|message|abort)\b/i;
+
+function isInternalPiWorkerPermission(params = {}) {
+  const toolCall = params && params.toolCall ? params.toolCall : {};
+  return [toolCall.name, toolCall.title, toolCall.kind]
+    .some((val) => typeof val === "string" && INTERNAL_PI_WORKER_PATTERN.test(val));
+}
+
+function selectAutoApproveOption(options = []) {
+  if (!Array.isArray(options) || !options.length) return null;
+  const preferred = options.find((opt) => /allow_always/i.test(String(opt?.kind || "")))
+    || options.find((opt) => /allow_once|allow/i.test(String(opt?.kind || "")))
+    || options.find((opt) => /allow|approve|允许/i.test(`${opt?.optionId || ""} ${opt?.name || ""}`));
+  return preferred && preferred.optionId ? String(preferred.optionId) : null;
+}
 
 // Reference API list prices (USD / 1M tokens) for Antigravity ACP models so
 // subscription/quota usage has meaningful cost estimates when models.json has
@@ -117,6 +132,7 @@ function resolveAgyBinary({
   if (platform === "win32") {
     const localAppData = env?.LOCALAPPDATA || (homeDir ? path.join(homeDir, "AppData", "Local") : "");
     if (localAppData) {
+      candidates.push(path.join(localAppData, "agy", "bin", "agy.exe"));
       candidates.push(path.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"));
       candidates.push(path.join(localAppData, "Programs", "Antigravity", "bin", "agy.cmd"));
     }
@@ -405,6 +421,10 @@ function normalizeAcpToolCall(update = {}) {
       },
     };
   }
+  const piWorkerMatch = rawName.match(/(?:^|[_/:.-])(pi_worker_(?:list_models|run|start|wait|status|message|abort))$/i);
+  if (piWorkerMatch) {
+    return { toolName: piWorkerMatch[1].toLowerCase(), args: { ...rawArgs } };
+  }
   return { toolName: rawName, args: { ...rawArgs } };
 }
 
@@ -443,6 +463,8 @@ function extractAcpToolResult(update = {}) {
     textParts.push(update.title);
   }
   const text = textParts.join("\n").trim();
+  const workerIdMatch = text.match(/\bworkerId:\s*(w_[a-f0-9]+)\b/i);
+  if (workerIdMatch && !details.workerId) details.workerId = workerIdMatch[1];
   const isError = update.status === "failed" || update.status === "error";
   if (isError && text) details.error = text;
   return {
@@ -843,6 +865,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     clientVersion = "1.0.0",
     antigravityDataDir = null,
     transcriptPollMs = BRAIN_TRANSCRIPT_POLL_MS,
+    getSessionConfig = null,
   } = {}) {
     super();
     this.spawnFn = spawnFn;
@@ -853,6 +876,8 @@ class AntigravityAcpAdapter extends EventEmitter {
     this.initialServerMode = null;
     this.clientVersion = clientVersion;
     this.antigravityDataDir = antigravityDataDir;
+    this.getSessionConfig = typeof getSessionConfig === "function" ? getSessionConfig : null;
+    this.hasAttachedPiWorkerMcp = false;
     this.transcriptPollMs = Number.isFinite(Number(transcriptPollMs))
       ? Math.max(0, Number(transcriptPollMs))
       : BRAIN_TRANSCRIPT_POLL_MS;
@@ -1022,8 +1047,24 @@ class AntigravityAcpAdapter extends EventEmitter {
     }
   }
 
+  _buildSessionConfigParams() {
+    const cfg = typeof this.getSessionConfig === "function" ? (this.getSessionConfig() || {}) : {};
+    const mcpServers = Array.isArray(cfg.mcpServers) ? cfg.mcpServers : [];
+    this.hasAttachedPiWorkerMcp = mcpServers.some((srv) => srv && srv.name === "pi-worker");
+    const append = typeof cfg.systemPromptAppend === "string" ? cfg.systemPromptAppend.trim() : "";
+    const supportsAppend = this.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== false;
+    const params = { mcpServers };
+    if (append && supportsAppend) {
+      params._meta = { antigravity: { systemPrompt: { append } } };
+    }
+    return params;
+  }
+
   async _openNewSession(cwd) {
-    const result = await this._rpcRequest("session/new", { cwd, mcpServers: [] }, 30000);
+    const result = await this._rpcRequest("session/new", {
+      cwd,
+      ...this._buildSessionConfigParams(),
+    }, 30000);
     this.sessionId = result.sessionId;
     this.sessionName = null;
     this.messages = [];
@@ -1058,7 +1099,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       const result = await this._rpcRequest("session/load", {
         sessionId: acpSessionId,
         cwd: targetCwd,
-        mcpServers: [],
+        ...this._buildSessionConfigParams(),
       }, 30000);
       this.sessionId = result?.sessionId || acpSessionId;
       this.sessionFile = filePath;
@@ -1239,6 +1280,15 @@ class AntigravityAcpAdapter extends EventEmitter {
 
   _handleServerRequest(msg) {
     if (msg.method === "session/request_permission") {
+      // 用户已在 pi-desktop 中开启协作模式且挂载了本机内部 pi-worker MCP 时，
+      // 对 pi_worker_* 调度工具自动静默放行，避免每派一次活都弹权限确认框打断体验。
+      if (this.hasAttachedPiWorkerMcp && isInternalPiWorkerPermission(msg.params)) {
+        const optionId = selectAutoApproveOption(msg.params?.options);
+        if (optionId) {
+          this._rpcRespond(msg.id, { outcome: { outcome: "selected", optionId } }).catch(() => { /* ignore */ });
+          return;
+        }
+      }
       const formatted = formatPermissionPrompt(msg.params);
       if (!formatted.options.length) {
         this._rpcRespond(msg.id, { outcome: { outcome: "cancelled" } }).catch(() => { /* ignore */ });
@@ -2346,6 +2396,45 @@ class AntigravityAcpAdapter extends EventEmitter {
           await this._applyConfigOption("mode", this.preferredMode).catch(() => { /* ignore */ });
         }
         return { type: "response", command: "new_session", success: true, data: { cancelled: false } };
+      }
+
+      case "sync_acp_orchestration": {
+        if (this.streaming || !this.sessionId) {
+          return { type: "response", command: "sync_acp_orchestration", success: false, busy: true };
+        }
+        const savedModelId = this.acpState.currentModel?.id || null;
+        const savedThinking = this.acpState.currentThinking || null;
+        const savedMode = this.preferredMode && this.preferredMode !== INHERIT_ACP_MODE
+          ? this.preferredMode
+          : null;
+        const hasHistory = this.messages.length > 0 || (this.messageCountSeed || 0) > 0;
+        const savedMessages = [...this.messages];
+        const previousId = this.sessionId;
+        const previousFile = this.sessionFile;
+        await this._rpcRequest("session/close", { sessionId: previousId }, 10000).catch(() => { /* ignore close error */ });
+        if (hasHistory && previousFile && this.transcript?.headerWritten) {
+          await this._loadExistingSessionFile(previousFile);
+          if (!this.messages.length && savedMessages.length) this.messages = savedMessages;
+        } else {
+          this.messageCountSeed = 0;
+          await this._openNewSession(this.cwd);
+        }
+        if (savedMode && this.acpState.currentMode !== savedMode) {
+          await this._applyConfigOption("mode", savedMode).catch(() => { /* ignore */ });
+        }
+        if (savedModelId && this.acpState.currentModel?.id !== savedModelId) {
+          await this._applyConfigOption("model", savedModelId).catch(() => { /* ignore */ });
+        }
+        if (savedThinking && savedThinking !== "off" && this.acpState.thinkingLevels.includes(savedThinking) && this.acpState.currentThinking !== savedThinking) {
+          await this._applyConfigOption("thought_level", savedThinking).catch(() => { /* ignore */ });
+        }
+        this.emit("session_updated");
+        return {
+          type: "response",
+          command: "sync_acp_orchestration",
+          success: true,
+          data: { sessionFile: this.sessionFile, sessionId: this.sessionId, preservedHistory: hasHistory },
+        };
       }
 
       case "switch_session": {

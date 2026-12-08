@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalPrompt, TerminalSuggest */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalPrompt, TerminalSuggest */
 
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
@@ -9,6 +9,16 @@ window.TerminalPanel = (() => {
   const SHELL_QUIET_MS = 250;
   const SHELL_READY_TIMEOUT_MS = 4000;
   const MAX_LINK_ROWS = 40;
+  const FLOW_ACK_THRESHOLD = 16 * 1024;
+  const FLOW_ACK_FLUSH_MS = 40;
+  const RESIZE_SETTLE_MS = 120;
+  const INTERACTIVE_RESIZE_BODY_CLASSES = [
+    "col-resizing",
+    "tw-resizing-h",
+    "tw-resizing-v",
+    "terminal-row-resizing",
+    "sshw-resizing",
+  ];
   const TERMINAL_URL_RE = /\bhttps?:\/\/[^\s"'<>`]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`]*)?/gi;
   const sessions = new Map();
   const pendingData = new Map();
@@ -19,7 +29,12 @@ window.TerminalPanel = (() => {
   let createPromise = null;
   let runtimePromise = null;
   let resizeFrame = 0;
+  let resizeSettleTimer = 0;
+  let resizeImmediatePending = false;
   let focusPending = false;
+  let lastThemeSig = "";
+  let lastFontFamily = "";
+  let lastImmersiveAttr = "";
   let previousHeight = DEFAULT_HEIGHT;
   let minimizedRestoreHeight = DEFAULT_HEIGHT;
   let minimizedRestoreMaximized = false;
@@ -39,11 +54,22 @@ window.TerminalPanel = (() => {
       suggestMode = event.detail;
       if (suggestMode === "off") for (const session of sessions.values()) session.suggest?.hide();
     });
-    const observer = new ResizeObserver(() => scheduleFit());
+    const observer = new ResizeObserver(() => scheduleFit(false));
     observer.observe($("terminal-stage"));
+    window.addEventListener("pi:layout-resize-commit", () => scheduleFit(false, { immediate: true }));
     new MutationObserver(() => {
-      updateThemes();
-      scheduleFit();
+      const theme = terminalTheme();
+      const fontFamily = cssVar("--mono", "Consolas, monospace");
+      const immersive = document.documentElement.getAttribute("data-immersive") || "";
+      const themeSig = JSON.stringify(theme);
+      const appearanceChanged = themeSig !== lastThemeSig || fontFamily !== lastFontFamily;
+      const layoutChanged = fontFamily !== lastFontFamily || immersive !== lastImmersiveAttr;
+      if (!appearanceChanged && !layoutChanged) return;
+      lastThemeSig = themeSig;
+      lastFontFamily = fontFamily;
+      lastImmersiveAttr = immersive;
+      if (appearanceChanged) updateThemes(theme, fontFamily);
+      if (layoutChanged) scheduleFit(false, { immediate: true });
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
   }
 
@@ -53,6 +79,14 @@ window.TerminalPanel = (() => {
     $("terminal-hide").addEventListener("click", hide);
     $("terminal-maximize").addEventListener("click", toggleMaximize);
     $("terminal-minimize").addEventListener("click", toggleMinimize);
+    $("terminal-open-workspace")?.addEventListener("click", () => {
+      const active = sessions.get(activeId);
+      const cwd = active?.tracker?.state?.cwd || active?.cwd || requestedCwd();
+      hide();
+      if (typeof window.openTerminalWorkspace === "function") {
+        window.openTerminalWorkspace(cwd ? { cwd } : {});
+      }
+    });
     $("terminal-tabs").addEventListener("click", (event) => {
       const close = event.target.closest("[data-terminal-close]");
       const tab = event.target.closest("[data-terminal-id]");
@@ -67,7 +101,7 @@ window.TerminalPanel = (() => {
       event.preventDefault();
       activate(tab.dataset.terminalId);
     });
-    window.addEventListener("resize", scheduleFit);
+    window.addEventListener("resize", () => scheduleFit(false));
     bindResizer();
     syncPanelButtons();
   }
@@ -86,7 +120,7 @@ window.TerminalPanel = (() => {
     ctx.els.btnTerminal.setAttribute("aria-expanded", "true");
     ctx.els.btnTerminal.setAttribute("aria-label", "收起终端");
     if (!sessions.size && !createPromise) createTerminal();
-    else scheduleFit(true);
+    else scheduleFit(true, { immediate: true });
   }
 
   function hide() {
@@ -138,7 +172,7 @@ window.TerminalPanel = (() => {
     try {
       await ensureRuntime();
       empty.textContent = "正在启动终端…";
-      const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30 });
+      const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30, flowControl: true });
       if (!result || !result.ok) throw new Error((result && result.error) || "终端启动失败");
       return mountSession(result);
     } catch (error) {
@@ -165,11 +199,16 @@ window.TerminalPanel = (() => {
       lineHeight: 1.4,
       scrollback: 5000,
       allowTransparency: true,
+      allowProposedApi: true,
+      ...(info.windowsPty ? { windowsPty: info.windowsPty } : {}),
       theme: terminalTheme(),
       // 程序用 OSC 8 输出的超链接同样直接用系统浏览器打开，不弹 xterm 默认的确认框。
       linkHandler: { activate: (_event, uri) => openTerminalUrl(uri) },
     });
     terminal.loadAddon(fitAddon);
+    if (typeof TerminalUnicode !== "undefined" && typeof TerminalUnicode.enableUnicode11 === "function") {
+      TerminalUnicode.enableUnicode11(terminal);
+    }
     terminal.open(container);
     if (info.integration && info.suggest) suggestMode = info.suggest;
     // 先挂上提示符跟踪再写入缓冲的输出，启动阶段的提示符标记才不会漏掉。
@@ -192,6 +231,8 @@ window.TerminalPanel = (() => {
       suggest,
       exited: false,
       closing: false,
+      pendingAckBytes: 0,
+      ackTimer: 0,
       lastCols: 0,
       lastRows: 0,
     };
@@ -212,7 +253,13 @@ window.TerminalPanel = (() => {
 
     const buffered = pendingData.get(info.id);
     if (buffered) {
-      terminal.write(buffered);
+      const byteLen = buffered.length;
+      if (typeof terminal.write === "function" && terminal.write.length >= 2) {
+        terminal.write(buffered, () => queueSessionAck(session, byteLen));
+      } else {
+        terminal.write(buffered);
+        queueSessionAck(session, byteLen);
+      }
       pendingData.delete(info.id);
       session.noteOutput();
     }
@@ -358,11 +405,42 @@ window.TerminalPanel = (() => {
     return true;
   }
 
+  function flushSessionAck(session) {
+    if (!session) return;
+    if (session.ackTimer) {
+      clearTimeout(session.ackTimer);
+      session.ackTimer = 0;
+    }
+    const bytes = session.pendingAckBytes || 0;
+    session.pendingAckBytes = 0;
+    if (bytes > 0 && !session.exited && !session.closing && typeof ctx.api.terminalAck === "function") {
+      ctx.api.terminalAck(session.id, bytes);
+    }
+  }
+
+  function queueSessionAck(session, bytes) {
+    if (!session || session.exited || session.closing || !bytes || typeof ctx.api.terminalAck !== "function") return;
+    session.pendingAckBytes = (session.pendingAckBytes || 0) + bytes;
+    if (session.pendingAckBytes >= FLOW_ACK_THRESHOLD) {
+      flushSessionAck(session);
+      return;
+    }
+    if (!session.ackTimer) {
+      session.ackTimer = setTimeout(() => flushSessionAck(session), FLOW_ACK_FLUSH_MS);
+    }
+  }
+
   function onData(payload) {
     if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string") return;
     const session = sessions.get(payload.id);
     if (session) {
-      session.terminal.write(payload.data);
+      const byteLen = payload.data.length;
+      if (typeof session.terminal.write === "function" && session.terminal.write.length >= 2) {
+        session.terminal.write(payload.data, () => queueSessionAck(session, byteLen));
+      } else {
+        session.terminal.write(payload.data);
+        queueSessionAck(session, byteLen);
+      }
       session.noteOutput();
     } else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
   }
@@ -377,6 +455,11 @@ window.TerminalPanel = (() => {
   function markExited(session, payload) {
     if (session.exited) return;
     session.exited = true;
+    clearTimeout(session.ackTimer);
+    clearTimeout(session.resizeTimer);
+    session.ackTimer = 0;
+    session.resizeTimer = 0;
+    session.pendingAckBytes = 0;
     session.markReady();
     session.suggest?.hide();
     const code = payload.exitCode == null ? "未知" : payload.exitCode;
@@ -390,21 +473,19 @@ window.TerminalPanel = (() => {
     activeId = id;
     for (const item of sessions.values()) item.container.hidden = item.id !== id;
     renderTabs();
-    scheduleFit(true);
+    scheduleFit(true, { immediate: true });
   }
 
-  async function closeTerminal(id) {
+  function closeTerminal(id) {
     const session = sessions.get(id);
     if (!session || session.closing) return;
     session.closing = true;
-    if (!session.exited) {
-      const result = await ctx.api.terminalKill(id);
-      if (result && result.ok === false && !/不存在/.test(result.error || "")) {
-        session.closing = false;
-        ctx.toast(result.error || "终端关闭失败", "error");
-        return;
-      }
-    }
+    clearTimeout(session.ackTimer);
+    clearTimeout(session.resizeTimer);
+    session.ackTimer = 0;
+    session.resizeTimer = 0;
+    session.pendingAckBytes = 0;
+    const shouldKill = !session.exited;
     session.suggest?.dispose();
     session.tracker?.dispose();
     session.terminal.dispose();
@@ -422,6 +503,9 @@ window.TerminalPanel = (() => {
       $("terminal-empty").textContent = "没有打开的终端";
       $("terminal-empty").hidden = false;
       hide();
+    }
+    if (shouldKill) {
+      Promise.resolve(ctx.api.terminalKill(id)).catch(() => {});
     }
   }
 
@@ -463,24 +547,77 @@ window.TerminalPanel = (() => {
     return title;
   }
 
-  function scheduleFit(focus) {
-    focusPending ||= focus === true;
-    if (resizeFrame) cancelAnimationFrame(resizeFrame);
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      const shouldFocus = focusPending;
-      focusPending = false;
-      const session = sessions.get(activeId);
-      if (!session || panel().classList.contains("hidden")) return;
-      if (panel().classList.contains("minimized") || session.container.hidden) return;
+  function isLayoutActivelyResizing() {
+    const cls = document.body?.classList;
+    if (cls && INTERACTIVE_RESIZE_BODY_CLASSES.some((name) => cls.contains(name))) return true;
+    return !!document.getElementById("sidebar")?.classList.contains("sidebar-transitioning");
+  }
+
+  function syncSessionPtyResize(session) {
+    if (!session || session.exited) return;
+    if (session.resizeTimer) {
+      clearTimeout(session.resizeTimer);
+      session.resizeTimer = 0;
+    }
+    const cols = session.terminal.cols;
+    const rows = session.terminal.rows;
+    if (cols === session.lastCols && rows === session.lastRows) return;
+    session.lastCols = cols;
+    session.lastRows = rows;
+    ctx.api.terminalResize(session.id, cols, rows);
+  }
+
+  function runFitNow() {
+    const shouldFocus = focusPending;
+    focusPending = false;
+    if (isLayoutActivelyResizing()) return;
+    const session = sessions.get(activeId);
+    if (!session || panel().classList.contains("hidden")) return;
+    if (panel().classList.contains("minimized") || session.container.hidden) return;
+    const proposed = typeof session.fitAddon.proposeDimensions === "function"
+      ? session.fitAddon.proposeDimensions()
+      : null;
+    if (!proposed || proposed.cols !== session.terminal.cols || proposed.rows !== session.terminal.rows) {
       session.fitAddon.fit();
-      if (session.terminal.cols !== session.lastCols || session.terminal.rows !== session.lastRows) {
-        session.lastCols = session.terminal.cols;
-        session.lastRows = session.terminal.rows;
-        if (!session.exited) ctx.api.terminalResize(session.id, session.lastCols, session.lastRows);
+    }
+    syncSessionPtyResize(session);
+    if (shouldFocus) session.terminal.focus();
+  }
+
+  function scheduleFit(focus, { immediate = false } = {}) {
+    focusPending ||= focus === true;
+    if (isLayoutActivelyResizing()) {
+      if (resizeFrame) {
+        cancelAnimationFrame(resizeFrame);
+        resizeFrame = 0;
       }
-      if (shouldFocus) session.terminal.focus();
-    });
+      if (resizeSettleTimer) {
+        clearTimeout(resizeSettleTimer);
+        resizeSettleTimer = 0;
+      }
+      resizeImmediatePending = false;
+      return;
+    }
+    if (immediate) {
+      resizeImmediatePending = true;
+      if (resizeSettleTimer) {
+        clearTimeout(resizeSettleTimer);
+        resizeSettleTimer = 0;
+      }
+      if (resizeFrame) cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        resizeImmediatePending = false;
+        runFitNow();
+      });
+      return;
+    }
+    if (resizeImmediatePending) return;
+    if (resizeSettleTimer) clearTimeout(resizeSettleTimer);
+    resizeSettleTimer = setTimeout(() => {
+      resizeSettleTimer = 0;
+      scheduleFit(false, { immediate: true });
+    }, RESIZE_SETTLE_MS);
   }
 
   function terminalTheme() {
@@ -513,11 +650,10 @@ window.TerminalPanel = (() => {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
   }
 
-  function updateThemes() {
-    const theme = terminalTheme();
+  function updateThemes(theme = terminalTheme(), fontFamily = cssVar("--mono", "Consolas, monospace")) {
     for (const session of sessions.values()) {
       session.terminal.options.theme = theme;
-      session.terminal.options.fontFamily = cssVar("--mono", "Consolas, monospace");
+      session.terminal.options.fontFamily = fontFamily;
     }
   }
 
@@ -529,7 +665,6 @@ window.TerminalPanel = (() => {
       const max = Math.max(180, $("main").clientHeight - 160);
       const height = Math.max(150, Math.min(max, startHeight + startY - event.clientY));
       setHeight(height, false);
-      scheduleFit();
     };
     const onUp = () => {
       handle.removeEventListener("pointermove", onMove);
@@ -538,7 +673,7 @@ window.TerminalPanel = (() => {
       handle.classList.remove("dragging");
       document.body.classList.remove("terminal-row-resizing");
       persistHeight();
-      scheduleFit(true);
+      scheduleFit(true, { immediate: true });
     };
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
@@ -558,7 +693,7 @@ window.TerminalPanel = (() => {
       panel().classList.remove("maximized");
       setHeight(DEFAULT_HEIGHT);
       updateMaximizeButton();
-      scheduleFit(true);
+      scheduleFit(true, { immediate: true });
     });
     PiResizer.bind(handle, {
       axis: "y",
@@ -569,13 +704,13 @@ window.TerminalPanel = (() => {
         panel().classList.remove("maximized");
         updateMaximizeButton();
         setHeight(Math.max(150, Math.min(max, panel().getBoundingClientRect().height + delta)));
-        scheduleFit(true);
+        scheduleFit(true, { immediate: true });
       },
       onReset: () => {
         panel().classList.remove("maximized");
         setHeight(DEFAULT_HEIGHT);
         updateMaximizeButton();
-        scheduleFit(true);
+        scheduleFit(true, { immediate: true });
       },
     });
   }
@@ -587,7 +722,7 @@ window.TerminalPanel = (() => {
       root.classList.add("maximized");
       root.style.removeProperty("--terminal-panel-height");
       syncPanelButtons();
-      scheduleFit(true);
+      scheduleFit(true, { immediate: true });
       return;
     }
     if (!root.classList.contains("maximized")) previousHeight = expandedPanelHeight();
@@ -595,7 +730,7 @@ window.TerminalPanel = (() => {
     if (maximized) root.style.removeProperty("--terminal-panel-height");
     else setHeight(previousHeight, false);
     syncPanelButtons();
-    scheduleFit(true);
+    scheduleFit(true, { immediate: true });
   }
 
   function toggleMinimize() {
@@ -613,7 +748,7 @@ window.TerminalPanel = (() => {
     root.classList.add("minimized");
     setHeight(panel().querySelector(".terminal-panel-head").getBoundingClientRect().height, false);
     syncPanelButtons();
-    scheduleFit(false);
+    scheduleFit(false, { immediate: true });
   }
 
   function restorePanel() {
@@ -624,7 +759,7 @@ window.TerminalPanel = (() => {
     if (root.classList.contains("maximized")) root.style.removeProperty("--terminal-panel-height");
     else setHeight(minimizedRestoreHeight, false);
     syncPanelButtons();
-    scheduleFit(true);
+    scheduleFit(true, { immediate: true });
   }
 
   function expandedPanelHeight() {

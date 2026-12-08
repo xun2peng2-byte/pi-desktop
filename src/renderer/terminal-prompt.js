@@ -14,7 +14,7 @@
   const GHOST_COLOR = 8;
 
   function createTracker(terminal) {
-    const state = { phase: "unknown", marker: null, x: 0, cwd: "", path: "", histfile: "", plugins: [] };
+    const state = { phase: "unknown", marker: null, x: 0, cwd: "", gitBranch: "", path: "", histfile: "", plugins: [] };
     const disposables = [
       terminal.parser.registerOscHandler(133, (data) => {
         onPromptMark(String(data).split(";")[0]);
@@ -48,6 +48,7 @@
       const key = index < 0 ? data : data.slice(0, index);
       const value = index < 0 ? "" : data.slice(index + 1);
       if (key === "Cwd") state.cwd = value;
+      else if (key === "GitBranch") state.gitBranch = value;
       else if (key === "Path") state.path = value;
       else if (key === "Histfile") state.histfile = value;
       else if (key === "Plugins") state.plugins = value ? value.split(",") : [];

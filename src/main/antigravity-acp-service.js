@@ -20,9 +20,13 @@ const {
 } = require("./antigravity-acp-client");
 const { errorText } = require("./error-text");
 
-const STATUS_TTL_MS = 60 * 1000;
+const STATUS_TTL_MS = 30 * 60 * 1000;
+const USAGE_TTL_MS = 10 * 60 * 1000;
+const USAGE_BG_DEBOUNCE_MS = 1500;
+const USAGE_BG_MIN_INTERVAL_MS = 45 * 1000;
 const PROBE_TIMEOUT_MS = 15 * 1000;
-const USAGE_TIMEOUT_MS = 15 * 1000;
+const USAGE_TIMEOUT_MS = 20 * 1000;
+const USAGE_GRACEFUL_EXIT_MS = 10 * 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const AUTH_ERROR_PATTERN = /auth|login|sign\s*in|unauthenticated|credential|unauthorized/i;
 const UNSUPPORTED_USAGE_PATTERN = /unknown\s+(?:sub)?command|unknown\s+flag|flag\s+provided\s+but\s+not\s+defined|usage:\s*antigravity\s+\[/i;
@@ -371,6 +375,7 @@ function runAgyUsage(binaryPath, {
   env = process.env,
   spawnFn = spawn,
   timeoutMs = USAGE_TIMEOUT_MS,
+  gracefulExitMs = USAGE_GRACEFUL_EXIT_MS,
   now = Date.now,
 } = {}) {
   return new Promise((resolve, reject) => {
@@ -386,13 +391,47 @@ function runAgyUsage(binaryPath, {
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let exited = false;
+    let graceTimer = null;
 
-    const finish = (err, value) => {
+    const clearGraceTimer = () => {
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    };
+
+    const finish = (err, value, { early = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (early && !exited && Number.isFinite(gracefulExitMs) && gracefulExitMs > 0) {
+        // agy usage 吐完完整 JSON 后还会自行清理内部 language_server（约 4~5s）；
+        // 先立即返回数据，同时允许子进程自然退出以免残留孤儿进程，仅在超时不退时兜底强杀。
+        graceTimer = setTimeout(() => {
+          graceTimer = null;
+          if (!exited) {
+            try { proc.kill(); } catch { /* ignore */ }
+          }
+        }, gracefulExitMs);
+        if (typeof graceTimer.unref === "function") graceTimer.unref();
+      } else {
+        clearGraceTimer();
+      }
       if (err) reject(err);
       else resolve(value);
+    };
+
+    const tryResolveEarly = (chunkText) => {
+      if (settled) return;
+      if (!chunkText.includes("\n") && !stdout.trimEnd().endsWith("}")) return;
+      try {
+        const parsed = parseUsageJsonOutput(stdout);
+        const normalized = normalizeAntigravityUsage(parsed, { now });
+        finish(null, normalized, { early: true });
+      } catch {
+        // JSON 尚未输出完整，或为非 SUCCESS 错误体（留到 close 结合 stderr 统一报错）。
+      }
     };
 
     const timer = setTimeout(() => {
@@ -401,20 +440,34 @@ function runAgyUsage(binaryPath, {
     }, timeoutMs);
 
     proc.stdout?.on("data", (chunk) => {
-      stdout += stdoutDecoder.write(chunk);
+      if (settled) return;
+      const chunkText = stdoutDecoder.write(chunk);
+      stdout += chunkText;
       if (stdout.length > 512 * 1024) stdout = stdout.slice(-512 * 1024);
+      tryResolveEarly(chunkText);
     });
 
     proc.stderr?.on("data", (chunk) => {
+      if (settled) return;
       stderr += stderrDecoder.write(chunk);
       if (stderr.length > 8192) stderr = stderr.slice(-8192);
     });
 
-    proc.on("error", (err) => finish(err));
+    proc.on("error", (err) => {
+      exited = true;
+      clearGraceTimer();
+      finish(err);
+    });
+    proc.on("exit", () => {
+      exited = true;
+      clearGraceTimer();
+    });
     proc.on("close", (code, signal) => {
+      exited = true;
+      clearGraceTimer();
+      if (settled) return;
       stdout += stdoutDecoder.end();
       stderr += stderrDecoder.end();
-      if (settled) return;
       if (code !== 0) {
         try {
           const parsed = parseUsageJsonOutput(stdout);
@@ -449,6 +502,23 @@ function runAgyUsage(binaryPath, {
   });
 }
 
+function hasExpiredUsageReset(snapshot, currentTs) {
+  if (!snapshot || !Array.isArray(snapshot.groups)) return false;
+  const fetchedSec = Number.isFinite(snapshot.fetchedAt) && snapshot.fetchedAt > 0
+    ? Math.floor(snapshot.fetchedAt / 1000)
+    : 0;
+  for (const group of snapshot.groups) {
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    for (const bucket of buckets) {
+      const resetsAt = bucket?.resetsAt;
+      if (Number.isFinite(resetsAt) && resetsAt > 0 && fetchedSec < resetsAt && currentTs >= resetsAt * 1000) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function createAntigravityAcpService({
   spawnFn = spawn,
   existsSync = fs.existsSync,
@@ -459,18 +529,62 @@ function createAntigravityAcpService({
   setPermissionMode = null,
   loadCache = null,
   saveCache = null,
+  loadUsageCache = null,
+  saveUsageCache = null,
+  getLiveRuntime = null,
+  onUsageUpdated = null,
+  statusTtlMs = STATUS_TTL_MS,
+  usageTtlMs = USAGE_TTL_MS,
+  usageBgDebounceMs = USAGE_BG_DEBOUNCE_MS,
+  usageBgMinIntervalMs = USAGE_BG_MIN_INTERVAL_MS,
   getProbeCwd = () => os.tmpdir(),
   getEnv = () => ({}),
   binaryPath = null,
   clientVersion = "1.0.0",
   now = Date.now,
+  setTimeoutFn = setTimeout,
+  clearTimeoutFn = clearTimeout,
 } = {}) {
   let cachedStatus = null;
   let cachedAt = 0;
+  let cachedUsage = null;
+  let cachedUsageAt = 0;
   let inflightStatus = null;
   let inflightUsage = null;
+  let scheduledUsageTimer = null;
   let loginProc = null;
   let loginCancelled = false;
+
+  function clearScheduledUsageTimer() {
+    if (scheduledUsageTimer) {
+      clearTimeoutFn(scheduledUsageTimer);
+      scheduledUsageTimer = null;
+    }
+  }
+
+  function notifyUsageListeners(snapshot) {
+    if (typeof onUsageUpdated !== "function" || !snapshot) return;
+    try {
+      onUsageUpdated(cloneUsage(snapshot, { cached: false, stale: false }));
+    } catch {
+      /* ignore listener failure */
+    }
+  }
+
+  function isUsageFresh(currentTs = now()) {
+    if (!cachedUsage || !(cachedUsageAt > 0)) return false;
+    if ((currentTs - cachedUsageAt) >= usageTtlMs) return false;
+    if (hasExpiredUsageReset(cachedUsage, currentTs)) return false;
+    return true;
+  }
+
+  function peekUsage() {
+    if (!cachedUsage) return null;
+    return cloneUsage(cachedUsage, {
+      cached: true,
+      stale: !isUsageFresh(),
+    });
+  }
 
   function normalizedPermissionMode() {
     const mode = typeof getPermissionMode === "function" ? getPermissionMode() : INHERIT_ACP_MODE;
@@ -485,19 +599,37 @@ function createAntigravityAcpService({
     return resolveAgyBinary({ binaryPath, existsSync });
   }
 
-  function buildSnapshot(base = {}) {
+  function buildSnapshot(base = {}, extra = {}) {
+    const connected = !!base.connected;
     return {
       providerId: ANTIGRAVITY_PROVIDER_ID,
       providerName: ANTIGRAVITY_PROVIDER_NAME,
       installed: !!base.installed,
-      connected: !!base.connected,
+      connected,
       binaryPath: base.binaryPath || null,
       version: base.version || null,
       models: Array.isArray(base.models) ? base.models : [],
       modes: Array.isArray(base.modes) ? base.modes : [],
       permissionMode: normalizedPermissionMode(),
       defaultPermissions: readDefaultPermissions(),
+      cachedUsage: connected ? peekUsage() : null,
       error: base.error || null,
+      ...extra,
+    };
+  }
+
+  function cloneUsage(snapshot, extra = {}) {
+    if (!snapshot) return null;
+    return {
+      description: snapshot.description || null,
+      groups: Array.isArray(snapshot.groups)
+        ? snapshot.groups.map((group) => ({
+          ...group,
+          buckets: Array.isArray(group?.buckets) ? group.buckets.map((bucket) => ({ ...bucket })) : [],
+        }))
+        : [],
+      fetchedAt: Number.isFinite(snapshot.fetchedAt) ? snapshot.fetchedAt : 0,
+      ...extra,
     };
   }
 
@@ -512,6 +644,15 @@ function createAntigravityAcpService({
       });
     } catch {
       /* ignore cache persistence failure */
+    }
+  }
+
+  function persistUsage(usageSnapshot) {
+    if (typeof saveUsageCache !== "function") return;
+    try {
+      saveUsageCache(usageSnapshot ? cloneUsage(usageSnapshot) : null);
+    } catch {
+      /* ignore usage cache persistence failure */
     }
   }
 
@@ -535,79 +676,190 @@ function createAntigravityAcpService({
     }
   }
 
-  async function status({ refresh = false } = {}) {
-    if (!refresh && cachedStatus && (now() - cachedAt) < STATUS_TTL_MS) {
-      return buildSnapshot(cachedStatus);
-    }
-    if (inflightStatus) return inflightStatus;
-
-    const task = (async () => {
-      const bin = resolveBinary();
-      if (!bin) {
-        cachedStatus = buildSnapshot({ installed: false, connected: false });
-        cachedAt = now();
-        return buildSnapshot(cachedStatus);
+  if (typeof loadUsageCache === "function") {
+    try {
+      const persistedUsage = loadUsageCache();
+      if (persistedUsage && typeof persistedUsage === "object" && Array.isArray(persistedUsage.groups)) {
+        cachedUsage = cloneUsage(persistedUsage);
+        cachedUsageAt = Number.isFinite(cachedUsage.fetchedAt) ? cachedUsage.fetchedAt : 0;
       }
+    } catch {
+      /* ignore corrupt usage cache */
+    }
+  }
+
+  function syncFromLiveRuntime() {
+    if (typeof getLiveRuntime !== "function") return null;
+    let live = null;
+    try {
+      live = getLiveRuntime();
+    } catch {
+      return null;
+    }
+    if (!live || typeof live !== "object") return null;
+    return recordRuntimeSnapshot({
+      version: live.version || null,
+      models: Array.isArray(live.models) ? live.models : null,
+      modes: Array.isArray(live.modes) ? live.modes : null,
+    });
+  }
+
+  function startStatusProbe({ force = false } = {}) {
+    if (inflightStatus) return inflightStatus;
+    const pendingUsage = inflightUsage;
+
+    let task;
+    task = (async () => {
       try {
-        const probeCwd = getProbeCwd();
-        const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
-        const result = await runAcpProbe(bin, {
-          cwd,
-          env: getEnv(),
-          spawnFn,
-          clientVersion,
-          action: "status",
-        });
-        cachedStatus = buildSnapshot({
-          installed: true,
-          binaryPath: bin,
-          ...result,
-        });
-        cachedAt = now();
-        persistSnapshot(cachedStatus);
-        return buildSnapshot(cachedStatus);
-      } catch (error) {
-        cachedStatus = buildSnapshot({
-          installed: true,
-          binaryPath: bin,
-          connected: false,
-          error: errorText(error),
-        });
-        cachedAt = now();
-        return buildSnapshot(cachedStatus);
+        if (pendingUsage) {
+          // 实测 agy acp 与 agy usage 并发冷启动会争抢同一本地存储，导致配额耗时翻倍（~7s → ~14s）；
+          // 若当前已有配额子进程在跑，排队等其结束后再核验状态。
+          await pendingUsage.catch(() => null);
+          if (!force) {
+            const liveSnapshot = syncFromLiveRuntime();
+            if (liveSnapshot) return buildSnapshot(liveSnapshot, { stale: false });
+            if (cachedStatus && cachedAt > 0 && (now() - cachedAt) < statusTtlMs) {
+              return buildSnapshot(cachedStatus, { stale: false });
+            }
+          }
+        }
+        const bin = resolveBinary();
+        if (!bin) {
+          cachedStatus = buildSnapshot({ installed: false, connected: false });
+          cachedAt = now();
+          return buildSnapshot(cachedStatus, { stale: false });
+        }
+        try {
+          const probeCwd = getProbeCwd();
+          const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
+          const result = await runAcpProbe(bin, {
+            cwd,
+            env: getEnv(),
+            spawnFn,
+            clientVersion,
+            action: "status",
+          });
+          cachedStatus = buildSnapshot({
+            installed: true,
+            binaryPath: bin,
+            ...result,
+          });
+          cachedAt = now();
+          persistSnapshot(cachedStatus);
+          return buildSnapshot(cachedStatus, { stale: false });
+        } catch (error) {
+          cachedStatus = buildSnapshot({
+            installed: true,
+            binaryPath: bin,
+            connected: false,
+            error: errorText(error),
+          });
+          cachedAt = now();
+          return buildSnapshot(cachedStatus, { stale: false });
+        }
+      } finally {
+        if (inflightStatus === task) inflightStatus = null;
       }
     })();
 
     inflightStatus = task;
-    try {
-      return await task;
-    } finally {
-      if (inflightStatus === task) inflightStatus = null;
-    }
+    return task;
   }
 
-  async function usage() {
+  async function status({ refresh = false, allowStale = false } = {}) {
+    if (!refresh) {
+      const liveSnapshot = syncFromLiveRuntime();
+      if (liveSnapshot) {
+        return buildSnapshot(liveSnapshot, { stale: false });
+      }
+    }
+    const fresh = !!(cachedStatus && cachedAt > 0 && (now() - cachedAt) < statusTtlMs);
+    if (!refresh && fresh) {
+      return buildSnapshot(cachedStatus, { stale: false });
+    }
+    if (!refresh && allowStale && cachedStatus) {
+      startStatusProbe({ force: false }).catch(() => null);
+      return buildSnapshot(cachedStatus, { stale: true });
+    }
+    return startStatusProbe({ force: !!refresh });
+  }
+
+  function startUsageFetch() {
+    clearScheduledUsageTimer();
     if (inflightUsage) return inflightUsage;
     const bin = resolveBinary();
     if (!bin) {
-      throw new Error("未检测到官方 Antigravity CLI（agy），请先安装后再查看配额。");
+      return Promise.reject(new Error("未检测到官方 Antigravity CLI（agy），请先安装后再查看配额。"));
     }
-    const task = (async () => {
-      const probeCwd = getProbeCwd();
-      const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
-      return runAgyUsage(bin, {
-        cwd,
-        env: getEnv(),
-        spawnFn,
-        now,
-      });
+    const pendingStatus = inflightStatus;
+    let task;
+    task = (async () => {
+      try {
+        if (pendingStatus) {
+          const statusSnapshot = await pendingStatus.catch(() => null);
+          if (statusSnapshot && statusSnapshot.installed && !statusSnapshot.connected && !statusSnapshot.error) {
+            throw new Error("尚未登录 Google Antigravity，请先登录后查看配额");
+          }
+        }
+        const probeCwd = getProbeCwd();
+        const cwd = probeCwd && existsSync(probeCwd) ? probeCwd : os.tmpdir();
+        const freshUsage = await runAgyUsage(bin, {
+          cwd,
+          env: getEnv(),
+          spawnFn,
+          now,
+        });
+        const completedAt = now();
+        cachedUsage = cloneUsage(freshUsage);
+        cachedUsageAt = completedAt;
+        if (cachedStatus && cachedStatus.installed && cachedStatus.connected && Array.isArray(cachedStatus.models) && cachedStatus.models.length > 0) {
+          cachedAt = completedAt;
+        }
+        persistUsage(cachedUsage);
+        notifyUsageListeners(cachedUsage);
+        return cloneUsage(cachedUsage, { cached: false, stale: false });
+      } catch (error) {
+        if (/尚未登录 Google Antigravity/.test(errorText(error)) && cachedStatus && cachedStatus.connected) {
+          cachedAt = 0;
+        }
+        throw error;
+      } finally {
+        if (inflightUsage === task) inflightUsage = null;
+      }
     })();
     inflightUsage = task;
-    try {
-      return await task;
-    } finally {
-      if (inflightUsage === task) inflightUsage = null;
+    return task;
+  }
+
+  async function usage({ refresh = false, allowStale = false } = {}) {
+    if (!refresh && isUsageFresh()) {
+      return cloneUsage(cachedUsage, { cached: true, stale: false });
     }
+    if (!refresh && allowStale && cachedUsage) {
+      startUsageFetch().catch(() => null);
+      return cloneUsage(cachedUsage, { cached: true, stale: true });
+    }
+    return startUsageFetch();
+  }
+
+  function scheduleUsageRefresh({ delayMs = usageBgDebounceMs } = {}) {
+    if (!canBootstrap()) return false;
+    clearScheduledUsageTimer();
+    const currentTs = now();
+    const sinceLast = cachedUsageAt > 0 ? Math.max(0, currentTs - cachedUsageAt) : Infinity;
+    const cooldownRemaining = Number.isFinite(usageBgMinIntervalMs) && usageBgMinIntervalMs > 0 && sinceLast < usageBgMinIntervalMs
+      ? (usageBgMinIntervalMs - sinceLast)
+      : 0;
+    const waitMs = Math.max(0, Number.isFinite(delayMs) ? delayMs : 0, cooldownRemaining);
+    scheduledUsageTimer = setTimeoutFn(() => {
+      scheduledUsageTimer = null;
+      if (!isAvailable()) return;
+      startUsageFetch().catch(() => null);
+    }, waitMs);
+    if (scheduledUsageTimer && typeof scheduledUsageTimer.unref === "function") {
+      scheduledUsageTimer.unref();
+    }
+    return true;
   }
 
   async function login() {
@@ -664,6 +916,10 @@ function createAntigravityAcpService({
     if (!next.connected) {
       throw new Error(next.error || "已完成登录流程，但仍未检测到有效的 Antigravity 会话状态，请重试");
     }
+    cachedUsage = null;
+    cachedUsageAt = 0;
+    persistUsage(null);
+    void warmUsage();
     return next;
   }
 
@@ -677,6 +933,7 @@ function createAntigravityAcpService({
   }
 
   async function logout() {
+    clearScheduledUsageTimer();
     const bin = resolveBinary();
     if (!bin) {
       cachedStatus = buildSnapshot({ installed: false, connected: false });
@@ -701,7 +958,10 @@ function createAntigravityAcpService({
       modes: cachedStatus?.modes || [],
     });
     cachedAt = now();
+    cachedUsage = null;
+    cachedUsageAt = 0;
     persistSnapshot(cachedStatus);
+    persistUsage(null);
     return buildSnapshot(cachedStatus);
   }
 
@@ -740,10 +1000,12 @@ function createAntigravityAcpService({
   }
 
   function isAvailable() {
-    return !!(cachedStatus && cachedStatus.installed && cachedStatus.connected);
+    if (cachedStatus && cachedStatus.installed && cachedStatus.connected) return true;
+    return !!syncFromLiveRuntime();
   }
 
   function canBootstrap() {
+    if (syncFromLiveRuntime()) return true;
     if (cachedStatus) return !!(cachedStatus.installed && cachedStatus.connected);
     return !!resolveBinary();
   }
@@ -752,15 +1014,28 @@ function createAntigravityAcpService({
     return status().catch(() => null);
   }
 
+  function warmUsage() {
+    if (!isAvailable()) return Promise.resolve(null);
+    return usage({ refresh: false }).catch(() => null);
+  }
+
+  function dispose() {
+    clearScheduledUsageTimer();
+  }
+
   return {
     providerId: ANTIGRAVITY_PROVIDER_ID,
     providerName: ANTIGRAVITY_PROVIDER_NAME,
     status,
     warmStatus,
     usage,
+    peekUsage,
+    warmUsage,
+    scheduleUsageRefresh,
     login,
     cancelLogin,
     logout,
+    dispose,
     setPermissionMode: updatePermissionMode,
     getPermissionMode: normalizedPermissionMode,
     resolveBinary,

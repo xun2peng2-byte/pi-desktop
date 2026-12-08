@@ -204,7 +204,10 @@ window.SshWorkspace = (() => {
       if (ctxMenu && !event.target.closest(".sshw-ctx")) closeCtxMenu();
       if (!event.target.closest("[data-sshw-picker], [data-sshw-open-picker], [data-sshw-history]")) closePicker();
     });
-    resizeObserver = new ResizeObserver(() => scheduleFit());
+    resizeObserver = new ResizeObserver(() => scheduleFit(false));
+    window.addEventListener("pi:layout-resize-commit", () => {
+      if (visible) scheduleFit(false, { immediate: true });
+    });
     renderLanding();
     renderTabs();
   }
@@ -215,7 +218,7 @@ window.SshWorkspace = (() => {
     visible = true;
     panel().classList.remove("hidden");
     showActive();
-    scheduleFit(true);
+    scheduleFit(true, { immediate: true });
     if (options && options.connectionId) return open(options.connectionId, { path: options.path || "" });
     return refreshConnections().then(() => {
       renderLanding();
@@ -225,6 +228,15 @@ window.SshWorkspace = (() => {
 
   function clearContext() {
     visible = false;
+    if (fitFrame) {
+      cancelAnimationFrame(fitFrame);
+      fitFrame = 0;
+    }
+    if (fitSettleTimer) {
+      clearTimeout(fitSettleTimer);
+      fitSettleTimer = 0;
+    }
+    fitImmediatePending = false;
     syncMonitors();
     closeCtxMenu();
     closePicker();
@@ -376,7 +388,7 @@ window.SshWorkspace = (() => {
     for (const item of conns.values()) item.el.hidden = item !== conn;
     renderTabs();
     syncMonitors();
-    if (conn) scheduleFit(true);
+    if (conn) scheduleFit(true, { immediate: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -599,10 +611,14 @@ window.SshWorkspace = (() => {
       lineHeight: 1.3,
       scrollback: 8000,
       allowTransparency: true,
+      allowProposedApi: true,
       theme: terminalTheme(),
       linkHandler: { activate: (_event, uri) => /^https?:\/\//i.test(uri) && api.openExternal(uri) },
     });
     terminal.loadAddon(fitAddon);
+    if (typeof TerminalUnicode !== "undefined" && typeof TerminalUnicode.enableUnicode11 === "function") {
+      TerminalUnicode.enableUnicode11(terminal);
+    }
     terminal.open(container);
     const index = Math.max(0, ...[...conn.shells.values()].map((item) => item.index)) + 1;
     const shell = {
@@ -661,7 +677,7 @@ window.SshWorkspace = (() => {
     renderTermTabs(conn);
     renderSysInfo(conn);
     renderAi(conn);
-    scheduleFit(true);
+    scheduleFit(true, { immediate: true });
   }
 
   function renderTermTabs(conn) {
@@ -717,26 +733,82 @@ window.SshWorkspace = (() => {
     if (shell.conn.activeShellId === shell.id) renderAi(shell.conn);
   }
 
+  const RESIZE_SETTLE_MS = 120;
+  const INTERACTIVE_RESIZE_BODY_CLASSES = [
+    "col-resizing",
+    "tw-resizing-h",
+    "tw-resizing-v",
+    "terminal-row-resizing",
+    "sshw-resizing",
+  ];
   let fitFrame = 0;
+  let fitSettleTimer = 0;
+  let fitImmediatePending = false;
   let focusPending = false;
-  function scheduleFit(focus) {
-    focusPending ||= focus === true;
-    if (fitFrame) cancelAnimationFrame(fitFrame);
-    fitFrame = requestAnimationFrame(() => {
-      fitFrame = 0;
-      const shouldFocus = focusPending;
-      focusPending = false;
-      if (!visible) return;
-      const shell = activeShell(conns.get(activeConnId));
-      if (!shell || shell.container.hidden || !shell.container.offsetWidth) return;
-      try { shell.fitAddon.fit(); } catch { return; }
-      if (shell.terminal.cols !== shell.lastCols || shell.terminal.rows !== shell.lastRows) {
-        shell.lastCols = shell.terminal.cols;
-        shell.lastRows = shell.terminal.rows;
-        if (!shell.exited) api.sshShellResize(shell.id, shell.lastCols, shell.lastRows).catch(() => {});
+
+  function isLayoutActivelyResizing() {
+    const cls = document.body?.classList;
+    if (cls && INTERACTIVE_RESIZE_BODY_CLASSES.some((name) => cls.contains(name))) return true;
+    return !!document.getElementById("sidebar")?.classList.contains("sidebar-transitioning");
+  }
+
+  function runFitNow() {
+    const shouldFocus = focusPending;
+    focusPending = false;
+    if (!visible || isLayoutActivelyResizing()) return;
+    const shell = activeShell(conns.get(activeConnId));
+    if (!shell || shell.container.hidden || !shell.container.offsetWidth) return;
+    try {
+      const proposed = typeof shell.fitAddon.proposeDimensions === "function"
+        ? shell.fitAddon.proposeDimensions()
+        : null;
+      if (!proposed || proposed.cols !== shell.terminal.cols || proposed.rows !== shell.terminal.rows) {
+        shell.fitAddon.fit();
       }
-      if (shouldFocus && !document.activeElement?.closest?.(".sshw-ai, .sshw-files")) shell.terminal.focus();
-    });
+    } catch { return; }
+    if (shell.terminal.cols !== shell.lastCols || shell.terminal.rows !== shell.lastRows) {
+      shell.lastCols = shell.terminal.cols;
+      shell.lastRows = shell.terminal.rows;
+      if (!shell.exited) api.sshShellResize(shell.id, shell.lastCols, shell.lastRows).catch(() => {});
+    }
+    if (shouldFocus && !document.activeElement?.closest?.(".sshw-ai, .sshw-files")) shell.terminal.focus();
+  }
+
+  function scheduleFit(focus, { immediate = false } = {}) {
+    focusPending ||= focus === true;
+    if (!visible) return;
+    if (isLayoutActivelyResizing()) {
+      if (fitFrame) {
+        cancelAnimationFrame(fitFrame);
+        fitFrame = 0;
+      }
+      if (fitSettleTimer) {
+        clearTimeout(fitSettleTimer);
+        fitSettleTimer = 0;
+      }
+      fitImmediatePending = false;
+      return;
+    }
+    if (immediate) {
+      fitImmediatePending = true;
+      if (fitSettleTimer) {
+        clearTimeout(fitSettleTimer);
+        fitSettleTimer = 0;
+      }
+      if (fitFrame) cancelAnimationFrame(fitFrame);
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0;
+        fitImmediatePending = false;
+        runFitNow();
+      });
+      return;
+    }
+    if (fitImmediatePending) return;
+    if (fitSettleTimer) clearTimeout(fitSettleTimer);
+    fitSettleTimer = setTimeout(() => {
+      fitSettleTimer = 0;
+      scheduleFit(false, { immediate: true });
+    }, RESIZE_SETTLE_MS);
   }
 
   /** 把文本送进终端（用户主动操作：cd、插入路径、运行 AI 给出的代码块）。 */
@@ -1461,7 +1533,7 @@ window.SshWorkspace = (() => {
     conn.el.classList.toggle("ai-collapsed", !open);
     $(".sshw-head [data-sshw-toggle-ai]", conn.el)?.classList.toggle("active", open);
     writeStore(STORE.aiOpen, open ? "1" : "0");
-    scheduleFit();
+    scheduleFit(false, { immediate: true });
     if (open) setTimeout(() => $("[data-ai-input]", conn.el)?.focus(), 0);
   }
 
@@ -1470,7 +1542,7 @@ window.SshWorkspace = (() => {
     writeStore(STORE.filesOpen, open ? "1" : "0");
     const nextButton = open ? "collapse" : "expand";
     $(`[data-sshw-toggle-files="${nextButton}"]`, conn.el).focus({ preventScroll: true });
-    scheduleFit();
+    scheduleFit(false, { immediate: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -1513,7 +1585,7 @@ window.SshWorkspace = (() => {
             return;
           }
           applyMonitorPayload(conn, result);
-          scheduleFit();
+          scheduleFit(false, { immediate: true });
         }).catch((error) => {
           if (conns.get(conn.id) === conn) applyMonitorPayload(conn, { error: errorText(error) });
         });
@@ -1530,7 +1602,7 @@ window.SshWorkspace = (() => {
     writeStore(STORE.monitorOpen, conn.monitor.open ? "1" : "0");
     renderMonitor(conn);
     syncMonitors();
-    scheduleFit();
+    scheduleFit(false, { immediate: true });
   }
 
   function setMonitorExpanded(conn, expanded) {
@@ -1538,7 +1610,7 @@ window.SshWorkspace = (() => {
     conn.monitor.expanded = !!expanded;
     writeStore(STORE.monitorExpanded, conn.monitor.expanded ? "1" : "0");
     renderMonitor(conn);
-    scheduleFit();
+    scheduleFit(false, { immediate: true });
   }
 
   function setMonitorInterval(conn, intervalMs) {
@@ -1845,7 +1917,6 @@ window.SshWorkspace = (() => {
       const delta = moveEvent.clientX - startX;
       width = Math.max(min, Math.min(max, kind === "files" ? start + delta : start - delta));
       conn.el.style.setProperty(property, `${width}px`);
-      scheduleFit();
     };
     const up = () => {
       splitter.removeEventListener("pointermove", move);
@@ -1854,7 +1925,7 @@ window.SshWorkspace = (() => {
       document.body.classList.remove("sshw-resizing");
       writeStore(kind === "files" ? STORE.files : STORE.ai, Math.round(width));
       for (const other of conns.values()) other.el.style.setProperty(property, `${width}px`);
-      scheduleFit();
+      scheduleFit(false, { immediate: true });
     };
     splitter.addEventListener("pointermove", move);
     splitter.addEventListener("pointerup", up);
