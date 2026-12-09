@@ -1083,21 +1083,22 @@ function eventHasFiles(e) {
 }
 
 window.addEventListener("dragenter", (e) => {
-  if (!eventHasFiles(e)) return;
+  if (e.defaultPrevented || !eventHasFiles(e)) return;
   e.preventDefault();
   dragDepth++;
   els.dropOverlay.classList.remove("hidden");
 });
 window.addEventListener("dragover", (e) => {
+  if (e.defaultPrevented) return;
   if (eventHasFiles(e)) e.preventDefault();
 });
 window.addEventListener("dragleave", (e) => {
-  if (!eventHasFiles(e)) return;
+  if (e.defaultPrevented || !eventHasFiles(e)) return;
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) els.dropOverlay.classList.add("hidden");
 });
 window.addEventListener("drop", (e) => {
-  if (!eventHasFiles(e)) return;
+  if (e.defaultPrevented || !eventHasFiles(e)) return;
   e.preventDefault();
   dragDepth = 0;
   els.dropOverlay.classList.add("hidden");

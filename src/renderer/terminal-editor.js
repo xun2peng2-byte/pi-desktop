@@ -87,6 +87,7 @@ window.TerminalWarpEditor = (() => {
     onCommandPalette = () => {},
     onComplete = null,
     onValidate = null,
+    onPaste = null,
     getHistory = () => [],
   } = {}) {
     // modeLock: "auto" (Warp Universal 自动识别 Shell/AI) | "shell" | "ai" | "agent"
@@ -155,6 +156,29 @@ window.TerminalWarpEditor = (() => {
     function refreshDecorations() {
       if (cmView && setDecorEffect) {
         cmView.dispatch({ effects: setDecorEffect.of(Date.now()) });
+      }
+    }
+
+    function insertText(text, { focus: shouldFocus = true } = {}) {
+      const value = String(text ?? "");
+      if (!value) return;
+      if (cmView) {
+        const sel = cmView.state.selection.main;
+        cmView.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: value },
+          selection: { anchor: sel.from + value.length },
+        });
+        if (shouldFocus) cmView.focus();
+      } else if (fallbackTextarea) {
+        const start = fallbackTextarea.selectionStart ?? fallbackTextarea.value.length;
+        const end = fallbackTextarea.selectionEnd ?? start;
+        const next = fallbackTextarea.value.slice(0, start) + value + fallbackTextarea.value.slice(end);
+        fallbackTextarea.value = next;
+        const nextPos = start + value.length;
+        fallbackTextarea.setSelectionRange(nextPos, nextPos);
+        autoSizeFallback();
+        if (shouldFocus) fallbackTextarea.focus();
+        handleDocChanged(next);
       }
     }
 
@@ -732,6 +756,9 @@ window.TerminalWarpEditor = (() => {
           handleSubmit();
         }
       });
+      ta.addEventListener("paste", (event) => {
+        if (typeof onPaste === "function") onPaste(event);
+      });
       wrapper.appendChild(ta);
       fallbackTextarea = ta;
       updatePlaceholder();
@@ -916,6 +943,7 @@ window.TerminalWarpEditor = (() => {
 
       const domEvents = EditorView.domEventHandlers({
         keydown: (event) => handleCommonKeydown(event),
+        paste: (event) => (typeof onPaste === "function" ? onPaste(event) === true : false),
       });
 
       const updateListener = EditorView.updateListener.of((update) => {
@@ -986,6 +1014,7 @@ window.TerminalWarpEditor = (() => {
     return {
       getValue,
       setValue,
+      insertText,
       focus,
       setMode,
       getMode: () => effectiveMode,

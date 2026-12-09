@@ -697,15 +697,36 @@ window.SshWorkspace = (() => {
     return "";
   }
 
-  async function pasteIntoShell(shell, { allowCtrlVFallback = false } = {}) {
+  async function pasteIntoShell(shell, { allowCtrlVFallback = true, forceCtrlVFallback = false } = {}) {
     if (!shell || shell.exited || !shell.terminal) return false;
+    if (typeof TerminalClipboard !== "undefined") {
+      const payload = await TerminalClipboard.resolveTerminalPastePayload({
+        api,
+        readText: readShellClipboardText,
+        isLocal: false,
+        isWindows: false,
+        imageStrategy: "ctrl-v",
+        allowCtrlVFallback,
+        forceCtrlVFallback,
+      });
+      if (shell.exited) return false;
+      if (payload.kind === "text") {
+        shell.terminal.paste(payload.text);
+        return true;
+      }
+      if (payload.kind === "ctrl-v") {
+        api.sshShellWrite(shell.id, "\x16");
+        return true;
+      }
+      return false;
+    }
     const text = await readShellClipboardText();
     if (shell.exited) return false;
     if (text) {
       shell.terminal.paste(text);
       return true;
     }
-    if (allowCtrlVFallback) {
+    if (allowCtrlVFallback && forceCtrlVFallback) {
       api.sshShellWrite(shell.id, "\x16");
     }
     return false;
@@ -752,12 +773,12 @@ window.SshWorkspace = (() => {
     }
     if (isWinCtrlOnly && isKeyV) {
       event.preventDefault();
-      pasteIntoShell(shell, { allowCtrlVFallback: true });
+      pasteIntoShell(shell, { allowCtrlVFallback: true, forceCtrlVFallback: true });
       return false;
     }
     if (((isMacCopyPaste || isShiftCopyPaste) && isKeyV) || isShiftInsert) {
       event.preventDefault();
-      pasteIntoShell(shell, { allowCtrlVFallback: false });
+      pasteIntoShell(shell, { allowCtrlVFallback: true, forceCtrlVFallback: false });
       return false;
     }
     return true;

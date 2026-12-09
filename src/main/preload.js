@@ -530,6 +530,8 @@ contextBridge.exposeInMainWorld("piDesktop", {
   // 附件：剪贴板文件 / 文件读取 / 文件选择 / 拖拽路径解析
   readClipboardFiles: () => ipcRenderer.invoke("clipboard:readFiles"),
   readClipboardImage: () => ipcRenderer.invoke("clipboard:readImage"),
+  hasClipboardImage: () => ipcRenderer.invoke("clipboard:hasImage"),
+  saveClipboardImageTemp: () => ipcRenderer.invoke("clipboard:saveImageTemp"),
   readFileBase64: (p) => ipcRenderer.invoke("files:readBase64", p),
   fileStat: (p) => ipcRenderer.invoke("files:stat", p),
   pickFiles: () => ipcRenderer.invoke("files:pick"),

@@ -6,6 +6,11 @@
    - 全宽终端块、1px 细分割、3px 状态竖条、吸顶命令头、悬停工具条
    ============================================================================ */
 
+.tw-pane.is-file-dragover {
+  outline: 2px dashed var(--tw-accent);
+  outline-offset: -4px;
+}
+
 .tw-shell,
 .tw-shell[data-tw-theme="warp-dark"] {
   --tw-bg: #141416;
@@ -1651,7 +1656,7 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: calc(100% + 6px);
+  bottom: 10px;
   max-width: 680px;
   max-height: 320px;
   display: flex;
@@ -1662,14 +1667,6 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   overflow: hidden;
   z-index: 55;
-}
-.tw-inline-hist.is-below {
-  top: calc(100% + 6px);
-  bottom: auto;
-}
-.tw-inline-hist.is-above {
-  top: auto;
-  bottom: calc(100% + 6px);
 }
 .tw-inline-hist.hidden { display: none; }
 .tw-hist-search { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-bottom: 1px solid var(--tw-border); }

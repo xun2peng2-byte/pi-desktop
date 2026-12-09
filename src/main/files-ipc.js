@@ -1,5 +1,8 @@
 "use strict";
 
+const crypto = require("node:crypto");
+const os = require("node:os");
+const { fileURLToPath } = require("node:url");
 const { createWorkspaceEntrySearch } = require("./workspace-files");
 const { webUrl } = require("./ipc-security");
 const { registerFilePreviewIpc } = require("./file-preview");
@@ -248,40 +251,105 @@ function registerFileIpc(deps) {
     }
   }
   
+  function decodeXmlEntities(text) {
+    return String(text || "").replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (match, hex, dec, named) => {
+      if (hex) return String.fromCodePoint(parseInt(hex, 16));
+      if (dec) return String.fromCodePoint(parseInt(dec, 10));
+      if (named === "amp") return "&";
+      if (named === "lt") return "<";
+      if (named === "gt") return ">";
+      if (named === "quot") return "\"";
+      if (named === "apos") return "'";
+      return match;
+    });
+  }
+
+  function parseFileUriList(raw) {
+    const out = [];
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || !trimmed.startsWith("file://")) continue;
+      // macOS 的 file:///.file/id=... 是文件引用 ID 而非 POSIX 路径，跳过交给其他格式处理
+      if (/^file:\/\/\/\.file\/id=/i.test(trimmed)) continue;
+      try {
+        const filePath = fileURLToPath(trimmed);
+        if (filePath) out.push(filePath);
+      } catch {
+        // 忽略非法 URL
+      }
+    }
+    return out;
+  }
+
+  function hasClipboardFormat(formats, name) {
+    try {
+      if (typeof clipboard.has === "function" && clipboard.has(name)) return true;
+    } catch {
+      // ignore
+    }
+    return Array.isArray(formats) && formats.includes(name);
+  }
+
   /** 从系统剪贴板读取文件路径列表（资源管理器/访达中复制的文件） */
   function readClipboardFiles() {
     try {
-      const formats = clipboard.availableFormats();
-      if (process.platform === "win32") {
-        if (formats.includes("CF_HDROP")) {
+      const formats = typeof clipboard.availableFormats === "function" ? clipboard.availableFormats() : [];
+      if (platform === "win32") {
+        if (hasClipboardFormat(formats, "CF_HDROP")) {
           return parseHDrop(clipboard.readBuffer("CF_HDROP")).filter((f) => fs.existsSync(f));
         }
-      } else if (process.platform === "darwin") {
-        if (formats.includes("NSFilenamesPboardType")) {
-          const raw = clipboard.read("NSFilenamesPboardType");
-          const files = [];
-          const re = /<string>([^<]+)<\/string>/g;
-          let m;
-          while ((m = re.exec(raw))) files.push(m[1]);
-          return files.filter((f) => fs.existsSync(f));
+      } else if (platform === "darwin") {
+        // macOS Electron 的 availableFormats() 只返回 MIME 类型，不含 NSFilenamesPboardType / public.file-url
+        if (hasClipboardFormat(formats, "NSFilenamesPboardType") || typeof clipboard.has !== "function") {
+          const raw = clipboard.read("NSFilenamesPboardType") || "";
+          if (raw) {
+            const files = [];
+            const re = /<string>([^<]+)<\/string>/g;
+            let m;
+            while ((m = re.exec(raw))) files.push(decodeXmlEntities(m[1]));
+            const existing = files.filter((f) => fs.existsSync(f));
+            if (existing.length) return existing;
+          }
+        }
+        if (hasClipboardFormat(formats, "public.file-url") || typeof clipboard.has !== "function") {
+          const rawUrl = clipboard.read("public.file-url") || "";
+          const existing = parseFileUriList(rawUrl).filter((f) => fs.existsSync(f));
+          if (existing.length) return existing;
+        }
+        if (hasClipboardFormat(formats, "text/uri-list")) {
+          const existing = parseFileUriList(clipboard.read("text/uri-list") || "").filter((f) => fs.existsSync(f));
+          if (existing.length) return existing;
         }
       } else {
-        // Linux: text/uri-list
+        // Linux: text/uri-list / x-special/gnome-copied-files
         for (const fmt of ["text/uri-list", "x-special/gnome-copied-files"]) {
-          if (!formats.includes(fmt)) continue;
-          const raw = clipboard.read(fmt) || "";
-          return raw
-            .split("\n")
-            .map((l) => l.trim())
-            .filter((l) => l.startsWith("file://"))
-            .map((l) => decodeURIComponent(l.replace(/^file:\/\//, "/")))
-            .filter((f) => fs.existsSync(f));
+          if (!hasClipboardFormat(formats, fmt)) continue;
+          const existing = parseFileUriList(clipboard.read(fmt) || "").filter((f) => fs.existsSync(f));
+          if (existing.length) return existing;
         }
       }
     } catch {
       // ignore
     }
     return [];
+  }
+
+  function pruneOldClipboardImages(dir) {
+    try {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith("paste-") || !name.endsWith(".png")) continue;
+        const full = path.join(dir, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
   
   ipcMain.handle("clipboard:readFiles", (event) => {
@@ -298,6 +366,33 @@ function registerFileIpc(deps) {
       // ignore
     }
     return null;
+  });
+
+  ipcMain.handle("clipboard:hasImage", () => {
+    try {
+      const img = clipboard.readImage();
+      return !!(img && !img.isEmpty());
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle("clipboard:saveImageTemp", async (event) => {
+    try {
+      const img = clipboard.readImage();
+      if (!img || img.isEmpty()) return { ok: false, empty: true };
+      const png = img.toPNG();
+      if (!png || !png.length) return { ok: false, empty: true };
+      const dir = path.join(os.tmpdir(), "pi-clipboard-images");
+      await fs.promises.mkdir(dir, { recursive: true });
+      pruneOldClipboardImages(dir);
+      const filePath = path.join(dir, `paste-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.png`);
+      await fs.promises.writeFile(filePath, png);
+      fileAccess.authorize(event, filePath);
+      return { ok: true, path: filePath };
+    } catch (err) {
+      return { ok: false, error: errorText(err) };
+    }
   });
   
   const MAX_FILE_READ = 30 * 1024 * 1024; // 30MB 原始文件上限

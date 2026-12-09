@@ -231,8 +231,8 @@ window.DbPanel = LazyPanels.create("DbPanel", [
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
-window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
-window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-terminal-workspace.css", "terminal-unicode.js", "terminal-blocks.js", "terminal-editor.js", "terminal-file-preview.js", "terminal-workspace.js"], "终端模式");
+window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "terminal-clipboard.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
+window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-terminal-workspace.css", "terminal-unicode.js", "terminal-clipboard.js", "terminal-blocks.js", "terminal-file-preview.js", "terminal-workspace.js"], "终端模式");
 window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
@@ -245,7 +245,7 @@ els.btnExtensions.addEventListener("click", window.openExtensionManager);
 // ---------------------------------------------------------------------------
 const SSH_PANEL_PATHS = ["styles-ssh.css", "ssh-suggest.js", "ssh-manager.js"];
 const REMOTE_CONTROL_PATHS = ["styles-remote-control.css", "remote-control.js"];
-const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-unicode.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
+const TERMINAL_PANEL_PATHS = ["styles-terminal.css", "terminal-unicode.js", "terminal-clipboard.js", "terminal-prompt.js", "terminal-suggest.js", "terminal-panel.js"];
 
 let terminalPanelReady = null;
 function prepareTerminalPanel() {

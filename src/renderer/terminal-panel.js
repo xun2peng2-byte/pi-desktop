@@ -242,6 +242,37 @@ window.TerminalPanel = (() => {
       ctx.api.terminalWrite(session.id, data);
     });
     terminal.attachCustomKeyEventHandler((event) => (!suggest || suggest.handleKey(event)) && handleClipboardShortcut(session, event));
+    const dragHasFiles = (event) => !!(event.dataTransfer && [...(event.dataTransfer.types || [])].includes("Files"));
+    container.addEventListener("dragenter", (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    container.addEventListener("dragover", (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    });
+    container.addEventListener("dragleave", (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    container.addEventListener("drop", (event) => {
+      if (!dragHasFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (session.exited || typeof TerminalClipboard === "undefined") return;
+      const paths = TerminalClipboard.extractDataTransferFilePaths(event.dataTransfer, ctx?.api);
+      if (!paths.length) return;
+      const isWindows = typeof PiPlatform !== "undefined" ? !!PiPlatform.isWindows : /Windows/i.test(navigator.userAgent || "");
+      const formatted = TerminalClipboard.formatTerminalPaths(paths, { isWindows });
+      if (formatted) {
+        session.terminal.paste(formatted);
+        session.terminal.focus();
+      }
+    });
     terminal.onTitleChange((title) => {
       const clean = String(title || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
       if (!clean) return;
@@ -461,15 +492,37 @@ window.TerminalPanel = (() => {
     return "";
   }
 
-  async function pasteIntoSession(session, { allowCtrlVFallback = false } = {}) {
+  async function pasteIntoSession(session, { allowCtrlVFallback = true, forceCtrlVFallback = false } = {}) {
     if (!session || session.exited || !session.terminal) return false;
+    if (typeof TerminalClipboard !== "undefined") {
+      const isWindows = typeof PiPlatform !== "undefined" ? !!PiPlatform.isWindows : /Windows/i.test(navigator.userAgent || "");
+      const payload = await TerminalClipboard.resolveTerminalPastePayload({
+        api: ctx?.api,
+        readText: readClipboardText,
+        isLocal: true,
+        isWindows,
+        imageStrategy: "ctrl-v",
+        allowCtrlVFallback,
+        forceCtrlVFallback,
+      });
+      if (session.exited) return false;
+      if (payload.kind === "files" || payload.kind === "text") {
+        session.terminal.paste(payload.text);
+        return true;
+      }
+      if (payload.kind === "ctrl-v") {
+        ctx.api.terminalWrite(session.id, "\x16");
+        return true;
+      }
+      return false;
+    }
     const text = await readClipboardText();
     if (session.exited) return false;
     if (text) {
       session.terminal.paste(text);
       return true;
     }
-    if (allowCtrlVFallback) {
+    if (allowCtrlVFallback && forceCtrlVFallback) {
       ctx.api.terminalWrite(session.id, "\x16");
     }
     return false;
@@ -516,12 +569,12 @@ window.TerminalPanel = (() => {
     }
     if (isWinCtrlOnly && isKeyV) {
       event.preventDefault();
-      pasteIntoSession(session, { allowCtrlVFallback: true });
+      pasteIntoSession(session, { allowCtrlVFallback: true, forceCtrlVFallback: true });
       return false;
     }
     if (((isMacCopyPaste || isShiftCopyPaste) && isKeyV) || isShiftInsert) {
       event.preventDefault();
-      pasteIntoSession(session, { allowCtrlVFallback: false });
+      pasteIntoSession(session, { allowCtrlVFallback: true, forceCtrlVFallback: false });
       return false;
     }
     return true;
