@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalPrompt, TerminalSuggest */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalPrompt, TerminalSuggest, FilePreviewDock */
 
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
@@ -20,6 +20,8 @@ window.TerminalPanel = (() => {
     "sshw-resizing",
   ];
   const TERMINAL_URL_RE = /\bhttps?:\/\/[^\s"'<>`]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`]*)?/gi;
+  const TERMINAL_FILE_URI_RE = /\bfile:\/\/\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+|\bfile:\/\/localhost\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+/gi;
+  const TERMINAL_FILE_RE = /(?:[A-Za-z]:[\\/](?:[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])*[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10}|(?:\.\.?[\\/]|\/|~\/|(?:[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])+)[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10})(?:(?::(\d{1,6})(?::(\d{1,6}))?)|(?:#L(\d{1,6})(?:-L\d{1,6})?))?/g;
   const sessions = new Map();
   const pendingData = new Map();
   const pendingExit = new Map();
@@ -197,8 +199,8 @@ window.TerminalPanel = (() => {
       allowProposedApi: true,
       ...(info.windowsPty ? { windowsPty: info.windowsPty } : {}),
       theme: terminalTheme(),
-      // 程序用 OSC 8 输出的超链接同样直接用系统浏览器打开，不弹 xterm 默认的确认框。
-      linkHandler: { activate: (_event, uri) => openTerminalUrl(uri) },
+      // 程序用 OSC 8 输出的超链接：file:// 走侧栏文件/图片预览，网页走系统浏览器。
+      linkHandler: { activate: (_event, uri) => openTerminalUri(uri, info.cwd) },
     });
     terminal.loadAddon(fitAddon);
     if (typeof TerminalUnicode !== "undefined" && typeof TerminalUnicode.enableUnicode11 === "function") {
@@ -211,7 +213,7 @@ window.TerminalPanel = (() => {
     const suggest = tracker ? TerminalSuggest.attach({
       terminal, container, sessionId: info.id, api: ctx.api, tracker, getMode: () => suggestMode, getSessionModel: sessionModelKey,
     }) : null;
-    terminal.registerLinkProvider({ provideLinks: (line, callback) => callback(terminalLinks(terminal, line)) });
+    terminal.registerLinkProvider({ provideLinks: (line, callback) => callback(terminalLinks(terminal, line, info.cwd)) });
 
     const baseLabel = `${info.shell} · ${projectName(info.cwd)}`;
     const session = {
@@ -354,8 +356,27 @@ window.TerminalPanel = (() => {
     ctx.api.openExternal(url);
   }
 
-  /** 识别终端输出里的网址；软换行的多行会拼回一整行，长网址折行后也能整体点开。 */
-  function terminalLinks(terminal, bufferLineNumber) {
+  async function openTerminalFile(filePath, cwd = "", line = null) {
+    const baseCwd = cwd || ctx?.state?.cwd || "";
+    if (typeof FilePreviewDock !== "undefined" && FilePreviewDock && typeof FilePreviewDock.open === "function") {
+      const opened = await FilePreviewDock.open({ path: filePath, cwd: baseCwd, line });
+      if (opened !== false) return;
+    }
+    ctx.api.openPath?.(filePath, baseCwd, "");
+  }
+
+  function openTerminalUri(raw, cwd = "") {
+    const uri = String(raw || "").trim();
+    if (!uri) return;
+    if (/^file:\/\//i.test(uri) || /^[A-Za-z]:[\\/]/.test(uri) || uri.startsWith("/") || uri.startsWith("~/")) {
+      openTerminalFile(uri, cwd, null);
+      return;
+    }
+    openTerminalUrl(uri);
+  }
+
+  /** 识别终端输出里的网址、file:// 与本地文件路径；软换行的多行会拼回一整行。 */
+  function terminalLinks(terminal, bufferLineNumber, cwd = "") {
     const buffer = terminal.buffer.active;
     let first = bufferLineNumber - 1;
     while (first > 0 && bufferLineNumber - first < MAX_LINK_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
@@ -374,12 +395,49 @@ window.TerminalPanel = (() => {
       }
     }
     const links = [];
+    const spans = [];
     for (const match of text.matchAll(TERMINAL_URL_RE)) {
       const raw = match[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
-      const start = positions[match.index];
-      const end = positions[match.index + raw.length - 1];
+      if (!raw) continue;
+      spans.push({ kind: "url", start: match.index, end: match.index + raw.length, value: raw, line: null });
+    }
+    for (const match of text.matchAll(TERMINAL_FILE_URI_RE)) {
+      const raw = match[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
+      if (!raw) continue;
+      const start = match.index;
+      const end = start + raw.length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      spans.push({ kind: "file", start, end, value: raw, line: null });
+    }
+    for (const match of text.matchAll(TERMINAL_FILE_RE)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      const isWinDrive = /^[A-Za-z]:[\\/]/.test(match[0]);
+      if (start > 0) {
+        const prev = text[start - 1];
+        if (isWinDrive ? (/[A-Za-z0-9_@]/.test(prev) || text.slice(Math.max(0, start - 3), start) === "://") : /[A-Za-z0-9_@:]/.test(prev)) {
+          continue;
+        }
+      }
+      const lineStr = match[1] || match[3] || "";
+      const lineNum = lineStr ? Number(lineStr) : null;
+      const filePart = match[1]
+        ? match[0].slice(0, match[0].lastIndexOf(`:${match[1]}`))
+        : (match[3] ? match[0].slice(0, match[0].search(/#L\d/i)) : match[0]);
+      if (/^\d+\.\d+$/.test(filePart)) continue;
+      spans.push({ kind: "file", start, end, value: filePart, line: lineNum });
+    }
+    for (const span of spans) {
+      const start = positions[span.start];
+      const end = positions[span.end - 1];
       if (!start || !end || end.y < bufferLineNumber || start.y > bufferLineNumber) continue;
-      links.push({ range: { start, end }, text: raw, activate: () => openTerminalUrl(raw) });
+      const raw = text.slice(span.start, span.end);
+      links.push({
+        range: { start, end },
+        text: raw,
+        activate: () => (span.kind === "url" ? openTerminalUrl(span.value) : openTerminalFile(span.value, cwd, span.line)),
+      });
     }
     return links.length ? links : undefined;
   }

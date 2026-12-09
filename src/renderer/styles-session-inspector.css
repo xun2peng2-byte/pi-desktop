@@ -75,38 +75,40 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 
 .session-inspector-tabs {
   display: flex;
-  gap: 2px;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--border);
+  gap: 3px;
+  margin: 8px 10px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
 }
 .session-inspector-tab {
   position: relative;
+  flex: 1;
   min-width: 0;
-  height: 36px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-dim);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 .session-inspector-tab:hover { color: var(--text); }
 .session-inspector-tab[hidden] { display: none; }
-.session-inspector-tab[aria-pressed="true"] { color: var(--text); font-weight: 600; }
-.session-inspector-tab[aria-pressed="true"]::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
+.session-inspector-tab[aria-pressed="true"] {
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-weight: 550;
+  box-shadow: inset 0 0.5px 0 var(--sheen), 0 1px 2px color-mix(in srgb, var(--shadow) 24%, transparent);
 }
 .session-inspector-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
 .session-inspector-tab-count { color: var(--text-faint); font: 10px var(--mono); font-variant-numeric: tabular-nums; }
@@ -181,7 +183,7 @@ body.col-resizing-inspector * { cursor: col-resize !important; }
 .session-inspector-file-chevron { width: 13px; height: 13px; display: inline-flex; flex: none; color: var(--text-faint); transition: transform 0.18s var(--ease); }
 .session-inspector-file-chevron svg { width: 13px; height: 13px; }
 .session-inspector-file.expanded .session-inspector-file-chevron { transform: rotate(90deg); }
-.session-inspector-file-detail { max-height: min(48vh, 480px); overflow: auto; margin: 3px 0; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--code-bg); }
+.session-inspector-file-detail { max-height: min(48vh, 480px); overflow: auto; margin: 5px 0 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--code-bg); box-shadow: inset 0 0.5px 0 var(--sheen); }
 .session-inspector-file-detail .diff { min-width: max-content; font-size: 10.5px; }
 
 .session-inspector-progress { position: relative; height: 3px; min-width: 54px; flex: 1; overflow: hidden; border-radius: 2px; background: var(--border); }

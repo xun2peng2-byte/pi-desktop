@@ -59,8 +59,11 @@
     setReady(false);
     image.style.removeProperty("width");
     image.style.removeProperty("height");
+    const nextSrc = source.currentSrc || source.src;
+    if (/^pi-preview:/i.test(nextSrc)) image.crossOrigin = "anonymous";
+    else image.removeAttribute("crossorigin");
     image.alt = source.alt || "图片预览";
-    image.src = source.currentSrc || source.src;
+    image.src = nextSrc;
     overlay.classList.remove("hidden");
     closeButton.focus();
   }
@@ -73,19 +76,24 @@
     returnFocus = null;
   }
 
+  function imageToPngDataUrl() {
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext("2d").drawImage(image, 0, 0);
+    return canvas.toDataURL("image/png");
+  }
+
   async function runAction(action) {
     status.textContent = "";
     try {
       let result;
       if (action === "copy") {
         // 以原始像素写入剪贴板，不复制缩放后的画面；浏览器负责解码 GIF/WebP 等格式。
-        const canvas = document.createElement("canvas");
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        canvas.getContext("2d").drawImage(image, 0, 0);
-        result = await api.copyImage(canvas.toDataURL("image/png"));
+        result = await api.copyImage(imageToPngDataUrl());
       } else {
-        result = await api.saveImage(image.src);
+        const payload = /^data:image\//i.test(image.src) ? image.src : imageToPngDataUrl();
+        result = await api.saveImage(payload);
       }
       if (!result.ok) throw new Error(result.error);
       if (!result.cancelled) status.textContent = action === "copy" ? "已复制图像" : "已保存图像";

@@ -19,8 +19,13 @@
   const MAX_PENDING_BYTES = 16 * 1024;
 
   const URL_RE = /\bhttps?:\/\/[^\s"'<>`)\]]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`)\]]*)?/gi;
-  // 匹配输出中的本地文件路径（支持 POSIX / Windows 绝对与相对路径及可选 :line:col），避开 URL 与纯版本号
-  const FILE_LINK_RE = /(?:[A-Za-z]:\\(?:[^\s"'<>|`*?:]+\\)*[^\s"'<>|`*?:]+\.[A-Za-z0-9]{1,10}|(?:\.\.?[\\/]|\/|~\/|(?:[A-Za-z0-9_.-]+[\\/])+)[A-Za-z0-9_.+-]+\.[A-Za-z0-9]{1,10})(?::(\d{1,6})(?::(\d{1,6}))?)?/g;
+  const FILE_URI_RE = /\bfile:\/\/\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+|\bfile:\/\/localhost\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+/gi;
+  // 匹配输出中的本地文件路径（支持 POSIX / Windows 正反斜杠绝对与相对路径、中文文件名及 :line:col / #Lline），避开 URL、中文标点与纯版本号
+  const FILE_LINK_RE = /(?:[A-Za-z]:[\\/](?:[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])*[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10}|(?:\.\.?[\\/]|\/|~\/|(?:[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])+)[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10})(?:(?::(\d{1,6})(?::(\d{1,6}))?)|(?:#L(\d{1,6})(?:-L\d{1,6})?))?/g;
+  const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg|avif)(?:$|[?#])/i;
+  const OSC8_FILE_RE = /\x1b\]8;[^;\x07\x1b]*;(file:\/\/[^\x07\x1b]+)(?:\x07|\x1b\\)/gi;
+  const TUI_BORDER_TRIM_RE = /^[\s\u2500-\u257f|]+|[\s\u2500-\u257f|]+$/g;
+  const WRAPPED_PATH_START_RE = /(?:^|[\s([{"'`=：，。！？；、（【《「『“‘])((?:file:\/\/\/|file:\/\/localhost\/|[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]*)$/i;
   const TEMPLATE_PARAM_RE = /\{\{\s*([A-Za-z0-9_.-]+)(?::([^}]*))?\s*\}\}/g;
   const WIDE_CHAR_RE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}]/u;
   const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
@@ -198,7 +203,27 @@
     return resolveCarriageReturns(cleaned);
   }
 
-  /** 识别纯文本中的 URL 与本地文件路径（含 :line:col）区间，供输出渲染生成可点击链接。 */
+  function isImageFilePath(value) {
+    const clean = String(value || "").trim().replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
+    if (!clean) return false;
+    const withoutLine = clean.replace(/#L\d+(?:-L\d+)?$/i, "").replace(/:\d+(?::\d+)?$/, "");
+    return IMAGE_EXT_RE.test(withoutLine);
+  }
+
+  function splitTrailingLocation(rawValue) {
+    const src = String(rawValue || "");
+    const hashMatch = src.match(/^(.*?)#L(\d{1,6})(?:-L\d{1,6})?$/i);
+    if (hashMatch && hashMatch[1]) {
+      return { value: hashMatch[1], line: Number(hashMatch[2]) };
+    }
+    const colonMatch = src.match(/^(.*?):(\d{1,6})(?::(\d{1,6}))?$/);
+    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
+      return { value: colonMatch[1], line: Number(colonMatch[2]) };
+    }
+    return { value: src, line: null };
+  }
+
+  /** 识别纯文本中的 URL、file:// URI 与本地文件路径（含 :line:col / #Lline）区间，供输出渲染生成可点击链接。 */
   function detectOutputLinks(text) {
     const src = String(text || "");
     if (!src) return [];
@@ -212,23 +237,115 @@
       spans.push({ kind: "url", start: m.index, end: m.index + clean.length, value: clean });
     }
 
+    FILE_URI_RE.lastIndex = 0;
+    while ((m = FILE_URI_RE.exec(src)) !== null) {
+      const clean = m[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
+      if (!clean) continue;
+      const start = m.index;
+      const end = start + clean.length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      const { value, line } = splitTrailingLocation(clean);
+      spans.push({ kind: "file", start, end, value, line, raw: clean });
+    }
+
     FILE_LINK_RE.lastIndex = 0;
     while ((m = FILE_LINK_RE.exec(src)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
-      // 跳过已被 URL 覆盖的区域（如 https://host/a/b.js）
+      // 跳过已被 URL 或 file:// 覆盖的区域（如 https://host/a/b.js）
       if (spans.some((s) => start < s.end && end > s.start)) continue;
-      // 避开紧贴在 :// 或字母后的路径误判
-      if (start > 0 && /[A-Za-z0-9_@:]/.test(src[start - 1])) continue;
-      const lineNum = m[1] ? Number(m[1]) : null;
-      const filePart = m[1] ? m[0].slice(0, m[0].indexOf(`:${m[1]}`)) : m[0];
-      // 过滤类似 v1.2/3.4 的纯数字段
+      const isWinDrive = /^[A-Za-z]:[\\/]/.test(m[0]);
+      // 避开紧贴在 :// 或字母后的路径误判；允许 "路径:C:\..." 这种驱动器前带冒号的写法
+      if (start > 0) {
+        const prev = src[start - 1];
+        if (isWinDrive) {
+          if (/[A-Za-z0-9_@]/.test(prev) || src.slice(Math.max(0, start - 3), start) === "://") continue;
+        } else if (/[A-Za-z0-9_@:]/.test(prev)) {
+          continue;
+        }
+      }
+      const lineStr = m[1] || m[3] || "";
+      const lineNum = lineStr ? Number(lineStr) : null;
+      const filePart = m[1]
+        ? m[0].slice(0, m[0].lastIndexOf(`:${m[1]}`))
+        : (m[3] ? m[0].slice(0, m[0].search(/#L\d/i)) : m[0]);
+      // 过滤类似 v1.2/3.4 的纯数字段与无意义纯数字扩展名
       if (/^\d+\.\d+$/.test(filePart)) continue;
+      const extMatch = filePart.match(/\.([A-Za-z0-9]{1,10})$/);
+      if (extMatch && /^\d+$/.test(extMatch[1]) && !isWinDrive && !/^(?:\.\.?[\\/]|\/|~\/)/.test(filePart)) continue;
       spans.push({ kind: "file", start, end, value: filePart, line: lineNum, raw: m[0] });
     }
 
     spans.sort((a, b) => a.start - b.start);
     return spans;
+  }
+
+  /**
+   * 从终端原始/纯文本输出中提取所有本地文件路径（含 OSC 8 file://、普通路径与 TUI 框内硬折行长路径）。
+   */
+  function extractOutputPaths(rawText) {
+    const raw = String(rawText || "");
+    if (!raw) return [];
+    const results = [];
+    const seen = new Set();
+    const push = (candidate) => {
+      const clean = String(candidate || "").trim().replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
+      if (!clean) return;
+      const { value } = splitTrailingLocation(clean);
+      if (!value) return;
+      const key = value.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      results.push(value);
+    };
+
+    // 1. 提取原始输出中的 OSC 8 file:// 超链接
+    OSC8_FILE_RE.lastIndex = 0;
+    let om;
+    while ((om = OSC8_FILE_RE.exec(raw)) !== null) {
+      push(om[1]);
+    }
+
+    // 2. 剥离 ANSI 控制序列，按行提取及尝试拼接 TUI 框内硬折行的长路径
+    const plain = stripAnsi(raw);
+    const lines = plain.split("\n").map((line) => line.replace(TUI_BORDER_TRIM_RE, ""));
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!line) continue;
+      for (const span of detectOutputLinks(line)) {
+        if (span.kind === "file") push(span.value);
+      }
+      // 检测行尾未闭合的路径前缀，向后续 1~3 行尝试拼接（适配 agy / Ink 边框内长路径断行）
+      const startMatch = WRAPPED_PATH_START_RE.exec(line);
+      if (startMatch && startMatch[1]) {
+        const alreadyComplete = detectOutputLinks(startMatch[1]).some((s) => s.kind === "file" && s.end === startMatch[1].length);
+        if (!alreadyComplete) {
+          let joined = startMatch[1];
+          for (let k = 1; k <= 3 && i + k < lines.length; k += 1) {
+            const nextLine = lines[i + k];
+            if (!nextLine) break;
+            const contMatch = /^([^\s"'<>`)\]\u2500-\u257f]+)/.exec(nextLine);
+            if (!contMatch || !contMatch[1]) break;
+            joined += contMatch[1];
+            const stitched = detectOutputLinks(joined).filter((s) => s.kind === "file");
+            if (stitched.length) {
+              for (const span of stitched) push(span.value);
+              break;
+            }
+            // 若续行中间出现了空格，说明路径已结束
+            if (contMatch[1].length < nextLine.length) break;
+          }
+        }
+      }
+    }
+    return results;
+  }
+
+  /**
+   * 从终端原始/纯文本输出中提取本地图片路径（支持 OSC 8 file://、普通路径以及 TUI 折行被拆断的长路径）。
+   */
+  function extractImagePaths(rawText) {
+    return extractOutputPaths(rawText).filter((p) => isImageFilePath(p));
   }
 
   function highlightPlainHtml(plain, highlightRe) {
@@ -537,11 +654,11 @@
               continue;
             }
             const osc = data.slice(i + 2, end);
-            // OSC 8 超链接：8;params;url
+            // OSC 8 超链接：8;params;url（支持 http(s):// 与本地 file:// 链接）
             if (osc.startsWith("8;")) {
               const secondSemi = osc.indexOf(";", 2);
               const url = secondSemi >= 0 ? osc.slice(secondSemi + 1).trim() : "";
-              this.oscUrl = /^https?:\/\//i.test(url) ? url : "";
+              this.oscUrl = /^(?:https?|file):\/\//i.test(url) ? url : "";
               this._syncStyleId();
             }
             i = end + termLen;
@@ -711,7 +828,9 @@
         if (!runText) return;
         const st = this.styles[runStyleId] || this.styles[0];
         const inner = st.url
-          ? `<a class="tw-link" href="#" data-tw-url="${escapeHtmlText(st.url)}">${highlightPlainHtml(runText, highlightRe)}</a>`
+          ? (/^file:\/\//i.test(st.url)
+            ? `<a class="tw-file-link" href="#" data-tw-file="${escapeHtmlText(st.url)}" title="点击预览文件">${highlightPlainHtml(runText, highlightRe)}</a>`
+            : `<a class="tw-link" href="#" data-tw-url="${escapeHtmlText(st.url)}">${highlightPlainHtml(runText, highlightRe)}</a>`)
           : decoratePlainChunk(runText, { highlightRe, detectLinks });
         if (!st.cls && !st.style) {
           html += inner;
@@ -2443,6 +2562,9 @@
     trimEchoedCommand,
     escapeHtmlText,
     detectOutputLinks,
+    isImageFilePath,
+    extractOutputPaths,
+    extractImagePaths,
     filterBlockLines,
     tokenizeShell,
     classifyInput,

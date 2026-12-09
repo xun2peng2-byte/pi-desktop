@@ -239,6 +239,9 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
       } else if (ext === "svg") {
         headers.set("content-type", "image/svg+xml");
         headers.set("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+        headers.set("access-control-allow-origin", "*");
+      } else if (KIND_BY_EXT.get(ext) === "image") {
+        headers.set("access-control-allow-origin", "*");
       }
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     };

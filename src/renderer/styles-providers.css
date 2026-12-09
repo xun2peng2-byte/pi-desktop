@@ -19,10 +19,12 @@
 .prov-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 
 .prov-nav { display: flex; flex-direction: column; gap: 4px; align-self: start; }
-.prov-nav button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; white-space: nowrap; }
-.prov-nav button svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.prov-nav button:hover { background: var(--bg-hover); }
-.prov-nav button[aria-selected="true"] { background: var(--dsh-nav-active); font-weight: 500; }
+.prov-nav button { position: relative; display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 0 11px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; white-space: nowrap; transition: background 0.14s var(--ease), color 0.14s var(--ease); }
+.prov-nav button svg { width: 15.5px; height: 15.5px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.prov-nav button:hover { background: var(--bg-hover); color: var(--text); }
+.prov-nav button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 13%, var(--bg-elevated)); color: var(--text); font-weight: 550; }
+.prov-nav button[aria-selected="true"]::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2.5px; border-radius: 999px; background: var(--accent); }
+.prov-nav button[aria-selected="true"] svg { color: var(--accent); }
 .prov-nav button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .prov-nav-count { margin-left: auto; min-width: 18px; color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
 

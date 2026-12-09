@@ -80,10 +80,10 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 /* ---------- 顶栏 ---------- */
 
 /* 外框由 .ui-panel-head 统一（styles-kit.css）；按钮与其它面板头部同尺寸 */
-.dbp-top .db-btn { height: 28px; padding: 0 11px; border: 0.5px solid var(--border-strong); border-radius: 8px; background: var(--dsh-input); font-size: 12.5px; }
-.dbp-top .db-btn:hover { background: var(--dsh-nav-hover); }
-.dbp-top .db-btn.accent { border-color: transparent; background: var(--dsh-primary); color: var(--dsh-primary-fg); }
-.dbp-top .db-btn.accent:hover { background: var(--dsh-primary-hover); filter: none; }
+.dbp-top .db-btn { height: 28px; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); font-size: 12.5px; }
+.dbp-top .db-btn:hover { background: var(--bg-elevated); border-color: var(--border-strong); }
+.dbp-top .db-btn.accent { border-color: transparent; background: var(--accent); color: #fff; }
+.dbp-top .db-btn.accent:hover { filter: brightness(1.08); background: var(--accent); }
 .dbp-top .db-icon-btn { width: 28px; height: 28px; border-radius: 8px; }
 .ui-panel-title > .db-ic { width: 16px; height: 16px; color: var(--text-dim); }
 .ui-empty-state-icon > .db-ic { width: 22px; height: 22px; }
@@ -156,11 +156,11 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .dbp-tabs-empty { height: 6px; }
 .dbp-tab {
   display: flex; align-items: center; gap: 6px;
-  padding: 5.5px 8px 5.5px 11px; border-radius: 8px 8px 0 0;
+  padding: 6px 10px 6px 12px; border-radius: 8px 8px 0 0;
   font-size: 12px; color: var(--text-dim); cursor: pointer;
   border: 1px solid transparent; border-bottom: none;
   white-space: nowrap; user-select: none;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
 .dbp-tab:hover { background: var(--bg-hover); color: var(--text); }
 .dbp-tab.active {
@@ -172,8 +172,8 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--bg-panel);
 }
 .dbp-tab.active::before {
-  content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 2px;
-  border-radius: 2px; background: var(--accent);
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px;
+  border-radius: 2px; background: var(--accent); z-index: 1;
 }
 .dbp-tab .db-ic { width: 12.5px; height: 12.5px; opacity: 0.8; }
 .dbp-tab-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
@@ -491,21 +491,24 @@ td.dbg-cell.active-cell { box-shadow: inset 0 0 0 1.5px var(--accent); }
   pointer-events: none;
 }
 
-.dbg-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
+.dbg-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
 .dbg-table th {
   position: sticky; top: 0; z-index: 2;
-  background: var(--bg-elevated); color: var(--text-dim);
-  font-weight: 600; font-size: 11.5px; text-align: left;
-  padding: 7px 12px; border-bottom: 1px solid var(--border-strong);
+  background: var(--bg-panel); color: var(--text-dim);
+  font-weight: 550; font-size: 11.5px; text-align: left;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-strong);
+  border-right: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   cursor: pointer; user-select: none; white-space: nowrap;
 }
+.dbg-table th:last-child, .dbg-table td:last-child { border-right: 0; }
 .dbg-table th:hover { color: var(--text); }
 .dbg-table th.sorted { color: var(--accent); }
 .dbg-table th .dbg-pk { display: inline-flex; width: 11px; height: 11px; margin-right: 4px; color: var(--yellow); vertical-align: -1px; }
 .dbg-table th .dbg-pk svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.3; }
 .dbg-sort { font-size: 10px; margin-left: 3px; }
 .dbg-table td {
-  padding: 6px 12px; border-bottom: 1px solid var(--border);
+  padding: 7.5px 14px; border-bottom: 1px solid var(--border);
+  border-right: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
   max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   position: relative;
 }

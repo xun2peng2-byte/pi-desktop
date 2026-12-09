@@ -1,54 +1,142 @@
 /* 设置（DSH 的 settings 弹窗）：左侧竖排分类，右侧是「名称 + 说明 | 控件」的行，0.5px 分隔线 */
 .general-settings {
-  width: min(880px, 94vw);
-  height: min(760px, 88vh);
+  width: min(860px, 94vw);
+  height: min(720px, 86vh);
   max-height: none;
   display: grid;
-  grid-template-columns: 172px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
-  column-gap: 28px;
-  padding: 24px 24px 0;
+  column-gap: 0;
+  padding: 0;
   overflow: hidden;
 }
-.general-settings-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
-.general-settings-head h3 { margin: 0; font-size: 18px; font-weight: 500; }
-.general-settings-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text); cursor: pointer; }
-.general-settings-close:hover { background: var(--bg-hover); }
-.general-settings-close svg { width: 16px; height: 16px; }
-.general-settings-nav { display: flex; flex-direction: column; gap: 4px; align-self: start; }
-.general-settings-nav button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; white-space: nowrap; }
-.general-settings-nav button svg { width: 16px; height: 16px; flex: none; }
-.general-settings-nav button:hover { background: var(--bg-hover); }
-.general-settings-nav button[aria-selected="true"] { background: var(--dsh-nav-active); font-weight: 500; }
-.general-settings-nav button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-.general-settings > [role="tabpanel"] { grid-column: 2; grid-row: 2; min-height: 0; overflow-y: auto; padding: 0 4px 24px 0; }
-/* 开关（DSH Switch）：按钮保留文字给读屏，视觉上是 36×20 的拨钮 */
+.general-settings-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 20px 14px 22px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0;
+}
+.general-settings-head h3 { margin: 0; font-size: 16.5px; font-weight: 600; letter-spacing: -0.01em; }
+.general-settings-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; transition: background 0.14s var(--ease), color 0.14s var(--ease); }
+.general-settings-close:hover { background: var(--bg-hover); color: var(--text); }
+.general-settings-close svg { width: 15px; height: 15px; }
+.general-settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 12px 18px;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-sidebar) 65%, transparent);
+  align-self: stretch;
+}
+.general-settings-nav button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+}
+.general-settings-nav button svg { width: 15.5px; height: 15.5px; flex: none; }
+.general-settings-nav button:hover { background: var(--bg-hover); color: var(--text); }
+.general-settings-nav button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-elevated));
+  color: var(--text);
+  font-weight: 550;
+}
+.general-settings-nav button[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.general-settings-nav button[aria-selected="true"] svg { color: var(--accent); }
+.general-settings-nav button:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.general-settings > [role="tabpanel"] { grid-column: 2; grid-row: 2; min-height: 0; overflow-y: auto; padding: 16px 26px 26px; }
+/* 开关：38×22 精致胶囊拨钮 */
 .general-settings-toggle {
-  position: relative; width: 36px; min-height: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px;
+  position: relative; width: 38px; min-height: 22px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 999px;
   background: var(--dsh-button-dimmed); color: transparent; font-size: 0; overflow: hidden;
-  transition: background 0.18s var(--ease);
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 .general-settings-toggle::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.18s var(--ease);
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28); transition: transform 0.18s var(--ease);
 }
 .general-settings-toggle:hover { background: var(--dsh-selector-hover); }
-.general-settings-toggle[aria-pressed="true"], .general-settings-toggle[aria-pressed="true"]:hover { background: var(--accent); }
+.general-settings-toggle[aria-pressed="true"], .general-settings-toggle[aria-pressed="true"]:hover { background: var(--accent); border-color: transparent; }
 .general-settings-toggle[aria-pressed="true"]::after { transform: translateX(16px); }
-/* 外观：浅色 / 深色 / 跟随系统 三张卡片（DSH 外观设置） */
-.general-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+/* 外观：浅色 / 深色 / 跟随系统 三张微缩桌面预览卡片 */
+.general-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
 .general-theme-card {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 84px;
-  border: 0.5px solid var(--border-strong); border-radius: 12px; background: transparent; color: var(--text);
-  font: inherit; font-size: 14px; cursor: pointer; transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  height: 112px;
+  padding: 12px 12px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), color 0.16s var(--ease);
 }
-.general-theme-card svg { width: 18px; height: 18px; }
-.general-theme-card:hover { background: var(--bg-hover); }
-.general-theme-card[aria-checked="true"] { background: var(--dsh-selector); border-color: color-mix(in srgb, var(--text) 32%, transparent); font-weight: 500; }
-.general-settings-row.general-theme-row { grid-template-columns: 1fr; gap: 10px; }
+.general-theme-card::before {
+  content: "";
+  width: 100%;
+  flex: 1;
+  border-radius: 7px;
+  border: 1px solid rgba(128, 134, 148, 0.24);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.general-theme-card[data-theme-choice="light"]::before {
+  background:
+    linear-gradient(90deg, #eef0f4 0 28%, #ffffff 28% 100%);
+}
+.general-theme-card[data-theme-choice="dark"]::before {
+  background:
+    linear-gradient(90deg, #1b1b1f 0 28%, #141416 28% 100%);
+}
+.general-theme-card[data-theme-choice="system"]::before {
+  background:
+    linear-gradient(90deg, #eef0f4 0 18%, #ffffff 18% 50%, #1b1b1f 50% 68%, #141416 68% 100%);
+}
+.general-theme-card svg { display: none; }
+.general-theme-card:hover { background: var(--bg-hover); border-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong)); color: var(--text); }
+.general-theme-card[aria-checked="true"] {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+  color: var(--accent);
+  font-weight: 550;
+}
+.general-settings-row.general-theme-row { grid-template-columns: 1fr; gap: 12px; padding-top: 4px; }
 .general-settings-rows { padding: 0; }
-.general-settings-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(200px, auto); align-items: center; gap: 22px; padding: 14px 0; }
-.general-settings-row + .general-settings-row { border-top: 0.5px solid var(--border-strong); }
+.general-settings-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(200px, auto); align-items: center; gap: 22px; padding: 15px 0; }
+.general-settings-row + .general-settings-row { border-top: 1px solid var(--border); }
 .general-settings-row > div:first-child > span { font-size: 14px; line-height: 22px; color: var(--text); }
 .general-settings-row p { color: var(--text-faint); font-size: 12px; line-height: 18px; margin: 2px 0 0; }
 .general-settings-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }

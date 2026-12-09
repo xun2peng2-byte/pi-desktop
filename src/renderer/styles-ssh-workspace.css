@@ -36,7 +36,7 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
   outline: none;
 }
 .sshw-tab:hover { color: var(--text); background: var(--bg-hover); }
-.sshw-tab.active { color: var(--text); background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border); }
+.sshw-tab.active { color: var(--text); background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-strong), inset 0 0.5px 0 var(--sheen); }
 .sshw-tab:focus-visible { box-shadow: var(--ring); }
 .sshw-tab-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .sshw-tab-close {
@@ -383,36 +383,40 @@ body.sshw-resizing, body.sshw-resizing * { cursor: col-resize !important; user-s
 .sshw-ai-composer { flex: none; position: relative; margin: 8px 12px 6px; }
 .sshw-ai-composer textarea {
   width: 100%;
-  min-height: 58px;
+  min-height: 60px;
   max-height: 200px;
   resize: vertical;
-  padding: 8px 40px 8px 10px;
+  padding: 10px 42px 10px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   outline: none;
   background: var(--dsh-input, var(--bg));
   color: var(--text);
   font: inherit;
   font-size: 12.8px;
   line-height: 1.5;
+  box-shadow: inset 0 0.5px 0 var(--sheen);
 }
 .sshw-ai-composer textarea:focus { border-color: var(--accent-border); box-shadow: var(--ring); }
 .sshw-ai-send {
   position: absolute;
-  right: 7px;
-  bottom: 9px;
-  width: 26px;
-  height: 26px;
+  right: 8px;
+  bottom: 10px;
+  width: 28px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: var(--dsh-primary, var(--accent));
-  color: var(--dsh-primary-fg, #fff);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
   cursor: pointer;
+  transition: filter 0.14s var(--ease), transform 0.12s var(--ease);
 }
+.sshw-ai-send:hover:not(:disabled) { filter: brightness(1.08); }
+.sshw-ai-send:active:not(:disabled) { transform: scale(0.95); }
 .sshw-ai-send svg { width: 14px; height: 14px; stroke-width: 1.8; }
 .sshw-ai-send.stop { background: var(--text); color: var(--bg); }
 .sshw-ai-send:disabled { opacity: 0.4; cursor: default; }

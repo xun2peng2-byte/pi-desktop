@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalBlocks, TerminalWarpEditor, WorkspaceTabs, FilePreviewDock, escapeHtml, toast, showErrorToast */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalBlocks, TerminalWarpEditor, TerminalFilePreview, WorkspaceTabs, FilePreviewDock, escapeHtml, toast, showErrorToast */
 
 // ============================================================================
 // Warp 风格全屏终端管理器（TerminalWorkspace）
@@ -23,6 +23,7 @@ window.TerminalWorkspace = (() => {
     defaultProfile: "piDesktop.tw.defaultProfile",
     sidebarOpen: "piDesktop.tw.sidebarOpen",
     rightDrawerTab: "piDesktop.tw.rightDrawerTab",
+    rightDrawerWidth: "piDesktop.tw.rightDrawerWidth",
   };
   const WARP_LIGHT_XTERM = {
     bg: "#ffffff",
@@ -86,6 +87,12 @@ window.TerminalWorkspace = (() => {
   const FLOW_ACK_THRESHOLD = 16 * 1024;
   const FLOW_ACK_FLUSH_MS = 40;
   const MAX_XTERM_SNAPSHOT_LINES = 400;
+  const MAX_LINK_ROWS = 40;
+  const MEDIA_SCAN_MS = 260;
+  const MAX_DETECTED_IMAGES = 6;
+  const MAX_DETECTED_OUTPUTS = 60;
+  const DRAWER_MIN_WIDTH = 280;
+  const DRAWER_MAX_WIDTH = 960;
 
   const ICONS = {
     plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" stroke-linecap="round"/></svg>',
@@ -164,7 +171,10 @@ window.TerminalWorkspace = (() => {
   let tabSearchQuery = "";
   let renamingTabId = null;
   let activeRenameFinish = null;
-  let rightDrawerTab = ""; // "" | "files" | "changes" | "workflows"
+  let rightDrawerTab = ""; // "" | "outputs" | "files" | "changes" | "workflows"
+  let outputsFilter = "all"; // "all" | "image" | "file"
+  let outputsQuery = "";
+  const gitImageThumbs = new Map(); // resolvedLower -> { url, token, mtimeMs, loading }
   let workflowQuery = "";
   let workflowTag = "all";
   let expandedWorkflowId = null;
@@ -173,9 +183,11 @@ window.TerminalWorkspace = (() => {
   let inputPosition = "waterfall"; // "waterfall" (经典终端流) | "bottom" (底栏贴合)
   let termTheme = "follow-app";
 
-  // Warp 右侧文件浏览器 / 代码预览 / Git Diff 状态
+  // Warp 右侧文件浏览器 / 实时文件预览与编辑 / Git Diff 状态
   const gitStatsCache = new Map(); // cwd -> { ts, ok, branch, root, fileCount, add, del, files }
   let liveGitPollTimer = 0;
+  let rightDrawerWidth = 0; // 用户手动拖拽的宽度（0 表示使用默认宽度）
+  let filePreviewCtrl = null;
   let explorerState = {
     root: "",
     expanded: new Set(),
@@ -183,7 +195,7 @@ window.TerminalWorkspace = (() => {
     loading: new Set(),
     searchQuery: "",
     searchResults: [],
-    preview: null, // { path, relPath, lines, line, error, loading, diffText, isDiff }
+    previewOpen: false,
   };
   let changesPreview = null; // { path, diffText, loading, error, untracked }
 
@@ -254,6 +266,12 @@ window.TerminalWorkspace = (() => {
     return t === "light" || t === "sand";
   }
 
+  function isEffectiveDarkTheme() {
+    const preset = TERM_THEMES[termTheme];
+    if (preset && typeof preset.dark === "boolean") return preset.dark;
+    return !isAppLightTheme();
+  }
+
   function cssVar(name, fallback) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
   }
@@ -287,6 +305,7 @@ window.TerminalWorkspace = (() => {
       if (pane.terminal) pane.terminal.options.theme = xTheme;
       if (pane.editor) pane.editor.syncTheme();
     }
+    filePreviewCtrl?.syncTheme();
     syncTopToolbarState();
     if (announce) toast(`终端主题：${TERM_THEMES[termTheme].label}`, "info", 1500);
   }
@@ -454,7 +473,9 @@ window.TerminalWorkspace = (() => {
     mounted = true;
     sidebarOpen = readStore(STORE.sidebarOpen, "1") !== "0";
     rightDrawerTab = readStore(STORE.rightDrawerTab, "") || "";
-    if (!["", "files", "changes", "workflows"].includes(rightDrawerTab)) rightDrawerTab = "";
+    if (!["", "outputs", "files", "changes", "workflows"].includes(rightDrawerTab)) rightDrawerTab = "";
+    const savedWidth = Number(readStore(STORE.rightDrawerWidth, "0"));
+    rightDrawerWidth = Number.isFinite(savedWidth) && savedWidth >= DRAWER_MIN_WIDTH ? Math.min(DRAWER_MAX_WIDTH, savedWidth) : 0;
     workflowsOpen = rightDrawerTab === "workflows";
     inputPosition = preferredInputPosition();
     termTheme = preferredTermTheme();
@@ -494,6 +515,7 @@ window.TerminalWorkspace = (() => {
       `      <div class="tw-tabs" id="tw-tabs" role="tablist" aria-label="终端标签页" aria-orientation="vertical"></div>` +
       `    </aside>` +
       `    <div class="tw-canvas" id="tw-canvas"></div>` +
+      `    <div class="tw-drawer-resizer${rightDrawerTab ? "" : " hidden"}" id="tw-drawer-resizer" title="拖拽调整宽度 · 双击恢复默认"></div>` +
       `    <aside class="tw-right-drawer${rightDrawerTab ? "" : " hidden"}" id="tw-right-drawer" aria-label="Warp 侧边工具抽屉"></aside>` +
       `  </div>` +
       `  <div class="tw-palette-overlay hidden" id="tw-palette-overlay" role="dialog" aria-label="Warp 全局搜索与命令面板"></div>` +
@@ -564,6 +586,7 @@ window.TerminalWorkspace = (() => {
         if (pane.terminal) pane.terminal.options.theme = theme;
         if (pane.editor) pane.editor.syncTheme();
       }
+      filePreviewCtrl?.syncTheme();
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
 
     window.addEventListener("resize", () => {
@@ -609,6 +632,43 @@ window.TerminalWorkspace = (() => {
       setPaneViewMode(pane, pane.viewMode === "classic" ? "blocks" : "classic");
     });
     root.querySelector("#tw-palette-btn").addEventListener("click", () => openCommandPalette());
+
+    const drawerResizer = root.querySelector("#tw-drawer-resizer");
+    if (drawerResizer) {
+      drawerResizer.addEventListener("mousedown", (event) => {
+        if (event.button !== 0 || !rightDrawerTab) return;
+        const drawer = root.querySelector("#tw-right-drawer");
+        if (!drawer || drawer.classList.contains("hidden")) return;
+        event.preventDefault();
+        const startX = event.clientX;
+        const startW = drawer.getBoundingClientRect().width;
+        document.body.classList.add("tw-resizing-h");
+        drawerResizer.classList.add("active");
+        const onMove = (moveEv) => {
+          const maxW = Math.min(DRAWER_MAX_WIDTH, Math.max(420, Math.floor(window.innerWidth * 0.72)));
+          const nextW = Math.max(DRAWER_MIN_WIDTH, Math.min(maxW, Math.round(startW + (startX - moveEv.clientX))));
+          rightDrawerWidth = nextW;
+          drawer.style.width = `${nextW}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          document.body.classList.remove("tw-resizing-h");
+          drawerResizer.classList.remove("active");
+          if (rightDrawerWidth >= DRAWER_MIN_WIDTH) writeStore(STORE.rightDrawerWidth, String(rightDrawerWidth));
+          scheduleFitAll({ immediate: true });
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      drawerResizer.addEventListener("dblclick", () => {
+        rightDrawerWidth = 0;
+        writeStore(STORE.rightDrawerWidth, "0");
+        const drawer = root.querySelector("#tw-right-drawer");
+        if (drawer) drawer.style.width = "";
+        scheduleFitAll({ immediate: true });
+      });
+    }
 
     root.querySelector("#tw-tabs").addEventListener("click", (event) => {
       if (event.target.closest(".tw-tab-rename")) return;
@@ -713,12 +773,15 @@ window.TerminalWorkspace = (() => {
       }
       if (paletteOpen) return;
       if (event.target?.closest?.(".tw-tab-rename")) return;
+      const inDrawerEditor = !!event.target?.closest?.("#tw-right-drawer .cm-editor, #tw-right-drawer input, #tw-right-drawer textarea");
       const mod = event.ctrlKey || event.metaKey;
       const low = event.key.toLowerCase();
 
       if (mod && event.shiftKey && !event.altKey && low === "p") {
         event.preventDefault();
         openCommandPalette();
+      } else if (inDrawerEditor) {
+        return;
       } else if (mod && !event.shiftKey && !event.altKey && low === "g") {
         const pane = activePane();
         if (pane && isPaneUsingXterm(pane)) {
@@ -868,7 +931,7 @@ window.TerminalWorkspace = (() => {
       renderTabs();
       if (activePane() === pane) {
         syncTopGitPill(pane);
-        if (rightDrawerTab === "changes") renderRightDrawer();
+        if (rightDrawerTab === "changes" || (rightDrawerTab === "outputs" && !isShowingFilePreview())) renderRightDrawer();
       }
     } catch {
       // 忽略非 git 目录或瞬时错误
@@ -1606,11 +1669,13 @@ window.TerminalWorkspace = (() => {
       `    </div>` +
       `  </div>` +
       `</div>` +
+      `<div class="tw-media-strip hidden" data-pane-media-strip aria-label="终端检测到的图片"></div>` +
       `<footer class="tw-pane-footer" data-pane-footer>` +
       `  <div class="tw-footer-left">` +
       `    <button type="button" class="tw-footer-btn tw-footer-mode" data-pane-action="cycle-mode" data-pane-footer-mode title="切换输入模式（Ctrl+I）">❯</button>` +
       `    <button type="button" class="tw-footer-btn tw-footer-icon" data-pane-action="split-h" title="向右分屏（Alt+Shift+D）">${ICONS.plus}</button>` +
       `    <button type="button" class="tw-footer-btn tw-footer-git hidden" data-pane-action="toggle-changes" data-pane-footer-git title="查看当前仓库改动与 Diff"></button>` +
+      `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-outputs" data-pane-footer-outputs title="查看终端生成的图片与文件产物">${ICONS.grid}<span>产物</span></button>` +
       `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-explorer" data-pane-footer-explorer title="切换侧边文件浏览器">${ICONS.fileTree}<span>File explorer</span></button>` +
       `    <button type="button" class="tw-footer-btn hidden" data-pane-action="toggle-rich-input" data-pane-footer-rich title="切换 Warp Rich Input 多行输入栏（Ctrl+G）">${ICONS.richInput}<span>Rich Input</span><kbd>Ctrl G</kbd></button>` +
       `    <button type="button" class="tw-footer-btn danger hidden" data-pane-action="interrupt" data-pane-footer-stop title="中断当前进程（Ctrl+C）">${ICONS.stop}<span>Ctrl+C</span></button>` +
@@ -1622,6 +1687,7 @@ window.TerminalWorkspace = (() => {
       `</footer>` +
       `<span class="tw-char-probe" aria-hidden="true">MMMMMMMMMM</span>`;
 
+    let pane = null;
     const fitAddon = new FitAddon.FitAddon();
     const terminal = new Terminal({
       cursorBlink: true,
@@ -1635,14 +1701,14 @@ window.TerminalWorkspace = (() => {
       macOptionClickForcesSelection: true,
       ...(windowsPty ? { windowsPty } : {}),
       theme: xtermTheme(),
-      linkHandler: { activate: (_event, uri) => openExternalUrl(uri) },
+      linkHandler: { activate: (_event, uri) => openTerminalUri(uri, pane) },
     });
     terminal.loadAddon(fitAddon);
     if (typeof TerminalUnicode !== "undefined" && typeof TerminalUnicode.enableUnicode11 === "function") {
       TerminalUnicode.enableUnicode11(terminal);
     }
 
-    const pane = {
+    pane = {
       id: paneId,
       tabId,
       kind: isSsh ? "ssh" : "local",
@@ -1697,6 +1763,13 @@ window.TerminalWorkspace = (() => {
       lastRows: initDims.rows,
       stickToBottom: true,
       suppressCtrlCRepeat: false,
+      detectedOutputs: [], // [{ resolved, name, relPath, kind, ext, url, token, size, mtimeMs, detectedAt, source }]
+      detectedImages: [], // [{ resolved, name, url, token, mtimeMs }]（底部快捷缩略条展示子集）
+      mediaScanBuf: "",
+      mediaScanTimer: 0,
+      mediaSeenCandidates: new Set(),
+      mediaDismissedPaths: new Set(),
+      outputClearedPaths: new Set(),
     };
 
     terminal.registerLinkProvider({ provideLinks: (line, cb) => cb(findTerminalLinks(terminal, line, pane)) });
@@ -1884,6 +1957,34 @@ window.TerminalWorkspace = (() => {
         return;
       }
 
+      const mediaDismiss = event.target.closest("[data-media-dismiss]");
+      if (mediaDismiss) {
+        event.stopPropagation();
+        const target = mediaDismiss.dataset.mediaDismiss;
+        if (target === "__all__") {
+          for (const item of pane.detectedImages) {
+            pane.mediaDismissedPaths.add(item.resolved.toLowerCase());
+          }
+          pane.detectedImages = [];
+        } else {
+          const idx = pane.detectedImages.findIndex((item) => item.resolved === target);
+          if (idx >= 0) {
+            const [removed] = pane.detectedImages.splice(idx, 1);
+            pane.mediaDismissedPaths.add(removed.resolved.toLowerCase());
+          }
+        }
+        renderPaneMediaStrip(pane);
+        return;
+      }
+
+      const mediaOpen = event.target.closest("[data-media-open]");
+      if (mediaOpen) {
+        if (event.target.closest("[data-image-preview]")) return;
+        event.preventDefault();
+        openOutputFileLink(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd);
+        return;
+      }
+
       const inputModeBtn = event.target.closest("[data-input-mode]");
       if (inputModeBtn) {
         pane.editor?.setMode(inputModeBtn.dataset.inputMode);
@@ -1993,6 +2094,18 @@ window.TerminalWorkspace = (() => {
           pane.richInputOpen = false;
           syncPaneVisibility(pane);
           focusPane(pane);
+        } else if (act === "toggle-outputs") {
+          setActivePane(pane.id);
+          if (rightDrawerTab === "outputs" && !isShowingFilePreview()) openRightDrawer("");
+          else {
+            explorerState.previewOpen = false;
+            openRightDrawer("outputs");
+          }
+        } else if (act === "open-outputs-images") {
+          setActivePane(pane.id);
+          outputsFilter = "image";
+          explorerState.previewOpen = false;
+          openRightDrawer("outputs");
         } else if (act === "toggle-explorer") {
           openRightDrawer(rightDrawerTab === "files" ? "" : "files");
         } else if (act === "toggle-changes") {
@@ -2155,6 +2268,9 @@ window.TerminalWorkspace = (() => {
       }
       renderTabs();
       syncTopToolbarState();
+      if ((rightDrawerTab === "outputs" || rightDrawerTab === "changes") && !isShowingFilePreview()) {
+        renderRightDrawer();
+      }
     }
   }
 
@@ -2292,6 +2408,15 @@ window.TerminalWorkspace = (() => {
       } else {
         gitBtn.classList.add("hidden");
       }
+    }
+
+    const outBtn = footer.querySelector("[data-pane-footer-outputs]");
+    if (outBtn) {
+      const outCount = collectPaneOutputs(pane).length;
+      outBtn.classList.toggle("active", rightDrawerTab === "outputs");
+      outBtn.innerHTML = outCount > 0
+        ? `${ICONS.grid}<span>产物</span><span class="tw-fg-count">${outCount}</span>`
+        : `${ICONS.grid}<span>产物</span>`;
     }
 
     const expBtn = footer.querySelector("[data-pane-footer-explorer]");
@@ -2542,6 +2667,7 @@ window.TerminalWorkspace = (() => {
       queuePaneAck(pane, byteLen);
     }
     pane.stream.feed(data);
+    schedulePaneMediaScan(pane, data);
 
     if (pane.agentActivity) {
       pane.agentLastDataAt = Date.now();
@@ -3570,14 +3696,33 @@ window.TerminalWorkspace = (() => {
     menu.style.top = `${Math.round(top)}px`;
   }
 
+  function extractPathFromSelection(selectedText) {
+    const raw = String(selectedText || "").trim();
+    if (!raw) return null;
+    // 选中内容可能跨行折断：先直接检测，未命中时去掉换行与边框再检测
+    const direct = TerminalBlocks.detectOutputLinks(raw).find((s) => s.kind === "file");
+    if (direct) return direct;
+    const joined = raw
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[\s\u2500-\u257f|]+|[\s\u2500-\u257f|]+$/g, ""))
+      .join("");
+    const stitched = TerminalBlocks.detectOutputLinks(joined).find((s) => s.kind === "file");
+    return stitched || null;
+  }
+
   function openXtermContextMenu(pane, clientX, clientY) {
     const menu = panel()?.querySelector("#tw-ctx-menu");
     if (!menu || !pane || !pane.terminal) return;
     const selectedText = pane.terminal.hasSelection() ? pane.terminal.getSelection() : "";
-    contextMenuState = { kind: "xterm", paneId: pane.id, selectedText };
+    const selectedFile = extractPathFromSelection(selectedText);
+    contextMenuState = { kind: "xterm", paneId: pane.id, selectedText, selectedFile };
     const copyKbd = esc(formatShortcutHint("Ctrl+C"));
     const pasteKbd = esc(formatShortcutHint("Ctrl+V"));
+    const previewItem = selectedFile
+      ? `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-preview-selection">${ICONS.file}<span>${TerminalBlocks.isImageFilePath(selectedFile.value) ? "预览选中图片" : "预览/编辑选中文件"}</span></button><div class="tw-menu-divider"></div>`
+      : "";
     menu.innerHTML =
+      previewItem +
       `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-copy"${selectedText ? "" : " disabled"}>${ICONS.copy}<span>复制</span><kbd>${copyKbd}</kbd></button>` +
       `<button type="button" class="tw-ctx-item" data-ctx-act="xterm-paste"${pane.exited ? " disabled" : ""}>${ICONS.clip}<span>粘贴</span><kbd>${pasteKbd}</kbd></button>` +
       `<div class="tw-menu-divider"></div>` +
@@ -3590,6 +3735,13 @@ window.TerminalWorkspace = (() => {
 
   async function handleXtermContextAction(pane, action, capturedSelection = "") {
     if (!pane || !pane.terminal) return;
+    if (action === "xterm-preview-selection") {
+      const target = extractPathFromSelection(capturedSelection || (pane.terminal.hasSelection() ? pane.terminal.getSelection() : ""));
+      if (target) {
+        await openOutputFileLink(target.value, target.line, pane.stream.cwd);
+      }
+      return;
+    }
     if (action === "xterm-copy") {
       const text = capturedSelection || (pane.terminal.hasSelection() ? pane.terminal.getSelection() : "");
       if (text) {
@@ -4164,9 +4316,16 @@ window.TerminalWorkspace = (() => {
     clearTimeout(pane.liveAwaitTimer);
     clearTimeout(pane.ackTimer);
     clearTimeout(pane.resizeTimer);
+    clearTimeout(pane.mediaScanTimer);
     pane.ackTimer = 0;
     pane.resizeTimer = 0;
+    pane.mediaScanTimer = 0;
     pane.pendingAckBytes = 0;
+    for (const item of pane.detectedOutputs || []) {
+      if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
+    }
+    pane.detectedOutputs = [];
+    pane.detectedImages = [];
     clearAgentActivity(pane);
     stopRunningTimers(pane);
     if (pane.kind === "ssh") {
@@ -4751,24 +4910,316 @@ window.TerminalWorkspace = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // Warp 一体化右侧抽屉（File Explorer + 内联代码预览 + Git Diff + Workflows）
+  // 终端产物（图片/文件）自动收集与底部缩略条（适配反重力 CLI / Agent / 脚本）
   // ---------------------------------------------------------------------------
 
+  function isTokenUsedByAnyMediaStrip(token, excludePaneId = "") {
+    if (!token) return false;
+    for (const p of panes.values()) {
+      if (p.id === excludePaneId) continue;
+      if (Array.isArray(p.detectedOutputs) && p.detectedOutputs.some((item) => item.token === token)) {
+        return true;
+      }
+      if (Array.isArray(p.detectedImages) && p.detectedImages.some((item) => item.token === token)) {
+        return true;
+      }
+    }
+    for (const thumb of gitImageThumbs.values()) {
+      if (thumb.token === token) return true;
+    }
+    return false;
+  }
+
+  function releaseMediaTokenIfUnused(token, excludePaneId = "") {
+    if (!token || !api || typeof api.previewRelease !== "function") return;
+    if (filePreviewCtrl && filePreviewCtrl.hasToken(token)) return;
+    if (isTokenUsedByAnyMediaStrip(token, excludePaneId)) return;
+    api.previewRelease(token).catch(() => {});
+  }
+
+  function joinWorkspacePath(root, rel) {
+    const base = String(root || "").replace(/[\\/]+$/, "");
+    const child = String(rel || "").replace(/^[\\/]+/, "");
+    if (!base) return child;
+    if (/^[A-Za-z]:[\\/]/.test(child) || child.startsWith("/")) return child;
+    const sep = base.includes("\\") ? "\\" : "/";
+    return `${base}${sep}${child.replace(/[\\/]/g, sep)}`;
+  }
+
+  function syncPaneMediaStripFromOutputs(pane) {
+    if (!pane) return;
+    pane.detectedImages = (pane.detectedOutputs || [])
+      .filter((item) => item.kind === "image" && item.url && !pane.mediaDismissedPaths.has(item.resolved.toLowerCase()))
+      .slice(0, MAX_DETECTED_IMAGES);
+    renderPaneMediaStrip(pane);
+  }
+
+  function schedulePaneMediaScan(pane, chunk) {
+    if (!pane || pane.kind === "ssh" || !api || typeof api.previewFile !== "function") return;
+    const extractor = TerminalBlocks.extractOutputPaths || TerminalBlocks.extractImagePaths;
+    if (typeof extractor !== "function") return;
+    pane.mediaScanBuf = ((pane.mediaScanBuf || "") + chunk).slice(-16384);
+    if (pane.mediaScanTimer) return;
+    pane.mediaScanTimer = setTimeout(() => {
+      pane.mediaScanTimer = 0;
+      scanPaneMediaOutput(pane);
+    }, MEDIA_SCAN_MS);
+  }
+
+  async function scanPaneMediaOutput(pane) {
+    if (!pane || !panes.has(pane.id) || !api || typeof api.previewFile !== "function") return;
+    const sample = pane.mediaScanBuf || "";
+    // 保留尾部 2KB 以便跨分片的路径也能在下次输出时拼接命中
+    pane.mediaScanBuf = sample.slice(-2048);
+    if (!sample) return;
+    const extractor = TerminalBlocks.extractOutputPaths || TerminalBlocks.extractImagePaths;
+    const candidates = extractor(sample);
+    if (!candidates.length) return;
+    const baseCwd = pane.stream?.cwd || currentProjectCwd();
+    let changed = false;
+    let imagesChanged = false;
+    for (const candidate of candidates) {
+      const key = `${baseCwd}|${candidate.toLowerCase()}`;
+      if (pane.mediaSeenCandidates.has(key)) continue;
+      pane.mediaSeenCandidates.add(key);
+      if (pane.mediaSeenCandidates.size > 300) {
+        const firstKey = pane.mediaSeenCandidates.values().next().value;
+        pane.mediaSeenCandidates.delete(firstKey);
+      }
+      let meta;
+      try {
+        meta = await api.previewFile(candidate, baseCwd, "");
+      } catch {
+        continue;
+      }
+      if (!panes.has(pane.id)) return;
+      if (!meta || !meta.ok || meta.isDir || !meta.resolved) {
+        if (meta && meta.token) releaseMediaTokenIfUnused(meta.token, "");
+        continue;
+      }
+      const isImage = meta.kind === "image" && !!meta.url;
+      // 非图片文件仅记录元数据，不在后台长期占用预览令牌；用户点击时再打开实时预览
+      if (!isImage && meta.token) {
+        releaseMediaTokenIfUnused(meta.token, "");
+      }
+      const normKey = meta.resolved.toLowerCase();
+      pane.outputClearedPaths.delete(normKey);
+      if (isImage) {
+        pane.mediaDismissedPaths.delete(normKey);
+      }
+      const existingIdx = pane.detectedOutputs.findIndex((item) => item.resolved.toLowerCase() === normKey);
+      const entry = {
+        resolved: meta.resolved,
+        name: meta.name || meta.resolved.split(/[\\/]/).pop() || "file",
+        relPath: formatRelPath(meta.resolved, baseCwd),
+        kind: meta.kind || (isImage ? "image" : "text"),
+        ext: meta.ext || "",
+        url: isImage ? meta.url : "",
+        token: isImage ? meta.token : "",
+        size: meta.size || 0,
+        mtimeMs: meta.mtimeMs || Date.now(),
+        detectedAt: Date.now(),
+        source: "terminal",
+      };
+      if (existingIdx >= 0) {
+        const prev = pane.detectedOutputs[existingIdx];
+        pane.detectedOutputs.splice(existingIdx, 1);
+        if (prev.token && prev.token !== entry.token) releaseMediaTokenIfUnused(prev.token, pane.id);
+      }
+      pane.detectedOutputs.unshift(entry);
+      while (pane.detectedOutputs.length > MAX_DETECTED_OUTPUTS) {
+        const dropped = pane.detectedOutputs.pop();
+        if (dropped?.token) releaseMediaTokenIfUnused(dropped.token, pane.id);
+      }
+      changed = true;
+      if (isImage) imagesChanged = true;
+    }
+    if (changed) {
+      if (imagesChanged) syncPaneMediaStripFromOutputs(pane);
+      updatePaneFooter(pane);
+      if (activePane() === pane && rightDrawerTab === "outputs" && !isShowingFilePreview()) {
+        renderRightDrawer();
+      }
+      if (imagesChanged) scheduleFitAll();
+    }
+  }
+
+  function ensureGitImageThumb(resolvedPath) {
+    const key = String(resolvedPath || "").toLowerCase();
+    if (!key || gitImageThumbs.has(key) || !api || typeof api.previewFile !== "function") return;
+    gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: true });
+    api.previewFile(resolvedPath, activePane()?.stream?.cwd || currentProjectCwd(), "")
+      .then((meta) => {
+        if (meta && meta.ok && meta.kind === "image" && meta.url) {
+          gitImageThumbs.set(key, { url: meta.url, token: meta.token || "", mtimeMs: meta.mtimeMs || 0, loading: false });
+          if (rightDrawerTab === "outputs" && !isShowingFilePreview()) renderRightDrawer();
+        } else {
+          if (meta && meta.token) releaseMediaTokenIfUnused(meta.token, "");
+          gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false });
+        }
+      })
+      .catch(() => {
+        gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false });
+      });
+  }
+
+  /** 聚合当前窗格终端输出识别到的图片/文件，以及工作区 Git 新增/改动文件（去重，无需展开目录）。 */
+  function collectPaneOutputs(pane) {
+    if (!pane) return [];
+    const baseCwd = pane.stream?.cwd || currentProjectCwd();
+    const merged = [];
+    const seen = new Set();
+
+    for (const item of pane.detectedOutputs || []) {
+      const key = item.resolved.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        ...item,
+        isImage: item.kind === "image",
+        badge: "终端输出",
+        badgeKind: "terminal",
+      });
+    }
+
+    const gitStats = pane.gitStats;
+    if (gitStats && gitStats.ok && Array.isArray(gitStats.files)) {
+      const gitRoot = gitStats.root || baseCwd;
+      for (const f of gitStats.files) {
+        if (!f || !f.path || f.status === "D") continue;
+        const resolved = joinWorkspacePath(gitRoot, f.path);
+        const key = resolved.toLowerCase();
+        if (seen.has(key) || pane.outputClearedPaths?.has(key)) continue;
+        seen.add(key);
+        const name = f.path.split(/[\\/]/).pop() || f.path;
+        const extMatch = name.match(/\.([A-Za-z0-9]{1,10})$/);
+        const ext = extMatch ? extMatch[1].toLowerCase() : "";
+        const isImage = typeof TerminalBlocks.isImageFilePath === "function" && TerminalBlocks.isImageFilePath(name);
+        const thumb = isImage ? gitImageThumbs.get(key) : null;
+        if (isImage && !thumb && rightDrawerTab === "outputs") {
+          ensureGitImageThumb(resolved);
+        }
+        const isNew = !!f.untracked || f.status === "A";
+        merged.push({
+          resolved,
+          name,
+          relPath: f.path,
+          kind: isImage ? "image" : "text",
+          isImage,
+          ext,
+          url: thumb?.url || "",
+          token: thumb?.token || "",
+          mtimeMs: thumb?.mtimeMs || 0,
+          source: isNew ? "git-new" : "git-mod",
+          badge: isNew ? "新增" : "已改",
+          badgeKind: isNew ? "new" : "mod",
+        });
+      }
+    }
+    return merged;
+  }
+
+  function renderPaneMediaStrip(pane) {
+    const strip = pane?.el?.querySelector("[data-pane-media-strip]");
+    if (!strip) return;
+    const items = pane.detectedImages || [];
+    if (!items.length) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.classList.remove("hidden");
+    const cardsHtml = items.map((item) => {
+      const src = /^data:/i.test(item.url)
+        ? item.url
+        : `${item.url}?v=${encodeURIComponent(String(item.mtimeMs || 0))}`;
+      return `<div class="tw-media-chip" data-media-open="${esc(item.resolved)}" title="点击在侧栏预览图片：${esc(item.resolved)}">` +
+        `  <img class="tw-media-thumb" src="${src}" alt="${esc(item.name)}" crossorigin="anonymous" draggable="false" />` +
+        `  <span class="tw-media-name">${esc(item.name)}</span>` +
+        `  <button type="button" class="tw-media-btn" data-image-preview title="全屏大图预览" aria-label="全屏大图预览">` +
+        `    ${ICONS.external}<img src="${src}" alt="${esc(item.name)}" crossorigin="anonymous" hidden />` +
+        `  </button>` +
+        `  <button type="button" class="tw-media-btn" data-media-dismiss="${esc(item.resolved)}" title="从底部条隐藏" aria-label="隐藏">${ICONS.close}</button>` +
+        `</div>`;
+    }).join("");
+    strip.innerHTML =
+      `<button type="button" class="tw-media-label-btn" data-pane-action="open-outputs-images" title="在右侧产物面板查看全部图片与文件">图片产物</button>` +
+      `<div class="tw-media-list">${cardsHtml}</div>` +
+      `<button type="button" class="tw-media-clear" data-media-dismiss="__all__" title="收起底部图片条" aria-label="收起全部">${ICONS.close}</button>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Warp 一体化右侧抽屉（产物列表 + File Explorer + 实时文件预览与编辑 + Git Diff + Workflows）
+  // ---------------------------------------------------------------------------
+
+  function ensureFilePreviewCtrl() {
+    if (filePreviewCtrl) return filePreviewCtrl;
+    if (typeof TerminalFilePreview === "undefined" || !TerminalFilePreview?.createController) return null;
+    filePreviewCtrl = TerminalFilePreview.createController({
+      getApi: () => api,
+      isDarkTheme: () => isEffectiveDarkTheme(),
+      formatRelPath,
+      canReleaseToken: (token) => !isTokenUsedByAnyMediaStrip(token),
+      onStateChange: ({ reason }) => {
+        if (reason === "empty") {
+          explorerState.previewOpen = false;
+        }
+        if (rightDrawerTab === "files" || rightDrawerTab === "outputs") {
+          syncDrawerWidthAndVisibility();
+        }
+      },
+      onBackToTree: () => {
+        explorerState.previewOpen = false;
+        filePreviewCtrl?.setVisible(false);
+        if (rightDrawerTab === "files" || rightDrawerTab === "outputs") {
+          renderRightDrawer();
+          scheduleFitAll({ immediate: true });
+        }
+      },
+      onFileSaved: () => {
+        const pane = activePane();
+        if (pane) refreshGitStats(pane, { force: true });
+      },
+    });
+    return filePreviewCtrl;
+  }
+
+  function isShowingFilePreview() {
+    return !!((rightDrawerTab === "files" || rightDrawerTab === "outputs") && explorerState.previewOpen && filePreviewCtrl && filePreviewCtrl.hasTabs());
+  }
+
+  function syncDrawerWidthAndVisibility() {
+    const root = panel();
+    const drawer = root?.querySelector("#tw-right-drawer");
+    const resizer = root?.querySelector("#tw-drawer-resizer");
+    const open = !!rightDrawerTab;
+    const wide = isShowingFilePreview() || !!(rightDrawerTab === "changes" && changesPreview);
+    if (drawer) {
+      drawer.classList.toggle("hidden", !open);
+      drawer.classList.toggle("is-wide", wide);
+      drawer.style.width = open && rightDrawerWidth >= DRAWER_MIN_WIDTH ? `${rightDrawerWidth}px` : "";
+    }
+    if (resizer) {
+      resizer.classList.toggle("hidden", !open);
+    }
+    filePreviewCtrl?.setVisible(visible && isShowingFilePreview());
+  }
+
   function openRightDrawer(tabName) {
-    const next = ["files", "changes", "workflows"].includes(tabName) ? tabName : "";
+    const next = ["outputs", "files", "changes", "workflows"].includes(tabName) ? tabName : "";
     rightDrawerTab = next;
     workflowsOpen = next === "workflows";
     writeStore(STORE.rightDrawerTab, next);
-    const drawer = panel()?.querySelector("#tw-right-drawer");
-    if (drawer) {
-      drawer.classList.toggle("hidden", !next);
-      drawer.classList.toggle("is-wide", !!(next === "files" && explorerState.preview) || !!(next === "changes" && changesPreview));
-    }
+    syncDrawerWidthAndVisibility();
     syncTopToolbarState();
     for (const p of panes.values()) updatePaneFooter(p);
     if (next === "workflows") {
       renderRightDrawer();
       refreshWorkflows();
+    } else if (next === "outputs") {
+      const pane = activePane();
+      if (pane) refreshGitStats(pane);
+      renderRightDrawer();
     } else if (next === "files") {
       ensureExplorerLoaded();
       renderRightDrawer();
@@ -4820,64 +5271,35 @@ window.TerminalWorkspace = (() => {
     }
   }
 
-  async function openFileInDrawer(filePath, line = null, cwd = "") {
+  async function openFileInDrawer(filePath, line = null, cwd = "", options = {}) {
     const baseCwd = cwd || activePane()?.stream?.cwd || currentProjectCwd();
-    explorerState.preview = {
+    const ctrl = ensureFilePreviewCtrl();
+    if (!ctrl || !api || typeof api.previewFile !== "function") {
+      if (api && typeof api.openPath === "function") {
+        await api.openPath(filePath, baseCwd, "");
+      }
+      return false;
+    }
+    const opened = await ctrl.open({
       path: filePath,
-      relPath: formatRelPath(filePath, baseCwd),
-      lines: [],
+      cwd: baseCwd,
       line: line && Number.isFinite(Number(line)) ? Number(line) : null,
-      loading: true,
-      error: "",
-    };
-    openRightDrawer("files");
-    if (!api || typeof api.previewFile !== "function" || typeof api.previewRead !== "function") {
-      explorerState.preview.loading = false;
-      explorerState.preview.error = "当前环境不支持内联文件预览";
-      renderRightDrawer();
-      return;
+      source: !!options.source,
+    });
+    if (opened === false) {
+      // 目标是目录：直接交给系统打开或忽略
+      if (api && typeof api.openPath === "function") {
+        await api.openPath(filePath, baseCwd, "");
+      }
+      return false;
     }
-    try {
-      const meta = await api.previewFile(filePath, baseCwd, "");
-      if (!meta || !meta.ok || !meta.token) {
-        explorerState.preview.loading = false;
-        explorerState.preview.error = (meta && meta.error) || "无法预览该文件";
-        renderRightDrawer();
-        return;
-      }
-      explorerState.preview.path = meta.path || filePath;
-      explorerState.preview.relPath = formatRelPath(meta.path || filePath, baseCwd);
-      if (meta.kind && meta.kind !== "text" && meta.kind !== "code" && meta.kind !== "markdown") {
-        api.previewRelease?.(meta.token).catch(() => {});
-        explorerState.preview.loading = false;
-        explorerState.preview.error = `暂不支持内联预览此文件类型（${meta.kind}），请点击右上角用系统打开`;
-        renderRightDrawer();
-        return;
-      }
-      const readRes = await api.previewRead(meta.token);
-      api.previewRelease?.(meta.token).catch(() => {});
-      const content = typeof readRes?.text === "string"
-        ? readRes.text
-        : (typeof readRes?.content === "string" ? readRes.content : "");
-      if (!readRes || readRes.ok === false) {
-        explorerState.preview.loading = false;
-        explorerState.preview.error = (readRes && readRes.error) || "读取文件内容失败";
-      } else {
-        explorerState.preview.loading = false;
-        explorerState.preview.lines = content.replace(/\r\n/g, "\n").split("\n").slice(0, 2000);
-      }
-      renderRightDrawer();
-      if (explorerState.preview.line) {
-        requestAnimationFrame(() => {
-          const target = panel()?.querySelector(`.tw-code-line[data-line="${explorerState.preview.line}"]`);
-          target?.scrollIntoView({ block: "center" });
-        });
-      }
-    } catch (err) {
-      explorerState.preview.loading = false;
-      explorerState.preview.error = err?.message || String(err);
-      renderRightDrawer();
+    if (opened) {
+      explorerState.previewOpen = true;
+      const targetTab = options.drawerTab || (rightDrawerTab === "outputs" ? "outputs" : "files");
+      openRightDrawer(targetTab);
+      return true;
     }
+    return false;
   }
 
   async function openGitDiffInDrawer(filePath, untracked = false) {
@@ -4944,32 +5366,117 @@ window.TerminalWorkspace = (() => {
     }).join("");
   }
 
-  function renderCodePreviewHtml(preview) {
-    const body = preview.loading
-      ? `<div class="tw-empty-filter">正在读取文件内容…</div>`
-      : preview.error
-        ? `<div class="tw-empty-filter">${esc(preview.error)}</div>`
-        : `<div class="tw-code-view">${preview.lines.map((line, i) => {
-          const ln = i + 1;
-          const active = preview.line === ln;
-          return `<div class="tw-code-line${active ? " is-target" : ""}" data-line="${ln}"><span class="tw-code-ln">${ln}</span><span class="tw-code-txt">${esc(line) || " "}</span></div>`;
-        }).join("")}</div>`;
+  function renderOutputsDrawerBody() {
+    const pane = activePane();
+    const allItems = collectPaneOutputs(pane);
+    const imgCount = allItems.filter((item) => item.isImage).length;
+    const fileCount = allItems.length - imgCount;
+    const q = outputsQuery.trim().toLowerCase();
+    const filtered = allItems.filter((item) => {
+      if (outputsFilter === "image" && !item.isImage) return false;
+      if (outputsFilter === "file" && item.isImage) return false;
+      if (!q) return true;
+      return item.name.toLowerCase().includes(q)
+        || (item.relPath || "").toLowerCase().includes(q)
+        || item.resolved.toLowerCase().includes(q);
+    });
+    const images = filtered.filter((item) => item.isImage);
+    const files = filtered.filter((item) => !item.isImage);
 
-    return `<div class="tw-preview-pane">` +
-      `  <div class="tw-preview-head">` +
-      `    <button type="button" class="tw-mini-btn" data-exp-back title="返回文件树">${ICONS.back}</button>` +
-      `    <span class="tw-preview-title" title="${esc(preview.path)}">${esc(preview.relPath || preview.path)}</span>` +
-      `    <button type="button" class="tw-mini-btn" data-exp-copy-path="${esc(preview.path)}" title="复制路径">${ICONS.copy}</button>` +
-      `    <button type="button" class="tw-mini-btn" data-exp-open-ext="${esc(preview.path)}" title="用系统默认应用打开">${ICONS.external}</button>` +
-      `  </div>` +
-      `  <div class="tw-preview-body">${body}</div>` +
+    const openTabsCount = filePreviewCtrl ? filePreviewCtrl.getTabCount() : 0;
+    const resumePreviewBtn = openTabsCount > 0
+      ? `<button type="button" class="tw-fp-resume-btn" data-exp-resume-preview title="回到已打开的实时预览与编辑器">${ICONS.file}<span>预览 (${openTabsCount})</span></button>`
+      : "";
+    const clearBtn = pane && (pane.detectedOutputs?.length || 0) > 0
+      ? `<button type="button" class="tw-mini-btn" data-out-clear title="清空终端识别记录">${ICONS.broom}</button>`
+      : "";
+
+    const filtersHtml =
+      `<div class="tw-out-filters">` +
+      `  <button type="button" class="tw-chip${outputsFilter === "all" ? " active" : ""}" data-out-filter="all">全部 (${allItems.length})</button>` +
+      `  <button type="button" class="tw-chip${outputsFilter === "image" ? " active" : ""}" data-out-filter="image">图片 (${imgCount})</button>` +
+      `  <button type="button" class="tw-chip${outputsFilter === "file" ? " active" : ""}" data-out-filter="file">文件 (${fileCount})</button>` +
       `</div>`;
+
+    let contentHtml = "";
+    if (!allItems.length) {
+      contentHtml = `<div class="tw-empty-filter">暂无终端产物<br /><span>反重力 CLI / 脚本生成的图片、文档及工作区新增改动文件会自动汇总于此，点击即可实时预览和修改。</span></div>`;
+    } else if (!filtered.length) {
+      contentHtml = `<div class="tw-empty-filter">没有匹配的产物</div>`;
+    } else {
+      const parts = [];
+      if (images.length) {
+        const imgCards = images.map((item) => {
+          const src = item.url
+            ? (/^data:/i.test(item.url) ? item.url : `${item.url}?v=${encodeURIComponent(String(item.mtimeMs || 0))}`)
+            : "";
+          const dirHint = shortDir(item.resolved.replace(/[\\/][^\\/]+$/, ""));
+          const thumbHtml = src
+            ? `<img class="tw-out-card-img" src="${src}" alt="${esc(item.name)}" crossorigin="anonymous" draggable="false" />`
+            : `<div class="tw-out-card-placeholder">${ICONS.file}</div>`;
+          const lightboxBtn = src
+            ? `<button type="button" class="tw-out-icon-btn" data-image-preview title="全屏大图预览" aria-label="全屏大图预览">${ICONS.external}<img src="${src}" alt="${esc(item.name)}" crossorigin="anonymous" hidden /></button>`
+            : "";
+          return `<div class="tw-out-img-card" data-out-open="${esc(item.resolved)}" title="${esc(item.resolved)}">` +
+            `  <div class="tw-out-img-wrap">${thumbHtml}<span class="tw-out-badge is-${item.badgeKind}">${esc(item.badge)}</span></div>` +
+            `  <div class="tw-out-img-meta">` +
+            `    <div class="tw-out-img-name">${highlightFuzzy(item.name, outputsQuery)}</div>` +
+            `    <div class="tw-out-img-sub">${esc(dirHint)}</div>` +
+            `  </div>` +
+            `  <div class="tw-out-card-acts">` +
+            `    ${lightboxBtn}` +
+            `    <button type="button" class="tw-out-icon-btn" data-out-reveal="${esc(item.resolved)}" title="在文件管理器中定位" aria-label="定位">${ICONS.folder}</button>` +
+            `    <button type="button" class="tw-out-icon-btn" data-out-copy="${esc(item.resolved)}" title="复制路径" aria-label="复制路径">${ICONS.copy}</button>` +
+            `  </div>` +
+            `</div>`;
+        }).join("");
+        parts.push(
+          `<div class="tw-out-section">` +
+          (outputsFilter === "all" ? `<div class="tw-out-section-title">图片 (${images.length})</div>` : "") +
+          `  <div class="tw-out-img-grid">${imgCards}</div>` +
+          `</div>`,
+        );
+      }
+      if (files.length) {
+        const fileRows = files.map((item) => {
+          const extLabel = (item.ext || "FILE").slice(0, 5).toUpperCase();
+          const subPath = item.relPath && item.relPath !== item.name
+            ? item.relPath
+            : shortDir(item.resolved.replace(/[\\/][^\\/]+$/, ""));
+          return `<div class="tw-out-file-row" data-out-open="${esc(item.resolved)}" title="${esc(item.resolved)}">` +
+            `  <span class="tw-out-ext">${esc(extLabel)}</span>` +
+            `  <div class="tw-out-file-info">` +
+            `    <div class="tw-out-file-top"><span class="tw-out-file-name">${highlightFuzzy(item.name, outputsQuery)}</span><span class="tw-out-badge is-${item.badgeKind}">${esc(item.badge)}</span></div>` +
+            `    <div class="tw-out-file-path">${highlightFuzzy(subPath, outputsQuery)}</div>` +
+            `  </div>` +
+            `  <div class="tw-out-row-acts">` +
+            `    <button type="button" class="tw-out-icon-btn" data-out-reveal="${esc(item.resolved)}" title="定位文件夹" aria-label="定位文件夹">${ICONS.folder}</button>` +
+            `    <button type="button" class="tw-out-icon-btn" data-out-copy="${esc(item.resolved)}" title="复制路径" aria-label="复制路径">${ICONS.copy}</button>` +
+            `    <button type="button" class="tw-out-icon-btn" data-out-ext="${esc(item.resolved)}" title="用默认应用打开" aria-label="默认应用打开">${ICONS.external}</button>` +
+            `  </div>` +
+            `</div>`;
+        }).join("");
+        parts.push(
+          `<div class="tw-out-section">` +
+          (outputsFilter === "all" && images.length ? `<div class="tw-out-section-title">文件 (${files.length})</div>` : "") +
+          `  <div class="tw-out-file-list">${fileRows}</div>` +
+          `</div>`,
+        );
+      }
+      contentHtml = `<div class="tw-out-scroll">${parts.join("")}</div>`;
+    }
+
+    return `<div class="tw-drawer-subhead">` +
+      `  <div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-out-search" value="${esc(outputsQuery)}" placeholder="筛选产物名称或路径…" /></div>` +
+      `  ${resumePreviewBtn}` +
+      `  <button type="button" class="tw-mini-btn" data-out-refresh title="刷新产物列表">${ICONS.refresh}</button>` +
+      `  ${clearBtn}` +
+      `</div>` +
+      filtersHtml +
+      contentHtml;
   }
 
   function renderFilesDrawerBody() {
-    if (explorerState.preview) {
-      return renderCodePreviewHtml(explorerState.preview);
-    }
     const q = explorerState.searchQuery.trim();
     const listHtml = q
       ? (explorerState.searchResults.length
@@ -4981,8 +5488,14 @@ window.TerminalWorkspace = (() => {
         : `<div class="tw-empty-filter">没有匹配的文件</div>`)
       : (explorerState.root ? renderExplorerTreeNodes(explorerState.root, 0) : `<div class="tw-empty-filter">等待工作目录…</div>`);
 
+    const openTabsCount = filePreviewCtrl ? filePreviewCtrl.getTabCount() : 0;
+    const resumePreviewBtn = openTabsCount > 0
+      ? `<button type="button" class="tw-fp-resume-btn" data-exp-resume-preview title="回到已打开的实时预览与编辑器">${ICONS.file}<span>预览 (${openTabsCount})</span></button>`
+      : "";
+
     return `<div class="tw-drawer-subhead">` +
       `  <div class="tw-wf-search">${ICONS.search}<input type="search" id="tw-exp-search" value="${esc(explorerState.searchQuery)}" placeholder="快速筛选工作区文件…" /></div>` +
+      `  ${resumePreviewBtn}` +
       `  <button type="button" class="tw-mini-btn" data-exp-refresh title="刷新目录">${ICONS.refresh}</button>` +
       `</div>` +
       `<div class="tw-tree-list">${listHtml}</div>`;
@@ -5046,19 +5559,29 @@ window.TerminalWorkspace = (() => {
   function renderRightDrawer() {
     const drawer = panel()?.querySelector("#tw-right-drawer");
     if (!drawer || !rightDrawerTab) return;
-    drawer.classList.toggle("is-wide", !!(rightDrawerTab === "files" && explorerState.preview) || !!(rightDrawerTab === "changes" && changesPreview));
+    syncDrawerWidthAndVisibility();
 
     const pane = activePane();
+    const outCount = collectPaneOutputs(pane).length;
+    const outBadge = outCount ? `<span class="tw-drawer-cnt">${outCount}</span>` : "";
     const changeCount = pane?.gitStats?.ok ? pane.gitStats.fileCount : 0;
     const countBadge = changeCount ? `<span class="tw-drawer-cnt">${changeCount}</span>` : "";
+    const showPreview = isShowingFilePreview();
 
     let bodyHtml = "";
-    if (rightDrawerTab === "files") bodyHtml = renderFilesDrawerBody();
+    if (rightDrawerTab === "outputs") bodyHtml = showPreview ? "" : renderOutputsDrawerBody();
+    else if (rightDrawerTab === "files") bodyHtml = showPreview ? "" : renderFilesDrawerBody();
     else if (rightDrawerTab === "changes") bodyHtml = renderChangesDrawerBody();
     else bodyHtml = renderWorkflowsBodyHtml();
 
+    // 若当前挂载着持久化编辑器，先安全摘离以免 innerHTML 销毁内部事件状态
+    if (filePreviewCtrl && filePreviewCtrl.rootEl.parentElement) {
+      filePreviewCtrl.rootEl.remove();
+    }
+
     drawer.innerHTML =
       `<div class="tw-drawer-tabs">` +
+      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "outputs" ? " active" : ""}" data-drawer-tab="outputs">${ICONS.grid}<span>产物</span>${outBadge}</button>` +
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "files" ? " active" : ""}" data-drawer-tab="files">${ICONS.fileTree}<span>文件</span></button>` +
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "changes" ? " active" : ""}" data-drawer-tab="changes">${ICONS.diff}<span>改动</span>${countBadge}</button>` +
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "workflows" ? " active" : ""}" data-drawer-tab="workflows">${ICONS.workflow}<span>工作流</span></button>` +
@@ -5070,6 +5593,11 @@ window.TerminalWorkspace = (() => {
       `  <button type="button" class="tw-mini-btn" data-drawer-close title="收起抽屉">${ICONS.close}</button>` +
       `</div>` +
       `<div class="tw-drawer-content">${bodyHtml}</div>`;
+
+    if (showPreview && filePreviewCtrl) {
+      filePreviewCtrl.mount(drawer.querySelector(".tw-drawer-content"));
+      filePreviewCtrl.setVisible(visible);
+    }
 
     bindRightDrawerEvents(drawer);
   }
@@ -5176,6 +5704,20 @@ window.TerminalWorkspace = (() => {
   }
 
   function bindRightDrawerEvents(drawer) {
+    const outSearch = drawer.querySelector("#tw-out-search");
+    if (outSearch) {
+      outSearch.addEventListener("input", () => {
+        outputsQuery = outSearch.value;
+        const caret = outSearch.selectionStart;
+        renderRightDrawer();
+        const nextEl = drawer.querySelector("#tw-out-search");
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.setSelectionRange(caret, caret);
+        }
+      });
+    }
+
     const expSearch = drawer.querySelector("#tw-exp-search");
     if (expSearch) {
       expSearch.addEventListener("input", async () => {
@@ -5258,11 +5800,74 @@ window.TerminalWorkspace = (() => {
       }
       const tabBtn = event.target.closest("[data-drawer-tab]");
       if (tabBtn) {
-        openRightDrawer(tabBtn.dataset.drawerTab);
+        const nextTab = tabBtn.dataset.drawerTab;
+        if (nextTab === "outputs" || nextTab === "files") {
+          // 点击顶部抽屉标签时切回列表视图，方便随时找下一个产物/文件
+          if (rightDrawerTab === nextTab && isShowingFilePreview()) {
+            explorerState.previewOpen = false;
+          } else if (nextTab !== rightDrawerTab) {
+            explorerState.previewOpen = false;
+          }
+        }
+        openRightDrawer(nextTab);
         return;
       }
-      if (event.target.closest("[data-exp-back]")) {
-        explorerState.preview = null;
+      const outFilterBtn = event.target.closest("[data-out-filter]");
+      if (outFilterBtn) {
+        outputsFilter = outFilterBtn.dataset.outFilter || "all";
+        renderRightDrawer();
+        return;
+      }
+      if (event.target.closest("[data-out-refresh]")) {
+        const pane = activePane();
+        if (pane) {
+          pane.mediaSeenCandidates?.clear?.();
+          await refreshGitStats(pane, { force: true });
+        }
+        renderRightDrawer();
+        return;
+      }
+      if (event.target.closest("[data-out-clear]")) {
+        const pane = activePane();
+        if (pane) {
+          for (const item of pane.detectedOutputs || []) {
+            if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
+          }
+          pane.detectedOutputs = [];
+          pane.detectedImages = [];
+          pane.mediaSeenCandidates?.clear?.();
+          renderPaneMediaStrip(pane);
+          updatePaneFooter(pane);
+        }
+        renderRightDrawer();
+        return;
+      }
+      const outReveal = event.target.closest("[data-out-reveal]");
+      if (outReveal) {
+        event.stopPropagation();
+        api?.revealPath?.(outReveal.dataset.outReveal);
+        return;
+      }
+      const outCopy = event.target.closest("[data-out-copy]");
+      if (outCopy) {
+        event.stopPropagation();
+        copyToClipboard(outCopy.dataset.outCopy, "已复制绝对路径");
+        return;
+      }
+      const outExt = event.target.closest("[data-out-ext]");
+      if (outExt) {
+        event.stopPropagation();
+        api?.openPath?.(outExt.dataset.outExt, activePane()?.stream?.cwd || currentProjectCwd(), "");
+        return;
+      }
+      const outOpen = event.target.closest("[data-out-open]");
+      if (outOpen) {
+        if (event.target.closest("[data-image-preview]")) return;
+        await openFileInDrawer(outOpen.dataset.outOpen, null, activePane()?.stream?.cwd || currentProjectCwd(), { drawerTab: "outputs" });
+        return;
+      }
+      if (event.target.closest("[data-exp-resume-preview]")) {
+        explorerState.previewOpen = true;
         renderRightDrawer();
         scheduleFitAll({ immediate: true });
         return;
@@ -5270,16 +5875,6 @@ window.TerminalWorkspace = (() => {
       if (event.target.closest("[data-exp-refresh]")) {
         await ensureExplorerLoaded(true);
         renderRightDrawer();
-        return;
-      }
-      const copyPathBtn = event.target.closest("[data-exp-copy-path]");
-      if (copyPathBtn) {
-        copyToClipboard(copyPathBtn.dataset.expCopyPath, "已复制文件路径");
-        return;
-      }
-      const openExtBtn = event.target.closest("[data-exp-open-ext]");
-      if (openExtBtn) {
-        api?.openPath?.(openExtBtn.dataset.expOpenExt, activePane()?.stream?.cwd || currentProjectCwd(), "");
         return;
       }
       const dirBtn = event.target.closest("[data-exp-dir]");
@@ -5298,10 +5893,11 @@ window.TerminalWorkspace = (() => {
       const fileBtn = event.target.closest("[data-exp-file]");
       if (fileBtn) {
         const pane = activePane();
-        const base = rightDrawerTab === "changes"
+        const fromChanges = rightDrawerTab === "changes";
+        const base = fromChanges
           ? (pane?.gitStats?.root || pane?.stream?.cwd || currentProjectCwd())
           : (pane?.stream?.cwd || currentProjectCwd());
-        await openFileInDrawer(fileBtn.dataset.expFile, null, base);
+        await openFileInDrawer(fileBtn.dataset.expFile, null, base, { source: fromChanges });
         return;
       }
       if (event.target.closest("[data-chg-back]")) {
@@ -5390,12 +5986,22 @@ window.TerminalWorkspace = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // 链接与文件跳转辅助（支持块内与实时 xterm.js 内的 URL 与本地文件路径！）
+  // 链接与文件跳转辅助（支持块内与实时 xterm.js 内的 URL、OSC 8 file:// 与本地路径！）
   // ---------------------------------------------------------------------------
 
   function openExternalUrl(raw) {
     const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
     api?.openExternal?.(url);
+  }
+
+  function openTerminalUri(rawUri, pane = null) {
+    const uri = String(rawUri || "").trim();
+    if (!uri) return;
+    if (/^file:\/\//i.test(uri) || /^[A-Za-z]:[\\/]/.test(uri) || uri.startsWith("/") || uri.startsWith("~/")) {
+      openOutputFileLink(uri, null, pane?.stream?.cwd || currentProjectCwd());
+      return;
+    }
+    openExternalUrl(uri);
   }
 
   async function openOutputFileLink(filePath, lineStr, cwd) {
@@ -5419,27 +6025,114 @@ window.TerminalWorkspace = (() => {
     }
   }
 
+  /** 读取 xterm 单行并保留每个字符的精确单元格坐标（跳过宽字符占位的 0 宽单元）。 */
+  function readXtermRowCells(line, rowNum1Based) {
+    let text = "";
+    const positions = [];
+    for (let x = 0; x < line.length; x += 1) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const chars = cell.getChars() || " ";
+      for (let i = 0; i < chars.length; i += 1) positions.push({ x: x + 1, y: rowNum1Based });
+      text += chars;
+    }
+    return { text, positions };
+  }
+
+  function trimRowWithPositions(text, positions) {
+    let start = 0;
+    let end = text.length;
+    while (start < end && /[\s\u2500-\u257f|]/.test(text[start])) start += 1;
+    while (end > start && /[\s\u2500-\u257f|]/.test(text[end - 1])) end -= 1;
+    return {
+      text: text.slice(start, end),
+      positions: positions.slice(start, end),
+    };
+  }
+
   function findTerminalLinks(terminal, lineNumber, pane = null) {
     const buffer = terminal.buffer.active;
-    const line = buffer.getLine(lineNumber - 1);
-    if (!line) return [];
-    const text = line.translateToString(true);
-    const spans = TerminalBlocks.detectOutputLinks(text);
-    if (!spans.length) return [];
+    let first = lineNumber - 1;
+    while (first > 0 && lineNumber - first < MAX_LINK_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
+
+    let text = "";
+    const positions = [];
+    let lastRow = first;
+    for (let y = first; y < buffer.length && y - first < MAX_LINK_ROWS; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line || (y > first && !line.isWrapped)) break;
+      const row = readXtermRowCells(line, y + 1);
+      text += row.text;
+      for (let i = 0; i < row.positions.length; i += 1) positions.push(row.positions[i]);
+      lastRow = y;
+    }
+
     const links = [];
-    for (const span of spans) {
-      const startX = span.start + 1;
-      const endX = span.end;
-      if (endX < startX) continue;
+    const seenKeys = new Set();
+    const cwd = () => pane?.stream?.cwd || currentProjectCwd();
+    const pushLink = (startPos, endPos, rawText, span) => {
+      if (!startPos || !endPos || endPos.y < lineNumber || startPos.y > lineNumber) return;
+      const key = `${startPos.y}:${startPos.x}-${endPos.y}:${endPos.x}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
       links.push({
-        range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
-        text: text.slice(span.start, span.end),
+        range: { start: startPos, end: endPos },
+        text: rawText,
         activate: () => {
           if (span.kind === "url") openExternalUrl(span.value);
-          else openOutputFileLink(span.value, span.line, pane?.stream?.cwd || currentProjectCwd());
+          else openOutputFileLink(span.value, span.line, cwd());
         },
       });
+    };
+
+    const spans = TerminalBlocks.detectOutputLinks(text);
+    for (const span of spans) {
+      const startPos = positions[span.start];
+      const endPos = positions[span.end - 1];
+      pushLink(startPos, endPos, text.slice(span.start, span.end), span);
     }
+
+    // TUI 硬折行补救：处理 agy / Ink 边框内把长路径拆成 2~4 行的情况
+    const winStart = Math.max(0, first - 3);
+    const winEnd = Math.min(buffer.length - 1, lastRow + 3);
+    const trimmedRows = [];
+    for (let y = winStart; y <= winEnd; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line) {
+        trimmedRows.push({ text: "", positions: [] });
+        continue;
+      }
+      const row = readXtermRowCells(line, y + 1);
+      trimmedRows.push(trimRowWithPositions(row.text, row.positions));
+    }
+    const startPrefixRe = /(?:^|[\s([{"'`=：，。！？；、（【《「『“‘])((?:file:\/\/\/|file:\/\/localhost\/|[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]*)$/i;
+    for (let i = 0; i < trimmedRows.length; i += 1) {
+      const head = trimmedRows[i];
+      if (!head.text) continue;
+      const m = startPrefixRe.exec(head.text);
+      if (!m || !m[1]) continue;
+      const headOffset = m.index + m[0].length - m[1].length;
+      let joined = m[1];
+      const joinedPos = head.positions.slice(headOffset);
+      for (let k = 1; k <= 3 && i + k < trimmedRows.length; k += 1) {
+        const nextRow = trimmedRows[i + k];
+        if (!nextRow.text) break;
+        const contMatch = /^([^\s"'<>`)\]\u2500-\u257f]+)/.exec(nextRow.text);
+        if (!contMatch || !contMatch[1]) break;
+        joined += contMatch[1];
+        for (let c = 0; c < contMatch[1].length; c += 1) joinedPos.push(nextRow.positions[c]);
+        const stitchedSpans = TerminalBlocks.detectOutputLinks(joined);
+        for (const span of stitchedSpans) {
+          if (span.kind !== "file") continue;
+          const startPos = joinedPos[span.start];
+          const endPos = joinedPos[span.end - 1];
+          if (!startPos || !endPos || startPos.y === endPos.y) continue;
+          pushLink(startPos, endPos, joined.slice(span.start, span.end), span);
+        }
+        if (contMatch[1].length < nextRow.text.length) break;
+      }
+    }
+
     return links;
   }
 
@@ -5479,10 +6172,12 @@ window.TerminalWorkspace = (() => {
 
     ensureLiveGitPolling();
     if (rightDrawerTab) openRightDrawer(rightDrawerTab);
+    filePreviewCtrl?.setVisible(visible && isShowingFilePreview());
   }
 
   function clearContext() {
     visible = false;
+    filePreviewCtrl?.setVisible(false);
     if (resizeFrame) {
       cancelAnimationFrame(resizeFrame);
       resizeFrame = 0;
