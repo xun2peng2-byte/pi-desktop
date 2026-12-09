@@ -964,5 +964,13 @@ window.FilePreviewDock = (() => {
     syncSidebar,
     isOpen: () => isOpen,
     hasTabs: () => tabs.length > 0,
+    hasToken: (token) => {
+      if (!token) return false;
+      if (tabs.some((tab) => tab.token === token)) return true;
+      for (const saved of sessions.values()) {
+        if (saved && Array.isArray(saved.tabs) && saved.tabs.some((tab) => tab.token === token)) return true;
+      }
+      return false;
+    },
   };
 })();

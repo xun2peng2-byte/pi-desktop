@@ -131,6 +131,9 @@ window.TerminalFilePreview = (() => {
     const onBackToTree = typeof options.onBackToTree === "function" ? options.onBackToTree : () => {};
     const onFileSaved = typeof options.onFileSaved === "function" ? options.onFileSaved : () => {};
     const canReleaseToken = typeof options.canReleaseToken === "function" ? options.canReleaseToken : () => true;
+    const getBackLabel = typeof options.getBackLabel === "function"
+      ? options.getBackLabel
+      : () => "返回文件树（保留当前打开标签）";
 
     let tabs = [];
     let activeToken = null;
@@ -376,9 +379,27 @@ window.TerminalFilePreview = (() => {
       renderHead();
     }
 
+    function applyImageZoom(tab, box, img) {
+      if (!tab || !box || !img) return;
+      if (!tab.zoom) {
+        box.classList.add("fit");
+        img.style.removeProperty("width");
+        box.title = "点击查看原始大小，Ctrl+滚轮缩放，双击全屏大图";
+        return;
+      }
+      box.classList.remove("fit");
+      if (img.naturalWidth > 0) {
+        img.style.width = `${Math.max(1, Math.round(img.naturalWidth * tab.zoom))}px`;
+      } else {
+        img.style.removeProperty("width");
+      }
+      box.title = `当前 ${Math.round(tab.zoom * 100)}%，点击适应宽度，Ctrl+滚轮缩放，双击全屏大图`;
+    }
+
     function renderTabs() {
+      const backLabel = getBackLabel();
       tabsEl.innerHTML =
-        `<button type="button" class="fp-icon tw-fp-back-btn" data-tfp-back aria-label="返回文件树" data-tip="返回文件树（保留当前打开标签）">${ICONS.back}</button>` +
+        `<button type="button" class="fp-icon tw-fp-back-btn" data-tfp-back aria-label="${escapeHtml(backLabel)}" data-tip="${escapeHtml(backLabel)}" title="${escapeHtml(backLabel)}">${ICONS.back}</button>` +
         '<div class="fp-tab-list" role="group" aria-label="预览中的文件">' +
         tabs.map((tab) => {
           const active = tab.token === activeToken;
@@ -481,22 +502,37 @@ window.TerminalFilePreview = (() => {
       const mediaUrl = withCacheBust(tab.url, bust);
 
       switch (tab.kind) {
-        case "image":
+        case "image": {
           bodyEl.innerHTML = notice
-            + `<div class="fp-scroll fp-media fp-image${tab.zoom ? "" : " fit"}" title="${tab.zoom ? "点击适应宽度，双击全屏大图" : "点击查看原始大小，Ctrl+滚轮缩放，双击全屏大图"}">`
-            + `<img src="${mediaUrl}" alt="${escapeHtml(tab.name)}" crossorigin="anonymous" draggable="false" style="${tab.zoom ? `width:${Math.round(tab.zoom * 100)}%` : ""}"></div>`;
-          bodyEl.querySelector("img")?.addEventListener("error", () => {
-            bodyEl.innerHTML = '<div class="fp-empty"><div>无法显示这张图片</div><button type="button" class="fp-btn" data-tfp-act="reload">重试</button></div>';
-          }, { once: true });
+            + `<div class="fp-scroll fp-media fp-image${tab.zoom ? "" : " fit"}">`
+            + `<img src="${mediaUrl}" alt="${escapeHtml(tab.name)}" crossorigin="anonymous" draggable="false"></div>`;
+          const box = bodyEl.querySelector(".fp-image");
+          const img = box?.querySelector("img");
+          if (box && img) {
+            applyImageZoom(tab, box, img);
+            img.addEventListener("load", () => {
+              if (tab.zoom) applyImageZoom(tab, box, img);
+            }, { once: true });
+            img.addEventListener("error", () => {
+              bodyEl.innerHTML = `<div class="fp-empty">`
+                + `<div class="fp-empty-title">${escapeHtml(tab.name)}</div>`
+                + `<div>无法显示这张图片</div>`
+                + `<div class="fp-empty-actions">`
+                + `<button type="button" class="fp-btn" data-tfp-act="reload">${ICONS.reload}<span>重试</span></button>`
+                + `<button type="button" class="fp-btn" data-tfp-act="open">${ICONS.open}<span>用默认应用打开</span></button>`
+                + `</div></div>`;
+            }, { once: true });
+          }
           return;
+        }
         case "pdf":
-          bodyEl.innerHTML = `<iframe class="fp-frame" title="PDF 预览：${escapeHtml(tab.name)}" src="${tab.url}?${bust}#navpanes=0&view=FitH"></iframe>`;
+          bodyEl.innerHTML = `<iframe class="fp-frame" title="PDF 预览：${escapeHtml(tab.name)}" src="${withCacheBust(tab.url, bust)}#navpanes=0&view=FitH"></iframe>`;
           return;
         case "video":
-          bodyEl.innerHTML = `<div class="fp-scroll fp-media"><video controls preload="metadata" src="${tab.url}?${bust}"></video></div>`;
+          bodyEl.innerHTML = `<div class="fp-scroll fp-media"><video controls preload="metadata" src="${withCacheBust(tab.url, bust)}"></video></div>`;
           return;
         case "audio":
-          bodyEl.innerHTML = `<div class="fp-scroll fp-media"><audio controls preload="metadata" src="${tab.url}?${bust}"></audio></div>`;
+          bodyEl.innerHTML = `<div class="fp-scroll fp-media"><audio controls preload="metadata" src="${withCacheBust(tab.url, bust)}"></audio></div>`;
           return;
         case "office":
         case "binary":
@@ -510,9 +546,10 @@ window.TerminalFilePreview = (() => {
       }
 
       if (tab.kind === "html" && mode === "preview") {
+        const htmlBust = `${bust}${tab.scripts ? "&scripts=1" : ""}`;
         bodyEl.innerHTML = notice
           + `<iframe class="fp-frame fp-html" title="HTML 文档预览" sandbox="${tab.scripts ? "allow-scripts" : ""}" `
-          + `src="${tab.url}?${bust}${tab.scripts ? "&scripts=1" : ""}"></iframe>`;
+          + `src="${withCacheBust(tab.url, htmlBust)}"></iframe>`;
         return;
       }
       if (tab.kind === "markdown" && mode === "preview") {
@@ -583,7 +620,17 @@ window.TerminalFilePreview = (() => {
       if (!tab || !api || typeof api.previewRead !== "function") return;
       tab.loading = !silent;
       if (!silent) render();
-      const result = await api.previewRead(tab.token);
+      let result = await api.previewRead(tab.token);
+      // 若令牌在主进程侧已失效（例如被清理或过期），按原路径自动重新注册令牌后再读取
+      if ((!result || (!result.ok && result.exists !== false)) && tab.resolved && typeof api.previewFile === "function") {
+        const reopened = await api.previewFile(tab.resolved, "", "");
+        if (reopened && reopened.ok && reopened.token) {
+          const oldToken = tab.token;
+          tab.token = reopened.token;
+          if (activeToken === oldToken) activeToken = reopened.token;
+          result = reopened;
+        }
+      }
       tab.loading = false;
       if (!tabs.includes(tab)) return;
       if (!result || !result.ok) {
@@ -688,7 +735,11 @@ window.TerminalFilePreview = (() => {
       pollBusy = true;
       try {
         const info = await api.previewStat(tab.token);
-        if (!info || !info.ok || !tabs.includes(tab)) return;
+        if (!tabs.includes(tab)) return;
+        if (!info || !info.ok) {
+          if (!tab.dirty && tab.resolved) await reload(tab, { silent: true });
+          return;
+        }
         if (!info.exists) {
           if (!tab.missing) {
             tab.missing = true;
@@ -829,8 +880,22 @@ window.TerminalFilePreview = (() => {
         return;
       }
       if (tab.kind === "image" && event.target.closest(".fp-image")) {
-        tab.zoom = tab.zoom ? 0 : 1;
-        renderBody();
+        const box = bodyEl.querySelector(".fp-image");
+        const img = box?.querySelector("img");
+        if (box && img) {
+          tab.zoom = tab.zoom ? 0 : 1;
+          applyImageZoom(tab, box, img);
+        }
+        return;
+      }
+      const fileChip = event.target.closest(".fp-markdown [data-file-path]");
+      if (fileChip) {
+        event.preventDefault();
+        const rawPath = fileChip.dataset.filePath || "";
+        if (rawPath) {
+          const baseDir = tab.resolved.replace(/[\\/][^\\/]*$/, "");
+          open({ path: rawPath, cwd: baseDir });
+        }
         return;
       }
       const link = event.target.closest(".fp-markdown a[href]");
@@ -862,8 +927,7 @@ window.TerminalFilePreview = (() => {
       const img = bodyEl.querySelector(".fp-image img");
       const box = bodyEl.querySelector(".fp-image");
       if (img && box) {
-        box.classList.remove("fit");
-        img.style.width = `${Math.round(tab.zoom * 100)}%`;
+        applyImageZoom(tab, box, img);
       }
     }, { passive: false });
 

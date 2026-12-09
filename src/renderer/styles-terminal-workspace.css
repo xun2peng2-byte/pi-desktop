@@ -962,8 +962,10 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   align-items: center;
   gap: 3px;
   min-width: 0;
+  overflow: hidden;
 }
-.tw-footer-right { flex-shrink: 1; overflow: hidden; }
+.tw-footer-left { flex: 0 0 auto; max-width: calc(100% - 120px); }
+.tw-footer-right { flex: 1 1 110px; justify-content: flex-end; }
 .tw-footer-btn {
   display: inline-flex;
   align-items: center;
@@ -2116,6 +2118,8 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   height: 100%;
   object-fit: cover;
   display: block;
+  overflow: hidden;
+  font-size: 0;
 }
 .tw-out-card-placeholder {
   color: var(--tw-text-faint);
@@ -2315,6 +2319,26 @@ body.tw-resizing-v, body.tw-resizing-v * { cursor: row-resize !important; user-s
   flex: none;
   background: var(--tw-tint);
   border: 1px solid var(--tw-border);
+  overflow: hidden;
+  font-size: 0;
+}
+.tw-media-thumb-fallback {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  flex: none;
+  background: var(--tw-tint);
+  border: 1px solid var(--tw-border);
+  color: var(--tw-text-faint);
+}
+.tw-media-thumb-fallback svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
 }
 .tw-media-name {
   min-width: 0;

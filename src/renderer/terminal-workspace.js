@@ -1767,7 +1767,7 @@ window.TerminalWorkspace = (() => {
       detectedImages: [], // [{ resolved, name, url, token, mtimeMs }]（底部快捷缩略条展示子集）
       mediaScanBuf: "",
       mediaScanTimer: 0,
-      mediaSeenCandidates: new Set(),
+      mediaSeenCandidates: new Map(),
       mediaDismissedPaths: new Set(),
       outputClearedPaths: new Set(),
     };
@@ -1963,14 +1963,15 @@ window.TerminalWorkspace = (() => {
         const target = mediaDismiss.dataset.mediaDismiss;
         if (target === "__all__") {
           for (const item of pane.detectedImages) {
-            pane.mediaDismissedPaths.add(item.resolved.toLowerCase());
+            pane.mediaDismissedPaths.add(normPathKey(item.resolved));
           }
           pane.detectedImages = [];
         } else {
-          const idx = pane.detectedImages.findIndex((item) => item.resolved === target);
+          const targetKey = normPathKey(target);
+          const idx = pane.detectedImages.findIndex((item) => normPathKey(item.resolved) === targetKey);
           if (idx >= 0) {
             const [removed] = pane.detectedImages.splice(idx, 1);
-            pane.mediaDismissedPaths.add(removed.resolved.toLowerCase());
+            pane.mediaDismissedPaths.add(normPathKey(removed.resolved));
           }
         }
         renderPaneMediaStrip(pane);
@@ -1981,7 +1982,7 @@ window.TerminalWorkspace = (() => {
       if (mediaOpen) {
         if (event.target.closest("[data-image-preview]")) return;
         event.preventDefault();
-        openOutputFileLink(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd);
+        openFileInDrawer(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd, { drawerTab: "outputs" });
         return;
       }
 
@@ -4913,6 +4914,18 @@ window.TerminalWorkspace = (() => {
   // 终端产物（图片/文件）自动收集与底部缩略条（适配反重力 CLI / Agent / 脚本）
   // ---------------------------------------------------------------------------
 
+  const MEDIA_CANDIDATE_OK_TTL_MS = 1500;
+  const MEDIA_CANDIDATE_MISS_TTL_MS = 2500;
+  const GIT_THUMB_RETRY_MS = 5000;
+
+  function normPathKey(value) {
+    return String(value || "").replace(/\\/g, "/").toLowerCase();
+  }
+
+  function isTokenUsedByFilePreviewDock(token) {
+    return !!(token && typeof FilePreviewDock !== "undefined" && FilePreviewDock && typeof FilePreviewDock.hasToken === "function" && FilePreviewDock.hasToken(token));
+  }
+
   function isTokenUsedByAnyMediaStrip(token, excludePaneId = "") {
     if (!token) return false;
     for (const p of panes.values()) {
@@ -4933,6 +4946,7 @@ window.TerminalWorkspace = (() => {
   function releaseMediaTokenIfUnused(token, excludePaneId = "") {
     if (!token || !api || typeof api.previewRelease !== "function") return;
     if (filePreviewCtrl && filePreviewCtrl.hasToken(token)) return;
+    if (isTokenUsedByFilePreviewDock(token)) return;
     if (isTokenUsedByAnyMediaStrip(token, excludePaneId)) return;
     api.previewRelease(token).catch(() => {});
   }
@@ -4949,7 +4963,7 @@ window.TerminalWorkspace = (() => {
   function syncPaneMediaStripFromOutputs(pane) {
     if (!pane) return;
     pane.detectedImages = (pane.detectedOutputs || [])
-      .filter((item) => item.kind === "image" && item.url && !pane.mediaDismissedPaths.has(item.resolved.toLowerCase()))
+      .filter((item) => item.kind === "image" && item.url && !pane.mediaDismissedPaths.has(normPathKey(item.resolved)))
       .slice(0, MAX_DETECTED_IMAGES);
     renderPaneMediaStrip(pane);
   }
@@ -4979,35 +4993,41 @@ window.TerminalWorkspace = (() => {
     let changed = false;
     let imagesChanged = false;
     for (const candidate of candidates) {
-      const key = `${baseCwd}|${candidate.toLowerCase()}`;
-      if (pane.mediaSeenCandidates.has(key)) continue;
-      pane.mediaSeenCandidates.add(key);
-      if (pane.mediaSeenCandidates.size > 300) {
-        const firstKey = pane.mediaSeenCandidates.values().next().value;
-        pane.mediaSeenCandidates.delete(firstKey);
+      const key = `${normPathKey(baseCwd)}|${normPathKey(candidate)}`;
+      const prevSeen = pane.mediaSeenCandidates.get(key);
+      const now = Date.now();
+      if (prevSeen && (now - prevSeen.ts) < (prevSeen.ok ? MEDIA_CANDIDATE_OK_TTL_MS : MEDIA_CANDIDATE_MISS_TTL_MS)) {
+        continue;
       }
       let meta;
       try {
         meta = await api.previewFile(candidate, baseCwd, "");
       } catch {
+        pane.mediaSeenCandidates.set(key, { ts: Date.now(), ok: false });
         continue;
       }
       if (!panes.has(pane.id)) return;
       if (!meta || !meta.ok || meta.isDir || !meta.resolved) {
         if (meta && meta.token) releaseMediaTokenIfUnused(meta.token, "");
+        pane.mediaSeenCandidates.set(key, { ts: Date.now(), ok: false });
         continue;
+      }
+      pane.mediaSeenCandidates.set(key, { ts: Date.now(), ok: true });
+      if (pane.mediaSeenCandidates.size > 300) {
+        const firstKey = pane.mediaSeenCandidates.keys().next().value;
+        pane.mediaSeenCandidates.delete(firstKey);
       }
       const isImage = meta.kind === "image" && !!meta.url;
       // 非图片文件仅记录元数据，不在后台长期占用预览令牌；用户点击时再打开实时预览
       if (!isImage && meta.token) {
         releaseMediaTokenIfUnused(meta.token, "");
       }
-      const normKey = meta.resolved.toLowerCase();
+      const normKey = normPathKey(meta.resolved);
       pane.outputClearedPaths.delete(normKey);
       if (isImage) {
         pane.mediaDismissedPaths.delete(normKey);
       }
-      const existingIdx = pane.detectedOutputs.findIndex((item) => item.resolved.toLowerCase() === normKey);
+      const existingIdx = pane.detectedOutputs.findIndex((item) => normPathKey(item.resolved) === normKey);
       const entry = {
         resolved: meta.resolved,
         name: meta.name || meta.resolved.split(/[\\/]/).pop() || "file",
@@ -5044,23 +5064,121 @@ window.TerminalWorkspace = (() => {
     }
   }
 
+  function updateGitImageCardInPlace(resolvedKey, thumb) {
+    const drawer = panel()?.querySelector("#tw-right-drawer");
+    if (!drawer || rightDrawerTab !== "outputs" || isShowingFilePreview() || !thumb?.url) return false;
+    let updated = false;
+    for (const card of drawer.querySelectorAll(".tw-out-img-card[data-out-open]")) {
+      if (normPathKey(card.dataset.outOpen) !== resolvedKey) continue;
+      const src = /^data:/i.test(thumb.url)
+        ? thumb.url
+        : `${thumb.url}?v=${encodeURIComponent(String(thumb.mtimeMs || 0))}`;
+      const name = card.querySelector(".tw-out-img-name")?.textContent || "image";
+      const wrap = card.querySelector(".tw-out-img-wrap");
+      if (wrap) {
+        const placeholder = wrap.querySelector(".tw-out-card-placeholder");
+        const existingImg = wrap.querySelector(".tw-out-card-img");
+        if (existingImg) {
+          existingImg.src = src;
+        } else {
+          const img = document.createElement("img");
+          img.className = "tw-out-card-img";
+          img.src = src;
+          img.alt = name;
+          img.crossOrigin = "anonymous";
+          img.draggable = false;
+          if (placeholder) placeholder.replaceWith(img);
+          else wrap.prepend(img);
+        }
+      }
+      const acts = card.querySelector(".tw-out-card-acts");
+      if (acts && !acts.querySelector("[data-image-preview]")) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tw-out-icon-btn";
+        btn.setAttribute("data-image-preview", "");
+        btn.title = "全屏大图预览";
+        btn.setAttribute("aria-label", "全屏大图预览");
+        btn.innerHTML = `${ICONS.external}<img src="${src}" alt="${esc(name)}" crossorigin="anonymous" hidden />`;
+        acts.prepend(btn);
+      }
+      updated = true;
+    }
+    return updated;
+  }
+
   function ensureGitImageThumb(resolvedPath) {
-    const key = String(resolvedPath || "").toLowerCase();
-    if (!key || gitImageThumbs.has(key) || !api || typeof api.previewFile !== "function") return;
-    gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: true });
+    const key = normPathKey(resolvedPath);
+    if (!key || !api || typeof api.previewFile !== "function") return;
+    const existing = gitImageThumbs.get(key);
+    if (existing && (existing.loading || existing.url || (existing.failedAt && Date.now() - existing.failedAt < GIT_THUMB_RETRY_MS))) {
+      return;
+    }
+    gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: true, failedAt: 0 });
     api.previewFile(resolvedPath, activePane()?.stream?.cwd || currentProjectCwd(), "")
       .then((meta) => {
         if (meta && meta.ok && meta.kind === "image" && meta.url) {
-          gitImageThumbs.set(key, { url: meta.url, token: meta.token || "", mtimeMs: meta.mtimeMs || 0, loading: false });
-          if (rightDrawerTab === "outputs" && !isShowingFilePreview()) renderRightDrawer();
+          const thumb = { url: meta.url, token: meta.token || "", mtimeMs: meta.mtimeMs || 0, loading: false, failedAt: 0 };
+          gitImageThumbs.set(key, thumb);
+          if (rightDrawerTab === "outputs" && !isShowingFilePreview()) {
+            if (!updateGitImageCardInPlace(key, thumb)) renderRightDrawer();
+          }
         } else {
           if (meta && meta.token) releaseMediaTokenIfUnused(meta.token, "");
-          gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false });
+          gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false, failedAt: Date.now() });
         }
       })
       .catch(() => {
-        gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false });
+        gitImageThumbs.set(key, { url: "", token: "", mtimeMs: 0, loading: false, failedAt: Date.now() });
       });
+  }
+
+  async function refreshPaneOutputs(pane) {
+    if (!pane) return;
+    pane.mediaSeenCandidates?.clear?.();
+    const oldGitThumbs = [...gitImageThumbs.values()];
+    gitImageThumbs.clear();
+    for (const thumb of oldGitThumbs) {
+      if (thumb?.token) releaseMediaTokenIfUnused(thumb.token, "");
+    }
+    if (api && typeof api.previewFile === "function" && Array.isArray(pane.detectedOutputs) && pane.detectedOutputs.length) {
+      const baseCwd = pane.stream?.cwd || currentProjectCwd();
+      const nextOutputs = [];
+      for (const item of pane.detectedOutputs) {
+        let meta = null;
+        try {
+          meta = await api.previewFile(item.resolved, baseCwd, "");
+        } catch {
+          meta = null;
+        }
+        if (!panes.has(pane.id)) return;
+        if (!meta || !meta.ok || meta.isDir || !meta.resolved) {
+          if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
+          if (meta && meta.token) releaseMediaTokenIfUnused(meta.token, "");
+          continue;
+        }
+        const isImage = meta.kind === "image" && !!meta.url;
+        if (!isImage && meta.token) releaseMediaTokenIfUnused(meta.token, "");
+        if (item.token && item.token !== (isImage ? meta.token : "")) {
+          releaseMediaTokenIfUnused(item.token, pane.id);
+        }
+        nextOutputs.push({
+          ...item,
+          resolved: meta.resolved,
+          name: meta.name || item.name,
+          kind: meta.kind || item.kind,
+          ext: meta.ext || item.ext,
+          url: isImage ? meta.url : "",
+          token: isImage ? meta.token : "",
+          size: meta.size || 0,
+          mtimeMs: meta.mtimeMs || item.mtimeMs,
+        });
+      }
+      pane.detectedOutputs = nextOutputs;
+      syncPaneMediaStripFromOutputs(pane);
+      updatePaneFooter(pane);
+    }
+    await refreshGitStats(pane, { force: true });
   }
 
   /** 聚合当前窗格终端输出识别到的图片/文件，以及工作区 Git 新增/改动文件（去重，无需展开目录）。 */
@@ -5071,7 +5189,7 @@ window.TerminalWorkspace = (() => {
     const seen = new Set();
 
     for (const item of pane.detectedOutputs || []) {
-      const key = item.resolved.toLowerCase();
+      const key = normPathKey(item.resolved);
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push({
@@ -5088,7 +5206,7 @@ window.TerminalWorkspace = (() => {
       for (const f of gitStats.files) {
         if (!f || !f.path || f.status === "D") continue;
         const resolved = joinWorkspacePath(gitRoot, f.path);
-        const key = resolved.toLowerCase();
+        const key = normPathKey(resolved);
         if (seen.has(key) || pane.outputClearedPaths?.has(key)) continue;
         seen.add(key);
         const name = f.path.split(/[\\/]/).pop() || f.path;
@@ -5096,7 +5214,7 @@ window.TerminalWorkspace = (() => {
         const ext = extMatch ? extMatch[1].toLowerCase() : "";
         const isImage = typeof TerminalBlocks.isImageFilePath === "function" && TerminalBlocks.isImageFilePath(name);
         const thumb = isImage ? gitImageThumbs.get(key) : null;
-        if (isImage && !thumb && rightDrawerTab === "outputs") {
+        if (isImage && (!thumb || (!thumb.loading && !thumb.url)) && rightDrawerTab === "outputs") {
           ensureGitImageThumb(resolved);
         }
         const isNew = !!f.untracked || f.status === "A";
@@ -5122,6 +5240,18 @@ window.TerminalWorkspace = (() => {
   function renderPaneMediaStrip(pane) {
     const strip = pane?.el?.querySelector("[data-pane-media-strip]");
     if (!strip) return;
+    if (!strip.dataset.imgErrBound) {
+      strip.dataset.imgErrBound = "1";
+      strip.addEventListener("error", (event) => {
+        const img = event.target;
+        if (!(img instanceof HTMLImageElement) || !img.classList.contains("tw-media-thumb")) return;
+        const fallback = document.createElement("span");
+        fallback.className = "tw-media-thumb-fallback";
+        fallback.title = "缩略图加载失败，点击打开预览";
+        fallback.innerHTML = ICONS.file;
+        img.replaceWith(fallback);
+      }, true);
+    }
     const items = pane.detectedImages || [];
     if (!items.length) {
       strip.classList.add("hidden");
@@ -5159,7 +5289,8 @@ window.TerminalWorkspace = (() => {
       getApi: () => api,
       isDarkTheme: () => isEffectiveDarkTheme(),
       formatRelPath,
-      canReleaseToken: (token) => !isTokenUsedByAnyMediaStrip(token),
+      getBackLabel: () => (rightDrawerTab === "outputs" ? "返回产物列表（保留当前打开标签）" : "返回文件树（保留当前打开标签）"),
+      canReleaseToken: (token) => !isTokenUsedByAnyMediaStrip(token) && !isTokenUsedByFilePreviewDock(token),
       onStateChange: ({ reason }) => {
         if (reason === "empty") {
           explorerState.previewOpen = false;
@@ -5574,6 +5705,8 @@ window.TerminalWorkspace = (() => {
     else if (rightDrawerTab === "changes") bodyHtml = renderChangesDrawerBody();
     else bodyHtml = renderWorkflowsBodyHtml();
 
+    const prevOutScrollTop = rightDrawerTab === "outputs" ? (drawer.querySelector(".tw-out-scroll")?.scrollTop || 0) : 0;
+
     // 若当前挂载着持久化编辑器，先安全摘离以免 innerHTML 销毁内部事件状态
     if (filePreviewCtrl && filePreviewCtrl.rootEl.parentElement) {
       filePreviewCtrl.rootEl.remove();
@@ -5597,6 +5730,9 @@ window.TerminalWorkspace = (() => {
     if (showPreview && filePreviewCtrl) {
       filePreviewCtrl.mount(drawer.querySelector(".tw-drawer-content"));
       filePreviewCtrl.setVisible(visible);
+    } else if (rightDrawerTab === "outputs" && prevOutScrollTop > 0) {
+      const nextScroll = drawer.querySelector(".tw-out-scroll");
+      if (nextScroll) nextScroll.scrollTop = prevOutScrollTop;
     }
 
     bindRightDrawerEvents(drawer);
@@ -5704,6 +5840,18 @@ window.TerminalWorkspace = (() => {
   }
 
   function bindRightDrawerEvents(drawer) {
+    if (!drawer.dataset.imgErrBound) {
+      drawer.dataset.imgErrBound = "1";
+      drawer.addEventListener("error", (event) => {
+        const img = event.target;
+        if (!(img instanceof HTMLImageElement) || !img.classList.contains("tw-out-card-img")) return;
+        const placeholder = document.createElement("div");
+        placeholder.className = "tw-out-card-placeholder";
+        placeholder.title = "缩略图加载失败，点击卡片尝试预览";
+        placeholder.innerHTML = ICONS.file;
+        img.replaceWith(placeholder);
+      }, true);
+    }
     const outSearch = drawer.querySelector("#tw-out-search");
     if (outSearch) {
       outSearch.addEventListener("input", () => {
@@ -5821,8 +5969,7 @@ window.TerminalWorkspace = (() => {
       if (event.target.closest("[data-out-refresh]")) {
         const pane = activePane();
         if (pane) {
-          pane.mediaSeenCandidates?.clear?.();
-          await refreshGitStats(pane, { force: true });
+          await refreshPaneOutputs(pane);
         }
         renderRightDrawer();
         return;

@@ -16,7 +16,21 @@ const { pathToFileURL } = require("url");
 const { errorText } = require("./error-text");
 
 const SCHEME = "pi-preview";
-const SCHEME_PRIVILEGE = { scheme: SCHEME, privileges: { standard: true, secure: true, stream: true } };
+const SCHEME_PRIVILEGE = {
+  scheme: SCHEME,
+  privileges: { standard: true, secure: true, stream: true, corsEnabled: true, supportFetchAPI: true },
+};
+const IMAGE_MIME = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+};
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const MEDIA_LIMIT = 512 * 1024 * 1024;
@@ -214,7 +228,9 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
         return new Response("Bad Request", { status: 400 });
       }
       const target = path.resolve(entry.dir, relative);
-      const inside = target === entry.dir || target.startsWith(entry.dir.endsWith(path.sep) ? entry.dir : entry.dir + path.sep);
+      const normTarget = platform === "win32" ? target.toLowerCase() : target;
+      const normDir = platform === "win32" ? entry.dir.toLowerCase() : entry.dir;
+      const inside = normTarget === normDir || normTarget.startsWith(normDir.endsWith(path.sep) ? normDir : normDir + path.sep);
       if (!relative || !inside) return new Response("Forbidden", { status: 403 });
       const ext = extensionOf(target, path);
       let response;
@@ -237,10 +253,11 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
             (scripts ? "script-src pi-preview: 'unsafe-inline';" : "script-src 'none';")
         );
       } else if (ext === "svg") {
-        headers.set("content-type", "image/svg+xml");
+        headers.set("content-type", IMAGE_MIME.svg);
         headers.set("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:");
         headers.set("access-control-allow-origin", "*");
       } else if (KIND_BY_EXT.get(ext) === "image") {
+        if (IMAGE_MIME[ext]) headers.set("content-type", IMAGE_MIME[ext]);
         headers.set("access-control-allow-origin", "*");
       }
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });

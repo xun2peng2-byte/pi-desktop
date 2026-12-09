@@ -21,6 +21,7 @@
   let dragged = false;
 
   function fitScale() {
+    if (!image.naturalWidth || !image.naturalHeight) return 1;
     return Math.min(1, stage.clientWidth / image.naturalWidth, stage.clientHeight / image.naturalHeight);
   }
 
@@ -78,9 +79,9 @@
 
   function imageToPngDataUrl() {
     const canvas = document.createElement("canvas");
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
-    canvas.getContext("2d").drawImage(image, 0, 0);
+    canvas.width = image.naturalWidth || image.clientWidth || 512;
+    canvas.height = image.naturalHeight || image.clientHeight || 512;
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/png");
   }
 
