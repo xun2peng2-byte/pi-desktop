@@ -360,8 +360,22 @@ function handleMessageStartEvent(event, meta = {}) {
   }
 }
 
+function assistantContentCharLength(message) {
+  if (!message || !Array.isArray(message.content)) return 0;
+  let total = 0;
+  for (const part of message.content) {
+    if (!part) continue;
+    if (typeof part.text === "string") total += part.text.length;
+    else if (typeof part.thinking === "string") total += part.thinking.length;
+  }
+  return total;
+}
+
 function handleMessageUpdateEvent(event, meta = {}) {
-  noteRunStepDelta(); // 首个增量决定 tok/s 的计时窗口
+  const prevLen = state.currentAssistant ? assistantContentCharLength(state.currentAssistant.message) : 0;
+  const eventDelta = event && event.assistantMessageEvent && typeof event.assistantMessageEvent.delta === "string"
+    ? event.assistantMessageEvent.delta.length
+    : 0;
   let block = state.currentAssistant;
   if (block && block.frozen) return;
   let message = event.message;
@@ -372,6 +386,10 @@ function handleMessageUpdateEvent(event, meta = {}) {
     message = AssistantStream.apply({ role: "assistant", content: [] }, event.assistantMessageEvent);
     state.activeMsgCount++;
   }
+  const deltaChars = eventDelta > 0
+    ? eventDelta
+    : Math.max(0, assistantContentCharLength(message) - prevLen);
+  noteRunStepDelta(deltaChars); // 首个增量决定 tok/s 的计时窗口，并驱动流式实时估算速率
   if (!message || message.role !== "assistant") return;
   if (!block) {
     block = newAssistantBlock(message, true);
@@ -446,7 +464,11 @@ function handleMessageEndEvent(event) {
     }
     // 每条助手消息落地即结算本步实测速度，并刷新 token/上下文统计，
     // 不必等整轮 agent_settled（一轮可能跑很久，期间一直显示旧值）
-    noteRunStepEnd(message.usage);
+    noteRunStepEnd(message.usage, {
+      modelId: message.model || null,
+      firstTokenMs: event.firstTokenMs,
+      totalDurationMs: event.totalDurationMs,
+    });
     refreshStats();
     // 消息落地时复查文件 chip：轮次中「待生成」的文件此刻一般已写完，
     // 之前降级为普通样式的引用可升级为可点击 chip

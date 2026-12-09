@@ -490,6 +490,17 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) body.popout #topbar { pa
 .model-popover-caption { padding: 6px 8px 3px; color: var(--dsh-caption); font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-popover .picker-row { min-height: 34px; padding: 5px 8px; }
 .model-popover .picker-row .row-title { font-size: 13px; }
+.model-popover .picker-row .row-sub-id {
+  display: block;
+  margin-top: 1px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .model-popover .picker-row.active { background: var(--bg-hover); }
 .model-popover-empty { padding: 18px 10px; color: var(--text-faint); font-size: 12px; text-align: center; }
 .model-popover-effort { flex: none; margin-top: 4px; padding: 4px 4px 2px; border-top: 0.5px solid var(--border-strong); }

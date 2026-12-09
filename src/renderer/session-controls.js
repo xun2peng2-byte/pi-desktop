@@ -99,11 +99,17 @@ function supportsThinking() {
   return !!(state.session && state.session.model && state.session.model.reasoning);
 }
 
-function currentModelLabel() {
+function currentModelObject() {
   const key = currentModelKey();
-  const current =
+  return (
     state.models.find((m) => `${m.provider}/${m.id}` === key) ||
-    (state.session && state.session.model);
+    (state.session && state.session.model) ||
+    null
+  );
+}
+
+function currentModelLabel() {
+  const current = currentModelObject();
   const label = current ? current.name || current.id : "";
   return isUnknownIdentity(label) ? "" : label;
 }
@@ -148,10 +154,13 @@ function updatePickerLabels() {
   }
 
   const providerName = providerSwitchLabel(currentProviderId());
+  const currentModelObj = currentModelObject();
+  const modelIdText = currentModelObj && currentModelObj.id && !isUnknownIdentity(currentModelObj.id) ? currentModelObj.id : "";
+  const idSuffix = modelIdText && modelIdText !== modelLabel ? ` [${modelIdText}]` : "";
   const level = currentThinkingLevel();
   const levelLabel = supportsThinking() ? LEVEL_LABELS[level] || level : "";
   els.modelPickerEffort.textContent = levelLabel;
-  const currentText = [providerName, modelLabel, levelLabel].filter(Boolean).join(" · ");
+  const currentText = [providerName, modelLabel ? `${modelLabel}${idSuffix}` : modelIdText, levelLabel].filter(Boolean).join(" · ");
   const collabTip = collabOn
     ? ` · 协作执行：${collab.modelName || "未选择"}${running ? `（${running} 个任务运行中）` : ""}`
     : "";
@@ -160,6 +169,7 @@ function updatePickerLabels() {
   updateCodexFastToggle();
   if (window.PlanMode) PlanMode.sync();
   if (window.Worktrees) Worktrees.refresh();
+  refreshRunMetrics();
 }
 
 // --- 模型选择器：一个面板 = 搜索 + 按供应商分组的模型 + 推理等级 + 管理入口 ----------
@@ -185,9 +195,12 @@ function modelRowHtml(model, key) {
   const k = `${model.provider}/${model.id}`;
   const ctx = model.contextWindow ? fmtTokens(model.contextWindow) : "";
   const searchName = `${model.name || ""} ${model.id} ${providerSwitchLabel(model.provider)} ${model.provider}`.trim().toLowerCase();
+  const showSubId = !!(model.name && model.id && model.name.trim() !== model.id.trim());
   return (
     `<button type="button" class="picker-row${k === key ? " active" : ""}" role="option" aria-selected="${k === key}" data-provider="${escapeHtml(model.provider)}" data-id="${escapeHtml(model.id)}" data-name="${escapeHtml(searchName)}">` +
-    `<span class="row-main"><span class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? REASONING_MARK : ""}</span></span>` +
+    `<span class="row-main"><span class="row-title">${escapeHtml(model.name || model.id)}${model.reasoning ? REASONING_MARK : ""}</span>` +
+    (showSubId ? `<span class="row-sub-id">${escapeHtml(model.id)}</span>` : "") +
+    "</span>" +
     (ctx ? `<span class="row-meta">${ctx}</span>` : "") +
     '<span class="check" aria-hidden="true">✓</span></button>'
   );
@@ -708,10 +721,18 @@ function refreshStats() {
 // 轮/步、tokens、缓存命中率、上下文占用都在这里汇总；tok/s 按本进程实测的
 // 每步窗口累加成整段会话速度（与 dsh 同口径），按会话文件记住，切回来仍显示。
 
+const LIVE_RATE_REFRESH_MS = 350;
+const CHARS_PER_TOKEN_ESTIMATE = 3.2;
+
 const runMetricsState = {
   byFile: new Map(), // sessionFile -> { llmMs, decodeMs, decodeTokens, ttftMs, ttftSteps }
+  lastStepByFile: new Map(), // sessionFile -> { tps, outputTokens, decodeMs, ttftMs, modelId, history, updatedAt }
   stepStartedAt: null,
   firstDeltaAt: null,
+  liveChars: 0,
+  liveTps: null,
+  lastLiveRenderAt: 0,
+  streamingFile: null,
 };
 
 function metricsFileKey() {
@@ -722,34 +743,92 @@ function metricsFileKey() {
 function noteRunStepStart() {
   runMetricsState.stepStartedAt = Date.now();
   runMetricsState.firstDeltaAt = null;
+  runMetricsState.liveChars = 0;
+  runMetricsState.liveTps = null;
+  runMetricsState.lastLiveRenderAt = 0;
+  runMetricsState.streamingFile = metricsFileKey();
 }
 
-/** 首个流式增量到达：tok/s 的窗口从这里开始（不含首字等待）。 */
-function noteRunStepDelta() {
-  if (runMetricsState.stepStartedAt && !runMetricsState.firstDeltaAt) runMetricsState.firstDeltaAt = Date.now();
+/** 首个流式增量到达：tok/s 的窗口从这里开始（不含首字等待），并按字符增量节流刷新实时估算速率。 */
+function noteRunStepDelta(deltaChars = 0) {
+  const now = Date.now();
+  if (runMetricsState.stepStartedAt && !runMetricsState.firstDeltaAt) {
+    runMetricsState.firstDeltaAt = now;
+  }
+  const chars = Number(deltaChars);
+  if (Number.isFinite(chars) && chars > 0) runMetricsState.liveChars += chars;
+  if (runMetricsState.firstDeltaAt && runMetricsState.liveChars > 0) {
+    const elapsedMs = now - runMetricsState.firstDeltaAt;
+    if (elapsedMs >= 300) {
+      const estTokens = runMetricsState.liveChars / CHARS_PER_TOKEN_ESTIMATE;
+      runMetricsState.liveTps = (estTokens * 1000) / elapsedMs;
+      if (now - runMetricsState.lastLiveRenderAt >= LIVE_RATE_REFRESH_MS) {
+        runMetricsState.lastLiveRenderAt = now;
+        refreshRunMetrics();
+      }
+    }
+  }
 }
 
 /** 一步结束（message_end）：把本步用时与输出 token 累加进会话总计并刷新指标行。 */
-function noteRunStepEnd(usage) {
-  const next = PiRunMetrics.addStep(runMetricsState.byFile.get(metricsFileKey()), {
+function noteRunStepEnd(usage, meta = {}) {
+  const key = metricsFileKey();
+  const endedAt = Date.now();
+  const next = PiRunMetrics.addStep(runMetricsState.byFile.get(key), {
     outputTokens: usage && usage.output,
     startedAt: runMetricsState.stepStartedAt,
     firstDeltaAt: runMetricsState.firstDeltaAt,
-    endedAt: Date.now(),
+    endedAt,
   });
-  if (next) runMetricsState.byFile.set(metricsFileKey(), next);
+  if (next) runMetricsState.byFile.set(key, next);
+  if (typeof PiRunMetrics.recordStepRate === "function") {
+    const stepRate = PiRunMetrics.recordStepRate(runMetricsState.lastStepByFile.get(key), {
+      outputTokens: usage && usage.output,
+      startedAt: runMetricsState.stepStartedAt,
+      firstDeltaAt: runMetricsState.firstDeltaAt,
+      endedAt,
+      firstTokenMs: meta && meta.firstTokenMs,
+      totalDurationMs: meta && meta.totalDurationMs,
+      modelId: meta && meta.modelId,
+    });
+    if (stepRate) runMetricsState.lastStepByFile.set(key, stepRate);
+  }
   runMetricsState.stepStartedAt = null;
   runMetricsState.firstDeltaAt = null;
+  runMetricsState.liveChars = 0;
+  runMetricsState.liveTps = null;
+  runMetricsState.lastLiveRenderAt = 0;
+  runMetricsState.streamingFile = null;
   refreshRunMetrics();
+}
+
+/** 汇总当前会话的模型身份（包含路由目标或最近实际响应的模型 ID）。 */
+function currentMetricsModel(lastStep) {
+  const cur = currentModelObject();
+  const routed = state.session?.integration?.routedModel;
+  const actualId = (routed && routed.id) || (lastStep && lastStep.modelId) || "";
+  if (!cur && !actualId) return null;
+  return {
+    provider: (routed && routed.provider) || (cur && cur.provider) || "",
+    id: (cur && cur.id) || actualId,
+    name: (cur && cur.name) || (cur && cur.id) || actualId,
+    actualId,
+  };
 }
 
 /** 重算并渲染指标行；没有可展示的数据时整行隐藏。 */
 function refreshRunMetrics() {
   if (!els.composerMetrics || !window.PiRunMetrics) return false;
+  const key = metricsFileKey();
+  const lastStep = runMetricsState.lastStepByFile.get(key) || null;
+  const isCurrentStreaming = !!(runMetricsState.stepStartedAt && runMetricsState.streamingFile === key);
   const summary = PiRunMetrics.summarize({
     stats: state.stats,
     blocks: state.blocks,
-    timing: runMetricsState.byFile.get(metricsFileKey()) || null,
+    timing: runMetricsState.byFile.get(key) || null,
+    model: currentMetricsModel(lastStep),
+    lastStep,
+    liveRate: isCurrentStreaming ? { tps: runMetricsState.liveTps, streaming: true } : null,
   });
   return PiRunMetrics.renderInto(els.composerMetrics, summary, { breakdown: state.contextBreakdown });
 }

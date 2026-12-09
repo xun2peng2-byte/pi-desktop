@@ -28,6 +28,7 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
   const CONTEXT_WARN_PERCENT = 70;
   const CONTEXT_DANGER_PERCENT = 90;
+  const RATE_HISTORY_LIMIT = 12;
   /** 上下文构成行：数组顺序即分段条颜色顺序 */
   const CONTEXT_ROWS = Object.freeze([
     { key: "systemTokens", label: "系统提示词", cls: "cm-system" },
@@ -67,6 +68,86 @@
   function formatSpeed(value) {
     const n = Math.max(0, finite(value) || 0);
     return n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+  }
+
+  function safeFmtDuration(seconds) {
+    if (typeof fmtDuration === "function") return fmtDuration(seconds);
+    const s = Math.max(0, finite(seconds) || 0);
+    if (s < 1) return `${Math.round(s * 1000)}ms`;
+    return `${s >= 10 ? s.toFixed(1) : s.toFixed(2)}s`;
+  }
+
+  /**
+   * 规范化模型标识：同时保留展示名、真实模型 ID 和实际响应模型 ID（如路由或 ACP 实际落地模型）。
+   */
+  function normalizeModelIdentity(model) {
+    if (!model || typeof model !== "object") return null;
+    const clean = (v) => {
+      if (typeof v !== "string") return "";
+      const s = v.trim();
+      return !s || s.toLowerCase() === "unknown" ? "" : s;
+    };
+    const provider = clean(model.provider);
+    const id = clean(model.id);
+    const name = clean(model.name);
+    const actualId = clean(model.actualId);
+    const primaryId = actualId || id;
+    if (!primaryId && !name) return null;
+    return {
+      provider,
+      id: id || primaryId,
+      actualId: actualId && actualId !== id ? actualId : "",
+      name: name || primaryId,
+      displayId: primaryId || name,
+    };
+  }
+
+  /**
+   * 记录单步实测速度快照（最近一步 TPS + 最近 12 步历史），供工具栏实时读数和迷你趋势线使用。
+   * 当 decodeMs 过短（<250ms，如单 chunk 批量返回）时退回整步耗时，避免出现虚假超高尖峰。
+   */
+  function recordStepRate(prev, { outputTokens, startedAt, firstDeltaAt, endedAt, firstTokenMs, totalDurationMs, modelId } = {}) {
+    const output = Math.max(0, finite(outputTokens) || 0);
+    let totalMs = finite(totalDurationMs);
+    let ttftMs = finite(firstTokenMs);
+    if (totalMs == null) {
+      const start = finite(startedAt);
+      const end = finite(endedAt);
+      if (start != null && end != null && end > start) totalMs = end - start;
+    }
+    if (ttftMs == null) {
+      const start = finite(startedAt);
+      const first = finite(firstDeltaAt);
+      const end = finite(endedAt);
+      if (start != null && first != null && end != null && first >= start && first <= end) ttftMs = first - start;
+    }
+    let decodeMs = null;
+    if (totalMs != null && ttftMs != null && totalMs > ttftMs) decodeMs = totalMs - ttftMs;
+    const effectiveMs = decodeMs != null && decodeMs >= 250
+      ? decodeMs
+      : totalMs != null && totalMs >= 250
+        ? totalMs
+        : decodeMs;
+    const tps = output > 0 && effectiveMs != null && effectiveMs > 0
+      ? (output * 1000) / effectiveMs
+      : null;
+    const cleanModel = typeof modelId === "string" && modelId.trim() && modelId.trim().toLowerCase() !== "unknown"
+      ? modelId.trim()
+      : (prev && prev.modelId) || "";
+    const prevHistory = prev && Array.isArray(prev.history) ? prev.history : [];
+    const history = tps != null && tps > 0
+      ? [...prevHistory, tps].slice(-RATE_HISTORY_LIMIT)
+      : prevHistory;
+    if (tps == null && !cleanModel && !history.length) return prev || null;
+    return {
+      tps: tps != null ? tps : (prev ? prev.tps : null),
+      outputTokens: tps != null ? output : (prev ? prev.outputTokens : 0),
+      decodeMs: tps != null ? effectiveMs : (prev ? prev.decodeMs : 0),
+      ttftMs: ttftMs != null ? ttftMs : (prev ? prev.ttftMs : null),
+      modelId: cleanModel,
+      history,
+      updatedAt: Date.now(),
+    };
   }
 
   /**
@@ -117,11 +198,14 @@
 
   /**
    * 汇总指标 dock 需要的全部数字。
-   * @param {{stats?: object|null, blocks?: object[], timing?: object|null}} input
+   * @param {{stats?: object|null, blocks?: object[], timing?: object|null, model?: object|null, lastStep?: object|null, liveRate?: object|null}} input
    *   stats：get_session_stats 的返回；blocks：当前会话的块；
-   *   timing：addStep 累加出的整段会话计时与输出 token。
+   *   timing：addStep 累加出的整段会话计时与输出 token；
+   *   model：当前模型（{ provider, id, name, actualId }）；
+   *   lastStep：recordStepRate 产出的最近一步 TPS 与历史；
+   *   liveRate：流式输出中的实时速率估计（{ tps, streaming }）。
    */
-  function summarize({ stats, blocks, timing } = {}) {
+  function summarize({ stats, blocks, timing, model, lastStep, liveRate } = {}) {
     const list = Array.isArray(blocks) ? blocks : [];
     let userMessages = 0;
     let assistantMessages = 0;
@@ -151,11 +235,39 @@
     const rawPercent = finite(contextUsage.percent);
     const cacheBase = tokens.input + tokens.cacheRead + tokens.cacheWrite;
 
+    const stepTps = finite(lastStep && lastStep.tps);
+    const liveTps = finite(liveRate && liveRate.tps);
+    const isStreaming = !!(liveRate && liveRate.streaming);
+    const rateHistory = lastStep && Array.isArray(lastStep.history)
+      ? lastStep.history.filter((v) => finite(v) != null && v > 0).slice(-RATE_HISTORY_LIMIT)
+      : [];
+    const displayTps = isStreaming && liveTps != null && liveTps > 0
+      ? { tps: liveTps, live: true, estimated: true }
+      : stepTps != null && stepTps > 0
+        ? { tps: stepTps, live: isStreaming, estimated: false }
+        : tps != null && tps > 0
+          ? { tps, live: isStreaming, estimated: false }
+          : null;
+
+    const normalizedModel = normalizeModelIdentity(
+      model
+        ? { ...model, actualId: model.actualId || (lastStep && lastStep.modelId) || "" }
+        : lastStep && lastStep.modelId
+          ? { id: lastStep.modelId }
+          : null,
+    );
+
     return {
       turns: Math.max(finite(stats && stats.userMessages) || 0, userMessages),
       steps: Math.max(finite(stats && stats.assistantMessages) || 0, assistantMessages),
       tokens,
       speed: tps != null && tps > 0 ? { tps, outputTokens: t.decodeTokens, seconds } : null,
+      lastSpeed: stepTps != null && stepTps > 0
+        ? { tps: stepTps, outputTokens: finite(lastStep.outputTokens) || 0, ttftMs: finite(lastStep.ttftMs) }
+        : null,
+      displaySpeed: displayTps,
+      rateHistory,
+      model: normalizedModel,
       cacheHit: formatCacheHit(tokens.cacheRead, cacheBase),
       timing: t,
       contextPercent: rawPercent == null ? null : Math.max(0, Math.min(100, Math.round(rawPercent))),
@@ -184,15 +296,75 @@
       (value ? `<span class="cm-panel-value">${esc(value)}</span>` : "") + "</div>" + body + "</section>";
   }
 
+  function rateSparklineSvg(values) {
+    if (!Array.isArray(values) || values.length < 2) return "";
+    const width = 92;
+    const height = 22;
+    const padX = 2;
+    const padY = 3;
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = max > min ? max - min : 1;
+    const stepX = (width - padX * 2) / (values.length - 1);
+    const coords = values.map((v, idx) => {
+      const x = padX + idx * stepX;
+      const y = max > min
+        ? height - padY - ((v - min) / span) * (height - padY * 2)
+        : height / 2;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const last = coords[coords.length - 1].split(",");
+    return `<svg class="cm-sparkline" viewBox="0 0 ${width} ${height}" aria-hidden="true">` +
+      `<polyline class="cm-sparkline-line" points="${coords.join(" ")}"/>` +
+      `<circle class="cm-sparkline-dot" cx="${last[0]}" cy="${last[1]}" r="2.2"/></svg>`;
+  }
+
+  function modelAndSpeedSection(summary) {
+    const model = summary.model;
+    const disp = summary.displaySpeed;
+    const history = Array.isArray(summary.rateHistory) ? summary.rateHistory : [];
+    if (!model && !disp) return "";
+    const parts = [];
+    if (model) {
+      const idText = model.displayId;
+      const fullCopy = model.provider ? `${model.provider}/${idText}` : idText;
+      parts.push(
+        '<div class="cm-model-row">' +
+        `<button type="button" class="cm-model-id" data-cm-copy="${esc(idText)}" title="点击复制模型 ID：${esc(fullCopy)}">` +
+        `<code>${esc(idText)}</code><span class="cm-copy-hint">复制</span></button>` +
+        (model.provider ? `<span class="cm-model-provider">${esc(model.provider)}</span>` : "") +
+        "</div>",
+      );
+      if (model.actualId && model.id && model.actualId !== model.id) {
+        parts.push(`<div class="cm-model-sub">配置 ID：<code>${esc(model.id)}</code></div>`);
+      }
+    }
+    if (disp) {
+      const prefix = disp.estimated ? "~" : "";
+      const liveDot = disp.live ? '<span class="cm-live-dot" aria-hidden="true"></span>' : "";
+      const speedText = `${prefix}${formatSpeed(disp.tps)} tok/s`;
+      const spark = rateSparklineSvg(history);
+      parts.push(
+        `<div class="cm-rate-hero${disp.live ? " is-live" : ""}">` +
+        `<div class="cm-rate-main">${liveDot}<strong class="cm-rate-value">${esc(speedText)}</strong>` +
+        `<span class="cm-rate-tag">${disp.live ? (disp.estimated ? "实时估算" : "生成中") : "最近速率"}</span></div>` +
+        spark +
+        "</div>",
+      );
+    }
+    return sectionHtml("模型与速率", model && model.name !== model.displayId ? model.name : "", parts.join(""));
+  }
+
   function activitySection(summary) {
     const steps = Math.max(0, Math.round(finite(summary.steps) || 0));
     if (!steps) return "";
     const turns = Math.max(0, Math.round(finite(summary.turns) || 0));
     const t = summary.timing || EMPTY_TIMING;
     const rows = [];
-    if (t.llmMs > 0) rows.push(["模型用时", fmtDuration(t.llmMs / 1000)]);
-    if (t.ttftSteps > 0) rows.push(["首 token 平均（TTFT）", fmtDuration(t.ttftMs / t.ttftSteps / 1000)]);
-    if (summary.speed) rows.push(["输出速度（TPS）", `${formatSpeed(summary.speed.tps)} tok/s`]);
+    if (t.llmMs > 0) rows.push(["模型用时", safeFmtDuration(t.llmMs / 1000)]);
+    if (t.ttftSteps > 0) rows.push(["首 token 平均（TTFT）", safeFmtDuration(t.ttftMs / t.ttftSteps / 1000)]);
+    if (summary.lastSpeed) rows.push(["最近一步（TPS）", `${formatSpeed(summary.lastSpeed.tps)} tok/s`]);
+    if (summary.speed) rows.push(["会话平均（TPS）", `${formatSpeed(summary.speed.tps)} tok/s`]);
     return sectionHtml("会话", `${turns} 轮 ${steps} 步`, rows.length ? detailsHtml(rows) : "");
   }
 
@@ -256,14 +428,28 @@
   }
 
   /**
-   * 一个读数 chip：优先显示上下文占用，其次 tokens，再次轮数；
-   * 悬停或点击展开同一个明细面板（上下文 / Token 用量 / 会话三段）。
+   * 输入框工具栏里的读数 chip：展示上下文占用 / Token / 轮数，并在有输出速率时外显实时 TPS；
+   * 悬停或点击展开明细面板（模型与速率 / 上下文 / Token 用量 / 会话）。
    */
   function chipHtml(summary, breakdown) {
-    const sections = [contextSection(summary, breakdown), usageSection(summary), activitySection(summary)].filter(Boolean);
+    const sections = [
+      modelAndSpeedSection(summary),
+      contextSection(summary, breakdown),
+      usageSection(summary),
+      activitySection(summary),
+    ].filter(Boolean);
     if (!sections.length) return "";
     const percent = visibleContextPercent(summary);
     const total = Math.max(0, Math.round(finite((summary.tokens || {}).total) || 0));
+    const disp = summary.displaySpeed || null;
+    const speedPrefix = disp && disp.estimated ? "~" : "";
+    const speedStr = disp ? `${speedPrefix}${formatSpeed(disp.tps)} tok/s` : "";
+    const speedInline = disp
+      ? `<span class="cm-speed-sep" aria-hidden="true">·</span>` +
+        `<span class="cm-speed${disp.live ? " is-live" : ""}">` +
+        (disp.live ? '<span class="cm-live-dot" aria-hidden="true"></span>' : "") +
+        `${esc(speedStr)}</span>`
+      : "";
     let icon;
     let label;
     let tone = "";
@@ -273,19 +459,33 @@
       label = `${Math.round(percent)}%`;
       tone = percent >= CONTEXT_DANGER_PERCENT ? " danger" : percent >= CONTEXT_WARN_PERCENT ? " warn" : "";
       const figures = contextFigures(summary);
-      aria = `上下文已用 ${Math.round(percent)}%${figures ? `（${figures} tokens）` : ""}，查看运行指标`;
+      aria = `上下文已用 ${Math.round(percent)}%${figures ? `（${figures} tokens）` : ""}${speedStr ? `，输出速度 ${speedStr}` : ""}，查看运行指标`;
+    } else if (disp) {
+      icon = ICON_ACTIVITY;
+      label = speedStr;
+      aria = `输出速度 ${speedStr}，查看模型 ID 与运行指标`;
     } else if (total) {
       icon = ICON_TOKENS;
       label = `${formatTokens(total)} tok`;
       aria = `会话累计 ${formatExactTokens(total)} tokens，查看运行指标`;
-    } else {
+    } else if (summary.turns > 0 || summary.steps > 0) {
       icon = ICON_ACTIVITY;
       label = `${Math.max(0, Math.round(finite(summary.turns) || 0))} 轮`;
       aria = "查看运行指标";
+    } else if (summary.model) {
+      icon = ICON_ACTIVITY;
+      label = summary.model.displayId;
+      aria = `当前模型 ${summary.model.displayId}，查看运行指标`;
+    } else {
+      return "";
     }
+    const labelIsSpeed = percent == null && !!disp;
+    const pillBody = labelIsSpeed
+      ? `${disp.live ? '<span class="cm-live-dot" aria-hidden="true"></span>' : icon}<span class="cm-label cm-speed${disp.live ? " is-live" : ""}">${esc(label)}</span>`
+      : `${icon}<span class="cm-label">${esc(label)}</span>${speedInline}`;
     return `<span class="cm-anchor cm-context${tone}" data-stat="summary">` +
       `<button type="button" class="cm-pill" data-cm-toggle aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(aria)}">` +
-      `${icon}<span class="cm-label">${esc(label)}</span></button>` +
+      `${pillBody}</button>` +
       `<div class="cm-panel hidden" role="dialog" aria-label="运行指标">${sections.join('<div class="cm-panel-rule" aria-hidden="true"></div>')}</div></span>`;
   }
 
@@ -315,6 +515,24 @@
     if (el.dataset.cmBound === "1") return;
     el.dataset.cmBound = "1";
     el.addEventListener("click", (event) => {
+      const copyBtn = event.target.closest("[data-cm-copy]");
+      if (copyBtn) {
+        const text = copyBtn.getAttribute("data-cm-copy") || "";
+        if (text && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(text).then(() => {
+            const hint = copyBtn.querySelector(".cm-copy-hint");
+            if (!hint) return;
+            const prev = hint.textContent;
+            hint.textContent = "已复制";
+            copyBtn.classList.add("copied");
+            setTimeout(() => {
+              hint.textContent = prev || "复制";
+              copyBtn.classList.remove("copied");
+            }, 1200);
+          }).catch(() => {});
+        }
+        return;
+      }
       const button = event.target.closest("[data-cm-toggle]");
       const anchor = button && button.closest(".cm-anchor");
       if (!anchor) return;
@@ -347,7 +565,10 @@
   return {
     summarize,
     addStep,
+    recordStepRate,
+    normalizeModelIdentity,
     renderInto,
+    chipHtml,
     formatTokens,
     formatExactTokens,
     formatSpeed,
