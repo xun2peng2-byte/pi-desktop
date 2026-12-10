@@ -92,6 +92,7 @@
 .prov-inline-form { display: flex; gap: 8px; padding: 12px 0 10px; }
 .prov-inline-form input { flex: 1; min-width: 0; }
 .prov-inline-note { padding: 0 0 12px; color: var(--text-faint); font-size: 11.5px; }
+.prov-account-note { padding: 10px 0 8px; color: var(--text-faint); font-size: 11.5px; line-height: 18px; }
 
 /* 拨钮（与设置里的开关同一视觉） */
 

@@ -3,6 +3,21 @@
 // 会话首屏数据（bundle）：历史首页、模型 / 思考级别 / 命令列表、会话统计与供应商显示信息。
 // 只读取频道与配置，不改动进程池状态；缓存与并发合并由 channel-manager 的 bundleCache 负责。
 
+const BUILTIN_PROVIDER_NAMES = Object.freeze({
+  "google-ai-ultra": "Google AI Ultra",
+});
+
+function applyBuiltinProviderNames(providerNames, models) {
+  if (!providerNames || !Array.isArray(models)) return providerNames;
+  for (const model of models) {
+    const provider = model && model.provider;
+    if (provider && BUILTIN_PROVIDER_NAMES[provider] && !providerNames[provider]) {
+      providerNames[provider] = BUILTIN_PROVIDER_NAMES[provider];
+    }
+  }
+  return providerNames;
+}
+
 /**
  * 供应商在 models.json 中显式配置了 models 数组时，模型选择器只显示这些模型；
  * 未配置 models 的供应商（仅 apiKey/baseUrl 的内置供应商）保持 Pi 返回的全部模型。
@@ -124,6 +139,7 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
     const combinedModels = extra && Array.isArray(extra.models) && extra.models.length
       ? mergeExtraModels(models, filterConfiguredModels(extra.models, configuredProviders))
       : models;
+    applyBuiltinProviderNames(providerNames, combinedModels);
     return {
       cwd: channel.cwd,
       integration: channel.integration || null,
@@ -152,4 +168,9 @@ function createChannelBundleBuilder({ fs, historyStore, readModelsConfig, getExt
   return { buildChannelBundle };
 }
 
-module.exports = { createChannelBundleBuilder, filterConfiguredModels };
+module.exports = {
+  BUILTIN_PROVIDER_NAMES,
+  applyBuiltinProviderNames,
+  createChannelBundleBuilder,
+  filterConfiguredModels,
+};

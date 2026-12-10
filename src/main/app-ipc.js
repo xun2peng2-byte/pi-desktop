@@ -2,7 +2,7 @@
 
 const { registerNotificationIpc } = require("./notification-ipc");
 const { registerResultHandler } = require("./ipc-result");
-const { filterConfiguredModels } = require("./channel-bundle");
+const { applyBuiltinProviderNames, filterConfiguredModels } = require("./channel-bundle");
 const { errorText } = require("./error-text");
 
 function mergeUniqueModels(lists) {
@@ -63,6 +63,7 @@ function resolveInitialCapabilities(config, modelsStore, antigravityAcp) {
   }
 
   const initialModels = mergeUniqueModels([cachedPiModels, configuredModels, acpModels]);
+  applyBuiltinProviderNames(providerNames, initialModels);
   const remembered = config && config.lastSelectedModel;
   let initialModel = null;
   if (remembered && typeof remembered === "object") {
@@ -272,4 +273,4 @@ function registerAppIpc(deps) {
   registerNotificationIpc(deps);
 }
 
-module.exports = { registerAppIpc };
+module.exports = { registerAppIpc, resolveInitialCapabilities };

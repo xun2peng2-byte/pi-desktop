@@ -18,6 +18,7 @@ const CC_SWITCH_AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", o
 const OPENCODE_GO_PROVIDER_ID = "opencode-go";
 const OPENCODE_GO_AUTH_URL = "https://opencode.ai/auth";
 const GOOGLE_PLAN_PROVIDER_ID = "google-ai-ultra";
+const GOOGLE_PLAN_TERMS_URL = "https://ai.google.dev/gemini-api/terms#unpaid-services";
 const ANTIGRAVITY_ACP_PROVIDER_ID = "antigravity-acp";
 const ANTIGRAVITY_DOCS_URL = "https://antigravity.google";
 const ANTIGRAVITY_ACP_MODES = [
@@ -324,8 +325,17 @@ async function loadProviderData() {
   }
   const providers = res.providers || {};
   const ids = Object.keys(providers);
-  state.providerNames = {};
-  state.providerMeta = {};
+  state.providerNames = {
+    [GOOGLE_PLAN_PROVIDER_ID]: "Google AI Ultra",
+    ...(antigravityAcp && antigravityAcp.ok && antigravityAcp.connected
+      ? { [ANTIGRAVITY_ACP_PROVIDER_ID]: "Google Antigravity (ACP)" }
+      : {}),
+  };
+  state.providerMeta = {
+    ...(antigravityAcp && antigravityAcp.ok && antigravityAcp.connected
+      ? { [ANTIGRAVITY_ACP_PROVIDER_ID]: { family: ANTIGRAVITY_ACP_PROVIDER_ID, keyLabel: "官方 ACP" } }
+      : {}),
+  };
   const families = [];
   const seen = new Set();
   for (const id of ids) {
@@ -486,6 +496,9 @@ async function afterModelsChange(res, message, { hotRestart = true } = {}) {
   }
   rebuildModelPicker();
   refreshCodexStatus();
+  if (window.AcpOrchestrator && typeof window.AcpOrchestrator.refresh === "function") {
+    void window.AcpOrchestrator.refresh();
+  }
   await reloadProviderManager();
 }
 
@@ -591,6 +604,53 @@ function antigravityModeControl(currentMode) {
   return `<div class="ui-seg" role="group" aria-label="Antigravity 权限模式">${buttons}</div>`;
 }
 
+function googleUltraAccountCard() {
+  const catalog = pvState.data.catalog;
+  const available = !!(catalog && catalog.ok && catalog.oauthLogins && catalog.oauthLogins[GOOGLE_PLAN_PROVIDER_ID]);
+  const connected = available && credentialConnected(GOOGLE_PLAN_PROVIDER_ID);
+  const models = (catalog?.models || [])
+    .filter((model) => model.provider === GOOGLE_PLAN_PROVIDER_ID && (!model.type || model.type === "chat"))
+    .map((model) => model.name || model.id);
+
+  let actions;
+  if (!available) {
+    actions = `<button class="btn" type="button" disabled>暂不可用</button>`;
+  } else if (pvState.login === GOOGLE_PLAN_PROVIDER_ID) {
+    actions = waitingActions(GOOGLE_PLAN_PROVIDER_ID);
+  } else if (connected) {
+    actions = `<button class="btn prov-small" type="button" data-act="oauth-logout" data-provider="${GOOGLE_PLAN_PROVIDER_ID}" id="pv-google-ultra-logout">退出</button>`;
+  } else {
+    actions = `<button class="btn btn-send" type="button" data-act="oauth-login" data-provider="${GOOGLE_PLAN_PROVIDER_ID}" id="pv-google-ultra-login"${pvState.login ? " disabled" : ""}>使用 Google 登录</button>`;
+  }
+
+  const desc = !available
+    ? "Pi 1.9.0 已支持 Google AI Ultra 官方订阅登录；请先在「关于」中更新内置 Pi 内核。"
+    : connected
+      ? `可用模型：${esc(models.join("、") || "Gemini 4 Hydrogen、Gemini 4 Neon、Gemini 4 Carbon、Gemini 3.5 Flash-Lite")} · 共享月度额度，凭据约 7 天有效`
+      : "通过 Pi 官方通道使用 Google AI Ultra 订阅调用 Gemini 4 Hydrogen / Neon / Carbon 与 Gemini 3.5 Flash-Lite，共享月度额度";
+
+  const body = available
+    ? `<div class="prov-account-note">该订阅请求适用 Google <button class="prov-link" type="button" data-act="google-ultra-terms" id="pv-google-ultra-terms">Unpaid Services 条款 ↗</button>（Google 可能记录并审阅提示与回复）；凭据由 Pi 保存在本机，约 7 天后需重新登录。</div>`
+    : "";
+
+  const cardPill = !available
+    ? pill("", "需 Pi 1.9.0+")
+    : connected
+      ? pill("ok", "已登录 · Pi 官方")
+      : pill("", "Pi 官方订阅");
+
+  return accountCard({
+    id: GOOGLE_PLAN_PROVIDER_ID,
+    state: !available ? "unavailable" : connected ? "connected" : "idle",
+    logo: logoTile("google", ICONS.spark),
+    title: "Google AI Ultra",
+    pill: cardPill,
+    desc,
+    actions,
+    body,
+  });
+}
+
 function googleAccountCard() {
   const acp = pvState.data.antigravityAcp;
   const installed = !!(acp && acp.ok && acp.installed);
@@ -687,7 +747,7 @@ function goAccountCard() {
 
 function renderAccountsPage() {
   const body = pageHead("订阅账号", "用已有订阅直接调用模型，不按 Token 计费。登录在浏览器里完成，凭据由 Pi 保存在本机并自动续期。") +
-    `<div class="prov-accounts">${chatgptAccountCard()}${googleAccountCard()}${goAccountCard()}</div>`;
+    `<div class="prov-accounts">${chatgptAccountCard()}${googleUltraAccountCard()}${googleAccountCard()}${goAccountCard()}</div>`;
   const panel = setPanel(body);
   panel.onclick = onAccountsClick;
   const goKey = panel.querySelector("#go-key");
@@ -716,6 +776,7 @@ function onAccountsClick(event) {
   switch (target.dataset.act) {
     case "codex-login": return runAccountLogin("codex", () => api.loginCodex());
     case "oauth-login": return runAccountLogin(provider, () => api.piLoginOAuth(provider));
+    case "google-ultra-terms": return api.openExternal(GOOGLE_PLAN_TERMS_URL);
     case "agy-login": return runAccountLogin(ANTIGRAVITY_ACP_PROVIDER_ID, () => api.loginAntigravityAcp(), { hotRestart: false });
     case "agy-logout": return disconnectAntigravityAcp();
     case "agy-refresh": return refreshAntigravityAcp(target);

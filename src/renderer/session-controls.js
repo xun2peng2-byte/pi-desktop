@@ -69,8 +69,12 @@ function currentProviderId() {
   return model && model.provider ? model.provider : (state.models[0] && state.models[0].provider) || "";
 }
 
+const BUILTIN_PROVIDER_NAMES = {
+  "google-ai-ultra": "Google AI Ultra",
+};
+
 function providerDisplayName(provider) {
-  return state.providerNames[provider] || provider;
+  return state.providerNames[provider] || BUILTIN_PROVIDER_NAMES[provider] || provider;
 }
 
 function providerKeyLabel(provider) {

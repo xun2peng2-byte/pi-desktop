@@ -43,6 +43,15 @@ function registerRuntimeIpc({
       sendToRenderer("pi:event", { type: "__usage_updated__", reason: "model_pricing" });
     }
   };
+  const syncPiModelsCache = async () => {
+    if (!piServices || typeof piServices.availableModels !== "function") return;
+    if (!channelManager || typeof channelManager.setCachedPiModels !== "function") return;
+    try {
+      channelManager.setCachedPiModels(await piServices.availableModels());
+    } catch {
+      /* 同步 Pi 模型缓存失败不阻断账号登录/登出 */
+    }
+  };
 
   ipcMain.handle("app:versionInfo", () => {
     const cliPath = resolvePiCli();
@@ -95,9 +104,17 @@ function registerRuntimeIpc({
       return result;
     });
     registerResultHandler(ipcMain, "pi:modelCatalog", () => piServices.catalog());
-    registerResultHandler(ipcMain, "pi:loginOAuth", async (_event, providerId) => ({ ...(await piServices.loginOAuth(providerId)), ...(await resourceReloader.restartIdleChannels()) }));
+    registerResultHandler(ipcMain, "pi:loginOAuth", async (_event, providerId) => {
+      const result = await piServices.loginOAuth(providerId);
+      await syncPiModelsCache();
+      return { ...result, ...(await resourceReloader.restartIdleChannels()) };
+    });
     registerResultHandler(ipcMain, "pi:cancelLogin", () => { piServices.loginController?.abort(); return {}; });
-    registerResultHandler(ipcMain, "pi:logoutOAuth", async (_event, providerId) => { await piServices.logoutOAuth(providerId); return resourceReloader.restartIdleChannels(); });
+    registerResultHandler(ipcMain, "pi:logoutOAuth", async (_event, providerId) => {
+      await piServices.logoutOAuth(providerId);
+      await syncPiModelsCache();
+      return resourceReloader.restartIdleChannels();
+    });
     registerResultHandler(ipcMain, "pi:experimentalStatus", () => piServices.experimentalStatus());
   }
 
@@ -127,16 +144,18 @@ function registerRuntimeIpc({
     return { fastMode };
   });
   registerResultHandler(ipcMain, "codexAccount:usage", () => requireCodexAccount().usage());
-  registerResultHandler(ipcMain, "codexAccount:login", async () => ({
-    ...(await requireCodexAccount().login()),
-    ...(await resourceReloader.restartIdleChannels()),
-  }));
+  registerResultHandler(ipcMain, "codexAccount:login", async () => {
+    const result = await requireCodexAccount().login();
+    await syncPiModelsCache();
+    return { ...result, ...(await resourceReloader.restartIdleChannels()) };
+  });
   registerResultHandler(ipcMain, "codexAccount:cancelLogin", () => requireCodexAccount().cancelLogin());
-  registerResultHandler(ipcMain, "codexAccount:logout", async () => ({
-    ...(await requireCodexAccount().logout()),
-    ...(typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {}),
-    ...(await resourceReloader.restartIdleChannels()),
-  }));
+  registerResultHandler(ipcMain, "codexAccount:logout", async () => {
+    const result = await requireCodexAccount().logout();
+    const fastMode = typeof setCodexFastMode === "function" ? { fastMode: await setCodexFastMode(false) } : {};
+    await syncPiModelsCache();
+    return { ...result, ...fastMode, ...(await resourceReloader.restartIdleChannels()) };
+  });
 
   const requireAntigravityAcp = () => {
     if (!antigravityAcp) throw new Error("Antigravity ACP 服务不可用");

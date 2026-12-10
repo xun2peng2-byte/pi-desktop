@@ -1,7 +1,7 @@
 "use strict";
 
 const { createChannelSettings } = require("./channel-settings");
-const { createChannelBundleBuilder } = require("./channel-bundle");
+const { BUILTIN_PROVIDER_NAMES, createChannelBundleBuilder } = require("./channel-bundle");
 const { createChannelRuntime } = require("./channel-runtime");
 const { createChannelSpares } = require("./channel-spare");
 const { createChannelNavigation } = require("./channel-navigation");
@@ -182,8 +182,8 @@ function createChannelManager(deps) {
       if (provider === ANTIGRAVITY_PROVIDER_ID) return ANTIGRAVITY_PROVIDER_NAME;
       const config = readModelsConfig();
       const entry = config.providers && config.providers[provider];
-      if (!entry) return provider;
-      const name = (entry.name && String(entry.name).trim()) || provider;
+      if (!entry) return BUILTIN_PROVIDER_NAMES[provider] || provider;
+      const name = (entry.name && String(entry.name).trim()) || BUILTIN_PROVIDER_NAMES[provider] || provider;
       const label = entry.keyLabel && String(entry.keyLabel).trim();
       return label ? `${name} · ${label}` : name;
     },
@@ -777,6 +777,14 @@ function createChannelManager(deps) {
     return fallbackConfiguredPiModels();
   }
 
+  function setCachedPiModels(models) {
+    if (!Array.isArray(models)) return;
+    cachedPiModels = models.filter((model) => model && model.provider && model.provider !== "antigravity-acp" && model.id);
+    if (typeof savePiModelsCache === "function") {
+      try { savePiModelsCache(cachedPiModels); } catch { /* 缓存持久化失败不阻断 */ }
+    }
+  }
+
   const navigation = createChannelNavigation({
     fs,
     pool,
@@ -870,6 +878,7 @@ function createChannelManager(deps) {
     getLiveAntigravitySnapshot,
     hasStartingAntigravityChannel,
     listPiModels,
+    setCachedPiModels,
     setMaintenanceActive: (enabled) => { state.maintenanceActive = enabled === true; },
     prepareProject: navigation.prepareProject,
     cancelPrepareProject: navigation.cancelPrepareProject,

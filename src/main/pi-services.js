@@ -10,6 +10,10 @@ const { nodeRuntimeEnv } = require("./extensions-runtime");
 
 const BUILTINS = ["mcp", "llama.cpp", "codemode", "tool-search"];
 const EXPOSURES = ["direct", "codemode", "codemode-deferred", "deferred", "hidden"];
+const MODEL_CATALOG_KEYS = [
+  "type", "id", "provider", "name", "api", "input", "output",
+  "contextWindow", "maxTokens", "reasoning", "cost", "thinkingLevelMap", "inputLimits", "promptCache", "compat",
+];
 /**
  * 应用里直接发起的订阅登录。凭据由 Pi 内核自己的登录流程写入 auth.json：
  * google-ai-ultra 用的是 Google 只批给 Pi 的 OAuth client，本应用不内置、不替换任何 client，
@@ -277,9 +281,14 @@ class PiServices {
 
   async catalog() {
     const runtime = await this.runtime();
-    const keys = ["type", "id", "provider", "name", "api", "input", "output", "contextWindow", "maxTokens", "reasoning", "cost", "thinkingLevelMap", "inputLimits", "promptCache", "compat"];
-    return { models: runtime.getAllModels().map((model) => Object.fromEntries(keys.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
+    return { models: runtime.getAllModels().map((model) => Object.fromEntries(MODEL_CATALOG_KEYS.filter((key) => model[key] !== undefined).map((key) => [key, model[key]]))),
       credentials: await runtime.listCredentials(), oauthLogins: oauthLogins(runtime) };
+  }
+
+  async availableModels() {
+    const runtime = await this.runtime();
+    const models = await runtime.getAvailable();
+    return models.map((model) => Object.fromEntries(MODEL_CATALOG_KEYS.filter((key) => model[key] !== undefined).map((key) => [key, model[key]])));
   }
 
   /** 走内核自带的 OAuth 登录：浏览器回调完成即结束；设备码、手动粘贴回调地址之类的交互留给 Pi CLI /login。 */
@@ -288,15 +297,28 @@ class PiServices {
     if (!login) throw new Error(`不支持在应用内登录：${providerId}`);
     if (this.loginController) throw new Error("已有登录操作进行中");
     const controller = new AbortController(); this.loginController = controller;
-    const timer = setTimeout(() => controller.abort(), login.timeoutMs);
+    let timedOut = false;
+    let openError = null;
+    const failOpen = (error) => {
+      openError = error instanceof Error ? error : new Error(String(error));
+      controller.abort();
+    };
+    const openUrl = (url) => {
+      try { Promise.resolve(this.openExternal(url)).catch(failOpen); }
+      catch (error) { failOpen(error); }
+    };
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, login.timeoutMs);
     try {
       const runtime = await this.runtime();
       if (!runtime.getProvider?.(providerId)?.auth?.oauth) throw new Error(`当前 Pi 内核不支持 ${login.label} 登录，请先更新内核`);
       await runtime.login(providerId, "oauth", {
         signal: controller.signal,
-        notify: async (event) => {
-          if (event.type === "auth_url") await this.openExternal(event.url);
-          if (event.type === "device_code") { await this.openExternal(event.verificationUri); this.sendToRenderer("pi:event", { type: "__openai_device_code__", userCode: event.userCode }); }
+        notify: (event) => {
+          if (event.type === "auth_url") openUrl(event.url);
+          if (event.type === "device_code") {
+            this.sendToRenderer?.("pi:event", { type: "__openai_device_code__", userCode: event.userCode });
+            openUrl(event.verificationUri);
+          }
         },
         prompt: (prompt) => {
           if (prompt.type === "select") {
@@ -305,14 +327,23 @@ class PiServices {
           }
           // 浏览器回调完成会中止 manual_code 的等待，不记录任何凭据。
           if (prompt.type === "manual_code") return new Promise((_resolve, reject) => {
-            const signal = prompt.signal || controller.signal;
-            if (signal.aborted) return reject(new Error("登录已取消"));
-            signal.addEventListener("abort", () => reject(new Error("登录已取消")), { once: true });
+            const signals = [prompt.signal, controller.signal].filter(Boolean);
+            const onAbort = () => {
+              for (const signal of signals) signal.removeEventListener("abort", onAbort);
+              reject(new Error("登录已取消"));
+            };
+            if (signals.some((signal) => signal.aborted)) return onAbort();
+            for (const signal of signals) signal.addEventListener("abort", onAbort, { once: true });
           });
           throw new Error(`此登录要求交互 ${prompt.type}，请使用 Pi CLI /login 完成后刷新`);
         },
       });
+      if (openError) throw new Error(`无法打开 ${login.label} 登录页：${openError.message}`);
       return { connected: true };
+    } catch (error) {
+      if (openError) throw new Error(`无法打开 ${login.label} 登录页：${openError.message}`);
+      if (timedOut) throw new Error(`${login.label} 登录超时，请重试`);
+      throw error;
     } finally { clearTimeout(timer); this.loginController = null; }
   }
 
