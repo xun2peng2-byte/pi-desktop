@@ -940,7 +940,9 @@ class SshManager {
       } catch { /* 终端已关闭 */ }
     });
     handleOwned("ssh:shellResize", (ownerId, id, cols, rows) => {
-      this.ownedShell(ownerId, id).resize(
+      const shell = this.ownedShell(ownerId, id);
+      shell._outputCoalescer?.flush();
+      shell.resize(
         Math.max(20, Math.min(500, Math.floor(Number(cols) || 80))),
         Math.max(5, Math.min(300, Math.floor(Number(rows) || 24))),
       );

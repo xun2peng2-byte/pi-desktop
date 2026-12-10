@@ -834,9 +834,11 @@ class TerminalManager {
     const nextCols = clampDimension(cols, MIN_COLS, MAX_COLS, 100);
     const nextRows = clampDimension(rows, MIN_ROWS, MAX_ROWS, 30);
     if (session.cols === nextCols && session.rows === nextRows) return {};
+    // 调整 PTY 尺寸前先刷出旧列宽缓冲，避免旧尺寸与新尺寸输出混入同一批帧。
+    session.coalescer?.flush();
+    session.terminal.resize(nextCols, nextRows);
     session.cols = nextCols;
     session.rows = nextRows;
-    session.terminal.resize(nextCols, nextRows);
     return {};
   }
 

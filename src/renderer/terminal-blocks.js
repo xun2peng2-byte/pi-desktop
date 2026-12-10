@@ -193,14 +193,29 @@
   }
 
   /** 去除所有 ANSI/OSC/CSI 控制序列并规范化换行，用于复制、搜索和 AI 诊断。 */
+  function resolveBackspaces(text) {
+    if (!text || !text.includes("\b")) return text;
+    const out = [];
+    for (const ch of text) {
+      if (ch === "\b") {
+        if (out.length && out[out.length - 1] !== "\n" && out[out.length - 1] !== "\r") {
+          out.pop();
+        }
+      } else {
+        out.push(ch);
+      }
+    }
+    return out.join("");
+  }
+
   function stripAnsi(raw) {
     const cleaned = String(raw || "")
       .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
       .replace(/\x1b[PX^_][\s\S]*?(?:\x1b\\|\x07)/g, "")
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
       .replace(/\x1b[\x20-\x2f]*[\x30-\x7e]/g, "")
-      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
-    return resolveCarriageReturns(cleaned);
+      .replace(/[\x00-\x07\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    return resolveCarriageReturns(resolveBackspaces(cleaned));
   }
 
   function isImageFilePath(value) {
@@ -1648,7 +1663,9 @@
             this._handleOsc(code, body);
           } else if (code === 8) {
             // OSC 8 超链接透传给 BlockGrid
-            outBuf += data.slice(i, end + termLen);
+            if (!this.livePassthrough || this.phase === "input") {
+              outBuf += data.slice(i, end + termLen);
+            }
           }
           i = end + termLen;
           continue;
@@ -1706,13 +1723,15 @@
           }
 
           // 将全部 VT100 CSI 序列原样交给 BlockGrid 解释执行（完整保留光标定位、擦除、颜色、进度条）
-          outBuf += seq;
+          if (!this.livePassthrough || this.phase === "input") {
+            outBuf += seq;
+          }
           i = end + 1;
           continue;
         }
 
         // ESC 7 / 8 等保留给 BlockGrid
-        if (next === "7" || next === "8") {
+        if ((next === "7" || next === "8") && (!this.livePassthrough || this.phase === "input")) {
           outBuf += data.slice(i, i + 2);
         }
         i += 2;

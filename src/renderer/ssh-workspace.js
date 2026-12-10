@@ -73,6 +73,7 @@ window.SshWorkspace = (() => {
   const pendingData = new Map();
   const pendingExit = new Map();
   const transfers = new Map();
+  let creatingShellCount = 0;
   let resizeObserver = null;
   let ctxMenu = null;
 
@@ -578,14 +579,20 @@ window.SshWorkspace = (() => {
       const rect = stage.getBoundingClientRect();
       const cols = Math.max(40, Math.floor((rect.width - 16) / 7.8)) || 100;
       const rows = Math.max(8, Math.floor((rect.height - 12) / 18)) || 30;
-      const result = await api.sshShellOpen(conn.id, { cols, rows, ...conversation });
+      creatingShellCount += 1;
+      let result;
+      try {
+        result = await api.sshShellOpen(conn.id, { cols, rows, ...conversation });
+      } finally {
+        creatingShellCount = Math.max(0, creatingShellCount - 1);
+      }
       if (!result || !result.ok) throw new Error((result && result.error) || "无法打开终端");
       if (conns.get(conn.id) !== conn) {
         api.sshShellClose(result.shell.id).catch(() => {});
         return null;
       }
       note?.remove();
-      return mountShell(conn, result.shell, result.aiHistory);
+      return mountShell(conn, result.shell, result.aiHistory, { cols, rows });
     } catch (error) {
       if (note) note.innerHTML = `<div class="ssh-error">${esc(errorText(error))}</div><button class="btn" data-sshw-retry>重试</button>`;
       else ctx.showErrorToast(`「${conn.connection.name}」新终端打开失败`, errorText(error));
@@ -597,13 +604,15 @@ window.SshWorkspace = (() => {
     }
   }
 
-  function mountShell(conn, summary, history = []) {
+  function mountShell(conn, summary, history = [], initDims = { cols: 100, rows: 30 }) {
     const container = document.createElement("div");
     container.className = "sshw-term-instance";
     container.dataset.sshwShell = summary.id;
     $("[data-sshw-stage]", conn.el).appendChild(container);
     const fitAddon = new FitAddon.FitAddon();
     const terminal = new Terminal({
+      cols: initDims.cols,
+      rows: initDims.rows,
       cursorBlink: true,
       cursorStyle: "bar",
       fontFamily: cssVar("--mono", "Menlo, Consolas, monospace"),
@@ -628,19 +637,26 @@ window.SshWorkspace = (() => {
       container,
       terminal,
       fitAddon,
+      scrollGuard: typeof TerminalXterm !== "undefined" && typeof TerminalXterm.attachScrollGuard === "function"
+        ? TerminalXterm.attachScrollGuard(terminal)
+        : null,
       info: summary.info || {},
       integration: !!summary.integration,
       cwd: summary.cwd || "",
       exited: false,
-      lastCols: 0,
-      lastRows: 0,
+      lastCols: initDims.cols,
+      lastRows: initDims.rows,
       suppressCtrlCRepeat: false,
       ai: { messages: [], busy: false, mode: "auto", model: "", rules: [], draft: "" },
     };
     shells.set(shell.id, shell);
     conn.shells.set(shell.id, shell);
     for (const event of history) onAiEvent({ ...event, shellId: shell.id });
-    terminal.onData((data) => { if (!shell.exited) api.sshShellWrite(shell.id, data); });
+    terminal.onData((data) => {
+      if (shell.exited) return;
+      shell.scrollGuard?.noteUserInput(data);
+      api.sshShellWrite(shell.id, data);
+    });
     terminal.attachCustomKeyEventHandler((event) => clipboardShortcut(shell, event));
     const buffered = pendingData.get(shell.id);
     if (buffered) {
@@ -715,6 +731,7 @@ window.SshWorkspace = (() => {
         return true;
       }
       if (payload.kind === "ctrl-v") {
+        shell.scrollGuard?.noteUserInput("\x16");
         api.sshShellWrite(shell.id, "\x16");
         return true;
       }
@@ -727,6 +744,7 @@ window.SshWorkspace = (() => {
       return true;
     }
     if (allowCtrlVFallback && forceCtrlVFallback) {
+      shell.scrollGuard?.noteUserInput("\x16");
       api.sshShellWrite(shell.id, "\x16");
     }
     return false;
@@ -788,6 +806,7 @@ window.SshWorkspace = (() => {
     if (!conn.shells.has(shellId)) return;
     conn.activeShellId = shellId;
     for (const shell of conn.shells.values()) shell.container.hidden = shell.id !== shellId;
+    conn.shells.get(shellId)?.scrollGuard?.syncViewport();
     renderTermTabs(conn);
     renderSysInfo(conn);
     renderAi(conn);
@@ -830,6 +849,7 @@ window.SshWorkspace = (() => {
   function disposeShell(shell, closeRemote) {
     if (closeRemote && !shell.exited) api.sshShellClose(shell.id).catch(() => {});
     shell.exited = true;
+    shell.scrollGuard?.dispose();
     try { shell.terminal.dispose(); } catch { /* 已释放 */ }
     shell.container.remove();
     shells.delete(shell.id);
@@ -847,7 +867,7 @@ window.SshWorkspace = (() => {
     if (shell.conn.activeShellId === shell.id) renderAi(shell.conn);
   }
 
-  const RESIZE_SETTLE_MS = 120;
+  const RESIZE_SETTLE_MS = 200;
   const INTERACTIVE_RESIZE_BODY_CLASSES = [
     "col-resizing",
     "tw-resizing-h",
@@ -876,7 +896,13 @@ window.SshWorkspace = (() => {
       const proposed = typeof shell.fitAddon.proposeDimensions === "function"
         ? shell.fitAddon.proposeDimensions()
         : null;
-      if (!proposed || proposed.cols !== shell.terminal.cols || proposed.rows !== shell.terminal.rows) {
+      if (proposed && Number.isFinite(proposed.cols) && Number.isFinite(proposed.rows)) {
+        const targetCols = Math.max(20, Math.min(500, Math.floor(proposed.cols)));
+        const targetRows = Math.max(5, Math.min(300, Math.floor(proposed.rows)));
+        if (targetCols !== shell.terminal.cols || targetRows !== shell.terminal.rows) {
+          shell.terminal.resize(targetCols, targetRows);
+        }
+      } else {
         shell.fitAddon.fit();
       }
     } catch { return; }
@@ -932,9 +958,11 @@ window.SshWorkspace = (() => {
       return;
     }
     if (execute) {
+      shell.scrollGuard?.noteUserInput(`${text}\r`);
       shell.terminal.paste(text);
       api.sshShellWrite(shell.id, "\r");
     } else {
+      shell.scrollGuard?.noteUserInput(text);
       shell.terminal.paste(text);
     }
     shell.terminal.focus();
@@ -2050,16 +2078,25 @@ window.SshWorkspace = (() => {
     if (listenersBound || !api || typeof api.onSshShellData !== "function") return;
     listenersBound = true;
     api.onSshShellData((payload) => {
-      if (!payload || typeof payload.id !== "string") return;
+      if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string" || !payload.data) return;
       const shell = shells.get(payload.id);
-      if (shell) shell.terminal.write(payload.data);
-      else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
+      if (shell) {
+        shell.terminal.write(payload.data);
+      } else if (creatingShellCount > 0 || pendingData.has(payload.id)) {
+        const prev = pendingData.get(payload.id) || "";
+        pendingData.set(payload.id, (prev + payload.data).slice(-65536));
+        if (!prev) setTimeout(() => pendingData.delete(payload.id), 5000);
+      }
     });
     api.onSshShellExit((payload) => {
-      if (!payload) return;
+      if (!payload || typeof payload.id !== "string") return;
       const shell = shells.get(payload.id);
-      if (shell) markExited(shell, payload);
-      else pendingExit.set(payload.id, payload);
+      if (shell) {
+        markExited(shell, payload);
+      } else if (creatingShellCount > 0 || pendingData.has(payload.id)) {
+        pendingExit.set(payload.id, payload);
+        setTimeout(() => pendingExit.delete(payload.id), 5000);
+      }
     });
     api.onSshShellCwd((payload) => {
       const shell = payload && shells.get(payload.id);

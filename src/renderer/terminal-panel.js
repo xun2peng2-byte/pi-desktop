@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalPrompt, TerminalSuggest, FilePreviewDock */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalPrompt, TerminalSuggest, FilePreviewDock */
 
 window.TerminalPanel = (() => {
   const STORAGE_KEY = "piDesktop.terminalPanelHeight";
@@ -11,7 +11,7 @@ window.TerminalPanel = (() => {
   const MAX_LINK_ROWS = 40;
   const FLOW_ACK_THRESHOLD = 16 * 1024;
   const FLOW_ACK_FLUSH_MS = 40;
-  const RESIZE_SETTLE_MS = 120;
+  const RESIZE_SETTLE_MS = 200;
   const INTERACTIVE_RESIZE_BODY_CLASSES = [
     "col-resizing",
     "tw-resizing-h",
@@ -25,6 +25,7 @@ window.TerminalPanel = (() => {
   const sessions = new Map();
   const pendingData = new Map();
   const pendingExit = new Map();
+  let creatingCount = 0;
 
   let ctx = null;
   let activeId = null;
@@ -161,6 +162,16 @@ window.TerminalPanel = (() => {
     return createPromise;
   }
 
+  function estimateInitialPanelDimensions() {
+    const stage = $("terminal-stage");
+    if (!stage || stage.clientWidth < 120 || stage.clientHeight < 60) {
+      return { cols: 100, rows: 30 };
+    }
+    const cols = Math.max(30, Math.min(400, Math.floor((stage.clientWidth - 28) / 7.8)));
+    const rows = Math.max(6, Math.min(160, Math.floor((stage.clientHeight - 16) / 18.2)));
+    return { cols, rows };
+  }
+
   async function startTerminal() {
     $("terminal-new").disabled = true;
     const empty = $("terminal-empty");
@@ -169,9 +180,21 @@ window.TerminalPanel = (() => {
     try {
       await ensureRuntime();
       empty.textContent = "正在启动终端…";
-      const result = await ctx.api.terminalCreate({ cwd: requestedCwd(), cols: 100, rows: 30, flowControl: true });
+      const initDims = estimateInitialPanelDimensions();
+      creatingCount += 1;
+      let result;
+      try {
+        result = await ctx.api.terminalCreate({
+          cwd: requestedCwd(),
+          cols: initDims.cols,
+          rows: initDims.rows,
+          flowControl: true,
+        });
+      } finally {
+        creatingCount = Math.max(0, creatingCount - 1);
+      }
       if (!result || !result.ok) throw new Error((result && result.error) || "终端启动失败");
-      return mountSession(result);
+      return mountSession(result, initDims);
     } catch (error) {
       empty.textContent = "终端启动失败";
       ctx.showErrorToast("终端启动失败", errorText(error));
@@ -181,7 +204,7 @@ window.TerminalPanel = (() => {
     }
   }
 
-  function mountSession(info) {
+  function mountSession(info, initDims = { cols: 100, rows: 30 }) {
     const container = document.createElement("div");
     container.className = "terminal-instance";
     container.dataset.terminalView = info.id;
@@ -189,6 +212,8 @@ window.TerminalPanel = (() => {
 
     const fitAddon = new FitAddon.FitAddon();
     const terminal = new Terminal({
+      cols: initDims.cols,
+      rows: initDims.rows,
       cursorBlink: true,
       cursorStyle: "bar",
       fontFamily: cssVar("--mono", "Consolas, monospace"),
@@ -224,20 +249,37 @@ window.TerminalPanel = (() => {
       container,
       terminal,
       fitAddon,
+      windowsPty: info.windowsPty || null,
+      scrollGuard: null,
+      resizeHold: null,
       tracker,
       suggest,
       exited: false,
       closing: false,
+      hasFittedOnce: false,
       pendingAckBytes: 0,
       ackTimer: 0,
-      lastCols: 0,
-      lastRows: 0,
+      lastCols: initDims.cols,
+      lastRows: initDims.rows,
       suppressCtrlCRepeat: false,
     };
+    if (typeof TerminalXterm !== "undefined") {
+      if (typeof TerminalXterm.attachScrollGuard === "function") {
+        session.scrollGuard = TerminalXterm.attachScrollGuard(terminal);
+      }
+      if (typeof TerminalXterm.createConptyResizeHold === "function") {
+        session.resizeHold = TerminalXterm.createConptyResizeHold({
+          write: (chunk, ackBytes) => writeSessionXterm(session, chunk, ackBytes),
+          onAck: (ackBytes) => queueSessionAck(session, ackBytes),
+        });
+      }
+    }
     trackShellReady(session);
     sessions.set(info.id, session);
     terminal.onData((data) => {
       if (session.exited) return;
+      if (session.resizeHold?.isActive()) session.resizeHold.flush();
+      session.scrollGuard?.noteUserInput(data);
       suggest?.onUserInput(data);
       ctx.api.terminalWrite(session.id, data);
     });
@@ -340,7 +382,10 @@ window.TerminalPanel = (() => {
       session.terminal.focus();
       return false;
     }
-    if (text) session.terminal.paste(text);
+    if (text) {
+      session.scrollGuard?.noteUserInput(text);
+      session.terminal.paste(text);
+    }
     session.terminal.focus();
     return true;
   }
@@ -355,6 +400,7 @@ window.TerminalPanel = (() => {
     activate(session.id);
     await session.ready;
     if (session.exited || !sessions.has(session.id)) return false;
+    session.scrollGuard?.noteUserInput(`${text}\r`);
     session.terminal.paste(text);
     ctx.api.terminalWrite(session.id, "\r");
     return true;
@@ -511,6 +557,7 @@ window.TerminalPanel = (() => {
         return true;
       }
       if (payload.kind === "ctrl-v") {
+        session.scrollGuard?.noteUserInput("\x16");
         ctx.api.terminalWrite(session.id, "\x16");
         return true;
       }
@@ -523,6 +570,7 @@ window.TerminalPanel = (() => {
       return true;
     }
     if (allowCtrlVFallback && forceCtrlVFallback) {
+      session.scrollGuard?.noteUserInput("\x16");
       ctx.api.terminalWrite(session.id, "\x16");
     }
     return false;
@@ -605,30 +653,51 @@ window.TerminalPanel = (() => {
     }
   }
 
+  function writeSessionXterm(session, chunk, ackBytes = 0) {
+    if (!session || session.closing || !session.terminal || !chunk) {
+      if (ackBytes > 0) queueSessionAck(session, ackBytes);
+      return;
+    }
+    if (typeof session.terminal.write === "function" && session.terminal.write.length >= 2) {
+      session.terminal.write(chunk, () => queueSessionAck(session, ackBytes));
+    } else {
+      session.terminal.write(chunk);
+      queueSessionAck(session, ackBytes);
+    }
+  }
+
   function onData(payload) {
-    if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string") return;
+    if (!payload || typeof payload.id !== "string" || typeof payload.data !== "string" || !payload.data) return;
     const session = sessions.get(payload.id);
     if (session) {
       const byteLen = payload.data.length;
-      if (typeof session.terminal.write === "function" && session.terminal.write.length >= 2) {
-        session.terminal.write(payload.data, () => queueSessionAck(session, byteLen));
+      if (session.resizeHold?.isActive()) {
+        session.resizeHold.push(payload.data, byteLen);
       } else {
-        session.terminal.write(payload.data);
-        queueSessionAck(session, byteLen);
+        session.resizeHold?.observePassthrough(payload.data);
+        writeSessionXterm(session, payload.data, byteLen);
       }
       session.noteOutput();
-    } else pendingData.set(payload.id, (pendingData.get(payload.id) || "") + payload.data);
+    } else if (creatingCount > 0 || pendingData.has(payload.id)) {
+      const prev = pendingData.get(payload.id) || "";
+      pendingData.set(payload.id, (prev + payload.data).slice(-65536));
+      if (!prev) setTimeout(() => pendingData.delete(payload.id), 5000);
+    }
   }
 
   function onExit(payload) {
     if (!payload || typeof payload.id !== "string") return;
     const session = sessions.get(payload.id);
     if (session) markExited(session, payload);
-    else pendingExit.set(payload.id, payload);
+    else if (creatingCount > 0 || pendingData.has(payload.id)) {
+      pendingExit.set(payload.id, payload);
+      setTimeout(() => pendingExit.delete(payload.id), 5000);
+    }
   }
 
   function markExited(session, payload) {
     if (session.exited) return;
+    if (session.resizeHold?.isActive()) session.resizeHold.flush();
     session.exited = true;
     clearTimeout(session.ackTimer);
     clearTimeout(session.resizeTimer);
@@ -647,6 +716,7 @@ window.TerminalPanel = (() => {
     if (!session) return;
     activeId = id;
     for (const item of sessions.values()) item.container.hidden = item.id !== id;
+    session.scrollGuard?.syncViewport();
     renderTabs();
     scheduleFit(true, { immediate: true });
   }
@@ -659,6 +729,8 @@ window.TerminalPanel = (() => {
     clearTimeout(session.resizeTimer);
     session.ackTimer = 0;
     session.resizeTimer = 0;
+    session.resizeHold?.dispose();
+    session.scrollGuard?.dispose();
     session.pendingAckBytes = 0;
     const shouldKill = !session.exited;
     session.suggest?.dispose();
@@ -739,6 +811,9 @@ window.TerminalPanel = (() => {
     if (cols === session.lastCols && rows === session.lastRows) return;
     session.lastCols = cols;
     session.lastRows = rows;
+    if (session.windowsPty?.backend === "conpty" && session.hasFittedOnce && session.resizeHold) {
+      session.resizeHold.begin();
+    }
     ctx.api.terminalResize(session.id, cols, rows);
   }
 
@@ -752,10 +827,19 @@ window.TerminalPanel = (() => {
     const proposed = typeof session.fitAddon.proposeDimensions === "function"
       ? session.fitAddon.proposeDimensions()
       : null;
-    if (!proposed || proposed.cols !== session.terminal.cols || proposed.rows !== session.terminal.rows) {
+    if (proposed && Number.isFinite(proposed.cols) && Number.isFinite(proposed.rows)) {
+      const targetCols = Math.max(10, Math.min(500, Math.floor(proposed.cols)));
+      const targetRows = Math.max(2, Math.min(200, Math.floor(proposed.rows)));
+      if (targetCols !== session.terminal.cols || targetRows !== session.terminal.rows) {
+        session.terminal.resize(targetCols, targetRows);
+      }
+      syncSessionPtyResize(session);
+      session.hasFittedOnce = true;
+    } else if (typeof session.fitAddon.proposeDimensions !== "function") {
       session.fitAddon.fit();
+      syncSessionPtyResize(session);
+      session.hasFittedOnce = true;
     }
-    syncSessionPtyResize(session);
     if (shouldFocus) session.terminal.focus();
   }
 

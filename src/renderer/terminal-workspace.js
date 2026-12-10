@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalClipboard, TerminalBlocks, TerminalFilePreview, FilePreviewDock, escapeHtml, toast, showErrorToast */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalClipboard, TerminalBlocks, TerminalFilePreview, FilePreviewDock, escapeHtml, toast, showErrorToast */
 
 // ============================================================================
 // 全屏纯终端工作区管理器（TerminalWorkspace）
@@ -63,8 +63,9 @@ window.TerminalWorkspace = (() => {
   const FALLBACK_IDLE_MS = 1400;
   const GIT_REFRESH_TTL_MS = 4500;
   const LIVE_GIT_POLL_MS = 15000;
-  // 连续窗口尺寸变化时整体合并防抖，使 xterm.resize 与 PTY resize 原子同步、绝不错位
-  const RESIZE_SETTLE_MS = 120;
+  // 连续窗口尺寸变化时整体合并防抖（略长于 TUI resize 重绘周期，避免拖窗停顿叠加两次 ConPTY 重绘）
+  const RESIZE_SETTLE_MS = 200;
+  const MAX_FIND_HITS = 2000;
   const INTERACTIVE_RESIZE_BODY_CLASSES = [
     "col-resizing",
     "tw-resizing-h",
@@ -138,6 +139,9 @@ window.TerminalWorkspace = (() => {
   let resizeSettleTimer = 0;
   let resizeImmediatePending = false;
   let lastAppliedThemeSig = "";
+  let lastAppliedFontFamily = "";
+  let openContextSeq = 0;
+  let initialTabPromise = null;
 
   let tabSeq = 0;
   let paneSeq = 0;
@@ -147,7 +151,9 @@ window.TerminalWorkspace = (() => {
   const panesByLocalSession = new Map();
   const panesBySshSession = new Map();
   const pendingLocalData = new Map();
+  const pendingLocalExit = new Map();
   const pendingSshData = new Map();
+  const pendingSshExit = new Map();
   let creatingLocalCount = 0;
   let creatingSshCount = 0;
 
@@ -287,6 +293,7 @@ window.TerminalWorkspace = (() => {
     const shell = panel()?.querySelector(".tw-shell");
     if (shell) shell.dataset.twTheme = termTheme;
     const xTheme = xtermTheme();
+    lastAppliedThemeSig = JSON.stringify(xTheme);
     for (const pane of panes.values()) {
       if (pane.terminal) pane.terminal.options.theme = xTheme;
     }
@@ -421,12 +428,20 @@ window.TerminalWorkspace = (() => {
 
     if (typeof api.onTerminalData === "function") {
       api.onTerminalData(({ id, data }) => {
+        if (typeof id !== "string" || typeof data !== "string" || !data) return;
         const pane = panesByLocalSession.get(id);
         if (pane) {
           onPaneData(pane, data);
         } else if (pendingLocalData.has(id) || creatingLocalCount > 0) {
           const prev = pendingLocalData.get(id) || "";
-          pendingLocalData.set(id, (prev + data).slice(-65536));
+          const combined = prev + data;
+          if (combined.length > 65536) {
+            const dropped = combined.length - 65536;
+            pendingLocalData.set(id, combined.slice(-65536));
+            if (typeof api.terminalAck === "function") api.terminalAck(id, dropped);
+          } else {
+            pendingLocalData.set(id, combined);
+          }
           if (!prev) setTimeout(() => pendingLocalData.delete(id), 5000);
         }
       });
@@ -434,13 +449,20 @@ window.TerminalWorkspace = (() => {
 
     if (typeof api.onTerminalExit === "function") {
       api.onTerminalExit(({ id, exitCode, signal }) => {
+        if (typeof id !== "string") return;
         const pane = panesByLocalSession.get(id);
-        if (pane) markPaneExited(pane, { exitCode, signal });
+        if (pane) {
+          markPaneExited(pane, { exitCode, signal });
+        } else if (creatingLocalCount > 0 || pendingLocalData.has(id)) {
+          pendingLocalExit.set(id, { exitCode, signal });
+          setTimeout(() => pendingLocalExit.delete(id), 5000);
+        }
       });
     }
 
     if (typeof api.onSshShellData === "function") {
       api.onSshShellData(({ id, data }) => {
+        if (typeof id !== "string" || typeof data !== "string" || !data) return;
         const pane = panesBySshSession.get(id);
         if (pane) {
           onPaneData(pane, data);
@@ -454,8 +476,14 @@ window.TerminalWorkspace = (() => {
 
     if (typeof api.onSshShellExit === "function") {
       api.onSshShellExit(({ id, code, signal, reason }) => {
+        if (typeof id !== "string") return;
         const pane = panesBySshSession.get(id);
-        if (pane) markPaneExited(pane, { exitCode: code, signal, reason });
+        if (pane) {
+          markPaneExited(pane, { exitCode: code, signal, reason });
+        } else if (creatingSshCount > 0 || pendingSshData.has(id)) {
+          pendingSshExit.set(id, { exitCode: code, signal, reason });
+          setTimeout(() => pendingSshExit.delete(id), 5000);
+        }
       });
     }
 
@@ -465,13 +493,20 @@ window.TerminalWorkspace = (() => {
 
     new MutationObserver(() => {
       const theme = xtermTheme();
+      const fontFamily = cssVar("--mono", "Consolas, 'Cascadia Code', monospace");
       const sig = JSON.stringify(theme);
-      if (sig === lastAppliedThemeSig) return;
+      const themeChanged = sig !== lastAppliedThemeSig;
+      const fontChanged = fontFamily !== lastAppliedFontFamily;
+      if (!themeChanged && !fontChanged) return;
       lastAppliedThemeSig = sig;
+      lastAppliedFontFamily = fontFamily;
       for (const pane of panes.values()) {
-        if (pane.terminal) pane.terminal.options.theme = theme;
+        if (!pane.terminal) continue;
+        if (themeChanged) pane.terminal.options.theme = theme;
+        if (fontChanged) pane.terminal.options.fontFamily = fontFamily;
       }
-      filePreviewCtrl?.syncTheme();
+      if (themeChanged) filePreviewCtrl?.syncTheme();
+      if (fontChanged && visible) scheduleFitAll({ immediate: true });
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
 
     window.addEventListener("resize", () => {
@@ -641,7 +676,7 @@ window.TerminalWorkspace = (() => {
     });
 
     root.addEventListener("keydown", (event) => {
-      if (!visible) return;
+      if (!visible || event.defaultPrevented) return;
       if (contextMenuState && event.key === "Escape") {
         event.preventDefault();
         closeContextMenu();
@@ -649,14 +684,15 @@ window.TerminalWorkspace = (() => {
       }
       if (paletteOpen) return;
       if (event.target?.closest?.(".tw-tab-rename")) return;
-      const inDrawerEditor = !!event.target?.closest?.("#tw-right-drawer .cm-editor, #tw-right-drawer input, #tw-right-drawer textarea");
+      const inXterm = !!event.target?.closest?.(".xterm");
+      const inTextInput = !inXterm && !!event.target?.closest?.("input, textarea, [contenteditable='true'], .cm-editor");
       const mod = event.ctrlKey || event.metaKey;
       const low = event.key.toLowerCase();
 
       if (mod && event.shiftKey && !event.altKey && low === "p") {
         event.preventDefault();
         openCommandPalette();
-      } else if (inDrawerEditor) {
+      } else if (inTextInput) {
         return;
       } else if (mod && !event.shiftKey && !event.altKey && low === "g") {
         const pane = activePane();
@@ -744,11 +780,20 @@ window.TerminalWorkspace = (() => {
       `<span class="tw-git-del">-${stats.del}</span>`;
   }
 
+  function gitStatsSignature(stats) {
+    if (!stats || !stats.ok) return "none";
+    const fileSig = Array.isArray(stats.files)
+      ? stats.files.map((f) => `${f.path}:${f.status || ""}:${f.untracked ? 1 : 0}:${f.add || 0}:${f.del || 0}`).join("|")
+      : "";
+    return `${stats.branch || ""}|${stats.root || ""}|${stats.fileCount || 0}|${stats.add || 0}|${stats.del || 0}|${fileSig}`;
+  }
+
   async function refreshGitStats(pane, { force = false } = {}) {
     if (!pane || pane.kind !== "local" || !api || typeof api.gitWorkspaceChanges !== "function") return;
     const cwd = pane.stream?.cwd || currentProjectCwd();
     if (!cwd) return;
     const now = Date.now();
+    const prevSig = gitStatsSignature(pane.gitStats);
     const cached = gitStatsCache.get(cwd);
     if (!force && cached && now - cached.ts < GIT_REFRESH_TTL_MS) {
       pane.gitStats = cached;
@@ -758,6 +803,7 @@ window.TerminalWorkspace = (() => {
     }
     try {
       const res = await api.gitWorkspaceChanges(cwd);
+      if (!panes.has(pane.id)) return;
       if (!res || !res.ok) {
         const empty = { ts: Date.now(), ok: false, branch: "", root: "", fileCount: 0, add: 0, del: 0, files: [] };
         gitStatsCache.set(cwd, empty);
@@ -786,11 +832,16 @@ window.TerminalWorkspace = (() => {
           pane.stream.gitBranch = entry.branch;
         }
       }
+      const nextSig = gitStatsSignature(pane.gitStats);
       updatePaneFooter(pane);
       renderTabs();
       if (activePane() === pane) {
         syncTopGitPill(pane);
-        if (rightDrawerTab === "changes" || (rightDrawerTab === "outputs" && !isShowingFilePreview())) renderRightDrawer();
+        if (nextSig !== prevSig) {
+          const viewingChangesList = rightDrawerTab === "changes" && !changesPreview;
+          const viewingOutputsList = rightDrawerTab === "outputs" && !isShowingFilePreview();
+          if (viewingChangesList || viewingOutputsList) renderRightDrawer();
+        }
       }
     } catch {
       // 忽略非 git 目录或瞬时错误
@@ -1069,7 +1120,20 @@ window.TerminalWorkspace = (() => {
       profileId: inheritedProfile,
     });
     if (!nextPane) return null;
-    tab.tree = TerminalBlocks.layout.splitLeaf(tab.tree, current.id, direction, nextPane.id, nextPane.sessionId);
+    // 异步创建/连接期间原标签页可能已被关闭，及时回收避免僵尸 PTY/SSH 进程泄漏
+    if (!tabs.includes(tab) || !tab.tree) {
+      disposePane(nextPane.id);
+      return null;
+    }
+    const existingPanes = TerminalBlocks.layout.collectPanes(tab.tree);
+    const targetPaneId = existingPanes.some((p) => p.paneId === current.id)
+      ? current.id
+      : (existingPanes[0]?.paneId || "");
+    if (!targetPaneId) {
+      disposePane(nextPane.id);
+      return null;
+    }
+    tab.tree = TerminalBlocks.layout.splitLeaf(tab.tree, targetPaneId, direction, nextPane.id, nextPane.sessionId);
     tab.activePaneId = nextPane.id;
     renderTabs();
     renderCanvas();
@@ -1502,6 +1566,8 @@ window.TerminalWorkspace = (() => {
     let pane = null;
     const fitAddon = new FitAddon.FitAddon();
     const terminal = new Terminal({
+      cols: initDims.cols,
+      rows: initDims.rows,
       cursorBlink: true,
       cursorStyle: "block",
       fontFamily: cssVar("--mono", "Consolas, 'Cascadia Code', monospace"),
@@ -1534,7 +1600,11 @@ window.TerminalWorkspace = (() => {
       el,
       terminal,
       fitAddon,
+      windowsPty,
+      scrollGuard: null,
+      resizeHold: null,
       xtermOpened: false,
+      hasFittedOnce: false,
       stream: null,
       agentActivity: null,
       agentIdleTimer: 0,
@@ -1542,6 +1612,7 @@ window.TerminalWorkspace = (() => {
       agentLastDataAt: 0,
       richInputOpen: false,
       exited: false,
+      disposed: false,
       exitNote: "",
       searchOpen: false,
       searchQuery: "",
@@ -1565,6 +1636,18 @@ window.TerminalWorkspace = (() => {
       mediaDismissedPaths: new Set(),
       outputClearedPaths: new Set(),
     };
+
+    if (typeof TerminalXterm !== "undefined") {
+      if (typeof TerminalXterm.attachScrollGuard === "function") {
+        pane.scrollGuard = TerminalXterm.attachScrollGuard(terminal);
+      }
+      if (typeof TerminalXterm.createConptyResizeHold === "function") {
+        pane.resizeHold = TerminalXterm.createConptyResizeHold({
+          write: (chunk, ackBytes) => writePaneXterm(pane, chunk, ackBytes),
+          onAck: (ackBytes) => queuePaneAck(pane, ackBytes),
+        });
+      }
+    }
 
     terminal.registerLinkProvider({ provideLinks: (line, cb) => cb(findTerminalLinks(terminal, line, pane)) });
 
@@ -1594,6 +1677,11 @@ window.TerminalWorkspace = (() => {
     const earlyData = earlyMap.get(sessionId);
     earlyMap.delete(sessionId);
     if (earlyData) onPaneData(pane, earlyData);
+
+    const earlyExitMap = isSsh ? pendingSshExit : pendingLocalExit;
+    const earlyExit = earlyExitMap.get(sessionId);
+    earlyExitMap.delete(sessionId);
+    if (earlyExit) markPaneExited(pane, earlyExit);
 
     updatePaneMeta(pane);
     syncPaneVisibility(pane);
@@ -1894,12 +1982,21 @@ window.TerminalWorkspace = (() => {
       return;
     }
     const clean = raw.replace(/\r\n?/g, "\n");
-    const payload = clean.includes("\n") && pane.terminal?.modes?.bracketedPasteMode
-      ? `\x1b[200~${clean}\x1b[201~\r`
-      : `${clean.replace(/\n/g, "\r")}\r`;
-    sendPtyInput(pane, payload);
+    const useBracketed = clean.includes("\n") && !!pane.terminal?.modes?.bracketedPasteMode;
     ta.value = "";
     toggleRichInput(pane, false);
+    if (useBracketed) {
+      // 剥离用户文本里可能夹带的括号粘贴标记，并将提交回车与粘贴块分离，避免 Ink / agy / claude 吞掉末尾 Enter。
+      const safe = clean.replace(/\x1b\[20[01]~/g, "");
+      sendPtyInput(pane, `\x1b[200~${safe}\x1b[201~`);
+      setTimeout(() => {
+        if (!pane.exited && !pane.disposed && panes.has(pane.id)) {
+          sendPtyInput(pane, "\r");
+        }
+      }, 16);
+    } else {
+      sendPtyInput(pane, `${clean.replace(/\n/g, "\r")}\r`);
+    }
   }
 
   async function pickDirectoryForPane(pane) {
@@ -1927,13 +2024,14 @@ window.TerminalWorkspace = (() => {
     syncPaneHeaderVisibility(pane);
     ensurePaneXtermMounted(pane);
     const resizePromise = fitPaneXtermNow(pane, { immediate: true });
-    pane.terminal?.scrollToBottom();
+    if (pane.scrollGuard) pane.scrollGuard.snapToBottom();
+    else pane.terminal?.scrollToBottom();
     if (visible && activePane() === pane && !pane.richInputOpen && !renamingTabId) pane.terminal?.focus();
     return resizePromise;
   }
 
   function fitPaneXtermNow(pane) {
-    if (!pane || !pane.terminal || !pane.fitAddon) return null;
+    if (!pane || !pane.xtermOpened || !pane.terminal || !pane.fitAddon) return null;
     const host = pane.el.querySelector("[data-pane-xterm-host]");
     if (!host || host.clientWidth < 40 || host.clientHeight < 40) return null;
     try {
@@ -1944,13 +2042,20 @@ window.TerminalWorkspace = (() => {
         const targetCols = Math.max(30, Math.min(400, Math.floor(proposed.cols)));
         const targetRows = Math.max(8, Math.min(160, Math.floor(proposed.rows)));
         if (targetCols !== pane.terminal.cols || targetRows !== pane.terminal.rows) {
-          if (targetCols === proposed.cols && targetRows === proposed.rows) pane.fitAddon.fit();
-          else pane.terminal.resize(targetCols, targetRows);
+          // 直接 resize 避免 FitAddon.fit() 先执行 _renderService.clear() 造成瞬时空白闪烁
+          pane.terminal.resize(targetCols, targetRows);
         }
-        return syncPtyDimensions(pane, pane.terminal.cols, pane.terminal.rows);
+        const res = syncPtyDimensions(pane, pane.terminal.cols, pane.terminal.rows);
+        pane.hasFittedOnce = true;
+        return res;
       }
-      pane.fitAddon.fit();
-      return syncPtyDimensions(pane, pane.terminal.cols, pane.terminal.rows);
+      if (typeof pane.fitAddon.proposeDimensions !== "function") {
+        pane.fitAddon.fit();
+        const res = syncPtyDimensions(pane, pane.terminal.cols, pane.terminal.rows);
+        pane.hasFittedOnce = true;
+        return res;
+      }
+      return null;
     } catch {
       // 布局尚未稳定时交由下一帧 scheduleFitAll
       return null;
@@ -1966,7 +2071,16 @@ window.TerminalWorkspace = (() => {
   }
 
   function sendPtyInput(pane, data, { trackAgentInput = true } = {}) {
-    if (!pane || pane.exited) return;
+    if (!pane || pane.exited || pane.disposed) return;
+    if (pane.resizeHold?.isActive()) pane.resizeHold.flush();
+    if (pane.scrollGuard) {
+      pane.scrollGuard.noteUserInput(data);
+    } else if (pane.terminal && typeof data === "string" && data && !/^\x1b\[[IO]/.test(data)) {
+      const buf = pane.terminal.buffer?.active;
+      if (buf && buf.type === "normal" && buf.viewportY !== buf.baseY) {
+        pane.terminal.scrollToBottom();
+      }
+    }
     if (trackAgentInput && pane.agentActivity) {
       pane.agentActivity.onUserInput(data);
       scheduleAgentIdleCheck(pane);
@@ -1979,14 +2093,26 @@ window.TerminalWorkspace = (() => {
     if (!pane || pane.exited) return;
     sendPtyInput(pane, "\x03");
     pane.stream.markInterrupted();
+    pane.terminal?.focus();
     toast("已发送 Ctrl+C 中断信号", "info", 1400);
   }
 
   function clearPaneOutput(pane) {
     if (!pane) return;
+    // 先把过渡缓冲中的控制序列刷入 xterm，再清屏，避免丢弃模式切换序列导致终端状态错乱。
+    const flushed = !!(pane.resizeHold?.isActive() && pane.resizeHold.flush());
     pane.stream.clearBlocks();
-    pane.terminal?.clear();
-    if (pane.searchOpen) refreshFindHits(pane, false);
+    const finishClear = () => {
+      if (pane.disposed) return;
+      if (pane.scrollGuard) pane.scrollGuard.clearTerminal();
+      else pane.terminal?.clear();
+      if (pane.searchOpen) refreshFindHits(pane, false);
+    };
+    if (flushed && pane.terminal && typeof pane.terminal.write === "function") {
+      pane.terminal.write("", finishClear);
+    } else {
+      finishClear();
+    }
   }
 
   function flushPaneAck(pane) {
@@ -1997,13 +2123,13 @@ window.TerminalWorkspace = (() => {
     }
     const bytes = pane.pendingAckBytes || 0;
     pane.pendingAckBytes = 0;
-    if (bytes > 0 && pane.kind === "local" && !pane.exited && api && typeof api.terminalAck === "function") {
+    if (bytes > 0 && pane.kind === "local" && !pane.exited && !pane.disposed && api && typeof api.terminalAck === "function") {
       api.terminalAck(pane.sessionId, bytes);
     }
   }
 
   function queuePaneAck(pane, bytes) {
-    if (!pane || pane.kind !== "local" || pane.exited || !bytes || !api || typeof api.terminalAck !== "function") return;
+    if (!pane || pane.kind !== "local" || pane.exited || pane.disposed || !bytes || !api || typeof api.terminalAck !== "function") return;
     pane.pendingAckBytes = (pane.pendingAckBytes || 0) + bytes;
     if (pane.pendingAckBytes >= FLOW_ACK_THRESHOLD) {
       flushPaneAck(pane);
@@ -2015,7 +2141,7 @@ window.TerminalWorkspace = (() => {
   }
 
   function writePaneXterm(pane, chunk, ackBytes = 0) {
-    if (!pane?.terminal || !chunk) {
+    if (!pane || pane.disposed || !pane.terminal || !chunk) {
       if (ackBytes > 0) queuePaneAck(pane, ackBytes);
       return;
     }
@@ -2028,10 +2154,15 @@ window.TerminalWorkspace = (() => {
   }
 
   function onPaneData(pane, data) {
-    if (!pane || typeof data !== "string" || !data) return;
+    if (!pane || pane.disposed || typeof data !== "string" || !data) return;
     const byteLen = data.length;
     if (pane.terminal) {
-      writePaneXterm(pane, data, byteLen);
+      if (pane.resizeHold?.isActive()) {
+        pane.resizeHold.push(data, byteLen);
+      } else {
+        pane.resizeHold?.observePassthrough(data);
+        writePaneXterm(pane, data, byteLen);
+      }
     } else {
       queuePaneAck(pane, byteLen);
     }
@@ -2055,6 +2186,7 @@ window.TerminalWorkspace = (() => {
 
   function markPaneExited(pane, info = {}) {
     if (!pane || pane.exited) return;
+    if (pane.resizeHold?.isActive()) pane.resizeHold.flush();
     pane.exited = true;
     clearTimeout(pane.idleTimer);
     clearTimeout(pane.ackTimer);
@@ -2127,8 +2259,10 @@ window.TerminalWorkspace = (() => {
     if (!clean) return;
 
     if (/^(?:clear|cls|clear-host)\s*$/i.test(clean)) {
+      if (pane.resizeHold?.isActive()) pane.resizeHold.flush();
       pane.stream.clearBlocks({ suppressNextCommand: true });
-      pane.terminal?.clear();
+      if (pane.scrollGuard) pane.scrollGuard.clearTerminal();
+      else pane.terminal?.clear();
       sendPtyInput(pane, `${clean}\r`, { trackAgentInput: false });
       pane.terminal?.focus();
       return;
@@ -2140,8 +2274,9 @@ window.TerminalWorkspace = (() => {
     }
 
     pane.stream.beginSubmittedCommand(clean);
+    const safeClean = clean.replace(/\x1b\[20[01]~/g, "");
     const payload = clean.includes("\n") && pane.terminal?.modes?.bracketedPasteMode
-      ? `\x1b[200~${clean}\x1b[201~\r`
+      ? `\x1b[200~${safeClean}\x1b[201~\r`
       : `${clean.replace(/\n/g, "\r")}\r`;
     sendPtyInput(pane, payload, { trackAgentInput: false });
     pane.terminal?.focus();
@@ -2269,11 +2404,39 @@ window.TerminalWorkspace = (() => {
     const isMac = isMacPlatform();
     const mod = event.ctrlKey || event.metaKey;
     if (mod && !event.shiftKey && !event.altKey && (event.code === "KeyG" || low === "g")) {
+      event.preventDefault();
+      event.stopPropagation();
       toggleRichInput(pane);
       return false;
     }
     if (mod && event.shiftKey && !event.altKey && (event.code === "KeyP" || low === "p")) {
+      event.preventDefault();
+      event.stopPropagation();
       openCommandPalette();
+      return false;
+    }
+    if (mod && !event.shiftKey && !event.altKey && (event.code === "KeyF" || low === "f")) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleActivePaneSearch(true);
+      return false;
+    }
+    if (mod && event.shiftKey && !event.altKey && (event.code === "KeyW" || low === "w")) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleWorkflowsDrawer();
+      return false;
+    }
+    if (event.altKey && event.shiftKey && !mod && (event.code === "KeyD" || low === "d")) {
+      event.preventDefault();
+      event.stopPropagation();
+      splitActivePane("horizontal");
+      return false;
+    }
+    if (event.altKey && event.shiftKey && !mod && (event.code === "KeyE" || low === "e")) {
+      event.preventDefault();
+      event.stopPropagation();
+      splitActivePane("vertical");
       return false;
     }
 
@@ -2408,22 +2571,53 @@ window.TerminalWorkspace = (() => {
     }
   }
 
+  function readXtermRowCellMap(line) {
+    let text = "";
+    const colStart = [];
+    const colEnd = [];
+    for (let x = 0; x < line.length; x += 1) {
+      const cell = line.getCell(x);
+      if (!cell) continue;
+      const w = cell.getWidth();
+      if (w === 0) continue;
+      const chars = cell.getChars() || " ";
+      const endCol = x + w;
+      for (let i = 0; i < chars.length; i += 1) {
+        colStart.push(x);
+        colEnd.push(endCol);
+      }
+      text += chars;
+    }
+    let trimEnd = text.length;
+    while (trimEnd > 0 && text.charCodeAt(trimEnd - 1) === 0x20) trimEnd -= 1;
+    return {
+      text: trimEnd === text.length ? text : text.slice(0, trimEnd),
+      colStart,
+      colEnd,
+    };
+  }
+
   function refreshFindHits(pane, jumpFirst = false) {
     const q = pane.searchQuery.trim().toLowerCase();
     const hits = [];
     const buf = pane?.terminal?.buffer?.active;
     if (q && buf && buf.length) {
-      for (let row = 0; row < buf.length; row += 1) {
+      outer: for (let row = 0; row < buf.length; row += 1) {
         const line = buf.getLine(row);
         if (!line) continue;
-        const text = line.translateToString(true);
+        const mapped = typeof line.getCell === "function" ? readXtermRowCellMap(line) : null;
+        const text = mapped ? mapped.text : line.translateToString(true);
         if (!text) continue;
         const lower = text.toLowerCase();
         let from = 0;
         while (from < lower.length) {
           const idx = lower.indexOf(q, from);
           if (idx < 0) break;
-          hits.push({ row, col: idx, length: q.length });
+          const endIdx = idx + q.length - 1;
+          const col = mapped && mapped.colStart[idx] != null ? mapped.colStart[idx] : idx;
+          const endCol = mapped && mapped.colEnd[endIdx] != null ? mapped.colEnd[endIdx] : (idx + q.length);
+          hits.push({ row, col, length: Math.max(1, endCol - col) });
+          if (hits.length >= MAX_FIND_HITS) break outer;
           from = idx + Math.max(1, q.length);
         }
       }
@@ -2508,12 +2702,14 @@ window.TerminalWorkspace = (() => {
     if (!pane || !pane.xtermOpened || !pane.terminal) return;
     const term = pane.terminal;
     requestAnimationFrame(() => {
-      if (!pane.el.isConnected || !pane.terminal) return;
+      if (!pane.el.isConnected || !pane.terminal || pane.disposed) return;
       try {
         if (pane.savedAtBottom !== false) {
-          term.scrollToBottom();
+          if (pane.scrollGuard) pane.scrollGuard.snapToBottom();
+          else term.scrollToBottom();
         } else if (typeof pane.savedScrollLine === "number") {
           term.scrollToLine(pane.savedScrollLine);
+          pane.scrollGuard?.syncViewport();
         }
         term.refresh(0, Math.max(0, term.rows - 1));
       } catch {
@@ -2528,6 +2724,7 @@ window.TerminalWorkspace = (() => {
     const tab = activeTab();
     saveMountedPanesScrollState(canvas);
     canvas.innerHTML = "";
+    canvas.dataset.renderedTabId = tab ? tab.id : "";
     if (!tab || !tab.tree) return;
     canvas.appendChild(renderSplitNode(tab, tab.tree));
     for (const ref of TerminalBlocks.layout.collectPanes(tab.tree)) {
@@ -2624,6 +2821,9 @@ window.TerminalWorkspace = (() => {
     pane.lastRows = safeRows;
     pane.agentActivity?.onResize();
     if (pane.kind === "ssh") return api.sshShellResize(pane.sessionId, safeCols, safeRows).catch(() => {});
+    if (pane.windowsPty?.backend === "conpty" && pane.xtermOpened && pane.hasFittedOnce && pane.resizeHold) {
+      pane.resizeHold.begin();
+    }
     return api.terminalResize(pane.sessionId, safeCols, safeRows).catch(() => {});
   }
 
@@ -2693,6 +2893,9 @@ window.TerminalWorkspace = (() => {
   function disposePane(paneId) {
     const pane = panes.get(paneId);
     if (!pane) return;
+    const wasExited = pane.exited;
+    pane.disposed = true;
+    pane.exited = true;
     panes.delete(paneId);
     clearTimeout(pane.idleTimer);
     clearTimeout(pane.ackTimer);
@@ -2702,6 +2905,8 @@ window.TerminalWorkspace = (() => {
     pane.resizeTimer = 0;
     pane.mediaScanTimer = 0;
     pane.pendingAckBytes = 0;
+    pane.resizeHold?.dispose();
+    pane.scrollGuard?.dispose();
     for (const item of pane.detectedOutputs || []) {
       if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
     }
@@ -2710,10 +2915,10 @@ window.TerminalWorkspace = (() => {
     clearAgentActivity(pane);
     if (pane.kind === "ssh") {
       panesBySshSession.delete(pane.sessionId);
-      if (!pane.exited && api?.sshShellClose) api.sshShellClose(pane.sessionId).catch(() => {});
+      if (!wasExited && api?.sshShellClose) api.sshShellClose(pane.sessionId).catch(() => {});
     } else {
       panesByLocalSession.delete(pane.sessionId);
-      if (!pane.exited && api?.terminalKill) api.terminalKill(pane.sessionId).catch(() => {});
+      if (!wasExited && api?.terminalKill) api.terminalKill(pane.sessionId).catch(() => {});
     }
     pane.terminal?.dispose();
     pane.el.remove();
@@ -4029,6 +4234,15 @@ window.TerminalWorkspace = (() => {
     else bodyHtml = renderWorkflowsBodyHtml();
 
     const prevOutScrollTop = rightDrawerTab === "outputs" ? (drawer.querySelector(".tw-out-scroll")?.scrollTop || 0) : 0;
+    const prevChgScrollTop = rightDrawerTab === "changes" ? (drawer.querySelector(".tw-chg-list")?.scrollTop || 0) : 0;
+    const activeSearchEl = document.activeElement && drawer.contains(document.activeElement)
+      && ["tw-out-search", "tw-exp-search", "tw-wf-search-input"].includes(document.activeElement.id)
+      ? {
+        id: document.activeElement.id,
+        start: document.activeElement.selectionStart,
+        end: document.activeElement.selectionEnd,
+      }
+      : null;
 
     // 若当前挂载着持久化编辑器，先安全摘离以免 innerHTML 销毁内部事件状态
     if (filePreviewCtrl && filePreviewCtrl.rootEl.parentElement) {
@@ -4056,9 +4270,21 @@ window.TerminalWorkspace = (() => {
     } else if (rightDrawerTab === "outputs" && prevOutScrollTop > 0) {
       const nextScroll = drawer.querySelector(".tw-out-scroll");
       if (nextScroll) nextScroll.scrollTop = prevOutScrollTop;
+    } else if (rightDrawerTab === "changes" && prevChgScrollTop > 0) {
+      const nextScroll = drawer.querySelector(".tw-chg-list");
+      if (nextScroll) nextScroll.scrollTop = prevChgScrollTop;
     }
 
     bindRightDrawerEvents(drawer);
+    if (activeSearchEl) {
+      const restored = drawer.querySelector(`#${activeSearchEl.id}`);
+      if (restored) {
+        restored.focus();
+        if (typeof activeSearchEl.start === "number" && typeof restored.setSelectionRange === "function") {
+          restored.setSelectionRange(activeSearchEl.start, activeSearchEl.end ?? activeSearchEl.start);
+        }
+      }
+    }
   }
 
   function renderWorkflowsDrawer() {
@@ -4617,18 +4843,44 @@ window.TerminalWorkspace = (() => {
   async function openContext(options = {}) {
     mountShell();
     visible = true;
+    const seq = ++openContextSeq;
     const root = panel();
     if (root) root.classList.remove("hidden");
 
     await Promise.all([refreshProfiles(), refreshSshConnections()]);
+    if (!visible || seq !== openContextSeq) return;
 
     if (options && (options.sshConnectionId || options.profileId || options.prefillCommand || options.cwd)) {
       await createTab(options);
     } else if (!tabs.length) {
-      await createTab({ profileId: readStore(STORE.defaultProfile, "") || defaultProfileId });
+      if (!initialTabPromise) {
+        initialTabPromise = createTab({ profileId: readStore(STORE.defaultProfile, "") || defaultProfileId })
+          .finally(() => { initialTabPromise = null; });
+      }
+      await initialTabPromise;
     } else {
       renderTabs();
-      renderCanvas();
+      const canvas = panel()?.querySelector("#tw-canvas");
+      const currentTab = activeTab();
+      const alreadyMounted = !!(canvas && currentTab && canvas.dataset.renderedTabId === currentTab.id && canvas.childElementCount > 0);
+      if (alreadyMounted) {
+        requestAnimationFrame(() => {
+          for (const ref of TerminalBlocks.layout.collectPanes(currentTab.tree)) {
+            const p = panes.get(ref.paneId);
+            if (!p || !p.xtermOpened || !p.terminal || p.disposed) continue;
+            const buf = p.terminal.buffer?.active;
+            if (buf && buf.viewportY >= buf.baseY) {
+              if (p.scrollGuard) p.scrollGuard.snapToBottom();
+              else p.terminal.scrollToBottom();
+            } else {
+              p.scrollGuard?.syncViewport();
+            }
+            p.terminal.refresh(0, Math.max(0, p.terminal.rows - 1));
+          }
+        });
+      } else {
+        renderCanvas();
+      }
       syncTopToolbarState();
       scheduleFitAll({ immediate: true });
       const pane = activePane();
@@ -4638,6 +4890,7 @@ window.TerminalWorkspace = (() => {
       }
     }
 
+    if (!visible || seq !== openContextSeq) return;
     ensureLiveGitPolling();
     if (rightDrawerTab) openRightDrawer(rightDrawerTab);
     filePreviewCtrl?.setVisible(visible && isShowingFilePreview());
@@ -4645,6 +4898,7 @@ window.TerminalWorkspace = (() => {
 
   function clearContext() {
     visible = false;
+    openContextSeq += 1;
     filePreviewCtrl?.setVisible(false);
     if (resizeFrame) {
       cancelAnimationFrame(resizeFrame);

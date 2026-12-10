@@ -45,7 +45,8 @@
       (cp >= 0x1100 && cp <= 0x115f)
       || cp === 0x2329 || cp === 0x232a
       || (cp >= 0x2e80 && cp <= 0x303e)
-      || (cp >= 0x3040 && cp <= 0xa4cf)
+      || (cp >= 0x3040 && cp <= 0x4dbf)
+      || (cp >= 0x4e00 && cp <= 0xa4cf)
       || (cp >= 0xa960 && cp <= 0xa97c)
       || (cp >= 0xac00 && cp <= 0xd7a3)
       || (cp >= 0xf900 && cp <= 0xfaff)

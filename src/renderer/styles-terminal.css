@@ -172,8 +172,8 @@ body.terminal-row-resizing .terminal-panel { transition: none; }
 .terminal-instance[hidden] { display: none; }
 .terminal-instance .xterm { height: 100%; }
 .terminal-instance .xterm .xterm-viewport {
-  background-color: var(--bg);
-  scrollbar-color: var(--border-strong) transparent;
+  background-color: transparent !important;
+  overflow-y: hidden;
 }
 .terminal-empty {
   position: absolute;
