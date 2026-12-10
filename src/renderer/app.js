@@ -428,6 +428,11 @@ const CHAT_BOTTOM_SETTLE_MS = 1500;
 let stickToBottom = true;
 let bottomSettleRaf = 0;
 let bottomSettleUntil = 0;
+let bottomSettleTimer = null;
+let bottomSettleObserver = null;
+let bottomSettleTarget = null;
+let bottomSettleLastHeight = -1;
+let bottomSettleStableSince = 0;
 let lastChatScrollTop = 0;
 let programmaticScrollUntil = 0;
 
@@ -451,13 +456,30 @@ function chatBottomDistance() {
   return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
 }
 
+let chatScrollLabelEl = null;
+let chatScrollBtnVisible = false;
+let chatScrollBtnLive = false;
+let chatScrollBtnLabel = "";
+
 function updateChatScrollButton() {
-  const hasOverflow = els.chat.scrollHeight > els.chat.clientHeight + 1;
-  const visible = hasOverflow && !stickToBottom;
-  els.chatScrollBottom.classList.toggle("hidden", !visible);
-  els.chatScrollBottom.classList.toggle("has-live", visible && !!state.isStreaming);
-  const labelEl = els.chatScrollBottom.querySelector(".chat-scroll-live-label");
-  if (labelEl) labelEl.textContent = state.isStreaming ? "回到最新 · 生成中" : "回到最新";
+  if (!els.chatScrollBottom) return;
+  const visible = !stickToBottom && els.chat.scrollHeight > els.chat.clientHeight + 1;
+  const live = visible && !!state.isStreaming;
+  if (visible !== chatScrollBtnVisible) {
+    chatScrollBtnVisible = visible;
+    els.chatScrollBottom.classList.toggle("hidden", !visible);
+  }
+  if (live !== chatScrollBtnLive) {
+    chatScrollBtnLive = live;
+    els.chatScrollBottom.classList.toggle("has-live", live);
+  }
+  if (!visible) return;
+  const label = state.isStreaming ? "回到最新 · 生成中" : "回到最新";
+  if (label !== chatScrollBtnLabel) {
+    chatScrollBtnLabel = label;
+    if (!chatScrollLabelEl) chatScrollLabelEl = els.chatScrollBottom.querySelector(".chat-scroll-live-label");
+    if (chatScrollLabelEl) chatScrollLabelEl.textContent = label;
+  }
 }
 
 function releaseBottomStick() {
@@ -507,6 +529,16 @@ function cancelBottomSettle() {
   if (bottomSettleRaf) cancelAnimationFrame(bottomSettleRaf);
   bottomSettleRaf = 0;
   bottomSettleUntil = 0;
+  bottomSettleLastHeight = -1;
+  bottomSettleStableSince = 0;
+  if (bottomSettleTimer) {
+    clearTimeout(bottomSettleTimer);
+    bottomSettleTimer = null;
+  }
+  if (bottomSettleObserver) {
+    bottomSettleObserver.disconnect();
+    bottomSettleTarget = null;
+  }
 }
 
 function preserveChatScroll(anchor, update) {
@@ -524,26 +556,76 @@ function preserveChatScroll(anchor, update) {
  * 参与布局，浏览器要到后面的帧才真正渲染它们。所以刚重建完聊天时同步读到的
  * scrollHeight 还是占位高度，一次性赋值只会贴到「占位版」的底部，等真实高度撑开后
  * 就停在半路——回答越长偏得越远，表现就是切回会话只看到开头、看不见模型输出。
- * 这里在随后的一小段时间里跟着变化的高度持续贴底；用户一动手就由
- * cancelBottomSettle / releaseBottomStick 交还控制权。
+ * 优先在 1.5s 贴底窗口内用 ResizeObserver 监听 .chat-inner 的真实高度变化（空闲时零 rAF 轮询），
+ * 既覆盖慢加载的 Mermaid / 图片 / GenUI / content-visibility 撑高，又不空转布局读取；
+ * 用户一动手就由 cancelBottomSettle / releaseBottomStick 交还控制权。
  */
+const CHAT_BOTTOM_FALLBACK_STABLE_MS = 180;
+
+function snapChatToBottomIfNeeded() {
+  if (!stickToBottom || hasChatTextSelection()) return false;
+  const height = els.chat.scrollHeight;
+  if (height === bottomSettleLastHeight && chatBottomDistance() <= 1) return false;
+  bottomSettleLastHeight = height;
+  programmaticScrollUntil = performance.now() + 80;
+  els.chat.scrollTop = height;
+  lastChatScrollTop = els.chat.scrollTop;
+  updateChatScrollButton();
+  return true;
+}
+
 function settleScrollToBottom() {
-  bottomSettleUntil = performance.now() + CHAT_BOTTOM_SETTLE_MS;
+  const now = performance.now();
+  bottomSettleUntil = now + CHAT_BOTTOM_SETTLE_MS;
+  bottomSettleLastHeight = -1;
+  bottomSettleStableSince = 0;
+
+  // 有 ResizeObserver 且存在 .chat-inner 时，事件驱动跟底：首帧对齐一次，后续仅在实际撑高时回调。
+  const inner = typeof ResizeObserver === "function" && els.chat.querySelector
+    ? els.chat.querySelector(".chat-inner")
+    : null;
+  if (inner) {
+    if (!bottomSettleObserver) {
+      bottomSettleObserver = new ResizeObserver(() => {
+        if (performance.now() >= bottomSettleUntil || !stickToBottom) {
+          cancelBottomSettle();
+          return;
+        }
+        snapChatToBottomIfNeeded();
+      });
+    }
+    if (bottomSettleTarget !== inner) {
+      bottomSettleObserver.disconnect();
+      bottomSettleObserver.observe(inner);
+      bottomSettleTarget = inner;
+    }
+    clearTimeout(bottomSettleTimer);
+    bottomSettleTimer = setTimeout(cancelBottomSettle, CHAT_BOTTOM_SETTLE_MS);
+    if (!bottomSettleRaf) {
+      bottomSettleRaf = requestAnimationFrame(() => {
+        bottomSettleRaf = 0;
+        if (!stickToBottom || hasChatTextSelection()) return;
+        snapChatToBottomIfNeeded();
+      });
+    }
+    return;
+  }
+
+  // 无 ResizeObserver 或尚无 .chat-inner 时的回退：按时间（而非刷新率帧数）确认高度稳定。
   if (bottomSettleRaf) return;
-  let lastHeight = -1;
   const step = () => {
     bottomSettleRaf = 0;
     if (!stickToBottom) return; // 已经不该贴底了（如跳转到某一轮）
     if (hasChatTextSelection()) return; // 用户正在选中正文，不拉回底部
-    const height = els.chat.scrollHeight;
-    if (height !== lastHeight) {
-      lastHeight = height;
-      programmaticScrollUntil = performance.now() + 80;
-      els.chat.scrollTop = height;
-      lastChatScrollTop = els.chat.scrollTop;
-      updateChatScrollButton();
+    const ts = performance.now();
+    if (snapChatToBottomIfNeeded()) {
+      bottomSettleStableSince = ts;
+    } else if (!bottomSettleStableSince) {
+      bottomSettleStableSince = ts;
+    } else if (ts - bottomSettleStableSince >= CHAT_BOTTOM_FALLBACK_STABLE_MS) {
+      return;
     }
-    if (performance.now() < bottomSettleUntil) bottomSettleRaf = requestAnimationFrame(step);
+    if (ts < bottomSettleUntil) bottomSettleRaf = requestAnimationFrame(step);
   };
   bottomSettleRaf = requestAnimationFrame(step);
 }

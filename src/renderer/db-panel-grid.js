@@ -7,9 +7,13 @@
 
 window.DbGrid = (() => {
   const CELL_TEXT_LIMIT = 80;
+  const CELL_TIP_LIMIT = 240;
+  const INITIAL_ROW_CHUNK = 80;
+  const ROW_CHUNK_SIZE = 120;
   const TX_KEY = "piDesktop.dbTxMode";
   const RECORD_KEY = "piDesktop.dbRecordView";
   const RESULT_MAX_ROWS = 1000;
+  const SORT_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
   function create({ ctx, panel, tab, result }) {
     const g = {
@@ -27,6 +31,13 @@ window.DbGrid = (() => {
       menuCtx: null, // 右键菜单上下文（单元格过滤 / 关联行）
       fks: null, // 外键（跳转关联行）
       seq: 0,
+      disposed: false,
+      renderToken: 0,
+      renderedRows: 0,
+      chunkState: null,
+      chunkRafHandle: null,
+      chunkFallbackHandle: null,
+      hadRowFilter: false,
     };
     g.el.className = "dbg";
     g.el.tabIndex = -1; // 让 Delete / Alt+Insert 等快捷键可冒泡到网格
@@ -39,6 +50,8 @@ window.DbGrid = (() => {
       el: g.el,
       refresh: () => load(g),
       dispose: () => {
+        g.disposed = true;
+        cancelChunkRender(g);
         closeRowMenu(g);
         if (g.autoTimer) clearTimeout(g.autoTimer);
       },
@@ -258,22 +271,34 @@ window.DbGrid = (() => {
     if (!order) return rows;
     const dir = order.dir === "desc" ? -1 : 1;
     const col = order.column;
-    const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-    return rows
-      .map((row, i) => ({ row, i }))
-      .sort((a, b) => {
-        const x = a.row[col];
-        const y = b.row[col];
-        const xn = x === null || x === undefined;
-        const yn = y === null || y === undefined;
-        if (xn || yn) return xn && yn ? a.i - b.i : xn ? 1 : -1;
-        let cmp;
-        if (typeof x === "number" && typeof y === "number") cmp = x - y;
-        else if (!Number.isNaN(Number(x)) && !Number.isNaN(Number(y)) && String(x).trim() !== "" && String(y).trim() !== "") cmp = Number(x) - Number(y);
-        else cmp = collator.compare(String(typeof x === "object" ? JSON.stringify(x) : x), String(typeof y === "object" ? JSON.stringify(y) : y));
-        return cmp * dir || a.i - b.i;
-      })
-      .map((it) => it.row);
+    // 预提取排序键（Schwartzian transform），避免 O(N log N) 比较期重复创建 Collator/Number/String。
+    const keyed = rows.map((row, i) => {
+      const v = row[col];
+      if (v === null || v === undefined) return { row, i, isNull: true, isNum: false, num: 0, str: "" };
+      if (typeof v === "number") {
+        return Number.isNaN(v)
+          ? { row, i, isNull: false, isNum: false, num: 0, str: "NaN" }
+          : { row, i, isNull: false, isNum: true, num: v, str: "" };
+      }
+      if (typeof v === "object") {
+        return { row, i, isNull: false, isNum: false, num: 0, str: JSON.stringify(v) };
+      }
+      const s = String(v);
+      const trimmed = s.trim();
+      if (trimmed !== "") {
+        const n = Number(trimmed);
+        if (!Number.isNaN(n)) return { row, i, isNull: false, isNum: true, num: n, str: s };
+      }
+      return { row, i, isNull: false, isNum: false, num: 0, str: s };
+    });
+    keyed.sort((a, b) => {
+      if (a.isNull || b.isNull) return a.isNull && b.isNull ? a.i - b.i : a.isNull ? 1 : -1;
+      let cmp;
+      if (a.isNum && b.isNum) cmp = a.num - b.num;
+      else cmp = SORT_COLLATOR.compare(a.isNum ? (a.str || String(a.num)) : a.str, b.isNum ? (b.str || String(b.num)) : b.str);
+      return cmp * dir || a.i - b.i;
+    });
+    return keyed.map((it) => it.row);
   }
 
   /** 自动刷新（PyCharm Update Interval）：仅定时重拉当前页，不打断待提交更改 */
@@ -318,21 +343,113 @@ window.DbGrid = (() => {
   // 渲染
   // ---------------------------------------------------------------------------
 
-  function renderTable(g) {
+  function clearChunkTimers(g) {
+    if (g.chunkRafHandle != null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(g.chunkRafHandle);
+      g.chunkRafHandle = null;
+    }
+    if (g.chunkFallbackHandle != null) {
+      clearTimeout(g.chunkFallbackHandle);
+      g.chunkFallbackHandle = null;
+    }
+  }
+
+  function cancelChunkRender(g) {
+    clearChunkTimers(g);
+    g.chunkState = null;
+  }
+
+  function appendRowChunk(g, limitCount) {
+    const state = g.chunkState;
+    if (g.disposed || !state || state.token !== g.renderToken || !state.tbody) {
+      cancelChunkRender(g);
+      return;
+    }
     const { tab } = g;
+    const rows = tab.rows || [];
+    const end = Math.min(rows.length, state.nextRow + limitCount);
+    if (end > state.nextRow) {
+      const html = rowsRangeHtml(g, tab, state.colInfo, state.nextRow, end);
+      state.tbody.insertAdjacentHTML("beforeend", html);
+      state.nextRow = end;
+      g.renderedRows = end;
+    }
+    if (state.nextRow >= rows.length) {
+      if (tab.newRows && tab.newRows.length) {
+        state.tbody.insertAdjacentHTML("beforeend", tab.newRows.map((nr, ni) => newRowHtml(tab, state.colInfo, nr, ni)).join(""));
+      }
+      cancelChunkRender(g);
+      return;
+    }
+    scheduleNextChunk(g);
+  }
+
+  function scheduleNextChunk(g) {
+    if (g.disposed || !g.chunkState || g.chunkRafHandle != null || g.chunkFallbackHandle != null) return;
+    const run = () => {
+      clearChunkTimers(g);
+      appendRowChunk(g, ROW_CHUNK_SIZE);
+    };
+    if (typeof requestAnimationFrame === "function" && (!document || !document.hidden)) {
+      g.chunkRafHandle = requestAnimationFrame(run);
+      // Electron 窗口被遮挡或隐藏时 rAF 可能被 Chromium 暂停：保底短定时器避免停在首批 80 行。
+      g.chunkFallbackHandle = setTimeout(run, 32);
+    } else {
+      g.chunkFallbackHandle = setTimeout(run, 0);
+    }
+  }
+
+  function flushPendingRows(g) {
+    if (!g.chunkState) return;
+    const state = g.chunkState;
+    clearChunkTimers(g);
+    g.chunkState = null;
+    if (g.disposed || state.token !== g.renderToken || !state.tbody) return;
+    const { tab } = g;
+    const rows = tab.rows || [];
+    if (state.nextRow < rows.length) {
+      state.tbody.insertAdjacentHTML("beforeend", rowsRangeHtml(g, tab, state.colInfo, state.nextRow, rows.length));
+      g.renderedRows = rows.length;
+    }
+    if (tab.newRows && tab.newRows.length) {
+      state.tbody.insertAdjacentHTML("beforeend", tab.newRows.map((nr, ni) => newRowHtml(tab, state.colInfo, nr, ni)).join(""));
+    }
+  }
+
+  function renderTable(g, { sync = false } = {}) {
+    cancelChunkRender(g);
+    const token = ++g.renderToken;
+    const { tab } = g;
+    const scrollWrap = g.el.querySelector(".dbg-scroll");
+    const prevScrollTop = scrollWrap ? scrollWrap.scrollTop : 0;
+    const prevScrollLeft = scrollWrap ? scrollWrap.scrollLeft : 0;
     const table = g.el.querySelector(".dbg-table");
     const empty = g.el.querySelector(".dbg-empty");
     const cols = tab.columns.filter((c) => !tab.hiddenCols.has(c.name));
-    table.innerHTML = theadHtml(tab, cols) + tbodyHtml(tab, cols);
-    empty.hidden = !!(tab.rows && tab.rows.length);
-    if (!tab.rows || !tab.rows.length) {
+    const colInfo = cols.map((c) => ({
+      name: c.name,
+      escName: escapeHtml(c.name),
+      isFk: !!(tab.fkCols && tab.fkCols.has(c.name)),
+    }));
+    const rows = tab.rows || [];
+    const hasFilter = !!(g.findText && g.findText.trim()) || g.localFilters.size > 0;
+    const preserveDeepViewport = prevScrollTop > 0 || !!(g.activeCell && g.activeCell.ri != null && g.activeCell.ri >= INITIAL_ROW_CHUNK);
+    const chunked = !sync && !hasFilter && !preserveDeepViewport && rows.length > INITIAL_ROW_CHUNK && !(tab.newRows && tab.newRows.length);
+    const firstEnd = chunked ? INITIAL_ROW_CHUNK : rows.length;
+    const initialBody = rowsRangeHtml(g, tab, colInfo, 0, firstEnd) +
+      (chunked ? "" : tab.newRows.map((nr, ni) => newRowHtml(tab, colInfo, nr, ni)).join(""));
+    table.innerHTML = theadHtml(tab, cols) + `<tbody>${initialBody}</tbody>`;
+    g.renderedRows = firstEnd;
+    empty.hidden = !!rows.length;
+    if (!rows.length) {
       empty.textContent = tab.loadError ? "" : "没有数据 —— 调整过滤条件或添加一行";
     } else {
       empty.textContent = "";
     }
-    table.querySelectorAll("th[data-col]").forEach((th) => {
-      th.addEventListener("click", () => toggleSort(g, th.dataset.col));
-    });
+    if (chunked) {
+      g.chunkState = { token, colInfo, nextRow: firstEnd, tbody: table.tBodies[0] || table.querySelector("tbody") };
+      scheduleNextChunk(g);
+    }
     applyRowVisibility(g);
     applySelection(g);
     if (g.activeCell) {
@@ -341,6 +458,10 @@ window.DbGrid = (() => {
         : `td[data-ri="${g.activeCell.ri}"][data-col="${CSS.escape(g.activeCell.col || "")}"]`;
       const td = g.activeCell.col ? table.querySelector(sel) : null;
       if (td) td.classList.add("active-cell");
+    }
+    if (scrollWrap && (prevScrollTop > 0 || prevScrollLeft > 0)) {
+      scrollWrap.scrollTop = prevScrollTop;
+      scrollWrap.scrollLeft = prevScrollLeft;
     }
   }
 
@@ -366,40 +487,49 @@ window.DbGrid = (() => {
       .join("")}</tr></thead>`;
   }
 
-  function tbodyHtml(tab, cols) {
-    const rows = (tab.rows || [])
-      .map((row, ri) => rowHtml(tab, cols, row, ri))
-      .join("");
-    const news = tab.newRows
-      .map((nr, ni) => newRowHtml(tab, cols, nr, ni))
-      .join("");
-    return `<tbody>${rows}${news}</tbody>`;
-  }
-
-  function rowHtml(tab, cols, row, ri) {
-    const edited = tab.edits.get(ri) || {};
-    const deleted = tab.deleted.has(ri);
-    const cells = cols
-      .map((c) => {
-        const change = edited[c.name];
+  function rowsRangeHtml(g, tab, colInfo, start, end) {
+    const rows = tab.rows || [];
+    const parts = new Array(Math.max(0, end - start));
+    const offset = tab.page * tab.pageSize;
+    const hasEdits = tab.edits && tab.edits.size > 0;
+    const hasDeleted = tab.deleted && tab.deleted.size > 0;
+    const hasSelected = g.selectedRows && g.selectedRows.size > 0;
+    const activeRi = g.activeCell && g.activeCell.ni == null ? g.activeCell.ri : -1;
+    const activeCol = activeRi >= 0 ? g.activeCell.col : null;
+    const jumpHtml = `<button class="dbg-fk-jump" data-gaction="fk-jump" data-tip="打开关联行" aria-label="打开关联行">${DbViews.icon("jump")}</button>`;
+    for (let ri = start; ri < end; ri++) {
+      const row = rows[ri];
+      const edited = hasEdits ? tab.edits.get(ri) : null;
+      const deleted = hasDeleted && tab.deleted.has(ri);
+      const selected = hasSelected && g.selectedRows.has(ri);
+      const isRowActive = ri === activeRi;
+      let cells = "";
+      for (let ci = 0; ci < colInfo.length; ci++) {
+        const c = colInfo[ci];
+        const change = edited ? edited[c.name] : null;
         const val = change ? change.value : row[c.name];
         const isNull = change ? change.isNull : val === null;
-        const fk = tab.fkCols && tab.fkCols.has(c.name) && !isNull && val !== undefined;
-        const cls = ["dbg-cell", change ? "edited" : "", deleted ? "deleted" : "", fk ? "fk" : ""].join(" ");
-        const jump = fk ? `<button class="dbg-fk-jump" data-gaction="fk-jump" data-tip="打开关联行" aria-label="打开关联行">${DbViews.icon("jump")}</button>` : "";
-        return `<td class="${cls}" data-ri="${ri}" data-col="${escapeHtml(c.name)}">${cellDisplay(val, isNull)}${jump}</td>`;
-      })
-      .join("");
-    return `<tr class="${deleted ? "row-deleted" : ""}" data-row="${ri}"><td class="dbg-rn">${ri + 1 + tab.page * tab.pageSize}</td>${cells}</tr>`;
+        const fk = c.isFk && !isNull && val !== undefined;
+        let cls = "dbg-cell";
+        if (change) cls += " edited";
+        if (deleted) cls += " deleted";
+        if (fk) cls += " fk";
+        if (isRowActive && c.name === activeCol) cls += " active-cell";
+        cells += `<td class="${cls}" data-ri="${ri}" data-col="${c.escName}">${cellDisplay(val, isNull)}${fk ? jumpHtml : ""}</td>`;
+      }
+      const trCls = deleted ? (selected ? "row-deleted selected" : "row-deleted") : (selected ? "selected" : "");
+      parts[ri - start] = `<tr${trCls ? ` class="${trCls}"` : ""} data-row="${ri}"><td class="dbg-rn">${ri + 1 + offset}</td>${cells}</tr>`;
+    }
+    return parts.join("");
   }
 
-  function newRowHtml(tab, cols, nr, ni) {
-    const cells = cols
+  function newRowHtml(tab, colInfo, nr, ni) {
+    const cells = colInfo
       .map((c) => {
         // 未填的列显示 <默认>：INSERT 时该列不出现，走 DEFAULT（自增列因此能正常工作）
         const unset = !(c.name in nr.values);
         const disp = unset ? '<span class="dbv-null">&lt;默认&gt;</span>' : cellDisplay(nr.values[c.name], nr.values[c.name] === null);
-        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${escapeHtml(c.name)}">${disp}</td>`;
+        return `<td class="dbg-cell new" data-ni="${ni}" data-col="${c.escName}">${disp}</td>`;
       })
       .join("");
     return `<tr class="row-new" data-new="${ni}"><td class="dbg-rn">＋</td>${cells}</tr>`;
@@ -409,22 +539,48 @@ window.DbGrid = (() => {
   function cellDisplay(val, isNull) {
     if (isNull || val === null || val === undefined) return '<span class="dbv-null">&lt;null&gt;</span>';
     if (typeof val === "boolean") return `<span class="dbv-bool ${val}">${val}</span>`;
-    if (typeof val === "number") return `<span class="dbv-num">${escapeHtml(String(val))}</span>`;
+    if (typeof val === "number") return `<span class="dbv-num">${String(val)}</span>`;
     const s = String(val);
-    if (looksLikeJson(s)) {
+    if (looksLikeJsonFast(s)) {
       return `<span class="dbv-json" data-json="1" data-tip="点击展开 JSON">${s.length > 40 ? escapeHtml(s.slice(0, 40)) + "…" : escapeHtml(s)}</span>`;
     }
     if (s.length > CELL_TEXT_LIMIT) {
-      return `<span class="dbv-text" data-tip="${escapeHtml(s)}">${escapeHtml(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
+      const tip = s.length > CELL_TIP_LIMIT ? escapeHtml(s.slice(0, CELL_TIP_LIMIT)) + "…" : escapeHtml(s);
+      return `<span class="dbv-text" data-tip="${tip}">${escapeHtml(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
     }
     return `<span class="dbv-text">${escapeHtml(s)}</span>`;
   }
 
+  /** 表格单元格渲染期的零解析 JSON 形态快检，避免逐格 JSON.parse 阻塞主线程。 */
+  function looksLikeJsonFast(s) {
+    const len = s.length;
+    if (len < 2) return false;
+    let start = 0;
+    while (start < len && s.charCodeAt(start) <= 32) start++;
+    if (start >= len) return false;
+    let end = len - 1;
+    while (end > start && s.charCodeAt(end) <= 32) end--;
+    const first = s.charCodeAt(start);
+    const last = s.charCodeAt(end);
+    if (first === 123 && last === 125) {
+      let next = start + 1;
+      while (next < end && s.charCodeAt(next) <= 32) next++;
+      return next === end || s.charCodeAt(next) === 34;
+    }
+    if (first === 91 && last === 93) {
+      let next = start + 1;
+      while (next < end && s.charCodeAt(next) <= 32) next++;
+      if (next === end) return true;
+      const ch = s.charCodeAt(next);
+      return ch === 34 || ch === 123 || ch === 91 || ch === 45 || ch === 116 || ch === 102 || ch === 110 || (ch >= 48 && ch <= 57);
+    }
+    return false;
+  }
+
   function looksLikeJson(s) {
-    const t = s.trim();
-    if (!((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]")))) return false;
+    if (!looksLikeJsonFast(s)) return false;
     try {
-      JSON.parse(t);
+      JSON.parse(s);
       return true;
     } catch {
       return false;
@@ -697,6 +853,7 @@ window.DbGrid = (() => {
       } else return;
       tCi = cols.length - 1;
     }
+    if (tRi != null && tRi >= g.renderedRows && g.chunkState) flushPendingRows(g);
     const sel = tNi !== null && tNi !== undefined
       ? `td[data-ni="${tNi}"][data-col="${CSS.escape(cols[tCi])}"]`
       : `td[data-ri="${tRi}"][data-col="${CSS.escape(cols[tCi])}"]`;
@@ -1567,11 +1724,34 @@ window.DbGrid = (() => {
   function applyRowVisibility(g) {
     const { tab } = g;
     const needle = (g.findText || "").trim().toLowerCase();
+    const hasFilter = !!needle || g.localFilters.size > 0;
+    if (!hasFilter) {
+      if (g.hadRowFilter) {
+        g.hadRowFilter = false;
+        for (const tr of g.el.querySelectorAll("tr[data-row], tr[data-new]")) {
+          if (tr.hidden) tr.hidden = false;
+        }
+      }
+      renderLocalFilterBar(g, (tab.rows || []).length);
+      return;
+    }
+    flushPendingRows(g);
+    g.hadRowFilter = true;
+    const cols = visibleColumns(tab);
     let visible = 0;
     for (const tr of g.el.querySelectorAll("tr[data-row]")) {
       const ri = Number(tr.dataset.row);
-      const text = visibleColumns(tab).map((c) => cellRawText(tab, ri, c.name)).join(" ");
-      const show = (!needle || text.toLowerCase().includes(needle)) && matchesLocalFilters(tab, ri, g.localFilters);
+      let show = matchesLocalFilters(tab, ri, g.localFilters);
+      if (show && needle) {
+        let hit = false;
+        for (let ci = 0; ci < cols.length; ci++) {
+          if (cellRawText(tab, ri, cols[ci].name).toLowerCase().includes(needle)) {
+            hit = true;
+            break;
+          }
+        }
+        show = hit;
+      }
       tr.hidden = !show;
       if (show) visible++;
     }
@@ -1668,15 +1848,24 @@ window.DbGrid = (() => {
     const { ctx, tab } = g;
     if (g.transferBusy) return ctx.toast("正在执行导入/导出，请稍候…", "info", 1800);
     if (tab.allowInsert === false) return ctx.toast("只读数据源不能导入", "warning", 2200);
-    if (window.DbImport && ctx.api.dbPickImportFile) {
+    if (ctx.api.dbPickImportFile) {
       g.transferBusy = true;
       try {
-        const r = await DbImport.open({ ctx, tab, host: g.el.closest("#db-panel") || document.body });
-        if (r) load(g);
+        if (!window.DbImport && window.LazyPanels && typeof window.LazyPanels.loadScript === "function") {
+          try {
+            await window.LazyPanels.loadScript("db-import.js");
+          } catch {
+            // 加载失败时回退到简易直导路径
+          }
+        }
+        if (window.DbImport) {
+          const r = await window.DbImport.open({ ctx, tab, host: g.el.closest("#db-panel") || document.body });
+          if (r) load(g);
+          return;
+        }
       } finally {
         g.transferBusy = false;
       }
-      return;
     }
     const columns = visibleColumns(tab).map((c) => c.name);
     const ok = await ctx.confirmDialog({
@@ -1902,6 +2091,7 @@ window.DbGrid = (() => {
   function focusCell(g, ri, col) {
     const tab = g.tab;
     if (!tab.rows || !tab.rows[ri] || !col) return;
+    if (ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
     g.selectionMode = "cell";
     g.selectedRows.clear();
     g.selectedRows.add(ri);
@@ -1951,7 +2141,21 @@ window.DbGrid = (() => {
     bindRecord(g);
     const { el } = g;
 
+    const scrollWrap = el.querySelector(".dbg-scroll");
+    if (scrollWrap) {
+      scrollWrap.addEventListener("scroll", () => {
+        if (g.chunkState && scrollWrap.scrollTop + scrollWrap.clientHeight >= scrollWrap.scrollHeight - 400) {
+          flushPendingRows(g);
+        }
+      }, { passive: true });
+    }
+
     el.addEventListener("click", (ev) => {
+      const sortTh = ev.target.closest("th[data-col]");
+      if (sortTh) {
+        toggleSort(g, sortTh.dataset.col);
+        return;
+      }
       const aggItem = ev.target.closest("[data-agg-copy]");
       if (aggItem) {
         copyText(aggItem.dataset.aggCopy, "已复制", 1200);
@@ -2147,6 +2351,7 @@ window.DbGrid = (() => {
           // Shift+↑↓：扩展行选区（同列合计跟着变）
           const total = (g.tab.rows || []).length;
           const ri = Math.max(0, Math.min(total - 1, g.activeCell.ri + (ev.key === "ArrowUp" ? -1 : 1)));
+          if (ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
           g.activeCell = { ...g.activeCell, ri };
           rangeSelect(g, g.anchorRow >= 0 ? g.anchorRow : ri, ri);
           const td = g.el.querySelector(`td[data-ri="${ri}"][data-col="${CSS.escape(g.activeCell.col)}"]`);
@@ -2157,6 +2362,7 @@ window.DbGrid = (() => {
         moveActive(g, ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0, ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : 0);
       } else if ((ev.key === "Enter" || ev.key === "F2") && g.activeCell && g.activeCell.col) {
         const ac = g.activeCell;
+        if (ac.ri != null && ac.ri >= g.renderedRows && g.chunkState) flushPendingRows(g);
         const td = ac.ni != null
           ? g.el.querySelector(`td[data-ni="${ac.ni}"][data-col="${CSS.escape(ac.col)}"]`)
           : g.el.querySelector(`td[data-ri="${ac.ri}"][data-col="${CSS.escape(ac.col)}"]`);

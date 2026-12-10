@@ -187,7 +187,15 @@ function serializeWrites(fn) {
 // ---------------------------------------------------------------------------
 
 const rootCache = new Map(); // cwd -> { root, at }
+const gitDirCache = new Map(); // root -> { dir, at }
 const ROOT_CACHE_TTL = 60000;
+const ROOT_CACHE_LIMIT = 64;
+
+function setBoundedCache(cache, key, value) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > ROOT_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+}
 
 async function repoRoot(cwd) {
   const hit = rootCache.get(cwd);
@@ -195,12 +203,25 @@ async function repoRoot(cwd) {
   const r = await runGit(["rev-parse", "--show-toplevel"], cwd);
   if (r.code !== 0) return null;
   const root = r.stdout.trim();
-  if (root) rootCache.set(cwd, { root, at: Date.now() });
+  if (root) setBoundedCache(rootCache, cwd, { root, at: Date.now() });
   return root || null;
+}
+
+async function resolveGitDir(root) {
+  const hit = gitDirCache.get(root);
+  if (hit && Date.now() - hit.at < ROOT_CACHE_TTL) return hit.dir;
+  const r = await runGit(["rev-parse", "--absolute-git-dir"], root);
+  if (r.code !== 0) throw new Error(shortErr(r));
+  const dir = r.stdout.trim();
+  if (dir) setBoundedCache(gitDirCache, root, { dir, at: Date.now() });
+  return dir;
 }
 
 /** 失效缓存（clone/ init 等结构变化后调用） */
 function invalidateRoot(cwd) {
+  const hit = rootCache.get(cwd);
+  if (hit && hit.root) gitDirCache.delete(hit.root);
+  gitDirCache.delete(cwd);
   rootCache.delete(cwd);
 }
 
@@ -270,22 +291,21 @@ function parseBranchHeader(header, result) {
 // 查询 API
 // ---------------------------------------------------------------------------
 
-/** 使用 Git 解析实际管理目录，兼容 linked worktree。 */
+/** 使用 Git 解析实际管理目录，兼容 linked worktree（已按 root 缓存，避免每次 status 额外起子进程）。 */
 async function operationState(root) {
-  const r = await runGit(["rev-parse", "--absolute-git-dir"], root);
-  if (r.code !== 0) throw new Error(shortErr(r));
-  const dir = r.stdout.trim();
+  const dir = await resolveGitDir(root);
   const markers = [["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
     ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"]];
-  for (const [marker, operation] of markers) {
+  const results = await Promise.all(markers.map(async ([marker, operation]) => {
     try {
       await fsp.stat(path.join(dir, marker));
       return operation;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
+      return null;
     }
-  }
-  return null;
+  }));
+  return results.find(Boolean) || null;
 }
 
 /** 仓库状态总览：分支 / upstream / 领先落后 / 变更文件分组 */
@@ -428,9 +448,10 @@ async function branches(cwd) {
   const root = await repoRoot(cwd);
   if (!root) return { ok: false, error: "当前项目不是 git 仓库", notRepo: true };
   const fmt = "%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(objectname:short)%00%(subject)%00%(committerdate:unix)";
-  const [localRes, remoteRes] = await Promise.all([
+  const [localRes, remoteRes, tagRes] = await Promise.all([
     runGit(["for-each-ref", `--format=${fmt}`, "refs/heads/"], root),
     runGit(["for-each-ref", `--format=${fmt}`, "refs/remotes/"], root),
+    runGit(["for-each-ref", "--format=%(refname:short)", "--sort=-creatordate", "refs/tags/"], root),
   ]);
   if (localRes.code !== 0) return { ok: false, error: shortErr(localRes) };
   const parseRefLine = (line, isRemote) => {
@@ -451,7 +472,6 @@ async function branches(cwd) {
       time: Number(time) || 0, // 提交时间（Unix 秒）；相对时间由界面按中文格式化
     };
   };
-  const tagRes = await runGit(["for-each-ref", "--format=%(refname:short)", "--sort=-creatordate", "refs/tags/"], root);
   return {
     ok: true,
     root,
@@ -533,9 +553,9 @@ async function logRevisions(root, branch) {
  * 未推送提交 = 从起点可达、但任何远端分支都不可达的提交。同一遍历顺序下，窗口
  * （前 skip + limit 条）内的未推送提交一定落在 rev-list 的前 skip + limit 条里，截取不会漏标。
  */
-async function markPushedState(root, commits, { window, revisions }) {
+async function markPushedState(root, commits, { window, revisions, remotesResult = null }) {
   if (!commits.length) return;
-  const remotes = await runGit(["remote"], root);
+  const remotes = remotesResult || await runGit(["remote"], root);
   if (remotes.code !== 0 || !remotes.stdout.trim()) return;
   const r = await runGit(["rev-list", "--date-order", `--max-count=${window}`, ...revisions, "--not", "--remotes", "--"], root);
   if (r.code !== 0) return;
@@ -584,7 +604,10 @@ async function log(cwd, { limit = DEFAULT_LOG_LIMIT, skip = 0, branch = "" } = {
     ...revisions,
     "--",
   ];
-  const r = await runGit(args, root);
+  const [r, remotesResult] = await Promise.all([
+    runGit(args, root),
+    runGit(["remote"], root),
+  ]);
   if (r.code !== 0) {
     // 空仓库（尚无提交）不视为错误
     if (/does not have any commits|bad default revision|unknown revision/i.test(r.stderr)) {
@@ -595,7 +618,7 @@ async function log(cwd, { limit = DEFAULT_LOG_LIMIT, skip = 0, branch = "" } = {
   const commits = parseLogRecords(r.stdout);
   const hasMore = commits.length > maxCount;
   if (hasMore) commits.length = maxCount;
-  await markPushedState(root, commits, { window: offset + maxCount, revisions });
+  await markPushedState(root, commits, { window: offset + maxCount, revisions, remotesResult });
   return { ok: true, root, commits, hasMore, skip: offset };
 }
 

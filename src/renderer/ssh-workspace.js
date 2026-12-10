@@ -76,6 +76,10 @@ window.SshWorkspace = (() => {
   let creatingShellCount = 0;
   let resizeObserver = null;
   let ctxMenu = null;
+  let lastConnectionsAt = 0;
+  let lastLandingSig = "";
+  let lastTabsSig = "";
+  const CONNECTIONS_FRESH_MS = 5000;
 
   const $ = (selector, root) => (root || panel()).querySelector(selector);
   const panel = () => document.getElementById("ssh-panel");
@@ -128,19 +132,22 @@ window.SshWorkspace = (() => {
   /** 单引号包裹，供粘贴到 shell。 */
   const shellQuote = (value) => (/^[\w./@%+=:,-]+$/.test(value) ? value : `'${String(value).replace(/'/g, "'\\''")}'`);
 
-  function cssVar(name, fallback) {
-    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  function cssVar(name, fallback, style = null) {
+    const resolved = style || getComputedStyle(document.documentElement);
+    const value = resolved.getPropertyValue(name).trim();
     return value || fallback;
   }
 
   function terminalTheme() {
+    const style = getComputedStyle(document.documentElement);
+    const v = (name, fallback) => cssVar(name, fallback, style);
     return {
-      background: cssVar("--bg", "#111113"),
-      foreground: cssVar("--text", "#e7e7ea"),
-      cursor: cssVar("--text", "#e7e7ea"),
-      cursorAccent: cssVar("--bg", "#111113"),
-      selectionBackground: cssVar("--accent-soft", "rgba(110,168,254,.2)"),
-      black: "#161619", red: cssVar("--red", "#ff5f57"), green: cssVar("--green", "#32d74b"), yellow: cssVar("--yellow", "#ffd60a"),
+      background: v("--bg", "#111113"),
+      foreground: v("--text", "#e7e7ea"),
+      cursor: v("--text", "#e7e7ea"),
+      cursorAccent: v("--bg", "#111113"),
+      selectionBackground: v("--accent-soft", "rgba(110,168,254,.2)"),
+      black: "#161619", red: v("--red", "#ff5f57"), green: v("--green", "#32d74b"), yellow: v("--yellow", "#ffd60a"),
       blue: "#5e9cff", magenta: "#c586c0", cyan: "#4ec9b0", white: "#d7d7da",
       brightBlack: "#74747c", brightRed: "#ff817a", brightGreen: "#69e17d", brightYellow: "#ffe36e",
       brightBlue: "#8bb8ff", brightMagenta: "#d9a0d4", brightCyan: "#7de1cb", brightWhite: "#ffffff",
@@ -219,10 +226,14 @@ window.SshWorkspace = (() => {
     visible = true;
     panel().classList.remove("hidden");
     showActive();
-    scheduleFit(true, { immediate: true });
+    if (conns.get(activeConnId)) scheduleFit(true, { immediate: true });
     if (options && options.connectionId) return open(options.connectionId, { path: options.path || "" });
+    if (lastConnectionsAt && Date.now() - lastConnectionsAt < CONNECTIONS_FRESH_MS) {
+      return Promise.resolve();
+    }
     return refreshConnections().then(() => {
-      renderLanding();
+      if (!visible) return;
+      if (!conns.get(activeConnId)) renderLanding();
       renderTabs();
     });
   }
@@ -260,6 +271,7 @@ window.SshWorkspace = (() => {
         ctx.state.sshConnections = result.connections || [];
         ctx.state.sshForwards = result.forwards || [];
         ctx.state.sshRuntime = result.runtime || ctx.state.sshRuntime;
+        lastConnectionsAt = Date.now();
       }
     } catch { /* 沿用已有快照 */ }
   }
@@ -275,15 +287,21 @@ window.SshWorkspace = (() => {
   function renderTabs() {
     const root = $("[data-sshw-tabs]");
     if (!root) return;
-    root.innerHTML = [...conns.values()].map((conn) => {
+    const entries = [...conns.values()].map((conn) => {
       const live = [...conn.shells.values()].some((shell) => !shell.exited);
       const status = conn.error ? "error" : conn.opening ? "pending" : live ? "live" : "idle";
-      return `<div class="sshw-tab${conn.id === activeConnId ? " active" : ""}" role="tab" aria-selected="${conn.id === activeConnId}" tabindex="0" data-sshw-tab="${esc(conn.id)}">` +
-        `<span class="sshw-dot ${status}"></span>` +
-        `<span class="sshw-tab-name">${esc(conn.connection.name)}</span>` +
-        `<button class="sshw-tab-close" data-sshw-close-conn="${esc(conn.id)}" data-tip="关闭连接（断开全部终端）" aria-label="关闭连接">${ICONS.close}</button>` +
-      `</div>`;
-    }).join("");
+      return { id: conn.id, name: conn.connection.name, status, active: conn.id === activeConnId };
+    });
+    const sig = entries.map((item) => `${item.id}:${item.status}:${item.active}:${item.name}`).join("|");
+    if (sig === lastTabsSig) return;
+    lastTabsSig = sig;
+    root.innerHTML = entries.map((item) =>
+      `<div class="sshw-tab${item.active ? " active" : ""}" role="tab" aria-selected="${item.active}" tabindex="0" data-sshw-tab="${esc(item.id)}">` +
+        `<span class="sshw-dot ${item.status}"></span>` +
+        `<span class="sshw-tab-name">${esc(item.name)}</span>` +
+        `<button class="sshw-tab-close" data-sshw-close-conn="${esc(item.id)}" data-tip="关闭连接（断开全部终端）" aria-label="关闭连接">${ICONS.close}</button>` +
+      `</div>`
+    ).join("");
   }
 
   function togglePicker(anchor) {
@@ -344,10 +362,13 @@ window.SshWorkspace = (() => {
   // 未打开连接时：已保存连接列表
   // ---------------------------------------------------------------------------
 
-  function renderLanding() {
+  function renderLanding({ force = false } = {}) {
     const root = $("[data-sshw-landing]");
     if (!root) return;
     const connections = savedConnections();
+    const sig = connections.map((c) => `${c.id}:${c.name}:${c.username}:${c.host}:${c.port}:${conns.has(c.id)}`).join("|");
+    if (!force && sig === lastLandingSig && root.childElementCount > 0) return;
+    lastLandingSig = sig;
     root.innerHTML =
       `<div class="sshw-landing-inner ui-empty-state">` +
         `<span class="ui-empty-state-icon">${ICONS.ssh}</span>` +

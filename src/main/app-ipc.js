@@ -97,10 +97,10 @@ function resolveInitialCapabilities(config, modelsStore, antigravityAcp) {
   };
 }
 
-function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, resolvePiCli, getProjectState, appearanceStore, modelsStore, antigravityAcp, emptyProjectCwd, resolveStartupCwd, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
+function registerInitIpc({ ipcMain, app, getStartupRecoveryResult, getStartupWarnings, loadConfig, configStore, resolvePiCli, getProjectState, appearanceStore, modelsStore, antigravityAcp, emptyProjectCwd, resolveStartupCwd, sessionStorageResult, getSystemProxyEnabled, getSystemProxyUrl }) {
   ipcMain.handle("app:init", async () => {
     // 中断会话恢复完成前也要立即返回：结果带 pending 标记，完成后由 __restart_recovery__ 事件补发。
-    const config = loadConfig();
+    const config = configStore && typeof configStore.load === "function" ? configStore.load() : loadConfig();
     const cliPath = resolvePiCli();
     const projectState = getProjectState();
     const startupWarnings = typeof getStartupWarnings === "function" ? getStartupWarnings() : [];

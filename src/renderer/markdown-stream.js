@@ -4,6 +4,17 @@
 // 流式渲染时只增量追加已稳定的块，末尾活动块独立更新；对切在围栏、表格分隔行或链接中的分片保持容错。
 {
   const streams = new WeakMap();
+  const fenceCloseReCache = new Map();
+
+  function fenceCloseRe(fenceChar, fenceLen) {
+    const key = `${fenceChar}:${fenceLen}`;
+    let re = fenceCloseReCache.get(key);
+    if (!re) {
+      re = new RegExp(`(?:^|\\n)[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*(?:\\n|$)`);
+      fenceCloseReCache.set(key, re);
+    }
+    return re;
+  }
 
   function parseFenceStart(line) {
     const match = String(line || "").match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n`]*)$/);
@@ -49,8 +60,7 @@
     const fenceChar = header[1][0];
     const fenceLen = header[1].length;
     const rest = tail.slice(header[0].length);
-    const closeRe = new RegExp(`(?:^|\\n)[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*(?:\\n|$)`);
-    return closeRe.test(rest) ? null : header[0];
+    return fenceCloseRe(fenceChar, fenceLen).test(rest) ? null : header[0];
   }
 
   function updateTail(el, record, tail, decorate) {

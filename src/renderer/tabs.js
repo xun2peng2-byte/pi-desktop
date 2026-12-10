@@ -86,18 +86,37 @@ window.WorkspaceTabs = (() => {
   // 视图切换（会话视图 / Git / 数据库 / 空状态 互斥）
   // ---------------------------------------------------------------------------
 
+  let currentViewKind = null;
+  let navItemsCache = null;
+
+  function clearInactivePanel(prevKind, nextKind) {
+    if (!prevKind || prevKind === nextKind) return;
+    if (prevKind === "db" && nextKind !== "db" && window.DbPanel) {
+      window.DbPanel.dismissTransientUi?.();
+      window.DbPanel.clearContext?.();
+    } else if (prevKind === "usage" && nextKind !== "usage" && window.UsagePanel) {
+      if (window.UsagePanel.clearContext) window.UsagePanel.clearContext();
+      else window.UsagePanel.closeContext();
+    } else if (prevKind === "ssh" && nextKind !== "ssh" && window.SshWorkspace) {
+      window.SshWorkspace.clearContext();
+    } else if (prevKind === "terminal" && nextKind !== "terminal" && window.TerminalWorkspace) {
+      window.TerminalWorkspace.clearContext();
+    } else if (isArtifactKind(prevKind) && !isArtifactKind(nextKind) && window.ArtifactsPanel) {
+      window.ArtifactsPanel.clearContext();
+    } else if (prevKind === "subagent" && nextKind !== "subagent" && window.SubagentPanel) {
+      window.SubagentPanel.clearContext?.();
+    } else if (prevKind === "git" && nextKind !== "git" && window.GitPanel) {
+      window.GitPanel.clearContext();
+    }
+  }
+
   function showView(kind, tab) {
-    if (kind === "session" && document.body.dataset.view === "session" && !$("session-view")?.classList.contains("hidden")) {
+    const prevKind = currentViewKind || document.body.dataset.view || null;
+    if (kind === "session" && prevKind === "session" && !$("session-view")?.classList.contains("hidden")) {
       return;
     }
-    if (kind !== "db" && window.DbPanel && window.DbPanel.dismissTransientUi) {
-      window.DbPanel.dismissTransientUi();
-    }
-    if (kind !== "usage" && window.UsagePanel) window.UsagePanel.closeContext();
-    if (kind !== "ssh" && window.SshWorkspace) window.SshWorkspace.clearContext();
-    if (kind !== "terminal" && window.TerminalWorkspace) window.TerminalWorkspace.clearContext();
-    if (!isArtifactKind(kind) && window.ArtifactsPanel) window.ArtifactsPanel.clearContext();
-    if (kind !== "db" && window.DbPanel && window.DbPanel.clearContext) window.DbPanel.clearContext(); // 懒加载中切走时标记为非活动
+    clearInactivePanel(prevKind, kind);
+    currentViewKind = kind;
     $("session-view").classList.toggle("hidden", kind !== "session");
     $("git-panel").classList.toggle("hidden", kind !== "git");
     $("db-panel").classList.toggle("hidden", kind !== "db");
@@ -110,15 +129,12 @@ window.WorkspaceTabs = (() => {
     document.body.dataset.view = kind;
     if (kind === "empty") renderWorkspaceEmptyRecent();
     if (kind === "git") openGitPanel(tab);
-    else {
-      if (window.GitPanel) window.GitPanel.clearContext(); // 离开 Git 视图（含数据库）：路由回当前项目
-      if (kind === "db") openDbPanel(tab);
-      else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
-      else if (kind === "ssh") openSshPanel(tab);
-      else if (kind === "terminal") openTerminalPanel(tab);
-      else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
-      else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
-    }
+    else if (kind === "db") openDbPanel(tab);
+    else if (kind === "usage") window.UsagePanel && window.UsagePanel.openContext(tab && tab.id);
+    else if (kind === "ssh") openSshPanel(tab);
+    else if (kind === "terminal") openTerminalPanel(tab);
+    else if (kind === "subagent") window.SubagentPanel && window.SubagentPanel.openContext(tab);
+    else if (isArtifactKind(kind)) window.ArtifactsPanel && window.ArtifactsPanel.openContext(tab);
   }
 
   function openGitPanel(tab) {
@@ -512,11 +528,14 @@ window.WorkspaceTabs = (() => {
   function render() {
     const kind = activeKind();
     const navKind = kind === "artifact" ? "artifacts" : kind;
-    for (const item of document.querySelectorAll("[data-nav-view]")) {
+    const items = navItemsCache || (navItemsCache = [...document.querySelectorAll("[data-nav-view]")]);
+    for (const item of items) {
       const on = item.dataset.navView === navKind;
-      item.classList.toggle("active", on);
-      if (on) item.setAttribute("aria-current", "page");
-      else item.removeAttribute("aria-current");
+      if (item.classList.contains("active") !== on) {
+        item.classList.toggle("active", on);
+        if (on) item.setAttribute("aria-current", "page");
+        else item.removeAttribute("aria-current");
+      }
     }
     const subagentRunning = tabs.some((t) => t.kind === "subagent" && window.SubagentPanel && window.SubagentPanel.isRunning(t.id));
     document.body.classList.toggle("subagent-running", subagentRunning);

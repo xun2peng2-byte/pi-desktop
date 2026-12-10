@@ -555,8 +555,11 @@ function closeAppearanceManager() {
   els.appearanceOverlay.classList.add("hidden");
 }
 
-function openAppearanceManager() {
+async function openAppearanceManager() {
   closeAllPopovers();
+  if (window.LazyPanels && typeof LazyPanels.loadStyle === "function") {
+    try { await LazyPanels.loadStyle("styles-appearance.css"); } catch { /* 样式缺失仍允许展示弹窗 */ }
+  }
   renderAppearanceManager();
   els.appearanceOverlay.classList.remove("hidden");
 }

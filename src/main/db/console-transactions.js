@@ -28,9 +28,9 @@ function createConsoleTransactions({ adapters, sourceById, effectiveConfig, appl
     if (!supported.has(source.type)) throw new Error("此数据源不支持独占连接的手动事务");
     const adapter = adapters[source.type];
     const raw = await adapter.createRaw(effectiveConfig(source));
-    const tx = { token: crypto.randomUUID(), sourceId, db: db || null, schema: schema || null, owner, adapter, raw };
+    const tx = { token: crypto.randomUUID(), sourceId, type: source.type, db: db || null, schema: schema || null, owner, adapter, raw };
     try {
-      await applySessionScope({ adapter, raw, sessionDb: source.database || null, sessionSchema: null }, tx.db, tx.schema);
+      await applySessionScope({ type: source.type, adapter, raw, sessionDb: source.database || null, sessionSchema: null }, tx.db, tx.schema);
       if (adapter.attachErrorHandler) adapter.attachErrorHandler(raw, () => { close(tx).catch(() => {}); });
       await adapter.txBegin(raw);
       transactions.set(tx.token, tx);

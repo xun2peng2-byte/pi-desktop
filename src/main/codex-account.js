@@ -1,5 +1,6 @@
 "use strict";
 
+const fsp = require("node:fs/promises");
 const net = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -115,7 +116,42 @@ function createRuntimeLoader(options) {
   };
 }
 
-async function codexStatus(loadRuntime) {
+/**
+ * 轻量读取 auth.json 判定 Codex OAuth 连接态，避免启动阶段仅查登录态就 dynamic import 整套 Pi ESM SDK
+ * （SDK 加载会阻塞主进程事件循环数百毫秒并常驻大量内存）。
+ */
+async function readCodexStatusFromAuthFile(getAgentDir) {
+  const authPath = path.join(getAgentDir(), "auth.json");
+  let raw;
+  try {
+    raw = await fsp.readFile(authPath, "utf8");
+  } catch (error) {
+    if (error && error.code === "ENOENT") return { connected: false };
+    throw new Error(`Failed to read auth.json: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const stripped = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  if (!stripped.trim()) return { connected: false };
+  const parsed = JSON.parse(stripped);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid auth.json: expected an object");
+  }
+  const entry = parsed[CODEX_PROVIDER_ID];
+  const connected = !!(
+    entry &&
+    typeof entry === "object" &&
+    entry.type === "oauth" &&
+    typeof entry.access === "string" &&
+    typeof entry.refresh === "string" &&
+    typeof entry.expires === "number" &&
+    Number.isFinite(entry.expires)
+  );
+  return { connected };
+}
+
+async function codexStatus(loadRuntime, options = null) {
+  if (options && !options.createRuntime && typeof options.getAgentDir === "function") {
+    return readCodexStatusFromAuthFile(options.getAgentDir);
+  }
   const credentials = await (await loadRuntime()).listCredentials();
   return { connected: credentials.some((item) => item.providerId === CODEX_PROVIDER_ID && item.type === "oauth") };
 }
@@ -251,7 +287,7 @@ function createCodexAccountService(options) {
   const isBrowserCallbackAvailableImpl = options.isBrowserCallbackAvailable || isBrowserCallbackAvailable;
   let loginController = null;
   return {
-    status: () => codexStatus(loadRuntime),
+    status: () => codexStatus(loadRuntime, options),
     login: () => codexLogin(loadRuntime, options.openExternal, {
       isBrowserCallbackAvailable: isBrowserCallbackAvailableImpl,
       onDeviceCode: options.onDeviceCode,

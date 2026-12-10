@@ -73,19 +73,22 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
     await scanLines(file, (line, offset, length) => {
       const complete = offset + length < size;
       if (complete) scannedBytes = offset + length + 1;
-      if (!line.length || (meta?.firstTitle && !line.includes('"session_info"'))) return;
+      if (!line.length || (meta?.firstTitle && meta?.hasMessages && !line.includes('"session_info"'))) return;
       let entry;
       try { entry = JSON.parse(line.toString("utf8")); }
       catch (error) { if (!complete) return; throw error; }
       if (!meta && entry.type === "session") {
         meta = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
           backend: entry.acp && typeof entry.acp.backend === "string" ? entry.acp.backend : "pi",
-          name: null, firstTitle: null };
+          name: null, firstTitle: null, hasMessages: false };
       }
       if (!meta) return;
       if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
-      if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
-        meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
+      if (entry.type === "message") {
+        meta.hasMessages = true;
+        if (!meta.firstTitle && entry.message?.role === "user") {
+          meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
+        }
       }
     }, { start: scannedBytes, endExclusive: size });
   } catch (error) {
@@ -264,10 +267,22 @@ async function readSessionCwd(file) {
 }
 
 /** 扫描全部会话文件，返回没有任何消息（user/assistant）条目的文件。
- *  用于清理旧版「发送即落盘」补丁在频道池冷启动时留下的空会话文件。 */
+ *  复用元数据缓存跳过未变更且已知含消息的文件，避免每次启动全量打开所有历史 JSONL。 */
 async function listMessagelessSessions() {
+  await loadMetadataCache();
   const files = await findSessionFiles(getSessionsRoot());
-  const results = await mapConcurrent(files, async (file) => (await sessionHasMessages(file) ? null : file));
+  const results = await mapConcurrent(files, async (file) => {
+    const hit = metaCache.get(file);
+    if (hit && (hit.meta.hasMessages === true || !!hit.meta.firstTitle)) {
+      try {
+        const stat = await fsp.stat(file);
+        if (stat.mtimeMs === hit.mtimeMs && stat.size === hit.size) return null;
+      } catch {
+        return null;
+      }
+    }
+    return (await sessionHasMessages(file)) ? null : file;
+  });
   return results.filter(Boolean);
 }
 
@@ -344,13 +359,10 @@ async function searchSessionContents(query, { limit = 30 } = {}) {
   const matches = [];
   await mapConcurrent(sessions, async (session) => {
     if (matches.length >= limit) return; // best-effort 提前退出（并发 worker 下非精确）
-    let stat;
-    try {
-      stat = await fsp.stat(session.file);
-    } catch {
-      return;
-    }
-    if (stat.size > SEARCH_FILE_SIZE_LIMIT) return;
+    const stat = Number.isFinite(session.mtime) && Number.isSafeInteger(session.size)
+      ? { mtimeMs: session.mtime, size: session.size }
+      : await fsp.stat(session.file).catch(() => null);
+    if (!stat || stat.size > SEARCH_FILE_SIZE_LIMIT) return;
     const { text, hay } = await sessionSearchText(session.file, stat);
     if (!text) return;
     const at = hay.indexOf(needle);

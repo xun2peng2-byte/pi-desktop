@@ -3,7 +3,11 @@
 // 渲染层 ⇄ 主进程：编译 ```dil 源码、读写界面状态、记录界面问题。编译在主进程做（需要 node:vm 只解析不执行地校验片段），
 // 流式输出时同一段源码的前缀会反复到来，结果按源码缓存。
 
-const { compile } = require("./compiler");
+let compilerModule = null;
+function compileGenui(source) {
+  if (!compilerModule) compilerModule = require("./compiler");
+  return compilerModule.compile(source);
+}
 const { errorText } = require("../error-text");
 
 const CACHE_LIMIT = 64;
@@ -18,7 +22,7 @@ function createCompileCache(limit = CACHE_LIMIT) {
       cache.set(text, hit);
       return hit;
     }
-    const result = compile(text);
+    const result = compileGenui(text);
     cache.set(text, result);
     if (cache.size > limit) cache.delete(cache.keys().next().value);
     return result;

@@ -39,9 +39,13 @@ const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECONDS = 120;
 const MAX_TERMINAL_INPUT = 1024 * 1024;
 const MAX_SHELLS = 32;
-const SSH2_VERSION = (() => {
-  try { return require("ssh2/package.json").version; } catch { return ""; }
-})();
+let cachedSsh2Version = null;
+function ssh2Version() {
+  if (cachedSsh2Version === null) {
+    try { cachedSsh2Version = require("ssh2/package.json").version || ""; } catch { cachedSsh2Version = ""; }
+  }
+  return cachedSsh2Version;
+}
 
 function executableNames(name, platform) {
   return platform === "win32" ? [`${name}.exe`, `${name}.com`, name] : [name];
@@ -183,7 +187,7 @@ class SshExecutor {
   }
 
   runtimeStatus() {
-    return { available: true, engine: "ssh2", version: SSH2_VERSION, sftpAvailable: true, error: null };
+    return { available: true, engine: "ssh2", version: ssh2Version(), sftpAvailable: true, error: null };
   }
 
   async executeReference(reference, command, options = {}) {

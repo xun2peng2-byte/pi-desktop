@@ -6,13 +6,50 @@ const path = require("path");
 const crypto = require("crypto");
 const { app, ipcMain, dialog } = require("electron");
 const drivers = require("./drivers");
-const mysql = require("./mysql");
-const postgres = require("./postgres");
-const mssql = require("./mssql");
-const sqlite = require("./sqlite");
-const pglite = require("./pglite");
-const oracle = require("./oracle");
-const clickhouse = require("./clickhouse");
+const ADAPTER_LOADERS = {
+  mysql: () => require("./mysql"),
+  postgres: () => require("./postgres"),
+  mssql: () => require("./mssql"),
+  sqlite: () => require("./sqlite"),
+  pglite: () => require("./pglite"),
+  oracle: () => require("./oracle"),
+  clickhouse: () => require("./clickhouse"),
+};
+const loadedAdapters = new Map();
+const adapterKinds = new WeakMap();
+const ADAPTERS = {};
+for (const [kind, load] of Object.entries(ADAPTER_LOADERS)) {
+  Object.defineProperty(ADAPTERS, kind, {
+    enumerable: true,
+    get() {
+      let mod = loadedAdapters.get(kind);
+      if (!mod) {
+        mod = load();
+        loadedAdapters.set(kind, mod);
+        if (mod && typeof mod === "object") adapterKinds.set(mod, kind);
+      }
+      return mod;
+    },
+  });
+}
+// 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
+const DB_SCOPED_TYPES = new Set(["mysql", "sqlite", "clickhouse"]);
+function adapterKind(adapter, fallbackType = null) {
+  if (typeof fallbackType === "string" && fallbackType) return fallbackType;
+  return adapter && typeof adapter === "object" ? adapterKinds.get(adapter) || null : null;
+}
+function registerAdapterKinds(adapters) {
+  if (!adapters || adapters === ADAPTERS || typeof adapters !== "object") return;
+  for (const [kind, mod] of Object.entries(adapters)) {
+    if (mod && typeof mod === "object") adapterKinds.set(mod, kind);
+  }
+}
+function isDbScopedAdapter(adapter, fallbackType = null) {
+  return DB_SCOPED_TYPES.has(adapterKind(adapter, fallbackType));
+}
+function isDbScopedType(type) {
+  return DB_SCOPED_TYPES.has(type);
+}
 const { resolvePiCli } = require("../pi-path");
 const { PiRpcClient } = require("../rpc-client");
 const { createPool, classifyConnError } = require("./pool");
@@ -33,9 +70,6 @@ const agentPermissions = require("./agent-permissions");
 const { discoverProjects } = require("./discovery");
 const { listIndexes } = require("./structure");
 
-const ADAPTERS = { mysql, postgres, mssql, sqlite, pglite, oracle, clickhouse };
-// 按 db（库）定位对象的适配器；其余（pg/oracle）按 schema
-const DB_SCOPED = new Set([mysql, sqlite, clickhouse]);
 const AI_TIMEOUT_MS = 120000;
 const AGENT_QUERY_TIMEOUT_MS = 30000;
 const AGENT_WRITE_TIMEOUT_MS = 120000;
@@ -466,13 +500,14 @@ function enqueueAgentOperation(id, task) {
 /** 把连接会话切到目标库 / schema（幂等：已是目标值则跳过） */
 async function applySessionScope(entry, db, schema) {
   const { adapter, raw } = entry;
-  if ((adapter === mysql || adapter === mssql) && db && (adapter === mssql ? raw.database : entry.sessionDb) !== db) {
+  const kind = adapterKind(adapter, entry.type);
+  if ((kind === "mysql" || kind === "mssql") && db && (kind === "mssql" ? raw.database : entry.sessionDb) !== db) {
     await adapter.setDatabase(raw, db);
     entry.sessionDb = db;
-  } else if ((adapter === postgres || adapter === pglite) && schema && entry.sessionSchema !== schema) {
+  } else if ((kind === "postgres" || kind === "pglite") && schema && entry.sessionSchema !== schema) {
     await adapter.setSearchPath(raw, schema);
     entry.sessionSchema = schema;
-  } else if (adapter === oracle && schema && entry.sessionSchema !== schema) {
+  } else if (kind === "oracle" && schema && entry.sessionSchema !== schema) {
     await adapter.setCurrentSchema(raw, schema);
     entry.sessionSchema = schema;
   }
@@ -484,43 +519,46 @@ function metadataReader(connectionPool = pool) {
     listTables: (id, group) => connectionPool.withRaw(id, "read", (entry) =>
       entry.adapter.listTables(
         entry.raw,
-        DB_SCOPED.has(entry.adapter) ? group.name : group.kind === "schema" ? group.name : null,
+        isDbScopedAdapter(entry.adapter, entry.type) ? group.name : group.kind === "schema" ? group.name : null,
       )
     ),
     listColumns: (id, group, table) => connectionPool.withRaw(id, "read", (entry) =>
-      DB_SCOPED.has(entry.adapter)
-        ? entry.adapter.listColumns(entry.raw, entry.adapter === sqlite ? null : group.name, table)
+      isDbScopedAdapter(entry.adapter, entry.type)
+        ? entry.adapter.listColumns(entry.raw, adapterKind(entry.adapter, entry.type) === "sqlite" ? null : group.name, table)
         : entry.adapter.listColumns(entry.raw, group.kind === "schema" ? group.name : null, table)
     ),
   };
 }
 
-function limitedAgentSql(adapter, sql, rowLimit) {
-  if (adapter === mssql) return sql; // T-SQL CTE / ORDER BY cannot be wrapped; the driver bounds streamed rows.
+function limitedAgentSql(adapter, sql, rowLimit, type = null) {
+  const kind = adapterKind(adapter, type);
+  if (kind === "mssql") return sql; // T-SQL CTE / ORDER BY cannot be wrapped; the driver bounds streamed rows.
   if (!/^(SELECT|WITH)\b/i.test(sql)) return sql;
-  if (adapter === oracle) {
+  if (kind === "oracle") {
     return `SELECT * FROM (${sql}) "PI_DATABASE_TOOL" WHERE ROWNUM <= ${rowLimit}`;
   }
   return `SELECT * FROM (${sql}) AS pi_database_tool LIMIT ${rowLimit}`;
 }
 
-function boundedConsoleSql(adapter, sql, rowLimit) {
-  if (adapter !== mysql && adapter !== postgres && adapter !== pglite) return sql;
+function boundedConsoleSql(adapter, sql, rowLimit, type = null) {
+  const kind = adapterKind(adapter, type);
+  if (kind !== "mysql" && kind !== "postgres" && kind !== "pglite") return sql;
   const statement = sql.trim().replace(/;\s*$/, "");
   // Do not rewrite arbitrary console SQL (locks, SELECT INTO, data-modifying CTEs or batches).
   if (!/^(SELECT|WITH)\b/i.test(statement) || statement.includes(";") ||
       /\b(?:FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE|INTO|INSERT|UPDATE|DELETE|MERGE)\b/i.test(statement)) return sql;
-  return limitedAgentSql(adapter, statement, rowLimit);
+  return limitedAgentSql(adapter, statement, rowLimit, type);
 }
 
 async function runAgentReadOnly(entry, sql, { maxRows, execute } = {}) {
   const { adapter, raw } = entry;
+  const kind = adapterKind(adapter, entry.type);
   const run = execute || (() => adapter.runReadOnly
     ? adapter.runReadOnly(raw, sql, { timeoutMs: AGENT_QUERY_TIMEOUT_MS, maxRows })
     : adapter.run(raw, sql));
 
-  if (adapter === clickhouse || adapter === mssql) return run();
-  if (adapter === sqlite) {
+  if (kind === "clickhouse" || kind === "mssql") return run();
+  if (kind === "sqlite") {
     const state = raw.conn.prepare("PRAGMA query_only").get();
     const wasReadOnly = Number(state && (state.query_only ?? Object.values(state)[0])) === 1;
     raw.conn.exec("PRAGMA query_only = ON");
@@ -531,22 +569,22 @@ async function runAgentReadOnly(entry, sql, { maxRows, execute } = {}) {
     }
   }
 
-  const begin = adapter === mysql
+  const begin = kind === "mysql"
     ? "START TRANSACTION READ ONLY"
-    : adapter === oracle
+    : kind === "oracle"
       ? "SET TRANSACTION READ ONLY"
       : "BEGIN TRANSACTION READ ONLY";
-  if (adapter === oracle) raw.inTx = true; // oracledb defaults to autoCommit for ordinary statements.
+  if (kind === "oracle") raw.inTx = true; // oracledb defaults to autoCommit for ordinary statements.
   try {
     await adapter.run(raw, begin);
     try {
-      if (adapter === postgres) await adapter.run(raw, `SET LOCAL statement_timeout = '${AGENT_QUERY_TIMEOUT_MS}ms'`);
+      if (kind === "postgres") await adapter.run(raw, `SET LOCAL statement_timeout = '${AGENT_QUERY_TIMEOUT_MS}ms'`);
       return await run();
     } finally {
       await adapter.run(raw, "ROLLBACK");
     }
   } finally {
-    if (adapter === oracle) raw.inTx = false;
+    if (kind === "oracle") raw.inTx = false;
   }
 }
 
@@ -570,12 +608,12 @@ async function describeForAgent(source, ref) {
 
 async function queryForAgent(source, request) {
   const scope = request.scope || defaultScope(source) || null;
-  const db = DB_SCOPED.has(ADAPTERS[source.type]) ? scope : null;
-  const schema = DB_SCOPED.has(ADAPTERS[source.type]) ? null : scope;
+  const db = isDbScopedType(source.type) ? scope : null;
+  const schema = isDbScopedType(source.type) ? null : scope;
   return enqueueAgentOperation(source.id, () =>
     agentPool.withRaw(source.id, "read", async (entry) => {
       await applySessionScope(entry, db, schema);
-      const sql = limitedAgentSql(entry.adapter, request.sql, request.maxRows);
+      const sql = limitedAgentSql(entry.adapter, request.sql, request.maxRows, entry.type || source.type);
       return runAgentReadOnly(entry, sql, { maxRows: request.maxRows });
     })
   );
@@ -585,8 +623,8 @@ async function queryForAgent(source, request) {
 async function writeForAgent(source, request) {
   assertWritable(source);
   const scope = request.scope || defaultScope(source) || null;
-  const db = DB_SCOPED.has(ADAPTERS[source.type]) ? scope : null;
-  const schema = DB_SCOPED.has(ADAPTERS[source.type]) ? null : scope;
+  const db = isDbScopedType(source.type) ? scope : null;
+  const schema = isDbScopedType(source.type) ? null : scope;
   return enqueueAgentOperation(source.id, () =>
     agentPool.withRaw(source.id, "write", async (entry) => {
       await applySessionScope(entry, db, schema);
@@ -738,6 +776,7 @@ function registerIpc(options) {
   saveConfigRef = saveConfig;
   secretCodecRef = secretCodec;
   sendToRendererRef = sendToRenderer || null;
+  registerAdapterKinds(adapters);
   consoleTransactions = createConsoleTransactions({ adapters, sourceById, effectiveConfig, applySessionScope, enqueueQuery });
 
   const handle = (channel, fn) => {
@@ -892,7 +931,7 @@ function registerIpc(options) {
 
   handle("db:listTables", async (id, db, schema) => {
     const tables = await pool.withRaw(id, "read", (e) => {
-      const arg = DB_SCOPED.has(e.adapter) ? db : schema;
+      const arg = isDbScopedAdapter(e.adapter, e.type) ? db : schema;
       return e.adapter.listTables(e.raw, arg);
     });
     return { tables };
@@ -901,8 +940,8 @@ function registerIpc(options) {
   handle("db:listColumns", async (id, db, schema, table) => {
     const columns = await pool.withRaw(id, "read", (e) => {
       // 各适配器签名不同：mysql/clickhouse(raw, db, table) / sqlite(raw, _, table) / pg+oracle(raw, schema, table)
-      return DB_SCOPED.has(e.adapter)
-        ? e.adapter.listColumns(e.raw, e.adapter === sqlite ? null : db, table)
+      return isDbScopedAdapter(e.adapter, e.type)
+        ? e.adapter.listColumns(e.raw, adapterKind(e.adapter, e.type) === "sqlite" ? null : db, table)
         : e.adapter.listColumns(e.raw, schema, table);
     });
     return { columns };
@@ -961,7 +1000,7 @@ function registerIpc(options) {
             : null;
           await applySessionScope(entry, db, schema);
           if (query.cancelled) return { cancelled: true };
-          const bounded = boundedConsoleSql(entry.adapter, statement, limit + 1);
+          const bounded = boundedConsoleSql(entry.adapter, statement, limit + 1, entry.type || source.type);
           if (source.readOnly) return runAgentReadOnly(entry, bounded, { maxRows: limit + 1 });
           return entry.adapter.run(entry.raw, bounded, undefined, {
             timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : PANEL_QUERY_TIMEOUT_MS,

@@ -100,9 +100,24 @@ class PiServices {
   constructor({ resolvePiCli, getAgentDir, getCwd, openExternal, sendToRenderer, agentRuntime, spawnFn = spawn, loadSdk } = {}) {
     Object.assign(this, { resolvePiCli, getAgentDir, getCwd, openExternal, sendToRenderer, agentRuntime, spawnFn, loadSdk });
     this.loginController = null;
+    this._sdkPromise = null;
+    this._sdkKey = null;
   }
 
-  sdk() { return this.loadSdk ? this.loadSdk() : import(pathToFileURL(resolvePiSdk(this.resolvePiCli())).href); }
+  sdk() {
+    if (this.loadSdk) return this.loadSdk();
+    const entry = resolvePiSdk(this.resolvePiCli());
+    if (this._sdkPromise && this._sdkKey === entry) return this._sdkPromise;
+    this._sdkKey = entry;
+    this._sdkPromise = import(pathToFileURL(entry).href).catch((error) => {
+      if (this._sdkKey === entry) {
+        this._sdkPromise = null;
+        this._sdkKey = null;
+      }
+      throw error;
+    });
+    return this._sdkPromise;
+  }
   async runtime() {
     const { ModelRuntime } = await this.sdk();
     const dir = this.getAgentDir();

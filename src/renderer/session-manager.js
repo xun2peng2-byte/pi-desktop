@@ -128,3 +128,5 @@ async function openSessionManager() {
 }
 
 els.btnSessionManager.addEventListener("click", openSessionManager);
+window.openSessionManager = openSessionManager;
+window.closeSessionManager = closeSessionManager;

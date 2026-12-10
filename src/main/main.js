@@ -186,7 +186,7 @@ const configStore = new AppConfigStore(
   defaultEmptyProjectCwd,
   { excludedProjects: [defaultEmptyProjectCwd] }
 );
-const activeGeneralSettings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+const activeGeneralSettings = readGeneralSettings(configStore.load(), defaultEmptyProjectCwd);
 let emptyProjectCwd = activeGeneralSettings.emptyProjectCwd;
 try { fs.mkdirSync(emptyProjectCwd, { recursive: true }); } catch (error) {
   startup.startupWarnings.push(`无项目任务目录无法使用：${emptyProjectCwd}（${error.message}），本次使用默认目录`);
@@ -195,7 +195,7 @@ try { fs.mkdirSync(emptyProjectCwd, { recursive: true }); } catch (error) {
 }
 activeGeneralSettings.emptyProjectCwd = emptyProjectCwd;
 configStore.fallbackCwd = emptyProjectCwd;
-for (const directory of [emptyProjectCwd, ...(configStore.read().emptyProjectDirectories || [])]) configStore.excludedProjects.add(directory);
+for (const directory of [emptyProjectCwd, ...(configStore.load().emptyProjectDirectories || [])]) configStore.excludedProjects.add(directory);
 // 工作树目录不进项目列表：它的会话挂在原项目下面显示
 const worktreeStore = new WorktreeStore({ file: path.join(app.getPath("userData"), "worktrees.json") });
 const excludeWorktreeProjects = () => {
@@ -216,7 +216,7 @@ const loadConfig = () => configStore.read();
 // 上次打开的项目目录若已不存在（换机迁移、目录被删、外接盘未挂载），启动时回退到
 // 空项目：拿失效目录去启动 pi 只会得到误导性的 "spawn node.exe ENOENT"。
 const resolveStartupCwd = () => {
-  const lastCwd = loadConfig().lastCwd;
+  const lastCwd = configStore.load().lastCwd;
   // 上次停在工作树里：目录还在就回到那里，否则回到它的原项目
   const worktree = worktreeStore.get(lastCwd);
   if (worktree) return fs.existsSync(worktree.cwd) ? worktree.cwd : usableProjectCwd(worktree.project, emptyProjectCwd);
@@ -318,7 +318,7 @@ const artifactBridge = new ArtifactBridge({
   store: artifactStore,
   genuiStates: genuiStateStore,
   genuiValidator: (request) => validateAnswer(request, { compile: genuiValidateCompile, runInSandbox: genuiSandbox.request }),
-  genuiMode: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd).intelligentUi,
+  genuiMode: () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd).intelligentUi,
   onGenuiAutofix: (payload) => sendToRenderer("genui:autofix", payload),
   planModes: planModeStore,
   onPlanChange: broadcastPlanMode,
@@ -356,7 +356,7 @@ const UI_ZOOM_MAX = 4;
 const UI_ZOOM_STEP = 0.5;
 
 function readUiZoom() {
-  const value = Number(configStore.read().uiZoom);
+  const value = Number(configStore.load().uiZoom);
   return Number.isFinite(value) ? Math.min(UI_ZOOM_MAX, Math.max(UI_ZOOM_MIN, value)) : 0;
 }
 
@@ -373,7 +373,7 @@ function applyUiZoom(webContents, action) {
 // opts: { hash, mini, width, height, x, y }；mini 为标签页拆分出去的小窗（小尺寸 + 默认置顶）。
 function createWindow(opts = {}) {
   const mini = !!opts.mini;
-  const savedBounds = mini ? null : restoreWindowBounds(configStore.read().windowBounds, screen.getAllDisplays());
+  const savedBounds = mini ? null : restoreWindowBounds(configStore.load().windowBounds, screen.getAllDisplays());
   const appearance = appearanceStore.readPersisted();
   const background = appearance.customThemes.find((theme) => theme.id === appearance.activeTheme)?.colors?.["--bg"] ||
     ({
@@ -529,12 +529,12 @@ ipcMain.handle("window:detachTab", (event, payload) => {
   return { ok: true };
 });
 
-const terminalSuggestMode = () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd).terminalSuggest;
+const terminalSuggestMode = () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd).terminalSuggest;
 const terminalWorkflows = new TerminalWorkflows({
   file: path.join(app.getPath("userData"), "terminal-workflows.json"),
 });
 const terminalManager = new TerminalManager({
-  pty: require("node-pty"),
+  pty: () => require("node-pty"),
   fs,
   path,
   platform: process.platform,
@@ -550,7 +550,7 @@ const terminalManager = new TerminalManager({
   ai: new TerminalAi({
     homeDir: app.getPath("home"),
     settings: () => {
-      const settings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+      const settings = readGeneralSettings(configStore.load(), defaultEmptyProjectCwd);
       return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
     },
   }),
@@ -624,7 +624,7 @@ const sshManager = new SshManager({
     resolveCliPath: resolvePiCli,
     cwd: app.getPath("userData"),
     settings: () => {
-      const settings = readGeneralSettings(configStore.read(), defaultEmptyProjectCwd);
+      const settings = readGeneralSettings(configStore.load(), defaultEmptyProjectCwd);
       return { model: settings.terminalAiModel, thinking: settings.terminalAiThinking };
     },
   },
@@ -960,7 +960,7 @@ registerWorktreeIpc({ ipcMain, service: worktreeService, store: worktreeStore })
 const platformIpc = registerPlatformIpc({
   piServices,
   filePreview,
-  getGeneralSettings: () => readGeneralSettings(configStore.read(), defaultEmptyProjectCwd),
+  getGeneralSettings: () => readGeneralSettings(configStore.load(), defaultEmptyProjectCwd),
   mapAgentPath: (value) => agentRuntime.toHostPath(value),
   ipcMain,
   app,
@@ -1033,6 +1033,7 @@ function startAgentBridges() {
   ];
   // Antigravity ACP 探测会拉起外部 CLI 子进程，放后台异步刷新，绝不阻塞首屏频道启动。
   // 若首选后端已是 ACP 且有磁盘缓存，稍作错峰让首屏 ACP 频道直接回写快照，避免同时起两个 agy acp 进程。
+  const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
   const runAntigravityWarmup = () => {
     const beforeSig = JSON.stringify(antigravityAcp.cachedModels());
     antigravityAcp.warmStatus().then((snapshot) => {
@@ -1049,18 +1050,18 @@ function startAgentBridges() {
           providerMeta: { [antigravityAcp.providerId]: { family: antigravityAcp.providerId, keyLabel: "官方 ACP" } },
         });
       }
-      if (snapshot && snapshot.connected) {
+      // 仅首选 ACP 后端时在启动后预热额度；非 ACP 用户在打开供应商/用量页时按需拉取，避免启动瞬间额外拉起 180MB agy usage 子进程。
+      if (snapshot && snapshot.connected && preferAcp) {
         antigravityAcp.warmUsage().catch(() => null);
       }
     }).catch((error) => {
       smokeLog(`antigravity acp warmup failed: ${error && error.message}`);
     });
   };
-  const preferAcp = configStore.getLastSelectedModel()?.provider === antigravityAcp.providerId && antigravityAcp.isAvailable();
-  if (preferAcp) {
+  if (antigravityAcp.canBootstrap()) {
     const scheduleDeferredWarmup = (delayMs, retriesLeft) => {
       const timer = setTimeout(() => {
-        if (retriesLeft > 0 && channelManager && typeof channelManager.hasStartingAntigravityChannel === "function"
+        if (preferAcp && retriesLeft > 0 && channelManager && typeof channelManager.hasStartingAntigravityChannel === "function"
           && channelManager.hasStartingAntigravityChannel()) {
           scheduleDeferredWarmup(2000, retriesLeft - 1);
           return;
@@ -1069,9 +1070,7 @@ function startAgentBridges() {
       }, delayMs);
       if (typeof timer.unref === "function") timer.unref();
     };
-    scheduleDeferredWarmup(5000, 3);
-  } else {
-    runAntigravityWarmup();
+    scheduleDeferredWarmup(5000, preferAcp ? 3 : 0);
   }
   // 单个桥接失败只让对应工具不可用，不影响其它桥接与频道启动。
   return Promise.all(bridges.map(([name, start, onError]) => start().catch((error) => {

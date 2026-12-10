@@ -334,19 +334,26 @@ function registerFileIpc(deps) {
     return [];
   }
 
-  function pruneOldClipboardImages(dir) {
+  let lastClipboardPruneAt = 0;
+  const CLIPBOARD_PRUNE_INTERVAL_MS = 30 * 60 * 1000;
+
+  async function pruneOldClipboardImages(dir) {
+    const now = Date.now();
+    if (now - lastClipboardPruneAt < CLIPBOARD_PRUNE_INTERVAL_MS) return;
+    lastClipboardPruneAt = now;
     try {
-      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      for (const name of fs.readdirSync(dir)) {
-        if (!name.startsWith("paste-") || !name.endsWith(".png")) continue;
+      const cutoff = now - 24 * 60 * 60 * 1000;
+      const names = await fs.promises.readdir(dir);
+      await Promise.all(names.map(async (name) => {
+        if (!name.startsWith("paste-") || !name.endsWith(".png")) return;
         const full = path.join(dir, name);
         try {
-          const st = fs.statSync(full);
-          if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(full);
+          const st = await fs.promises.stat(full);
+          if (st.isFile() && st.mtimeMs < cutoff) await fs.promises.unlink(full);
         } catch {
           // ignore
         }
-      }
+      }));
     } catch {
       // ignore
     }
@@ -385,10 +392,10 @@ function registerFileIpc(deps) {
       if (!png || !png.length) return { ok: false, empty: true };
       const dir = path.join(os.tmpdir(), "pi-clipboard-images");
       await fs.promises.mkdir(dir, { recursive: true });
-      pruneOldClipboardImages(dir);
       const filePath = path.join(dir, `paste-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.png`);
       await fs.promises.writeFile(filePath, png);
       fileAccess.authorize(event, filePath);
+      pruneOldClipboardImages(dir).catch(() => {});
       return { ok: true, path: filePath };
     } catch (err) {
       return { ok: false, error: errorText(err) };

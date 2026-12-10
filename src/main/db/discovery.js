@@ -13,7 +13,11 @@
 
 const fs = require("fs");
 const path = require("path");
-const yaml = require("js-yaml");
+let yamlModule = null;
+function loadYaml() {
+  if (!yamlModule) yamlModule = require("js-yaml");
+  return yamlModule;
+}
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_CANDIDATES = 20;
@@ -214,7 +218,7 @@ function composeEnvironment(service, dotenv) {
 function candidatesFromCompose(text, dotenv) {
   let doc;
   try {
-    doc = yaml.load(text);
+    doc = loadYaml().load(text);
   } catch {
     return { candidates: [], services: new Map() };
   }
@@ -279,7 +283,7 @@ function candidatesFromSpring(text, isYaml) {
   let props = {};
   if (isYaml) {
     try {
-      const doc = yaml.load(text);
+      const doc = loadYaml().load(text);
       const ds = doc && doc.spring && doc.spring.datasource;
       if (ds) props = { url: ds.url, username: ds.username, password: ds.password };
     } catch {
@@ -297,7 +301,7 @@ function candidatesFromSpring(text, isYaml) {
 function candidatesFromRails(text, root) {
   let doc;
   try {
-    doc = yaml.load(String(text || "").replace(/<%=?[\s\S]*?%>/g, ""));
+    doc = loadYaml().load(String(text || "").replace(/<%=?[\s\S]*?%>/g, ""));
   } catch {
     return [];
   }

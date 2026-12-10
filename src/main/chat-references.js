@@ -31,12 +31,12 @@ function pathInside(root, target) {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
-function referencedPath(request, roots) {
+async function referencedPath(request, roots) {
   const target = path.resolve(request.target);
   if (/(^|[\\/])\.env(?:[.\\/]|$)/i.test(target)) return null;
   let stat;
   try {
-    stat = fs.statSync(target);
+    stat = await fs.promises.stat(target);
   } catch {
     return null;
   }
@@ -46,7 +46,8 @@ function referencedPath(request, roots) {
     .sort((left, right) => right.length - left.length)[0];
   if (!root) return null;
   try {
-    if (!pathInside(fs.realpathSync(root), fs.realpathSync(target))) return null;
+    const [realRoot, realTarget] = await Promise.all([fs.promises.realpath(root), fs.promises.realpath(target)]);
+    if (!pathInside(realRoot, realTarget)) return null;
   } catch {
     return null;
   }
@@ -205,7 +206,7 @@ async function buildChatReferenceContext(requests, deps) {
     }
 
     if (request.kind === "file" || request.kind === "directory") {
-      const referenced = referencedPath(request, pathRoots);
+      const referenced = await referencedPath(request, pathRoots);
       if (!referenced) continue;
       const isDirectory = request.kind === "directory";
       const label = referenced.relative.slice(0, 1200);

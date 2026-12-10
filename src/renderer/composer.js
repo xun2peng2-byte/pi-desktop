@@ -1259,6 +1259,11 @@ function contextReferenceVisible() {
 }
 
 function hideContextReferencePopup() {
+  if (workspaceReferenceTimer) {
+    clearTimeout(workspaceReferenceTimer);
+    workspaceReferenceTimer = null;
+  }
+  if (!contextReferenceVisible() && !contextReferenceTrigger && !contextReferenceItems.length) return;
   els.contextRefPopup.classList.add("hidden");
   els.contextRefPopup.replaceChildren();
   contextReferenceItems = [];
@@ -1267,9 +1272,9 @@ function hideContextReferencePopup() {
   workspaceReferenceRequest++;
 }
 
-function findContextReferenceTrigger() {
+function findContextReferenceTrigger(cachedValue) {
   const input = els.input;
-  const value = input.value;
+  const value = cachedValue !== undefined ? cachedValue : input.value;
   if (!value.includes("@")) return null;
   const caret = input.selectionStart ?? value.length;
   if (input.selectionEnd !== caret) return null;
@@ -1469,8 +1474,8 @@ function loadWorkspaceReferenceCandidates(trigger) {
   }, 110);
 }
 
-function updateContextReferencePopup() {
-  const trigger = findContextReferenceTrigger();
+function updateContextReferencePopup(cachedValue) {
+  const trigger = findContextReferenceTrigger(cachedValue);
   if (!trigger) {
     hideContextReferencePopup();
     return;
@@ -1568,9 +1573,32 @@ document.addEventListener("mousedown", (event) => {
   if (!event.target.closest("#context-ref-popup, #input")) hideContextReferencePopup();
 });
 
+let lastComposerHeight = "";
+function isComposerInputEmpty() {
+  const input = els.input;
+  if (!input) return true;
+  if (input.tagName === "TEXTAREA") return !input.value;
+  if (!input.firstChild) return true;
+  if (
+    input.childNodes.length === 1 &&
+    (input.firstChild.nodeName === "BR" || (input.firstChild.nodeType === 3 && !input.firstChild.data))
+  ) {
+    return true;
+  }
+  return false;
+}
 function autogrow() {
+  if (isComposerInputEmpty()) {
+    if (lastComposerHeight !== "") {
+      els.input.style.height = "";
+      lastComposerHeight = "";
+    }
+    return;
+  }
   els.input.style.height = "auto";
-  els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px";
+  const next = Math.min(els.input.scrollHeight, 220) + "px";
+  els.input.style.height = next;
+  lastComposerHeight = next;
 }
 
 let composerSendPending = false;
@@ -2008,11 +2036,12 @@ els.input.addEventListener("keydown", (e) => {
   }
 });
 
-function updateSendEnabled() {
+function updateSendEnabled(cachedValue) {
   // 由统一请求状态驱动：发送中 / 生成中（含等待工具）始终显示停止按钮；有草稿时允许并行编辑与排队/插话。
   const reqStatus = state.request?.status || (state.isStreaming ? "streaming" : "idle");
   const isBusy = state.isStreaming || reqStatus === "sending" || reqStatus === "streaming";
-  const hasDraft = !!els.input.value.trim() || state.pendingAttachments.length > 0;
+  const rawValue = cachedValue !== undefined ? cachedValue : els.input.value;
+  const hasDraft = !!rawValue.trim() || state.pendingAttachments.length > 0;
   const showStop = isBusy;
   const showSend = !isBusy || (hasDraft && !composerSendPending);
   const previous = document.activeElement;
@@ -2031,16 +2060,18 @@ function updateSendEnabled() {
 els.input.addEventListener("input", (event) => {
   historyNav = null; // 手动编辑即退出历史游走
   autogrow();
-  updateSendEnabled();
+  const value = els.input.value;
+  updateSendEnabled(value);
   if (!event.isComposing) {
-    updateContextReferencePopup();
-    updateSlashPopup();
+    updateContextReferencePopup(value);
+    updateSlashPopup(value);
   }
   scheduleComposerDraftSave();
 });
 els.input.addEventListener("compositionend", () => {
-  updateContextReferencePopup();
-  updateSlashPopup();
+  const value = els.input.value;
+  updateContextReferencePopup(value);
+  updateSlashPopup(value);
 });
 updateSendEnabled();
 
@@ -2053,8 +2084,12 @@ function slashVisible() {
   return !els.slashPopup.classList.contains("hidden");
 }
 
-function updateSlashPopup() {
-  const value = els.input.value;
+function updateSlashPopup(cachedValue) {
+  const value = cachedValue !== undefined ? cachedValue : els.input.value;
+  if (!value.startsWith("/")) {
+    hideSlashPopup();
+    return;
+  }
   const match = value.match(/^\/([^\s]*)$/);
   if (!match) {
     hideSlashPopup();
@@ -2120,5 +2155,6 @@ function pickSlashSelection() {
 }
 
 function hideSlashPopup() {
+  if (!slashVisible()) return;
   els.slashPopup.classList.add("hidden");
 }

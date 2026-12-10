@@ -46,11 +46,80 @@ export default function desktopToolsExtension(pi: ExtensionAPI) {
   let bashPath: string | null = null;
   let persistent: PersistentShell | null = null;
   let operations: BashOperations | null = null;
+  let resolvedOps: BashOperations | null = null;
+  let resolvingOps: Promise<BashOperations> | null = null;
+  let sessionGeneration = 0;
 
   function dropPersistentShell() {
+    sessionGeneration += 1;
+    resolvedOps = null;
+    resolvingOps = null;
     if (!persistent) return;
     persistent.dispose();
     persistent = null;
+  }
+
+  /**
+   * 懒初始化持久 shell：仅在真正执行首条 bash 命令时才拉起并自检 bash.exe，
+   * 避免每个空闲频道/常驻备胎及每次会话切换都预拉 bash.exe + conhost.exe（既拖慢启动又多占 ~20MB/频道）。
+   */
+  function createLazyBashOperations(targetBashPath: string, defaultCwd: string, notify: (msg: string, level: "warning") => void): BashOperations {
+    const generation = sessionGeneration;
+    const ensureOperations = async (cwd: string): Promise<BashOperations> => {
+      if (generation !== sessionGeneration) {
+        return createLocalBashOperations({ shellPath: targetBashPath });
+      }
+      if (resolvedOps) return resolvedOps;
+      if (resolvingOps) return resolvingOps;
+      const promise = (async () => {
+        if (persistentShellDisabled()) {
+          const fallback = createLocalBashOperations({ shellPath: targetBashPath });
+          if (generation === sessionGeneration) resolvedOps = fallback;
+          return fallback;
+        }
+        let candidate: PersistentShell | null = null;
+        let failure: string | null = null;
+        try {
+          candidate = persistentShellCore.createPersistentShell({ shellPath: targetBashPath });
+          // 优先使用会话默认工作目录自检，避免某次工具调用传入异常 cwd 时误判持久 shell 不可用。
+          failure = await probePersistentShell(candidate, defaultCwd || cwd);
+        } catch (error) {
+          failure = error instanceof Error ? error.message : String(error);
+        }
+        if (generation !== sessionGeneration) {
+          candidate?.dispose();
+          return createLocalBashOperations({ shellPath: targetBashPath });
+        }
+        if (failure || !candidate) {
+          // 自检失败不静默降级：明确告知用户，本次会话退回每条命令独立 shell。
+          candidate?.dispose();
+          notify(`持久 shell 自检未通过，本次会话改用独立 shell：${failure || "未知错误"}`, "warning");
+          resolvedOps = createLocalBashOperations({ shellPath: targetBashPath });
+          return resolvedOps;
+        }
+        persistent = candidate;
+        resolvedOps = candidate.operations;
+        return resolvedOps;
+      })();
+      resolvingOps = promise;
+      try {
+        return await promise;
+      } finally {
+        if (resolvingOps === promise) resolvingOps = null;
+      }
+    };
+    return {
+      async exec(command, cwd, options) {
+        if (options?.signal?.aborted) {
+          throw new Error("aborted");
+        }
+        const active = await ensureOperations(cwd);
+        if (options?.signal?.aborted) {
+          throw new Error("aborted");
+        }
+        return active.exec(command, cwd, options);
+      },
+    };
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -59,21 +128,7 @@ export default function desktopToolsExtension(pi: ExtensionAPI) {
     if (process.platform === "win32") {
       bashPath = desktopTools.resolveBashPath();
       if (bashPath) {
-        const candidate = persistentShellDisabled()
-          ? null
-          : persistentShellCore.createPersistentShell({ shellPath: bashPath });
-        const failure = candidate ? await probePersistentShell(candidate, ctx.cwd) : null;
-        if (!candidate) {
-          operations = createLocalBashOperations({ shellPath: bashPath });
-        } else if (failure) {
-          // 自检失败不静默降级：明确告知用户，本次会话退回每条命令独立 shell。
-          candidate.dispose();
-          ctx.ui.notify(`持久 shell 自检未通过，本次会话改用独立 shell：${failure}`, "warning");
-          operations = createLocalBashOperations({ shellPath: bashPath });
-        } else {
-          persistent = candidate;
-          operations = candidate.operations;
-        }
+        operations = createLazyBashOperations(bashPath, ctx.cwd, (msg, level) => ctx.ui.notify(msg, level));
         const commandPrefix = desktopTools.resolveShellCommandPrefix(ctx.cwd, {
           agentDir: getAgentDir(),
           configDirName: CONFIG_DIR_NAME,

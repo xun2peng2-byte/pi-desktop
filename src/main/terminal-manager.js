@@ -337,7 +337,8 @@ class TerminalManager {
     flowHighWatermark = FLOW_HIGH_WATERMARK,
     flowLowWatermark = FLOW_LOW_WATERMARK,
   }) {
-    this.pty = pty;
+    this._ptyLoader = typeof pty === "function" ? pty : null;
+    this.pty = this._ptyLoader ? null : pty;
     this.fs = fs;
     this.path = path;
     this.platform = platform;
@@ -362,7 +363,7 @@ class TerminalManager {
       const disabledByEnv = envPref === "0" || envPref === "false" || envPref === "off";
       const build = parseWindowsBuildNumber(osRelease);
       const supportsConpty = build === 0 || build >= 18309;
-      const isRealPty = !!(pty && typeof pty.fork === "function");
+      const isRealPty = !!(this._ptyLoader || (pty && typeof pty.fork === "function"));
       this.useConptyDll = platform === "win32"
         && !disabledByEnv
         && supportsConpty
@@ -609,6 +610,9 @@ class TerminalManager {
       cwd,
       env: spawnEnv,
     };
+    if (!this.pty && this._ptyLoader) {
+      this.pty = this._ptyLoader();
+    }
     let terminal;
     try {
       terminal = this.pty.spawn(shell.file, spawnArgs, usedConptyDll ? { ...baseSpawnOptions, useConptyDll: true } : baseSpawnOptions);

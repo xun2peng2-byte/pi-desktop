@@ -9,6 +9,9 @@ window.DbPanel = (() => {
 
   const dp = {
     open: false,
+    visible: false,
+    lastSourcesAt: 0,
+    lastSourcesSig: "",
     sources: [],
     drivers: [],
     nodes: new Map(), // sourceId -> { expanded, loading, children: [{ name, kind, expanded, loading, children: tables[] }] }
@@ -227,9 +230,28 @@ window.DbPanel = (() => {
     openContext("db"); // 旧入口：单标签
   }
 
-  /** 标签页模式入口：切换到指定标签的视图上下文（同标签重激活 = 同步数据源列表） */
+  const SOURCES_FRESH_MS = 15000;
+
+  /** 按需加载低频数据库子模块（表设计器、表清单、ER 图、结构对比、快速跳转），减少首次打开数据库面板的脚本解析。 */
+  function ensureDbModule(globalName, paths, label) {
+    if (window[globalName]) return Promise.resolve(window[globalName]);
+    if (!window.LazyPanels) return Promise.reject(new Error(`${label}模块未加载`));
+    return LazyPanels.loadSequential(paths).then(() => {
+      if (!window[globalName]) throw new Error(`${label}模块未注册`);
+      return window[globalName];
+    });
+  }
+
+  /** 标签页模式入口：切换到指定标签的视图上下文（热切回零重建，仅在快照过旧时后台同步） */
   function openContext(id) {
-    if (dp.open && dp.ctxId === id) return refreshSources();
+    if (dp.open && dp.ctxId === id) {
+      dp.visible = true;
+      panelEl().classList.remove("hidden");
+      if (!dp.lastSourcesAt || (Date.now() - dp.lastSourcesAt > SOURCES_FRESH_MS)) {
+        return refreshSources();
+      }
+      return;
+    }
     if (dp.open && dp.ctxId != null) {
       dbCtxStore.set(dp.ctxId, snapshotView());
       persistView();
@@ -242,6 +264,8 @@ window.DbPanel = (() => {
     dp.pendingRestore = memory ? null : loadStoredView(id);
     dp.ctxId = id;
     dp.open = true;
+    dp.visible = true;
+    dp.lastSourcesSig = "";
     panelEl().classList.remove("hidden");
     panelEl().innerHTML = DbViews.shell();
     applySideCollapsed();
@@ -254,6 +278,15 @@ window.DbPanel = (() => {
     refreshSources();
   }
 
+  /** 切到非数据库视图：保留全部内存内页与 DOM，仅收起浮层并隐藏容器，切回时零重建秒开。 */
+  function clearContext() {
+    if (!dp.open && !dp.visible) return;
+    dp.visible = false;
+    closeCtxMenu();
+    closeJump();
+    panelEl()?.classList.add("hidden");
+  }
+
   /** 标签关闭：丢弃内存快照（localStorage 保留，重开标签可恢复控制台）；若是当前展示的上下文则收起面板 */
   function closeContext(id) {
     const view = dp.ctxId === id ? dp : dbCtxStore.get(id);
@@ -261,6 +294,8 @@ window.DbPanel = (() => {
     dbCtxStore.delete(id);
     if (dp.ctxId !== id) return;
     dp.open = false;
+    dp.visible = false;
+    dp.lastSourcesSig = "";
     closeDialog();
     closeCtxMenu();
     closeJump();
@@ -276,6 +311,8 @@ window.DbPanel = (() => {
 
   function close(opts) {
     dp.open = false;
+    dp.visible = false;
+    dp.lastSourcesSig = "";
     closeDialog();
     closeCtxMenu();
     closeJump();
@@ -311,9 +348,13 @@ window.DbPanel = (() => {
   // 数据源列表
   // ---------------------------------------------------------------------------
 
-  async function refreshSources() {
+  async function refreshSources({ force = false } = {}) {
     const res = await ctx.api.dbListSources();
     if (!res.ok) return ctx.showErrorToast(`加载数据源失败：${res.error}`);
+    dp.lastSourcesAt = Date.now();
+    const nextSig = JSON.stringify([res.sources, res.drivers, res.agentPermissions || null]);
+    const unchanged = !force && nextSig === dp.lastSourcesSig && !dp.pendingRestore;
+    dp.lastSourcesSig = nextSig;
     dp.sources = res.sources;
     dp.drivers = res.drivers;
     if (res.agentPermissions) dp.agentPermissions = res.agentPermissions;
@@ -322,7 +363,7 @@ window.DbPanel = (() => {
     for (const s of dp.sources) {
       if (!dp.nodes.has(s.id)) dp.nodes.set(s.id, { expanded: false, loading: false, children: null });
     }
-    renderTree();
+    if (!unchanged) renderTree();
     discoverProjectSources();
     if (dp.pendingRestore) {
       const spec = dp.pendingRestore;
@@ -330,7 +371,7 @@ window.DbPanel = (() => {
       restoreView(spec);
       return;
     }
-    if (!dp.tabs.length) renderContent();
+    if (!dp.tabs.length && !unchanged) renderContent();
   }
 
   // ---------------------------------------------------------------------------
@@ -955,6 +996,13 @@ window.DbPanel = (() => {
   }
 
   function openDesignTab(src, grpName, tableName) {
+    if (!window.DbDesign) {
+      const expectedCtx = dp.ctxId;
+      ensureDbModule("DbDesign", ["db-panel-design.js"], "表设计器")
+        .then(() => { if (dp.open && dp.ctxId === expectedCtx) openDesignTab(src, grpName, tableName); })
+        .catch((error) => ctx.showErrorToast("加载表设计器失败", String(error.message || error)));
+      return null;
+    }
     const scope = scopeOf(src, grpName);
     if (tableName) {
       const dup = dp.tabs.find((t) => t.kind === "design" && t.sourceId === src.id && t.table === tableName && t.db === scope.db && t.schema === scope.schema);
@@ -979,6 +1027,13 @@ window.DbPanel = (() => {
   }
 
   function openObjectsTab(src, grpName) {
+    if (!window.DbObjects) {
+      const expectedCtx = dp.ctxId;
+      ensureDbModule("DbObjects", ["db-panel-objects.js"], "表清单")
+        .then(() => { if (dp.open && dp.ctxId === expectedCtx) openObjectsTab(src, grpName); })
+        .catch((error) => ctx.showErrorToast("加载表清单失败", String(error.message || error)));
+      return null;
+    }
     const scope = scopeOf(src, grpName);
     const dup = dp.tabs.find((t) => t.kind === "objects" && t.sourceId === src.id && t.db === scope.db && t.schema === scope.schema);
     if (dup) {
@@ -1000,6 +1055,13 @@ window.DbPanel = (() => {
   }
 
   function openErTab(src, grpName) {
+    if (!window.DbEr) {
+      const expectedCtx = dp.ctxId;
+      ensureDbModule("DbEr", ["db-panel-er.js"], "ER 图")
+        .then(() => { if (dp.open && dp.ctxId === expectedCtx) openErTab(src, grpName); })
+        .catch((error) => ctx.showErrorToast("加载 ER 图失败", String(error.message || error)));
+      return null;
+    }
     const scope = scopeOf(src, grpName);
     const dup = dp.tabs.find((t) => t.kind === "er" && t.sourceId === src.id && t.db === scope.db && t.schema === scope.schema);
     if (dup) {
@@ -1020,6 +1082,13 @@ window.DbPanel = (() => {
   }
 
   function openCompareTab(src, grpName) {
+    if (!window.DbCompare) {
+      const expectedCtx = dp.ctxId;
+      ensureDbModule("DbCompare", ["db-panel-design.js", "db-panel-compare.js"], "结构对比")
+        .then(() => { if (dp.open && dp.ctxId === expectedCtx) openCompareTab(src, grpName); })
+        .catch((error) => ctx.showErrorToast("加载结构对比失败", String(error.message || error)));
+      return null;
+    }
     const id = `tab-${++dp.tabSeq}`;
     const tab = {
       id, kind: "compare", sourceId: src.id, dialect: src.type, ...scopeOf(src, grpName), group: grpName || "",
@@ -1090,7 +1159,8 @@ window.DbPanel = (() => {
       }
     },
     dropOrTruncate: async (tab, items, act) => {
-      const ok = await DbObjects.dropOrTruncate(ctx, tab, items, act);
+      const objects = await ensureDbModule("DbObjects", ["db-panel-objects.js"], "表清单");
+      const ok = await objects.dropOrTruncate(ctx, tab, items, act);
       if (ok) {
         if (act === "drop") {
           const gone = new Set(items.map((r) => r.name));
@@ -1241,19 +1311,31 @@ window.DbPanel = (() => {
     if (el) el.scrollIntoView({ block: "nearest" });
   }
 
-  const jumper = DbJump.create({
-    dp, panelEl, visibleGroups, ensureSourceGroups, ensureGroupTables, revealTable, revealSource,
-    openTableTab, openConsoleTab,
-  });
+  let jumper = null;
+
+  function ensureJumper() {
+    if (jumper) return Promise.resolve(jumper);
+    return ensureDbModule("DbJump", ["db-panel-jump.js"], "快速定位").then((mod) => {
+      if (!jumper) {
+        jumper = mod.create({
+          dp, panelEl, visibleGroups, ensureSourceGroups, ensureGroupTables, revealTable, revealSource,
+          openTableTab, openConsoleTab,
+        });
+      }
+      return jumper;
+    });
+  }
 
   function openJump() {
     if (!dp.open) return;
     closeCtxMenu();
-    jumper.open();
+    ensureJumper()
+      .then((instance) => { if (dp.open && dp.visible) instance.open(); })
+      .catch((error) => ctx.showErrorToast("加载快速定位失败", String(error.message || error)));
   }
 
   function closeJump() {
-    return jumper.close();
+    return jumper ? jumper.close() : false;
   }
 
   // ---------------------------------------------------------------------------
@@ -1295,7 +1377,7 @@ window.DbPanel = (() => {
         if (dp.sources.length === 1) return openConsoleTab(dp.sources[0], null);
         ctx.toast("先在左侧选中一个数据源", "warning", 2200);
         break;
-      case "refresh-sources": refreshSources(); break;
+      case "refresh-sources": refreshSources({ force: true }); break;
       case "agent-permission": {
         const rect = act.getBoundingClientRect();
         sources.openAgentPermissionMenu(rect.left, rect.bottom + 4, "default");
@@ -1553,7 +1635,7 @@ window.DbPanel = (() => {
   // ---------------------------------------------------------------------------
 
   const api = {
-    init, open, openContext, closeContext, close, isOpen, focusSearch,
+    init, open, openContext, clearContext, closeContext, close, isOpen, focusSearch,
     hasPendingTransactions, finishContext,
     dismissTransientUi: closeCtxMenu,
     updateTabDirty, schemaContext, contextActiveTab, openTableWithFilter, persistView, reveal,

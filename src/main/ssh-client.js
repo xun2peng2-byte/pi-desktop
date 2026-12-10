@@ -19,7 +19,11 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { Client, utils } = require("ssh2");
+let ssh2Module = null;
+function loadSsh2() {
+  if (!ssh2Module) ssh2Module = require("ssh2");
+  return ssh2Module;
+}
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 20000;
 const DEFAULT_KEEPALIVE_MS = 30000;
@@ -84,7 +88,7 @@ function readKeyFile(file) {
 
 /** 解析私钥：返回 { key } / { needsPassphrase } / { badPassphrase } / { error }。 */
 function parsePrivateKey(data, passphrase) {
-  const parsed = utils.parseKey(data, passphrase || undefined);
+  const parsed = loadSsh2().utils.parseKey(data, passphrase || undefined);
   if (parsed instanceof Error) {
     if (/no passphrase given/i.test(parsed.message)) return { needsPassphrase: true };
     if (/bad passphrase|integrity check failed/i.test(parsed.message)) return { badPassphrase: true };
@@ -133,6 +137,7 @@ class HopConnector {
   constructor(hop, context) {
     this.hop = hop;
     this.context = context;
+    const { Client } = loadSsh2();
     this.client = new Client();
     this.attempted = [];
     this.hostKeyFailure = null;

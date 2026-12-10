@@ -6,7 +6,11 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const yaml = require("js-yaml");
+let yamlModule = null;
+function loadYaml() {
+  if (!yamlModule) yamlModule = require("js-yaml");
+  return yamlModule;
+}
 
 const MAX_WORKFLOWS = 200;
 const MAX_YAML_BYTES = 256 * 1024;
@@ -169,6 +173,7 @@ function parseWorkflowDocument(text, { source = "user", filePath = "" } = {}) {
     throw new Error("工作流文件内容过大（超过 256 KB）");
   }
   const docs = [];
+  const yaml = loadYaml();
   yaml.loadAll(text, (doc) => {
     if (doc != null) docs.push(doc);
   }, { schema: yaml.JSON_SCHEMA });

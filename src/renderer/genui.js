@@ -21,13 +21,25 @@ window.GenUI = (() => {
   const { collectProblems, formatProblem, problemKey, plainProblem, sourceHash: hash, errorText } = window.GenuiProblems;
   let ctx = null;
   const views = new Set();
+  let sweepTimer = null;
+  function syncSweepTimer() {
+    if (views.size && !sweepTimer) {
+      sweepTimer = setInterval(sweep, SWEEP_MS);
+    } else if (!views.size && sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+  }
   // 已经在同一次回答里自动修正过的界面（按源码指纹）：它们折叠起来，新界面在下方
   const superseded = new Set();
   let saved = { sessionFile: null, promise: null, views: {} };
 
-  function init(context) {
+  let eventsBound = false;
+
+  function init(context, { bindEvents = true } = {}) {
     ctx = context;
-    setInterval(sweep, SWEEP_MS);
+    if (!bindEvents || eventsBound) return;
+    eventsBound = true;
     ctx.api.onGenuiValidate?.((request) => {
       validateRun(request).then(
         (result) => ctx.api.genuiValidateResult({ id: request.id, result }),
@@ -192,6 +204,7 @@ window.GenUI = (() => {
         : null;
       this.visibility?.observe(this.el);
       views.add(this);
+      syncSweepTimer();
     }
 
     setSource(source, { streaming, closed }) {
@@ -609,6 +622,7 @@ window.GenUI = (() => {
       this.renderer?.destroy();
       this.renderer = null;
       views.delete(this);
+      syncSweepTimer();
     }
   }
 

@@ -118,14 +118,22 @@ class AppConfigStore {
       ...projects.filter((project) => !pinnedSet.has(project)),
     ];
     const changed =
-      JSON.stringify(config.projects) !== JSON.stringify(orderedProjects) ||
-      JSON.stringify(config.pinnedProjects) !== JSON.stringify(pinnedProjects);
+      !stringArrayEqual(config.projects, orderedProjects) ||
+      !stringArrayEqual(config.pinnedProjects, pinnedProjects);
     config.projects = orderedProjects;
     config.pinnedProjects = pinnedProjects;
     return { projects: orderedProjects, pinnedProjects, changed };
   }
 
   rememberCwd(cwd) {
+    const current = this.load();
+    const validProject = this.isProject(cwd);
+    const sameLast = current.lastCwd === cwd;
+    const recentOk = validProject
+      ? Array.isArray(current.recentCwds) && current.recentCwds[0] === cwd
+      : !Array.isArray(current.recentCwds) || !current.recentCwds.includes(cwd);
+    const projectsOk = !validProject || (Array.isArray(current.projects) && current.projects.includes(cwd));
+    if (sameLast && recentOk && projectsOk) return;
     this.update((config) => {
       config.lastCwd = cwd;
       const recent = (config.recentCwds || []).filter((item) => item !== cwd && this.isProject(item));
@@ -439,6 +447,12 @@ class AppConfigStore {
       return { projects: next.projects, pinnedProjects: next.pinnedProjects };
     });
   }
+}
+
+function stringArrayEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 function cloneConfig(config) {

@@ -430,8 +430,11 @@ function buildBlockEl(block) {
       // 无头像，全宽纯文本
       const el = document.createElement("div");
       el.className = `msg-assistant${block.isTurnFinal ? " turn-final" : ""}`;
-      el.innerHTML = `<div class="assistant-body"></div>`;
-      renderAssistantBody(el.querySelector(".assistant-body"), block);
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "assistant-body";
+      el.appendChild(bodyEl);
+      block.bodyEl = bodyEl;
+      renderAssistantBody(bodyEl, block);
       return finalizeBlockEl(block, el);
     }
 
@@ -856,7 +859,9 @@ function renderAssistantBody(bodyEl, block) {
     if (!block.streaming && !rec.chipsResolved) {
       processFileChips(rec.el, { sourceText: fileContext });
       rec.chipsResolved = true;
-    } else if (!changed) {
+      rec.lastChipContext = fileContext;
+    } else if (!block.streaming && !changed && rec.chipsResolved && rec.lastChipContext !== fileContext) {
+      rec.lastChipContext = fileContext;
       rec.el
         .querySelectorAll("[data-file-path].file-ref-candidate, .file-chip[data-file-path]")
         .forEach((ref) => setFileRefContext(ref, fileContext));
@@ -897,14 +902,15 @@ function renderAssistantBody(bodyEl, block) {
   }
 
   const meta = [];
-  const isLatestAssistant = (() => {
+  if (block.stopReason === "error") {
+    let isLatestAssistant = true;
     const list = state.blocks || [];
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i] && (list[i].kind === "assistant" || list[i].kind === "user")) return list[i] === block;
+      if (list[i] && (list[i].kind === "assistant" || list[i].kind === "user")) {
+        isLatestAssistant = list[i] === block;
+        break;
+      }
     }
-    return true;
-  })();
-  if (block.stopReason === "error") {
     const error = PiMessageErrors.explain(PiMessageErrors.getAssistantErrorText(block.message));
     const hasPartialText = !!messageText(block.message).trim();
     const actionLabel = error.action === "continue" && !hasPartialText ? "重试" : error.label;

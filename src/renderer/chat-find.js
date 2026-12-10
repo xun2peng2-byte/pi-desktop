@@ -6,7 +6,7 @@
 // ponytail: 只搜用户消息与助手正文，折叠的工具输出不搜（要搜先展开）。
 // ---------------------------------------------------------------------------
 
-const ChatFind = (() => {
+window.ChatFind = (() => {
   const HIGHLIGHT_ALL = "pi-chat-find";
   const HIGHLIGHT_ACTIVE = "pi-chat-find-active";
   const RESCAN_MS = 200;
@@ -204,5 +204,3 @@ const ChatFind = (() => {
 
   return { open, close, isOpen };
 })();
-
-window.ChatFind = ChatFind;

@@ -276,6 +276,32 @@ function createSessionParser(file) {
 
 function parseSessionLine(parser, raw) {
   if (!raw || !raw.trim()) return;
+  // 快路径：完整闭合且超长、不含 usage 字段的 toolResult 消息只需更新 lastEventAt，无需整行 JSON.parse。
+  if (raw.length > 4096 && !raw.includes('"usage"')) {
+    const trimmedEnd = raw.trimEnd();
+    if (trimmedEnd.endsWith("}")) {
+      const head = raw.slice(0, 512);
+      if (/"type"\s*:\s*"message"/.test(head) && /"role"\s*:\s*"toolResult"/.test(head)) {
+        let maxTs = parser.lastEventAt;
+        // 仅从外层头部（"message": 键前）与尾部闭合处读取外层 timestamp，避免被工具输出/details 里的任意 timestamp 污染。
+        const msgKey = /"message"\s*:/.exec(head);
+        const outerHead = msgKey ? head.slice(0, msgKey.index) : head;
+        const headMatch = /"timestamp"\s*:\s*(?:"([^"]+)"|(\d+(?:\.\d+)?))/.exec(outerHead);
+        if (headMatch) {
+          const ts = timestampMs(headMatch[1] !== undefined ? headMatch[1] : Number(headMatch[2]));
+          if (ts > maxTs) maxTs = ts;
+        }
+        const tail = trimmedEnd.slice(-128);
+        const tailMatch = /"timestamp"\s*:\s*(?:"([^"]+)"|(\d+(?:\.\d+)?))\s*\}\s*\}?$/.exec(tail);
+        if (tailMatch) {
+          const ts = timestampMs(tailMatch[1] !== undefined ? tailMatch[1] : Number(tailMatch[2]));
+          if (ts > maxTs) maxTs = ts;
+        }
+        parser.lastEventAt = maxTs;
+        return;
+      }
+    }
+  }
   let entry;
   try {
     entry = JSON.parse(raw);
@@ -751,6 +777,8 @@ class UsageStore {
       const files = await findSessionFiles(this.getRoot());
       const seen = new Set(files);
       for (const file of this.cache.keys()) if (!seen.has(file)) this.cache.delete(file);
+      for (const file of this.lastIdentity.keys()) if (!seen.has(file) && !this.live.has(file)) this.lastIdentity.delete(file);
+      for (const file of this.pendingAssistant.keys()) if (!seen.has(file) && !this.live.has(file)) this.pendingAssistant.delete(file);
       const states = await mapConcurrent(files, async (file) => {
         let stat;
         try {

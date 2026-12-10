@@ -97,7 +97,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
     const src = loadSource(id);
     const adapter = adapters[src.type];
     if (!adapter) throw new Error(`未知数据源类型：${src.type}`);
-    conns.set(id, { adapter, raw: null, status: "connecting", error: null });
+    conns.set(id, { type: src.type, adapter, raw: null, status: "connecting", error: null });
     let raw;
     try {
       raw = await adapter.createRaw(effectiveConfig(src));
@@ -108,6 +108,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       const t = Date.now();
       const info = await probeVersion(adapter, raw);
       conns.set(id, {
+        type: src.type,
         adapter,
         raw,
         status: "ready",
@@ -123,7 +124,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       return { serverVersion: info };
     } catch (err) {
       if (raw) adapter.closeRaw(raw);
-      conns.set(id, { adapter, raw: null, status: "error", error: err.message });
+      conns.set(id, { type: src.type, adapter, raw: null, status: "error", error: err.message });
       throw err;
     }
   }
@@ -136,6 +137,7 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       c.adapter.closeRaw(raw);
     } catch { /* ignore */ }
     conns.set(id, {
+      type: c.type,
       adapter: c.adapter,
       raw: null,
       status: "error",

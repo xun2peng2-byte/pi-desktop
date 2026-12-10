@@ -9,6 +9,9 @@ const GeneralSettings = (() => {
   let returnObserver;
   let saving = Promise.resolve();
   let closing = false;
+  let pageTabs = [];
+  let lastRenderSig = "";
+  let openSeq = 0;
   // 每组字段独立自动保存：一组校验失败（如目录无效）不影响其他组。
   const SAVE_GROUPS = {
     directory: { emptyProjectCwd: "directory" },
@@ -35,18 +38,18 @@ const GeneralSettings = (() => {
       event.stopImmediatePropagation();
       openPanel(action.dataset.generalPanel, action);
     }, true);
-    overlay.querySelectorAll("[data-general-page]").forEach((tab) => {
+    pageTabs = [...overlay.querySelectorAll("[data-general-page]")];
+    pageTabs.forEach((tab) => {
       tab.addEventListener("click", () => selectPage(tab.dataset.generalPage));
       tab.addEventListener("keydown", (event) => {
-        const tabs = [...overlay.querySelectorAll("[data-general-page]")];
-        const index = tabs.indexOf(tab);
+        const index = pageTabs.indexOf(tab);
         const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
         const backward = event.key === "ArrowUp" || event.key === "ArrowLeft";
-        const next = forward ? (index + 1) % tabs.length : backward ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
+        const next = forward ? (index + 1) % pageTabs.length : backward ? (index + pageTabs.length - 1) % pageTabs.length : event.key === "Home" ? 0 : event.key === "End" ? pageTabs.length - 1 : -1;
         if (next < 0) return;
         event.preventDefault();
-        selectPage(tabs[next].dataset.generalPage);
-        tabs[next].focus();
+        selectPage(pageTabs[next].dataset.generalPage);
+        pageTabs[next].focus();
       });
     });
     renderTranscriptView();
@@ -110,12 +113,15 @@ const GeneralSettings = (() => {
   function selectPage(page) {
     selectedPage = page;
     UiSelect.closeAll(overlay);
-    overlay.querySelectorAll("[data-general-page]").forEach((tab) => {
+    for (const tab of pageTabs) {
       const selected = tab.dataset.generalPage === page;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-      field(tab.dataset.generalPage).hidden = !selected;
-    });
+      const aria = String(selected);
+      if (tab.getAttribute("aria-selected") !== aria) tab.setAttribute("aria-selected", aria);
+      const idx = selected ? 0 : -1;
+      if (tab.tabIndex !== idx) tab.tabIndex = idx;
+      const panel = field(tab.dataset.generalPage);
+      if (panel && panel.hidden !== !selected) panel.hidden = !selected;
+    }
     if (page === "memory") MemorySettings.open(field("memory"));
     if (page === "external-mcp") ExternalMcpSettings.open(field("external-mcp"));
   }
@@ -203,6 +209,7 @@ const GeneralSettings = (() => {
       const result = await api.saveGeneralSettings(patch);
       if (!result || !result.ok) throw new Error(result?.error || "设置保存失败");
       info = { ...info, ...result };
+      lastRenderSig = renderSignature(info);
       if (group === "terminal") window.dispatchEvent(new CustomEvent("pi:terminal-suggest-mode", { detail: info.settings.terminalSuggest }));
       renderStatus(true);
     } catch (error) {
@@ -228,7 +235,14 @@ const GeneralSettings = (() => {
     previousFocus?.focus();
   }
 
+  function renderSignature(data) {
+    const sessionModel = state.session && state.session.model ? `${state.session.model.provider}/${state.session.model.id}` : "";
+    const models = (state.models || []).map((m) => `${m.provider}/${m.id}`).join("\u0001");
+    return `${sessionModel}\u0000${models}\u0000${JSON.stringify(data)}`;
+  }
+
   function render() {
+    lastRenderSig = renderSignature(info);
     const settings = info.settings;
     const windows = info.platform === "win32";
     const openers = [{ value: "system", label: "系统默认" }, ...info.openers.map((item) => ({ value: item.id, label: item.label })), { value: "custom", label: "自定义应用…" }];
@@ -309,14 +323,37 @@ const GeneralSettings = (() => {
     returnObserver = null;
     previousFocus = document.activeElement;
     overlay.classList.remove("hidden");
+    const seq = ++openSeq;
+    const warm = !!(info && info.ok && field("directory"));
+    if (warm) {
+      // 热打开直接复用已渲染的表单 DOM，消除加载闪烁；同时后台静默刷新最新配置。
+      const expectedSig = renderSignature(info);
+      if (expectedSig !== lastRenderSig && !pendingGroups().length) render();
+      selectPage(selectedPage);
+      field("close").focus();
+      api.getGeneralSettings().then((next) => {
+        if (seq !== openSeq || !next || !next.ok) return;
+        info = next;
+        if (overlay.classList.contains("hidden")) {
+          lastRenderSig = "";
+          return;
+        }
+        const nextSig = renderSignature(next);
+        if (nextSig !== lastRenderSig && !pendingGroups().length) render();
+      }).catch(() => {});
+      return;
+    }
     field("workspace").innerHTML = '<p>正在读取设置和可用应用…</p>';
     selectPage(selectedPage);
     try {
-      info = await api.getGeneralSettings();
-      if (!info || !info.ok) throw new Error(info?.error || "无法读取设置");
+      const next = await api.getGeneralSettings();
+      if (seq !== openSeq) return;
+      if (!next || !next.ok) throw new Error(next?.error || "无法读取设置");
+      info = next;
       render();
       field("close").focus();
     } catch (error) {
+      if (seq !== openSeq) return;
       overlay.classList.add("hidden");
       showErrorToast("读取常规设置失败", String(error.message || error));
     }

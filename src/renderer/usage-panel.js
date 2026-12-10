@@ -619,21 +619,29 @@ window.UsagePanel = (() => {
     }, 10000);
   }
 
-  function closeContext() {
+  /** 切到其他视图：暂停轮询但保留上次数据快照，切回时零闪烁瞬显并在后台静默刷新。 */
+  function clearContext() {
+    if (!up.open && !up.pollTimer) return;
     up.open = false;
     up.requestId += 1;
     up.refreshQueued = false;
     up.loading = false;
-    up.data = null;
-    up.codexFast = false;
     up.statusRequestId += 1;
-    up.offset = 0;
     clearTimeout(up.timer);
     clearInterval(up.pollTimer);
     up.pollTimer = null;
     const el = panel();
     el.classList.add("hidden");
+    el.classList.remove("is-refreshing");
     el.removeAttribute("aria-busy");
+  }
+
+  function closeContext() {
+    clearContext();
+    up.data = null;
+    up.codexFast = false;
+    up.offset = 0;
+    const el = panel();
     el.replaceChildren();
     renderedRegions.clear();
   }
@@ -646,5 +654,5 @@ window.UsagePanel = (() => {
     return null;
   }
 
-  return { init, openContext, closeContext, onUsageUpdated, contextActiveTab, refresh };
+  return { init, openContext, clearContext, closeContext, onUsageUpdated, contextActiveTab, refresh };
 })();

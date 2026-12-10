@@ -23,16 +23,40 @@ window.ArtifactDock = (() => {
 
   const workspace = () => document.getElementById("session-workspace");
 
+  let viewerPromise = null;
+
+  function ensureViewer() {
+    if (viewer) return Promise.resolve(viewer);
+    if (!dock) return Promise.resolve(null);
+    if (!viewerPromise) {
+      const loader = window.ensureArtifactViewer
+        ? window.ensureArtifactViewer()
+        : Promise.resolve(window.ArtifactViewer);
+      viewerPromise = loader
+        .then((mod) => {
+          if (!viewer && dock && mod) {
+            viewer = new mod.Viewer(dock.querySelector(".artifact-dock-body"), {
+              mode: "dock",
+              ctx,
+              onClose: () => close({ byUser: true }),
+              onExpand: (id, version) => WorkspaceTabs.openArtifactTab(id, { title: viewer.artifact && viewer.artifact.title, version }),
+            });
+          }
+          return viewer;
+        })
+        .catch((error) => {
+          viewerPromise = null;
+          if (ctx && ctx.showErrorToast) ctx.showErrorToast("Artifact 预览加载失败", (error && error.message) || String(error));
+          return null;
+        });
+    }
+    return viewerPromise;
+  }
+
   function init(context) {
     ctx = context;
     dock = document.getElementById("artifact-dock");
     if (!dock) return;
-    viewer = new ArtifactViewer.Viewer(dock.querySelector(".artifact-dock-body"), {
-      mode: "dock",
-      ctx,
-      onClose: () => close({ byUser: true }),
-      onExpand: (id, version) => WorkspaceTabs.openArtifactTab(id, { title: viewer.artifact && viewer.artifact.title, version }),
-    });
     try {
       width = Number(localStorage.getItem(WIDTH_KEY)) || 0;
     } catch {
@@ -80,13 +104,20 @@ window.ArtifactDock = (() => {
   }
 
   function remember() {
-    if (sessionFile) sessions.set(sessionFile, { id: viewer.id, open: isOpen });
+    if (sessionFile && viewer) sessions.set(sessionFile, { id: viewer.id, open: isOpen });
   }
 
   function open(id, options = {}) {
-    if (!viewer || !ID_RE.test(id || "")) return;
+    if (!dock || !ID_RE.test(id || "")) return;
     // 与文件预览侧栏互斥；切回会话恢复时若文件预览已打开则优先保留文件预览，避免双侧栏并排
     if (options.restore && window.FilePreviewDock && FilePreviewDock.isOpen()) return;
+    if (!viewer) {
+      const targetSession = sessionFile;
+      ensureViewer().then((ready) => {
+        if (ready && targetSession === sessionFile) open(id, options);
+      });
+      return;
+    }
     show({ restore: !!options.restore });
     if (viewer.id !== id || options.version || viewer.draft) viewer.open(id, { version: options.version || null });
     remember();
@@ -166,7 +197,7 @@ window.ArtifactDock = (() => {
 
   /** 切到另一个会话：收起当前面板，恢复那个会话上次打开的 Artifact。 */
   function syncSession(file) {
-    if (!viewer || file === sessionFile) return;
+    if (!dock || file === sessionFile) return;
     remember();
     sessionFile = file || null;
     pendingParts.clear();
@@ -193,7 +224,7 @@ window.ArtifactDock = (() => {
 
   /** chat-events 每收到 artifact 工具调用的参数片段就交过来；每帧只解析一次。 */
   function onToolCallPart(part, ended) {
-    if (!viewer || !part || !part.id) return;
+    if (!dock || !part || !part.id) return;
     if (ended) {
       pendingParts.delete(part.id);
       route(part.id, part.arguments || {}, true);
@@ -214,6 +245,13 @@ window.ArtifactDock = (() => {
     const action = args && args.action;
     if (!action || action === "read") return;
     if (window.IntelligentUI && IntelligentUI.route(toolCallId, args)) return;
+    if (!viewer) {
+      const targetSession = sessionFile;
+      ensureViewer().then((ready) => {
+        if (ready && targetSession === sessionFile) route(toolCallId, args, ended);
+      });
+      return;
+    }
     if (action === "create") {
       if (!args.type) return;
       if (!isOpen && suppressAutoOpen) return;
@@ -237,10 +275,15 @@ window.ArtifactDock = (() => {
   }
 
   function onToolEnd(block) {
-    if (!viewer || !block || block.name !== "artifact") return;
+    if (!dock || !block || block.name !== "artifact") return;
     const details = block.details && typeof block.details === "object" ? block.details : {};
     if (window.IntelligentUI && IntelligentUI.complete(block)) return;
     const failed = block.status === "error" || !ID_RE.test(details.id || "");
+    if (!viewer) {
+      if (failed || details.action === "read" || suppressAutoOpen) return;
+      open(details.id);
+      return;
+    }
     viewer.endStream(block.toolCallId, failed);
     if (failed || details.action === "read") return;
     const showingDraft = viewer.draft && viewer.draft.toolCallId === block.toolCallId;

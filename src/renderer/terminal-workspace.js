@@ -4847,10 +4847,16 @@ window.TerminalWorkspace = (() => {
     const root = panel();
     if (root) root.classList.remove("hidden");
 
-    await Promise.all([refreshProfiles(), refreshSshConnections()]);
-    if (!visible || seq !== openContextSeq) return;
+    const hasExplicitNewTab = !!(options && (options.sshConnectionId || options.profileId || options.prefillCommand || options.cwd));
+    // 已有打开的终端标签且不是显式新建标签：立即可见、自适应并聚焦，配置与 SSH 连接列表放后台刷新，切换零阻塞。
+    if (!hasExplicitNewTab && tabs.length) {
+      Promise.all([refreshProfiles(), refreshSshConnections()]).catch(() => {});
+    } else {
+      await Promise.all([refreshProfiles(), refreshSshConnections()]);
+      if (!visible || seq !== openContextSeq) return;
+    }
 
-    if (options && (options.sshConnectionId || options.profileId || options.prefillCommand || options.cwd)) {
+    if (hasExplicitNewTab) {
       await createTab(options);
     } else if (!tabs.length) {
       if (!initialTabPromise) {

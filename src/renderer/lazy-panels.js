@@ -2,28 +2,35 @@
 
 window.LazyPanels = (() => {
   const scripts = new Map();
+  const scriptElements = new Map();
   const styles = new Map();
 
-  function loadScript(src) {
+  function loadScript(src, container = null) {
     const url = new URL(src, document.baseURI).href;
     if (scripts.has(url)) return scripts.get(url);
+    let element = null;
     const promise = new Promise((resolve, reject) => {
-      const element = document.createElement("script");
+      element = document.createElement("script");
       element.src = src;
       element.async = false;
       element.dataset.lazyPanelScript = src;
       element.addEventListener("load", resolve, { once: true });
-      element.addEventListener("error", () => reject(new Error(`无法加载 ${src}`)), { once: true });
-      document.body.appendChild(element);
+      element.addEventListener("error", () => {
+        element.remove?.();
+        reject(new Error(`无法加载 ${src}`));
+      }, { once: true });
+      (container || document.body).appendChild(element);
     }).catch((error) => {
-      scripts.delete(url);
+      if (scripts.get(url) === promise) scripts.delete(url);
+      if (scriptElements.get(url) === element) scriptElements.delete(url);
       throw error;
     });
     scripts.set(url, promise);
+    if (element) scriptElements.set(url, element);
     return promise;
   }
 
-  function loadStyle(href) {
+  function loadStyle(href, container = null) {
     const url = new URL(href, document.baseURI).href;
     if (styles.has(url)) return styles.get(url);
     const promise = new Promise((resolve, reject) => {
@@ -32,19 +39,60 @@ window.LazyPanels = (() => {
       element.href = href;
       element.dataset.lazyPanelStyle = href;
       element.addEventListener("load", resolve, { once: true });
-      element.addEventListener("error", () => reject(new Error(`无法加载 ${href}`)), { once: true });
-      document.head.appendChild(element);
+      element.addEventListener("error", () => {
+        element.remove?.();
+        reject(new Error(`无法加载 ${href}`));
+      }, { once: true });
+      (container || document.head).appendChild(element);
     }).catch((error) => {
-      styles.delete(url);
+      if (styles.get(url) === promise) styles.delete(url);
       throw error;
     });
     styles.set(url, promise);
     return promise;
   }
 
+  /** 并行发起样式与脚本下载：所有动态 script 均带 async=false，浏览器并行拉取并严格按插入顺序执行。
+   *  若前置脚本失败，清理本批次排在其后的后续脚本缓存与 DOM，避免依赖缺失时污染缓存导致重试永久失败。 */
   async function loadSequential(paths) {
+    const useFragment = typeof document.createDocumentFragment === "function";
+    const styleBatch = useFragment ? document.createDocumentFragment() : null;
+    const scriptBatch = useFragment ? document.createDocumentFragment() : null;
+    const entries = [];
     for (const src of paths) {
-      await (src.endsWith(".css") ? loadStyle(src) : loadScript(src));
+      const isStyle = src.endsWith(".css");
+      const url = new URL(src, document.baseURI).href;
+      const existed = isStyle ? styles.has(url) : scripts.has(url);
+      const promise = isStyle ? loadStyle(src, styleBatch) : loadScript(src, scriptBatch);
+      entries.push({ isStyle, url, existed, promise });
+    }
+    if (styleBatch && styleBatch.childNodes.length) document.head.appendChild(styleBatch);
+    if (scriptBatch && scriptBatch.childNodes.length) document.body.appendChild(scriptBatch);
+    const settled = await Promise.allSettled(entries.map((item) => item.promise));
+    let firstError = null;
+    let firstFailedScriptIdx = -1;
+    for (let i = 0; i < settled.length; i++) {
+      if (settled[i].status === "rejected") {
+        if (!firstError) firstError = settled[i].reason;
+        if (!entries[i].isStyle && firstFailedScriptIdx === -1) firstFailedScriptIdx = i;
+      }
+    }
+    if (firstError) {
+      if (firstFailedScriptIdx !== -1) {
+        for (let i = firstFailedScriptIdx + 1; i < entries.length; i++) {
+          const item = entries[i];
+          if (item.isStyle || item.existed) continue;
+          if (scripts.get(item.url) === item.promise) {
+            scripts.delete(item.url);
+            const el = scriptElements.get(item.url);
+            if (el) {
+              el.remove?.();
+              scriptElements.delete(item.url);
+            }
+          }
+        }
+      }
+      throw firstError;
     }
   }
 
@@ -58,22 +106,28 @@ window.LazyPanels = (() => {
     return proxy;
   }
 
-  /** 首屏按钮按需加载模块：拦下首次点击，模块就绪后再把点击原样重放给它的处理器。 */
+  /** 首屏按钮按需加载模块：拦下首次点击，模块就绪后再把点击原样重放给它的处理器；加载失败恢复监听允许重试。 */
   function bindLazyAction(element, load, label) {
     if (!element) return;
+    let inFlight = false;
     const handler = (event) => {
       if (event.__lazyReplay) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (inFlight) return;
+      inFlight = true;
       element.removeEventListener("click", handler, true);
       Promise.resolve()
         .then(load)
         .then(() => {
+          inFlight = false;
           const replay = new MouseEvent("click", { bubbles: true, cancelable: true });
           replay.__lazyReplay = true;
           element.dispatchEvent(replay);
         })
         .catch((error) => {
+          inFlight = false;
+          element.addEventListener("click", handler, true);
           toast(`${label}加载失败：${(error && error.message) || error}`, "error");
         });
     };
@@ -131,7 +185,14 @@ window.LazyPanels = (() => {
           // 加载期间已切走（例如首次打开数据库后立即切回会话）：无论模块是否提供 clearContext 都要重新隐藏。
           if (!active) {
             if (loaded.clearContext) loaded.clearContext();
-            const panelId = { GitPanel: "git-panel", DbPanel: "db-panel", SshWorkspace: "ssh-panel", TerminalWorkspace: "terminal-workspace-panel" }[name] || "";
+            const panelId = {
+              GitPanel: "git-panel",
+              DbPanel: "db-panel",
+              SshWorkspace: "ssh-panel",
+              TerminalWorkspace: "terminal-workspace-panel",
+              UsagePanel: "usage-panel",
+              ArtifactsPanel: "artifacts-panel",
+            }[name] || "";
             if (panelId) document.getElementById(panelId)?.classList.add("hidden");
           }
           return result;
@@ -207,7 +268,6 @@ window.GitPanel = LazyPanels.create("GitPanel", [
   "git-panel-events.js",
   "git-conflicts.js",
   "git-panel-ops.js",
-  "git-clone-dialog.js",
   "git-project-picker.js",
   "git-panel.js",
 ], "Git 面板");
@@ -221,23 +281,520 @@ window.DbPanel = LazyPanels.create("DbPanel", [
   "db-panel-ai.js",
   "db-panel-sources.js",
   "db-ddl.js",
-  "db-import.js",
-  "db-panel-design.js",
-  "db-panel-objects.js",
-  "db-panel-er.js",
-  "db-panel-compare.js",
-  "db-panel-jump.js",
   "db-panel.js",
 ], "数据库面板");
 
 window.UsagePanel = LazyPanels.create("UsagePanel", ["styles-usage.css", "usage-panel.js"], "用量看板");
 window.SshWorkspace = LazyPanels.create("SshWorkspace", ["styles-ssh.css", "styles-ssh-workspace.css", "styles-ssh-monitor.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "ssh-monitor.js", "ssh-suggest.js", "ssh-workspace.js"], "SSH 工作区");
 window.TerminalWorkspace = LazyPanels.create("TerminalWorkspace", ["styles-terminal-workspace.css", "terminal-unicode.js", "terminal-xterm.js", "terminal-clipboard.js", "terminal-blocks.js", "terminal-file-preview.js", "terminal-workspace.js"], "终端模式");
-window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifacts.css", "artifacts-panel.js"], "Artifacts");
+window.ArtifactsPanel = LazyPanels.create("ArtifactsPanel", ["styles-artifact-viewer.css", "styles-artifacts.css", "artifact-viewer.js", "artifacts-panel.js"], "Artifacts");
 window.openProviderManager = LazyPanels.createAction("openProviderManager", "provider-manager.js", "供应商管理");
 window.openExtensionManager = LazyPanels.createAction("openExtensionManager", "extension-manager.js", "扩展管理");
+window.openSessionManager = LazyPanels.createAction("openSessionManager", "session-manager.js", "会话管理");
 els.btnProviderManager.addEventListener("click", window.openProviderManager);
 els.btnExtensions.addEventListener("click", window.openExtensionManager);
+LazyPanels.bindLazyAction(els.btnSessionManager, () => LazyPanels.loadScript("session-manager.js"), "会话管理");
+
+// ---------------------------------------------------------------------------
+// 非首屏聊天增强与侧栏/浮层按需代理：
+// GenUI（~205 KB）、FilePreviewDock（~53 KB）、SubagentPanel（~43 KB）、
+// PiChatWidgets（~27 KB）、ChatFind、ImagePreview 仅在真正触发时再加载。
+// ---------------------------------------------------------------------------
+const GENUI_PATHS = [
+  "styles-genui.css",
+  "genui-problems.js",
+  "genui-renderer.js",
+  "genui-charts.js",
+  "genui-widgets.js",
+  "genui-sandbox.js",
+  "genui.js",
+];
+const FILE_PREVIEW_PATHS = ["styles-file-preview.css", "file-preview-dock.js"];
+const SUBAGENT_PATHS = ["styles-subagent.css", "subagent-panel.js"];
+const ARTIFACT_VIEWER_PATHS = ["styles-artifact-viewer.css", "artifact-viewer.js"];
+
+window.ensureArtifactViewer = (() => {
+  let ready = null;
+  return () => {
+    if (window.ArtifactViewer) return Promise.resolve(window.ArtifactViewer);
+    if (!ready) {
+      ready = LazyPanels.loadSequential(ARTIFACT_VIEWER_PATHS)
+        .then(() => {
+          if (!window.ArtifactViewer) throw new Error("Artifact 视图模块未注册");
+          return window.ArtifactViewer;
+        })
+        .catch((error) => {
+          ready = null;
+          throw error;
+        });
+    }
+    return ready;
+  };
+})();
+
+window.GenUI = (() => {
+  let context = null;
+  let actual = null;
+  let loading = null;
+  let eventsBound = false;
+  const pendingAutofix = [];
+  const pendingParts = new Map();
+
+  function load() {
+    if (actual) return Promise.resolve(actual);
+    if (!loading) {
+      loading = LazyPanels.loadSequential(GENUI_PATHS)
+        .then(() => {
+          const loaded = window.GenUI;
+          if (!loaded || loaded === proxy) throw new Error("智能界面模块未注册");
+          actual = loaded;
+          if (context) actual.init(context, { bindEvents: false });
+          if (pendingAutofix.length) {
+            actual.markAutofix(pendingAutofix.splice(0));
+          }
+          return actual;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    return loading;
+  }
+
+  const proxy = {
+    init(nextContext) {
+      context = nextContext;
+      if (actual) {
+        actual.init(nextContext, { bindEvents: false });
+        return;
+      }
+      if (eventsBound || !context || !context.api) return;
+      eventsBound = true;
+      context.api.onGenuiValidate?.((request) => {
+        load()
+          .then((loaded) => loaded.validateRun(request))
+          .then(
+            (result) => context.api.genuiValidateResult({ id: request.id, result }),
+            (error) => context.api.genuiValidateResult({ id: request.id, result: { error: { name: "SandboxError", message: String((error && error.message) || error) } } }),
+          );
+      });
+      context.api.onGenuiAutofix?.((payload) => proxy.markAutofix(payload && payload.hashes));
+    },
+    renderPart(rec, text, options = {}) {
+      if (!window.GenuiSegments || !GenuiSegments.hasBlocks(text)) return false;
+      if (actual) return actual.renderPart(rec, text, options);
+      pendingParts.set(rec, { text, options });
+      if (rec && rec.el && !rec.__genuiLoading) {
+        rec.__genuiLoading = true;
+        if (window.Markdown && typeof window.Markdown.resetStream === "function") window.Markdown.resetStream(rec.el);
+        rec.el.innerHTML = '<div class="genui-placeholder"><span class="spinner"></span><span>正在加载智能界面…</span></div>';
+      }
+      load().then((loaded) => {
+        const latest = pendingParts.get(rec);
+        pendingParts.delete(rec);
+        if (rec) rec.__genuiLoading = false;
+        if (latest && rec && rec.el && rec.el.isConnected) {
+          loaded.renderPart(rec, latest.text, latest.options);
+        }
+      }).catch((error) => {
+        const latest = pendingParts.get(rec);
+        pendingParts.delete(rec);
+        if (rec) rec.__genuiLoading = false;
+        if (latest && rec && rec.el && rec.el.isConnected && window.Markdown && typeof window.Markdown.renderInto === "function") {
+          window.Markdown.resetStream?.(rec.el);
+          window.Markdown.renderInto(rec.el, latest.text, {
+            streaming: !!(latest.options && latest.options.streaming),
+            decorate: latest.options && latest.options.decorate,
+          });
+        }
+        if (context && context.showErrorToast) context.showErrorToast("智能界面加载失败", (error && error.message) || String(error));
+      });
+      return true;
+    },
+    markAutofix(hashes) {
+      if (actual) return actual.markAutofix(hashes);
+      if (Array.isArray(hashes)) pendingAutofix.push(...hashes);
+    },
+    reset() {
+      pendingParts.clear();
+      if (actual) actual.reset();
+    },
+    get viewCount() {
+      return actual ? actual.viewCount : 0;
+    },
+  };
+  return proxy;
+})();
+
+window.PiChatWidgets = (() => {
+  const WIDGET_FENCE_RE = /(?:^|\n)[ \t]{0,3}```widget[ \t]*\r?\n/i;
+  let actual = null;
+  let loading = null;
+  const pendingParts = new Map();
+
+  function load() {
+    if (actual) return Promise.resolve(actual);
+    if (!loading) {
+      loading = LazyPanels.loadScript("chat-widgets.js")
+        .then(() => {
+          const loaded = window.PiChatWidgets;
+          if (!loaded || loaded === proxy) throw new Error("交互组件模块未注册");
+          actual = loaded;
+          return actual;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    return loading;
+  }
+
+  const proxy = {
+    hasWidgetBlocks(text) {
+      return typeof text === "string" && WIDGET_FENCE_RE.test(text);
+    },
+    renderPart(rec, text, options = {}) {
+      if (!proxy.hasWidgetBlocks(text)) return false;
+      if (actual) return actual.renderPart(rec, text, options);
+      pendingParts.set(rec, { text, options });
+      if (rec && rec.el && !rec.__widgetLoading) {
+        rec.__widgetLoading = true;
+        if (window.Markdown && typeof window.Markdown.resetStream === "function") window.Markdown.resetStream(rec.el);
+        rec.el.innerHTML = '<div class="genui-placeholder"><span class="spinner"></span><span>正在加载交互组件…</span></div>';
+      }
+      load().then((loaded) => {
+        const latest = pendingParts.get(rec);
+        pendingParts.delete(rec);
+        if (rec) rec.__widgetLoading = false;
+        if (latest && rec && rec.el && rec.el.isConnected) {
+          loaded.renderPart(rec, latest.text, latest.options);
+        }
+      }).catch(() => {
+        const latest = pendingParts.get(rec);
+        pendingParts.delete(rec);
+        if (rec) rec.__widgetLoading = false;
+        if (latest && rec && rec.el && rec.el.isConnected && window.Markdown && typeof window.Markdown.renderInto === "function") {
+          window.Markdown.resetStream?.(rec.el);
+          window.Markdown.renderInto(rec.el, latest.text, {
+            streaming: !!(latest.options && latest.options.streaming),
+            decorate: latest.options && latest.options.decorate,
+          });
+        }
+      });
+      return true;
+    },
+    renderWidgetPayload(payload, options = {}) {
+      if (actual) return actual.renderWidgetPayload(payload, options);
+      const placeholder = document.createElement("div");
+      placeholder.className = "genui-placeholder";
+      placeholder.innerHTML = '<span class="spinner"></span><span>正在加载交互组件…</span>';
+      load().then((loaded) => {
+        if (!placeholder.isConnected) return;
+        const rendered = loaded.renderWidgetPayload(payload, options);
+        if (rendered) placeholder.replaceWith(rendered);
+      }).catch(() => {
+        if (!placeholder.isConnected) return;
+        placeholder.className = "chat-widget chat-widget-fallback";
+        placeholder.textContent = "交互组件加载失败，请重试";
+      });
+      return placeholder;
+    },
+  };
+  return proxy;
+})();
+
+window.SubagentPanel = (() => {
+  let actual = null;
+  let loading = null;
+  let openSeq = 0;
+  let activeOpenId = null;
+  const pendingBlocks = new Map();
+
+  const tabId = (toolCallId) => `subagent:${toolCallId}`;
+  const textOf = (value) => {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    if (!Array.isArray(value.content)) return "";
+    return value.content.filter((part) => part && part.type === "text").map((part) => part.text || "").join("\n");
+  };
+  const short = (value, max = 36) => {
+    const clean = String(value || "").replace(/\s+/g, " ").trim();
+    return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
+  };
+  function titleFromArgs(args) {
+    if (Array.isArray(args && args.tasks) && args.tasks.length) {
+      const agents = [...new Set(args.tasks.map((item) => item && item.agent).filter(Boolean))];
+      return `并行 · ${short(agents.join(" + "), 24) || args.tasks.length + " 个代理"}`;
+    }
+    if (Array.isArray(args && args.chain) && args.chain.length) {
+      const agents = [...new Set(args.chain.map((item) => item && item.agent).filter(Boolean))];
+      return `代理链 · ${short(agents.join(" + "), 24) || args.chain.length + " 个代理"}`;
+    }
+    const agent = short(args && args.agent, 18) || "子代理";
+    const task = short(args && args.task, 18);
+    return task ? `${agent} · ${task}` : agent;
+  }
+
+  function load() {
+    if (actual) return Promise.resolve(actual);
+    if (!loading) {
+      loading = LazyPanels.loadSequential(SUBAGENT_PATHS)
+        .then(() => {
+          const loaded = window.SubagentPanel;
+          if (!loaded || loaded === proxy) throw new Error("子代理面板模块未注册");
+          actual = loaded;
+          for (const { file, block } of pendingBlocks.values()) actual.registerBlock(file, block);
+          pendingBlocks.clear();
+          return actual;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    return loading;
+  }
+
+  const proxy = {
+    tabId,
+    titleFromArgs,
+    isRunning(id) {
+      if (actual) return actual.isRunning(id);
+      const pending = pendingBlocks.get(id);
+      return !!(pending && pending.block && (pending.block.status === "running" || pending.block.status === "waiting"));
+    },
+    registerBlock(file, block) {
+      if (actual) return actual.registerBlock(file, block);
+      if (block && block.toolCallId) {
+        const key = tabId(block.toolCallId);
+        const prev = pendingBlocks.get(key);
+        const merged = {
+          ...(prev ? prev.block : {}),
+          ...block,
+          args: block.args && Object.keys(block.args).length ? block.args : (prev && prev.block && prev.block.args) || {},
+          details: block.details || (prev && prev.block && prev.block.details) || null,
+          startedAt: block.startedAt || (prev && prev.block && prev.block.startedAt) || null,
+        };
+        pendingBlocks.delete(key);
+        pendingBlocks.set(key, { file: file || (prev && prev.file) || null, block: merged });
+        if (pendingBlocks.size > 64) pendingBlocks.delete(pendingBlocks.keys().next().value);
+      }
+    },
+    updateFromEvent(file, event) {
+      if (actual) return actual.updateFromEvent(file, event);
+      if (!event || !event.toolCallId) return false;
+      const key = tabId(event.toolCallId);
+      const entry = pendingBlocks.get(key);
+      if (!entry || !entry.block) return false;
+      const block = entry.block;
+      const previousStatus = block.status;
+      if (file) entry.file = file;
+      if (event.type === "tool_execution_start") {
+        if (event.toolName !== "subagent") return false;
+        block.args = event.args || block.args || {};
+        block.status = "running";
+        block.startedAt = block.startedAt || Date.now();
+        block.duration = null;
+      } else if (event.type === "tool_execution_update") {
+        const partial = event.partialResult || {};
+        block.status = "running";
+        block.output = textOf(partial);
+        if (partial.details) block.details = partial.details;
+      } else if (event.type === "tool_execution_end") {
+        const result = event.result || {};
+        block.status = event.isError ? "error" : "done";
+        block.output = textOf(result);
+        if (result.details) block.details = result.details;
+        if (block.startedAt) block.duration = (Date.now() - block.startedAt) / 1000;
+      } else {
+        return false;
+      }
+      if (previousStatus !== block.status && window.WorkspaceTabs) window.WorkspaceTabs.render();
+      return true;
+    },
+    updateFromWorkerEvent(payload) {
+      return actual ? actual.updateFromWorkerEvent(payload) : false;
+    },
+    openWorker(workerId, initialWorker) {
+      if (actual) return actual.openWorker(workerId, initialWorker);
+      const seq = ++openSeq;
+      activeOpenId = tabId(`worker:${workerId}`);
+      return load().then((loaded) => {
+        if (seq !== openSeq) return undefined;
+        return loaded.openWorker(workerId, initialWorker);
+      }).catch((error) => toast(`子代理面板加载失败：${(error && error.message) || error}`, "error"));
+    },
+    openContext(tab) {
+      if (actual) return actual.openContext(tab);
+      const seq = ++openSeq;
+      const targetId = tab && tab.id;
+      activeOpenId = targetId || null;
+      return load().then((loaded) => {
+        if (seq !== openSeq || activeOpenId !== targetId) return undefined;
+        return loaded.openContext(tab);
+      }).catch((error) => toast(`子代理面板加载失败：${(error && error.message) || error}`, "error"));
+    },
+    clearContext() {
+      openSeq += 1;
+      activeOpenId = null;
+      if (actual && actual.clearContext) return actual.clearContext();
+    },
+    closeContext(id) {
+      pendingBlocks.delete(id);
+      if (activeOpenId === id) {
+        activeOpenId = null;
+        openSeq += 1;
+      }
+      if (actual) return actual.closeContext(id);
+    },
+  };
+  return proxy;
+})();
+
+window.FilePreviewDock = (() => {
+  let context = null;
+  let actual = null;
+  let loading = null;
+  let pendingSession = undefined;
+  let fpClickHandler = null;
+
+  function load() {
+    if (actual) return Promise.resolve(actual);
+    if (!loading) {
+      loading = LazyPanels.loadSequential(FILE_PREVIEW_PATHS)
+        .then(() => {
+          const loaded = window.FilePreviewDock;
+          if (!loaded || loaded === proxy) throw new Error("文件预览模块未注册");
+          if (fpClickHandler) {
+            document.removeEventListener("click", fpClickHandler);
+            fpClickHandler = null;
+          }
+          actual = loaded;
+          if (context) actual.init(context);
+          if (pendingSession !== undefined) actual.syncSession(pendingSession);
+          return actual;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    return loading;
+  }
+
+  const proxy = {
+    init(nextContext) {
+      context = nextContext;
+      if (actual) return actual.init(nextContext);
+      if (!fpClickHandler && typeof document.addEventListener === "function") {
+        fpClickHandler = (event) => {
+          const trigger = event.target && event.target.closest && event.target.closest("[data-fp-open]");
+          if (!trigger) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const target = {
+            path: trigger.dataset.fpOpen,
+            cwd: trigger.dataset.fpCwd || state.cwd || "",
+            source: trigger.hasAttribute("data-fp-source"),
+          };
+          proxy.open(target)
+            .then((opened) => {
+              if (opened === false && context && context.api) context.api.openPath(target.path, target.cwd, "");
+            })
+            .catch((error) => {
+              toast(`文件预览加载失败：${(error && error.message) || error}`, "error");
+            });
+        };
+        document.addEventListener("click", fpClickHandler);
+      }
+      proxy.syncSidebar();
+    },
+    syncSession(file) {
+      pendingSession = file;
+      if (actual) return actual.syncSession(file);
+    },
+    syncSidebar() {
+      if (actual) return actual.syncSidebar();
+      if (typeof state !== "undefined" && state.inspectorOpen && (state.inspectorTab === "tree" || state.inspectorTab === "preview")) {
+        load().then((loaded) => loaded.syncSidebar()).catch(() => {});
+      }
+    },
+    open(options) {
+      if (actual) return actual.open(options);
+      return load().then((loaded) => loaded.open(options));
+    },
+    close() {
+      if (actual) return actual.close();
+    },
+    isOpen() {
+      return actual ? actual.isOpen() : false;
+    },
+    hasTabs() {
+      return actual ? actual.hasTabs() : false;
+    },
+    hasToken(token) {
+      return actual ? actual.hasToken(token) : false;
+    },
+  };
+  return proxy;
+})();
+
+window.ChatFind = (() => {
+  let loading = null;
+  function load() {
+    if (!loading) {
+      loading = LazyPanels.loadScript("chat-find.js")
+        .then(() => {
+          const loaded = window.ChatFind;
+          if (!loaded || loaded === proxy) throw new Error("会话查找模块未注册");
+          return loaded;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    return loading;
+  }
+  const proxy = {
+    open(options) {
+      return load().then((loaded) => loaded && loaded.open && loaded.open(options))
+        .catch((error) => toast(`会话查找加载失败：${(error && error.message) || error}`, "error"));
+    },
+    close() {},
+    isOpen() { return false; },
+  };
+  return proxy;
+})();
+
+// 大图灯箱预览：首次点击任意带 [data-image-preview] 的元素时再加载 image-preview.js 并重放点击。
+{
+  const onImagePreviewClick = (event) => {
+    if (event.__lazyReplay) return;
+    const trigger = event.target && event.target.closest && event.target.closest("[data-image-preview]");
+    if (!trigger) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    document.removeEventListener("click", onImagePreviewClick, true);
+    LazyPanels.loadScript("image-preview.js")
+      .then(() => {
+        const replay = new MouseEvent("click", { bubbles: true, cancelable: true });
+        replay.__lazyReplay = true;
+        trigger.dispatchEvent(replay);
+      })
+      .catch((error) => {
+        if (typeof document.addEventListener === "function") {
+          document.addEventListener("click", onImagePreviewClick, true);
+        }
+        toast(`图片预览加载失败：${(error && error.message) || error}`, "error");
+      });
+  };
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", onImagePreviewClick, true);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 非首屏面板：首次打开时才加载脚本与样式，启动时少解析 66 KB JS + 17 KB CSS。

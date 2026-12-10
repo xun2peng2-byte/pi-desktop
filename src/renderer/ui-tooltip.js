@@ -20,8 +20,11 @@ const PiTooltip = (() => {
 
   let current = null; // 当前悬停目标
   let scheduled = null; // 等待显示的目标
+  let lastPointerTarget = null;
   let showTimer = null;
   let hideTimer = null;
+  const pendingSyncNodes = new Set();
+  let syncRaf = 0;
 
   function textOf(node) {
     const tip = node.getAttribute("data-tip");
@@ -35,7 +38,7 @@ const PiTooltip = (() => {
   }
 
   function syncAccessibleName(node) {
-    if (!node.matches("button[data-tip]") || node.hasAttribute("aria-labelledby")) return;
+    if (!node || node.tagName !== "BUTTON" || !node.hasAttribute("data-tip") || node.hasAttribute("aria-labelledby")) return;
     const tip = textOf(node);
     if (!tip) return;
     if (node.getAttribute(AUTO_LABEL) === "true" || !node.hasAttribute("aria-label")) {
@@ -47,17 +50,68 @@ const PiTooltip = (() => {
   }
 
   function syncAccessibleNames(root) {
-    if (root.nodeType === Node.ELEMENT_NODE) syncAccessibleName(root);
-    if (root.querySelectorAll) root.querySelectorAll("button[data-tip]").forEach(syncAccessibleName);
+    if (!root) return;
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (root.classList && root.classList.contains("xterm")) return;
+      if (root.tagName === "BUTTON") {
+        syncAccessibleName(root);
+        return;
+      }
+      if (!root.childElementCount) return;
+    } else if (root.nodeType !== Node.DOCUMENT_NODE && root.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) {
+      return;
+    }
+    if (root.querySelectorAll) {
+      const buttons = root.querySelectorAll(`button[data-tip]:not([aria-label]), button[data-tip][${AUTO_LABEL}="true"]`);
+      for (let i = 0; i < buttons.length; i++) syncAccessibleName(buttons[i]);
+    }
+  }
+
+  function flushPendingSync() {
+    syncRaf = 0;
+    if (!pendingSyncNodes.size) return;
+    const batch = [...pendingSyncNodes];
+    pendingSyncNodes.clear();
+    for (let i = 0; i < batch.length; i++) {
+      const node = batch[i];
+      if (!node.isConnected) continue;
+      // 跳过已挂在 xterm 终端画布下的高频渲染行
+      if (node.closest && node.closest(".xterm")) continue;
+      syncAccessibleNames(node);
+    }
+  }
+
+  function scheduleSyncAccessibleNames(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.classList && node.classList.contains("xterm")) return;
+    if (node.tagName === "BUTTON") {
+      syncAccessibleName(node);
+      return;
+    }
+    if (!node.childElementCount) return;
+    pendingSyncNodes.add(node);
+    if (!syncRaf) {
+      syncRaf = typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(flushPendingSync)
+        : setTimeout(flushPendingSync, 0);
+    }
   }
 
   function initialize() {
     document.body.appendChild(el);
     syncAccessibleNames(document);
     new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) syncAccessibleNames(node);
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i];
+        const container = record.target;
+        // 终端画布内的高频行变更在记录级直接跳过，不向 pendingSyncNodes 排队也不触发 rAF。
+        if (container && container.nodeType === Node.ELEMENT_NODE && container.closest && container.closest(".xterm")) {
+          continue;
+        }
+        const added = record.addedNodes;
+        for (let j = 0; j < added.length; j++) scheduleSyncAccessibleNames(added[j]);
       }
+      if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;
       if ((current && !current.isConnected) || (scheduled && !scheduled.isConnected)) hide();
     }).observe(document.body, { childList: true, subtree: true });
   }
@@ -74,11 +128,13 @@ const PiTooltip = (() => {
     clearTimeout(showTimer);
     scheduled = null;
     showTimer = null;
+    lastPointerTarget = null;
   }
 
   function hide() {
     clearTimers();
     current = null;
+    lastPointerTarget = null;
     el.style.display = "none";
     el.textContent = "";
   }
@@ -127,8 +183,11 @@ const PiTooltip = (() => {
   }
 
   function onPointerMove(event) {
-    if (el.style.display !== "none" && event.target === el) return; // 极端情况：浮层自身
-    const node = target(event.target);
+    const rawTarget = event.target;
+    if (rawTarget === lastPointerTarget) return;
+    lastPointerTarget = rawTarget;
+    if (el.style.display !== "none" && rawTarget === el) return; // 极端情况：浮层自身
+    const node = target(rawTarget);
     if (!node || !textOf(node)) {
       if (current) scheduleHide();
       else clearTimers();
@@ -144,6 +203,7 @@ const PiTooltip = (() => {
 
   function onClick(event) {
     // 点击即隐藏，避免遮挡后续浮层；按钮多在点击后打开弹层
+    lastPointerTarget = null;
     if (current) hide();
   }
 
@@ -169,11 +229,13 @@ const PiTooltip = (() => {
   }
 
   function onLeave() {
+    lastPointerTarget = null;
     if (current) scheduleHide();
     else clearTimers();
   }
 
   function onScroll() {
+    lastPointerTarget = null;
     if (current) hide(); // 滚动时原位 tooltip 会漂移，直接隐藏
   }
 
@@ -191,6 +253,9 @@ const PiTooltip = (() => {
     if (!node) return;
     if (text) node.setAttribute("data-tip", text);
     else node.removeAttribute("data-tip");
+    if (lastPointerTarget && (lastPointerTarget === node || (node.contains && node.contains(lastPointerTarget)))) {
+      lastPointerTarget = null;
+    }
     if (text) syncAccessibleName(node);
     if (node === current && text) render(node);
     else if (node === current) hide();

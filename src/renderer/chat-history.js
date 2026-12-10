@@ -91,6 +91,7 @@ function insertEarlierBlocks() {
   for (let i = from; i < state.renderStart; i++) {
     const block = state.blocks[i];
     block.el = buildBlockEl(block);
+    block.el.classList.add("chat-block-static");
     frag.appendChild(block.el);
   }
   state.renderStart = from;
@@ -175,6 +176,7 @@ function prependHistoryMessages(messages, page) {
   const fragment = document.createDocumentFragment();
   for (const block of built.blocks) {
     block.el = buildBlockEl(block);
+    block.el.classList.add("chat-block-static");
     fragment.appendChild(block.el);
   }
   state.blocks.unshift(...built.blocks);
@@ -278,18 +280,21 @@ function appendBlock(block) {
   scrollToBottom();
 }
 
-function rerenderBlock(block) {
-  if (block.parentTool) { rerenderBlock(block.parentTool); return; }
+function rerenderBlock(block, { scroll = true } = {}) {
+  if (block.parentTool) { rerenderBlock(block.parentTool, { scroll }); return; }
   if (block.kind === "tool" && block.group) refreshActivityGroup(block.group);
   if (!block.el) return;
   if (block.kind === "assistant") {
-    renderAssistantBody(block.el.querySelector(".assistant-body"), block);
+    const bodyEl = block.bodyEl && block.bodyEl.parentNode === block.el
+      ? block.bodyEl
+      : (block.bodyEl = block.el.querySelector(".assistant-body"));
+    renderAssistantBody(bodyEl, block);
   } else if (block.kind === "activity") {
     refreshActivityGroup(block);
   } else if (block.kind === "tool") {
     renderToolCard(block.el, block);
   }
-  scrollToBottom();
+  if (scroll) scrollToBottom();
 }
 
 /** 本地预渲染的用户块（识图回退的过渡展示）重建 DOM */
@@ -314,8 +319,8 @@ function flushPendingRenderBatch() {
   renderRaf = 0;
   const batch = [...pendingRenders];
   pendingRenders.clear();
-  for (const b of batch) rerenderBlock(b);
-  scrollToBottom();
+  for (const b of batch) rerenderBlock(b, { scroll: false });
+  if (batch.length) scrollToBottom();
 }
 
 function scheduleRender(block, { immediate = false } = {}) {
@@ -371,6 +376,7 @@ function rebuildChat() {
   for (let i = state.renderStart; i < state.blocks.length; i++) {
     const block = state.blocks[i];
     block.el = buildBlockEl(block);
+    block.el.classList.add("chat-block-static");
     frag.appendChild(block.el);
   }
   inner.appendChild(frag);
@@ -401,10 +407,11 @@ function messageHasThinking(message) {
   return content.some((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim());
 }
 
-function assistantMessageVisible(message) {
+function assistantMessageVisible(message, { hasVisibleProse } = {}) {
   const parts = Array.isArray(message && message.content) ? message.content : [];
   const hasStructured = parts.some((p) => p && (p.type === "widget" || p.type === "source"));
-  return !!PiThinkingFilter.visibleMessageText(message).trim()
+  const prose = hasVisibleProse !== undefined ? hasVisibleProse : !!PiThinkingFilter.visibleMessageText(message).trim();
+  return prose
     || messageHasThinking(message)
     || hasStructured
     || ["error", "aborted"].includes(message && message.stopReason);

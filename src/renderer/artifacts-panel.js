@@ -14,6 +14,14 @@ window.ArtifactsPanel = (() => {
   const view = {
     kind: null, // "artifacts" | "artifact" | null
     tabId: null,
+    visible: false,
+    galleryMounted: false,
+    loaded: false,
+    galleryDirty: true,
+    viewerDirty: false,
+    deletedViewerId: null,
+    lastLoadedAt: 0,
+    lastGridSig: "",
     items: [],
     scope: "all",
     query: "",
@@ -21,6 +29,7 @@ window.ArtifactsPanel = (() => {
     loadError: "",
     listRequest: 0,
   };
+  const GALLERY_FRESH_MS = 15000;
 
   const root = () => document.getElementById("artifacts-panel");
   const api = () => ctx.api;
@@ -53,23 +62,57 @@ window.ArtifactsPanel = (() => {
     if (!el || !tab) return;
     el.classList.remove("hidden");
     view.tabId = tab.id;
+    view.visible = true;
     if (tab.kind === "artifacts") {
-      destroyViewer();
+      const switchingFromViewer = view.kind === "artifact" || !!viewer;
+      if (switchingFromViewer) {
+        destroyViewer();
+        view.galleryMounted = false;
+      }
       view.kind = "artifacts";
       bindRoot(el);
-      renderGallery();
-      loadGallery();
+      if (!view.galleryMounted || !el.querySelector(".af-gallery-body")) {
+        renderGallery();
+        view.galleryMounted = true;
+      } else {
+        syncGalleryControls(el);
+      }
+      if (!view.loaded || view.galleryDirty || (Date.now() - view.lastLoadedAt > GALLERY_FRESH_MS)) {
+        loadGallery();
+      }
       return;
     }
+    const switchingFromGallery = view.kind === "artifacts" || view.galleryMounted;
     view.kind = "artifact";
-    if (!viewer) {
+    view.galleryMounted = false;
+    view.lastGridSig = "";
+    if (!viewer || switchingFromGallery) {
+      destroyViewer();
       el.replaceChildren();
       viewer = new ArtifactViewer.Viewer(el, { mode: "tab", ctx });
     }
     const version = tab.version || null;
     tab.version = null; // 卡片指定的版本只在打开那一刻生效，之后切回标签跟随最新
-    if (viewer.id !== tab.artifactId || version) viewer.open(tab.artifactId, { version });
-    else viewer.refresh();
+    if (viewer.id !== tab.artifactId || version) {
+      viewer.open(tab.artifactId, { version });
+      view.viewerDirty = false;
+      if (view.deletedViewerId === tab.artifactId) view.deletedViewerId = null;
+    } else if (view.deletedViewerId === viewer.id) {
+      viewer.markDeleted(viewer.id);
+      view.viewerDirty = false;
+      view.deletedViewerId = null;
+    } else if (view.viewerDirty) {
+      viewer.refresh();
+      view.viewerDirty = false;
+    }
+  }
+
+  function syncGalleryControls(el) {
+    const search = el.querySelector(".af-search");
+    if (search && search.value !== view.query) search.value = view.query;
+    el.querySelectorAll("[data-af-scope]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.afScope === view.scope));
+    });
   }
 
   function destroyViewer() {
@@ -78,11 +121,25 @@ window.ArtifactsPanel = (() => {
     viewer = null;
   }
 
+  /** 切到其他中栏视图：仅隐藏容器与收起浮层，保留画廊/查看器 DOM，切回时零重建秒开。 */
   function clearContext() {
+    closeMenu();
+    view.visible = false;
+    const el = root();
+    if (!el) return;
+    el.classList.add("hidden");
+  }
+
+  /** 标签被显式关闭：释放查看器与 DOM。 */
+  function closeContext(tabId) {
+    if (tabId && tabId !== view.tabId) return;
     closeMenu();
     destroyViewer();
     view.kind = null;
     view.tabId = null;
+    view.visible = false;
+    view.galleryMounted = false;
+    view.lastGridSig = "";
     view.listRequest++;
     const el = root();
     if (!el) return;
@@ -90,22 +147,29 @@ window.ArtifactsPanel = (() => {
     el.replaceChildren();
   }
 
-  function closeContext(tabId) {
-    if (!tabId || tabId === view.tabId) clearContext();
-  }
-
   function contextActiveTab() {
     return null;
   }
 
   function onArtifactsChanged(payload) {
+    view.galleryDirty = true;
+    const affectsViewer = !!(viewer && payload && payload.id && payload.id === viewer.id);
+    if (!view.visible) {
+      if (affectsViewer) {
+        view.viewerDirty = true;
+        if (payload.deleted) view.deletedViewerId = payload.id;
+      }
+      return;
+    }
     if (view.kind === "artifacts") {
       loadGallery();
       return;
     }
-    if (!viewer || !payload || payload.id !== viewer.id) return;
+    if (!affectsViewer) return;
     if (payload.deleted) viewer.markDeleted(payload.id);
     else viewer.refresh();
+    view.viewerDirty = false;
+    view.deletedViewerId = null;
   }
 
   // -------------------------------------------------------------------------
@@ -121,13 +185,16 @@ window.ArtifactsPanel = (() => {
       if (!result || !result.ok) throw new Error((result && result.error) || "读取 Artifacts 失败");
       view.items = result.items || [];
       view.loadError = "";
+      view.loaded = true;
+      view.galleryDirty = false;
+      view.lastLoadedAt = Date.now();
     } catch (error) {
       if (request !== view.listRequest) return;
       view.loadError = errorText(error);
     } finally {
       if (request === view.listRequest) {
         view.loading = false;
-        if (view.kind === "artifacts") renderGalleryGrid();
+        if (view.kind === "artifacts" && view.galleryMounted) renderGalleryGrid();
       }
     }
   }
@@ -183,16 +250,24 @@ window.ArtifactsPanel = (() => {
     const body = root()?.querySelector(".af-gallery-body");
     if (!body) return;
     if (view.loadError) {
+      const sig = `err:${view.loadError}`;
+      if (sig === view.lastGridSig) return;
+      view.lastGridSig = sig;
       body.innerHTML = `<div class="af-empty"><strong>读取失败</strong><span>${escapeHtml(view.loadError)}</span><button type="button" class="btn" data-af-retry>重试</button></div>`;
       return;
     }
     if (view.loading && !view.items.length) {
+      if (view.lastGridSig === "loading") return;
+      view.lastGridSig = "loading";
       body.innerHTML = '<div class="af-empty"><span class="spinner"></span><span>正在读取…</span></div>';
       return;
     }
     const items = visibleItems();
     if (!items.length) {
       const filtered = view.items.length > 0;
+      const sig = `empty:${filtered}`;
+      if (sig === view.lastGridSig) return;
+      view.lastGridSig = sig;
       body.innerHTML = '<div class="af-empty ui-empty-state">' +
         `<span class="ui-empty-state-icon">${ICONS.grid}</span>` +
         `<div class="ui-empty-state-title">${filtered ? "没有符合条件的 Artifact" : "还没有 Artifact"}</div>` +
@@ -201,6 +276,9 @@ window.ArtifactsPanel = (() => {
         '</div>';
       return;
     }
+    const sig = items.map((item) => `${item.id}:${item.version}:${item.updatedAt}:${item.title}`).join("|");
+    if (sig === view.lastGridSig) return;
+    view.lastGridSig = sig;
     body.innerHTML = `<div class="af-count">${items.length} 个 Artifact</div><div class="af-grid">${items.map(cardHtml).join("")}</div>`;
   }
 

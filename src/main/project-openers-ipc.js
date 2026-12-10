@@ -1,5 +1,7 @@
 "use strict";
 
+const nativeFs = require("node:fs");
+const { execFile: nativeExecFile } = require("node:child_process");
 const {
   findPycharmExecutables,
   normalizePycharmExecutable,
@@ -47,7 +49,104 @@ function registerProjectOpenerIpc(deps) {
         ? [{ id: "iterm", label: "iTerm", bins: ["iterm"] }]
         : [];
   
-  function commandsOnPath(bin) {
+  /** 一次异步并发扫完 PATH 中各目录并建立文件名索引，替代逐个拉起 20+ 次 where.exe / which 子进程，也不阻塞主进程事件循环。 */
+  async function buildPathIndex() {
+    const rawPath = process.env.PATH || process.env.Path || "";
+    const delimiter = platform === "win32" ? ";" : path.delimiter;
+    const dirs = rawPath.split(delimiter).map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
+    const seenDirs = new Set();
+    const uniqueDirs = [];
+    const isWin = platform === "win32";
+    for (const dir of dirs) {
+      const key = isWin ? dir.toLowerCase() : dir;
+      if (seenDirs.has(key)) continue;
+      seenDirs.add(key);
+      uniqueDirs.push(dir);
+    }
+    const index = new Map(); // lowerName -> Array<{ full, dirOrder, isFile }>
+    const useAsyncNative = fs.readdirSync === nativeFs.readdirSync
+      && fs.promises
+      && typeof fs.promises.readdir === "function";
+    const dirEntries = useAsyncNative
+      ? await Promise.all(uniqueDirs.map((dir) => fs.promises.readdir(dir, { withFileTypes: true }).catch(() => null)))
+      : uniqueDirs.map((dir) => {
+          try { return fs.readdirSync(dir); } catch { return null; }
+        });
+    for (let dirOrder = 0; dirOrder < uniqueDirs.length; dirOrder++) {
+      const entries = dirEntries[dirOrder];
+      if (!entries) continue;
+      const dir = uniqueDirs[dirOrder];
+      for (const entry of entries) {
+        const isDirent = entry && typeof entry === "object" && typeof entry.name === "string";
+        const name = isDirent ? entry.name : String(entry);
+        const lookup = isWin ? name.toLowerCase() : name;
+        const full = path.join(dir, name);
+        // Dirent 已携带文件/目录类型，普通文件与目录无需再 statSync；仅符号链接等未知项延后按需 stat。
+        const isFile = isDirent
+          ? (entry.isFile() ? true : entry.isDirectory() ? false : null)
+          : null;
+        let list = index.get(lookup);
+        if (!list) {
+          list = [];
+          index.set(lookup, list);
+        }
+        list.push({ full, dirOrder, isFile });
+      }
+    }
+    return index;
+  }
+
+  function isRegularFile(hit) {
+    if (hit && hit.isFile === true) return true;
+    if (hit && hit.isFile === false) return false;
+    const full = typeof hit === "string" ? hit : hit.full;
+    try {
+      return fs.statSync(full).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  function lookupInPathIndex(pathIndex, bin) {
+    if (platform === "win32") {
+      const pathext = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC")
+        .split(";")
+        .map((ext) => ext.trim().toLowerCase())
+        .filter(Boolean);
+      const lowerBin = String(bin).toLowerCase();
+      const hasExt = /\.[a-z0-9]+$/i.test(lowerBin);
+      const names = hasExt ? [lowerBin] : [lowerBin, ...pathext.map((ext) => `${lowerBin}${ext}`)];
+      const matches = [];
+      const seen = new Set();
+      for (let extOrder = 0; extOrder < names.length; extOrder++) {
+        const hits = pathIndex.get(names[extOrder]);
+        if (!hits) continue;
+        for (const hit of hits) {
+          const k = hit.full.toLowerCase();
+          if (seen.has(k) || !isRegularFile(hit)) continue;
+          seen.add(k);
+          matches.push({ full: hit.full, dirOrder: hit.dirOrder, extOrder });
+        }
+      }
+      matches.sort((a, b) => (a.dirOrder - b.dirOrder) || (a.extOrder - b.extOrder));
+      return matches.map((m) => m.full);
+    }
+    const hits = pathIndex.get(String(bin)) || [];
+    return hits.filter((hit) => {
+      if (!isRegularFile(hit)) return false;
+      try {
+        fs.accessSync(hit.full, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }).map((hit) => hit.full);
+  }
+
+  function commandsOnPath(bin, pathIndex = null) {
+    if (pathIndex && execFile === nativeExecFile) {
+      return Promise.resolve(lookupInPathIndex(pathIndex, bin));
+    }
     return new Promise((resolve) => {
       const cmd = platform === "win32" ? "where" : "which";
       execFile(cmd, [bin], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
@@ -90,50 +189,76 @@ function registerProjectOpenerIpc(deps) {
     }))).then((locations) => locations.flat());
   }
 
-  async function pycharmCommands() {
-    const pathCommands = (await Promise.all(["pycharm", "pycharm64"].map((bin) => commandsOnPath(bin)))).flat();
+  async function pycharmCommands(pathIndex = null) {
+    const pathCommands = (await Promise.all(["pycharm", "pycharm64"].map((bin) => commandsOnPath(bin, pathIndex)))).flat();
     const toolbox = toolboxScriptFor(/^pycharm/i);
-    const registryCommands = (await registryInstallLocations()).flatMap((location) => {
-      const executable = normalizePycharmExecutable(location, { platform, fs, path });
-      return executable ? [executable] : [];
-    });
-    return [...new Set([
+    const knownCommands = findPycharmExecutables({ platform, env: process.env, fs, path, home: appPath("home") || "" });
+    const fastCandidates = [
       ...pathCommands,
       ...(toolbox ? [toolbox] : []),
-      ...findPycharmExecutables({ platform, env: process.env, fs, path, home: appPath("home") || "" }),
-      ...registryCommands,
-    ])];
+      ...knownCommands,
+    ];
+    // Windows 上仅当已找到原生 .exe/.com（而非 .cmd/.bat 脚本）时才跳过 3 棵 reg.exe /s 注册表扫描，
+    // 防止 PATH 中的脚本遮蔽自定义目录安装的原生 pycharm64.exe；未命中或注入 mock 时照常扫描注册表。
+    const hasNativeFastCandidate = fastCandidates.some((cmd) => {
+      if (platform !== "win32") return true;
+      const ext = path.extname(String(cmd)).toLowerCase();
+      return ext === ".exe" || ext === ".com";
+    });
+    const needRegistry = !hasNativeFastCandidate || execFile !== nativeExecFile;
+    const registryCommands = needRegistry
+      ? (await registryInstallLocations()).flatMap((location) => {
+          const executable = normalizePycharmExecutable(location, { platform, fs, path });
+          return executable ? [executable] : [];
+        })
+      : [];
+    return [...new Set([...fastCandidates, ...registryCommands])];
   }
   
   /** 探测一次并缓存（OpenFileInfo 很少变化）；force 可强制重扫 */
   let openersCache = null;
+  let openersInflight = null;
+  let openersSeq = 0;
   async function detectProjectOpeners(force) {
     if (openersCache && !force) return openersCache;
-    const defs = [
-      ...PROJECT_OPENER_DEFS.map((d) => ({ ...d, group: "ide" })),
-      ...PROJECT_TERMINAL_DEFS.map((d) => ({ ...d, group: "terminal" })),
-    ];
-    const found = await Promise.all(
-      defs.map(async (d) => {
-        if (d.id === "pycharm") {
-          const candidates = await pycharmCommands();
-          const bin = selectProjectOpenerCommand(candidates, platform);
-          return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
-        }
-        const candidates = [];
-        for (const b of d.bins) {
-          // Windows 要检查全部别名，以便让 pycharm64.exe 优先于 pycharm.bat。
-          // eslint-disable-next-line no-await-in-loop
-          candidates.push(...(await commandsOnPath(b)));
-          if (platform !== "win32" && candidates.length) break;
-        }
-        let bin = selectProjectOpenerCommand(candidates);
-        if (!bin && d.toolboxScript) bin = toolboxScriptFor(d.toolboxScript);
-        return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
-      })
-    );
-    openersCache = found.filter(Boolean);
-    return openersCache;
+    if (openersInflight && !force) return openersInflight;
+    const seq = ++openersSeq;
+    let run;
+    run = (async () => {
+      try {
+        const pathIndex = execFile === nativeExecFile ? await buildPathIndex() : null;
+        const defs = [
+          ...PROJECT_OPENER_DEFS.map((d) => ({ ...d, group: "ide" })),
+          ...PROJECT_TERMINAL_DEFS.map((d) => ({ ...d, group: "terminal" })),
+        ];
+        const found = await Promise.all(
+          defs.map(async (d) => {
+            if (d.id === "pycharm") {
+              const candidates = await pycharmCommands(pathIndex);
+              const bin = selectProjectOpenerCommand(candidates, platform);
+              return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
+            }
+            const candidates = [];
+            for (const b of d.bins) {
+              // Windows 要检查全部别名，以便让 pycharm64.exe 优先于 pycharm.bat。
+              // eslint-disable-next-line no-await-in-loop
+              candidates.push(...(await commandsOnPath(b, pathIndex)));
+              if (platform !== "win32" && candidates.length) break;
+            }
+            let bin = selectProjectOpenerCommand(candidates, platform);
+            if (!bin && d.toolboxScript) bin = toolboxScriptFor(d.toolboxScript);
+            return bin ? { id: d.id, label: d.label, group: d.group, bin } : null;
+          })
+        );
+        const list = found.filter(Boolean);
+        if (seq === openersSeq) openersCache = list;
+        return list;
+      } finally {
+        if (openersInflight === run) openersInflight = null;
+      }
+    })();
+    if (!force) openersInflight = run;
+    return run;
   }
   
   function shellQuote(s) {

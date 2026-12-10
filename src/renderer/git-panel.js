@@ -59,6 +59,7 @@ window.GitPanel = (() => {
     {
       open: false,
       cwd: null, // 当前上下文绑定的仓库目录（null = 跟随当前项目）
+      lastRefreshAt: 0,
       aiDefaultPrompt: "",
       diffMode: "unified", // 差异布局偏好（全局）：unified | split
       diffIgnoreWs: false,
@@ -243,9 +244,12 @@ window.GitPanel = (() => {
       ).join("") + "</div>";
   }
 
-  /** 克隆仓库：对话框完成克隆后把目录加入工作区，并把 Git 视图切到新仓库 */
+  /** 克隆仓库：按需加载克隆对话框，完成后把目录加入工作区并切到新仓库 */
   async function cloneRepository() {
     projectPicker.close();
+    if (!window.GitCloneDialog && window.LazyPanels) {
+      await LazyPanels.loadScript("git-clone-dialog.js");
+    }
     const projects = (ctx.state.projects || []).filter((cwd) => !isEmptyProjectCwd(cwd));
     const hint = inEmptyProject() ? projects[0] || "" : repoCwd();
     const dir = await GitCloneDialog.open(ctx, { hintCwd: hint });
@@ -296,13 +300,23 @@ window.GitPanel = (() => {
     openContext(null); // 旧入口：跟随当前项目
   }
 
-  /** 标签页模式入口：切换到指定仓库的上下文（同仓库重激活 = 重绑路由并刷新） */
+  const WARM_REFRESH_MS = 3500;
+
+  /** 标签页模式入口：切换到指定仓库的上下文（热切回立即显屏，不阻塞于 gitSetContext 与全量刷新） */
   async function openContext(cwd) {
     if (gp.open && gp.cwd === cwd) {
-      await ctx.api.gitSetContext(cwd); // 切换到非 Git 视图时路由被解绑，回来需重绑
-      refreshAll();
-      if (sitePublishUi) sitePublishUi.refreshStatus();
-      frontendPackUi.refreshStatus();
+      gp.contextActive = true;
+      panelEl().classList.remove("hidden");
+      const epoch = contextEpoch;
+      const stale = !gp.status || (Date.now() - gp.lastRefreshAt > WARM_REFRESH_MS);
+      Promise.resolve(ctx.api.gitSetContext(cwd)).then(() => {
+        if (!gp.open || !gp.contextActive || epoch !== contextEpoch) return;
+        if (stale) {
+          refreshAll();
+          if (sitePublishUi) sitePublishUi.refreshStatus();
+          frontendPackUi.refreshStatus();
+        }
+      }).catch(() => {});
       return;
     }
     projectPicker.close();
@@ -316,11 +330,14 @@ window.GitPanel = (() => {
     }
     gp.cwd = cwd;
     gp.open = true;
-    contextEpoch++;
+    gp.contextActive = true;
+    gp.lastRefreshAt = 0;
+    const epoch = ++contextEpoch;
     detailSeq++; // 作废在途的详情请求
-    await ctx.api.gitSetContext(cwd);
     panelEl().classList.remove("hidden");
     renderShell();
+    await ctx.api.gitSetContext(cwd);
+    if (!gp.open || !gp.contextActive || epoch !== contextEpoch) return;
     refreshAll();
     if (sitePublishUi) sitePublishUi.refreshStatus();
     frontendPackUi.refreshStatus();
@@ -331,20 +348,24 @@ window.GitPanel = (() => {
     contextStore.delete(cwd);
     if (gp.cwd !== cwd) return;
     gp.open = false;
+    gp.contextActive = false;
+    gp.lastRefreshAt = 0;
     contextEpoch++;
     ctx.api.gitSetContext(null);
     panelEl().classList.add("hidden");
   }
 
-  /** 切到非 Git 视图：路由解绑回当前项目，顶栏按钮恢复本仓库分支 */
+  /** 切到非 Git 视图：路由解绑回当前项目；仅当 Git 绑定的是其他仓库时才需要重查顶栏分支按钮 */
   function clearContext() {
-    if (!gp.open) return;
+    if (!gp.open || !gp.contextActive) return;
+    gp.contextActive = false;
     ctx.api.gitSetContext(null);
-    refreshButton();
+    if (gp.cwd && gp.cwd !== ctx.state.cwd) refreshButton();
   }
 
   function close(opts) {
     gp.open = false;
+    gp.contextActive = false;
     gp.branchPopOpen = false;
     const ta = msgEl();
     if (ta) gp.commitMsg = ta.value; // 保留草稿，下次打开恢复（PyCharm 同行为）
@@ -399,6 +420,7 @@ window.GitPanel = (() => {
     gp.notRepo = false;
     gp.loadError = null;
     gp.status = st;
+    gp.lastRefreshAt = Date.now();
     gp.undoEntry = (undoInfo && undoInfo.ok && undoInfo.entry) || null;
     if (recovering) renderShell(); // 从「非仓库 / 加载失败」页恢复（如刚 git init）：先重建主界面骨架
     syncChecked();

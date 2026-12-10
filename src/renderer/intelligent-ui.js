@@ -68,6 +68,20 @@ window.IntelligentUI = (() => {
     if (entry.viewer) entry.viewer.destroy();
     host.className = "chat-interactive";
     host.setAttribute("aria-label", "智能交互回答");
+    if (!window.ArtifactViewer && window.ensureArtifactViewer) {
+      host.innerHTML = '<div class="genui-placeholder"><span class="spinner"></span><span>正在加载交互界面…</span></div>';
+      window.ensureArtifactViewer().then((mod) => {
+        if (!mod || !host.isConnected || entry.viewer) return;
+        host.replaceChildren();
+        entry.viewer = new mod.Viewer(host, { mode: "inline", ctx });
+        mounted.add(entry);
+        sync(entry);
+      }).catch(() => {
+        if (!host.isConnected || entry.viewer) return;
+        host.innerHTML = '<div class="genui-placeholder"><span>交互界面加载失败，请重试</span></div>';
+      });
+      return;
+    }
     entry.viewer = new ArtifactViewer.Viewer(host, { mode: "inline", ctx });
     mounted.add(entry);
     sync(entry);

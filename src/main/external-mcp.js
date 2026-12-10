@@ -688,9 +688,15 @@ class ExternalMcpServer {
     return configuredUrl === expectedUrl && !!expectedAuth && configuredAuth === expectedAuth;
   }
 
-  resolveClaudeCli() {
+  resolveClaudeCli({ force = false } = {}) {
     if (this.claudeCliPath) return this.claudeCliPath;
-    return findClaudeCli({ platform: this.platform, env: this.env, homeDir: this.homeDir });
+    const now = Date.now();
+    if (!force && this._claudeCliCache && now - this._claudeCliCache.at < 60000) {
+      return this._claudeCliCache.value;
+    }
+    const found = findClaudeCli({ platform: this.platform, env: this.env, homeDir: this.homeDir });
+    this._claudeCliCache = { at: now, value: found };
+    return found;
   }
 
   claudeAddArgs(token) {
@@ -755,7 +761,7 @@ class ExternalMcpServer {
     if (inspected.status === "invalid") {
       throw new Error(`${inspected.error}，为避免覆盖损坏配置已取消`);
     }
-    const cli = this.resolveClaudeCli();
+    const cli = this.resolveClaudeCli() || this.resolveClaudeCli({ force: true });
     if (!cli) {
       throw new Error("未找到 Claude Code CLI（claude）。请先安装 Claude Code，或点击「复制接入命令」在终端手动执行");
     }
@@ -770,7 +776,7 @@ class ExternalMcpServer {
   }
 
   async removeClaudeCodeConfig() {
-    const cli = this.resolveClaudeCli();
+    const cli = this.resolveClaudeCli() || this.resolveClaudeCli({ force: true });
     if (!cli) throw new Error("未找到 Claude Code CLI（claude），无法通过官方命令移除配置");
     const result = await this.runClaudeCli(cli, ["mcp", "remove", "--scope", CLAUDE_SCOPE, SERVER_NAME]);
     if (result.code !== 0 && !/No MCP server named/i.test(result.output)) {

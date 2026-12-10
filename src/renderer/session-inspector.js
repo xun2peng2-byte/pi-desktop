@@ -26,6 +26,11 @@ let inspectorPreviousTab = "workspace";
 const inspectorNavigation = document.getElementById("session-inspector-navigation");
 const inspectorScope = document.getElementById("session-inspector-scope");
 const inspectorTitle = els.sessionInspector.querySelector(".session-inspector-title");
+const inspectorViewButtons = [...els.sessionInspectorTabs.querySelectorAll("[data-inspector-view]")];
+const inspectorScopeButtons = [...inspectorScope.querySelectorAll("[data-inspector-tab]")];
+let lastSessionChangesKey = "";
+let lastInspectorBodyKey = "";
+let lastInspectorWorkspaceFetchedAt = 0;
 
 function isEphemeralSessionFile(file) {
   return typeof file === "string" && file.startsWith("ephemeral-");
@@ -82,9 +87,13 @@ async function refreshSessionFileChanges() {
 }
 
 function renderSessionChanges(files) {
-  els.sessionChanges.hidden = !files.length;
+  const expanded = String(state.inspectorOpen && state.inspectorTab === "files");
   const totals = files.reduce((sum, file) => ({ add: sum.add + (file.add || 0), del: sum.del + (file.del || 0) }), { add: 0, del: 0 });
   const hasStats = files.some((file) => file.statsKnown !== false);
+  const key = `${files.length}|${hasStats ? 1 : 0}|${totals.add}|${totals.del}|${expanded}`;
+  if (key === lastSessionChangesKey) return;
+  lastSessionChangesKey = key;
+  els.sessionChanges.hidden = !files.length;
   const label = `${files.length} 个文件`;
   els.sessionChanges.innerHTML = `<span>${label}</span>` +
     (hasStats ? `<span class="add">+${totals.add}</span><span class="del">-${totals.del}</span>` : "");
@@ -92,7 +101,7 @@ function renderSessionChanges(files) {
     ? `${label}已更改，增加 ${totals.add} 行，删除 ${totals.del} 行`
     : `${label}已更改`;
   els.sessionChanges.setAttribute("aria-label", `${summary}，查看本会话修改明细`);
-  els.sessionChanges.setAttribute("aria-expanded", String(state.inspectorOpen && state.inspectorTab === "files"));
+  els.sessionChanges.setAttribute("aria-expanded", expanded);
   PiTooltip.setText(els.sessionChanges, `${summary}${hasStats ? "（按本会话修改操作累计）" : ""}。点击查看明细`);
 }
 
@@ -160,7 +169,7 @@ function inspectorWorkspaceCwd() {
   return state.cwd && !isEmptyProjectCwd(state.cwd) ? state.cwd : null;
 }
 
-function inspectorData() {
+function inspectorData(includeActivity = true) {
   const cwd = inspectorWorkspaceCwd();
   const current = inspectorWorkspace.cwd === cwd;
   const workspace = state.inspectorTab === "workspace";
@@ -175,7 +184,7 @@ function inspectorData() {
     notRepo: workspace && current && inspectorWorkspace.notRepo,
     noProject: workspace && !cwd,
     tasks: inspectorTasks(),
-    activity: inspectorActivityItems(),
+    activity: includeActivity ? inspectorActivityItems() : [],
   };
 }
 
@@ -319,6 +328,7 @@ async function refreshInspectorWorkspace() {
       error,
       notRepo,
     });
+    lastInspectorWorkspaceFetchedAt = Date.now();
     if (shouldRender) renderSessionInspector();
     if (state.inspectorExpandedFile) refreshInspectorFileDiff(state.inspectorExpandedFile);
   } catch (error) {
@@ -386,19 +396,24 @@ function renderInspectorTabs(data) {
   const view = changes ? "changes" : tab === "tool" ? "activity" : tab;
   const workspaceCount = inspectorWorkspace.cwd === inspectorWorkspaceCwd() ? inspectorWorkspace.files.length : 0;
   const counts = { changes: inspectorChangesTab === "workspace" ? workspaceCount : data.sessionFiles.length, todo: data.tasks.length };
-  for (const button of els.sessionInspectorTabs.querySelectorAll("[data-inspector-view]")) {
+  const hasPreview = !!window.FilePreviewDock?.hasTabs();
+  for (const button of inspectorViewButtons) {
     const id = button.dataset.inspectorView;
-    button.setAttribute("aria-pressed", String(view === id));
-    if (id === "preview") button.hidden = !window.FilePreviewDock?.hasTabs();
-    const badge = button.querySelector(".session-inspector-tab-count");
+    const pressed = String(view === id);
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+    if (id === "preview" && button.hidden !== !hasPreview) button.hidden = !hasPreview;
+    const badge = button._badge || (button._badge = button.querySelector(".session-inspector-tab-count"));
     if (badge) {
-      badge.hidden = !counts[id];
-      badge.textContent = counts[id] > 99 ? "99+" : String(counts[id]);
+      const hide = !counts[id];
+      if (badge.hidden !== hide) badge.hidden = hide;
+      const text = counts[id] > 99 ? "99+" : String(counts[id]);
+      if (badge.textContent !== text) badge.textContent = text;
     }
   }
-  inspectorScope.hidden = !changes;
-  for (const button of inspectorScope.querySelectorAll("[data-inspector-tab]")) {
-    button.setAttribute("aria-pressed", String(tab === button.dataset.inspectorTab));
+  if (inspectorScope.hidden !== !changes) inspectorScope.hidden = !changes;
+  for (const button of inspectorScopeButtons) {
+    const pressed = String(tab === button.dataset.inspectorTab);
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
   }
 }
 
@@ -579,24 +594,40 @@ function updateInspectorBadge(data) {
 
 function renderSessionInspector() {
   if (!els.sessionInspector) return;
-  if (state.inspectorTab === "preview" && !window.FilePreviewDock?.hasTabs()) state.inspectorTab = inspectorPreviousTab;
-  const data = inspectorData();
+  if (state.inspectorTab === "preview" && !window.FilePreviewDock?.hasTabs()) {
+    state.inspectorTab = inspectorPreviousTab;
+    syncInspectorPollTimer();
+  }
+  const needActivity = !!(state.inspectorOpen && state.inspectorTab === "activity");
+  const data = inspectorData(needActivity);
   renderSessionChanges(data.sessionFiles);
   updateInspectorBadge(data);
   window.FilePreviewDock?.syncSidebar();
   if (!state.inspectorOpen) return;
   const cwd = inspectorWorkspaceCwd();
-  inspectorTitle.textContent = cwd ? projectName(cwd) : "右侧栏";
+  const nextTitle = cwd ? projectName(cwd) : "右侧栏";
+  if (inspectorTitle.textContent !== nextTitle) inspectorTitle.textContent = nextTitle;
   PiTooltip.setText(inspectorTitle, cwd || "");
   renderInspectorTabs(data);
-  els.sessionInspectorBody.hidden = state.inspectorTab === "tree" || state.inspectorTab === "preview";
-  if (els.sessionInspectorBody.hidden) return;
-  if (state.inspectorTab === "todo") els.sessionInspectorBody.innerHTML = renderInspectorTodo(data);
-  else if (state.inspectorTab === "activity") els.sessionInspectorBody.innerHTML = renderInspectorActivity(data);
-  else if (state.inspectorTab === "tool") {
+  const bodyHidden = state.inspectorTab === "tree" || state.inspectorTab === "preview";
+  if (els.sessionInspectorBody.hidden !== bodyHidden) els.sessionInspectorBody.hidden = bodyHidden;
+  if (bodyHidden) return;
+  if (state.inspectorTab === "tool") {
+    lastInspectorBodyKey = "";
     els.sessionInspectorBody.innerHTML = renderInspectorTool();
     hydrateInspectorTool();
-  } else els.sessionInspectorBody.innerHTML = renderInspectorFiles(data);
+    return;
+  }
+  const html = state.inspectorTab === "todo"
+    ? renderInspectorTodo(data)
+    : state.inspectorTab === "activity"
+      ? renderInspectorActivity(data)
+      : renderInspectorFiles(data);
+  const bodyKey = `${state.inspectorTab}\u0000${html}`;
+  if (bodyKey !== lastInspectorBodyKey) {
+    lastInspectorBodyKey = bodyKey;
+    els.sessionInspectorBody.innerHTML = html;
+  }
 }
 
 function scheduleSessionInspectorRender() {
@@ -636,6 +667,7 @@ function setSessionInspectorOpen(open, save = true) {
     clearTimeout(inspectorWorkspaceRefreshTimer);
     inspectorWorkspaceRefreshTimer = null;
   }
+  syncInspectorPollTimer();
   renderSessionInspector();
   window.ArtifactDock?.syncLayout();
   if (state.inspectorOpen) scheduleInspectorWorkspaceRefresh(0);
@@ -643,6 +675,7 @@ function setSessionInspectorOpen(open, save = true) {
 }
 
 function selectInspectorTab(tab, save = true) {
+  const wasOpen = state.inspectorOpen;
   if (tab === "preview" && state.inspectorTab !== "preview") inspectorPreviousTab = state.inspectorTab;
   if (tab === "workspace" || tab === "files") inspectorChangesTab = tab;
   if (state.inspectorTab !== tab) state.inspectorExpandedFile = null;
@@ -650,7 +683,19 @@ function selectInspectorTab(tab, save = true) {
   if (save && tab !== "tool" && tab !== "preview") {
     try { localStorage.setItem(SESSION_INSPECTOR_TAB_KEY, tab); } catch { /* ignore */ }
   }
-  setSessionInspectorOpen(true, !state.inspectorOpen && tab !== "preview");
+  if (!wasOpen) {
+    setSessionInspectorOpen(true, tab !== "preview");
+    return;
+  }
+  // 侧栏已经打开：直接切换视图，避免重复触发布局重算与非 workspace 页签的无用 git 刷新。
+  if (tab === "preview" && window.ArtifactDock?.isOpen()) ArtifactDock.close();
+  syncInspectorPollTimer();
+  renderSessionInspector();
+  if (tab === "workspace") {
+    const cwd = inspectorWorkspaceCwd();
+    const fresh = inspectorWorkspace.cwd === cwd && !inspectorWorkspace.loading && (Date.now() - lastInspectorWorkspaceFetchedAt) < 3000;
+    if (!fresh) scheduleInspectorWorkspaceRefresh(0);
+  }
 }
 
 function applySessionInspectorWidth(width, save = false) {
@@ -776,6 +821,21 @@ window.addEventListener("resize", () => {
   }, 80);
 });
 
+let inspectorPollTimer = null;
+function syncInspectorPollTimer() {
+  const active = !!(state.inspectorOpen && state.inspectorTab === "workspace");
+  if (active && !inspectorPollTimer) {
+    inspectorPollTimer = setInterval(() => {
+      if (state.inspectorOpen && state.inspectorTab === "workspace" && document.visibilityState !== "hidden") {
+        refreshInspectorWorkspace();
+      }
+    }, SESSION_INSPECTOR_POLL_MS);
+  } else if (!active && inspectorPollTimer) {
+    clearInterval(inspectorPollTimer);
+    inspectorPollTimer = null;
+  }
+}
+
 (function initSessionInspector() {
   let saved = null;
   let savedWidth = SESSION_INSPECTOR_DEFAULT_WIDTH;
@@ -789,9 +849,6 @@ window.addEventListener("resize", () => {
   // 新用户默认关闭：首屏聚焦对话区；有待查看内容时审阅按钮会亮绿点提示
   const open = saved === "1";
   setSessionInspectorOpen(open, false);
-  setInterval(() => {
-    if (state.inspectorOpen && state.inspectorTab === "workspace" && document.visibilityState !== "hidden") refreshInspectorWorkspace();
-  }, SESSION_INSPECTOR_POLL_MS);
 })();
 
 window.addEventListener("focus", () => {

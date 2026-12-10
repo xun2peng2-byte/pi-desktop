@@ -45,19 +45,39 @@ function normalizeThinkingEffort(providers) {
 class ModelsStore {
   constructor(agentDir) {
     this.file = path.join(agentDir, "models.json");
+    this._cache = null; // { mtimeMs, size, data }
   }
 
   read() {
     try {
+      const stat = fs.statSync(this.file);
+      if (this._cache && this._cache.mtimeMs === stat.mtimeMs && this._cache.size === stat.size) {
+        const cloned = structuredClone(this._cache.data);
+        return {
+          providers: cloned.providers,
+          visionModel: cloned.visionModel,
+          imageModel: cloned.imageModel,
+          path: this.file,
+          error: null,
+        };
+      }
       const json = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return {
+      const data = {
         providers: json.providers || {},
         visionModel: json.visionModel || null,
         imageModel: json.imageModel || null,
+      };
+      this._cache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
+      const cloned = structuredClone(data);
+      return {
+        providers: cloned.providers,
+        visionModel: cloned.visionModel,
+        imageModel: cloned.imageModel,
         path: this.file,
         error: null,
       };
     } catch (error) {
+      this._cache = null;
       if (error && error.code === "ENOENT") {
         return { providers: {}, visionModel: null, imageModel: null, path: this.file, error: null };
       }
@@ -87,6 +107,7 @@ class ModelsStore {
     const temp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(json, null, 2) + "\n");
     fs.renameSync(temp, this.file);
+    this._cache = null;
   }
 
   writeProviders(providers) {

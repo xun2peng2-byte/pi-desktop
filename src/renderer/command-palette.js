@@ -14,8 +14,15 @@ const CommandPalette = (() => {
   let items = [];
   let activeIndex = 0;
   let previousFocus = null;
+  let openCache = null;
 
   const click = (id) => () => document.getElementById(id)?.click();
+  const prepRow = (row) => ({
+    ...row,
+    _label: (row.label || "").toLowerCase(),
+    _keys: (row.keys || "").toLowerCase(),
+    _detail: (row.detail || "").toLowerCase(),
+  });
 
   function staticCommands() {
     const commands = [
@@ -105,8 +112,8 @@ const CommandPalette = (() => {
   }
 
   /** 子序列匹配打分：连续命中、词首命中加分；不匹配返回 -1 */
-  function score(text, query) {
-    const haystack = text.toLowerCase();
+  function scoreLower(haystack, query) {
+    if (!haystack) return -1;
     const index = haystack.indexOf(query);
     if (index >= 0) return Math.max(SUBSTRING_SCORE, 10000 - index * 2 - (haystack.length - query.length) * 0.1);
     let position = -1;
@@ -120,18 +127,25 @@ const CommandPalette = (() => {
     return total;
   }
 
+  function score(text, query) {
+    return scoreLower(String(text || "").toLowerCase(), query);
+  }
+
   /** 按分数排序；substringOnly 时只接受连续子串（长标题做子序列匹配几乎全中） */
   function ranked(rows, q, substringOnly) {
-    return rows
-      .map((row) => {
-        const scores = [score(row.label, q), score(row.keys || "", q), score(row.detail || "", q)];
-        if (substringOnly && scores.every((value) => value < SUBSTRING_SCORE)) return { row, value: -1 };
-        // 标题命中优先，其次关键词，再次附加说明
-        return { row, value: Math.max(scores[0], scores[1] >= 0 ? scores[1] - 500 : -1, scores[2] >= 0 ? scores[2] - 800 : -1) };
-      })
-      .filter((entry) => entry.value >= 0)
-      .sort((a, b) => b.value - a.value)
-      .map((entry) => entry.row);
+    const matched = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const s0 = scoreLower(row._label, q);
+      const s1 = scoreLower(row._keys, q);
+      const s2 = scoreLower(row._detail, q);
+      if (substringOnly && s0 < SUBSTRING_SCORE && s1 < SUBSTRING_SCORE && s2 < SUBSTRING_SCORE) continue;
+      // 标题命中优先，其次关键词，再次附加说明
+      const value = Math.max(s0, s1 >= 0 ? s1 - 500 : -1, s2 >= 0 ? s2 - 800 : -1);
+      if (value >= 0) matched.push({ row, value });
+    }
+    matched.sort((a, b) => b.value - a.value);
+    return matched.map((entry) => entry.row);
   }
 
   /** 保持分组连续：分组按其最佳结果出现的先后排列，组内保留得分顺序 */
@@ -144,10 +158,20 @@ const CommandPalette = (() => {
     return [...groups.values()].flat();
   }
 
+  function buildOpenCache() {
+    const commands = staticCommands().map(prepRow);
+    const { projects, sessions } = dynamicCommands();
+    return {
+      commands,
+      projects: projects.map(prepRow),
+      sessions: sessions.map(prepRow),
+    };
+  }
+
   function filtered(query) {
     const q = query.trim().toLowerCase();
-    const commands = staticCommands();
-    const { projects, sessions } = dynamicCommands();
+    const snapshot = openCache || buildOpenCache();
+    const { commands, projects, sessions } = snapshot;
     if (!q) return [...commands, ...sessions.slice(0, 5)];
     return [
       ...groupInOrder(ranked(commands, q, false)),
@@ -180,13 +204,21 @@ const CommandPalette = (() => {
 
   function setActive(index) {
     if (!items.length) return;
+    const prevIndex = activeIndex;
     activeIndex = (index + items.length) % items.length;
-    list.querySelectorAll(".command-palette-item").forEach((row) => {
-      const selected = Number(row.dataset.index) === activeIndex;
-      row.classList.toggle("active", selected);
-      row.setAttribute("aria-selected", String(selected));
-      if (selected) row.scrollIntoView({ block: "nearest" });
-    });
+    if (prevIndex !== activeIndex) {
+      const prevRow = document.getElementById(`command-palette-item-${prevIndex}`);
+      if (prevRow) {
+        prevRow.classList.remove("active");
+        prevRow.setAttribute("aria-selected", "false");
+      }
+    }
+    const nextRow = document.getElementById(`command-palette-item-${activeIndex}`);
+    if (nextRow) {
+      nextRow.classList.add("active");
+      nextRow.setAttribute("aria-selected", "true");
+      nextRow.scrollIntoView({ block: "nearest" });
+    }
     input.setAttribute("aria-activedescendant", `command-palette-item-${activeIndex}`);
   }
 
@@ -244,6 +276,7 @@ const CommandPalette = (() => {
     if (isOpen()) return;
     previousFocus = document.activeElement;
     closeAllPopovers();
+    openCache = buildOpenCache();
     input.value = "";
     activeIndex = 0;
     render();
@@ -254,6 +287,7 @@ const CommandPalette = (() => {
   function close(restoreFocus = true) {
     if (!isOpen()) return;
     overlay.classList.add("hidden");
+    openCache = null;
     if (restoreFocus && previousFocus && document.contains(previousFocus)) previousFocus.focus();
     previousFocus = null;
   }

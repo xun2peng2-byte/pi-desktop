@@ -33,9 +33,32 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
     const settings = current();
     return { settings, activeSettings, platform, restartRequired: ["agentEnvironment", "wslDistribution", "emptyProjectCwd"].some((key) => settings[key] !== activeSettings[key]) };
   };
-  ipcMain.handle("generalSettings:get", async () => ({ ok: true, ...snapshot(),
-    distributions: await createEnvironment({ platform }).distributions(), openers: await openers.listDefaultOpeners(),
-  }));
+  const DISTRO_CACHE_TTL_MS = 30000;
+  let distroCache = null; // { value, expiresAt }
+  let distroInflight = null;
+  const listDistributions = () => {
+    const now = Date.now();
+    if (distroCache && now < distroCache.expiresAt) return Promise.resolve(distroCache.value);
+    if (distroInflight) return distroInflight;
+    const run = Promise.resolve()
+      .then(() => createEnvironment({ platform }).distributions())
+      .then((value) => {
+        distroCache = { value, expiresAt: Date.now() + DISTRO_CACHE_TTL_MS };
+        return value;
+      })
+      .finally(() => {
+        if (distroInflight === run) distroInflight = null;
+      });
+    distroInflight = run;
+    return run;
+  };
+  ipcMain.handle("generalSettings:get", async () => {
+    const [distributions, defaultOpeners] = await Promise.all([
+      listDistributions(),
+      openers.listDefaultOpeners(),
+    ]);
+    return { ok: true, ...snapshot(), distributions, openers: defaultOpeners };
+  });
   ipcMain.handle("generalSettings:pickDirectory", async (event) => {
     const result = await dialog.showOpenDialog(parent(event), { title: "选择无项目任务文件夹", defaultPath: current().emptyProjectCwd, properties: ["openDirectory", "createDirectory"] });
     return result.canceled ? null : result.filePaths[0] || null;

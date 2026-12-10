@@ -559,6 +559,11 @@ window.SubagentPanel = (() => {
     }
   }
 
+  function clearContext() {
+    activeId = null;
+    syncClock();
+  }
+
   function closeContext(id) {
     contexts.delete(id);
     if (activeId === id) {
@@ -631,5 +636,5 @@ window.SubagentPanel = (() => {
     api.onPiWorkerEvent((payload) => updateFromWorkerEvent(payload));
   }
 
-  return { registerBlock, updateFromEvent, updateFromWorkerEvent, openWorker, openContext, closeContext, isRunning, titleFromArgs, tabId };
+  return { registerBlock, updateFromEvent, updateFromWorkerEvent, openWorker, openContext, clearContext, closeContext, isRunning, titleFromArgs, tabId };
 })();

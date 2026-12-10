@@ -6,12 +6,13 @@
 
 /** 工具参数实时展示：HTML / SVG 内嵌对话，文档进入侧栏，exit_plan_mode 显示方案卡片。 */
 function forwardArtifactToolCall(message, assistantEvent) {
-  if (!assistantEvent || !/^toolcall_/.test(assistantEvent.type || "")) return;
+  const evType = assistantEvent && assistantEvent.type;
+  if (typeof evType !== "string" || !evType.startsWith("toolcall_")) return;
   const part = Array.isArray(message.content) ? message.content[assistantEvent.contentIndex] : null;
   if (!part || part.type !== "toolCall") return;
   if (part.name === "exit_plan_mode" && window.PlanMode) PlanMode.onToolCallPart(part);
   if (part.name !== "artifact" || !window.ArtifactDock) return;
-  ArtifactDock.onToolCallPart(part, assistantEvent.type === "toolcall_end");
+  ArtifactDock.onToolCallPart(part, evType === "toolcall_end");
 }
 
 /** 金额短格式：≥1 元两位小数，以下按需增位，零返回 ¥0 */
@@ -372,18 +373,20 @@ function assistantContentCharLength(message) {
 }
 
 function handleMessageUpdateEvent(event, meta = {}) {
-  const prevLen = state.currentAssistant ? assistantContentCharLength(state.currentAssistant.message) : 0;
-  const eventDelta = event && event.assistantMessageEvent && typeof event.assistantMessageEvent.delta === "string"
-    ? event.assistantMessageEvent.delta.length
+  const assistantEv = event && event.assistantMessageEvent;
+  const eventDelta = assistantEv && typeof assistantEv.delta === "string"
+    ? assistantEv.delta.length
     : 0;
   let block = state.currentAssistant;
   if (block && block.frozen) return;
+  // 增量事件已自带 delta 长度时免扫描整条历史文本，避免每帧 O(N) 字符累加。
+  const prevLen = eventDelta > 0 ? 0 : (block ? assistantContentCharLength(block.message) : 0);
   let message = event.message;
-  if (!message && block) message = AssistantStream.apply(block.message, event.assistantMessageEvent);
-  if (!message && !block && event.assistantMessageEvent) {
+  if (!message && block) message = AssistantStream.apply(block.message, assistantEv);
+  if (!message && !block && assistantEv) {
     // 中途切入流式会话，漏掉了 message_start：建空壳累积增量，
     // message_end 会用完整消息替换；否则整段输出永久丢失。
-    message = AssistantStream.apply({ role: "assistant", content: [] }, event.assistantMessageEvent);
+    message = AssistantStream.apply({ role: "assistant", content: [] }, assistantEv);
     state.activeMsgCount++;
   }
   const deltaChars = eventDelta > 0
@@ -400,13 +403,27 @@ function handleMessageUpdateEvent(event, meta = {}) {
   } else {
     block.message = message;
   }
-  const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
-  if (hasVisibleProse && window.__piChatPerf) window.__piChatPerf.markServerFirstChunk();
-  if (!block.activityBoundaryApplied && assistantMessageVisible(message)) {
+  // 一旦确认已有可见正文，缓存到 block 上，避免后续高频流式分片反复正则扫描整段正文（O(N²) → O(1)）。
+  // 仅明确跳过 thinking/toolcall 增量事件，避免漏掉未知或整帧快照事件里的可见正文。
+  let hasVisibleProse = !!block.hasVisibleProse;
+  if (!hasVisibleProse) {
+    const evType = assistantEv && assistantEv.type;
+    const isNonTextDelta = evType === "thinking_start" || evType === "thinking_delta" || evType === "thinking_end" ||
+      evType === "toolcall_start" || evType === "toolcall_delta" || evType === "toolcall_end";
+    if (!isNonTextDelta) {
+      hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+      if (hasVisibleProse) block.hasVisibleProse = true;
+    }
+  }
+  if (hasVisibleProse && !block.firstChunkMarked && window.__piChatPerf) {
+    block.firstChunkMarked = true;
+    window.__piChatPerf.markServerFirstChunk();
+  }
+  if (!block.activityBoundaryApplied && assistantMessageVisible(message, { hasVisibleProse })) {
     closeCurrentActivityGroup();
     block.activityBoundaryApplied = true;
   }
-  forwardArtifactToolCall(message, event.assistantMessageEvent);
+  forwardArtifactToolCall(message, assistantEv);
   // 首段可读文字到达立即触发渲染（零人为延迟），后续高频分片合并到下一帧渲染。
   const immediate = hasVisibleProse && !block.firstVisibleRendered;
   scheduleRender(block, { immediate });
