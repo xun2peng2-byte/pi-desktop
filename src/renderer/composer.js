@@ -651,6 +651,9 @@ const IMAGE_MIME_BY_EXT = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
   gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif",
 };
+const RASTER_IMAGE_MIMES = new Set([
+  "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/avif",
+]);
 
 const DB_REF_TYPE_LABELS = {
   mysql: "MySQL", postgres: "PostgreSQL", sqlite: "SQLite",
@@ -662,15 +665,17 @@ const PROJECT_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 011-1
 const FILE_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M4 1.8h5l3 3V14H4z" stroke-linejoin="round"/><path d="M9 1.8v3h3"/></svg>';
 const SKILL_REF_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.1 3.1L12.2 6 9.1 7.1 8 10.2 6.9 7.1 3.8 6l3.1-1.1L8 1.8zM12.5 10l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7z" stroke-linejoin="round"/></svg>';
 
-// 文件类型 → 中文标签 + 徽标配色（Excel/Word/PDF 等一目了然）
+// 文件类型 → 中文标签 + 徽标配色（覆盖常见办公、版式、媒体、代码与任意扩展名）
 const FILE_KINDS = [
   { exts: ["xls", "xlsx", "xlsm", "csv", "tsv", "ods"], label: "表格", cls: "excel" },
-  { exts: ["doc", "docx", "odt", "rtf", "pages"], label: "文档", cls: "word" },
-  { exts: ["ppt", "pptx", "key"], label: "演示", cls: "ppt" },
+  { exts: ["doc", "docx", "odt", "rtf", "pages", "wps", "ofd", "epub"], label: "文档", cls: "word" },
+  { exts: ["ppt", "pptx", "key", "dps"], label: "演示", cls: "ppt" },
   { exts: ["pdf"], label: "PDF", cls: "pdf" },
-  { exts: ["zip", "rar", "7z", "tar", "gz", "bz2"], label: "压缩包", cls: "archive" },
-  { exts: ["mp3", "wav", "flac", "aac", "ogg", "m4a"], label: "音频", cls: "media" },
-  { exts: ["mp4", "mov", "avi", "mkv", "webm"], label: "视频", cls: "media" },
+  { exts: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz"], label: "压缩包", cls: "archive" },
+  { exts: ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus"], label: "音频", cls: "media" },
+  { exts: ["mp4", "mov", "avi", "mkv", "webm", "flv", "wmv", "m4v"], label: "视频", cls: "media" },
+  { exts: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg", "ico", "tif", "tiff", "heic", "heif", "psd"], label: "图片", cls: "image" },
+  { exts: ["js", "ts", "jsx", "tsx", "mjs", "cjs", "py", "java", "go", "rs", "c", "cpp", "h", "hpp", "cs", "php", "rb", "sh", "bash", "zsh", "ps1", "bat", "cmd", "sql", "json", "yaml", "yml", "xml", "html", "htm", "css", "scss", "less", "toml", "ini", "vue", "svelte"], label: "代码", cls: "code" },
   { exts: ["txt", "md", "markdown", "log"], label: "文本", cls: "text" },
 ];
 
@@ -758,16 +763,30 @@ async function normalizeImage(dataUrl, model = state.session?.model) {
   }
 }
 
-async function addImageAttachment(dataUrl, name, owner = captureComposerOwner()) {
+function isRasterImageFile(fileName, mimeType) {
+  const mime = String(mimeType || "").toLowerCase().trim();
+  if (RASTER_IMAGE_MIMES.has(mime)) return true;
+  if (mime && mime.startsWith("image/")) return false; // svg/tiff/heic/ico/psd 等走普通文件附件避免解码报错
+  return Boolean(IMAGE_MIME_BY_EXT[extOf(fileName)]);
+}
+
+function normalizeAttachPath(filePath) {
+  const value = String(filePath || "").trim();
+  if (!value) return "";
+  const isWin = typeof PiPlatform !== "undefined" ? !!PiPlatform.isWindows : /Windows/i.test(navigator.userAgent || "");
+  return isWin ? value.replace(/\//g, "\\").toLowerCase() : value;
+}
+
+async function addImageAttachment(dataUrl, name, owner = captureComposerOwner(), { fallbackOnError = false } = {}) {
   return loadComposerAttachment(owner, async () => {
     const norm = await normalizeImage(dataUrl, owner.model);
     if (!norm) {
-      toast("图片读取失败", "error");
-      return;
+      if (!fallbackOnError) toast("图片读取失败", "error");
+      return false;
     }
     if (norm.data.length > MAX_IMAGE_B64) {
-      toast("图片过大，无法附加", "warning");
-      return;
+      if (!fallbackOnError) toast("图片过大，无法附加", "warning");
+      return false;
     }
     appendComposerAttachment(owner, {
       id: ++attachSeq,
@@ -778,57 +797,136 @@ async function addImageAttachment(dataUrl, name, owner = captureComposerOwner())
       mimeType: norm.mimeType,
       previewUrl: norm.dataUrl,
     });
+    return true;
   });
 }
 
-/** 按路径添加附件：图片文件转 base64（模型直接看图），其余文件以路径引用 */
-async function addPathAttachment(p, knownSize, owner = captureComposerOwner()) {
-  return loadComposerAttachment(owner, async () => {
-    const name = baseName(p);
-    const ext = extOf(name);
-    const stat = Number.isFinite(knownSize) ? { size: knownSize } : await api.fileStat(p);
-    if (!stat) {
-      toast(`文件不存在：${name}`, "error");
-      return;
-    }
-    if (IMAGE_MIME_BY_EXT[ext]) {
-      const res = await api.readFileBase64(p);
-      if (res && res.ok) {
-        await addImageAttachment(`data:${IMAGE_MIME_BY_EXT[ext]};base64,${res.data}`, name, owner);
-        return;
-      }
-      // 读取失败（如超过 30MB）→ 退化为路径引用
-    }
-    const kind = fileKind(ext);
+function appendFilePathAttachment(owner, { path: filePath, name, size, isDir }) {
+  if (isDir) {
     appendComposerAttachment(owner, {
       id: ++attachSeq,
       kind: "file",
+      isDir: true,
       name,
-      path: p,
-      size: stat.size,
-      ext,
-      typeLabel: kind.label,
-      kindCls: kind.cls,
+      path: filePath,
+      size: 0,
+      ext: "",
+      typeLabel: "文件夹",
+      kindCls: "folder",
     });
+    return;
+  }
+  const ext = extOf(name);
+  const kind = fileKind(ext);
+  appendComposerAttachment(owner, {
+    id: ++attachSeq,
+    kind: "file",
+    isDir: false,
+    name,
+    path: filePath,
+    size,
+    ext,
+    typeLabel: kind.label,
+    kindCls: kind.cls,
   });
 }
 
-function addBrowserFile(file, owner = captureComposerOwner()) {
-  const ext = extOf(file.name);
-  if (file.type.startsWith("image/") || IMAGE_MIME_BY_EXT[ext]) {
+/** 按路径添加附件：光栅图片转 base64（失败或过大自动降级为路径引用），其余文件及文件夹均以路径引用 */
+async function addPathAttachment(p, knownInfo, owner = captureComposerOwner()) {
+  return loadComposerAttachment(owner, async () => {
+    const name = baseName(p);
+    const ext = extOf(name);
+    const knownObj = knownInfo && typeof knownInfo === "object" ? knownInfo : null;
+    const knownSize = knownObj ? knownObj.size : knownInfo;
+    const knownIsDir = knownObj ? Boolean(knownObj.isDir) : false;
+
+    let stat = null;
+    if (typeof api.fileStat === "function") {
+      try {
+        stat = await api.fileStat(p);
+      } catch {
+        stat = null;
+      }
+    }
+    if (!stat) {
+      if (knownIsDir || Number.isFinite(knownSize)) {
+        stat = { size: knownIsDir ? 0 : knownSize, isDir: knownIsDir };
+      } else {
+        toast(`文件不存在：${name}`, "error");
+        return;
+      }
+    }
+    if (stat.isDir) {
+      appendFilePathAttachment(owner, { path: p, name, size: 0, isDir: true });
+      return;
+    }
+    if (IMAGE_MIME_BY_EXT[ext] && typeof api.readFileBase64 === "function") {
+      const res = await api.readFileBase64(p);
+      if (res && res.ok) {
+        const added = await addImageAttachment(
+          `data:${IMAGE_MIME_BY_EXT[ext]};base64,${res.data}`,
+          name,
+          owner,
+          { fallbackOnError: true }
+        );
+        if (added) return;
+      }
+      // 读取失败（如超过 30MB 或浏览器无法解码）→ 退化为路径引用
+    }
+    appendFilePathAttachment(owner, { path: p, name, size: stat.size, isDir: false });
+  });
+}
+
+async function saveBrowserFileToTemp(file, owner) {
+  if (typeof api.saveClipboardFileTemp !== "function") {
+    toast(`无法获取文件路径：${file.name}`, "warning");
+    return;
+  }
+  const fallbackName = file.name || `粘贴文件-${timestampName()}.bin`;
+  try {
+    const buffer = await file.arrayBuffer();
+    const res = await api.saveClipboardFileTemp({
+      name: fallbackName,
+      data: new Uint8Array(buffer),
+    });
+    if (res && res.ok && res.path) {
+      await addPathAttachment(res.path, { size: res.size, isDir: false }, owner);
+      return;
+    }
+    toast(`附件保存失败：${(res && res.error) || fallbackName}`, "warning");
+  } catch (error) {
+    toast(`附件读取失败：${error && error.message ? error.message : fallbackName}`, "error");
+  }
+}
+
+function addBrowserFile(file, owner = captureComposerOwner(), options = {}) {
+  const isDir = Boolean(options.isDir);
+  const osPath = options.osPath !== undefined ? String(options.osPath || "") : api.getPathForFile(file);
+  if (!isDir && isRasterImageFile(file.name, file.type)) {
     return loadComposerAttachment(owner, async () => {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
-      await addImageAttachment(dataUrl, file.name, owner);
+      let added = false;
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        added = await addImageAttachment(dataUrl, file.name, owner, { fallbackOnError: true });
+      } catch {
+        added = false;
+      }
+      if (added) return;
+      if (osPath) await addPathAttachment(osPath, { size: file.size, isDir: false }, owner);
+      else await saveBrowserFileToTemp(file, owner);
     }).catch((error) => toast(`附件读取失败：${error.message}`, "error"));
   }
-  const osPath = api.getPathForFile(file);
-  if (osPath) return addPathAttachment(osPath, file.size, owner);
-  else toast(`无法获取文件路径：${file.name}`, "warning");
+  if (osPath) return addPathAttachment(osPath, { size: file.size, isDir }, owner);
+  if (isDir) {
+    toast(`无法获取文件夹路径：${file.name}`, "warning");
+    return Promise.resolve();
+  }
+  return loadComposerAttachment(owner, () => saveBrowserFileToTemp(file, owner));
 }
 
 function databaseScopeLabel(ref) {
@@ -909,12 +1007,19 @@ function renderAttachTray() {
         `<span class="attach-context-badge ${att.referenceKind}">${referenceIcon}</span>` +
         `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.target)}">${escapeHtml(att.name)}</span>` +
         `<span class="attach-sub">${referenceType}${att.description ? ` · ${escapeHtml(att.description)}` : ""}</span></span>`;
+    } else if (att.isDir) {
+      chip.innerHTML =
+        `<span class="attach-badge folder">${PROJECT_REF_ICON}</span>` +
+        `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.path)}">${escapeHtml(att.name)}</span>` +
+        `<span class="attach-sub">文件夹</span></span>`;
     } else {
       const badge = (att.ext || "file").slice(0, 4).toUpperCase();
+      const sizeText = fmtSize(att.size);
+      const sub = sizeText ? `${att.typeLabel} · ${sizeText}` : att.typeLabel;
       chip.innerHTML =
         `<span class="attach-badge ${att.kindCls}">${escapeHtml(badge)}</span>` +
         `<span class="attach-meta"><span class="attach-name" data-tip="${escapeHtml(att.path)}">${escapeHtml(att.name)}</span>` +
-        `<span class="attach-sub">${escapeHtml(att.typeLabel)} · ${escapeHtml(fmtSize(att.size))}</span></span>`;
+        `<span class="attach-sub">${escapeHtml(sub)}</span></span>`;
     }
     const rm = document.createElement("button");
     rm.className = "attach-remove";
@@ -1031,47 +1136,176 @@ function insertClipboardContent(html, text) {
   els.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
 }
 
-els.input.addEventListener("paste", (e) => {
+function collectTransferFiles(dataTransfer) {
+  if (!dataTransfer) return [];
+  const out = [];
+  const seenFiles = new Set();
+  const seenPaths = new Set();
+  const pushEntry = (file, isDir = false) => {
+    if (!file || seenFiles.has(file)) return;
+    seenFiles.add(file);
+    const osPath = api.getPathForFile(file) || "";
+    const pathKey = normalizeAttachPath(osPath);
+    if (pathKey && seenPaths.has(pathKey)) return;
+    if (pathKey) seenPaths.add(pathKey);
+    out.push({ file, osPath, isDir });
+  };
+  for (const item of [...(dataTransfer.items || [])]) {
+    if (!item || item.kind !== "file") continue;
+    let isDir = false;
+    try {
+      const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+      isDir = Boolean(entry && entry.isDirectory);
+    } catch {
+      isDir = false;
+    }
+    const file = item.getAsFile();
+    if (file) pushEntry(file, isDir);
+  }
+  for (const file of [...(dataTransfer.files || [])]) {
+    pushEntry(file, false);
+  }
+  return out;
+}
+
+function isClipboardTextRedundantForPaths(text, attachedPaths, eventFiles) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+  if (!lines.length) return false;
+  const known = new Set();
+  const addKnown = (value) => {
+    const clean = String(value || "").trim();
+    if (!clean) return;
+    known.add(clean.toLowerCase());
+    known.add(clean.replace(/\\/g, "/").toLowerCase());
+  };
+  for (const p of attachedPaths || []) {
+    addKnown(p);
+    addKnown(baseName(p));
+    addKnown(`file:///${String(p).replace(/\\/g, "/").replace(/^\/+/, "")}`);
+  }
+  for (const entry of eventFiles || []) {
+    if (entry.osPath) {
+      addKnown(entry.osPath);
+      addKnown(baseName(entry.osPath));
+    }
+    if (entry.file && entry.file.name) addKnown(entry.file.name);
+  }
+  return lines.every((line) => known.has(line.toLowerCase()) || known.has(line.replace(/\\/g, "/").toLowerCase()));
+}
+
+function handleComposerPaste(e) {
   const cd = e.clipboardData;
   if (!cd) return;
   const owner = captureComposerOwner();
-  const embedded = clipboardEmbeddedImages(cd.getData("text/html"));
-  const { text, html } = trimPasteBreak(cd.getData("text/plain") || cd.getData("text"), embedded.html);
-  const fileItems = [...(cd.items || [])].filter((i) => i.kind === "file");
-  if (embedded.sources.length || fileItems.length) {
+  const rawHtml = cd.getData("text/html") || "";
+  const rawText = cd.getData("text/plain") || cd.getData("text") || "";
+  const rawUriList = cd.getData("text/uri-list") || "";
+  const embedded = clipboardEmbeddedImages(rawHtml);
+  const { text, html } = trimPasteBreak(rawText, embedded.html);
+  // 必须在同步事件帧内取出 File 与 osPath，异步后 Chromium 会清空 DataTransferItemList
+  const eventFiles = collectTransferFiles(cd);
+  const types = [...(cd.types || [])];
+  const hasFileSignal = eventFiles.length > 0 || types.includes("Files") || types.includes("text/uri-list") || Boolean(rawUriList.trim());
+
+  // 纯文本 / 富文本快路径：同步插入，保持零延迟与既有撤销栈体验
+  if (!embedded.sources.length && !hasFileSignal && (html || text)) {
     e.preventDefault();
     insertClipboardContent(html, text);
-    // HTML 和原生图像是同一内容的两种格式，不能重复附加。
-    for (const item of fileItems) {
-      if (embedded.sources.length && item.type.startsWith("image/")) continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      addBrowserFile(file, owner);
+    return;
+  }
+
+  e.preventDefault();
+  loadComposerAttachment(owner, async () => {
+    let osPaths = [];
+    if (typeof api.readClipboardFiles === "function") {
+      try {
+        const list = await api.readClipboardFiles();
+        if (Array.isArray(list)) osPaths = list.filter((p) => typeof p === "string" && p.trim());
+      } catch {
+        osPaths = [];
+      }
     }
-    (async () => {
-      for (const source of embedded.sources) await addImageAttachment(source, undefined, owner);
-    })();
-    return;
-  }
-  if (html || text) {
-    e.preventDefault();
-    insertClipboardContent(html, text);
-    return;
-  }
-  // 剪贴板没有文本也没有文件项 → 可能是资源管理器里复制的文件（CF_HDROP）
-  if (!text) {
-    e.preventDefault();
-    loadComposerAttachment(owner, async () => {
-      const paths = await api.readClipboardFiles();
-      if (paths && paths.length) {
-        for (const p of paths) await addPathAttachment(p, undefined, owner);
+
+    const handledPathKeys = new Set();
+    const attachedPaths = [];
+
+    // 1) 系统剪贴板真实文件/文件夹路径（完整支持多选、目录、所有扩展名，且已获 fileAccess 授权）
+    for (const p of osPaths) {
+      const key = normalizeAttachPath(p);
+      if (!key || handledPathKeys.has(key)) continue;
+      handledPathKeys.add(key);
+      attachedPaths.push(p);
+      await addPathAttachment(p, undefined, owner);
+    }
+
+    // 2) 渲染层 paste 事件中的文件项（补齐无本地路径的内存/虚拟文件、截图、拖拽流文件等）
+    const osPathNames = new Set(osPaths.map((p) => baseName(p).toLowerCase()));
+    let attachedEventFiles = 0;
+    for (const entry of eventFiles) {
+      const { file, osPath, isDir } = entry;
+      // HTML 内嵌图和剪贴板原生图像是同一内容的两种格式，避免重复附加
+      if (embedded.sources.length && !osPath && file.type && file.type.startsWith("image/")) continue;
+      const pathKey = normalizeAttachPath(osPath);
+      if (pathKey && handledPathKeys.has(pathKey)) continue;
+      if (!osPath && file.name && osPathNames.has(file.name.toLowerCase())) continue;
+      if (pathKey) {
+        handledPathKeys.add(pathKey);
+        attachedPaths.push(osPath);
+      }
+      await addBrowserFile(file, owner, { osPath, isDir });
+      attachedEventFiles += 1;
+    }
+
+    // 3) HTML 内嵌 data:image/* 图片
+    for (const source of embedded.sources) {
+      await addImageAttachment(source, undefined, owner);
+    }
+
+    const hasAnyFiles = attachedPaths.length > 0 || attachedEventFiles > 0;
+    // 4) 若已附加文件且剪贴板文本只是系统/IDE 附带的文件名/路径，避免重复塞进输入框
+    if ((html || text) && !(hasAnyFiles && !html && isClipboardTextRedundantForPaths(text, attachedPaths, eventFiles))) {
+      insertClipboardContent(html, text);
+    }
+
+    // 5) 兜底：既无文件也无内嵌图也无文本时，读取系统剪贴板原生位图或文本
+    if (!hasAnyFiles && !embedded.sources.length && !html && !text) {
+      const dataUrl = typeof api.readClipboardImage === "function" ? await api.readClipboardImage() : null;
+      if (dataUrl) {
+        await addImageAttachment(dataUrl, `截图-${timestampName()}.png`, owner);
         return;
       }
-      // 兜底：某些截图工具只写图像数据，渲染进程 paste 事件拿不到
-      const dataUrl = await api.readClipboardImage();
-      if (dataUrl) await addImageAttachment(dataUrl, `截图-${timestampName()}.png`, owner);
-    }).catch((error) => toast(`剪贴板读取失败：${error.message}`, "error"));
-  }
+      if (typeof api.readClipboardText === "function") {
+        const res = await api.readClipboardText();
+        const fallbackText = res && res.ok && typeof res.text === "string" ? trimPasteBreak(res.text, "").text : "";
+        if (fallbackText) insertClipboardContent("", fallbackText);
+      }
+    }
+  }).catch((error) => toast(`剪贴板读取失败：${error.message}`, "error"));
+}
+
+els.input.addEventListener("paste", handleComposerPaste);
+
+function isEditableOrIsolatedPasteTarget(node) {
+  if (!node || node === document || node === document.body || node === document.documentElement) return false;
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  if (!el || el === els.input || els.input.contains(el)) return false;
+  if (el.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .xterm, .cm-editor")) return true;
+  if (el.closest("#terminal-panel, #terminal-workspace-panel, #terminal-workspace, #ssh-panel, #ssh-workspace, #db-panel, #git-panel, #artifacts-panel, .modal-overlay")) return true;
+  return false;
+}
+
+// 聊天区全局粘贴兜底：焦点在消息区/空白处时按 Ctrl+V 也能直接粘贴任意文件、图片或文本到输入区
+document.addEventListener("paste", (e) => {
+  if (e.defaultPrevented) return;
+  if (els.input.contains(e.target)) return;
+  if (els.input.readOnly || els.input.offsetParent === null) return;
+  if (typeof Shortcuts !== "undefined" && Shortcuts.dialogOpen()) return;
+  if (isEditableOrIsolatedPasteTarget(e.target) || isEditableOrIsolatedPasteTarget(document.activeElement)) return;
+  els.input.focus({ preventScroll: true });
+  handleComposerPaste(e);
 });
 
 // --- 拖拽：全窗口放置，虚线遮罩提示 --------------------------------------------
@@ -1102,8 +1336,9 @@ window.addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0;
   els.dropOverlay.classList.add("hidden");
-  for (const file of [...(e.dataTransfer.files || [])]) {
-    addBrowserFile(file);
+  const owner = captureComposerOwner();
+  for (const entry of collectTransferFiles(e.dataTransfer)) {
+    addBrowserFile(entry.file, owner, { osPath: entry.osPath, isDir: entry.isDir });
   }
   els.input.focus();
 });
@@ -1780,7 +2015,11 @@ async function sendCurrentInput({ complementary = false } = {}) {
 
     let message = text;
     if (files.length) {
-      const lines = files.map((f) => `- "${f.path}"（${f.typeLabel}，${fmtSize(f.size)}）`);
+      const lines = files.map((f) => {
+        if (f.isDir) return `- "${f.path}"（文件夹）`;
+        const meta = [f.typeLabel, fmtSize(f.size)].filter(Boolean).join("，");
+        return meta ? `- "${f.path}"（${meta}）` : `- "${f.path}"`;
+      });
       message += (message ? "\n\n" : "") + "我附加了以下文件（可用工具直接读取）：\n" + lines.join("\n");
     }
     if (dbContext) message = DatabaseReference.append(message, dbContext.references, dbContext.context);

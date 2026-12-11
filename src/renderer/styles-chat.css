@@ -1756,7 +1756,14 @@ button.cm-pill:focus-visible { outline: 2px solid var(--accent-border); outline-
 .attach-badge.pdf { background: #c44242; }
 .attach-badge.archive { background: #a37e22; }
 .attach-badge.media { background: #7c53d6; }
+.attach-badge.image { background: #0f766e; }
+.attach-badge.code { background: #3b5998; }
 .attach-badge.text { background: #5f6875; }
+.attach-badge.folder {
+  color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 14%, transparent);
+}
+.attach-badge.folder svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .attach-db-badge {
   width: 34px;
   height: 34px;

@@ -99,6 +99,9 @@ function resolveChatPath(input, cwd) {
       return null;
     }
   }
+  if (/^~[\\/]/.test(value)) {
+    value = path.join(os.homedir(), value.slice(2));
+  }
   if (isAbsolutePath(value)) return normalizeAbsolutePath(value);
   if (typeof cwd === "string" && cwd && isAbsolutePath(cwd)) return resolveFrom(cwd, value);
   return null;

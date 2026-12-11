@@ -39,6 +39,376 @@
   const DEFAULT_CONPTY_SYNC_SETTLE_MS = 56;
   const DEFAULT_CONPTY_HOLD_MAX_BYTES = 128 * 1024;
   const DEFAULT_SUBMIT_CLEAR_WINDOW_MS = 3000;
+  const DEFAULT_MAX_LINK_ROWS = 40;
+
+  // 终端输出链接识别（支持 URL、file:// URI、Windows/POSIX/~/相对路径、行号锚点，以及中文文件名常见的成对引号与括号）。
+  // 每个字符在 [PATH_PLAIN] 与各成对定界分支之间严格互斥，避免正则回溯爆炸。
+  const URL_RE = /\bhttps?:\/\/[^\s"'<>`)\]]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`)\]]*)?/gi;
+  const PAIR_INNER_STOP = "\\s\"'<>|`*?:\\\\/\\u2500-\\u257f，。！？；：";
+  const PATH_PAIR = [
+    `“[^”${PAIR_INNER_STOP}]+”`,
+    `‘[^’${PAIR_INNER_STOP}]+’`,
+    `（[^）${PAIR_INNER_STOP}]+）`,
+    `【[^】${PAIR_INNER_STOP}]+】`,
+    `《[^》${PAIR_INNER_STOP}]+》`,
+    `「[^」${PAIR_INNER_STOP}]+」`,
+    `『[^』${PAIR_INNER_STOP}]+』`,
+    `\\([^)${PAIR_INNER_STOP}]+\\)`,
+  ].join("|");
+  const PATH_PLAIN = "[^\\s\"'<>|`*?:\\\\/\\u2500-\\u257f，。！？；：、（）【】《》「」『』“”‘’()\\[\\]{}]";
+  const PATH_SEG = `(?:${PATH_PLAIN}|${PATH_PAIR})+`;
+  const FILE_URI_PLAIN = "[^\\s\"'<>`\\\\/\\u2500-\\u257f，。！？；：、（）【】《》「」『』“”‘’()\\[\\]{}]";
+  const FILE_URI_SEG = `(?:${FILE_URI_PLAIN}|${PATH_PAIR})+`;
+  const FILE_URI_RE = new RegExp(`\\bfile:\\/\\/(?:localhost)?\\/(?:${FILE_URI_SEG}(?:\\/${FILE_URI_SEG})*)`, "gi");
+  const FILE_LINK_RE = new RegExp(
+    `(?:(?:[A-Za-z]:[\\\\/]|\\.\\.?[\\\\/]|\\/|~\\/)(?:${PATH_SEG}[\\\\/])*|(?:${PATH_SEG}[\\\\/])+)${PATH_SEG}\\.[A-Za-z0-9]{1,10}(?:(?::(\\d{1,6})(?::(\\d{1,6}))?)|(?:#L(\\d{1,6})(?:-L\\d{1,6})?))?`,
+    "g",
+  );
+  const WRAPPED_BOUNDARY_RE = /(?:^|[\s([{"'`=：，。！？；、（【《「『“‘])((?:file:\/\/\/|file:\/\/localhost\/|[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])[^\s"'<>`)\]\u2500-\u257f，。！？；：、]*)$/i;
+  const WRAPPED_GLUED_DRIVE_RE = /([A-Z]:[\\/][^\\/\s"'<>`)\]\u2500-\u257f，。！？；：、][^\s"'<>`)\]\u2500-\u257f，。！？；：、]*)$/;
+  const TRAILING_PROSE_PUNCT_RE = /[.,;:!?)\]}'"，。！？；：、]+$/;
+  const TRAILING_CN_NOTE_AFTER_EXT_RE = /(\.[A-Za-z0-9]{1,10})(?:(?:（[^）]*）|【[^】]*】|《[^》]*》|「[^」]*」|『[^』]*』))+$/;
+
+  function detectIsMac(override) {
+    if (typeof override === "boolean") return override;
+    if (typeof PiPlatform !== "undefined" && typeof PiPlatform.isMac === "boolean") return PiPlatform.isMac;
+    if (typeof navigator !== "undefined" && typeof navigator.userAgent === "string") {
+      return /Macintosh|Mac OS X/i.test(navigator.userAgent);
+    }
+    return !!(globalThis.process && globalThis.process.platform === "darwin");
+  }
+
+  /** 判断是否为直接打开文件的平台修饰键点击：macOS Command+点击，Windows/Linux Ctrl+点击。 */
+  function isDirectOpenClick(event, { isMac } = {}) {
+    if (!event) return false;
+    return detectIsMac(isMac) ? !!(event.metaKey && !event.ctrlKey) : !!(event.ctrlKey && !event.metaKey);
+  }
+
+  /** 过滤右键/中键及普通左键拖选文本，确保点击与 Ctrl/⌘+点击行为准确。 */
+  function shouldActivateLinkClick(event, terminal, options = {}) {
+    if (event && typeof event.button === "number" && event.button !== 0) return false;
+    if (terminal && typeof terminal.hasSelection === "function" && terminal.hasSelection() && !isDirectOpenClick(event, options)) {
+      return false;
+    }
+    return true;
+  }
+
+  function splitTrailingLocation(rawValue) {
+    const src = String(rawValue || "");
+    const hashMatch = src.match(/^(.*?)#L(\d{1,6})(?:-L\d{1,6})?$/i);
+    if (hashMatch && hashMatch[1]) {
+      return { value: hashMatch[1], line: Number(hashMatch[2]) };
+    }
+    const colonMatch = src.match(/^(.*?):(\d{1,6})(?::(\d{1,6}))?$/);
+    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
+      return { value: colonMatch[1], line: Number(colonMatch[2]) };
+    }
+    return { value: src, line: null };
+  }
+
+  /** 校验并归类 OSC 8 / 终端超链接：仅放行 http(s)、本机端口与本地文件/file://，拒绝危险自定义协议。 */
+  function classifyTerminalUri(rawUri) {
+    const uri = String(rawUri || "").trim();
+    if (!uri) return null;
+    if (/^https?:\/\//i.test(uri)) return { kind: "url", value: uri, line: null };
+    if (/^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?:\/|$)/i.test(uri)) {
+      return { kind: "url", value: `http://${uri}`, line: null };
+    }
+    if (/^file:\/\//i.test(uri) || /^[A-Za-z]:[\\/]/.test(uri) || uri.startsWith("/") || uri.startsWith("~/")) {
+      const { value, line } = splitTrailingLocation(uri);
+      return { kind: "file", value, line };
+    }
+    return null;
+  }
+
+  /** 识别纯文本中的 URL、file:// URI 与本地文件路径（含中文引号/括号文件名与 :line:col / #Lline）。 */
+  function detectOutputLinks(text) {
+    const src = String(text || "");
+    if (!src) return [];
+    const spans = [];
+
+    URL_RE.lastIndex = 0;
+    let m;
+    while ((m = URL_RE.exec(src)) !== null) {
+      const clean = m[0].replace(TRAILING_PROSE_PUNCT_RE, "");
+      if (!clean) continue;
+      spans.push({ kind: "url", start: m.index, end: m.index + clean.length, value: clean });
+    }
+
+    FILE_URI_RE.lastIndex = 0;
+    while ((m = FILE_URI_RE.exec(src)) !== null) {
+      let clean = m[0].replace(TRAILING_PROSE_PUNCT_RE, "");
+      clean = clean.replace(TRAILING_CN_NOTE_AFTER_EXT_RE, "$1");
+      if (!clean) continue;
+      const start = m.index;
+      const end = start + clean.length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      const { value, line } = splitTrailingLocation(clean);
+      spans.push({ kind: "file", start, end, value, line, raw: clean });
+    }
+
+    FILE_LINK_RE.lastIndex = 0;
+    while ((m = FILE_LINK_RE.exec(src)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (spans.some((s) => start < s.end && end > s.start)) continue;
+      const isWinDrive = /^[A-Za-z]:[\\/]/.test(m[0]);
+      if (isWinDrive && /^[A-Za-z]:\/\//.test(m[0])) continue;
+      if (start > 0) {
+        const prev = src[start - 1];
+        if (isWinDrive) {
+          if (src.slice(Math.max(0, start - 3), start) === "://") continue;
+          // 允许大写盘符紧跟在中文/冒号/上一文件名后（如 ...docxD:/...），仍拦截小写协议/标识符粘贴
+          if (/[A-Za-z0-9_@]/.test(prev) && !/^[A-Z]:[\\/]/.test(m[0])) continue;
+        } else if (/[A-Za-z0-9_@:]/.test(prev)) {
+          continue;
+        }
+      }
+      const lineStr = m[1] || m[3] || "";
+      const lineNum = lineStr ? Number(lineStr) : null;
+      const filePart = m[1]
+        ? m[0].slice(0, m[0].lastIndexOf(`:${m[1]}`))
+        : (m[3] ? m[0].slice(0, m[0].search(/#L\d/i)) : m[0]);
+      if (/^\d+\.\d+$/.test(filePart)) continue;
+      const extMatch = filePart.match(/\.([A-Za-z0-9]{1,10})$/);
+      if (extMatch && /^\d+$/.test(extMatch[1]) && !isWinDrive && !/^(?:\.\.?[\\/]|\/|~\/)/.test(filePart)) continue;
+      spans.push({ kind: "file", start, end, value: filePart, line: lineNum, raw: m[0] });
+    }
+
+    spans.sort((a, b) => a.start - b.start);
+    return spans;
+  }
+
+  /** 检测单行末尾被终端硬折行截断的路径前缀（支持中文引号/括号及紧贴的大写 Windows 盘符）。 */
+  function matchWrappedPathStart(line) {
+    const src = String(line || "");
+    if (!src) return null;
+    const glued = WRAPPED_GLUED_DRIVE_RE.exec(src);
+    const bounded = WRAPPED_BOUNDARY_RE.exec(src);
+    const candidates = [];
+    if (bounded && bounded[1]) {
+      candidates.push({ text: bounded[1], offset: bounded.index + bounded[0].length - bounded[1].length });
+    }
+    if (glued && glued[1]) {
+      const offset = glued.index + glued[0].length - glued[1].length;
+      if (offset === 0 || src.slice(Math.max(0, offset - 3), offset) !== "://") {
+        candidates.push({ text: glued[1], offset });
+      }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.offset - b.offset);
+    return candidates[0];
+  }
+
+  function readXtermRowCells(line, rowNum1Based) {
+    let text = "";
+    const positions = [];
+    for (let x = 0; x < line.length; x += 1) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const chars = cell.getChars() || " ";
+      for (let i = 0; i < chars.length; i += 1) positions.push({ x: x + 1, y: rowNum1Based });
+      text += chars;
+    }
+    return { text, positions };
+  }
+
+  function trimRowWithPositions(text, positions) {
+    let start = 0;
+    let end = text.length;
+    while (start < end && /[\s\u2500-\u257f|]/.test(text[start])) start += 1;
+    while (end > start && /[\s\u2500-\u257f|]/.test(text[end - 1])) end -= 1;
+    return {
+      text: text.slice(start, end),
+      positions: positions.slice(start, end),
+    };
+  }
+
+  function formatHoverLabel(rawPath) {
+    const value = String(rawPath || "").trim();
+    if (!value) return "";
+    if (/^file:\/\//i.test(value)) {
+      try {
+        return decodeURIComponent(value.replace(/^file:\/\/(?:localhost)?\//i, (m) => (/^file:\/\/(?:localhost)?\/[A-Za-z]:/i.test(value) ? "" : "/")));
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  }
+
+  /** 为 xterm 链接提供轻量悬停提示（复用 .pi-tooltip 样式并标记 xterm-hover，避免阻塞终端鼠标事件）。 */
+  function createLinkHoverController(terminal, { isMac } = {}) {
+    let tipEl = null;
+    let disposed = false;
+    const modLabel = detectIsMac(isMac) ? "⌘+点击" : "Ctrl+点击";
+
+    function ensureEl() {
+      if (disposed || !terminal || !terminal.element || typeof document === "undefined") return null;
+      if (!tipEl || !tipEl.isConnected) {
+        tipEl = document.createElement("div");
+        tipEl.className = "pi-tooltip xterm-hover";
+        tipEl.setAttribute("role", "tooltip");
+        tipEl.style.display = "none";
+        tipEl.style.pointerEvents = "none";
+        terminal.element.appendChild(tipEl);
+      }
+      return tipEl;
+    }
+
+    function show(event, kind, target) {
+      const el = ensureEl();
+      if (!el || !event) return;
+      const display = formatHoverLabel(target);
+      const hint = kind === "url" ? "点击在浏览器中打开" : `${modLabel}直接打开 · 点击侧栏预览`;
+      el.textContent = display ? `${display}\n${hint}` : hint;
+      el.style.display = "block";
+      const rect = el.getBoundingClientRect();
+      const pad = 8;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      let left = event.clientX + 12;
+      let top = event.clientY - rect.height - 10;
+      if (left + rect.width > vw - pad) left = Math.max(pad, vw - rect.width - pad);
+      if (top < pad) top = Math.min(vh - rect.height - pad, event.clientY + 16);
+      el.style.left = `${Math.max(pad, Math.round(left))}px`;
+      el.style.top = `${Math.max(pad, Math.round(top))}px`;
+    }
+
+    function hide() {
+      if (tipEl) tipEl.style.display = "none";
+    }
+
+    function dispose() {
+      disposed = true;
+      if (tipEl && tipEl.parentNode) tipEl.parentNode.removeChild(tipEl);
+      tipEl = null;
+    }
+
+    return { show, hide, dispose };
+  }
+
+  /** 构建 xterm.js OSC 8 linkHandler（放行 file:// 与本地路径，并区分 Ctrl/⌘+点击直接打开）。 */
+  function createOscLinkHandler({ getTerminal = () => null, getCwd = () => "", onOpenUrl = () => {}, onOpenFile = () => {}, hover = null, isMac } = {}) {
+    return {
+      allowNonHttpProtocols: true,
+      activate(event, uri) {
+        const terminal = getTerminal();
+        if (!shouldActivateLinkClick(event, terminal, { isMac })) return;
+        const target = classifyTerminalUri(uri);
+        if (!target) return;
+        hover?.hide?.();
+        const external = isDirectOpenClick(event, { isMac });
+        if (target.kind === "url") onOpenUrl(target.value, event);
+        else onOpenFile(target.value, target.line, getCwd(), { external, event });
+      },
+      hover(event, uri) {
+        const target = classifyTerminalUri(uri);
+        if (!target) return;
+        hover?.show?.(event, target.kind, target.value);
+      },
+      leave() {
+        hover?.hide?.();
+      },
+    };
+  }
+
+  /** xterm.js 通用链接扫描器：同时支持软换行、TUI 边框硬折行长路径与 Ctrl/⌘+点击直接打开。 */
+  function findBufferLinks(terminal, lineNumber, {
+    maxRows = DEFAULT_MAX_LINK_ROWS,
+    getCwd = () => "",
+    onOpenUrl = () => {},
+    onOpenFile = () => {},
+    hover = null,
+    isMac,
+  } = {}) {
+    const buffer = terminal && terminal.buffer && terminal.buffer.active;
+    if (!buffer) return [];
+    let first = lineNumber - 1;
+    while (first > 0 && lineNumber - first < maxRows && buffer.getLine(first)?.isWrapped) first -= 1;
+
+    let text = "";
+    const positions = [];
+    let lastRow = first;
+    for (let y = first; y < buffer.length && y - first < maxRows; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line || (y > first && !line.isWrapped)) break;
+      const row = readXtermRowCells(line, y + 1);
+      text += row.text;
+      for (let i = 0; i < row.positions.length; i += 1) positions.push(row.positions[i]);
+      lastRow = y;
+    }
+
+    const links = [];
+    const seenKeys = new Set();
+    const pushLink = (startPos, endPos, rawText, span) => {
+      if (!startPos || !endPos || endPos.y < lineNumber || startPos.y > lineNumber) return;
+      const key = `${startPos.y}:${startPos.x}-${endPos.y}:${endPos.x}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      links.push({
+        range: { start: startPos, end: endPos },
+        text: rawText,
+        activate: (event) => {
+          if (!shouldActivateLinkClick(event, terminal, { isMac })) return;
+          hover?.hide?.();
+          const external = isDirectOpenClick(event, { isMac });
+          if (span.kind === "url") onOpenUrl(span.value, event);
+          else onOpenFile(span.value, span.line, getCwd(), { external, event });
+        },
+        hover: (event) => hover?.show?.(event, span.kind, span.value),
+        leave: () => hover?.hide?.(),
+      });
+    };
+
+    const spans = detectOutputLinks(text);
+    for (const span of spans) {
+      const startPos = positions[span.start];
+      const endPos = positions[span.end - 1];
+      pushLink(startPos, endPos, text.slice(span.start, span.end), span);
+    }
+
+    // TUI 硬折行补救：处理 agy / Codex / Ink 边框内把长路径拆成 2~4 行的情况
+    const winStart = Math.max(0, first - 3);
+    const winEnd = Math.min(buffer.length - 1, lastRow + 3);
+    const trimmedRows = [];
+    for (let y = winStart; y <= winEnd; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line) {
+        trimmedRows.push({ text: "", positions: [] });
+        continue;
+      }
+      const row = readXtermRowCells(line, y + 1);
+      trimmedRows.push(trimRowWithPositions(row.text, row.positions));
+    }
+    for (let i = 0; i < trimmedRows.length; i += 1) {
+      const head = trimmedRows[i];
+      if (!head.text) continue;
+      const startHit = matchWrappedPathStart(head.text);
+      if (!startHit || !startHit.text) continue;
+      let joined = startHit.text;
+      const joinedPos = head.positions.slice(startHit.offset);
+      for (let k = 1; k <= 3 && i + k < trimmedRows.length; k += 1) {
+        const nextRow = trimmedRows[i + k];
+        if (!nextRow.text) break;
+        const contMatch = /^([^\s"'<>`)\]\u2500-\u257f]+)/.exec(nextRow.text);
+        if (!contMatch || !contMatch[1]) break;
+        joined += contMatch[1];
+        for (let c = 0; c < contMatch[1].length; c += 1) joinedPos.push(nextRow.positions[c]);
+        const stitchedSpans = detectOutputLinks(joined);
+        for (const span of stitchedSpans) {
+          if (span.kind !== "file") continue;
+          const startPos = joinedPos[span.start];
+          const endPos = joinedPos[span.end - 1];
+          if (!startPos || !endPos || startPos.y === endPos.y) continue;
+          pushLink(startPos, endPos, joined.slice(span.start, span.end), span);
+        }
+        if (contMatch[1].length < nextRow.text.length) break;
+      }
+    }
+
+    return links;
+  }
 
   function isTerminalAutoReply(data) {
     return typeof data === "string" && data.length > 0 && TERM_AUTO_REPLY_RE.test(data);
@@ -412,6 +782,15 @@
     attachScrollGuard,
     inspectResizeClearRedraw,
     createConptyResizeHold,
+    isDirectOpenClick,
+    shouldActivateLinkClick,
+    splitTrailingLocation,
+    classifyTerminalUri,
+    detectOutputLinks,
+    matchWrappedPathStart,
+    createLinkHoverController,
+    createOscLinkHandler,
+    findBufferLinks,
     DEFAULT_CONPTY_HOLD_MS,
     DEFAULT_CONPTY_CLEAR_SETTLE_MS,
     DEFAULT_CONPTY_SYNC_SETTLE_MS,

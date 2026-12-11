@@ -9,23 +9,20 @@
 // 5. 分屏二叉树布局引擎 & 工作流 {{param:default}} 模板填充
 
 (function initTerminalBlocks(root, factory) {
-  const api = factory();
+  const xtermHelpers = (root && root.TerminalXterm)
+    || (typeof module === "object" && module && typeof module.require === "function" ? module.require("./terminal-xterm") : null);
+  const api = factory(xtermHelpers);
   if (typeof module === "object" && module.exports) module.exports = api;
   if (root) root.TerminalBlocks = api;
-})(typeof window !== "undefined" ? window : globalThis, () => {
+})(typeof window !== "undefined" ? window : globalThis, (TerminalXtermHelper) => {
   const MAX_BLOCKS_PER_PANE = 200;
   const MAX_RAW_OUTPUT_CHARS = 512 * 1024;
   const MAX_GRID_ROWS = 4000;
   const MAX_PENDING_BYTES = 16 * 1024;
 
-  const URL_RE = /\bhttps?:\/\/[^\s"'<>`)\]]+|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?!\d)(?:\/[^\s"'<>`)\]]*)?/gi;
-  const FILE_URI_RE = /\bfile:\/\/\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+|\bfile:\/\/localhost\/[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+/gi;
-  // 匹配输出中的本地文件路径（支持 POSIX / Windows 正反斜杠绝对与相对路径、中文文件名及 :line:col / #Lline），避开 URL、中文标点与纯版本号
-  const FILE_LINK_RE = /(?:[A-Za-z]:[\\/](?:[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])*[^\s"'<>|`*?:\\/\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10}|(?:\.\.?[\\/]|\/|~\/|(?:[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+[\\/])+)[^\s"'<>|`*?:\\/()[\]{}\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]+\.[A-Za-z0-9]{1,10})(?:(?::(\d{1,6})(?::(\d{1,6}))?)|(?:#L(\d{1,6})(?:-L\d{1,6})?))?/g;
   const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg|avif)(?:$|[?#])/i;
   const OSC8_FILE_RE = /\x1b\]8;[^;\x07\x1b]*;(file:\/\/[^\x07\x1b]+)(?:\x07|\x1b\\)/gi;
   const TUI_BORDER_TRIM_RE = /^[\s\u2500-\u257f|]+|[\s\u2500-\u257f|]+$/g;
-  const WRAPPED_PATH_START_RE = /(?:^|[\s([{"'`=：，。！？；、（【《「『“‘])((?:file:\/\/\/|file:\/\/localhost\/|[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]*)$/i;
   const TEMPLATE_PARAM_RE = /\{\{\s*([A-Za-z0-9_.-]+)(?::([^}]*))?\s*\}\}/g;
   const WIDE_CHAR_RE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}]/u;
   const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
@@ -226,73 +223,18 @@
   }
 
   function splitTrailingLocation(rawValue) {
-    const src = String(rawValue || "");
-    const hashMatch = src.match(/^(.*?)#L(\d{1,6})(?:-L\d{1,6})?$/i);
-    if (hashMatch && hashMatch[1]) {
-      return { value: hashMatch[1], line: Number(hashMatch[2]) };
+    if (TerminalXtermHelper && typeof TerminalXtermHelper.splitTrailingLocation === "function") {
+      return TerminalXtermHelper.splitTrailingLocation(rawValue);
     }
-    const colonMatch = src.match(/^(.*?):(\d{1,6})(?::(\d{1,6}))?$/);
-    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
-      return { value: colonMatch[1], line: Number(colonMatch[2]) };
-    }
-    return { value: src, line: null };
+    return { value: String(rawValue || ""), line: null };
   }
 
-  /** 识别纯文本中的 URL、file:// URI 与本地文件路径（含 :line:col / #Lline）区间，供输出渲染生成可点击链接。 */
+  /** 识别纯文本中的 URL、file:// URI 与本地文件路径（含中文引号/括号文件名与 :line:col / #Lline）。 */
   function detectOutputLinks(text) {
-    const src = String(text || "");
-    if (!src) return [];
-    const spans = [];
-
-    URL_RE.lastIndex = 0;
-    let m;
-    while ((m = URL_RE.exec(src)) !== null) {
-      const clean = m[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
-      if (!clean) continue;
-      spans.push({ kind: "url", start: m.index, end: m.index + clean.length, value: clean });
+    if (TerminalXtermHelper && typeof TerminalXtermHelper.detectOutputLinks === "function") {
+      return TerminalXtermHelper.detectOutputLinks(text);
     }
-
-    FILE_URI_RE.lastIndex = 0;
-    while ((m = FILE_URI_RE.exec(src)) !== null) {
-      const clean = m[0].replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
-      if (!clean) continue;
-      const start = m.index;
-      const end = start + clean.length;
-      if (spans.some((s) => start < s.end && end > s.start)) continue;
-      const { value, line } = splitTrailingLocation(clean);
-      spans.push({ kind: "file", start, end, value, line, raw: clean });
-    }
-
-    FILE_LINK_RE.lastIndex = 0;
-    while ((m = FILE_LINK_RE.exec(src)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
-      // 跳过已被 URL 或 file:// 覆盖的区域（如 https://host/a/b.js）
-      if (spans.some((s) => start < s.end && end > s.start)) continue;
-      const isWinDrive = /^[A-Za-z]:[\\/]/.test(m[0]);
-      // 避开紧贴在 :// 或字母后的路径误判；允许 "路径:C:\..." 这种驱动器前带冒号的写法
-      if (start > 0) {
-        const prev = src[start - 1];
-        if (isWinDrive) {
-          if (/[A-Za-z0-9_@]/.test(prev) || src.slice(Math.max(0, start - 3), start) === "://") continue;
-        } else if (/[A-Za-z0-9_@:]/.test(prev)) {
-          continue;
-        }
-      }
-      const lineStr = m[1] || m[3] || "";
-      const lineNum = lineStr ? Number(lineStr) : null;
-      const filePart = m[1]
-        ? m[0].slice(0, m[0].lastIndexOf(`:${m[1]}`))
-        : (m[3] ? m[0].slice(0, m[0].search(/#L\d/i)) : m[0]);
-      // 过滤类似 v1.2/3.4 的纯数字段与无意义纯数字扩展名
-      if (/^\d+\.\d+$/.test(filePart)) continue;
-      const extMatch = filePart.match(/\.([A-Za-z0-9]{1,10})$/);
-      if (extMatch && /^\d+$/.test(extMatch[1]) && !isWinDrive && !/^(?:\.\.?[\\/]|\/|~\/)/.test(filePart)) continue;
-      spans.push({ kind: "file", start, end, value: filePart, line: lineNum, raw: m[0] });
-    }
-
-    spans.sort((a, b) => a.start - b.start);
-    return spans;
+    return [];
   }
 
   /**
@@ -330,12 +272,14 @@
       for (const span of detectOutputLinks(line)) {
         if (span.kind === "file") push(span.value);
       }
-      // 检测行尾未闭合的路径前缀，向后续 1~3 行尝试拼接（适配 agy / Ink 边框内长路径断行）
-      const startMatch = WRAPPED_PATH_START_RE.exec(line);
-      if (startMatch && startMatch[1]) {
-        const alreadyComplete = detectOutputLinks(startMatch[1]).some((s) => s.kind === "file" && s.end === startMatch[1].length);
+      // 检测行尾未闭合的路径前缀，向后续 1~3 行尝试拼接（适配 agy / Codex / Ink 边框内长路径断行）
+      const startHit = TerminalXtermHelper && typeof TerminalXtermHelper.matchWrappedPathStart === "function"
+        ? TerminalXtermHelper.matchWrappedPathStart(line)
+        : null;
+      if (startHit && startHit.text) {
+        const alreadyComplete = detectOutputLinks(startHit.text).some((s) => s.kind === "file" && s.end === startHit.text.length);
         if (!alreadyComplete) {
-          let joined = startMatch[1];
+          let joined = startHit.text;
           for (let k = 1; k <= 3 && i + k < lines.length; k += 1) {
             const nextLine = lines[i + k];
             if (!nextLine) break;
@@ -397,7 +341,7 @@
         out += `<a class="tw-link" href="#" data-tw-url="${escapeHtmlText(span.value)}">${inner}</a>`;
       } else {
         const lineAttr = span.line ? ` data-tw-line="${span.line}"` : "";
-        out += `<a class="tw-file-link" href="#" data-tw-file="${escapeHtmlText(span.value)}"${lineAttr} title="点击打开文件">${inner}</a>`;
+        out += `<a class="tw-file-link" href="#" data-tw-file="${escapeHtmlText(span.value)}"${lineAttr} title="点击侧栏预览，Ctrl+点击直接打开">${inner}</a>`;
       }
       last = span.end;
     }
@@ -844,7 +788,7 @@
         const st = this.styles[runStyleId] || this.styles[0];
         const inner = st.url
           ? (/^file:\/\//i.test(st.url)
-            ? `<a class="tw-file-link" href="#" data-tw-file="${escapeHtmlText(st.url)}" title="点击预览文件">${highlightPlainHtml(runText, highlightRe)}</a>`
+            ? `<a class="tw-file-link" href="#" data-tw-file="${escapeHtmlText(st.url)}" title="点击侧栏预览，Ctrl+点击直接打开">${highlightPlainHtml(runText, highlightRe)}</a>`
             : `<a class="tw-link" href="#" data-tw-url="${escapeHtmlText(st.url)}">${highlightPlainHtml(runText, highlightRe)}</a>`)
           : decoratePlainChunk(runText, { highlightRe, detectLinks });
         if (!st.cls && !st.style) {

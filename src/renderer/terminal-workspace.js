@@ -1565,6 +1565,21 @@ window.TerminalWorkspace = (() => {
 
     let pane = null;
     const fitAddon = new FitAddon.FitAddon();
+    const oscLinkHandler = typeof TerminalXterm !== "undefined" && typeof TerminalXterm.createOscLinkHandler === "function"
+      ? TerminalXterm.createOscLinkHandler({
+        getTerminal: () => pane?.terminal || null,
+        getCwd: () => pane?.stream?.cwd || currentProjectCwd(),
+        onOpenUrl: (url) => openExternalUrl(url),
+        onOpenFile: (filePath, line, baseCwd, opts) => openOutputFileLink(filePath, line, baseCwd, opts),
+        hover: {
+          show: (...args) => pane?.linkHover?.show?.(...args),
+          hide: () => pane?.linkHover?.hide?.(),
+        },
+      })
+      : {
+        allowNonHttpProtocols: true,
+        activate: (event, uri) => openTerminalUri(uri, pane, event),
+      };
     const terminal = new Terminal({
       cols: initDims.cols,
       rows: initDims.rows,
@@ -1579,7 +1594,7 @@ window.TerminalWorkspace = (() => {
       macOptionClickForcesSelection: true,
       ...(windowsPty ? { windowsPty } : {}),
       theme: xtermTheme(),
-      linkHandler: { activate: (_event, uri) => openTerminalUri(uri, pane) },
+      linkHandler: oscLinkHandler,
     });
     terminal.loadAddon(fitAddon);
     if (typeof TerminalUnicode !== "undefined" && typeof TerminalUnicode.enableUnicode11 === "function") {
@@ -1603,6 +1618,7 @@ window.TerminalWorkspace = (() => {
       windowsPty,
       scrollGuard: null,
       resizeHold: null,
+      linkHover: null,
       xtermOpened: false,
       hasFittedOnce: false,
       stream: null,
@@ -1640,6 +1656,9 @@ window.TerminalWorkspace = (() => {
     if (typeof TerminalXterm !== "undefined") {
       if (typeof TerminalXterm.attachScrollGuard === "function") {
         pane.scrollGuard = TerminalXterm.attachScrollGuard(terminal);
+      }
+      if (typeof TerminalXterm.createLinkHoverController === "function") {
+        pane.linkHover = TerminalXterm.createLinkHoverController(terminal);
       }
       if (typeof TerminalXterm.createConptyResizeHold === "function") {
         pane.resizeHold = TerminalXterm.createConptyResizeHold({
@@ -1726,14 +1745,35 @@ window.TerminalWorkspace = (() => {
       paneDragDepth = 0;
       el.classList.remove("is-file-dragover");
       if (pane.exited || pane.kind !== "local" || typeof TerminalClipboard === "undefined") return;
-      const paths = TerminalClipboard.extractDataTransferFilePaths(event.dataTransfer, api);
-      if (!paths.length) return;
-      const formatted = TerminalClipboard.formatTerminalPaths(paths, { isWindows: isWindowsPlatform() });
-      if (!formatted) return;
-      setActivePane(pane.id);
-      pane.terminal?.paste(formatted);
-      pane.terminal?.focus();
+      const entries = TerminalClipboard.collectDataTransferFiles(event.dataTransfer, api);
+      if (!entries.length) return;
+      const isWindows = isWindowsPlatform();
+      TerminalClipboard.extractOrSaveDataTransferFiles(entries, api, { isWindows }).then((paths) => {
+        if (pane.exited || !paths.length) return;
+        const formatted = TerminalClipboard.formatTerminalPaths(paths, { isWindows });
+        if (!formatted) return;
+        setActivePane(pane.id);
+        pane.terminal?.paste(formatted);
+        pane.terminal?.focus();
+      }).catch(() => {});
     });
+
+    // 捕获阶段拦截 xterm 原生 paste（如 macOS 顶栏 Edit -> Paste 或系统菜单粘贴），统一走 TerminalClipboard
+    const xtermHost = el.querySelector("[data-pane-xterm-host]");
+    if (xtermHost) {
+      xtermHost.addEventListener("paste", (event) => {
+        if (pane.exited || typeof TerminalClipboard === "undefined") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const clipboardSnapshot = TerminalClipboard.snapshotClipboardData(event.clipboardData, api);
+        setActivePane(pane.id);
+        pasteIntoTerminal(pane, {
+          allowCtrlVFallback: true,
+          forceCtrlVFallback: false,
+          clipboardSnapshot,
+        });
+      }, true);
+    }
 
     // 右键菜单（xterm 实时终端画布）
     el.addEventListener("contextmenu", (event) => {
@@ -1749,6 +1789,18 @@ window.TerminalWorkspace = (() => {
       if (urlLink) {
         event.preventDefault();
         openExternalUrl(urlLink.dataset.twUrl);
+        return;
+      }
+
+      const fileLink = event.target.closest("[data-tw-file]");
+      if (fileLink) {
+        event.preventDefault();
+        openOutputFileLink(
+          fileLink.dataset.twFile,
+          fileLink.dataset.twLine || null,
+          pane.stream.cwd,
+          { external: isDirectOpenClick(event) },
+        );
         return;
       }
 
@@ -1777,7 +1829,11 @@ window.TerminalWorkspace = (() => {
       if (mediaOpen) {
         if (event.target.closest("[data-image-preview]")) return;
         event.preventDefault();
-        openFileInDrawer(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd, { drawerTab: "outputs" });
+        if (isDirectOpenClick(event)) {
+          openOutputFileLink(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd, { external: true });
+        } else {
+          openFileInDrawer(mediaOpen.dataset.mediaOpen, null, pane.stream.cwd, { drawerTab: "outputs" });
+        }
         return;
       }
 
@@ -1835,9 +1891,20 @@ window.TerminalWorkspace = (() => {
       }
     });
 
-    // Rich Input（Ctrl+G）多行输入编辑器监听
+    // Rich Input（Ctrl+G / Cmd+G）多行输入编辑器监听（支持任意文件、文件夹、虚拟文件、截图粘贴与拖放）
     const richTextarea = el.querySelector("[data-pane-rich-textarea]");
     if (richTextarea) {
+      const insertIntoRichTextarea = (text) => {
+        const value = String(text || "");
+        if (!value) return;
+        const start = richTextarea.selectionStart ?? richTextarea.value.length;
+        const end = richTextarea.selectionEnd ?? start;
+        richTextarea.value = richTextarea.value.slice(0, start) + value + richTextarea.value.slice(end);
+        const nextPos = start + value.length;
+        richTextarea.setSelectionRange(nextPos, nextPos);
+        richTextarea.focus();
+        richTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+      };
       richTextarea.addEventListener("keydown", (event) => {
         if (event.isComposing) return;
         const mod = event.ctrlKey || event.metaKey;
@@ -1848,6 +1915,48 @@ window.TerminalWorkspace = (() => {
           event.preventDefault();
           sendRichInput(pane);
         }
+      });
+      richTextarea.addEventListener("paste", (event) => {
+        if (typeof TerminalClipboard === "undefined") return;
+        const cd = event.clipboardData;
+        const types = [...((cd && cd.types) || [])];
+        const plainText = cd ? (cd.getData("text/plain") || cd.getData("text") || "") : "";
+        const html = cd ? (cd.getData("text/html") || "") : "";
+        const hasFiles = types.includes("Files") || types.includes("text/uri-list") || Boolean(cd && cd.files && cd.files.length);
+        const hasImage = TerminalClipboard.hasDataTransferImage(cd);
+        const hasHtmlImg = /<img\b/i.test(html);
+        // 纯文本粘贴走原生路径，保持零延迟与浏览器撤销栈
+        if (plainText && !hasFiles && !hasImage && !hasHtmlImg) return;
+        event.preventDefault();
+        const clipboardSnapshot = TerminalClipboard.snapshotClipboardData(cd, api);
+        TerminalClipboard.resolveTerminalPastePayload({
+          api,
+          readText: readClipboardText,
+          clipboardSnapshot,
+          isLocal: pane.kind === "local",
+          isWindows: isWindowsPlatform(),
+          imageStrategy: "save-path",
+          allowCtrlVFallback: false,
+          forceCtrlVFallback: false,
+        }).then((payload) => {
+          if (payload && payload.text) insertIntoRichTextarea(payload.text);
+        }).catch(() => {});
+      });
+      richTextarea.addEventListener("drop", (event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        paneDragDepth = 0;
+        el.classList.remove("is-file-dragover");
+        if (pane.kind !== "local" || typeof TerminalClipboard === "undefined") return;
+        const entries = TerminalClipboard.collectDataTransferFiles(event.dataTransfer, api);
+        if (!entries.length) return;
+        const isWindows = isWindowsPlatform();
+        TerminalClipboard.extractOrSaveDataTransferFiles(entries, api, { isWindows }).then((paths) => {
+          if (!paths.length) return;
+          const formatted = TerminalClipboard.formatTerminalPaths(paths, { isWindows });
+          if (formatted) insertIntoRichTextarea(formatted);
+        }).catch(() => {});
       });
     }
   }
@@ -2518,12 +2627,13 @@ window.TerminalWorkspace = (() => {
     return "";
   }
 
-  async function pasteIntoTerminal(pane, { allowCtrlVFallback = true, forceCtrlVFallback = false } = {}) {
+  async function pasteIntoTerminal(pane, { allowCtrlVFallback = true, forceCtrlVFallback = false, clipboardSnapshot = null } = {}) {
     if (!pane || pane.exited || !pane.terminal) return false;
     if (typeof TerminalClipboard !== "undefined") {
       const payload = await TerminalClipboard.resolveTerminalPastePayload({
         api,
         readText: readClipboardText,
+        clipboardSnapshot,
         isLocal: pane.kind === "local",
         isWindows: isWindowsPlatform(),
         imageStrategy: "ctrl-v",
@@ -2531,7 +2641,7 @@ window.TerminalWorkspace = (() => {
         forceCtrlVFallback,
       });
       if (pane.exited) return false;
-      if (payload.kind === "files" || payload.kind === "text") {
+      if (payload.kind === "files" || payload.kind === "text" || payload.kind === "image-path") {
         pane.terminal.paste(payload.text);
         return true;
       }
@@ -2907,6 +3017,7 @@ window.TerminalWorkspace = (() => {
     pane.pendingAckBytes = 0;
     pane.resizeHold?.dispose();
     pane.scrollGuard?.dispose();
+    pane.linkHover?.dispose();
     for (const item of pane.detectedOutputs || []) {
       if (item.token) releaseMediaTokenIfUnused(item.token, pane.id);
     }
@@ -4559,7 +4670,12 @@ window.TerminalWorkspace = (() => {
       const outOpen = event.target.closest("[data-out-open]");
       if (outOpen) {
         if (event.target.closest("[data-image-preview]")) return;
-        await openFileInDrawer(outOpen.dataset.outOpen, null, activePane()?.stream?.cwd || currentProjectCwd(), { drawerTab: "outputs" });
+        const base = activePane()?.stream?.cwd || currentProjectCwd();
+        if (isDirectOpenClick(event)) {
+          await openOutputFileLink(outOpen.dataset.outOpen, null, base, { external: true });
+        } else {
+          await openFileInDrawer(outOpen.dataset.outOpen, null, base, { drawerTab: "outputs" });
+        }
         return;
       }
       if (event.target.closest("[data-exp-resume-preview]")) {
@@ -4593,7 +4709,11 @@ window.TerminalWorkspace = (() => {
         const base = fromChanges
           ? (pane?.gitStats?.root || pane?.stream?.cwd || currentProjectCwd())
           : (pane?.stream?.cwd || currentProjectCwd());
-        await openFileInDrawer(fileBtn.dataset.expFile, null, base, { source: fromChanges });
+        if (isDirectOpenClick(event)) {
+          await openOutputFileLink(fileBtn.dataset.expFile, null, base, { external: true });
+        } else {
+          await openFileInDrawer(fileBtn.dataset.expFile, null, base, { source: fromChanges });
+        }
         return;
       }
       if (event.target.closest("[data-chg-back]")) {
@@ -4683,24 +4803,58 @@ window.TerminalWorkspace = (() => {
   // 链接与文件跳转辅助（支持块内与实时 xterm.js 内的 URL、OSC 8 file:// 与本地路径！）
   // ---------------------------------------------------------------------------
 
+  function isDirectOpenClick(event) {
+    if (typeof TerminalXterm !== "undefined" && typeof TerminalXterm.isDirectOpenClick === "function") {
+      return TerminalXterm.isDirectOpenClick(event);
+    }
+    const mac = isMacPlatform();
+    return !!(event && (mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey)));
+  }
+
   function openExternalUrl(raw) {
     const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
     api?.openExternal?.(url);
   }
 
-  function openTerminalUri(rawUri, pane = null) {
-    const uri = String(rawUri || "").trim();
-    if (!uri) return;
-    if (/^file:\/\//i.test(uri) || /^[A-Za-z]:[\\/]/.test(uri) || uri.startsWith("/") || uri.startsWith("~/")) {
-      openOutputFileLink(uri, null, pane?.stream?.cwd || currentProjectCwd());
+  function openTerminalUri(rawUri, pane = null, event = null) {
+    const target = typeof TerminalXterm !== "undefined" && typeof TerminalXterm.classifyTerminalUri === "function"
+      ? TerminalXterm.classifyTerminalUri(rawUri)
+      : null;
+    if (!target) return;
+    if (target.kind === "file") {
+      openOutputFileLink(target.value, target.line, pane?.stream?.cwd || currentProjectCwd(), {
+        external: isDirectOpenClick(event),
+      });
       return;
     }
-    openExternalUrl(uri);
+    openExternalUrl(target.value);
   }
 
-  async function openOutputFileLink(filePath, lineStr, cwd) {
+  async function openOutputFileExternally(filePath, baseCwd) {
+    if (!api || typeof api.openPath !== "function") return;
+    const res = await api.openPath(filePath, baseCwd, "");
+    if (res && res.ok) {
+      if (res.revealed) {
+        const fm = isMacPlatform() ? "访达" : "资源管理器";
+        toast(`没有可打开此类文件的应用，已在${fm}中显示`);
+      }
+      return;
+    }
+    if (res && res.exists === false) {
+      toast("文件不存在或已被移动", "warning", 2200);
+      return;
+    }
+    if (res && res.ok === false) toast(res.error || "无法打开文件", "warning", 2200);
+  }
+
+  async function openOutputFileLink(filePath, lineStr, cwd, options = {}) {
     const line = lineStr && Number.isFinite(Number(lineStr)) ? Number(lineStr) : null;
     const baseCwd = cwd || activePane()?.stream?.cwd || currentProjectCwd();
+    // Ctrl+点击（Windows/Linux）或 Command+点击（macOS）直接调用系统默认应用打开
+    if (options.external) {
+      await openOutputFileExternally(filePath, baseCwd);
+      return;
+    }
     if (visible && api && typeof api.previewFile === "function") {
       await openFileInDrawer(filePath, line, baseCwd);
       return;
@@ -4713,121 +4867,20 @@ window.TerminalWorkspace = (() => {
         // 回退系统打开
       }
     }
-    if (api && typeof api.openPath === "function") {
-      const res = await api.openPath(filePath, baseCwd, "");
-      if (res && res.ok === false) toast(res.error || "无法打开文件", "warning", 2000);
-    }
-  }
-
-  /** 读取 xterm 单行并保留每个字符的精确单元格坐标（跳过宽字符占位的 0 宽单元）。 */
-  function readXtermRowCells(line, rowNum1Based) {
-    let text = "";
-    const positions = [];
-    for (let x = 0; x < line.length; x += 1) {
-      const cell = line.getCell(x);
-      if (!cell || cell.getWidth() === 0) continue;
-      const chars = cell.getChars() || " ";
-      for (let i = 0; i < chars.length; i += 1) positions.push({ x: x + 1, y: rowNum1Based });
-      text += chars;
-    }
-    return { text, positions };
-  }
-
-  function trimRowWithPositions(text, positions) {
-    let start = 0;
-    let end = text.length;
-    while (start < end && /[\s\u2500-\u257f|]/.test(text[start])) start += 1;
-    while (end > start && /[\s\u2500-\u257f|]/.test(text[end - 1])) end -= 1;
-    return {
-      text: text.slice(start, end),
-      positions: positions.slice(start, end),
-    };
+    await openOutputFileExternally(filePath, baseCwd);
   }
 
   function findTerminalLinks(terminal, lineNumber, pane = null) {
-    const buffer = terminal.buffer.active;
-    let first = lineNumber - 1;
-    while (first > 0 && lineNumber - first < MAX_LINK_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
-
-    let text = "";
-    const positions = [];
-    let lastRow = first;
-    for (let y = first; y < buffer.length && y - first < MAX_LINK_ROWS; y += 1) {
-      const line = buffer.getLine(y);
-      if (!line || (y > first && !line.isWrapped)) break;
-      const row = readXtermRowCells(line, y + 1);
-      text += row.text;
-      for (let i = 0; i < row.positions.length; i += 1) positions.push(row.positions[i]);
-      lastRow = y;
-    }
-
-    const links = [];
-    const seenKeys = new Set();
-    const cwd = () => pane?.stream?.cwd || currentProjectCwd();
-    const pushLink = (startPos, endPos, rawText, span) => {
-      if (!startPos || !endPos || endPos.y < lineNumber || startPos.y > lineNumber) return;
-      const key = `${startPos.y}:${startPos.x}-${endPos.y}:${endPos.x}`;
-      if (seenKeys.has(key)) return;
-      seenKeys.add(key);
-      links.push({
-        range: { start: startPos, end: endPos },
-        text: rawText,
-        activate: () => {
-          if (span.kind === "url") openExternalUrl(span.value);
-          else openOutputFileLink(span.value, span.line, cwd());
-        },
+    if (typeof TerminalXterm !== "undefined" && typeof TerminalXterm.findBufferLinks === "function") {
+      return TerminalXterm.findBufferLinks(terminal, lineNumber, {
+        maxRows: MAX_LINK_ROWS,
+        getCwd: () => pane?.stream?.cwd || currentProjectCwd(),
+        onOpenUrl: (url) => openExternalUrl(url),
+        onOpenFile: (filePath, line, baseCwd, opts) => openOutputFileLink(filePath, line, baseCwd, opts),
+        hover: pane?.linkHover || null,
       });
-    };
-
-    const spans = TerminalBlocks.detectOutputLinks(text);
-    for (const span of spans) {
-      const startPos = positions[span.start];
-      const endPos = positions[span.end - 1];
-      pushLink(startPos, endPos, text.slice(span.start, span.end), span);
     }
-
-    // TUI 硬折行补救：处理 agy / Ink 边框内把长路径拆成 2~4 行的情况
-    const winStart = Math.max(0, first - 3);
-    const winEnd = Math.min(buffer.length - 1, lastRow + 3);
-    const trimmedRows = [];
-    for (let y = winStart; y <= winEnd; y += 1) {
-      const line = buffer.getLine(y);
-      if (!line) {
-        trimmedRows.push({ text: "", positions: [] });
-        continue;
-      }
-      const row = readXtermRowCells(line, y + 1);
-      trimmedRows.push(trimRowWithPositions(row.text, row.positions));
-    }
-    const startPrefixRe = /(?:^|[\s([{"'`=：，。！？；、（【《「『“‘])((?:file:\/\/\/|file:\/\/localhost\/|[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])[^\s"'<>`)\]\u2500-\u257f，。！？；：、（）【】《》「」『』“”‘’]*)$/i;
-    for (let i = 0; i < trimmedRows.length; i += 1) {
-      const head = trimmedRows[i];
-      if (!head.text) continue;
-      const m = startPrefixRe.exec(head.text);
-      if (!m || !m[1]) continue;
-      const headOffset = m.index + m[0].length - m[1].length;
-      let joined = m[1];
-      const joinedPos = head.positions.slice(headOffset);
-      for (let k = 1; k <= 3 && i + k < trimmedRows.length; k += 1) {
-        const nextRow = trimmedRows[i + k];
-        if (!nextRow.text) break;
-        const contMatch = /^([^\s"'<>`)\]\u2500-\u257f]+)/.exec(nextRow.text);
-        if (!contMatch || !contMatch[1]) break;
-        joined += contMatch[1];
-        for (let c = 0; c < contMatch[1].length; c += 1) joinedPos.push(nextRow.positions[c]);
-        const stitchedSpans = TerminalBlocks.detectOutputLinks(joined);
-        for (const span of stitchedSpans) {
-          if (span.kind !== "file") continue;
-          const startPos = joinedPos[span.start];
-          const endPos = joinedPos[span.end - 1];
-          if (!startPos || !endPos || startPos.y === endPos.y) continue;
-          pushLink(startPos, endPos, joined.slice(span.start, span.end), span);
-        }
-        if (contMatch[1].length < nextRow.text.length) break;
-      }
-    }
-
-    return links;
+    return [];
   }
 
   // ---------------------------------------------------------------------------
