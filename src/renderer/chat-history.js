@@ -21,7 +21,6 @@ function clearChat() {
     renderRaf = 0;
   }
   renderScheduled = false;
-  state.turnPresentationRevision += 1;
   state.blocks = [];
   state.toolBlocks.clear();
   state.turnSources = [];
@@ -29,7 +28,6 @@ function clearChat() {
   state.currentActivityGroup = null;
   state.currentAssistant = null;
   state.retryArtifact = null;
-  state.retryArtifactHandled = false;
   state.renderStart = 0;
   unresolvedFileRefs.clear();
   runSummary = null;
@@ -116,6 +114,17 @@ async function loadEarlierBlocks() {
 
 let earlierHistoryLoad = null;
 
+/** 超长轮次只补到最近一次提问。跨页的汇总统一由 prependHistoryMessages 挂载。 */
+async function loadPartialTurnHistory() {
+  const history = state.history;
+  while (history === state.history && history.hasMore && history.partialStart && !state.isStreaming) {
+    if (state.blocks.some((block) => block.kind === "user")) return;
+    const cursor = history.cursor;
+    await loadEarlierHistoryPage();
+    if (history.cursor === cursor || history.cursor.position >= cursor.position) return;
+  }
+}
+
 /** 直接拉取更早一页；同一会话的滚动、手动加载和终态总结复用同一个请求。 */
 function loadEarlierHistoryPage() {
   const file = state.activeFile;
@@ -167,7 +176,7 @@ function applyHistoryPage(page) {
 
 /** @param {object[]} messages 更早一页消息；生成块后一次性前插。 */
 function prependHistoryMessages(messages, page) {
-  const built = createBlocksFromMessages(messages, page || {});
+  const built = createBlocksFromMessages(messages, { ...page, historical: true });
   const joinsPartialTurn = !!(page && page.partialEnd && state.history.partialStart);
   if (joinsPartialTurn && window.IntelligentUI) IntelligentUI.mergeEarlier(built.blocks, state.blocks);
   mergeToolBlocksAtBoundary(built);
@@ -183,9 +192,8 @@ function prependHistoryMessages(messages, page) {
   for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
   inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
   if (joinsPartialTurn) {
-    const boundaryUser = [...built.blocks].reverse().find((block) => block.kind === "user");
-    const decoration = boundaryUser && decorateCompletedTurnBlocks(state.blocks, boundaryUser);
-    mountCompletedTurnDecoration(decoration);
+    const boundaryUser = built.blocks.findLast((block) => block.kind === "user");
+    if (boundaryUser) mountCompletedTurnDecoration(boundaryUser);
   }
   // 首屏页没有 todo 快照时，用更早页的快照做种子（更早页的快照不会更新）
   if (!state.todo) replayTodoFromMessages(messages);
@@ -253,6 +261,8 @@ function mergeActivityGroupsAtBoundary(built, page) {
   if (newer.startedAt != null && (older.startedAt == null || newer.startedAt < older.startedAt)) older.startedAt = newer.startedAt;
   if (newer.endedAt != null && (older.endedAt == null || newer.endedAt > older.endedAt)) older.endedAt = newer.endedAt;
   older.expanded = older.expanded || newer.expanded;
+  older.closed = newer.closed;
+  older.presentationLive = newer.presentationLive;
   const index = state.blocks.indexOf(newer);
   if (index >= 0) state.blocks.splice(index, 1);
   if (newer.el) newer.el.remove();
@@ -407,34 +417,29 @@ function messageHasThinking(message) {
   return content.some((part) => part && part.type === "thinking" && !part.redacted && String(part.thinking || "").trim());
 }
 
-function assistantMessageVisible(message, { hasVisibleProse } = {}) {
+function messageHasStructuredContent(message) {
   const parts = Array.isArray(message && message.content) ? message.content : [];
-  const hasStructured = parts.some((p) => p && (p.type === "widget" || p.type === "source"));
-  const prose = hasVisibleProse !== undefined ? hasVisibleProse : !!PiThinkingFilter.visibleMessageText(message).trim();
-  return prose
-    || messageHasThinking(message)
-    || hasStructured
-    || ["error", "aborted"].includes(message && message.stopReason);
+  return parts.some((p) => p && (p.type === "widget" || p.type === "source"));
 }
 
-/** 移除当前用户轮次里最后一个助手块；返回被移除的块。 */
-function removeLastAssistantBlock(blocks) {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block.kind === "user") break;
-    if (block.kind !== "assistant") continue;
-    blocks.splice(i, 1);
-    if (block.el) block.el.remove();
-    if (state.currentAssistant === block) state.currentAssistant = null;
-    return block;
-  }
-  return null;
+function assistantMessageVisible(message, { hasVisibleProse }) {
+  return hasVisibleProse || messageHasThinking(message) || ["error", "aborted"].includes(message.stopReason) || messageHasStructuredContent(message);
+}
+
+/** 空响应没有可删的块；只移除紧邻的中间错误，不能越过工具删掉正常说明。 */
+function removeRetryError(blocks) {
+  const block = blocks.at(-1);
+  if (block?.kind !== "assistant" || block.stopReason !== "error") return null;
+  blocks.pop();
+  pendingRenders.delete(block);
+  block.el?.remove();
+  if (state.currentAssistant === block) state.currentAssistant = null;
+  return block;
 }
 
 function createBlocksFromMessages(messages, options = {}) {
   const blocks = [];
   const toolBlocks = new Map();
-  let sawUser = false;
   let activityGroup = null;
   // 按用户消息切段：每轮（提问 → 最终回答）的耗时/成本统计块锚在该轮用户消息之后，
   // 与实时路径的 runStats 位置一致（历史块以消息时间戳直接定格）
@@ -446,9 +451,9 @@ function createBlocksFromMessages(messages, options = {}) {
     if (turn && !turn.anchorBlock) turn.anchorBlock = activityGroup;
     return activityGroup;
   };
-    const flushTurn = (decorate = true, deferCollapse = false) => {
+  const flushTurn = (historical) => {
     if (!turn || !turn.hasAssistant || !turn.anchorBlock) return;
-    if (options.partialStart && !sawUser) return;
+    if (options.partialStart && !turn.userBlock) return;
     // 历史回放时把该轮工具提取出的已登记来源挂到本轮最终可见助手块上（只读还原，不触发任何工具或请求）。
     if (turn.sources && turn.sources.length && turn.lastProseAssistant && window.PiChatSources) {
       turn.lastProseAssistant.sources = PiChatSources.mergeSourceList([
@@ -467,7 +472,7 @@ function createBlocksFromMessages(messages, options = {}) {
       error: turn.lastStopReason === "error",
     };
     blocks.splice(blocks.indexOf(turn.anchorBlock) + 1, 0, statsBlock);
-    if (decorate && turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock, { deferCollapse });
+    if (turn.userBlock) decorateCompletedTurnBlocks(blocks, turn.userBlock, { historical, isStreaming: !!options.isStreaming });
   };
   const historyMessages = messages || [];
   for (let messageIndex = 0; messageIndex < historyMessages.length; messageIndex++) {
@@ -481,18 +486,15 @@ function createBlocksFromMessages(messages, options = {}) {
     if (message.role === "user") {
       const rawText = messageText(message).trim();
       if (isAutoContinueMessage(rawText)) {
-        // 历史回放时同时移除被判定为无效的短前言/空回复，让重试保持为同一轮。
-        removeLastAssistantBlock(blocks);
+        removeRetryError(blocks);
         continue;
       }
       const parsed = parseUserMessage(rawText);
       const text = parsed.text;
-      flushTurn();
-      sawUser = true;
-      turn = null;
-      activityGroup = null;
       const images = messageImages(message);
       if (!text && !images.length && !parsed.databaseReferences.length && !parsed.contextReferences.length) continue;
+      flushTurn(true);
+      activityGroup = null;
       const userBlock = {
         id: nextBlockId(), kind: "user", text, rawText, images,
         databaseRefs: parsed.databaseReferences, contextRefs: parsed.contextReferences,
@@ -508,9 +510,10 @@ function createBlocksFromMessages(messages, options = {}) {
       // Pi 的内部重试不会写入用户消息：两个相邻 assistant 中，前一个 error
       // 就是已经被下一次尝试取代的传输层中间失败。最后一次失败没有后继，仍保留。
       if (previousMessage && previousMessage.role === "assistant" && previousMessage.stopReason === "error") {
-        removeLastAssistantBlock(blocks);
+        removeRetryError(blocks);
       }
-      const visible = assistantMessageVisible(message);
+      const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+      const visible = assistantMessageVisible(message, { hasVisibleProse });
       // GPT/Codex 常按“阶段说明 -> 工具批次 -> 下一段说明”输出。可见文本是自然的
       // 展示边界；纯 toolCall assistant 消息则继续并入上一批，避免过度碎片化。
       if (visible) {
@@ -531,16 +534,14 @@ function createBlocksFromMessages(messages, options = {}) {
       // 累计本轮成本与起止时间；切段时把统计块锚回该轮开头（用户消息之后）
       if (!turn) turn = { cost: 0, startTs: message.timestamp || null, lastTs: null, hasAssistant: false, anchorBlock: block, userBlock: null, lastStopReason: null, sources: [], lastProseAssistant: null };
       if (!turn.anchorBlock && block) turn.anchorBlock = block;
-      if (block && (typeof PiThinkingFilter === "undefined" || PiThinkingFilter.visibleMessageText(message).trim())) {
-        turn.lastProseAssistant = block;
-      }
+      if (hasVisibleProse) turn.lastProseAssistant = block;
       turn.hasAssistant = true;
       turn.lastStopReason = message.stopReason || null;
       if (message.__historyEndedAt != null || message.timestamp) turn.lastTs = message.__historyEndedAt ?? message.timestamp;
       const total = message.usage && message.usage.cost && message.usage.cost.total;
       if (total) turn.cost += total;
       for (const part of message.content || []) {
-        if (part.type !== "toolCall") continue;
+        if (part?.type !== "toolCall") continue;
         const toolBlock = toolBlockFromCall(part);
         if (isPlanCardBlock(toolBlock)) {
           // 方案卡片单独一块；之后的工具调用另起一批
@@ -635,7 +636,7 @@ function createBlocksFromMessages(messages, options = {}) {
     const text = messageText(message).trim();
     if (text) blocks.push({ id: nextBlockId(), kind: "notice", text, level: "" });
   }
-  if (!options.partialEnd) flushTurn(!options.isStreaming, transcriptPolicy().collapseTiming === "next-input");
+  if (!options.partialEnd) flushTurn(!!options.historical);
   // 重开会话也保留最近一轮的展示阶段；旧轮次不因切档而被当作运行中。
   if (options.isStreaming) {
     const lastUser = blocks.findLastIndex((block) => block.kind === "user");

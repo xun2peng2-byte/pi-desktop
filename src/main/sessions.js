@@ -14,11 +14,12 @@ const { findSessionFiles, mapConcurrent } = require("./session-files");
 const { scanLines } = require("./session-history");
 
 const META_CACHE_VERSION = 2;
+const SESSION_CONTENT_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
 const metaCache = new Map();
 let metaCacheFile = null;
-let metaCacheLoaded = false;
+let metaCacheLoadPromise = null;
 let metaCacheDirty = false;
 let metaCacheSavePromise = Promise.resolve();
 let configuredSessionsRoot = null;
@@ -84,11 +85,9 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
       }
       if (!meta) return;
       if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
-      if (entry.type === "message") {
-        meta.hasMessages = true;
-        if (!meta.firstTitle && entry.message?.role === "user") {
-          meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
-        }
+      if (SESSION_CONTENT_TYPES.has(entry.type)) meta.hasMessages = true;
+      if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
+        meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
       }
     }, { start: scannedBytes, endExclusive: size });
   } catch (error) {
@@ -101,7 +100,7 @@ async function readSessionMeta(file, { size, previous = null } = {}) {
 function configureSessionMetadataCache(file) {
   metaCacheFile = typeof file === "string" && file ? path.resolve(file) : null;
   metaCache.clear();
-  metaCacheLoaded = false;
+  metaCacheLoadPromise = null;
   metaCacheDirty = false;
   metaCacheSavePromise = Promise.resolve();
 }
@@ -113,12 +112,15 @@ function validCachedEntry(entry) {
   );
 }
 
-async function loadMetadataCache() {
-  if (metaCacheLoaded || !metaCacheFile) return;
-  metaCacheLoaded = true;
+// 启动清理和侧栏可能同时请求列表，都等同一次磁盘读取，避免旧缓存覆盖扫描结果。
+function loadMetadataCache() {
+  if (metaCacheFile) return metaCacheLoadPromise ||= readMetadataCache(metaCacheFile);
+}
+
+async function readMetadataCache(file) {
   try {
-    const stored = JSON.parse(await fsp.readFile(metaCacheFile, "utf8"));
-    if (!stored || stored.version !== META_CACHE_VERSION || !Array.isArray(stored.entries)) return;
+    const stored = JSON.parse(await fsp.readFile(file, "utf8"));
+    if (file !== metaCacheFile || stored?.version !== META_CACHE_VERSION || !Array.isArray(stored.entries)) return;
     for (const entry of stored.entries) {
       if (!validCachedEntry(entry)) continue;
       metaCache.set(entry.file, { mtimeMs: entry.mtimeMs, size: entry.size, meta: entry.meta });
@@ -138,7 +140,6 @@ async function writeMetadataCache() {
   try {
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await fsp.writeFile(temp, payload);
-    await fsp.rm(target, { force: true });
     await fsp.rename(temp, target);
   } catch (error) {
     metaCacheDirty = true;
@@ -193,6 +194,7 @@ async function listSessions() {
   for (const key of metaCache.keys()) {
     if (!seen.has(key)) {
       metaCache.delete(key);
+      dropSearchText(key);
       metaCacheDirty = true;
     }
   }
@@ -203,27 +205,20 @@ async function listSessions() {
   return sessions;
 }
 
-/** 会话文件里是否已有任何消息（user/assistant）。 *  pi 在首条助手消息前不落盘，但保险起见落盘后也以内容为准确认「空会话」，
- *  读取失败按「有消息」处理，避免误删。 */
+/** 只有可完整解析且带会话头的文件才参与空会话清理。半行可能仍在写入，保留原文件。 */
 async function sessionHasMessages(file) {
-  let stream;
-  try {
-    stream = fs.createReadStream(file, { encoding: "utf8" });
-  } catch {
-    return true;
-  }
+  const stream = fs.createReadStream(file, { encoding: "utf8" });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let hasHeader = false;
   try {
     for await (const line of rl) {
       if (!line.trim()) continue;
-      try {
-        const entry = JSON.parse(line);
-        if (entry && entry.type === "message") return true;
-      } catch {
-        continue;
-      }
+      const entry = JSON.parse(line);
+      if (!hasHeader && entry?.type !== "session") return true;
+      hasHeader = true;
+      if (!entry?.type || SESSION_CONTENT_TYPES.has(entry.type)) return true;
     }
-    return false;
+    return !hasHeader;
   } catch {
     return true; // 读不出内容时不删
   } finally {
@@ -296,49 +291,47 @@ const SEARCH_FILE_SIZE_LIMIT = 25 * 1024 * 1024; // ponytail: 超大会话跳过
 const searchTextCache = new Map(); // file -> { mtimeMs, size, text, hay }（Map 插入顺序即最近使用顺序）
 let searchTextCacheChars = 0;
 
-function cacheSearchText(file, entry) {
+function dropSearchText(file) {
   const previous = searchTextCache.get(file);
-  if (previous) {
-    searchTextCache.delete(file);
-    searchTextCacheChars -= previous.text.length * 2;
-  }
+  if (!previous) return;
+  searchTextCache.delete(file);
+  searchTextCacheChars -= previous.text.length + previous.hay.length;
+}
+
+function cacheSearchText(file, entry) {
+  dropSearchText(file);
+  const chars = entry.text.length + entry.hay.length;
+  if (chars > SEARCH_TEXT_CACHE_CHARS) return entry;
   searchTextCache.set(file, entry);
-  searchTextCacheChars += entry.text.length * 2; // 原文 + 小写副本
-  for (const [oldest, value] of searchTextCache) {
-    if (searchTextCacheChars <= SEARCH_TEXT_CACHE_CHARS || oldest === file) break;
-    searchTextCache.delete(oldest);
-    searchTextCacheChars -= value.text.length * 2;
+  searchTextCacheChars += chars;
+  while (searchTextCacheChars > SEARCH_TEXT_CACHE_CHARS) {
+    dropSearchText(searchTextCache.keys().next().value);
   }
   return entry;
 }
 
 /** 会话的 user/assistant 正文及其小写副本（供大小写不敏感搜索），按 mtime+size 缓存 */
-async function sessionSearchText(file, stat) {
+async function sessionSearchText({ file, mtime, size }, signal) {
   const hit = searchTextCache.get(file);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return cacheSearchText(file, hit);
-  let text = "";
+  if (hit && hit.mtimeMs === mtime && hit.size === size) return cacheSearchText(file, hit);
+  const parts = [];
   try {
-    const raw = await fsp.readFile(file, "utf8");
-    const parts = [];
-    for (const line of raw.split("\n")) {
-      if (!line.includes('"message"')) continue; // 便宜粗筛，减少 JSON.parse 次数
+    await scanLines(file, (line) => {
+      // 先在字节上排除工具输出、图片等大行；转义过的角色名仍交给 JSON 解析。
+      if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes("\\u")) return;
       let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!entry || entry.type !== "message" || !entry.message) continue;
-      const role = entry.message.role;
-      if (role !== "user" && role !== "assistant") continue;
-      const t = messageText(entry.message);
-      if (t) parts.push(t);
-    }
-    text = parts.join("\n");
-  } catch {
-    text = "";
+      try { entry = JSON.parse(line.toString("utf8")); } catch { return; }
+      const role = entry?.message?.role;
+      if (entry?.type !== "message" || (role !== "user" && role !== "assistant")) return;
+      const text = messageText(entry.message);
+      if (text) parts.push(text);
+    }, { endExclusive: size, signal });
+  } catch (error) {
+    if (!signal?.aborted && error.code !== "ENOENT") console.warn(`[pi-desktop] session search failed: ${error.message}`);
+    return null;
   }
-  return cacheSearchText(file, { mtimeMs: stat.mtimeMs, size: stat.size, text, hay: text.toLowerCase() });
+  const text = parts.join("\n");
+  return cacheSearchText(file, { mtimeMs: mtime, size, text, hay: text.toLowerCase() });
 }
 
 function searchSnippet(text, at, needleLen) {
@@ -352,19 +345,16 @@ function searchSnippet(text, at, needleLen) {
 }
 
 /** 在全部会话的 user/assistant 正文中搜索 query，按 mtime 倒序返回至多 limit 条。 */
-async function searchSessionContents(query, { limit = 30 } = {}) {
+async function searchSessionContents(query, { limit = 30, signal } = {}) {
   const needle = String(query || "").trim().toLowerCase();
-  if (!needle) return [];
+  if (!needle || signal?.aborted) return [];
   const sessions = await listSessions(); // 复用标题/cwd/mtime 元数据
   const matches = [];
   await mapConcurrent(sessions, async (session) => {
-    if (matches.length >= limit) return; // best-effort 提前退出（并发 worker 下非精确）
-    const stat = Number.isFinite(session.mtime) && Number.isSafeInteger(session.size)
-      ? { mtimeMs: session.mtime, size: session.size }
-      : await fsp.stat(session.file).catch(() => null);
-    if (!stat || stat.size > SEARCH_FILE_SIZE_LIMIT) return;
-    const { text, hay } = await sessionSearchText(session.file, stat);
-    if (!text) return;
+    if (signal?.aborted || matches.length >= limit || session.size > SEARCH_FILE_SIZE_LIMIT) return;
+    const entry = await sessionSearchText(session, signal);
+    if (!entry?.text) return;
+    const { text, hay } = entry;
     const at = hay.indexOf(needle);
     if (at === -1) return;
     let count = 1;
@@ -382,6 +372,7 @@ async function searchSessionContents(query, { limit = 30 } = {}) {
       count,
     });
   });
+  if (signal?.aborted) return [];
   matches.sort((a, b) => b.mtime - a.mtime);
   return matches.slice(0, limit);
 }

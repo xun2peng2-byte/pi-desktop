@@ -15,6 +15,9 @@ const DISK_CACHE_VERSION = 4;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
+// 仅随内存索引存活，不写进磁盘索引。带有 details、嵌套调用等额外数据时仍从原文件取。
+const toolHeaders = new WeakMap();
+const TOOL_HEADER_FIELDS = new Set(["role", "toolCallId", "toolName", "timestamp", "isError"]);
 /**
  * 管理会话文件索引和分页读取。
  * 索引只保留条目关系及字节位置；消息正文按页读取，不缓存完整历史。
@@ -37,42 +40,25 @@ class SessionHistoryStore {
    * @returns {Promise<object>} 消息页、游标和总数。
    */
   async readInitialPage(file, options = {}) {
-    validateFile(file);
-    const stat = await fsp.stat(file);
-    let snapshot = this.cache.get(file);
-    let changed = false;
-    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
-      const resolved = await this.resolveInitialSnapshot(file, stat, snapshot);
-      snapshot = resolved.snapshot;
-      changed = resolved.changed;
-      this.cache.set(file, snapshot);
-    }
-    this.touch(file, snapshot);
+    let snapshot = await this.currentSnapshot(file);
     if (options.leafId) snapshot = snapshotForBranch(snapshot, options.leafId);
     const end = snapshot.entries.length;
     const start = initialPageStart(snapshot.entries, end, this.pageSize);
     const page = await readPage(snapshot, end, end - start, options);
     if (snapshot.sessionMeta) page.sessionMeta = snapshot.sessionMeta;
-    if (changed) this.queuePersist(snapshot);
     return page;
   }
 
-  /** 预热目标会话索引；hover 与正式切换命中同一个 in-flight 构建。 */
+  /** 悬停只预热索引，不再读取并丢弃整页消息。 */
   async prepare(file) {
-    const page = await this.readInitialPage(file);
-    return { total: page.total, cursor: page.cursor };
+    const { entries, leafId } = await this.currentSnapshot(file);
+    const total = entries.length;
+    return { total, cursor: { position: initialPageStart(entries, total, this.pageSize), leafId } };
   }
 
   /** 汇总当前分支的全部文件修改，包括分页和压缩之前的记录；不读取无关工具输出。 */
   async readFileChanges(file, options = {}) {
-    validateFile(file);
-    const stat = await fsp.stat(file);
-    let snapshot = this.cache.get(file);
-    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
-      snapshot = (await this.resolveInitialSnapshot(file, stat, snapshot)).snapshot;
-      this.queuePersist(snapshot);
-    }
-    this.touch(file, snapshot);
+    const snapshot = await this.currentSnapshot(file);
     const leafId = options.leafId && snapshot.entryById.has(options.leafId) ? options.leafId : null;
     const key = leafId || "latest";
     if (!snapshot.fileChangeReads) snapshot.fileChangeReads = new Map();
@@ -95,14 +81,26 @@ class SessionHistoryStore {
     return snapshot.fileChangeReads.get(key);
   }
 
-  /** @private 合并同一文件同一版本的并发索引请求。 */
-  resolveInitialSnapshot(file, stat, current) {
+  /** @private 所有入口共享同版本索引。只有最新一次构建可回填缓存和调度写盘。 */
+  async currentSnapshot(file) {
+    validateFile(file);
+    const stat = await fsp.stat(file);
+    const current = this.cache.get(file);
+    if (current && current.size === stat.size && current.mtimeMs === stat.mtimeMs) {
+      this.touch(file, current);
+      return current;
+    }
     const signature = `${stat.size}:${stat.mtimeMs}`;
     const inflight = this.refreshInflight.get(file);
     if (inflight && inflight.signature === signature) return inflight.promise;
-    const promise = resolveSnapshot(file, stat, current, this.cacheDir).finally(() => {
-      const latest = this.refreshInflight.get(file);
-      if (latest && latest.promise === promise) this.refreshInflight.delete(file);
+    const promise = resolveSnapshot(file, stat, current, this.cacheDir).then(({ snapshot, changed }) => {
+      if (this.refreshInflight.get(file)?.promise === promise) {
+        this.touch(file, snapshot);
+        if (changed && snapshot.incompleteAt == null) this.queuePersist(snapshot);
+      }
+      return snapshot;
+    }).finally(() => {
+      if (this.refreshInflight.get(file)?.promise === promise) this.refreshInflight.delete(file);
     });
     this.refreshInflight.set(file, { signature, promise });
     return promise;
@@ -115,15 +113,8 @@ class SessionHistoryStore {
    * @returns {Promise<object>} 更早的消息页。
    */
   async readOlderPage(file, cursor, options = {}) {
-    validateFile(file);
     validateCursor(cursor);
-    let snapshot = this.cache.get(file);
-    if (!snapshot) {
-      const stat = await fsp.stat(file);
-      snapshot = await buildSnapshot(file, stat);
-      this.cache.set(file, snapshot);
-    }
-    this.touch(file, snapshot);
+    const snapshot = await this.currentSnapshot(file);
     const branch = snapshotForBranch(snapshot, cursor.leafId);
     return readPage(branch, Math.min(cursor.position, branch.entries.length), this.pageSize, options);
   }
@@ -135,31 +126,18 @@ class SessionHistoryStore {
    * @returns {Promise<object>} 完整消息。
    */
   async readMessage(file, entryId) {
-    validateFile(file);
     if (typeof entryId !== "string" || !entryId) throw new TypeError("会话历史条目 ID 无效");
-    let snapshot = this.cache.get(file);
-    if (!snapshot) {
-      const stat = await fsp.stat(file);
-      snapshot = await buildSnapshot(file, stat);
-      this.cache.set(file, snapshot);
-    }
+    const snapshot = await this.currentSnapshot(file);
     const descriptor = snapshot.entryById.get(entryId);
     if (!descriptor) throw new Error("会话历史条目不存在");
-    this.touch(file, snapshot);
-    return readMessage(file, descriptor, false);
+    const [message] = await readMessages(file, [descriptor], false);
+    return message;
   }
 
   /** 按 toolCallId 恢复一次子代理调用及结果，供独立子代理标签跨重启加载。 */
   async readToolExchange(file, toolCallId) {
-    validateFile(file);
     if (typeof toolCallId !== "string" || !toolCallId) throw new TypeError("工具调用 ID 无效");
-    const stat = await fsp.stat(file);
-    let snapshot = this.cache.get(file);
-    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
-      snapshot = await buildSnapshot(file, stat);
-      this.cache.set(file, snapshot);
-    }
-    this.touch(file, snapshot);
+    const snapshot = await this.currentSnapshot(file);
 
     let callDescriptor = null;
     let resultDescriptor = null;
@@ -189,15 +167,8 @@ class SessionHistoryStore {
 
   /** 读取会话当前分支中最近的用户/助手正文与摘要，供显式 @ 对话引用。 */
   async readReferenceMessages(file, limit = 64) {
-    validateFile(file);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new TypeError("引用消息数量无效");
-    const stat = await fsp.stat(file);
-    let snapshot = this.cache.get(file);
-    if (!snapshot || snapshot.size !== stat.size || snapshot.mtimeMs !== stat.mtimeMs) {
-      snapshot = await buildSnapshot(file, stat);
-      this.cache.set(file, snapshot);
-    }
-    this.touch(file, snapshot);
+    const snapshot = await this.currentSnapshot(file);
     const descriptors = snapshot.entries
       .filter((entry) => entry.hasDisplayText || ["compaction", "branch_summary"].includes(entry.type))
       .slice(-limit);
@@ -207,6 +178,7 @@ class SessionHistoryStore {
   /** @param {string} file 会话文件路径；清除其索引缓存。 */
   invalidate(file) {
     this.cache.delete(file);
+    this.refreshInflight.delete(file);
     const pending = this.persistPending.get(file);
     if (pending) clearTimeout(pending.timer);
     this.persistPending.delete(file);
@@ -308,9 +280,13 @@ function initialPageStart(entries, endExclusive, pageSize) {
  * @param {string} file 会话文件路径。
  * @param {import("fs").Stats} stat 文件状态。
  */
-async function buildSnapshot(file, stat) {
-  const all = await scanDescriptors(file, 0, stat.size);
-  return snapshotFromDescriptors(file, stat, all);
+async function buildSnapshot(file, stat, current) {
+  const start = current?.incompleteAt ?? current?.size ?? 0;
+  const { descriptors, incompleteAt } = await scanDescriptors(file, start, stat.size);
+  const all = current ? [...current.allEntries, ...descriptors] : descriptors;
+  const snapshot = snapshotFromDescriptors(file, stat, all);
+  if (incompleteAt != null) snapshot.incompleteAt = incompleteAt;
+  return snapshot;
 }
 
 function snapshotFromDescriptors(file, stat, all) {
@@ -330,15 +306,14 @@ function snapshotFromDescriptors(file, stat, all) {
     entries: contextEntries(branch).filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type) && entry.role !== "system"),
     branchEntries: branch.filter((entry) => DISPLAY_ENTRY_TYPES.has(entry.type)),
     sessionMeta: extractBranchSessionMeta(branch),
-    entryById: new Map(all.filter((entry) => entry.id).map((entry) => [entry.id, entry])),
+    entryById: byId,
   };
 }
 
 async function resolveSnapshot(file, stat, current, cacheDir) {
   if (current && stat.size > current.size && Array.isArray(current.allEntries)) {
     try {
-      const appended = await scanDescriptors(file, current.size, stat.size);
-      return { snapshot: snapshotFromDescriptors(file, stat, [...current.allEntries, ...appended]), changed: true };
+      return { snapshot: await buildSnapshot(file, stat, current), changed: true };
     } catch (error) {
       console.warn(`[pi-desktop] session history append index rebuilt: ${error.message}`);
     }
@@ -352,13 +327,24 @@ async function resolveSnapshot(file, stat, current, cacheDir) {
 
 async function scanDescriptors(file, start, endExclusive) {
   const descriptors = [];
+  let incompleteAt = null;
   await scanLines(file, (line, offset, length) => {
     if (!line.length) return;
-    const entry = JSON.parse(line.toString("utf8"));
+    let entry;
+    try {
+      entry = JSON.parse(line.toString("utf8"));
+    } catch (error) {
+      // 与追加写并发时只暂缓末尾未换行的半条，下一次从其起点续读；完整坏行仍报错。
+      if (!offset || offset + length !== endExclusive) throw error;
+      incompleteAt = offset;
+      return;
+    }
     if (!entry || entry.type === "session") return;
-    descriptors.push(describeEntry(entry, offset, length));
+    const descriptor = describeEntry(entry, offset, length);
+    if (descriptor.role === "toolResult") rememberToolHeader(descriptor, entry.message);
+    descriptors.push(descriptor);
   }, { start, endExclusive });
-  return descriptors;
+  return { descriptors, incompleteAt };
 }
 
 /** @param {object} entry 原始条目；返回不含正文的索引描述。 */
@@ -480,18 +466,22 @@ async function readMessages(file, descriptors, lazyTools = true) {
   }
 }
 
-/** @param {string} file 文件；@param {object} descriptor 条目索引；@param {boolean} lazyTools 是否延迟工具正文。 */
-async function readMessage(file, descriptor, lazyTools) {
-  const handle = await fsp.open(file, "r");
-  try {
-    return await readMessageFromHandle(handle, descriptor, lazyTools);
-  } finally {
-    await handle.close();
+function rememberToolHeader(descriptor, message) {
+  const { content, ...header } = message;
+  for (const [key, value] of Object.entries(header)) {
+    if (value !== null && (!TOOL_HEADER_FIELDS.has(key) || typeof value === "object")) return;
   }
+  toolHeaders.set(descriptor, header);
+}
+
+function lazyToolMessage(header, descriptor) {
+  return { ...header, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
 }
 
 /** @param {import("fs/promises").FileHandle} handle 文件句柄；@param {object} descriptor 条目索引；@param {boolean} lazyTools 是否延迟工具正文。 */
 async function readMessageFromHandle(handle, descriptor, lazyTools) {
+  const header = lazyTools && toolHeaders.get(descriptor);
+  if (header) return lazyToolMessage(header, descriptor);
   const buffer = Buffer.allocUnsafe(descriptor.length);
   const { bytesRead } = await handle.read(buffer, 0, buffer.length, descriptor.offset);
   if (bytesRead !== buffer.length) throw new Error("会话历史读取不完整");
@@ -509,7 +499,8 @@ function entryToMessage(entry, descriptor, lazyTools) {
         : source;
     if (lazyTools && message) {
       if (message.role === "toolResult") {
-        return { ...message, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
+        rememberToolHeader(descriptor, message);
+        return lazyToolMessage(message, descriptor);
       }
       if (message.role === "bashExecution") {
         return { ...message, output: "", __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
@@ -540,7 +531,10 @@ function messageLineCount(message) {
     const texts = message.content.filter((part) => part && part.type === "text").map((part) => part.text || "");
     text = texts.join("\n");
   }
-  return text ? text.split("\n").length : 0;
+  if (!text) return 0;
+  let count = 1;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+  return count;
 }
 
 /**
@@ -554,9 +548,10 @@ async function scanLines(file, visit, options = {}) {
   if (endExclusive !== null && endExclusive <= start) return;
   const stream = fs.createReadStream(file, {
     start,
+    signal: options.signal,
     ...(endExclusive === null ? {} : { end: endExclusive - 1 }),
   });
-  let parts = [];
+  const parts = [];
   let pendingLength = 0;
   let lineStart = start;
   let chunkStart = start;
@@ -567,7 +562,7 @@ async function scanLines(file, visit, options = {}) {
       const segment = chunk.subarray(cursor, newline);
       const line = pendingLength ? Buffer.concat([...parts, segment], pendingLength + segment.length) : segment;
       visit(stripCarriageReturn(line), lineStart, chunkStart + newline - lineStart);
-      parts = [];
+      parts.length = 0;
       pendingLength = 0;
       cursor = newline + 1;
       lineStart = chunkStart + cursor;
@@ -639,7 +634,6 @@ async function persistSnapshot(cacheDir, snapshot) {
     entries: snapshot.allEntries,
   });
   await fsp.writeFile(temp, payload);
-  await fsp.rm(target, { force: true });
   await fsp.rename(temp, target);
   await pruneDiskCache(cacheDir);
 }

@@ -1,6 +1,7 @@
 "use strict";
 
 const { errorText } = require("./error-text");
+const { mapConcurrent } = require("./session-files");
 
 function createStartupState() {
   return {
@@ -22,17 +23,16 @@ function configureMacApp({ app, nativeImage, path, processRef, silentTest, appRo
   if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
 }
 
-async function removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog }) {
+async function removeMessagelessSessions({ channelManager, listMessagelessSessions, sessionHasMessages, shell, smokeLog }) {
   const files = await listMessagelessSessions();
-  await Promise.all(files.map(async (file) => {
-    const channel = channelManager.pool.get(file);
-    if (channel) {
-      channelManager.pool.delete(file);
-      channel.client.stop();
-    }
+  let removed = 0;
+  await mapConcurrent(files, async (file) => {
+    // 扫描期间频道可能已恢复或写入首条消息，启动清理不接管已挂载的会话。
+    if (await sessionHasMessages(file) || channelManager.pool.has(file)) return;
     await shell.trashItem(file);
-  }));
-  if (files.length) smokeLog(`cleaned ${files.length} message-less session files`);
+    removed++;
+  });
+  if (removed) smokeLog(`cleaned ${removed} message-less session files`);
 }
 
 function schedulePiMaintenance({ startupWarmup, piMaintenance, smokeLog }) {
@@ -53,7 +53,7 @@ async function initializeStartup(options) {
   const {
     app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
     restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures, prepareMcpAuth,
-    listMessagelessSessions, shell, smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
+    smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
     startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd, preparePiRuntime,
   } = options;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
@@ -85,7 +85,7 @@ async function initializeStartup(options) {
           startup.startupWarnings.push(`Pi 运行时补丁未生效：${message}；相关增强本次未启用，通常是 Pi 版本更新导致，请更新 PI Desktop。`);
         });
         if (typeof prepareMcpAuth === "function") prepareMcpAuth(path.dirname(path.dirname(startupCli)));
-        removeMessagelessSessions({ channelManager, listMessagelessSessions, shell, smokeLog })
+        removeMessagelessSessions(options)
           .catch((error) => smokeLog(`empty-session cleanup failed: ${error && error.message}`));
       }
       // 频道的 RPC 环境在桥接就绪后生成，代理结果必须先落定。

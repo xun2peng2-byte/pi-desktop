@@ -39,14 +39,9 @@ function sessionTitleOf(file) {
 
 /** 本轮最终回答的摘要：通知卡片/系统通知里让人一眼知道「跑完了什么」 */
 function lastAssistantPreview() {
-  const blocks = state.blocks || [];
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const block = blocks[i];
-    if (!block || block.kind !== "assistant" || !block.message) continue;
-    const text = GenuiSegments.plainText(PiThinkingFilter.visibleMessageText(block.message));
-    if (text && text.trim()) return text.trim();
-  }
-  return "";
+  const last = state.blocks.findLast((block) => ["user", "assistant", "activity", "tool"].includes(block.kind));
+  if (last?.kind !== "assistant" || last.streaming || last.stopReason === "toolUse") return "";
+  return GenuiSegments.plainText(PiThinkingFilter.visibleMessageText(last.message)).trim();
 }
 
 /**
@@ -90,8 +85,6 @@ function resolveEventPhase(event) {
       return ["select", "confirm", "input", "editor"].includes(event.method) ? "waiting" : null;
     case "agent_end":
       return event.willRetry || event.autoRetryPending ? "retrying" : "finishing";
-    case "agent_settled":
-      return event.autoRetryPending ? "retrying" : null;
     default:
       return null;
   }
@@ -101,9 +94,9 @@ function handleBackgroundSessionEvent(__sf, eventFile, event) {
   if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
     notifyDone();
     NotificationCenter.showApproval({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf) });
-  } else if (event.type === "agent_settled") {
+  } else if (event.type === "agent_settled" || event.type === "auto_retry_failed") {
     notifyDone(); // 完成提示音 + 失焦时闪烁任务栏
-    recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf), error: agentErrors.get(eventFile) || event.error || false });
+    recordTaskDone({ sessionFile: __sf, sessionTitle: sessionTitleOf(__sf), error: agentErrors.get(eventFile) || event.error || event.type === "auto_retry_failed" });
     agentErrors.delete(eventFile);
     refreshSessions();
     if (window.WorkspaceTabs) WorkspaceTabs.markDone(__sf);
@@ -182,9 +175,14 @@ function handleRpcExitEvent(event) {
 }
 
 function handleAgentEndEvent(eventFile, event) {
-  if (event.error && !event.willRetry && !event.autoRetryPending) {
+  if (event.willRetry || event.autoRetryPending) {
+    state.retryArtifact = removeRetryError(state.blocks);
+    return;
+  }
+  state.retryArtifact = null;
+  if (event.error) {
     const lastAgentError = agentErrors.get(eventFile);
-    const last = [...state.blocks].reverse().find((block) => block.kind === "assistant" || block.kind === "user");
+    const last = state.blocks.findLast((block) => block.kind === "assistant" || block.kind === "user");
     if (last && last.kind === "assistant" && last.stopReason === "error") {
       last.message = { ...last.message, errorMessage: last.message?.errorMessage || lastAgentError };
       flushScheduledRender(last);
@@ -193,23 +191,13 @@ function handleAgentEndEvent(eventFile, event) {
       appendBlock({ kind: "notice", level: "error", text: hint.text, action: { label: hint.label, kind: hint.action } });
     }
   }
-  state.settlingTurnRevision = state.turnPresentationRevision;
-  if (event.willRetry || event.autoRetryPending) {
-    // 中间失败不是本轮最终结果。立即移除，避免在下一次尝试开始前闪出红框。
-    state.retryArtifact = removeLastAssistantBlock(state.blocks);
-    state.retryArtifactHandled = true;
-  } else {
-    state.retryArtifact = null;
-    state.retryArtifactHandled = false;
-  }
 }
 
 function handleAgentSettledEvent(__sf, eventFile, event, runStartedAt) {
-  if (event.autoRetryPending) return; // 自动续跑仍属同一轮，不能提前生成完成态文件汇总
-  if (state.settlingTurnRevision != null && state.settlingTurnRevision !== state.turnPresentationRevision) return;
+  if (window.Worktrees) Worktrees.refresh(400);
+  if (window.PlanMode) PlanMode.settle();
   if (window.ArtifactDock) ArtifactDock.onRunEnd();
-  state.settlingTurnRevision = null;
-  const aborted = abortRequested || !!(runSummary && runSummary.lastStopReason === "aborted");
+  const aborted = abortRequested || !!event.aborted || runSummary?.lastStopReason === "aborted";
   const failed = !!(agentErrors.get(eventFile) || event.error || (runSummary && runSummary.lastStopReason === "error"));
   setRequestStatus(failed ? "error" : aborted ? "aborted" : "completed", {
     runId: null,
@@ -257,8 +245,7 @@ function handleAutoRetryFailedEvent() {
   // 恢复 prompt 未能发出时，刚才的错误就是最终结果，必须重新展示。
   if (state.retryArtifact && !state.blocks.includes(state.retryArtifact)) appendBlock(state.retryArtifact);
   state.retryArtifact = null;
-  state.retryArtifactHandled = false;
-  state.settlingTurnRevision = null;
+  setRequestStatus("error", { runId: null, error: "自动续跑失败" });
   setStreaming(false);
   setRunPhase(null);
   finalizeRunStats({ error: true });
@@ -298,17 +285,13 @@ function handleMessageStartEvent(event, meta = {}) {
       }
     }
     if (isAutoContinueMessage(rawText)) {
-      // agent_end 已经处理过当前无效块；重连等丢事件场景再走兜底移除。
-      if (state.retryArtifactHandled) {
-        state.retryArtifact = null;
-        state.retryArtifactHandled = false;
-      } else removeLastAssistantBlock(state.blocks);
+      if (!state.retryArtifact) removeRetryError(state.blocks);
+      state.retryArtifact = null;
       return;
     }
     const parsed = parseUserMessage(rawText);
     const text = parsed.text;
     state.retryArtifact = null;
-    state.retryArtifactHandled = false;
     state.activeMsgCount++;
     closeCurrentActivityGroup();
     const images = messageImages(message);
@@ -347,7 +330,6 @@ function handleMessageStartEvent(event, meta = {}) {
   } else if (message.role === "assistant") {
     // 已收到下一次模型消息，说明恢复 prompt 确实启动；旧错误不再需要回滚。
     state.retryArtifact = null;
-    state.retryArtifactHandled = false;
     state.activeMsgCount++;
     // 首条助手消息产生时 pi 才把会话文件落盘 → 尽快刷新列表换成真实数据
     if (pendingStubs.has(state.activeFile)) refreshSessionsDebounced();
@@ -403,17 +385,17 @@ function handleMessageUpdateEvent(event, meta = {}) {
   } else {
     block.message = message;
   }
+  // 工具参数不进入助手正文。仍逐片更新 Artifact/方案预览；整帧快照可能附带正文，照常渲染。
+  const evType = assistantEv?.type;
+  if (!event.message && typeof evType === "string" && evType.startsWith("toolcall_")) {
+    forwardArtifactToolCall(message, assistantEv);
+    return;
+  }
   // 一旦确认已有可见正文，缓存到 block 上，避免后续高频流式分片反复正则扫描整段正文（O(N²) → O(1)）。
-  // 仅明确跳过 thinking/toolcall 增量事件，避免漏掉未知或整帧快照事件里的可见正文。
   let hasVisibleProse = !!block.hasVisibleProse;
-  if (!hasVisibleProse) {
-    const evType = assistantEv && assistantEv.type;
-    const isNonTextDelta = evType === "thinking_start" || evType === "thinking_delta" || evType === "thinking_end" ||
-      evType === "toolcall_start" || evType === "toolcall_delta" || evType === "toolcall_end";
-    if (!isNonTextDelta) {
-      hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
-      if (hasVisibleProse) block.hasVisibleProse = true;
-    }
+  if (!hasVisibleProse && evType !== "thinking_start" && evType !== "thinking_delta" && evType !== "thinking_end") {
+    hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+    if (hasVisibleProse) block.hasVisibleProse = true;
   }
   if (hasVisibleProse && !block.firstChunkMarked && window.__piChatPerf) {
     block.firstChunkMarked = true;
@@ -436,7 +418,9 @@ function handleMessageEndEvent(event) {
     let block = state.currentAssistant;
     if (block && block.frozen) return;
     trackAssistantEnd(message); // 无论块是否存在（迟连接漏 start）都累计本轮成本
-    if (!block && assistantMessageVisible(message)) {
+    const hasVisibleProse = !!PiThinkingFilter.visibleMessageText(message).trim();
+    const visible = assistantMessageVisible(message, { hasVisibleProse });
+    if (!block && visible) {
       // 漏掉了 message_start（如中途切入流式会话）：用完整消息建块，否则输出永久丢失。
       block = newAssistantBlock(message, false);
       state.activeMsgCount++;
@@ -449,28 +433,28 @@ function handleMessageEndEvent(event) {
       block.stopReason = message.stopReason;
       block.status = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "aborted" : "completed";
       block.usage = message.usage;
-      if (state.turnSources && state.turnSources.length && PiThinkingFilter.visibleMessageText(message).trim()) {
+      if (state.turnSources && state.turnSources.length && hasVisibleProse) {
         block.sources = window.PiChatSources
           ? PiChatSources.mergeSourceList([...(block.sources || []), ...state.turnSources])
           : state.turnSources.slice();
       }
-      if (assistantMessageVisible(message)) {
+      if (visible) {
         flushScheduledRender(block);
       } else {
+        pendingRenders.delete(block);
         const index = state.blocks.indexOf(block);
         if (index >= 0) state.blocks.splice(index, 1);
         if (block.el) block.el.remove();
       }
       state.currentAssistant = null;
     }
-    const visible = assistantMessageVisible(message);
     if (visible && (!block || !block.activityBoundaryApplied)) {
       closeCurrentActivityGroup();
       if (block) block.activityBoundaryApplied = true;
     }
     // 迟连接时补齐未收到 start 事件的工具记录；可见文本后的调用归入新批次。
     for (const part of message.content || []) {
-      if (part.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
+      if (part?.type === "toolCall" && part.id && !state.toolBlocks.has(part.id)) {
         const toolBlock = toolBlockFromCall(part);
         state.toolBlocks.set(part.id, toolBlock);
         if (isPlanCardBlock(toolBlock)) {
@@ -594,7 +578,8 @@ function handleToolExecutionEndEvent(event, meta = {}) {
   if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
   if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
   else if (window.Worktrees && /^(edit|write|apply_patch|bash)$/.test(block.name || "")) Worktrees.refresh(600);
-  rerenderBlock(block);
+  pendingRenders.delete(block);
+  rerenderBlock(block, { scroll: false });
   updateRunIndicator();
   scrollToBottom();
 }
@@ -664,6 +649,11 @@ function handleEvent(raw) {
     }
   }
 
+  // 在计时、队列、通知及工具状态清理前统一排除重试和上一轮迟到的结束事件。
+  if (event.type === "agent_settled" && (event.autoRetryPending || event.willRetry)) return;
+  if ((event.type === "agent_end" || event.type === "agent_settled") && eventFile === state.activeFile &&
+      __runId && state.request.runId && __runId !== state.request.runId) return;
+
   // 计时用的开始时间在这里就要取出来：下面的清账会把 runStarts 里的记录删掉。
   const runStartedAt = __sf && event.type === "agent_settled" ? state.runStarts.get(__sf) : undefined;
 
@@ -671,14 +661,13 @@ function handleEvent(raw) {
   // 这样切换到正在运行的会话时，「工作中」计时接着走而不是从 0 重来）
   if (__sf) {
     if (event.type === "agent_start" && !state.runStarts.has(__sf)) state.runStarts.set(__sf, Date.now());
-    else if (event.type === "agent_settled" || event.type === "__rpc_exit__") {
+    else if (event.type === "agent_settled" || event.type === "auto_retry_failed" || event.type === "__rpc_exit__") {
       state.runStarts.delete(__sf);
     }
   }
 
   const eventPhase = resolveEventPhase(event);
   if (eventPhase && (!__sf || __sf === state.activeFile)) setRunPhase(eventPhase);
-  if (event.type === "agent_settled" && !event.autoRetryPending && (!__sf || __sf === state.activeFile)) setRunPhase(null);
   if (event.type === "agent_start") agentErrors.delete(eventFile);
   if (event.type === "agent_end" && event.error && !event.willRetry && !event.autoRetryPending) {
     agentErrors.set(eventFile, typeof event.error === "string" ? event.error : event.error.message || String(event.error));
@@ -765,22 +754,16 @@ function handleEvent(raw) {
     case "__rpc_exit__": handleRpcExitEvent(event); return;
     case "agent_start":
       if (window.ArtifactDock) ArtifactDock.onRunStart();
-      state.turnPresentationRevision += 1;
       state.turnSources = [];
       abortRequested = false;
       setRequestStatus("streaming", { runId: __runId || `run_${Date.now()}`, error: null });
       setStreaming(true);
-      setRunPhase("thinking");
       ensureRunSummary();
       return;
     case "agent_end":
-      if (window.Worktrees) Worktrees.refresh(400);
-      if (window.PlanMode && !event.willRetry && !event.autoRetryPending) PlanMode.settle();
       handleAgentEndEvent(eventFile, event);
       return;
     case "agent_settled":
-      if (window.Worktrees) Worktrees.refresh(400);
-      if (window.PlanMode && !event.willRetry && !event.autoRetryPending) PlanMode.settle();
       // agent_end 只结束低层 run；Pi 仍可能在此后处理队列、重试或压缩。运行态、计时与完成态都等 agent_settled。
       handleAgentSettledEvent(__sf, eventFile, event, runStartedAt);
       return;

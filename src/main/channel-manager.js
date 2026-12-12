@@ -625,6 +625,9 @@ function createChannelManager(deps) {
       smokeLog(`channel bundle ${cached ? "hit" : "miss"} ${Date.now() - startedAt}ms sf=${channel.sessionFile}`);
       return {
         ...bundle,
+        // RPC 快照不包含桌面端自动续跑的等待期，重挂时以频道的实时状态为准。
+        state: bundle.state && { ...bundle.state, isStreaming: channel.streaming },
+        runId: channel.activeRunId || null,
         pendingUi: [...channel.pendingUi.values()],
         backgroundTasks: channel.backgroundTasks || [],
       };

@@ -43,6 +43,7 @@ function toolIconSvg(name) {
 // 桌面端额外认识的工具归入语义最接近的一类。
 const TOOL_ICON_NAMES = {
   read: "read",
+  ls: "folder",
   read_image: "read",
   search: "search",
   grep: "search",

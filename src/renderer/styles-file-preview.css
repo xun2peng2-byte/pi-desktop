@@ -103,20 +103,6 @@
 .fp-image:not(.fit) { cursor: zoom-out; }
 .fp-image img { flex: none; image-rendering: auto; box-shadow: var(--shadow-sm); }
 
-/* ---------------- 聊天里的「在侧栏预览」入口 ---------------- */
-
-.tool-card-inline-disclosure { position: relative; }
-.tool-file-preview, .turn-file-preview {
-  display: inline-grid; place-items: center; flex: none; padding: 0; border: 0; border-radius: var(--r-sm);
-  background: transparent; color: var(--text-faint); cursor: pointer;
-}
-.tool-file-preview svg, .turn-file-preview svg { width: 13px; height: 13px; }
-.tool-file-preview:hover, .turn-file-preview:hover { color: var(--accent); background: var(--accent-soft); }
-.tool-file-preview { position: absolute; top: 2px; right: 4px; width: 22px; height: 22px; opacity: 0; background: var(--bg); transition: opacity 0.12s var(--ease); }
-.tool-card-inline-disclosure:hover > .tool-file-preview, .tool-file-preview:focus-visible { opacity: 1; }
-.turn-file-preview { width: 32px; opacity: 0.55; }
-.turn-file-row:hover .turn-file-preview, .turn-file-preview:focus-visible { opacity: 1; }
-
 /* 侧栏编辑器（CodeMirror 6）：占满剩余高度，底色与配色跟随应用主题 */
 .fp-editor { flex: 1; min-height: 0; overflow: hidden; }
 .fp-editor .cm-editor { height: 100%; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 12.5px; }

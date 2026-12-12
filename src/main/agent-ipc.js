@@ -7,6 +7,7 @@ const { exportSessionArchive, importSessionArchive } = require("./session-archiv
 const { sessionToMarkdown } = require("./sessions");
 const { requestSessionMigration } = require("./session-storage");
 const { errorText } = require("./error-text");
+const { isChannelIdle } = require("./channel-state");
 
 function registerConnectionIpc({ ipcMain, getAgentBridgesReady, channelManager }) {
   ipcMain.handle("pi:connect", async (_event, cwd, forkFrom) => {
@@ -210,7 +211,8 @@ function registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceConte
 function validSessionFile(file, getSessionsRoot) {
   const root = path.resolve(getSessionsRoot());
   const target = typeof file === "string" ? path.resolve(file) : "";
-  if (!target || (target !== root && !target.startsWith(`${root}${path.sep}`))) {
+  const relative = path.relative(root, target);
+  if (!target.endsWith(".jsonl") || !relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new TypeError("会话历史路径无效");
   }
   return target;
@@ -229,7 +231,8 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   // 多窗口：各窗口展示不同会话，历史分页不再要求「目标 = 全局活动频道」，调用方按 activeFile 自行过滤迟到响应。
   ipcMain.handle("sessions:historyPage", async (_event, file, cursor) => {
     try {
-      return { ok: true, page: await channelManager.historyStore.readOlderPage(file, cursor) };
+      const target = validSessionFile(file, getSessionsRoot);
+      return { ok: true, page: await channelManager.historyStore.readOlderPage(target, cursor) };
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
@@ -245,15 +248,16 @@ function registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSess
   });
   ipcMain.handle("sessions:prepareHistory", async (_event, file) => {
     try {
-      validSessionFile(file, getSessionsRoot);
-      return { ok: true, ...(await channelManager.historyStore.prepare(file)) };
+      const target = validSessionFile(file, getSessionsRoot);
+      return { ok: true, ...(await channelManager.historyStore.prepare(target)) };
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
   });
   ipcMain.handle("sessions:historyMessage", async (_event, file, entryId) => {
     try {
-      return { ok: true, message: await channelManager.historyStore.readMessage(file, entryId) };
+      const target = validSessionFile(file, getSessionsRoot);
+      return { ok: true, message: await channelManager.historyStore.readMessage(target, entryId) };
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
@@ -273,7 +277,8 @@ async function readSubagent(channelManager, listSessions, file, toolCallId) {
   }
 }
 
-function registerSessionIpc({ ipcMain, channelManager, listSessions, searchSessionContents, getPinned, getProjects, buildChatReferenceContext, getSessionsRoot, fs, shell, configStore, sessionHasMessages, dialog, BrowserWindow }) {
+function registerSessionIpc(deps) {
+  const { ipcMain, listSessions, searchSessionContents, getPinned } = deps;
   ipcMain.handle("sessions:list", async () => {
     try {
       return { ok: true, sessions: await listSessions(), pinned: getPinned() };
@@ -281,18 +286,25 @@ function registerSessionIpc({ ipcMain, channelManager, listSessions, searchSessi
       return { ok: false, error: errorText(error), sessions: [], pinned: [] };
     }
   });
-  ipcMain.handle("sessions:search", async (_event, query) => {
+  // 多窗口分别取消过期搜索，不能让一个窗口的输入打断另一个窗口。
+  const searches = new WeakMap();
+  ipcMain.handle("sessions:search", async ({ sender }, query) => {
+    searches.get(sender)?.abort();
+    if (!query || typeof searchSessionContents !== "function") return { ok: true, matches: [] };
+    const controller = new AbortController();
+    searches.set(sender, controller);
     try {
-      if (typeof searchSessionContents !== "function") return { ok: true, matches: [] };
-      return { ok: true, matches: await searchSessionContents(query) };
+      return { ok: true, matches: await searchSessionContents(query, { signal: controller.signal }) };
     } catch (error) {
       return { ok: false, error: errorText(error), matches: [] };
+    } finally {
+      if (searches.get(sender) === controller) searches.delete(sender);
     }
   });
-  registerReferenceIpc({ ipcMain, channelManager, buildChatReferenceContext, listSessions, getProjects });
-  registerHistoryIpc({ ipcMain, channelManager, getSessionsRoot, listSessions });
-  registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions });
-  registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getSessionsRoot, fs, shell, configStore, dialog, BrowserWindow });
+  registerReferenceIpc(deps);
+  registerHistoryIpc(deps);
+  registerSessionDeletionIpc(deps);
+  registerSessionArchiveIpc(deps);
 }
 
 function dialogParent(event, BrowserWindow) {
@@ -301,7 +313,8 @@ function dialogParent(event, BrowserWindow) {
     : undefined;
 }
 
-function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getSessionsRoot, fs, shell, configStore, dialog, BrowserWindow }) {
+function registerSessionArchiveIpc(deps) {
+  const { ipcMain, listSessions, getSessionsRoot, shell, configStore, dialog, BrowserWindow } = deps;
   ipcMain.handle("sessions:managerData", async () => ({ root: getSessionsRoot(), sessions: await listSessions() }));
   ipcMain.handle("sessions:revealRoot", () => shell.openPath(getSessionsRoot()));
   ipcMain.handle("sessions:migrate", async (event) => {
@@ -328,10 +341,8 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
   });
   ipcMain.handle("sessions:exportMarkdown", async (event, file) => {
     try {
-      const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-      const sessions = await listSessions();
-      const meta = sessions.find((s) => s.file === target || path.resolve(s.file) === target);
-      const md = await sessionToMarkdown(target, { title: meta && meta.title });
+      const target = validSessionFile(file, getSessionsRoot);
+      const meta = await requireKnownSession(deps, target);
       const safeName = ((meta && (meta.name || meta.title)) || "session").replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
       const result = await dialog.showSaveDialog(dialogParent(event, BrowserWindow), {
         title: "导出 Markdown 会话",
@@ -339,6 +350,7 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
       if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      const md = await sessionToMarkdown(target, { title: meta?.title });
       await fsp.writeFile(result.filePath, md, "utf8");
       return { ok: true, path: result.filePath };
     } catch (error) {
@@ -358,13 +370,24 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
       return { ok: false, error: errorText(error) };
     }
   });
+}
+
+function registerSessionDeletionIpc(deps) {
+  const { ipcMain, configStore, getSessionsRoot, listSessions } = deps;
+  ipcMain.handle("sessions:setPinned", (_event, file, pinned) => configStore.setPinned(file, pinned));
+  ipcMain.handle("sessions:delete", (_event, file) => deleteSession(deps, file));
+  ipcMain.handle("sessions:deleteIfEmpty", (_event, file, allowActive) => deleteSession(deps, file, { onlyEmpty: true, allowActive: allowActive === true }));
   ipcMain.handle("sessions:clear", async () => {
     try {
       const sessions = await listSessions();
       const deleted = [];
       for (const session of sessions) {
-        const result = await deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, session.file);
-        if (!result.ok) throw new Error(result.error);
+        // 仅处理本次扫描得到的文件，仍逐项校验目录，不为每一项重新扫描整个会话库。
+        const target = validSessionFile(session.file, getSessionsRoot);
+        if (!(await sessionUnchanged(target, session.size, session.mtime))) {
+          throw new Error(`会话已变更，请刷新后重试：${target}`);
+        }
+        await trashSession(deps, target);
         deleted.push(session.file);
       }
       return { ok: true, deleted };
@@ -374,52 +397,67 @@ function registerSessionArchiveIpc({ ipcMain, channelManager, listSessions, getS
   });
 }
 
-function registerSessionDeletionIpc({ ipcMain, channelManager, fs, shell, configStore, sessionHasMessages, getSessionsRoot, listSessions }) {
-  ipcMain.handle("sessions:setPinned", (_event, file, pinned) => configStore.setPinned(file, pinned));
-  ipcMain.handle("sessions:delete", (_event, file) => deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, file));
-  ipcMain.handle("sessions:deleteIfEmpty", (_event, file) => deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file));
-}
-
-async function requireKnownSession(channelManager, listSessions, getSessionsRoot, file) {
-  const target = validSessionFile(file, getSessionsRoot);
+async function requireKnownSession({ channelManager, listSessions }, target) {
   const sessions = await listSessions();
-  const known = [...sessions.map((session) => session.file), ...channelManager.pool.keys()];
-  if (!known.some((item) => path.resolve(item) === target)) throw new Error("会话历史不存在");
-  return target;
+  const meta = sessions.find((item) => item.file === target || path.resolve(item.file) === target);
+  if (!meta && !channelEntry(channelManager.pool, target).channel) throw new Error("会话历史不存在");
+  return meta;
 }
 
 function channelEntry(pool, target) {
-  const key = [...pool.keys()].find((item) => path.resolve(item) === target);
-  return key ? { key, channel: pool.get(key) } : { key: target, channel: null };
+  if (pool.has(target)) return { key: target, channel: pool.get(target) };
+  for (const [key, channel] of pool) {
+    if (path.resolve(key) === target) return { key, channel };
+  }
+  return { key: target, channel: null };
 }
 
-async function deleteSession(channelManager, fs, shell, getSessionsRoot, listSessions, file) {
+async function sessionFileStat(target) {
   try {
-    const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-    const { key, channel } = channelEntry(channelManager.pool, target);
-    if (channel) {
-      channelManager.pool.delete(key);
-      channel.client.stop();
-    }
-    if (fs.existsSync(target)) await shell.trashItem(target);
-    return { ok: true };
+    const stat = await fsp.lstat(target);
+    if (!stat.isFile()) throw new Error("会话历史路径无效");
+    return stat;
   } catch (error) {
-    return { ok: false, error: errorText(error) };
+    if (error.code === "ENOENT") return null;
+    throw error;
   }
 }
 
-async function deleteEmptySession(channelManager, fs, shell, sessionHasMessages, getSessionsRoot, listSessions, file) {
+async function sessionUnchanged(target, size, mtime) {
+  const current = await sessionFileStat(target);
+  return current && current.size === size && current.mtimeMs === mtime;
+}
+
+async function trashSession({ channelManager, shell }, target, exists = true) {
+  const { key, channel } = channelEntry(channelManager.pool, target);
+  if (channel) {
+    channelManager.pool.delete(key);
+    channel.client.stop();
+  }
+  if (exists) await shell.trashItem(target);
+  channelManager.historyStore.invalidate(target);
+}
+
+function canCleanChannel(manager, target, allowActive) {
+  const { channel } = channelEntry(manager.pool, target);
+  if (!channel) return true;
+  return isChannelIdle(channel) && !channel.pendingUi?.size && (allowActive || manager.activeChannel() !== channel);
+}
+
+async function deleteSession(deps, file, { onlyEmpty = false, allowActive = false } = {}) {
+  const { channelManager, getSessionsRoot, sessionHasMessages } = deps;
   try {
-    const target = await requireKnownSession(channelManager, listSessions, getSessionsRoot, file);
-    if (!fs.existsSync(target)) return { ok: true, deleted: false };
-    if (await sessionHasMessages(target)) return { ok: true, deleted: false };
-    const { key, channel } = channelEntry(channelManager.pool, target);
-    if (channel) {
-      channelManager.pool.delete(key);
-      channel.client.stop();
+    const target = validSessionFile(file, getSessionsRoot);
+    // 新会话首条回复前通常没有文件，不必为它扫描整个会话目录。
+    const stat = await sessionFileStat(target);
+    if (onlyEmpty && !stat) return { ok: true, deleted: false, missing: true };
+    if (!channelEntry(channelManager.pool, target).channel) await requireKnownSession(deps, target);
+    if (onlyEmpty && (await sessionHasMessages(target) || !(await sessionUnchanged(target, stat.size, stat.mtimeMs))
+      || !canCleanChannel(channelManager, target, allowActive))) {
+      return { ok: true, deleted: false };
     }
-    await shell.trashItem(target);
-    return { ok: true, deleted: true };
+    await trashSession(deps, target, !!stat);
+    return onlyEmpty ? { ok: true, deleted: true } : { ok: true };
   } catch (error) {
     return { ok: false, error: errorText(error) };
   }

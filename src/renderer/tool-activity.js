@@ -58,24 +58,6 @@ function runStatsFolded(block) {
   return !!block.foldedIntoActions && block.finalized && !block.aborted && !block.error;
 }
 
-/** 操作行先于统计定格挂载时（少见的重连路径），定格后补上耗时 · 成本。 */
-function syncActionsRunStats(block) {
-  const actions = state.blocks.find((item) => item.kind === "turnActions" && item.statsBlock === block);
-  if (!actions || !actions.el) return;
-  const text = runStatsFolded(block) ? runStatsText(block) : "";
-  let meta = actions.el.querySelector(".assistant-actions-meta");
-  if (!text) {
-    if (meta) meta.remove();
-    return;
-  }
-  if (!meta) {
-    meta = document.createElement("span");
-    meta.className = "assistant-actions-meta";
-    actions.el.appendChild(meta);
-  }
-  meta.textContent = text;
-}
-
 /** 把 runStats 块渲染成当前时刻的耗时/成本；重复调用只做最小 DOM 更新。 */
 function renderRunStatsEl(el, block) {
   el.hidden = runStatsFolded(block);
@@ -136,7 +118,6 @@ function finalizeRunStats({ aborted = false, error = false } = {}) {
     block.error = error;
     block.endedAt = Date.now();
     if (block.el) renderRunStatsEl(block.el, block);
-    if (block.foldedIntoActions) syncActionsRunStats(block);
   }
   runSummary = null;
   syncRunUiTimer();
@@ -221,7 +202,7 @@ function toolRowMeta(name, block) {
 // 常见内建工具：动作名已经说清楚了，行里不再重复原始工具名（DSH 同样只给动作名）。
 const TOOL_COMMON_NAMES = new Set([
   "read", "read_image", "edit", "write", "apply_patch", "bash", "run_code",
-  "todo", "todo_batch", "grep", "glob", "web_search", "artifact",
+  "todo", "todo_batch", "grep", "glob", "find", "ls", "web_search", "artifact",
   "enter_plan_mode", "exit_plan_mode",
   "pi_worker_list_models", "pi_worker_run", "pi_worker_start",
   "pi_worker_wait", "pi_worker_status", "pi_worker_message", "pi_worker_abort",
@@ -230,7 +211,7 @@ const TOOL_COMMON_NAMES = new Set([
 /** 展示用工具名：只有标签不足以区分的工具才补上原始名称，避免行内噪音。 */
 function toolRowKey(name) {
   if (typeof name !== "string" || !name) return "";
-  return TOOL_COMMON_NAMES.has(name) ? "" : name;
+  return TOOL_COMMON_NAMES.has(name) || toolRowLabel(name) === name ? "" : name;
 }
 
 /**
@@ -238,7 +219,24 @@ function toolRowKey(name) {
  * 行数与耗时统一由 tool-meta 渲染，避免两边各说一遍。
  */
 function toolRowPreview(name, keyArg) {
+  if (name === "ls" && (!keyArg || keyArg === ".")) return "当前目录";
   return joinPreview([toolRowKey(name), keyArg]);
+}
+
+// 路径只在展示层缩短，完整目标保留在提示和预览按钮上。窄窗口先让目录让位。
+function toolTargetHtml(name, preview) {
+  if (!preview) return "";
+  const sep = '<span class="tool-sep" aria-hidden="true"></span>';
+  if (!["read", "read_image", "edit", "write", "apply_patch"].includes(name)) {
+    return `${sep}<span class="tool-preview">${escapeHtml(preview)}</span>`;
+  }
+  const parts = inspectorRelativePath(preview, state.cwd).split("/");
+  const file = parts.pop();
+  const directory = parts.length > 2 ? ["…", ...parts.slice(-2)] : parts;
+  const prefix = directory.length ? `${directory.join("/")}/` : "";
+  return `${sep}<span class="tool-preview tool-path">` +
+    `<span class="tool-path-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(prefix)}</bdi></span>` +
+    `<span class="tool-path-name">${escapeHtml(file)}</span></span>`;
 }
 
 /** 折叠摘要里的目标文本压到一行，完整内容留给 tooltip。 */
@@ -538,16 +536,8 @@ function renderTurnFiles(el, block) {
  * 它会被收进「分析与执行过程」折叠区，表现为总结被算进分析。
  */
 function finalAnswerAssistantBlocks(turnBlocks) {
-  const list = [];
-  for (let i = turnBlocks.length - 1; i >= 0; i--) {
-    const block = turnBlocks[i];
-    if (block.kind === "assistant") {
-      list.unshift(block);
-      continue;
-    }
-    if (block.kind === "tool" || block.kind === "activity") break;
-  }
-  return list;
+  const lastTool = turnBlocks.findLastIndex((block) => block.kind === "tool" || block.kind === "activity");
+  return turnBlocks.slice(lastTool + 1).filter((block) => block.kind === "assistant");
 }
 
 /** exit_plan_mode 的工具块不进活动批次，单独作为方案卡片显示。 */
@@ -555,20 +545,25 @@ function isPlanCardBlock(block) {
   return !!block && block.kind === "tool" && block.name === "exit_plan_mode";
 }
 
-/**
- * @param {{deferCollapse?: boolean}} [options] deferCollapse：收起时机为「下次有新消息时」，
- *   过程先保持展开，等下一条提问发出再由 collapseDeferredTurnProcesses 收回。
- */
-function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
+/** 分页拼接、历史回放和实时收尾共用。看到提问只说明找到了起点，不代表已经结束。 */
+function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, isStreaming = state.isStreaming } = {}) {
   const userIndex = blocks.indexOf(userBlock);
   if (userIndex < 0) return null;
-  const nextUserOffset = blocks.slice(userIndex + 1).findIndex((block) => block.kind === "user");
-  const end = nextUserOffset < 0 ? blocks.length : userIndex + 1 + nextUserOffset;
+  let end = userIndex + 1;
+  while (end < blocks.length && blocks[end].kind !== "user") end++;
+  const latest = !historical && end === blocks.length;
+  if (latest && isStreaming) return null;
+
   const turnBlocks = blocks.slice(userIndex + 1, end);
-  if (turnBlocks.some((block) => ["turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind) || block.isTurnFinal)) return null;
-  const interrupted = turnBlocks.some((block) => block.kind === "runStats" && (block.aborted || block.error))
-    || ["aborted", "error"].includes([...turnBlocks].reverse().find((block) => block.kind === "assistant")?.stopReason);
-  const deferCollapse = options.deferCollapse === true && !interrupted;
+  const answers = finalAnswerAssistantBlocks(turnBlocks);
+  const finalBlock = answers.at(-1);
+  if (!finalBlock || finalBlock.streaming || finalBlock.stopReason === "toolUse" || finalBlock.isTurnFinal) return null;
+  const statsBlock = turnBlocks.find((block) => block.kind === "runStats") || null;
+  const interrupted = statsBlock?.aborted || statsBlock?.error || ["aborted", "error"].includes(finalBlock.stopReason);
+  const hasProse = !!PiThinkingFilter.visibleMessageText(finalBlock.message).trim();
+  if (!interrupted && !hasProse && !messageHasStructuredContent(finalBlock.message)) return null;
+  const deferCollapse = latest && !interrupted && transcriptPolicy().collapseTiming === "next-input";
+  finalBlock.isTurnFinal = true;
 
   // 终态只保留最终答复和摘要入口；重新展开时由用户主动打开过程。
   // 运行期间批次是展开的（操作行直接可见），这里连同已挂载的行一起收回折叠态。
@@ -580,18 +575,8 @@ function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
     if (block.el) renderActivityGroup(block.el, block);
   }
 
-  let finalBlock = null;
-  for (let i = turnBlocks.length - 1; i >= 0; i--) {
-    if (turnBlocks[i].kind === "assistant") {
-      finalBlock = turnBlocks[i];
-      break;
-    }
-  }
-  if (!finalBlock) return null;
-  finalBlock.isTurnFinal = true;
-
   // 连续答复文本（如「分析…」+「总结…」两条无工具消息）留在可见区，不折叠。
-  const answerBlocks = new Set(finalAnswerAssistantBlocks(turnBlocks));
+  const answerBlocks = new Set(answers);
   // 交互回答前的说明也是正文，不应因为调用了 artifact 就收进执行过程。
   for (let i = 0; i < turnBlocks.length; i++) {
     if (turnBlocks[i].kind !== "interactive") continue;
@@ -609,7 +594,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
   // 方案卡片留在可见区：回看时一眼能看到这一轮是按哪个方案做的
   const processItems = blocks
     .slice(userIndex + 1, finalIndex)
-    .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && !["runStats", "interactive", "turnProcess", "turnArtifacts", "turnFiles", "turnActions"].includes(block.kind));
+    .filter((block) => !answerBlocks.has(block) && !isPlanCardBlock(block) && block.kind !== "runStats" && block.kind !== "interactive");
   let processBlock = null;
   if (processItems.length) {
     processBlock = {
@@ -650,8 +635,7 @@ function decorateCompletedTurnBlocks(blocks, userBlock, options = {}) {
       }
     : null;
   if (filesBlock) blocks.splice(blocks.indexOf(artifactsBlock || finalBlock) + 1, 0, filesBlock);
-  const statsBlock = turnBlocks.find((block) => block.kind === "runStats") || null;
-  const actionsBlock = PiThinkingFilter.visibleMessageText(finalBlock.message).trim()
+  const actionsBlock = hasProse
     ? { id: nextBlockId(), kind: "turnActions", answerBlock: finalBlock, statsBlock }
     : null;
   if (actionsBlock && statsBlock) {
@@ -676,7 +660,8 @@ function mountTurnDecoration(block) {
   chatInner().insertBefore(block.el, anchor);
 }
 
-function mountCompletedTurnDecoration(decoration) {
+function mountCompletedTurnDecoration(userBlock) {
+  const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock);
   if (!decoration) return;
   mountTurnDecoration(decoration.processBlock);
   mountTurnDecoration(decoration.artifactsBlock);
@@ -685,62 +670,15 @@ function mountCompletedTurnDecoration(decoration) {
   if (decoration.finalBlock.el) decoration.finalBlock.el.classList.add("turn-final");
 }
 
-function latestAssistantBlock() {
-  for (let i = state.blocks.length - 1; i >= 0; i--) {
-    if (state.blocks[i].kind === "assistant") return state.blocks[i];
-  }
-  return null;
-}
-
-function turnUserBefore(block) {
-  const end = state.blocks.indexOf(block);
-  for (let i = end - 1; i >= 0; i--) {
-    if (state.blocks[i].kind === "user") return state.blocks[i];
-  }
-  return null;
-}
-
-function finalizeLatestTurnPresentation(finalBlock = latestAssistantBlock()) {
-  const userBlock = finalBlock && turnUserBefore(finalBlock);
-  if (!userBlock) return false;
-  const decoration = decorateCompletedTurnBlocks(state.blocks, userBlock, {
-    deferCollapse: transcriptPolicy().collapseTiming === "next-input",
-  });
-  if (!decoration) {
-    setSessionInspectorSummary();
-    return !!finalBlock.isTurnFinal;
-  }
-  mountCompletedTurnDecoration(decoration);
+/** 只有实时运行真正结束才提示完成。历史回放与补页不触发完成提醒。 */
+function finalizeSettledTurnPresentation() {
+  if (state.isStreaming || !state.activeFile) return;
+  closeCurrentActivityGroup();
+  const userBlock = state.blocks.findLast((block) => block.kind === "user");
+  if (userBlock) mountCompletedTurnDecoration(userBlock);
+  else loadPartialTurnHistory();
   setSessionInspectorSummary();
   scrollToBottom();
-  return true;
-}
-
-/** 超长运行轮次的首屏可能不含用户起点；终态时自动补页后再生成总结。 */
-async function finalizeSettledTurnPresentation(revision = state.turnPresentationRevision) {
-  const file = state.activeFile;
-  const finalBlock = latestAssistantBlock();
-  if (!file || !finalBlock) return;
-  const current = () => file === state.activeFile
-    && revision === state.turnPresentationRevision
-    && !state.isStreaming;
-  if (!current()) return;
-  setSessionInspectorSummary();
-  try {
-    while (
-      current() &&
-      !turnUserBefore(finalBlock) &&
-      state.history.hasMore &&
-      state.history.partialStart
-    ) {
-      const cursor = state.history.cursor;
-      await loadEarlierHistoryPage();
-      if (state.history.cursor.position >= cursor.position) break;
-    }
-    if (current()) finalizeLatestTurnPresentation(finalBlock);
-  } catch (error) {
-    console.warn(`[pi-desktop] 自动生成会话总结失败: ${errorText(error)}`);
-  }
 }
 
 function timestampMs(value) {
@@ -1487,39 +1425,14 @@ function renderToolCard(el, block) {
   const rowMeta = block.status === "done" || block.status === "error" ? toolRowMeta(block.name, block) : "";
   const metaHtml = rowMeta ? `<span class="tool-meta">${escapeHtml(rowMeta)}</span>` : "";
 
-  el.classList.add("tool-card-inline");
-  if (isCommand) {
-    el.classList.add("tool-card-inline-command");
-    // 行里保留单行命令，完整命令与输出由第二层 disclosure 原位展开。
-    const rawCommand = (block.args && typeof block.args.command === "string" && block.args.command) || "";
-    // 行标题已经是「Bash」，预览直接给命令原文即可。
-    const preview = clipRowText(rawCommand) || "（命令内容不可用）";
-    el.innerHTML =
-      '<button type="button" class="tool-command-header tool-detail-header tool-item-header"' +
-      ` aria-label="${escapeHtml(`在右侧打开命令输出：${preview}`)}" data-tip="${escapeHtml(rawCommand || preview)}">` +
-      statusHtml +
-      `<span class="tool-leading" aria-hidden="true">` +
-      `<span class="tool-leading-icon">${toolIconSvg(toolIconName(block.name))}</span>` +
-      `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
-      "</span>" +
-      nameHtml +
-      '<span class="tool-sep" aria-hidden="true"></span>' +
-      `<span class="tool-preview tool-command-detail">${escapeHtml(preview)}</span>` +
-      metaHtml +
-      '</button>';
-    bindToolRowOpen(el, block);
-    renderNestedCalls(el, block);
-    syncInlineToolDetails(el, block);
-    return;
-  }
-
-  el.classList.add("tool-card-inline-disclosure");
+  el.classList.add("tool-card-inline", isCommand ? "tool-card-inline-command" : "tool-card-inline-disclosure");
   if (isChangeDisclosure) el.classList.add("tool-card-inline-edit");
-  const preview = toolRowPreview(block.name, keyArg);
-  const tipText = [toolRowLabel(block.name), preview, rowMeta].filter(Boolean).join(" · ");
+  const rawCommand = typeof block.args?.command === "string" ? block.args.command : "";
+  const preview = isCommand ? clipRowText(rawCommand) || "（命令内容不可用）" : toolRowPreview(block.name, keyArg);
+  const tipText = isCommand ? rawCommand || preview : joinPreview([toolRowLabel(block.name), preview, rowMeta]);
+  const headerClass = isCommand ? "tool-command-header" : "tool-disclosure-header tool-inline-header";
   el.innerHTML =
-    '<button type="button" class="tool-detail-header tool-disclosure-header tool-inline-header tool-item-header"' +
-    ` aria-label="${escapeHtml(`展开${toolRowLabel(block.name)}详情`)}"` +
+    `<button type="button" class="tool-detail-header ${headerClass} tool-item-header"` +
     ` data-tip="${escapeHtml(tipText)}">` +
     statusHtml +
     `<span class="tool-leading" aria-hidden="true">` +
@@ -1527,7 +1440,7 @@ function renderToolCard(el, block) {
     `<span class="tool-leading-chevron">${TOOL_DISCLOSURE_ICON}</span>` +
     "</span>" +
     nameHtml +
-    (preview ? '<span class="tool-sep" aria-hidden="true"></span>' + `<span class="tool-preview">${escapeHtml(preview)}</span>` : "") +
+    toolTargetHtml(block.name, preview) +
     badgeHtml +
     metaHtml +
     '</button>' +

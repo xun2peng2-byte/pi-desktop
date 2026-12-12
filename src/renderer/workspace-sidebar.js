@@ -89,11 +89,23 @@ function reconcileChildren(container, desired) {
 }
 
 const sessionByFile = new Map();
+let indexedSessions = null;
+
+// 列表增删时替换数组；搜索输入、展开收起、运行状态变化只复用索引。
+function syncSessionIndex() {
+  if (indexedSessions === state.sessions) return;
+  indexedSessions = state.sessions;
+  sessionByFile.clear();
+  for (const session of state.sessions) sessionByFile.set(session.file, session);
+  for (const [key, cached] of sessionItemCache) {
+    if (!sessionByFile.has(cached.file)) sessionItemCache.delete(key);
+  }
+}
+
 function findSessionByFile(file) {
   if (!file) return null;
-  const cached = sessionByFile.get(file);
-  if (cached && cached.file === file) return cached;
-  return state.sessions.find((item) => item.file === file) || null;
+  syncSessionIndex();
+  return sessionByFile.get(file) || null;
 }
 
 function scheduleProjectPrepare(cwd) {
@@ -150,10 +162,10 @@ function projectItemEl(p, { running = false, phase = null, attention = false, pi
   return el;
 }
 
-function sessionMatchesFilter(session, filter) {
-  if (!filter) return true;
-  return [session.title, session.name]
-    .some((value) => String(value || "").toLowerCase().includes(filter));
+function matchingSessions(filter) {
+  if (!filter) return state.sessions;
+  return state.sessions.filter(({ title, name }) => String(title || "").toLowerCase().includes(filter)
+    || (name && name !== title && String(name).toLowerCase().includes(filter)));
 }
 
 // Project sessions live below their project; Recent is reserved for sessions
@@ -168,15 +180,15 @@ function sessionFilterText() {
 }
 
 /** 一次遍历按工作区分组未置顶且命中搜索的会话（工作树里的会话同时挂在原项目下面），渲染时按 cwd 查表。 */
-function groupProjectSessions(filter) {
+function groupProjectSessions(sessions) {
   const groups = new Map();
   const add = (cwd, session) => {
     const list = groups.get(cwd);
     if (list) list.push(session);
     else groups.set(cwd, [session]);
   };
-  for (const session of state.sessions) {
-    if (state.pinned.has(session.file) || !sessionMatchesFilter(session, filter)) continue;
+  for (const session of sessions) {
+    if (state.pinned.has(session.file)) continue;
     add(session.cwd, session);
     const owner = window.Worktrees && Worktrees.projectOf(session.cwd);
     if (owner && owner !== session.cwd) add(owner, session);
@@ -297,7 +309,13 @@ function latestProjectRuns() {
   return latestRuns;
 }
 
-function renderProjects({ syncTabstop = true } = {}) {
+function renderProjects({ syncTabstop = true, matched } = {}) {
+  if (state.sessionActiveOnly) {
+    reconcileChildren(els.projectList, []);
+    refreshContextReferencePopup();
+    if (syncTabstop) ensureSessionRowTabstop();
+    return;
+  }
   // 工作树里运行的会话算在原项目头上
   const latestRuns = latestProjectRuns();
   const attentionCwds = new Set(
@@ -307,7 +325,7 @@ function renderProjects({ syncTabstop = true } = {}) {
   );
   // 一个搜索框同时筛选工作区与会话：工作区名命中或其下有命中的会话都保留
   const filter = sessionFilterText();
-  const sessionsByProject = groupProjectSessions(filter);
+  const sessionsByProject = groupProjectSessions(matched || matchingSessions(filter));
   const matches = (cwd) => {
     const value = String(cwd || "").toLowerCase();
     return !filter || projectName(cwd).toLowerCase().includes(filter) || value.includes(filter) || sessionsByProject.has(cwd);
@@ -325,8 +343,6 @@ function renderProjects({ syncTabstop = true } = {}) {
         '<button class="btn side-empty-action" type="button" data-action="add-project">' +
         '<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/></svg>添加工作区</button></div>';
     }
-  } else if (state.sessionActiveOnly) {
-    reconcileChildren(els.projectList, []);
   } else {
     const desired = [];
     for (const p of state.projects) {
@@ -965,7 +981,11 @@ sidebarScrollEl.addEventListener("pointerover", (event) => {
   const row = event.target.closest(".session-item");
   if (!row || row.classList.contains("session-search-hit")) return;
   if (event.relatedTarget && row.contains(event.relatedTarget)) return;
-  if (row.dataset.file) scheduleSessionHistoryPrepare(row.dataset.file);
+  if (row.dataset.file && row.dataset.file !== state.activeFile) scheduleSessionHistoryPrepare(row.dataset.file);
+});
+sidebarScrollEl.addEventListener("pointerout", (event) => {
+  const row = event.target.closest(".session-item");
+  if (row && !row.contains(event.relatedTarget)) clearTimeout(sessionHistoryPrepareTimer);
 });
 sidebarScrollEl.addEventListener("contextmenu", (event) => {
   const row = event.target.closest(".session-item");
@@ -1032,11 +1052,10 @@ async function togglePin(session) {
 
 /** 置顶区：跨项目，固定位于侧边栏顶部（项目之上）。
  *  点击其他项目的置顶会话时，主进程会用会话自己的 cwd 起/重挂进程。 */
-function renderPinnedList() {
-  const filter = sessionFilterText();
+function renderPinnedList(matched) {
   const pinnedItems = state.sessionActiveOnly
     ? []
-    : state.sessions.filter((s) => state.pinned.has(s.file) && sessionMatchesFilter(s, filter));
+    : matched.filter((s) => state.pinned.has(s.file));
   els.pinnedSection.hidden = !pinnedItems.length;
   if (!pinnedItems.length) {
     reconcileChildren(els.pinnedList, []);
@@ -1054,20 +1073,10 @@ let unscopedMoreBtn = null;
 let unscopedEmptyEl = null;
 
 function renderSessionList() {
-  sessionByFile.clear();
-  for (let i = 0; i < state.sessions.length; i++) {
-    const s = state.sessions[i];
-    if (s && s.file) sessionByFile.set(s.file, s);
-  }
-  renderPinnedList();
-  // 会话已不在数据集中：缓存条目一并清理，防泄漏
-  for (const [key, cached] of sessionItemCache) {
-    if (!sessionByFile.has(cached.file)) sessionItemCache.delete(key);
-  }
+  syncSessionIndex();
   const filter = sessionFilterText();
-  const unscoped = state.sessions.filter((s) =>
-    !state.pinned.has(s.file) && isRecentUnscopedSession(s) && sessionMatchesFilter(s, filter)
-  );
+  const matched = matchingSessions(filter);
+  renderPinnedList(matched);
 
   const desired = [];
   const appendStatusGroup = (label, sessions, cls, opts) => {
@@ -1081,13 +1090,13 @@ function renderSessionList() {
   let visible = [];
   if (state.sessionActiveOnly) {
     // 只看运行中 / 待查看：跨工作区平铺（含置顶会话），工作区树暂时收起
-    const active = state.sessions.filter((s) => sessionMatchesFilter(s, filter));
-    const running = active.filter((s) => state.runningSessions.has(s.file));
-    const attention = active.filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file));
+    const running = matched.filter((s) => state.runningSessions.has(s.file));
+    const attention = matched.filter((s) => !state.runningSessions.has(s.file) && sessionNeedsAttention(s.file));
     appendStatusGroup("运行中", running, "running", { showProject: true, placement: "running" });
     appendStatusGroup("待查看", attention, "attention", { showProject: true, placement: "attention" });
     visible = [...running, ...attention];
   } else {
+    const unscoped = matched.filter((s) => !state.pinned.has(s.file) && isRecentUnscopedSession(s));
     const expanded = expandedProjectSessionCwds.has("");
     visible = expanded ? unscoped : unscoped.slice(0, UNSCOPED_SESSION_LIMIT);
     for (const session of visible) desired.push(sessionItemEl(session, { placement: "recent" }));
@@ -1109,10 +1118,9 @@ function renderSessionList() {
     }
   }
   let contentMatchCount = 0;
-  if (state.sessionFilter.trim()) {
-    // 内容匹配排除已经按标题出现在树里的会话
-    const shown = state.sessions.filter((s) => state.pinned.has(s.file) || sessionMatchesFilter(s, filter));
-    contentMatchCount = renderContentMatchGroup(desired, new Set(shown.map((s) => s.file)));
+  if (filter && state.sessionSearchMatches?.length) {
+    // 置顶会话也可能只命中正文，不能把所有置顶项都排除。
+    contentMatchCount = renderContentMatchGroup(desired, new Set(matched.map((s) => s.file)));
   }
 
   if (!visible.length && !contentMatchCount) {
@@ -1137,7 +1145,7 @@ function renderSessionList() {
   els.unscopedHead.classList.toggle("expanded", showUnscoped);
   els.unscopedHead.classList.toggle("active", !!state.cwd && isEmptyProjectCwd(state.cwd));
   els.sessionList.hidden = !showUnscoped;
-  renderProjects({ syncTabstop: false });
+  renderProjects({ syncTabstop: false, matched });
   ensureSessionRowTabstop();
   if (window.WorkspaceTabs) WorkspaceTabs.render();
 }
@@ -1292,7 +1300,7 @@ function upsertCurrentSessionEntry(title) {
       size: 0,
     };
     pendingStubs.set(file, { entry, addedAt: now });
-    state.sessions.unshift(entry);
+    state.sessions = [entry, ...state.sessions];
   }
   renderSessionList();
 }
@@ -1335,6 +1343,11 @@ async function cleanupEmptySession(prev, { force = false } = {}) {
   try {
     if (!prev || !prev.empty || !prev.file || prev.file.startsWith("ephemeral-")) return;
     if (!force && prev.file === state.activeFile) return; // 断线重连等场景：仍是当前会话
+    // 主进程复核后再移除列表和置顶，避免误隐藏已收到消息或已切回的会话。
+    const result = await api.deleteSessionIfEmpty(prev.file, force);
+    if (!result?.ok) throw new Error(result?.error || "空会话清理失败");
+    if ((!result.deleted && !result.missing) || (!force && prev.file === state.activeFile)) return;
+    if (state.runningSessions.has(prev.file)) return;
     pendingStubs.delete(prev.file);
     if (state.sessions.some((s) => s.file === prev.file)) {
       state.sessions = state.sessions.filter((s) => s.file !== prev.file);
@@ -1349,10 +1362,8 @@ async function cleanupEmptySession(prev, { force = false } = {}) {
       const list = await api.setSessionPinned(prev.file, false);
       if (Array.isArray(list)) state.pinned = new Set(list);
     }
-    // 主进程复核：文件不存在 / 已有消息 / 仍是活动会话时不删
-    await api.deleteSessionIfEmpty(prev.file);
-  } catch {
-    // 清理失败不影响主流程
+  } catch (error) {
+    console.warn("空会话清理失败", error);
   }
 }
 
@@ -1476,21 +1487,20 @@ let contentSearchTimer = null;
 let contentSearchPending = false;
 
 function scheduleSessionContentSearch() {
+  if (contentSearchPending && !contentSearchTimer) api.searchSessions("").catch((error) => console.warn(error));
   clearTimeout(contentSearchTimer);
+  const seq = ++contentSearchSeq;
   const query = state.sessionFilter.trim();
-  if (query.length < 2) {
-    contentSearchSeq++;
-    contentSearchPending = false;
-    state.sessionSearchMatches = [];
-    return;
-  }
-  contentSearchPending = true;
+  state.sessionSearchMatches = [];
+  contentSearchPending = query.length >= 2;
+  if (!contentSearchPending) return;
   contentSearchTimer = setTimeout(async () => {
-    const seq = ++contentSearchSeq;
-    const res = await api.searchSessions(query).catch(() => null);
+    contentSearchTimer = null;
+    const res = await api.searchSessions(query).catch((error) => ({ ok: false, error: errorText(error) }));
     if (seq !== contentSearchSeq || query !== state.sessionFilter.trim()) return;
     contentSearchPending = false;
-    state.sessionSearchMatches = res && res.ok ? res.matches || [] : [];
+    if (res?.ok) state.sessionSearchMatches = res.matches || [];
+    else toast(res?.error || "会话搜索失败", "error");
     renderSessionList();
   }, 350);
 }
@@ -1504,13 +1514,13 @@ function highlightQueryInSnippet(snippet, query) {
 }
 
 function renderContentMatchGroup(target, excludeFiles) {
-  const matches = (state.sessionSearchMatches || []).filter((m) => !excludeFiles.has(m.file));
+  const matches = state.sessionSearchMatches.filter(({ file }) => !excludeFiles.has(file)
+    && (!state.sessionActiveOnly || state.runningSessions.has(file) || sessionNeedsAttention(file)));
   if (!matches.length) return 0;
-  const push = (node) => (Array.isArray(target) ? target.push(node) : target.appendChild(node));
   const head = document.createElement("div");
   head.className = "session-group-head session-search-group";
   head.innerHTML = `<span>内容匹配</span><span class="session-group-count">${matches.length}</span>`;
-  push(head);
+  target.push(head);
   const query = state.sessionFilter.trim();
   for (const match of matches) {
     const el = document.createElement("div");
@@ -1528,7 +1538,7 @@ function renderContentMatchGroup(target, excludeFiles) {
       `<span${absTime ? ` data-tip="${escapeHtml(absTime)}"` : ""}>${fmtTime(match.mtime)}</span>` +
       `${match.count > 1 ? `<span>${match.count >= 99 ? "99+" : match.count} 处</span>` : ""}</div>` +
       `</div>`;
-    push(el);
+    target.push(el);
   }
   return matches.length;
 }
@@ -1629,9 +1639,7 @@ function beginNewSession(targetCwd = null) {
       connectTo(cwd);
       return false;
     }
-    const prevListed = prev && prev.empty && prev.file && state.sessions.some((s) => s.file === prev.file);
     cleanupEmptySession(prev); // 被替换掉的空会话自动删除
-    if (prevListed) refreshSessions();
     if (switchingProject && !isEmptyProjectCwd(cwd) && !state.projects.includes(cwd)) {
       reloadProjects(false).then(() => {
         if (cwd === state.cwd) renderProjects();
@@ -1706,7 +1714,7 @@ function adoptFreshHistoryPage(file, page) {
   buildBlocksFromMessages(page.messages || [], { ...state.history, isStreaming: false });
   rebuildChat();
   scrollToBottom(true);
-  finalizeSettledTurnPresentation();
+  loadPartialTurnHistory();
   return true;
 }
 
@@ -1795,7 +1803,7 @@ async function switchToSession(file) {
         ...(pageMeta && typeof pageMeta.thinkingLevel === "string" && pageMeta.thinkingLevel
           ? { thinkingLevel: pageMeta.thinkingLevel }
           : {}),
-        isStreaming: state.runningSessions.has(file),
+        isStreaming: state.runningSessions.has(file) && state.runDetails.get(file)?.phase !== "background",
       };
       resetConversationView(file, {
         retainCapabilities: true,
@@ -1826,20 +1834,13 @@ async function switchToSession(file) {
         const bundleOlder = state.activeFile === file
           && Number.isFinite(bundleTotal) && Number.isFinite(pageTotal) && pageTotal > bundleTotal;
         const alreadyHighlighted = state.activeFile === file && !!renderedHistoryPage;
-        let retainConversation = false;
-        if (bundleOlder) {
-          retainConversation = true;
-          applyConnectData(
-            { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage) },
-            { retainConversation: true }
-          );
-        } else {
-          retainConversation =
-            state.activeFile === file &&
-            !!state.isStreaming === !!(res.data.state && res.data.state.isStreaming) &&
-            historyPageMatchesBundle(renderedHistoryPage, res.data);
-          applyConnectData(res.data, { retainConversation });
-        }
+        const bundle = bundleOlder
+          ? { ...res.data, messages: freshPage.messages, history: pageHistoryMeta(freshPage) }
+          : res.data;
+        // 索引更新只代表消息更多，不能沿用不同运行状态下生成的折叠和汇总。
+        const retainConversation = alreadyHighlighted && state.isStreaming === !!bundle.state?.isStreaming &&
+          (bundleOlder || historyPageMatchesBundle(renderedHistoryPage, bundle));
+        applyConnectData(bundle, { retainConversation });
         if (state.activeFile === file) scrollToBottom(!retainConversation);
         cleanupEmptySession(prev); // 离开的空会话自动删除
         if (!alreadyHighlighted) renderSessionList();

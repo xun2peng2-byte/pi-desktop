@@ -13,11 +13,13 @@ async function findSessionFiles(root) {
     } catch {
       return;
     }
-    await Promise.all(entries.map(async (entry) => {
+    const subdirs = [];
+    for (const entry of entries) {
       const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walk(file, depth + 1);
+      if (entry.isDirectory()) subdirs.push(walk(file, depth + 1));
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(file);
-    }));
+    }
+    await Promise.all(subdirs);
   }
   await walk(root, 0);
   return files;

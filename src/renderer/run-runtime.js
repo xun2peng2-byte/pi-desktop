@@ -901,7 +901,7 @@ function noteSteerEvent(file, event) {
   if (event.type === "message_start" && event.message && event.message.role === "user") {
     qs.steering.shift();
     if (file === state.activeFile) renderQueueChips();
-  } else if (event.type === "agent_settled" && !event.autoRetryPending) {
+  } else if (event.type === "agent_settled") {
     // pi 不会再自动继续：残留的插话从 pi 队列清掉并退回本地队列，下一条照常排队发出
     api.command({ type: "clear_queue", __sessionFile: file }).catch(() => {});
     restoreSteeringToQueue(file);

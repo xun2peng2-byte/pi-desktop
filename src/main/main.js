@@ -1097,6 +1097,7 @@ startAppLifecycle({
   reportPatchFailures,
   prepareMcpAuth,
   listMessagelessSessions,
+  sessionHasMessages,
   shell,
   smokeLog,
   prepareProject,

@@ -180,15 +180,12 @@ function createChannelRuntime(ctx) {
   }
 
   let runSeq = 0;
+  // 渲染层按文件去重；频道回收、重挂或复用时序号也必须继续递增。
+  let eventSeq = 0;
 
   function nextRunId() {
     runSeq += 1;
     return `run_${now()}_${runSeq}`;
-  }
-
-  function nextEventSeq(channel) {
-    channel.eventSeq = (channel.eventSeq || 0) + 1;
-    return channel.eventSeq;
   }
 
   function resolveAbortSettling(channel) {
@@ -645,13 +642,13 @@ function createChannelRuntime(ctx) {
     const envelope = {
       __sf: channel.sessionFile,
       ...(eventRunId ? { __runId: eventRunId } : {}),
-      __eventSeq: nextEventSeq(channel),
       ...(msg?.type === "message_start" && msg.message?.role === "user" && channel.activeClientMessageId
         ? { __clientMessageId: channel.activeClientMessageId }
         : {}),
       ...(extraSources ? { __sources: extraSources } : {}),
       ...msg,
       ...retryFlag,
+      __eventSeq: ++eventSeq,
     };
     sendToRenderer("pi:event", envelope);
     forwardRemoteEvent(channel, { ...msg, ...retryFlag, ...(extraSources ? { __sources: extraSources } : {}) });

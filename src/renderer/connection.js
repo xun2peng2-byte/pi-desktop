@@ -90,7 +90,7 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
   state.runLastActivityAt = Date.now();
   const preservePreparingSend = !connectedStreaming && (state.sendPreparing || state.request?.status === "sending");
   if (!preservePreparingSend) {
-    setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: null, clientMessageId: null, error: null });
+    setRequestStatus(connectedStreaming ? "streaming" : "idle", { runId: data.runId || null, clientMessageId: null, error: null });
   }
   setStreaming(connectedStreaming);
   setRunPhase(connectedStreaming ? "thinking" : null);
@@ -115,15 +115,13 @@ function applyConnectData(data, { retainConversation = false, adoptDraft = false
     rebuildChat();
     refreshRunMetrics(); // 历史块建好后重算轮/步，避免沿用上一个会话的计数
     resetSessionFileChanges();
-    if (!connectedStreaming) {
-      finalizeSettledTurnPresentation();
-    }
     // 识别中的会话切走再切回：本地预渲染块在重建后恢复显示
     restorePendingVisionBlocks();
   } else if (typeof rebindSessionFileChanges === "function") {
     rebindSessionFileChanges(state.activeFile);
   }
   adoptLiveRunStats(); // 重挂到正在运行的会话：接管最后一轮的统计块继续实时跳动
+  loadPartialTurnHistory();
   applyBackgroundTasks(state.backgroundTasks);
   if (typeof rebuildModelPicker === "function") rebuildModelPicker(); // 仅在弹层打开时原地更新，避免每次切换构建整棵模型树
   else updatePickerLabels();
@@ -194,9 +192,6 @@ function resetConversationView(activeFile, { retainCapabilities = false, session
   buildBlocksFromMessages(messages, { ...state.history, isStreaming: streaming });
   rebuildChat();
   resetSessionFileChanges();
-  if (!streaming && messages.length) {
-    finalizeSettledTurnPresentation();
-  }
   refreshRunMetrics();
   restorePendingVisionBlocks();
   renderQueueChips();

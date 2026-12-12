@@ -187,8 +187,6 @@ const state = {
   runStartedAt: null,
   runLastActivityAt: null,
   backgroundTasks: [], // 当前会话中尚未结束的异步测试（不随 agent_settled 清除）
-  turnPresentationRevision: 0, // 防止旧轮次的异步总结改写当前运行态
-  settlingTurnRevision: null, // agent_end 与 settled 之间的运行代次
   sessionFilter: "",
   sessionActiveOnly: false, // 只看运行中 / 待查看
   projectsCollapsed: false, // 项目栏折叠
@@ -198,7 +196,6 @@ const state = {
   currentActivityGroup: null, // 当前相邻工具批次的执行记录组；可见助手文本会切段
   currentAssistant: null, // 正在流式的助手块
   retryArtifact: null, // 已隐藏但在恢复 prompt 失败时需要重新显示的助手块
-  retryArtifactHandled: false, // 已在 agent_end 移除中间失败，避免隐藏重试消息时重复删块
   isStreaming: false,
   request: { status: "idle", runId: null, clientMessageId: null, error: null, updatedAt: 0 }, // 统一请求状态：idle | sending | streaming | completed | aborted | error
   suppressedRunIds: new Set(), // 用户主动停止后的 runId 集合，拦截迟到事件
