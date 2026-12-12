@@ -61,7 +61,6 @@ html[data-has-background="true"] :is(
   .chat-loading,
   .git-panel,
   .db-panel,
-  .terminal-workspace-panel,
   .usage-panel,
   .subagent-panel,
   .terminal-panel,

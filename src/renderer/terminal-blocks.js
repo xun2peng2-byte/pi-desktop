@@ -1491,6 +1491,7 @@
         let changed = false;
         if (key === "Cwd" && value && value !== this.cwd) {
           this.cwd = value;
+          this.gitBranch = "";
           changed = true;
         } else if (key === "GitBranch" && value !== this.gitBranch) {
           this.gitBranch = value;

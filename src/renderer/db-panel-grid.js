@@ -30,6 +30,8 @@ window.DbGrid = (() => {
       activeCell: null, // { ri|ni, col } 复制/粘贴的锚点
       menuCtx: null, // 右键菜单上下文（单元格过滤 / 关联行）
       fks: null, // 外键（跳转关联行）
+      whereCmp: null, // WHERE 过滤框补全弹层状态
+      whereCmpBlurTimer: null,
       seq: 0,
       disposed: false,
       renderToken: 0,
@@ -53,6 +55,7 @@ window.DbGrid = (() => {
         g.disposed = true;
         cancelChunkRender(g);
         closeRowMenu(g);
+        closeWhereCmp(g);
         if (g.autoTimer) clearTimeout(g.autoTimer);
       },
       isDirty: () => dirtyCount(tab) > 0,
@@ -100,15 +103,31 @@ window.DbGrid = (() => {
     });
   }
 
+  function syncWhereUi(g, value) {
+    const val = value || "";
+    const input = g.el.querySelector(".dbg-where");
+    if (input && input.value !== val) input.value = val;
+    const clear = g.el.querySelector(".dbg-where-clear");
+    if (clear) clear.hidden = !val;
+    const box = g.el.querySelector(".dbg-filter");
+    if (box) box.classList.toggle("has-value", !!val.trim());
+  }
+
+  function syncOrderUi(g, orderBy) {
+    const label = g.el.querySelector(".dbg-order-label");
+    if (label) label.textContent = DbViews.orderLabel(orderBy);
+    const btn = g.el.querySelector(".dbg-order-btn");
+    if (btn) btn.classList.toggle("active", !!(orderBy && orderBy.length));
+  }
+
   async function navigate(g, change) {
     if (!await confirmDiscard(g)) return;
     const { page, pageSize, where, orderBy } = g.tab;
     change();
     if (!await load(g, { discard: true })) {
       Object.assign(g.tab, { page, pageSize, where, orderBy });
-      g.el.querySelector(".dbg-where").value = where || "";
-      g.el.querySelector(".dbg-where-clear").hidden = !where;
-      g.el.querySelector(".dbg-order-label").textContent = DbViews.orderLabel(orderBy);
+      syncWhereUi(g, where);
+      syncOrderUi(g, orderBy);
     }
   }
 
@@ -701,7 +720,7 @@ window.DbGrid = (() => {
       else if (cur.dir === "asc") tab.orderBy = [{ column: col, dir: "desc" }];
       else tab.orderBy = [];
       tab.page = 0;
-      g.el.querySelector(".dbg-order-label").textContent = DbViews.orderLabel(tab.orderBy);
+      syncOrderUi(g, tab.orderBy);
     });
   }
 
@@ -709,8 +728,7 @@ window.DbGrid = (() => {
     navigate(g, () => {
       g.tab.where = value.trim();
       g.tab.page = 0;
-      g.el.querySelector(".dbg-where").value = g.tab.where;
-      g.el.querySelector(".dbg-where-clear").hidden = !g.tab.where;
+      syncWhereUi(g, g.tab.where);
     });
   }
 
@@ -1442,73 +1460,331 @@ window.DbGrid = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // WHERE 过滤框：列名补全（带中文注释）+ 操作符提示
+  // WHERE 过滤框：上下文感知补全（列名含中文注释 / 操作符 / 逻辑连接词）
   // ---------------------------------------------------------------------------
 
   const WHERE_OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "LIKE", "NOT LIKE", "IN", "NOT IN", "IS NULL", "IS NOT NULL", "BETWEEN"];
-  const WHERE_KEYWORDS = ["AND", "OR", "NOT", "NULL"];
-  const WHERE_CMP_DELAY_MS = 120;
-  let whereCmpTimer = null;
+  const WHERE_LOGIC_KEYWORDS = ["AND", "OR"];
+  const WHERE_NOT_OPERATORS = ["LIKE", "IN", "BETWEEN"];
+  const WHERE_IS_RHS = ["NULL", "NOT NULL"];
+  const WHERE_IS_NOT_RHS = ["NULL"];
+  const WHERE_COMPARE_WORDS = new Set(["LIKE", "ILIKE", "IN", "BETWEEN", "REGEXP"]);
+  const WHERE_TERMINAL_OPS = new Set(["IS NULL", "IS NOT NULL", "NULL", "NOT NULL"]);
 
-  /** 解析 WHERE 输入上下文：字符串内不提示；词首→列/关键字；列名后→操作符 */
-  function whereContext(tab, text, pos) {
-    const before = text.slice(0, pos);
-    const squote = (before.match(/'/g) || []).length;
-    const dquote = (before.match(/"/g) || []).length;
-    if (squote % 2 === 1 || dquote % 2 === 1) return null; // 字符串字面量内
-    const wordMatch = /([A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5$]*)$/.exec(before);
-    const prefix = wordMatch ? wordMatch[1] : "";
-    const head = before.slice(0, before.length - prefix.length).trimEnd();
-    const prevMatch = /([A-Za-z_][\w$]*)$/.exec(head);
-    const prev = prevMatch ? prevMatch[1] : "";
-    const colNames = new Set((tab.colMeta || []).map((c) => c.name.toLowerCase()));
-    // 前缀恰好是完整列名（刚接受补全/打完列名）→ 直接给操作符
-    if (prefix && colNames.has(prefix.toLowerCase())) return { mode: "operator", prefix: "" };
-    if (!prefix && prev && colNames.has(prev.toLowerCase())) return { mode: "operator", prefix: "" };
-    return { mode: "column", prefix };
+  /** 将光标前文本词法化；处于未闭合引号内时返回 inQuote: true */
+  function tokenizeWherePrefix(before) {
+    const tokens = [];
+    const len = before.length;
+    let i = 0;
+    while (i < len) {
+      const ch = before[i];
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        const start = i;
+        const quote = ch;
+        i++;
+        let closed = false;
+        while (i < len) {
+          if (before[i] === "\\" && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (before[i] === quote) {
+            if (before[i + 1] === quote) {
+              i += 2;
+              continue;
+            }
+            i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) return { inQuote: true, tokens: [], endsWithSpace: false };
+        const raw = before.slice(start, i);
+        tokens.push({ type: "str", text: raw, inner: raw.slice(1, -1), quote, start, end: i });
+        continue;
+      }
+      if (ch === "`" || ch === "[") {
+        const start = i;
+        const close = ch === "`" ? "`" : "]";
+        i++;
+        let closed = false;
+        while (i < len) {
+          if (before[i] === close) {
+            if (before[i + 1] === close) {
+              i += 2;
+              continue;
+            }
+            i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) return { inQuote: true, tokens: [], endsWithSpace: false };
+        const raw = before.slice(start, i);
+        tokens.push({ type: "qident", text: raw.slice(1, -1), raw, start, end: i });
+        continue;
+      }
+      const two = before.slice(i, i + 2);
+      if (two === "!=" || two === "<>" || two === ">=" || two === "<=") {
+        tokens.push({ type: "op", text: two, start: i, end: i + 2 });
+        i += 2;
+        continue;
+      }
+      if (ch === "=" || ch === ">" || ch === "<") {
+        tokens.push({ type: "op", text: ch, start: i, end: i + 1 });
+        i++;
+        continue;
+      }
+      if (ch === "(" || ch === ")" || ch === ",") {
+        tokens.push({ type: "punct", text: ch, start: i, end: i + 1 });
+        i++;
+        continue;
+      }
+      const numMatch = /^\d+(?:\.\d+)?/.exec(before.slice(i));
+      if (numMatch) {
+        const text = numMatch[0];
+        tokens.push({ type: "num", text, start: i, end: i + text.length });
+        i += text.length;
+        continue;
+      }
+      const wordMatch = /^[A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5$]*/.exec(before.slice(i));
+      if (wordMatch) {
+        const text = wordMatch[0];
+        tokens.push({ type: "word", text, upper: text.toUpperCase(), start: i, end: i + text.length });
+        i += text.length;
+        continue;
+      }
+      tokens.push({ type: "other", text: ch, start: i, end: i + 1 });
+      i++;
+    }
+    return { inQuote: false, tokens, endsWithSpace: len > 0 && /\s$/.test(before) };
+  }
+
+  function whereColumns(tab) {
+    return (tab && tab.colMeta && tab.colMeta.length) ? tab.colMeta : ((tab && tab.columns) || []);
+  }
+
+  function isBetweenAndAt(tokens, andIdx) {
+    let depth = 0;
+    for (let i = andIdx - 1; i >= 0; i--) {
+      const t = tokens[i];
+      if (t.type === "punct" && t.text === ")") { depth++; continue; }
+      if (t.type === "punct" && t.text === "(") {
+        if (depth === 0) return false;
+        depth--;
+        continue;
+      }
+      if (depth > 0) continue;
+      if (t.type === "word") {
+        if (t.upper === "BETWEEN") return true;
+        if (t.upper === "AND" || t.upper === "OR") return false;
+      }
+      if (t.type === "punct" && t.text === ",") return false;
+    }
+    return false;
+  }
+
+  function enclosingParenIsBoolean(tokens, endIdx) {
+    let depth = 0;
+    for (let i = endIdx; i >= 0; i--) {
+      const t = tokens[i];
+      if (t.type === "punct" && t.text === ")") { depth++; continue; }
+      if (t.type === "punct" && t.text === "(") {
+        if (depth === 0) {
+          const prev = tokens[i - 1];
+          if (!prev) return true;
+          if (prev.type === "punct" && prev.text === "(") return true;
+          if (prev.type === "word" && (prev.upper === "AND" || prev.upper === "OR" || prev.upper === "NOT")) return true;
+          return false;
+        }
+        depth--;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 解析 WHERE 输入上下文：
+   * - 字符串字面量内 / 比较操作符后（待填值）/ 已完成条件后（无连接词前缀）：返回 null，避免弹出并劫持回车搜索
+   * - 行首 / AND / OR / NOT / 布尔左括号后：推荐列（行首无前缀时不预选，直接按回车仍提交）
+   * - 完整列名后（空格或刚接受补全或键入操作符前缀）：推荐操作符
+   * - 已完成条件 + 空格 + 词前缀：仅推荐 AND / OR
+   */
+  function whereContext(tab, text, pos, opts) {
+    const manual = Boolean(opts && opts.manual);
+    const afterAccept = Boolean(opts && opts.afterAccept);
+    const caret = typeof pos === "number" ? pos : text.length;
+    const before = text.slice(0, caret);
+    const lex = tokenizeWherePrefix(before);
+    if (lex.inQuote) return null;
+
+    const { tokens, endsWithSpace } = lex;
+    let prefix = "";
+    let prevTokens = tokens;
+    if (!endsWithSpace && tokens.length && tokens[tokens.length - 1].type === "word") {
+      prefix = tokens[tokens.length - 1].text;
+      prevTokens = tokens.slice(0, -1);
+    }
+
+    const colNames = new Set(whereColumns(tab).map((c) => c.name.toLowerCase()));
+    const isColToken = (t) => {
+      if (!t) return false;
+      if (t.type === "qident") return true;
+      if (t.type === "word") return colNames.has(t.text.toLowerCase());
+      if (t.type === "str" && t.quote === '"') return colNames.has(t.inner.toLowerCase());
+      return false;
+    };
+    const isCompareToken = (t) => !!t && (t.type === "op" || (t.type === "word" && WHERE_COMPARE_WORDS.has(t.upper)));
+    const isBoolNotAt = (idx) => {
+      const t = prevTokens[idx];
+      if (!t || t.type !== "word" || t.upper !== "NOT") return false;
+      const beforeNot = prevTokens[idx - 1];
+      if (!beforeNot) return true;
+      if (beforeNot.type === "punct" && beforeNot.text === "(") return true;
+      return beforeNot.type === "word" && (beforeNot.upper === "AND" || beforeNot.upper === "OR" || beforeNot.upper === "NOT");
+    };
+    const isExprStarterAt = (idx) => {
+      if (idx < 0) return true;
+      const t = prevTokens[idx];
+      if (t.type === "word" && t.upper === "OR") return true;
+      if (t.type === "word" && t.upper === "AND") return !isBetweenAndAt(prevTokens, idx);
+      if (isBoolNotAt(idx)) return true;
+      if (t.type === "punct" && t.text === "(") return enclosingParenIsBoolean(prevTokens, idx);
+      return false;
+    };
+
+    // 1. 表达式起始位置（开头 / 布尔 AND / OR / 一元 NOT / 布尔左括号后）
+    if (isExprStarterAt(prevTokens.length - 1)) {
+      if (afterAccept && prefix && colNames.has(prefix.toLowerCase())) {
+        return { mode: "operator", prefix: "", preselect: false };
+      }
+      return { mode: "column", prefix, preselect: prefix.length > 0 };
+    }
+
+    const lastIdx = prevTokens.length - 1;
+    const last = prevTokens[lastIdx];
+    const prev2 = prevTokens[lastIdx - 1];
+
+    // 2. 期望值位置（=, !=, >, <, LIKE, IN, BETWEEN, BETWEEN x AND, IN(...) 内）
+    const expectingValue =
+      isCompareToken(last) ||
+      (last.type === "word" && last.upper === "AND" && isBetweenAndAt(prevTokens, lastIdx)) ||
+      (last.type === "punct" && (last.text === "(" || last.text === ","));
+    if (expectingValue) {
+      if (manual) return { mode: "column", prefix, preselect: prefix.length > 0 };
+      return null;
+    }
+
+    // 3. 列名 + IS / IS NOT / NOT 后的操作符补全
+    const colBefore = (idx) => isColToken(prevTokens[idx]) && isExprStarterAt(idx - 1);
+    if (last.type === "word" && last.upper === "NOT" && prev2 && prev2.type === "word" && prev2.upper === "IS" && colBefore(lastIdx - 2)) {
+      return { mode: "is_not_rhs", prefix, preselect: prefix.length > 0 };
+    }
+    if (last.type === "word" && last.upper === "IS" && colBefore(lastIdx - 1)) {
+      return { mode: "is_rhs", prefix, preselect: prefix.length > 0 };
+    }
+    if (last.type === "word" && last.upper === "NOT" && colBefore(lastIdx - 1)) {
+      return { mode: "not_op", prefix, preselect: prefix.length > 0 };
+    }
+
+    // 4. LHS 列名之后（已有空格或正在输入操作符关键词，如 user_code li / user_code is）
+    if (colBefore(lastIdx)) {
+      const hasGap = prefix ? last.end < before.length - prefix.length : endsWithSpace;
+      if (hasGap || afterAccept || manual) {
+        return { mode: "operator", prefix, preselect: prefix.length > 0 };
+      }
+      return null;
+    }
+
+    // 5. 其余均为已完成的值/条件（如 user_code=''、id = 123、IN (1, 2)、IS NULL 等）
+    // 只有空出一格并开始输入连接词前缀（a / o）或手动 Ctrl+Space 才提示 AND / OR
+    if (prefix && last.end < before.length - prefix.length) {
+      return { mode: "logic", prefix, preselect: true };
+    }
+    if (manual && endsWithSpace) {
+      return { mode: "logic", prefix: "", preselect: false };
+    }
+    return null;
   }
 
   function whereItems(tab, ctxx) {
+    const prefix = (ctxx.prefix || "").toLowerCase();
     if (ctxx.mode === "operator") {
-      return WHERE_OPERATORS.map((op) => ({ label: op, kind: "op", dim: "" }));
+      const list = prefix ? WHERE_OPERATORS.filter((op) => op.toLowerCase().startsWith(prefix)) : WHERE_OPERATORS;
+      return list.map((op) => ({ label: op, kind: "op", dim: "" }));
     }
-    const prefix = ctxx.prefix.toLowerCase();
-    const cols = (tab.colMeta || []).map((c) => ({
+    if (ctxx.mode === "not_op") {
+      const list = prefix ? WHERE_NOT_OPERATORS.filter((op) => op.toLowerCase().startsWith(prefix)) : WHERE_NOT_OPERATORS;
+      return list.map((op) => ({ label: op, kind: "op", dim: "" }));
+    }
+    if (ctxx.mode === "is_rhs") {
+      const list = prefix ? WHERE_IS_RHS.filter((op) => op.toLowerCase().startsWith(prefix)) : WHERE_IS_RHS;
+      return list.map((op) => ({ label: op, kind: "op", dim: "" }));
+    }
+    if (ctxx.mode === "is_not_rhs") {
+      const list = prefix ? WHERE_IS_NOT_RHS.filter((op) => op.toLowerCase().startsWith(prefix)) : WHERE_IS_NOT_RHS;
+      return list.map((op) => ({ label: op, kind: "op", dim: "" }));
+    }
+    if (ctxx.mode === "logic") {
+      const list = prefix ? WHERE_LOGIC_KEYWORDS.filter((k) => k.toLowerCase().startsWith(prefix)) : WHERE_LOGIC_KEYWORDS;
+      return list.map((k) => ({ label: k, kind: "kw", dim: "" }));
+    }
+    const cols = whereColumns(tab).map((c) => ({
       label: c.name,
       kind: "col",
       dim: [c.type, c.comment].filter(Boolean).join(" · "),
       comment: (c.comment || "").toLowerCase(),
     }));
-    const kws = WHERE_KEYWORDS.map((k) => ({ label: k, kind: "kw", dim: "" }));
-    if (!prefix) return cols.concat(kws);
-    return cols
-      .filter((it) => it.label.toLowerCase().startsWith(prefix) || (it.comment && it.comment.includes(prefix)))
-      .concat(kws.filter((it) => it.label.toLowerCase().startsWith(prefix)));
+    if (!prefix) return cols;
+    const nameMatches = cols.filter((it) => it.label.toLowerCase().startsWith(prefix));
+    const commentMatches = cols.filter((it) => !it.label.toLowerCase().startsWith(prefix) && it.comment && it.comment.includes(prefix));
+    const matchedKws = "not".startsWith(prefix) ? [{ label: "NOT", kind: "kw", dim: "" }] : [];
+    return nameMatches.concat(commentMatches, matchedKws);
   }
 
-  function scheduleWhereCmp(g) {
-    clearTimeout(whereCmpTimer);
-    whereCmpTimer = setTimeout(() => recomputeWhereCmp(g), WHERE_CMP_DELAY_MS);
-  }
-
-  function recomputeWhereCmp(g) {
+  function recomputeWhereCmp(g, opts) {
     if (!g.el.isConnected) return; // 面板/标签已关闭
     const input = g.el.querySelector(".dbg-where");
-    const ctxx = whereContext(g.tab, input.value, input.selectionStart);
+    if (!input) return;
+    const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const ctxx = whereContext(g.tab, input.value, pos, opts);
     if (!ctxx) return closeWhereCmp(g);
     const items = whereItems(g.tab, ctxx).slice(0, 40);
     if (!items.length) return closeWhereCmp(g);
-    g.whereCmp = { open: true, items, index: 0, prefix: ctxx.prefix, mode: ctxx.mode };
+    const lowerPrefix = (ctxx.prefix || "").toLowerCase();
+    // 唯一候选与已输入词完全一致时，说明用户已打完该词，自动收起避免挡路
+    if (!(opts && opts.manual) && lowerPrefix && items.length === 1 && items[0].label.toLowerCase() === lowerPrefix) {
+      return closeWhereCmp(g);
+    }
+    // 已完整打出某项（如 id，且还存在 id_card）或无前缀列表时，不默认预选，按回车直接搜索
+    const exactFirst = Boolean(lowerPrefix && items[0].label.toLowerCase() === lowerPrefix);
+    const index = ctxx.preselect && !exactFirst ? 0 : -1;
+    g.whereCmp = {
+      open: true,
+      items,
+      index,
+      prefix: ctxx.prefix,
+      mode: ctxx.mode,
+      snapshotValue: input.value,
+      snapshotPos: pos,
+    };
     renderWhereCmp(g);
   }
 
   function renderWhereCmp(g) {
     const cmp = g.whereCmp;
+    const host = g.el.querySelector(".dbg-filterbar") || g.el.querySelector(".dbg-toolbar");
     let pop = g.el.querySelector(".dbg-where-pop");
     if (!pop) {
       pop = document.createElement("div");
       pop.className = "dbg-where-pop";
-      g.el.querySelector(".dbg-toolbar").appendChild(pop);
+      host.appendChild(pop);
       pop.addEventListener("pointerdown", (ev) => {
         const item = ev.target.closest(".dbw-item");
         if (!item || !g.whereCmp) return;
@@ -1529,9 +1805,9 @@ window.DbGrid = (() => {
       .join("");
     const input = g.el.querySelector(".dbg-where");
     const ir = input.getBoundingClientRect();
-    const tr = g.el.querySelector(".dbg-toolbar").getBoundingClientRect();
-    pop.style.left = ir.left - tr.left + "px";
-    pop.style.top = ir.bottom - tr.top + 4 + "px";
+    const hr = host.getBoundingClientRect();
+    pop.style.left = Math.max(0, ir.left - hr.left) + "px";
+    pop.style.top = ir.bottom - hr.top + 6 + "px";
     pop.hidden = false;
     const active = pop.querySelector(".active");
     if (active) active.scrollIntoView({ block: "nearest" });
@@ -1539,41 +1815,77 @@ window.DbGrid = (() => {
 
   function moveWhereCmp(g, delta) {
     const cmp = g.whereCmp;
-    cmp.index = (cmp.index + delta + cmp.items.length) % cmp.items.length;
+    if (cmp.index < 0) cmp.index = delta > 0 ? 0 : cmp.items.length - 1;
+    else cmp.index = (cmp.index + delta + cmp.items.length) % cmp.items.length;
     renderWhereCmp(g);
   }
 
   function acceptWhereCmp(g) {
     const cmp = g.whereCmp;
     if (!cmp) return;
-    const item = cmp.items[cmp.index];
+    const idx = cmp.index < 0 ? 0 : cmp.index;
+    const item = cmp.items[idx];
+    if (!item) return closeWhereCmp(g);
     const input = g.el.querySelector(".dbg-where");
-    if (cmp.mode === "operator") {
-      input.value = input.value.slice(0, input.selectionStart) + " " + item.label + " " + input.value.slice(input.selectionStart);
+    const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const selEnd = input.selectionEnd == null ? pos : input.selectionEnd;
+    const start = Math.max(0, pos - cmp.prefix.length);
+    const head = input.value.slice(0, start);
+    const tail = input.value.slice(selEnd);
+    const isOpMode = cmp.mode === "operator" || cmp.mode === "not_op" || cmp.mode === "is_rhs" || cmp.mode === "is_not_rhs";
+
+    let insert = item.label;
+    let chainOpts = null;
+    if (isOpMode) {
+      const needLead = head.length > 0 && !/\s$/.test(head);
+      const isTerminal = WHERE_TERMINAL_OPS.has(item.label);
+      const needTrail = !isTerminal && !/^\s/.test(tail);
+      insert = (needLead ? " " : "") + item.label + (needTrail ? " " : "");
+    } else if (cmp.mode === "logic" || (cmp.mode === "column" && item.kind === "kw")) {
+      const needLead = head.length > 0 && !/\s$/.test(head);
+      const needTrail = !/^\s/.test(tail);
+      insert = (needLead ? " " : "") + item.label + (needTrail ? " " : "");
+      chainOpts = {};
     } else {
-      const start = input.selectionStart - cmp.prefix.length;
-      input.value = input.value.slice(0, start) + item.label + input.value.slice(input.selectionStart);
-      input.selectionStart = input.selectionEnd = start + item.label.length;
+      // 列名接受后：若后面还没有紧跟操作符，则温和提示操作符（不预选，不影响直接键入 = 或回车）
+      const hasOpAfter = /^\s*(=|!=|<>|>=|<=|>|<|\b(LIKE|ILIKE|IN|IS|NOT|BETWEEN)\b)/i.test(tail);
+      if (!hasOpAfter) chainOpts = { afterAccept: true };
     }
+
+    input.value = head + insert + tail;
+    const nextPos = head.length + insert.length;
+    input.selectionStart = input.selectionEnd = nextPos;
     closeWhereCmp(g);
     input.focus();
-    scheduleWhereCmp(g); // 列名接受后链式提示操作符
+    if (chainOpts) recomputeWhereCmp(g, chainOpts);
   }
 
   function closeWhereCmp(g) {
+    if (g.whereCmpBlurTimer) {
+      clearTimeout(g.whereCmpBlurTimer);
+      g.whereCmpBlurTimer = null;
+    }
     g.whereCmp = null;
     const pop = g.el.querySelector(".dbg-where-pop");
     if (pop) pop.hidden = true;
   }
 
-  /** 弹层开启时优先消化导航键；返回 true 表示事件已被补全处理 */
+  /** 弹层开启时消化导航键与 Tab；Enter 仅在有明确预选/方向键选中项时接受补全，否则交由外层提交搜索 */
   function whereCmpKeydown(g, ev) {
     const cmp = g.whereCmp;
     if (!cmp || !cmp.open) return false;
+    const input = g.el.querySelector(".dbg-where");
+    if (!input || cmp.snapshotValue !== input.value || cmp.snapshotPos !== input.selectionStart) {
+      closeWhereCmp(g);
+      return false;
+    }
     if (ev.key === "ArrowDown") moveWhereCmp(g, 1);
     else if (ev.key === "ArrowUp") moveWhereCmp(g, -1);
-    else if (ev.key === "Enter" || ev.key === "Tab") acceptWhereCmp(g);
-    else if (ev.key === "Escape") closeWhereCmp(g);
+    else if (ev.key === "Tab") acceptWhereCmp(g);
+    else if (ev.key === "Enter") {
+      if (cmp.index < 0) return false;
+      acceptWhereCmp(g);
+    } else if (ev.key === "Escape") closeWhereCmp(g);
     else return false;
     ev.preventDefault();
     ev.stopPropagation();
@@ -2203,7 +2515,7 @@ window.DbGrid = (() => {
       // 点空白处（末行下方 / 空结果提示 / 底部栏空隙）清空选择；表头、工具栏、弹层不管这里
       if (
         !ev.target.closest(
-          "tr[data-row], tr[data-new], thead, input, textarea, select, button, a, .dbg-editor, .dbg-toolbar, .db-ctx-wrap, .db-ddl-wrap, .dbg-where-pop, .dbg-sort-pop, .dbg-export-pop, .dbg-cols-pop, [data-gaction]"
+          "tr[data-row], tr[data-new], thead, input, textarea, select, button, a, .dbg-editor, .dbg-toolbar, .dbg-filterbar, .db-ctx-wrap, .db-ddl-wrap, .dbg-where-pop, .dbg-sort-pop, .dbg-export-pop, .dbg-cols-pop, [data-gaction]"
         ) &&
         ev.target.closest(".dbg-scroll, .dbg-footer")
       ) {
@@ -2279,17 +2591,36 @@ window.DbGrid = (() => {
     const where = el.querySelector(".dbg-where"); // 结果模式没有 WHERE 框
     if (where) {
       where.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if ((ev.ctrlKey || ev.metaKey) && (ev.code === "Space" || ev.key === " ")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          recomputeWhereCmp(g, { manual: true });
+          return;
+        }
         if (whereCmpKeydown(g, ev)) return;
         if (ev.key === "Enter") {
-          applyWhere(g, where.value);
           closeWhereCmp(g);
+          applyWhere(g, where.value);
         }
         ev.stopPropagation();
       });
-      where.addEventListener("input", () => scheduleWhereCmp(g));
-      where.addEventListener("focus", () => scheduleWhereCmp(g));
-      where.addEventListener("blur", () => setTimeout(() => closeWhereCmp(g), 120));
-      where.addEventListener("click", () => scheduleWhereCmp(g));
+      where.addEventListener("input", () => {
+        syncWhereUi(g, where.value);
+        recomputeWhereCmp(g);
+      });
+      where.addEventListener("focus", () => {
+        if (g.whereCmpBlurTimer) { clearTimeout(g.whereCmpBlurTimer); g.whereCmpBlurTimer = null; }
+        if (!where.value.trim()) recomputeWhereCmp(g);
+      });
+      where.addEventListener("blur", () => {
+        if (g.whereCmpBlurTimer) clearTimeout(g.whereCmpBlurTimer);
+        g.whereCmpBlurTimer = setTimeout(() => closeWhereCmp(g), 120);
+      });
+      where.addEventListener("click", () => {
+        if (g.whereCmp && g.whereCmp.open) recomputeWhereCmp(g);
+        else if (!where.value.trim()) recomputeWhereCmp(g);
+      });
     }
 
     el.addEventListener("change", (ev) => {
@@ -2392,7 +2723,15 @@ window.DbGrid = (() => {
     const { tab } = g;
     switch (action) {
       case "refresh": load(g); break;
-      case "clear-where": applyWhere(g, ""); break;
+      case "clear-where":
+        closeWhereCmp(g);
+        if (tab.where) applyWhere(g, "");
+        else {
+          syncWhereUi(g, "");
+          const input = g.el.querySelector(".dbg-where");
+          if (input) input.focus();
+        }
+        break;
       case "clear-find": {
         const input = g.el.querySelector(".dbg-find-input");
         if (input) input.value = "";
@@ -2437,5 +2776,5 @@ window.DbGrid = (() => {
     }
   }
 
-  return { create };
+  return { create, _where: { tokenizeWherePrefix, whereContext, whereItems } };
 })();

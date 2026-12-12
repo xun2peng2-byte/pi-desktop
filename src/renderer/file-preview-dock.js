@@ -135,7 +135,7 @@ window.FilePreviewDock = (() => {
    * 预览一个文件。target 可以是已解析的绝对路径（resolved），也可以是聊天里的原始路径 + 会话目录 + 上下文。
    * 返回 false 表示没有在侧栏打开（目录、不存在等），调用方可以退回系统打开。
    */
-  async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false } = {}) {
+  async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false, silentNotFound = false } = {}) {
     if (!dock || !path) return false;
     const currentSession = sessionFile;
     const result = await ctx.api.previewFile(path, cwd, context);
@@ -143,7 +143,9 @@ window.FilePreviewDock = (() => {
     if (!result || !result.ok) {
       if (result && result.isDir) return false;
       if (result && result.exists === false) {
-        toast(result.ambiguous ? "路径对应多个文件，请使用更完整的路径" : "文件不存在，可能已被移动或删除", "warning");
+        if (!silentNotFound) {
+          toast(result.ambiguous ? "路径对应多个文件，请使用更完整的路径" : "文件不存在，可能已被移动或删除", "warning");
+        }
         return null;
       }
       toast((result && result.error) || "无法预览该文件", "error");

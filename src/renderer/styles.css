@@ -789,6 +789,8 @@ html[data-platform="mac"]:not([data-fullscreen="true"]) #sidebar.collapsed .side
 
 /* --- 主区域 --- */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+/* 首次打开时，终端脚本与样式尚在按需加载，先用应用底色遮住壁纸。 */
+#terminal-workspace-panel:empty { position: absolute; inset: 0; background: var(--bg); }
 
 /* 右键菜单 / 「⋯」菜单（DSH menu）：白底、0.5px 描边 + 轻投影、36px 行 */
 .wtab-menu {

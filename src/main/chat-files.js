@@ -56,8 +56,11 @@ function cleanPathHint(value) {
     try {
       hint = fileURLToPath(hint);
     } catch {
-      return null;
+      hint = decodeFileUrlFallback(hint);
     }
+  }
+  if (/^\/+[A-Za-z]:[\\/]/.test(hint)) {
+    hint = hint.replace(/^\/+/, "");
   }
   hint = splitPathLocation(hint).path;
   return isAbsolutePath(hint) ? normalizeAbsolutePath(hint) : null;
@@ -89,6 +92,18 @@ function extractChatPathHints(contextText) {
   return hints;
 }
 
+function decodeFileUrlFallback(rawUrl) {
+  let stripped = rawUrl.replace(/^file:\/\/(?:localhost)?/i, "");
+  if (/^\/+[A-Za-z]:[\\/]/.test(stripped)) {
+    stripped = stripped.replace(/^\/+/, "");
+  }
+  try {
+    return decodeURIComponent(stripped);
+  } catch {
+    return stripped;
+  }
+}
+
 function resolveChatPath(input, cwd) {
   if (typeof input !== "string" || !input.trim()) return null;
   let value = input.trim();
@@ -96,8 +111,11 @@ function resolveChatPath(input, cwd) {
     try {
       value = fileURLToPath(value);
     } catch {
-      return null;
+      value = decodeFileUrlFallback(value);
     }
+  }
+  if (/^\/+[A-Za-z]:[\\/]/.test(value)) {
+    value = value.replace(/^\/+/, "");
   }
   if (/^~[\\/]/.test(value)) {
     value = path.join(os.homedir(), value.slice(2));
@@ -204,6 +222,15 @@ async function resolveChatFile(input, cwd, contextText) {
   const directStat = literalStat || statPath(direct);
   const locationInfo = { line: location.line, column: location.column };
   if (!pathValue || isAbsolutePath(pathValue) || /^file:\/\//i.test(pathValue)) {
+    if (!directStat && direct && /%[0-9A-Fa-f]{2}/.test(direct)) {
+      try {
+        const decoded = normalizeAbsolutePath(decodeURIComponent(direct));
+        const decodedStat = statPath(decoded);
+        if (decodedStat) return resultFor(decoded, decodedStat, locationInfo);
+      } catch {
+        // 忽略非法百分号序列，按原路径返回不存在
+      }
+    }
     return resultFor(direct, directStat, locationInfo);
   }
 

@@ -476,8 +476,10 @@ window.DbPanel = (() => {
         // 过滤条件要显示在 WHERE 输入框里，否则用户看到的行数和表不一致却不知道为什么
         const whereInput = tab.controller.el.querySelector(".dbg-where");
         const whereClear = tab.controller.el.querySelector(".dbg-where-clear");
+        const whereBox = tab.controller.el.querySelector(".dbg-filter");
         if (whereInput) whereInput.value = tab.where;
         if (whereClear) whereClear.hidden = false;
+        if (whereBox) whereBox.classList.add("has-value");
         tab.controller.refresh();
         persistSoon();
       }
@@ -942,6 +944,8 @@ window.DbPanel = (() => {
     if (whereInput) whereInput.value = tab.where;
     const whereClear = tab.controller.el && tab.controller.el.querySelector(".dbg-where-clear");
     if (whereClear) whereClear.hidden = !tab.where;
+    const whereBox = tab.controller.el && tab.controller.el.querySelector(".dbg-filter");
+    if (whereBox) whereBox.classList.toggle("has-value", !!String(tab.where || "").trim());
     tab.controller.refresh();
     persistSoon();
     return true;

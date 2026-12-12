@@ -1150,6 +1150,9 @@ function collectTransferFiles(dataTransfer) {
     if (pathKey) seenPaths.add(pathKey);
     out.push({ file, osPath, isDir });
   };
+  // files 按顺序映射 items 中的文件项，同一张截图可能返回不同的 File 实例。
+  const files = dataTransfer.files || [];
+  let fileIndex = 0;
   for (const item of [...(dataTransfer.items || [])]) {
     if (!item || item.kind !== "file") continue;
     let isDir = false;
@@ -1159,11 +1162,11 @@ function collectTransferFiles(dataTransfer) {
     } catch {
       isDir = false;
     }
-    const file = item.getAsFile();
-    if (file) pushEntry(file, isDir);
+    pushEntry(item.getAsFile() ?? files[fileIndex], isDir);
+    fileIndex++;
   }
-  for (const file of [...(dataTransfer.files || [])]) {
-    pushEntry(file, false);
+  for (; fileIndex < files.length; fileIndex++) {
+    pushEntry(files[fileIndex]);
   }
   return out;
 }

@@ -533,23 +533,8 @@ window.DbViews = (() => {
     const keys = result
       ? "点表头排序 · 双击编辑（Enter 提交 · Esc 取消）· ↑↓←→ 移动 · Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · Shift 点选同列可看合计"
       : "双击或 Enter 编辑（Esc 取消）· ↑↓←→ 移动 · Ctrl+C/V 复制粘贴 · Ctrl+F 查找 · Ctrl+R 刷新 · Ctrl+Enter 提交 · Delete 删除行 · Alt+Insert 添加行 · Shift 点选同列可看合计 · 右键单元格可本地过滤 / 跳转关联行";
-    const left = result
-      ? `<div class="dbg-find wide">
-          ${icon("search")}
-          <input class="dbg-find-input" placeholder="在结果中查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
-          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
-        </div>`
-      : `<div class="dbg-filter">
-          ${icon("filter")}
-          <input class="dbg-where" placeholder="WHERE 条件，回车应用（如 status = 1 AND type = 'a'）" value="${e(tab.where || "")}" spellcheck="false" />
-          <button class="db-icon-btn dbg-where-clear" data-gaction="clear-where" data-tip="清除条件" ${tab.where ? "" : "hidden"}>${icon("close")}</button>
-        </div>
-        <button class="db-btn sm dbg-order-btn" data-gaction="order-by" data-tip="排序">${icon("sort")}<span class="dbg-order-label">${orderLabel(tab.orderBy)}</span></button>
-        <div class="dbg-find">
-          ${icon("search")}
-          <input class="dbg-find-input" placeholder="页内查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
-          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
-        </div>`;
+    const hasOrder = !!(tab.orderBy && tab.orderBy.length);
+    const hasWhere = !!(tab.where && String(tab.where).trim());
     const refresh = result
       ? `<button class="db-icon-btn" data-gaction="refresh" data-tip="重新执行查询（Ctrl+R）"${tab.noRerun ? " hidden" : ""}>${icon("refresh")}</button>`
       : `<button class="db-icon-btn" data-gaction="refresh" data-tip="刷新（Ctrl+R）">${icon("refresh")}</button>
@@ -565,11 +550,14 @@ window.DbViews = (() => {
             { value: 60, label: "每 60 秒" },
           ],
         })}`;
-    return `
-    <div class="dbg-wrap${result ? " result" : ""}">
-      <div class="dbg-toolbar">
-        ${left}
-        <span class="dbg-localfilter"></span>
+    const toolbar = result
+      ? `<div class="dbg-toolbar">
+        <div class="dbg-find wide">
+          ${icon("search")}
+          <input class="dbg-find-input" placeholder="在结果中查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
+          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
+        </div>
+        <span class="dbg-localfilter" hidden></span>
         <span class="db-flex-spacer"></span>
         <span class="dbg-row-tools">
           <button class="db-icon-btn" data-gaction="add-row" data-tip="添加一行（Alt+Insert）：即添即输，Tab 跳下一格；右键可克隆现有行">${icon("plus")}</button>
@@ -577,12 +565,47 @@ window.DbViews = (() => {
           <span class="dbg-tool-sep" aria-hidden="true"></span>
         </span>
         ${refresh}
-        ${result ? "" : `<button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>`}
         <button class="db-icon-btn dbg-record-btn" data-gaction="record" data-tip="记录视图：竖排查看 / 编辑当前行的所有字段">${icon("record")}</button>
         <button class="db-icon-btn" data-gaction="columns" data-tip="显示哪些列">${icon("eye")}</button>
-        ${result ? "" : `<button class="db-icon-btn" data-gaction="import" data-tip="从 CSV / TSV 文件导入到本表">${icon("importRow")}</button>`}
-        <button class="db-btn sm" data-gaction="export" data-tip="${result ? "导出结果" : "导出（当前页或全表）"}">${icon("export")}<span>导出</span></button>
+        <button class="db-btn sm" data-gaction="export" data-tip="导出结果">${icon("export")}<span>导出</span></button>
+      </div>`
+      : `<div class="dbg-toolbar">
+        ${refresh}
+        <span class="dbg-tool-sep" aria-hidden="true"></span>
+        <span class="dbg-row-tools">
+          <button class="db-icon-btn" data-gaction="add-row" data-tip="添加一行（Alt+Insert）：即添即输，Tab 跳下一格；右键可克隆现有行">${icon("plus")}</button>
+          <button class="db-icon-btn danger-hover" data-gaction="delete-row" disabled data-tip="删除选中行（Delete）">${icon("minus")}</button>
+          <span class="dbg-tool-sep" aria-hidden="true"></span>
+        </span>
+        <button class="db-icon-btn" data-gaction="ddl" data-tip="查看 DDL">${icon("ddl")}</button>
+        <button class="db-icon-btn dbg-record-btn" data-gaction="record" data-tip="记录视图：竖排查看 / 编辑当前行的所有字段">${icon("record")}</button>
+        <button class="db-icon-btn" data-gaction="columns" data-tip="显示哪些列">${icon("eye")}</button>
+        <button class="db-icon-btn" data-gaction="import" data-tip="从 CSV / TSV 文件导入到本表">${icon("importRow")}</button>
+        <button class="db-btn sm" data-gaction="export" data-tip="导出（当前页或全表）">${icon("export")}<span>导出</span></button>
+        <span class="db-flex-spacer"></span>
+        <span class="dbg-localfilter" hidden></span>
+        <div class="dbg-find">
+          ${icon("search")}
+          <input class="dbg-find-input" placeholder="页内查找（${PiPlatform.shortcut("Ctrl+F")}）" spellcheck="false" />
+          <button class="db-icon-btn sm dbg-find-clear" data-gaction="clear-find" data-tip="清除查找" hidden>${icon("close")}</button>
+        </div>
       </div>
+      <div class="dbg-filterbar">
+        <div class="dbg-filter${hasWhere ? " has-value" : ""}">
+          ${icon("filter")}
+          <span class="dbg-sql-kw" aria-hidden="true">WHERE</span>
+          <input class="dbg-where" placeholder="输入条件，回车应用（如 status = 1 AND type = 'a'）" value="${e(tab.where || "")}" spellcheck="false" />
+          <button class="db-icon-btn sm dbg-where-clear" data-gaction="clear-where" data-tip="清除条件" ${hasWhere ? "" : "hidden"}>${icon("close")}</button>
+        </div>
+        <button class="dbg-order-btn${hasOrder ? " active" : ""}" type="button" data-gaction="order-by" data-tip="排序（ORDER BY）">
+          ${icon("sort")}
+          <span class="dbg-order-kw" aria-hidden="true">ORDER BY</span>
+          <span class="dbg-order-label">${orderLabel(tab.orderBy)}</span>
+        </button>
+      </div>`;
+    return `
+    <div class="dbg-wrap${result ? " result" : ""}">
+      ${toolbar}
       <div class="dbg-editbar" hidden>
         <span class="dbg-pending-label"></span>
         <span class="db-flex-spacer"></span>
@@ -622,8 +645,8 @@ window.DbViews = (() => {
   }
 
   function orderLabel(orderBy) {
-    if (!orderBy || !orderBy.length) return "排序";
-    return orderBy.map((o) => `${o.column} ${o.dir === "desc" ? "↓" : "↑"}`).join(", ");
+    if (!orderBy || !orderBy.length) return "未排序";
+    return orderBy.map((o) => `${o.column} ${o.dir === "desc" ? "DESC" : "ASC"}`).join(", ");
   }
 
   // ---------------------------------------------------------------------------

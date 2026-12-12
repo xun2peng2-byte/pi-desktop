@@ -650,14 +650,16 @@ window.TerminalFilePreview = (() => {
       else renderTabs();
     }
 
-    async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false } = {}) {
+    async function open({ path, cwd = "", context = "", line = null, base, displayPath, source = false, silentNotFound = false } = {}) {
       const api = getApi();
       if (!path || !api || typeof api.previewFile !== "function") return false;
       const result = await api.previewFile(path, cwd, context);
       if (!result || !result.ok) {
         if (result && result.isDir) return false;
         if (result && result.exists === false) {
-          toast(result.ambiguous ? "路径对应多个文件，请使用更完整的路径" : "文件不存在，可能已被移动或删除", "warning");
+          if (!silentNotFound) {
+            toast(result.ambiguous ? "路径对应多个文件，请使用更完整的路径" : "文件不存在，可能已被移动或删除", "warning");
+          }
           return null;
         }
         toast((result && result.error) || "无法预览该文件", "error");

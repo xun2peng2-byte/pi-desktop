@@ -465,7 +465,7 @@ window.TerminalPanel = (() => {
     ctx.api.openExternal(url);
   }
 
-  async function openTerminalFileExternally(filePath, baseCwd) {
+  async function openTerminalFileExternally(filePath, baseCwd, options = {}) {
     const res = await ctx.api.openPath?.(filePath, baseCwd, "");
     const notify = typeof toast === "function" ? toast : () => {};
     if (res && res.ok) {
@@ -473,27 +473,50 @@ window.TerminalPanel = (() => {
         const isMac = typeof PiPlatform !== "undefined" ? !!PiPlatform.isMac : /Macintosh|Mac OS X/i.test(navigator.userAgent || "");
         notify(`没有可打开此类文件的应用，已在${isMac ? "访达" : "资源管理器"}中显示`);
       }
-      return;
+      return true;
     }
     if (res && res.exists === false) {
-      notify("文件不存在或已被移动", "warning", 2200);
-      return;
+      if (!options.silentNotFound) notify("文件不存在或已被移动", "warning", 2200);
+      return false;
     }
-    if (res && res.ok === false) notify(res.error || "无法打开文件", "warning", 2200);
+    if (res && res.ok === false && !options.silentNotFound) notify(res.error || "无法打开文件", "warning", 2200);
+    return false;
   }
 
   async function openTerminalFile(filePath, cwd = "", line = null, options = {}) {
     const baseCwd = cwd || ctx?.state?.cwd || "";
-    // Ctrl+点击（Windows/Linux）或 Command+点击（macOS）直接用系统默认应用打开
-    if (options.external) {
-      await openTerminalFileExternally(filePath, baseCwd);
-      return;
+    const candidates = [{ path: filePath, line }];
+    if (Array.isArray(options.fallbacks)) {
+      for (const item of options.fallbacks) {
+        if (typeof item === "string" && item.trim()) candidates.push({ path: item.trim(), line });
+        else if (item && typeof item.path === "string" && item.path.trim()) {
+          candidates.push({ path: item.path.trim(), line: item.line != null ? item.line : line });
+        }
+      }
     }
-    if (typeof FilePreviewDock !== "undefined" && FilePreviewDock && typeof FilePreviewDock.open === "function") {
-      const opened = await FilePreviewDock.open({ path: filePath, cwd: baseCwd, line });
-      if (opened !== false) return;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      const silentNotFound = i < candidates.length - 1;
+      // Ctrl+点击（Windows/Linux）或 Command+点击（macOS）直接用系统默认应用打开
+      if (options.external) {
+        if (await openTerminalFileExternally(candidate.path, baseCwd, { silentNotFound })) return;
+        continue;
+      }
+      if (typeof FilePreviewDock !== "undefined" && FilePreviewDock && typeof FilePreviewDock.open === "function") {
+        const opened = await FilePreviewDock.open({
+          path: candidate.path,
+          cwd: baseCwd,
+          line: candidate.line,
+          silentNotFound,
+        });
+        if (opened === true) return;
+        if (opened === false) {
+          if (await openTerminalFileExternally(candidate.path, baseCwd, { silentNotFound })) return;
+        }
+        continue;
+      }
+      if (await openTerminalFileExternally(candidate.path, baseCwd, { silentNotFound })) return;
     }
-    await openTerminalFileExternally(filePath, baseCwd);
   }
 
   function openTerminalUri(raw, cwd = "", event = null) {

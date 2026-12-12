@@ -229,12 +229,47 @@
     if (!value) return "";
     if (/^file:\/\//i.test(value)) {
       try {
-        return decodeURIComponent(value.replace(/^file:\/\/(?:localhost)?\//i, (m) => (/^file:\/\/(?:localhost)?\/[A-Za-z]:/i.test(value) ? "" : "/")));
+        const stripped = value.replace(/^file:\/\/(?:localhost)?\//i, () => (/^file:\/\/(?:localhost)?\/[A-Za-z]:/i.test(value) ? "" : "/"));
+        return decodeURIComponent(stripped).replace(/^\/+([A-Za-z]:[\\/])/, "$1");
       } catch {
         return value;
       }
     }
-    return value;
+    return value.replace(/^\/+([A-Za-z]:[\\/])/, "$1");
+  }
+
+  function normalizeComparablePath(rawPath) {
+    return formatHoverLabel(rawPath).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+
+  function comparePos(a, b) {
+    if (a.y !== b.y) return a.y - b.y;
+    return a.x - b.x;
+  }
+
+  function rangesOverlap(a, b) {
+    if (!a || !b || !a.start || !a.end || !b.start || !b.end) return false;
+    return comparePos(a.start, b.end) <= 0 && comparePos(b.start, a.end) <= 0;
+  }
+
+  function readRangeText(terminal, range) {
+    const buffer = terminal && terminal.buffer && terminal.buffer.active;
+    if (!buffer || !range || !range.start || !range.end) return "";
+    const startY = Math.max(1, Number(range.start.y) || 1);
+    const endY = Math.max(startY, Number(range.end.y) || startY);
+    let out = "";
+    for (let y = startY; y <= endY && y - startY < 4; y += 1) {
+      const line = buffer.getLine(y - 1);
+      if (!line) continue;
+      const row = readXtermRowCells(line, y);
+      for (let i = 0; i < row.positions.length; i += 1) {
+        const pos = row.positions[i];
+        if (comparePos(pos, range.start) >= 0 && comparePos(pos, range.end) <= 0) {
+          out += row.text[i];
+        }
+      }
+    }
+    return out.trim();
   }
 
   /** 为 xterm 链接提供轻量悬停提示（复用 .pi-tooltip 样式并标记 xterm-hover，避免阻塞终端鼠标事件）。 */
@@ -288,24 +323,64 @@
     return { show, hide, dispose };
   }
 
-  /** 构建 xterm.js OSC 8 linkHandler（放行 file:// 与本地路径，并区分 Ctrl/⌘+点击直接打开）。 */
-  function createOscLinkHandler({ getTerminal = () => null, getCwd = () => "", onOpenUrl = () => {}, onOpenFile = () => {}, hover = null, isMac } = {}) {
+  /** 构建 xterm.js OSC 8 linkHandler（放行 file:// 与本地路径，支持截断/异常 OSC 8 时回退同屏完整路径）。 */
+  function createOscLinkHandler({ getTerminal = () => null, getCwd = () => "", onOpenUrl = () => {}, onOpenFile = () => {}, hover = null, isMac, maxRows = DEFAULT_MAX_LINK_ROWS } = {}) {
     return {
       allowNonHttpProtocols: true,
-      activate(event, uri) {
+      activate(event, uri, range) {
         const terminal = getTerminal();
         if (!shouldActivateLinkClick(event, terminal, { isMac })) return;
         const target = classifyTerminalUri(uri);
-        if (!target) return;
-        hover?.hide?.();
-        const external = isDirectOpenClick(event, { isMac });
-        if (target.kind === "url") onOpenUrl(target.value, event);
-        else onOpenFile(target.value, target.line, getCwd(), { external, event });
+        if (target && target.kind === "url") {
+          hover?.hide?.();
+          onOpenUrl(target.value, event);
+          return;
+        }
+        const fallbackMatches = terminal && range
+          ? findOscFallbackFileLinks(terminal, range, target ? target.value : uri, { maxRows })
+          : [];
+        if (target && target.kind === "file") {
+          hover?.hide?.();
+          const external = isDirectOpenClick(event, { isMac });
+          const fallbacks = fallbackMatches.map((item) => ({
+            path: item.value,
+            line: item.line != null ? item.line : target.line,
+          }));
+          onOpenFile(target.value, target.line, getCwd(), { external, event, range, fallbacks });
+          return;
+        }
+        if (fallbackMatches.length) {
+          hover?.hide?.();
+          const external = isDirectOpenClick(event, { isMac });
+          const [primary, ...rest] = fallbackMatches;
+          onOpenFile(primary.value, primary.line, getCwd(), {
+            external,
+            event,
+            range,
+            fallbacks: rest.map((item) => ({ path: item.value, line: item.line })),
+          });
+        }
       },
-      hover(event, uri) {
+      hover(event, uri, range) {
+        const terminal = getTerminal();
         const target = classifyTerminalUri(uri);
-        if (!target) return;
-        hover?.show?.(event, target.kind, target.value);
+        if (target && target.kind === "url") {
+          hover?.show?.(event, target.kind, target.value);
+          return;
+        }
+        const fallbackMatches = terminal && range
+          ? findOscFallbackFileLinks(terminal, range, target ? target.value : uri, { maxRows })
+          : [];
+        if (target && target.kind === "file") {
+          const preferred = fallbackMatches[0] && fallbackMatches[0].extendsOsc
+            ? fallbackMatches[0].value
+            : target.value;
+          hover?.show?.(event, "file", preferred);
+          return;
+        }
+        if (fallbackMatches[0] && fallbackMatches[0].overlaps) {
+          hover?.show?.(event, "file", fallbackMatches[0].value);
+        }
       },
       leave() {
         hover?.hide?.();
@@ -313,15 +388,8 @@
     };
   }
 
-  /** xterm.js 通用链接扫描器：同时支持软换行、TUI 边框硬折行长路径与 Ctrl/⌘+点击直接打开。 */
-  function findBufferLinks(terminal, lineNumber, {
-    maxRows = DEFAULT_MAX_LINK_ROWS,
-    getCwd = () => "",
-    onOpenUrl = () => {},
-    onOpenFile = () => {},
-    hover = null,
-    isMac,
-  } = {}) {
+  /** 纯扫描 xterm 缓冲区当前行附近的 URL 与文件路径（含软换行与 TUI 边框硬折行拼接）。 */
+  function scanBufferLinks(terminal, lineNumber, { maxRows = DEFAULT_MAX_LINK_ROWS } = {}) {
     const buffer = terminal && terminal.buffer && terminal.buffer.active;
     if (!buffer) return [];
     let first = lineNumber - 1;
@@ -339,25 +407,17 @@
       lastRow = y;
     }
 
-    const links = [];
+    const items = [];
     const seenKeys = new Set();
-    const pushLink = (startPos, endPos, rawText, span) => {
+    const pushItem = (startPos, endPos, rawText, span) => {
       if (!startPos || !endPos || endPos.y < lineNumber || startPos.y > lineNumber) return;
       const key = `${startPos.y}:${startPos.x}-${endPos.y}:${endPos.x}`;
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
-      links.push({
+      items.push({
         range: { start: startPos, end: endPos },
         text: rawText,
-        activate: (event) => {
-          if (!shouldActivateLinkClick(event, terminal, { isMac })) return;
-          hover?.hide?.();
-          const external = isDirectOpenClick(event, { isMac });
-          if (span.kind === "url") onOpenUrl(span.value, event);
-          else onOpenFile(span.value, span.line, getCwd(), { external, event });
-        },
-        hover: (event) => hover?.show?.(event, span.kind, span.value),
-        leave: () => hover?.hide?.(),
+        span,
       });
     };
 
@@ -365,7 +425,7 @@
     for (const span of spans) {
       const startPos = positions[span.start];
       const endPos = positions[span.end - 1];
-      pushLink(startPos, endPos, text.slice(span.start, span.end), span);
+      pushItem(startPos, endPos, text.slice(span.start, span.end), span);
     }
 
     // TUI 硬折行补救：处理 agy / Codex / Ink 边框内把长路径拆成 2~4 行的情况
@@ -401,13 +461,73 @@
           const startPos = joinedPos[span.start];
           const endPos = joinedPos[span.end - 1];
           if (!startPos || !endPos || startPos.y === endPos.y) continue;
-          pushLink(startPos, endPos, joined.slice(span.start, span.end), span);
+          pushItem(startPos, endPos, joined.slice(span.start, span.end), span);
         }
         if (contMatch[1].length < nextRow.text.length) break;
       }
     }
 
-    return links;
+    return items;
+  }
+
+  /** 当 OSC 8 超链接 URI 残缺、截断或畸形时，从命中行缓冲区提取候选完整本地路径作为回退。 */
+  function findOscFallbackFileLinks(terminal, range, oscUri, { maxRows = DEFAULT_MAX_LINK_ROWS } = {}) {
+    if (!terminal || !range || !range.start || !Number.isFinite(range.start.y)) return [];
+    const scanned = scanBufferLinks(terminal, range.start.y, { maxRows });
+    if (!scanned.length) return [];
+    const normOsc = normalizeComparablePath(oscUri);
+    const clickedText = readRangeText(terminal, range);
+    const normClicked = clickedText.replace(/\\/g, "/").toLowerCase();
+    const seen = new Set();
+    const ranked = [];
+    for (const item of scanned) {
+      if (!item.span || item.span.kind !== "file" || !item.span.value) continue;
+      const normCand = normalizeComparablePath(item.span.value);
+      if (!normCand || normCand === normOsc || seen.has(normCand)) continue;
+      seen.add(normCand);
+      const overlaps = rangesOverlap(item.range, range);
+      const extendsOsc = !!(normOsc && normCand.startsWith(normOsc) && normCand.length > normOsc.length);
+      const matchesClicked = !!(normClicked.length >= 4 && (normCand.endsWith(normClicked) || normCand.includes(normClicked)));
+      let score = 10;
+      if (overlaps) score += 100;
+      if (extendsOsc) score += 80;
+      if (matchesClicked) score += 60;
+      ranked.push({
+        value: item.span.value,
+        line: item.span.line,
+        range: item.range,
+        overlaps,
+        extendsOsc,
+        matchesClicked,
+        score,
+      });
+    }
+    ranked.sort((a, b) => b.score - a.score);
+    return ranked;
+  }
+
+  /** xterm.js 通用链接扫描器：同时支持软换行、TUI 边框硬折行长路径与 Ctrl/⌘+点击直接打开。 */
+  function findBufferLinks(terminal, lineNumber, {
+    maxRows = DEFAULT_MAX_LINK_ROWS,
+    getCwd = () => "",
+    onOpenUrl = () => {},
+    onOpenFile = () => {},
+    hover = null,
+    isMac,
+  } = {}) {
+    return scanBufferLinks(terminal, lineNumber, { maxRows }).map(({ range, text, span }) => ({
+      range,
+      text,
+      activate: (event) => {
+        if (!shouldActivateLinkClick(event, terminal, { isMac })) return;
+        hover?.hide?.();
+        const external = isDirectOpenClick(event, { isMac });
+        if (span.kind === "url") onOpenUrl(span.value, event);
+        else onOpenFile(span.value, span.line, getCwd(), { external, event });
+      },
+      hover: (event) => hover?.show?.(event, span.kind, span.value),
+      leave: () => hover?.hide?.(),
+    }));
   }
 
   function isTerminalAutoReply(data) {
@@ -790,6 +910,7 @@
     matchWrappedPathStart,
     createLinkHoverController,
     createOscLinkHandler,
+    findOscFallbackFileLinks,
     findBufferLinks,
     DEFAULT_CONPTY_HOLD_MS,
     DEFAULT_CONPTY_CLEAR_SETTLE_MS,
