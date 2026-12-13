@@ -615,7 +615,7 @@ window.UsagePanel = (() => {
     refreshCodexStatus();
     // Other pi processes can write session files without emitting renderer events.
     up.pollTimer = setInterval(() => {
-      if (up.open) refresh();
+      if (up.open && !document.hidden) refresh();
     }, 10000);
   }
 

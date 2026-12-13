@@ -50,6 +50,7 @@ class BrowserManager {
     this.env = env;
     this.fs = fsImpl;
     this.browser = null;
+    this.launchingBrowser = null;
     this.sessions = new Map();
     this.localBridge = new LocalBridge({
       routes: ["/tool"],
@@ -65,12 +66,39 @@ class BrowserManager {
   }
 
   async ensureBrowser() {
-    if (this.browser) return this.browser;
+    if (this.browser) {
+      const alive = typeof this.browser.isConnected === "function" ? this.browser.isConnected() : true;
+      if (alive) return this.browser;
+      this.browser = null;
+      this.sessions.clear();
+    }
+    if (this.launchingBrowser) return this.launchingBrowser;
     const executablePath = findBrowserExecutable(this.env, this.fs.existsSync);
     if (!executablePath) throw new Error("未找到 Chrome、Edge 或 Chromium；请安装浏览器，或设置 PI_DESKTOP_BROWSER_EXECUTABLE");
     if (!this.playwright) this.playwright = require("playwright-core");
-    this.browser = await this.playwright.chromium.launch({ headless: false, executablePath });
-    return this.browser;
+    const launch = this.playwright.chromium.launch({ headless: false, executablePath }).then((browser) => {
+      this.browser = browser;
+      if (typeof browser.once === "function") {
+        browser.once("disconnected", () => {
+          if (this.browser === browser) {
+            this.browser = null;
+            this.sessions.clear();
+          }
+        });
+      } else if (typeof browser.on === "function") {
+        browser.on("disconnected", () => {
+          if (this.browser === browser) {
+            this.browser = null;
+            this.sessions.clear();
+          }
+        });
+      }
+      return browser;
+    }).finally(() => {
+      if (this.launchingBrowser === launch) this.launchingBrowser = null;
+    });
+    this.launchingBrowser = launch;
+    return launch;
   }
 
   async ensureSession(sessionId, cwd) {
@@ -153,6 +181,9 @@ class BrowserManager {
   }
 
   async close() {
+    if (this.launchingBrowser) {
+      try { await this.launchingBrowser; } catch { /* ignore */ }
+    }
     for (const sessionId of [...this.sessions.keys()]) await this.closeSession(sessionId);
     await this.closeBrowserIfIdle();
     await this.localBridge.close();

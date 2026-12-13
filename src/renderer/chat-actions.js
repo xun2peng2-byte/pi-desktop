@@ -271,6 +271,8 @@ function cleanupForkedSourceSession(response) {
   state.runningSessions.delete(response.sourceFile);
   state.runDetails.delete(response.sourceFile);
   state.runStarts.delete(response.sourceFile);
+  state.lastEventSeqByFile?.delete(response.sourceFile);
+  if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(response.sourceFile);
   if (window.WorkspaceTabs) WorkspaceTabs.closeSessionTab(response.sourceFile);
 }
 
@@ -310,14 +312,18 @@ async function submitUserMessageEdit(line) {
     current.textarea.focus();
     return;
   }
-  if (!await confirmHistoryTruncation(current.block, "编辑重发")) return;
-
   const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+  const isSameTarget = () => state.cwd === target.cwd && state.activeFile === target.file;
   userMessageActionPending = true;
   line.classList.add("is-edit-pending");
   current.textarea.readOnly = true;
   current.editor.querySelectorAll("button").forEach((button) => { button.disabled = true; });
   try {
+    if (!await confirmHistoryTruncation(current.block, "编辑重发")) return;
+    if (!isSameTarget()) {
+      if (line.isConnected) toast("会话已切换，修改尚未提交", "warning", 3000);
+      return;
+    }
     const item = await prepareEditedMessageItem(text, current.block, target);
     if (!item) {
       if (line.isConnected) toast("会话已切换，修改尚未提交", "warning", 3000);
@@ -325,6 +331,10 @@ async function submitUserMessageEdit(line) {
     }
     const rollback = await chooseWorkspaceRollback(current.block, target.file);
     if (!rollback.proceed) return;
+    if (!isSameTarget()) {
+      if (line.isConnected) toast("会话已切换，修改尚未提交", "warning", 3000);
+      return;
+    }
     const response = await requestUserMessageFork({
       entryId: current.block.entryId || "",
       rawText: current.block.rawText || "",
@@ -334,6 +344,12 @@ async function submitUserMessageEdit(line) {
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "修改消息失败", "error");
+      return;
+    }
+    if (!isSameTarget()) {
+      cleanupForkedSourceSession(response);
+      await refreshSessions();
+      toast("会话已切换，修改未覆盖当前会话", "warning", 3000);
       return;
     }
 
@@ -367,20 +383,24 @@ async function recallUserMessage(block) {
     return;
   }
   const sourceFile = state.activeFile;
-  const confirmed = await confirmDialog({
-    title: "撤回这条消息？",
-    message: "这条消息及其后的回复将从当前会话移除，原会话会移入系统回收站。",
-    okText: "撤回",
-    danger: true,
-  });
-  if (!confirmed) return;
-
-  const rollback = await chooseWorkspaceRollback(block, sourceFile);
-  if (!rollback.proceed) return;
-
+  const sourceCwd = state.cwd;
+  const isSameSource = () => state.activeFile === sourceFile && state.cwd === sourceCwd;
   userMessageActionPending = true;
-  showChatLoading("正在撤回消息…");
+  let loadingShown = false;
   try {
+    const confirmed = await confirmDialog({
+      title: "撤回这条消息？",
+      message: "这条消息及其后的回复将从当前会话移除，原会话会移入系统回收站。",
+      okText: "撤回",
+      danger: true,
+    });
+    if (!confirmed || !isSameSource()) return;
+
+    const rollback = await chooseWorkspaceRollback(block, sourceFile);
+    if (!rollback.proceed || !isSameSource()) return;
+
+    showChatLoading("正在撤回消息…");
+    loadingShown = true;
     const response = await requestUserMessageFork({
       entryId: block.entryId || "",
       rawText: block.rawText || "",
@@ -398,6 +418,13 @@ async function recallUserMessage(block) {
       state.runningSessions.delete(response.sourceFile);
       state.runDetails.delete(response.sourceFile);
       state.runStarts.delete(response.sourceFile);
+      state.lastEventSeqByFile?.delete(response.sourceFile);
+      if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(response.sourceFile);
+    }
+    if (!isSameSource()) {
+      if (response.sourceDiscarded && window.WorkspaceTabs && response.sourceFile) WorkspaceTabs.closeSessionTab(response.sourceFile);
+      await refreshSessions();
+      return;
     }
     applyConnectData(response.bundle);
     if (response.sourceDiscarded && window.WorkspaceTabs && response.sourceFile) WorkspaceTabs.closeSessionTab(response.sourceFile);
@@ -407,7 +434,7 @@ async function recallUserMessage(block) {
   } catch (error) {
     toast(`撤回消息失败：${errorText(error)}`, "error", 8000);
   } finally {
-    hideChatLoading();
+    if (loadingShown) hideChatLoading();
     userMessageActionPending = false;
   }
 }
@@ -419,14 +446,16 @@ async function regenerateUserMessage(block) {
     toast("当前会话仍在运行，请先停止后再重新生成", "warning");
     return;
   }
-  if (!await confirmHistoryTruncation(block, "重新生成")) return;
+  const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+  const isSameTarget = () => state.cwd === target.cwd && state.activeFile === target.file;
   userMessageActionPending = true;
   try {
-    const target = { cwd: state.cwd, file: state.activeFile, session: state.session };
+    if (!await confirmHistoryTruncation(block, "重新生成")) return;
+    if (!isSameTarget()) return;
     const item = await prepareEditedMessageItem(block.text || "", block, target);
-    if (!item) return;
+    if (!item || !isSameTarget()) return;
     const rollback = await chooseWorkspaceRollback(block, target.file);
-    if (!rollback.proceed) return;
+    if (!rollback.proceed || !isSameTarget()) return;
     const response = await requestUserMessageFork({
       entryId: block.entryId || "",
       rawText: block.rawText || "",
@@ -436,6 +465,11 @@ async function regenerateUserMessage(block) {
     });
     if (!response || !response.ok) {
       if (!response || (!response.cancelled && !response.stale)) toast((response && response.error) || "重新生成失败", "error");
+      return;
+    }
+    if (!isSameTarget()) {
+      cleanupForkedSourceSession(response);
+      await refreshSessions();
       return;
     }
     applyConnectData(response.bundle);

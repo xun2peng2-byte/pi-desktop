@@ -399,13 +399,14 @@ window.TerminalFilePreview = (() => {
     function renderTabs() {
       const backLabel = getBackLabel();
       tabsEl.innerHTML =
-        `<button type="button" class="fp-icon tw-fp-back-btn" data-tfp-back aria-label="${escapeHtml(backLabel)}" data-tip="${escapeHtml(backLabel)}" title="${escapeHtml(backLabel)}">${ICONS.back}</button>` +
+        `<button type="button" class="fp-icon tw-fp-back-btn" data-tfp-back aria-label="${escapeHtml(backLabel)}" data-tip="${escapeHtml(backLabel)}">${ICONS.back}</button>` +
+        '<span class="tw-fp-tab-sep" aria-hidden="true"></span>' +
         '<div class="fp-tab-list" role="group" aria-label="预览中的文件">' +
         tabs.map((tab) => {
           const active = tab.token === activeToken;
           return `<div class="fp-tab${active ? " active" : ""}${tab.missing ? " missing" : ""}${tab.dirty ? " dirty" : ""}" data-tfp-tab="${escapeHtml(tab.token)}">`
-            + `<button type="button" class="fp-tab-select" aria-pressed="${active}" title="${escapeHtml(tab.resolved)}"><span class="fp-tab-name">${escapeHtml(tab.name)}</span></button>`
-            + `<button type="button" class="fp-tab-close" data-tfp-close="${escapeHtml(tab.token)}" aria-label="关闭 ${escapeHtml(tab.name)}" title="关闭（Ctrl+W）">${ICONS.close}</button></div>`;
+            + `<button type="button" class="fp-tab-select" aria-pressed="${active}" data-tip="${escapeHtml(tab.resolved)}"><span class="fp-tab-name">${escapeHtml(tab.name)}</span></button>`
+            + `<button type="button" class="fp-tab-close" data-tfp-close="${escapeHtml(tab.token)}" aria-label="关闭 ${escapeHtml(tab.name)}" data-tip="关闭（Ctrl+W）">${ICONS.close}</button></div>`;
         }).join("") + "</div>";
       const active = tabsEl.querySelector(".fp-tab.active");
       if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -446,31 +447,31 @@ window.TerminalFilePreview = (() => {
         : "";
       const showsSource = tab.text != null && mode === "source";
       const wrap = showsSource
-        ? `<button type="button" class="fp-icon${tab.wrap ? " on" : ""}" data-tfp-act="wrap" aria-pressed="${tab.wrap}" aria-label="自动换行" title="${tab.wrap ? "取消换行" : "自动换行"}">${ICONS.wrap}</button>`
+        ? `<button type="button" class="fp-icon${tab.wrap ? " on" : ""}" data-tfp-act="wrap" aria-pressed="${tab.wrap}" aria-label="自动换行" data-tip="${tab.wrap ? "取消换行" : "自动换行"}">${ICONS.wrap}</button>`
         : "";
       const diffNav = showsSource && tab.base != null
-        ? `<button type="button" class="fp-icon" data-tfp-act="prev-change" aria-label="上一个改动" title="上一个改动">${ICONS.chevronUp}</button>`
-          + `<button type="button" class="fp-icon" data-tfp-act="next-change" aria-label="下一个改动" title="下一个改动">${ICONS.chevronDown}</button>`
+        ? `<button type="button" class="fp-icon" data-tfp-act="prev-change" aria-label="上一个改动" data-tip="上一个改动">${ICONS.chevronUp}</button>`
+          + `<button type="button" class="fp-icon" data-tfp-act="next-change" aria-label="下一个改动" data-tip="下一个改动">${ICONS.chevronDown}</button>`
           + `<div class="fp-seg" role="group" aria-label="差异布局">`
           + `<button type="button" class="${diffLayout === "split" ? "active" : ""}" data-tfp-layout="split" aria-pressed="${diffLayout === "split"}">并排</button>`
           + `<button type="button" class="${diffLayout === "unified" ? "active" : ""}" data-tfp-layout="unified" aria-pressed="${diffLayout === "unified"}">统一</button></div>`
         : "";
       const saveBtn = tab.dirty
-        ? `<button type="button" class="fp-btn tw-fp-save-btn" data-tfp-act="save" title="保存（Ctrl+S）">${ICONS.save}<span>保存</span></button>`
+        ? `<button type="button" class="fp-btn tw-fp-save-btn" data-tfp-act="save" data-tip="保存（Ctrl+S）">${ICONS.save}<span>保存</span></button>`
         : "";
       const scripts = tab.kind === "html" && mode === "preview"
-        ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-tfp-act="scripts" aria-pressed="${tab.scripts}" title="${tab.scripts ? "关闭网页脚本" : "在预览沙箱内开启网页脚本"}">${tab.scripts ? "脚本开启" : "脚本关闭"}</button>`
+        ? `<button type="button" class="fp-chip${tab.scripts ? " on" : ""}" data-tfp-act="scripts" aria-pressed="${tab.scripts}" data-tip="${tab.scripts ? "关闭网页脚本" : "在预览沙箱内开启网页脚本"}">${tab.scripts ? "脚本开启" : "脚本关闭"}</button>`
         : "";
       const bust = `v=${encodeURIComponent(String(tab.mtimeMs || 0))}&r=${tab.version}`;
       const imgBustUrl = withCacheBust(tab.url, bust);
       const imageLightboxBtn = tab.kind === "image" && tab.url
-        ? `<button type="button" class="fp-icon" data-image-preview aria-label="大图预览" title="全屏大图预览（支持缩放、复制与另存为）">${ICONS.expand}<img src="${imgBustUrl}" alt="${escapeHtml(tab.name)}" crossorigin="anonymous" hidden /></button>`
+        ? `<button type="button" class="fp-icon" data-image-preview aria-label="大图预览" data-tip="全屏大图预览（支持缩放、复制与另存为）">${ICONS.expand}<img src="${imgBustUrl}" alt="${escapeHtml(tab.name)}" crossorigin="anonymous" hidden /></button>`
         : "";
       const commonBtns =
-        `<button type="button" class="fp-icon" data-tfp-act="reload" aria-label="重新读取" title="重新读取文件">${ICONS.reload}</button>` +
-        `<button type="button" class="fp-icon" data-tfp-act="copy" aria-label="复制路径" title="复制绝对路径">${ICONS.copy}</button>` +
-        `<button type="button" class="fp-icon" data-tfp-act="reveal" aria-label="显示文件位置" title="在文件管理器中定位">${ICONS.folder}</button>` +
-        `<button type="button" class="fp-icon" data-tfp-act="open" aria-label="用默认应用打开" title="用系统默认应用打开">${ICONS.open}</button>`;
+        `<button type="button" class="fp-icon" data-tfp-act="reload" aria-label="重新读取" data-tip="重新读取文件">${ICONS.reload}</button>` +
+        `<button type="button" class="fp-icon" data-tfp-act="copy" aria-label="复制路径" data-tip="复制绝对路径">${ICONS.copy}</button>` +
+        `<button type="button" class="fp-icon" data-tfp-act="reveal" aria-label="显示文件位置" data-tip="在文件管理器中定位">${ICONS.folder}</button>` +
+        `<button type="button" class="fp-icon" data-tfp-act="open" aria-label="用默认应用打开" data-tip="用系统默认应用打开">${ICONS.open}</button>`;
 
       headEl.innerHTML = segmented + scripts + diffNav + wrap + saveBtn + imageLightboxBtn + commonBtns;
     }

@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld("piDesktop", {
   terminalRemember: (id, command) => ipcRenderer.invoke("terminal:remember", id, command),
   terminalHistory: (id, options) => ipcRenderer.invoke("terminal:history", id, options || {}),
   terminalAiCommand: (id, request) => ipcRenderer.invoke("terminal:ai", id, request || {}),
+  terminalAiTitle: (id, request) => ipcRenderer.invoke("terminal:aiTitle", id, request),
   terminalAiDiagnose: (id, request) => ipcRenderer.invoke("terminal:aiDiagnose", id, request || {}),
   terminalAiCancel: (id) => ipcRenderer.invoke("terminal:aiCancel", id),
   terminalWorkflowsList: (cwd) => ipcRenderer.invoke("terminal:workflowsList", cwd || ""),
@@ -124,6 +125,24 @@ contextBridge.exposeInMainWorld("piDesktop", {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("terminal:exit", listener);
     return () => ipcRenderer.removeListener("terminal:exit", listener);
+  },
+
+  // 终端 Antigravity 蜂群模式（Swarm）
+  terminalSwarmGetEnvironment: (options) => ipcRenderer.invoke("terminalSwarm:getEnvironment", options || {}),
+  terminalSwarmList: () => ipcRenderer.invoke("terminalSwarm:list"),
+  terminalSwarmGetSnapshot: (swarmId) => ipcRenderer.invoke(
+    "terminalSwarm:getSnapshot",
+    typeof swarmId === "string" ? { swarmId } : (swarmId || {})
+  ),
+  terminalSwarmGetTranscript: (payload) => ipcRenderer.invoke("terminalSwarm:getTranscript", payload || {}),
+  terminalSwarmWatch: (payload) => ipcRenderer.invoke("terminalSwarm:watch", payload || {}),
+  terminalSwarmUnwatch: () => ipcRenderer.invoke("terminalSwarm:unwatch"),
+  terminalSwarmBuildLaunchCommand: (payload) => ipcRenderer.invoke("terminalSwarm:buildLaunchCommand", payload || {}),
+  terminalSwarmBuildResumeCommand: (payload) => ipcRenderer.invoke("terminalSwarm:buildResumeCommand", payload || {}),
+  onTerminalSwarmUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("terminalSwarm:update", listener);
+    return () => ipcRenderer.removeListener("terminalSwarm:update", listener);
   },
 
   // 桌面主题与背景

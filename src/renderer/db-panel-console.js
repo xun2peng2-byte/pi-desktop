@@ -6,7 +6,9 @@
 window.DbConsole = (() => {
   const HIST_LIMIT = 100;
   const COMPLETION_LIMIT = 60;
+  const MAX_RESULTS = 12;
   const QUERY_TIMEOUT_MS = 120000;
+  const LARGE_SQL_DEBOUNCE_CHARS = 8000;
   const EDITOR_H_KEY = "piDesktop.dbConsoleEditorH";
   const DDL_RE = /^\s*(?:CREATE|DROP|ALTER|RENAME|TRUNCATE)\b/i;
 
@@ -23,6 +25,10 @@ window.DbConsole = (() => {
       columnsCache: new Map(), // table -> columns
       fkCache: new Map(), // table -> { out, in }（JOIN / ON 推荐用）
       seq: 0,
+      disposed: false,
+      completionTimer: null,
+      highlightFrame: 0,
+      diagTimer: null,
     };
     c.el.className = "dbc";
     c.el.innerHTML = DbViews.consoleShell(tab);
@@ -46,8 +52,22 @@ window.DbConsole = (() => {
       el: c.el, focus: () => c.input.focus(),
       isDirty: () => !!tab.transactionId || !!c.txBusy || c.results.some((r) => r.grid && r.grid.isDirty()),
       dispose: async () => {
+        c.disposed = true;
+        clearTimeout(c.completionTimer);
+        c.completionTimer = null;
+        if (c.highlightFrame) {
+          cancelAnimationFrame(c.highlightFrame);
+          c.highlightFrame = 0;
+        }
+        clearTimeout(c.diagTimer);
+        c.diagTimer = null;
+        if (c.running && c.activeQueryId) {
+          c.cancelRequested = true;
+          Promise.resolve(c.ctx.api.dbCancelQuery?.(c.activeQueryId)).catch(() => {});
+        }
         if (c.txOperation) await c.txOperation;
         for (const r of c.results) if (r.grid) r.grid.dispose();
+        c.results.length = 0;
         return tab.transactionId ? finishTransaction(c, "rollback", true) : true;
       },
     };
@@ -74,7 +94,7 @@ window.DbConsole = (() => {
   function bindEditor(c) {
     const ta = c.input;
     ta.addEventListener("input", () => {
-      refreshHighlight(c);
+      scheduleHighlight(c);
       updateCaretStatus(c);
       maybeComplete(c);
       notifyChange(c);
@@ -124,16 +144,44 @@ window.DbConsole = (() => {
     });
   }
 
-  function refreshHighlight(c) {
-    const sql = c.input.value;
-    c.hl.innerHTML = DbSql.highlight(sql, c.tab.dialect, { knownTables: c.knownTables }) + "\n";
+  function updateDiagBar(c, unknown) {
     const diag = c.el.querySelector(".dbc-diag");
     if (!diag) return;
-    const unknown = c.knownTables.size ? DbSql.unknownTableTokens(sql, c.tab.dialect, c.knownTables) : [];
     const names = [...new Set(unknown.map((t) => t.name))];
     diag.hidden = !names.length;
     diag.textContent = names.length ? `未找到表：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个` : ""}` : "";
     diag.dataset.tip = names.length ? `当前库 / schema 里没有：${names.join("、")}。若刚建表，运行后会自动刷新表清单` : "";
+  }
+
+  function refreshHighlight(c, { skipDiag = false } = {}) {
+    if (c.disposed) return;
+    const sql = c.input.value;
+    const unknown = [];
+    const knownTables = !skipDiag && c.knownTables.size ? c.knownTables : null;
+    c.hl.innerHTML = DbSql.highlight(sql, c.tab.dialect, knownTables ? { knownTables, outUnknown: unknown } : null) + "\n";
+    if (!skipDiag) updateDiagBar(c, unknown);
+  }
+
+  function scheduleHighlight(c) {
+    if (c.disposed) return;
+    const isLarge = c.input.value.length >= LARGE_SQL_DEBOUNCE_CHARS;
+    if (!isLarge && typeof requestAnimationFrame !== "function") {
+      refreshHighlight(c);
+      return;
+    }
+    if (!c.highlightFrame && typeof requestAnimationFrame === "function") {
+      c.highlightFrame = requestAnimationFrame(() => {
+        c.highlightFrame = 0;
+        refreshHighlight(c, { skipDiag: isLarge });
+      });
+    }
+    if (isLarge && c.knownTables.size) {
+      clearTimeout(c.diagTimer);
+      c.diagTimer = setTimeout(() => {
+        c.diagTimer = null;
+        refreshHighlight(c, { skipDiag: false });
+      }, 220);
+    }
   }
 
   function updateCaretStatus(c) {
@@ -184,6 +232,7 @@ window.DbConsole = (() => {
   async function loadCompletionTables(c) {
     const { tab } = c;
     const res = await c.ctx.api.dbListTables(tab.sourceId, tab.db, tab.schema);
+    if (c.disposed) return;
     if (res.ok) {
       c.tables = res.tables.map((t) => t.name);
       c.knownTables = new Set(c.tables.map((t) => String(t).toLowerCase()));
@@ -297,10 +346,11 @@ window.DbConsole = (() => {
     return cols;
   }
 
-  let completionTimer = null;
   function maybeComplete(c) {
-    clearTimeout(completionTimer);
-    completionTimer = setTimeout(() => {
+    clearTimeout(c.completionTimer);
+    c.completionTimer = setTimeout(() => {
+      c.completionTimer = null;
+      if (c.disposed) return;
       const ctxx = DbSql.completionContext(c.input.value, c.input.selectionStart);
       if (!ctxx.prefix && ctxx.mode === "any") return closeCompletion(c);
       openCompletion(c, false);
@@ -308,19 +358,23 @@ window.DbConsole = (() => {
   }
 
   async function openCompletion(c, explicit) {
+    if (c.disposed) return;
     const ta = c.input;
     const ctxx = DbSql.completionContext(ta.value, ta.selectionStart);
     const items = [];
     const kws = DbSql.keywordsFor(c.tab.dialect);
     if (ctxx.mode === "column" && ctxx.table) {
       const cols = await columnsOf(c, ctxx.table);
+      if (c.disposed) return;
       for (const col of cols) items.push({ label: col.name, kind: "col", dim: col.comment });
     } else {
       if (ctxx.mode === "join" || ctxx.mode === "on") items.push(...await relationItems(c, ctxx.mode, ctxx.prefix));
+      if (c.disposed) return;
       if (ctxx.mode === "table" || ctxx.mode === "join" || ctxx.mode === "any") {
         for (const t of c.tables) items.push({ label: t, kind: "table" });
       }
       if (ctxx.mode === "any" || ctxx.mode === "on") items.push(...await scopeColumnItems(c));
+      if (c.disposed) return;
       if (ctxx.mode !== "on") {
         for (const kw of kws) items.push({ label: kw, kind: "kw" });
       }
@@ -731,12 +785,14 @@ window.DbConsole = (() => {
     let schemaChanged = false;
     try {
       for (const sql of sqlList) {
+        if (c.disposed) break;
         const started = Date.now();
         const res = await c.ctx.api.dbQuery(c.tab.sourceId, sql, c.tab.db, c.tab.schema, 1000, {
           queryId: c.activeQueryId,
           timeoutMs: QUERY_TIMEOUT_MS,
           transactionId: c.tab.transactionId || undefined,
         });
+        if (c.disposed) break;
         if (res && res.cancelled) {
           c.ctx.toast("查询已停止", "info", 1800);
           break;
@@ -751,18 +807,20 @@ window.DbConsole = (() => {
         if (!res.ok) break; // 出错即停（与 PyCharm 默认一致）
       }
     } catch (error) {
-      c.ctx.showErrorToast("查询失败", error.message || String(error));
+      if (!c.disposed) c.ctx.showErrorToast("查询失败", error.message || String(error));
     } finally {
       c.running = false;
       c.activeQueryId = null;
       c.cancelRequested = false;
-      c.el.classList.remove("running");
-      updateTransactionControls(c);
-      if (schemaChanged) {
-        // 建表 / 改表后刷新补全与未知表判断用的表清单
-        c.columnsCache.clear();
-        c.fkCache.clear();
-        loadCompletionTables(c);
+      if (!c.disposed) {
+        c.el.classList.remove("running");
+        updateTransactionControls(c);
+        if (schemaChanged) {
+          // 建表 / 改表后刷新补全与未知表判断用的表清单
+          c.columnsCache.clear();
+          c.fkCache.clear();
+          loadCompletionTables(c);
+        }
       }
     }
   }
@@ -784,7 +842,27 @@ window.DbConsole = (() => {
   // 结果标签页：新结果插到最左并激活；可切换 / 关闭
   // ---------------------------------------------------------------------------
 
+  function evictOldResults(c) {
+    while (c.results.length > MAX_RESULTS) {
+      let evictIdx = -1;
+      for (let i = c.results.length - 1; i >= 0; i--) {
+        if (!(c.results[i].grid && c.results[i].grid.isDirty())) {
+          evictIdx = i;
+          break;
+        }
+      }
+      if (evictIdx < 0) break; // 全部有未提交修改时不强行丢弃
+      const [evicted] = c.results.splice(evictIdx, 1);
+      if (evicted.grid) evicted.grid.dispose();
+      const tNodes = tabsEl(c).querySelectorAll(".dbr-tab");
+      const pNodes = panesEl(c).querySelectorAll(".dbr-pane");
+      if (tNodes[evictIdx]) tNodes[evictIdx].remove();
+      if (pNodes[evictIdx]) pNodes[evictIdx].remove();
+    }
+  }
+
   function addResult(c, rec) {
+    if (c.disposed) return;
     c.results.unshift(rec);
     c.activeResult = 0;
     c.resultsEl.hidden = false;
@@ -809,6 +887,7 @@ window.DbConsole = (() => {
         body.innerHTML = miniGrid(rec);
       }
     }
+    evictOldResults(c);
     c.el.querySelector(".dbc-wrap").classList.add("has-results");
     renumberResults(c);
     activateResult(c, 0);

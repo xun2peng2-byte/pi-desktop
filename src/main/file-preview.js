@@ -60,26 +60,63 @@ function looksBinary(buffer) {
 }
 
 function createFilePreviewService({ fs, path, platform = process.platform, git = null }) {
-  const byToken = new Map(); // token → { file, dir }
+  const byToken = new Map(); // token → { file, dir, owners: Set<number> }
   const byFile = new Map(); // 规范化路径 → token
+  const tokensByOwner = new Map(); // senderId → Set<token>
 
   const fileKey = (file) => (platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file));
 
-  function register(file) {
+  function register(file, ownerId = null) {
     const key = fileKey(file);
-    const existing = byFile.get(key);
-    if (existing && byToken.has(existing)) return existing;
-    const token = crypto.randomBytes(12).toString("hex");
-    byToken.set(token, { file: path.resolve(file), dir: path.dirname(path.resolve(file)) });
-    byFile.set(key, token);
+    let token = byFile.get(key);
+    if (!token || !byToken.has(token)) {
+      token = crypto.randomBytes(12).toString("hex");
+      const resolved = path.resolve(file);
+      byToken.set(token, { file: resolved, dir: path.dirname(resolved), owners: new Set() });
+      byFile.set(key, token);
+    }
+    if (Number.isInteger(ownerId)) {
+      byToken.get(token).owners.add(ownerId);
+      let owned = tokensByOwner.get(ownerId);
+      if (!owned) {
+        owned = new Set();
+        tokensByOwner.set(ownerId, owned);
+      }
+      owned.add(token);
+    }
     return token;
   }
 
-  function release(token) {
+  function release(token, ownerId = null) {
     const entry = byToken.get(token);
     if (!entry) return;
+    if (Number.isInteger(ownerId) && entry.owners.size) {
+      entry.owners.delete(ownerId);
+      const owned = tokensByOwner.get(ownerId);
+      if (owned) {
+        owned.delete(token);
+        if (!owned.size) tokensByOwner.delete(ownerId);
+      }
+      if (entry.owners.size > 0) return;
+    } else {
+      for (const id of entry.owners) {
+        const owned = tokensByOwner.get(id);
+        if (owned) {
+          owned.delete(token);
+          if (!owned.size) tokensByOwner.delete(id);
+        }
+      }
+    }
     byToken.delete(token);
     if (byFile.get(fileKey(entry.file)) === token) byFile.delete(fileKey(entry.file));
+  }
+
+  function clearOwner(ownerId) {
+    if (!Number.isInteger(ownerId)) return;
+    const owned = tokensByOwner.get(ownerId);
+    if (!owned) return;
+    for (const token of [...owned]) release(token, ownerId);
+    tokensByOwner.delete(ownerId);
   }
 
   function resourceUrl(token, file) {
@@ -227,15 +264,35 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
       } catch {
         return new Response("Bad Request", { status: 400 });
       }
+      const isInsideDir = (candidate, dir) => {
+        const normTarget = platform === "win32" ? candidate.toLowerCase() : candidate;
+        const normDir = platform === "win32" ? dir.toLowerCase() : dir;
+        return normTarget === normDir || normTarget.startsWith(normDir.endsWith(path.sep) ? normDir : normDir + path.sep);
+      };
       const target = path.resolve(entry.dir, relative);
-      const normTarget = platform === "win32" ? target.toLowerCase() : target;
-      const normDir = platform === "win32" ? entry.dir.toLowerCase() : entry.dir;
-      const inside = normTarget === normDir || normTarget.startsWith(normDir.endsWith(path.sep) ? normDir : normDir + path.sep);
-      if (!relative || !inside) return new Response("Forbidden", { status: 403 });
-      const ext = extensionOf(target, path);
+      if (!relative || !isInsideDir(target, entry.dir)) return new Response("Forbidden", { status: 403 });
+      let fetchTarget = target;
+      if (fs && fs.promises && typeof fs.promises.realpath === "function") {
+        let realDir;
+        let realTarget;
+        try {
+          [realDir, realTarget] = await Promise.all([
+            fs.promises.realpath(entry.dir),
+            fs.promises.realpath(target),
+          ]);
+        } catch (error) {
+          if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+            return new Response("Not Found", { status: 404 });
+          }
+          return new Response("Forbidden", { status: 403 });
+        }
+        if (!isInsideDir(realTarget, realDir)) return new Response("Forbidden", { status: 403 });
+        fetchTarget = realTarget;
+      }
+      const ext = extensionOf(fetchTarget, path);
       let response;
       try {
-        response = await net.fetch(pathToFileURL(target).toString(), {
+        response = await net.fetch(pathToFileURL(fetchTarget).toString(), {
           headers: request.headers.has("range") ? { range: request.headers.get("range") } : undefined,
         });
       } catch {
@@ -264,18 +321,19 @@ function createFilePreviewService({ fs, path, platform = process.platform, git =
     };
   }
 
-  return { register, release, describe, stat, write, base, list, createProtocolHandler };
+  return { register, release, clearOwner, describe, stat, write, base, list, createProtocolHandler };
 }
 
 function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
   const failure = (error) => ({ ok: false, error: errorText(error) });
+  const ownerOf = (event) => (event && event.sender && Number.isInteger(event.sender.id) ? event.sender.id : null);
 
-  ipcMain.handle("files:preview", async (_event, payload) => {
+  ipcMain.handle("files:preview", async (event, payload) => {
     try {
       const resolved = await resolveTarget(payload);
       if (resolved.result) return resolved.result;
       if (resolved.info.isDir) return { ok: false, isDir: true, resolved: resolved.info.resolved };
-      const token = service.register(resolved.info.resolved);
+      const token = service.register(resolved.info.resolved, ownerOf(event));
       const result = await service.describe(token);
       return { ...result, line: resolved.info.line || null };
     } catch (error) {
@@ -290,8 +348,8 @@ function registerFilePreviewIpc({ ipcMain, service, resolveTarget }) {
     }
   });
   ipcMain.handle("files:previewStat", (_event, token) => service.stat(String(token || "")));
-  ipcMain.handle("files:previewRelease", (_event, token) => {
-    service.release(String(token || ""));
+  ipcMain.handle("files:previewRelease", (event, token) => {
+    service.release(String(token || ""), ownerOf(event));
     return { ok: true };
   });
   ipcMain.handle("files:previewWrite", async (_event, payload) => {

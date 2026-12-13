@@ -217,6 +217,7 @@ function sessionFileOf(value) {
 class RemoteControlManager {
   constructor(options) {
     this.configStore = options.configStore;
+    this.codec = options.codec || null;
     this.sendToRenderer = options.sendToRenderer;
     this.getSnapshot = options.getSnapshot;
     this.getNavigation = options.getNavigation;
@@ -343,6 +344,29 @@ class RemoteControlManager {
     if (typeof this.sendToRenderer === "function") this.sendToRenderer("remote-control:status", this.status());
   }
 
+  encodePairingSecret(secret) {
+    if (this.codec && typeof this.codec.encrypt === "function") {
+      try {
+        return { secretEncrypted: this.codec.encrypt(secret) };
+      } catch {
+        // 系统加密不可用（如无桌面密钥环环境）时退回明文以保持兼容
+      }
+    }
+    return { secret };
+  }
+
+  decodePairingSecret(storedPairing) {
+    if (!storedPairing || typeof storedPairing !== "object") return "";
+    if (storedPairing.secretEncrypted && this.codec && typeof this.codec.decrypt === "function") {
+      try {
+        return this.codec.decrypt(storedPairing.secretEncrypted) || "";
+      } catch {
+        return "";
+      }
+    }
+    return typeof storedPairing.secret === "string" ? storedPairing.secret : "";
+  }
+
   persist() {
     this.configStore.update((value) => {
       const previous = value.remoteControl || {};
@@ -354,7 +378,7 @@ class RemoteControlManager {
         muteWhenFocused: this.muteWhenFocused,
         pairing: this.pairing ? {
           sessionId: this.pairing.sessionId,
-          secret: this.pairing.secret,
+          ...this.encodePairingSecret(this.pairing.secret),
           relayUrls: this.pairing.relayUrls,
           expiresAt: this.pairing.expiresAt,
         } : null,
@@ -422,12 +446,14 @@ class RemoteControlManager {
 
   async resume() {
     const saved = this.configStore.read().remoteControl || {};
-    if (this.pairing || !saved.pairing || !saved.pairing.sessionId || !saved.pairing.secret) return this.status();
+    const savedSecret = this.decodePairingSecret(saved.pairing);
+    if (this.pairing || !saved.pairing || !saved.pairing.sessionId || !savedSecret) return this.status();
     if (saved.pairing.expiresAt <= this.now()) return this.status();
     if (!this.WebSocket) return this.status();
     const revision = this.pairingRevision;
-    const pairing = await this.buildPairing(saved.pairing.relayUrls || [], saved.pairing);
-    if (revision !== this.pairingRevision || this.configStore.read().remoteControl?.pairing?.secret !== saved.pairing.secret) return this.status();
+    const pairing = await this.buildPairing(saved.pairing.relayUrls || [], { ...saved.pairing, secret: savedSecret });
+    const latestSecret = this.decodePairingSecret(this.configStore.read().remoteControl?.pairing);
+    if (revision !== this.pairingRevision || latestSecret !== savedSecret) return this.status();
     this.pairing = pairing;
     this.connectAll();
     this.ensureHeartbeat();
@@ -508,6 +534,8 @@ class RemoteControlManager {
 
   onOpen(url, socket) {
     if (this.sockets.get(url) !== socket || !this.pairing) return;
+    const meta = this.socketMeta.get(url);
+    if (meta) meta.alive = true;
     this.lastError = "";
     this.reconnectAttempt = 0;
     // hello 对老中继完全兼容：老 join 校验只看 sessionId+role，多余字段直接忽略。
@@ -553,7 +581,18 @@ class RemoteControlManager {
       this.heartbeatTimer = null;
       if (!this.pairing) return;
       if (!this.sockets.size) this.connectAll();
-      for (const url of this.sockets.keys()) this.sendTo(url, { type: "ping" });
+      for (const [url, socket] of [...this.sockets.entries()]) {
+        if (!socketOpen(socket)) continue;
+        const meta = this.socketMeta.get(url);
+        if (meta && meta.alive === false) {
+          // 上一轮心跳未收到 pong：判定半开僵尸连接，强制关闭并触发退避重连
+          try { if (typeof socket.close === "function") socket.close(); } catch { /* ignore */ }
+          this.onClose(url, socket);
+          continue;
+        }
+        if (meta) meta.alive = false;
+        this.sendTo(url, { type: "ping" });
+      }
       this.ensureHeartbeat();
     }, HEARTBEAT_MS);
     if (this.heartbeatTimer && typeof this.heartbeatTimer.unref === "function") this.heartbeatTimer.unref();
@@ -577,8 +616,12 @@ class RemoteControlManager {
   sendTo(url, payload) {
     const socket = this.sockets.get(url);
     if (!socketOpen(socket)) return false;
-    socket.send(JSON.stringify(payload));
-    return true;
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   broadcastPlain(payload) {

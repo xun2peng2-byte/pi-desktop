@@ -116,7 +116,6 @@ async function loadStartupAppearance(initial) {
 
 async function boot() {
   api.onEvent(handleEvent);
-  renderThemePicker();
   updateSoundButton();
   const info = await api.init();
   state.systemProxyEnabled = info.systemProxyEnabled === true;

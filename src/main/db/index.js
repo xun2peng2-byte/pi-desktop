@@ -71,6 +71,7 @@ const { discoverProjects } = require("./discovery");
 const { listIndexes } = require("./structure");
 
 const AI_TIMEOUT_MS = 120000;
+const AI_IDLE_TTL_MS = 5 * 60 * 1000;
 const AGENT_QUERY_TIMEOUT_MS = 30000;
 const AGENT_WRITE_TIMEOUT_MS = 120000;
 const AGENT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -90,6 +91,7 @@ let loadConfigRef = null;
 let saveConfigRef = null;
 let secretCodecRef = null;
 let sendToRendererRef = null;
+let getProxyEnvRef = () => ({});
 
 function loadSources() {
   const cfg = loadConfigRef();
@@ -579,9 +581,12 @@ async function runAgentReadOnly(entry, sql, { maxRows, execute } = {}) {
     await adapter.run(raw, begin);
     try {
       if (kind === "postgres") await adapter.run(raw, `SET LOCAL statement_timeout = '${AGENT_QUERY_TIMEOUT_MS}ms'`);
-      return await run();
-    } finally {
+      const result = await run();
       await adapter.run(raw, "ROLLBACK");
+      return result;
+    } catch (err) {
+      await adapter.run(raw, "ROLLBACK").catch(() => {});
+      throw err;
     }
   } finally {
     if (kind === "oracle") raw.inTx = false;
@@ -659,8 +664,27 @@ const databaseAgentBridge = new DatabaseAgentBridge({
 // AI SQL：专用 pi RPC 频道（独立于聊天会话，不污染对话）
 // ---------------------------------------------------------------------------
 
-let aiChannel = null; // { client, busy }
+let aiChannel = null; // { client, idleTimer }
 let aiSqlQueue = Promise.resolve();
+
+function clearAiIdleTimer() {
+  if (aiChannel && aiChannel.idleTimer) {
+    clearTimeout(aiChannel.idleTimer);
+    aiChannel.idleTimer = null;
+  }
+}
+
+function scheduleAiIdleStop() {
+  clearAiIdleTimer();
+  if (!aiChannel) return;
+  const target = aiChannel;
+  target.idleTimer = setTimeout(() => {
+    if (aiChannel !== target) return;
+    aiChannel = null;
+    try { target.client.stop(); } catch { /* ignore */ }
+  }, AI_IDLE_TTL_MS);
+  if (typeof target.idleTimer.unref === "function") target.idleTimer.unref();
+}
 
 function extractAssistantText(message) {
   if (!message || !Array.isArray(message.content)) return "";
@@ -668,17 +692,19 @@ function extractAssistantText(message) {
 }
 
 async function ensureAiClient() {
+  clearAiIdleTimer();
   if (aiChannel && aiChannel.client.running) return aiChannel;
   const cliPath = resolvePiCli();
   if (!cliPath) throw new Error("找不到 pi CLI，无法使用 AI 生成 SQL");
   const client = new PiRpcClient();
-  client.start({ cwd: app.getPath("userData"), cliPath });
+  const proxyEnv = typeof getProxyEnvRef === "function" ? (getProxyEnvRef() || {}) : {};
+  client.start({ cwd: app.getPath("userData"), cliPath, env: proxyEnv });
   const res = await client.sendCommand({ type: "get_state" }, { timeoutMs: 30000 });
   if (!res.success) {
     client.stop();
     throw new Error(res.error || "pi 启动失败");
   }
-  aiChannel = { client };
+  aiChannel = { client, idleTimer: null };
   return aiChannel;
 }
 
@@ -693,29 +719,47 @@ function performAiSql({ question, dialect, database, schemaText, errorSql, error
     const prompt = buildAiPrompt({ question, dialect, database, schemaText, errorSql, errorMessage });
     return new Promise((resolve, reject) => {
       let text = "";
+      let settled = false;
       const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
         cleanup();
         client.stop();
-        if (aiChannel?.client === client) aiChannel = null;
+        if (typeof aiChannel !== "undefined" && aiChannel?.client === client) aiChannel = null;
         reject(new Error("AI 生成超时（120s）"));
       }, AI_TIMEOUT_MS);
+      const onExit = (info) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (typeof aiChannel !== "undefined" && aiChannel?.client === client) aiChannel = null;
+        const detail = info && info.stderr ? `：${String(info.stderr).trim().slice(-300)}` : "";
+        reject(new Error(`AI SQL 进程异常退出${detail}`));
+      };
       const onEvent = (msg) => {
+        if (settled) return;
         if (msg.type === "message_end" && msg.message && msg.message.role === "assistant") {
           text += extractAssistantText(msg.message);
         } else if (msg.type === "agent_end") {
+          settled = true;
           cleanup();
+          if (typeof scheduleAiIdleStop === "function") scheduleAiIdleStop();
           resolve({ raw: text, sql: extractSql(text) });
         }
       };
       const cleanup = () => {
         clearTimeout(timer);
         client.off("event", onEvent);
+        client.off("exit", onExit);
       };
       client.on("event", onEvent);
+      client.once("exit", onExit);
       client.sendCommand({ type: "prompt", message: prompt }).catch((err) => {
+        if (settled) return;
+        settled = true;
         cleanup();
         client.stop();
-        if (aiChannel?.client === client) aiChannel = null;
+        if (typeof aiChannel !== "undefined" && aiChannel?.client === client) aiChannel = null;
         reject(new Error(err.message || "AI 请求发送失败"));
       });
     });
@@ -764,7 +808,7 @@ function fail(err) {
 
 function registerIpc(options) {
   const {
-    loadConfig, saveConfig, sendToRenderer, secretCodec,
+    loadConfig, saveConfig, sendToRenderer, secretCodec, getProxyEnv,
     ipc = ipcMain,
     electronApp = app,
     fileSystem = fs,
@@ -776,6 +820,7 @@ function registerIpc(options) {
   saveConfigRef = saveConfig;
   secretCodecRef = secretCodec;
   sendToRendererRef = sendToRenderer || null;
+  getProxyEnvRef = typeof getProxyEnv === "function" ? getProxyEnv : () => ({});
   registerAdapterKinds(adapters);
   consoleTransactions = createConsoleTransactions({ adapters, sourceById, effectiveConfig, applySessionScope, enqueueQuery });
 
@@ -1111,6 +1156,7 @@ function shutdown() {
   agentPool.shutdown();
   databaseAgentBridge.shutdown().catch(() => {});
   if (aiChannel) {
+    clearAiIdleTimer();
     try { aiChannel.client.stop(); } catch { /* ignore */ }
     aiChannel = null;
   }

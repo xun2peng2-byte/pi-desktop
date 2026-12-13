@@ -49,16 +49,20 @@ function scheduleUpdateChecks(checkForUpdatesAndNotify) {
   setInterval(() => checkForUpdatesAndNotify(), 10 * 60 * 1000);
 }
 
-async function initializeStartup(options) {
-  const {
-    app, BrowserWindow, nativeImage, path, processRef = process, startup, createWindow, devReloader,
-    restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures, prepareMcpAuth,
-    smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
-    startAgentBridges, sendToRenderer, silentTest, appRoot, configureSystemProxy, resolveStartupCwd, preparePiRuntime,
-  } = options;
+async function initializeStartup(rawOptions) {
+  const { app, BrowserWindow, nativeImage, path, processRef = process, createWindow, silentTest, appRoot } = rawOptions;
   configureMacApp({ app, nativeImage, path, processRef, silentTest, appRoot });
   // 先开窗再配置代理：代理探测（scutil 三秒超时 + 多端口探测）不应阻塞首帧。
   createWindow();
+  const options = typeof rawOptions.initServices === "function"
+    ? { ...rawOptions, ...(rawOptions.initServices() || {}) }
+    : rawOptions;
+  const {
+    startup, devReloader,
+    restartRecoveryStore, channelManager, resolvePiCli, applyPiRuntimePatches, reportPatchFailures, prepareMcpAuth,
+    smokeLog, prepareProject, piMaintenance, checkForUpdatesAndNotify,
+    startAgentBridges, sendToRenderer, configureSystemProxy, resolveStartupCwd, preparePiRuntime,
+  } = options;
   // 代理探测与本机准备并行：只有可能联网的运行时修复和频道启动（继承代理环境）需要等它。
   // 探测失败只降级为直连并提示，不能让后续桥接、恢复与预热全部停摆。
   const proxyReady = Promise.resolve().then(configureSystemProxy).catch((error) => {
@@ -124,32 +128,76 @@ async function initializeStartup(options) {
   });
 }
 
+const SHUTDOWN_TIMEOUT_MS = 2500;
+
 function registerShutdown(options) {
-  const { app, processRef = process, devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager, visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager, externalMcp, piWorkerBridge, piWorkerManager, remoteControl, channelManager, confirmExit } = options;
+  const {
+    app, processRef = process, confirmExit, shutdownTimeoutMs = SHUTDOWN_TIMEOUT_MS,
+  } = options;
+  let shutdownStarted = false;
+  let shutdownCompleted = false;
+
   app.on("window-all-closed", () => {
     if (processRef.platform !== "darwin") app.quit();
   });
   app.on("before-quit", (event) => {
-    if (typeof confirmExit === "function" && !confirmExit()) {
-      event.preventDefault();
+    if (shutdownCompleted) return;
+    if (shutdownStarted) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
       return;
     }
+    if (typeof confirmExit === "function" && !confirmExit()) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      return;
+    }
+    shutdownStarted = true;
+    const current = typeof options.getServices === "function"
+      ? { ...options, ...(options.getServices() || {}) }
+      : options;
+    const {
+      devReloader, piMaintenance, frontendPackager, sitePublisher, dbManager,
+      visionBridge, browserManager, imageGenerationBridge, artifactBridge, memoryService, sshManager,
+      externalMcp, piWorkerBridge, piWorkerManager, remoteControl, channelManager, terminalManager,
+    } = current;
     if (devReloader) devReloader.stop();
-    piMaintenance.shutdown();
-    frontendPackager.shutdown();
+    if (piMaintenance) piMaintenance.shutdown();
+    if (frontendPackager) frontendPackager.shutdown();
     if (sitePublisher) sitePublisher.shutdown();
-    dbManager.shutdown();
-    visionBridge.shutdown().catch(() => {});
-    browserManager.close().catch(() => {});
-    imageGenerationBridge.shutdown().catch(() => {});
-    if (artifactBridge) artifactBridge.shutdown().catch(() => {});
-    if (memoryService) memoryService.shutdown().catch(() => {});
-    sshManager.shutdown().catch(() => {});
-    if (externalMcp) externalMcp.shutdown().catch(() => {});
-    if (piWorkerBridge) piWorkerBridge.shutdown().catch(() => {});
+    if (dbManager) dbManager.shutdown();
     if (piWorkerManager) piWorkerManager.shutdown();
     if (remoteControl) remoteControl.shutdown();
-    channelManager.killAllChannels();
+    if (terminalManager) terminalManager.killAll();
+    if (channelManager) channelManager.killAllChannels();
+
+    const asyncTasks = [
+      visionBridge?.shutdown?.(),
+      browserManager?.close?.(),
+      imageGenerationBridge?.shutdown?.(),
+      artifactBridge?.shutdown?.(),
+      memoryService?.shutdown?.(),
+      sshManager?.shutdown?.(),
+      externalMcp?.shutdown?.(),
+      piWorkerBridge?.shutdown?.(),
+    ]
+      .filter((task) => task && typeof task.then === "function")
+      .map((task) => task.catch(() => {}));
+
+    if (!asyncTasks.length || !event || typeof event.preventDefault !== "function" || typeof app.quit !== "function") {
+      shutdownCompleted = true;
+      return;
+    }
+
+    event.preventDefault();
+    let timer = null;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(100, Number(shutdownTimeoutMs) || SHUTDOWN_TIMEOUT_MS));
+      if (typeof timer.unref === "function") timer.unref();
+    });
+    Promise.race([Promise.allSettled(asyncTasks), deadline]).finally(() => {
+      if (timer) clearTimeout(timer);
+      shutdownCompleted = true;
+      app.quit();
+    });
   });
 }
 

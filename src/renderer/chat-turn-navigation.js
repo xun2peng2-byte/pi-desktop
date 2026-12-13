@@ -123,6 +123,7 @@ function syncTurnNavigation(options = {}) {
 }
 
 function updateActiveTurnFromScroll(options = {}) {
+  if (!turnNavOpen) return;
   const mounted = turnBlocks().filter((block) => block.el && block.el.isConnected);
   if (!mounted.length) {
     setActiveTurn(null);
@@ -139,7 +140,7 @@ function updateActiveTurnFromScroll(options = {}) {
 }
 
 function scheduleActiveTurnUpdate() {
-  if (turnNavScrollFrame) return;
+  if (!turnNavOpen || turnNavScrollFrame) return;
   turnNavScrollFrame = requestAnimationFrame(() => {
     turnNavScrollFrame = 0;
     updateActiveTurnFromScroll();

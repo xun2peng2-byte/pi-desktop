@@ -14,7 +14,11 @@ const DISK_CACHE_LIMIT = 64;
 const DISK_CACHE_VERSION = 4;
 const PERSIST_DELAY_MS = 50;
 const DISPLAY_ENTRY_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
+const FILE_CHANGE_TOOLS = new Set(["edit", "write", "apply_patch"]);
 const HIDDEN_USER_PREFIXES = [NOTICE_PREFIX, RESTART_NOTICE_PREFIX, LEGACY_NOTICE_PREFIX];
+const SCAN_BUFFER_FAST_LIMIT = 2 * 1024 * 1024;
+const COALESCE_GAP_BYTES = 64 * 1024;
+const COALESCE_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 // 仅随内存索引存活，不写进磁盘索引。带有 details、嵌套调用等额外数据时仍从原文件取。
 const toolHeaders = new WeakMap();
 const TOOL_HEADER_FIELDS = new Set(["role", "toolCallId", "toolName", "timestamp", "isError"]);
@@ -65,12 +69,37 @@ class SessionHistoryStore {
     if (!snapshot.fileChangeReads.has(key)) {
       const branch = leafId ? buildBranch(snapshot.entryById, leafId) : snapshot.branchEntries;
       const read = (async () => {
+        const candidateResultIds = new Set();
+        const candidates = [];
+        for (const entry of branch) {
+          const isFileCall = entry.hasFileToolCall === true
+            || (entry.hasFileToolCall === undefined && entry.toolCallIds && entry.toolCallIds.length > 0);
+          if (isFileCall) {
+            candidates.push(entry);
+            if (entry.toolCallIds) {
+              for (const id of entry.toolCallIds) candidateResultIds.add(id);
+            }
+          } else if (entry.hasNestedCalls || (entry.toolCallId && candidateResultIds.has(entry.toolCallId))) {
+            candidates.push(entry);
+          }
+        }
+        if (!candidates.length) return [];
         const collector = createFileChangeCollector();
         const handle = await fsp.open(file, "r");
         try {
-          for (const entry of branch) {
-            if (!(entry.toolCallIds && entry.toolCallIds.length) && !entry.hasNestedCalls && !collector.needsResult(entry.toolCallId)) continue;
-            collector.accept(await readMessageFromHandle(handle, entry, false));
+          const spans = coalesceDescriptorSpans(candidates);
+          for (const span of spans) {
+            const buffer = Buffer.allocUnsafe(span.end - span.start);
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, span.start);
+            if (bytesRead !== buffer.length) throw new Error("会话历史读取不完整");
+            for (const entry of span.entries) {
+              const isFileCall = entry.hasFileToolCall === true
+                || (entry.hasFileToolCall === undefined && entry.toolCallIds && entry.toolCallIds.length > 0);
+              if (!isFileCall && !entry.hasNestedCalls && !collector.needsResult(entry.toolCallId)) continue;
+              const start = entry.offset - span.start;
+              const slice = buffer.subarray(start, start + entry.length);
+              collector.accept(entryToMessage(JSON.parse(slice.toString("utf8")), entry, false));
+            }
           }
           return collector.records();
         } finally { await handle.close(); }
@@ -200,6 +229,7 @@ class SessionHistoryStore {
         if (this.persistWrites.get(snapshot.file) === write) this.persistWrites.delete(snapshot.file);
       });
     }, PERSIST_DELAY_MS);
+    if (typeof timer.unref === "function") timer.unref();
     this.persistPending.set(snapshot.file, { timer });
   }
   /** @private 保持最近使用顺序，并回收不活跃索引。 */
@@ -376,6 +406,7 @@ function describeEntry(entry, offset, length) {
     hasDisplayText: !!(message && ["user", "assistant"].includes(message.role) && messageHasText(message)),
     toolCallId: message && message.role === "toolResult" && typeof message.toolCallId === "string" ? message.toolCallId : null,
     toolCallIds: toolCalls.map((part) => part.id),
+    hasFileToolCall: toolCalls.some((part) => FILE_CHANGE_TOOLS.has(part.name)),
     hasNestedCalls: !!(message && message.role === "toolResult" && message.nestedCalls && Array.isArray(message.nestedCalls.calls)),
     outputLineCount: message && ["toolResult", "bashExecution"].includes(message.role) ? messageLineCount(message) : 0,
     firstKeptEntryId: entry.firstKeptEntryId || null,
@@ -456,11 +487,60 @@ async function readPage(snapshot, endExclusive, pageSize, options = {}) {
   };
 }
 
+/** 将相邻或接近的条目字节区间合并为少量连续读块，保持原条目顺序。 */
+function coalesceDescriptorSpans(descriptors) {
+  const spans = [];
+  for (const descriptor of descriptors) {
+    const start = descriptor.offset;
+    const end = descriptor.offset + descriptor.length;
+    const last = spans[spans.length - 1];
+    if (last && start >= last.end && start - last.end <= COALESCE_GAP_BYTES && end - last.start <= COALESCE_MAX_CHUNK_BYTES) {
+      last.end = end;
+      last.entries.push(descriptor);
+    } else {
+      spans.push({ start, end, entries: [descriptor] });
+    }
+  }
+  return spans;
+}
+
 /** @param {string} file 会话文件；@param {object[]} descriptors 当前页字节范围。 */
 async function readMessages(file, descriptors, lazyTools = true) {
+  if (!descriptors.length) return [];
+  const results = new Array(descriptors.length);
+  const toRead = [];
+  for (let index = 0; index < descriptors.length; index++) {
+    const descriptor = descriptors[index];
+    const header = lazyTools && toolHeaders.get(descriptor);
+    if (header) results[index] = lazyToolMessage(header, descriptor);
+    else toRead.push({ index, descriptor });
+  }
+  if (!toRead.length) return results;
   const handle = await fsp.open(file, "r");
   try {
-    return await Promise.all(descriptors.map((descriptor) => readMessageFromHandle(handle, descriptor, lazyTools)));
+    const spans = [];
+    for (const item of toRead) {
+      const start = item.descriptor.offset;
+      const end = start + item.descriptor.length;
+      const last = spans[spans.length - 1];
+      if (last && start >= last.end && start - last.end <= COALESCE_GAP_BYTES && end - last.start <= COALESCE_MAX_CHUNK_BYTES) {
+        last.end = end;
+        last.items.push(item);
+      } else {
+        spans.push({ start, end, items: [item] });
+      }
+    }
+    for (const span of spans) {
+      const buffer = Buffer.allocUnsafe(span.end - span.start);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, span.start);
+      if (bytesRead !== buffer.length) throw new Error("会话历史读取不完整");
+      for (const { index, descriptor } of span.items) {
+        const start = descriptor.offset - span.start;
+        const slice = buffer.subarray(start, start + descriptor.length);
+        results[index] = entryToMessage(JSON.parse(slice.toString("utf8")), descriptor, lazyTools);
+      }
+    }
+    return results;
   } finally {
     await handle.close();
   }
@@ -476,16 +556,6 @@ function rememberToolHeader(descriptor, message) {
 
 function lazyToolMessage(header, descriptor) {
   return { ...header, content: [], __historyEntryId: descriptor.id, __outputLineCount: descriptor.outputLineCount };
-}
-
-/** @param {import("fs/promises").FileHandle} handle 文件句柄；@param {object} descriptor 条目索引；@param {boolean} lazyTools 是否延迟工具正文。 */
-async function readMessageFromHandle(handle, descriptor, lazyTools) {
-  const header = lazyTools && toolHeaders.get(descriptor);
-  if (header) return lazyToolMessage(header, descriptor);
-  const buffer = Buffer.allocUnsafe(descriptor.length);
-  const { bytesRead } = await handle.read(buffer, 0, buffer.length, descriptor.offset);
-  if (bytesRead !== buffer.length) throw new Error("会话历史读取不完整");
-  return entryToMessage(JSON.parse(buffer.toString("utf8")), descriptor, lazyTools);
 }
 
 /** @param {object} entry 会话条目；@param {object} descriptor 索引描述；@param {boolean} lazyTools 是否延迟工具正文。 */
@@ -537,8 +607,51 @@ function messageLineCount(message) {
   return count;
 }
 
+function createAbortError() {
+  const error = new Error("The operation was aborted");
+  error.name = "AbortError";
+  error.code = "ABORT_ERR";
+  return error;
+}
+
+function scanBufferLines(buffer, startOffset, visit) {
+  let cursor = 0;
+  let newline = buffer.indexOf(10, cursor);
+  while (newline !== -1) {
+    visit(stripCarriageReturn(buffer.subarray(cursor, newline)), startOffset + cursor, newline - cursor);
+    cursor = newline + 1;
+    newline = buffer.indexOf(10, cursor);
+  }
+  if (cursor < buffer.length) {
+    visit(stripCarriageReturn(buffer.subarray(cursor)), startOffset + cursor, buffer.length - cursor);
+  }
+}
+
+async function readRangeBuffer(file, start, length, signal) {
+  if (signal?.aborted) throw createAbortError();
+  if (start === 0) {
+    const raw = await fsp.readFile(file, signal ? { signal } : undefined);
+    return raw.length > length ? raw.subarray(0, length) : raw;
+  }
+  const handle = await fsp.open(file, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(length);
+    let total = 0;
+    while (total < length) {
+      if (signal?.aborted) throw createAbortError();
+      const { bytesRead } = await handle.read(buffer, total, length - total, start + total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    return total === length ? buffer : buffer.subarray(0, total);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * 以 Buffer 为单位切分 JSONL，避免一次性读取整个大会话文件。
+ * 中小文件（<= 2MB）直接按单次缓冲扫描，避免为每个小会话建立 ReadStream 与异步迭代器开销。
  * @param {string} file 文件路径。
  * @param {(line: Buffer, offset: number, length: number) => void} visit 行处理函数。
  */
@@ -546,6 +659,13 @@ async function scanLines(file, visit, options = {}) {
   const start = Number.isSafeInteger(options.start) ? options.start : 0;
   const endExclusive = Number.isSafeInteger(options.endExclusive) ? options.endExclusive : null;
   if (endExclusive !== null && endExclusive <= start) return;
+  if (options.signal?.aborted) throw createAbortError();
+  if (endExclusive !== null && endExclusive - start <= SCAN_BUFFER_FAST_LIMIT) {
+    const buffer = await readRangeBuffer(file, start, endExclusive - start, options.signal);
+    if (options.signal?.aborted) throw createAbortError();
+    scanBufferLines(buffer, start, visit);
+    return;
+  }
   const stream = fs.createReadStream(file, {
     start,
     signal: options.signal,

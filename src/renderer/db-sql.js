@@ -36,26 +36,20 @@ window.DbSql = (() => {
     return kwSet;
   }
 
+  const ESC_RE = /[&<>]/;
   function esc(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const str = String(s);
+    if (!ESC_RE.test(str)) return str;
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
   // 单遍词法：注释 / 字符串 / 引号标识符 / 数字 / 关键字 / 函数
-  const TOKEN_RE = new RegExp(
-    [
-      /(?<comment>--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)/,
-      /(?<dq>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)/,
-      /(?<str>'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")/,
-      /(?<qident>`[^`]*`)/,
-      /(?<num>\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/,
-      /(?<word>[A-Za-z_][A-Za-z0-9_$]*)/,
-      /(?<op><>|!=|>=|<=|::|:=|[-+*/%<>=~!@#&|^?:;,.()])/,
-    ]
-      .map((r) => r.source)
-      .join("|"),
-    "g"
-  );
-  const TSQL_TOKEN_RE = /(?<comment>--[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>[Nn]?'(?:[^']|'')*'|"(?:[^"]|"")*")|(?<qident>\[(?:[^\]]|\]\])*\])|(?<num>0[xX][0-9A-Fa-f]*|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(?<word>[@#]{0,2}[A-Za-z_][A-Za-z0-9_$]*)|(?<op><>|!=|>=|<=|[-+*/%<>=~!@#&|^?:;,.()])/g;
+  // 使用位置捕获组替代命名捕获组（避免为每个 token 分配 m.groups 对象）
+  // 标准 SQL：1=comment, 2=dq, 3=str, 4=qident, 5=num, 6=word, 7=op
+  const TOKEN_RE = /(--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)|('(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")|(`[^`]*`)|(\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([A-Za-z_][A-Za-z0-9_$]*)|(<>|!=|>=|<=|::|:=|[-+*/%<>=~!@#&|^?:;,.()])/g;
+  // T-SQL：1=comment, 2=str, 3=qident, 4=num, 5=word, 6=op
+  const TSQL_TOKEN_RE = /(--[^\n]*|\/\*[\s\S]*?\*\/)|([Nn]?'(?:[^']|'')*'|"(?:[^"]|"")*")|(\[(?:[^\]]|\]\])*\])|(0[xX][0-9A-Fa-f]*|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([@#]{0,2}[A-Za-z_][A-Za-z0-9_$]*)|(<>|!=|>=|<=|[-+*/%<>=~!@#&|^?:;,.()])/g;
+  const HAS_WITH_RE = /\bWITH\b/i;
 
   function blockCommentEnd(sql, start) {
     const markers = /\/\*|\*\//g;
@@ -68,77 +62,155 @@ window.DbSql = (() => {
     return sql.length;
   }
 
-  function* tokensFor(sql, dialect) {
-    if (dialect !== "mssql") { TOKEN_RE.lastIndex = 0; yield* sql.matchAll(TOKEN_RE); return; }
-    TSQL_TOKEN_RE.lastIndex = 0;
-    for (let token; (token = TSQL_TOKEN_RE.exec(sql)); ) {
-      if (token.groups.comment?.startsWith("/*")) {
-        TSQL_TOKEN_RE.lastIndex = blockCommentEnd(sql, token.index);
-        token[0] = sql.slice(token.index, TSQL_TOKEN_RE.lastIndex);
-      }
-      yield token;
-    }
+  function collectCteNames(sql, dialect) {
+    if (!HAS_WITH_RE.test(sql)) return null;
+    const masked = mask(sql, dialect);
+    const ctes = new Set();
+    const withRe = /\bWITH\s+(?:RECURSIVE\s+)?([A-Za-z_][A-Za-z0-9_$]*)/gi;
+    let m;
+    while ((m = withRe.exec(masked))) ctes.add(m[1].toLowerCase());
+    const commaRe = /,\s*([A-Za-z_][A-Za-z0-9_$]*)\s+AS\s*\(/gi;
+    while ((m = commaRe.exec(masked))) ctes.add(m[1].toLowerCase());
+    return ctes.size ? ctes : null;
   }
 
   /**
-   * highlight(sql, dialect, { knownTables })：knownTables（小写表名 Set）非空时，
+   * highlight(sql, dialect, { knownTables, outUnknown })：knownTables（小写表名 Set）非空时，
    * FROM / JOIN / UPDATE / INTO 后面不存在的表名加波浪线（PyCharm 的 unresolved table）。
+   * 单遍词法完成高亮与未知表收集，避免重复扫全文与分配 named groups 对象。
    */
   function highlight(sql, dialect, opts) {
     const kws = keywordsFor(dialect);
-    const flagged = opts && opts.knownTables && opts.knownTables.size
-      ? new Set(unknownTableTokens(sql, dialect, opts.knownTables).map((t) => t.index))
-      : null;
-    let html = "";
+    const known = opts && opts.knownTables && opts.knownTables.size ? opts.knownTables : null;
+    const outUnknown = opts && Array.isArray(opts.outUnknown) ? opts.outUnknown : null;
+    const ctes = known ? collectCteNames(sql, dialect) : null;
+    const isMssql = dialect === "mssql";
+    const re = isMssql ? TSQL_TOKEN_RE : TOKEN_RE;
+    re.lastIndex = 0;
+    const chunks = [];
     let last = 0;
-    for (const m of tokensFor(sql, dialect)) {
-      if (m.index > last) html += esc(sql.slice(last, m.index));
-      const g = m.groups || {};
-      if (g.comment != null) html += `<span class="sql-cm">${esc(g.comment)}</span>`;
-      else if (g.dq != null) html += `<span class="sql-st">${esc(g.dq)}</span>`;
-      else if (g.str != null) html += `<span class="sql-st">${esc(g.str)}</span>`;
-      else if (g.qident != null) html += `<span class="sql-id">${esc(g.qident)}</span>`;
-      else if (g.num != null) html += `<span class="sql-nm">${esc(g.num)}</span>`;
-      else if (g.word != null) {
-        const up = g.word.toUpperCase();
-        if (flagged && flagged.has(m.index)) html += `<span class="sql-unknown">${esc(g.word)}</span>`;
-        else if (kws.has(up)) html += `<span class="sql-kw">${esc(g.word)}</span>`;
-        else if (sql[m.index + m[0].length] === "(") html += `<span class="sql-fn">${esc(g.word)}</span>`;
-        else html += esc(g.word);
-      } else if (g.op != null) {
-        html += g.op === ";" ? `<span class="sql-punc">${esc(g.op)}</span>` : esc(g.op);
+    let expect = false;
+    let m;
+    while ((m = re.exec(sql))) {
+      const idx = m.index;
+      let raw = m[0];
+      let comment = m[1];
+      let dq;
+      let str;
+      let qident;
+      let num;
+      let word;
+      let op;
+      if (isMssql) {
+        if (comment !== undefined && comment.charCodeAt(0) === 47 && comment.charCodeAt(1) === 42) {
+          re.lastIndex = blockCommentEnd(sql, idx);
+          raw = sql.slice(idx, re.lastIndex);
+          comment = raw;
+        }
+        str = m[2];
+        qident = m[3];
+        num = m[4];
+        word = m[5];
+        op = m[6];
+      } else {
+        dq = m[2];
+        str = m[3];
+        qident = m[4];
+        num = m[5];
+        word = m[6];
+        op = m[7];
       }
-      last = m.index + m[0].length;
+      if (idx > last) chunks.push(esc(sql.slice(last, idx)));
+      if (comment !== undefined) {
+        chunks.push(`<span class="sql-cm">${esc(comment)}</span>`);
+      } else if (dq !== undefined) {
+        expect = false;
+        chunks.push(`<span class="sql-st">${esc(dq)}</span>`);
+      } else if (str !== undefined) {
+        expect = false;
+        chunks.push(`<span class="sql-st">${esc(str)}</span>`);
+      } else if (qident !== undefined) {
+        expect = false;
+        chunks.push(`<span class="sql-id">${esc(qident)}</span>`);
+      } else if (num !== undefined) {
+        expect = false;
+        chunks.push(`<span class="sql-nm">${esc(num)}</span>`);
+      } else if (word !== undefined) {
+        const up = word.toUpperCase();
+        let isUnknown = false;
+        if (known) {
+          if (TABLE_LEAD.has(up)) {
+            expect = true;
+          } else if (expect) {
+            expect = false;
+            const next = sql[idx + raw.length];
+            const lower = word.toLowerCase();
+            if (
+              next !== "." && next !== "(" &&
+              !kws.has(up) &&
+              !(ctes && ctes.has(lower)) &&
+              !known.has(lower) &&
+              !SYSTEM_TABLE_RE.test(word) &&
+              !(idx > 0 && sql[idx - 1] === ".")
+            ) {
+              isUnknown = true;
+              if (outUnknown) outUnknown.push({ name: word, index: idx });
+            }
+          }
+        }
+        if (isUnknown) chunks.push(`<span class="sql-unknown">${esc(word)}</span>`);
+        else if (kws.has(up)) chunks.push(`<span class="sql-kw">${esc(word)}</span>`);
+        else if (sql[idx + raw.length] === "(") chunks.push(`<span class="sql-fn">${esc(word)}</span>`);
+        else chunks.push(esc(word));
+      } else if (op !== undefined) {
+        expect = false;
+        chunks.push(op === ";" ? `<span class="sql-punc">;</span>` : esc(op));
+      }
+      last = idx + raw.length;
     }
-    if (last < sql.length) html += esc(sql.slice(last));
-    return html;
+    if (last < sql.length) chunks.push(esc(sql.slice(last)));
+    return chunks.join("");
   }
 
   /** 去掉字符串/注释，便于语句边界识别（保留位置：用空格等长替换） */
   /** keepIdent：保留双引号 / 方括号标识符（结构解析用；MySQL 的双引号字符串也会被保留，但只影响表名识别） */
   function mask(sql, dialect, keepIdent) {
     if (dialect === "mssql") return maskTsql(sql, keepIdent);
-    return sql.replace(TOKEN_RE, (m, ...rest) => {
-      const g = rest[rest.length - 1] || {};
-      if (keepIdent && g.str != null && m[0] === '"') return m;
-      if (g.comment != null || g.str != null || g.dq != null) return " ".repeat(m.length);
+    TOKEN_RE.lastIndex = 0;
+    return sql.replace(TOKEN_RE, (m, comment, dq, str) => {
+      if (keepIdent && str !== undefined && m.charCodeAt(0) === 34) return m;
+      if (comment !== undefined || str !== undefined || dq !== undefined) return " ".repeat(m.length);
       return m;
     });
   }
 
   /** T-SQL has escaped brackets, nested comments, #temp names and no backslash string escape. */
   function maskTsql(sql, keepIdent) {
-    let output = "";
+    const chunks = [];
     let end = 0;
-    for (const token of tokensFor(sql, "mssql")) {
-      output += sql.slice(end, token.index);
-      const groups = token.groups;
-      const ident = groups.qident != null || (groups.str != null && token[0][0] === '"');
-      output += groups.comment != null || groups.str != null || groups.qident != null
-        ? (keepIdent && ident ? token[0] : token[0].replace(/[^\r\n]/g, " ")) : token[0];
-      end = token.index + token[0].length;
+    TSQL_TOKEN_RE.lastIndex = 0;
+    let token;
+    while ((token = TSQL_TOKEN_RE.exec(sql))) {
+      const idx = token.index;
+      let raw = token[0];
+      const comment = token[1];
+      if (comment !== undefined && comment.charCodeAt(0) === 47 && comment.charCodeAt(1) === 42) {
+        TSQL_TOKEN_RE.lastIndex = blockCommentEnd(sql, idx);
+        raw = sql.slice(idx, TSQL_TOKEN_RE.lastIndex);
+      }
+      const str = token[2];
+      const qident = token[3];
+      if (idx > end) chunks.push(sql.slice(end, idx));
+      const ident = qident !== undefined || (str !== undefined && raw.charCodeAt(0) === 34);
+      chunks.push(
+        comment !== undefined || str !== undefined || qident !== undefined
+          ? (keepIdent && ident ? raw : raw.replace(/[^\r\n]/g, " "))
+          : raw
+      );
+      end = idx + raw.length;
     }
-    return output + sql.slice(end);
+    if (end < sql.length) chunks.push(sql.slice(end));
+    return chunks.join("");
   }
 
   function splitTsqlBatches(sql) {
@@ -350,25 +422,32 @@ window.DbSql = (() => {
   function unknownTableTokens(sql, dialect, known) {
     if (!known || !known.size) return [];
     const kws = keywordsFor(dialect);
-    const masked = mask(sql, dialect);
-    const ctes = new Set();
-    for (const m of masked.matchAll(/\bWITH\s+(?:RECURSIVE\s+)?([A-Za-z_][A-Za-z0-9_$]*)/gi)) ctes.add(m[1].toLowerCase());
-    for (const m of masked.matchAll(/,\s*([A-Za-z_][A-Za-z0-9_$]*)\s+AS\s*\(/gi)) ctes.add(m[1].toLowerCase());
+    const ctes = collectCteNames(sql, dialect);
+    const isMssql = dialect === "mssql";
+    const re = isMssql ? TSQL_TOKEN_RE : TOKEN_RE;
+    re.lastIndex = 0;
     const out = [];
     let expect = false;
-    for (const m of tokensFor(sql, dialect)) {
-      const g = m.groups || {};
-      if (g.comment != null) continue;
-      if (g.word != null) {
-        const up = g.word.toUpperCase();
+    let m;
+    while ((m = re.exec(sql))) {
+      const comment = m[1];
+      if (comment !== undefined) {
+        if (isMssql && comment.charCodeAt(0) === 47 && comment.charCodeAt(1) === 42) {
+          re.lastIndex = blockCommentEnd(sql, m.index);
+        }
+        continue;
+      }
+      const word = isMssql ? m[5] : m[6];
+      if (word !== undefined) {
+        const up = word.toUpperCase();
         if (TABLE_LEAD.has(up)) { expect = true; continue; }
         if (expect) {
           expect = false;
           const next = sql[m.index + m[0].length];
-          const lower = g.word.toLowerCase();
-          if (next === "." || next === "(" || kws.has(up) || ctes.has(lower) || known.has(lower) || SYSTEM_TABLE_RE.test(g.word)) continue;
+          const lower = word.toLowerCase();
+          if (next === "." || next === "(" || kws.has(up) || (ctes && ctes.has(lower)) || known.has(lower) || SYSTEM_TABLE_RE.test(word)) continue;
           if (m.index > 0 && sql[m.index - 1] === ".") continue;
-          out.push({ name: g.word, index: m.index });
+          out.push({ name: word, index: m.index });
         }
         continue;
       }
@@ -429,16 +508,30 @@ window.DbSql = (() => {
 
   function format(sql, dialect) {
     const kws = keywordsFor(dialect);
+    const isMssql = dialect === "mssql";
+    const re = isMssql ? TSQL_TOKEN_RE : TOKEN_RE;
+    re.lastIndex = 0;
     const tokens = [];
-    for (const m of tokensFor(sql, dialect)) {
-      const g = m.groups || {};
-      if (g.comment != null) { tokens.push({ t: "comment", v: m[0] }); continue; }
-      if (g.word != null && kws.has(g.word.toUpperCase())) tokens.push({ t: "kw", v: g.word.toUpperCase() });
-      else if (g.op === ",") tokens.push({ t: "comma", v: "," });
-      else if (g.op === "(") tokens.push({ t: "open", v: "(" });
-      else if (g.op === ")") tokens.push({ t: "close", v: ")" });
-      else if (g.op === ";") tokens.push({ t: "semi", v: ";" });
-      else tokens.push({ t: "raw", v: m[0] });
+    let m;
+    while ((m = re.exec(sql))) {
+      let raw = m[0];
+      const comment = m[1];
+      if (comment !== undefined) {
+        if (isMssql && comment.charCodeAt(0) === 47 && comment.charCodeAt(1) === 42) {
+          re.lastIndex = blockCommentEnd(sql, m.index);
+          raw = sql.slice(m.index, re.lastIndex);
+        }
+        tokens.push({ t: "comment", v: raw });
+        continue;
+      }
+      const word = isMssql ? m[5] : m[6];
+      const op = isMssql ? m[6] : m[7];
+      if (word !== undefined && kws.has(word.toUpperCase())) tokens.push({ t: "kw", v: word.toUpperCase() });
+      else if (op === ",") tokens.push({ t: "comma", v: "," });
+      else if (op === "(") tokens.push({ t: "open", v: "(" });
+      else if (op === ")") tokens.push({ t: "close", v: ")" });
+      else if (op === ";") tokens.push({ t: "semi", v: ";" });
+      else tokens.push({ t: "raw", v: raw });
     }
     // 合并相邻词判断两词子句（GROUP BY / LEFT JOIN 等）
     const lines = [];

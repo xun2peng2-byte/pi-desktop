@@ -236,67 +236,128 @@
 
   const TOKEN_RE = /[A-Za-z0-9_À-ɏ]+|\s+|[\s\S]/gu;
   const MAX_WORD_TOKENS = 400;
+  const MAX_WORD_DP_CELLS = 40000;
 
   /**
-   * 词级差异：按单词 / 空白 / 单个符号（中文按单字）切分后求 LCS，返回两侧不同部分的字符区间。
-   * 行太长或两行几乎完全不同时返回 null（整行高亮已足够，词级只会制造噪音）。
+   * 词级差异：按单词 / 空白 / 单个符号（中文按单字）切分后先裁剪公共前后缀，再对中间差异段用一维扁平
+   * Uint16Array 求 LCS，返回两侧不同部分的字符区间（语义与全量 DP 完全一致，大幅降低分配与运算量）。
    */
   function wordDiff(oldText, newText) {
-    const a = String(oldText).match(TOKEN_RE) || [];
-    const b = String(newText).match(TOKEN_RE) || [];
-    if (!a.length || !b.length || a.length > MAX_WORD_TOKENS || b.length > MAX_WORD_TOKENS) return null;
+    const oldStr = String(oldText);
+    const newStr = String(newText);
+    if (oldStr === newStr) return null;
+    const a = oldStr.match(TOKEN_RE) || [];
+    const b = newStr.match(TOKEN_RE) || [];
     const n = a.length;
     const m = b.length;
-    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
+    if (!n || !m || n > MAX_WORD_TOKENS || m > MAX_WORD_TOKENS) return null;
+
+    // 裁剪公共前缀与公共后缀，显著缩小 DP 矩阵尺寸
+    let prefix = 0;
+    let prefixChars = 0;
+    let prefixVisible = 0;
+    const minLen = Math.min(n, m);
+    while (prefix < minLen && a[prefix] === b[prefix]) {
+      const tok = a[prefix];
+      prefixChars += tok.length;
+      if (tok.trim()) prefixVisible += tok.length;
+      prefix++;
     }
-    const common = dp[0][0];
-    const commonChars = (() => {
-      let chars = 0;
-      let i = 0;
-      let j = 0;
-      while (i < n && j < m) {
-        if (a[i] === b[j]) {
-          if (a[i].trim()) chars += a[i].length;
-          i++;
-          j++;
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-        else j++;
-      }
-      return chars;
-    })();
-    const visible = (tokens) => tokens.reduce((sum, t) => sum + (t.trim() ? t.length : 0), 0);
-    if (!common || commonChars < 0.3 * Math.max(visible(a), visible(b))) return null;
-    const oldRanges = [];
-    const newRanges = [];
+    let suffix = 0;
+    let suffixVisible = 0;
+    while (suffix < minLen - prefix && a[n - 1 - suffix] === b[m - 1 - suffix]) {
+      const tok = a[n - 1 - suffix];
+      if (tok.trim()) suffixVisible += tok.length;
+      suffix++;
+    }
+
+    const rn = n - prefix - suffix;
+    const rm = m - prefix - suffix;
+    if (rn * rm > MAX_WORD_DP_CELLS) return null;
+
+    let visibleA = prefixVisible + suffixVisible;
+    for (let i = 0; i < rn; i++) {
+      const tok = a[prefix + i];
+      if (tok.trim()) visibleA += tok.length;
+    }
+    let visibleB = prefixVisible + suffixVisible;
+    for (let j = 0; j < rm; j++) {
+      const tok = b[prefix + j];
+      if (tok.trim()) visibleB += tok.length;
+    }
+
     const push = (ranges, start, end) => {
+      if (end <= start) return;
       const last = ranges[ranges.length - 1];
       if (last && last[1] === start) last[1] = end;
       else ranges.push([start, end]);
     };
+
+    // 纯插入或纯删除（中间段一侧为空）：无需分配 DP 矩阵
+    if (rn === 0 || rm === 0) {
+      const common = prefix + suffix;
+      const commonChars = prefixVisible + suffixVisible;
+      if (!common || commonChars < 0.3 * Math.max(visibleA, visibleB)) return null;
+      const oldRanges = [];
+      const newRanges = [];
+      if (rn > 0) {
+        let len = 0;
+        for (let i = 0; i < rn; i++) len += a[prefix + i].length;
+        push(oldRanges, prefixChars, prefixChars + len);
+      } else if (rm > 0) {
+        let len = 0;
+        for (let j = 0; j < rm; j++) len += b[prefix + j].length;
+        push(newRanges, prefixChars, prefixChars + len);
+      }
+      return { oldRanges, newRanges };
+    }
+
+    const cols = rm + 1;
+    const dp = new Uint16Array((rn + 1) * cols);
+    for (let i = rn - 1; i >= 0; i--) {
+      const ai = a[prefix + i];
+      const rowOff = i * cols;
+      const nextOff = rowOff + cols;
+      for (let j = rm - 1; j >= 0; j--) {
+        if (ai === b[prefix + j]) {
+          dp[rowOff + j] = dp[nextOff + j + 1] + 1;
+        } else {
+          const down = dp[nextOff + j];
+          const right = dp[rowOff + j + 1];
+          dp[rowOff + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    const common = prefix + suffix + dp[0];
+    let commonChars = prefixVisible + suffixVisible;
+    const oldRanges = [];
+    const newRanges = [];
     let i = 0;
     let j = 0;
-    let oi = 0;
-    let nj = 0;
-    while (i < n || j < m) {
-      if (i < n && j < m && a[i] === b[j]) {
-        oi += a[i].length;
-        nj += b[j].length;
+    let oi = prefixChars;
+    let nj = prefixChars;
+    while (i < rn || j < rm) {
+      if (i < rn && j < rm && a[prefix + i] === b[prefix + j]) {
+        const tok = a[prefix + i];
+        if (tok.trim()) commonChars += tok.length;
+        oi += tok.length;
+        nj += tok.length;
         i++;
         j++;
-      } else if (j >= m || (i < n && dp[i + 1][j] >= dp[i][j + 1])) {
-        push(oldRanges, oi, oi + a[i].length);
-        oi += a[i].length;
+      } else if (j >= rm || (i < rn && dp[(i + 1) * cols + j] >= dp[i * cols + j + 1])) {
+        const tok = a[prefix + i];
+        push(oldRanges, oi, oi + tok.length);
+        oi += tok.length;
         i++;
       } else {
-        push(newRanges, nj, nj + b[j].length);
-        nj += b[j].length;
+        const tok = b[prefix + j];
+        push(newRanges, nj, nj + tok.length);
+        nj += tok.length;
         j++;
       }
     }
+    if (!common || commonChars < 0.3 * Math.max(visibleA, visibleB)) return null;
     return { oldRanges, newRanges };
   }
 

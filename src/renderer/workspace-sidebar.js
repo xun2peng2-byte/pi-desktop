@@ -1251,6 +1251,8 @@ async function deleteSession(session) {
   state.runningSessions.delete(file);
   state.runDetails.delete(file);
   state.runStarts.delete(file);
+  state.lastEventSeqByFile?.delete(file);
+  if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(file);
   if (state.pinned.has(file)) {
     const list = await api.setSessionPinned(file, false);
     if (Array.isArray(list)) state.pinned = new Set(list);
@@ -1349,6 +1351,8 @@ async function cleanupEmptySession(prev, { force = false } = {}) {
     if ((!result.deleted && !result.missing) || (!force && prev.file === state.activeFile)) return;
     if (state.runningSessions.has(prev.file)) return;
     pendingStubs.delete(prev.file);
+    state.lastEventSeqByFile?.delete(prev.file);
+    if (typeof pruneSessionRunMetrics === "function") pruneSessionRunMetrics(prev.file);
     if (state.sessions.some((s) => s.file === prev.file)) {
       state.sessions = state.sessions.filter((s) => s.file !== prev.file);
       renderSessionList();
@@ -1550,6 +1554,7 @@ let pendingNewSessionPrev = null;
 
 /** 项目/会话导航取代了乐观新会话；返回新建前的真实会话快照供调用方清理。 */
 function invalidatePendingNewSession() {
+  if (typeof sessionSwitchSeq === "number") sessionSwitchSeq++;
   if (!state.sessionPreparing && !pendingNewSessionFile) return null;
   sessionPrepareSeq++;
   const file = pendingNewSessionFile;
@@ -1686,6 +1691,9 @@ els.btnNewChat.addEventListener("click", () => {
 
 let sessionSwitching = false;
 let sessionSwitchPromise = null;
+let sessionSwitchSeq = 0;
+let queuedSwitchFile = null;
+let queuedSwitchPromise = null;
 
 /** 索引页的历史元数据（去掉 messages，与 bundle history 同形）。 */
 function pageHistoryMeta(page) {
@@ -1738,15 +1746,29 @@ async function openSessionFromNotification(file) {
 
 /** 切换到指定会话；返回是否成功（已在该会话也算成功） */
 async function switchToSession(file) {
+  if (typeof searchJumpTimer !== "undefined" && searchJumpTimer) {
+    clearInterval(searchJumpTimer);
+    searchJumpTimer = null;
+  }
   if (state.activeFile === file && !state.projectConnecting) return true;
-  // 连续点击标签时排队到当前切换完成；返回失败会被标签层当作失效会话并删除。
+  // 连续点击会话时合并为只切到最新目标，避免中间会话串行触发多次 IPC 与全量重建。
   if (sessionSwitching && sessionSwitchPromise) {
-    return sessionSwitchPromise.then(() => switchToSession(file));
+    queuedSwitchFile = file;
+    if (!queuedSwitchPromise) {
+      queuedSwitchPromise = sessionSwitchPromise.then(() => {
+        const nextFile = queuedSwitchFile;
+        queuedSwitchFile = null;
+        queuedSwitchPromise = null;
+        return nextFile ? switchToSession(nextFile) : true;
+      });
+    }
+    return queuedSwitchPromise;
   }
   sessionSwitching = true;
   let resolveSessionSwitch;
   const switchDone = new Promise((resolve) => { resolveSessionSwitch = resolve; });
   sessionSwitchPromise = switchDone;
+  const startConnectSeq = typeof projectConnectSeq === "number" ? projectConnectSeq : null;
   let operation = null;
   let completed = false;
   let renderedHistoryPage = null;
@@ -1760,7 +1782,13 @@ async function switchToSession(file) {
   };
   try {
     const interruptedPrev = invalidatePendingNewSession();
+    // invalidatePendingNewSession 会推进 sessionSwitchSeq，更新本次切换的有效代次。
+    const activeToken = ++sessionSwitchSeq;
+    const isActiveSwitch = () =>
+      activeToken === sessionSwitchSeq
+      && (startConnectSeq === null || projectConnectSeq === startConnectSeq);
     if (!(await ensureProjectReady())) return false;
+    if (!isActiveSwitch()) return false;
     // 用户刚关闭了当前活动会话的标签 → 该会话即使有未发送附件/识图等待也算空会话
     const closeForced = forceCleanupFile != null && forceCleanupFile === state.activeFile;
     forceCleanupFile = null;
@@ -1771,7 +1799,7 @@ async function switchToSession(file) {
     if (typeof setTimeout === "function") {
       loadingTimer = setTimeout(() => {
         loadingTimer = null;
-        if (!completed && !renderedHistoryPage && sessionPreparePromise === operation) {
+        if (!completed && !renderedHistoryPage && sessionPreparePromise === operation && isActiveSwitch()) {
           showChatLoading("正在加载会话…");
         }
       }, 220);
@@ -1786,7 +1814,7 @@ async function switchToSession(file) {
         adoptFreshHistoryPage(file, response.page);
         return;
       }
-      if (sessionPreparePromise !== operation) return;
+      if (sessionPreparePromise !== operation || !isActiveSwitch()) return;
       clearLoadingTimer();
       if (listed && listed.cwd && listed.cwd !== state.cwd) {
         state.cwd = listed.cwd;
@@ -1824,6 +1852,7 @@ async function switchToSession(file) {
       }
       completed = true;
       clearLoadingTimer();
+      if (sessionPreparePromise !== operation || !isActiveSwitch()) return false;
       if (res && res.ok) {
         const freshPage = latestHistoryPage;
         const bundleTotal = res.data && res.data.history ? res.data.history.total : NaN;

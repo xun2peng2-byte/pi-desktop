@@ -151,7 +151,7 @@ function loadAppearanceMirror() {
   let accent = null;
   try { accent = JSON.parse(localStorage.getItem("piDesktop.accent") || "null"); } catch { /* ignore */ }
   return normalizeAppearanceState({
-    activeTheme: localStorage.getItem("piDesktop.theme") || "dark",
+    activeTheme: localStorage.getItem("piDesktop.theme") || "system",
     accent,
   });
 }
@@ -222,6 +222,29 @@ function contentSurfaceOpacity(surfaceOpacity) {
   );
 }
 
+let wallpaperStylesLoaded = false;
+function ensureWallpaperStyles() {
+  if (wallpaperStylesLoaded) return Promise.resolve();
+  if (typeof document === "undefined" || !document.head) return Promise.resolve();
+  if (document.querySelector('link[href="styles-wallpaper.css"]')) {
+    wallpaperStylesLoaded = true;
+    return Promise.resolve();
+  }
+  wallpaperStylesLoaded = true;
+  if (window.LazyPanels && typeof LazyPanels.loadStyle === "function") {
+    return LazyPanels.loadStyle("styles-wallpaper.css").catch(() => { wallpaperStylesLoaded = false; });
+  }
+  return new Promise((resolve) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "styles-wallpaper.css";
+    link.dataset.lazyPanelStyle = "styles-wallpaper.css";
+    link.addEventListener("load", resolve, { once: true });
+    link.addEventListener("error", () => { wallpaperStylesLoaded = false; resolve(); }, { once: true });
+    document.head.appendChild(link);
+  });
+}
+
 function applyWallpaper() {
   const root = document.documentElement;
   const style = root.style;
@@ -233,6 +256,8 @@ function applyWallpaper() {
     syncImmersiveMode(false);
     return;
   }
+
+  ensureWallpaperStyles();
 
   const size = background.fit === "stretch" ? "100% 100%" : background.fit === "tile" ? "auto" : background.fit;
   style.setProperty("--wallpaper-image", `url("${background.image.dataUrl}")`);
@@ -333,7 +358,8 @@ function hydrateAppearance(value, options = {}) {
   appearanceState = next;
   applyAppearance();
   saveAppearanceMirror();
-  renderThemePicker();
+  renderGeneralThemeCards();
+  if (els.themePopover && !els.themePopover.classList.contains("hidden")) renderThemePicker();
   if (options.renderManager !== false && appearanceManagerIsOpen()) renderAppearanceManager();
 }
 
@@ -364,7 +390,10 @@ function updateAppearance(mutator, options = {}) {
   appearanceState = normalizeAppearanceState(appearanceState);
   applyAppearance();
   saveAppearanceMirror();
-  if (options.renderPicker !== false) renderThemePicker();
+  if (options.renderPicker !== false) {
+    renderGeneralThemeCards();
+    if (els.themePopover && !els.themePopover.classList.contains("hidden")) renderThemePicker();
+  }
   if (options.renderManager && appearanceManagerIsOpen()) renderAppearanceManager();
   if (options.save !== false) scheduleAppearanceSave(Boolean(options.immediate));
 }
@@ -557,9 +586,11 @@ function closeAppearanceManager() {
 
 async function openAppearanceManager() {
   closeAllPopovers();
+  const tasks = [ensureWallpaperStyles()];
   if (window.LazyPanels && typeof LazyPanels.loadStyle === "function") {
-    try { await LazyPanels.loadStyle("styles-appearance.css"); } catch { /* 样式缺失仍允许展示弹窗 */ }
+    tasks.push(LazyPanels.loadStyle("styles-appearance.css").catch(() => {}));
   }
+  await Promise.all(tasks);
   renderAppearanceManager();
   els.appearanceOverlay.classList.remove("hidden");
 }
@@ -747,6 +778,7 @@ els.appearanceManage.addEventListener("click", openAppearanceManager);
 els.btnImmersive.addEventListener("click", toggleImmersiveMode);
 els.btnTheme.addEventListener("click", (event) => {
   event.stopPropagation();
+  ensureWallpaperStyles();
   const rect = els.btnTheme.getBoundingClientRect();
   renderThemePicker();
   togglePopover(els.themePopover, els.btnTheme);
@@ -761,4 +793,4 @@ els.btnTheme.addEventListener("click", (event) => {
 });
 
 applyAppearance();
-renderThemePicker();
+renderGeneralThemeCards();

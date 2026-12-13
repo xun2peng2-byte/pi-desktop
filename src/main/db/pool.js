@@ -60,7 +60,14 @@ function classifyConnError(err) {
 function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
   const conns = new Map();
   const pendingConnects = new Map(); // id -> Promise：并发 connect 去重
+  const connectGen = new Map(); // id -> number：断开/重连代次，防止在途建连覆盖或泄漏连接
   const IDLE_PING = idlePingMs || IDLE_PING_MS;
+
+  const bumpGen = (id) => {
+    const next = (connectGen.get(id) || 0) + 1;
+    connectGen.set(id, next);
+    return next;
+  };
 
   function status(id) {
     const c = conns.get(id);
@@ -89,11 +96,12 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
     try {
       return await p;
     } finally {
-      pendingConnects.delete(id);
+      if (pendingConnects.get(id) === p) pendingConnects.delete(id);
     }
   }
 
   async function doConnect(id) {
+    const gen = connectGen.get(id) || 0;
     const src = loadSource(id);
     const adapter = adapters[src.type];
     if (!adapter) throw new Error(`未知数据源类型：${src.type}`);
@@ -101,12 +109,22 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
     let raw;
     try {
       raw = await adapter.createRaw(effectiveConfig(src));
+      if ((connectGen.get(id) || 0) !== gen) {
+        try { adapter.closeRaw(raw); } catch { /* ignore */ }
+        raw = null;
+        throw new Error("连接已取消");
+      }
       // 驱动级 error 监听：连接被服务器/网络静默关闭时立即标记失效（pg 不监听会 uncaught 崩溃）
       if (adapter.attachErrorHandler) {
         adapter.attachErrorHandler(raw, (err) => markDead(id, raw, err));
       }
       const t = Date.now();
       const info = await probeVersion(adapter, raw);
+      if ((connectGen.get(id) || 0) !== gen) {
+        try { adapter.closeRaw(raw); } catch { /* ignore */ }
+        raw = null;
+        throw new Error("连接已取消");
+      }
       conns.set(id, {
         type: src.type,
         adapter,
@@ -123,8 +141,12 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
       });
       return { serverVersion: info };
     } catch (err) {
-      if (raw) adapter.closeRaw(raw);
-      conns.set(id, { type: src.type, adapter, raw: null, status: "error", error: err.message });
+      if (raw) {
+        try { adapter.closeRaw(raw); } catch { /* ignore */ }
+      }
+      if ((connectGen.get(id) || 0) === gen) {
+        conns.set(id, { type: src.type, adapter, raw: null, status: "error", error: err.message });
+      }
       throw err;
     }
   }
@@ -146,6 +168,8 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
   }
 
   async function disconnect(id) {
+    bumpGen(id);
+    pendingConnects.delete(id);
     const c = conns.get(id);
     if (c && c.raw) {
       try { c.adapter.closeRaw(c.raw); } catch { /* ignore */ }
@@ -166,6 +190,8 @@ function createPool({ loadSources, effectiveConfig, adapters, idlePingMs }) {
 
   /** 关闭旧连接并重建（失败抛错） */
   async function reconnect(id) {
+    bumpGen(id);
+    pendingConnects.delete(id);
     const c = conns.get(id);
     if (c && c.raw) {
       try { c.adapter.closeRaw(c.raw); } catch { /* ignore */ }

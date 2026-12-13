@@ -57,19 +57,26 @@ window.TerminalPanel = (() => {
     const observer = new ResizeObserver(() => scheduleFit(false));
     observer.observe($("terminal-stage"));
     window.addEventListener("pi:layout-resize-commit", () => scheduleFit(false, { immediate: true }));
-    new MutationObserver(() => {
-      const theme = terminalTheme();
-      const fontFamily = cssVar("--mono", "Consolas, monospace");
-      const immersive = document.documentElement.getAttribute("data-immersive") || "";
-      const themeSig = JSON.stringify(theme);
-      const appearanceChanged = themeSig !== lastThemeSig || fontFamily !== lastFontFamily;
-      const layoutChanged = fontFamily !== lastFontFamily || immersive !== lastImmersiveAttr;
-      if (!appearanceChanged && !layoutChanged) return;
-      lastThemeSig = themeSig;
-      lastFontFamily = fontFamily;
-      lastImmersiveAttr = immersive;
-      if (appearanceChanged) updateThemes(theme, fontFamily);
-      if (layoutChanged) scheduleFit(false, { immediate: true });
+    let themeSyncQueued = false;
+    new MutationObserver((records) => {
+      if (document.body?.classList.contains("col-resizing") && records.every((r) => r.attributeName === "style")) return;
+      if (themeSyncQueued) return;
+      themeSyncQueued = true;
+      requestAnimationFrame(() => {
+        themeSyncQueued = false;
+        const theme = terminalTheme();
+        const fontFamily = cssVar("--mono", "Consolas, monospace");
+        const immersive = document.documentElement.getAttribute("data-immersive") || "";
+        const themeSig = JSON.stringify(theme);
+        const appearanceChanged = themeSig !== lastThemeSig || fontFamily !== lastFontFamily;
+        const layoutChanged = fontFamily !== lastFontFamily || immersive !== lastImmersiveAttr;
+        if (!appearanceChanged && !layoutChanged) return;
+        lastThemeSig = themeSig;
+        lastFontFamily = fontFamily;
+        lastImmersiveAttr = immersive;
+        if (appearanceChanged) updateThemes(theme, fontFamily);
+        if (layoutChanged) scheduleFit(false, { immediate: true });
+      });
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
   }
 

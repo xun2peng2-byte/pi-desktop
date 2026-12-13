@@ -65,6 +65,19 @@ function isBlockedGenuiNavigation(details) {
   return current.startsWith("pi-genui:") && String(details.url || "") !== "pi-genui://runner/";
 }
 
+function isBlockedPreviewNavigation(details) {
+  if (!details || details.isMainFrame) return false;
+  const current = details.frame && typeof details.frame.url === "string" ? details.frame.url : "";
+  if (!current.startsWith("pi-preview:")) return false;
+  try {
+    const from = new URL(current);
+    const to = new URL(String(details.url || ""));
+    return to.protocol !== "pi-preview:" || to.hostname !== from.hostname;
+  } catch {
+    return true;
+  }
+}
+
 function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   const blockUntrusted = (event, url) => {
     if (!isTrustedRendererUrl(url, rendererFile)) event.preventDefault();
@@ -72,9 +85,11 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   webContents.on("will-navigate", blockUntrusted);
   webContents.on("will-redirect", blockUntrusted);
   // Artifact 沙箱 iframe 只能在自己的协议内跳转（版本切换），外链由宿主确认后交给系统浏览器。
-  // 智能界面沙箱 iframe 永远停在 pi-genui://runner/。
+  // 智能界面沙箱 iframe 永远停在 pi-genui://runner/；文件预览 iframe 限定在当前令牌来源内。
   webContents.on("will-frame-navigate", (details) => {
-    if (isBlockedArtifactNavigation(details) || isBlockedGenuiNavigation(details)) details.preventDefault();
+    if (isBlockedArtifactNavigation(details) || isBlockedGenuiNavigation(details) || isBlockedPreviewNavigation(details)) {
+      details.preventDefault();
+    }
   });
   webContents.setWindowOpenHandler(({ url }) => {
     const external = webUrl(url);
@@ -83,4 +98,4 @@ function protectWindowNavigation(webContents, { rendererFile, openExternal }) {
   });
 }
 
-module.exports = { httpsUrl, installIpcSenderGuard, isBlockedGenuiNavigation, isTrustedRendererUrl, protectWindowNavigation, webUrl };
+module.exports = { httpsUrl, installIpcSenderGuard, isBlockedGenuiNavigation, isBlockedPreviewNavigation, isTrustedRendererUrl, protectWindowNavigation, webUrl };

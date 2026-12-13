@@ -112,6 +112,22 @@ function createAcpStoppedError() {
   return error;
 }
 
+function quoteWinCmdArg(value) {
+  const text = String(value);
+  return /^[\w\-.:/\\@=]+$/.test(text) ? text : `"${text.replace(/"/g, '""')}"`;
+}
+
+function spawnAgyBinary(spawnFn, binaryPath, args, options, platform = process.platform) {
+  if (platform === "win32" && typeof binaryPath === "string" && /\.(?:cmd|bat)$/i.test(binaryPath)) {
+    const commandLine = `"${[binaryPath, ...(args || [])].map(quoteWinCmdArg).join(" ")}"`;
+    return spawnFn("cmd.exe", ["/d", "/s", "/c", commandLine], {
+      ...options,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawnFn(binaryPath, args, options);
+}
+
 function resolveAgyBinary({
   binaryPath = null,
   platform = process.platform,
@@ -124,7 +140,7 @@ function resolveAgyBinary({
   if (typeof env?.PI_DESKTOP_AGY_PATH === "string" && env.PI_DESKTOP_AGY_PATH.trim()) {
     candidates.push(env.PI_DESKTOP_AGY_PATH.trim());
   }
-  const names = platform === "win32" ? ["agy.cmd", "agy.exe", "agy"] : ["agy"];
+  const names = platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
   const pathEnv = String(env?.PATH || env?.Path || "");
   for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
     for (const name of names) candidates.push(path.join(dir, name));
@@ -657,8 +673,33 @@ class AcpBrainTranscriptReader {
     }
   }
 
-  readNewEvents() {
-    const delta = this._readDeltaBuffer();
+  async _readDeltaBufferAsync() {
+    if (!this.filePath) return null;
+    const fsp = this.fs && this.fs.promises;
+    if (!fsp || typeof fsp.stat !== "function" || typeof fsp.open !== "function") {
+      return this._readDeltaBuffer();
+    }
+    try {
+      const stat = await fsp.stat(this.filePath);
+      const size = stat && Number.isFinite(stat.size) ? stat.size : 0;
+      if (size < this.byteOffset) this.byteOffset = 0;
+      if (size <= this.byteOffset) return null;
+      const length = size - this.byteOffset;
+      const buf = Buffer.allocUnsafe(length);
+      const handle = await fsp.open(this.filePath, "r");
+      let bytesRead = 0;
+      try {
+        ({ bytesRead } = await handle.read(buf, 0, length, this.byteOffset));
+      } finally {
+        await handle.close();
+      }
+      return bytesRead > 0 ? buf.subarray(0, bytesRead) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _parseDeltaEvents(delta) {
     if (!delta || !delta.length) return [];
     const lastNewline = delta.lastIndexOf(0x0a);
     if (lastNewline < 0) return [];
@@ -720,6 +761,14 @@ class AcpBrainTranscriptReader {
     return events;
   }
 
+  readNewEvents() {
+    return this._parseDeltaEvents(this._readDeltaBuffer());
+  }
+
+  async readNewEventsAsync() {
+    return this._parseDeltaEvents(await this._readDeltaBufferAsync());
+  }
+
   fastForward() {
     this.readNewEvents();
   }
@@ -763,6 +812,9 @@ class AcpTranscriptMirror {
     this.acpSessionId = acpSessionId || null;
     this.headerWritten = false;
     this.lastEntryId = null;
+    this._dirCreated = false;
+    this._writeQueue = Promise.resolve();
+    this._pendingLines = [];
   }
 
   attachExisting({ filePath, cwd, acpSessionId, lastEntryId }) {
@@ -770,26 +822,77 @@ class AcpTranscriptMirror {
     this.cwd = cwd || this.cwd;
     this.acpSessionId = acpSessionId;
     this.headerWritten = true;
+    this._dirCreated = true;
     this.lastEntryId = lastEntryId || null;
+  }
+
+  _buildHeaderLine() {
+    const header = {
+      type: "session",
+      version: 3,
+      id: this.acpSessionId || makeEntryId(),
+      timestamp: new Date().toISOString(),
+      cwd: this.cwd,
+      acp: { backend: ANTIGRAVITY_PROVIDER_ID, sessionId: this.acpSessionId },
+    };
+    return `${JSON.stringify(header)}\n`;
+  }
+
+  _enqueueLine(line) {
+    const fsp = this.fs && this.fs.promises;
+    if (!fsp || typeof fsp.appendFile !== "function" || typeof fsp.mkdir !== "function") {
+      try {
+        if (!this._dirCreated) {
+          this.fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+          this._dirCreated = true;
+        }
+        this.fs.appendFileSync(this.filePath, line, "utf8");
+      } catch {
+        /* ignore mirror write errors */
+      }
+      return;
+    }
+    this._pendingLines.push(line);
+    const targetFile = this.filePath;
+    this._writeQueue = this._writeQueue.then(async () => {
+      if (!this._pendingLines.length) return;
+      const chunk = this._pendingLines.join("");
+      this._pendingLines.length = 0;
+      try {
+        if (!this._dirCreated) {
+          await fsp.mkdir(path.dirname(targetFile), { recursive: true });
+          this._dirCreated = true;
+        }
+        await fsp.appendFile(targetFile, chunk, "utf8");
+      } catch {
+        /* ignore mirror write errors */
+      }
+    });
+  }
+
+  flush() {
+    return this._writeQueue;
+  }
+
+  flushSync() {
+    if (!this.filePath || !this._pendingLines.length) return;
+    const chunk = this._pendingLines.join("");
+    this._pendingLines.length = 0;
+    try {
+      if (!this._dirCreated) {
+        this.fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        this._dirCreated = true;
+      }
+      this.fs.appendFileSync(this.filePath, chunk, "utf8");
+    } catch {
+      /* ignore mirror write errors */
+    }
   }
 
   ensureHeader() {
     if (this.headerWritten || !this.filePath) return;
-    try {
-      this.fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const header = {
-        type: "session",
-        version: 3,
-        id: this.acpSessionId || makeEntryId(),
-        timestamp: new Date().toISOString(),
-        cwd: this.cwd,
-        acp: { backend: ANTIGRAVITY_PROVIDER_ID, sessionId: this.acpSessionId },
-      };
-      this.fs.appendFileSync(this.filePath, `${JSON.stringify(header)}\n`, "utf8");
-      this.headerWritten = true;
-    } catch {
-      /* ignore mirror write errors */
-    }
+    this.headerWritten = true;
+    this._enqueueLine(this._buildHeaderLine());
   }
 
   append(record) {
@@ -803,11 +906,7 @@ class AcpTranscriptMirror {
       timestamp: record.timestamp || new Date().toISOString(),
     };
     this.lastEntryId = id;
-    try {
-      this.fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
-    } catch {
-      /* ignore mirror write errors */
-    }
+    this._enqueueLine(`${JSON.stringify(entry)}\n`);
     return entry;
   }
 
@@ -933,12 +1032,13 @@ class AntigravityAcpAdapter extends EventEmitter {
 
     this.stop();
     this.cwd = cwd;
+    this.stderrTail = [];
     this.binaryPath = resolvedBinary;
     if (sessionsRoot) this.sessionsRoot = sessionsRoot;
     if (VALID_ACP_MODES.includes(permissionMode)) this.preferredMode = permissionMode;
 
     const env = { ...process.env, ...(extraEnv || {}) };
-    this.proc = this.spawnFn(resolvedBinary, ["acp"], {
+    this.proc = spawnAgyBinary(this.spawnFn, resolvedBinary, ["acp"], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -946,6 +1046,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     });
 
     const proc = this.proc;
+    proc.stdin?.on?.("error", () => {});
     const decoder = new StringDecoder("utf8");
     let buffer = "";
 
@@ -1150,7 +1251,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._stopBrainTranscriptPolling();
     if (!this.brainReader || !(this.transcriptPollMs > 0)) return;
     this.brainPollTimer = setInterval(() => {
-      this._syncBrainTranscriptSteps(Date.now());
+      this._syncBrainTranscriptStepsAsync(Date.now());
     }, this.transcriptPollMs);
     if (typeof this.brainPollTimer.unref === "function") this.brainPollTimer.unref();
   }
@@ -1159,6 +1260,23 @@ class AntigravityAcpAdapter extends EventEmitter {
     if (!this.brainPollTimer) return;
     clearInterval(this.brainPollTimer);
     this.brainPollTimer = null;
+  }
+
+  async _syncBrainTranscriptStepsAsync(observedAt = Date.now()) {
+    if (this._brainPollInFlight) return 0;
+    const turn = this.activeTurn;
+    if (!turn || turn.usageRecorded || !this.brainReader || this.replayingHistory) return 0;
+    const reader = this.brainReader;
+    this._brainPollInFlight = true;
+    try {
+      const events = await reader.readNewEventsAsync();
+      if (!events.length || this.activeTurn !== turn || turn.usageRecorded || this.replayingHistory) return 0;
+      return this._applyBrainTranscriptEvents(turn, events, observedAt);
+    } catch {
+      return 0;
+    } finally {
+      this._brainPollInFlight = false;
+    }
   }
 
   _resolveConfigOptionId(categoryOrId) {
@@ -1462,6 +1580,10 @@ class AntigravityAcpAdapter extends EventEmitter {
     if (!turn || turn.usageRecorded || !this.brainReader || this.replayingHistory) return 0;
     const events = this.brainReader.readNewEvents();
     if (!events.length) return 0;
+    return this._applyBrainTranscriptEvents(turn, events, observedAt);
+  }
+
+  _applyBrainTranscriptEvents(turn, events, observedAt = Date.now()) {
     const currentModelId = this.acpState.currentModel?.id || "";
     const currentThinking = this._activeThinkingLevel();
     let added = 0;
@@ -2005,7 +2127,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._rpcRequest("session/prompt", {
       sessionId: this.sessionId,
       prompt: promptBlocks,
-    }).then((result) => {
+    }).then(async (result) => {
       this._stopBrainTranscriptPolling();
       const turn = this.activeTurn;
       const endedAt = Date.now();
@@ -2081,9 +2203,10 @@ class AntigravityAcpAdapter extends EventEmitter {
       const turnMessages = turn ? turn.messages : [];
       this.activeTurn = null;
       this.streaming = false;
+      await this.transcript?.flush();
       this.emit("event", { type: "agent_end", messages: turnMessages });
       this.emit("event", { type: "agent_settled" });
-    }).catch((error) => {
+    }).catch(async (error) => {
       this._stopBrainTranscriptPolling();
       if (!this.proc) return;
       const turn = this.activeTurn;
@@ -2185,6 +2308,7 @@ class AntigravityAcpAdapter extends EventEmitter {
       const turnMessages = turn ? turn.messages : [];
       this.activeTurn = null;
       this.streaming = false;
+      await this.transcript?.flush();
       this.emit("event", { type: "agent_end", messages: turnMessages, error: errMsg });
       this.emit("event", { type: "agent_settled", error: errMsg });
     });
@@ -2493,6 +2617,7 @@ class AntigravityAcpAdapter extends EventEmitter {
     this._stopBrainTranscriptPolling();
     if (!this.proc) return;
     this._flushInterruptedTurnUsage();
+    this.transcript?.flushSync?.();
     const proc = this.proc;
     this.proc = null;
     this.stoppedProc = proc;
@@ -2524,6 +2649,7 @@ module.exports = {
   AntigravityAcpAdapter,
   AcpTranscriptMirror,
   resolveAgyBinary,
+  spawnAgyBinary,
   buildAcpSessionFilePath,
   readAcpSessionHeaderSync,
   parseAcpConfigState,

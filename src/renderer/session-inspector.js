@@ -207,13 +207,26 @@ function inspectorWorkspaceKey(files) {
   ]));
 }
 
+let lastSessionFilesVersion = -1;
+let sessionFilesMutationVersion = 0;
+let cachedSessionFilesResult = [];
+let cachedSessionFilesKey = "";
+
+function markSessionFileChangesDirty() {
+  sessionFilesMutationVersion += 1;
+}
+
 function inspectorSessionFiles() {
   const records = inspectorSessionChanges.file === state.activeFile && inspectorSessionChanges.cwd === state.cwd
     ? inspectorSessionChanges.records : [];
+  const cacheKey = `${state.activeFile || ""}\u0000${state.cwd || ""}\u0000${inspectorSessionChanges.revision}\u0000${records.length}\u0000${state.blocks.length}\u0000${sessionFilesMutationVersion}`;
+  if (cacheKey === cachedSessionFilesKey && lastSessionFilesVersion === sessionFilesMutationVersion) {
+    return cachedSessionFilesResult;
+  }
   const recorded = new Set(records.map((record) => record.toolCallId).filter(Boolean));
   const local = PiTurnSummary.collectFileChangeRecords(state.blocks).filter((record) => !record.toolCallId || !recorded.has(record.toolCallId));
   const changed = PiTurnSummary.mergeChangedFiles([...records, ...local].flatMap((record) => record.files), state.cwd);
-  return changed.map((file) => {
+  cachedSessionFilesResult = changed.map((file) => {
     const absolute = inspectorAbsolutePath(file.path);
     const cwd = inspectorProjectForFile(file.path, state.cwd, state.projects) || (absolute ? null : state.cwd);
     const gitPath = cwd ? inspectorRelativePath(file.path, cwd) : file.path;
@@ -232,6 +245,9 @@ function inspectorSessionFiles() {
       statsKnown: file.statsKnown !== false,
     };
   });
+  cachedSessionFilesKey = cacheKey;
+  lastSessionFilesVersion = sessionFilesMutationVersion;
+  return cachedSessionFilesResult;
 }
 
 function combineInspectorFiles(sessionFiles, workspaceResults) {
@@ -646,9 +662,31 @@ function setSessionInspectorSummary() {
   scheduleSessionFileChangesRefresh();
 }
 
+let sessionInspectorStylesLoaded = false;
+function ensureSessionInspectorStyles() {
+  if (sessionInspectorStylesLoaded) return;
+  if (typeof document === "undefined" || !document.head) return;
+  if (document.querySelector('link[href="styles-session-inspector.css"]')) {
+    sessionInspectorStylesLoaded = true;
+    return;
+  }
+  sessionInspectorStylesLoaded = true;
+  if (window.LazyPanels && typeof LazyPanels.loadStyle === "function") {
+    LazyPanels.loadStyle("styles-session-inspector.css").catch(() => { sessionInspectorStylesLoaded = false; });
+    return;
+  }
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "styles-session-inspector.css";
+  link.dataset.lazyPanelStyle = "styles-session-inspector.css";
+  link.addEventListener("error", () => { sessionInspectorStylesLoaded = false; }, { once: true });
+  document.head.appendChild(link);
+}
+
 function setSessionInspectorOpen(open, save = true) {
   const restoreFocus = !open && els.sessionInspector.contains(document.activeElement);
   state.inspectorOpen = !!open;
+  if (state.inspectorOpen) ensureSessionInspectorStyles();
   els.sessionInspector.hidden = !state.inspectorOpen;
   els.sessionWorkspace.classList.toggle("inspector-open", state.inspectorOpen);
   els.btnInspector.classList.toggle("active", state.inspectorOpen);

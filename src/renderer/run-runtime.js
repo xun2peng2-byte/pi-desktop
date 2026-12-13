@@ -137,6 +137,52 @@ function applyBackgroundTasks(tasks) {
   syncRunUiTimer();
 }
 
+let runIndicatorParts = null;
+
+function ensureRunIndicatorParts() {
+  const root = els.streamingIndicator;
+  if (runIndicatorParts && runIndicatorParts.root === root && runIndicatorParts.titleEl.parentNode) {
+    return runIndicatorParts;
+  }
+  root.innerHTML =
+    '<span class="run-spinner" aria-hidden="true"><svg viewBox="0 0 18 18"><circle class="run-spinner-track" cx="9" cy="9" r="6.5"/><path class="run-spinner-arc" d="M9 2.5A6.5 6.5 0 0 1 15.5 9"/></svg></span>' +
+    '<div class="run-activity-body">' +
+      '<div class="run-activity-title"><span class="run-activity-label"></span><span class="run-activity-time"></span></div>' +
+      '<div class="run-activity-target" hidden></div>' +
+      '<div class="run-activity-note" hidden></div>' +
+    '</div>' +
+    '<span class="run-activity-hint" aria-hidden="true" hidden><kbd>Esc</kbd><span>停止</span></span>';
+  runIndicatorParts = {
+    root,
+    titleEl: root.querySelector(".run-activity-label"),
+    timeEl: root.querySelector(".run-activity-time"),
+    targetEl: root.querySelector(".run-activity-target"),
+    noteEl: root.querySelector(".run-activity-note"),
+    hintEl: root.querySelector(".run-activity-hint"),
+  };
+  return runIndicatorParts;
+}
+
+function collectActiveIndicatorTools() {
+  if (!state.isStreaming) return [];
+  const tools = [];
+  const seen = new Set();
+  const consider = (block) => {
+    if (!block || seen.has(block) || block.parentTool) return;
+    if (block.status === "running" || (block.status === "waiting" && block.group === state.currentActivityGroup)) {
+      seen.add(block);
+      tools.push(block);
+    }
+  };
+  if (typeof liveToolCalls !== "undefined" && liveToolCalls && liveToolCalls.size && state.toolBlocks) {
+    for (const id of liveToolCalls) consider(state.toolBlocks.get(id));
+  }
+  if (state.currentActivityGroup && Array.isArray(state.currentActivityGroup.items)) {
+    for (const item of state.currentActivityGroup.items) consider(item);
+  }
+  return tools;
+}
+
 function updateRunIndicator() {
   const background = state.backgroundTasks || [];
   const reqStatus = state.request?.status || "idle";
@@ -145,8 +191,7 @@ function updateRunIndicator() {
   els.streamingIndicator.classList.toggle("hidden", !visible);
   if (!visible) return;
   const now = Date.now();
-  const tools = state.isStreaming ? [...(state.toolBlocks?.values() || [])].filter((block) =>
-    !block.parentTool && (block.status === "running" || (block.status === "waiting" && block.group === state.currentActivityGroup))) : [];
+  const tools = collectActiveIndicatorTools();
   const tool = tools[0];
   let label = state.sendPreparing && !state.isStreaming
     ? "正在准备会话…"
@@ -173,14 +218,17 @@ function updateRunIndicator() {
   const note = silent ? `${fmtDuration((now - lastActivityAt) / 1000)} 暂无新输出，仍在等待结果`
     : background.length ? `${background.length} 项后台测试尚未结束，等待结果` : "";
   const canAbort = !!(state.isStreaming || isSending);
-  const spinner = '<span class="run-spinner" aria-hidden="true"><svg viewBox="0 0 18 18"><circle class="run-spinner-track" cx="9" cy="9" r="6.5"/><path class="run-spinner-arc" d="M9 2.5A6.5 6.5 0 0 1 15.5 9"/></svg></span>';
-  const escHint = canAbort ? '<span class="run-activity-hint" aria-hidden="true"><kbd>Esc</kbd><span>停止</span></span>' : "";
-  const html = `${spinner}<div class="run-activity-body">` +
-    `<div class="run-activity-title"><span>${escapeHtml(label)}</span><span class="run-activity-time">${escapeHtml(elapsed)}</span></div>` +
-    (target ? `<div class="run-activity-target" title="${escapeHtml(target)}">${escapeHtml(target)}</div>` : "") +
-    (note ? `<div class="run-activity-note">${escapeHtml(note)}</div>` : "") +
-    `</div>${escHint}`;
-  if (els.streamingIndicator.innerHTML !== html) els.streamingIndicator.innerHTML = html;
+  const parts = ensureRunIndicatorParts();
+  if (parts.titleEl.textContent !== label) parts.titleEl.textContent = label;
+  if (parts.timeEl.textContent !== elapsed) parts.timeEl.textContent = elapsed;
+  parts.targetEl.hidden = !target;
+  if (target) {
+    if (parts.targetEl.textContent !== target) parts.targetEl.textContent = target;
+    if (parts.targetEl.title !== target) parts.targetEl.title = target;
+  }
+  parts.noteEl.hidden = !note;
+  if (note && parts.noteEl.textContent !== note) parts.noteEl.textContent = note;
+  parts.hintEl.hidden = !canAbort;
 }
 
 function setComposerPreparing(on) {
@@ -464,7 +512,19 @@ function visionDescribeStream(message, images, file, block) {
       onDelta: (delta) => {
         if (!block) return;
         block.visionText = String(block.visionText || "") + delta;
-        rerenderUserBlock(block);
+        const pendingEl = block.el && block.el.querySelector(".vision-pending");
+        if (pendingEl) {
+          let labelEl = pendingEl.querySelector(".vision-pending-text");
+          if (!labelEl) {
+            const spinner = pendingEl.querySelector(".spinner") || Object.assign(document.createElement("span"), { className: "spinner" });
+            labelEl = document.createElement("span");
+            labelEl.className = "vision-pending-text";
+            pendingEl.replaceChildren(spinner, labelEl);
+          }
+          labelEl.textContent = `正在用 opencode/MiMo-V2.5 识别图片：${block.visionText.slice(-200)}…`;
+        } else {
+          rerenderUserBlock(block);
+        }
       },
     });
     api
@@ -748,7 +808,8 @@ async function steerQueueItem(item) {
     qs.steering.push(item);
     renderQueueChips();
     const described = await visionDescribeStream(message, images, file, null);
-    qs.steering.splice(qs.steering.indexOf(item), 1);
+    const steeringIdx = qs.steering.indexOf(item);
+    if (steeringIdx >= 0) qs.steering.splice(steeringIdx, 1);
     if (described && described.ok && described.description) {
       message = `${message}\n\n[图片内容（opencode/${described.modelId || "MiMo-V2.5"} 识别）]\n${described.description}`;
       images = undefined;

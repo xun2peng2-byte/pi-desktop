@@ -100,7 +100,7 @@ module.exports = [
       ecmaVersion: "latest",
       sourceType: "script",
       // module：同时被主进程 require 的脚本按 typeof module 判断后导出。
-      globals: { ...globals.browser, ...rendererScriptGlobals(path.join(__dirname, "src", "renderer")), module: "readonly" },
+      globals: { ...globals.browser, TerminalSwarm: "readonly", ...rendererScriptGlobals(path.join(__dirname, "src", "renderer")), module: "readonly" },
     },
     // 顶层声明是跨脚本共享的全局，只检查函数内的局部变量是否闲置。
     rules: { ...correctnessRules, "no-undef": "error", "no-unused-vars": [unusedVars[0], { ...unusedVars[1], vars: "local" }] },

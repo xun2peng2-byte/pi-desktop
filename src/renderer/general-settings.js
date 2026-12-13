@@ -16,7 +16,7 @@ const GeneralSettings = (() => {
   const SAVE_GROUPS = {
     directory: { emptyProjectCwd: "directory" },
     opener: { defaultFileOpener: "opener", customFileOpener: "custom" },
-    terminal: { terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking" },
+    terminal: { terminalSuggest: "terminal-suggest", terminalAiModel: "terminal-ai-model", terminalAiThinking: "terminal-ai-thinking", terminalTitleModel: "terminal-title-model" },
     genui: { intelligentUi: "intelligent-ui" },
     environment: { agentEnvironment: "environment", wslDistribution: "distribution" },
   };
@@ -250,7 +250,10 @@ const GeneralSettings = (() => {
     const sessionModel = state.session && state.session.model ? `${state.session.model.provider}/${state.session.model.id}` : "";
     const aiModels = [{ value: "", label: sessionModel ? `跟随当前会话（${sessionModel}）` : "跟随当前会话" },
       ...(state.models || []).map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.provider}/${model.id}` }))];
-    if (settings.terminalAiModel && !aiModels.some((item) => item.value === settings.terminalAiModel)) aiModels.push({ value: settings.terminalAiModel, label: `${settings.terminalAiModel}（不可用）` });
+    const titleModels = [{ value: "", label: "跟随终端 AI 模型" }, { value: "off", label: "仅本地命名（关闭 AI）" }, ...aiModels.slice(1)];
+    for (const [value, options] of [[settings.terminalAiModel, aiModels], [settings.terminalTitleModel, titleModels]]) {
+      if (value && !options.some((item) => item.value === value)) options.push({ value, label: `${value}（不可用）` });
+    }
     const distributions = [{ value: "", label: "系统默认发行版" }, ...info.distributions.map((name) => ({ value: name, label: name }))];
     if (settings.wslDistribution && !info.distributions.includes(settings.wslDistribution)) distributions.push({ value: settings.wslDistribution, label: `${settings.wslDistribution}（未检测到）` });
     field("workspace").innerHTML =
@@ -268,6 +271,8 @@ const GeneralSettings = (() => {
           `<div class="general-settings-control">${select("terminal-ai-model", settings.terminalAiModel, aiModels, "终端 AI 模型")}</div></div>` +
         '<div class="general-settings-row"><div><span>终端 AI 思考</span><p>默认关闭，响应最快；复杂需求可以调高，等待时间会变长。</p></div>' +
           `<div class="general-settings-control">${select("terminal-ai-thinking", settings.terminalAiThinking, [{ value: "off", label: "关闭（最快）" }, { value: "low", label: "低" }, { value: "medium", label: "中" }, { value: "high", label: "高" }], "终端 AI 思考")}</div></div>` +
+        '<div class="general-settings-row"><div><span>终端标题备用模型</span><p>优先用当前 CLI 总结首次提交的任务。不可用或超时时，将任务开头发给备用模型。标题生成独立于上方思考设置，建议选快速模型。</p></div>' +
+          `<div class="general-settings-control">${select("terminal-title-model", settings.terminalTitleModel, titleModels, "终端标题备用模型")}</div></div>` +
         '<div class="general-settings-row"><div><span>智能体环境</span><p>选择智能体执行命令和访问项目的运行环境。</p></div>' +
           `<div class="general-settings-control">${select("environment", settings.agentEnvironment, [{ value: "native", label: windows ? "Windows 原生" : "本机环境" }, ...(windows ? [{ value: "wsl", label: "适用于 Linux 的 Windows 子系统" }] : [])], "智能体环境", !windows)}</div></div>` +
         `<div id="general-wsl-row" class="general-settings-row"><div><span>WSL 发行版</span><p>Pi 需要 Linux 版 Node.js 22+；Codex 和 DeepSeek 需要在该发行版中安装并登录各自的 CLI。</p><p>桌面工具桥接和本机代理需要 WSL 能访问 Windows 的 localhost（例如镜像网络）。</p></div><div class="general-settings-control">${select("distribution", settings.wslDistribution, distributions, "WSL 发行版")}</div></div>` +
@@ -284,6 +289,7 @@ const GeneralSettings = (() => {
     field("terminal-suggest").onchange = () => commit("terminal");
     field("terminal-ai-model").onchange = () => commit("terminal");
     field("terminal-ai-thinking").onchange = () => commit("terminal");
+    field("terminal-title-model").onchange = () => commit("terminal");
     field("environment").onchange = () => { updateVisibility(); commit("environment"); };
     field("distribution").onchange = () => commit("environment");
     updateVisibility();

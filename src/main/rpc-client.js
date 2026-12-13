@@ -102,6 +102,7 @@ class PiAdapter extends EventEmitter {
     if (cwd && !fs.existsSync(cwd)) throw new Error(`项目目录不存在：${cwd}`);
     this.stop();
     this.cwd = cwd;
+    this.stderrTail = [];
 
     const env = { ...process.env, ...sessionStorageEnvironment(), ...(extraEnv || {}) };
     // DEV_WORKBENCH_BEGIN
@@ -152,10 +153,12 @@ class PiAdapter extends EventEmitter {
     // 每个进程的回调都绑定到自己的 proc：旧进程的迟到 exit/error 不能清掉新进程的句柄、
     // 也不能 reject 新进程的 pending（start() 内部的 stop() 会把旧进程的退出推到 start 之后）。
     const proc = this.proc;
+    proc.stdin?.on?.("error", () => {});
     const decoder = new StringDecoder("utf8");
     let buffer = ""; // 尚未遇到换行的残余行
 
     proc.stdout.on("data", (chunk) => {
+      if (this.proc !== proc) return;
       const text = decoder.write(chunk);
       let start = 0;
       let idx;
@@ -277,6 +280,7 @@ class PiAdapter extends EventEmitter {
       });
       this.proc.stdin.write(line, (err) => {
         if (err) {
+          if (timer) clearTimeout(timer);
           this.pending.delete(id);
           reject(err);
         }

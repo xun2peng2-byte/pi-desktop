@@ -14,6 +14,7 @@ window.FilePreviewDock = (() => {
   const EDITOR_RUNTIME = "../../assets/editor/pi-editor.js";
   const LAYOUT_KEY = "piDesktop.filePreviewDiffLayout";
   const TREE_ENTRY_LIMIT = 1000;
+  const MAX_CACHED_SESSIONS = 12;
 
   let ctx = null;
   let dock = null;
@@ -94,10 +95,16 @@ window.FilePreviewDock = (() => {
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && isOpen) pollActive();
     });
-    // 主题切换后编辑器要换一套高亮配色
+    // 主题切换后同步所有已挂载编辑器的高亮配色（含非当前标签与缓存的脏标签）
     new MutationObserver(() => {
-      const tab = activeTab();
-      if (tab && tab.view) applyTheme(tab);
+      for (const tab of tabs) {
+        if (tab && tab.view) applyTheme(tab);
+      }
+      for (const saved of sessions.values()) {
+        for (const tab of saved?.tabs || []) {
+          if (tab && tab.view && !tabs.includes(tab)) applyTheme(tab);
+        }
+      }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     syncSidebar();
   }
@@ -219,6 +226,7 @@ window.FilePreviewDock = (() => {
     }
     render();
     if (!tabs.length) {
+      stopPolling();
       renderSessionInspector();
       els.sessionInspectorTabs.querySelector('[aria-pressed="true"]')?.focus();
       scheduleInspectorWorkspaceRefresh(0);
@@ -288,21 +296,69 @@ window.FilePreviewDock = (() => {
   // 会话切换
   // -------------------------------------------------------------------------
 
+  function isTokenReferenced(token) {
+    if (!token) return false;
+    if (tabs.some((tab) => tab.token === token)) return true;
+    for (const saved of sessions.values()) {
+      if (saved && Array.isArray(saved.tabs) && saved.tabs.some((tab) => tab.token === token)) return true;
+    }
+    return false;
+  }
+
+  function evictOldSessions() {
+    while (sessions.size > MAX_CACHED_SESSIONS) {
+      let victimKey = null;
+      for (const [file, saved] of sessions.entries()) {
+        if (file === sessionFile) continue;
+        // 优先淘汰不含未保存修改的最早会话
+        if (!saved?.tabs?.some((tab) => tab.dirty)) {
+          victimKey = file;
+          break;
+        }
+      }
+      if (!victimKey) break;
+      const evicted = sessions.get(victimKey);
+      sessions.delete(victimKey);
+      for (const tab of evicted?.tabs || []) {
+        destroyEditor(tab);
+        if (tab.token && !isTokenReferenced(tab.token)) {
+          ctx?.api?.previewRelease?.(tab.token);
+        }
+      }
+    }
+  }
+
   function remember() {
-    if (sessionFile) sessions.set(sessionFile, { tabs: tabs.slice(), activeToken });
+    if (!sessionFile) return;
+    sessions.delete(sessionFile);
+    sessions.set(sessionFile, { tabs: tabs.slice(), activeToken });
+    evictOldSessions();
   }
 
   function syncSession(file) {
     if (!dock || file === sessionFile) return;
+    // 离开旧会话时释放未修改标签的 CodeMirror 实例，避免跨会话常驻大量编辑器 DOM；切回时按需重建
+    for (const tab of tabs) {
+      if (tab && !tab.dirty && tab.view) destroyEditor(tab);
+    }
     remember();
     sessionFile = file || null;
     const saved = sessionFile ? sessions.get(sessionFile) : null;
+    if (saved) {
+      sessions.delete(sessionFile);
+      sessions.set(sessionFile, saved);
+    }
     tabs = saved ? saved.tabs.slice() : [];
     activeToken = saved ? saved.activeToken : null;
     renderSessionInspector();
     if (isOpen) {
       render();
-      pollActive();
+      if (tabs.length) {
+        if (!pollTimer) startPolling();
+        pollActive();
+      } else {
+        stopPolling();
+      }
     }
   }
 

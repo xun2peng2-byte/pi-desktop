@@ -70,8 +70,13 @@
     "#5c6370", "#ff7b86", "#a9dc76", "#ffd866", "#78dce8", "#ab9df2", "#66d9ef", "#ffffff",
   ];
 
+  const HTML_ESC_RE = /[&<>"']/;
+  const LINK_TRIGGER_RE = /[\\/:]/;
+
   function escapeHtmlText(text) {
-    return String(text || "")
+    const str = String(text || "");
+    if (!HTML_ESC_RE.test(str)) return str;
+    return str
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -215,6 +220,122 @@
     return resolveCarriageReturns(resolveBackspaces(cleaned));
   }
 
+  /**
+   * 还原 shell 行编辑器（ZLE / readline / zsh-autosuggestions / 历史召回）在 133;B..133;C 之间
+   * 产生的原始回显，处理退格、回车、相对光标移动与行擦除，避免把重绘字符拼成错误命令名（如 agy -> aagy）。
+   */
+  function resolveTypedInput(raw) {
+    const src = String(raw || "");
+    if (!src) return "";
+    const lines = [[]];
+    let row = lines[0];
+    let cx = 0;
+    const len = src.length;
+    let i = 0;
+
+    while (i < len) {
+      const ch = src.charCodeAt(i);
+      if (ch === 0x1b) {
+        if (i + 1 >= len) break;
+        const next = src[i + 1];
+        if (next === "]") {
+          let end = -1;
+          let termLen = 0;
+          for (let j = i + 2; j < len; j += 1) {
+            const c = src.charCodeAt(j);
+            if (c === 0x07) { end = j; termLen = 1; break; }
+            if (c === 0x1b && j + 1 < len && src[j + 1] === "\\") { end = j; termLen = 2; break; }
+          }
+          i = end < 0 ? len : end + termLen;
+          continue;
+        }
+        if (next === "P" || next === "X" || next === "^" || next === "_") {
+          const st = src.indexOf("\x1b\\", i + 2);
+          const bel = src.indexOf("\x07", i + 2);
+          const end = st >= 0 && (bel < 0 || st < bel) ? st + 2 : (bel >= 0 ? bel + 1 : len);
+          i = end;
+          continue;
+        }
+        if (next === "[") {
+          let end = -1;
+          for (let j = i + 2; j < len; j += 1) {
+            const c = src.charCodeAt(j);
+            if (c >= 0x40 && c <= 0x7e) { end = j; break; }
+            if (j - i > 64) break;
+          }
+          if (end < 0) { i += 2; continue; }
+          const params = src.slice(i + 2, end);
+          const finalChar = src[end];
+          if (!params.startsWith("?")) {
+            const firstNum = params === "" ? 0 : Number(params.split(";")[0]);
+            const n = Number.isFinite(firstNum) && firstNum > 0 ? firstNum : 1;
+            if (finalChar === "D") {
+              cx = Math.max(0, cx - n);
+            } else if (finalChar === "C") {
+              cx = Math.min(4096, cx + n);
+            } else if (finalChar === "K") {
+              const mode = Number.isFinite(firstNum) ? firstNum : 0;
+              if (mode === 0) row.length = Math.min(row.length, cx);
+              else if (mode === 1) {
+                for (let k = 0; k < Math.min(row.length, cx + 1); k += 1) row[k] = " ";
+              } else if (mode === 2) {
+                row.length = 0;
+                cx = 0;
+              }
+            } else if (finalChar === "P") {
+              if (cx < row.length) row.splice(cx, n);
+            } else if (finalChar === "@") {
+              while (row.length < cx) row.push(" ");
+              row.splice(cx, 0, ...new Array(Math.min(n, 256)).fill(" "));
+            } else if (finalChar === "X") {
+              for (let k = 0; k < Math.min(n, 256); k += 1) {
+                if (cx + k < row.length) row[cx + k] = " ";
+              }
+            }
+          }
+          i = end + 1;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+
+      if (ch === 0x08) { // BS
+        if (cx > 0) cx -= 1;
+        i += 1;
+        continue;
+      }
+      if (ch === 0x0d) { // CR
+        cx = 0;
+        i += 1;
+        continue;
+      }
+      if (ch === 0x0a) { // LF
+        row = [];
+        lines.push(row);
+        cx = 0;
+        i += 1;
+        continue;
+      }
+      if (ch < 0x20 || ch === 0x7f) {
+        i += 1;
+        continue;
+      }
+
+      const cp = src.codePointAt(i);
+      const charLen = cp > 0xffff ? 2 : 1;
+      while (row.length < cx) row.push(" ");
+      row[cx] = charLen === 2 ? src.slice(i, i + 2) : src[i];
+      cx += 1;
+      i += charLen;
+    }
+
+    const nonEmpty = lines
+      .map((chars) => chars.join("").trim())
+      .filter(Boolean);
+    return nonEmpty.length ? nonEmpty[nonEmpty.length - 1] : "";
+  }
+
   function isImageFilePath(value) {
     const clean = String(value || "").trim().replace(/[.,;:!?)\]}'"，。！？；：、]+$/, "");
     if (!clean) return false;
@@ -328,7 +449,7 @@
 
   function decoratePlainChunk(chunk, { highlightRe = null, detectLinks = true } = {}) {
     if (!chunk) return "";
-    if (!detectLinks) return highlightPlainHtml(chunk, highlightRe);
+    if (!detectLinks || !LINK_TRIGGER_RE.test(chunk)) return highlightPlainHtml(chunk, highlightRe);
     const links = detectOutputLinks(chunk);
     if (!links.length) return highlightPlainHtml(chunk, highlightRe);
     let out = "";
@@ -353,6 +474,10 @@
   // 1. 2D VT100 块级终端网格引擎（TerminalBlockGrid）
   // ---------------------------------------------------------------------------
 
+  function makeGridRow() {
+    return { ch: [], s: [], w: [] };
+  }
+
   class TerminalBlockGrid {
     constructor({ cols = 120, screenRows = 32, maxRows = MAX_GRID_ROWS } = {}) {
       this.cols = Math.max(20, Math.min(500, Math.floor(cols) || 120));
@@ -362,7 +487,7 @@
     }
 
     reset() {
-      this.rows = [[]];
+      this.rows = [makeGridRow()];
       this.cx = 0;
       this.cy = 0;
       this.wrapPending = false;
@@ -371,7 +496,7 @@
       this.appCursorMode = false;
       this.sgr = defaultSgr();
       this.oscUrl = "";
-      this.styles = [{ cls: "", style: "", url: "" }];
+      this.styles = [{ cls: "", style: "", url: "", hasBg: false }];
       this.styleMap = new Map([["||", 0]]);
       this.styleId = 0;
       this.pendingEsc = "";
@@ -394,7 +519,7 @@
       let id = this.styleMap.get(key);
       if (id === undefined) {
         id = this.styles.length;
-        this.styles.push({ cls, style, url });
+        this.styles.push({ cls, style, url, hasBg: style.includes("background:") });
         this.styleMap.set(key, id);
       }
       this.styleId = id;
@@ -403,7 +528,7 @@
     _ensureRow(y) {
       const target = Math.max(0, y);
       while (this.rows.length <= target) {
-        this.rows.push([]);
+        this.rows.push(makeGridRow());
       }
       if (this.rows.length > this.maxRows) {
         const drop = this.rows.length - this.maxRows;
@@ -414,20 +539,26 @@
       return this.rows[Math.min(target, this.rows.length - 1)];
     }
 
-    _putChar(ch) {
-      const width = WIDE_CHAR_RE.test(ch) ? 2 : 1;
+    _putChar(ch, isAscii = false) {
+      const width = isAscii ? 1 : (WIDE_CHAR_RE.test(ch) ? 2 : 1);
       if (this.wrapPending || this.cx + width > this.cols) {
         this.cx = 0;
         this.cy += 1;
         this.wrapPending = false;
       }
       const row = this._ensureRow(this.cy);
-      row[this.cx] = { ch, s: this.styleId, w: width };
-      if (width === 2 && this.cx + 1 < this.cols) {
-        row[this.cx + 1] = { ch: "", s: this.styleId, w: 0 };
+      const cx = this.cx;
+      const sid = this.styleId;
+      row.ch[cx] = ch;
+      row.s[cx] = sid;
+      row.w[cx] = width;
+      if (width === 2 && cx + 1 < this.cols) {
+        row.ch[cx + 1] = "";
+        row.s[cx + 1] = sid;
+        row.w[cx + 1] = 0;
       }
-      if (ch.trim()) this.hasContent = true;
-      this.cx += width;
+      if (!this.hasContent && (isAscii ? ch !== " " : ch.trim().length > 0)) this.hasContent = true;
+      this.cx = cx + width;
       if (this.cx >= this.cols) {
         this.cx = this.cols - 1;
         this.wrapPending = true;
@@ -437,12 +568,21 @@
     _clearLine(mode) {
       const row = this._ensureRow(this.cy);
       if (mode === 0) {
-        row.length = Math.min(row.length, this.cx);
+        const nextLen = Math.min(row.ch.length, this.cx);
+        row.ch.length = nextLen;
+        row.s.length = nextLen;
+        row.w.length = nextLen;
       } else if (mode === 1) {
-        const limit = Math.min(row.length, this.cx + 1);
-        for (let x = 0; x < limit; x += 1) row[x] = null;
+        const limit = Math.min(row.ch.length, this.cx + 1);
+        for (let x = 0; x < limit; x += 1) {
+          row.ch[x] = undefined;
+          row.s[x] = 0;
+          row.w[x] = undefined;
+        }
       } else if (mode === 2) {
-        row.length = 0;
+        row.ch.length = 0;
+        row.s.length = 0;
+        row.w.length = 0;
       }
     }
 
@@ -451,10 +591,10 @@
         this._clearLine(0);
         if (this.cy + 1 < this.rows.length) this.rows.length = this.cy + 1;
       } else if (mode === 1) {
-        for (let y = 0; y < this.cy; y += 1) this.rows[y] = [];
+        for (let y = 0; y < this.cy; y += 1) this.rows[y] = makeGridRow();
         this._clearLine(1);
       } else if (mode === 2 || mode === 3) {
-        this.rows = [[]];
+        this.rows = [makeGridRow()];
         this.cx = 0;
         this.cy = 0;
         this.wrapPending = false;
@@ -540,23 +680,37 @@
       } else if (finalChar === "X") { // ECH
         const row = this._ensureRow(this.cy);
         const count = n1(1);
-        for (let x = this.cx; x < Math.min(this.cols, this.cx + count); x += 1) row[x] = null;
+        for (let x = this.cx; x < Math.min(this.cols, this.cx + count); x += 1) {
+          row.ch[x] = undefined;
+          row.s[x] = 0;
+          row.w[x] = undefined;
+        }
       } else if (finalChar === "P") { // DCH
         const row = this._ensureRow(this.cy);
-        if (this.cx < row.length) row.splice(this.cx, n1(1));
+        if (this.cx < row.ch.length) {
+          const del = n1(1);
+          row.ch.splice(this.cx, del);
+          row.s.splice(this.cx, del);
+          row.w.splice(this.cx, del);
+        }
       } else if (finalChar === "@") { // ICH
         const row = this._ensureRow(this.cy);
         const count = Math.min(this.cols - this.cx, n1(1));
-        const blanks = new Array(count).fill(null);
-        row.splice(this.cx, 0, ...blanks);
-        if (row.length > this.cols) row.length = this.cols;
+        row.ch.splice(this.cx, 0, ...new Array(count));
+        row.s.splice(this.cx, 0, ...new Array(count).fill(0));
+        row.w.splice(this.cx, 0, ...new Array(count));
+        if (row.ch.length > this.cols) {
+          row.ch.length = this.cols;
+          row.s.length = this.cols;
+          row.w.length = this.cols;
+        }
       } else if (finalChar === "L") { // IL
         const count = Math.min(50, n1(1));
-        for (let k = 0; k < count; k += 1) this.rows.splice(this.cy, 0, []);
+        for (let k = 0; k < count; k += 1) this.rows.splice(this.cy, 0, makeGridRow());
         if (this.rows.length > this.maxRows) this.rows.length = this.maxRows;
       } else if (finalChar === "M") { // DL
         this.rows.splice(this.cy, Math.min(50, n1(1)));
-        if (!this.rows.length) this.rows.push([]);
+        if (!this.rows.length) this.rows.push(makeGridRow());
       } else if (finalChar === "s") {
         this.savedCursor = { cx: this.cx, cy: this.cy };
       } else if (finalChar === "u") {
@@ -574,7 +728,42 @@
       let i = 0;
 
       while (i < len) {
-        const cp = data.codePointAt(i);
+        const code = data.charCodeAt(i);
+        // 高频可见 ASCII 快速路径：避免 codePointAt、正则测宽与逐字符函数调用开销
+        if (code >= 0x20 && code <= 0x7e) {
+          if (this.wrapPending || this.cx + 1 > this.cols) {
+            this.cx = 0;
+            this.cy += 1;
+            this.wrapPending = false;
+          }
+          const row = this._ensureRow(this.cy);
+          const chArr = row.ch;
+          const sArr = row.s;
+          const wArr = row.w;
+          const sid = this.styleId;
+          const cols = this.cols;
+          let cx = this.cx;
+          let hasContent = this.hasContent;
+          while (i < len) {
+            const c = data.charCodeAt(i);
+            if (c < 0x20 || c > 0x7e) break;
+            chArr[cx] = data[i];
+            sArr[cx] = sid;
+            wArr[cx] = 1;
+            if (!hasContent && c !== 0x20) hasContent = true;
+            i += 1;
+            cx += 1;
+            if (cx >= cols) {
+              this.cx = cols - 1;
+              this.wrapPending = true;
+              break;
+            }
+          }
+          if (!this.wrapPending) this.cx = cx;
+          this.hasContent = hasContent;
+          continue;
+        }
+        const cp = code >= 0xd800 && code <= 0xdbff ? data.codePointAt(i) : code;
         const charLen = cp > 0xffff ? 2 : 1;
 
         if (cp === 0x1b) {
@@ -688,7 +877,7 @@
           continue;
         }
 
-        this._putChar(charLen === 2 ? data.slice(i, i + 2) : data[i]);
+        this._putChar(charLen === 2 ? data.slice(i, i + 2) : data[i], false);
         i += charLen;
       }
 
@@ -696,21 +885,22 @@
     }
 
     _rowPlain(row) {
-      if (!row || !row.length) return "";
-      let end = row.length - 1;
+      if (!row || !row.ch.length) return "";
+      const chArr = row.ch;
+      const wArr = row.w;
+      let end = chArr.length - 1;
       while (end >= 0) {
-        const cell = row[end];
-        if (cell && cell.w !== 0 && cell.ch && cell.ch !== " ") break;
-        if (cell && cell.w === 0) break;
+        const w = wArr[end];
+        if (w === 0) break;
+        const c = chArr[end];
+        if (c && c !== " ") break;
         end -= 1;
       }
       if (end < 0) return "";
       let text = "";
       for (let x = 0; x <= end; x += 1) {
-        const cell = row[x];
-        if (!cell) text += " ";
-        else if (cell.w === 0) continue;
-        else text += cell.ch || " ";
+        if (wArr[x] === 0) continue;
+        text += chArr[x] || " ";
       }
       return text;
     }
@@ -745,7 +935,7 @@
         || (plain.endsWith(firstCmd) && /^(?:PS [^>]*>|[$%#>])\s*/.test(plain.slice(0, -firstCmd.length)))
       ) {
         this.rows.splice(0, first + 1);
-        if (!this.rows.length) this.rows.push([]);
+        if (!this.rows.length) this.rows.push(makeGridRow());
         this.cy = Math.max(0, this.cy - (first + 1));
         this.version += 1;
         return true;
@@ -768,12 +958,18 @@
     }
 
     _renderRowHtml(rowIndex, { highlightRe = null, showCursor = false, detectLinks = true } = {}) {
-      const row = this.rows[rowIndex] || [];
+      const row = this.rows[rowIndex] || makeGridRow();
+      const chArr = row.ch;
+      const sArr = row.s;
+      const wArr = row.w;
       const isCursorRow = showCursor && this.cursorVisible && rowIndex === this.cy;
-      let end = row.length - 1;
+      let end = chArr.length - 1;
       while (end >= 0) {
-        const cell = row[end];
-        if (cell && (cell.w === 0 || (cell.ch && cell.ch !== " ") || (cell.s && this.styles[cell.s]?.style.includes("background:")))) break;
+        if (wArr[end] === 0) break;
+        const c = chArr[end];
+        if (c && c !== " ") break;
+        const sid = sArr[end];
+        if (sid && this.styles[sid]?.hasBg) break;
         end -= 1;
       }
       if (isCursorRow && this.cx > end) end = this.cx;
@@ -802,10 +998,9 @@
       };
 
       for (let x = 0; x <= end; x += 1) {
-        const cell = row[x];
-        if (cell && cell.w === 0) continue;
-        const ch = cell && cell.ch ? cell.ch : " ";
-        const sid = cell ? cell.s : 0;
+        if (wArr[x] === 0) continue;
+        const ch = chArr[x] || " ";
+        const sid = sArr[x] || 0;
         if (isCursorRow && x === this.cx) {
           flushRun();
           const st = this.styles[sid] || this.styles[0];
@@ -1185,6 +1380,7 @@
       this.path = "";
       this.histfile = "";
       this.shell = shell;
+      this.windowTitle = "";
       this.cols = cols;
       this.screenRows = screenRows;
       this.hasIntegration = !!hasIntegration;
@@ -1202,6 +1398,7 @@
       this.activeBlock = null;
       this.pendingSubmittedCommand = null;
       this.pendingShellCmd = "";
+      this.pendingShellExecCmd = "";
       this.suppressNextCommandBlock = false;
       this.typedInputBuf = "";
       this.pendingEsc = "";
@@ -1222,6 +1419,11 @@
       this.livePassthrough = !!enabled;
     }
 
+    get autoTitle() {
+      const block = this.activeBlock || this.blocks.at(-1);
+      return block?.promptTitle || block?.windowTitle || block?.commandTitle || (!this.hasIntegration && this.windowTitle) || "";
+    }
+
     /** 通过 Warp 底部输入编辑器提交一条命令时调用，立即创建运行态 Block。 */
     beginSubmittedCommand(command) {
       const text = String(command || "").trim();
@@ -1233,6 +1435,7 @@
       this.activeBlock = block;
       this.pendingSubmittedCommand = text;
       this.pendingShellCmd = "";
+      this.pendingShellExecCmd = "";
       this.echoTrimmed = false;
       this.suppressUntilC = false;
       this.phase = "running";
@@ -1284,12 +1487,14 @@
       return true;
     }
 
-    _createBlock({ command = "", status = "running", isBanner = false } = {}) {
+    _createBlock({ command = "", execCommand = "", status = "running", isBanner = false } = {}) {
       const ts = this.now();
       const grid = new TerminalBlockGrid({ cols: this.cols, screenRows: this.screenRows });
       const block = {
         id: nextBlockId(),
         command,
+        execCommand,
+        commandTitle: isBanner ? "" : shellCommandTitle(command),
         cwd: this.cwd,
         gitBranch: this.gitBranch,
         shell: this.shell,
@@ -1367,6 +1572,7 @@
       this.activeBlock = null;
       this.pendingSubmittedCommand = null;
       this.pendingShellCmd = "";
+      this.pendingShellExecCmd = "";
       this.onUpdate({ type: "block_finished", block });
       this.onMeta(this.snapshotMeta());
     }
@@ -1413,6 +1619,17 @@
       this.onUpdate({ type: "block_output", block });
     }
 
+    _handleWindowTitle(body) {
+      // 按 OSC 到达顺序关联命令，避免 xterm 异步写入时把上个进程的标题交给下个进程。
+      if (this.hasIntegration && !this.activeBlock) return;
+      const target = this.activeBlock || this;
+      if (target.promptTitle) return;
+      const title = shortTitle(body.replace(/^[\s\u2801-\u28ff◇✳✓✔✦⚡⏳🔄◐◓◑◒]+/u, ""));
+      if (!title || title === target.windowTitle || classifyAgentTitle(title) !== "neutral") return;
+      target.windowTitle = title;
+      this.onUpdate({ type: "title_changed" });
+    }
+
     _handleOsc(code, body) {
       if (code === 133) {
         this.hasIntegration = true;
@@ -1428,10 +1645,13 @@
           this.phase = "prompt";
           this.typedInputBuf = "";
           this.pendingShellCmd = "";
+          this.pendingShellExecCmd = "";
           this.suppressUntilC = true;
         } else if (mark === "B") {
           this.phase = "input";
           this.typedInputBuf = "";
+          this.pendingShellCmd = "";
+          this.pendingShellExecCmd = "";
           this.suppressUntilC = true;
         } else if (mark === "C") {
           this.phase = "running";
@@ -1441,10 +1661,12 @@
             this.suppressUntilC = true;
             this.typedInputBuf = "";
             this.pendingShellCmd = "";
+            this.pendingShellExecCmd = "";
             return;
           }
           if (!this.activeBlock) {
             const guessed = this.pendingShellCmd
+              || resolveTypedInput(this.typedInputBuf)
               || stripAnsi(this.typedInputBuf).trim().split(/\r?\n/).pop()
               || "(命令)";
             if (/^(?:clear|cls|clear-host)\s*$/i.test(guessed)) {
@@ -1452,20 +1674,32 @@
               this.suppressUntilC = true;
               this.typedInputBuf = "";
               this.pendingShellCmd = "";
+              this.pendingShellExecCmd = "";
               return;
             }
-            this.activeBlock = this._createBlock({ command: guessed, status: "running" });
+            this.activeBlock = this._createBlock({
+              command: guessed,
+              execCommand: this.pendingShellExecCmd,
+              status: "running",
+            });
             this.echoTrimmed = false;
             this.onUpdate({ type: "block_started", block: this.activeBlock });
-          } else if (this.pendingSubmittedCommand && (this.activeBlock.rawOutput || this.activeBlock.grid.hasContent)) {
-            // 在收到 133;C（命令真正开始执行）前到达的所有输出均为 shell/PSReadLine 行编辑回显，统一清空后再承接真实输出
-            this.activeBlock.rawOutput = "";
-            this.activeBlock.plainOutput = "";
-            this.activeBlock.grid.reset();
-            this.echoTrimmed = false;
+          } else {
+            if (this.pendingShellExecCmd && !this.activeBlock.execCommand) {
+              this.activeBlock.execCommand = this.pendingShellExecCmd;
+              this.onUpdate({ type: "block_exec_cmd", block: this.activeBlock });
+            }
+            if (this.pendingSubmittedCommand && (this.activeBlock.rawOutput || this.activeBlock.grid.hasContent)) {
+              // 在收到 133;C（命令真正开始执行）前到达的所有输出均为 shell/PSReadLine 行编辑回显，统一清空后再承接真实输出
+              this.activeBlock.rawOutput = "";
+              this.activeBlock.plainOutput = "";
+              this.activeBlock.grid.reset();
+              this.echoTrimmed = false;
+            }
           }
           this.typedInputBuf = "";
           this.pendingShellCmd = "";
+          this.pendingShellExecCmd = "";
         } else if (mark === "D") {
           const rawCode = parts[1];
           const codeNum = rawCode !== undefined && rawCode !== "" && Number.isFinite(Number(rawCode))
@@ -1504,6 +1738,8 @@
           changed = true;
         } else if (key === "Cmd" && value) {
           this.pendingShellCmd = value.trim();
+        } else if (key === "ExecCmd" && value) {
+          this.pendingShellExecCmd = value.trim();
         }
         if (changed) this.onMeta(this.snapshotMeta());
       }
@@ -1541,6 +1777,10 @@
     /** 喂入一段原始 PTY 输出（自动处理跨分片的 OSC/CSI 边界）。 */
     feed(rawChunk) {
       if (typeof rawChunk !== "string" || !rawChunk) return;
+      if (!this.pendingEsc && !rawChunk.includes("\x1b")) {
+        if (!this.livePassthrough || this.phase === "input") this._appendOutput(rawChunk);
+        return;
+      }
       const data = this.pendingEsc + rawChunk;
       this.pendingEsc = "";
 
@@ -1606,6 +1846,8 @@
           if (code === 133 || code === 6973) {
             flushOut();
             this._handleOsc(code, body);
+          } else if (code === 0 || code === 2) {
+            this._handleWindowTitle(body);
           } else if (code === 8) {
             // OSC 8 超链接透传给 BlockGrid
             if (!this.livePassthrough || this.phase === "input") {
@@ -1792,22 +2034,50 @@
   ]);
   const QUICK_INFO_FLAGS = new Set(["-v", "-V", "--version", "-h", "--help", "help", "version"]);
 
-  function extractCommandBase(command) {
-    const clean = String(command || "").trim();
-    if (!clean) return "";
-    const tokens = tokenizeShell(clean);
+  function commandHead(command) {
+    const tokens = tokenizeShell(command);
     let idx = 0;
     while (idx < tokens.length && (tokens[idx].type === "env" || WRAPPER_COMMANDS.has(tokens[idx].text.toLowerCase()))) {
       idx += 1;
     }
     const tok = tokens[idx];
-    if (!tok) return "";
-    return tok.text.replace(/^["']|["']$/g, "").replace(/\\/g, "/").split("/").pop().replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+    if (!tok || tok.type === "operator" || tok.type === "comment") return { base: "", args: [] };
+    const base = tok.text.replace(/^["']|["']$/g, "").replace(/\\/g, "/").split("/").pop().replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+    const args = [];
+    for (const token of tokens.slice(idx + 1)) {
+      if (token.type === "operator" || token.type === "comment") break;
+      args.push(token.text);
+    }
+    return { base, args };
+  }
+
+  const MAX_AUTO_TITLE = 36;
+  const MAX_PROMPT_PREFIX = 256;
+  function cleanTitleText(text) {
+    const clean = stripAnsi(text).replace(/[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+    if (/(?:password|token|api[_-]?key|secret|密码)(?:\s*[:=：]|\s+\S)|\b(?:sk-|gh[pousr]_|bearer\s)|^[\w-]{32,}$/i.test(clean)) return "";
+    return clean;
+  }
+
+  function shortTitle(text) {
+    return Array.from(cleanTitleText(text)).slice(0, MAX_AUTO_TITLE).join("");
+  }
+
+  function shellCommandTitle(command) {
+    const { base, args } = commandHead(command);
+    if (/^(?:cd|chdir|pushd|popd|pwd|ls|ll|dir|set-location|\(命令\))$/.test(base)) return "";
+    // 只带常见工具的子命令，避免直接展示环境变量、连接串或其余参数。
+    if (!/^(?:git|npm|pnpm|yarn|bun|cargo|go|docker|kubectl|make)$/.test(base)) return shortTitle(base);
+    const parts = [base];
+    for (const arg of args.slice(0, /^(?:run|compose|worktree)$/.test(args[0]) ? 2 : 1)) {
+      if (!/^[\w][\w.:/-]*$/.test(arg)) break;
+      parts.push(arg);
+    }
+    return shortTitle(parts.join(" "));
   }
 
   function isAgentCommand(command) {
-    const base = extractCommandBase(command);
-    return !!(base && CLI_AGENT_COMMANDS.has(base));
+    return CLI_AGENT_COMMANDS.has(commandHead(command).base);
   }
 
   /**
@@ -1927,48 +2197,72 @@
     "--session", "--session-id", "--resume", "-r", "--sandbox",
     "--approval-mode", "--permission-mode", "--config", "--output-format",
     "--input-format", "--max-turns", "--budget", "-c", "--add-dir",
+    "--api-key", "--token", "--password", "--image", "--cd", "--thinking",
+    "--effort", "--mode", "--project", "--conversation", "--agent", "--settings", "--log-file",
+    "--print-timeout", "--json-schema", "--system-prompt", "--append-system-prompt",
   ]);
+  const CODEX_VALUE_FLAGS = new Set(["-m", "-p", "-i", "-s", "-a"]);
   const AGENT_PROMPT_VALUE_FLAGS = new Set(["-p", "--prompt", "--print", "-m", "--message"]);
 
-  function hasInitialAgentPrompt(command) {
-    const clean = String(command || "").trim();
-    if (!clean) return false;
-    const tokens = tokenizeShell(clean);
-    let idx = 0;
-    while (idx < tokens.length && (tokens[idx].type === "env" || WRAPPER_COMMANDS.has(tokens[idx].text.toLowerCase()))) {
-      idx += 1;
-    }
-    const cmdTok = tokens[idx];
-    if (!cmdTok) return false;
-    const base = cmdTok.text.replace(/^["']|["']$/g, "").replace(/\\/g, "/").split("/").pop().replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
-    if (!CLI_AGENT_COMMANDS.has(base)) return false;
+  function agentOption(args, names) {
+    const option = args.findIndex((arg) => names.includes(arg.split("=", 1)[0]));
+    if (option < 0) return "";
+    const flag = args[option];
+    const value = flag.includes("=") ? flag.slice(flag.indexOf("=") + 1) : args[option + 1];
+    return value?.replace(/^(["'])(.*)\1$/, "$2") || "";
+  }
 
-    const rest = tokens.slice(idx + 1).map((t) => t.text);
+  function agentTitleRequest({ base, args }, task) {
+    const modelFlags = base === "codex" || base === "gemini" ? ["--model", "-m"] : ["--model"];
+    const model = agentOption(args, modelFlags);
+    const provider = base === "pi" && model && !model.includes("/") ? agentOption(args, ["--provider"]) : "";
+    return { agent: base, model: provider ? `${provider}/${model}` : model, task };
+  }
+
+  function initialAgentPrompt({ base, args: rest }) {
+    if (!CLI_AGENT_COMMANDS.has(base)) return "";
     for (let i = 0; i < rest.length; i += 1) {
       const arg = rest[i];
       if (!arg) continue;
-      if (arg === "--") return i + 1 < rest.length;
+      if (arg === "--") return rest[i + 1] || "";
       if (arg.startsWith("-")) {
         const eq = arg.indexOf("=");
         const flagName = (eq >= 0 ? arg.slice(0, eq) : arg).toLowerCase();
-        if (AGENT_PROMPT_VALUE_FLAGS.has(flagName)) {
-          if (eq >= 0 ? arg.slice(eq + 1).trim().length > 0 : i + 1 < rest.length) return true;
+        if ((base === "codex" && CODEX_VALUE_FLAGS.has(flagName)) || (base === "gemini" && flagName === "-m")) {
+          if (eq < 0) i += 1;
+          continue;
+        }
+        if (AGENT_PROMPT_VALUE_FLAGS.has(flagName) || flagName === "--prompt-interactive" || (base === "agy" && flagName === "-i")) {
+          if (eq < 0 && rest[i + 1]?.startsWith("-")) continue;
+          return eq >= 0 ? arg.slice(eq + 1) : rest[i + 1] || "";
         }
         if (eq < 0 && AGENT_NON_PROMPT_VALUE_FLAGS.has(flagName)) {
           i += 1; // 跳过该选项对应的参数值
         }
         continue;
       }
-      return true;
+      const words = [arg];
+      while (rest[i + 1] && !rest[i + 1].startsWith("-")) words.push(rest[++i]);
+      return words.join(" ");
     }
-    return false;
+    return "";
+  }
+
+  function hasInitialAgentPrompt(command) {
+    return !!initialAgentPrompt(commandHead(command));
+  }
+
+  function agentTask(prompt) {
+    const text = prompt.replace(/^(["'])([\s\S]*)\1$/, "$2").trim();
+    if (/^(?:\/|(?:resume|login|auth)(?:\s|$)|(?:y|n|yes|no|ok|continue|\d+)$)/i.test(text)) return "";
+    return cleanTitleText(text.split(/\r?\n/, 1)[0].slice(0, MAX_PROMPT_PREFIX));
   }
 
   const VIEWPORT_DIVIDER_RE = /^\s*[╭╰┌└├]?[─━═-]{10,}[╮╯┐┘┤]?\s*$/;
   const VIEWPORT_PROMPT_RE = /^\s*(?:│\s*)?[>❯›»](?:\s|$)/;
   const VIEWPORT_PROSE_GUARD_RE = /^\s*(?:[-*+]\s|\d+\.\s)/;
-  const VIEWPORT_FOOTER_BUSY_RE = /(?:^|[\s┌│├[])(?:[●◉•◆✦⚡⏳🔄⠋-⣿]\s*)?(?:WORKING|THINKING|RUNNING|STREAMING|GENERATING|EXECUTING|BUSY|RESPONDING|TOOL(?:\s+CALL)?)(?=\s*(?:[/|•·\]]|$))|(?:^|[\s┌│├[])(?:[●◉•◆✦⚡⏳🔄⠋-⣿]\s*)?(?:思考中|运行中|生成中|执行中|处理中|忙碌)(?=\s*(?:[/|•·\]]|$))/u;
-  const VIEWPORT_FOOTER_IDLE_RE = /(?:^|[\s┌│├[])(?:[●○◉◦•◆◇✓✔]\s*)?(?:READY|IDLE|WAITING)(?=\s*(?:[/|•·\]]|$))|(?:^|[\s┌│├[])[●○◉◦•◆◇✓✔]\s*(?:Ready|Idle|Waiting)\b(?=\s*(?:[/|•·\]]|$))|(?:^|[\s┌│├[])(?:[●○◉◦•◆◇✓✔]\s*)?(?:就绪|空闲|待命|等待输入)(?=\s*(?:[/|•·\]]|$))/u;
+  const VIEWPORT_FOOTER_BUSY_RE = /(?:^|[\s┌│├[])(?:[●◉•◆✦⚡⏳🔄⠋-⣿]\s*)?(?:WORKING|THINKING|RUNNING|STREAMING|GENERATING|EXECUTING|BUSY|RESPONDING|TOOL(?:\s+CALL)?)(?=\s*(?:[/|│•·\]]|$))|(?:^|[\s┌│├[])(?:[●◉•◆✦⚡⏳🔄⠋-⣿]\s*)?(?:思考中|运行中|生成中|执行中|处理中|忙碌)(?=\s*(?:[/|│•·\]]|$))/u;
+  const VIEWPORT_FOOTER_IDLE_RE = /(?:^|[\s┌│├[])(?:[●○◉◦•◆◇✓✔]\s*)?(?:READY|IDLE|WAITING)(?=\s*(?:[/|│•·\]]|$))|(?:^|[\s┌│├[])[●○◉◦•◆◇✓✔]\s*(?:Ready|Idle|Waiting)\b(?=\s*(?:[/|│•·\]]|$))|(?:^|[\s┌│├[])\d+%\s+(?:ready|idle|waiting)\b(?=\s*(?:[/|│•·\]]|$))|(?:^|[\s┌│├[])(?:[●○◉◦•◆◇✓✔]\s*)?(?:就绪|空闲|待命|等待输入)(?=\s*(?:[/|│•·\]]|$))/u;
   const VIEWPORT_INTERRUPT_HINT_RE = /(?:^|[\s(·•|])(?:press\s+)?(?:esc|escape|ctrl\+c)\s+(?:to\s+)?(?:interrupt|cancel|stop|abort)\b|按\s*Esc\s*(?:中断|取消|停止)/i;
   const VIEWPORT_SPINNER_BUSY_RE = /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S|^\s*[◐◓◑◒✦✢✶✻✽•●○]\s+(?:Thinking|Working|Running|Streaming|Generating|Executing|Searching|Reading|Writing|Editing|Calling|Planning|Reasoning|Analyzing|Compacting|Connecting|Waiting\s+for)\b.*(?:\.\.\.|…|\(\d+[sm]|\d+\.\d+s|esc\s+to)/iu;
 
@@ -2081,7 +2375,20 @@
     const unpromptedMinChunks = Number.isFinite(options.unpromptedMinChunks) ? options.unpromptedMinChunks : 4;
     const unpromptedMinChars = Number.isFinite(options.unpromptedMinChars) ? options.unpromptedMinChars : 80;
 
-    const initialPrompt = hasInitialAgentPrompt(options.command || "");
+    const head = commandHead(options.command);
+    const prompt = initialAgentPrompt(head);
+    // sudo 和登录流程可能先读取隐藏输入，此时只用程序上报的标题。
+    let allowInputTitle = !/(?:^|\s)sudo\s/i.test(options.command) && !/^(?:login|auth)(?:\s|$)/i.test(prompt);
+    const initialPrompt = !!prompt;
+    let promptTitle = "";
+    function notePrompt(text) {
+      if (promptTitle || !options.onPromptTitle) return;
+      const task = agentTask(text);
+      if (!task) return;
+      promptTitle = shortTitle(task);
+      options.onPromptTitle(promptTitle, agentTitleRequest(head, task));
+    }
+    if (initialPrompt) notePrompt(prompt);
     const startedAt = nowFn();
 
     let busy = initialPrompt;
@@ -2348,10 +2655,18 @@
         return busy;
       }
 
-      // Ctrl+C 中断
+      // Ctrl+C / Escape / Ctrl+K 清空输入缓冲，避免残余快捷键字符永久锁死前缀
       if (data === "\x03") {
         typedBuf = "";
         submitPendingUntil = 0;
+        return busy;
+      }
+      if (data === "\x1b" || data === "\x0b") {
+        typedBuf = "";
+        return busy;
+      }
+      if (data === "\x17") {
+        typedBuf = typedBuf.replace(/\S+\s*$/, "");
         return busy;
       }
 
@@ -2385,9 +2700,13 @@
         }
       }
 
-      const printable = stripAnsi(inlineText).replace(/[\x00-\x1f\x7f]/g, "");
+      const printable = stripAnsi(inlineText.replace(/\r\n?/g, "\n")).replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
       if (printable) {
-        typedBuf = (typedBuf + printable).slice(-256);
+        // 长时间未提交后再键入视为新一轮输入，避免历史快捷键/放弃草稿永久锁死 256 字符前缀
+        if (lastTypingAt > 0 && ts - lastTypingAt > 15000 && !hasSubmit) {
+          typedBuf = "";
+        }
+        typedBuf = (typedBuf + printable).slice(0, MAX_PROMPT_PREFIX);
       } else if (data === "\x7f" || data === "\x08") {
         typedBuf = typedBuf.slice(0, -1);
       } else if (data === "\x15") {
@@ -2405,7 +2724,9 @@
         recentChunks.length = 0;
 
         const isSlashCmd = trimmed.startsWith("/");
+        if (/^\/(?:login|auth|api-key)(?:\s|$)/i.test(trimmed)) allowInputTitle = false;
         if (trimmed.length > 0 && !isSlashCmd) {
+          if (allowInputTitle) notePrompt(trimmed);
           submitPendingUntil = ts + submitPendingMs;
           if (protocolState === "idle") protocolState = "unknown";
           if (titleState === "idle") titleState = "unknown";
@@ -2522,6 +2843,7 @@
     TerminalBlockStream,
     ansiToHtml,
     stripAnsi,
+    resolveTypedInput,
     resolveCarriageReturns,
     trimEchoedCommand,
     escapeHtmlText,

@@ -33,8 +33,15 @@
       root.style.setProperty("--accent-glow", `rgba(${r},${g},${b},0.12)`);
     }
     const background = saved && saved.background;
-    if (background && background.enabled && background.immersive && background.image) {
-      root.dataset.immersive = "true";
+    if (background && background.enabled && background.image) {
+      if (background.immersive) root.dataset.immersive = "true";
+      if (document.head && !document.querySelector('link[href="styles-wallpaper.css"]')) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "styles-wallpaper.css";
+        link.dataset.lazyPanelStyle = "styles-wallpaper.css";
+        document.head.appendChild(link);
+      }
     }
   } catch {
     // 本地存储不可用或主题缓存损坏时保持默认主题

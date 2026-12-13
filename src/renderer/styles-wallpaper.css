@@ -155,10 +155,9 @@ html[data-immersive="true"] #composer {
   -webkit-backdrop-filter: blur(22px) saturate(1.2);
   box-shadow: 0 16px 44px rgb(0 0 0 / 0.18), inset 0 1px 0 var(--sheen);
 }
+/* 滚动消息与提示气泡避免叠加逐条 backdrop-filter，以免在壁纸模糊层之上拖慢滚动帧率。 */
 html[data-immersive="true"] :is(.msg-user-line, .widget-area, .queue-chip, .todo-panel, .notice .pill) {
-  background: color-mix(in srgb, var(--bg-panel) 68%, transparent);
-  backdrop-filter: blur(16px) saturate(1.16);
-  -webkit-backdrop-filter: blur(16px) saturate(1.16);
+  background: color-mix(in srgb, var(--bg-panel) 84%, transparent);
 }
 html[data-immersive="true"] .chat-empty {
   text-shadow: 0 1px 14px color-mix(in srgb, var(--bg) 70%, transparent);

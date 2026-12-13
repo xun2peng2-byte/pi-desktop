@@ -1,6 +1,6 @@
 "use strict";
 
-/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalClipboard, TerminalBlocks, TerminalFilePreview, FilePreviewDock, escapeHtml, toast, showErrorToast */
+/* global Terminal, FitAddon, TerminalUnicode, TerminalXterm, TerminalClipboard, TerminalBlocks, TerminalFilePreview, TerminalSwarm, FilePreviewDock, escapeHtml, toast, showErrorToast */
 
 // ============================================================================
 // 全屏纯终端工作区管理器（TerminalWorkspace）
@@ -127,6 +127,7 @@ window.TerminalWorkspace = (() => {
     refresh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.8 8a4.8 4.8 0 11-1.3-3.3M12.8 2.8v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     external: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3h3.5v3.5M13 3L7.6 8.4M6.5 4.2H4a1 1 0 00-1 1V12a1 1 0 001 1h6.8a1 1 0 001-1V9.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     back: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.8L5.8 8 10 12.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    swarm: '<svg viewBox="0 0 16 16" aria-hidden="true"><polygon points="8,1.8 11.2,3.6 11.2,7.2 8,9 4.8,7.2 4.8,3.6" stroke-linejoin="round"/><polygon points="4.8,7.2 8,9 8,12.6 4.8,14.4 1.6,12.6 1.6,9" stroke-linejoin="round"/><polygon points="11.2,7.2 14.4,9 14.4,12.6 11.2,14.4 8,12.6 8,9" stroke-linejoin="round"/></svg>',
   };
 
   let ctx = null;
@@ -167,7 +168,7 @@ window.TerminalWorkspace = (() => {
   let tabSearchQuery = "";
   let renamingTabId = null;
   let activeRenameFinish = null;
-  let rightDrawerTab = ""; // "" | "outputs" | "files" | "changes" | "workflows"
+  let rightDrawerTab = ""; // "" | "outputs" | "files" | "changes" | "workflows" | "swarm"
   let outputsFilter = "all"; // "all" | "image" | "file"
   let outputsQuery = "";
   const gitImageThumbs = new Map(); // resolvedLower -> { url, token, mtimeMs, loading }
@@ -177,6 +178,17 @@ window.TerminalWorkspace = (() => {
   let workflowComposerMode = ""; // "" | "new" | "import"
   let profileMenuOpen = false;
   let termTheme = "follow-app";
+
+  // Antigravity 蜂群（Swarm）工作台状态
+  let swarmCtrl = null;
+  let swarmHostEl = null;
+  let swarmMounted = false;
+  let swarmSummary = null;
+  let swarmWidthManuallyAdjusted = false;
+  let lastSwarmContextSig = "";
+  let lastSwarmContextTerminalId = "";
+  let lastSwarmContextCwd = "";
+  const paneSwarmBySession = new Map(); // sessionId -> boundSwarmId
 
   // Warp 右侧文件浏览器 / 实时文件预览与编辑 / Git Diff 状态
   const gitRequests = new Map(); // 同目录的多个窗格共享正在执行的查询
@@ -370,7 +382,7 @@ window.TerminalWorkspace = (() => {
     mounted = true;
     sidebarOpen = readStore(STORE.sidebarOpen, "1") !== "0";
     rightDrawerTab = readStore(STORE.rightDrawerTab, "") || "";
-    if (!["", "outputs", "files", "changes", "workflows"].includes(rightDrawerTab)) rightDrawerTab = "";
+    if (!["", "outputs", "files", "changes", "workflows", "swarm"].includes(rightDrawerTab)) rightDrawerTab = "";
     const savedWidth = Number(readStore(STORE.rightDrawerWidth, "0"));
     rightDrawerWidth = Number.isFinite(savedWidth) && savedWidth >= DRAWER_MIN_WIDTH ? Math.min(DRAWER_MAX_WIDTH, savedWidth) : 0;
     workflowsOpen = rightDrawerTab === "workflows";
@@ -392,6 +404,7 @@ window.TerminalWorkspace = (() => {
       `    </div>` +
       `    <div class="tw-topbar-right">` +
       `      <button type="button" class="tw-git-pill hidden" id="tw-git-diff-pill" title="查看工作区 Git 改动与 Diff"></button>` +
+      `      <button type="button" class="tw-swarm-pill${rightDrawerTab === "swarm" ? " active" : ""}" id="tw-swarm-pill" title="打开/收起 Antigravity 蜂群工作台"><span class="tw-swarm-dot" aria-hidden="true"></span>${ICONS.swarm}<span class="tw-swarm-pill-label">蜂群</span></button>` +
       `      <button type="button" class="tw-tool-btn" id="tw-search-btn" data-tip="查找输出（Ctrl+F）" aria-label="查找输出">${ICONS.search}</button>` +
       `      <button type="button" class="tw-tool-btn" id="tw-history-btn" data-tip="历史命令检索（Ctrl+R）" aria-label="历史命令检索">${ICONS.history}</button>` +
       `      <button type="button" class="tw-tool-btn" id="tw-theme-btn" data-tip="切换终端主题" aria-label="切换终端主题">${ICONS.theme}</button>` +
@@ -437,13 +450,8 @@ window.TerminalWorkspace = (() => {
         } else if (pendingLocalData.has(id) || creatingLocalCount > 0) {
           const prev = pendingLocalData.get(id) || "";
           const combined = prev + data;
-          if (combined.length > 65536) {
-            const dropped = combined.length - 65536;
-            pendingLocalData.set(id, combined.slice(-65536));
-            if (typeof api.terminalAck === "function") api.terminalAck(id, dropped);
-          } else {
-            pendingLocalData.set(id, combined);
-          }
+          // 注意：此处 session 尚未归属到 TerminalWorkspace（可能属于 TerminalPanel），不得替未知 session 发送 terminalAck
+          pendingLocalData.set(id, combined.length > 65536 ? combined.slice(-65536) : combined);
           if (!prev) setTimeout(() => pendingLocalData.delete(id), 5000);
         }
       });
@@ -493,22 +501,30 @@ window.TerminalWorkspace = (() => {
       api.onSshChanged(() => { refreshSshConnections(); });
     }
 
-    new MutationObserver(() => {
-      const theme = xtermTheme();
-      const fontFamily = cssVar("--mono", "Consolas, 'Cascadia Code', monospace");
-      const sig = JSON.stringify(theme);
-      const themeChanged = sig !== lastAppliedThemeSig;
-      const fontChanged = fontFamily !== lastAppliedFontFamily;
-      if (!themeChanged && !fontChanged) return;
-      lastAppliedThemeSig = sig;
-      lastAppliedFontFamily = fontFamily;
-      for (const pane of panes.values()) {
-        if (!pane.terminal) continue;
-        if (themeChanged) pane.terminal.options.theme = theme;
-        if (fontChanged) pane.terminal.options.fontFamily = fontFamily;
-      }
-      if (themeChanged) filePreviewCtrl?.syncTheme();
-      if (fontChanged && visible) scheduleFitAll({ immediate: true });
+    let themeSyncQueued = false;
+    new MutationObserver((records) => {
+      // 侧边栏拖拽改写 documentElement.--sidebar-w 时跳过，避免逐帧触发 getComputedStyle 导致布局抖动
+      if (document.body?.classList.contains("col-resizing") && records.every((r) => r.attributeName === "style")) return;
+      if (themeSyncQueued) return;
+      themeSyncQueued = true;
+      requestAnimationFrame(() => {
+        themeSyncQueued = false;
+        const theme = xtermTheme();
+        const fontFamily = cssVar("--mono", "Consolas, 'Cascadia Code', monospace");
+        const sig = JSON.stringify(theme);
+        const themeChanged = sig !== lastAppliedThemeSig;
+        const fontChanged = fontFamily !== lastAppliedFontFamily;
+        if (!themeChanged && !fontChanged) return;
+        lastAppliedThemeSig = sig;
+        lastAppliedFontFamily = fontFamily;
+        for (const pane of panes.values()) {
+          if (!pane.terminal) continue;
+          if (themeChanged) pane.terminal.options.theme = theme;
+          if (fontChanged) pane.terminal.options.fontFamily = fontFamily;
+        }
+        if (themeChanged) filePreviewCtrl?.syncTheme();
+        if (fontChanged && visible) scheduleFitAll({ immediate: true });
+      });
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-immersive", "style"] });
 
     window.addEventListener("resize", () => {
@@ -516,6 +532,9 @@ window.TerminalWorkspace = (() => {
     });
     window.addEventListener("pi:layout-resize-commit", () => {
       if (visible) scheduleFitAll({ immediate: true });
+    });
+    window.addEventListener("beforeunload", () => {
+      if (swarmCtrl && typeof swarmCtrl.dispose === "function") swarmCtrl.dispose();
     });
   }
 
@@ -537,6 +556,10 @@ window.TerminalWorkspace = (() => {
 
     root.querySelector("#tw-git-diff-pill")?.addEventListener("click", () => {
       openRightDrawer(rightDrawerTab === "changes" ? "" : "changes");
+    });
+
+    root.querySelector("#tw-swarm-pill")?.addEventListener("click", () => {
+      openRightDrawer(rightDrawerTab === "swarm" ? "" : "swarm");
     });
 
     root.querySelector("#tw-split-h").addEventListener("click", () => splitActivePane("horizontal"));
@@ -565,6 +588,7 @@ window.TerminalWorkspace = (() => {
           const maxW = Math.min(DRAWER_MAX_WIDTH, Math.max(420, Math.floor(window.innerWidth * 0.72)));
           const nextW = Math.max(DRAWER_MIN_WIDTH, Math.min(maxW, Math.round(startW + (startX - moveEv.clientX))));
           rightDrawerWidth = nextW;
+          if (rightDrawerTab === "swarm") swarmWidthManuallyAdjusted = true;
           drawer.style.width = `${nextW}px`;
         };
         const onUp = () => {
@@ -582,6 +606,7 @@ window.TerminalWorkspace = (() => {
       });
       drawerResizer.addEventListener("dblclick", () => {
         rightDrawerWidth = 0;
+        swarmWidthManuallyAdjusted = false;
         writeStore(STORE.rightDrawerWidth, "0");
         const drawer = root.querySelector("#tw-right-drawer");
         if (drawer) drawer.style.width = "";
@@ -652,6 +677,12 @@ window.TerminalWorkspace = (() => {
         closeProfileMenu();
         if (asSplit && activePane()) splitActivePane("horizontal", { sshConnectionId: connId });
         else createTab({ sshConnectionId: connId });
+        return;
+      }
+      const swarmBtn = event.target.closest("[data-tw-swarm-launch]");
+      if (swarmBtn) {
+        closeProfileMenu();
+        openSwarmLauncher();
       }
     });
 
@@ -765,6 +796,7 @@ window.TerminalWorkspace = (() => {
       wfBtn.classList.toggle("active", rightDrawerTab === "workflows");
     }
     syncTopGitPill(pane);
+    syncTopSwarmPill();
   }
 
   function syncTopGitPill(pane = activePane()) {
@@ -939,10 +971,20 @@ window.TerminalWorkspace = (() => {
         }).join("")
       : "";
 
+    const swarmRows =
+      `<div class="tw-menu-divider"></div>` +
+      `<div class="tw-menu-caption">Antigravity 蜂群</div>` +
+      `<button type="button" class="tw-menu-item" role="menuitem" data-tw-swarm-launch="1">` +
+      `<span class="tw-menu-icon">${ICONS.swarm}</span>` +
+      `<span class="tw-menu-copy"><strong>新建 Antigravity 蜂群</strong><span>可视化配置模型、模板并启动 /swarm</span></span>` +
+      `<span class="tw-menu-badge tw-badge-swarm">SWARM</span>` +
+      `</button>`;
+
     menu.innerHTML =
       `<div class="tw-menu-caption">本地 Shell（Shift 点击可分屏打开）</div>` +
       localRows +
-      sshRows;
+      sshRows +
+      swarmRows;
   }
 
   // ---------------------------------------------------------------------------
@@ -989,7 +1031,8 @@ window.TerminalWorkspace = (() => {
   function syncPaneDrawer() {
     changesPreview = null;
     if (rightDrawerTab === "files") ensureExplorerLoaded();
-    if (rightDrawerTab && rightDrawerTab !== "workflows" && !isShowingFilePreview()) renderRightDrawer();
+    if (rightDrawerTab && rightDrawerTab !== "workflows" && rightDrawerTab !== "swarm" && !isShowingFilePreview()) renderRightDrawer();
+    syncSwarmContext();
   }
 
   function renderActiveLayout() {
@@ -998,8 +1041,12 @@ window.TerminalWorkspace = (() => {
     syncTopToolbarState();
     scheduleFitAll({ immediate: true });
     const pane = activePane();
-    if (!pane) return;
+    if (!pane) {
+      syncSwarmContext();
+      return;
+    }
     refreshGitStats(pane);
+    flushDeferredPaneMediaScan(pane);
     syncPaneDrawer();
     if (!renamingTabId) focusPane(pane);
   }
@@ -1155,12 +1202,19 @@ window.TerminalWorkspace = (() => {
     renderActiveLayout();
   }
 
+  function agentCommandForBlock(block) {
+    const cmd = block?.command?.trim() || "";
+    if (cmd && TerminalBlocks.isAgentCommand(cmd)) return cmd;
+    const execCmd = block?.execCommand?.trim() || "";
+    if (execCmd && TerminalBlocks.isAgentCommand(execCmd)) return execCmd;
+    return "";
+  }
+
   function isPaneLive(pane) {
     if (!pane || pane.exited) return false;
     const activeBlock = pane.stream?.activeBlock;
     if (!activeBlock || activeBlock.status !== "running") return false;
-    const cmd = activeBlock.command?.trim() || "";
-    if (cmd && TerminalBlocks.isAgentCommand(cmd)) {
+    if (agentCommandForBlock(activeBlock)) {
       return !!(pane.agentActivity && pane.agentActivity.isBusy());
     }
     return true;
@@ -1226,12 +1280,34 @@ window.TerminalWorkspace = (() => {
     }, AGENT_VIEWPORT_INSPECT_MS);
   }
 
+  async function summarizePaneTitle(pane, block, request) {
+    if (pane.kind !== "local" || tabs.find((tab) => tab.id === pane.tabId)?.customTitle) return;
+    const model = ctx.state.session?.model;
+    const sessionModel = model ? `${model.provider}/${model.id}` : "";
+    // Codex 复用已登录的同名模型，避免启动带工具的 codex exec。
+    const codex = request.agent === "codex" && ctx.state.models?.find((m) => m.provider === "openai-codex" && m.id === request.model);
+    const target = codex ? { agent: "pi", model: `${codex.provider}/${codex.id}`, task: request.task } : request;
+    const result = await api.terminalAiTitle(pane.sessionId, { ...target, sessionModel });
+    if (pane.disposed || pane.exited || pane.stream.blocks.at(-1) !== block) return;
+    if (!result.ok) {
+      if (result.error) console.warn("终端标题生成失败", result.error);
+      return;
+    }
+    block.promptTitle = result.title;
+    renderTabs();
+  }
+
   function startAgentActivityForBlock(pane, block) {
     clearAgentActivity(pane);
-    const cmd = block?.command?.trim() || "";
-    if (!cmd || !TerminalBlocks.isAgentCommand(cmd)) return;
+    const cmd = agentCommandForBlock(block);
+    if (!cmd) return;
     pane.agentActivity = TerminalBlocks.createAgentActivityTracker({
       command: cmd,
+      onPromptTitle: (title, request) => {
+        block.promptTitle = title;
+        renderTabs();
+        summarizePaneTitle(pane, block, request).catch((error) => console.warn("终端标题请求失败", error));
+      },
       onChange: () => {
         updatePaneMeta(pane);
       },
@@ -1249,20 +1325,18 @@ window.TerminalWorkspace = (() => {
     const anyLive = paneObjs.some((p) => isPaneLive(p));
     const anyRunning = anyLive;
     const anySsh = paneObjs.some((p) => p.kind === "ssh");
-    const runningCmd = runningBlock?.command?.trim() || "";
-    const isAgent = !!(runningCmd && TerminalBlocks.isAgentCommand(runningCmd));
+    const isAgent = !!agentCommandForBlock(runningBlock);
     const branch = primary?.stream?.gitBranch || primary?.gitStats?.branch || "";
-    const lastBlock = primary?.stream?.blocks?.length ? primary.stream.blocks[primary.stream.blocks.length - 1] : null;
     const folder = primary?.stream?.cwd
       ? (String(primary.stream.cwd).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "~")
       : "";
-    const defaultTitle = runningCmd
-      ? runningCmd.slice(0, 36)
-      : (primary?.kind === "ssh"
-        ? primary.title
-        : (lastBlock && !lastBlock.isBanner && lastBlock.command ? lastBlock.command.slice(0, 32) : (folder || primary?.title || tab.title || "终端")));
+    const defaultTitle = primary?.kind === "ssh"
+      ? primary.title
+      : primary?.stream?.autoTitle || folder || primary?.title || tab.title || "终端";
     const title = tab.customTitle || defaultTitle;
-    return { paneObjs, primary, anyRunning, anyLive, anySsh, isAgent, branch, folder, defaultTitle, title };
+    const hasSwarm = paneObjs.some((p) => isPaneBoundToActiveSwarm(p));
+    const hasSwarmAlert = hasSwarm && (swarmSummary?.alertCount || 0) > 0;
+    return { paneObjs, primary, anyRunning, anyLive, anySsh, isAgent, hasSwarm, hasSwarmAlert, branch, folder, defaultTitle, title };
   }
 
   function createTabNode(tabId) {
@@ -1276,6 +1350,7 @@ window.TerminalWorkspace = (() => {
       `  <div class="tw-tab-row">` +
       `    <span class="tw-tab-title"></span>` +
       `    <span class="tw-tab-running hidden" aria-label="运行中"></span>` +
+      `    <span class="tw-swarm-badge hidden" title="Antigravity 蜂群运行中"><span class="tw-swarm-badge-dot" aria-hidden="true"></span>SWARM</span>` +
       `    <span class="tw-tab-split-count hidden"></span>` +
       `  </div>` +
       `  <div class="tw-tab-sub hidden"></div>` +
@@ -1313,12 +1388,18 @@ window.TerminalWorkspace = (() => {
     const titleEl = node.querySelector(".tw-tab-title");
     if (titleEl && !isRenaming) {
       if (titleEl.textContent !== info.title) titleEl.textContent = info.title;
-      const tip = `${info.title}（双击重命名）`;
+      const tip = `${info.title}（双击重命名，清空恢复自动命名）`;
       if (titleEl.title !== tip) titleEl.title = tip;
     }
 
     const runningEl = node.querySelector(".tw-tab-running");
     if (runningEl) runningEl.classList.toggle("hidden", !info.anyRunning);
+
+    const swarmEl = node.querySelector(".tw-swarm-badge");
+    if (swarmEl) {
+      swarmEl.classList.toggle("hidden", !info.hasSwarm);
+      swarmEl.classList.toggle("is-alert", !!info.hasSwarmAlert);
+    }
 
     const splitEl = node.querySelector(".tw-tab-split-count");
     if (splitEl) {
@@ -1545,6 +1626,8 @@ window.TerminalWorkspace = (() => {
       `    <button type="button" class="tw-footer-btn tw-footer-git hidden" data-pane-action="toggle-changes" data-pane-footer-git title="查看当前仓库改动与 Diff"></button>` +
       `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-outputs" data-pane-footer-outputs title="查看终端生成的图片与文件产物">${ICONS.grid}<span>产物</span></button>` +
       `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-explorer" data-pane-footer-explorer title="切换侧边文件浏览器">${ICONS.fileTree}<span>File explorer</span></button>` +
+      `    <button type="button" class="tw-footer-btn tw-footer-swarm" data-pane-action="toggle-swarm" data-pane-footer-swarm title="打开/收起 Antigravity 蜂群工作台">${ICONS.swarm}<span>蜂群</span></button>` +
+      `    <button type="button" class="tw-footer-btn tw-footer-swarm-tui hidden" data-pane-action="swarm-tui-board" data-pane-footer-swarm-tui title="在当前终端打开原版 TUI Swarm Board（Alt+S）"><span>TUI 看板</span><kbd>Alt+S</kbd></button>` +
       `    <button type="button" class="tw-footer-btn" data-pane-action="toggle-rich-input" data-pane-footer-rich title="切换 Rich Input 多行输入栏（Ctrl+G）">${ICONS.richInput}<span>Rich Input</span><kbd>${esc(formatShortcutHint("Ctrl+G"))}</kbd></button>` +
       `    <button type="button" class="tw-footer-btn danger hidden" data-pane-action="interrupt" data-pane-footer-stop title="中断当前进程（Ctrl+C）">${ICONS.stop}<span>Ctrl+C</span></button>` +
       `  </div>` +
@@ -1642,6 +1725,7 @@ window.TerminalWorkspace = (() => {
       detectedImages: [], // [{ resolved, name, url, token, mtimeMs }]（底部快捷缩略条展示子集）
       mediaScanBuf: "",
       mediaScanTimer: 0,
+      mediaScanDeferred: false,
       mediaSeenCandidates: new Map(),
       mediaDismissedPaths: new Set(),
       outputClearedPaths: new Set(),
@@ -1858,6 +1942,12 @@ window.TerminalWorkspace = (() => {
           openRightDrawer("outputs");
         } else if (act === "toggle-explorer") {
           openRightDrawer(rightDrawerTab === "files" ? "" : "files");
+        } else if (act === "toggle-swarm") {
+          setActivePane(pane.id);
+          openRightDrawer(rightDrawerTab === "swarm" ? "" : "swarm");
+        } else if (act === "swarm-tui-board") {
+          setActivePane(pane.id);
+          triggerSwarmTuiBoard(pane);
         } else if (act === "toggle-changes") {
           openRightDrawer(rightDrawerTab === "changes" ? "" : "changes");
         } else if (act === "toggle-rich-input") {
@@ -2031,6 +2121,25 @@ window.TerminalWorkspace = (() => {
 
     const expBtn = footer.querySelector("[data-pane-footer-explorer]");
     if (expBtn) expBtn.classList.toggle("active", rightDrawerTab === "files");
+
+    const swarmBtn = footer.querySelector("[data-pane-footer-swarm]");
+    if (swarmBtn) {
+      const hasActive = !!swarmSummary?.hasActive;
+      const hasAlert = (swarmSummary?.alertCount || 0) > 0;
+      const total = Number(swarmSummary?.totalMembers) || 0;
+      const working = Number(swarmSummary?.workingCount) || 0;
+      swarmBtn.classList.toggle("active", rightDrawerTab === "swarm");
+      swarmBtn.classList.toggle("has-active-swarm", hasActive && !hasAlert);
+      swarmBtn.classList.toggle("has-alert", hasAlert);
+      swarmBtn.innerHTML = hasActive && total > 0
+        ? `${ICONS.swarm}<span>蜂群</span><span class="tw-fg-count">${working}/${total}</span>`
+        : `${ICONS.swarm}<span>蜂群</span>`;
+    }
+
+    const swarmTuiBtn = footer.querySelector("[data-pane-footer-swarm-tui]");
+    if (swarmTuiBtn) {
+      swarmTuiBtn.classList.toggle("hidden", !isPaneRunningAgy(pane));
+    }
 
     const richBtn = footer.querySelector("[data-pane-footer-rich]");
     if (richBtn) {
@@ -2232,8 +2341,13 @@ window.TerminalWorkspace = (() => {
       if (ackBytes > 0) queuePaneAck(pane, ackBytes);
       return;
     }
-    if (ackBytes > 0 && pane.xtermOpened && typeof pane.terminal.write === "function" && pane.terminal.write.length >= 2) {
-      pane.terminal.write(chunk, () => queuePaneAck(pane, ackBytes));
+    if (pane.xtermOpened && typeof pane.terminal.write === "function" && pane.terminal.write.length >= 2) {
+      pane.terminal.write(chunk, () => {
+        if (ackBytes > 0) queuePaneAck(pane, ackBytes);
+        if (pane.agentActivity && !pane.exited) {
+          scheduleAgentViewportInspect(pane);
+        }
+      });
     } else {
       pane.terminal.write(chunk);
       if (ackBytes > 0) queuePaneAck(pane, ackBytes);
@@ -2289,6 +2403,7 @@ window.TerminalWorkspace = (() => {
       pane.terminal.write(`\r\n\x1b[2m[${pane.exitNote}]\x1b[0m\r\n`);
     }
     updatePaneMeta(pane);
+    if (activePane() === pane) syncSwarmContext();
   }
 
   function updatePaneMeta(pane) {
@@ -2329,7 +2444,10 @@ window.TerminalWorkspace = (() => {
     }
     updatePaneFooter(pane);
     renderTabs();
-    if (activePane() === pane) syncTopGitPill(pane);
+    if (activePane() === pane) {
+      syncTopGitPill(pane);
+      syncSwarmContext();
+    }
   }
 
   function insertTextIntoTerminal(pane, text) {
@@ -2392,14 +2510,29 @@ window.TerminalWorkspace = (() => {
       updatePaneMeta(pane);
       return;
     }
+    if (ev.type === "block_exec_cmd") {
+      if (!pane.agentActivity && agentCommandForBlock(ev.block)) {
+        startAgentActivityForBlock(pane, ev.block);
+      }
+      updatePaneMeta(pane);
+      return;
+    }
     if (ev.type === "block_finished") {
       clearAgentActivity(pane);
       if (pane.kind === "local") gitRequests.delete(pane.stream.cwd || currentProjectCwd());
       scheduleGitRefresh(pane);
+      updatePaneFooter(pane);
+      if (activePane() === pane) syncSwarmContext();
       return;
     }
     if (ev.type === "cleared" || ev.type === "block_removed") {
       if (!pane.stream.activeBlock) clearAgentActivity(pane);
+      renderTabs();
+      if (activePane() === pane) syncSwarmContext();
+    }
+    if (ev.type === "title_changed") {
+      renderTabs();
+      if (activePane() === pane) syncSwarmContext();
     }
   }
 
@@ -3025,6 +3158,7 @@ window.TerminalWorkspace = (() => {
       if (!wasExited && api?.sshShellClose) api.sshShellClose(pane.sessionId).catch(() => {});
     } else {
       panesByLocalSession.delete(pane.sessionId);
+      paneSwarmBySession.delete(pane.sessionId);
       if (!wasExited && api?.terminalKill) api.terminalKill(pane.sessionId).catch(() => {});
     }
     pane.terminal?.dispose();
@@ -3034,7 +3168,7 @@ window.TerminalWorkspace = (() => {
   function ensureLiveGitPolling() {
     if (liveGitPollTimer) return;
     liveGitPollTimer = setInterval(() => {
-      if (!visible) return;
+      if (!visible || document.hidden) return;
       const pane = activePane();
       if (!pane) return;
       if ((pane.kind === "local" && !pane.exited) || rightDrawerTab === "changes") {
@@ -3115,6 +3249,27 @@ window.TerminalWorkspace = (() => {
         shortcut: "Ctrl+Shift+W",
         keywords: "workflows drive templates",
         run: () => toggleWorkflowsDrawer(),
+      },
+      {
+        group: "Antigravity 蜂群",
+        title: rightDrawerTab === "swarm" ? "收起 Antigravity 蜂群工作台" : "打开 Antigravity 蜂群工作台",
+        shortcut: "",
+        keywords: "antigravity swarm hive board drawer 蜂群 看板 工作台",
+        run: () => openRightDrawer(rightDrawerTab === "swarm" ? "" : "swarm"),
+      },
+      {
+        group: "Antigravity 蜂群",
+        title: "新建 Antigravity 蜂群",
+        shortcut: "",
+        keywords: "new antigravity swarm launch agy 蜂群 新建 启动",
+        run: () => openSwarmLauncher(),
+      },
+      {
+        group: "Antigravity 蜂群",
+        title: "打开 TUI Swarm Board (Alt+S)",
+        shortcut: "Alt+S",
+        keywords: "antigravity swarm tui board alt+s agy 蜂群 看板",
+        run: () => triggerSwarmTuiBoard(),
       },
       {
         group: "布局与窗格",
@@ -3555,8 +3710,9 @@ window.TerminalWorkspace = (() => {
   // 终端产物（图片/文件）自动收集与底部缩略条（适配反重力 CLI / Agent / 脚本）
   // ---------------------------------------------------------------------------
 
-  const MEDIA_CANDIDATE_OK_TTL_MS = 1500;
-  const MEDIA_CANDIDATE_MISS_TTL_MS = 2500;
+  const MEDIA_CANDIDATE_OK_TTL_MS = 5000;
+  const MEDIA_CANDIDATE_MISS_TTL_MS = 20000;
+  const MAX_MEDIA_CANDIDATES_PER_SCAN = 12;
   const GIT_THUMB_RETRY_MS = 5000;
 
   function normPathKey(value) {
@@ -3609,11 +3765,26 @@ window.TerminalWorkspace = (() => {
     renderPaneMediaStrip(pane);
   }
 
+  function flushDeferredPaneMediaScan(pane) {
+    if (!pane || pane.disposed || !pane.mediaScanDeferred || pane.kind === "ssh") return;
+    pane.mediaScanDeferred = false;
+    if (pane.mediaScanTimer) return;
+    pane.mediaScanTimer = setTimeout(() => {
+      pane.mediaScanTimer = 0;
+      scanPaneMediaOutput(pane);
+    }, MEDIA_SCAN_MS);
+  }
+
   function schedulePaneMediaScan(pane, chunk) {
     if (!pane || pane.kind === "ssh" || !api || typeof api.previewFile !== "function") return;
     const extractor = TerminalBlocks.extractOutputPaths || TerminalBlocks.extractImagePaths;
     if (typeof extractor !== "function") return;
     pane.mediaScanBuf = ((pane.mediaScanBuf || "") + chunk).slice(-16384);
+    if (!visible || document.hidden || activePane() !== pane) {
+      pane.mediaScanDeferred = true;
+      return;
+    }
+    pane.mediaScanDeferred = false;
     if (pane.mediaScanTimer) return;
     pane.mediaScanTimer = setTimeout(() => {
       pane.mediaScanTimer = 0;
@@ -3646,7 +3817,7 @@ window.TerminalWorkspace = (() => {
     pane.mediaScanBuf = sample.slice(-2048);
     if (!sample) return;
     const extractor = TerminalBlocks.extractOutputPaths || TerminalBlocks.extractImagePaths;
-    const candidates = extractor(sample);
+    const candidates = extractor(sample).slice(0, MAX_MEDIA_CANDIDATES_PER_SCAN);
     if (!candidates.length) return;
     const baseCwd = pane.stream?.cwd || currentProjectCwd();
     let changed = false;
@@ -3931,7 +4102,281 @@ window.TerminalWorkspace = (() => {
   }
 
   // ---------------------------------------------------------------------------
-  // Warp 一体化右侧抽屉（产物列表 + File Explorer + 实时文件预览与编辑 + Git Diff + Workflows）
+  // Antigravity 蜂群（Swarm）工作台控制器与终端联动
+  // ---------------------------------------------------------------------------
+
+  function isAgyCommandText(cmd) {
+    const clean = String(cmd || "").trim();
+    if (!clean) return false;
+    if (typeof TerminalBlocks !== "undefined" && typeof TerminalBlocks.commandHead === "function") {
+      const head = TerminalBlocks.commandHead(clean);
+      if (head && head.base === "agy") return true;
+    }
+    return /(?:^|[\s/\\;|&])agy(?:\.(?:exe|cmd|bat))?(?:\s|$)/i.test(clean);
+  }
+
+  function getPaneRunningCommand(pane) {
+    if (!pane || pane.exited) return "";
+    const activeBlock = pane.stream?.activeBlock;
+    if (!activeBlock || activeBlock.status !== "running") return "";
+    return (activeBlock.execCommand || activeBlock.command || "").trim();
+  }
+
+  function isPaneRunningAgy(pane) {
+    if (!pane || pane.exited || pane.disposed) return false;
+    const activeBlock = pane.stream?.activeBlock;
+    if (activeBlock && activeBlock.status === "running") {
+      if (isAgyCommandText(activeBlock.execCommand) || isAgyCommandText(activeBlock.command)) return true;
+    }
+    const titleHint = `${activeBlock?.windowTitle || ""} ${pane.stream?.windowTitle || ""} ${pane.stream?.autoTitle || ""} ${pane.title || ""}`;
+    if (/\b(?:agy|antigravity)\b/i.test(titleHint) && (activeBlock?.status === "running" || !!pane.agentActivity)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isPaneBoundToActiveSwarm(pane) {
+    if (!pane || pane.exited || pane.kind !== "local") return false;
+    if (!swarmSummary || !swarmSummary.hasActive || !swarmSummary.boundSwarmId) return false;
+    const isCurrentActivePane = activePane() === pane;
+    if (swarmSummary.bindingSource === "pid") {
+      if (isCurrentActivePane && pane.sessionId === lastSwarmContextTerminalId) return true;
+      return paneSwarmBySession.get(pane.sessionId) === swarmSummary.boundSwarmId;
+    }
+    if (isPaneRunningAgy(pane)) {
+      if (isCurrentActivePane) return true;
+      if (lastSwarmContextCwd && pane.stream?.cwd && normPathKey(pane.stream.cwd) === normPathKey(lastSwarmContextCwd)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function sendTextToPane(pane, text, options = {}) {
+    if (!pane || pane.exited || pane.disposed) return false;
+    const raw = String(text == null ? "" : text);
+    if (!raw) return false;
+    if (options.raw) {
+      sendPtyInput(pane, raw, { trackAgentInput: options.trackAgentInput !== false });
+      if (options.focus !== false) pane.terminal?.focus();
+      return true;
+    }
+    const clean = raw.replace(/\r\n?/g, "\n");
+    if (options.submit) {
+      // 复用与 Rich Input 一致的提交逻辑：对多行或 agy Ink TUI 启用括号粘贴并分离 16ms 回车
+      const agyRunning = isPaneRunningAgy(pane);
+      const useBracketed = !!pane.terminal?.modes?.bracketedPasteMode && (clean.includes("\n") || agyRunning);
+      if (useBracketed) {
+        const safe = clean.replace(/\x1b\[20[01]~/g, "");
+        sendPtyInput(pane, `\x1b[200~${safe}\x1b[201~`);
+        setTimeout(() => {
+          if (!pane.exited && !pane.disposed && panes.has(pane.id)) {
+            sendPtyInput(pane, "\r");
+          }
+        }, 16);
+      } else if (agyRunning) {
+        sendPtyInput(pane, clean.replace(/\n/g, " "));
+        setTimeout(() => {
+          if (!pane.exited && !pane.disposed && panes.has(pane.id)) {
+            sendPtyInput(pane, "\r");
+          }
+        }, 16);
+      } else {
+        sendPtyInput(pane, `${clean.replace(/\n/g, "\r")}\r`);
+      }
+      if (options.focus !== false) pane.terminal?.focus();
+      return true;
+    }
+    insertTextIntoTerminal(pane, clean);
+    return true;
+  }
+
+  async function launchCommandInNewTab(command, options = {}) {
+    const cmd = String(command || "").trim();
+    const current = activePane();
+    const targetCwd = options.cwd || (current && current.kind === "local" ? current.stream?.cwd : "") || currentProjectCwd();
+    const tab = await createTab({
+      cwd: targetCwd || undefined,
+      profileId: options.profileId || readStore(STORE.defaultProfile, "") || defaultProfileId,
+    });
+    if (!tab) return null;
+    if (options.title) {
+      tab.customTitle = String(options.title).trim().slice(0, 64);
+      renderTabs();
+    }
+    const pane = panes.get(tab.activePaneId);
+    if (!pane || !cmd) return tab;
+    const waitUntil = Date.now() + 500;
+    const dispatch = () => {
+      if (pane.disposed || pane.exited) return;
+      if (pane.stream?.phase === "prompt" || Date.now() >= waitUntil) {
+        executeShellCommand(pane, cmd);
+        syncSwarmContext(true);
+        return;
+      }
+      setTimeout(dispatch, 50);
+    };
+    setTimeout(dispatch, 80);
+    return tab;
+  }
+
+  async function launchCommandInActivePane(command, slashCommand, options = {}) {
+    const pane = activePane();
+    if (!pane || pane.exited || pane.disposed || pane.kind !== "local") {
+      return launchCommandInNewTab(command, options);
+    }
+    if (isPaneRunningAgy(pane)) {
+      const slash = String(slashCommand || "").trim();
+      if (slash) {
+        sendTextToPane(pane, slash, { submit: true });
+        syncSwarmContext(true);
+        return { ok: true, mode: "slash", paneId: pane.id };
+      }
+    }
+    const cmd = String(command || "").trim();
+    if (!cmd) return { ok: false };
+    executeShellCommand(pane, cmd);
+    syncSwarmContext(true);
+    return { ok: true, mode: "command", paneId: pane.id };
+  }
+
+  function triggerSwarmTuiBoard(targetPane = activePane()) {
+    const ctrl = ensureSwarmCtrl();
+    if (ctrl && typeof ctrl.sendTuiBoardShortcut === "function") {
+      ctrl.sendTuiBoardShortcut();
+      return;
+    }
+    if (targetPane && !targetPane.exited && !targetPane.disposed) {
+      sendTextToPane(targetPane, "\x1bs", { raw: true });
+    }
+  }
+
+  function getSwarmActiveBadgeText() {
+    if (!swarmSummary || !swarmSummary.hasActive) return "";
+    const total = Number(swarmSummary.totalMembers) || 0;
+    const working = Number(swarmSummary.workingCount) || 0;
+    return total > 0 ? `${working}/${total}` : "";
+  }
+
+  function syncTopSwarmPill() {
+    const pill = panel()?.querySelector("#tw-swarm-pill");
+    if (!pill) return;
+    const hasActive = !!swarmSummary?.hasActive;
+    const alertCount = Number(swarmSummary?.alertCount) || 0;
+    const total = Number(swarmSummary?.totalMembers) || 0;
+    const working = Number(swarmSummary?.workingCount) || 0;
+    const waiting = Number(swarmSummary?.waitingCount) || 0;
+    pill.classList.toggle("active", rightDrawerTab === "swarm");
+    pill.classList.toggle("is-active-swarm", hasActive && alertCount === 0);
+    pill.classList.toggle("is-alert", alertCount > 0);
+    const labelEl = pill.querySelector(".tw-swarm-pill-label");
+    const labelText = hasActive && total > 0 ? `蜂群 ${working}/${total}` : "蜂群";
+    if (labelEl && labelEl.textContent !== labelText) {
+      labelEl.textContent = labelText;
+    }
+    if (hasActive) {
+      const titlePart = swarmSummary.title ? `：${swarmSummary.title}` : "";
+      const alertPart = alertCount > 0 ? ` · ${alertCount} 项告警` : "";
+      pill.title = `Antigravity 蜂群${titlePart}（运行 ${working} / 待命 ${waiting} / 共 ${total}${alertPart}）`;
+    } else {
+      pill.title = "打开/收起 Antigravity 蜂群工作台";
+    }
+  }
+
+  function syncSwarmDrawerTabBadge() {
+    const drawer = panel()?.querySelector("#tw-right-drawer");
+    const tabBtn = drawer?.querySelector('[data-drawer-tab="swarm"]');
+    if (!tabBtn) return;
+    const badgeText = getSwarmActiveBadgeText();
+    let cntEl = tabBtn.querySelector(".tw-drawer-cnt");
+    if (badgeText) {
+      if (!cntEl) {
+        cntEl = document.createElement("span");
+        cntEl.className = "tw-drawer-cnt";
+        tabBtn.appendChild(cntEl);
+      }
+      if (cntEl.textContent !== badgeText) cntEl.textContent = badgeText;
+    } else if (cntEl) {
+      cntEl.remove();
+    }
+  }
+
+  function handleSwarmSummaryChange(summary) {
+    swarmSummary = summary && typeof summary === "object" ? { ...summary } : null;
+    if (lastSwarmContextTerminalId) {
+      if (swarmSummary?.hasActive && swarmSummary.boundSwarmId && swarmSummary.bindingSource === "pid") {
+        paneSwarmBySession.set(lastSwarmContextTerminalId, swarmSummary.boundSwarmId);
+      } else if (!swarmSummary?.hasActive || !swarmSummary?.boundSwarmId) {
+        paneSwarmBySession.delete(lastSwarmContextTerminalId);
+      }
+    }
+    syncTopSwarmPill();
+    syncSwarmDrawerTabBadge();
+    renderTabs();
+    for (const p of panes.values()) updatePaneFooter(p);
+  }
+
+  function ensureSwarmCtrl() {
+    if (swarmCtrl) return swarmCtrl;
+    const mod = typeof TerminalSwarm !== "undefined" ? TerminalSwarm : window.TerminalSwarm;
+    if (!mod || typeof mod.createController !== "function") return null;
+    swarmCtrl = mod.createController({
+      api,
+      toast: (msg, kind, ms) => toast(msg, kind, ms),
+      getActivePane: () => {
+        const pane = activePane();
+        if (!pane || pane.disposed) return null;
+        const runningBlock = !pane.exited && pane.stream?.activeBlock?.status === "running"
+          ? pane.stream.activeBlock
+          : null;
+        return {
+          id: pane.id,
+          terminalId: pane.kind === "local" ? pane.sessionId : "",
+          cwd: pane.stream?.cwd || currentProjectCwd() || "",
+          command: getPaneRunningCommand(pane),
+          isAgent: !!agentCommandForBlock(runningBlock) || !!pane.agentActivity,
+          isAgyRunning: isPaneRunningAgy(pane),
+          title: pane.stream?.autoTitle || pane.title || "",
+        };
+      },
+      isDrawerVisible: () => visible && rightDrawerTab === "swarm",
+      openDrawerTab: (tab) => openRightDrawer(tab),
+      sendToActivePane: (text, options = {}) => sendTextToPane(activePane(), text, options),
+      launchInNewTab: (command, options = {}) => launchCommandInNewTab(command, options),
+      launchInActivePane: (command, slashCommand, options = {}) => launchCommandInActivePane(command, slashCommand, options),
+      openFile: (filePath) => openFileInDrawer(filePath, null, activePane()?.stream?.cwd || currentProjectCwd()),
+      onSummaryChange: (summary) => handleSwarmSummaryChange(summary),
+    });
+    return swarmCtrl;
+  }
+
+  function syncSwarmContext(force = false) {
+    const pane = activePane();
+    const nextCtx = {
+      terminalId: pane && pane.kind === "local" && !pane.exited ? pane.sessionId : "",
+      cwd: pane?.stream?.cwd || currentProjectCwd() || "",
+      isAgyRunning: isPaneRunningAgy(pane),
+    };
+    const sig = `${nextCtx.terminalId}|${nextCtx.cwd}|${nextCtx.isAgyRunning ? 1 : 0}`;
+    lastSwarmContextTerminalId = nextCtx.terminalId;
+    lastSwarmContextCwd = nextCtx.cwd;
+    const ctrl = ensureSwarmCtrl();
+    if (!ctrl || typeof ctrl.setContext !== "function") return;
+    if (!force && sig === lastSwarmContextSig) return;
+    lastSwarmContextSig = sig;
+    ctrl.setContext(nextCtx);
+  }
+
+  function openSwarmLauncher(prefill) {
+    openRightDrawer("swarm");
+    const ctrl = ensureSwarmCtrl();
+    if (ctrl && typeof ctrl.openLauncher === "function") {
+      ctrl.openLauncher(prefill);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Warp 一体化右侧抽屉（产物列表 + File Explorer + 实时文件预览与编辑 + Git Diff + Workflows + Swarm）
   // ---------------------------------------------------------------------------
 
   function ensureFilePreviewCtrl() {
@@ -3977,22 +4422,31 @@ window.TerminalWorkspace = (() => {
     const resizer = root?.querySelector("#tw-drawer-resizer");
     const open = !!rightDrawerTab;
     const wide = isShowingFilePreview() || !!(rightDrawerTab === "changes" && changesPreview);
+    const isSwarm = rightDrawerTab === "swarm";
     if (drawer) {
       drawer.classList.toggle("hidden", !open);
       drawer.classList.toggle("is-wide", wide);
-      drawer.style.width = open && rightDrawerWidth >= DRAWER_MIN_WIDTH ? `${rightDrawerWidth}px` : "";
+      drawer.classList.toggle("is-swarm", isSwarm && !wide);
+      let effectiveWidth = open && rightDrawerWidth >= DRAWER_MIN_WIDTH ? rightDrawerWidth : 0;
+      if (open && isSwarm && effectiveWidth > 0 && effectiveWidth < 380 && !swarmWidthManuallyAdjusted) {
+        effectiveWidth = 420;
+      }
+      drawer.style.width = effectiveWidth ? `${effectiveWidth}px` : "";
     }
     if (resizer) {
       resizer.classList.toggle("hidden", !open);
     }
     filePreviewCtrl?.setVisible(visible && isShowingFilePreview());
+    swarmCtrl?.setVisible?.(visible && isSwarm);
   }
 
   function openRightDrawer(tabName) {
-    const next = ["outputs", "files", "changes", "workflows"].includes(tabName) ? tabName : "";
+    const next = ["outputs", "files", "changes", "workflows", "swarm"].includes(tabName) ? tabName : "";
+    const prev = rightDrawerTab;
     rightDrawerTab = next;
     workflowsOpen = next === "workflows";
     writeStore(STORE.rightDrawerTab, next);
+    if (next === "swarm") ensureSwarmCtrl();
     syncDrawerWidthAndVisibility();
     syncTopToolbarState();
     for (const p of panes.values()) updatePaneFooter(p);
@@ -4010,6 +4464,12 @@ window.TerminalWorkspace = (() => {
       const pane = activePane();
       if (pane) refreshGitStats(pane, { force: true });
       renderRightDrawer();
+    } else if (next === "swarm") {
+      const alreadyShowingSwarm = prev === "swarm" && !!swarmHostEl?.isConnected;
+      if (!alreadyShowingSwarm) renderRightDrawer();
+      else syncSwarmDrawerTabBadge();
+      swarmCtrl?.setVisible?.(visible);
+      syncSwarmContext();
     }
     scheduleFitAll({ immediate: true });
   }
@@ -4356,11 +4816,14 @@ window.TerminalWorkspace = (() => {
     const outBadge = outCount ? `<span class="tw-drawer-cnt">${outCount}</span>` : "";
     const changeCount = pane?.gitStats?.ok ? pane.gitStats.fileCount : 0;
     const countBadge = changeCount ? `<span class="tw-drawer-cnt">${changeCount}</span>` : "";
+    const swarmBadgeText = getSwarmActiveBadgeText();
+    const swarmBadge = swarmBadgeText ? `<span class="tw-drawer-cnt">${esc(swarmBadgeText)}</span>` : "";
 
     let bodyHtml = "";
     if (rightDrawerTab === "outputs") bodyHtml = showPreview ? "" : renderOutputsDrawerBody(outputs);
     else if (rightDrawerTab === "files") bodyHtml = showPreview ? "" : renderFilesDrawerBody();
     else if (rightDrawerTab === "changes") bodyHtml = renderChangesDrawerBody();
+    else if (rightDrawerTab === "swarm") bodyHtml = ensureSwarmCtrl() ? "" : `<div class="tw-empty-filter">Antigravity 蜂群模块未加载</div>`;
     else bodyHtml = renderWorkflowsBodyHtml();
 
     const prevOutScrollTop = rightDrawerTab === "outputs" ? (drawer.querySelector(".tw-out-scroll")?.scrollTop || 0) : 0;
@@ -4374,9 +4837,12 @@ window.TerminalWorkspace = (() => {
       }
       : null;
 
-    // 若当前挂载着持久化编辑器，先安全摘离以免 innerHTML 销毁内部事件状态
+    // 若当前挂载着持久化编辑器或蜂群面板，先安全摘离以免 innerHTML 销毁内部事件状态与滚动位置
     if (filePreviewCtrl && filePreviewCtrl.rootEl.parentElement) {
       filePreviewCtrl.rootEl.remove();
+    }
+    if (swarmHostEl && swarmHostEl.parentElement) {
+      swarmHostEl.remove();
     }
 
     drawer.innerHTML =
@@ -4385,6 +4851,7 @@ window.TerminalWorkspace = (() => {
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "files" ? " active" : ""}" data-drawer-tab="files">${ICONS.fileTree}<span>文件</span></button>` +
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "changes" ? " active" : ""}" data-drawer-tab="changes">${ICONS.diff}<span>改动</span>${countBadge}</button>` +
       `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "workflows" ? " active" : ""}" data-drawer-tab="workflows">${ICONS.workflow}<span>工作流</span></button>` +
+      `  <button type="button" class="tw-drawer-tab${rightDrawerTab === "swarm" ? " active" : ""}" data-drawer-tab="swarm">${ICONS.swarm}<span>蜂群</span>${swarmBadge}</button>` +
       `  <span class="tw-drawer-spacer"></span>` +
       (rightDrawerTab === "workflows"
         ? `<button type="button" class="tw-mini-btn" data-wf-open-form="new" title="新建工作流">${ICONS.plus}</button>` +
@@ -4394,7 +4861,24 @@ window.TerminalWorkspace = (() => {
       `</div>` +
       `<div class="tw-drawer-content">${bodyHtml}</div>`;
 
-    if (showPreview && filePreviewCtrl) {
+    if (rightDrawerTab === "swarm") {
+      const contentEl = drawer.querySelector(".tw-drawer-content");
+      const ctrl = ensureSwarmCtrl();
+      if (ctrl && contentEl) {
+        if (!swarmHostEl) {
+          swarmHostEl = document.createElement("div");
+          swarmHostEl.className = "tw-swarm-host";
+          swarmHostEl.id = "tw-swarm-host";
+        }
+        contentEl.appendChild(swarmHostEl);
+        if (!swarmMounted && typeof ctrl.mount === "function") {
+          swarmMounted = true;
+          ctrl.mount(swarmHostEl);
+        }
+        ctrl.setVisible?.(visible);
+        syncSwarmContext();
+      }
+    } else if (showPreview && filePreviewCtrl) {
       filePreviewCtrl.mount(drawer.querySelector(".tw-drawer-content"));
       filePreviewCtrl.setVisible(visible);
     } else if (rightDrawerTab === "outputs" && prevOutScrollTop > 0) {
@@ -4628,6 +5112,9 @@ window.TerminalWorkspace = (() => {
           }
         }
         openRightDrawer(nextTab);
+        return;
+      }
+      if (rightDrawerTab === "swarm" && swarmHostEl && swarmHostEl.contains(event.target)) {
         return;
       }
       const outFilterBtn = event.target.closest("[data-out-filter]");
@@ -4992,20 +5479,25 @@ window.TerminalWorkspace = (() => {
       const pane = activePane();
       if (pane) {
         refreshGitStats(pane);
+        flushDeferredPaneMediaScan(pane);
         focusPane(pane);
       }
     }
 
     if (!visible || seq !== openContextSeq) return;
     ensureLiveGitPolling();
+    ensureSwarmCtrl();
+    syncSwarmContext(true);
     if (rightDrawerTab) openRightDrawer(rightDrawerTab);
     filePreviewCtrl?.setVisible(visible && isShowingFilePreview());
+    swarmCtrl?.setVisible?.(visible && rightDrawerTab === "swarm");
   }
 
   function clearContext() {
     visible = false;
     openContextSeq += 1;
     filePreviewCtrl?.setVisible(false);
+    swarmCtrl?.setVisible?.(false);
     if (resizeFrame) {
       cancelAnimationFrame(resizeFrame);
       resizeFrame = 0;
@@ -5046,6 +5538,7 @@ window.TerminalWorkspace = (() => {
     toggleSidebar,
     openRightDrawer,
     toggleWorkflowsDrawer,
+    openSwarmLauncher,
     openCommandPalette,
     isOpen: () => visible,
   };

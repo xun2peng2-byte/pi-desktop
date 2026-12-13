@@ -494,6 +494,17 @@ class TerminalManager {
         return { ok: false, error: errorText(error) };
       }
     });
+    ipcMain.handle("terminal:aiTitle", async (event, id, request) => {
+      try {
+        this.ownedSession(event.sender, id);
+        if (!this.ai || typeof this.ai.summarizeTitle !== "function") {
+          return { ok: false, error: "当前版本不支持 AI 标题生成" };
+        }
+        return await this.ai.summarizeTitle(id, request);
+      } catch (error) {
+        return { ok: false, error: errorText(error) };
+      }
+    });
     ipcMain.handle("terminal:aiDiagnose", async (event, id, request) => {
       try {
         return await this.diagnoseBlock(event.sender, id, request);
@@ -712,6 +723,7 @@ class TerminalManager {
       session.closed = true;
       this.clearSessionTimers(session);
       session.coalescer?.dispose();
+      this.ai?.cancel(id);
       this.sessions.delete(id);
       if (session.useConptyDll) scheduleConptyWorkerCleanup(terminal, CONPTY_WORKER_CLEANUP_EXIT_MS);
       this.send(session, "terminal:exit", { id, exitCode, signal });

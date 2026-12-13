@@ -358,13 +358,35 @@
     return mergeChangedFiles(changes);
   }
 
+  const toolFileChangeCache = typeof WeakMap === "function" ? new WeakMap() : null;
+
   /** 按工具调用保留修改记录，完整历史与实时消息可按 ID 合并而不重复计数。 */
   function collectFileChangeRecords(blocks) {
-    return collectToolBlocks(blocks).flatMap((tool) => {
-      // 子工具由遍历单独处理，避免在父工具记录里重复累计。
-      const files = collectChangedFiles([{ ...tool, nestedTools: [] }]);
-      return files.length ? [{ toolCallId: tool.toolCallId || null, files }] : [];
-    });
+    const out = [];
+    for (const tool of collectToolBlocks(blocks)) {
+      if (tool.status !== "done" || tool.cancelled) continue;
+      if (!["edit", "write", "apply_patch"].includes(tool.name)) continue;
+      let files = null;
+      const cached = toolFileChangeCache && toolFileChangeCache.get(tool);
+      if (cached && cached.status === tool.status && cached.cancelled === !!tool.cancelled
+        && cached.args === tool.args && cached.details === tool.details) {
+        files = cached.files;
+      } else {
+        // 子工具由遍历单独处理，避免在父工具记录里重复累计。
+        files = collectChangedFiles([{ ...tool, nestedTools: [] }]);
+        if (toolFileChangeCache) {
+          toolFileChangeCache.set(tool, {
+            status: tool.status,
+            cancelled: !!tool.cancelled,
+            args: tool.args,
+            details: tool.details,
+            files,
+          });
+        }
+      }
+      if (files.length) out.push({ toolCallId: tool.toolCallId || null, files });
+    }
+    return out;
   }
 
   function createFileChangeCollector() {

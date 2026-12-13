@@ -35,6 +35,8 @@ function clearChat() {
   sentinelObserver.disconnect();
   sentinelEl = null;
   els.chat.innerHTML = "";
+  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
+  if (surface) surface.classList.remove("is-empty");
   stickToBottom = true;
   updateChatScrollButton();
   syncTurnNavigation();
@@ -182,15 +184,23 @@ function prependHistoryMessages(messages, page) {
   mergeToolBlocksAtBoundary(built);
   mergeActivityGroupsAtBoundary(built, page);
   const inner = chatInner();
-  const fragment = document.createDocumentFragment();
-  for (const block of built.blocks) {
-    block.el = buildBlockEl(block);
-    block.el.classList.add("chat-block-static");
-    fragment.appendChild(block.el);
+  const deferDomMount = state.renderStart > 0;
+  if (!deferDomMount) {
+    const fragment = document.createDocumentFragment();
+    for (const block of built.blocks) {
+      block.el = buildBlockEl(block);
+      block.el.classList.add("chat-block-static");
+      fragment.appendChild(block.el);
+    }
+    state.blocks.unshift(...built.blocks);
+    for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
+    inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
+  } else {
+    state.blocks.unshift(...built.blocks);
+    state.renderStart += built.blocks.length;
+    for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
+    updateSentinel();
   }
-  state.blocks.unshift(...built.blocks);
-  for (const [id, block] of built.toolBlocks) state.toolBlocks.set(id, block);
-  inner.insertBefore(fragment, sentinelEl ? sentinelEl.nextSibling : inner.firstChild);
   if (joinsPartialTurn) {
     const boundaryUser = built.blocks.findLast((block) => block.kind === "user");
     if (boundaryUser) mountCompletedTurnDecoration(boundaryUser);
@@ -209,7 +219,10 @@ function detachCurrentToolBlock(block, replacementGroup) {
     block.el = null;
     if (!group.items.length) {
       const groupIndex = state.blocks.indexOf(group);
-      if (groupIndex >= 0) state.blocks.splice(groupIndex, 1);
+      if (groupIndex >= 0) {
+        state.blocks.splice(groupIndex, 1);
+        if (groupIndex < state.renderStart) state.renderStart = Math.max(0, state.renderStart - 1);
+      }
       if (group.el) group.el.remove();
       if (state.currentActivityGroup === group) state.currentActivityGroup = replacementGroup || null;
     } else {
@@ -218,7 +231,10 @@ function detachCurrentToolBlock(block, replacementGroup) {
     return;
   }
   const index = state.blocks.indexOf(block);
-  if (index >= 0) state.blocks.splice(index, 1);
+  if (index >= 0) {
+    state.blocks.splice(index, 1);
+    if (index < state.renderStart) state.renderStart = Math.max(0, state.renderStart - 1);
+  }
   if (block.el) block.el.remove();
 }
 
@@ -264,7 +280,10 @@ function mergeActivityGroupsAtBoundary(built, page) {
   older.closed = newer.closed;
   older.presentationLive = newer.presentationLive;
   const index = state.blocks.indexOf(newer);
-  if (index >= 0) state.blocks.splice(index, 1);
+  if (index >= 0) {
+    state.blocks.splice(index, 1);
+    if (index < state.renderStart) state.renderStart = Math.max(0, state.renderStart - 1);
+  }
   if (newer.el) newer.el.remove();
   if (state.currentActivityGroup === newer) state.currentActivityGroup = older;
 }
@@ -284,6 +303,8 @@ function appendBlock(block) {
   const inner = chatInner();
   const empty = els.chat.querySelector(".chat-empty");
   if (empty) empty.remove();
+  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
+  if (surface) surface.classList.remove("is-empty");
   block.el = buildBlockEl(block);
   inner.appendChild(block.el);
   if (block.kind === "user") syncTurnNavigation({ revealActive: true });
@@ -378,6 +399,8 @@ function rebuildChat() {
     return;
   }
   els.chat.innerHTML = "";
+  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
+  if (surface) surface.classList.remove("is-empty");
   // 只渲染最后一段，更早的消息滚动到顶部时按需加载
   state.renderStart = Math.max(0, state.blocks.length - INITIAL_RENDER);
   const inner = chatInner();

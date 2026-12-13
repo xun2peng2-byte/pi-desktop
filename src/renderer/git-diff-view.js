@@ -6,6 +6,53 @@
 
 window.GitDiffView = (() => {
   const MAX_WORD_PAIRS = 600; // 单次渲染最多做词级比对的行对数，超大 diff 只保留整行高亮
+  const MAX_WORD_CHARS = 48000; // 单次渲染词级比对字符总预算，防超长行集合卡死主线程
+  const PARSE_CACHE_LIMIT = 8;
+  const LARGE_DIFF_LINES = 600;
+  const DIFF_INITIAL_LINES = 360;
+  const DIFF_CHUNK_LINES = 300;
+  const parseCache = new Map(); // cacheKey -> { parsed, selectableKeys, totalLines, totalHunks }
+  let chunkRenderSeq = 0;
+  let chunkRaf = 0;
+
+  function cacheKeyOf(data) {
+    if (!data) return "";
+    if (data.fingerprint) return `fp:${data.fingerprint}:${(data.diff || "").length}`;
+    const text = String(data.diff || "");
+    if (text.length <= 2048) return `raw:${text}`;
+    return `sig:${text.length}:${text.slice(0, 128)}:${text.slice(-128)}`;
+  }
+
+  function getParsedEntry(data) {
+    const text = (data && data.diff) || "";
+    const key = cacheKeyOf(data);
+    if (key && parseCache.has(key)) {
+      const hit = parseCache.get(key);
+      parseCache.delete(key);
+      parseCache.set(key, hit);
+      return hit;
+    }
+    const parsed = GitModel.parseUnifiedDiff(text);
+    let totalHunks = 0;
+    let totalLines = 0;
+    for (const file of parsed.files) {
+      totalHunks += file.hunks.length;
+      for (const hunk of file.hunks) totalLines += hunk.lines.length;
+    }
+    const firstFile = parsed.files[0];
+    const keys = [];
+    if (firstFile) {
+      firstFile.hunks.forEach((hunk, h) => hunk.lines.forEach((line, i) => {
+        if (line.type !== " ") keys.push(`${h}:${i}`);
+      }));
+    }
+    const entry = { parsed, selectableKeys: keys, totalHunks, totalLines };
+    if (key) {
+      parseCache.set(key, entry);
+      if (parseCache.size > PARSE_CACHE_LIMIT) parseCache.delete(parseCache.keys().next().value);
+    }
+    return entry;
+  }
 
   /** 差异来源：决定提供哪些块 / 行操作 */
   function sourceOf(target) {
@@ -48,19 +95,25 @@ window.GitDiffView = (() => {
   /** 每个块内删除行与新增行配对后的词级区间：key "h:i" → 区间数组 */
   function wordRanges(file) {
     const out = new Map();
-    let budget = MAX_WORD_PAIRS;
-    file.hunks.forEach((hunk, h) => {
+    let pairBudget = MAX_WORD_PAIRS;
+    let charBudget = MAX_WORD_CHARS;
+    for (let h = 0; h < file.hunks.length && pairBudget > 0 && charBudget > 0; h++) {
+      const hunk = file.hunks[h];
       for (const [a, b] of GitModel.changePairs(hunk)) {
-        if (budget <= 0) return;
+        if (pairBudget <= 0 || charBudget <= 0) break;
         const left = hunk.lines[a];
         if (left.type !== "-") continue;
-        budget--;
-        const diff = GitModel.wordDiff(displayText(left.text), displayText(hunk.lines[b].text));
+        const leftText = displayText(left.text);
+        const rightText = displayText(hunk.lines[b].text);
+        pairBudget--;
+        charBudget -= leftText.length + rightText.length;
+        if (charBudget < 0) break;
+        const diff = GitModel.wordDiff(leftText, rightText);
         if (!diff) continue;
         out.set(`${h}:${a}`, diff.oldRanges);
         out.set(`${h}:${b}`, diff.newRanges);
       }
-    });
+    }
     return out;
   }
 
@@ -151,16 +204,29 @@ window.GitDiffView = (() => {
     return "";
   }
 
+  function cancelPendingChunks() {
+    chunkRenderSeq += 1;
+    if (chunkRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(chunkRaf);
+      chunkRaf = 0;
+    }
+  }
+
+  function hunkHtml(hunk, h, source, mode, ctx) {
+    return `<div class="gp-dv-hunk" data-hunk="${h}">${hunkHeadHtml(hunk, h, source, ctx.lineOps)}` +
+      (mode === "split" ? splitHunkHtml(hunk, h, ctx) : unifiedHunkHtml(hunk, h, ctx)) + `</div>`;
+  }
+
   /**
    * 完整差异视图。data: 主进程返回的 { diff, truncated, lineOps, lineOpsReason, fingerprint }；
    * selection: 选中的改动行键集合。
    */
   function render({ target, data, mode = "unified", ignoreWs = false, selection = new Set() }) {
+    cancelPendingChunks();
     const source = sourceOf(target);
     const lineOps = !!(source && data.lineOps);
     const stats = diffStats(data.diff || "");
-    const parsed = GitModel.parseUnifiedDiff(data.diff || "");
-    const totalHunks = parsed.files.reduce((sum, file) => sum + (file.hunks ? file.hunks.length : 0), 0);
+    const { parsed, totalHunks, totalLines } = getParsedEntry(data);
     const head = `<div class="gp-diff-head">` +
       `<span class="gp-diff-path mono" data-tip="${escapeHtml(target.file)}">${escapeHtml(target.file)}</span>` +
       badgeHtml(target) +
@@ -174,28 +240,61 @@ window.GitDiffView = (() => {
     if (!(data.diff || "").trim() || !files.length) {
       return head + notices + `<div class="gp-empty">该文件没有可显示的文本差异（可能是二进制文件或改动已被处理）</div>`;
     }
-    const body = files.map((file) => {
-      const ctx = { selection, lineOps: lineOps && files.length === 1, words: wordRanges(file) };
-      const hunks = file.hunks.map((hunk, h) =>
-        `<div class="gp-dv-hunk" data-hunk="${h}">${hunkHeadHtml(hunk, h, source, ctx.lineOps)}` +
-        (mode === "split" ? splitHunkHtml(hunk, h, ctx) : unifiedHunkHtml(hunk, h, ctx)) + `</div>`).join("");
-      const binary = file.binary ? `<div class="gp-empty">二进制文件，无法显示文本差异</div>` : "";
-      return `<div class="gp-dv-file">${headerNotes(file)}${binary}${hunks}</div>`;
-    }).join("");
+
+    const shouldChunk = totalLines > LARGE_DIFF_LINES && files.length === 1 && typeof document !== "undefined" && typeof requestAnimationFrame === "function";
+    if (!shouldChunk) {
+      const body = files.map((file) => {
+        const ctx = { selection, lineOps: lineOps && files.length === 1, words: wordRanges(file) };
+        const hunks = file.hunks.map((hunk, h) => hunkHtml(hunk, h, source, mode, ctx)).join("");
+        const binary = file.binary ? `<div class="gp-empty">二进制文件，无法显示文本差异</div>` : "";
+        return `<div class="gp-dv-file">${headerNotes(file)}${binary}${hunks}</div>`;
+      }).join("");
+      return head + notices +
+        `<div class="gp-dv-selbar${lineOps && selection.size ? "" : " hidden"}" id="gp-dv-selbar">${selectionBarHtml(selection, source, lineOps)}</div>` +
+        `<div class="gp-dv gp-diff-body ${mode === "split" ? "split" : "unified"}" id="gp-dv">${body}</div>`;
+    }
+
+    // 超大单文件 diff：首帧仅渲染前 ~360 行，剩余块分帧追加，避免 400KB diff 一次性插入数万 DOM 阻塞主线程
+    const file = files[0];
+    const ctx = { selection, lineOps, words: wordRanges(file) };
+    const initialHunks = [];
+    let renderedLines = 0;
+    let nextHunk = 0;
+    while (nextHunk < file.hunks.length && (nextHunk === 0 || renderedLines < DIFF_INITIAL_LINES)) {
+      initialHunks.push(hunkHtml(file.hunks[nextHunk], nextHunk, source, mode, ctx));
+      renderedLines += file.hunks[nextHunk].lines.length;
+      nextHunk++;
+    }
+    const binary = file.binary ? `<div class="gp-empty">二进制文件，无法显示文本差异</div>` : "";
+    const hasMore = nextHunk < file.hunks.length;
+    const seq = chunkRenderSeq;
+    const tailAttr = hasMore ? ` data-dv-seq="${seq}"` : "";
+    if (hasMore) {
+      const pump = () => {
+        chunkRaf = 0;
+        if (seq !== chunkRenderSeq) return;
+        const fileEl = document.querySelector(`#gp-dv .gp-dv-file[data-dv-seq="${seq}"]`);
+        if (!fileEl || !fileEl.isConnected) return;
+        let batchHtml = "";
+        let batchLines = 0;
+        while (nextHunk < file.hunks.length && (batchLines === 0 || batchLines < DIFF_CHUNK_LINES)) {
+          batchHtml += hunkHtml(file.hunks[nextHunk], nextHunk, source, mode, ctx);
+          batchLines += file.hunks[nextHunk].lines.length;
+          nextHunk++;
+        }
+        if (batchHtml) fileEl.insertAdjacentHTML("beforeend", batchHtml);
+        if (nextHunk < file.hunks.length) chunkRaf = requestAnimationFrame(pump);
+      };
+      chunkRaf = requestAnimationFrame(pump);
+    }
     return head + notices +
       `<div class="gp-dv-selbar${lineOps && selection.size ? "" : " hidden"}" id="gp-dv-selbar">${selectionBarHtml(selection, source, lineOps)}</div>` +
-      `<div class="gp-dv gp-diff-body ${mode === "split" ? "split" : "unified"}" id="gp-dv">${body}</div>`;
+      `<div class="gp-dv gp-diff-body ${mode === "split" ? "split" : "unified"}" id="gp-dv"><div class="gp-dv-file"${tailAttr}>${headerNotes(file)}${binary}${initialHunks.join("")}</div></div>`;
   }
 
-  /** 按显示顺序列出全部可选的改动行键，用于 Shift 连选 */
+  /** 按显示顺序列出全部可选的改动行键，用于 Shift 连选（命中解析缓存，避免重复解析 400KB diff） */
   function selectableKeys(data) {
-    const file = GitModel.parseUnifiedDiff((data && data.diff) || "").files[0];
-    if (!file) return [];
-    const keys = [];
-    file.hunks.forEach((hunk, h) => hunk.lines.forEach((line, i) => {
-      if (line.type !== " ") keys.push(`${h}:${i}`);
-    }));
-    return keys;
+    return getParsedEntry(data).selectableKeys.slice();
   }
 
   /** 只更新选中态与操作条，不重建整份 diff（保留滚动位置与文本选择） */

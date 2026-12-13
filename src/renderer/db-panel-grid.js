@@ -8,8 +8,10 @@
 window.DbGrid = (() => {
   const CELL_TEXT_LIMIT = 80;
   const CELL_TIP_LIMIT = 240;
-  const INITIAL_ROW_CHUNK = 80;
-  const ROW_CHUNK_SIZE = 120;
+  const INITIAL_ROW_CHUNK = 60;
+  const ROW_CHUNK_SIZE = 220;
+  const HTML_SPECIAL_RE = /[&<>"']/;
+  const fastEsc = (s) => (HTML_SPECIAL_RE.test(s) ? escapeHtml(s) : s);
   const TX_KEY = "piDesktop.dbTxMode";
   const RECORD_KEY = "piDesktop.dbRecordView";
   const RESULT_MAX_ROWS = 1000;
@@ -40,6 +42,8 @@ window.DbGrid = (() => {
       chunkRafHandle: null,
       chunkFallbackHandle: null,
       hadRowFilter: false,
+      fksLoadedKey: null,
+      cellDetailEsc: null,
     };
     g.el.className = "dbg";
     g.el.tabIndex = -1; // 让 Delete / Alt+Insert 等快捷键可冒泡到网格
@@ -54,9 +58,13 @@ window.DbGrid = (() => {
       dispose: () => {
         g.disposed = true;
         cancelChunkRender(g);
+        closePopovers(g);
         closeRowMenu(g);
         closeWhereCmp(g);
-        if (g.autoTimer) clearTimeout(g.autoTimer);
+        if (g.autoTimer) {
+          clearTimeout(g.autoTimer);
+          g.autoTimer = null;
+        }
       },
       isDirty: () => dirtyCount(tab) > 0,
     };
@@ -131,13 +139,26 @@ window.DbGrid = (() => {
     }
   }
 
+  function isGridVisible(g) {
+    if (g.disposed || !g.el || !g.el.isConnected) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (typeof g.el.closest === "function" && g.el.closest(".hidden")) return false;
+    return true;
+  }
+
   async function load(g, { discard = false, automatic = false } = {}) {
+    if (g.disposed) return false;
     const { ctx, tab } = g;
     ensureEditState(tab);
     if (tab.mode === "result") return loadResult(g, { discard });
+    if (automatic && !isGridVisible(g)) {
+      scheduleAutoRefresh(g);
+      return false;
+    }
     if (dirtyCount(tab) && !discard) {
       if (automatic) return scheduleAutoRefresh(g);
       if (!await confirmDiscard(g)) return;
+      if (g.disposed) return false;
     }
     const pending = JSON.stringify([[...tab.edits], tab.newRows, [...tab.deleted]]);
     const seq = ++g.seq;
@@ -151,7 +172,7 @@ window.DbGrid = (() => {
       }),
       ctx.api.dbListColumns(tab.sourceId, tab.db, tab.schema, tab.table),
     ]);
-    if (seq !== g.seq) return false; // 后发请求仍在进行，不能清掉其 loading
+    if (g.disposed || seq !== g.seq) return false; // 已销毁或后发请求仍在进行，不能清掉其 loading
     setLoading(g, false);
     const res = dataResult.status === "fulfilled" ? dataResult.value : { ok: false, error: String(dataResult.reason?.message || dataResult.reason) };
     const metaRes = metaResult.status === "fulfilled" ? metaResult.value : null;
@@ -184,7 +205,8 @@ window.DbGrid = (() => {
     renderTable(g);
     renderStatus(g);
     renderEditBar(g);
-    loadForeignKeys(g);
+    const fkKey = `${tab.sourceId}|${tab.db || ""}|${tab.schema || ""}|${tab.table || ""}`;
+    if (!automatic || g.fksLoadedKey !== fkKey) loadForeignKeys(g, fkKey);
     scheduleAutoRefresh(g);
     return true;
   }
@@ -194,8 +216,10 @@ window.DbGrid = (() => {
   // ---------------------------------------------------------------------------
 
   async function loadResult(g, { discard = false } = {}) {
+    if (g.disposed) return false;
     const { ctx, tab } = g;
     if (dirtyCount(tab) && !discard && !await confirmDiscard(g)) return false;
+    if (g.disposed) return false;
     let data = g.pendingResult;
     g.pendingResult = null;
     if (!data) {
@@ -213,7 +237,7 @@ window.DbGrid = (() => {
       } catch (error) {
         res = { ok: false, error: error.message || String(error) };
       }
-      if (seq !== g.seq) return false;
+      if (g.disposed || seq !== g.seq) return false;
       setLoading(g, false);
       if (!res || !res.ok) {
         ctx.showErrorToast(`重新执行失败：${(res && res.error) || "未知错误"}`);
@@ -226,7 +250,10 @@ window.DbGrid = (() => {
     tab.truncated = !!data.truncated;
     tab.total = tab.baseRows.length;
     tab.page = 0;
-    if (!tab.targetResolved) await resolveEditTarget(g);
+    if (!tab.targetResolved) {
+      await resolveEditTarget(g);
+      if (g.disposed) return false;
+    }
     tab.rows = sortedRows(tab);
     tab.edits.clear();
     tab.newRows = [];
@@ -305,8 +332,11 @@ window.DbGrid = (() => {
       const s = String(v);
       const trimmed = s.trim();
       if (trimmed !== "") {
-        const n = Number(trimmed);
-        if (!Number.isNaN(n)) return { row, i, isNull: false, isNum: true, num: n, str: s };
+        const c0 = trimmed.charCodeAt(0);
+        if ((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46) {
+          const n = Number(trimmed);
+          if (!Number.isNaN(n)) return { row, i, isNull: false, isNum: true, num: n, str: s };
+        }
       }
       return { row, i, isNull: false, isNum: false, num: 0, str: s };
     });
@@ -326,20 +356,33 @@ window.DbGrid = (() => {
       clearTimeout(g.autoTimer);
       g.autoTimer = null;
     }
+    if (g.disposed) return;
     const seconds = Number(g.tab.autoRefresh) || 0;
     if (!seconds) return;
-    g.autoTimer = setTimeout(() => load(g, { automatic: true }), seconds * 1000);
+    g.autoTimer = setTimeout(() => {
+      g.autoTimer = null;
+      if (g.disposed) return;
+      if (!isGridVisible(g)) {
+        scheduleAutoRefresh(g);
+        return;
+      }
+      load(g, { automatic: true });
+    }, seconds * 1000);
   }
 
   /** 外键元数据预取（“跳转关联行”右键菜单用，失败不影响使用） */
-  async function loadForeignKeys(g) {
+  async function loadForeignKeys(g, fkKey = null) {
     const { ctx, tab } = g;
-    if (tab.readonly || typeof ctx.api.dbForeignKeys !== "function") return;
+    if (g.disposed || tab.readonly || typeof ctx.api.dbForeignKeys !== "function") return;
     if (tab.mode === "result" && !tab.table) return;
+    const key = fkKey || `${tab.sourceId}|${tab.db || ""}|${tab.schema || ""}|${tab.table || ""}`;
     try {
       const r = await ctx.api.dbForeignKeys(tab.sourceId, tab.db, tab.schema, tab.table);
+      if (g.disposed) return;
       g.fks = r && r.ok ? r.data : null;
+      if (r && r.ok) g.fksLoadedKey = key;
     } catch {
+      if (g.disposed) return;
       g.fks = null;
     }
     const outCols = new Set(((g.fks && g.fks.out) || []).map((fk) => fk.column));
@@ -470,7 +513,8 @@ window.DbGrid = (() => {
       scheduleNextChunk(g);
     }
     applyRowVisibility(g);
-    applySelection(g);
+    renderAgg(g);
+    renderRecord(g);
     if (g.activeCell) {
       const sel = g.activeCell.ni != null
         ? `td[data-ni="${g.activeCell.ni}"][data-col="${CSS.escape(g.activeCell.col || "")}"]`
@@ -561,13 +605,13 @@ window.DbGrid = (() => {
     if (typeof val === "number") return `<span class="dbv-num">${String(val)}</span>`;
     const s = String(val);
     if (looksLikeJsonFast(s)) {
-      return `<span class="dbv-json" data-json="1" data-tip="点击展开 JSON">${s.length > 40 ? escapeHtml(s.slice(0, 40)) + "…" : escapeHtml(s)}</span>`;
+      return `<span class="dbv-json" data-json="1" data-tip="点击展开 JSON">${s.length > 40 ? fastEsc(s.slice(0, 40)) + "…" : fastEsc(s)}</span>`;
     }
     if (s.length > CELL_TEXT_LIMIT) {
-      const tip = s.length > CELL_TIP_LIMIT ? escapeHtml(s.slice(0, CELL_TIP_LIMIT)) + "…" : escapeHtml(s);
-      return `<span class="dbv-text" data-tip="${tip}">${escapeHtml(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
+      const tip = s.length > CELL_TIP_LIMIT ? fastEsc(s.slice(0, CELL_TIP_LIMIT)) + "…" : fastEsc(s);
+      return `<span class="dbv-text" data-tip="${tip}">${fastEsc(s.slice(0, CELL_TEXT_LIMIT))}<span class="dbv-more">…</span></span>`;
     }
-    return `<span class="dbv-text">${escapeHtml(s)}</span>`;
+    return `<span class="dbv-text">${fastEsc(s)}</span>`;
   }
 
   /** 表格单元格渲染期的零解析 JSON 形态快检，避免逐格 JSON.parse 阻塞主线程。 */
@@ -830,7 +874,7 @@ window.DbGrid = (() => {
     // 新行留空 = 从 values 里去掉该列（INSERT 语句不出现此列，走 DEFAULT；自增主键因此免填）
     if (ed.ni !== null && ed.ni !== undefined && value === "" && !ed.isNull) {
       delete tab.newRows[ed.ni].values[ed.col];
-      renderTable(g);
+      if (!patchCellDom(g, null, ed.ni, ed.col)) renderTable(g);
       renderEditBar(g);
       return;
     }
@@ -879,13 +923,55 @@ window.DbGrid = (() => {
     if (td) openEditor(g, td);
   }
 
+  /** 单格就地更新 DOM，避免每次编辑一个单元格就重建整张 500–1000 行大表。 */
+  function patchCellDom(g, ri, ni, col) {
+    const { tab } = g;
+    const isNew = ni !== null && ni !== undefined;
+    const sel = isNew
+      ? `td[data-ni="${ni}"][data-col="${CSS.escape(col)}"]`
+      : `td[data-ri="${ri}"][data-col="${CSS.escape(col)}"]`;
+    const td = g.el.querySelector(sel);
+    if (!td) return false;
+    if (isNew) {
+      const nr = tab.newRows[ni];
+      if (!nr) return false;
+      const unset = !(col in nr.values);
+      td.innerHTML = unset ? '<span class="dbv-null">&lt;默认&gt;</span>' : cellDisplay(nr.values[col], nr.values[col] === null);
+      renderAgg(g);
+      renderRecord(g);
+      return true;
+    }
+    const row = tab.rows && tab.rows[ri];
+    if (!row) return false;
+    const edited = tab.edits ? tab.edits.get(ri) : null;
+    const change = edited ? edited[col] : null;
+    const val = change ? change.value : row[col];
+    const isNull = change ? change.isNull : val === null;
+    const isFk = !!(tab.fkCols && tab.fkCols.has(col) && !isNull && val !== undefined);
+    const deleted = !!(tab.deleted && tab.deleted.has(ri));
+    const active = !!(g.activeCell && g.activeCell.ni == null && g.activeCell.ri === ri && g.activeCell.col === col);
+    let cls = "dbg-cell";
+    if (change) cls += " edited";
+    if (deleted) cls += " deleted";
+    if (isFk) cls += " fk";
+    if (active) cls += " active-cell";
+    td.className = cls;
+    const jumpHtml = isFk
+      ? `<button class="dbg-fk-jump" data-gaction="fk-jump" data-tip="打开关联行" aria-label="打开关联行">${DbViews.icon("jump")}</button>`
+      : "";
+    td.innerHTML = `${cellDisplay(val, isNull)}${jumpHtml}`;
+    renderAgg(g);
+    renderRecord(g);
+    return true;
+  }
+
   /** 记录一次单元格更改；自动提交模式直接落库 */
   async function applyEdit(g, ri, ni, col, value, isNull) {
     const { ctx, tab } = g;
     if (ni !== null && ni !== undefined) {
       // 新行编辑一律先缓冲：自动提交模式在回车 / Tab 离开该行时落库（避免每改一格就 INSERT 出一条残缺行）
       tab.newRows[ni].values[col] = isNull ? null : value;
-      renderTable(g);
+      if (!patchCellDom(g, null, ni, col)) renderTable(g);
       renderEditBar(g);
       return;
     }
@@ -898,7 +984,7 @@ window.DbGrid = (() => {
       if (prev && col in prev) {
         delete prev[col];
         if (!Object.keys(prev).length) tab.edits.delete(ri);
-        renderTable(g);
+        if (!patchCellDom(g, ri, null, col)) renderTable(g);
         renderEditBar(g);
       }
       return;
@@ -914,6 +1000,7 @@ window.DbGrid = (() => {
         db: tab.db, schema: tab.schema, table: tab.table, column: col, value, isNull,
         pk: tab.pk, pkValues: pkValuesOf(tab, row), snapshot: row,
       });
+      if (g.disposed) return;
       if (r.ok && Number(r.affectedRows) === 0) {
         // 影响 0 行 = 目标行已被他人修改或删除（快照/主键未命中），显式报冲突而不是静默成功
         ctx.showErrorToast("未更新任何行：该行可能已被其他人修改或删除，正在重新加载");
@@ -929,7 +1016,7 @@ window.DbGrid = (() => {
         ctx.showErrorToast(`更新失败：${r.error}`);
       }
     }
-    renderTable(g);
+    if (!patchCellDom(g, ri, null, col)) renderTable(g);
     renderEditBar(g);
   }
 
@@ -1403,6 +1490,10 @@ window.DbGrid = (() => {
   }
 
   function closePopovers(g) {
+    if (g.cellDetailEsc) {
+      document.removeEventListener("keydown", g.cellDetailEsc, true);
+      g.cellDetailEsc = null;
+    }
     g.el.querySelectorAll(".db-pop").forEach((p) => p.remove());
   }
 
@@ -1441,12 +1532,11 @@ window.DbGrid = (() => {
         ev.preventDefault();
         ev.stopPropagation();
         closePopovers(g);
-        document.removeEventListener("keydown", onEsc, true);
       }
     };
+    g.cellDetailEsc = onEsc;
     document.addEventListener("keydown", onEsc, true);
     setTimeout(() => document.addEventListener("pointerdown", () => {
-      document.removeEventListener("keydown", onEsc, true);
       closePopovers(g);
     }, { once: true }), 0);
   }
@@ -2351,7 +2441,7 @@ window.DbGrid = (() => {
     ta.dataset.initial = ta.value;
     if (ref.ni != null && value === "") {
       delete g.tab.newRows[ref.ni].values[col];
-      renderTable(g);
+      if (!patchCellDom(g, null, ref.ni, col)) renderTable(g);
       renderEditBar(g);
       return;
     }

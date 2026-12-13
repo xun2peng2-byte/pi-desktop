@@ -4,9 +4,12 @@
 // 跳过扩展/上下文/技能/提示模板/主题加载。智能体环境是 WSL 时在 WSL 里启动，和聊天用同一份凭据。
 
 const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 const { resolvePiCli } = require("./pi-path");
 
 const MAX_MODEL_CHARS = 200;
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const EXIT_CLOSE_GRACE_MS = 500;
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
 /** 命令行参数（argv）不允许包含 NUL 字节，转为可读转义以保留 diff/文本语义并避免 spawn 抛错。 */
@@ -61,10 +64,26 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
       return;
     }
     if (typeof onSpawn === "function") onSpawn(proc);
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
-    proc.stdout.on("data", (chunk) => (stdout += chunk.toString()));
-    proc.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    proc.stdout.on("data", (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      if (stdoutBytes >= MAX_OUTPUT_BYTES) return;
+      const slice = stdoutBytes + buf.length > MAX_OUTPUT_BYTES ? buf.subarray(0, MAX_OUTPUT_BYTES - stdoutBytes) : buf;
+      stdoutBytes += slice.length;
+      stdout += stdoutDecoder.write(slice);
+    });
+    proc.stderr.on("data", (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      if (stderrBytes >= MAX_OUTPUT_BYTES) return;
+      const slice = stderrBytes + buf.length > MAX_OUTPUT_BYTES ? buf.subarray(0, MAX_OUTPUT_BYTES - stderrBytes) : buf;
+      stderrBytes += slice.length;
+      stderr += stderrDecoder.write(slice);
+    });
     // spawn 的 timeout 选项对 GUI 应用宿主不可靠，手动看门狗：超时杀进程并按失败处理
     const watchdog = setTimeout(() => {
       try {
@@ -74,10 +93,14 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
       }
     }, timeoutMs);
     let settled = false;
+    let closeGraceTimer = null;
     const done = (code, error) => {
       if (settled) return;
       settled = true;
       clearTimeout(watchdog);
+      if (closeGraceTimer) clearTimeout(closeGraceTimer);
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       const text = stdout.trim();
       if (code === 0 && text) return resolve({ ok: true, text });
       resolve({
@@ -86,8 +109,18 @@ function runPiOneShot({ cwd, prompt, model = "", thinking = "off", timeoutMs, on
         detail: (stderr || stdout || "").trim() || null,
       });
     };
+    const isRealStream = !!(proc.stdout && typeof proc.stdout.pipe === "function");
     proc.on("error", (err) => done(-1, err));
-    proc.on("exit", (code) => done(code));
+    proc.on("close", (code) => done(code));
+    proc.on("exit", (code) => {
+      if (!isRealStream) {
+        done(code);
+        return;
+      }
+      // 真实子进程等待 close 确保 stdout 管道排空；若孙进程继承了管道 FD 导致 close 迟迟不来，兜底收尾
+      closeGraceTimer = setTimeout(() => done(code), EXIT_CLOSE_GRACE_MS);
+      if (typeof closeGraceTimer.unref === "function") closeGraceTimer.unref();
+    });
   });
 }
 

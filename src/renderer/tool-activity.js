@@ -648,8 +648,12 @@ function decorateCompletedTurnBlocks(blocks, userBlock, { historical = false, is
 
 function mountTurnDecoration(block) {
   if (!block) return;
-  block.el = buildBlockEl(block);
   const index = state.blocks.indexOf(block);
+  if (index >= 0 && index < state.renderStart) {
+    state.renderStart += 1;
+    return;
+  }
+  block.el = buildBlockEl(block);
   let anchor = null;
   for (let i = index + 1; i < state.blocks.length; i++) {
     if (state.blocks[i].el) {
@@ -827,7 +831,9 @@ function activityGroupHeading(group, activity = activityGroupActivity(group)) {
 }
 
 function refreshActivityGroup(group) {
-  scheduleSessionInspectorRender();
+  if (state.inspectorOpen || (group && (group.items || []).some((item) => item && /^(edit|write|apply_patch|todo|todo_batch)$/.test(item.name || "")))) {
+    scheduleSessionInspectorRender();
+  }
   const el = group && group.el;
   if (!el) return;
   const metrics = activityGroupMetrics(group);

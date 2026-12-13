@@ -481,7 +481,11 @@ function handleMessageEndEvent(event) {
   }
   if (message.role === "toolResult" && message.nestedCalls) {
     const parent = state.toolBlocks.get(message.toolCallId);
-    if (parent) { restoreNestedCalls(parent, message.nestedCalls); rerenderBlock(parent); }
+    if (parent) {
+      restoreNestedCalls(parent, message.nestedCalls);
+      if (typeof markSessionFileChangesDirty === "function") markSessionFileChangesDirty();
+      rerenderBlock(parent);
+    }
   }
 }
 
@@ -578,6 +582,9 @@ function handleToolExecutionEndEvent(event, meta = {}) {
   if (isTodoTool(event.toolName) && !logicalError) applyTodoDetails(block.details);
   if (block.name === "artifact" && window.ArtifactDock) ArtifactDock.onToolEnd(block);
   else if (window.Worktrees && /^(edit|write|apply_patch|bash)$/.test(block.name || "")) Worktrees.refresh(600);
+  if (/^(edit|write|apply_patch)$/.test(block.name || "") && typeof markSessionFileChangesDirty === "function") {
+    markSessionFileChangesDirty();
+  }
   pendingRenders.delete(block);
   rerenderBlock(block, { scroll: false });
   updateRunIndicator();

@@ -15,6 +15,11 @@ const { scanLines } = require("./session-history");
 
 const META_CACHE_VERSION = 2;
 const SESSION_CONTENT_TYPES = new Set(["message", "custom_message", "branch_summary", "compaction"]);
+const META_BUFFER_FAST_LIMIT = 2 * 1024 * 1024;
+const SESSION_INFO_NEEDLE = Buffer.from('"session_info"');
+const USER_NEEDLE = Buffer.from('"user"');
+const ASSISTANT_NEEDLE = Buffer.from('"assistant"');
+const UNICODE_ESC_NEEDLE = Buffer.from("\\u");
 
 // 会话列表元数据跨重启复用。正文变化时仍由 size + mtime 精确失效。
 const metaCache = new Map();
@@ -67,33 +72,99 @@ function sessionTitleFromMessage(message) {
   return labels.length ? labels.map((label) => `@${label}`).join(" ").slice(0, 120) : "";
 }
 
+function applySessionMetaLine(line, complete, metaRef) {
+  if (!line.length) return;
+  let entry;
+  try { entry = JSON.parse(line.toString("utf8")); }
+  catch (error) { if (!complete) return; throw error; }
+  if (!metaRef.value && entry.type === "session") {
+    metaRef.value = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
+      backend: entry.acp && typeof entry.acp.backend === "string" ? entry.acp.backend : "pi",
+      name: null, firstTitle: null, hasMessages: false };
+  }
+  const meta = metaRef.value;
+  if (!meta) return;
+  if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
+  if (SESSION_CONTENT_TYPES.has(entry.type)) meta.hasMessages = true;
+  if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
+    meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
+  }
+}
+
+function stripCr(buf) {
+  return buf.length && buf[buf.length - 1] === 13 ? buf.subarray(0, -1) : buf;
+}
+
 async function readSessionMeta(file, { size, previous = null } = {}) {
-  let meta = previous ? { ...previous } : null;
+  const metaRef = { value: previous ? { ...previous } : null };
   let scannedBytes = previous?.scannedBytes || 0;
   try {
-    await scanLines(file, (line, offset, length) => {
-      const complete = offset + length < size;
-      if (complete) scannedBytes = offset + length + 1;
-      if (!line.length || (meta?.firstTitle && meta?.hasMessages && !line.includes('"session_info"'))) return;
-      let entry;
-      try { entry = JSON.parse(line.toString("utf8")); }
-      catch (error) { if (!complete) return; throw error; }
-      if (!meta && entry.type === "session") {
-        meta = { id: entry.id || null, cwd: entry.cwd || null, timestamp: entry.timestamp || null,
-          backend: entry.acp && typeof entry.acp.backend === "string" ? entry.acp.backend : "pi",
-          name: null, firstTitle: null, hasMessages: false };
+    if (Number.isSafeInteger(size) && size > scannedBytes && size - scannedBytes <= META_BUFFER_FAST_LIMIT) {
+      let buffer;
+      if (scannedBytes === 0) {
+        const raw = await fsp.readFile(file);
+        buffer = raw.length > size ? raw.subarray(0, size) : raw;
+      } else {
+        const handle = await fsp.open(file, "r");
+        try {
+          const want = size - scannedBytes;
+          const raw = Buffer.allocUnsafe(want);
+          let total = 0;
+          while (total < want) {
+            const { bytesRead } = await handle.read(raw, total, want - total, scannedBytes + total);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+          }
+          buffer = total === want ? raw : raw.subarray(0, total);
+        } finally {
+          await handle.close();
+        }
       }
-      if (!meta) return;
-      if (entry.type === "session_info" && typeof entry.name === "string") meta.name = entry.name || null;
-      if (SESSION_CONTENT_TYPES.has(entry.type)) meta.hasMessages = true;
-      if (!meta.firstTitle && entry.type === "message" && entry.message?.role === "user") {
-        meta.firstTitle = sessionTitleFromMessage(entry.message) || null;
+      const start = scannedBytes;
+      let cursor = 0;
+      while (cursor < buffer.length) {
+        const meta = metaRef.value;
+        if (meta && meta.firstTitle && meta.hasMessages) {
+          // 标题和有消息标记已齐备，只直接跳到剩余字节中的 session_info 记录，避免逐行切分。
+          let matchPos = buffer.indexOf(SESSION_INFO_NEEDLE, cursor);
+          while (matchPos !== -1) {
+            const prevNl = buffer.lastIndexOf(10, matchPos);
+            const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+            const nextNl = buffer.indexOf(10, matchPos);
+            const lineEnd = nextNl === -1 ? buffer.length : nextNl;
+            const complete = start + lineEnd < size;
+            applySessionMetaLine(stripCr(buffer.subarray(lineStart, lineEnd)), complete, metaRef);
+            if (nextNl === -1) break;
+            matchPos = buffer.indexOf(SESSION_INFO_NEEDLE, nextNl + 1);
+          }
+          break;
+        }
+        const newline = buffer.indexOf(10, cursor);
+        const lineEnd = newline === -1 ? buffer.length : newline;
+        const complete = start + lineEnd < size;
+        if (complete) scannedBytes = start + lineEnd + 1;
+        applySessionMetaLine(stripCr(buffer.subarray(cursor, lineEnd)), complete, metaRef);
+        if (newline === -1) break;
+        cursor = newline + 1;
       }
-    }, { start: scannedBytes, endExclusive: size });
+      const lastNl = buffer.lastIndexOf(10);
+      if (lastNl !== -1 && start + lastNl + 1 > scannedBytes) {
+        scannedBytes = start + lastNl + 1;
+      }
+    } else {
+      await scanLines(file, (line, offset, length) => {
+        const complete = offset + length < size;
+        if (complete) scannedBytes = offset + length + 1;
+        const meta = metaRef.value;
+        if (!line.length || (meta?.firstTitle && meta?.hasMessages && !line.includes(SESSION_INFO_NEEDLE))) return;
+        applySessionMetaLine(line, complete, metaRef);
+      }, { start: scannedBytes, endExclusive: size });
+    }
   } catch (error) {
     console.warn(`[pi-desktop] session metadata read failed: ${error.message}`);
     return null;
   }
+  const meta = metaRef.value;
   return meta ? { ...meta, scannedBytes, title: meta.name || meta.firstTitle || "(empty session)" } : null;
 }
 
@@ -318,7 +389,7 @@ async function sessionSearchText({ file, mtime, size }, signal) {
   try {
     await scanLines(file, (line) => {
       // 先在字节上排除工具输出、图片等大行；转义过的角色名仍交给 JSON 解析。
-      if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes("\\u")) return;
+      if (!line.includes(USER_NEEDLE) && !line.includes(ASSISTANT_NEEDLE) && !line.includes(UNICODE_ESC_NEEDLE)) return;
       let entry;
       try { entry = JSON.parse(line.toString("utf8")); } catch { return; }
       const role = entry?.message?.role;

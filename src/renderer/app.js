@@ -93,7 +93,6 @@ const els = {
   btnSidebar: $("btn-sidebar"),
   statusText: $("status-text"),
   queueChips: $("queue-chips"),
-  emptyStarters: $("empty-starters"),
   todoPanel: $("todo-panel"),
   widgetArea: $("widget-area"),
   modalOverlay: $("modal-overlay"),
@@ -288,8 +287,58 @@ function createErrorActionButton(action, { toastLink = false, onSuccess } = {}) 
   return button;
 }
 
+let activeAppModal = null;
+
+function closeActiveAppModal() {
+  if (!activeAppModal) return;
+  const current = activeAppModal;
+  activeAppModal = null;
+  document.removeEventListener("keydown", current.onKeyDown, true);
+  els.appModalOverlay.onclick = null;
+  els.appModalOverlay.classList.add("hidden");
+  if (typeof current.onForceClose === "function") current.onForceClose();
+}
+
+function openAppModal({ onClose, canClose = null, restoreFocus = true } = {}) {
+  closeActiveAppModal();
+  const previousFocus = restoreFocus ? document.activeElement : null;
+  let closed = false;
+  const finalize = () => {
+    if (closed) return;
+    closed = true;
+    if (activeAppModal && activeAppModal.close === close) {
+      activeAppModal = null;
+      document.removeEventListener("keydown", onKeyDown, true);
+      els.appModalOverlay.onclick = null;
+    }
+    els.appModalOverlay.classList.add("hidden");
+    if (typeof onClose === "function") onClose();
+    if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
+  };
+  const close = () => {
+    if (closed) return;
+    if (typeof canClose === "function" && !canClose()) return;
+    finalize();
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  };
+  activeAppModal = { close, onKeyDown, onForceClose: finalize };
+  els.appModalOverlay.onclick = (e) => {
+    if (e.target === els.appModalOverlay) close();
+  };
+  document.addEventListener("keydown", onKeyDown, true);
+  els.appModalOverlay.classList.remove("hidden");
+  return close;
+}
+
 /** 错误详情弹窗（完整错误文本，可复制，可附带恢复操作） */
 function showErrorDetail(title, detail, actions = []) {
+  closeActiveAppModal();
   const m = els.appModal;
   m.innerHTML = "";
   const h = document.createElement("h3");
@@ -314,30 +363,13 @@ function showErrorDetail(title, detail, actions = []) {
   closeBtn.textContent = "关闭";
   buttons.appendChild(copyBtn);
   buttons.appendChild(closeBtn);
-  const previousFocus = document.activeElement;
-  const onKeyDown = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      done();
-    }
-  };
-  const done = () => {
-    document.removeEventListener("keydown", onKeyDown, true);
-    els.appModalOverlay.classList.add("hidden");
-    if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
-  };
+  const done = openAppModal();
   for (const action of actions) {
     if (!action || typeof action.run !== "function" || !action.label) continue;
     buttons.appendChild(createErrorActionButton(action, { onSuccess: done }));
   }
   m.appendChild(buttons);
   closeBtn.addEventListener("click", done);
-  els.appModalOverlay.onclick = (e) => {
-    if (e.target === els.appModalOverlay) done();
-  };
-  document.addEventListener("keydown", onKeyDown, true);
-  els.appModalOverlay.classList.remove("hidden");
   closeBtn.focus();
 }
 
@@ -458,9 +490,14 @@ let chatScrollBtnVisible = false;
 let chatScrollBtnLive = false;
 let chatScrollBtnLabel = "";
 
-function updateChatScrollButton() {
+function updateChatScrollButton(measuredScrollHeight, measuredClientHeight) {
   if (!els.chatScrollBottom) return;
-  const visible = !stickToBottom && els.chat.scrollHeight > els.chat.clientHeight + 1;
+  let visible = false;
+  if (!stickToBottom) {
+    const sh = measuredScrollHeight !== undefined ? measuredScrollHeight : els.chat.scrollHeight;
+    const ch = measuredClientHeight !== undefined ? measuredClientHeight : els.chat.clientHeight;
+    visible = sh > ch + 1;
+  }
   const live = visible && !!state.isStreaming;
   if (visible !== chatScrollBtnVisible) {
     chatScrollBtnVisible = visible;
@@ -582,6 +619,7 @@ function settleScrollToBottom() {
     ? els.chat.querySelector(".chat-inner")
     : null;
   if (inner) {
+    const alreadyObserving = bottomSettleObserver && bottomSettleTarget === inner;
     if (!bottomSettleObserver) {
       bottomSettleObserver = new ResizeObserver(() => {
         if (performance.now() >= bottomSettleUntil || !stickToBottom) {
@@ -591,14 +629,24 @@ function settleScrollToBottom() {
         snapChatToBottomIfNeeded();
       });
     }
-    if (bottomSettleTarget !== inner) {
+    if (!alreadyObserving) {
       bottomSettleObserver.disconnect();
       bottomSettleObserver.observe(inner);
       bottomSettleTarget = inner;
     }
-    clearTimeout(bottomSettleTimer);
-    bottomSettleTimer = setTimeout(cancelBottomSettle, CHAT_BOTTOM_SETTLE_MS);
-    if (!bottomSettleRaf) {
+    if (!bottomSettleTimer) {
+      const scheduleStop = () => {
+        const remaining = bottomSettleUntil - performance.now();
+        if (remaining <= 16) {
+          bottomSettleTimer = null;
+          cancelBottomSettle();
+        } else {
+          bottomSettleTimer = setTimeout(scheduleStop, Math.ceil(remaining));
+        }
+      };
+      bottomSettleTimer = setTimeout(scheduleStop, CHAT_BOTTOM_SETTLE_MS);
+    }
+    if (!alreadyObserving && !bottomSettleRaf) {
       bottomSettleRaf = requestAnimationFrame(() => {
         bottomSettleRaf = 0;
         if (!stickToBottom || hasChatTextSelection()) return;
@@ -726,6 +774,7 @@ function parseUserMessage(rawText) {
  */
 function confirmDialog({ title, message, okText = "确定", cancelText = "取消", danger = false, input = null }) {
   return new Promise((resolve) => {
+    closeActiveAppModal();
     const m = els.appModal;
     m.innerHTML = "";
     const h = document.createElement("h3");
@@ -760,32 +809,20 @@ function confirmDialog({ title, message, okText = "确定", cancelText = "取消
     buttons.appendChild(okBtn);
     m.appendChild(buttons);
 
-    const previousFocus = document.activeElement;
     let settled = false;
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        done(false);
-      }
-      // Tab 焦点陷阱由 PiFocusTrap 统一处理（所有 .modal-overlay 共用）
-    };
-    const done = (value) => {
+    const settle = (value) => {
       if (settled) return;
       settled = true;
-      document.removeEventListener("keydown", onKeyDown, true);
-      els.appModalOverlay.classList.add("hidden");
-      if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
       resolve(value);
+    };
+    const closeModal = openAppModal({ onClose: () => settle(false) });
+    const done = (value) => {
+      settle(value);
+      closeModal();
     };
     const confirm = () => done(field ? field.value.trim() : true);
     cancelBtn.addEventListener("click", () => done(false));
     okBtn.addEventListener("click", confirm);
-    els.appModalOverlay.onclick = (e) => {
-      if (e.target === els.appModalOverlay) done(false);
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    els.appModalOverlay.classList.remove("hidden");
     if (field) {
       field.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !PiPlatform.isImeKey(event)) {

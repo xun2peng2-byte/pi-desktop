@@ -64,6 +64,7 @@ class SshAssistant {
     this.cwd = options.cwd;
     this.historyDir = options.historyDir;
     this.settings = options.settings || (() => ({}));
+    this.getEnv = typeof options.getEnv === "function" ? options.getEnv : () => ({});
     this.getShell = options.getShell;
     this.send = options.send;
     this.extensionPath = options.extensionPath || EXTENSION_PATH;
@@ -209,7 +210,7 @@ class SshAssistant {
       client.start({
         cwd: this.cwd,
         cliPath,
-        env: { ...this.bridge.environment(), PI_SSH_ASSISTANT_SESSION: state.key },
+        env: { ...(this.getEnv() || {}), ...this.bridge.environment(), PI_SSH_ASSISTANT_SESSION: state.key },
         buildArgs: (cli, mapPath) => this.buildArgs(cli, mapPath, { model, thinking, sessionFile: state.sessionFile }),
       });
       state.client = client;

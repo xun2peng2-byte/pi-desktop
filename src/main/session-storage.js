@@ -48,22 +48,37 @@ function digest(buffer) {
 }
 
 function copyStorageFile(file, options) {
+  const beforeStat = fs.statSync(file);
   const data = fs.readFileSync(file);
   const hash = digest(data);
   const destination = path.join(options.stage, path.relative(options.source, file));
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, data, { flag: "wx" });
-  if (digest(fs.readFileSync(destination)) !== hash || digest(fs.readFileSync(file)) !== hash) {
+  const afterSourceStat = fs.statSync(file);
+  const destStat = fs.statSync(destination);
+  if (
+    destStat.size !== data.length
+    || afterSourceStat.size !== beforeStat.size
+    || afterSourceStat.mtimeMs !== beforeStat.mtimeMs
+    || digest(fs.readFileSync(destination)) !== hash
+  ) {
     throw new Error(`会话复制校验失败或文件仍在写入：${file}`);
   }
   if (file.endsWith(".jsonl")) rewriteParentSession(destination, data, options);
-  const stat = fs.statSync(file);
-  fs.utimesSync(destination, stat.atime, stat.mtime);
+  fs.utimesSync(destination, beforeStat.atime, beforeStat.mtime);
 }
 
 function rewriteParentSession(file, data, migration) {
   const newline = data.indexOf(10);
-  const header = JSON.parse(data.subarray(0, newline < 0 ? data.length : newline).toString("utf8"));
+  const firstLine = data.subarray(0, newline < 0 ? data.length : newline).toString("utf8").trim();
+  if (!firstLine) return;
+  let header;
+  try {
+    header = JSON.parse(firstLine);
+  } catch {
+    return;
+  }
+  if (!header || typeof header !== "object") return;
   const parentSession = remapSessionPath(header.parentSession, migration);
   if (parentSession === header.parentSession) return;
   const head = Buffer.from(JSON.stringify({ ...header, parentSession }));
@@ -88,14 +103,24 @@ function applyPendingSessionMigration(configStore) {
     installed = true;
     configStore.writeStrict(migratedConfig(configStore.read(), migration));
   } catch (error) {
-    if (stage) fs.rmSync(stage, { recursive: true });
-    if (installed) {
-      fs.rmSync(migration.target, { recursive: true });
-      fs.mkdirSync(migration.target);
+    if (stage) {
+      try { fs.rmSync(stage, { recursive: true, force: true }); } catch { /* 清理失败不应触发启动崩溃循环 */ }
     }
-    const config = configStore.read();
-    delete config.pendingSessionMigration;
-    configStore.writeStrict(config);
+    if (installed && migration) {
+      try {
+        fs.rmSync(migration.target, { recursive: true, force: true });
+        fs.mkdirSync(migration.target, { recursive: true });
+      } catch {
+        /* 清理失败不应触发启动崩溃循环 */
+      }
+    }
+    try {
+      const config = configStore.read();
+      delete config.pendingSessionMigration;
+      configStore.writeStrict(config);
+    } catch {
+      /* 保底避免顶部启动阶段未捕获异常 */
+    }
     return { ok: false, error: String(error.message || error) };
   }
   try {

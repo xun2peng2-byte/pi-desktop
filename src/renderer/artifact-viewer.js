@@ -39,7 +39,8 @@ window.ArtifactViewer = (() => {
     for (const viewer of viewers) viewer.handleFrameMessage(event);
   });
   let themeQueued = false;
-  new MutationObserver(() => {
+  new MutationObserver((records) => {
+    if (document.body?.classList.contains("col-resizing") && records.every((r) => r.attributeName === "style")) return;
     if (themeQueued) return;
     themeQueued = true;
     requestAnimationFrame(() => {
@@ -137,6 +138,8 @@ window.ArtifactViewer = (() => {
       this.blockEls = [];
       this.headerHtml = "";
       this.renderQueued = false;
+      this.renderFrame = 0;
+      this.destroyed = false;
       this.follow = true;
       this.menuEl = null;
       this.selectionBar = null;
@@ -147,7 +150,13 @@ window.ArtifactViewer = (() => {
     }
 
     destroy() {
+      this.destroyed = true;
       clearTimeout(this.draftTimer);
+      if (this.renderFrame) {
+        cancelAnimationFrame(this.renderFrame);
+        this.renderFrame = 0;
+      }
+      this.renderQueued = false;
       this.closeMenu();
       this.hideSelectionBar();
       viewers.delete(this);
@@ -285,10 +294,12 @@ window.ArtifactViewer = (() => {
     // -----------------------------------------------------------------------
 
     scheduleRender() {
-      if (this.renderQueued) return;
+      if (this.destroyed || this.renderQueued) return;
       this.renderQueued = true;
-      requestAnimationFrame(() => {
+      this.renderFrame = requestAnimationFrame(() => {
+        this.renderFrame = 0;
         this.renderQueued = false;
+        if (this.destroyed) return;
         this.render();
       });
     }

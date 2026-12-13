@@ -547,6 +547,54 @@
     });
   }
 
+  function structuralSig(summary, breakdown) {
+    const s = summary || {};
+    const t = s.tokens || {};
+    const m = s.model || {};
+    const disp = s.displaySpeed || null;
+    const timing = s.timing || EMPTY_TIMING;
+    const history = Array.isArray(s.rateHistory) ? s.rateHistory.join(",") : "";
+    const bd = breakdown && typeof breakdown === "object"
+      ? `${breakdown.systemTokens || 0},${breakdown.toolsTokens || 0},${breakdown.messageTokens || 0}`
+      : "";
+    return [
+      visibleContextPercent(s) ?? "",
+      s.contextTokens ?? "",
+      s.contextWindow ?? "",
+      t.total || 0, t.input || 0, t.output || 0, t.cacheRead || 0, t.cacheWrite || 0,
+      s.turns || 0, s.steps || 0,
+      m.provider || "", m.id || "", m.actualId || "", m.name || "",
+      disp ? (disp.live ? "L" : "S") : "",
+      disp ? (disp.estimated ? "E" : "A") : "",
+      s.lastSpeed ? s.lastSpeed.tps : "",
+      s.speed ? s.speed.tps : "",
+      timing.llmMs, timing.ttftMs, timing.ttftSteps,
+      history, bd,
+    ].join("|");
+  }
+
+  function patchLiveSpeedInPlace(el, summary) {
+    const disp = summary && summary.displaySpeed;
+    if (!disp) return false;
+    const speedStr = `${disp.estimated ? "~" : ""}${formatSpeed(disp.tps)} tok/s`;
+    const pillSpeed = el.querySelector(".cm-pill .cm-speed");
+    const rateVal = el.querySelector(".cm-rate-value");
+    if (!pillSpeed && !rateVal) return false;
+    if (pillSpeed) {
+      let textNode = null;
+      for (let node = pillSpeed.lastChild; node; node = node.previousSibling) {
+        if (node.nodeType === 3) { textNode = node; break; }
+      }
+      if (textNode) {
+        if (textNode.data !== speedStr) textNode.data = speedStr;
+      } else {
+        pillSpeed.appendChild(document.createTextNode(speedStr));
+      }
+    }
+    if (rateVal && rateVal.textContent !== speedStr) rateVal.textContent = speedStr;
+    return true;
+  }
+
   /**
    * 把汇总渲染成输入框工具栏里的一个读数 chip。没有可展示的数字时隐藏。
    * @returns {boolean} 是否显示了内容
@@ -555,8 +603,14 @@
     if (!el) return false;
     bindDock(el);
     const s = summary || {};
+    const sig = structuralSig(s, breakdown);
+    if (el.dataset.cmStructSig === sig && el.firstElementChild && patchLiveSpeedInPlace(el, s)) {
+      el.hidden = false;
+      return true;
+    }
     const html = chipHtml(s, breakdown);
     if (el.innerHTML !== html) el.innerHTML = html;
+    el.dataset.cmStructSig = html ? sig : "";
     el.hidden = !html;
     applyOpenState(el);
     return !!html;

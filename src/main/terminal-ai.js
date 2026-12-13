@@ -5,6 +5,7 @@
 
 const os = require("node:os");
 const { runPiOneShot } = require("./pi-oneshot");
+const { runTitleCli, summarizeTask } = require("./terminal-title");
 
 const TIMEOUT_MS = 60000;
 const MAX_REQUEST = 1000;
@@ -96,8 +97,9 @@ function cleanCommand(text) {
 }
 
 class TerminalAi {
-  constructor({ run = runPiOneShot, settings = () => ({ model: "", thinking: "off" }), platform = process.platform, homeDir = os.homedir() } = {}) {
+  constructor({ run = runPiOneShot, runCli = runTitleCli, settings = () => ({ model: "", thinking: "off" }), platform = process.platform, homeDir = os.homedir() } = {}) {
     this.run = run;
+    this.runCli = runCli;
     this.settings = settings;
     this.platform = platform;
     this.homeDir = homeDir;
@@ -178,12 +180,47 @@ class TerminalAi {
     return diagnosis ? { ok: true, diagnosis } : { ok: false, error: "AI 没有给出有效的诊断结果" };
   }
 
+  async summarizeTitle(id, request) {
+    const key = `title:${id}`;
+    try {
+      this.active.get(key)?.();
+    } catch {
+      // Previous process may have already exited.
+    }
+    let child;
+    const killChild = (proc) => {
+      try {
+        proc?.kill("SIGKILL");
+      } catch {
+        // The process may already have exited or handle may be invalid on Windows.
+      }
+    };
+    const cancel = () => killChild(child);
+    const cancelled = () => this.active.get(key) !== cancel;
+    this.active.set(key, cancel);
+    try {
+      return await summarizeTask(request, this.settings(), {
+        run: this.run, runCli: this.runCli, cancelled,
+        onSpawn: (proc) => {
+          child = proc;
+          if (cancelled()) killChild(proc);
+        },
+      });
+    } finally {
+      if (!cancelled()) this.active.delete(key);
+    }
+  }
+
   cancel(key) {
-    for (const target of [key, `diag:${key}`]) {
+    for (const target of [key, `diag:${key}`, `title:${key}`]) {
       const cancel = this.active.get(target);
       if (!cancel) continue;
       this.active.delete(target);
-      cancel();
+      try {
+        cancel();
+      } catch {
+        // Ignore cleanup errors so callers (e.g. PTY onExit) always finish teardown.
+      }
     }
   }
 }

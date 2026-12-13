@@ -255,13 +255,84 @@ const ComposerRichCodec = (() => {
     return value;
   }
 
-  return { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren };
+  function serializeChildrenPrefix(root, targetContainer, targetOffset) {
+    let value = "";
+    let previousSeparator = null;
+    const limit = root === targetContainer ? Math.min(targetOffset, root.childNodes.length) : root.childNodes.length;
+    for (let i = 0; i < limit; i++) {
+      const child = root.childNodes[i];
+      const separator = child.nodeName === "DIV" ? "\n" : blockTags.has(child.nodeName) || child.nodeName === "HR" ? "\n\n" : "";
+      if (child === targetContainer || (child.nodeType === Node.ELEMENT_NODE && child.contains(targetContainer))) {
+        if (previousSeparator !== null) value += separator.length > previousSeparator.length ? separator : previousSeparator;
+        return { found: true, text: value + serializeNodePrefix(child, targetContainer, targetOffset) };
+      }
+      const text = serializeNode(child);
+      if (!text && !separator) continue;
+      if (previousSeparator !== null) value += separator.length > previousSeparator.length ? separator : previousSeparator;
+      value += text;
+      previousSeparator = separator;
+    }
+    return { found: root === targetContainer, text: value };
+  }
+
+  function serializeNodePrefix(node, targetContainer, targetOffset) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const slice = node === targetContainer ? node.data.slice(0, targetOffset) : node.data;
+      return slice.replace(/\u00a0/g, " ");
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    if (node.matches(quoteRemoveSelector)) return "";
+    // 含复杂前缀/缩进规则的块级元素只克隆当前单个块，绝不深克隆整个编辑器。
+    if (node.tagName === "TABLE" || node.tagName === "BLOCKQUOTE" || node.tagName === "UL" || node.tagName === "OL" || node.tagName === "PRE") {
+      const path = [];
+      for (let cur = targetContainer; cur && cur !== node; cur = cur.parentNode) {
+        path.unshift(Array.prototype.indexOf.call(cur.parentNode.childNodes, cur));
+      }
+      const clone = node.cloneNode(true);
+      let cloneTarget = clone;
+      for (const index of path) cloneTarget = cloneTarget.childNodes[index];
+      const marker = `\uFDD0${Math.random()}\uFDD1`;
+      const range = document.createRange();
+      const max = cloneTarget.nodeType === Node.TEXT_NODE ? cloneTarget.data.length : cloneTarget.childNodes.length;
+      range.setStart(cloneTarget, Math.min(targetOffset, max));
+      range.collapse(true);
+      range.insertNode(document.createTextNode(marker));
+      const serialized = serializeNode(clone);
+      const idx = serialized.indexOf(marker);
+      return idx < 0 ? serialized : serialized.slice(0, idx);
+    }
+    const inner = () => serializeChildrenPrefix(node, targetContainer, targetOffset).text;
+    switch (node.tagName) {
+      case "BR": return targetContainer === node && targetOffset === 0 ? "" : "\n";
+      case "HR": return "---";
+      case "STRONG": case "B": return `**${inner()}`;
+      case "EM": case "I": return `_${inner()}`;
+      case "S": case "DEL": case "STRIKE": return `~~${inner()}`;
+      case "U": return `<u>${inner()}`;
+      case "SUP": return `<sup>${inner()}`;
+      case "SUB": return `<sub>${inner()}`;
+      case "CODE": {
+        if (node.parentElement && node.parentElement.tagName === "PRE") return inner();
+        const full = node.textContent || "";
+        const longest = Math.max(0, ...((full.match(/`+/g) || []).map((part) => part.length)));
+        return "`".repeat(longest + 1) + inner();
+      }
+      case "A": return `[${inner()}`;
+      case "H1": case "H2": case "H3": case "H4": case "H5": case "H6":
+        return `${"#".repeat(Number(node.tagName[1]))} ${inner().trimStart()}`;
+      case "P": case "DIV":
+        return inner();
+      default: return inner();
+    }
+  }
+
+  return { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren, serializeChildrenPrefix };
 })();
 
 // contenteditable 保留粘贴内容的语义格式；value 仍暴露 Markdown，兼容原有发送链路。
 function installRichComposerInput(input) {
   if (!input || input.tagName === "TEXTAREA") return;
-  const { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren } = ComposerRichCodec;
+  const { typingBoundary, quoteSelector, quoteRemoveSelector, sanitizeHtml, serializeChildren, serializeChildrenPrefix } = ComposerRichCodec;
   let pasteSeq = 0;
   let readOnly = false;
   let cachedMarkdown;
@@ -339,20 +410,9 @@ function installRichComposerInput(input) {
     if (container !== input && !input.contains(container)) return markdownValue().length;
     if (container === input && offset === input.childNodes.length) return markdownValue().length;
     if (container === input && offset === 0) return 0;
-    const path = [];
-    for (let node = container; node && node !== input; node = node.parentNode) path.unshift([...node.parentNode.childNodes].indexOf(node));
-    const clone = input.cloneNode(true);
-    let cloneContainer = clone;
-    for (const index of path) cloneContainer = cloneContainer.childNodes[index];
-    const marker = `\uFDD0${Math.random()}\uFDD1`;
-    const range = document.createRange();
-    const max = cloneContainer.nodeType === Node.TEXT_NODE ? cloneContainer.data.length : cloneContainer.childNodes.length;
-    range.setStart(cloneContainer, Math.min(offset, max));
-    range.collapse(true);
-    range.insertNode(document.createTextNode(marker));
-    const serialized = markdownValue(clone);
-    const index = serialized.indexOf(marker);
-    return index < 0 ? markdownValue().length : index;
+    const prefix = serializeChildrenPrefix(input, container, offset);
+    if (prefix.found) return prefix.text.replace(/\r/g, "").length;
+    return markdownValue().length;
   }
 
   function selectionOffsets() {
@@ -1812,6 +1872,8 @@ document.addEventListener("mousedown", (event) => {
 });
 
 let lastComposerHeight = "";
+let lastComposerHeightPx = 0;
+let lastComposerTextLen = 0;
 function isComposerInputEmpty() {
   const input = els.input;
   if (!input) return true;
@@ -1825,18 +1887,30 @@ function isComposerInputEmpty() {
   }
   return false;
 }
-function autogrow() {
+function autogrow(forceMeasure = false) {
   if (isComposerInputEmpty()) {
     if (lastComposerHeight !== "") {
       els.input.style.height = "";
       lastComposerHeight = "";
+      lastComposerHeightPx = 0;
     }
+    lastComposerTextLen = 0;
     return;
   }
-  els.input.style.height = "auto";
-  const next = Math.min(els.input.scrollHeight, 220) + "px";
-  els.input.style.height = next;
-  lastComposerHeight = next;
+  const curLen = els.input.value.length;
+  const mayShrink = forceMeasure || curLen < lastComposerTextLen || !lastComposerHeightPx;
+  lastComposerTextLen = curLen;
+  if (!mayShrink && lastComposerHeightPx >= 220) return;
+  if (mayShrink) els.input.style.height = "auto";
+  const measured = els.input.scrollHeight;
+  const clamped = Math.min(measured, 220);
+  if (!mayShrink && clamped <= lastComposerHeightPx) return;
+  const next = clamped + "px";
+  if (next !== lastComposerHeight) {
+    els.input.style.height = next;
+    lastComposerHeight = next;
+    lastComposerHeightPx = clamped;
+  }
 }
 
 let composerSendPending = false;

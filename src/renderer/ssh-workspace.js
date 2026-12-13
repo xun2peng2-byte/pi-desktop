@@ -565,11 +565,23 @@ window.SshWorkspace = (() => {
       danger: true,
     })) return;
     for (const shell of [...conn.shells.values()]) disposeShell(shell, true);
-    if (conn.monitor && conn.monitor.active) {
-      conn.monitor.active = false;
-      api.sshMonitorStop?.(conn.id).catch(() => {});
+    if (conn.monitor) {
+      conn.monitor.syncSeq = (conn.monitor.syncSeq || 0) + 1;
+      if (conn.monitor.active) {
+        conn.monitor.active = false;
+        api.sshMonitorStop?.(conn.id).catch(() => {});
+      }
     }
-    if (conn.sftp) api.sshSftpClose(conn.sftp.sessionId).catch(() => {});
+    if (conn.sftp) {
+      conn.sftp.renderToken = (conn.sftp.renderToken || 0) + 1;
+      if (conn.sftp.renderFrame) {
+        cancelAnimationFrame(conn.sftp.renderFrame);
+        conn.sftp.renderFrame = 0;
+      }
+      api.sshSftpClose(conn.sftp.sessionId).catch(() => {});
+    }
+    const stage = $("[data-sshw-stage]", conn.el);
+    if (stage) resizeObserver?.unobserve(stage);
     conn.el.remove();
     conns.delete(id);
     if (activeConnId === id) activeConnId = conns.keys().next().value || null;
@@ -617,7 +629,7 @@ window.SshWorkspace = (() => {
     } catch (error) {
       if (note) note.innerHTML = `<div class="ssh-error">${esc(errorText(error))}</div><button class="btn" data-sshw-retry>重试</button>`;
       else ctx.showErrorToast(`「${conn.connection.name}」新终端打开失败`, errorText(error));
-      const sftpList = $("[data-sshw-files]", conn.el);
+      const sftpList = $("[data-sftp-list]", conn.el);
       if (sftpList && !conn.sftp) {
         sftpList.innerHTML = `<div class="sshw-empty">终端连接失败，SFTP 未就绪</div>`;
       }
@@ -865,6 +877,7 @@ window.SshWorkspace = (() => {
     renderTermTabs(conn);
     renderAi(conn);
     renderTabs();
+    syncMonitors();
   }
 
   function disposeShell(shell, closeRemote) {
@@ -995,14 +1008,14 @@ window.SshWorkspace = (() => {
 
   async function openSftp(conn) {
     const list = $("[data-sftp-list]", conn.el);
-    list.innerHTML = '<div class="sshw-note"><span class="spinner"></span>正在打开文件…</div>';
+    if (list) list.innerHTML = '<div class="sshw-note"><span class="spinner"></span>正在打开文件…</div>';
     const result = await api.sshSftpOpen(conn.id);
     if (!conns.has(conn.id)) {
       if (result && result.ok) api.sshSftpClose(result.sessionId).catch(() => {});
       return;
     }
     if (!result || !result.ok) {
-      list.innerHTML = `<div class="sshw-note error">${esc((result && result.error) || "无法打开 SFTP")}<button class="btn" data-sftp-reopen>重试</button></div>`;
+      if (list) list.innerHTML = `<div class="sshw-note error">${esc((result && result.error) || "无法打开 SFTP")}<button class="btn" data-sftp-reopen>重试</button></div>`;
       return;
     }
     conn.sftp = { sessionId: result.sessionId, home: result.home, path: result.home, entries: [], loading: false, error: "", truncated: false, selected: null };
@@ -1032,11 +1045,28 @@ window.SshWorkspace = (() => {
     renderFiles(conn);
   }
 
+  const SFTP_INITIAL_CHUNK = 120;
+  const SFTP_CHUNK_SIZE = 200;
+
+  function sftpEntryHtml(entry, selected) {
+    const isDir = entry.type === "directory" || entry.linkTarget === "directory";
+    return `<div class="sshw-file${isDir ? " directory" : ""}${selected === entry.name ? " selected" : ""}" data-sftp-name="${esc(entry.name)}" data-sftp-dir="${isDir ? "1" : ""}" tabindex="0" data-tip="${esc(`${entry.path}\n${entry.permissions || ""}  ${isDir ? "" : formatBytes(entry.size)}  ${formatTime(entry.mtime)}`)}">` +
+      `<span class="sshw-file-icon">${isDir ? ICONS.folder : ICONS.file}</span>` +
+      `<span class="sshw-file-name">${esc(entry.name)}${entry.type === "symlink" ? '<span class="sshw-file-link"> ↗</span>' : ""}</span>` +
+      `<span class="sshw-file-meta">${isDir ? "" : formatBytes(entry.size)}</span>` +
+    `</div>`;
+  }
+
   function renderFiles(conn) {
     const sftp = conn.sftp;
     const list = $("[data-sftp-list]", conn.el);
     const pathInput = $("[data-sftp-path]", conn.el);
     if (!sftp || !list) return;
+    sftp.renderToken = (sftp.renderToken || 0) + 1;
+    if (sftp.renderFrame) {
+      cancelAnimationFrame(sftp.renderFrame);
+      sftp.renderFrame = 0;
+    }
     if (pathInput && document.activeElement !== pathInput) pathInput.value = sftp.path;
     if (sftp.loading && !sftp.entries.length) {
       list.innerHTML = '<div class="sshw-note"><span class="spinner"></span>正在读取…</div>';
@@ -1051,14 +1081,26 @@ window.SshWorkspace = (() => {
       list.innerHTML = '<div class="sshw-note">空文件夹<span class="sshw-note-sub">可把本机文件拖到这里上传</span></div>';
       return;
     }
-    list.innerHTML = entries.map((entry) => {
-      const isDir = entry.type === "directory" || entry.linkTarget === "directory";
-      return `<div class="sshw-file${isDir ? " directory" : ""}${sftp.selected === entry.name ? " selected" : ""}" data-sftp-name="${esc(entry.name)}" data-sftp-dir="${isDir ? "1" : ""}" tabindex="0" data-tip="${esc(`${entry.path}\n${entry.permissions || ""}  ${isDir ? "" : formatBytes(entry.size)}  ${formatTime(entry.mtime)}`)}">` +
-        `<span class="sshw-file-icon">${isDir ? ICONS.folder : ICONS.file}</span>` +
-        `<span class="sshw-file-name">${esc(entry.name)}${entry.type === "symlink" ? '<span class="sshw-file-link"> ↗</span>' : ""}</span>` +
-        `<span class="sshw-file-meta">${isDir ? "" : formatBytes(entry.size)}</span>` +
-      `</div>`;
-    }).join("") + (sftp.truncated ? '<div class="sshw-note-sub pad">条目过多，仅显示前 5000 项</div>' : "");
+    const truncatedNotice = sftp.truncated ? '<div class="sshw-note-sub pad">条目过多，仅显示前 5000 项</div>' : "";
+    if (entries.length <= 200 || typeof requestAnimationFrame !== "function") {
+      list.innerHTML = entries.map((entry) => sftpEntryHtml(entry, sftp.selected)).join("") + truncatedNotice;
+      return;
+    }
+    const token = sftp.renderToken;
+    let offset = Math.min(entries.length, SFTP_INITIAL_CHUNK);
+    list.innerHTML = entries.slice(0, offset).map((entry) => sftpEntryHtml(entry, sftp.selected)).join("");
+    const pump = () => {
+      sftp.renderFrame = 0;
+      if (conn.sftp !== sftp || sftp.renderToken !== token || !list.isConnected) return;
+      const end = Math.min(entries.length, offset + SFTP_CHUNK_SIZE);
+      let chunk = "";
+      for (let i = offset; i < end; i++) chunk += sftpEntryHtml(entries[i], sftp.selected);
+      offset = end;
+      if (offset >= entries.length && truncatedNotice) chunk += truncatedNotice;
+      list.insertAdjacentHTML("beforeend", chunk);
+      if (offset < entries.length) sftp.renderFrame = requestAnimationFrame(pump);
+    };
+    sftp.renderFrame = requestAnimationFrame(pump);
   }
 
   const entryFor = (conn, name) => conn.sftp && conn.sftp.entries.find((entry) => entry.name === name);
@@ -1741,8 +1783,13 @@ window.SshWorkspace = (() => {
       const shouldPoll = visible && conn.id === activeConnId && conn.monitor.open && conn.shells.size > 0 && !conn.error;
       if (shouldPoll && !conn.monitor.active) {
         conn.monitor.active = true;
+        const seq = (conn.monitor.syncSeq = (conn.monitor.syncSeq || 0) + 1);
         api.sshMonitorStart(conn.id, { intervalMs: conn.monitor.intervalMs }).then((result) => {
-          if (conns.get(conn.id) !== conn) return;
+          const stillWanted = conns.get(conn.id) === conn && conn.monitor.syncSeq === seq && conn.monitor.active && visible && conn.id === activeConnId && conn.monitor.open && conn.shells.size > 0 && !conn.error;
+          if (!stillWanted) {
+            if (result && result.ok) api.sshMonitorStop?.(conn.id).catch(() => {});
+            return;
+          }
           if (!result || !result.ok) {
             applyMonitorPayload(conn, { error: (result && result.error) || "性能采集失败" });
             return;
@@ -1750,10 +1797,11 @@ window.SshWorkspace = (() => {
           applyMonitorPayload(conn, result);
           scheduleFit(false, { immediate: true });
         }).catch((error) => {
-          if (conns.get(conn.id) === conn) applyMonitorPayload(conn, { error: errorText(error) });
+          if (conns.get(conn.id) === conn && conn.monitor.syncSeq === seq) applyMonitorPayload(conn, { error: errorText(error) });
         });
       } else if (!shouldPoll && conn.monitor.active) {
         conn.monitor.active = false;
+        conn.monitor.syncSeq = (conn.monitor.syncSeq || 0) + 1;
         api.sshMonitorStop?.(conn.id).catch(() => {});
       }
     }

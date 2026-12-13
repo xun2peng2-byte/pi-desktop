@@ -16,6 +16,7 @@ const {
   INHERIT_ACP_MODE,
   VALID_ACP_MODES,
   resolveAgyBinary,
+  spawnAgyBinary,
   parseAcpConfigState,
 } = require("./antigravity-acp-client");
 const { errorText } = require("./error-text");
@@ -93,12 +94,13 @@ function runAcpProbe(binaryPath, {
   timeoutMs = PROBE_TIMEOUT_MS,
 } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnFn(binaryPath, ["acp"], {
+    const proc = spawnAgyBinary(spawnFn, binaryPath, ["acp"], {
       cwd,
       env: { ...process.env, ...(env || {}) },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    proc.stdin?.on?.("error", () => {});
 
     const decoder = new StringDecoder("utf8");
     let buffer = "";
@@ -379,7 +381,7 @@ function runAgyUsage(binaryPath, {
   now = Date.now,
 } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnFn(binaryPath, ["usage", "--json"], {
+    const proc = spawnAgyBinary(spawnFn, binaryPath, ["usage", "--json"], {
       cwd,
       env: { ...process.env, ...(env || {}) },
       stdio: ["ignore", "pipe", "pipe"],
@@ -871,7 +873,7 @@ function createAntigravityAcpService({
 
     loginCancelled = false;
     await new Promise((resolve, reject) => {
-      const proc = spawnFn(bin, ["acp", "--login"], {
+      const proc = spawnAgyBinary(spawnFn, bin, ["acp", "--login"], {
         env: { ...process.env, ...(getEnv() || {}) },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,

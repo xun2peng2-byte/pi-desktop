@@ -310,6 +310,9 @@ window.DbPanel = (() => {
   }
 
   function close(opts) {
+    for (const tab of dp.tabs || []) Promise.resolve(tab.controller?.dispose?.()).catch(() => {});
+    dp.tabs = [];
+    dp.activeTab = null;
     dp.open = false;
     dp.visible = false;
     dp.lastSourcesSig = "";

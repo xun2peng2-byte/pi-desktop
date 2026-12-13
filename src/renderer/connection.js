@@ -388,8 +388,8 @@ function switchCurrentSessionProject(cwd) {
 /** Git 标签：项目选择弹窗（项目列表 + 浏览目录，选中后打开/激活该仓库的 Git 标签） */
 async function openGitTabPicker() {
   const projects = await api.listProjects();
+  closeActiveAppModal();
   const m = els.appModal;
-  const overlay = els.appModalOverlay;
   m.innerHTML =
     `<h3>打开 Git 标签</h3>` +
     `<div class="modal-message">选择要打开的项目（每个项目一个 Git 标签）：</div>` +
@@ -407,7 +407,7 @@ async function openGitTabPicker() {
     `<button class="btn" id="gitwin-cancel">取消</button>` +
     `<button class="btn" id="gitwin-browse">浏览其他目录…</button>` +
     `</div>`;
-  const done = () => overlay.classList.add("hidden");
+  const done = openAppModal();
   m.querySelectorAll(".gitwin-item").forEach((btn) =>
     btn.addEventListener("click", () => {
       done();
@@ -422,8 +422,4 @@ async function openGitTabPicker() {
     await api.addProject(dir); // 浏览选中的目录顺手记入项目列表
     window.WorkspaceTabs.openGitTab(dir);
   });
-  overlay.onclick = (e) => {
-    if (e.target === overlay) done();
-  };
-  overlay.classList.remove("hidden");
 }

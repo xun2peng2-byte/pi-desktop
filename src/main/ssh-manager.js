@@ -238,12 +238,18 @@ class SshExecutor {
 
   /** 借用共享连接；用完 release()，最后一个借用者归还后开始空闲计时。 */
   async acquire(connection, options = {}) {
+    if (options.signal?.aborted) {
+      const err = new Error("SSH 连接已取消");
+      err.cancelled = true;
+      throw err;
+    }
     let entry = this.shared.get(connection.id);
     const reused = !!(entry && entry.connection);
     if (!entry) {
-      entry = { refs: 0, connection: null, idleTimer: null, promise: null };
+      const controller = new AbortController();
+      entry = { refs: 0, waiters: 0, controller, connection: null, idleTimer: null, promise: null };
       this.shared.set(connection.id, entry);
-      entry.promise = this.connect(connection, { signal: options.signal, interactive: options.interactive }).then((opened) => {
+      entry.promise = this.connect(connection, { signal: controller.signal, interactive: options.interactive }).then((opened) => {
         entry.connection = opened;
         opened.client.once("close", () => {
           if (this.shared.get(connection.id) === entry) this.shared.delete(connection.id);
@@ -259,9 +265,42 @@ class SshExecutor {
     clearTimeout(entry.idleTimer);
     let opened;
     try {
-      opened = await entry.promise;
+      if (options.signal && !entry.connection) {
+        entry.waiters += 1;
+        let onAbort;
+        try {
+          opened = await new Promise((resolve, reject) => {
+            onAbort = () => {
+              entry.waiters = Math.max(0, entry.waiters - 1);
+              if (entry.waiters === 0 && !entry.connection) entry.controller?.abort();
+              const err = new Error("SSH 连接已取消");
+              err.cancelled = true;
+              reject(err);
+            };
+            if (options.signal.aborted) {
+              onAbort();
+              return;
+            }
+            options.signal.addEventListener("abort", onAbort, { once: true });
+            entry.promise.then((val) => {
+              options.signal.removeEventListener("abort", onAbort);
+              entry.waiters = Math.max(0, entry.waiters - 1);
+              resolve(val);
+            }, (err) => {
+              options.signal.removeEventListener("abort", onAbort);
+              entry.waiters = Math.max(0, entry.waiters - 1);
+              reject(err);
+            });
+          });
+        } catch (error) {
+          options.signal.removeEventListener("abort", onAbort);
+          throw error;
+        }
+      } else {
+        opened = await entry.promise;
+      }
     } catch (error) {
-      entry.refs -= 1;
+      entry.refs = Math.max(0, entry.refs - 1);
       throw error;
     }
     let released = false;
@@ -680,9 +719,19 @@ class SshManager {
 
   async browserSftp(session) {
     if (session.sftp && !session.closed) return session.sftp;
-    if (session.lease) session.lease.release();
-    session.lease = await this.executor.acquire(session.connection, { interactive: true });
-    session.sftp = await openSftp(session.lease.client);
+    if (session.lease) {
+      session.lease.release();
+      session.lease = null;
+    }
+    const lease = await this.executor.acquire(session.connection, { interactive: true });
+    try {
+      session.sftp = await openSftp(lease.client);
+    } catch (error) {
+      if (lease.reused && staleConnectionError(error)) lease.invalidate();
+      lease.release();
+      throw error;
+    }
+    session.lease = lease;
     session.closed = false;
     session.sftp.once("close", () => { session.closed = true; });
     return session.sftp;
@@ -773,13 +822,24 @@ class SshManager {
       let files = 0;
       let bytes = 0;
       try {
-        for (const item of items) {
+        for (let idx = 0; idx < items.length; idx += 1) {
+          const item = items[idx];
           const result = await this.executor.transferConnection(session.connection, {
             ...item,
             interactive: true,
             timeoutSeconds: 3600,
             signal: controller.signal,
-            onProgress: (progress) => emit({ status: "running", file: progress.file, transferred: bytes + progress.transferred, total: progress.total }),
+            onProgress: (progress) => {
+              const itemTransferred = Number(progress.transferred) || 0;
+              const itemTotal = Number(progress.total) || 0;
+              emit({
+                status: "running",
+                file: progress.file,
+                itemIndex: idx + 1,
+                transferred: bytes + itemTransferred,
+                total: itemTotal > 0 ? bytes + itemTotal : 0,
+              });
+            },
           });
           files += result.files || 0;
           bytes += Number(result.bytes) || 0;

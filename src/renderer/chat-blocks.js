@@ -15,79 +15,6 @@ function chatInner() {
   return inner;
 }
 
-// 新会话起步建议：点击只填入输入框（不自动发送），用户可继续补充后再发。
-const EMPTY_STARTER_ICONS = {
-  map: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.2l3.6-1.4 3.8 1.4 3.6-1.4v9l-3.6 1.4-3.8-1.4-3.6 1.4v-9z"/><path d="M6.1 2.8v9M9.9 4.2v9"/></svg>',
-  diff: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2.2"/><path d="M5.5 6.2h5M8 4.4v3.6M5.5 10.6h5"/></svg>',
-  play: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M6.6 5.6l4.2 2.4-4.2 2.4v-4.8z"/></svg>',
-  shield: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l4.8 1.8v3.7c0 3-2 5-4.8 6.1-2.8-1.1-4.8-3.1-4.8-6.1V4L8 2.2z"/><path d="M6 8.1l1.4 1.4 2.8-3"/></svg>',
-  spark: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l1.4 3.7 3.7 1.4-3.7 1.4L8 12.4l-1.4-3.7-3.7-1.4 3.7-1.4L8 2.2z"/><path d="M12.4 10.7l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3z"/></svg>',
-  file: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.4h5l2.8 2.8v8.4a1 1 0 01-1 1H4.2a1 1 0 01-1-1V3.4a1 1 0 011-1z"/><path d="M9 2.4v3h3M5.4 8.5h5.2M5.4 11h3.4"/></svg>',
-  code: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 5.2L2.8 8l2.8 2.8M10.4 5.2L13.2 8l-2.8 2.8M9 3.6L7 12.4"/></svg>',
-  folder: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 4.6a1.1 1.1 0 011.1-1.1h2.6l1.3 1.4h5.1a1.1 1.1 0 011.1 1.1v5.4a1.1 1.1 0 01-1.1 1.1h-9a1.1 1.1 0 01-1.1-1.1V4.6z"/></svg>',
-};
-
-const EMPTY_STARTERS = {
-  project: [
-    { icon: "map", title: "了解这个项目", prompt: "梳理这个项目的整体结构、核心模块和启动方式，给我一份简明的概览。" },
-    { icon: "diff", title: "审查未提交的改动", prompt: "审查当前工作区里未提交的改动，指出潜在问题和可以改进的地方。" },
-    { icon: "play", title: "运行测试并修复", prompt: "运行项目的测试，定位失败的原因并修复。" },
-    { icon: "shield", title: "补充单元测试", prompt: "为最近修改过的代码补充单元测试，覆盖主要分支和边界情况。" },
-  ],
-  empty: [
-    { icon: "spark", title: "创建交互小工具", prompt: "做一个能直接在对话中调整参数的预算规划器。", desc: "在回答里直接使用计算器、滑块和图表" },
-    { icon: "file", title: "分析文件", prompt: "我会附上文件，请分析其中的内容并整理出要点。", desc: "可拖入 Excel / PDF / Word 等文件" },
-    { icon: "code", title: "解释一段代码或报错", prompt: "请解释下面这段内容：\n", desc: "粘贴代码、日志或报错信息" },
-    { icon: "folder", title: "打开项目文件夹", action: "add-project", desc: "在代码仓库中工作，启用 Git 与终端" },
-  ],
-};
-
-function emptyStartersHtml(emptyProject) {
-  const starters = EMPTY_STARTERS[emptyProject ? "empty" : "project"];
-  const cards = starters.map((item, index) =>
-    `<button class="empty-starter" type="button" data-starter="${index}">` +
-    `<span class="empty-starter-icon" aria-hidden="true">${EMPTY_STARTER_ICONS[item.icon] || ""}</span>` +
-    `<span class="empty-starter-copy">` +
-    `<span class="empty-starter-title">${escapeHtml(item.title)}</span>` +
-    `<span class="empty-starter-desc">${escapeHtml(item.desc || item.prompt)}</span>` +
-    `</span>` +
-    `<span class="empty-starter-arrow" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M5 11L11 5M6.2 5H11v4.8"/></svg></span>` +
-    `</button>`
-  ).join("");
-  const cmdKey = escapeHtml(PiPlatform.shortcutText("Ctrl+K"));
-  return `<div class="empty-starters" data-starter-set="${emptyProject ? "empty" : "project"}">${cards}</div>` +
-    `<div class="hint-keys">` +
-    `<span class="hint-key-group"><kbd>${cmdKey}</kbd><span>命令面板</span></span>` +
-    `<span class="hint-key-sep" aria-hidden="true">·</span>` +
-    `<span class="hint-key-group"><kbd>/</kbd><span>斜杠命令</span></span>` +
-    `<span class="hint-key-sep" aria-hidden="true">·</span>` +
-    `<span class="hint-key-group"><kbd>@</kbd><span>引用会话、项目或 skill</span></span>` +
-    `</div>`;
-}
-
-function useEmptyStarter(button) {
-  const set = button.closest("[data-starter-set]")?.dataset.starterSet;
-  const item = EMPTY_STARTERS[set]?.[Number(button.dataset.starter)];
-  if (!item) return;
-  if (item.action === "add-project") return els.btnAddProject.click();
-  const current = els.input.value.trim();
-  els.input.value = current ? `${current}\n\n${item.prompt}` : item.prompt;
-  els.input.focus();
-  const range = document.createRange();
-  range.selectNodeContents(els.input);
-  range.collapse(false);
-  const selection = window.getSelection();
-  selection.removeAllRanges();
-  selection.addRange(range);
-  autogrow();
-  updateSendEnabled();
-}
-
-els.emptyStarters.addEventListener("click", (event) => {
-  const starter = event.target.closest(".empty-starter");
-  if (starter) useEmptyStarter(starter);
-});
-
 function renderEmptyState() {
   // 后台连接或新建会话期间保持正常空会话展示（无感加载），仅真实连接失败时才展示错误态。
   const unavailable = !state.projectConnecting && !state.sessionPreparing && !state.connected;
@@ -97,11 +24,9 @@ function renderEmptyState() {
   const location = emptyProject
     ? `<b>${escapeHtml(projectLocationLabel(cwd))}</b>`
     : `<b data-tip="${escapeHtml(cwd)}">${escapeHtml(projectName(cwd))}</b>`;
-  // DSH 式首屏：标题居中，输入卡片紧随其后，起步建议放在输入卡片下方（#empty-starters）
   const statusKind = unavailable ? "error" : "ready";
   const headingText = unavailable ? projectName(cwd) : "开始新的对话";
   const statusHtml = unavailable ? `暂时无法连接 ${location}。` : "";
-  const starterSet = unavailable ? "" : (emptyProject ? "empty" : "project");
   const existing = els.chat.children && els.chat.children.length === 1 ? els.chat.firstElementChild : null;
   const reuseEmpty = !!(existing && existing.classList && existing.classList.contains("chat-empty"));
   if (reuseEmpty) {
@@ -112,8 +37,8 @@ function renderEmptyState() {
       existing.dataset.emptyCwd = cwd;
       existing.dataset.emptyKind = statusKind;
       existing.dataset.emptyProject = String(emptyProject);
-      const titleSpan = existing.querySelector("h2 > span:last-child");
-      if (titleSpan) titleSpan.textContent = headingText;
+      const headingEl = existing.querySelector("h2");
+      if (headingEl) headingEl.textContent = headingText;
       let statusEl = existing.querySelector(".empty-status");
       if (statusHtml) {
         if (!statusEl) {
@@ -134,13 +59,11 @@ function renderEmptyState() {
       : "";
     els.chat.innerHTML = `
       <div class="chat-empty" data-empty-cwd="${escapeHtml(cwd)}" data-empty-kind="${statusKind}" data-empty-project="${emptyProject}">
-        <h2><span class="empty-logo" aria-hidden="true">π</span><span>${escapeHtml(headingText)}</span></h2>${statusMarkup}
+        <h2>${escapeHtml(headingText)}</h2>${statusMarkup}
       </div>`;
   }
-  const currentStarterSet = els.emptyStarters.querySelector?.("[data-starter-set]")?.dataset.starterSet || "";
-  if (currentStarterSet !== starterSet) {
-    els.emptyStarters.innerHTML = starterSet ? emptyStartersHtml(emptyProject) : "";
-  }
+  const surface = els.chat && els.chat.closest ? els.chat.closest(".chat-surface") : null;
+  if (surface) surface.classList.add("is-empty");
   stickToBottom = true;
   updateChatScrollButton();
 }
@@ -942,7 +865,10 @@ function renderAssistantBody(bodyEl, block) {
 
 async function runErrorAction(kind, button, block) {
   if (kind === "settings") return window.openProviderManager();
-  if (kind === "general-settings") return typeof GeneralSettings !== "undefined" && GeneralSettings.open();
+  if (kind === "general-settings") {
+    if (typeof openGeneralSettings === "function") return openGeneralSettings();
+    return typeof GeneralSettings !== "undefined" && GeneralSettings.open();
+  }
   if (kind === "model") return els.modelPicker?.click();
   if (state.isStreaming || button.disabled) return;
   if (kind === "retry" && typeof regenerateUserMessage === "function") {

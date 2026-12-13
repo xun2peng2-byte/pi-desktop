@@ -18,6 +18,7 @@ const MAX_RECENT_ACTIVITY = 60;
 const MAX_OUTPUT_CHARS = 32000;
 const MAX_STORED_WORKERS = 30;
 const SPARE_IDLE_TTL_MS = 5 * 60 * 1000;
+const WORKER_IDLE_TTL_MS = 3 * 60 * 1000;
 const VALID_THINKING_LEVELS = Object.freeze(["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 const WORKER_SYSTEM_PROMPT = [
@@ -189,6 +190,7 @@ class PiWorkerManager extends EventEmitter {
     sendToRenderer = () => {},
     now = () => Date.now(),
     buildArgs = null,
+    workerIdleTtlMs = WORKER_IDLE_TTL_MS,
   } = {}) {
     super();
     this.configStore = configStore;
@@ -213,6 +215,10 @@ class PiWorkerManager extends EventEmitter {
     this.workerOrder = [];
     this.warmSpare = null;
     this.warmSpareInflight = null;
+    this.warmSpareEpoch = 0;
+    this.startingReserved = 0;
+    this.disposed = false;
+    this.workerIdleTtlMs = Math.max(0, Number(workerIdleTtlMs) || 0);
     this.enablePrewarm = true;
   }
 
@@ -291,6 +297,7 @@ class PiWorkerManager extends EventEmitter {
   }
 
   _disposeWarmSpare() {
+    this.warmSpareEpoch += 1;
     const spare = this.warmSpare;
     this.warmSpare = null;
     if (spare) {
@@ -299,9 +306,27 @@ class PiWorkerManager extends EventEmitter {
     }
   }
 
+  _clearWorkerIdleTimer(worker) {
+    if (worker && worker.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+  }
+
+  _scheduleWorkerIdleStop(worker) {
+    this._clearWorkerIdleTimer(worker);
+    if (!worker || !worker.client || !worker.client.running || !(this.workerIdleTtlMs > 0)) return;
+    worker.idleTimer = setTimeout(() => {
+      worker.idleTimer = null;
+      if (worker.status === "running" || worker.status === "starting") return;
+      try { worker.client?.stop(); } catch { /* ignore */ }
+    }, this.workerIdleTtlMs);
+    if (typeof worker.idleTimer.unref === "function") worker.idleTimer.unref();
+  }
+
   /** 后台静默预热 1 个空闲 Pi Worker（已选好默认执行模型），委派时毫秒级秒启。 */
   async prewarm(cwd = "") {
-    if (!this.enablePrewarm) return false;
+    if (this.disposed || !this.enablePrewarm) return false;
     const settings = this.readSettings();
     if (!settings.enabled || settings.worktreeDefault) return false;
     const cliPath = this.resolvePiCli();
@@ -329,6 +354,7 @@ class PiWorkerManager extends EventEmitter {
     if (this.warmSpareInflight) return this.warmSpareInflight;
 
     this._disposeWarmSpare();
+    const epoch = this.warmSpareEpoch;
     const task = (async () => {
       const client = this.createClient();
       try {
@@ -355,7 +381,10 @@ class PiWorkerManager extends EventEmitter {
         if (settings.thinkingLevel && settings.thinkingLevel !== "default") {
           await client.sendCommand({ type: "set_thinking_level", level: settings.thinkingLevel }, { timeoutMs: 10000 }).catch(() => {});
         }
-        if (!client.running) return false;
+        if (!client.running || this.disposed || this.warmSpareEpoch !== epoch || !this.readSettings().enabled) {
+          try { client.stop(); } catch { /* ignore */ }
+          return false;
+        }
 
         const spare = {
           client,
@@ -457,6 +486,7 @@ class PiWorkerManager extends EventEmitter {
       if (!candidateId) break;
       const victim = this.workers.get(candidateId);
       if (victim) {
+        this._clearWorkerIdleTimer(victim);
         try { victim.client?.stop(); } catch { /* ignore */ }
       }
       this.workers.delete(candidateId);
@@ -634,7 +664,7 @@ class PiWorkerManager extends EventEmitter {
     if (!prompt) throw new Error("缺少任务描述 task");
 
     const settings = this.readSettings();
-    if (this._activeWorkerCount() >= settings.maxConcurrent) {
+    if (this._activeWorkerCount() + this.startingReserved >= settings.maxConcurrent) {
       throw new Error(`同时运行的 Pi Worker 已达到上限（${settings.maxConcurrent} 个），请等待现有任务完成或先中止不需要的 Worker。`);
     }
 
@@ -648,11 +678,18 @@ class PiWorkerManager extends EventEmitter {
     const requestedCwd = this._resolveTargetCwd(cwd);
     const useWorktree = typeof worktree === "boolean" ? worktree : settings.worktreeDefault;
 
+    // 同步预占并发槽位，避免并发异步创建 worktree 时绕过 maxConcurrent 上限
+    this.startingReserved += 1;
     let effectiveCwd = requestedCwd;
     let worktreeInfo = null;
-    if (useWorktree) {
-      worktreeInfo = await this._prepareWorktree(requestedCwd, title || role);
-      effectiveCwd = worktreeInfo.cwd;
+    try {
+      if (useWorktree) {
+        worktreeInfo = await this._prepareWorktree(requestedCwd, title || role);
+        effectiveCwd = worktreeInfo.cwd;
+      }
+    } catch (error) {
+      this.startingReserved = Math.max(0, this.startingReserved - 1);
+      throw error;
     }
 
     const workerId = `w_${crypto.randomBytes(4).toString("hex")}`;
@@ -691,10 +728,12 @@ class PiWorkerManager extends EventEmitter {
       turnWaiters: [],
       activeTurnPromise: null,
       activeTurnResolve: null,
+      idleTimer: null,
       lastProgressBroadcastAt: 0,
     };
 
     this.workers.set(workerId, worker);
+    this.startingReserved = Math.max(0, this.startingReserved - 1);
     this.workerOrder.push(workerId);
     this._pruneFinishedWorkers();
     this._attachClientEvents(worker);
@@ -780,6 +819,7 @@ class PiWorkerManager extends EventEmitter {
     });
 
     client.on("exit", (info) => {
+      this._clearWorkerIdleTimer(worker);
       if (worker.status === "running" || worker.status === "starting") {
         if (info && info.intentional) {
           worker.status = "aborted";
@@ -904,6 +944,8 @@ class PiWorkerManager extends EventEmitter {
       if (event.willRetry || event.autoRetryPending) return;
       if (worker.status === "aborted") {
         worker.endedAt = this.now();
+        this._clearWorkerIdleTimer(worker);
+        try { worker.client?.stop(); } catch { /* ignore */ }
         this._resolveTurnWaiters(worker);
         this._emitWorkerUpdate(worker, "aborted");
         return;
@@ -912,9 +954,12 @@ class PiWorkerManager extends EventEmitter {
         worker.status = "failed";
         worker.error = worker.error || errorText(event.error);
         worker.currentActivity = "执行失败";
+        this._clearWorkerIdleTimer(worker);
+        try { worker.client?.stop(); } catch { /* ignore */ }
       } else {
         worker.status = "completed";
         worker.currentActivity = "已完成";
+        this._scheduleWorkerIdleStop(worker);
       }
       worker.endedAt = this.now();
       this._resolveTurnWaiters(worker);
@@ -923,6 +968,7 @@ class PiWorkerManager extends EventEmitter {
   }
 
   _dispatchPrompt(worker, message) {
+    this._clearWorkerIdleTimer(worker);
     worker.status = "running";
     worker.endedAt = null;
     worker.error = null;
@@ -1054,6 +1100,7 @@ class PiWorkerManager extends EventEmitter {
     if (!worker) throw new Error(`未找到 Worker：${id}`);
 
     const wasRunning = worker.status === "starting" || worker.status === "running";
+    this._clearWorkerIdleTimer(worker);
     if (wasRunning) {
       worker.status = "aborted";
       worker.endedAt = this.now();
@@ -1064,9 +1111,8 @@ class PiWorkerManager extends EventEmitter {
       this._resolveTurnWaiters(worker);
     }
 
-    if (remove || !wasRunning) {
-      try { worker.client?.stop(); } catch { /* ignore */ }
-    }
+    // 中止后 canFollowUp 为 false，无论是否 remove 都停止子进程避免残留空闲 Node 进程
+    try { worker.client?.stop(); } catch { /* ignore */ }
 
     const snapshot = this._snapshotWorker(worker, { includeMessages: false });
     if (remove) {
@@ -1078,8 +1124,10 @@ class PiWorkerManager extends EventEmitter {
   }
 
   shutdown() {
+    this.disposed = true;
     this._disposeWarmSpare();
     for (const worker of this.workers.values()) {
+      this._clearWorkerIdleTimer(worker);
       try { worker.client?.stop(); } catch { /* ignore */ }
       this._resolveTurnWaiters(worker);
     }

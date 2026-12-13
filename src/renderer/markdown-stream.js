@@ -5,6 +5,7 @@
 {
   const streams = new WeakMap();
   const fenceCloseReCache = new Map();
+  let sharedTemplate = null;
 
   function fenceCloseRe(fenceChar, fenceLen) {
     const key = `${fenceChar}:${fenceLen}`;
@@ -46,7 +47,7 @@
 
   function appendHtml(el, html, decorate) {
     if (!html) return [];
-    const template = document.createElement("template");
+    const template = sharedTemplate || (sharedTemplate = document.createElement("template"));
     template.innerHTML = (el.childNodes.length ? "\n" : "") + html;
     decorate?.(template.content);
     const nodes = [...template.content.childNodes];
@@ -54,50 +55,72 @@
     return nodes;
   }
 
-  function openCodeHeader(tail) {
+  function openCodeHeader(tail, existingOpenCode, appendedStart) {
+    if (existingOpenCode && tail.startsWith(existingOpenCode.header)) {
+      const scanFrom = Math.max(existingOpenCode.header.length, (appendedStart || 0));
+      const lineStart = tail.lastIndexOf("\n", Math.max(existingOpenCode.header.length, scanFrom) - 1);
+      const sliceStart = lineStart >= existingOpenCode.header.length ? lineStart + 1 : existingOpenCode.header.length;
+      const tailChunk = tail.slice(sliceStart);
+      if (!fenceCloseRe(existingOpenCode.fenceChar, existingOpenCode.fenceLen).test(tailChunk)) {
+        return existingOpenCode;
+      }
+      return null;
+    }
     const header = tail.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n`]*)\n/);
     if (!header) return null;
     const fenceChar = header[1][0];
     const fenceLen = header[1].length;
     const rest = tail.slice(header[0].length);
-    return fenceCloseRe(fenceChar, fenceLen).test(rest) ? null : header[0];
+    return fenceCloseRe(fenceChar, fenceLen).test(rest) ? null : { header: header[0], fenceChar, fenceLen };
   }
 
-  function updateTail(el, record, tail, decorate) {
-    const header = openCodeHeader(tail);
-    if (header && record.openCode?.header === header) {
-      record.openCode.code.textContent = tail.slice(header.length).replace(/\n$/, "");
+  function updateTail(el, record, tail, decorate, appendedStart) {
+    const open = openCodeHeader(tail, record.openCode, appendedStart);
+    if (open && record.openCode && record.openCode.header === open.header) {
+      record.openCode.code.textContent = tail.slice(open.header.length).replace(/\n$/, "");
       return;
     }
-    record.tail.forEach((node) => node.remove());
+    for (let i = 0; i < record.tail.length; i++) record.tail[i].remove();
     record.openCode = null;
-    record.tail = appendHtml(el, Markdown.render(header || tail), decorate);
-    if (header) {
+    record.tail = appendHtml(el, Markdown.render(open ? open.header : tail), decorate);
+    if (open) {
       const pre = record.tail.find((node) => node.nodeName === "PRE");
       const code = pre && pre.querySelector(":scope > code");
       if (code) {
-        code.textContent = tail.slice(header.length).replace(/\n$/, "");
-        record.openCode = { header, code };
+        code.textContent = tail.slice(open.header.length).replace(/\n$/, "");
+        record.openCode = { header: open.header, fenceChar: open.fenceChar, fenceLen: open.fenceLen, code };
       }
     }
   }
 
   function renderStreaming(el, text, decorate) {
     let record = streams.get(el);
-    if (!record || !text.startsWith(record.source) || record.lastNode !== el.lastChild) {
-      el.replaceChildren();
-      record = { source: "", offset: 0, scanned: 0, fence: null, tail: [], openCode: null };
-      streams.set(el, record);
+    const isPureAppend = !!(record && record.lastNode === el.lastChild && text.startsWith(record.source));
+    let appendedTailOffset = 0;
+    if (!isPureAppend) {
+      // 如果已提交的稳定前缀（0..offset）未变化，保留已渲染的 DOM，只重扫尾部活动块，避免整段闪烁与 O(N) 重建。
+      if (record && record.lastNode === el.lastChild && record.offset > 0 && text.length >= record.offset && text.startsWith(record.source.slice(0, record.offset))) {
+        record.scanned = record.offset;
+        record.fence = null;
+        record.openCode = null;
+      } else {
+        el.replaceChildren();
+        record = { source: "", offset: 0, scanned: 0, fence: null, tail: [], openCode: null, lastNode: null };
+        streams.set(el, record);
+      }
+    } else {
+      appendedTailOffset = Math.max(0, record.source.length - record.offset);
     }
     const boundary = stableBoundary(record, text);
     if (boundary > record.offset) {
-      record.tail.forEach((node) => node.remove());
+      for (let i = 0; i < record.tail.length; i++) record.tail[i].remove();
       appendHtml(el, Markdown.render(text.slice(record.offset, boundary)), decorate);
       record.offset = boundary;
       record.tail = [];
       record.openCode = null;
+      appendedTailOffset = 0;
     }
-    updateTail(el, record, text.slice(record.offset), decorate);
+    updateTail(el, record, text.slice(record.offset), decorate, appendedTailOffset);
     record.source = text;
     record.lastNode = el.lastChild;
   }

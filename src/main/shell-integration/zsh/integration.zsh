@@ -68,6 +68,22 @@ __pi_si_precmd() {
 
 __pi_si_preexec() {
   __pi_si_running=1
+  local cmd="${${1-}//$'\r'/ }"
+  cmd="${cmd//$'\n'/ }"
+  cmd="${cmd//$'\t'/ }"
+  cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+  cmd="${cmd%"${cmd##*[![:space:]]}"}"
+  if [[ -n "$cmd" && ${#cmd} -le 2048 && "$cmd" != *[[:cntrl:]]* ]]; then
+    builtin printf '\033]6973;Cmd;%s\007' "$cmd"
+  fi
+  local exec_cmd="${${3-}//$'\r'/ }"
+  exec_cmd="${exec_cmd//$'\n'/ }"
+  exec_cmd="${exec_cmd//$'\t'/ }"
+  exec_cmd="${exec_cmd#"${exec_cmd%%[![:space:]]*}"}"
+  exec_cmd="${exec_cmd%"${exec_cmd##*[![:space:]]}"}"
+  if [[ -n "$exec_cmd" && "$exec_cmd" != "$cmd" && ${#exec_cmd} -le 2048 && "$exec_cmd" != *[[:cntrl:]]* ]]; then
+    builtin printf '\033]6973;ExecCmd;%s\007' "$exec_cmd"
+  fi
   builtin printf '\033]133;C\007'
 }
 

@@ -16,7 +16,12 @@ const PiTooltip = (() => {
   el.className = "pi-tooltip";
   el.setAttribute("role", "tooltip");
   el.style.display = "none";
-  document.addEventListener("DOMContentLoaded", initialize);
+  let initialized = false;
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initialize, { once: true });
+  } else {
+    initialize();
+  }
 
   let current = null; // 当前悬停目标
   let scheduled = null; // 等待显示的目标
@@ -81,6 +86,8 @@ const PiTooltip = (() => {
     }
   }
 
+  const SKIP_MUTATION_SELECTOR = ".xterm, .cm-editor, .tool-output, .diff, .reasoning-body, .assistant-body > .md";
+
   function scheduleSyncAccessibleNames(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
     if (node.classList && node.classList.contains("xterm")) return;
@@ -98,21 +105,28 @@ const PiTooltip = (() => {
   }
 
   function initialize() {
+    if (initialized || !document.body) return;
+    initialized = true;
     document.body.appendChild(el);
     syncAccessibleNames(document);
     new MutationObserver((records) => {
+      let hadRemoval = false;
       for (let i = 0; i < records.length; i++) {
         const record = records[i];
+        if (record.removedNodes && record.removedNodes.length) hadRemoval = true;
+        const added = record.addedNodes;
+        if (!added || !added.length) continue;
         const container = record.target;
-        // 终端画布内的高频行变更在记录级直接跳过，不向 pendingSyncNodes 排队也不触发 rAF。
-        if (container && container.nodeType === Node.ELEMENT_NODE && container.closest && container.closest(".xterm")) {
+        // 终端画布与流式聊天正文等高频变更区在记录级直接跳过，不向 pendingSyncNodes 排队也不触发 rAF。
+        if (container && container.nodeType === Node.ELEMENT_NODE && container.closest && container.closest(SKIP_MUTATION_SELECTOR)) {
           continue;
         }
-        const added = record.addedNodes;
         for (let j = 0; j < added.length; j++) scheduleSyncAccessibleNames(added[j]);
       }
-      if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;
-      if ((current && !current.isConnected) || (scheduled && !scheduled.isConnected)) hide();
+      if (hadRemoval) {
+        if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;
+        if ((current && !current.isConnected) || (scheduled && !scheduled.isConnected)) hide();
+      }
     }).observe(document.body, { childList: true, subtree: true });
   }
 

@@ -633,15 +633,14 @@ async function openSessionBranches() {
   let cursor = 0;
   const entries = [];
   let busy = false;
-  overlay.classList.remove("hidden");
-  overlay.onclick = (event) => { if (event.target === overlay && !busy) overlay.classList.add("hidden"); };
+  const closeModal = openAppModal({ canClose: () => !busy });
   const load = async () => {
     if (busy) return;
     busy = true;
     const page = await api.piBranchPage(file, cursor).catch((error) => ({ ok: false, error: error.message }));
     busy = false;
     if (file !== state.activeFile || overlay.classList.contains("hidden")) return;
-    if (!page.ok) { modal.textContent = page.error || "读取分支失败"; const close = document.createElement("button"); close.className = "btn"; close.textContent = "关闭"; close.onclick = () => overlay.classList.add("hidden"); modal.appendChild(close); return; }
+    if (!page.ok) { modal.textContent = page.error || "读取分支失败"; const close = document.createElement("button"); close.className = "btn"; close.textContent = "关闭"; close.onclick = closeModal; modal.appendChild(close); return; }
     cursor = page.cursor; entries.push(...page.entries);
     modal.innerHTML = `<div class="ui-dialog-row-head"><h3>会话分支</h3><button class="ui-dialog-close" type="button" id="branch-close" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><p class="modal-message">叶子：${escapeHtml(page.leafId || "空")} · ${entries.length}/${page.total} 条目。切换不生成付费摘要、不删除原历史或回退文件。</p><div class="session-branch-list"></div>${page.hasMore ? '<div class="modal-buttons"><button class="btn" id="branch-more">加载更多</button></div>' : ""}`;
     const list = modal.querySelector(".session-branch-list");
@@ -677,7 +676,9 @@ async function openSessionBranches() {
               const result = await api.piNavigateBranch(file, entry.id);
               if (!result.ok) throw new Error(result.error);
               if (file === state.activeFile) applyConnectData(result.bundle);
-              overlay.classList.add("hidden");
+              busy = false;
+              closeModal();
+              return;
             } catch (error) {
               toast(error.message || "分支切换失败", "error");
             } finally {
@@ -691,7 +692,7 @@ async function openSessionBranches() {
     };
     renderRows();
     modal.querySelector("#branch-more")?.addEventListener("click", load);
-    modal.querySelector("#branch-close").onclick = () => overlay.classList.add("hidden");
+    modal.querySelector("#branch-close").onclick = closeModal;
   };
   modal.textContent = "正在读取分支元数据…";
   await load();
@@ -741,6 +742,12 @@ const runMetricsState = {
 
 function metricsFileKey() {
   return state.activeFile || "__pending__";
+}
+
+function pruneSessionRunMetrics(file) {
+  if (!file) return;
+  runMetricsState.byFile.delete(file);
+  runMetricsState.lastStepByFile.delete(file);
 }
 
 /** 新的助手步开始（message_start）：起计时，等首个增量。 */

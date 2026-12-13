@@ -91,8 +91,13 @@ function createChannelManager(deps) {
     DEFAULT_IDLE_CHANNEL_TTL_MS,
     Number.isFinite,
   );
-  let idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
-  if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
+  let idleReaperTimer = null;
+  function ensureIdleReaper() {
+    if (idleReaperTimer) return;
+    idleReaperTimer = setIntervalFn(() => reapPool(), Math.min(60 * 1000, IDLE_CHANNEL_TTL_MS));
+    if (idleReaperTimer && typeof idleReaperTimer.unref === "function") idleReaperTimer.unref();
+  }
+  ensureIdleReaper();
 
   const historyStore = new SessionHistoryStore({ cacheDir: historyCacheDir });
   let cachedPiModels = typeof loadPiModelsCache === "function" ? (loadPiModelsCache() || []) : [];
@@ -388,6 +393,7 @@ function createChannelManager(deps) {
   } = {}) {
     await getRuntimeReady();
     if (state.maintenanceActive) throw new Error("Pi 正在更新，暂时不能启动新频道");
+    ensureIdleReaper();
     if (!ensureChannelCapacity({ prewarm, reserveSlots })) return null;
     const targetBackend = backend || (!forkFrom ? getPreferredBackend() : "pi");
     const isAcp = targetBackend === "antigravity-acp";
@@ -507,6 +513,11 @@ function createChannelManager(deps) {
         }
       } catch (error) {
         smokeLog(`remembered model apply failed: ${errorText(error)}`);
+      }
+      if (channel.dead || channel.identityInvalid || !channel.client.running) {
+        const stopped = new Error("频道在启动完成前已停止");
+        stopped.cancelled = true;
+        throw stopped;
       }
       pool.set(channel.sessionFile, channel);
       return channel;

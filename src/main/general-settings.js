@@ -20,6 +20,7 @@ function readGeneralSettings(config, defaultCwd) {
     terminalSuggest: TERMINAL_SUGGEST_MODES.includes(value.terminalSuggest) ? value.terminalSuggest : "auto",
     // 终端 AI 生成命令：模型留空表示跟随当前聊天会话；思考默认关闭，优先速度。
     terminalAiModel: typeof value.terminalAiModel === "string" ? value.terminalAiModel : "",
+    terminalTitleModel: typeof value.terminalTitleModel === "string" ? value.terminalTitleModel : "",
     terminalAiThinking: TERMINAL_AI_THINKING.includes(value.terminalAiThinking) ? value.terminalAiThinking : "off",
     intelligentUi: INTELLIGENT_UI_MODES.includes(value.intelligentUi) ? value.intelligentUi : "rich",
   };
@@ -84,6 +85,7 @@ function registerGeneralSettingsIpc({ ipcMain, configStore, defaultCwd, activeSe
       if (!TERMINAL_AI_THINKING.includes(next.terminalAiThinking)) throw new Error("无效终端 AI 思考设置");
       if (!INTELLIGENT_UI_MODES.includes(next.intelligentUi)) throw new Error("无效智能界面设置");
       if (next.terminalAiModel.length > 200 || /[\u0000-\u001f]/.test(next.terminalAiModel)) throw new Error("无效终端 AI 模型");
+      if (next.terminalTitleModel.length > 200 || /[\u0000-\u001f]/.test(next.terminalTitleModel)) throw new Error("无效终端标题模型");
       if (next.agentEnvironment === "wsl" && platform !== "win32") throw new Error("WSL 仅适用于 Windows");
       if (!path.isAbsolute(next.emptyProjectCwd) || !fs.statSync(next.emptyProjectCwd).isDirectory()) throw new Error("请选择已存在的绝对目录");
       fs.accessSync(next.emptyProjectCwd, fs.constants.W_OK);
